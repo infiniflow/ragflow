@@ -55,9 +55,8 @@ func TestOpenAI_FilterMessagesDropsSystemAndLeadingAssistant(t *testing.T) {
 }
 
 // TestOpenAI_MergeGenerationConfig_RequestWins pins the merge order:
-// dialog.LLMSetting is the base; request fields override. Mirrors
-// api/apps/restful_apis/_generation_params.py:merge_generation_config,
-// which the Python handler calls at openai_api.py:283.
+// dialog.LLMSetting is the base; request fields override. The handler
+// applies merge_generation_config to the request.
 func TestOpenAI_MergeGenerationConfig_RequestWins(t *testing.T) {
 	svc := &OpenAIChatService{}
 	dialog := &entity.Chat{
@@ -398,18 +397,15 @@ func derefStr(s *string) string {
 }
 
 // TestOpenAI_PerDeltaTrimSpace_NotApplied pins the contract that the
-// sender callback does NOT strip per-delta whitespace, matching
-// Python's api/db/services/llm_service.py::async_chat_streamly (which
-// yields raw delta content and concatenates without stripping).
+// sender callback does NOT strip per-delta whitespace: it yields raw delta
+// content and concatenates without stripping.
 //
 // Stripping per-delta would destroy inter-delta word boundaries: a model
 // that sends "Hello" + " I'm" + " just" + " a" + " chatbot" (with
 // leading spaces on most deltas) would concatenate to
 // "Hello! I'mjustachatbot" if each piece was trimmed.
 //
-// The final accumulated answer IS trimmed, mirroring Python's
-// response.choices[0].message.content.strip() at
-// llm_service.py:1457 — that single trim is the only one we apply.
+// The final accumulated answer IS trimmed, the only trim applied.
 func TestOpenAI_PerDeltaTrimSpace_NotApplied(t *testing.T) {
 	// Per-delta: each piece is appended verbatim. Simulate the model
 	// streaming "Hello" + " I'm" + " just" + " a" + " chatbot" the way
@@ -525,10 +521,57 @@ func TestService_ExtractGenerationConfig_OnlyKnownFields(t *testing.T) {
 	if cfg["presence_penalty"] != pres {
 		t.Fatalf("presence_penalty: got %v want %v", cfg["presence_penalty"], pres)
 	}
-	for _, k := range []string{"stop", "user", "internet", "tools"} {
+	for _, k := range []string{"stop", "user", "internet", "tools", "reasoning"} {
 		if _, has := cfg[k]; has {
 			t.Fatalf("%s should not be in generation config, got %v", k, cfg[k])
 		}
+	}
+}
+
+// TestOpenAI_ChatKwargs_ReasoningDrivesAgentic pins the wiring: the request
+// body's top-level `reasoning` must reach AsyncChat as kwargs["reasoning"] so
+// resolveReasoningLevel can select the smart-reasoning agent. The three input
+// shapes cover what clients actually send; none may fail the unmarshal.
+func TestOpenAI_ChatKwargs_ReasoningDrivesAgentic(t *testing.T) {
+	bodies := []string{
+		`{"model":"model","messages":[{"role":"user","content":"q"}],"reasoning":5}`,
+		`{"model":"model","messages":[{"role":"user","content":"q"}],"reasoning":5.0}`,
+		`{"model":"model","messages":[{"role":"user","content":"q"}],"reasoning":"5"}`,
+	}
+	for _, body := range bodies {
+		var req OpenAIChatRequest
+		if err := json.Unmarshal([]byte(body), &req); err != nil {
+			t.Fatalf("unmarshal %s: %v", body, err)
+		}
+		kwargs := openAIChatKwargs(&req, false, "")
+		if got := resolveReasoningLevel(kwargs, nil); got != reasoningLevelAgentic {
+			t.Errorf("body %s: resolveReasoningLevel = %d, want %d", body, got, reasoningLevelAgentic)
+		}
+		if _, has := extractGenerationConfig(&req)["reasoning"]; has {
+			t.Errorf("body %s: reasoning must not enter the generation config", body)
+		}
+	}
+}
+
+// TestOpenAI_ChatKwargs_AbsentReasoningKeepsPromptConfigLevel pins the
+// fallback: a request without `reasoning` leaves the key out of the kwargs, so
+// a dialog pinned to the agentic level still gets it.
+func TestOpenAI_ChatKwargs_AbsentReasoningKeepsPromptConfigLevel(t *testing.T) {
+	var req OpenAIChatRequest
+	body := `{"model":"model","messages":[{"role":"user","content":"q"}],"reasoning":null}`
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatalf("unmarshal %s: %v", body, err)
+	}
+	kwargs := openAIChatKwargs(&req, true, "")
+	if _, has := kwargs["reasoning"]; has {
+		t.Fatalf("reasoning must be absent from kwargs, got %#v", kwargs)
+	}
+	if kwargs["quote"] != true {
+		t.Errorf("quote = %#v, want true", kwargs["quote"])
+	}
+	pinned := map[string]interface{}{"reasoning": float64(reasoningLevelAgentic)}
+	if got := resolveReasoningLevel(kwargs, pinned); got != reasoningLevelAgentic {
+		t.Errorf("resolveReasoningLevel = %d, want %d from prompt_config", got, reasoningLevelAgentic)
 	}
 }
 
@@ -548,10 +591,8 @@ func TestService_JoinNonEmpty_JoinsWithSeparator(t *testing.T) {
 
 // TestMergeGenerationConfig_RequestOverridesDefault is the
 // end-to-end contract: a dialog that arrives from the DB with the
-// create-time default (api/db/db_models.py:987, applied inline in
-// service/chat.go's SetDialog) still lets a request's per-call
-// value win on top, mirroring Python's merge_generation_config at
-// openai_api.py:283.
+// create-time default (applied inline in service/chat.go's SetDialog)
+// still lets a request's per-call value win on top.
 func TestMergeGenerationConfig_RequestOverridesDefault(t *testing.T) {
 	svc := &OpenAIChatService{}
 	dialog := &entity.Chat{

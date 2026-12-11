@@ -3,6 +3,7 @@ package indexdoc
 import (
 	"testing"
 
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
 )
 
@@ -23,6 +24,54 @@ func TestNormalizeChunks_ChunksFormat(t *testing.T) {
 	}
 	if result[0]["text"] != "hello" {
 		t.Errorf("result[0][\"text\"] = %q, want \"hello\"", result[0]["text"])
+	}
+}
+
+// TestNormalizeChunks_TypedChunkDocCarrier: once a chunker/tokenizer emits the
+// typed []ChunkDoc carrier, NormalizeChunks must bridge it to the map wire form
+// instead of silently dropping every chunk (which would yield zero index
+// writes).
+func TestNormalizeChunks_TypedChunkDocCarrier(t *testing.T) {
+	input := map[string]any{
+		"chunks": []schema.ChunkDoc{
+			{Text: "typed-a", ID: "1"},
+			{Text: "typed-b", ID: "2"},
+		},
+	}
+	result := NormalizeChunks(input)
+	if len(result) != 2 {
+		t.Fatalf("len = %d, want 2 (typed []ChunkDoc carrier)", len(result))
+	}
+	if result[0]["text"] != "typed-a" {
+		t.Errorf("result[0][\"text\"] = %q, want \"typed-a\"", result[0]["text"])
+	}
+}
+
+// TestNormalizeChunks_PreservesAnyCarrierFields locks the legacy []any-of-map
+// carrier path: such a carrier must be preserved verbatim (matching the
+// historical toChunkMaps behavior), NOT round-tripped through ChunkDoc. The
+// ChunkDoc round-trip drops non-ChunkDoc fields (e.g. content_with_weight) and
+// forces an empty "text" key, which the index path would then persist as an
+// empty content_with_weight.
+func TestNormalizeChunks_PreservesAnyCarrierFields(t *testing.T) {
+	input := map[string]any{
+		"chunks": []any{
+			map[string]any{"id": "c1", "content_with_weight": "hello world"},
+			map[string]any{"id": "c2", "text": "body", "content_with_weight": "rich text"},
+		},
+	}
+	result := NormalizeChunks(input)
+	if len(result) != 2 {
+		t.Fatalf("len = %d, want 2", len(result))
+	}
+	if result[0]["content_with_weight"] != "hello world" {
+		t.Errorf("result[0] content_with_weight lost: %+v", result[0])
+	}
+	if _, hasText := result[0]["text"]; hasText {
+		t.Errorf("result[0] must not gain a spurious empty text key: %+v", result[0])
+	}
+	if result[1]["text"] != "body" || result[1]["content_with_weight"] != "rich text" {
+		t.Errorf("result[1] fields lost: %+v", result[1])
 	}
 }
 
@@ -236,108 +285,6 @@ func TestNormalizeChunks_NilInput(t *testing.T) {
 	result := NormalizeChunks(nil)
 	if result != nil {
 		t.Errorf("expected nil for nil input, got %v", result)
-	}
-}
-
-// =============================================================================
-// PrepareTextsForPipelineEmbedding
-// =============================================================================
-
-func TestPrepareTexts_QuestionsPriority(t *testing.T) {
-	chunks := []map[string]any{
-		{"questions": "Q1\nQ2", "summary": "a summary", "text": "plain text"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) != 1 {
-		t.Fatalf("len = %d, want 1", len(result))
-	}
-	if result[0] != "Q1\nQ2" {
-		t.Errorf("questions should take priority: got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_SummaryFallback(t *testing.T) {
-	chunks := []map[string]any{
-		{"summary": "a summary", "text": "plain text"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if result[0] != "a summary" {
-		t.Errorf("summary should be used when no questions: got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_TextFallback(t *testing.T) {
-	chunks := []map[string]any{
-		{"text": "plain text"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if result[0] != "plain text" {
-		t.Errorf("text should be used when no questions/summary: got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_EmptyStringFallback(t *testing.T) {
-	chunks := []map[string]any{
-		{"text": ""},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) > 0 {
-		t.Errorf("expected empty string, got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_MultipleChunks(t *testing.T) {
-	chunks := []map[string]any{
-		{"questions": "Q1", "text": "t1"},
-		{"summary": "S2", "text": "t2"},
-		{"text": "t3"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) != 3 {
-		t.Fatalf("len = %d, want 3", len(result))
-	}
-	if result[0] != "Q1" {
-		t.Errorf("result[0] = %q, want \"Q1\"", result[0])
-	}
-	if result[1] != "S2" {
-		t.Errorf("result[1] = %q, want \"S2\"", result[1])
-	}
-	if result[2] != "t3" {
-		t.Errorf("result[2] = %q, want \"t3\"", result[2])
-	}
-}
-
-func TestPrepareTexts_NilChunks(t *testing.T) {
-	result := PrepareTextsForPipelineEmbedding(nil)
-	if result != nil {
-		t.Errorf("expected nil for nil chunks, got %v", result)
-	}
-}
-
-func TestPrepareTexts_EmptyChunks(t *testing.T) {
-	result := PrepareTextsForPipelineEmbedding([]map[string]any{})
-	if len(result) != 0 {
-		t.Errorf("expected empty slice, got len=%d", len(result))
-	}
-}
-
-func TestPrepareTexts_MissingTextKey(t *testing.T) {
-	chunks := []map[string]any{
-		{"other_key": "value"},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) > 0 {
-		t.Errorf("expected empty string for missing text key, got %q", result[0])
-	}
-}
-
-func TestPrepareTexts_NoPanicOnListText(t *testing.T) {
-	chunks := []map[string]any{
-		{"text": []any{"bad-shape"}},
-	}
-	result := PrepareTextsForPipelineEmbedding(chunks)
-	if len(result) > 0 {
-		t.Errorf("expected empty string for missing text key, got %q", result[0])
 	}
 }
 

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package knowledge_compiler
 
 import (
@@ -153,7 +169,7 @@ func firstWords(s string, n int) string {
 func installProseDeps(t *testing.T) {
 	t.Helper()
 	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
-		return common.Deps{Chat: proseChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID}, nil
+		return common.Deps{Chat: proseChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID, ModelContextLen: common.DefaultLLMContextLength}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 }
@@ -458,50 +474,11 @@ func installStrictScopeWikiDeps(t *testing.T, store *strictScopeWikiMapVersions)
 			Embed:           mockEmbedder{dim: 8},
 			WikiMapVersions: store,
 			TenantID:        tenantID,
+			ModelContextLen: common.DefaultLLMContextLength,
 		}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 	installVariantTemplateResolver(t, "wiki")
-}
-
-// TestKnowledgeCompiler_Wiki_DebugRunWithoutDataset reproduces the canvas
-// debug (dry-run) scenario from the field report: a dataflow canvas run
-// (File → Parser → Chunker → Compiler/wiki) executes with tenant_id but no
-// kb_id, because the debug TaskContext deliberately carries no KB. The wiki
-// variant must run cache-less there instead of failing on the DocStore-backed
-// MAP version cache, keeping debug runs side-effect free (same contract as
-// the tokenizer skipping embedding and the executor skipping persistence).
-// Both guard variants are covered: tenant without dataset (the field report)
-// and neither scope at all. In both, the strict-scope store must never be
-// touched — any access would fail the run (the pre-fix behavior).
-func TestKnowledgeCompiler_Wiki_DebugRunWithoutDataset(t *testing.T) {
-	store := &strictScopeWikiMapVersions{}
-	installStrictScopeWikiDeps(t, store)
-
-	// Inputs mirror a canvas debug run: tenant_id present, no dataset_id/kb_id.
-	chunks := invokeWikiCompiler(t, map[string]any{
-		"chunks":    wikiScopeFixtureChunks(),
-		"doc_id":    "d1",
-		"tenant_id": "t1",
-	})
-	if !hasWikiPageChunk(chunks) {
-		t.Fatalf("debug wiki run (tenant, no dataset): no 'page' chunk; got %d chunks", len(chunks))
-	}
-	if gets, puts := store.storeAccess(); gets != 0 || puts != 0 {
-		t.Fatalf("debug wiki run (tenant, no dataset) touched the version cache: gets=%d puts=%d, want 0/0", gets, puts)
-	}
-
-	// Neither scope present must also stay on the cache-less path.
-	chunks = invokeWikiCompiler(t, map[string]any{
-		"chunks": wikiScopeFixtureChunks(),
-		"doc_id": "d1",
-	})
-	if !hasWikiPageChunk(chunks) {
-		t.Fatalf("debug wiki run (no scope): no 'page' chunk; got %d chunks", len(chunks))
-	}
-	if gets, puts := store.storeAccess(); gets != 0 || puts != 0 {
-		t.Fatalf("debug wiki run (no scope) touched the version cache: gets=%d puts=%d, want 0/0", gets, puts)
-	}
 }
 
 // TestKnowledgeCompiler_Wiki_VersionedMapWritesAreScoped covers the other
@@ -621,9 +598,6 @@ func TestKnowledgeCompiler_EmitsChunks(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, _ := out["output_format"].(string); got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", out["output_format"])
 	}
 	// No legacy products/written keys remain in the output surface.
 	if _, ok := out["products"]; ok {
@@ -791,9 +765,10 @@ func TestKnowledgeCompiler_Tree_DegenerateNoInfiniteLoop(t *testing.T) {
 func TestKnowledgeCompiler_Wiki_HistoricalDedupDropsDuplicates(t *testing.T) {
 	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
 		return common.Deps{
-			Chat:     proseChat{},
-			Embed:    constEmbedder{dim: 8, vec: []float32{1, 0, 0, 0, 0, 0, 0, 0}},
-			TenantID: tenantID,
+			ModelContextLen: common.DefaultLLMContextLength,
+			Chat:            proseChat{},
+			Embed:           constEmbedder{dim: 8, vec: []float32{1, 0, 0, 0, 0, 0, 0, 0}},
+			TenantID:        tenantID,
 		}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
@@ -836,22 +811,21 @@ func TestKnowledgeCompiler_Wiki_HistoricalDedupDropsDuplicates(t *testing.T) {
 	}
 }
 
-func TestKnowledgeCompiler_Wiki_UpdateMergesExistingPage(t *testing.T) {
+func TestKnowledgeCompiler_Wiki_UpdateReplacesPageContent(t *testing.T) {
 	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
 		return common.Deps{
-			Chat:     wikiUpdateChat{},
-			Embed:    mockEmbedder{dim: 8},
-			TenantID: tenantID,
+			ModelContextLen: common.DefaultLLMContextLength,
+			Chat:            wikiUpdateChat{},
+			Embed:           mockEmbedder{dim: 8},
+			TenantID:        tenantID,
 			WikiPages: wikiStoreTestStub{page: &common.WikiPageCandidate{
-				ID:           "existing-1",
-				Slug:         "entity/person/alpha",
-				Title:        "Alpha",
-				PageType:     "entity",
-				Topic:        "Alpha",
-				ContentMD:    "# Alpha\n\nExisting fact.\n",
-				ContentMDRaw: "# Alpha\n\nExisting fact.\n",
-				EntityNames:  []string{"Alpha"},
-				Score:        0.85,
+				ID:          "existing-1",
+				Slug:        "entity/person/alpha",
+				Title:       "Alpha",
+				PageType:    "entity",
+				Topic:       "Alpha",
+				EntityNames: []string{"Alpha"},
+				Score:       0.85,
 			}},
 		}, nil
 	})
@@ -894,8 +868,8 @@ func TestKnowledgeCompiler_Wiki_UpdateMergesExistingPage(t *testing.T) {
 		t.Fatalf("no merged wiki page found in output: %#v", raw)
 	}
 	text, _ := page["text"].(string)
-	if !strings.Contains(text, "Existing fact.") || !strings.Contains(text, "Alpha launched a new process in 2026.") {
-		t.Fatalf("merged page text = %q, want both existing and incoming facts", text)
+	if strings.Contains(text, "Existing fact.") || !strings.Contains(text, "Alpha launched a new process in 2026.") {
+		t.Fatalf("updated page text = %q, want current source content without stale facts", text)
 	}
 	if outlinks, ok := page["outlinks_kwd"].([]any); ok && len(outlinks) == 0 {
 		t.Fatalf("outlinks_kwd should include rewritten see-also link: %#v", page)
@@ -930,10 +904,11 @@ func TestKnowledgeCompiler_Wiki_HistoricalDedupScopedByDataset(t *testing.T) {
 	knn := &fakeHistoricalKNN{hit: true} // every product is a near-dup -> dropped
 	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
 		return common.Deps{
-			Chat:          proseChat{},
-			Embed:         constEmbedder{dim: 8, vec: []float32{1, 0, 0, 0, 0, 0, 0, 0}},
-			TenantID:      tenantID,
-			HistoricalKNN: knn,
+			ModelContextLen: common.DefaultLLMContextLength,
+			Chat:            proseChat{},
+			Embed:           constEmbedder{dim: 8, vec: []float32{1, 0, 0, 0, 0, 0, 0, 0}},
+			TenantID:        tenantID,
+			HistoricalKNN:   knn,
 		}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
@@ -1015,9 +990,7 @@ func (wikiUpdateChat) Chat(_ context.Context, req common.ChatRequest) (*common.C
   "estimated_page_count":1,
   "compilation_notes":"ok"
 }`}, nil
-	case strings.Contains(req.SystemPrompt, "wiki page merger"):
-		return &common.ChatResponse{Content: "# Alpha\n\nExisting fact.\n\nAlpha launched a new process in 2026.\n\n## See also\n\n[Alpha Protocol](artifact/ds1/concept/alpha-protocol)"}, nil
-	case strings.Contains(req.UserPrompt, "Existing page content"):
+	case strings.Contains(req.UserPrompt, "## Source document text"):
 		return &common.ChatResponse{Content: "# Alpha\n\nAlpha launched a new process in 2026.\n\n## See also\n\n[[concept/alpha-protocol|Alpha Protocol]]"}, nil
 	default:
 		return &common.ChatResponse{Content: `{"action":"UPDATE","slug":"entity/person/alpha","reason":"same entity"}`}, nil
@@ -1144,9 +1117,6 @@ func TestKnowledgeCompiler_PassThroughEnvelope(t *testing.T) {
 	}
 	if out["kb_id"] != "kb9" {
 		t.Fatalf("output missing pass-through kb_id: %v", out["kb_id"])
-	}
-	if out["output_format"] != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", out["output_format"])
 	}
 	// Absent keys must NOT be invented.
 	if _, ok := out["dataset_id"]; ok {
@@ -1366,6 +1336,33 @@ func TestKnowledgeCompiler_TenantFromGlobals(t *testing.T) {
 	}
 }
 
+func TestKnowledgeCompilerUsesDatasetEmbeddingModelFromContext(t *testing.T) {
+	installVariantTemplateResolver(t, "structure")
+	wantModel := "dataset-embedding-model"
+	var gotModel string
+	stop := errors.New("stop after dependency resolution")
+	common.SetDepsResolver(func(_ context.Context, _, _, embeddingModel string) (common.Deps, error) {
+		gotModel = embeddingModel
+		return common.Deps{}, stop
+	})
+	t.Cleanup(func() { common.SetDepsResolver(nil) })
+
+	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{"compilation_template_id": "tpl-structure"})
+	if err != nil {
+		t.Fatalf("construct: %v", err)
+	}
+	_, err = c.Invoke(WithDatasetEmbeddingModel(context.Background(), wantModel), nil, map[string]any{
+		"tenant_id": "tenant-1",
+		"chunks":    []any{map[string]any{"id": "chunk-1", "text": "source text"}},
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("Invoke error = %v, want dependency resolver stop", err)
+	}
+	if gotModel != wantModel {
+		t.Fatalf("embedding model = %q, want %q", gotModel, wantModel)
+	}
+}
+
 func TestOverlayTemplateConfigPlanPrecedence(t *testing.T) {
 	boolPtr := func(value bool) *bool { return &value }
 
@@ -1415,7 +1412,7 @@ func TestOverlayTemplateConfigPlanPrecedence(t *testing.T) {
 
 // TestKnowledgeCompiler_BuildInputsAcceptsMapSliceChunks locks the chunk-carrier
 // contract: the upstream chunker hands chunks over as []map[string]any (see the
-// chunk map shape {"id","text","ck_type","doc_type_kwd","tk_nums"} observed from
+// chunk map shape {"id","text","doc_type_kwd","tk_nums"} observed from
 // the running pipeline), not as []any of map. buildInputs must accept both
 // shapes; a strict []any assertion alone would silently drop every chunk and
 // leave the knowledge compiler with empty input (compiling nothing yet still
@@ -1423,8 +1420,8 @@ func TestOverlayTemplateConfigPlanPrecedence(t *testing.T) {
 func TestKnowledgeCompiler_BuildInputsAcceptsMapSliceChunks(t *testing.T) {
 	in, err := buildInputs(map[string]any{
 		"chunks": []map[string]any{
-			{"id": "c1", "text": "《三国演义》", "ck_type": "text"},
-			{"id": "c2", "text": "滚滚长江东逝水", "ck_type": "text"},
+			{"id": "c1", "text": "《三国演义》"},
+			{"id": "c2", "text": "滚滚长江东逝水"},
 		},
 	}, common.Param{})
 	if err != nil {

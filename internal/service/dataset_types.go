@@ -33,8 +33,10 @@ type EmbeddingCheckResult struct {
 
 // EmbeddingCheckResponse is the response wrapper for embedding checks.
 type EmbeddingCheckResponse struct {
-	Summary EmbeddingCheckSummary  `json:"summary"`
-	Results []EmbeddingCheckResult `json:"results"`
+	Summary            EmbeddingCheckSummary  `json:"summary"`
+	Results            []EmbeddingCheckResult `json:"results"`
+	CurrentDimension   int                    `json:"current_dimension,omitempty"`
+	CandidateDimension int                    `json:"candidate_dimension,omitempty"`
 }
 
 // SearchDatasetsRequest is the request structure for searching chunks across datasets.
@@ -62,7 +64,6 @@ type SearchDatasetsRequest struct {
 	KeywordsSimilarityWeight *float64               `json:"keywords_similarity_weight,omitempty"`
 	VectorSimilarityWeight   *float64               `json:"vector_similarity_weight,omitempty"`
 	IncludeCompiledChunks    *bool                  `json:"include_knowledge_compilation,omitempty"`
-	ForceRefresh             bool                   `json:"force_refresh"`
 
 	KnowledgeCompilationScope string `json:"knowledge_compilation_scope,omitempty"`
 }
@@ -167,6 +168,10 @@ type CreateDatasetRequest struct {
 	Permission     *string                `json:"permission,omitempty"`
 	ParserID       *string                `json:"parser_id,omitempty"`
 	PipelineID     *string                `json:"pipeline_id,omitempty"`
+	// PipelineVersionID optionally pins a specific canvas version when
+	// ParseType is Pipeline. When empty the latest version is bound (design
+	// section 5 sticky snapshot). Ownership is validated against PipelineID.
+	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
 	ParseType *int `json:"parse_type,omitempty"`
@@ -191,7 +196,17 @@ type UpdateDatasetRequest struct {
 	ParserID       *string                    `json:"parser_id,omitempty"`
 	Pagerank       *int64                     `json:"pagerank,omitempty"`
 	ParserConfig   map[string]interface{}     `json:"parser_config,omitempty"`
-	PipelineID     *string                    `json:"pipeline_id,omitempty"`
+	// ParserConfigDefaults is what the settings panel started from for the
+	// parser_config it submits: the form's own values, model settings and the
+	// parser's file-type order among them. The version diff is computed on write,
+	// so this is only read while the version is being written - it is never
+	// stored. A caller with no form sends none, and the template stands in.
+	ParserConfigDefaults map[string]interface{} `json:"parser_config_defaults,omitempty"`
+	PipelineID           *string                `json:"pipeline_id,omitempty"`
+	// PipelineVersionID optionally pins a specific canvas version when
+	// ParseType is Pipeline. When empty the latest version is bound (design
+	// section 5 sticky snapshot). Ownership is validated against PipelineID.
+	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
 	ParseType *int `json:"parse_type,omitempty"`

@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,24 +36,40 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	componentpkg "ragflow/internal/ingestion/component"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/tokenizer"
+
+	"gorm.io/gorm"
 )
 
 type embedder struct {
+	// mu guards model and the limiter cache: a group failover swaps the model
+	// mid-run and the limiter must be recomputed for the replacement model.
+	mu    sync.Mutex
 	model *models.EmbeddingModel
 
-	// limiter is resolved once per embedder (one embedder is built per tokenizer
+	// limiter is resolved lazily per model (one embedder is built per tokenizer
 	// invocation, i.e. per document) and binds the model's tokenizer, the
 	// declared input window and the calibration for this provider instance.
-	limiterOnce sync.Once
-	limiterVal  tokenizer.Limiter
+	limiterReady bool
+	limiterVal   tokenizer.Limiter
 	// limiterErr records the model declaring a tokenizer whose asset is not on disk.
 	// It is not a warning: the counter that would be used instead is a calibrated
 	// estimate of a *different* tokenizer, so the embedder refuses to run (limiter()).
 	limiterErr error
+
+	// Group failover state. tenantID/modelRef/db/resolve are set by the
+	// embedder resolver; embedWithFailover cascades through the group's
+	// members on repeated terminal failures. A non-group reference leaves the
+	// fields zero and embedWithFailover is a plain pass-through.
+	tenantID string
+	modelRef string
+	db       *gorm.DB
+	resolve  func(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error)
 }
 
 func (e *embedder) MaxTokens() int {
@@ -88,18 +105,21 @@ func (e *embedder) BatchSize() int {
 // cannot report it - the EmbedderTrimmer seam returns no error - so it surfaces on the
 // first Encode(), which every ingest reaches.
 func (e *embedder) limiter() tokenizer.Limiter {
-	e.limiterOnce.Do(func() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.limiterReady {
+		e.limiterReady = true
 		id := ""
 		if e.model != nil {
 			id = e.model.ResolveTokenizerID()
 		}
 		if id != "" && !tokenizer.CounterExact(id) {
 			e.limiterErr = fmt.Errorf(
-				"embedding tokenizer %q is declared for %s but its asset is unavailable (check that ragflow_deps/huggingface.co is present; run `uv run ragflow_deps/download_deps.py`): refusing to count with the calibrated estimate",
+				"embedding tokenizer %q is declared for %s but its asset is unavailable (check that deps/huggingface.co is present; run `uv run deps/download_deps.py`): refusing to count with the calibrated estimate",
 				id, e.quotaKey())
 		}
 		e.limiterVal = tokenizer.LimiterFor(id, string(e.quotaKey()), tokenizer.DefaultCalibration())
-	})
+	}
 	return e.limiterVal
 }
 
@@ -138,11 +158,11 @@ func (e *embedder) Encode(ctx context.Context, texts []string) ([]componentpkg.E
 
 	var lastErr error
 	for _, limit := range overLimitLadder(limiter.Limit(maxTokens)) {
-		candidate := trimAll(texts, limiter, maxTokens, limit)
-		embeds, usage, err := e.embedWithRetry(ctx, candidate)
+		candidate, own := trimAll(texts, limiter.Counter(), limit)
+		embeds, usage, err := e.embedWithFailover(ctx, candidate)
 		if err == nil {
-			e.recordUsage(cal, calKey, limiter, candidate, usage)
-			return distributeTokenCount(embeds, usage, candidate, limiter), nil
+			e.recordUsage(cal, calKey, own, usage)
+			return distributeTokenCount(embeds, usage, own), nil
 		}
 		if !isOverLimitErr(err) {
 			return nil, err
@@ -153,7 +173,7 @@ func (e *embedder) Encode(ctx context.Context, texts []string) ([]componentpkg.E
 		// input's own count: a batch total is expected to exceed the window and
 		// would imply a ratio below 1, i.e. teach us nothing.
 		if cal != nil {
-			cal.ObserveOverLimit(calKey, ownTokenMax(candidate, limiter), maxTokens)
+			cal.ObserveOverLimit(calKey, slices.Max(own), maxTokens)
 		}
 		common.Warn("embedding input over the model limit; shrinking and retrying",
 			zap.String("model", derefString(e.model.ModelName)),
@@ -208,38 +228,18 @@ func overLimitLadderToFloor(budget int) []int { return tokenizer.OverLimitLadder
 // input genuinely broken rather than merely long.
 const overLimitFloorTokens = tokenizer.OverLimitFloorTokens
 
-// trimAll re-trims every text to `limit` tokens. Texts handed in by the caller
-// are already trimmed to the full budget, and trimming a prefix again just makes
-// it shorter, so this needs no access to the untrimmed input.
-func trimAll(texts []string, limiter tokenizer.Limiter, maxTokens, limit int) []string {
+// trimAll re-trims every text to `limit` tokens and reports each trimmed
+// text's token count. Counting once here lets the distribute, calibration and
+// over-limit paths reuse the numbers instead of re-counting the same batch.
+func trimAll(texts []string, counter tokenizer.Counter, limit int) ([]string, []int) {
 	out := make([]string, len(texts))
+	own := make([]int, len(texts))
 	for i, t := range texts {
-		out[i] = limiter.Counter().TrimToLimit(t, limit)
+		trimmed := counter.TrimToLimit(t, limit)
+		out[i] = trimmed
+		own[i] = counter.Count(trimmed)
 	}
-	return out
-}
-
-// ownTokenTotal estimates what the batch costs in our own counter, used for the
-// usage-based calibration.
-func ownTokenTotal(texts []string, limiter tokenizer.Limiter) int {
-	total := 0
-	for _, t := range texts {
-		total += limiter.Counter().Count(t)
-	}
-	return total
-}
-
-// ownTokenMax is the largest single input's cost in our own counter. The
-// provider's window bounds each input individually, so this - not the batch
-// total - is what an over-limit rejection tells us about.
-func ownTokenMax(texts []string, limiter tokenizer.Limiter) int {
-	max := 0
-	for _, t := range texts {
-		if n := limiter.Counter().Count(t); n > max {
-			max = n
-		}
-	}
-	return max
+	return out, own
 }
 
 // embedWithRetry performs one embedding call, retrying rate limits exactly as
@@ -266,7 +266,7 @@ func (e *embedder) embedWithRetry(ctx context.Context, texts []string) ([]models
 		if cerr := waitOutCooldown(ctx, quota); cerr != nil {
 			return nil, 0, cerr
 		}
-		usage := &common.ModelUsage{}
+		usage := &common.ModelUsage{StartAt: time.Now()}
 		embeds, err = e.model.Embed(ctx, req, config, usage)
 		if err == nil {
 			return embeds, usage.InputTokens, nil
@@ -288,17 +288,106 @@ func (e *embedder) embedWithRetry(ctx context.Context, texts []string) ([]models
 	return nil, 0, err
 }
 
+// embedWithFailover wraps embedWithRetry with cascading group failover: when
+// the current member fails terminally (retryable errors are already exhausted
+// by embedWithRetry's own backoff loop) and the dataset's embd_id is a gp-
+// reference, that member flips inactive in the group and the batch is retried
+// on the next member. Every member that fails terminally is flipped too, so
+// the cascade walks the group until a member serves the batch, the context
+// ends, or the group runs out of members - exhaustion returns an error
+// joining the per-member failures. A flip reporting false with a nil error
+// (the member was already retired by a concurrent failover, or the edition
+// does not persist flips) still re-resolves: only a fresh pick that is empty
+// or repeats the member that just failed stops the cascade. Over-limit errors
+// are never a failover trigger: they belong to Encode's shrinking ladder.
+func (e *embedder) embedWithFailover(ctx context.Context, texts []string) ([]models.EmbeddingData, int, error) {
+	for {
+		embeds, usage, err := e.embedWithRetry(ctx, texts)
+		if err == nil || ctx.Err() != nil {
+			return embeds, usage, err
+		}
+		if isOverLimitErr(err) {
+			// Over-limit is a property of the input batch, not of the member:
+			// Encode's shrinking ladder owns it and will call back with a
+			// smaller batch, so hand it back instead of flipping a healthy
+			// group member.
+			return embeds, usage, err
+		}
+		groupID, ok := common.ParseGroupModelRef(e.modelRef)
+		if !ok || e.resolve == nil || e.db == nil || strings.TrimSpace(e.tenantID) == "" {
+			return embeds, usage, err
+		}
+		// A flip reporting false with a nil error (already retired by a
+		// concurrent failover, or the edition does not persist flips) is not
+		// exhaustion: re-resolve either way — a concurrent worker may have
+		// moved the group forward — and stop only when the fresh pick is
+		// empty or repeats the member that just failed.
+		// A flip error is terminal. A flip reporting false with a nil error
+		// (already retired by a concurrent failover, or the edition does not
+		// persist flips) is not exhaustion: re-resolve either way — a
+		// concurrent worker may have moved the group forward — and stop only
+		// when the fresh pick is empty or repeats the member that just failed.
+		_, ferr := dao.MarkGroupMemberInactive(ctx, e.db, e.tenantID, groupID, e.currentModelID(), entity.ModelTypeEmbedding)
+		if ferr != nil {
+			common.Warn("embedder: model group failover could not mark member inactive",
+				zap.String("embd_id", e.modelRef), zap.Error(ferr))
+			return embeds, usage, exhaustedEmbedderError(e.modelRef, err, ferr)
+		}
+		fresh, rerr := e.resolve(ctx, e.tenantID, e.modelRef)
+		if rerr != nil {
+			common.Warn("embedder: model group failover re-resolve failed, no member left to try",
+				zap.String("embd_id", e.modelRef), zap.Error(rerr))
+			return embeds, usage, exhaustedEmbedderError(e.modelRef, err, nil)
+		}
+		if fresh == nil || strings.TrimSpace(fresh.ModelID) == "" || strings.TrimSpace(fresh.ModelID) == e.currentModelID() {
+			return embeds, usage, exhaustedEmbedderError(e.modelRef, err, nil)
+		}
+		e.swapModel(fresh)
+		common.Warn("embedder: model group failover retrying on the next member",
+			zap.String("embd_id", e.modelRef), zap.Error(err))
+	}
+}
+
+// exhaustedEmbedderError reports that a gp- embedding group ran out of
+// members: the last member failure (and, when known, the flip failure) are
+// joined so errors.Is matches either cause.
+func exhaustedEmbedderError(modelRef string, lastErr, flipErr error) error {
+	if flipErr != nil {
+		return fmt.Errorf("embedding model group %s exhausted: %w (flip failed: %w)", modelRef, lastErr, flipErr)
+	}
+	return fmt.Errorf("embedding model group %s exhausted: %w", modelRef, lastErr)
+}
+
+// swapModel replaces the embedded model (a group failover re-resolution) and
+// invalidates the limiter cached for the previous model.
+func (e *embedder) swapModel(model *models.EmbeddingModel) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.model = model
+	e.limiterReady = false
+	e.limiterErr = nil
+}
+
+// currentModelID reports the tenant-model ID of the member a new embedding
+// attempt would use — the identity the failover flip retires.
+func (e *embedder) currentModelID() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.model == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.model.ModelID)
+}
+
 // distributeTokenCount attaches a token count to every input. Providers report
-// usage per request, so the total is spread over the inputs in proportion to our
-// own counts of exactly the texts we sent; the rounding remainder goes to the
-// largest input so the sum matches the provider's number.
-func distributeTokenCount(embeds []models.EmbeddingData, usageTotal int, texts []string, limiter tokenizer.Limiter) []componentpkg.EmbeddingResult {
+// usage per request, so the total is spread over the inputs in proportion to
+// our own counts of exactly the texts we sent (own, from trimAll); the rounding
+// remainder goes to the largest input so the sum matches the provider's number.
+func distributeTokenCount(embeds []models.EmbeddingData, usageTotal int, own []int) []componentpkg.EmbeddingResult {
 	vecs := make([]componentpkg.EmbeddingResult, len(embeds))
-	own := make([]int, len(texts))
 	total := 0
-	for i, t := range texts {
-		own[i] = limiter.Counter().Count(t)
-		total += own[i]
+	for _, n := range own {
+		total += n
 	}
 	if usageTotal <= 0 || total <= 0 {
 		// No usage reported by the provider: fall back to our own count rather
@@ -332,17 +421,20 @@ func distributeTokenCount(embeds []models.EmbeddingData, usageTotal int, texts [
 	return vecs
 }
 
-// recordUsage feeds the calibration: the provider's total for this batch against
-// our own count of the same texts.
-func (e *embedder) recordUsage(cal *tokenizer.Calibration, key string, limiter tokenizer.Limiter, texts []string, usageTotal int) {
+// recordUsage feeds the calibration: the provider's total for this batch
+// against our own count of the same texts (own, from trimAll).
+func (e *embedder) recordUsage(cal *tokenizer.Calibration, key string, own []int, usageTotal int) {
 	if cal == nil || usageTotal <= 0 {
 		return
 	}
-	own := ownTokenTotal(texts, limiter)
-	if own <= 0 {
+	total := 0
+	for _, n := range own {
+		total += n
+	}
+	if total <= 0 {
 		return
 	}
-	cal.ObserveUsage(key, own, usageTotal)
+	cal.ObserveUsage(key, total, usageTotal)
 }
 
 // encodeIsolating is the last resort: it embeds inputs one at a time so a single
@@ -352,6 +444,7 @@ func (e *embedder) recordUsage(cal *tokenizer.Calibration, key string, limiter t
 func (e *embedder) encodeIsolating(ctx context.Context, texts []string, limiter tokenizer.Limiter, maxTokens int) ([]componentpkg.EmbeddingResult, error) {
 	out := make([]componentpkg.EmbeddingResult, len(texts))
 	cal, calKey := limiter.Calibration()
+	counter := limiter.Counter()
 	var lastErr error
 	for i, text := range texts {
 		if err := ctx.Err(); err != nil {
@@ -359,11 +452,13 @@ func (e *embedder) encodeIsolating(ctx context.Context, texts []string, limiter 
 		}
 		embedded := false
 		for _, limit := range overLimitLadderToFloor(limiter.Limit(maxTokens)) {
-			candidate := []string{limiter.Counter().TrimToLimit(text, limit)}
-			embeds, usage, err := e.embedWithRetry(ctx, candidate)
+			trimmed := counter.TrimToLimit(text, limit)
+			own := counter.Count(trimmed)
+			candidate := []string{trimmed}
+			embeds, usage, err := e.embedWithFailover(ctx, candidate)
 			if err == nil {
-				e.recordUsage(cal, calKey, limiter, candidate, usage)
-				out[i] = distributeTokenCount(embeds, usage, candidate, limiter)[0]
+				e.recordUsage(cal, calKey, []int{own}, usage)
+				out[i] = distributeTokenCount(embeds, usage, []int{own})[0]
 				embedded = true
 				break
 			}
@@ -371,7 +466,7 @@ func (e *embedder) encodeIsolating(ctx context.Context, texts []string, limiter 
 				return nil, err
 			}
 			if cal != nil {
-				cal.ObserveOverLimit(calKey, limiter.Counter().Count(candidate[0]), maxTokens)
+				cal.ObserveOverLimit(calKey, own, maxTokens)
 			}
 			lastErr = err
 		}
@@ -677,8 +772,32 @@ func newEmbedderResolver(
 		if model == nil {
 			return nil, "", fmt.Errorf("embedder: resolved embedding model is nil for embd_id=%s", embdID)
 		}
-		return &embedder{model: model}, embdID, nil
+		return &embedder{
+			model:    model,
+			tenantID: tenantID,
+			modelRef: embdID,
+			db:       embedderResolverDB,
+			resolve:  getEmbeddingModel,
+		}, embdID, nil
 	}
+}
+
+// embedderResolverDB is the relational handle the production embedder resolver
+// uses to read a knowledgebase's configured embedding model id. It is bound once
+// at the server assembly point via InitEmbedderResolver; a nil value makes the
+// resolver return an error at call time instead of silently reading zero rows.
+// It replaces the previous process-wide dao.DB lookup so the task package (the
+// composition root for ingestion runs) no longer reaches the global directly
+// (arch_test.go guards that rule).
+var embedderResolverDB *gorm.DB
+
+// InitEmbedderResolver binds the relational handle used by the production
+// embedder resolver. The task package is the composition root for ingestion
+// runs; the server assembly point passes the process-wide db here rather than
+// letting the resolver read dao.DB. Call it once during server startup, before
+// any ingestion run.
+func InitEmbedderResolver(db *gorm.DB) {
+	embedderResolverDB = db
 }
 
 // init wires the production embedder resolver into the component package. The
@@ -689,7 +808,10 @@ func init() {
 	modelFactory := service.NewModelFactory()
 	componentpkg.DefaultEmbedderResolver = newEmbedderResolver(
 		func(ctx context.Context, kbID string) (string, error) {
-			kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, dao.DB, kbID)
+			if embedderResolverDB == nil {
+				return "", fmt.Errorf("embedder: resolver not initialized; call task.InitEmbedderResolver(dao.DB) at server startup")
+			}
+			kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, embedderResolverDB, kbID)
 			if err != nil {
 				return "", err
 			}
@@ -699,7 +821,7 @@ func init() {
 			return kb.EmbdID, nil
 		},
 		func(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error) {
-			embeddingModel, err := modelFactory.NewEmbeddingModel(ctx, service.ModelAccess{TenantID: tenantID}, embdID)
+			embeddingModel, err := modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
 			if err != nil {
 				return nil, err
 			}

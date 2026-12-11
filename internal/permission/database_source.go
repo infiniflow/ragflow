@@ -24,23 +24,15 @@ import (
 	"ragflow/internal/entity"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type databaseSource struct {
-	db       *gorm.DB
-	lockRows bool
+	db *gorm.DB
 }
 
 // NewDatabaseChecker creates a Checker backed by the application's SQL database.
 func NewDatabaseChecker(db *gorm.DB) *Checker {
-	return NewChecker(&databaseSource{db: db})
-}
-
-// NewLockingDatabaseChecker creates a database-backed Checker that locks loaded
-// resource and membership rows. Use it only with a short-lived transaction.
-func NewLockingDatabaseChecker(tx *gorm.DB) *Checker {
-	return NewChecker(&databaseSource{db: tx, lockRows: true})
+	return newChecker(&databaseSource{db: db})
 }
 
 func (s *databaseSource) GetMembership(ctx context.Context, userID, tenantID string) (*Membership, error) {
@@ -48,9 +40,6 @@ func (s *databaseSource) GetMembership(ctx context.Context, userID, tenantID str
 		return nil, ErrSourceUnavailable
 	}
 	query := s.db.WithContext(ctx).Where("user_id = ? AND tenant_id = ? AND status = ?", userID, tenantID, string(entity.StatusValid))
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var relation entity.UserTenant
 	if err := query.First(&relation).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -58,13 +47,74 @@ func (s *databaseSource) GetMembership(ctx context.Context, userID, tenantID str
 		}
 		return nil, err
 	}
+	role, valid, err := s.resolveMembershipRole(ctx, relation.TenantID, relation.Role)
+	if err != nil {
+		return nil, err
+	}
+	if !valid {
+		return nil, nil
+	}
 	return &Membership{
 		ID:       relation.ID,
 		UserID:   relation.UserID,
 		TenantID: relation.TenantID,
-		Role:     TenantRole(relation.Role),
+		Role:     role,
 		Active:   relation.Status != nil && *relation.Status == string(entity.StatusValid),
 	}, nil
+}
+
+func (s *databaseSource) resolveMembershipRole(ctx context.Context, tenantID, roleValue string) (TenantRole, bool, error) {
+	role := TenantRole(strings.TrimSpace(roleValue))
+	switch role {
+	case RoleOwner, RoleAdmin, RoleNormal:
+		return role, true, nil
+	}
+	valid, err := isTenantRoleID(ctx, s.db, tenantID, string(role))
+	if err != nil {
+		return "", false, err
+	}
+	if !valid {
+		return "", false, nil
+	}
+	// Feature roles grant capabilities, while tenant membership still denotes
+	// ordinary membership to the shared resource policy.
+	return RoleNormal, true, nil
+}
+
+func (s *databaseSource) activeTenantIDsForUser(ctx context.Context, userID string) ([]string, error) {
+	if s == nil || s.db == nil {
+		return nil, ErrSourceUnavailable
+	}
+	var memberships []entity.UserTenant
+	if err := s.db.WithContext(ctx).
+		Select("tenant_id", "role").
+		Where("user_id = ? AND status = ?", userID, string(entity.StatusValid)).
+		Find(&memberships).Error; err != nil {
+		return nil, err
+	}
+
+	type roleResult struct {
+		role  TenantRole
+		valid bool
+		err   error
+	}
+	resolved := make(map[string]roleResult)
+	tenantIDs := make([]string, 0, len(memberships))
+	for _, membership := range memberships {
+		key := membership.TenantID + "\x00" + membership.Role
+		result, ok := resolved[key]
+		if !ok {
+			result.role, result.valid, result.err = s.resolveMembershipRole(ctx, membership.TenantID, membership.Role)
+			resolved[key] = result
+		}
+		if result.err != nil {
+			return nil, result.err
+		}
+		if result.valid {
+			tenantIDs = append(tenantIDs, membership.TenantID)
+		}
+	}
+	return uniqueStringValues(tenantIDs), nil
 }
 
 func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) ([]Resource, error) {
@@ -73,6 +123,7 @@ func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) (
 	}
 	refs = uniqueRefs(refs)
 	datasetIDs := make([]string, 0, len(refs))
+	documentIDs := make([]string, 0, len(refs))
 	canvasIDs := make([]string, 0, len(refs))
 	agentSessionIDs := make([]string, 0, len(refs))
 	memoryIDs := make([]string, 0, len(refs))
@@ -92,6 +143,8 @@ func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) (
 		switch ref.Kind {
 		case ResourceKindDataset:
 			datasetIDs = append(datasetIDs, ref.ID)
+		case ResourceKindDocument:
+			documentIDs = append(documentIDs, ref.ID)
 		case ResourceKindCanvas:
 			canvasIDs = append(canvasIDs, ref.ID)
 		case ResourceKindAgentSession:
@@ -140,6 +193,14 @@ func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) (
 	for _, session := range chatSessionsByID {
 		chatIDs = append(chatIDs, session.DialogID)
 	}
+	documentsByID, err := s.loadDocuments(ctx, documentIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, document := range documentsByID {
+		datasetIDs = append(datasetIDs, document.KbID)
+	}
+	datasetIDs = uniqueStringValues(datasetIDs)
 	var datasetsByID map[string]*entity.Knowledgebase
 	var ownerIDsByTenant map[string]string
 	if len(datasetIDs) > 0 {
@@ -173,6 +234,20 @@ func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) (
 	linkedDatasetsByID, linkedOwnerIDsByTenant, err := s.loadDatasets(ctx, linkedDatasetIDs)
 	if err != nil {
 		return nil, err
+	}
+	fileTenantIDs := make([]string, 0, len(filesByID))
+	for _, file := range filesByID {
+		fileTenantIDs = append(fileTenantIDs, file.TenantID)
+	}
+	fileOwnerIDsByTenant, err := s.loadTenantOwnerIDs(ctx, fileTenantIDs)
+	if err != nil {
+		return nil, err
+	}
+	if linkedOwnerIDsByTenant == nil {
+		linkedOwnerIDsByTenant = make(map[string]string, len(fileOwnerIDsByTenant))
+	}
+	for tenantID, ownerUserID := range fileOwnerIDsByTenant {
+		linkedOwnerIDsByTenant[tenantID] = ownerUserID
 	}
 	searchAppsByID, err := s.loadSearchApps(ctx, searchAppIDs)
 	if err != nil {
@@ -247,21 +322,18 @@ func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) (
 	if err != nil {
 		return nil, err
 	}
-	modelTenantIDs := make([]string, 0, len(modelProvidersByID))
-	for _, provider := range modelProvidersByID {
-		modelTenantIDs = append(modelTenantIDs, provider.TenantID)
-	}
-	modelOwnerIDsByTenant, err := s.loadTenantOwnerIDs(ctx, modelTenantIDs)
-	if err != nil {
-		return nil, err
-	}
-
 	resources := make([]Resource, 0, len(refs))
 	for _, ref := range refs {
 		switch ref.Kind {
 		case ResourceKindDataset:
 			if dataset, ok := datasetsByID[ref.ID]; ok {
 				resources = append(resources, datasetResource(dataset, ownerIDsByTenant))
+			}
+		case ResourceKindDocument:
+			if document, documentExists := documentsByID[ref.ID]; documentExists {
+				if dataset, datasetExists := datasetsByID[document.KbID]; datasetExists {
+					resources = append(resources, documentResource(document, dataset, ownerIDsByTenant))
+				}
 			}
 		case ResourceKindCanvas:
 			if canvas, ok := canvasesByID[ref.ID]; ok {
@@ -326,11 +398,10 @@ func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) (
 			resources = append(resources, syncTaskResource(task, connector, linked))
 		case ResourceKindModelProvider:
 			if provider, ok := modelProvidersByID[ref.ID]; ok {
-				ownerUserID := modelOwnerIDsByTenant[provider.TenantID]
-				if ownerUserID == "" {
-					return nil, fmt.Errorf("%w: tenant %q has no active owner", ErrInvalidPermission, provider.TenantID)
+				if strings.TrimSpace(provider.UserID) == "" {
+					return nil, fmt.Errorf("%w: model provider %q has no owner user_id", ErrInvalidPermission, provider.ID)
 				}
-				resources = append(resources, modelProviderResource(provider, ownerUserID))
+				resources = append(resources, modelProviderResource(provider))
 			}
 		case ResourceKindModelInstance:
 			instance, ok := modelInstancesByID[ref.ID]
@@ -341,11 +412,10 @@ func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) (
 			if !ok {
 				continue
 			}
-			ownerUserID := modelOwnerIDsByTenant[provider.TenantID]
-			if ownerUserID == "" {
-				return nil, fmt.Errorf("%w: tenant %q has no active owner", ErrInvalidPermission, provider.TenantID)
+			if strings.TrimSpace(provider.UserID) == "" {
+				return nil, fmt.Errorf("%w: model provider %q has no owner user_id", ErrInvalidPermission, provider.ID)
 			}
-			resources = append(resources, modelInstanceResource(instance, provider, ownerUserID))
+			resources = append(resources, modelInstanceResource(instance, provider))
 		case ResourceKindModel:
 			model, ok := tenantModelsByID[ref.ID]
 			if !ok {
@@ -359,11 +429,10 @@ func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) (
 			if !ok {
 				continue
 			}
-			ownerUserID := modelOwnerIDsByTenant[provider.TenantID]
-			if ownerUserID == "" {
-				return nil, fmt.Errorf("%w: tenant %q has no active owner", ErrInvalidPermission, provider.TenantID)
+			if strings.TrimSpace(provider.UserID) == "" {
+				return nil, fmt.Errorf("%w: model provider %q has no owner user_id", ErrInvalidPermission, provider.ID)
 			}
-			resources = append(resources, tenantModelResource(model, provider, ownerUserID))
+			resources = append(resources, tenantModelResource(model, provider))
 		case ResourceKindMCPServer:
 			tenantID, ok := mcpServerTenantsByID[ref.ID]
 			if !ok {
@@ -393,10 +462,11 @@ func (s *databaseSource) GetResources(ctx context.Context, refs []ResourceRef) (
 	return resources, nil
 }
 
-func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, kind ResourceKind, parent ResourceRef) ([]ResourceRef, error) {
+func (s *databaseSource) ListResourceRefs(ctx context.Context, kind ResourceKind, parent ResourceRef) ([]ResourceRef, error) {
 	if s == nil || s.db == nil {
 		return nil, ErrSourceUnavailable
 	}
+	userID := UserIDFromContext(ctx)
 	var ids []string
 	switch kind {
 	case ResourceKindDataset:
@@ -406,7 +476,7 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 		var tenantIDs []string
 		if err := s.db.WithContext(ctx).Model(&entity.UserTenant{}).
 			Distinct("tenant_id").
-			Where("user_id = ? AND status = ?", subject.UserID, string(entity.StatusValid)).
+			Where("user_id = ? AND status = ?", userID, string(entity.StatusValid)).
 			Pluck("tenant_id", &tenantIDs).Error; err != nil {
 			return nil, err
 		}
@@ -419,22 +489,26 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 		if err != nil {
 			return nil, err
 		}
+	case ResourceKindDocument:
+		if parent.Kind != ResourceKindDataset || strings.TrimSpace(parent.ID) == "" {
+			return nil, fmt.Errorf("%w: documents require a dataset parent scope", ErrInvalidPermission)
+		}
+		if err := s.db.WithContext(ctx).Model(&entity.Document{}).
+			Where("kb_id = ?", parent.ID).
+			Pluck("id", &ids).Error; err != nil {
+			return nil, err
+		}
 	case ResourceKindCanvas:
 		if parent.ID != "" || parent.Kind != "" {
 			return nil, fmt.Errorf("%w: canvases cannot have a parent scope", ErrInvalidPermission)
 		}
-		var tenantIDs []string
-		if err := s.db.WithContext(ctx).Model(&entity.UserTenant{}).
-			Distinct("tenant_id").
-			Where("user_id = ? AND status = ? AND role IN ?", subject.UserID, string(entity.StatusValid), []string{
-				string(RoleOwner), string(RoleAdmin), string(RoleNormal),
-			}).
-			Pluck("tenant_id", &tenantIDs).Error; err != nil {
+		tenantIDs, err := s.activeTenantIDsForUser(ctx, userID)
+		if err != nil {
 			return nil, err
 		}
-		ownerIDs := append(append(make([]string, 0, len(tenantIDs)+1), tenantIDs...), subject.UserID)
+		ownerIDs := append(append(make([]string, 0, len(tenantIDs)+1), tenantIDs...), userID)
 		if err := s.db.WithContext(ctx).Model(&entity.UserCanvas{}).
-			Where("user_id IN ?", ownerIDs).
+			Where("user_id IN ? OR tenant_id IN ?", ownerIDs, tenantIDs).
 			Pluck("id", &ids).Error; err != nil {
 			return nil, err
 		}
@@ -454,11 +528,11 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 		var tenantIDs []string
 		if err := s.db.WithContext(ctx).Model(&entity.UserTenant{}).
 			Distinct("tenant_id").
-			Where("user_id = ? AND status = ?", subject.UserID, string(entity.StatusValid)).
+			Where("user_id = ? AND status = ?", userID, string(entity.StatusValid)).
 			Pluck("tenant_id", &tenantIDs).Error; err != nil {
 			return nil, err
 		}
-		ownerIDs := append(tenantIDs, subject.UserID)
+		ownerIDs := append(tenantIDs, userID)
 		if err := s.db.WithContext(ctx).Model(&entity.Memory{}).
 			Where("tenant_id IN ?", ownerIDs).
 			Pluck("id", &ids).Error; err != nil {
@@ -469,7 +543,7 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 			return nil, fmt.Errorf("%w: files and folders require a folder parent scope", ErrInvalidPermission)
 		}
 		parentQuery := s.db.WithContext(ctx).Model(&entity.File{}).
-			Where("id = ? AND tenant_id = ? AND type = ?", parent.ID, subject.UserID, "folder")
+			Where("id = ? AND type = ?", parent.ID, "folder")
 		var parentFile entity.File
 		if err := parentQuery.First(&parentFile).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -493,7 +567,7 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 			return nil, fmt.Errorf("%w: search apps cannot have a parent scope", ErrInvalidPermission)
 		}
 		if err := s.db.WithContext(ctx).Model(&entity.Search{}).
-			Where("status = ? AND created_by = ?", string(entity.StatusValid), subject.UserID).
+			Where("status = ? AND created_by = ?", string(entity.StatusValid), userID).
 			Pluck("id", &ids).Error; err != nil {
 			return nil, err
 		}
@@ -502,7 +576,7 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 			return nil, fmt.Errorf("%w: chats cannot have a parent scope", ErrInvalidPermission)
 		}
 		if err := s.db.WithContext(ctx).Model(&entity.Chat{}).
-			Where("tenant_id = ? AND status = ?", subject.UserID, string(entity.StatusValid)).
+			Where("tenant_id = ? AND status = ?", userID, string(entity.StatusValid)).
 			Pluck("id", &ids).Error; err != nil {
 			return nil, err
 		}
@@ -528,7 +602,7 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 		if parent.ID != "" || parent.Kind != "" {
 			return nil, fmt.Errorf("%w: chat channels cannot have a parent scope", ErrInvalidPermission)
 		}
-		tenantIDs, err := s.tenantIDsForSubject(ctx, subject)
+		tenantIDs, err := s.tenantIDsForCurrentUser(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -547,11 +621,11 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 		var tenantIDs []string
 		if err := s.db.WithContext(ctx).Model(&entity.UserTenant{}).
 			Distinct("tenant_id").
-			Where("user_id = ? AND status = ?", subject.UserID, string(entity.StatusValid)).
+			Where("user_id = ? AND status = ?", userID, string(entity.StatusValid)).
 			Pluck("tenant_id", &tenantIDs).Error; err != nil {
 			return nil, err
 		}
-		tenantIDs = uniqueStringValues(append(tenantIDs, subject.UserID))
+		tenantIDs = uniqueStringValues(append(tenantIDs, userID))
 		if err := s.db.WithContext(ctx).Model(&entity.Connector{}).
 			Where("tenant_id IN ?", tenantIDs).
 			Pluck("id", &ids).Error; err != nil {
@@ -570,7 +644,7 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 		if parent.ID != "" || parent.Kind != "" {
 			return nil, fmt.Errorf("%w: model providers cannot have a parent scope", ErrInvalidPermission)
 		}
-		tenantIDs, err := s.tenantIDsForSubject(ctx, subject)
+		tenantIDs, err := s.tenantIDsForCurrentUser(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -590,7 +664,7 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 		if parent.ID != "" {
 			query = query.Where("tenant_model_instance.provider_id = ?", parent.ID)
 		} else {
-			tenantIDs, err := s.tenantIDsForSubject(ctx, subject)
+			tenantIDs, err := s.tenantIDsForCurrentUser(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -623,7 +697,7 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 		case ResourceKindModelInstance:
 			query = query.Where("tenant_model.instance_id = ?", parent.ID)
 		default:
-			tenantIDs, err := s.tenantIDsForSubject(ctx, subject)
+			tenantIDs, err := s.tenantIDsForCurrentUser(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -640,7 +714,7 @@ func (s *databaseSource) ListResourceRefs(ctx context.Context, subject Subject, 
 		if parent.ID != "" || parent.Kind != "" {
 			return nil, fmt.Errorf("%w: %s resources cannot have a parent scope", ErrInvalidPermission, kind)
 		}
-		tenantIDs, err := s.tenantIDsForSubject(ctx, subject)
+		tenantIDs, err := s.tenantIDsForCurrentUser(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -675,9 +749,6 @@ func (s *databaseSource) loadConnectors(ctx context.Context, ids []string) (map[
 		return connectorsByID, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.Connector{}).Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var connectors []*entity.Connector
 	if err := query.Find(&connectors).Error; err != nil {
 		return nil, err
@@ -694,9 +765,6 @@ func (s *databaseSource) loadSyncTasks(ctx context.Context, ids []string) (map[s
 		return tasksByID, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.SyncLogs{}).Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var tasks []*entity.SyncLogs
 	if err := query.Find(&tasks).Error; err != nil {
 		return nil, err
@@ -725,9 +793,6 @@ func (s *databaseSource) loadSyncTaskMappings(ctx context.Context, tasks map[str
 	query := s.db.WithContext(ctx).Model(&entity.Connector2Kb{}).
 		Joins("JOIN knowledgebase ON knowledgebase.id = connector2kb.kb_id").
 		Where("connector2kb.connector_id IN ?", connectorIDs)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var links []entity.Connector2Kb
 	if err := query.Find(&links).Error; err != nil {
 		return nil, err
@@ -744,9 +809,6 @@ func (s *databaseSource) loadFiles(ctx context.Context, ids []string) (map[strin
 		return filesByID, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.File{}).Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var files []*entity.File
 	if err := query.Find(&files).Error; err != nil {
 		return nil, err
@@ -764,9 +826,6 @@ func (s *databaseSource) loadChats(ctx context.Context, ids []string) (map[strin
 	}
 	query := s.db.WithContext(ctx).Model(&entity.Chat{}).
 		Where("id IN ? AND status = ?", ids, string(entity.StatusValid))
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var chats []*entity.Chat
 	if err := query.Find(&chats).Error; err != nil {
 		return nil, err
@@ -784,9 +843,6 @@ func (s *databaseSource) loadSearchApps(ctx context.Context, ids []string) (map[
 	}
 	query := s.db.WithContext(ctx).Model(&entity.Search{}).
 		Where("id IN ? AND status = ?", ids, string(entity.StatusValid))
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var searchApps []*entity.Search
 	if err := query.Find(&searchApps).Error; err != nil {
 		return nil, err
@@ -803,9 +859,6 @@ func (s *databaseSource) loadChatSessions(ctx context.Context, ids []string) (ma
 		return sessionsByID, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.ChatSession{}).Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var sessions []*entity.ChatSession
 	if err := query.Find(&sessions).Error; err != nil {
 		return nil, err
@@ -829,9 +882,6 @@ func (s *databaseSource) loadFileDatasetIDs(ctx context.Context, fileIDs []strin
 		Select("f2d.file_id AS file_id, document.kb_id AS dataset_id").
 		Joins("JOIN document ON document.id = f2d.document_id").
 		Where("f2d.file_id IN ?", fileIDs)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	if err := query.Find(&links).Error; err != nil {
 		return nil, err
 	}
@@ -854,10 +904,8 @@ func (s *databaseSource) loadCanvases(ctx context.Context, ids []string) (map[st
 	if len(ids) == 0 {
 		return canvasesByID, nil
 	}
-	query := s.db.WithContext(ctx).Model(&entity.UserCanvas{}).Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
+	query := s.db.WithContext(ctx).Model(&entity.UserCanvas{}).
+		Select("id", "user_id", "tenant_id", "permission").Where("id IN ?", ids)
 	var canvases []*entity.UserCanvas
 	if err := query.Find(&canvases).Error; err != nil {
 		return nil, err
@@ -874,9 +922,6 @@ func (s *databaseSource) loadAgentSessions(ctx context.Context, ids []string) (m
 		return sessionsByID, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.API4Conversation{}).Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var sessions []*entity.API4Conversation
 	if err := query.Find(&sessions).Error; err != nil {
 		return nil, err
@@ -893,9 +938,6 @@ func (s *databaseSource) loadMemories(ctx context.Context, ids []string) (map[st
 		return memoriesByID, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.Memory{}).Where("id IN ?", ids)
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var memories []*entity.Memory
 	if err := query.Find(&memories).Error; err != nil {
 		return nil, err
@@ -906,15 +948,29 @@ func (s *databaseSource) loadMemories(ctx context.Context, ids []string) (map[st
 	return memoriesByID, nil
 }
 
+func (s *databaseSource) loadDocuments(ctx context.Context, ids []string) (map[string]*entity.Document, error) {
+	documentsByID := make(map[string]*entity.Document)
+	if len(ids) == 0 {
+		return documentsByID, nil
+	}
+	query := s.db.WithContext(ctx).Model(&entity.Document{}).
+		Where("id IN ?", ids)
+	var documents []*entity.Document
+	if err := query.Find(&documents).Error; err != nil {
+		return nil, err
+	}
+	for _, document := range documents {
+		documentsByID[document.ID] = document
+	}
+	return documentsByID, nil
+}
+
 func (s *databaseSource) loadDatasets(ctx context.Context, ids []string) (map[string]*entity.Knowledgebase, map[string]string, error) {
 	datasetsByID := make(map[string]*entity.Knowledgebase)
 	if len(ids) == 0 {
 		return datasetsByID, nil, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.Knowledgebase{}).Where("id IN ? AND status = ?", ids, string(entity.StatusValid))
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var datasets []*entity.Knowledgebase
 	if err := query.Find(&datasets).Error; err != nil {
 		return nil, nil, err
@@ -943,8 +999,12 @@ func (s *databaseSource) loadDatasets(ctx context.Context, ids []string) (map[st
 	return datasetsByID, ownerIDsByTenant, nil
 }
 
-func datasetResource(dataset *entity.Knowledgebase, ownerIDsByTenant map[string]string) Resource {
-	ownerUserID := ownerIDsByTenant[dataset.TenantID]
+func datasetResource(dataset *entity.Knowledgebase, _ map[string]string) Resource {
+	ownerUserID := strings.TrimSpace(dataset.UserID)
+	if ownerUserID == "" {
+		ownerUserID = strings.TrimSpace(dataset.CreatedBy)
+	}
+	operations := []Operation{OperationRead, OperationCreate, OperationUpdate, OperationDelete, OperationDeleteContent, OperationShare, OperationRun, OperationUse}
 	visibility := VisibilityPrivate
 	switch dataset.Permission {
 	case string(entity.TenantPermissionMe):
@@ -958,21 +1018,42 @@ func datasetResource(dataset *entity.Knowledgebase, ownerIDsByTenant map[string]
 		CreatedBy:         dataset.CreatedBy,
 		OwnerUserID:       ownerUserID,
 		Visibility:        visibility,
-		TenantRequirement: TenantNormalMember,
-		OwnerOperations:   []Operation{OperationRead, OperationCreate, OperationUpdate, OperationDelete, OperationDeleteContent, OperationShare, OperationRun, OperationUse},
-		TenantOperations:  []Operation{OperationRead, OperationUpdate, OperationDeleteContent, OperationRun, OperationUse},
+		TenantRequirement: TenantMember,
+		OwnerOperations:   operations,
+		TenantOperations:  operations,
 		Active:            dataset.Status != nil && *dataset.Status == string(entity.StatusValid),
 	}
 }
 
+func documentResource(document *entity.Document, dataset *entity.Knowledgebase, ownerIDsByTenant map[string]string) Resource {
+	datasetAccess := datasetResource(dataset, ownerIDsByTenant)
+	ownerUserID := strings.TrimSpace(document.UserID)
+	if ownerUserID == "" {
+		ownerUserID = strings.TrimSpace(document.CreatedBy)
+	}
+	return Resource{
+		Ref:               ResourceRef{Kind: ResourceKindDocument, ID: document.ID},
+		TenantID:          datasetAccess.TenantID,
+		CreatedBy:         document.CreatedBy,
+		OwnerUserID:       ownerUserID,
+		Visibility:        datasetAccess.Visibility,
+		TenantRequirement: datasetAccess.TenantRequirement,
+		OwnerOperations:   datasetAccess.OwnerOperations,
+		TenantOperations:  datasetAccess.TenantOperations,
+		CreatorOperations: datasetAccess.CreatorOperations,
+		Active:            datasetAccess.Active,
+	}
+}
+
 func canvasResource(canvas *entity.UserCanvas) Resource {
+	tenantID := canvas.EffectiveTenantID()
 	visibility := VisibilityPrivate
 	if canvas.Permission == string(entity.TenantPermissionTeam) {
 		visibility = VisibilityTenant
 	}
 	return Resource{
 		Ref:               ResourceRef{Kind: ResourceKindCanvas, ID: canvas.ID},
-		TenantID:          canvas.UserID,
+		TenantID:          tenantID,
 		CreatedBy:         canvas.UserID,
 		OwnerUserID:       canvas.UserID,
 		Visibility:        visibility,
@@ -984,9 +1065,11 @@ func canvasResource(canvas *entity.UserCanvas) Resource {
 }
 
 func agentSessionResource(session *entity.API4Conversation, canvas *entity.UserCanvas) Resource {
+	tenantID := canvas.EffectiveTenantID()
 	return Resource{
+		aclID:           session.DialogID,
 		Ref:             ResourceRef{Kind: ResourceKindAgentSession, ID: session.ID},
-		TenantID:        canvas.UserID,
+		TenantID:        tenantID,
 		CreatedBy:       session.UserID,
 		OwnerUserID:     session.UserID,
 		Visibility:      VisibilityPrivate,
@@ -1000,10 +1083,14 @@ func memoryResource(memory *entity.Memory) Resource {
 	if memory.Permissions == string(entity.TenantPermissionTeam) {
 		visibility = VisibilityTenant
 	}
+	ownerUserID := memory.UserID
+	if ownerUserID == "" {
+		ownerUserID = memory.TenantID
+	}
 	return Resource{
 		Ref:               ResourceRef{Kind: ResourceKindMemory, ID: memory.ID},
 		TenantID:          memory.TenantID,
-		OwnerUserID:       memory.TenantID,
+		OwnerUserID:       ownerUserID,
 		Visibility:        visibility,
 		TenantRequirement: TenantMember,
 		OwnerOperations:   []Operation{OperationRead, OperationCreate, OperationUpdate, OperationDelete, OperationShare, OperationRun, OperationUse},
@@ -1013,10 +1100,14 @@ func memoryResource(memory *entity.Memory) Resource {
 }
 
 func chatResource(chat *entity.Chat) Resource {
+	ownerUserID := strings.TrimSpace(chat.UserID)
+	if ownerUserID == "" {
+		ownerUserID = chat.TenantID
+	}
 	return Resource{
 		Ref:             ResourceRef{Kind: ResourceKindChat, ID: chat.ID},
 		TenantID:        chat.TenantID,
-		OwnerUserID:     chat.TenantID,
+		OwnerUserID:     ownerUserID,
 		Visibility:      VisibilityPrivate,
 		OwnerOperations: []Operation{OperationRead, OperationCreate, OperationUpdate, OperationDelete, OperationRun, OperationUse},
 		Active:          chat.Status != nil && *chat.Status == string(entity.StatusValid),
@@ -1024,11 +1115,15 @@ func chatResource(chat *entity.Chat) Resource {
 }
 
 func searchAppResource(searchApp *entity.Search) Resource {
+	ownerUserID := strings.TrimSpace(searchApp.UserID)
+	if ownerUserID == "" {
+		ownerUserID = strings.TrimSpace(searchApp.CreatedBy)
+	}
 	return Resource{
 		Ref:             ResourceRef{Kind: ResourceKindSearchApp, ID: searchApp.ID},
 		TenantID:        searchApp.TenantID,
 		CreatedBy:       searchApp.CreatedBy,
-		OwnerUserID:     searchApp.CreatedBy,
+		OwnerUserID:     ownerUserID,
 		Visibility:      VisibilityPrivate,
 		OwnerOperations: []Operation{OperationRead, OperationUpdate, OperationDelete, OperationRun, OperationUse},
 		Active:          searchApp.Status != nil && *searchApp.Status == string(entity.StatusValid),
@@ -1041,6 +1136,7 @@ func chatSessionResource(session *entity.ChatSession, chat *entity.Chat) Resourc
 		createdBy = *session.UserID
 	}
 	return Resource{
+		aclID:             session.DialogID,
 		Ref:               ResourceRef{Kind: ResourceKindChatSession, ID: session.ID},
 		TenantID:          chat.TenantID,
 		CreatedBy:         createdBy,
@@ -1057,6 +1153,7 @@ func chatSessionResource(session *entity.ChatSession, chat *entity.Chat) Resourc
 func chatChannelResource(channel *entity.ChatChannel) Resource {
 	operations := []Operation{OperationRead, OperationUpdate, OperationDelete, OperationUse}
 	return Resource{
+		integrationItem:   channel.Channel,
 		Ref:               ResourceRef{Kind: ResourceKindChatChannel, ID: channel.ID},
 		TenantID:          channel.TenantID,
 		OwnerUserID:       channel.TenantID,
@@ -1069,11 +1166,17 @@ func chatChannelResource(channel *entity.ChatChannel) Resource {
 }
 
 func connectorResource(connector *entity.Connector) Resource {
+	ownerUserID := connector.UserID
+	if ownerUserID == "" {
+		// In the community edition the legacy tenant ID is also the owner ID.
+		ownerUserID = connector.TenantID
+	}
 	ownerOperations := []Operation{OperationRead, OperationUpdate, OperationDelete, OperationRun, OperationUse}
 	return Resource{
+		integrationItem:   connector.Source,
 		Ref:               ResourceRef{Kind: ResourceKindConnector, ID: connector.ID},
 		TenantID:          connector.TenantID,
-		OwnerUserID:       connector.TenantID,
+		OwnerUserID:       ownerUserID,
 		Visibility:        VisibilityTenant,
 		TenantRequirement: TenantMember,
 		OwnerOperations:   ownerOperations,
@@ -1088,6 +1191,7 @@ func syncTaskResource(task *entity.SyncLogs, connector *entity.Connector, linked
 		operations = append(operations, OperationRun)
 	}
 	return Resource{
+		integrationItem:   connector.Source,
 		Ref:               ResourceRef{Kind: ResourceKindSyncTask, ID: task.ID},
 		TenantID:          connector.TenantID,
 		OwnerUserID:       connector.TenantID,
@@ -1119,11 +1223,33 @@ func fileResource(kind ResourceKind, file *entity.File, datasetIDs []string, dat
 	if len(sharedWithUserIDs) > 0 || len(sharedWithTenantIDs) > 0 {
 		visibility = VisibilityShared
 	}
+	ownerUserID := strings.TrimSpace(file.CreatedBy)
+	if ownerUserID == "" {
+		ownerUserID = strings.TrimSpace(ownerIDsByTenant[file.TenantID])
+	}
+	if ownerUserID == "" {
+		ownerUserID = strings.TrimSpace(file.TenantID)
+	}
+	if file.ParentID == file.ID {
+		return Resource{
+			rootFolder:        kind == ResourceKindFolder && (file.ParentID == "" || file.ParentID == file.ID),
+			Ref:               ResourceRef{Kind: kind, ID: file.ID},
+			TenantID:          file.TenantID,
+			CreatedBy:         file.CreatedBy,
+			OwnerUserID:       ownerUserID,
+			Visibility:        VisibilityTenant,
+			TenantRequirement: TenantMember,
+			OwnerOperations:   []Operation{OperationRead, OperationCreate, OperationUpdate, OperationDelete, OperationShare, OperationRun, OperationUse},
+			TenantOperations:  []Operation{OperationRead, OperationCreate},
+			Active:            true,
+		}
+	}
 	return Resource{
+		rootFolder:          kind == ResourceKindFolder && (file.ParentID == "" || file.ParentID == file.ID),
 		Ref:                 ResourceRef{Kind: kind, ID: file.ID},
 		TenantID:            file.TenantID,
 		CreatedBy:           file.CreatedBy,
-		OwnerUserID:         file.TenantID,
+		OwnerUserID:         ownerUserID,
 		Visibility:          visibility,
 		OwnerOperations:     []Operation{OperationRead, OperationCreate, OperationUpdate, OperationDelete, OperationShare, OperationRun, OperationUse},
 		SharedWithUserIDs:   sharedWithUserIDs,

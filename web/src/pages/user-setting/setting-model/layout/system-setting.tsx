@@ -35,7 +35,6 @@ interface ModelFieldItemProps {
   label: string;
   value: string;
   tooltip?: string;
-  isRequired?: boolean;
   onChange: (id: string, value: string) => void;
 }
 
@@ -44,7 +43,6 @@ function ModelFieldItem({
   value,
   tooltip,
   id,
-  isRequired,
   onChange,
 }: ModelFieldItemProps) {
   const { t } = useTranslate('setting');
@@ -52,7 +50,6 @@ function ModelFieldItem({
   return (
     <div className="flex gap-3 items-center">
       <label className="block text-sm font-normal text-text-secondary w-1/4 max-w-[150px]">
-        {isRequired && <span className="text-state-error">*</span>}
         {label}
         {tooltip && (
           <Tooltip>
@@ -73,7 +70,7 @@ function ModelFieldItem({
           onChange={(val) => onChange(id, val)}
           placeholder={t('selectModelPlaceholder')}
           showSearch
-          allowClear={id !== 'llm_id'}
+          allowClear
         />
       </div>
     </div>
@@ -104,7 +101,6 @@ function SystemSetting() {
       {
         id: 'llm_id',
         label: t('chatModel'),
-        isRequired: true,
         value: defaultModelDictionary.llm_id ?? '',
         tooltip: t('chatModelTip'),
       },
@@ -115,10 +111,22 @@ function SystemSetting() {
         tooltip: t('embeddingModelTip'),
       },
       {
+        id: 'scoring_id',
+        label: t('scoringModel'),
+        value: defaultModelDictionary.scoring_id ?? '',
+        tooltip: t('scoringModelTip'),
+      },
+      {
         id: 'img2txt_id',
         label: t('img2txtModel'),
         value: defaultModelDictionary.img2txt_id ?? '',
         tooltip: t('img2txtModelTip'),
+      },
+      {
+        id: 'ocr_id',
+        label: t('ocrModel'),
+        value: defaultModelDictionary.ocr_id ?? '',
+        tooltip: t('ocrModelTip'),
       },
       {
         id: 'asr_id',
@@ -137,6 +145,15 @@ function SystemSetting() {
         label: t('ttsModel'),
         value: defaultModelDictionary.tts_id ?? '',
         tooltip: t('ttsModelTip'),
+      },
+      {
+        // The decision model judges whether a retrieved passage is worth
+        // putting in front of the chat model. It sits next to the chat model
+        // because it is chosen the same way and independently of it.
+        id: 'decision_id',
+        label: t('decisionModel'),
+        value: defaultModelDictionary.decision_id ?? '',
+        tooltip: t('decisionModelTip'),
       },
     ];
   }, [defaultModelDictionary, t]);

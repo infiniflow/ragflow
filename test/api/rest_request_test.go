@@ -139,6 +139,30 @@ func rawRESTRequest(t *testing.T, c *ServerTestConfig, method, path string, body
 	return readRESTResponse(t, c, method, requestURL, summary, started, resp, err)
 }
 
+// restUpload sends one multipart/form-data file plus optional text fields.
+func restUpload(t *testing.T, c *ServerTestConfig, method, path, fileField, filename string, content []byte, fields map[string]string) restResult {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for name, value := range fields {
+		if err := writer.WriteField(name, value); err != nil {
+			t.Fatalf("write multipart field %q: %v", name, err)
+		}
+	}
+	part, err := writer.CreateFormFile(fileField, filename)
+	if err != nil {
+		t.Fatalf("create multipart file field: %v", err)
+	}
+	if _, err := part.Write(content); err != nil {
+		t.Fatalf("write multipart file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+	summary := fmt.Sprintf("multipart file=%q bytes=%d", filename, len(content))
+	return rawRESTRequest(t, c, method, path, body.Bytes(), writer.FormDataContentType(), summary)
+}
+
 type documentUpload struct {
 	Name    string
 	Content []byte
@@ -202,6 +226,91 @@ func restOK(t *testing.T, r restResult) map[string]any {
 	return r.JSON
 }
 
+// waitForRESTChunk polls a document's chunk list until a chunk whose stored
+// body equals content appears, then returns it. Add/edit are asynchronous, so
+// the POST/PATCH acknowledgment cannot be used to obtain the created chunk.
+func waitForRESTChunk(t *testing.T, path, content string) map[string]any {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		result := restCallContext(t, ctx, TestConfig, http.MethodGet, path, nil, nil)
+		if retryableChunkStatus(result.Status) {
+			// Transient 5xx (e.g. ES no_shard_available during a background
+			// refresh): retry on the next poll instead of failing the test.
+			select {
+			case <-ctx.Done():
+				t.Fatalf("chunk visibility timeout for content %q (last status %d)", content, result.Status)
+			case <-ticker.C:
+			}
+			continue
+		}
+		if result.Status != http.StatusOK {
+			t.Fatalf("HTTP status=%d want=200 (GET %s)", result.Status, path)
+		}
+		listed := object(t, restOK(t, result)["data"])
+		if chunks, ok := listed["chunks"].([]any); ok {
+			for _, raw := range chunks {
+				chunk, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if body, _ := chunk["content"].(string); body == content {
+					if _, ok := chunk["id"]; !ok {
+						chunk["id"] = chunk["chunk_id"]
+					}
+					return chunk
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("chunk visibility timeout for content %q", content)
+		case <-ticker.C:
+		}
+	}
+}
+
+// waitForEventually polls a condition until it holds or the deadline passes.
+// Async writes can make a chunk row visible before its secondary indexes and
+// statistics settle, so E2E assertions on those need to wait on a condition
+// rather than on a fixed sleep. Kept here (integration tier, shared) so new
+// waits do not each repeat the timeout/ticker/t.Fatalf boilerplate.
+func waitForEventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if cond() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s", what)
+		case <-ticker.C:
+		}
+	}
+}
+
+// waitForRESTDatasetChunkCount waits until the dataset's chunk_count reflects
+// inserts that may still be completing in the background. Chunk list visibility
+// can precede the stats update on faster engines, so a test that asserts the
+// count must wait for it instead of reading once.
+func waitForRESTDatasetChunkCount(t *testing.T, id string, want float64) apiObject {
+	t.Helper()
+	var ds apiObject
+	waitForEventually(t, fmt.Sprintf("dataset %s chunk_count >= %.0f", id, want), func() bool {
+		ds = getRESTDataset(t, id)
+		count, ok := ds["chunk_count"].(float64)
+		return ok && count >= want
+	})
+	return ds
+}
+
 func cleanupResource(t *testing.T, c *ServerTestConfig, family, id string) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -227,6 +336,8 @@ func cleanupResource(t *testing.T, c *ServerTestConfig, family, id string) {
 			restCode(t, restCall(t, c, http.MethodGet, "/agents/"+id, nil, nil), 200, 103)
 		case "chats":
 			restCode(t, restCall(t, c, http.MethodGet, "/chats/"+id, nil, nil), 200, 404)
+		case "searches":
+			restCode(t, restCall(t, c, http.MethodGet, "/searches/"+id, nil, nil), 200, 404)
 		case "datasets":
 			result := restCall(t, c, http.MethodGet, "/datasets", nil, apiObject{"id": id})
 			if result.Status == http.StatusOK && result.JSON["code"] == float64(404) {
@@ -284,6 +395,34 @@ func TestRESTHelperMultipartAndBinary(t *testing.T) {
 			_, _ = w.Write(files[0].Content)
 			return
 		}
+		if r.URL.Path == "/api/v1/upload" {
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("parse upload: %v", err)
+				return
+			}
+			defer r.MultipartForm.RemoveAll()
+			if got := r.FormValue("parent_id"); got != "root-1" {
+				t.Errorf("upload parent_id=%q", got)
+			}
+			parts := r.MultipartForm.File["file"]
+			if len(parts) != 1 || parts[0].Filename != "note.txt" {
+				t.Errorf("upload file parts=%d", len(parts))
+				return
+			}
+			f, err := parts[0].Open()
+			if err != nil {
+				t.Errorf("open upload: %v", err)
+				return
+			}
+			content, err := io.ReadAll(f)
+			f.Close()
+			if err != nil || string(content) != "hello multipart" {
+				t.Errorf("upload content=%q err=%v", content, err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"code":0,"data":{"id":"uploaded"}}`)
+			return
+		}
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Errorf("parse multipart: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -316,6 +455,10 @@ func TestRESTHelperMultipartAndBinary(t *testing.T) {
 	r := rawRESTCall(t, c, http.MethodGet, "/documents/first", nil, "")
 	if r.Status != http.StatusOK || r.JSON != nil || !bytes.Equal(r.Body, files[0].Content) || r.Header.Get("Content-Disposition") != `attachment; filename="first.txt"` {
 		t.Fatal("binary response bytes or headers were lost")
+	}
+	r = restUpload(t, c, http.MethodPost, "/upload", "file", "note.txt", []byte("hello multipart"), map[string]string{"parent_id": "root-1"})
+	if object(t, restOK(t, r)["data"])["id"] != "uploaded" {
+		t.Fatal("multipart upload response was lost")
 	}
 }
 

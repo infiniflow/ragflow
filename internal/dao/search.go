@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
 )
@@ -48,27 +49,48 @@ type SearchDetailRow struct {
 	TenantAvatar *string        `gorm:"column:tenant_avatar"`
 }
 
-// ListByResourceIDs lists only the authorized Search Apps, with optional
-// tenant-owner filtering and pagination.
+// ListByResourceIDs lists authorized Search Apps with optional resource-owner filtering and pagination.
 func (dao *SearchDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, resourceIDs, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string) ([]*entity.SearchListItem, int64, error) {
-	var searches []*entity.SearchListItem
-	var total int64
 	if len(resourceIDs) == 0 {
 		return []*entity.SearchListItem{}, 0, nil
 	}
+	return dao.listByScope(ctx, db, func(query *gorm.DB) *gorm.DB {
+		return query.Where("search.id IN ?", resourceIDs)
+	}, ownerIDs, page, pageSize, terms, keywords)
+}
 
-	// Build query with join to user table for nickname and avatar
+// ListByQueryScope applies the permission scope before counting and paginating.
+func (dao *SearchDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope permission.QueryScope, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string) ([]*entity.SearchListItem, int64, error) {
+	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords)
+}
+
+func (dao *SearchDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.SearchOwnerFilter, error) {
+	owners := make([]*entity.SearchOwnerFilter, 0)
+	err := query.WithContext(ctx).Model(&entity.Search{}).
+		Select("search.user_id as id, owner.nickname as label, COUNT(*) as count").
+		Joins("LEFT JOIN user AS owner ON search.user_id = owner.id").
+		Group("search.user_id, owner.nickname").
+		Scan(&owners).Error
+	return owners, err
+}
+
+func (dao *SearchDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords string) ([]*entity.SearchListItem, int64, error) {
+	var searches []*entity.SearchListItem
+	var total int64
+
+	// Load the resource owner's nickname and the tenant avatar independently.
 	query := db.WithContext(ctx).Model(&entity.Search{}).
 		Select(`
 			search.*,
-			user.nickname,
-			user.avatar as tenant_avatar
+			owner.nickname,
+			tenant.avatar as tenant_avatar
 		`).
-		Joins("LEFT JOIN user ON search.tenant_id = user.id")
+		Joins("LEFT JOIN user AS owner ON search.user_id = owner.id").
+		Joins("LEFT JOIN user AS tenant ON search.tenant_id = tenant.id")
 
-	query = query.Where("search.id IN ? AND search.status = ?", resourceIDs, "1")
+	query = applyScope(query.Where("search.status = ?", "1"))
 	if len(ownerIDs) > 0 {
-		query = query.Where("search.tenant_id IN ?", ownerIDs)
+		query = query.Where("search.user_id IN ?", ownerIDs)
 	}
 
 	// Apply keyword filter
@@ -127,10 +149,11 @@ func (dao *SearchDAO) GetDetailByID(ctx context.Context, db *gorm.DB, searchID s
 			search.created_by,
 			search.search_config,
 			search.update_time,
-			user.nickname,
-			user.avatar AS tenant_avatar
+			owner.nickname AS nickname,
+			tenant.avatar AS tenant_avatar
 		`).
-		Joins("JOIN user ON user.id = search.tenant_id AND user.status = ?", "1").
+		Joins("LEFT JOIN user AS owner ON owner.id = search.user_id AND owner.status = ?", "1").
+		Joins("JOIN user AS tenant ON tenant.id = search.tenant_id AND tenant.status = ?", "1").
 		Where("search.id = ? AND search.status = ?", searchID, "1").
 		Scan(&detail).Error
 	if err != nil {
@@ -151,6 +174,9 @@ func (dao *SearchDAO) GetByNameAndTenant(ctx context.Context, db *gorm.DB, name 
 
 // Create creates a new search
 func (dao *SearchDAO) Create(ctx context.Context, db *gorm.DB, search *entity.Search) error {
+	if search.UserID == "" {
+		search.UserID = search.CreatedBy
+	}
 	return db.WithContext(ctx).Create(search).Error
 }
 

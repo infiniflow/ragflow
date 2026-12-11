@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/service"
 	syncerconnector "ragflow/internal/syncer/connector"
 	connectormock "ragflow/internal/syncer/connector/mock"
+	"ragflow/internal/testutil"
 	"strings"
 	"sync"
 	"testing"
@@ -34,7 +35,6 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // fakeSink records document writes for coordinator tests.
@@ -139,6 +139,7 @@ type fakeTaskHandle struct {
 }
 
 func (h *fakeTaskHandle) GetMessage() common.TaskMessage { return h.msg }
+func (h *fakeTaskHandle) Subject() string                { return "" }
 func (h *fakeTaskHandle) Ack() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -235,11 +236,16 @@ func (d *fakeDeleter) DeleteDocument(ctx context.Context, docID string) error {
 // setupSyncerDB creates a SQLite test database.
 func setupSyncerDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err = db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}, &entity.SyncLogs{}, &entity.Document{}); err != nil {
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sqlite connection: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err = db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}, &entity.SyncLogs{}, &entity.User{}, &entity.Document{}); err != nil {
 		t.Fatalf("migrate sqlite: %v", err)
 	}
 	orig := dao.DB
@@ -265,7 +271,7 @@ func insertTaskContext(t *testing.T, db *gorm.DB, connectorID, kbID, taskID, tas
 			Name:      connectorID,
 			Source:    "mock",
 			InputType: "poll",
-			Config:    entity.JSONMap{"sync_deleted_files": true},
+			Config:    entity.ConnectorConfig{"sync_deleted_files": true},
 			// Keep frequencies positive: taskDelay treats freq <= 0 as
 			// "no periodic reschedule" (fail-closed against hot-loop
 			// republishing), so a zero fixture would silently suppress
@@ -1227,6 +1233,43 @@ func TestCancelStopsRunningSync(t *testing.T) {
 	}
 }
 
+func TestCheckTaskCanceledDuringQuery(t *testing.T) {
+	queryErr := errors.New("interrupted (9)")
+	for _, tt := range []struct {
+		name     string
+		cancel   bool
+		queryErr error
+		wantErr  error
+	}{
+		{"canceled_query_error", true, queryErr, context.Canceled},
+		{"canceled_successful_query", true, nil, context.Canceled},
+		{"query_error", false, queryErr, queryErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db := setupSyncerDB(t)
+			insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			// Cancel as the status query returns, independent of goroutine timing.
+			if err := db.Callback().Query().After("gorm:query").Register("test:cancel_status_query", func(tx *gorm.DB) {
+				if tt.cancel {
+					cancel()
+				}
+				if tt.queryErr != nil {
+					tx.AddError(tt.queryErr)
+				}
+			}); err != nil {
+				t.Fatalf("register query callback: %v", err)
+			}
+
+			if err := checkTaskCanceled(dao.NewSyncTaskDAO(db), ctx, "task-1"); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("checkTaskCanceled error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 // TestSyncRunnerResultWaitHonorsCancel verifies Run does not block forever waiting for job results after cancellation.
 func TestSyncRunnerResultWaitHonorsCancel(t *testing.T) {
 	db := setupSyncerDB(t)
@@ -1376,6 +1419,63 @@ func TestTransientFailureFailsAfterThreeRetries(t *testing.T) {
 	}
 	if !strings.Contains(task.ErrorMsg, "failed after 3 retries") || !strings.Contains(task.ErrorMsg, "unexpected EOF") {
 		t.Fatalf("error_msg = %q", task.ErrorMsg)
+	}
+}
+
+// TestEncryptedCredentialsWithoutKeyFailAfterRetries verifies a lost
+// RAGFLOW_CONNECTOR_KEY ends a built-in connector task as FAIL through the
+// normal retry budget, and the stored error leaks no secret.
+func TestEncryptedCredentialsWithoutKeyFailAfterRetries(t *testing.T) {
+	const key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	t.Setenv(common.EnvRAGFlowConnectorKey, key)
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Updates(map[string]any{
+		"source": "github",
+		"config": entity.ConnectorConfig{"repository_owner": "octo", "credentials": map[string]any{"github_access_token": "tok-123"}},
+	}).Error; err != nil {
+		t.Fatalf("set github connector: %v", err)
+	}
+	var connector entity.Connector
+	if err := db.First(&connector, "id = ?", "conn-1").Error; err != nil {
+		t.Fatalf("load connector: %v", err)
+	}
+	ciphertext, _ := connector.Config["credentials"].(string)
+	if !strings.HasPrefix(ciphertext, "enc:v1:") {
+		t.Fatalf("stored credentials = %#v, want an enc:v1: string", connector.Config["credentials"])
+	}
+	t.Setenv(common.EnvRAGFlowConnectorKey, "")
+
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	registry := syncerconnector.NewRegistry()
+	syncerconnector.RegisterBuiltIns(registry)
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService, newCoordinator(taskDAO, taskService, registry, &fakeSink{}, nil, fakeStore{}), NewConnectorLock())
+
+	var task entity.SyncLogs
+	for attempt := 1; attempt <= 3; attempt++ {
+		claimed, err := taskService.Claim(t.Context(), "task-1")
+		if err != nil || !claimed {
+			t.Fatalf("attempt %d: claim = (%v, %v), want (true, nil)", attempt, claimed, err)
+		}
+		worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1"})
+		if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+			t.Fatalf("load task: %v", err)
+		}
+		if attempt < 3 && task.Status != dao.SyncStatusSchedule {
+			t.Fatalf("attempt %d: status = %s, want schedule for a retry", attempt, task.Status)
+		}
+	}
+	if task.Status != dao.SyncStatusFail {
+		t.Fatalf("status = %s, want fail", task.Status)
+	}
+	if !strings.Contains(task.ErrorMsg, "RAGFLOW_CONNECTOR_KEY is not set") {
+		t.Fatalf("error_msg = %q, want the missing key error", task.ErrorMsg)
+	}
+	for _, secret := range []string{strings.TrimPrefix(ciphertext, "enc:v1:"), key, "tok-123"} {
+		if strings.Contains(task.ErrorMsg, secret) {
+			t.Fatalf("error_msg = %q leaks %q", task.ErrorMsg, secret)
+		}
 	}
 }
 

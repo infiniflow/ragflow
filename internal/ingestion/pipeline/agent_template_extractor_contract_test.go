@@ -15,9 +15,7 @@ import (
 // sys_prompt/tenant_llm_id) ships an Extractor whose prompt configuration is
 // silently ignored at runtime.
 func TestAgentTemplateExtractorsUseModularParams(t *testing.T) {
-	// The agent templates carry a canvas form (data.form) that mirrors the DSL
-	// params; the ingestion_pipeline_* templates keep their params only in the
-	// DSL component, so only the former must have a matching form.
+	// Some templates carry a canvas form (data.form) mirroring the DSL params.
 	dirs := []struct {
 		path        string
 		requireForm bool
@@ -28,13 +26,12 @@ func TestAgentTemplateExtractorsUseModularParams(t *testing.T) {
 	legacyKeys := []string{"field_name", "prompts", "sys_prompt", "tenant_llm_id"}
 	modularKeys := []string{"keywords", "questions", "tags", "summary", "metadata"}
 
-	// The agent templates preset an active sub-task; the ingestion_pipeline_*
-	// templates ship every sub-task disabled and let the operator enable them
-	// on the canvas, so only the former must be active out of the box.
+	// These pipelines preset active sub-tasks; the other built-ins let the
+	// operator enable sub-tasks on the canvas.
 	mustBeActive := map[string]bool{
-		"advanced_ingestion_pipeline.json": true,
-		"chunk_summary.json":               true,
-		"title_chunker.json":               true,
+		"ingestion_pipeline_enriched.json": true,
+		"ingestion_pipeline_summary.json":  true,
+		"ingestion_pipeline_outline.json":  true,
 	}
 
 	// subTaskActive mirrors the runtime gates in internal/ingestion/component:
@@ -110,7 +107,7 @@ func TestAgentTemplateExtractorsUseModularParams(t *testing.T) {
 					if !reflect.DeepEqual(form, params) {
 						t.Errorf("%s: Extractor %s params and canvas data.form diverge; both must be updated together", f, cpnID)
 					}
-				} else if dir.requireForm {
+				} else if dir.requireForm || mustBeActive[base] {
 					t.Errorf("%s: Extractor %s has no matching canvas data.form node to compare against params", f, cpnID)
 				}
 				for _, k := range legacyKeys {
@@ -138,19 +135,19 @@ func TestAgentTemplateExtractorsUseModularParams(t *testing.T) {
 					t.Errorf("%s: Extractor %s has every modular sub-task disabled; the template's purpose requires at least one active", f, cpnID)
 				}
 
-				// The params must also survive CleanComponentParams: no
+				// The params must also survive BuildParserConfig: no
 				// dropped keys and any active sub-task left active with its
 				// prompt intact.
 				dslRaw, _ := json.Marshal(doc["dsl"])
-				cleaned := CleanComponentParams(dslRaw, map[string]any{cpnID: params})
+				cleaned := buildTestParserConfig(t, dslRaw, map[string]any{cpnID: params})
 				got, _ := cleaned[cpnID].(map[string]any)
 				if got == nil {
-					t.Errorf("%s: Extractor %s dropped by CleanComponentParams", f, cpnID)
+					t.Errorf("%s: Extractor %s dropped by BuildParserConfig", f, cpnID)
 					continue
 				}
 				for k := range params {
 					if _, kept := got[k]; !kept {
-						t.Errorf("%s: Extractor %s param %q dropped by CleanComponentParams", f, cpnID, k)
+						t.Errorf("%s: Extractor %s param %q dropped by BuildParserConfig", f, cpnID, k)
 					}
 				}
 				for _, k := range modularKeys {
@@ -159,14 +156,14 @@ func TestAgentTemplateExtractorsUseModularParams(t *testing.T) {
 						continue
 					}
 					if !subTaskActive(k, got[k]) {
-						t.Errorf("%s: Extractor %s sub-task %q no longer active after CleanComponentParams: %#v", f, cpnID, k, got[k])
+						t.Errorf("%s: Extractor %s sub-task %q no longer active after BuildParserConfig: %#v", f, cpnID, k, got[k])
 						continue
 					}
 					if k == "summary" {
 						cleanedSummary, _ := got[k].(map[string]any)
 						prompt, _ := cleanedSummary["system_prompt"].(string)
 						if prompt == "" {
-							t.Errorf("%s: Extractor %s summary.system_prompt empty after CleanComponentParams", f, cpnID)
+							t.Errorf("%s: Extractor %s summary.system_prompt empty after BuildParserConfig", f, cpnID)
 						}
 					}
 				}

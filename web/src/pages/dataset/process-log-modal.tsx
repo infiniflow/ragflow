@@ -14,6 +14,10 @@ import reactStringReplace from 'react-string-replace';
 import { RunningStatus } from './dataset/constant';
 import { IngestionEventItem } from '@/interfaces/database/ingestion';
 import { formatTime } from '@/utils/date';
+import {
+  IngestionProgressSummary,
+  useIngestionProgress,
+} from './ingestion-progress';
 export interface ILogInfo {
   fileType?: string;
   uploadedBy?: string;
@@ -43,7 +47,14 @@ interface ProcessLogModalProps {
   logInfo: ILogInfo;
   title: string;
   translateKey?: string;
+  datasetId?: string;
+  logId?: string;
 }
+
+type ProcessLogContentProps = Pick<
+  ProcessLogModalProps,
+  'visible' | 'logInfo' | 'translateKey' | 'datasetId' | 'logId'
+>;
 
 const MissingStorageFilePattern =
   /storage\.Get\("(?:[^"\\]|\\.)*",\s*"(?:[^"\\]|\\.)*"\):\s*The specified key does not exist\./;
@@ -79,10 +90,17 @@ export const replaceText = (text: string) => {
 
   const replacedText = reactStringReplace(
     nextText,
-    /(\[ERROR\].+\s)/g,
+    /(\[(?:ERROR|WARN)\][^\r\n]*)/g,
     (match, i) => {
       return (
-        <span key={i} className={'text-red-600'}>
+        <span
+          key={i}
+          className={
+            match.startsWith('[WARN]')
+              ? 'text-state-warning'
+              : 'text-state-error'
+          }
+        >
           {match}
         </span>
       );
@@ -91,14 +109,20 @@ export const replaceText = (text: string) => {
 
   return replacedText;
 };
-const ProcessLogModal: React.FC<ProcessLogModalProps> = ({
+export const ProcessLogContent: React.FC<ProcessLogContentProps> = ({
   visible,
-  onCancel,
   logInfo: initData,
-  title,
   translateKey,
+  datasetId,
+  logId,
 }) => {
   const { t } = useTranslate(translateKey || 'knowledgeDetails');
+  const {
+    data: progress,
+    error: progressError,
+    idle: progressIdle,
+    loading: progressLoading,
+  } = useIngestionProgress(datasetId, logId, visible);
   const { t: tc } = useTranslation();
   const blackKeyList = [
     'loadPreviousEvents',
@@ -144,115 +168,117 @@ const ProcessLogModal: React.FC<ProcessLogModalProps> = ({
   };
 
   return (
-    <Modal
-      title={title || 'log'}
-      open={visible}
-      onCancel={onCancel}
-      footer={
-        <div className="flex justify-end">
-          <Button onClick={onCancel}>{tc('common.close')}</Button>
-        </div>
-      }
-      className="process-log-modal"
-    >
-      <div className=" rounded-lg">
-        <div className="flex flex-wrap ">
-          {Object?.keys(logInfo).map((key) => {
-            if (
-              blackKeyList.includes(key) ||
-              !logInfo[key as keyof typeof logInfo]
-            ) {
-              return null;
-            }
-            if (key === 'events') {
-              return (
-                <div className="w-full mt-2" key={key}>
-                  <InfoItem
-                    label={t('details')}
-                    value={
-                      <div
-                        ref={eventListRef}
-                        onScroll={handleEventScroll}
-                        className="w-full whitespace-pre-line text-wrap bg-bg-card rounded-lg h-fit max-h-[350px] overflow-y-auto scrollbar-auto p-2.5"
-                      >
-                        {logInfo.isLoadingPreviousEvents && (
-                          <div className="text-text-secondary text-xs mb-1">
-                            Loading earlier events…
-                          </div>
-                        )}
-                        {logInfo.events?.map((event) => {
-                          const time = formatTime(event.ts);
-                          return (
-                            <div
-                              className={
-                                event.event_type === 3
-                                  ? 'text-text-secondary'
-                                  : undefined
-                              }
-                              key={event.id}
-                            >
-                              {time && (
-                                <span
-                                  className="text-text-secondary mr-1"
-                                  data-testid="ingestion-event-time"
-                                >
-                                  {time}
-                                </span>
-                              )}
-                              {replaceText(event.message)}
-                            </div>
-                          );
-                        })}
-                        {eventCount > 0 && missingStorageFileHint}
-                      </div>
-                    }
-                  />
-                </div>
-              );
-            }
-            if (key === 'details') {
-              return (
-                <div className="w-full  mt-2" key={key}>
-                  <InfoItem
-                    label={t(key)}
-                    value={
-                      <div className="w-full  whitespace-pre-line text-wrap bg-bg-card rounded-lg h-fit max-h-[350px] overflow-y-auto scrollbar-auto p-2.5">
-                        {replaceText(logInfo.details)}
-                        {eventCount === 0 && missingStorageFileHint}
-                      </div>
-                    }
-                  />
-                </div>
-              );
-            }
-            if (key === 'status') {
-              return (
-                <div className="flex flex-col w-1/2" key={key}>
-                  <span className="text-text-secondary text-sm">
-                    {t('status')}
-                  </span>
-                  <div className="mt-1">
-                    <FileStatusBadge
-                      status={logInfo.status as RunningStatus}
-                      name={RunningStatusMap[logInfo.status as RunningStatus]}
-                    />
-                  </div>
-                </div>
-              );
-            }
+    <div className="rounded-lg">
+      {/* Ingestion progress only applies to dataset runs with both ids. */}
+      {datasetId && logId ? (
+        <IngestionProgressSummary
+          datasetId={datasetId}
+          logId={logId}
+          data={progress}
+          error={progressError}
+          idle={progressIdle}
+          loading={progressLoading}
+        />
+      ) : null}
+      <div className="flex flex-wrap ">
+        {Object?.keys(logInfo).map((key) => {
+          if (
+            blackKeyList.includes(key) ||
+            !logInfo[key as keyof typeof logInfo]
+          ) {
+            return null;
+          }
+          if (key === 'events') {
             return (
-              <div className="w-1/2" key={key}>
+              <div className="w-full mt-2" key={key}>
+                <details className="mt-3">
+                  <summary className="text-text-secondary text-sm cursor-pointer">
+                    {tc('knowledgeDetails.ingestionProgress.viewFullLog')}
+                  </summary>
+                  <div
+                    ref={eventListRef}
+                    onScroll={handleEventScroll}
+                    className="mt-2 w-full whitespace-pre-line text-wrap bg-bg-card rounded-lg h-fit max-h-[350px] overflow-y-auto scrollbar-auto p-2.5"
+                  >
+                    {logInfo.isLoadingPreviousEvents && (
+                      <div className="text-text-secondary text-xs mb-1">
+                        {tc(
+                          'knowledgeDetails.ingestionProgress.loadingEarlierEvents',
+                        )}
+                      </div>
+                    )}
+                    {logInfo.events?.map((event) => {
+                      const time = formatTime(event.ts);
+                      return (
+                        <div
+                          className={
+                            event.event_type === 3
+                              ? 'text-text-secondary'
+                              : undefined
+                          }
+                          key={event.id}
+                        >
+                          {time && (
+                            <span
+                              className="text-text-secondary mr-1"
+                              data-testid="ingestion-event-time"
+                            >
+                              {time}
+                            </span>
+                          )}
+                          {replaceText(event.message)}
+                        </div>
+                      );
+                    })}
+                    {eventCount > 0 && missingStorageFileHint}
+                  </div>
+                </details>
+              </div>
+            );
+          }
+          if (key === 'details') {
+            return (
+              <div className="w-full  mt-2" key={key}>
                 <InfoItem
-                  overflowTip={true}
                   label={t(key)}
-                  value={logInfo[key as keyof typeof logInfo] as string}
+                  value={
+                    <div className="w-full  whitespace-pre-line text-wrap bg-bg-card rounded-lg h-fit max-h-[350px] overflow-y-auto scrollbar-auto p-2.5">
+                      {replaceText(logInfo.details)}
+                      {eventCount === 0 && missingStorageFileHint}
+                    </div>
+                  }
                 />
               </div>
             );
-          })}
-        </div>
-        {/* <InfoItem label="Details" value={logInfo.details} /> */}
-        {/* <div>
+          }
+          if (key === 'status') {
+            return (
+              <div className="flex flex-col w-1/2" key={key}>
+                <span className="text-text-secondary text-sm">
+                  {t('status')}
+                </span>
+                <div className="mt-1">
+                  <FileStatusBadge
+                    status={logInfo.status as RunningStatus}
+                    name={RunningStatusMap[logInfo.status as RunningStatus]}
+                  />
+                </div>
+              </div>
+            );
+          }
+          return (
+            <div className="w-1/2" key={key}>
+              <InfoItem
+                overflowTip={true}
+                label={t(key)}
+                value={logInfo[key as keyof typeof logInfo] as string}
+              />
+            </div>
+          );
+        })}
+      </div>
+      {/* <InfoItem label="Details" value={logInfo.details} /> */}
+      {/* <div>
           <div>Details</div>
           <div>
             <ul className="space-y-2">
@@ -262,7 +288,40 @@ const ProcessLogModal: React.FC<ProcessLogModalProps> = ({
             </ul>
           </div>
         </div> */}
-      </div>
+    </div>
+  );
+};
+
+const ProcessLogModal: React.FC<ProcessLogModalProps> = ({
+  visible,
+  onCancel,
+  logInfo,
+  title,
+  translateKey,
+  datasetId,
+  logId,
+}) => {
+  const { t } = useTranslation();
+
+  return (
+    <Modal
+      title={title || 'log'}
+      open={visible}
+      onCancel={onCancel}
+      footer={
+        <div className="flex justify-end">
+          <Button onClick={onCancel}>{t('common.close')}</Button>
+        </div>
+      }
+      className="process-log-modal"
+    >
+      <ProcessLogContent
+        visible={visible}
+        logInfo={logInfo}
+        translateKey={translateKey}
+        datasetId={datasetId}
+        logId={logId}
+      />
     </Modal>
   );
 };

@@ -9,6 +9,19 @@ jest.mock('@/hooks/common-hooks', () => ({
   useTranslate: () => ({ t: (key: string) => key }),
 }));
 
+jest.mock('./ingestion-progress', () => ({
+  useIngestionProgress: () => ({
+    data: null,
+    error: false,
+    idle: false,
+    loading: false,
+  }),
+  IngestionProgressSummary: () => {
+    const ReactLib = jest.requireActual('react');
+    return ReactLib.createElement('div', { 'data-testid': 'progress-summary' });
+  },
+}));
+
 import ProcessLogModal from './process-log-modal';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { formatTime } from '@/utils/date';
@@ -47,6 +60,13 @@ function renderModal(events: LogEvent[] = [], details = '') {
 }
 
 describe('ProcessLogModal ingestion events', () => {
+  it('does not show a progress summary when the log has no run identity', () => {
+    // Memory task logs (and any other consumer without dataset/run ids) must
+    // not render an ingestion-only summary.
+    renderModal();
+    expect(screen.queryByTestId('progress-summary')).toBeNull();
+  });
+
   it('renders each event line prefixed with its timestamp', () => {
     renderModal([
       {
@@ -63,14 +83,27 @@ describe('ProcessLogModal ingestion events', () => {
         event_type: 1,
         component: '',
         phase: 0,
-        message: 'embedding 40/120 chunks',
+        message: '[WARN] LLM call failed; retrying in 2s',
+      },
+      {
+        id: 3,
+        ts: '2026-09-18T10:21:10+08:00',
+        event_type: 2,
+        component: 'Compiler',
+        phase: 0,
+        message: '[ERROR] LLM call failed after 6 attempts',
       },
     ]);
 
     const times = screen.getAllByTestId('ingestion-event-time');
-    expect(times).toHaveLength(2);
+    expect(times).toHaveLength(3);
     expect(times[0].textContent).toBe(formatTime(eventTs));
-    expect(screen.getByText('embedding 40/120 chunks')).toBeInTheDocument();
+    expect(
+      screen.getByText('[WARN] LLM call failed; retrying in 2s'),
+    ).toHaveClass('text-state-warning');
+    expect(
+      screen.getByText('[ERROR] LLM call failed after 6 attempts'),
+    ).toHaveClass('text-state-error');
   });
 
   it('omits the timestamp span when ts is absent', () => {

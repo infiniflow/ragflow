@@ -4,7 +4,7 @@ import {
   FilterPopover,
 } from '@/components/list-filter-bar/filter-popover';
 import { SearchInput } from '@/components/ui/input';
-import { Segmented } from '@/components/ui/segmented';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ChangeEventHandler, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LogTabs } from './dataset-common';
@@ -27,54 +27,65 @@ const DatasetFilter = (
     onOpenChange,
     active = LogTabs.FILE_LOGS,
     setActive,
-    ...rest
   } = props;
   const { t } = useTranslation();
+  const handleTabChange = (value: string) => {
+    setActive?.(value as (typeof LogTabs)[keyof typeof LogTabs]);
+  };
   const filterCount = useMemo(() => {
     return typeof value === 'object' && value !== null
       ? Object.values(value).reduce((pre, cur) => {
-          return pre + cur.length;
+          if (Array.isArray(cur)) {
+            return pre + cur.length;
+          }
+          if (typeof cur === 'object') {
+            return (
+              pre +
+              Object.values(cur).reduce((pre, cur) => {
+                return pre + (cur?.length || 0);
+              }, 0)
+            );
+          }
+          return pre;
         }, 0)
       : 0;
   }, [value]);
   return (
-    <div className="flex items-center justify-between mb-4">
+    <div className="flex items-center justify-between mb-4 shrink-0">
       <div>
-        <Segmented
-          value={active}
-          options={[
-            { value: LogTabs.FILE_LOGS, label: t('knowledgeDetails.fileLogs') },
-            {
-              value: LogTabs.DATASET_LOGS,
-              label: t('knowledgeDetails.datasetLogs'),
-            },
-            {
-              value: LogTabs.DATASOURCE_LOGS,
-              label: t('knowledgeDetails.datasourceLogs'),
-            },
-          ]}
-          onChange={(value) =>
-            setActive?.(value as (typeof LogTabs)[keyof typeof LogTabs])
-          }
-        />
+        <Tabs value={active} onValueChange={handleTabChange}>
+          <TabsList>
+            <TabsTrigger value={LogTabs.FILE_LOGS}>
+              {t('knowledgeDetails.fileLogs')}
+            </TabsTrigger>
+            <TabsTrigger value={LogTabs.DATASET_LOGS}>
+              {t('knowledgeDetails.datasetLogs')}
+            </TabsTrigger>
+            <TabsTrigger value={LogTabs.DATASOURCE_LOGS}>
+              {t('knowledgeDetails.datasourceLogs')}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
-      <div className="flex items-center gap-4">
-        <FilterPopover
-          value={value}
-          onChange={onChange}
-          filters={filters}
-          onOpenChange={onOpenChange}
-        >
-          <FilterButton count={filterCount}></FilterButton>
-        </FilterPopover>
+      {active !== LogTabs.DATASOURCE_LOGS && (
+        <div className="flex items-center gap-4">
+          <FilterPopover
+            value={value}
+            onChange={onChange}
+            filters={filters}
+            onOpenChange={onOpenChange}
+          >
+            <FilterButton count={filterCount}></FilterButton>
+          </FilterPopover>
 
-        <SearchInput
-          value={searchString}
-          onChange={onSearchChange}
-          className="w-32"
-        ></SearchInput>
-      </div>
+          <SearchInput
+            value={searchString}
+            onChange={onSearchChange}
+            className="w-32"
+          ></SearchInput>
+        </div>
+      )}
     </div>
   );
 };

@@ -440,12 +440,12 @@ func TestTitleCap_GroupPipeline_RespectsCap(t *testing.T) {
 	defer restoreTokenizer()
 	body := strings.Join(joinSentences(12), "")
 	p := newTitleParam(t, "group", 20, [][]string{{`^# `}})
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeGroup(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeGroup: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 1 {
 		t.Fatalf("expected split, got %d", len(chunks))
 	}
@@ -464,12 +464,12 @@ func TestTitleCap_GroupPipeline_ValidatedInRangeCap(t *testing.T) {
 	if err := p.TitleChunkerParam.Validate(); err != nil {
 		t.Fatalf("cap=128 must pass production Validate: %v", err)
 	}
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeGroup(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeGroup: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 1 {
 		t.Fatalf("expected cap=128 to re-split the oversized body, got %d", len(chunks))
 	}
@@ -481,12 +481,12 @@ func TestTitleCap_HierarchyPipeline_RespectsCap(t *testing.T) {
 	defer restoreTokenizer()
 	body := strings.Join(joinSentences(12), "")
 	p := newTitleParam(t, "hierarchy", 20, [][]string{{`^# `}})
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 1 {
 		t.Fatalf("expected split, got %d", len(chunks))
 	}
@@ -498,12 +498,12 @@ func TestTitleCap_GroupPipeline_CapZeroNoop(t *testing.T) {
 	defer restoreTokenizer()
 	body := strings.Join(joinSentences(12), "")
 	p := newTitleParam(t, "group", 0, [][]string{{`^# `}})
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeGroup(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeGroup: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) != 1 {
 		t.Fatalf("cap=0 must keep 1 chunk, got %d", len(chunks))
 	}
@@ -519,12 +519,12 @@ func TestTitleCap_GroupPipeline_MultiRecordMerged(t *testing.T) {
 	}
 	body := strings.Join(records, "\n")
 	p := newTitleParam(t, "group", 10, [][]string{{`^# `}})
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeGroup(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeGroup: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 1 {
 		t.Fatalf("expected merged split, got %d", len(chunks))
 	}
@@ -553,7 +553,7 @@ func TestTitleCap_HierarchyPipeline_SubChunksKeepPositions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 1 {
 		t.Fatalf("expected split, got %d", len(chunks))
 	}
@@ -588,12 +588,12 @@ func TestTitleCap_HierarchyPipeline_SubChunksKeepHeadingChain(t *testing.T) {
 	two := 2
 	p.Hierarchy = &two
 	inputText := "# H1\n## H2a\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 1 {
 		t.Fatalf("expected split, got %d", len(chunks))
 	}
@@ -634,12 +634,12 @@ func TestTitleCap_HierarchyPipeline_RootAsHeadingKeepsChain(t *testing.T) {
 	p.Hierarchy = &two
 	p.RootChunkAsHeading = true
 	inputText := "前言。\n# H1\n## H2a\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 1 {
 		t.Fatalf("expected split, got %d", len(chunks))
 	}
@@ -672,12 +672,12 @@ func TestTitleCap_HierarchyPipeline_AncestorBodyKeepsLeadingChain(t *testing.T) 
 	three := 3
 	p.Hierarchy = &three
 	inputText := "# A\n前言A。\n## B\n前言B。\n### C\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 1 {
 		t.Fatalf("expected split, got %d", len(chunks))
 	}
@@ -713,12 +713,12 @@ func TestTitleCap_HierarchyPipeline_IncludeHeadingContentKeepsTitles(t *testing.
 	p.Hierarchy = &two
 	p.IncludeHeadingContent = true
 	inputText := "# H1\n短。\n## H2a\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 2 {
 		t.Fatalf("expected parent chunk + split leaf pieces, got %d", len(chunks))
 	}
@@ -756,12 +756,12 @@ func TestTitleCap_HierarchyPipeline_NearCapPrefixFallsBack(t *testing.T) {
 	two := 2
 	p.Hierarchy = &two
 	inputText := "# H1\n## H2a\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
 	}
-	chunks := got["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
 	if len(chunks) <= 1 {
 		t.Fatalf("expected split, got %d", len(chunks))
 	}
@@ -796,7 +796,7 @@ func TestTitleChunkerParam_ChunkTokenCapValidate(t *testing.T) {
 		cap int
 		ok  bool
 	}{
-		{0, true},     // disabled
+		{0, false},    // disabled is no longer an accepted title cap
 		{50, false},   // below 128
 		{127, false},  // below 128
 		{128, true},   // lower bound

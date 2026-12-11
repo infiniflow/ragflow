@@ -19,12 +19,12 @@ package indexdoc
 import (
 	"fmt"
 
-	"ragflow/internal/common"
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
 )
 
 // NormalizeChunks converts pipeline output into a uniform []map[string]any slice.
-// Mirrors Python: DataflowService._normalize_chunks()
+// Mirrors DataflowService._normalize_chunks()
 func NormalizeChunks(output map[string]any) []map[string]any {
 	if output == nil {
 		return nil
@@ -32,6 +32,15 @@ func NormalizeChunks(output map[string]any) []map[string]any {
 
 	if chunks, ok := output["chunks"].([]map[string]any); ok {
 		return DeepCopyChunks(chunks)
+	}
+	// Typed []ChunkDoc carrier (post-migration chunker/tokenizer output):
+	// normalize it to the map wire form. Match the concrete typed slice only —
+	// do NOT use schema.GetChunks here, because it also accepts the legacy
+	// []any carrier and would round-trip it through ChunkDoc, dropping
+	// non-ChunkDoc fields (e.g. content_with_weight). The legacy []any carrier
+	// must stay on the value-preserving toChunkMaps path below.
+	if typed, ok := output["chunks"].([]schema.ChunkDoc); ok {
+		return DeepCopyChunks(schema.ChunkDocsToMaps(typed))
 	}
 	if chunks, ok := toChunkMaps(output["chunks"]); ok {
 		return DeepCopyChunks(chunks)
@@ -80,7 +89,7 @@ func toChunkMaps(v any) ([]map[string]any, bool) {
 // Other value types (nested maps, [][]float64 positions, etc.) are shared by
 // reference, not recursively deep-copied; positions are later flattened and
 // copied independently by processChunkPositions. It is therefore NOT a full
-// recursive deep copy (unlike Python's copy.deepcopy), only the copy needed
+// recursive deep copy (unlike copy.deepcopy), only the copy needed
 // for the post-processing pass over pipeline output.
 func DeepCopyChunks(chunks []map[string]any) []map[string]any {
 	if chunks == nil {
@@ -110,34 +119,6 @@ func DeepCopyChunks(chunks []map[string]any) []map[string]any {
 		out[i] = cp
 	}
 	return out
-}
-
-// PrepareTextsForPipelineEmbedding extracts texts for embedding from chunks.
-// Priority: questions > summary > text.
-// Mirrors Python: EmbeddingUtils.prepare_texts_for_dataflow_embedding()
-func PrepareTextsForPipelineEmbedding(chunks []map[string]any) []string {
-	if chunks == nil {
-		return nil
-	}
-	texts := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		text, _ := chunk["questions"].(string)
-		if text == "" {
-			text, _ = chunk["summary"].(string)
-		}
-		if text == "" {
-			chunkText, err := GetChunkTextString(chunk)
-			if err != nil {
-				common.Error("chunk[text] is not string", err)
-			} else {
-				text = chunkText
-			}
-		}
-		if text != "" {
-			texts = append(texts, text)
-		}
-	}
-	return texts
 }
 
 // GetChunkTextString returns chunk["text"] when it is a string.

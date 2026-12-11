@@ -1,6 +1,7 @@
 package chunker
 
 import (
+	"ragflow/internal/ingestion/component/schema"
 	"testing"
 )
 
@@ -24,7 +25,7 @@ func TestTokenChunker_ChildrenDelimiterDroppedJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 3 {
 		t.Fatalf("chunk count: want 3 got %d (%v)", len(chunks), chunkTexts(chunks))
 	}
@@ -57,14 +58,13 @@ func TestTokenChunker_ChildrenDelimiterBacktickStripped(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "sec one###sec two###sec three",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "sec one###sec two###sec three", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	// The children delimiter "###" is dropped from each child.
 	want := []string{"sec one", "sec two", "sec three"}
 	if len(chunks) != len(want) {
@@ -85,14 +85,13 @@ func TestTokenChunker_ChildrenDelimiterBacktickStripped(t *testing.T) {
 		"children_delimiters": []string{"`###`"},
 	})
 	out2, err := c2.Invoke(t.Context(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "a `###` b",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "a `###` b", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks2, _ := out2["chunks"].([]map[string]any)
+	chunks2, _ := schema.ChunkCarrierToMaps(out2["chunks"])
 	// The inner "###" matches and is DROPPED, leaving the surrounding
 	// backticks as literal text.
 	backtickWrapped := []string{"a `", "` b"}
@@ -116,14 +115,13 @@ func TestTokenChunker_ChildrenDelimiterDroppedText(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "alpha one. alpha two. alpha three.",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "alpha one. alpha two. alpha three.", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	// The children delimiter ". " is retained on each child.
 	want := []string{"alpha one. ", "alpha two. ", "alpha three."}
 	if len(chunks) != len(want) {

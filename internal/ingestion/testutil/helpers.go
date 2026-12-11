@@ -24,10 +24,10 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // ──────────────────────────────────────────────────────────
@@ -49,7 +49,7 @@ func SetupTestDB(t *testing.T, tables ...any) *gorm.DB {
 	t.Helper()
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		Logger: testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -69,13 +69,19 @@ func SetupTestDB(t *testing.T, tables ...any) *gorm.DB {
 			&entity.Document{},
 			&entity.Knowledgebase{},
 			&entity.Tenant{},
+			&entity.UserTenant{},
 			&entity.File{},
 			&entity.File2Document{},
 		}
 	}
 
-	if err = db.AutoMigrate(tables...); err != nil {
-		t.Fatalf("auto-migrate: %v", err)
+	migrator := db.Migrator()
+	for _, model := range append(tables, &entity.UserTenant{}) {
+		if !migrator.HasTable(model) {
+			if err := migrator.CreateTable(model); err != nil {
+				t.Fatalf("create test table for %T: %v", model, err)
+			}
+		}
 	}
 	return db
 }
@@ -161,12 +167,14 @@ func SeedTestData(t *testing.T, db *gorm.DB, opts ...TestDataOption) (string, st
 	}
 
 	// Create Tenant
-	if err := db.Create(&entity.Tenant{
-		ID:     cfg.tenantID,
-		LLMID:  "gpt-4",
-		Status: StrPtr("1"),
-	}).Error; err != nil {
+	if err := db.Create(&entity.Tenant{ID: cfg.tenantID, Status: StrPtr("1")}).Error; err != nil {
 		t.Fatalf("create tenant: %v", err)
+	}
+	if err := db.Create(&entity.UserTenant{
+		ID: "owner-" + cfg.tenantID, UserID: cfg.tenantID, TenantID: cfg.tenantID, Role: "owner",
+		Status: StrPtr("1"), LLMID: "gpt-4",
+	}).Error; err != nil {
+		t.Fatalf("create tenant owner membership: %v", err)
 	}
 
 	// Create Knowledgebase

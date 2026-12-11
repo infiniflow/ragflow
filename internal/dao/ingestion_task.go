@@ -209,6 +209,42 @@ func (dao *IngestionTaskDAO) ListByStatus(ctx context.Context, db *gorm.DB, stat
 	return tasks, err
 }
 
+// ListByStatusUpdatedBefore returns up to limit tasks in status whose last
+// write predates beforeMillis. COALESCE covers rows that predate the
+// update_time column, whose only timestamp is create_time.
+func (dao *IngestionTaskDAO) ListByStatusUpdatedBefore(ctx context.Context, db *gorm.DB, status string, beforeMillis int64, limit int) ([]*entity.IngestionTask, error) {
+	var tasks []*entity.IngestionTask
+	query := db.WithContext(ctx).
+		Where("status = ?", status).
+		Where("COALESCE(update_time, create_time) < ?", beforeMillis).
+		Order("COALESCE(update_time, create_time) ASC")
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	err := query.Find(&tasks).Error
+	return tasks, err
+}
+
+// ClaimStaleStatus pushes a stale task's update_time forward so exactly one
+// caller acts on it. RowsAffected == 1 means this caller won the claim.
+//
+// The write is deliberately a status-preserving update: it doubles as the
+// cooldown that keeps the next sweep from retrying the same row, and it is what
+// makes the recovery safe across ingestor replicas.
+func (dao *IngestionTaskDAO) ClaimStaleStatus(ctx context.Context, db *gorm.DB, taskID, status string, beforeMillis, nowMillis int64) (bool, error) {
+	result := db.WithContext(ctx).Model(&entity.IngestionTask{}).
+		Where("id = ? AND status = ?", taskID, status).
+		Where("COALESCE(update_time, create_time) < ?", beforeMillis).
+		Updates(map[string]interface{}{
+			"status":      status,
+			"update_time": nowMillis,
+		})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func (dao *IngestionTaskDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.IngestionTask, error) {
 	var task *entity.IngestionTask
 	err := db.WithContext(ctx).Take(&task, "id = ?", id).Error
@@ -294,15 +330,13 @@ func (dao *IngestionTaskDAO) CountActiveByDatasetID(ctx context.Context, db *gor
 	return count, err
 }
 
-// DeleteIfTerminal deletes ingestion tasks for a document that are in a
-// terminal state (COMPLETED, STOPPED, FAILED), or not yet running
-// (CREATED, SCHEDULED).
-// RUNNING and STOPPING tasks are NOT deleted because an in-flight worker
-// would keep writing chunks and corrupt a new run's results.
-// Returns the number of rows deleted.
-func (dao *IngestionTaskDAO) DeleteIfTerminal(ctx context.Context, db *gorm.DB, documentID string) (int64, error) {
-	result := db.WithContext(ctx).Where("document_id = ? AND status NOT IN (?, ?)",
-		documentID, common.RUNNING, common.STOPPING).
+// DeleteIfTerminal deletes one terminal ingestion task by ID. Cleanup freezes
+// CREATED and SCHEDULED tasks before calling this method; if another writer
+// moves the task back to a non-terminal state, the conditional delete leaves it
+// in place.
+func (dao *IngestionTaskDAO) DeleteIfTerminal(ctx context.Context, db *gorm.DB, taskID string) (int64, error) {
+	result := db.WithContext(ctx).
+		Where("id = ? AND status IN ?", taskID, []string{common.COMPLETED, common.STOPPED, common.FAILED}).
 		Delete(&entity.IngestionTask{})
 	if result.Error != nil {
 		return 0, result.Error

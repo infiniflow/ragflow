@@ -30,6 +30,13 @@ func (c *CLI) ExecuteCommand(commandCount int, cmd *Command) (ResponseIf, error)
 	case AdminMode:
 		// Admin mode: execute command with admin privileges
 		return c.ExecuteAdminCommand(commandCount, cmd)
+	case IngestorMode:
+		return c.ExecuteIngestorCommand(commandCount, cmd)
+	case SyncerMode:
+		return c.ExecuteFileSyncerCommand(commandCount, cmd)
+	case CommandMode:
+		// Command mode: execute command with user privileges
+		return c.ExecuteSingleCommand(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("invalid server type: %s", c.Config.CLIMode)
 	}
@@ -123,8 +130,6 @@ func (c *CLI) ExecuteAdminCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return c.AdminSetLogLevelCommand(commandCount, cmd)
 	case "admin_reset_role_default_model":
 		return c.AdminResetRoleDefaultModelsCommand(commandCount, cmd)
-	case "list_user_datasets":
-		return c.ListUserDatasets(commandCount, cmd)
 	case "admin_list_resources_command":
 		return c.AdminListResourcesCommand(commandCount, cmd)
 	case "admin_list_roles_command":
@@ -163,6 +168,10 @@ func (c *CLI) ExecuteAdminCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return c.AdminShutdownIngestor(commandCount, cmd)
 	case "list_admin_ingestion_tasks":
 		return c.ListAdminIngestionTasks(commandCount, cmd)
+	case "admin_show_ingestion_log":
+		return c.AdminShowIngestionLogCommand(commandCount, cmd)
+	case "admin_show_ingestion_messages":
+		return c.AdminShowIngestionMessagesCommand(commandCount, cmd)
 	case "user_list_message_queue_command":
 		return c.UserListMessageQueueCommand(commandCount, cmd)
 	case "user_publish_message_command":
@@ -267,6 +276,8 @@ func (c *CLI) ExecuteAdminCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return c.AdminListUserDefaultModelsCommand(commandCount, cmd)
 	case "admin_list_user_operation_logs":
 		return c.AdminListUserLogsCommand(commandCount, cmd)
+	case "admin_list_features":
+		return c.CommonListFeaturesCommand(commandCount, cmd)
 	case "admin_stop_user_ingestion_tasks_command":
 		return c.AdminStopUserIngestionTasksCommand(commandCount, cmd)
 	case "admin_remove_user_ingestion_tasks_command":
@@ -289,16 +300,22 @@ func (c *CLI) ExecuteAdminCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return c.CommonEnableOrDisableModelCommand(cmd, "enable")
 	case "admin_disable_model":
 		return c.CommonEnableOrDisableModelCommand(cmd, "disable")
-	case "admin_show_admin_server":
-		return c.CommonShowAdminServerCommand(commandCount, cmd)
-	case "admin_show_api_server":
-		return c.CommonShowAPIServerCommand(commandCount, cmd)
+	case "admin_show_admin":
+		return c.CommonShowAdmin(commandCount, cmd)
+	case "admin_show_api":
+		return c.CommonShowAPI(commandCount, cmd)
 	case "admin_show_log_level":
 		return c.AdminShowLogLevelCommand(commandCount, cmd)
 	case "admin_show_hardware":
 		return c.CommonShowHardwareCommand(commandCount, cmd)
-	case "admin_list_api_servers":
-		return c.CommonListAPIServersCommand(commandCount, cmd)
+	case "admin_show_deploy":
+		return c.CommonShowDeployCommand(commandCount, cmd)
+	case "admin_list_api_clients":
+		return c.CommonListAPIClients(commandCount, cmd)
+	case "admin_list_ingestor_clients":
+		return c.CommonListIngestorClients(commandCount, cmd)
+	case "admin_list_syncer_clients":
+		return c.CommonListSyncerClients(commandCount, cmd)
 	case "api_add_api_server":
 		return c.AddAPIServerCommand(commandCount, cmd)
 	case "api_delete_api_server":
@@ -370,16 +387,18 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APICreateSearchCommand(commandCount, cmd)
 	case "api_create_memory":
 		return c.APICreateMemoryCommand(commandCount, cmd)
+	case "api_create_model_group":
+		return c.APICreateModelGroupCommand(commandCount, cmd)
+	case "api_create_group":
+		return c.APICreateGroupCommand(commandCount, cmd)
+	case "api_add_group_model":
+		return c.APIAddGroupModelCommand(commandCount, cmd)
 	case "api_list_api_keys":
 		return c.APIListAPIKeysCommand(commandCount, cmd)
 	case "api_delete_api_key":
 		return c.APIDeleteAPIKeyCommand(commandCount, cmd)
 	case "api_set_api_key":
 		return c.APISetAPIKeyCommand(commandCount, cmd)
-	case "api_set_variable":
-		return c.APISetVariableCommand(commandCount, cmd)
-	case "api_show_variable":
-		return c.APIShowVariableCommand(commandCount, cmd)
 	case "api_unset_api_key":
 		return c.APIUnsetAPIKeyCommand(commandCount, cmd)
 	case "api_show_version":
@@ -418,8 +437,14 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APIAddProviderCommand(commandCount, cmd)
 	case "api_list_providers":
 		return c.APIListProvidersCommand(commandCount, cmd)
+	case "api_list_groups":
+		return c.APIListGroupsCommand(commandCount, cmd)
 	case "api_delete_provider":
 		return c.APIDeleteProviderCommand(commandCount, cmd)
+	case "api_delete_model_group":
+		return c.APIDeleteModelGroupCommand(commandCount, cmd)
+	case "api_delete_group_model":
+		return c.APIDeleteGroupModelCommand(commandCount, cmd)
 	case "api_delete_provider_instance":
 		return c.APIDeleteProviderInstanceCommand(commandCount, cmd)
 	case "api_drop_dataset":
@@ -498,12 +523,10 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APIListSyncLogsCommand(commandCount, cmd)
 	case "api_remove_task":
 		return c.APIRemoveTaskCommand(commandCount, cmd)
-	case "user_parse_local_file_command":
-		return c.APIParseLocalFileCommand(commandCount, cmd)
-	case "api_show_admin_server":
-		return c.CommonShowAdminServerCommand(commandCount, cmd)
+	case "api_show_admin_client":
+		return c.CommonShowAdmin(commandCount, cmd)
 	case "api_show_api_server":
-		return c.CommonShowAPIServerCommand(commandCount, cmd)
+		return c.CommonShowAPI(commandCount, cmd)
 	case "api_show_log_level":
 		return c.APIShowLogLevelCommand(commandCount, cmd)
 	case "api_show_hardware":
@@ -514,12 +537,24 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.APIShowMemoryCommand(commandCount, cmd)
 	case "api_show_concurrency":
 		return c.APIShowConcurrencyCommand(commandCount, cmd)
+	case "api_show_quota":
+		return c.APIShowQuotaCommand(commandCount, cmd)
+	case "api_show_model_stats":
+		return c.APIShowModelStatsCommand(commandCount, cmd)
+	case "api_show_group_stats":
+		return c.APIShowGroupStatsCommand(commandCount, cmd)
+	case "api_show_deploy":
+		return c.CommonShowDeployCommand(commandCount, cmd)
+	case "api_list_model_groups":
+		return c.APIListModelGroupCommand(commandCount, cmd)
+	case "api_show_model_group":
+		return c.APIShowModelGroupCommand(commandCount, cmd)
 	case "api_list_api_servers":
-		return c.CommonListAPIServersCommand(commandCount, cmd)
+		return c.CommonListAPIClients(commandCount, cmd)
 	case "api_list_environments":
 		return c.APIListEnvironmentsCommand(commandCount, cmd)
-	case "api_list_variables":
-		return c.APIListVariablesCommand(commandCount, cmd)
+	case "api_check_license":
+		return c.APICheckLicenseCommand(commandCount, cmd)
 	case "api_add_api_server":
 		return c.AddAPIServerCommand(commandCount, cmd)
 	case "api_delete_api_server":
@@ -530,6 +565,8 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.DeleteAdminServerCommand(commandCount, cmd)
 	case "api_save_config_command":
 		return c.CommonSaveServerConfigCommand(commandCount, cmd)
+	case "api_list_features":
+		return c.CommonListFeaturesCommand(commandCount, cmd)
 
 	// File system commands
 	case "file_system_command":
@@ -542,6 +579,8 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.DevCreateChunkStoreCommand(commandCount, cmd)
 	case "dev_drop_chunk_store":
 		return c.DevDropChunkStoreCommand(commandCount, cmd)
+	case "api_resync_dataset":
+		return c.APIResyncDatasetCommand(commandCount, cmd)
 	case "dev_create_metadata_store":
 		return c.DevCreateMetadataStoreCommand(commandCount, cmd)
 	case "dev_drop_metadata_store":
@@ -561,5 +600,119 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}
+}
 
+func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	switch cmd.Type {
+	case "ingestor_login_user":
+		return c.LoginUserByCommand(commandCount, cmd)
+	case "ingestor_logout":
+		return c.Logout()
+	case "ingestor_ping_server":
+		return c.PingServerByCommand(commandCount, cmd)
+	case "ingestor_show_version_command":
+		return c.IngestorShowVersionCommand(commandCount, cmd)
+	case "ingestor_set_log_level":
+		return c.IngestorSetLogLevelCommand(commandCount, cmd)
+	case "ingestor_show_current_server":
+		return c.CommonShowCurrentCommand(commandCount, cmd)
+	case "ingestor_show_admin_client":
+		return c.CommonShowAdmin(commandCount, cmd)
+	case "ingestor_list_api_servers":
+		return c.CommonListAPIClients(commandCount, cmd)
+	case "ingestor_show_api_server":
+		return c.CommonShowAPI(commandCount, cmd)
+	case "ingestor_list_ingestor_servers":
+		return c.CommonListIngestorClients(commandCount, cmd)
+	case "ingestor_list_syncer_servers":
+		return c.CommonListSyncerClients(commandCount, cmd)
+	case "ingestor_show_ingestor_server":
+		return c.CommonShowIngestorServerCommand(commandCount, cmd)
+	case "ingestor_show_syncer_server":
+		return c.CommonShowSyncerServerCommand(commandCount, cmd)
+	case "ingestor_show_log_level":
+		return c.IngestorShowLogLevelCommand(commandCount, cmd)
+	case "ingestor_show_hardware":
+		return c.CommonShowHardwareCommand(commandCount, cmd)
+	case "ingestor_use_api_server":
+		return c.CommonUseAPIServerCommand(commandCount, cmd)
+	case "ingestor_use_admin_server":
+		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "ingestor_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "ingestor_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	default:
+		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
+	}
+}
+
+func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	switch cmd.Type {
+	case "syncer_login_user":
+		return c.LoginUserByCommand(commandCount, cmd)
+	case "syncer_logout":
+		return c.Logout()
+	case "syncer_ping_server":
+		return c.PingServerByCommand(commandCount, cmd)
+	case "syncer_show_version_command":
+		return c.SyncerShowVersionCommand(commandCount, cmd)
+	case "syncer_set_log_level":
+		return c.SyncerSetLogLevelCommand(commandCount, cmd)
+	case "syncer_show_current_server":
+		return c.CommonShowCurrentCommand(commandCount, cmd)
+	case "syncer_show_admin_client":
+		return c.CommonShowAdmin(commandCount, cmd)
+	case "syncer_list_api_servers":
+		return c.CommonListAPIClients(commandCount, cmd)
+	case "syncer_show_api_server":
+		return c.CommonShowAPI(commandCount, cmd)
+	case "syncer_list_ingestor_servers":
+		return c.CommonListIngestorClients(commandCount, cmd)
+	case "syncer_list_syncer_servers":
+		return c.CommonListSyncerClients(commandCount, cmd)
+	case "syncer_show_syncer_server":
+		return c.CommonShowSyncerServerCommand(commandCount, cmd)
+	case "syncer_show_ingestor_server":
+		return c.CommonShowIngestorServerCommand(commandCount, cmd)
+	case "syncer_show_log_level":
+		return c.SyncerShowLogLevelCommand(commandCount, cmd)
+	case "syncer_show_hardware":
+		return c.CommonShowHardwareCommand(commandCount, cmd)
+	case "syncer_use_api_server":
+		return c.CommonUseAPIServerCommand(commandCount, cmd)
+	case "syncer_use_admin_server":
+		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "syncer_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "syncer_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	default:
+		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
+	}
+}
+
+func (c *CLI) ExecuteSingleCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	switch cmd.Type {
+	case "single_list_files":
+		return c.SingleListFilesCommand(commandCount, cmd)
+	case "single_cat_file":
+		return c.SingleCatFileCommand(commandCount, cmd)
+	case "single_search":
+		return c.SingleSearchCommand(commandCount, cmd)
+	case "single_find":
+		return c.SingleFindCommand(commandCount, cmd)
+	case "single_use_workspace":
+		return c.SingleUseWorkspaceCommand(commandCount, cmd)
+	case "single_new_workspace":
+		return c.SingleNewWorkspaceCommand(commandCount, cmd)
+	case "single_save_message":
+		return c.SingleSaveMessageCommand(commandCount, cmd)
+	case "single_show_workspace":
+		return c.SingleShowCurrentWorkspaceCommand(commandCount, cmd)
+	case "file_system_command":
+		return c.ExecuteFilesystemCommand(commandCount, cmd)
+	default:
+		return nil, fmt.Errorf("single command mode: %s", cmd.Type)
+	}
 }

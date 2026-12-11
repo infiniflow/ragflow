@@ -11,7 +11,7 @@ func TestBuildParserConfigPreservesGlobalVisionSettings(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		for _, model := range []string{"model-B", ""} {
 			want := map[string]any{"enable_vision_enhancement": enabled, "vlm": map[string]any{"llm_id": model}}
-			params := BuildParserConfig(generalDSL(t), map[string]any{id: want})[id].(map[string]any)
+			params := buildTestParserConfig(t, generalDSL(t), map[string]any{id: want})[id].(map[string]any)
 			for key, value := range want {
 				if !reflect.DeepEqual(params[key], value) {
 					t.Fatalf("existing canvas saved %s = %v, want %v", key, params[key], value)
@@ -20,6 +20,12 @@ func TestBuildParserConfigPreservesGlobalVisionSettings(t *testing.T) {
 		}
 	}
 }
+
+// builtinVisionEnhancementDefaults lets edition tests register builtin
+// templates that opt into vision enhancement by default. Community templates
+// keep the zero value (off), and the model id stays empty so the runtime
+// resolves the tenant's default image2text model.
+var builtinVisionEnhancementDefaults = map[string]bool{}
 
 func TestBuiltinParserVisionSettings(t *testing.T) {
 	registry, err := DefaultRegistry()
@@ -31,6 +37,7 @@ func TestBuiltinParserVisionSettings(t *testing.T) {
 	}
 	for _, ref := range registry.Refs() {
 		t.Run(ref, func(t *testing.T) {
+			wantVision := builtinVisionEnhancementDefaults[ref]
 			template, ok := registry.Get(ref)
 			if !ok {
 				t.Fatal("missing builtin template")
@@ -49,8 +56,8 @@ func TestBuiltinParserVisionSettings(t *testing.T) {
 			}
 			checkDefaults := func(params map[string]any) {
 				t.Helper()
-				if params["enable_vision_enhancement"] != false || !reflect.DeepEqual(params["vlm"], map[string]any{"llm_id": ""}) {
-					t.Errorf("default vision settings = %v / %v", params["enable_vision_enhancement"], params["vlm"])
+				if params["enable_vision_enhancement"] != wantVision || !reflect.DeepEqual(params["vlm"], map[string]any{"llm_id": ""}) {
+					t.Errorf("default vision settings = %v / %v, want enable=%v with an empty model", params["enable_vision_enhancement"], params["vlm"], wantVision)
 				}
 			}
 			checkDefaults(defaults[id])
@@ -68,7 +75,7 @@ func TestBuiltinParserVisionSettings(t *testing.T) {
 			}
 			for _, enabled := range []bool{true, false} {
 				want := map[string]any{"enable_vision_enhancement": enabled, "vlm": map[string]any{"llm_id": "model-B"}}
-				params := BuildParserConfig(dsl, map[string]any{id: want})[id].(map[string]any)
+				params := buildTestParserConfig(t, dsl, map[string]any{id: want})[id].(map[string]any)
 				for key, value := range want {
 					if !reflect.DeepEqual(params[key], value) {
 						t.Fatalf("saved %s = %v, want %v", key, params[key], value)

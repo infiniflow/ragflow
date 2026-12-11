@@ -7,8 +7,8 @@ import (
 	"ragflow/internal/parser/parser"
 )
 
-func TestGeneralChunkerPDFAndMarkdownPreserveBlockBoundaries(t *testing.T) {
-	for _, fileType := range []string{"pdf", "md"} {
+func TestGeneralChunkerPreservesBlockBoundaries(t *testing.T) {
+	for _, fileType := range []string{"pdf", "md", "html", "json"} {
 		for _, tc := range []struct {
 			name, first, second string
 		}{
@@ -34,6 +34,32 @@ func TestGeneralChunkerPDFAndMarkdownPreserveBlockBoundaries(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestGeneralChunkerBlockSeparatorStaysOutOfMediaContext(t *testing.T) {
+	c, err := NewGeneralChunker(map[string]any{
+		"chunk_token_size": 512, "delimiters": []string{"\n", "!"}, "table_context_size": tokenizeStr("second") + 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.Invoke(t.Context(), nil, map[string]any{
+		"name": "document.html", "file_type": "html", "output_format": "json",
+		"json": []map[string]any{
+			{"text": "first!", "doc_type_kwd": "text"},
+			{"text": "second", "doc_type_kwd": "text"},
+			{"text": "\n", "doc_type_kwd": "text"},
+			{"text": "<table>A</table>", "doc_type_kwd": "table"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := outputChunks(t, out)
+	if len(chunks) != 2 {
+		t.Fatalf("chunks = %#v", chunks)
+	}
+	assertMaterializedMediaContext(t, chunks[1], "first!\nsecond<table>A</table>")
 }
 
 func TestGeneralChunkerPDFPunctuationPreservesMediaOrderAndContext(t *testing.T) {
@@ -145,15 +171,15 @@ func TestGeneralChunkerPDFAndMarkdownCustomMediaContextDropsMarker(t *testing.T)
 
 func TestGeneralChunkerMarkdownPunctuationPreservesMediaBoundaries(t *testing.T) {
 	for _, tc := range []struct {
-		name, docType, ckType, first, media string
+		name, docType, layout, first, media string
 		contextSize                         int
 		want                                []string
 	}{
 		{"heading and table", "table", "heading", "标题。还有标题！", "<table>A</table>", 512,
 			[]string{"标题。还有标题！\n<table>A</table>后文。还有一句。", "后文。还有一句。"}},
-		{"image attachment", "image", "text", "前文。还有一句。", "图注。", 0,
+		{"image attachment", "image", "", "前文。还有一句。", "图注。", 0,
 			[]string{"前文。还有一句。\n图注。\n后文。还有一句。"}},
-		{"standalone image", "image", "text", "前文。还有一句。", "图注。", 512,
+		{"standalone image", "image", "", "前文。还有一句。", "图注。", 512,
 			[]string{"前文。还有一句。", "前文。还有一句。图注。后文。还有一句。", "后文。还有一句。"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -164,10 +190,14 @@ func TestGeneralChunkerMarkdownPunctuationPreservesMediaBoundaries(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			first := map[string]any{"text": tc.first, "doc_type_kwd": "text"}
+			if tc.layout != "" {
+				first["layout"] = tc.layout
+			}
 			out, err := c.Invoke(t.Context(), nil, map[string]any{
 				"name": "document.md", "file_type": "md", "output_format": "json",
 				"json": []map[string]any{
-					{"text": tc.first, "doc_type_kwd": "text", "ck_type": tc.ckType},
+					first,
 					{"text": tc.media, "doc_type_kwd": tc.docType, "img_id": "media-id"},
 					{"text": "后文。还有一句。", "doc_type_kwd": "text"},
 				},

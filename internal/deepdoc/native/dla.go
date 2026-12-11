@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package native
@@ -54,24 +70,35 @@ var (
 	}
 )
 
+// modelFileLayout is the layout model filename. Override seam: a downstream
+// build variant assigns this at init/startup, before any inference runs. Set
+// once, never mutated during serving.
+var modelFileLayout = "layout.ort"
+
+// dlaPostprocessFn is the DLA post-processing function. Override seam: a
+// downstream build variant assigns this at init/startup, before any inference
+// runs. Defaults to dlaPostprocess; set once, never mutated during serving.
+var dlaPostprocessFn = dlaPostprocess
+
 // RunDLA runs layout detection on a page image.
 func RunDLA(ctx context.Context, modelDir string, img *Image) (DLAResult, error) {
 	blob, sf := dlaPreprocess(img)
-	sess, release, err := getModelSession(ctx, filepath.Join(modelDir, "layout.ort"), "images",
-		[]int64{1, 3, dlaInputSize, dlaInputSize}, "output0")
+	shape := []int64{1, 3, dlaInputSize, dlaInputSize}
+	sess, release, err := getModelSession(ctx, dlaSessions, filepath.Join(modelDir, modelFileLayout), "images",
+		shape, "output0")
 	if err != nil {
 		return DLAResult{}, err
 	}
 	defer release()
 
-	out, err := sess.Run(ctx, blob)
+	out, err := sess.Run(ctx, ModelInput{Data: blob, Shape: shape})
 	if err != nil {
 		return DLAResult{}, err
 	}
 	if err := checkOutputLength("dla", len(out), dlaMaxBoxes*6); err != nil {
 		return DLAResult{}, err
 	}
-	res := dlaPostprocess(out, sf)
+	res := dlaPostprocessFn(out, sf)
 	res.W, res.H = img.W, img.H
 	return res, nil
 }
@@ -260,13 +287,24 @@ func (r DLAResult) ClampBoxes() []DLABox {
 	w, h := float32(r.W), float32(r.H)
 	out := make([]DLABox, len(r.Boxes))
 	for i, b := range r.Boxes {
-		b.X0 = minf(maxf(b.X0, 0), w)
-		b.Y0 = minf(maxf(b.Y0, 0), h)
-		b.X1 = minf(maxf(b.X1, 0), w)
-		b.Y1 = minf(maxf(b.Y1, 0), h)
+		b.X0 = clampCoord(b.X0, w)
+		b.Y0 = clampCoord(b.Y0, h)
+		b.X1 = clampCoord(b.X1, w)
+		b.Y1 = clampCoord(b.Y1, h)
 		out[i] = b
 	}
 	return out
+}
+
+// clampCoord clamps v into [0, hi]. A NaN coordinate maps to 0, preserving the
+// behavior of the former minf/maxf pair (maxf(NaN, 0) returned 0); Go's builtin
+// min/max propagate NaN, which would otherwise leak through ClampBoxes and make
+// Wire() drop the marshal error and emit an empty string.
+func clampCoord(v, hi float32) float32 {
+	if math.IsNaN(float64(v)) {
+		v = 0
+	}
+	return min(max(v, 0), hi)
 }
 
 // Wire encodes the result in the exact format the Go DocAnalyzer consumes:

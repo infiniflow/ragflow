@@ -1,6 +1,5 @@
 import { AgentGlobals, AgentStructuredOutputField } from '@/constants/agent';
 import { useFetchAgent } from '@/hooks/use-agent-request';
-import { DefaultOptionType } from '@/interfaces/antd-compat';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import {
   buildNodeOutputOptions,
@@ -23,7 +22,7 @@ import {
   Operator,
   VariableType,
 } from '../constant';
-import { AgentFormContext } from '../context';
+import { AgentFormContext, useCanvasSnapshot } from '../context';
 import { buildBeginInputListFromObject } from '../form/begin-form/utils';
 import { BeginQuery } from '../interface';
 import OperatorIcon from '@/components/operator-icon';
@@ -32,9 +31,15 @@ import {
   useFindAgentStructuredOutputLabelByValue,
   useFindAgentStructuredOutputTypeByValue,
 } from './use-build-structured-output';
+import {
+  useSnapshotAwareEdges,
+  useSnapshotAwareGetNode,
+  useSnapshotAwareGetOperatorTypeFromId,
+  useSnapshotAwareNodes,
+} from './use-snapshot-graph';
 
 export function useSelectBeginNodeDataInputs() {
-  const getNode = useGraphStore((state) => state.getNode);
+  const getNode = useSnapshotAwareGetNode();
 
   return buildBeginInputListFromObject(
     getNode(BeginId)?.data?.form?.inputs ?? {},
@@ -93,8 +98,8 @@ export const useGetBeginNodeDataQueryIsSafe = () => {
 };
 
 export function useBuildUpstreamNodeOutputOptions(nodeId?: string) {
-  const nodes = useGraphStore((state) => state.nodes);
-  const edges = useGraphStore((state) => state.edges);
+  const nodes = useSnapshotAwareNodes();
+  const edges = useSnapshotAwareEdges();
 
   return useMemo(() => {
     return buildUpstreamNodeOutputOptions({
@@ -106,7 +111,8 @@ export function useBuildUpstreamNodeOutputOptions(nodeId?: string) {
 }
 
 export function useBuildParentOutputOptions(parentId?: string) {
-  const { getNode, getOperatorTypeFromId } = useGraphStore((state) => state);
+  const getNode = useSnapshotAwareGetNode();
+  const getOperatorTypeFromId = useSnapshotAwareGetOperatorTypeFromId();
   const parentNode = getNode(parentId);
 
   const parentType = getOperatorTypeFromId(parentId);
@@ -126,7 +132,12 @@ export function useBuildParentOutputOptions(parentId?: string) {
 }
 
 // exclude nodes with branches
-const ExcludedNodes = [Operator.Categorize, Operator.Begin, Operator.Note];
+const ExcludedNodes = [
+  Operator.Categorize,
+  Operator.ScoredSwitch,
+  Operator.Begin,
+  Operator.Note,
+];
 
 const StringList = [
   BeginQueryType.Line,
@@ -182,13 +193,15 @@ function splitOperatorOutputValue(value?: string) {
   return { nodeId, output };
 }
 
-function filterDocGeneratorDownloadOutputOptions(
-  groups: Array<{
+function filterDocGeneratorDownloadOutputOptions<
+  Group extends {
     options: Array<{ value?: string } & Record<string, any>>;
-  }>,
+  },
+>(
+  groups: Group[],
   allowDocGeneratorDownloadOutput: boolean,
   getOperatorTypeFromId: (nodeId?: string) => string | undefined,
-) {
+): Group[] {
   return groups.map((group) => ({
     ...group,
     options: group.options.filter((option) => {
@@ -206,9 +219,10 @@ function filterDocGeneratorDownloadOutputOptions(
 }
 
 export function useBuildGlobalWithBeginVariableOptions() {
+  const snapshot = useCanvasSnapshot();
   const { data } = useFetchAgent();
   const dynamicBeginOptions = useBuildBeginDynamicVariableOptions();
-  const globals = data?.dsl?.globals ?? {};
+  const globals = snapshot?.globals ?? data?.dsl?.globals ?? {};
   const globalOptions = Object.entries(globals)
     .filter(([key]) => !key.startsWith(Env))
     .map(([key, value]) => ({
@@ -238,11 +252,12 @@ export function useBuildGlobalWithBeginVariableOptions() {
 }
 
 export function useBuildConversationVariableOptions() {
+  const snapshot = useCanvasSnapshot();
   const { data } = useFetchAgent();
 
   const conversationVariables = useMemo(
-    () => data?.dsl?.variables ?? {},
-    [data?.dsl?.variables],
+    () => snapshot?.variables ?? data?.dsl?.variables ?? {},
+    [snapshot, data?.dsl?.variables],
   );
 
   const options = useMemo(() => {
@@ -301,10 +316,8 @@ export function useBuildQueryVariableOptions({
   n?: RAGFlowNodeType;
 } & BuildQueryVariableOptions = {}) {
   const node = useContext(AgentFormContext) || n;
-  const nodes = useGraphStore((state) => state.nodes);
-  const getOperatorTypeFromId = useGraphStore(
-    (state) => state.getOperatorTypeFromId,
-  );
+  const nodes = useSnapshotAwareNodes();
+  const getOperatorTypeFromId = useSnapshotAwareGetOperatorTypeFromId();
 
   const options = useBuildVariableOptions(node?.id, node?.parentId);
 
@@ -394,7 +407,7 @@ export function useFilterQueryVariableOptionsByTypes({
 }
 
 export function useBuildComponentIdOptions(nodeId?: string, parentId?: string) {
-  const nodes = useGraphStore((state) => state.nodes);
+  const nodes = useSnapshotAwareNodes();
 
   // Limit the nodes inside iteration to only reference peer nodes with the same parentId and other external nodes other than their parent nodes
   const filterChildNodesToSameParentOrExternal = useCallback(
@@ -446,9 +459,7 @@ export const useGetComponentLabelByValue = (nodeId: string) => {
   const options = useBuildComponentIdAndBeginOptions(nodeId);
 
   const flattenOptions = useMemo(() => {
-    return options.reduce<DefaultOptionType[]>((pre, cur) => {
-      return [...pre, ...cur.options];
-    }, []);
+    return flatOptions(options);
   }, [options]);
 
   const getLabel = useCallback(
@@ -460,8 +471,10 @@ export const useGetComponentLabelByValue = (nodeId: string) => {
   return getLabel;
 };
 
-export function flatOptions(options: DefaultOptionType[]) {
-  return options.reduce<DefaultOptionType[]>((pre, cur) => {
+export function flatOptions<
+  Option extends { value?: string } & Record<string, any>,
+>(groups: Array<{ options: Option[] }>) {
+  return groups.reduce<Option[]>((pre, cur) => {
     return [...pre, ...cur.options];
   }, []);
 }
@@ -473,7 +486,7 @@ export function useFlattenQueryVariableOptions({
 }: {
   nodeId?: string;
 } & BuildQueryVariableOptions = {}) {
-  const { getNode } = useGraphStore((state) => state);
+  const getNode = useSnapshotAwareGetNode();
   const nextOptions = useBuildQueryVariableOptions({
     n: getNode(nodeId),
     nodeIds,

@@ -5,13 +5,20 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { RenameDialog } from '@/components/rename-dialog';
 import {
   useGetChatSearchParams,
   useRemoveSessions,
+  useUpdateSession,
 } from '@/hooks/use-chat-request';
 import { IConversation } from '@/interfaces/database/chat';
-import { Trash2 } from 'lucide-react';
-import { MouseEventHandler, PropsWithChildren, useCallback } from 'react';
+import { Pencil, Trash2 } from 'lucide-react';
+import {
+  MouseEventHandler,
+  PropsWithChildren,
+  useCallback,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useChatStreamStore } from '../chat-stream/store';
 import { useChatUrlParams } from '../hooks/use-chat-url';
@@ -27,7 +34,9 @@ export function ConversationDropdown({
   const { t } = useTranslation();
   const { setConversationBoth } = useChatUrlParams();
   const { removeSessions } = useRemoveSessions();
+  const { updateSession, loading: renameLoading } = useUpdateSession();
   const { conversationId, isNew } = useGetChatSearchParams();
+  const [renameVisible, setRenameVisible] = useState(false);
   const removeStreamSessions = useChatStreamStore(
     (state) => state.removeSessions,
   );
@@ -57,26 +66,63 @@ export function ConversationDropdown({
       setConversationBoth,
     ]);
 
+  const handleShowRename = useCallback(() => {
+    setRenameVisible(true);
+  }, []);
+
+  const handleHideRename = useCallback(() => {
+    setRenameVisible(false);
+  }, []);
+
+  const handleRename = useCallback(
+    async (name: string) => {
+      const result = await updateSession({
+        chatId: conversation.chat_id,
+        sessionId: conversation.id,
+        params: { name },
+      });
+      return result?.code === 0;
+    },
+    [conversation.chat_id, conversation.id, updateSession],
+  );
+
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent>
-        <ConfirmDeleteDialog onOk={handleDelete}>
-          <DropdownMenuItem
-            className="text-state-error"
-            onSelect={(e) => {
-              e.preventDefault();
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-            }}
-            data-testid="chat-detail-session-delete"
-            data-session-id={conversation.id}
-          >
-            {t('common.delete')} <Trash2 />
-          </DropdownMenuItem>
-        </ConfirmDeleteDialog>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          {!conversation.is_new && (
+            <DropdownMenuItem justifyBetween={false} onClick={handleShowRename}>
+              <Pencil /> {t('common.rename')}
+            </DropdownMenuItem>
+          )}
+          <ConfirmDeleteDialog onOk={handleDelete}>
+            <DropdownMenuItem
+              justifyBetween={false}
+              className="text-state-error"
+              onSelect={(e) => {
+                e.preventDefault();
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+              }}
+              data-testid="chat-detail-session-delete"
+              data-session-id={conversation.id}
+            >
+              <Trash2 /> {t('common.delete')}
+            </DropdownMenuItem>
+          </ConfirmDeleteDialog>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {renameVisible && !conversation.is_new && (
+        <RenameDialog
+          hideModal={handleHideRename}
+          onOk={handleRename}
+          initialName={conversation.name}
+          title={conversation.name}
+          loading={renameLoading}
+        />
+      )}
+    </>
   );
 }

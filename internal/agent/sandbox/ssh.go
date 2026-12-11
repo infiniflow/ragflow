@@ -31,7 +31,7 @@
 // <script_path>`. The `__RAGFLOW_RESULT__:` marker extraction
 // works identically across all providers.
 //
-// File ops use SSH exec (cat heredoc / find / cat | base64) rather
+// File ops use SSH exec (cat / find / cat | base64) rather
 // than the SFTP subsystem. This avoids the
 // `github.com/pkg/sftp` dependency and keeps the import surface
 // at just `golang.org/x/crypto/ssh` (already a transitive dep).
@@ -46,6 +46,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"os"
@@ -207,6 +208,25 @@ func (p *SSHProvider) Initialize(ctx context.Context) error {
 	if p.port < 1 || p.port > 65535 {
 		return fmt.Errorf("ssh: invalid port %d", p.port)
 	}
+	// A non-positive limit would silently disable the output bound:
+	// newOutputBudget treats it as "unlimited", so remote output could grow
+	// this process without limit. The settings path already rejects this in
+	// catalog.go and LocalProvider.Initialize does the same, but the
+	// env-var path reaches Initialize without passing the catalog validator.
+	if p.maxOutputBytes <= 0 {
+		return fmt.Errorf("ssh: max_output_bytes must be greater than 0")
+	}
+	// Same reasoning for the artifact budget. collectArtifacts decides
+	// whether to read a file from the size the SSH peer reports, and it
+	// admits an entry whose reported size equals the limit; a peer that
+	// under-reports can therefore reach remoteReadFile. That read draws on
+	// newOutputBudget, which treats a non-positive limit as unlimited, so a
+	// zero here would turn the peer's misreport into an unbounded read.
+	// catalog.go rejects the value on the settings path; the env-var path
+	// reaches Initialize without that validator.
+	if p.maxArtifactBytes <= 0 {
+		return fmt.Errorf("ssh: max_artifact_bytes must be greater than 0")
+	}
 	p.mu.Lock()
 	p.initialized = true
 	p.mu.Unlock()
@@ -305,7 +325,7 @@ func (p *SSHProvider) ExecuteCode(
 		return nil, fmt.Errorf("ssh: unknown instance id %q", inst.InstanceID)
 	}
 
-	// Wrap the code + write to remote via heredoc.
+	// Wrap the code and write it to the remote file through SSH stdin.
 	argsJSON, err := argsToJSON(args)
 	if err != nil {
 		return nil, err
@@ -337,16 +357,11 @@ func (p *SSHProvider) ExecuteCode(
 	)
 
 	start := time.Now()
-	stdout, stderr, exitCode, runErr := p.runRemoteCommand(ctx, instance.client, command, timeout)
+	stdout, stderr, exitCode, runErr := p.runRemoteCommand(ctx, instance.client, command, timeout, p.maxOutputBytes)
 	if runErr != nil {
 		return nil, fmt.Errorf("ssh: exec: %w", runErr)
 	}
 	execTime := time.Since(start).Seconds()
-
-	// Validate output size.
-	if p.maxOutputBytes > 0 && len(stdout)+len(stderr) > p.maxOutputBytes {
-		return nil, fmt.Errorf("ssh: output exceeds %d bytes", p.maxOutputBytes)
-	}
 
 	// Extract the structured result from stdout.
 	cleanedStdout, structured := ExtractStructuredResult(stdout)
@@ -400,6 +415,7 @@ func (p *SSHProvider) DestroyInstance(ctx context.Context, inst *SandboxInstance
 	_, _, _, _ = p.runRemoteCommand(ctx, instance.client,
 		fmt.Sprintf("rm -rf %s", shq(instance.remoteWorkDir)),
 		minTimeout(p.timeout, 10),
+		p.maxOutputBytes,
 	)
 	_ = instance.client.Close()
 	return nil
@@ -417,7 +433,7 @@ func (p *SSHProvider) HealthCheck(ctx context.Context) error {
 		return err
 	}
 	defer client.Close()
-	if _, _, _, err := p.runRemoteCommand(ctx, client, "true", minTimeout(p.timeout, 10)); err != nil {
+	if _, _, _, err := p.runRemoteCommand(ctx, client, "true", minTimeout(p.timeout, 10), p.maxOutputBytes); err != nil {
 		return fmt.Errorf("ssh: run health probe: %w", err)
 	}
 	return nil
@@ -527,28 +543,59 @@ func (p *SSHProvider) hostKeyCallback() (ssh.HostKeyCallback, error) {
 }
 
 // runRemoteCommand runs command over SSH and returns
-// (stdout, stderr, exit_code, error). The error is non-nil only
-// for transport-level failures; non-zero exit codes are reported
-// via exit_code, not error.
+// (stdout, stderr, exit_code, error). The error is non-nil for
+// transport-level failures and for output that exceeds maxBytes;
+// non-zero exit codes are reported via exit_code, not error.
+//
+// maxBytes bounds the combined stdout and stderr retained in this
+// process. The remote host is not trusted — ExecuteCode runs
+// caller-supplied code there — so both streams draw from one shared
+// budget and stop growing at the cap instead of being buffered in full.
+// The remote command still runs to completion, and because the budget
+// counts every byte received, an overflow is reported rather than
+// silently returning a truncated result. Callers pass the budget they
+// already enforce downstream: p.maxOutputBytes for command output,
+// p.maxArtifactBytes for a single artifact read.
 //
 // All in-package callers build the command argument via shq(),
 // which single-quote escapes any value so the shell cannot be
 // tricked into re-interpreting it (see remoteMkdirAll,
 // remoteRemoveAll, remoteReadFile, remoteWriteFile, etc).
-func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, command string, timeoutSec int) (string, string, int, error) {
+func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, command string, timeoutSec, maxBytes int) (string, string, int, error) {
+	return p.runRemoteCommandWithInput(ctx, client, command, timeoutSec, maxBytes, nil)
+}
+
+func (p *SSHProvider) runRemoteCommandWithInput(ctx context.Context, client *ssh.Client, command string, timeoutSec, maxBytes int, input io.Reader) (string, string, int, error) {
 	sess, err := client.NewSession()
 	if err != nil {
 		return "", "", -1, fmt.Errorf("ssh: open session: %w", err)
 	}
 	defer sess.Close()
-	stdoutBuf, stderrBuf := &strings.Builder{}, &strings.Builder{}
+	budget := newOutputBudget(maxBytes)
+	var stdin io.WriteCloser
+	if input != nil {
+		stdin, err = sess.StdinPipe()
+		if err != nil {
+			return "", "", -1, fmt.Errorf("ssh: open stdin: %w", err)
+		}
+	}
+	stdoutBuf, stderrBuf := &outputCapture{budget: budget}, &outputCapture{budget: budget}
 	sess.Stdout = stdoutBuf
 	sess.Stderr = stderrBuf
+	// overflowErr reports the retained bytes against the cap. It uses
+	// the shared total, not the buffer lengths, so truncation is
+	// detected rather than hidden by the bound itself.
+	overflowErr := func() error {
+		if combined, exceeded := budget.usage(); exceeded {
+			return fmt.Errorf("ssh: output exceeds %d bytes (got %d)", maxBytes, combined)
+		}
+		return nil
+	}
 	// from shq()-escaped arguments only (see callers above); user
 	// input never reaches the shell unsanitized.
 	// codeql[go/command-injection] False positive: command is built
 	if err := sess.Start(command); err != nil {
-		return stdoutBuf.String(), stderrBuf.String(), -1, err
+		return stdoutBuf.buffer.String(), stderrBuf.buffer.String(), -1, err
 	}
 	runCtx := ctx
 	cancel := func() {}
@@ -556,31 +603,59 @@ func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, 
 		runCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	}
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- sess.Wait() }()
-
-	select {
-	case err = <-done:
-	case <-runCtx.Done():
-		// Closing the SSH session interrupts Wait and asks the remote server to
-		// terminate the associated command channel. Wait for the goroutine so
-		// the output builders are no longer being written before returning.
-		_ = sess.Signal(ssh.SIGKILL)
-		_ = sess.Close()
-		<-done
-		return stdoutBuf.String(), stderrBuf.String(), -1, runCtx.Err()
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- sess.Wait() }()
+	var writeDone chan error
+	if stdin != nil {
+		writeDone = make(chan error, 1)
+		go func() {
+			_, writeErr := io.Copy(stdin, input)
+			closeErr := stdin.Close()
+			if writeErr == nil {
+				writeErr = closeErr
+			}
+			writeDone <- writeErr
+		}()
 	}
-	if err != nil {
+
+	var waitErr, writeErr error
+	waitComplete, writeComplete := false, stdin == nil
+	for !waitComplete || !writeComplete {
+		select {
+		case waitErr = <-waitDone:
+			waitComplete = true
+			waitDone = nil
+		case writeErr = <-writeDone:
+			writeComplete = true
+			writeDone = nil
+		case <-runCtx.Done():
+			// Closing the SSH session interrupts Wait and the stdin writer.
+			// Wait for both goroutines before reading their output buffers.
+			_ = sess.Signal(ssh.SIGKILL)
+			_ = sess.Close()
+			if !waitComplete {
+				<-waitDone
+			}
+			if !writeComplete {
+				<-writeDone
+			}
+			return stdoutBuf.buffer.String(), stderrBuf.buffer.String(), -1, runCtx.Err()
+		}
+	}
+	if waitErr != nil {
 		// ssh.ExitError carries the remote exit code; we surface
 		// it as a normal non-zero exit (the caller can branch on
 		// the ExitCode field).
 		var exitErr *ssh.ExitError
-		if errors.As(err, &exitErr) {
-			return stdoutBuf.String(), stderrBuf.String(), exitErr.ExitStatus(), nil
+		if errors.As(waitErr, &exitErr) {
+			return stdoutBuf.buffer.String(), stderrBuf.buffer.String(), exitErr.ExitStatus(), overflowErr()
 		}
-		return stdoutBuf.String(), stderrBuf.String(), -1, err
+		return stdoutBuf.buffer.String(), stderrBuf.buffer.String(), -1, waitErr
 	}
-	return stdoutBuf.String(), stderrBuf.String(), 0, nil
+	if writeErr != nil {
+		return stdoutBuf.buffer.String(), stderrBuf.buffer.String(), -1, fmt.Errorf("ssh: write stdin: %w", writeErr)
+	}
+	return stdoutBuf.buffer.String(), stderrBuf.buffer.String(), 0, overflowErr()
 }
 
 // remoteMkdirAll runs `mkdir -p` on the remote. The Python
@@ -590,6 +665,7 @@ func (p *SSHProvider) remoteMkdirAll(ctx context.Context, client *ssh.Client, re
 	_, stderr, exitCode, err := p.runRemoteCommand(ctx, client,
 		fmt.Sprintf("mkdir -p %s", shq(remotePath)),
 		minTimeout(p.timeout, 10),
+		p.maxOutputBytes,
 	)
 	if err != nil {
 		return err
@@ -600,20 +676,11 @@ func (p *SSHProvider) remoteMkdirAll(ctx context.Context, client *ssh.Client, re
 	return nil
 }
 
-// remoteWriteFile writes content to remotePath via a
-// `cat > file <<'__RAGFLOW_SSH_EOF__' ... EOF` heredoc. The
-// heredoc tag is unique enough to never collide with user
-// code (it includes the package name). For very large scripts
-// (>1 MiB) this is inefficient vs. SFTP; the threshold is
-// intentionally not implemented here — Python's paramiko
-// also writes via SFTP for the same reason.
+// remoteWriteFile writes content to remotePath through the SSH
+// session's stdin so file contents are never interpreted by the shell.
 func (p *SSHProvider) remoteWriteFile(ctx context.Context, client *ssh.Client, remotePath, content string) error {
-	const tag = "__RAGFLOW_SSH_EOF__"
-	cmd := fmt.Sprintf(
-		"cat > %s <<'%s'\n%s\n%s",
-		shq(remotePath), tag, content, tag,
-	)
-	_, stderr, exitCode, err := p.runRemoteCommand(ctx, client, cmd, p.timeout)
+	cmd := fmt.Sprintf("cat > %s", shq(remotePath))
+	_, stderr, exitCode, err := p.runRemoteCommandWithInput(ctx, client, cmd, p.timeout, p.maxOutputBytes, strings.NewReader(content))
 	if err != nil {
 		return err
 	}
@@ -624,11 +691,15 @@ func (p *SSHProvider) remoteWriteFile(ctx context.Context, client *ssh.Client, r
 }
 
 // remoteReadFile reads a remote file's content as a string.
-// Used by collectArtifacts.
+// Used by collectArtifacts. The capture is bounded by
+// p.maxArtifactBytes, the same cap collectArtifacts applies to
+// each entry's reported size, so a legitimate artifact is never
+// truncated while an oversized one cannot be buffered in full.
 func (p *SSHProvider) remoteReadFile(ctx context.Context, client *ssh.Client, remotePath string) (string, error) {
 	stdout, stderr, exitCode, err := p.runRemoteCommand(ctx, client,
 		fmt.Sprintf("cat %s", shq(remotePath)),
 		p.timeout,
+		p.maxArtifactBytes,
 	)
 	if err != nil {
 		return "", err
@@ -655,7 +726,7 @@ func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, rem
 		"find %s -mindepth 1 -maxdepth 1 -printf '%%p\\t%%s\\t%%m\\n'",
 		shq(remotePath),
 	)
-	stdout, stderr, exitCode, err := p.runRemoteCommand(ctx, client, cmd, p.timeout)
+	stdout, stderr, exitCode, err := p.runRemoteCommand(ctx, client, cmd, p.timeout, p.maxOutputBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -738,13 +809,11 @@ func (p *SSHProvider) collectArtifacts(ctx context.Context, client *ssh.Client, 
 	return out, nil
 }
 
-// shq single-quotes a string for shell-safe inclusion. Matches
-// the Python `shlex.quote` behavior the SSH provider uses for
-// building `cd <work_dir> && <bin> <script>` commands. The
-// escape sequence for an embedded single quote is `\'` (a
-// backslash followed by a single quote).
+// shq single-quotes a string for POSIX shell inclusion. Embedded
+// single quotes are represented by ending the quoted string,
+// emitting a quoted single quote, then starting a new quoted string.
 func shq(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `\'`) + "'"
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
 // minTimeout returns the smaller of a and b, with a floor of 1.

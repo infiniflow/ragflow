@@ -25,7 +25,7 @@ export const BaseNode = forwardRef<
   <div
     ref={ref}
     className={cn(
-      'relative rounded bg-card text-card-foreground',
+      'relative rounded bg-bg-card text-text-primary',
       className,
       selected ? 'border-muted-foreground shadow-lg' : '',
     )}

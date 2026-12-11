@@ -1,14 +1,15 @@
-import { AgentCategory } from '@/constants/agent';
+import { AgentCategory, FlowType } from '@/constants/agent';
 import { useSetModalState } from '@/hooks/common-hooks';
-import { useSetAgent } from '@/hooks/use-agent-request';
+import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
+import { useCreateAgent } from '@/hooks/use-agent-request';
 
 import { initialEmptyDsl } from '@/pages/agent/utils/dsl-bridge';
 import { useCallback } from 'react';
-import { FlowType } from '../constant';
-import { FormSchemaType } from '../create-agent-form';
+import { FormSchemaType } from '@/components/agent-creation/create-agent-form';
 
 export function useCreateAgentOrPipeline() {
-  const { loading, setAgent } = useSetAgent();
+  const { loading, createAgent } = useCreateAgent();
+  const { navigateToAgent } = useNavigatePage();
   const {
     visible: creatingVisible,
     hideModal: hideCreatingModal,
@@ -18,19 +19,21 @@ export function useCreateAgentOrPipeline() {
   const handleCreateAgentOrPipeline = useCallback(
     async (data: FormSchemaType) => {
       const isAgent = data.type === FlowType.Agent;
-      const ret = await setAgent({
+      const canvasCategory = isAgent
+        ? AgentCategory.AgentCanvas
+        : AgentCategory.DataflowCanvas;
+      const ret = await createAgent({
         title: data.name,
         dsl: initialEmptyDsl(isAgent),
-        canvas_category: isAgent
-          ? AgentCategory.AgentCanvas
-          : AgentCategory.DataflowCanvas,
+        canvas_category: canvasCategory,
       });
 
       if (ret.code === 0) {
         hideCreatingModal();
+        navigateToAgent(ret.data.id, canvasCategory)();
       }
     },
-    [hideCreatingModal, setAgent],
+    [hideCreatingModal, navigateToAgent, createAgent],
   );
 
   return {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
@@ -15,6 +16,7 @@ import (
 	"ragflow/internal/service"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // keepDatasetOrderTerms narrows the requested terms to the columns the dataset
@@ -51,9 +53,6 @@ var (
 		"time":   {},
 		"number": {},
 	}
-	validIndexTypes        = []string{"graph", "raptor", "mindmap"}
-	indexTypeToTaskType    = map[string]string{"graph": "graphrag", "raptor": "raptor", "mindmap": "mindmap"}
-	indexTypeToDisplayName = map[string]string{"graph": "Graph", "raptor": "RAPTOR", "mindmap": "Mindmap"}
 )
 
 const (
@@ -157,6 +156,13 @@ func validateDatasetEmbeddingModel(embeddingModel string) error {
 		return nil
 	}
 
+	// A gp- model group reference resolves through the group picker at use
+	// time (verifyEmbeddingAvailability -> ResolveInfo), so it passes format
+	// validation here.
+	if _, ok := common.ParseGroupModelRef(embeddingModel); ok {
+		return nil
+	}
+
 	if !strings.Contains(embeddingModel, "@") {
 		return errors.New("embedding model identifier must follow <model_name>@<provider> format")
 	}
@@ -202,23 +208,19 @@ func validateDatasetParserConfigSize(parserConfig map[string]interface{}) error 
 	return nil
 }
 
-// DropUnscopedParserConfigKeys removes top-level parser_config keys that are
-// not component-scoped (i.e. do not contain ":"), since the Go backend only
-// consumes keys keyed by a component id (e.g. "Parser:abc123" or
-// "Extractor:AutoExtractDefault"). Flat keys are legacy transport artifacts
-// that downstream consumers (CleanComponentParams) never read, so they are
-// dropped rather than rejected. Only top-level keys are affected; a key nested
-// inside a component node (e.g. "Extractor:AutoExtractDefault.metadata") keeps
-// its existing name. It mutates the provided map in place and returns the names
-// of the dropped keys so callers can log the silent drop. A nil or empty map is
-// returned untouched with a nil result.
+// DropUnscopedParserConfigKeys removes top-level parser_config keys that
+// common.IsComponentKey does not recognize as component-scoped. Flat keys are
+// transport artifacts that BuildParserConfig never reads, so they are dropped
+// rather than rejected. Only top-level keys are affected; nested keys keep
+// their names. It mutates parserConfig and returns the dropped names so callers
+// can log them. A nil or empty map is returned untouched.
 func DropUnscopedParserConfigKeys(parserConfig map[string]any) []string {
 	if len(parserConfig) == 0 {
 		return nil
 	}
 	var dropped []string
 	for key := range parserConfig {
-		if !strings.Contains(key, ":") {
+		if !common.IsComponentKey(key) {
 			dropped = append(dropped, key)
 		}
 	}
@@ -300,8 +302,8 @@ func pythonStringListRepr(items []string) string {
 	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
-func canvasAccessibleForUser(ctx context.Context, subject permission.Subject, canvasID string) (bool, error) {
-	err := service.CheckCanvasPermission(ctx, subject, canvasID, permission.OperationUse)
+func canvasAccessibleForUser(ctx context.Context, canvasID string) (bool, error) {
+	err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}, permission.OperationUse)
 	if errors.Is(err, permission.ErrResourceNotFound) || errors.Is(err, permission.ErrPermissionDenied) {
 		return false, nil
 	}
@@ -369,10 +371,10 @@ func preserveDatasetParserConfigState(next, existing entity.JSONMap, incoming ma
 	}
 	var mm map[string]any
 	if incoming != nil {
-		mm = extractorNodeMetadata(incoming)
+		mm = extractorNodeMetadata(incoming, next)
 	}
 	if mm == nil && existing != nil {
-		mm = extractorNodeMetadata(existing)
+		mm = extractorNodeMetadata(existing, next)
 	}
 	if mm != nil {
 		next["metadata"] = mm
@@ -447,18 +449,19 @@ func preserveDatasetParserConfigState(next, existing entity.JSONMap, incoming ma
 }
 
 // extractorNodeMetadata returns the modular metadata object ({enabled, metadata,
-// built_in_metadata}) from the first Extractor node in a parser_config, or nil
-// if none is present. Metadata is component-scoped under Extractor nodes; this
-// helper reads it back for preservation across partial updates.
-func extractorNodeMetadata(parserConfig map[string]interface{}) map[string]any {
+// built_in_metadata}) from the first Extractor node present in validConfig, or
+// nil if none is present. validConfig is the rebuilt parser_config for the
+// current DSL; keys outside it are ignored so stale nodes cannot override the
+// active configuration.
+func extractorNodeMetadata(parserConfig, validConfig map[string]interface{}) map[string]any {
 	if parserConfig == nil {
 		return nil
 	}
-	for cpnID, raw := range parserConfig {
-		lower := strings.ToLower(cpnID)
-		if !strings.HasPrefix(lower, "extractor:") && !strings.HasPrefix(lower, "extractor_") {
+	for _, cpnID := range common.SortedExtractorKeys(parserConfig) {
+		if _, ok := validConfig[cpnID]; !ok {
 			continue
 		}
+		raw := parserConfig[cpnID]
 		params, ok := raw.(map[string]any)
 		if !ok {
 			continue
@@ -563,4 +566,130 @@ func normalizeMetadataConfigFields(fields []service.MetadataConfigField, fieldNa
 		})
 	}
 	return normalizedFields, nil
+}
+
+// validateMetadataConfigTypes rejects a metadata config that declares the same
+// key with two different types. The metadata and built_in_metadata lists share
+// one namespace, so a key declared as "string" in one and "list" in the other
+// would leave every stored value's type ambiguous.
+func validateMetadataConfigTypes(lists ...[]map[string]interface{}) error {
+	seen := make(map[string]string)
+	for _, fields := range lists {
+		for _, field := range fields {
+			key, _ := field["key"].(string)
+			key = strings.TrimSpace(key)
+			if key == "" {
+				continue
+			}
+			fieldType, ok := normalizedDeclaredMetadataType(field["type"])
+			if !ok {
+				// A type no metadata field supports is rejected by the config
+				// validation itself; comparing it here would only report the
+				// spelling of one declaration against the spelling of another.
+				continue
+			}
+			if existing, seenBefore := seen[key]; seenBefore && existing != fieldType {
+				return fmt.Errorf("metadata key %q is declared as both %q and %q; a metadata field can have only one type", key, existing, fieldType)
+			}
+			seen[key] = fieldType
+		}
+	}
+	return nil
+}
+
+// normalizedDeclaredMetadataType normalizes one declaration's type so the
+// duplicate check compares meanings rather than spellings: "String" and "string"
+// are one declaration, not a conflict. A field declared without a type is a
+// string field - that is the default every reader applies - so it compares as
+// one instead of as a type of its own. A type the metadata vocabulary does not
+// know is not comparable at all.
+func normalizedDeclaredMetadataType(raw any) (string, bool) {
+	fieldType, _ := raw.(string)
+	fieldType = strings.ToLower(strings.TrimSpace(fieldType))
+	if fieldType == "" {
+		return common.MetadataTypeString, true
+	}
+	if !common.IsMetadataValueType(fieldType) {
+		return "", false
+	}
+	return fieldType, true
+}
+
+// validateBuiltInMetadataTypes refuses a built-in field declared as anything but
+// string or time. The ingestion pipeline writes file_name as text and
+// update_time as either text or the metadata index's time shape
+// (applyBuiltInMetadata honours the declared type), so any other type would
+// disagree with every value it writes and would be recorded as a contract the
+// data does not meet.
+func validateBuiltInMetadataTypes(parserConfig map[string]any) error {
+	metaObj, ok := common.DatasetMetadataConfig(parserConfig)
+	if !ok {
+		metaObj, ok = common.ExtractorMetadataConfig(parserConfig)
+	}
+	if !ok {
+		return nil
+	}
+	for _, field := range common.MetadataFieldDefsFromRaw(metaObj["built_in_metadata"]) {
+		fieldType := strings.ToLower(strings.TrimSpace(field.Type))
+		switch fieldType {
+		case "", common.MetadataTypeString, common.MetadataTypeTime:
+			continue
+		}
+		return fmt.Errorf(
+			"built-in metadata field %q is written as text by the ingestion pipeline, so its type cannot be %q; use \"string\" or \"time\"",
+			field.Key, fieldType)
+	}
+	return nil
+}
+
+// validateDeclaredMetadataTypeChanges refuses a declaration that changes the
+// type of a field the dataset already holds values for.
+//
+// A recorded type (dataset_metadata_field) is the contract every write is
+// checked against, and a row is never rewritten: letting the declaration drift
+// would leave the stored values and the declaration disagreeing, and every
+// later write of the field would fail the type check. Adding a field, or
+// removing a declaration, stay allowed - neither changes the type a stored
+// value already has.
+func validateDeclaredMetadataTypeChanges(ctx context.Context, db *gorm.DB, datasetID string, declared map[string]string) error {
+	if db == nil || len(declared) == 0 {
+		return nil
+	}
+	datasetID = strings.TrimSpace(datasetID)
+	if datasetID == "" {
+		return nil
+	}
+	recorded, err := dao.NewDatasetMetadataFieldDAO().GetTypesByKB(ctx, db, datasetID, nil)
+	if err != nil {
+		return fmt.Errorf("failed to read the dataset's metadata field types: %w", err)
+	}
+	if len(recorded) == 0 {
+		return nil
+	}
+	for key, fieldType := range declared {
+		held, ok := recorded[key]
+		if !ok || held == "" {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(fieldType)) == held {
+			continue
+		}
+		return fmt.Errorf(
+			"metadata field %q is %s in this dataset; its type cannot be changed to %s while documents hold it. Delete the field's values first",
+			key, held, fieldType)
+	}
+	return nil
+}
+
+// datasetJSONEqual reports whether two configuration values encode to the same
+// JSON. It lives here, untagged, because both the shared update path (deciding
+// whether a submitted parser_config is a no-op) and the edition-gated history
+// compare snapshots with it.
+func datasetJSONEqual(left, right interface{}) bool {
+	leftEncoded, leftErr := json.Marshal(left)
+	rightEncoded, rightErr := json.Marshal(right)
+	if leftErr != nil || rightErr != nil {
+		return fmt.Sprintf("%v", left) == fmt.Sprintf("%v", right)
+	}
+	return string(leftEncoded) == string(rightEncoded)
 }

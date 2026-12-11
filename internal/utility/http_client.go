@@ -235,8 +235,12 @@ func (c *HTTPClient) Post(path string, body []byte) (*http.Response, error) {
 
 // PostJSON performs a POST request with JSON content type
 func (c *HTTPClient) PostJSON(path string, body []byte) (*http.Response, error) {
-	c.SetHeader("Content-Type", "application/json")
-	return c.Post(path, body)
+	req, err := c.prepareRequest(http.MethodPost, c.GetFullURL(path), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return c.httpClient.Do(req)
 }
 
 // Put performs a PUT request

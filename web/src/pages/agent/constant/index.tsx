@@ -10,10 +10,15 @@ import {
   JsonSchemaDataType,
   Operator,
   ProgrammingLanguage,
+  RetrievalFrom,
   SwitchLogicOperator,
   SwitchOperatorOptions,
   initialLlmBaseValues,
 } from '@/constants/agent';
+import {
+  ScoredSwitchDefaultMarginThreshold,
+  ScoredSwitchDefaultMinTopScore,
+} from '../scored-switch';
 export {
   AgentDialogueMode,
   AgentStructuredOutputField,
@@ -62,8 +67,8 @@ export const CommonOperatorList = Object.values(Operator).filter(
 export const AgentOperatorList = [
   Operator.Retrieval,
   Operator.Categorize,
+  Operator.ScoredSwitch,
   Operator.Message,
-  Operator.RewriteQuestion,
   Operator.Switch,
   Operator.Iteration,
   Operator.WaitingDialogue,
@@ -81,11 +86,6 @@ export const DataOperationsOperatorOptions = [
 
 export const SwitchElseTo = 'end_cpn_ids';
 
-export enum RetrievalFrom {
-  Dataset = 'dataset',
-  Memory = 'memory',
-}
-
 export const initialRetrievalValues = {
   query: AgentGlobalsSysQueryWithBrace,
   top_n: 8,
@@ -99,6 +99,7 @@ export const initialRetrievalValues = {
   ...initialSimilarityThresholdValue,
   ...initialKeywordsSimilarityWeightValue,
   cross_languages: [],
+  highlight: false,
   retrieval_from: RetrievalFrom.Dataset,
   outputs: {
     formalized_content: {
@@ -112,14 +113,44 @@ export const initialRetrievalValues = {
   },
 };
 
-export const initialRewriteQuestionValues = {
-  ...initialLlmBaseValues,
-  language: '',
-  message_history_window_size: 6,
-};
-
 export const initialRelevantValues = {
   ...initialLlmBaseValues,
+};
+
+export const initialScoredSwitchValues = {
+  query: AgentGlobals.SysQuery,
+  image: '',
+  instructions: '',
+  request_format: 'content_parts',
+  field_mode: false,
+  reference_date: '',
+  include_quantiles: false,
+  return_state_text: false,
+  escalate_enabled: true,
+  margin_threshold: ScoredSwitchDefaultMarginThreshold,
+  min_top_score: ScoredSwitchDefaultMinTopScore,
+  items: [] as Array<{ name: string; description: string; uuid: string }>,
+  tasks: [] as Array<{
+    id: string;
+    type: 'noul' | 'score' | 'box';
+    instructions: string;
+    true_text?: string;
+    false_text?: string;
+    levels?: string[];
+  }>,
+  outputs: {
+    chosen_id: { type: 'string' },
+    chosen_label: { type: 'string' },
+    scores: { type: 'object' },
+    margin: { type: 'number' },
+    escalated: { type: 'boolean' },
+    selected_handle: { type: 'string' },
+    confidence: { type: 'number' },
+    raw: { type: 'string' },
+    answers: { type: 'object' },
+    usage: { type: 'object' },
+    state_text: { type: 'string' },
+  },
 };
 
 export const initialCategorizeValues = {
@@ -226,6 +257,40 @@ export const initialYouComValues = {
   },
 };
 
+export enum PerplexitySearchType {
+  Web = 'web',
+  Fast = 'fast',
+}
+
+export enum PerplexityRecency {
+  Any = 'any',
+  Hour = 'hour',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialPerplexityValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  search_type: PerplexitySearchType.Web,
+  search_recency_filter: PerplexityRecency.Any,
+  search_domain_filter: '',
+  country: '',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
 export enum SofyaSearchDepth {
   Basic = 'basic',
   Snippets = 'snippets',
@@ -311,6 +376,125 @@ export const initialSearch1APICrawlValues = {
     json: {
       value: {},
       type: 'object',
+    },
+  },
+};
+
+export enum SearchApiTimePeriod {
+  Any = 'any',
+  LastHour = 'last_hour',
+  LastDay = 'last_day',
+  LastWeek = 'last_week',
+  LastMonth = 'last_month',
+  LastYear = 'last_year',
+}
+
+export const initialSearchApiValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_period: SearchApiTimePeriod.Any,
+  country: 'us',
+  language: 'en',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export const initialSpecStreamSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  passages: false,
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export const initialSpecStreamExtractValues = {
+  api_key: '',
+  url: '',
+  outputs: {
+    json: {
+      value: {},
+      type: 'object',
+    },
+  },
+};
+
+export enum AnySearchZone {
+  Intl = 'intl',
+  Cn = 'cn',
+}
+
+export const initialAnySearchSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  top_n: 10,
+  zone: '',
+  language: '',
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export const initialAnySearchExtractValues = {
+  api_key: '',
+  url: '',
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: {},
+      type: 'object',
+    },
+  },
+};
+
+export enum DatacircleSort {
+  Score = 'score',
+  Price = 'price',
+  Provider = 'provider',
+}
+
+// Datacircle's API is open and takes no key. With no API and no query the node
+// lists every API with its best plan; the query matches provider and plan names.
+export const initialDatacircleValues = {
+  query: AgentGlobals.SysQuery,
+  api: '',
+  sort: DatacircleSort.Score,
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
     },
   },
 };
@@ -522,6 +706,11 @@ export const initialCrawlerValues = {
   query: '',
 };
 
+export const InvokeParameterTypeOptions = [
+  { label: 'String', value: 'string' },
+  { label: 'Object', value: 'object' },
+];
+
 export const initialInvokeValues = {
   url: '',
   method: 'GET',
@@ -694,8 +883,8 @@ export const initialTavilyValues = {
 export const initialQueritValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
-  count: 10,
-  chunks_per_doc: 3,
+  count: undefined,
+  chunks_per_doc: undefined,
   site_include: [],
   site_exclude: [],
   time_range: '',
@@ -845,18 +1034,9 @@ export const CategorizeAnchorPointPositions = [
 export const RestrictedUpstreamMap = {
   [Operator.Begin]: [Operator.Begin],
   [Operator.Categorize]: [Operator.Begin],
+  [Operator.ScoredSwitch]: [Operator.Begin],
   [Operator.Retrieval]: [Operator.Begin, Operator.Retrieval],
-  [Operator.Message]: [
-    Operator.Begin,
-    Operator.Message,
-    Operator.RewriteQuestion,
-    Operator.Categorize,
-  ],
-  [Operator.RewriteQuestion]: [
-    Operator.Begin,
-    Operator.Message,
-    Operator.RewriteQuestion,
-  ],
+  [Operator.Message]: [Operator.Begin, Operator.Message, Operator.Categorize],
   [Operator.DuckDuckGo]: [Operator.Begin, Operator.Retrieval],
   [Operator.Wikipedia]: [Operator.Begin, Operator.Retrieval],
   [Operator.PubMed]: [Operator.Begin, Operator.Retrieval],
@@ -869,9 +1049,16 @@ export const RestrictedUpstreamMap = {
   [Operator.SearXNG]: [Operator.Begin, Operator.Retrieval],
   [Operator.KeenableSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.YouComSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.PerplexitySearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SofyaSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APISearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APICrawl]: [Operator.Begin],
+  [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.SpecStreamExtract]: [Operator.Begin],
+  [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.AnySearchExtract]: [Operator.Begin],
+  [Operator.Datacircle]: [Operator.Begin, Operator.Retrieval],
   [Operator.ExeSQL]: [Operator.Begin],
   [Operator.Switch]: [Operator.Begin],
   [Operator.WenCai]: [Operator.Begin],
@@ -909,15 +1096,14 @@ export const RestrictedUpstreamMap = {
   [Operator.LoopStart]: [Operator.Begin],
   [Operator.ExitLoop]: [Operator.Begin],
   [Operator.DocGenerator]: [Operator.Begin],
-  [Operator.Browser]: [Operator.Begin],
 };
 
 export const NodeMap = {
   [Operator.Begin]: 'beginNode',
   [Operator.Categorize]: 'categorizeNode',
+  [Operator.ScoredSwitch]: 'scoredSwitchNode',
   [Operator.Retrieval]: 'retrievalNode',
   [Operator.Message]: 'messageNode',
-  [Operator.RewriteQuestion]: 'rewriteNode',
   [Operator.DuckDuckGo]: 'ragNode',
   [Operator.Wikipedia]: 'ragNode',
   [Operator.PubMed]: 'ragNode',
@@ -930,9 +1116,16 @@ export const NodeMap = {
   [Operator.SearXNG]: 'ragNode',
   [Operator.KeenableSearch]: 'ragNode',
   [Operator.YouComSearch]: 'ragNode',
+  [Operator.PerplexitySearch]: 'ragNode',
   [Operator.SofyaSearch]: 'ragNode',
   [Operator.Search1APISearch]: 'ragNode',
   [Operator.Search1APICrawl]: 'ragNode',
+  [Operator.SearchApiSearch]: 'ragNode',
+  [Operator.SpecStreamSearch]: 'ragNode',
+  [Operator.SpecStreamExtract]: 'ragNode',
+  [Operator.AnySearchSearch]: 'ragNode',
+  [Operator.AnySearchExtract]: 'ragNode',
+  [Operator.Datacircle]: 'ragNode',
   [Operator.ExeSQL]: 'ragNode',
   [Operator.Switch]: 'switchNode',
   [Operator.WenCai]: 'ragNode',
@@ -972,7 +1165,6 @@ export const NodeMap = {
   [Operator.ExitLoop]: 'exitLoopNode',
   [Operator.ExcelProcessor]: 'ragNode',
   [Operator.DocGenerator]: 'ragNode',
-  [Operator.Browser]: 'ragNode',
 };
 
 export enum BeginQueryType {
@@ -998,7 +1190,6 @@ export const BeginQueryTypeIconMap = {
 export const NoDebugOperatorsList = [
   Operator.Begin,
   Operator.Message,
-  Operator.RewriteQuestion,
   Operator.Switch,
   Operator.Iteration,
   Operator.UserFillUp,
@@ -1211,21 +1402,6 @@ export const initialDocGeneratorValues = {
     mime_type: { type: 'string' },
     size: { type: 'number' },
     download: { type: 'string' },
-  },
-};
-
-export const initialBrowserValues = {
-  ...initialLlmBaseValues,
-  prompts: `{${AgentGlobals.SysQuery}}`,
-  max_steps: 30,
-  headless: true,
-  enable_default_extensions: false,
-  chromium_sandbox: false,
-  persist_session: true,
-  upload_sources: '',
-  outputs: {
-    content: { type: 'string', value: '' },
-    downloaded_files: { type: 'Array<Object>', value: [] },
   },
 };
 

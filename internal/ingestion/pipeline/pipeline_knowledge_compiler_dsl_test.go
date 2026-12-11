@@ -16,6 +16,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,7 +29,7 @@ import (
 	// DefaultRegistry with File/Parser/TokenChunker/KnowledgeCompiler.
 	_ "ragflow/internal/ingestion/component"
 	_ "ragflow/internal/ingestion/component/chunker"
-	_ "ragflow/internal/ingestion/component/knowledge_compiler"
+	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 
@@ -273,7 +274,7 @@ func TestKnowledgeCompilerDSL_ParamBinding(t *testing.T) {
 
 // TestKnowledgeCompilerDSL_KindToVariant locks the compilation_template.kind ->
 // Go Variant mapping. tree->tree, mind_map->mindmap, wiki->wiki; the
-// graph-family kinds (page_index / session_essence / session_graph / timeline /
+// graph-family kinds (page_index / session_essence / session_graph /
 // knowledge_graph) all collapse onto the structure (graph) variant; unknown
 // kinds return ErrUnknownVariant.
 func TestKnowledgeCompilerDSL_KindToVariant(t *testing.T) {
@@ -287,7 +288,6 @@ func TestKnowledgeCompilerDSL_KindToVariant(t *testing.T) {
 		{"page_index", kc.VariantStructure},
 		{"session_essence", kc.VariantStructure},
 		{"session_graph", kc.VariantStructure},
-		{"timeline", kc.VariantStructure},
 		{"knowledge_graph", kc.VariantStructure},
 	}
 	for _, c := range cases {
@@ -353,5 +353,67 @@ func TestKnowledgeCompilerDSL_ResolveTemplateSeam(t *testing.T) {
 	}
 	if v, _ := kc.KindToVariant(info.Kind); v != kc.VariantMindmap {
 		t.Errorf("kind %q -> variant %q, want mindmap", info.Kind, v)
+	}
+}
+
+func TestPipelineForwardsDatasetEmbeddingModelThroughChunkerToCompiler(t *testing.T) {
+	const wantModel = "dataset-embedding-model"
+	stop := errors.New("stop after dependency resolution")
+	var gotModel string
+	kc.SetTemplateResolver(func(_ context.Context, _ *gorm.DB, _, templateID string) (kc.TemplateInfo, error) {
+		if templateID != "template-1" {
+			return kc.TemplateInfo{}, fmt.Errorf("unexpected template id %q", templateID)
+		}
+		return kc.TemplateInfo{ID: templateID, Kind: "structure", Config: map[string]any{}}, nil
+	})
+	kc.SetGroupResolver(nil)
+	kc.SetDepsResolver(func(_ context.Context, _, _, embeddingModel string) (kc.Deps, error) {
+		gotModel = embeddingModel
+		return kc.Deps{}, stop
+	})
+	t.Cleanup(func() {
+		kc.SetTemplateResolver(nil)
+		kc.SetGroupResolver(nil)
+		kc.SetDepsResolver(nil)
+	})
+
+	pipe, err := NewPipelineFromDSL([]byte(`{
+		"components": {
+			"begin": {"obj": {"component_name": "Begin", "params": {}}, "downstream": ["chunker"]},
+			"chunker": {"obj": {"component_name": "TestChunker", "params": {}}, "upstream": ["begin"], "downstream": ["compiler"]},
+			"compiler": {"obj": {"component_name": "Compiler", "params": {"compilation_template_id": "template-1"}}, "upstream": ["chunker"]}
+		},
+		"path": ["begin", "chunker", "compiler"],
+		"graph": {"nodes": []}
+	}`), "task-kc-embedding")
+	if err != nil {
+		t.Fatalf("NewPipelineFromDSL: %v", err)
+	}
+	runtime.InstallDefaultRegistryFactory()
+	defaultFactory := runtime.DefaultFactory()
+	if defaultFactory == nil {
+		t.Fatal("runtime default component factory is not installed")
+	}
+	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
+		switch name {
+		case "TestChunker":
+			return &mockCanvasStage{output: map[string]any{
+				"output_format": "chunks",
+				"chunks":        []map[string]any{{"id": "chunk-1", "text": "source text"}},
+			}}, nil
+		case "Compiler":
+			return knowledgecompiler.NewKnowledgeCompilerComponent(name, params)
+		default:
+			return defaultFactory(name, params)
+		}
+	})
+
+	ctx := knowledgecompiler.WithDatasetEmbeddingModel(t.Context(), wantModel)
+	_, err = pipe.Run(ctx, map[string]any{"tenant_id": "tenant-1", "kb_id": "dataset-1"}, nil)
+	if !errors.Is(err, stop) {
+		t.Fatalf("Run error = %v, want dependency resolver stop", err)
+	}
+	if gotModel != wantModel {
+		t.Fatalf("embedding model = %q, want %q", gotModel, wantModel)
 	}
 }
