@@ -930,32 +930,29 @@ func TestRetrievalAggregatesDocumentsByID(t *testing.T) {
 	}
 }
 
-func TestRetrievalAggregatesDocumentsWithoutIDsByName(t *testing.T) {
-	oldQueryBuilder := globalQueryBuilder
-	globalQueryBuilder = NewQueryBuilder()
-	defer func() { globalQueryBuilder = oldQueryBuilder }()
-	var rows []map[string]interface{}
-	for i, name := range []string{"first.pdf", "second.pdf", "first.pdf"} {
-		rows = append(rows, map[string]interface{}{
-			"id": fmt.Sprintf("chunk-%d", i), "docnm_kwd": name, "content_ltks": "alpha", "_score": 0.9,
-		})
+func TestAggregateDocumentsWithoutIDsByName(t *testing.T) {
+	result := &RetrievalSearchResult{
+		IDs: []string{"chunk-1", "chunk-2", "chunk-3", "chunk-4"},
+		Field: map[string]map[string]interface{}{
+			"chunk-1": {"docnm_kwd": "first.pdf"},
+			"chunk-2": {"docnm_kwd": "second.pdf"},
+			"chunk-3": {"doc_id": "", "docnm_kwd": "first.pdf"},
+			"chunk-4": {"doc_id": "doc-1", "docnm_kwd": "first.pdf"},
+		},
 	}
-	eng := &projectedRetrievalEngine{retrievalCountEngine: retrievalCountEngine{rows: rows}}
-	result, err := NewRetrievalService(eng, &dao.DocumentDAO{}).Retrieval(t.Context(), &RetrievalRequest{
-		Question: "alpha", TenantIDs: []string{"tenant-1"}, Page: 1, PageSize: 1,
-		VectorSimilarityWeight: new(1.0), SimilarityThreshold: new(0.0), Aggs: new(true),
-	})
-	if err != nil {
-		t.Fatal(err)
+	// Retrieval prunes missing IDs upstream. Exercise the aggregation fallback directly.
+	aggs := aggregateDocuments(result, []int{0, 1, 2, 3})
+	if len(aggs) != 3 || !maps.Equal(aggs[0], map[string]interface{}{"doc_id": "", "doc_name": "first.pdf", "count": 2}) {
+		t.Fatalf("doc_aggs=%v, want three distinct groups with first.pdf (no ID) first", aggs)
 	}
-	want := []map[string]interface{}{
-		{"doc_id": "", "doc_name": "first.pdf", "count": 2},
-		{"doc_id": "", "doc_name": "second.pdf", "count": 1},
-	}
-	if !slices.EqualFunc(result.DocAggs, want, func(got, want map[string]interface{}) bool {
-		return maps.Equal(got, want)
-	}) {
-		t.Fatalf("doc_aggs=%v, want name-based fallback for chunks without document IDs: %v", result.DocAggs, want)
+	want := map[string]string{"doc-1": "first.pdf", "": "second.pdf"}
+	for _, agg := range aggs[1:] {
+		id, _ := agg["doc_id"].(string)
+		name, ok := want[id]
+		if !ok || agg["doc_name"] != name || agg["count"] != 1 {
+			t.Fatalf("doc_aggs=%v, want separate one-chunk groups for second.pdf and doc-1", aggs)
+		}
+		delete(want, id)
 	}
 }
 
