@@ -229,6 +229,46 @@ func TestRecordTerminalDropsOldTerminalRunsOverDocumentCap(t *testing.T) {
 	}
 }
 
+func TestRecordTerminalBoundsDetachedRetention(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
+	insertFoldPipelineLog(t, db, "run-1", entity.TaskStatusDone, 1)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var foldCtx, trimCtx context.Context
+	if err := db.Callback().Query().Before("gorm:query").Register("test:retention_context", func(query *gorm.DB) {
+		switch query.Statement.Dest.(type) {
+		case *[]*entity.IngestionTaskLog:
+			// Folding starts after the terminal event transaction commits.
+			cancel()
+			foldCtx = query.Statement.Context
+		case *[]*entity.PipelineOperationLog:
+			trimCtx = query.Statement.Context
+		default:
+			return
+		}
+		if err := query.Statement.Context.Err(); err != nil {
+			t.Errorf("retention context canceled with the caller: %v", err)
+		}
+	}); err != nil {
+		t.Fatalf("register retention context check: %v", err)
+	}
+
+	if err := NewIngestionTaskService().RecordTerminal(ctx, "run-1", "task-1", "Task completed."); err != nil {
+		t.Fatalf("RecordTerminal failed: %v", err)
+	}
+	if foldCtx == nil || trimCtx == nil {
+		t.Fatal("RecordTerminal must run both retention operations")
+	}
+	foldDeadline, foldBounded := foldCtx.Deadline()
+	trimDeadline, trimBounded := trimCtx.Deadline()
+	if !foldBounded || !trimBounded || !foldDeadline.Equal(trimDeadline) {
+		t.Fatalf("fold and trim must share a finite deadline, got %v (%t) and %v (%t)", foldDeadline, foldBounded, trimDeadline, trimBounded)
+	}
+}
+
 func TestTrimIngestionDocumentNeverDeletesRunningRun(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)

@@ -1536,27 +1536,30 @@ func (s *IngestionTaskService) RecordMessage(ctx context.Context, pipelineLogID,
 	return s.insertEvent(ctx, ingestionEventMessage, pipelineLogID, taskID, "", 0, message)
 }
 
+const ingestionLogRetentionTimeout = 5 * time.Second
+
 // RecordTerminal writes a run's terminal explanation and classifies any supplied causes.
 func (s *IngestionTaskService) RecordTerminal(ctx context.Context, pipelineLogID, taskID, message string, causes ...error) error {
 	errorCode := ingestionErrorCode(errors.Join(causes...))
 	if err := s.ensureTerminalEvent(ctx, pipelineLogID, taskID, message, errorCode); err != nil {
 		return err
 	}
-	foldContext := context.WithoutCancel(ctx)
+	retentionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ingestionLogRetentionTimeout)
+	defer cancel()
 	foldStarted := time.Now()
-	foldResult, foldErr := s.foldIngestionRun(foldContext, pipelineLogID, s.logSettings.MaxRowsPerRun)
+	foldResult, foldErr := s.foldIngestionRun(retentionCtx, pipelineLogID, s.logSettings.MaxRowsPerRun)
 	logIngestionFoldResult(taskID, pipelineLogID, foldResult, time.Since(foldStarted), foldErr)
 	if foldErr != nil {
 		common.Warn(fmt.Sprintf("fold terminal ingestion run %s: %v", pipelineLogID, foldErr))
 	}
-	run, err := s.pipelineLogDAO.GetByID(foldContext, dao.DB, pipelineLogID)
+	run, err := s.pipelineLogDAO.GetByID(retentionCtx, dao.DB, pipelineLogID)
 	if err != nil {
 		common.Warn(fmt.Sprintf("load terminal ingestion run %s for document trimming: %v", pipelineLogID, err))
 		logIngestionTrimResult("", taskID, pipelineLogID, ingestionDocumentTrimResult{}, 0, err)
 		return nil
 	}
 	trimStarted := time.Now()
-	trimResult, trimErr := s.trimIngestionDocument(foldContext, run.DocumentID, pipelineLogID, s.logSettings.MaxRowsPerDocument)
+	trimResult, trimErr := s.trimIngestionDocument(retentionCtx, run.DocumentID, pipelineLogID, s.logSettings.MaxRowsPerDocument)
 	logIngestionTrimResult(run.DocumentID, taskID, pipelineLogID, trimResult, time.Since(trimStarted), trimErr)
 	if trimErr != nil {
 		common.Warn(fmt.Sprintf("trim ingestion document %s after terminal run %s: %v", run.DocumentID, pipelineLogID, trimErr))
