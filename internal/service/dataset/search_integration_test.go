@@ -1,5 +1,19 @@
 //go:build integration
 
+// These tests drive the real retrieval path, so they need a live Elasticsearch
+// in ES_HOST and a live text-embeddings-inference in TEI_BASE_URL serving
+// BAAI/bge-small-en-v1.5 - the fixture refuses any other model, because the
+// stored vectors are its own.
+//
+//	bash build.sh --test ./internal/service/dataset/ -tags integration -run Integration -v
+//
+// One trap worth knowing: above its 90% high watermark Elasticsearch assigns no
+// shard, so creating an index blocks until the client's response-header timeout
+// and the retry then reports that the index already exists - a failure that
+// reads like a bug in this code. `_cluster/allocation/explain` names the
+// disk_threshold decider. Free space, or on a throwaway cluster set
+// cluster.routing.allocation.disk.threshold_enabled to false.
+
 package dataset
 
 import (
@@ -164,6 +178,7 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 		t.Fatal(err)
 	}
 	owner := fmt.Sprintf("search_%d", time.Now().UnixNano())
+	validStatus := string(entity.StatusValid)
 	if err := db.Create(&entity.Tenant{ID: owner, ParserIDs: "general"}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +194,11 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 			t.Errorf("close Elasticsearch: %v", err)
 		}
 	})
-	f := &searchIntegrationFixture{ctx: ctx, owner: owner, service: &DatasetService{kbDAO: dao.NewKnowledgebaseDAO(), documentDAO: dao.NewDocumentDAO(), searchService: service.NewSearchService(), docEngine: de}}
+	// The enricher is built on this test's own engine. The production one
+	// resolves the doc engine globally, and nothing here sets that, so it would
+	// quietly attach nothing - and a test that reads absent metadata as proof
+	// would pass for the wrong reason.
+	f := &searchIntegrationFixture{ctx: ctx, owner: owner, service: &DatasetService{kbDAO: dao.NewKnowledgebaseDAO(), documentDAO: dao.NewDocumentDAO(), searchService: service.NewSearchService(), docEngine: de, metadataEnricher: service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), de)}}
 	// Different model records resolve to the same base. The ordinary Builtin
 	// reference still goes through ModelFactory to the real TEI driver.
 	if err := db.Create(&entity.TenantModelProvider{ID: "provider", ProviderName: "Builtin", UserID: owner, TenantID: owner}).Error; err != nil {
@@ -194,7 +213,7 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 			t.Fatal(err)
 		}
 		kb := fmt.Sprintf("kb-%c", 'a'+i)
-		if err := db.Create(&entity.Knowledgebase{ID: kb, Name: kb, TenantID: owner, CreatedBy: owner, Permission: "me", EmbdID: info.ModelID + "@Builtin", TenantEmbdID: &id, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		if err := db.Create(&entity.Knowledgebase{ID: kb, Name: kb, TenantID: owner, UserID: owner, CreatedBy: owner, Permission: "me", EmbdID: info.ModelID + "@Builtin", TenantEmbdID: &id, ParserConfig: entity.JSONMap{}, Status: &validStatus}).Error; err != nil {
 			t.Fatal(err)
 		}
 		grantDatasetTestResource(t, owner, "kb", kb, owner, "owner")
@@ -229,7 +248,7 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 		if len(embeddings[i].Embedding) != 384 {
 			t.Fatal("expected 384-dimensional BGE embeddings")
 		}
-		if err := db.Create(&entity.Document{ID: row.id, KbID: row.kb, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		if err := db.Create(&entity.Document{ID: row.id, KbID: row.kb, CreatedBy: owner, ParserConfig: entity.JSONMap{}, Status: &validStatus}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := de.CreateChunkStore(ctx, index, row.kb, 384, "naive", "English"); err != nil {

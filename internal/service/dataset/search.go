@@ -379,7 +379,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
 
 		if includeMetadata, metadataFields := req.DocumentMetadataSelection(); includeMetadata {
-			attachDocumentMetadata(ctx, metadataSvc, filteredChunks, kbRecords, metadataFields)
+			attachDocumentMetadata(ctx, d.metadataEnricher, filteredChunks, kbRecords, metadataFields)
 		}
 
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
@@ -458,6 +458,9 @@ type docMetadataEnricher interface {
 // attachDocumentMetadata sets document_metadata on retrieved chunks. Chunks are
 // enriched per owning tenant because each tenant has its own metadata index.
 func attachDocumentMetadata(ctx context.Context, enricher docMetadataEnricher, chunks []map[string]interface{}, kbRecords []*entity.Knowledgebase, metadataFields []string) {
+	if enricher == nil {
+		return
+	}
 	tenantByKB := make(map[string]string, len(kbRecords))
 	for _, kb := range kbRecords {
 		tenantByKB[kb.ID] = kb.TenantID
