@@ -198,12 +198,21 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 	}
 
 	nameCounts := webdavBasenameCounts(files)
+	deferred := make(map[string]struct{}, len(request.Deferred))
+	for _, sourceID := range request.Deferred {
+		deferred[sourceID] = struct{}{}
+	}
 	documents := make([]SourceDocument, 0, len(files))
 	for _, file := range files {
 		if !file.hasModified {
 			file.modified = end
 		}
-		if !start.Before(file.modified) || file.modified.After(end) {
+		// A source deferred by an earlier poll is selected again even when its
+		// Last-Modified has left the window, so a file that recovers is
+		// ingested without a new modification time. A deferred source that is
+		// no longer listed is simply dropped.
+		_, deferredSource := deferred[c.sourceID(file.url)]
+		if !deferredSource && (!start.Before(file.modified) || file.modified.After(end)) {
 			continue
 		}
 		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.sizeThreshold {

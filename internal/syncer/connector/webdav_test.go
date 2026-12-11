@@ -1018,3 +1018,43 @@ func TestWebDAVConnectorOpenSyncRejectsExternalHref(t *testing.T) {
 		t.Fatalf("external server received %d request(s), want 0", externalRequests)
 	}
 }
+
+func TestWebDAVConnectorOpenSyncReselectsDeferredSource(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
+	server, _, _ := newWebDAVTestServer(t, webDAVTestTree())
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+
+	// alpha.txt was last modified before the window, so only the deferred list
+	// can bring it back.
+	start := mustTime(t, "2026-01-05T00:00:00Z")
+	end := mustTime(t, "2026-01-07T00:00:00Z")
+	deferredAlpha := "webdav:" + server.URL + ":" + server.URL + "/docs/alpha.txt"
+	missing := "webdav:" + server.URL + ":" + server.URL + "/docs/gone.txt"
+
+	session, err := connector.OpenSync(context.Background(), SyncRequest{
+		WindowStart: &start,
+		WindowEnd:   end,
+		Deferred:    []string{deferredAlpha, missing},
+	})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	defer session.Close()
+
+	selected := map[string]bool{}
+	for {
+		batch, err := session.NextBatch(context.Background())
+		if err != nil {
+			break
+		}
+		for _, document := range batch.Documents {
+			selected[document.SourceID] = true
+		}
+	}
+	if !selected[deferredAlpha] {
+		t.Fatalf("deferred source was not re-selected: %v", selected)
+	}
+	if selected[missing] {
+		t.Fatalf("a deferred source that is no longer listed must be dropped: %v", selected)
+	}
+}

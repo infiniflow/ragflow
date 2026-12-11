@@ -72,6 +72,10 @@ type SyncCheckpointState struct {
 	Skipped       int64           `json:"skipped,omitempty"`
 	ErrorCount    int64           `json:"error_count,omitempty"`
 	ErrorMsg      string          `json:"error_msg,omitempty"`
+
+	// Deferred holds the source IDs whose fetch failed on the last poll and
+	// must be selected again by the next one.
+	Deferred []string `json:"deferred,omitempty"`
 }
 
 // SyncRequest describes one fixed sync window.
@@ -86,6 +90,12 @@ type SyncRequest struct {
 	WindowStart   *time.Time
 	WindowEnd     time.Time
 	Resume        *SyncCheckpoint
+
+	// Deferred lists source IDs whose body could not be fetched on an earlier
+	// poll. Connectors select them again even when they fall outside the
+	// window, so a file that recovers is ingested without waiting for a new
+	// modification time.
+	Deferred []string
 }
 
 // SyncBatch contains one serially processed batch.
