@@ -38,6 +38,10 @@ import (
 type pinnedAddresses struct {
 	hostname  string
 	addresses []string
+	// deadline is the request's own deadline, when it has one. The dial context
+	// net/http hands to DialContext does not carry it, so the scheduler needs it
+	// to divide the budget it really has across the addresses it still has to try.
+	deadline time.Time
 }
 
 type pinnedAddressesKey struct{}
@@ -58,9 +62,11 @@ func withPinnedAddresses(ctx context.Context, hostname string, addresses []strin
 			kept = append(kept, ip)
 		}
 	}
+	deadline, _ := ctx.Deadline()
 	return context.WithValue(ctx, pinnedAddressesKey{}, pinnedAddresses{
 		hostname:  normalizePinHostname(hostname),
 		addresses: kept,
+		deadline:  deadline,
 	})
 }
 
@@ -94,6 +100,13 @@ func newPinnedDialContext(inner func(ctx context.Context, network, addr string) 
 		}
 		if normalizePinHostname(host) != pinned.hostname {
 			return nil, fmt.Errorf("refusing to dial %q: the validated addresses belong to %q", addr, pinned.hostname)
+		}
+		if !pinned.deadline.IsZero() {
+			if own, ok := ctx.Deadline(); !ok || pinned.deadline.Before(own) {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, pinned.deadline)
+				defer cancel()
+			}
 		}
 		// One shared budget across the validated addresses: a hostname whose first
 		// address refuses or stalls can still be served by the next one, without a
@@ -149,8 +162,14 @@ func dialValidatedAddresses(ctx context.Context, inner func(context.Context, str
 		started[index] = true
 		inFlight[familyIndex(addresses[index])]++
 		address := addresses[index]
+		// Each attempt gets a slice of what is left of the shared budget, so a
+		// stalled address gives up its turn and frees its family's slot for the
+		// next validated address instead of holding the whole budget. The slice is
+		// derived from dialCtx, so it can never extend past the shared deadline.
+		attemptCtx, cancelAttempt := context.WithTimeout(dialCtx, time.Until(deadline)/time.Duration(len(addresses)-index))
 		go func() {
-			conn, err := inner(dialCtx, network, net.JoinHostPort(address, port))
+			defer cancelAttempt()
+			conn, err := inner(attemptCtx, network, net.JoinHostPort(address, port))
 			if err == nil && conn == nil {
 				err = errors.New("dialer returned no connection")
 			}
@@ -164,14 +183,6 @@ func dialValidatedAddresses(ctx context.Context, inner func(context.Context, str
 		}()
 	}
 
-	firstUnstarted := func() int {
-		for i := range addresses {
-			if !started[i] {
-				return i
-			}
-		}
-		return -1
-	}
 	// nextInFamily returns the next unstarted address of family fam, but only
 	// when that family has no attempt in flight: the standard dialer runs one
 	// attempt at a time within a family, so stalled addresses cannot accumulate
@@ -220,23 +231,16 @@ func dialValidatedAddresses(ctx context.Context, inner func(context.Context, str
 			if index < 0 {
 				index = nextAlternateFamily()
 			}
-			if index < 0 {
-				index = firstUnstarted()
-			}
 			if index >= 0 {
 				start(index)
 				pending++
 			}
 		case <-fallback.C:
-			// The other family is the first thing the fallback tries; when there is
-			// none left, the next address in the list gets its turn, so a stalled
-			// address inside one family still cannot hold the whole budget. One
-			// address per tick keeps the number of pending sockets bounded.
-			index := nextAlternateFamily()
-			if index < 0 {
-				index = firstUnstarted()
-			}
-			if index >= 0 {
+			// The fallback only ever starts the other family, and only while that
+			// family has nothing pending: one pending socket per family is the
+			// bound, and a stalled address inside a family frees its slot through
+			// its own attempt deadline rather than by opening another socket.
+			if index := nextAlternateFamily(); index >= 0 {
 				start(index)
 				pending++
 			}

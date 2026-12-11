@@ -536,6 +536,76 @@ func TestStrictSSRFClientStartsTheOtherAddressFamilyAfterTheFallbackDelay(t *tes
 	}
 }
 
+// TestStrictSSRFClientBoundsConcurrentDialsDuringASustainedStall covers the
+// socket bound: with several addresses of one family stalled, the client keeps
+// at most one attempt pending for that family, and a later validated address
+// still serves the request once the stalled attempts give up their slices of
+// the budget. peak is the maximum observed during the request, not a count
+// taken at the end.
+func TestStrictSSRFClientBoundsConcurrentDialsDuringASustainedStall(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "1")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	port := strconv.Itoa(srv.Listener.Addr().(*net.TCPAddr).Port)
+
+	const host = "sustained-stall.example"
+	stubLookupHost(t, func(h string, _ int64) ([]string, error) {
+		if h != host {
+			return nil, &net.DNSError{Err: "no such host", Name: h}
+		}
+		return []string{"127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.1"}, nil
+	})
+
+	var concurrent, peak atomic.Int64
+	innerDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		current := concurrent.Add(1)
+		for {
+			observed := peak.Load()
+			if current <= observed || peak.CompareAndSwap(observed, current) {
+				break
+			}
+		}
+		defer concurrent.Add(-1)
+		if strings.HasPrefix(addr, "127.0.0.1:") {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	originalTransport := http.DefaultTransport
+	baseTransport := originalTransport.(*http.Transport).Clone()
+	baseTransport.DialContext = innerDial
+	http.DefaultTransport = baseTransport
+	defer func() {
+		http.DefaultTransport = originalTransport
+		baseTransport.CloseIdleConnections()
+	}()
+
+	client := newSSRFHTTPClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+port+"/", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request failed although the last validated address serves it: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "ok" {
+		t.Fatalf("body = %q, want ok (the request must be served by the last validated address)", body)
+	}
+	if got := peak.Load(); got > 1 {
+		t.Fatalf("peak concurrent dials = %d during a sustained stall; one attempt at a time per family is the bound", got)
+	}
+}
+
 // TestStrictSSRFClientKeepsThePreferredFamilyInsideTheGracePeriod covers the
 // other side of the ordering: when the preferred family answers inside the
 // grace period, the other family is never tried, so a faster alternate
