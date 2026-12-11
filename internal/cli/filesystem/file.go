@@ -301,13 +301,22 @@ func (p *FileProvider) getRootID(ctx stdctx.Context) (string, error) {
 		return "", fmt.Errorf("API error: %s", apiResp.Message)
 	}
 
-	// Try to find root folder ID from response
+	// Try to find the root folder ID from the response. The Go API identifies
+	// the listing's parent as parent_folder, and on a root listing that is the
+	// root itself. Sending an empty parent_id instead would make every page
+	// redo the tenant-wide dataset initialization.
+	if parent, ok := apiResp.Data["parent_folder"].(map[string]interface{}); ok {
+		if rootID, ok := parent["id"].(string); ok && rootID != "" {
+			p.rootID = rootID
+			return rootID, nil
+		}
+	}
 	if rootID, ok := apiResp.Data["root_id"].(string); ok && rootID != "" {
 		p.rootID = rootID
 		return rootID, nil
 	}
 
-	// If no explicit root_id, use empty parent_id for root listing
+	// If neither shape is present, use empty parent_id for root listing
 	return "", nil
 }
 
@@ -384,12 +393,23 @@ func (p *FileProvider) listFilesByParentID(ctx stdctx.Context, parentID string, 
 	}, nil
 }
 
+// filesPageSort is the order every page of a listing asks for. create_time
+// alone is not unique, so a tie across a page boundary can repeat or skip an
+// entry between the separate offset queries; id breaks the tie the same way on
+// every page.
+const filesPageSort = "create_time:desc,id:asc"
+
 // requestFilesPage fetches one page of entries for a parent folder.
 func (p *FileProvider) requestFilesPage(ctx stdctx.Context, parentID string, pageSize, page int) ([]map[string]interface{}, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	query := url.Values{"parent_id": {parentID}, "page_size": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(page)}}
+	query := url.Values{
+		"parent_id": {parentID},
+		"page_size": {strconv.Itoa(pageSize)},
+		"page":      {strconv.Itoa(page)},
+		"sort":      {filesPageSort},
+	}
 	resp, err := p.httpClient.Request("GET", "/files?"+query.Encode(), "auto", nil, nil)
 	if err != nil {
 		return nil, 0, err

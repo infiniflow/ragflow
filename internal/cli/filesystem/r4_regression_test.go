@@ -114,7 +114,7 @@ type rootFolderClient struct{ fakeHTTPClient }
 
 func (f *rootFolderClient) Request(method, path, authKind string, headers map[string]string, body map[string]interface{}) (*HTTPResponse, error) {
 	if path == "/files" {
-		return &HTTPResponse{Body: []byte(`{"code":0,"data":{"root_id":"x"}}`)}, nil
+		return &HTTPResponse{Body: []byte(`{"code":0,"data":{"total":250,"files":[],"parent_folder":{"id":"root-1","name":"/"}}}`)}, nil
 	}
 	resp, err := f.fakeHTTPClient.Request(method, path, authKind, headers, body)
 	if err != nil {
@@ -137,5 +137,86 @@ func TestGetFolderIDByNameFindsFolderPastFirstPage(t *testing.T) {
 	id, err := p.getFolderIDByName(stdctx.Background(), "tail-folder")
 	if err != nil || id != "id-200" {
 		t.Fatalf("late folder lookup: %q, %v", id, err)
+	}
+}
+
+func TestFilePageRequestsCarryStableSort(t *testing.T) {
+	client := &fakeHTTPClient{total: 250}
+	p := NewFileProvider(client)
+	if _, err := p.listFilesByParentID(stdctx.Background(), "x", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.requests) < 3 {
+		t.Fatalf("expected every page to be requested, got %v", client.requests)
+	}
+	for _, req := range client.requests {
+		u, err := url.Parse(req)
+		if err != nil {
+			t.Fatalf("parse %q: %v", req, err)
+		}
+		if got := u.Query().Get("sort"); got != "create_time:desc,id:asc" {
+			t.Fatalf("page sort = %q, want create_time:desc,id:asc (%s)", got, req)
+		}
+	}
+}
+
+type rootEnvelopeClient struct {
+	fakeHTTPClient
+	envelope string
+}
+
+func (f *rootEnvelopeClient) Request(method, path, authKind string, headers map[string]string, body map[string]interface{}) (*HTTPResponse, error) {
+	if path == "/files" {
+		return &HTTPResponse{StatusCode: 200, Body: []byte(f.envelope)}, nil
+	}
+	return f.fakeHTTPClient.Request(method, path, authKind, headers, body)
+}
+
+func TestRootListingUsesParentFolderID(t *testing.T) {
+	client := &rootEnvelopeClient{
+		fakeHTTPClient: fakeHTTPClient{total: 3},
+		envelope:       `{"code":0,"data":{"total":3,"files":[],"parent_folder":{"id":"root-42","name":"/"}}}`,
+	}
+	p := NewFileProvider(client)
+	if _, err := p.listRootFolder(stdctx.Background(), nil); err != nil {
+		t.Fatalf("root listing failed: %v", err)
+	}
+	pages := 0
+	for _, req := range client.requests {
+		if !strings.HasPrefix(req, "/files?") {
+			continue
+		}
+		pages++
+		u, err := url.Parse(req)
+		if err != nil {
+			t.Fatalf("parse %q: %v", req, err)
+		}
+		if got := u.Query().Get("parent_id"); got != "root-42" {
+			t.Fatalf("page parent_id = %q, want the parent_folder id root-42 (%s)", got, req)
+		}
+	}
+	if pages == 0 {
+		t.Fatalf("no page request recorded: %v", client.requests)
+	}
+}
+
+type failingFilesProvider struct{}
+
+func (failingFilesProvider) Name() string              { return "files" }
+func (failingFilesProvider) Description() string       { return "file manager" }
+func (failingFilesProvider) Supports(path string) bool { return strings.HasPrefix(path, "files") }
+func (failingFilesProvider) List(stdctx.Context, string, *ListOptions) (*Result, error) {
+	return nil, fmt.Errorf("page 2 unavailable")
+}
+func (failingFilesProvider) Search(stdctx.Context, string, *SearchOptions) (*Result, error) {
+	return nil, nil
+}
+func (failingFilesProvider) Cat(stdctx.Context, string) ([]byte, error) { return nil, nil }
+
+func TestEngineRootListingPropagatesFilesError(t *testing.T) {
+	engine := NewEngine()
+	engine.RegisterProvider(failingFilesProvider{})
+	if _, err := engine.Execute(stdctx.Background(), &Command{Type: CommandList, Path: ""}); err == nil {
+		t.Fatal("root listing must not report success when the files provider fails")
 	}
 }
