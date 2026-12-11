@@ -1470,4 +1470,7 @@ func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
 	if got := res2.JSON[0].ToMap()["text"]; got != "" {
 		t.Errorf("NONE answer text = %q, want empty", got)
 	}
+	if got := res2.JSON[0].ToMap()[entity.SlideDecorativeKey]; got != true {
+		t.Errorf("NONE answer %s = %#v, want true", entity.SlideDecorativeKey, got)
+	}
 }

@@ -34,11 +34,13 @@ import (
 	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -142,6 +144,18 @@ func slideNumberOf(doc schema.ChunkDoc) (int, bool) {
 	return 0, false
 }
 
+func isDecorativeSlideItem(doc schema.ChunkDoc) bool {
+	if len(doc.Extra) == 0 {
+		return false
+	}
+	raw, exists := doc.Extra[entity.SlideDecorativeKey]
+	if !exists || len(raw) == 0 {
+		return false
+	}
+	var decorative bool
+	return json.Unmarshal(raw, &decorative) == nil && decorative
+}
+
 type slideUnit struct {
 	text  string
 	table *entity.TableData
@@ -183,19 +197,31 @@ func mergeSlideItems(items []schema.ChunkDoc, maxTokens int) []schema.ChunkDoc {
 		}
 
 		// Pick the primary visual attachment for the slide (preferring the
-		// largest MediaRef payload so a main figure/diagram wins over smaller
-		// graphics, falling back to inline image).
-		if item.MediaRef != nil {
-			if g.mediaRef == nil || item.MediaRef.Size > g.mediaRef.Size {
-				refCopy := *item.MediaRef
-				g.mediaRef = &refCopy
+		// largest browser-renderable MediaRef payload so a main figure/diagram
+		// wins over smaller graphics, decorative VLM-NONE images never shadow
+		// real diagrams, and unrenderable metafiles never emit broken img_id
+		// references, falling back to inline image).
+		if !isDecorativeSlideItem(item) {
+			if item.MediaRef != nil && isRenderableSlideImageMIME(item.MediaRef.MIME) {
+				if g.mediaRef == nil || item.MediaRef.Size > g.mediaRef.Size {
+					refCopy := *item.MediaRef
+					g.mediaRef = &refCopy
+					g.inlineImage = ""
+				}
+			} else if g.mediaRef == nil && g.inlineImage == "" && strings.TrimSpace(item.Image) != "" {
+				g.inlineImage = item.Image
 			}
-		} else if g.mediaRef == nil && g.inlineImage == "" && strings.TrimSpace(item.Image) != "" {
-			g.inlineImage = item.Image
 		}
 
 		text := strings.TrimSpace(item.Text)
-		if text == "" && item.TableData != nil && len(item.TableData.Grid) > 0 {
+		if item.TableData != nil && len(item.TableData.Grid) > 0 {
+			// decodeChunkerFromUpstream materializes table HTML into item.Text;
+			// skip that synthetic copy so structured TableData always reaches
+			// splitOversizedSlideTable, while preserving any genuine extra text.
+			rendered := strings.TrimSpace(tableutil.RenderTableHTML(item.TableData))
+			if text != "" && text != rendered {
+				g.units = append(g.units, slideUnit{text: text})
+			}
 			g.units = append(g.units, slideUnit{table: item.TableData})
 		} else if text != "" {
 			g.units = append(g.units, slideUnit{text: text})
@@ -239,7 +265,8 @@ func splitSlideUnits(slideNum int, units []slideUnit, maxTokens int, mediaRef *e
 		return nil
 	}
 	full := strings.Join(rendered, "\n")
-	if tokenizeStr(full) <= maxTokens {
+	fullTokens := tokenizeStr(full)
+	if fullTokens <= maxTokens {
 		return []schema.ChunkDoc{buildSlideChunkDoc(slideNum, full, "text", mediaRef, inlineImage)}
 	}
 
@@ -275,7 +302,16 @@ func splitSlideUnits(slideNum int, units []slideUnit, maxTokens int, mediaRef *e
 		current = nil
 	}
 
-	appendSegment := func(seg string) {
+	// Reserve headingOverhead across the whole split path (including units[0]),
+	// because a single multi-line first unit can split across multiple sub-chunks
+	// whose continuation chunks all prepend the repeated heading.
+	subBudget := maxTokens
+	if headingOverhead > 0 {
+		subBudget = max(1, maxTokens-headingOverhead)
+	}
+
+	var appendSegment func(seg string, isTable bool)
+	appendSegment = func(seg string, isTable bool) {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
 			return
@@ -286,27 +322,38 @@ func splitSlideUnits(slideNum int, units []slideUnit, maxTokens int, mediaRef *e
 				flush()
 			}
 		}
+		if !isTable && len(current) == 0 {
+			if assembledTokens := tokenizeStr(assemble(len(subTexts), []string{seg})); assembledTokens > maxTokens {
+				tighter := max(1, tokenizeStr(seg)-(assembledTokens-maxTokens))
+				if pieces := splitOversizedLine(seg, tighter); len(pieces) > 1 {
+					for _, p := range pieces {
+						appendSegment(p, false)
+					}
+					return
+				}
+			}
+		}
 		current = append(current, seg)
 	}
 
 	for _, u := range units {
-		subBudget := maxTokens
-		if len(subTexts) > 0 || len(current) > 0 {
-			if b := maxTokens - headingOverhead; b > 0 {
-				subBudget = b
-			}
-		}
 		if u.table != nil {
 			for _, tblSeg := range splitOversizedSlideTable(u.table, subBudget) {
-				appendSegment(tblSeg)
+				appendSegment(tblSeg, true)
 			}
 			continue
 		}
 		for _, txtSeg := range splitOversizedSlideText(u.text, subBudget) {
-			appendSegment(txtSeg)
+			appendSegment(txtSeg, false)
 		}
 	}
 	flush()
+
+	common.Debug("PageChunker: split oversized slide",
+		zap.Int("slide_number", slideNum),
+		zap.Int("tokens", fullTokens),
+		zap.Int("max_tokens", maxTokens),
+		zap.Int("sub_chunks", len(subTexts)))
 
 	out := make([]schema.ChunkDoc, 0, len(subTexts))
 	for i, text := range subTexts {
@@ -329,7 +376,7 @@ func splitOversizedSlideTable(td *entity.TableData, budget int) []string {
 	if tokenizeStr(full) <= budget || len(td.Grid) <= 1 {
 		return []string{full}
 	}
-	headerRows := max(1, min(td.HeaderRows, len(td.Grid)))
+	headerRows := min(max(0, td.HeaderRows), len(td.Grid))
 	headerTokens := tokenizeStr(tableutil.RenderTableHTML(&entity.TableData{
 		Grid:       td.Grid[:headerRows],
 		HeaderRows: headerRows,
@@ -416,6 +463,19 @@ func splitNonEmptyLines(s string) []string {
 		}
 	}
 	return lines
+}
+
+func isRenderableSlideImageMIME(mime string) bool {
+	m := strings.ToLower(strings.TrimSpace(mime))
+	if semi := strings.IndexByte(m, ';'); semi >= 0 {
+		m = strings.TrimSpace(m[:semi])
+	}
+	switch m {
+	case "", "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp":
+		return true
+	default:
+		return false
+	}
 }
 
 func buildSlideChunkDoc(slideNum int, text, docType string, mediaRef *entity.MediaRef, inlineImage string) schema.ChunkDoc {

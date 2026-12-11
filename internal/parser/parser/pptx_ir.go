@@ -26,8 +26,11 @@ import (
 	_ "image/png"
 	"strings"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/tableutil"
+
+	"go.uber.org/zap"
 )
 
 const (
@@ -49,6 +52,13 @@ func buildPPTXJSONSections(irJSON string, sink *officeMediaSink) ([]map[string]a
 		return nil, fmt.Errorf("presentation ir-json decode: %w", err)
 	}
 	repeatedDigests := collectRepeatedIRImageDigests(ir.Sections)
+	if sink != nil && len(repeatedDigests) > 0 {
+		common.Debug("pptx parser: filtering repeated decorative images",
+			zap.Int("repeated_digests", len(repeatedDigests)))
+		prevSkip := sink.skipDigests
+		sink.skipDigests = repeatedDigests
+		defer func() { sink.skipDigests = prevSkip }()
+	}
 	items := make([]map[string]any, 0, len(ir.Sections))
 	for i, sec := range ir.Sections {
 		var slideItems []map[string]any
@@ -90,9 +100,6 @@ func buildPPTXJSONSections(irJSON string, sink *officeMediaSink) ([]map[string]a
 				case "paragraph", "heading":
 					units = appendDOCXParagraphSections(nil, el, false, sink)
 				case "image":
-					if len(el.Data) > 0 && repeatedDigests[officeMediaSource(el.Data)] {
-						continue
-					}
 					units = appendDOCXImageSection(nil, el.Data, sink, nil)
 				default:
 					if text := strings.TrimSpace(docxElementText(el, "\n")); text != "" {
@@ -103,11 +110,6 @@ func buildPPTXJSONSections(irJSON string, sink *officeMediaSink) ([]map[string]a
 					if unit["doc_type_kwd"] == "text" {
 						lines = append(lines, unit["text"].(string))
 						continue
-					}
-					if unit["doc_type_kwd"] == "image" {
-						if ref := entity.MediaRefFromAny(unit["media_ref"]); ref != nil && repeatedDigests[ref.SHA256] {
-							continue
-						}
 					}
 					flushText()
 					slideItems = append(slideItems, unit)
@@ -155,47 +157,17 @@ func collectRepeatedIRImageDigests(sections []docxIRSection) map[string]bool {
 	samples := make(map[string][]byte)
 	for _, sec := range sections {
 		seen := make(map[string]struct{})
-		record := func(data []byte) {
+		forEachDOCXIRImage(sec.Elements, func(data []byte) bool {
 			if len(data) == 0 {
-				return
+				return true
 			}
 			digest := officeMediaSource(data)
 			seen[digest] = struct{}{}
 			if _, ok := samples[digest]; !ok {
 				samples[digest] = data
 			}
-		}
-		var walk func([]docxIRElement)
-		walk = func(elements []docxIRElement) {
-			for _, el := range elements {
-				switch el.Type {
-				case "image":
-					record(el.Data)
-				case "paragraph", "heading":
-					for _, run := range el.contentRuns() {
-						if run.Type == "image" {
-							record(run.Data)
-						}
-					}
-				case "text_box":
-					walk(el.contentBlocks())
-				case "list":
-					for _, it := range el.Items {
-						walk(it.Content)
-						if it.Nested != nil {
-							walk([]docxIRElement{{Type: "list", Items: it.Nested.Items}})
-						}
-					}
-				case "table":
-					for _, row := range el.Rows {
-						for _, cell := range row.Cells {
-							walk(cell.Content)
-						}
-					}
-				}
-			}
-		}
-		walk(sec.Elements)
+			return true
+		})
 		for digest := range seen {
 			counts[digest]++
 		}

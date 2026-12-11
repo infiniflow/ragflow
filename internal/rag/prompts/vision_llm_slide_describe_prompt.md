@@ -23,6 +23,6 @@ Analyze the image together with the slide's already-extracted native text contex
    - Charts/plots: visual trends, comparisons, axis labels, legends, or data values not already stated in the native text.
    - Flowcharts, architecture diagrams, and annotated visuals: component relationships, directional flows, groupings, containment, and spatial correspondence between labels and visual elements.
    - Photos or product/UI screenshots: concrete visible content relevant to the slide topic.
-3. Ignore purely decorative backgrounds, dividers, watermarks, page numbers, headers/footers, and repeated company logos.
-4. If the image is purely decorative or adds NO meaningful information beyond the native slide context, output exactly: NONE
+3. Ignore purely decorative visuals that carry no factual or domain information: backgrounds, dividers, watermarks, page numbers, headers/footers, repeated company logos, generic stock/mood photos, clip art, cartoon/mascot/anime illustrations, and ornamental artwork on cover, section-divider, or closing ("Thank you" / "Q&A") slides.
+4. If the image is purely decorative, ornamental, or adds NO meaningful factual information relevant to the slide topic beyond the native slide context, output exactly: NONE
 5. Do not add introductory filler, meta-commentary, or markdown headings. Output concise, information-dense text directly.

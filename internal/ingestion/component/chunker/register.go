@@ -122,6 +122,8 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		}
 		if occurrence := docxTableImageIdentity(ck); occurrence != "" {
 			text = occurrence
+		} else if pageIdentity := pageScopedChunkIdentity(ck, text, seenPageIDs); pageIdentity != "" {
+			text = pageIdentity
 		} else if text == "" {
 			docType, _ := ck["doc_type_kwd"].(string)
 			matrix := chunkPositionMatrix(ck)
@@ -132,8 +134,6 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 				imgID, _ := ck["img_id"].(string)
 				text = mediaChunkIdentity(image, imgID, entity.MediaRefFromAny(ck["media_ref"]))
 			}
-		} else if pageIdentity := pageScopedChunkIdentity(ck, text, seenPageIDs); pageIdentity != "" {
-			text = pageIdentity
 		} else {
 			docType, _ := ck["doc_type_kwd"].(string)
 			text = mediaTextIdentity(text, isMediaDocType(docType), chunkPositionMatrix(ck))
@@ -167,8 +167,8 @@ func docxTableImageIdentity(ck map[string]any) string {
 }
 
 // pageScopedChunkIdentity disambiguates non-PDF page-scoped chunks (such as
-// presentation slides and split sub-chunks) that carry identical text on
-// different pages or with different attached media so they do not overwrite
+// presentation slides, split sub-chunks, and textless image-only slides) that
+// carry identical text or media on different pages so they do not overwrite
 // each other's chunk ID or uploaded image object.
 func pageScopedChunkIdentity(ck map[string]any, text string, seen map[string]int) string {
 	if len(chunkPositionMatrix(ck)) > 0 {
@@ -181,16 +181,17 @@ func pageScopedChunkIdentity(ck map[string]any, text string, seen map[string]int
 	mediaKey := ""
 	if ref := entity.MediaRefFromAny(ck["media_ref"]); ref != nil {
 		mediaKey = ref.SHA256
+	} else if imgID, _ := ck["img_id"].(string); imgID != "" {
+		mediaKey = imgID
 	} else if img, _ := ck["image"].(string); img != "" {
 		mediaKey = img
 	}
-	base := "\x00page:" + strconv.Itoa(int(page)) + ":" + mediaKey + ":" + text
-	occ := seen[base]
-	seen[base] = occ + 1
-	if occ > 0 {
-		return base + ":" + strconv.Itoa(occ)
-	}
-	return base
+	pageStr := strconv.Itoa(int(page))
+	mediaLenStr := strconv.Itoa(len(mediaKey))
+	seenKey := pageStr + "\x00" + mediaLenStr + ":" + mediaKey + "\x00" + text
+	occ := seen[seenKey]
+	seen[seenKey] = occ + 1
+	return "\x00page:" + pageStr + ":" + strconv.Itoa(occ) + ":" + mediaLenStr + ":" + mediaKey + "\x00" + text
 }
 
 // ChunkerInputs is the static, registered input descriptor shared

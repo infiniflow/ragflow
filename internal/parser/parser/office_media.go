@@ -43,6 +43,7 @@ const (
 // fails the parse instead of silently dropping images.
 type officeMediaSink struct {
 	cellContext   bool
+	skipDigests   map[string]bool
 	sink          *media.Sink
 	format        string
 	err           error
@@ -62,6 +63,9 @@ func (s *officeMediaSink) put(data []byte, mime string) (*entity.MediaRef, bool)
 	// The IR supplies bytes rather than source paths. Memoize every digest,
 	// including rejected sources, so repeated omissions are counted once.
 	source := officeMediaSource(data)
+	if s.skipDigests[source] {
+		return nil, false
+	}
 	if ref, seen := s.sink.Lookup(source); seen && ref == nil {
 		return nil, false
 	}

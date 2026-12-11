@@ -830,6 +830,7 @@ func TestProcessChunksForPipeline_SlidePageNumberMapsToPageNumIntAndStripsSlideK
 		"slide_number":               3,
 		"media_order":                1,
 		entity.SlideVisionContextKey: "raw context",
+		entity.SlideDecorativeKey:    true,
 	}}
 	if _, err := ProcessChunksForPipeline(chunks, "doc-ppt-1", "deck.pptx", time.Now()); err != nil {
 		t.Fatalf("ProcessChunksForPipeline: %v", err)
@@ -839,7 +840,7 @@ func TestProcessChunksForPipeline_SlidePageNumberMapsToPageNumIntAndStripsSlideK
 	if !ok || len(pageNums) != 1 || pageNums[0] != 3 {
 		t.Fatalf("page_num_int = %#v, want []int{3}", ck["page_num_int"])
 	}
-	for _, key := range []string{"page_number", "slide_number", "media_order", entity.SlideVisionContextKey} {
+	for _, key := range []string{"page_number", "slide_number", "media_order", entity.SlideVisionContextKey, entity.SlideDecorativeKey} {
 		if _, exists := ck[key]; exists {
 			t.Errorf("bookkeeping key %q must be stripped before index", key)
 		}

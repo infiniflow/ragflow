@@ -362,3 +362,47 @@ func TestBuildPPTXJSONSections_RepeatedImageSizeThreshold(t *testing.T) {
 		t.Fatalf("image items = %d, want 3 (large reused diagram kept on all 3 slides, small logo filtered)", imageCount)
 	}
 }
+
+func TestBuildPPTXJSONSections_RepeatedSmallImageInNestedRunAndTableFiltered(t *testing.T) {
+	nestedLogo := officeTestPNG(t, 1)
+	tableLogo := officeTestPNG(t, 2)
+	uniqueImg := officeTestPNG(t, 3)
+
+	nestedB64 := base64.StdEncoding.EncodeToString(nestedLogo)
+	tableB64 := base64.StdEncoding.EncodeToString(tableLogo)
+	uniqueB64 := base64.StdEncoding.EncodeToString(uniqueImg)
+
+	makeSlide := func(extra string) string {
+		return `{"elements":[` +
+			`{"type":"paragraph","content":[{"type":"text","text":"nested","content":[{"type":"image","data":"` + nestedB64 + `"}]}]},` +
+			`{"type":"table","rows":[{"is_header":true,"cells":[{"content":[{"type":"paragraph","content":[{"type":"text","text":"H"}]},{"type":"image","data":"` + tableB64 + `"}]}]}]}` +
+			extra +
+			`]}`
+	}
+	irJSON := `{"sections":[` +
+		makeSlide(`,{"type":"image","data":"`+uniqueB64+`"}`) + `,` +
+		makeSlide("") + `,` +
+		makeSlide("") +
+		`]}`
+
+	sink, _ := officeMediaTestSink(t, officeMediaFormatPPTX)
+	items, err := buildPPTXJSONSections(irJSON, sink)
+	if err != nil {
+		t.Fatalf("buildPPTXJSONSections: %v", err)
+	}
+	imageCount := 0
+	for _, it := range items {
+		if it["doc_type_kwd"] == "image" {
+			imageCount++
+		}
+	}
+	if imageCount != 1 {
+		t.Fatalf("image items = %d, want 1 (only unique image kept; repeated nested-run and table logos filtered): %#v", imageCount, items)
+	}
+	if _, cached := sink.sink.Lookup(officeMediaSource(nestedLogo)); cached {
+		t.Errorf("filtered nested-run logo must not be cached in officeMediaSink")
+	}
+	if _, cached := sink.sink.Lookup(officeMediaSource(tableLogo)); cached {
+		t.Errorf("filtered table logo must not be cached in officeMediaSink")
+	}
+}

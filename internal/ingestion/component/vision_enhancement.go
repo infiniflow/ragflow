@@ -310,6 +310,7 @@ func maybeDispatchVisionEnhancement(
 	defer cropper.Close()
 	modified := false
 	descriptions := make([]string, len(items))
+	decorative := make([]bool, len(items))
 	failures := make([]string, len(items))
 	mediaFailures := make([]error, len(items))
 	var wg sync.WaitGroup
@@ -458,6 +459,7 @@ func maybeDispatchVisionEnhancement(
 			}
 			answer := extractVisionAnswer(resp)
 			if isSlideFileType(fileType) && isSlideVisionNoOp(answer) {
+				decorative[slot] = true
 				descriptions[slot] = ""
 				return
 			}
@@ -492,6 +494,16 @@ func maybeDispatchVisionEnhancement(
 			firstFailure = failure
 		}
 	}
+	decorativeItems := 0
+	for _, isDeco := range decorative {
+		if isDeco {
+			decorativeItems++
+		}
+	}
+	if decorativeItems > 0 {
+		common.Debug("vision enhancement: skipped decorative slide images",
+			zap.Int("skipped_items", decorativeItems))
+	}
 	if failedItems > 0 {
 		warning := fmt.Sprintf("vision enhancement failed for %d item(s): %s", failedItems, firstFailure)
 		dispatched.Warnings = append(dispatched.Warnings, warning)
@@ -517,8 +529,14 @@ func maybeDispatchVisionEnhancement(
 			continue
 		}
 		desc := strings.TrimSpace(descriptions[slot])
+		isDeco := decorative[slot]
 		slot++
 		if desc == "" {
+			if isDeco {
+				m := maps.Clone(clean.ToMap())
+				m[entity.SlideDecorativeKey] = true
+				clean = parser.DocItemFromMap(m)
+			}
 			enhanced = append(enhanced, clean)
 			continue
 		}
