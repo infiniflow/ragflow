@@ -372,6 +372,43 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 		// parser path.
 	}
 
+	// MiniCPM-OCR dispatch: parse_method "minicpm-ocr", a layout_recognizer
+	// naming MiniCPM-OCR (in its model or provider segment), a parse_method
+	// composite whose provider is MiniCPM-OCR, or a bare tenant model UUID (in
+	// either field) that resolves to a MiniCPM-OCR OCR model. The engine token
+	// and the instance selector are separate fields: layout_recognizer carries
+	// the concrete instance, exactly as it does for DeepDoc and MinerU.
+	methodLower = strings.ToLower(strings.TrimSpace(method))
+	isMiniCPMMatch := isMiniCPMOCREngineToken(methodLower) ||
+		selectorNamesParser(methodLower, false, isMiniCPMOCRProviderName) ||
+		selectorNamesParser(layoutLower, true, isMiniCPMOCRProviderName)
+	miniCPMSelector := layout
+	if strings.TrimSpace(miniCPMSelector) == "" {
+		miniCPMSelector = method
+	}
+	isMiniCPMByUUID := false
+	if !isMiniCPMMatch && tenantID != "" && strings.TrimSpace(miniCPMSelector) != "" &&
+		!parser.IsPDFParseMethod(miniCPMSelector) {
+		isMiniCPMByUUID = isMiniCPMOCRModelSelector(ctx, db, tenantID, miniCPMSelector)
+	}
+	if isMiniCPMMatch || isMiniCPMByUUID {
+		if tenantID == "" {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: MiniCPM-OCR requires tenant_id")
+		}
+		// The selector is a concrete instance (UUID or composite). An engine
+		// token alone means the tenant's MiniCPM-OCR model is resolved by
+		// provider, mirroring the PaddleOCR branch.
+		dispatchModelID := ""
+		if miniCPMSelector != "" && !parser.IsPDFParseMethod(miniCPMSelector) {
+			dispatchModelID = miniCPMSelector
+		}
+		res, err := dispatchMiniCPMOCRPDF(ctx, db, filename, binary, tenantID, dispatchModelID)
+		if err != nil {
+			return parser.ParseResult{}, true, err
+		}
+		return res, true, nil
+	}
+
 	modelID, useVision := resolvePDFVisionModelID(setup)
 	if !useVision {
 		return parser.ParseResult{}, false, nil
@@ -2024,6 +2061,22 @@ func paddleOCRRequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.AP
 	return timeout
 }
 
+// isMiniCPMOCRProviderName reports whether a selector segment names the
+// MiniCPM-OCR engine or provider.
+func isMiniCPMOCRProviderName(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "minicpm-ocr", "minicpm_ocr", "minicpm ocr":
+		return true
+	}
+	return false
+}
+
+// isMiniCPMOCREngineToken reports whether value is a MiniCPM-OCR engine token
+// rather than a model/instance selector.
+func isMiniCPMOCREngineToken(value string) bool {
+	return isMiniCPMOCRProviderName(value)
+}
+
 // isMiniCPMOCRModelSelector reports whether selector — a tenant model UUID or
 // a model@instance@provider composite — names a MiniCPM-OCR model. A UUID
 // carries no provider spelling, so it is resolved within the tenant.
@@ -2034,8 +2087,20 @@ func defaultIsMiniCPMOCRModelSelector(ctx context.Context, db *gorm.DB, tenantID
 }
 
 // dispatchMiniCPMOCRPDF parses the PDF with the selected MiniCPM-OCR model and
-// projects its page blocks onto the PDF pages.
+// projects its page blocks onto the PDF pages. An empty selector resolves the
+// tenant's MiniCPM-OCR model by provider, so parse_method alone is a valid
+// engine selection.
 func dispatchMiniCPMOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector string) (parser.ParseResult, error) {
+	if tenantID == "" {
+		return parser.ParseResult{}, fmt.Errorf("parser: MiniCPM-OCR requires tenant_id")
+	}
+	if strings.TrimSpace(selector) == "" {
+		_, _, modelID, _, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "MiniCPM-OCR")
+		if err != nil {
+			return parser.ParseResult{}, fmt.Errorf("parser: MiniCPM-OCR model: %w", err)
+		}
+		selector = modelID
+	}
 	return dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, selector, "MiniCPM-OCR", "minicpm-ocr", nil)
 }
 

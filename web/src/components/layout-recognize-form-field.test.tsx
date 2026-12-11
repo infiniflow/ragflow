@@ -33,6 +33,7 @@ jest.mock('./model-tree-select', () => ({
     allAddedModels: [
       { model_id: 'mineru-uuid', provider_name: 'MinerU' },
       { model_id: 'minerunet-uuid', provider_name: 'MinerU.Net' },
+      { model_id: 'minicpm-uuid', provider_name: 'MiniCPM-OCR' },
       { model_id: 'other-uuid', provider_name: 'Other' },
     ],
     isFetched: true,
@@ -273,6 +274,15 @@ const deepDocModels = [
     instance_name: 'mineru-instance',
     model_type: ['ocr'],
   },
+  {
+    model_id: 'minicpm-uuid',
+    name: 'MiniCPM-OCR-1.0',
+    provider_name: 'MiniCPM-OCR',
+    provider_id: 'mini-p',
+    instance_id: 'mini-i',
+    instance_name: 'minicpm-instance',
+    model_type: ['ocr'],
+  },
 ];
 
 const deepDocTree = [
@@ -305,6 +315,17 @@ const deepDocTree = [
         id: 'MinerU||p||i',
         title: 'mineru-instance',
         children: [{ id: 'mineru-uuid', title: 'mineru' }],
+      },
+    ],
+  },
+  {
+    id: 'MiniCPM-OCR',
+    title: 'MiniCPM-OCR',
+    children: [
+      {
+        id: 'MiniCPM-OCR||mini-p||mini-i',
+        title: 'minicpm-instance',
+        children: [{ id: 'minicpm-uuid', title: 'MiniCPM-OCR-1.0' }],
       },
     ],
   },
@@ -345,6 +366,10 @@ function values() {
 }
 
 describe('Unified parse_method / layout_recognizer contract', () => {
+  beforeEach(() => {
+    mockDeepDocModels();
+  });
+
   it('writes a MinerU model node as engine token plus instance selector', async () => {
     render(
       <Fixture
@@ -359,6 +384,50 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       parse_method: 'mineru',
       layout_recognizer: 'mineru-uuid',
     });
+  });
+
+  it('writes a MiniCPM-OCR model node as engine token plus instance selector', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('minicpm-uuid');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'minicpm-ocr',
+      layout_recognizer: 'minicpm-uuid',
+    });
+  });
+
+  it('collapses MiniCPM-OCR instance nodes into leaves showing the instance name', () => {
+    render(
+      <Fixture
+        method="minicpm-ocr"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    const provider = (mockTreeProps.current.data as Array<any>).find(
+      (node) => node.id === 'MiniCPM-OCR',
+    );
+    expect(provider.children.every((node: any) => !node.children)).toBe(true);
+    expect(provider.children[0]).toMatchObject({
+      id: 'minicpm-uuid',
+      title: 'minicpm-instance',
+    });
+  });
+
+  it('derives the selected MiniCPM-OCR node from a stored instance_id', () => {
+    render(
+      <Fixture
+        method="minicpm-ocr"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="mini-i"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('minicpm-uuid');
   });
 });
 
