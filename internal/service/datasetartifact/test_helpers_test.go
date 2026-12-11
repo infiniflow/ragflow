@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // sptr returns a pointer to the given string.
@@ -38,6 +39,7 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {

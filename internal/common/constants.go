@@ -26,6 +26,11 @@ const (
 	// SearchAfterBatchSize caps how many hits one Elasticsearch
 	// request can return per search_after iteration.
 	SearchAfterBatchSize = 1000
+	// DefaultMinioHealthPath is the unauthenticated liveness route the storage
+	// health check probes on the MinIO endpoint. S3-compatible stores that
+	// serve liveness elsewhere override it (minio.health_path /
+	// MINIO_HEALTH_PATH).
+	DefaultMinioHealthPath = "/minio/health/live"
 )
 
 // task status

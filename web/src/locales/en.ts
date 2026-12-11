@@ -536,6 +536,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         metadata: 'Metadata',
         values: 'Values',
         value: 'Value',
+        valueRequired: 'Metadata values cannot be empty',
         action: 'Action',
         field: 'Field',
         type: 'Type',
@@ -1142,6 +1143,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       processingTip:
         'Submitted. The chunk is being processed in the background.',
       type: 'Type',
+      copyChunkId: 'Copy chunk ID',
       docType: {
         image: 'Image',
         table: 'Table',
@@ -1577,6 +1579,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldFeedUrl: 'Feed URL',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL filter (regex)',
+      dataSourceFieldUrlExcludeFilter: 'URL exclude filter (regex)',
       dataSourceFieldFollowPdfLinks: 'Follow PDF links',
       dataSourceFieldRestrictPdfToDomain: 'Restrict PDFs to sitemap domain',
       dataSourceFieldUserAgent: 'User-Agent',
@@ -1591,7 +1594,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldR2AccessKeyId: 'R2 Access Key ID',
       dataSourceFieldR2SecretAccessKey: 'R2 Secret Access Key',
       dataSourceFieldNotionIntegrationToken: 'Notion Integration Token',
-      dataSourceFieldRootPageId: 'Root Page Id',
+      dataSourceFieldRootPageId: 'Root Page ID',
       dataSourceFieldDiscordBotToken: 'Discord Bot Token',
       dataSourceFieldServerIds: 'Server IDs',
       dataSourceFieldChannels: 'Channels',
@@ -1635,6 +1638,15 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldZendeskDomain: 'Zendesk Domain',
       dataSourceFieldZendeskEmail: 'Zendesk Email',
       dataSourceFieldZendeskToken: 'Zendesk Token',
+      dataSourceFieldTaskadeToken: 'Personal access token',
+      dataSourceFieldTaskadeTokenTip:
+        'Create a personal access token in Taskade under Settings > API. RAGFlow only reads with it.',
+      dataSourceFieldTaskadeWorkspaceIds: 'Workspace IDs',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        'Optional. Comma-separated Taskade workspace IDs. Leave blank to sync every workspace the token can read.',
+      dataSourceFieldTaskadeIncludeNotes: 'Include task notes',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        'Reads the note of every task. This needs one API request for each task, so a large workspace syncs more slowly.',
       dataSourceFieldMaydayClientId: 'Client ID',
       dataSourceFieldMaydayClientSecret: 'Client secret',
       dataSourceFieldMaydayBaseUrl: 'API base URL',
@@ -1933,9 +1945,11 @@ Example: Virtual Hosted Style`,
       sitemapDescription:
         'Connect a public sitemap.xml to sync the listed web pages and PDF documents into your knowledge base.',
       sitemapUrlTip:
-        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Sitemap indexes are followed recursively (up to 5 levels).',
+        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Gzip-compressed .xml.gz sitemaps are supported. Sitemap indexes are followed recursively (up to 5 levels).',
       sitemapUrlFilterTip:
         'Optional regular expression. Only URLs matching it are indexed, e.g. ^https://example\\.com/docs/ to restrict the sync to a section of the site.',
+      sitemapUrlExcludeFilterTip:
+        'Optional regular expression. URLs matching it are skipped, including PDF links discovered inside pages, e.g. /(tags|archive)/ to exclude specific sections.',
       sitemapFollowPdfLinksTip:
         'Also index the PDF files linked from the crawled HTML pages.',
       sitemapRestrictPdfToDomainTip:
@@ -1964,6 +1978,8 @@ Example: Virtual Hosted Style`,
         'Connect GitLab to sync repositories, issues, merge requests, and related documentation.',
       asanaDescription:
         'Connect to Asana and synchronize files from a specified workspace.',
+      taskadeDescription:
+        'Connect Taskade to sync projects, with their tasks and task notes, as Markdown documents.',
       imapDescription:
         'Connect to your IMAP mailbox to sync emails for knowledge retrieval.',
       dropboxAccessTokenTip:
@@ -2217,7 +2233,7 @@ Example: Virtual Hosted Style`,
       restApiTestSuccess: 'REST API connector validated successfully.',
       restApiTestFailed:
         'REST API connector validation failed. Please check your configuration and logs.',
-      dataSourceTestConnection: 'Test connection',
+      dataSourceTestConnection: 'Verify',
       dataSourceTestSuccess: 'Data source connection validated successfully.',
       dataSourceTestFailed:
         'Data source connection validation failed. Please check your configuration and logs.',
@@ -3088,6 +3104,11 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'DeepDoc runs locally and performs OCR, layout analysis, and table structure recognition. An external OCR model uses an added PaddleOCR model and returns text only. Turning OCR off keeps this choice but skips OCR; SVG text is read directly.',
       imageOcrDeepDoc: 'DeepDoc',
       imageOcrDeepDocDescription: 'OCR + layout analysis + table structure',
+      deepdocInstance: 'Inference instance',
+      deepdocInstanceTip:
+        'Choose which DeepDoc inference backend parses this file. Use the startup default, the built-in local backend, or a configured instance.',
+      builtInInstance: 'Built In Instance',
+      localInProcess: 'Local in-process',
       imageOcrExternal: 'External OCR model',
       imageOcrExternalDescription: 'Text only; no table structure',
       imageOcrModelPlaceholder: 'Select an OCR model',
@@ -3095,6 +3116,9 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'Could not load OCR models. Your selection is unchanged. Try again later, or choose DeepDoc for local OCR.',
       imageOcrNoModels:
         'No PaddleOCR models added. Use DeepDoc for local OCR, or add a PaddleOCR model in model settings.',
+      imageVisionModel: 'Vision model for this image',
+      imageVisionModelTip:
+        'Used only when OCR is off to describe this image. Leave empty to use the global vision model; this choice overrides the global model and falls back to the tenant default when neither is set.',
       imageTextSourceRequired:
         'Images need a text source: keep OCR or vision enhancement on.',
       visionEnhancementPromptTip:
@@ -4189,6 +4213,15 @@ This process aggregates variables from multiple branches into a single variable 
       addRegularExpressions: 'Add regular expressions',
       regularExpressions: 'Regular Expressions',
       overlappedPercent: 'Overlapped percent (%)',
+      tableRowsPerChunk: 'Rows per chunk',
+      tableRowsPerChunkUnit: 'rows',
+      tableRowsPerChunkRangeMessage:
+        'Enter an integer between {{min}} and {{max}}',
+      tableRowsPerChunkTip:
+        'Number of non-empty data rows grouped into each chunk.',
+      tableChunkerIncludeHeader: 'Include header and caption in each chunk',
+      tableChunkerIncludeHeaderDescription:
+        'Repeat the table header rows (preserving merged multi-level headers) and caption in every chunk. When off, chunks contain data rows only.',
       searchMethod: 'Search method',
       searchMethodTip: `Defines how the content can be searched — by full-text, embedding, or both.
 The Indexer will store the content in the corresponding data structures for the selected methods.`,
@@ -4739,6 +4772,10 @@ Important structured information may include: names, dates, locations, events, k
       deleteSelectedConfirm:
         'Are you sure you want to delete {{count}} session(s)?',
       batchDeleteSessions: 'Delete Sessions',
+      beginParametersRequired:
+        'This agent needs {{count}} parameters before it can run.',
+      fillBeginParameters: 'Fill in',
+      beginParameters: 'Parameters',
     },
   },
 };

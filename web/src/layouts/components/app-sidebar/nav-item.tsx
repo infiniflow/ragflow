@@ -159,8 +159,10 @@ export function CollapsibleNavGroup({
         <ul
           id={id}
           className={cn(
-            'mt-1 flex flex-col gap-1',
-            collapsed ? 'items-center' : 'max-md:items-center md:ps-2.5',
+            'mt-1 flex flex-col gap-1 transition-[padding-inline-start] duration-300 ease-in-out',
+            collapsed
+              ? 'items-start max-md:items-center md:ps-0'
+              : 'max-md:items-center md:ps-2.5',
           )}
         >
           {items.map((child) => {

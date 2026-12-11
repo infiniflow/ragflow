@@ -69,6 +69,11 @@ pcre2_static_version() {
     printf '%s\n' "10.45"
 }
 
+# Release used by native Go builds unless RAGFLOW_INFINITY_VERSION is set.
+infinity_release_tag() {
+    printf '%s\n' 'v0.7.6-dev3'
+}
+
 # Give cgo immutable archive paths that change when any linked PDFium archive
 # changes, even under the same version. Keep these copies in the project's
 # writable cache so a pre-provisioned native dependency cache can be read-only.

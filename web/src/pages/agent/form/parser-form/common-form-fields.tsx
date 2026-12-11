@@ -21,9 +21,11 @@ export function ParserMethodFormField({
   prefix,
   optionsWithoutLLM,
   showMineruOptions = false,
+  layoutRecognizerField,
 }: CommonProps & {
   optionsWithoutLLM?: { value: string; label: string }[];
   showMineruOptions?: boolean;
+  layoutRecognizerField?: string;
 }) {
   const { t } = useTranslation();
   const resourceTenantId = useResourceTenantId();
@@ -35,6 +37,7 @@ export function ParserMethodFormField({
       label={t('flow.parserMethod')}
       resourceTenantId={resourceTenantId}
       showMineruOptions={showMineruOptions}
+      layoutRecognizerField={layoutRecognizerField}
     ></LayoutRecognizeFormField>
   );
 }

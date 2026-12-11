@@ -273,10 +273,31 @@ type boxOAuthTokenResponse struct {
 
 // cancelConnectorTasks Stop connector tasks
 func (s *ConnectorService) cancelConnectorTasks(ctx context.Context, connectorID string) error {
-	if err := s.connectorDAO.CancelRunningOrScheduledLogs(ctx, dao.DB, connectorID); err != nil {
-		return err
-	}
-	return s.connectorDAO.UpdateByID(ctx, dao.DB, connectorID, map[string]interface{}{"status": string(entity.TaskStatusCancel)})
+	// Cancel the active logs and latch the connector CANCEL in one transaction.
+	// The transaction locks task rows first and the connector last, matching
+	// ResumeFailedSyncTask and the worker's settlement (task -> connector).
+	// Taking the connector first would deadlock against a settlement that holds
+	// a running task and is waiting for the connector.
+	//
+	// The failed rows are locked before the cancel scan so a resume cannot move
+	// one to SCHEDULE after the scan passed it. The retry covers the remaining
+	// gap-lock cycle: the cancel holds gaps that a concurrent settlement's
+	// createScheduledTask insert needs while it waits on the task the cancel is
+	// waiting for. Both writes are idempotent, so a rerun after a rollback is
+	// safe.
+	return dao.RetryWrite(ctx, func() error {
+		return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := s.connectorDAO.LockFailedSyncLogs(ctx, tx, connectorID); err != nil {
+				return err
+			}
+			if err := s.connectorDAO.CancelRunningOrScheduledLogs(ctx, tx, connectorID); err != nil {
+				return err
+			}
+			return tx.WithContext(ctx).Model(&entity.Connector{}).
+				Where("id = ?", connectorID).
+				Update("status", string(entity.TaskStatusCancel)).Error
+		})
+	})
 }
 
 // CreateConnector creates a connector owned by the current user.
@@ -1206,7 +1227,12 @@ func (s *ConnectorService) RebuildConnector(ctx context.Context, connectorID, kb
 		return false, common.CodeServerError, err
 	}
 
-	s.deleteConnectorDocumentChunks(ctx, connector.TenantID, kbID, documents)
+	if err := s.deleteConnectorDocumentChunks(ctx, connector.TenantID, kbID, documents); err != nil {
+		// Nothing is deleted in the database yet, so aborting keeps every row with
+		// its chunks. Rows without chunks are recoverable by retrying the rebuild;
+		// chunks without rows are not recoverable at all.
+		return false, common.CodeServerError, err
+	}
 
 	taskIDs, oldSyncTaskIDs, err := s.connectorDAO.RebuildConnector(ctx, dao.DB, connector, kbID, documents)
 	if err != nil {
@@ -1291,6 +1317,9 @@ func (s *ConnectorService) ResumeFailedSync(ctx context.Context, connectorID str
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, common.CodeDataError, fmt.Errorf("failed sync task not found")
 		}
+		if errors.Is(err, dao.ErrConnectorDisabled) {
+			return false, common.CodeDataError, fmt.Errorf("connector is disabled; enable it before resuming a task")
+		}
 		return false, common.CodeServerError, err
 	}
 	if err = publishSyncerTaskWakeup(req.TaskID); err != nil {
@@ -1349,16 +1378,27 @@ func deleteSyncCheckpoints(ctx context.Context, taskIDs []string) error {
 	return nil
 }
 
-func (s *ConnectorService) deleteConnectorDocumentChunks(ctx context.Context, tenantID, kbID string, documents []*entity.Document) {
-	docEngine := engine.Get()
+// getDocEngine resolves the engine a rebuild cleans its rows from; a variable so a
+// test can drive the failure path without one.
+var getDocEngine = engine.Get
+
+// deleteConnectorDocumentChunks removes the engine rows of the documents a rebuild
+// is about to drop. It runs before the rows are deleted, because a chunk outlives
+// the row that named it: search filters on the dataset, never on whether the
+// document is still there, and once the row is gone nothing remembers the removal.
+func (s *ConnectorService) deleteConnectorDocumentChunks(ctx context.Context, tenantID, kbID string, documents []*entity.Document) error {
+	docEngine := getDocEngine()
 	if docEngine == nil {
-		return
+		return nil
 	}
 
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
 	for _, document := range documents {
-		_, _ = docEngine.DeleteChunks(ctx, map[string]interface{}{"doc_id": document.ID}, indexName, kbID)
+		if _, err := docEngine.DeleteChunks(ctx, map[string]interface{}{"doc_id": document.ID}, indexName, kbID); err != nil {
+			return fmt.Errorf("delete the chunks of document %s: %w", document.ID, err)
+		}
 	}
+	return nil
 }
 
 func (s *ConnectorService) ListLog(ctx context.Context, connectorID string, page, pageSize int) ([]*entity.ConnectorSyncLog, int64, common.ErrorCode, error) {

@@ -1,3 +1,4 @@
+import type { DSLComponents } from '@/interfaces/database/agent';
 import { ParseType } from '@/constants/knowledge';
 import {
   useFetchDatasetPipelineConfiguration,
@@ -80,7 +81,7 @@ export const useFetchDatasetSettingOnMount = (
   return { knowledgeDetails, loading, sourceData };
 };
 
-export const useSaveDatasetSetting = () => {
+export const useSaveDatasetSetting = (components?: DSLComponents) => {
   const { saveKnowledgeConfiguration, loading } = useUpdateKnowledge();
 
   const handleSave = useCallback(
@@ -101,7 +102,10 @@ export const useSaveDatasetSetting = () => {
       // — the Go backend requires component-scoped keys. Skip any non-operator
       // (flat, key-without-":") entries that may linger from a stale form copy.
       if (payload.parser_config) {
-        payload.parser_config = transformOperatorConfig(payload.parser_config);
+        payload.parser_config = transformOperatorConfig(
+          payload.parser_config,
+          components,
+        );
       }
       if (parserConfigDefaults) {
         payload.parser_config_defaults = parserConfigDefaults;
@@ -117,7 +121,7 @@ export const useSaveDatasetSetting = () => {
       }
       return saveKnowledgeConfiguration(payload);
     },
-    [saveKnowledgeConfiguration],
+    [saveKnowledgeConfiguration, components],
   );
 
   return { handleSave, loading };

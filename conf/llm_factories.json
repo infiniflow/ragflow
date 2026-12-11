@@ -3616,6 +3616,38 @@
             "url": "https://uncensoredlabs.dev/v1"
         },
         {
+            "name": "Lunomi",
+            "logo": "",
+            "tags": "LLM",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.lunomi.io/v1"
+        },
+        {
+            "name": "RuAPI",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://www.ruapi.ai/v1"
+        },
+        {
+            "name": "Infer",
+            "logo": "",
+            "tags": "LLM",
+            "status": "1",
+            "llm": [],
+            "url": "https://infer.flow7.org/v1"
+        },
+        {
+            "name": "AtmoRouter",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://atmorouter.dev/v1"
+        },
+        {
             "name": "StepFun",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT,SPEECH2TEXT,TTS",

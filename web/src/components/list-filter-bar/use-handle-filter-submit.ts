@@ -15,57 +15,11 @@
  */
 
 import { useGetPaginationWithRouter } from '@/hooks/logic-hooks';
-import { isEqual } from 'lodash';
 import { useCallback, useState } from 'react';
-import {
-  FilterChange,
-  FilterCollection,
-  FilterType,
-  FilterValue,
-} from './interface';
+import { FilterChange, FilterCollection, FilterValue } from './interface';
+import { pruneFilterValue } from './utils';
 
-const getFilterIds = (filter: FilterType): string[] => {
-  let ids: string[] = [];
-  if (!filter.list) {
-    ids = [filter.id];
-  }
-
-  if (filter.list && Array.isArray(filter.list)) {
-    for (const item of filter.list) {
-      ids = ids.concat(getFilterIds(item));
-    }
-  }
-
-  return ids;
-};
-
-const mergeFilterValue = (
-  filterValue: FilterValue,
-  ids: string[],
-): FilterValue => {
-  // `ids` holds the valid ids of every filter field, so the same id can appear
-  // more than once (e.g. a metadata value "3" and a run-status "3"). Filter the
-  // selected values against a Set instead of iterating `ids`: iterating `ids`
-  // would keep a value once per field that happens to share its id, producing
-  // duplicates like ["3", "3"].
-  const validIds = new Set(ids);
-  const value: FilterValue = {};
-  for (const key in filterValue) {
-    const fieldValue = filterValue[key];
-    if (Array.isArray(fieldValue)) {
-      value[key] = fieldValue.filter((id) => validIds.has(id));
-    } else {
-      const nestedValue: Record<string, string[]> = {};
-      for (const nestedKey in fieldValue) {
-        nestedValue[nestedKey] = (fieldValue[nestedKey] || []).filter((id) =>
-          validIds.has(id),
-        );
-      }
-      value[key] = nestedValue;
-    }
-  }
-  return value;
-};
+/** Keep applied filters separate from popover drafts; submitting restarts pagination. */
 export function useHandleFilterSubmit() {
   const [filterValue, setFilterValue] = useState<FilterValue>({});
   const { setPagination } = useGetPaginationWithRouter();
@@ -78,28 +32,7 @@ export function useHandleFilterSubmit() {
   );
 
   const checkValue = useCallback((filters: FilterCollection[]) => {
-    if (!filters?.length) {
-      return;
-    }
-
-    const validFields = filters.reduce((pre, cur) => {
-      return [...pre, ...getFilterIds(cur as FilterType)];
-    }, [] as string[]);
-
-    if (!validFields.length) {
-      return;
-    }
-
-    setFilterValue((preValue) => {
-      if (!preValue) return preValue;
-
-      const newValue: FilterValue = mergeFilterValue(preValue, validFields);
-      // Keep the previous reference when nothing was actually pruned, so a
-      // catalog refresh (e.g. the document poll invalidating the filter
-      // counts every 5s) doesn't trigger a throwaway state update and the
-      // re-render churn that follows.
-      return isEqual(preValue, newValue) ? preValue : newValue;
-    });
+    setFilterValue((value) => pruneFilterValue(value, filters));
   }, []);
 
   return { filterValue, setFilterValue, handleFilterSubmit, checkValue };

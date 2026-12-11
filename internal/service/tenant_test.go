@@ -27,15 +27,16 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	"ragflow/internal/testutil"
 )
 
 func setupTenantPermissionTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(append([]interface{}{&entity.UserTenant{}}, permissionChangeLogTestModels()...)...); err != nil {
+	if err := db.AutoMigrate(append([]interface{}{&entity.UserTenant{}, &entity.User{}}, permissionChangeLogTestModels()...)...); err != nil {
 		t.Fatalf("migrate tenant permission table: %v", err)
 	}
 	originalDB := dao.DB
@@ -51,6 +52,40 @@ func seedTenantMembership(t *testing.T, db *gorm.DB, id, userID, tenantID, role 
 		ID: id, UserID: userID, TenantID: tenantID, Role: role, Status: &status,
 	}).Error; err != nil {
 		t.Fatalf("seed membership: %v", err)
+	}
+}
+
+func TestGetTenantListReturnsTenantName(t *testing.T) {
+	db := setupTenantPermissionTestDB(t)
+	if err := db.AutoMigrate(&entity.Tenant{}); err != nil {
+		t.Fatal(err)
+	}
+	name := "Organization name"
+	if err := db.Create(&[]entity.Tenant{{ID: "user-one", Name: &name}, {ID: "independent-tenant", Name: &name}, {ID: "unnamed-tenant"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.User{ID: "user-one", Nickname: "Account nickname", Email: "owner@example.com"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	seedTenantMembership(t, db, "personal", "user-one", "user-one", "owner")
+	seedTenantMembership(t, db, "joined", "user-one", "independent-tenant", "normal")
+	seedTenantMembership(t, db, "unnamed", "user-one", "unnamed-tenant", "normal")
+	list, err := NewTenantService().GetTenantList(permission.WithIdentity(t.Context(), "user-one", "user-one"))
+	if err != nil || len(list) != 3 {
+		t.Fatalf("list tenants: got %v, err %v", list, err)
+	}
+	byID := make(map[string]*TenantListItem)
+	for _, tenant := range list {
+		byID[tenant.TenantID] = tenant
+	}
+	if tenant := byID["user-one"]; tenant == nil || tenant.TenantName != name || tenant.Nickname != "Account nickname" {
+		t.Fatalf("personal tenant: %+v", tenant)
+	}
+	if tenant := byID["independent-tenant"]; tenant == nil || tenant.TenantName != name {
+		t.Fatalf("independent tenant: %+v", tenant)
+	}
+	if tenant := byID["unnamed-tenant"]; tenant == nil || tenant.TenantName != "" {
+		t.Fatalf("unnamed tenant: %+v", tenant)
 	}
 }
 
@@ -187,6 +222,7 @@ func TestTenantRoleConstants(t *testing.T) {
 func TestSetModelSettings_WithModelID(t *testing.T) {
 	// 1. Setup SQLite in-memory DB
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {

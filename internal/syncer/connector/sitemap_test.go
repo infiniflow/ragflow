@@ -17,12 +17,17 @@
 package connector
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -490,5 +495,233 @@ func TestSitemapConnectorListEntriesBoundsFetches(t *testing.T) {
 	}
 	if len(entries) != maxSitemapFetches-1 {
 		t.Fatalf("entries = %d, want %d", len(entries), maxSitemapFetches-1)
+	}
+}
+
+func gzipSitemapBytes(t *testing.T, payload string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := gzip.NewWriter(&buf)
+	if _, err := writer.Write([]byte(payload)); err != nil {
+		t.Fatalf("gzip write failed: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("gzip close failed: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// sitemapSyncURLs runs a full OpenSync and returns the sorted synced page URLs.
+func sitemapSyncURLs(t *testing.T, connector *SitemapConnector) []string {
+	t.Helper()
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-05T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	_, documents := drainSitemapSession(t, session)
+	ids := sitemapDocIDs(documents)
+	slices.Sort(ids)
+	return ids
+}
+
+// sitemapPruneSourceIDs runs OpenPrune and returns the sorted retained source IDs.
+func sitemapPruneSourceIDs(t *testing.T, connector *SitemapConnector) []string {
+	t.Helper()
+	session, err := connector.OpenPrune(t.Context(), PruneRequest{})
+	if err != nil {
+		t.Fatalf("OpenPrune failed: %v", err)
+	}
+	var ids []string
+	for {
+		batch, err := session.NextBatch(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("prune NextBatch failed: %v", err)
+		}
+		for _, doc := range batch.Documents {
+			ids = append(ids, doc.SourceID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func expectedSitemapSourceIDs(urls ...string) []string {
+	ids := make([]string, 0, len(urls))
+	for _, rawURL := range urls {
+		ids = append(ids, expectedSitemapSourceID(rawURL))
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func TestSitemapConnectorGzippedSitemap(t *testing.T) {
+	index := `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://example.com/pages.xml.gz</loc></sitemap></sitemapindex>`
+	pages := `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/b</loc></url></urlset>`
+	html := `<html><body><main><p>body</p></main></body></html>`
+	fixture := sitemapFixture{
+		"https://example.com/sitemap.xml.gz": {"application/gzip", string(gzipSitemapBytes(t, index))},
+		"https://example.com/pages.xml.gz":   {"application/octet-stream", string(gzipSitemapBytes(t, pages))},
+		"https://example.com/a":              {"text/html", html},
+		"https://example.com/b":              {"text/html", html},
+	}
+	connector := newSitemapTestConnector(t, map[string]any{"sitemap_url": "https://example.com/sitemap.xml.gz"}, fixture)
+
+	if err := connector.Validate(t.Context()); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	want := []string{"https://example.com/a", "https://example.com/b"}
+	if got := sitemapSyncURLs(t, connector); !slices.Equal(got, want) {
+		t.Fatalf("synced URLs = %v, want %v", got, want)
+	}
+	if got := sitemapPruneSourceIDs(t, connector); !slices.Equal(got, expectedSitemapSourceIDs(want...)) {
+		t.Fatalf("prune IDs = %v", got)
+	}
+}
+
+// TestSitemapConnectorGzippedSitemapOverHTTP drives fetchRemote against a real
+// HTTP server for both raw .xml.gz bytes and HTTP transport compression.
+func TestSitemapConnectorGzippedSitemapOverHTTP(t *testing.T) {
+	var serverURL string
+	mux := http.NewServeMux()
+	urlset := func() string {
+		return `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>` + serverURL + `/a</loc></url></urlset>`
+	}
+	mux.HandleFunc("/sitemap.xml.gz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/gzip")
+		_, _ = w.Write(gzipSitemapBytes(t, urlset()))
+	})
+	mux.HandleFunc("/transport.xml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(gzipSitemapBytes(t, urlset()))
+	})
+	mux.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body><main><p>page a</p></main></body></html>`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	serverURL = server.URL
+
+	restore := sitemapAssertURLSafe
+	sitemapAssertURLSafe = func(rawURL string) (string, string, error) { return "127.0.0.1", "127.0.0.1", nil }
+	t.Cleanup(func() { sitemapAssertURLSafe = restore })
+
+	for _, path := range []string{"/sitemap.xml.gz", "/transport.xml"} {
+		t.Run(path, func(t *testing.T) {
+			connector, err := NewSitemapConnector(map[string]any{"sitemap_url": serverURL + path})
+			if err != nil {
+				t.Fatalf("NewSitemapConnector failed: %v", err)
+			}
+			if err := connector.Validate(t.Context()); err != nil {
+				t.Fatalf("Validate failed: %v", err)
+			}
+			want := []string{serverURL + "/a"}
+			if got := sitemapSyncURLs(t, connector); !slices.Equal(got, want) {
+				t.Fatalf("synced URLs = %v, want %v", got, want)
+			}
+			if got := sitemapPruneSourceIDs(t, connector); !slices.Equal(got, expectedSitemapSourceIDs(want...)) {
+				t.Fatalf("prune IDs = %v", got)
+			}
+		})
+	}
+}
+
+func TestSitemapConnectorGzippedSitemapErrors(t *testing.T) {
+	if _, err := parseSitemapXML([]byte{0x1f, 0x8b, 0x00, 0x01, 0x02}); err == nil {
+		t.Fatal("expected error for corrupt gzip header")
+	}
+
+	valid := gzipSitemapBytes(t, `<urlset><url><loc>https://example.com/a</loc></url></urlset>`+strings.Repeat(" ", 4096))
+	truncated := valid[:len(valid)-12]
+	if _, err := parseSitemapXML(truncated); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
+		t.Fatalf("expected decompress error for truncated stream, got %v", err)
+	}
+	badCRC := slices.Clone(valid)
+	badCRC[len(badCRC)-8] ^= 0xff
+	if _, err := parseSitemapXML(badCRC); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
+		t.Fatalf("expected decompress error for bad CRC, got %v", err)
+	}
+
+	restore := sitemapMaxDecompressedSize
+	sitemapMaxDecompressedSize = 1024
+	t.Cleanup(func() { sitemapMaxDecompressedSize = restore })
+	bomb := gzipSitemapBytes(t, `<urlset>`+strings.Repeat(" ", 4096)+`</urlset>`)
+	if _, err := parseSitemapXML(bomb); err == nil || !strings.Contains(err.Error(), "exceeds the maximum") {
+		t.Fatalf("expected decompressed size error, got %v", err)
+	}
+}
+
+func TestSitemapConnectorURLExcludeFilter(t *testing.T) {
+	if _, err := NewSitemapConnector(map[string]any{"url_exclude_filter": "("}); err == nil || !strings.Contains(err.Error(), "url_exclude_filter") {
+		t.Fatalf("expected url_exclude_filter regex error, got %v", err)
+	}
+
+	excludeOnly := newSitemapTestConnector(t, map[string]any{"url_exclude_filter": "/(old|new|brochure\\.pdf)$"}, defaultSitemapFixture())
+	wantExcludeOnly := []string{"https://example.com/future", "https://example.com/undated"}
+	if got := sitemapSyncURLs(t, excludeOnly); !slices.Equal(got, wantExcludeOnly) {
+		t.Fatalf("exclude-only synced URLs = %v, want %v", got, wantExcludeOnly)
+	}
+	if got := sitemapPruneSourceIDs(t, excludeOnly); !slices.Equal(got, expectedSitemapSourceIDs(wantExcludeOnly...)) {
+		t.Fatalf("exclude-only prune IDs = %v", got)
+	}
+
+	both := newSitemapTestConnector(t, map[string]any{
+		"url_filter":         "/(old|new)$",
+		"url_exclude_filter": "/old$",
+	}, defaultSitemapFixture())
+	if !both.urlMatches("https://example.com/new") || both.urlMatches("https://example.com/old") || both.urlMatches("https://example.com/undated") {
+		t.Fatal("include and exclude filters must intersect")
+	}
+	wantBoth := []string{"https://example.com/new"}
+	if got := sitemapSyncURLs(t, both); !slices.Equal(got, wantBoth) {
+		t.Fatalf("intersection synced URLs = %v, want %v", got, wantBoth)
+	}
+	if got := sitemapPruneSourceIDs(t, both); !slices.Equal(got, expectedSitemapSourceIDs(wantBoth...)) {
+		t.Fatalf("intersection prune IDs = %v", got)
+	}
+
+	none := newSitemapTestConnector(t, map[string]any{"url_exclude_filter": "example\\.com"}, defaultSitemapFixture())
+	if err := none.Validate(t.Context()); err == nil {
+		t.Fatal("expected Validate to fail when every URL is excluded")
+	}
+}
+
+func TestSitemapConnectorURLExcludeFilterPDFLinks(t *testing.T) {
+	const (
+		guide  = "https://example.com/docs/guide.pdf"
+		manual = "https://example.com/docs/manual.pdf?download=1#page=2"
+		ext    = "https://cdn.other.org/ext.pdf"
+	)
+	pages := []string{"https://example.com/brochure.pdf", "https://example.com/future", "https://example.com/new", "https://example.com/old", "https://example.com/undated"}
+	tests := []struct {
+		name   string
+		config map[string]any
+		pdfs   []string
+	}{
+		{"same domain, exclude guide", map[string]any{"url_exclude_filter": `/docs/guide\.pdf`}, []string{manual}},
+		{"any domain, no exclude", map[string]any{"restrict_pdf_to_domain": false}, []string{guide, manual, ext}},
+		{"any domain, exclude external", map[string]any{"restrict_pdf_to_domain": false, "url_exclude_filter": `cdn\.other\.org`}, []string{guide, manual}},
+		{"any domain, exclude guide", map[string]any{"restrict_pdf_to_domain": false, "url_exclude_filter": `/docs/guide\.pdf`}, []string{manual, ext}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			config := map[string]any{"follow_pdf_links": true}
+			for key, value := range tc.config {
+				config[key] = value
+			}
+			connector := newSitemapTestConnector(t, config, defaultSitemapFixture())
+			want := slices.Concat(pages, tc.pdfs)
+			slices.Sort(want)
+			if got := sitemapSyncURLs(t, connector); !slices.Equal(got, want) {
+				t.Fatalf("synced URLs = %v, want %v", got, want)
+			}
+			if got := sitemapPruneSourceIDs(t, connector); !slices.Equal(got, expectedSitemapSourceIDs(want...)) {
+				t.Fatalf("prune IDs = %v, want IDs of %v", got, want)
+			}
+		})
 	}
 }

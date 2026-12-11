@@ -292,9 +292,14 @@ func (d *SyncTaskDAO) GetTaskStatus(ctx context.Context, taskID string) (status 
 	return task.Status, true, nil
 }
 
-// MarkConnectorRunning marks a connector running.
+// MarkConnectorRunning marks a connector running unless it is disabled. A
+// claim commits before this mirror runs; without the guard a disable that
+// lands in between would be overwritten with RUNNING and the connector would
+// silently re-enable.
 func (d *SyncTaskDAO) MarkConnectorRunning(ctx context.Context, connectorID string) error {
-	return d.db.WithContext(ctx).Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", SyncStatusRunning).Error
+	return d.db.WithContext(ctx).Model(&entity.Connector{}).
+		Where("id = ? AND status <> ?", connectorID, SyncStatusCancel).
+		Update("status", SyncStatusRunning).Error
 }
 
 // RescheduleClaimed puts a claimed task back into schedule state. When
@@ -325,7 +330,10 @@ func (d *SyncTaskDAO) RescheduleClaimed(ctx context.Context, taskID string, star
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if err := tx.Model(&entity.Connector{}).Where("id = ? AND status = ?", task.ConnectorID, SyncStatusRunning).Update("status", SyncStatusSchedule).Error; err != nil {
+		// Restoring the task makes it discoverable only if the connector is not
+		// left in a terminal state. Only an explicit disable (CANCEL) may block
+		// the mirror; FAIL and DONE were settled before this row was rescheduled.
+		if err := tx.Model(&entity.Connector{}).Where("id = ? AND status <> ?", task.ConnectorID, SyncStatusCancel).Update("status", SyncStatusSchedule).Error; err != nil {
 			return err
 		}
 		restored = true
@@ -334,10 +342,27 @@ func (d *SyncTaskDAO) RescheduleClaimed(ctx context.Context, taskID string, star
 	return restored, err
 }
 
-// FailTask marks a task failed without advancing its poll waterline.
-func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, connectorID, message string, errorCount int64) error {
+// FailTask marks a RUNNING task failed without advancing its poll waterline.
+// The connector is resolved from the task row and its status mirror settles
+// by pending work. Terminal or rescheduled tasks are left untouched: a late
+// failure from an old claim must not rewrite a settled or re-claimed run.
+func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, message string, errorCount int64) error {
 	return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status <> ?", taskID, SyncStatusCancel).Updates(map[string]any{
+		var task entity.SyncLogs
+		query := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := query.Where("id = ?", taskID).First(&task).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if task.Status != SyncStatusRunning {
+			return nil
+		}
+		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskID, SyncStatusRunning).Updates(map[string]any{
 			"status":      SyncStatusFail,
 			"error_msg":   message,
 			"error_count": errorCount,
@@ -348,11 +373,51 @@ func (d *SyncTaskDAO) FailTask(ctx context.Context, taskID, connectorID, message
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if connectorID == "" {
+		return settleConnectorStatus(ctx, tx, task.ConnectorID, SyncStatusFail)
+	})
+}
+
+// settleConnectorStatus mirrors a terminal task status onto the connector,
+// keeping the connector SCHEDULE while any scheduled or running sync/prune task
+// remains so the scheduler scan can still discover pending work. Running
+// siblings count as pending: they may reschedule themselves, and a terminal
+// status here would leave that rescheduled row undiscoverable.
+//
+// The connector row is locked before the count. Every path that creates or
+// restores pending work updates the connector under that lock, so a sibling
+// committed between the count and the status write cannot be overwritten with
+// a terminal status.
+func settleConnectorStatus(ctx context.Context, tx *gorm.DB, connectorID, terminalStatus string) error {
+	if connectorID == "" {
+		return nil
+	}
+	// Lock the connector row before the pending count so concurrent
+	// settlements of sibling tasks serialize. A count cannot see another
+	// transaction's uncommitted terminal update, so without the lock two
+	// settlements could both observe the sibling as RUNNING and both write
+	// SCHEDULE even though no pending work remains.
+	lock := tx.WithContext(ctx)
+	if tx.Dialector.Name() != "sqlite" {
+		lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var connector entity.Connector
+	if err := lock.Select("id").Where("id = ?", connectorID).Take(&connector).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
-		return tx.Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", SyncStatusFail).Error
-	})
+		return err
+	}
+	var pending int64
+	if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+		Where("connector_id = ? AND status IN ? AND task_type IN ?", connectorID, []string{SyncStatusSchedule, SyncStatusRunning}, []string{TaskTypeSync, TaskTypePrune}).
+		Count(&pending).Error; err != nil {
+		return err
+	}
+	status := terminalStatus
+	if pending > 0 {
+		status = SyncStatusSchedule
+	}
+	return tx.WithContext(ctx).Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", status).Error
 }
 
 // HandleTransientFailure retries a running task until maxRetries for its error
@@ -402,10 +467,8 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 			}).Error; err != nil {
 			return err
 		}
-		if connectorID == "" {
-			return nil
-		}
-		return tx.Model(&entity.Connector{}).Where("id = ?", connectorID).Update("status", connectorStatus).Error
+
+		return settleConnectorStatus(ctx, tx, connectorID, connectorStatus)
 	})
 	return attempts, failed, err
 }
@@ -428,7 +491,7 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if err := tx.Model(&entity.Connector{}).Where("id = ?", taskContext.Connector.ID).Update("status", SyncStatusDone).Error; err != nil {
+		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
 		}
 
@@ -453,7 +516,7 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		if err := tx.Model(&entity.Connector{}).Where("id = ?", taskContext.Connector.ID).Update("status", SyncStatusDone).Error; err != nil {
+		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
 		}
 		if !utility.ConfigBool(taskContext.Connector.Config, "sync_deleted_files") {
@@ -486,27 +549,46 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 	}
 
 	connectorIDs := map[string]struct{}{}
-	return int64(len(rows)), d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var recoveredRows int64
+	var recovered int64
+	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		dueAt := time.Unix(0, 0).Local()
 		for _, row := range rows {
-			if err := tx.Model(&entity.SyncLogs{}).
+			result := tx.Model(&entity.SyncLogs{}).
 				Where("id = ? AND status = ?", row.ID, SyncStatusRunning).
 				Updates(map[string]any{
 					"status":      SyncStatusSchedule,
 					"update_time": dueAt.UnixMilli(),
 					"update_date": dueAt,
-				}).Error; err != nil {
-				return err
+				})
+			if result.Error != nil {
+				return result.Error
 			}
+			// A worker may have settled the row after the scan; only rows this
+			// transaction actually rescheduled count as recovered and may
+			// mirror the connector.
+			if result.RowsAffected == 0 {
+				continue
+			}
+			recoveredRows++
 			connectorIDs[row.ConnectorID] = struct{}{}
 		}
 
+		if len(connectorIDs) == 0 {
+			return nil
+		}
+		recovered = recoveredRows
 		ids := make([]string, 0, len(connectorIDs))
 		for connectorID := range connectorIDs {
 			ids = append(ids, connectorID)
 		}
-		return tx.Model(&entity.Connector{}).Where("id IN ? AND status = ?", ids, SyncStatusRunning).Update("status", SyncStatusSchedule).Error
+		return tx.Model(&entity.Connector{}).Where("id IN ? AND status <> ?", ids, SyncStatusCancel).Update("status", SyncStatusSchedule).Error
 	})
+	if err != nil {
+		// recovered counts committed rows; after a rollback none persisted.
+		return 0, err
+	}
+	return recovered, nil
 }
 
 // createScheduledTask creates the next Python-compatible scheduled task.
@@ -534,6 +616,11 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return existing.ID, nil
 	}
 
+	identities, err := loadSyncLogIdentities(ctx, tx, connectorID, []string{kbID})
+	if err != nil {
+		return "", err
+	}
+
 	reindex := "0"
 	if fromBeginning {
 		reindex = "1"
@@ -546,7 +633,7 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return "", err
 	}
 	taskID := common.GenerateToken()
-	return taskID, tx.WithContext(ctx).Create(&entity.SyncLogs{
+	return taskID, createSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -557,5 +644,54 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		TotalDocsIndexed: totalDocsIndexed,
-	}).Error
+	}, identities[kbID])
+}
+
+type syncLogIdentity struct {
+	ConnectorName *string `gorm:"column:connector_name"`
+	DatasetName   *string `gorm:"column:dataset_name"`
+	OwnerUserID   *string `gorm:"column:owner_user_id"`
+	OwnerNickname *string `gorm:"column:owner_nickname"`
+	OwnerEmail    *string `gorm:"column:owner_email"`
+}
+
+// loadSyncLogIdentities captures metadata once for all logs created in a scheduling operation.
+func loadSyncLogIdentities(ctx context.Context, tx *gorm.DB, connectorID string, kbIDs []string) (map[string]syncLogIdentity, error) {
+	statement := &gorm.Statement{DB: tx}
+	var snapshots []struct {
+		ConnectorName *string `gorm:"column:connector_name"`
+		DatasetName   *string `gorm:"column:dataset_name"`
+		OwnerUserID   *string `gorm:"column:owner_user_id"`
+		OwnerNickname *string `gorm:"column:owner_nickname"`
+		OwnerEmail    *string `gorm:"column:owner_email"`
+		KbID          string  `gorm:"column:kb_id"`
+	}
+	if err := tx.WithContext(ctx).Table("connector AS connector").
+		Select("connector.name AS connector_name, kb.name AS dataset_name, connector.user_id AS owner_user_id, usr.nickname AS owner_nickname, usr.email AS owner_email, kb.id AS kb_id").
+		Joins("JOIN knowledgebase AS kb ON kb.id IN ?", kbIDs).
+		Joins("LEFT JOIN "+statement.Quote("user")+" AS usr ON usr.id = connector.user_id").
+		Where("connector.id = ?", connectorID).Find(&snapshots).Error; err != nil {
+		return nil, err
+	}
+	identities := make(map[string]syncLogIdentity, len(snapshots))
+	for _, snapshot := range snapshots {
+		identities[snapshot.KbID] = syncLogIdentity{
+			ConnectorName: snapshot.ConnectorName,
+			DatasetName:   snapshot.DatasetName,
+			OwnerUserID:   snapshot.OwnerUserID,
+			OwnerNickname: snapshot.OwnerNickname,
+			OwnerEmail:    snapshot.OwnerEmail,
+		}
+	}
+	return identities, nil
+}
+
+// createSyncLog persists the identity captured for this scheduling operation.
+func createSyncLog(ctx context.Context, tx *gorm.DB, task *entity.SyncLogs, identity syncLogIdentity) error {
+	task.ConnectorName = identity.ConnectorName
+	task.DatasetName = identity.DatasetName
+	task.OwnerUserID = identity.OwnerUserID
+	task.OwnerNickname = identity.OwnerNickname
+	task.OwnerEmail = identity.OwnerEmail
+	return tx.WithContext(ctx).Create(task).Error
 }

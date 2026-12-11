@@ -1079,7 +1079,6 @@ Meta Commands:
 
 Commands (User Mode):
   LOGIN USER 'email';                                    - Login as user
-  LOGIN USER 'email' PASSWORD 'pwd';                     - Login as user with password
   REGISTER USER 'name' AS 'nickname' PASSWORD 'pwd';     - Register new user
   SHOW VERSION;                                          - Show version info
   PING;                                                  - Ping server
@@ -1109,8 +1108,10 @@ Commands (User Mode):
                                                            (run openai_chat -h for detailed options)
   CHAT COMPLETIONS 'question' [options] ;                - Chat completions via /api/v1/chat/completions
                                                            (run chat completions -h for detailed options)
+  RESYNC DATASET 'name';                                 - Rebuild a dataset's index by re-ingesting every document
 
 Commands (Admin Mode):
+  LOGIN ADMIN 'email';                                   - Login as admin
   LIST USERS;                                            - List the first page of users
   LIST USERS WITH keyword 'alice' status 'active' order 'create_time' sort 'asc' page 1 page_size 10;
                                                          - Search, filter, sort, and paginate users

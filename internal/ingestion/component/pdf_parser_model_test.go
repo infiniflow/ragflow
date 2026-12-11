@@ -31,11 +31,11 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type pdfParserRequest struct {
@@ -88,7 +88,7 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	}))
 	t.Cleanup(decoy.Close)
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestTenantPDFParserModelSelection(t *testing.T) {
 					if form == "id" {
 						ref = "model-b"
 					}
-					setup := schema.ParserSetup{"parse_method": "deepdoc", field: ref}
+					setup := schema.ParserSetup{"parse_method": strings.ToLower(provider), field: ref}
 					before, _ := json.Marshal(setup)
 					res, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF,
 						"sample.pdf", []byte("%PDF local protocol fixture"), map[string]any{"tenant_id": "tenant-1"},
@@ -257,7 +257,7 @@ func TestTenantPDFParserMissingModelIDIsHandled(t *testing.T) {
 		for _, field := range []string{"parse_method", "layout_recognizer"} {
 			t.Run(provider+"/"+field, func(t *testing.T) {
 				db, _, requests := tenantPDFParserFixture(t, provider)
-				setup := schema.ParserSetup{"parse_method": "deepdoc", field: missingModelID}
+				setup := schema.ParserSetup{"parse_method": strings.ToLower(provider), field: missingModelID}
 				before, err := json.Marshal(setup)
 				if err != nil {
 					t.Fatal(err)
@@ -294,8 +294,7 @@ func TestTenantPDFParserMissingModelIDInvokeDoesNotFallback(t *testing.T) {
 		field  string
 		method string
 	}{
-		{"parse_method", "deepdoc"},
-		{"layout_recognizer", "deepdoc"},
+		{"parse_method", ""},
 		{"layout_recognizer", "somark"},
 		{"layout_recognizer", "opendataloader"},
 	} {

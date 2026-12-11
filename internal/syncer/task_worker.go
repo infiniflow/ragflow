@@ -125,7 +125,7 @@ func (w *TaskWorker) handle(ctx context.Context, envelope TaskEnvelope) {
 			nackEnvelope(envelope)
 			return
 		}
-		if failErr := w.taskDAO.FailTask(ctx, envelope.TaskID, "", syncTaskErrorMessage(err), 1); failErr != nil { // getContext failed
+		if failErr := w.taskDAO.FailTask(ctx, envelope.TaskID, syncTaskErrorMessage(err), 1); failErr != nil { // getContext failed
 			if _, err = w.rescheduleClaimed(context.WithoutCancel(ctx), envelope.TaskID, nil); err != nil {
 				common.Warn("syncer task reschedule failed after context load failure", zap.String("task_id", envelope.TaskID), zap.Error(err))
 			}

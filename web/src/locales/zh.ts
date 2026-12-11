@@ -484,6 +484,7 @@ export default {
         metadata: '元数据',
         values: '值',
         value: '值',
+        valueRequired: '元数据值不能为空',
         action: '操作',
         field: '字段',
         type: '类型',
@@ -1046,6 +1047,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       processingTip: '已提交，后台正在处理。',
       chunk: '解析块',
       chunks: '个解析块',
+      copyChunkId: '复制解析块 ID',
       createChunk: '创建解析块',
       editChunk: '编辑解析块',
       bulk: '批量',
@@ -1534,13 +1536,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '连接公开的 sitemap.xml，将其中列出的网页和 PDF 文档同步到知识库。',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL 过滤（正则）',
+      dataSourceFieldUrlExcludeFilter: 'URL 排除规则（正则）',
       dataSourceFieldFollowPdfLinks: '跟随 PDF 链接',
       dataSourceFieldRestrictPdfToDomain: '仅限 sitemap 所在域名的 PDF',
       dataSourceFieldUserAgent: 'User-Agent',
       sitemapUrlTip:
-        '要抓取的 sitemap.xml 或 sitemap 索引的 URL，例如 https://example.com/sitemap.xml。sitemap 索引会被递归跟随（最多 5 层）。',
+        '要抓取的 sitemap.xml 或 sitemap 索引的 URL，例如 https://example.com/sitemap.xml。支持 gzip 压缩的 .xml.gz 站点地图。sitemap 索引会被递归跟随（最多 5 层）。',
       sitemapUrlFilterTip:
         '可选的正则表达式。仅索引与之匹配的 URL，例如 ^https://example\\.com/docs/ 可将同步限制在站点的某个栏目。',
+      sitemapUrlExcludeFilterTip:
+        '可选的正则表达式。与之匹配的 URL（包括页面内发现的 PDF 链接）将被跳过，例如 /(tags|archive)/ 可排除指定栏目。',
       sitemapFollowPdfLinksTip: '同时索引已抓取 HTML 页面中链接的 PDF 文件。',
       sitemapRestrictPdfToDomainTip: '仅跟随与 sitemap 同域名下的 PDF 链接。',
       sitemapUserAgentTip:
@@ -1629,6 +1634,15 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceFieldZendeskDomain: 'Zendesk 域名',
       dataSourceFieldZendeskEmail: 'Zendesk 邮箱',
       dataSourceFieldZendeskToken: 'Zendesk 令牌',
+      dataSourceFieldTaskadeToken: '个人访问令牌',
+      dataSourceFieldTaskadeTokenTip:
+        '在 Taskade 的 Settings > API 中创建个人访问令牌。RAGFlow 仅使用它读取数据。',
+      dataSourceFieldTaskadeWorkspaceIds: '工作区 ID',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        '可选。以逗号分隔的 Taskade 工作区 ID。留空则同步该令牌可读取的所有工作区。',
+      dataSourceFieldTaskadeIncludeNotes: '包含任务备注',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        '读取每个任务的备注。每个任务需要一次 API 请求，因此大型工作区同步较慢。',
       dataSourceFieldMaydayClientId: '客户端 ID',
       dataSourceFieldMaydayClientSecret: '客户端密钥',
       dataSourceFieldMaydayBaseUrl: 'API 基础 URL',
@@ -1818,6 +1832,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       gitlabDescription:
         '连接 GitLab，同步仓库、Issue、合并请求（MR）及相关文档内容。',
       asanaDescription: '连接 Asana，同步工作区中的文件。',
+      taskadeDescription:
+        '连接 Taskade，将项目及其任务和任务备注同步为 Markdown 文档。',
       imapDescription:
         '连接你的 IMAP 邮箱，同步指定mailboxes中的邮件，用于知识检索与分析',
       r2Description: '连接你的 Cloudflare R2 存储桶以导入和同步文件。',
@@ -2637,6 +2653,11 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         'DeepDoc 在本地运行，执行 OCR、版面分析与表格结构识别；外部 OCR 模型使用已添加的 PaddleOCR 模型，仅返回文字。关闭 OCR 会保留选择但不执行 OCR；SVG 直接读取文字。',
       imageOcrDeepDoc: 'DeepDoc',
       imageOcrDeepDocDescription: 'OCR + 版面分析 + 表格结构',
+      deepdocInstance: '推理实例',
+      deepdocInstanceTip:
+        '选择解析此文件所用的 DeepDoc 推理后端：使用启动默认、内置本地推理，或已配置的实例。',
+      builtInInstance: '内置实例',
+      localInProcess: '本地推理',
       imageOcrExternal: '外部 OCR 模型',
       imageOcrExternalDescription: '仅提取文字，无表格结构',
       imageOcrModelPlaceholder: '选择 OCR 模型',
@@ -2644,6 +2665,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         'OCR 模型加载失败，已保留当前选择。请稍后重试，或选择 DeepDoc 使用本地 OCR。',
       imageOcrNoModels:
         '尚未添加 PaddleOCR 模型。可使用本地 DeepDoc OCR，或在模型设置中添加 PaddleOCR 模型。',
+      imageVisionModel: '此图片的视觉模型',
+      imageVisionModelTip:
+        '仅在关闭 OCR 时用于描述图片。留空则使用全局视觉模型；该选择优先于全局模型，两者都未设置时使用租户默认模型。',
       imageTextSourceRequired: '图片需要文本来源，请保留 OCR 或视觉增强。',
       visionEnhancementPromptTip:
         '自定义视觉模型的指令。留空则使用内置提示词。',
@@ -3646,6 +3670,13 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       // hierarchy: '层次结构',
       regularExpressions: '正则表达式',
       overlappedPercent: '重叠比例（%）',
+      tableRowsPerChunk: '每块行数',
+      tableRowsPerChunkUnit: '行',
+      tableRowsPerChunkRangeMessage: '请输入 {{min}} 到 {{max}} 之间的整数',
+      tableRowsPerChunkTip: '每个分块包含的非空数据行数。',
+      tableChunkerIncludeHeader: '每个分块携带表头和标题',
+      tableChunkerIncludeHeaderDescription:
+        '为每个表格分块附上完整表头（保留多级合并表头结构）和标题（Caption）；关闭时所有分块仅包含纯数据行。',
       searchMethod: '搜索方法',
       searchMethodTip: `决定该知识库启用的搜索方式，可选择全文、向量，或两者兼有。
 Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
@@ -4162,6 +4193,9 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       createFirstSession: '创建您的第一个会话',
       deleteSelectedConfirm: '确定要删除 {{count}} 个会话吗？',
       batchDeleteSessions: '删除会话',
+      beginParametersRequired: '运行此智能体前需要填写 {{count}} 个参数',
+      fillBeginParameters: '填写',
+      beginParameters: '参数',
     },
   },
 };

@@ -144,27 +144,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		return nil, common.CodeDataError, err
 	}
 
-	// A switch to a model with a different dimension leaves every stored vector
-	// in a column retrieval no longer queries. The console refuses it before
-	// submitting; repeat the dimension half of that check here so an API client
-	// cannot skip it. Authorize first: a caller who may not update the dataset
-	// must neither trigger engine and provider work nor learn the dataset's
-	// vector dimension from the rejection. The update is authorized again under
-	// the row lock, which stays the authority.
-	if embdIDProvided && embeddingSwitchNeedsCheck(kb, embdID) {
-		if accessErr := permission.NewDatabaseChecker(dao.DB).CheckResource(
-			ctx,
-			permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
-			permission.OperationShare,
-		); accessErr != nil {
-			code, permissionErr := permissionresponse.NormalizeHidden(accessErr)
-			return nil, code, permissionErr
-		}
-		if code, switchErr := d.validateEmbeddingSwitch(ctx, kb, embdID); switchErr != nil {
-			return nil, code, switchErr
-		}
-	}
-
 	if req.ParserConfig != nil {
 		dropped, err := ValidateParserConfig(req.ParserConfig)
 		if len(dropped) > 0 {
@@ -201,6 +180,29 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		pipelineID != nil || embdIDProvided || pagerankRequested || req.ParserConfig != nil || req.ParserConfigProvided || req.PipelineVersionID != nil
 	if !requestedAnyUpdate {
 		return nil, common.CodeDataError, errors.New("no properties were modified")
+	}
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
+
+	// A switch to a model with a different dimension leaves every stored vector
+	// in a column retrieval no longer queries. The console refuses it before
+	// submitting; repeat the dimension half of that check here so an API client
+	// cannot skip it. Authorize before engine and provider work; the update is
+	// authorized again under the row lock, which stays the authority.
+	if embdIDProvided && embeddingSwitchNeedsCheck(kb, embdID) {
+		if accessErr := permission.NewDatabaseChecker(dao.DB).CheckResource(
+			ctx,
+			permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
+			permission.OperationShare,
+		); accessErr != nil {
+			code, permissionErr := permissionresponse.NormalizeHidden(accessErr)
+			return nil, code, permissionErr
+		}
+		if code, switchErr := d.validateEmbeddingSwitch(ctx, kb, embdID); switchErr != nil {
+			return nil, code, switchErr
+		}
 	}
 
 	txCode := common.CodeSuccess
@@ -299,6 +301,16 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			updates["parser_id"] = parserID
 		}
 		if embdIDProvided {
+			if embdID != "" && embdID != lockedKB.EmbdID {
+				if guardErr := service.CheckDatasetReembedding(ctx, tx, datasetID); guardErr != nil {
+					txCode = common.CodeConflict
+					return guardErr
+				}
+				if kb.EmbdID != lockedKB.EmbdID {
+					txCode = common.CodeConflict
+					return errors.New("the dataset's embedding model changed. Reopen settings and try again")
+				}
+			}
 			effectiveEmbdID := embdID
 			tenantEmbdID := ptrStringValue(lockedKB.TenantEmbdID)
 			if effectiveEmbdID == "" {
@@ -407,17 +419,33 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				}
 			}
 		}
-		if pagerankRequested && requestedPagerank != lockedKB.Pagerank {
-			if !d.docEngine.SupportsPageRank() {
-				txCode = common.CodeDataError
-				return errors.New("'pagerank' can only be set when doc_engine is elasticsearch")
+		if pagerankRequested {
+			changed := requestedPagerank != lockedKB.Pagerank
+			// A retry of the same value is not a change, but it still has to
+			// refresh the chunks when an earlier attempt left its debt open: the
+			// row already holds the value, so nothing else would ever repair it.
+			retry := !changed && pagerankIntentPending(ctx, tx, lockedKB.ID)
+			if changed || retry {
+				if !d.docEngine.SupportsPageRank() {
+					txCode = common.CodeDataError
+					return errors.New("'pagerank' can only be set when doc_engine is elasticsearch")
+				}
+				pagerankUpdate = &datasetPagerankUpdate{
+					value:     requestedPagerank,
+					index:     fmt.Sprintf("ragflow_%s", lockedKB.TenantID),
+					datasetID: lockedKB.ID,
+				}
+				if changed {
+					updates["pagerank"] = requestedPagerank
+				}
+				// The debt is opened in this transaction, so a row that promises a
+				// weight the chunks may not carry is never left without a record
+				// of it.
+				if intentErr := beginPagerankIntent(ctx, tx, lockedKB.ID, lockedKB.TenantID, requestedPagerank); intentErr != nil {
+					txCode = common.CodeServerError
+					return intentErr
+				}
 			}
-			pagerankUpdate = &datasetPagerankUpdate{
-				value:     requestedPagerank,
-				index:     fmt.Sprintf("ragflow_%s", lockedKB.TenantID),
-				datasetID: lockedKB.ID,
-			}
-			updates["pagerank"] = requestedPagerank
 		}
 		if parserIDProvided && parserID != lockedKB.ParserID {
 			if _, ok := updates["parser_config"]; !ok {
@@ -534,6 +562,23 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			}
 		}
 
+		// The settings form submits the whole parser_config, so this path can
+		// redeclare a field too: a declaration that disagrees with the type the
+		// dataset already recorded for it is refused here as well, not only on
+		// the metadata config endpoint.
+		if declaredConfig := parserConfigJSONMap(updates["parser_config"]); declaredConfig != nil {
+			if err = validateDeclaredMetadataTypeChanges(
+				ctx, tx, lockedKB.ID, common.DeclaredMetadataTypes(map[string]interface{}(declaredConfig)),
+			); err != nil {
+				txCode = common.CodeDataError
+				return err
+			}
+			if err = validateBuiltInMetadataTypes(map[string]interface{}(declaredConfig)); err != nil {
+				txCode = common.CodeDataError
+				return err
+			}
+		}
+
 		if len(updates) > 0 {
 			if err = tx.Model(&entity.Knowledgebase{}).Where("id = ?", lockedKB.ID).Updates(updates).Error; err != nil {
 				if dao.IsDuplicateKeyErr(err) {
@@ -610,7 +655,17 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 
 	if pagerankUpdate != nil {
 		if err = d.updateDatasetPagerankChunks(ctx, *pagerankUpdate); err != nil {
+			// The debt written in the transaction stays open: the next request for
+			// this dataset, or the startup sweep, refreshes the chunks from the row.
 			return nil, common.CodeServerError, err
+		}
+		recordPagerankIntent(ctx, pagerankUpdate.datasetID)
+	} else if datasetEngineIntentsEnabled && pagerankIntentPending(ctx, dao.DB, datasetID) {
+		// A change of another field on this dataset: repair the debt an earlier
+		// change left, without waiting for a restart.
+		if _, sweepErr := sweepDatasetEngineIntents(ctx, d, datasetID, time.Now().UnixMilli(), 10); sweepErr != nil {
+			common.Warn("dataset update: failed to repair a pending engine debt",
+				zap.String("dataset_id", datasetID), zap.Error(sweepErr))
 		}
 	}
 
