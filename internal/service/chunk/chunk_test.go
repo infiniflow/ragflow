@@ -20,6 +20,7 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/service/document"
 	"ragflow/internal/storage"
+	"ragflow/internal/testutil"
 	"reflect"
 	"slices"
 	"strings"
@@ -140,7 +141,7 @@ func TestKnowledgebaseEmbeddingKey(t *testing.T) {
 		},
 	}
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -2164,6 +2165,7 @@ func setupChunkTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -2684,7 +2686,7 @@ func (e *parseTestDocEngine) FilterDocIdsByMetaPushdown(context.Context, *gorm.D
 }
 
 func TestSwitchChunksUpdatesDocEngineWithAvailableInt(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

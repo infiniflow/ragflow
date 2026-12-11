@@ -137,7 +137,7 @@ export function SavedModeCard({
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className="bg-bg-card px-5 py-3 rounded-xl"
+      className="border border-border-button px-5 py-3 rounded-xl"
     >
       <CollapsibleTrigger asChild>
         <div
@@ -273,4 +273,8 @@ export function SavedModeCard({
  * The saved instance header now renders `ModelInstanceOwnerBadge` next to the
  * instance name so shared instances show their owner. There is no overlay seam
  * for the header content; preserve this when merging from upstream.
+ *
+ * Card container also uses a transparent fill + hairline border
+ * (`border border-border-button` instead of `bg-bg-card`) to match the design
+ * spec. Preserve this when merging upstream.
  */

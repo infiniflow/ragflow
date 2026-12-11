@@ -28,10 +28,10 @@ import (
 	"ragflow/internal/server"
 	"ragflow/internal/server/config"
 	"ragflow/internal/storage"
+	"ragflow/internal/testutil"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 func TestPipelineRun_TemplateGeneral_RealMySQLMinIO_OutputShape(t *testing.T) {
@@ -325,7 +325,7 @@ func mustOpenRealMySQL(t *testing.T, cfg *config.Config) *gorm.DB {
 		mc.Charset,
 	)
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
+		Logger: testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("connect real mysql: %v", err)

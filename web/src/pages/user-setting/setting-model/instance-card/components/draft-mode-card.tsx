@@ -50,7 +50,7 @@ export function DraftModeCard({
   verifyTransform,
 }: DraftModeCardProps) {
   return (
-    <div className="px-5 py-3 flex flex-col gap-4 bg-bg-card rounded-xl ">
+    <div className="px-5 py-3 flex flex-col gap-4 border border-border-button rounded-xl">
       <InstanceNameSection
         draftName={draftName}
         setDraftName={setDraftName}
@@ -100,3 +100,10 @@ export function DraftModeCard({
     </div>
   );
 }
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * Card container uses a transparent fill + hairline border
+ * (`border border-border-button` instead of `bg-bg-card`) to match the design
+ * spec. No overlay seam for the className; preserve this when merging upstream.
+ */

@@ -22,11 +22,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -38,7 +36,6 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -51,6 +48,7 @@ import (
 	"ragflow/internal/service/file"
 	"ragflow/internal/storage"
 	syncerconnector "ragflow/internal/syncer/connector"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 )
 
@@ -544,30 +542,12 @@ func setupConcurrentServiceTestDB(t *testing.T) *gorm.DB {
 	return setupServiceTestDBWithDSN(t, dsn)
 }
 
-type testDBLogger struct {
-	logger.Interface
-}
-
-func (l testDBLogger) LogMode(level logger.LogLevel) logger.Interface {
-	return testDBLogger{l.Interface.LogMode(level)}
-}
-
-func (l testDBLogger) Trace(ctx context.Context, _ time.Time, _ func() (string, int64), err error) {
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		l.Error(ctx, "%v", err)
-	}
-}
-
-func newTestDBLogger() logger.Interface {
-	return testDBLogger{logger.New(log.New(os.Stdout, "", log.LstdFlags), logger.Config{LogLevel: logger.Error})}
-}
-
 func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		TranslateError: true,
-		Logger:         newTestDBLogger(),
+		Logger:         testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)

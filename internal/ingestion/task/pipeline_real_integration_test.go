@@ -25,12 +25,12 @@ import (
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/server"
 	"ragflow/internal/storage"
+	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
 
 	"github.com/glebarez/sqlite"
 
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 func TestPipelineExecutor_Run_RealCanvasDSL_UsesGeneralPipeline(t *testing.T) {
@@ -424,7 +424,7 @@ func mustLoadTaskTestConfig(t *testing.T) *config.Config {
 func mustOpenTaskTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+		Logger: testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("open in-memory sqlite db: %v", err)
