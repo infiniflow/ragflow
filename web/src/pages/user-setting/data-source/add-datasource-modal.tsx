@@ -22,6 +22,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal/modal';
 import { IModalProps } from '@/interfaces/common';
+import { RefreshCcw } from 'lucide-react';
 import { useCallback, useMemo, useRef } from 'react';
 import { useVisibleDataSourceFormFields } from '@/ee/hooks/use-visible-data-source-form-fields';
 import { FieldValues } from 'react-hook-form';
@@ -105,7 +106,7 @@ const AddDataSourceModal = ({
       }
       open={visible || false}
       onOpenChange={(open) => !open && hideModal?.()}
-      maskClosable={false}
+      maskClosable
       // onOk={() => handleOk()}
       okText={t('common.confirm')}
       cancelText={t('common.cancel')}
@@ -118,22 +119,27 @@ const AddDataSourceModal = ({
         defaultValues={defaultValues}
         labelClassName="font-normal"
       >
-        <div className=" absolute bottom-0 right-0 left-0 flex items-center justify-end w-full gap-2 py-6 px-6">
-          <DynamicForm.CancelButton handleCancel={handleCancel} />
+        <div className=" absolute bottom-0 right-0 left-0 flex items-center justify-between w-full gap-2 py-6 px-6">
           <Button
             type="button"
             variant="outline"
             onClick={handleTest}
             disabled={testLoading}
-            loading={testLoading}
           >
+            <RefreshCcw
+              size={14}
+              className={testLoading ? 'animate-spin-reverse' : ''}
+            />
             {t('setting.dataSourceTestConnection')}
           </Button>
-          <DynamicForm.SavingButton
-            submitLoading={loading || false}
-            buttonText={t('common.confirm')}
-            submitFunc={handleSubmit}
-          />
+          <div className="flex items-center gap-2">
+            <DynamicForm.CancelButton handleCancel={handleCancel} />
+            <DynamicForm.SavingButton
+              submitLoading={loading || false}
+              buttonText={t('common.confirm')}
+              submitFunc={handleSubmit}
+            />
+          </div>
         </div>
       </DynamicForm.Root>
     </Modal>

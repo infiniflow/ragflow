@@ -87,6 +87,8 @@ const themeIcons = [
   LLMFactory.MinerUNet,
   LLMFactory.JiekouAI,
   LLMFactory.Perplexity,
+  LLMFactory.Sarvam,
+  LLMFactory.Scaleway,
 ];
 
 const svgIcons = [
@@ -148,8 +150,15 @@ const svgIcons = [
   LLMFactory.HopBase,
   LLMFactory.GreenNode,
   LLMFactory.Morse,
+  LLMFactory.Scaleway,
   LLMFactory.TeamoRouter,
   LLMFactory.Straitly,
+  LLMFactory.Sarvam,
+  LLMFactory.UncensoredLabs,
+  LLMFactory.Lunomi,
+  LLMFactory.RuAPI,
+  LLMFactory.Infer,
+  LLMFactory.AtmoRouter,
 ];
 
 export const LlmIcon = ({

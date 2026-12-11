@@ -174,15 +174,6 @@ declare namespace AdminService {
     resource_types: string[];
   };
 
-  export type ListWhitelistItem = {
-    id: number;
-    email: string;
-    create_date: string;
-    create_time: number;
-    update_date: string;
-    update_time: number;
-  };
-
   // Sandbox settings types
   export type SandboxProvider = {
     id: string;

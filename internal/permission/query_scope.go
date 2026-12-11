@@ -17,6 +17,7 @@ package permission
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 
 	"ragflow/internal/entity"
@@ -173,6 +174,101 @@ func ListReadableDocumentIDs(ctx context.Context, db *gorm.DB, datasetIDs, candi
 		}
 	}
 	return documentIDs, nil
+}
+
+// DocumentScopeCoverageThreshold is the readable-document count at which the
+// coverage check starts running. Below it a caller keeps sending the explicit
+// id list: a list that small cannot exceed a stock terms-query limit, so the
+// extra COUNT on every search is not worth paying.
+const DocumentScopeCoverageThreshold = 65536
+
+// ListReadableDocumentScope returns the readable document ids of datasetIDs
+// together with whether they provably cover every document row of those
+// datasets.
+//
+// Both reads happen inside one repeatable-read transaction, so the list and the
+// row count describe the same state. That matters because coverage is what lets
+// a search drop its doc_id filter: with the two reads in separate
+// transactions, a document deleted between them could shrink the row count
+// onto a partial grant, and the search would then scope by kb_id alone and
+// return documents the caller cannot read.
+//
+// A candidate list narrows the result, so it never proves coverage.
+func ListReadableDocumentScope(ctx context.Context, db *gorm.DB, datasetIDs, candidateIDs []string) ([]string, bool, error) {
+	return listReadableDocumentScope(ctx, db, datasetIDs, candidateIDs, DocumentScopeCoverageThreshold)
+}
+
+func listReadableDocumentScope(ctx context.Context, db *gorm.DB, datasetIDs, candidateIDs []string, minCount int) ([]string, bool, error) {
+	var (
+		ids     []string
+		covered bool
+	)
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		ids, err = ListReadableDocumentIDs(ctx, tx, datasetIDs, candidateIDs)
+		if err != nil {
+			return err
+		}
+		if candidateIDs != nil {
+			return nil
+		}
+		covered, err = documentScopeCoversAllDocuments(ctx, tx, datasetIDs, ids, minCount)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, false, err
+	}
+	return ids, covered, nil
+}
+
+// documentScopeCoversAllDocuments reports whether readableIDs provably equals
+// every document row in datasetIDs.
+//
+// readableIDs comes from ListReadableDocumentIDs, so every id is a valid
+// document belonging to one of datasetIDs: the list is a subset of those rows.
+// Comparing its length with the unfiltered row count therefore proves set
+// equality, and equality is what lets a caller drop the doc_id filter and scope
+// by kb_id alone without widening what the user can see.
+//
+// The two reads have to describe the same state, which is why callers go through
+// ListReadableDocumentScope: a row deleted between the id read and this count
+// could otherwise make a partial grant look complete.
+//
+// The count deliberately omits the status predicate the read scope applies. A
+// dataset holding any non-valid document can never reach the total, so coverage
+// is refused and the caller keeps the explicit id list. That is the
+// conservative outcome: a non-valid document's chunks may still be available in
+// the doc engine, so kb_id alone would surface them.
+func documentScopeCoversAllDocuments(ctx context.Context, db *gorm.DB, datasetIDs, readableIDs []string, minCount int) (bool, error) {
+	if len(readableIDs) < minCount {
+		return false, nil
+	}
+
+	ids := make([]string, 0, len(datasetIDs))
+	for _, id := range datasetIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			ids = append(ids, trimmed)
+		}
+	}
+	ids = uniqueStringValues(ids)
+	if len(ids) == 0 {
+		return false, nil
+	}
+
+	seen := make(map[string]struct{}, len(readableIDs))
+	for _, id := range readableIDs {
+		if id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+
+	var total int64
+	if err := db.WithContext(ctx).Table("document").
+		Where("document.kb_id IN ?", ids).
+		Count(&total).Error; err != nil {
+		return false, err
+	}
+	return int64(len(seen)) == total, nil
 }
 
 func queryScopeForIDs(kind ResourceKind, ids []string) QueryScope {

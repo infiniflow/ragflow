@@ -1,8 +1,12 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 
 const mockNavigateToChat = jest.fn();
+const mockNavigateToDataset = jest.fn();
+const mockNavigateToMemory = jest.fn();
 const mockNavigateToSearch = jest.fn();
 const mockNavigateToAgent = jest.fn();
+
+const mockUseFetchRecentApps = jest.fn();
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -11,15 +15,45 @@ jest.mock('react-i18next', () => ({
 jest.mock('@/hooks/logic-hooks/navigate-hooks', () => ({
   useNavigatePage: () => ({
     navigateToChat: (id: string) => () => mockNavigateToChat(id),
+    navigateToDataset: (id: string) => () => mockNavigateToDataset(id),
+    navigateToMemory: (id: string) => () => mockNavigateToMemory(id),
     navigateToSearch: (id: string) => () => mockNavigateToSearch(id),
     navigateToAgent: (id: string, category: string) => () =>
       mockNavigateToAgent(id, category),
   }),
 }));
 
+jest.mock('@/hooks/use-recent-app-request', () => ({
+  useFetchRecentApps: () => mockUseFetchRecentApps(),
+}));
+
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AgentCategory } from '@/constants/agent';
+import { RecentAppType } from '@/interfaces/database/recent-app';
 import { Recents } from './recents';
+
+const RecentApps = [
+  {
+    id: 'dataset-1',
+    type: RecentAppType.Dataset,
+    name: 'Dataset',
+    update_time: 50,
+  },
+  {
+    id: 'memory-1',
+    type: RecentAppType.Memory,
+    name: 'Memory',
+    update_time: 40,
+  },
+  { id: 'chat-1', type: RecentAppType.Chat, name: 'Chat', update_time: 30 },
+  {
+    id: 'search-1',
+    type: RecentAppType.Search,
+    name: 'Search',
+    update_time: 20,
+  },
+  { id: 'agent-1', type: RecentAppType.Agent, name: 'Agent', update_time: 10 },
+];
 
 beforeAll(() => {
   global.ResizeObserver = class {
@@ -37,6 +71,10 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUseFetchRecentApps.mockReturnValue({
+    recentApps: RecentApps,
+    isLoading: false,
+  });
 });
 
 function renderRecents() {
@@ -48,35 +86,57 @@ function renderRecents() {
 }
 
 describe('Recents', () => {
-  it('navigates each recent record to its destination', () => {
+  it('navigates each recent app to its destination', () => {
     renderRecents();
 
     expect(screen.getByText('home.recents')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByText('Dataset'));
+    fireEvent.click(screen.getByText('Memory'));
     fireEvent.click(screen.getByText('Chat'));
     fireEvent.click(screen.getByText('Search'));
-    fireEvent.click(screen.getByText('Workflow'));
-    fireEvent.click(screen.getByText('Pipeline'));
+    fireEvent.click(screen.getByText('Agent'));
 
-    expect(mockNavigateToChat).toHaveBeenCalledWith('recent-chat-1');
-    expect(mockNavigateToSearch).toHaveBeenCalledWith('recent-search-1');
-    expect(mockNavigateToAgent).toHaveBeenNthCalledWith(
-      1,
-      'recent-workflow-1',
+    expect(mockNavigateToDataset).toHaveBeenCalledWith('dataset-1');
+    expect(mockNavigateToMemory).toHaveBeenCalledWith('memory-1');
+    expect(mockNavigateToChat).toHaveBeenCalledWith('chat-1');
+    expect(mockNavigateToSearch).toHaveBeenCalledWith('search-1');
+    expect(mockNavigateToAgent).toHaveBeenCalledWith(
+      'agent-1',
       AgentCategory.AgentCanvas,
     );
-    expect(mockNavigateToAgent).toHaveBeenNthCalledWith(
-      2,
-      'recent-pipeline-1',
-      AgentCategory.DataflowCanvas,
-    );
+  });
+
+  it('shows the empty state when there are no recent apps', () => {
+    mockUseFetchRecentApps.mockReturnValue({
+      recentApps: [],
+      isLoading: false,
+    });
+
+    renderRecents();
+
+    expect(screen.getByText('home.noRecents')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('recent-card-dataset-1'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not show the empty state while loading', () => {
+    mockUseFetchRecentApps.mockReturnValue({
+      recentApps: undefined,
+      isLoading: true,
+    });
+
+    renderRecents();
+
+    expect(screen.queryByText('home.noRecents')).not.toBeInTheDocument();
   });
 
   it('does not render rename or delete actions on recent cards', () => {
     renderRecents();
 
     expect(
-      screen.queryByTestId('recent-menu-recent-chat-1'),
+      screen.queryByTestId('recent-menu-dataset-1'),
     ).not.toBeInTheDocument();
     expect(screen.queryByText('common.rename')).not.toBeInTheDocument();
     expect(screen.queryByText('common.delete')).not.toBeInTheDocument();

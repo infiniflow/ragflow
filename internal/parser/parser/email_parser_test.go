@@ -27,6 +27,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
+
+	"golang.org/x/text/encoding/korean"
 )
 
 func mustParseEML(t *testing.T, reader io.Reader, fields []string) map[string]any {
@@ -1355,6 +1358,10 @@ func TestDecodeHeaderWord_Charsets(t *testing.T) {
 		{"big5", encodedWord("big5", []byte{0xA4, 0xA4, 0xA4, 0xE5}), "中文"},
 		{"shift_jis", encodedWord("shift_jis", []byte{0x93, 0xFA, 0x96, 0x7B}), "日本"},
 		{"euc-kr", encodedWord("euc-kr", []byte{0xC7, 0xD1, 0xB1, 0xB9}), "한국"},
+		// Code page 949 labels; 0x8C 0x63 is "똠", which strict EUC-KR lacks.
+		{"cp949", encodedWord("cp949", []byte{0x8C, 0x63, 0xB9, 0xE6}), "똠방"},
+		{"ms949", encodedWord("ms949", []byte{0xC7, 0xD1, 0xB1, 0xB9}), "한국"},
+		{"x-windows-949", encodedWord("x-windows-949", []byte{0xC7, 0xD1, 0xB1, 0xB9}), "한국"},
 		{"iso-8859-1", encodedWord("iso-8859-1", []byte{'c', 'a', 'f', 0xE9}), "café"},
 		{"hz-gb-2312 keeps HZ escape decoding", encodedWord("hz-gb-2312", []byte("~{VPND~}")), "中文"},
 		// -- Outlook labels Western European subjects windows-1252, usually Q-encoded --
@@ -1398,6 +1405,218 @@ func TestParseEML_GB2312EncodedSubject(t *testing.T) {
 	}
 }
 
+// eucKR encodes s in EUC-KR / code page 949, the way an older Korean mail
+// client writes raw 8-bit header text.
+func eucKR(t *testing.T, s string) string {
+	t.Helper()
+	b, err := korean.EUCKR.NewEncoder().Bytes([]byte(s))
+	if err != nil {
+		t.Fatalf("encode %q: %v", s, err)
+	}
+	return string(b)
+}
+
+// TestParseEML_RawEightBitHeadersUseMessageCharset covers headers written as
+// raw 8-bit bytes in the message charset instead of as RFC 2047
+// encoded-words. They used to reach the fields as invalid UTF-8.
+func TestParseEML_RawEightBitHeadersUseMessageCharset(t *testing.T) {
+	raw := strings.Join([]string{
+		"From: " + eucKR(t, "홍길동") + " <hong@example.com>",
+		"To: " + eucKR(t, "김똠방") + " <kim@example.com>",
+		"Subject: " + eucKR(t, "회의 안내"),
+		"X-Mailer: " + eucKR(t, "사내 메일"),
+		"Content-Type: text/plain; charset=euc-kr",
+		"",
+		eucKR(t, "회의록 작성 안내드립니다."),
+	}, "\r\n")
+
+	content := mustParseEML(t, strings.NewReader(raw), []string{"from", "to", "subject", "body"})
+	for field, want := range map[string]string{
+		"from":    "홍길동 <hong@example.com>",
+		"to":      "김똠방 <kim@example.com>",
+		"subject": "회의 안내",
+		"text":    "회의록 작성 안내드립니다.",
+	} {
+		if content[field] != want {
+			t.Errorf("%s = %q, want %q", field, content[field], want)
+		}
+	}
+	if meta, _ := content["metadata"].(map[string]any); meta["x-mailer"] != "사내 메일" {
+		t.Errorf("metadata x-mailer = %q, want 사내 메일", meta["x-mailer"])
+	}
+}
+
+// TestParseEML_RawEightBitHeadersKeepEncodedWords covers a raw 8-bit header
+// that also holds an encoded-word, in a charset that is not ASCII-compatible:
+// only the raw text is converted, so the encoded-word still decodes.
+func TestParseEML_RawEightBitHeadersKeepEncodedWords(t *testing.T) {
+	utf16le := func(s string) string {
+		var b strings.Builder
+		for _, r := range utf16.Encode([]rune(s)) {
+			b.WriteByte(byte(r))
+			b.WriteByte(byte(r >> 8))
+		}
+		return b.String()
+	}
+	raw := strings.Join([]string{
+		"From: hong@example.com",
+		"Subject: " + utf16le("안녕 ") + "=?utf-8?Q?Hi?=  =?utf-8?Q?There?=",
+		"Content-Type: text/plain; charset=utf-16le",
+		"",
+		utf16le("본문"),
+	}, "\r\n")
+
+	content := mustParseEML(t, strings.NewReader(raw), []string{"subject"})
+	if want := "안녕 HiThere"; content["subject"] != want {
+		t.Errorf("subject = %q, want %q", content["subject"], want)
+	}
+
+	// A malformed encoded-word holding a raw 8-bit byte is converted with the
+	// text around it, so the result is valid UTF-8.
+	if got := decodeRawHeaderSpans("caf\xe9 =?utf-8?Q?\xe9?=", "windows-1252"); got != "café =?utf-8?Q?é?=" {
+		t.Errorf("decodeRawHeaderSpans = %q, want %q", got, "café =?utf-8?Q?é?=")
+	}
+
+	// A header with only raw text is converted whole.
+	if got := decodeRawHeaderSpans(eucKR(t, "회의 안내"), "euc-kr"); got != "회의 안내" {
+		t.Errorf("decodeRawHeaderSpans = %q, want 회의 안내", got)
+	}
+}
+
+// TestParseEML_RawEightBitHeadersUsePartCharset covers the usual HTML mail
+// shape, where only the parts of a multipart/alternative declare a charset:
+// the raw header is decoded with the first declared part charset, and the
+// body parts are still read after the headers buffered the body.
+func TestParseEML_RawEightBitHeadersUsePartCharset(t *testing.T) {
+	raw := strings.Join([]string{
+		"From: hong@example.com",
+		"Subject: " + eucKR(t, "결재 요청") + " =?utf-8?B?" + base64.StdEncoding.EncodeToString([]byte("(긴급)")) + "?=",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/alternative; boundary="b1"`,
+		"",
+		"--b1",
+		"Content-Type: text/plain; charset=ks_c_5601-1987",
+		"",
+		eucKR(t, "품의서를 확인해 주세요."),
+		"--b1",
+		"Content-Type: text/html; charset=ks_c_5601-1987",
+		"",
+		"<p>" + eucKR(t, "품의서를 확인해 주세요.") + "</p>",
+		"--b1--",
+		"",
+	}, "\r\n")
+
+	content := mustParseEML(t, strings.NewReader(raw), []string{"subject", "body"})
+	if content["subject"] != "결재 요청 (긴급)" {
+		t.Errorf("subject = %q, want 결재 요청 (긴급)", content["subject"])
+	}
+	if text, _ := content["text"].(string); !strings.Contains(text, "품의서를 확인해 주세요.") {
+		t.Errorf("text = %q, want it to contain 품의서를 확인해 주세요.", text)
+	}
+}
+
+// TestDeclaredMessageCharset pins where the header charset comes from.
+func TestDeclaredMessageCharset(t *testing.T) {
+	nested := strings.Join([]string{
+		"--outer",
+		`Content-Type: multipart/alternative; boundary="inner"`,
+		"",
+		"--inner",
+		"Content-Type: text/plain; charset=big5",
+		"",
+		"x",
+		"--inner--",
+		"--outer",
+		"Content-Type: text/plain; charset=gbk",
+		"",
+		"y",
+		"--outer--",
+		"",
+	}, "\r\n")
+	for _, tc := range []struct{ name, contentType, body, want string }{
+		{"top-level charset", "text/plain; charset=euc-kr", "", "euc-kr"},
+		{"first part in depth-first order", `multipart/mixed; boundary="outer"`, nested, "big5"},
+		{"nothing declared", "text/plain", "", ""},
+		{"no content type", "", "", ""},
+	} {
+		if got := declaredMessageCharset(tc.contentType, strings.NewReader(tc.body)); got != tc.want {
+			t.Errorf("%s: declaredMessageCharset = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// countingReader counts the bytes read from it.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// TestDeclaredMessageCharset_ReadsOnlyWhatItNeeds pins that finding the
+// header charset does not read the whole body: nothing when the Content-Type
+// declares one, and nothing past the first part that declares one.
+func TestDeclaredMessageCharset_ReadsOnlyWhatItNeeds(t *testing.T) {
+	big := strings.Repeat("x", 4<<20)
+	top := &countingReader{r: strings.NewReader(big)}
+	if got := declaredMessageCharset("text/plain; charset=euc-kr", top); got != "euc-kr" || top.n != 0 {
+		t.Errorf("top-level charset: got %q after reading %d bytes, want euc-kr after 0", got, top.n)
+	}
+
+	nested := strings.Join([]string{
+		"--outer",
+		`Content-Type: multipart/alternative; boundary="inner"`,
+		"",
+		"--inner",
+		"Content-Type: text/plain; charset=ks_c_5601-1987",
+		"",
+		"x",
+		"--inner",
+		"Content-Type: application/octet-stream",
+		"",
+		big,
+		"--inner--",
+		"--outer--",
+		"",
+	}, "\r\n")
+	part := &countingReader{r: strings.NewReader(nested)}
+	if got := declaredMessageCharset(`multipart/mixed; boundary="outer"`, part); got != "ks_c_5601-1987" || part.n > 1<<20 {
+		t.Errorf("part charset: got %q after reading %d bytes, want ks_c_5601-1987 after less than 1 MiB", got, part.n)
+	}
+}
+
+// TestParseEML_RawEightBitHeadersKeepLargeBody checks that the body bytes read
+// while looking for the header charset are handed back to the body parser:
+// the text part after a large attachment-free part is still complete.
+func TestParseEML_RawEightBitHeadersKeepLargeBody(t *testing.T) {
+	long := strings.Repeat("가", 50000)
+	raw := strings.Join([]string{
+		"From: hong@example.com",
+		"Subject: " + eucKR(t, "결재 요청"),
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/alternative; boundary="b1"`,
+		"",
+		"--b1",
+		"Content-Type: text/plain; charset=euc-kr",
+		"",
+		eucKR(t, long+" 끝"),
+		"--b1--",
+		"",
+	}, "\r\n")
+
+	content := mustParseEML(t, strings.NewReader(raw), []string{"subject", "body"})
+	if content["subject"] != "결재 요청" {
+		t.Errorf("subject = %q, want 결재 요청", content["subject"])
+	}
+	if text, _ := content["text"].(string); !strings.HasSuffix(strings.TrimSpace(text), long+" 끝") {
+		t.Errorf("text has %d bytes, want the whole %d-byte part", len(text), len(long+" 끝"))
+	}
+}
+
 // TestDecodeMailPayload_DeclaredCharsets verifies the body-side charset
 // resolution: a gb2312-labeled body carries plain 8-bit bytes (routed to
 // GBK like the header path, not HZGB2312), HZ-escaped content decodes only
@@ -1413,6 +1632,11 @@ func TestDecodeMailPayload_DeclaredCharsets(t *testing.T) {
 	}
 	if got := decodeMailPayload([]byte{0xA4, 0xA4, 0xA4, 0xE5}, "big5"); got != "中文" {
 		t.Errorf("big5 body = %q, want 中文", got)
+	}
+	// "회의 안내" under cp949: without the label the short body falls through
+	// to the GB18030 fallback and comes out as "雀狼 救郴".
+	if got := decodeMailPayload([]byte{0xC8, 0xB8, 0xC0, 0xC7, ' ', 0xBE, 0xC8, 0xB3, 0xBB}, "cp949"); got != "회의 안내" {
+		t.Errorf("cp949 body = %q, want 회의 안내", got)
 	}
 }
 

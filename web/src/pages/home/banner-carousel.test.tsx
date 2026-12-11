@@ -21,6 +21,10 @@ jest.mock('embla-carousel-react', () => ({
   default: jest.fn(),
 }));
 
+jest.mock('@/ee/pages/home/use-banner-slides-private', () => ({
+  useEnterpriseBannerSlides: () => null,
+}));
+
 let mockLanguage = 'en-US';
 
 jest.mock('react-i18next', () => ({

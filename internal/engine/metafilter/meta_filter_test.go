@@ -197,3 +197,43 @@ func TestBuildMetaFilterQuery_NonFiniteFloatStringsStayStrings(t *testing.T) {
 		t.Errorf("term clause = %#v, want %#v", term, wantTerm)
 	}
 }
+
+func TestTranslateMembershipStringEscapes(t *testing.T) {
+	tests := []struct {
+		name  string
+		value interface{}
+		want  []string
+	}{
+		{"escaped JSON", `["Team \"A\", West", "C:\\Docs", "\u7814\u7a76\ud83d\ude80"]`, []string{`team "a", west`, `c:\docs`, "研究🚀"}},
+		{"invalid JSON escape", `["C:\Docs"]`, []string{`c:\docs`}},
+		{"plain JSON", `["Team A", "Research, West"]`, []string{"team a", "research, west"}},
+		{"single-quoted list", `['Team A', 'Research, West']`, []string{"team a", "research, west"}},
+		{"CSV", "Team A, Team B", []string{"team a", "team b"}},
+		{"decoded array", []interface{}{`Team "A", West`, `C:\Docs`}, []string{`team "a", west`, `c:\docs`}},
+	}
+	for _, op := range []string{"in", "not in"} {
+		for _, tt := range tests {
+			t.Run(op+"/"+tt.name, func(t *testing.T) {
+				filter, err := NewMetaFilterTranslator().Translate(map[string]interface{}{
+					"key": "team", "op": op, "value": tt.value,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				clauses := filter.Must
+				if op == "not in" {
+					clauses = filter.MustNot
+				}
+				terms := clauses[0]["bool"].(map[string]interface{})["should"].([]map[string]interface{})
+				var got []string
+				for _, term := range terms {
+					field := term["term"].(map[string]interface{})["meta_fields.team.keyword"].(map[string]interface{})
+					got = append(got, field["value"].(string))
+				}
+				if !reflect.DeepEqual(got, tt.want) {
+					t.Errorf("membership term values = %q, want %q", got, tt.want)
+				}
+			})
+		}
+	}
+}

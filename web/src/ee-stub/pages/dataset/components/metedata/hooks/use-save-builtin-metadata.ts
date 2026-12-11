@@ -16,7 +16,7 @@ export type SaveBuiltinMetadataParams = {
  * document update. Open source has no collaborator permissions, so the shared
  * save flow already covers it.
  */
-export function useSaveBuiltinMetadata() {
+export function useSaveBuiltinMetadata(_options?: { enabled?: boolean }) {
   const saveBuiltinMetadata = useCallback(
     async (_params: SaveBuiltinMetadataParams) => {
       void _params;

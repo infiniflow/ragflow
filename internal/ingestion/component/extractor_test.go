@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,9 +124,6 @@ func TestExtractorComponent_Registered(t *testing.T) {
 	if _, has := md.Outputs["chunks"]; !has {
 		t.Errorf("metadata.Outputs missing %q", "chunks")
 	}
-	if _, has := md.Outputs["output_format"]; !has {
-		t.Errorf("metadata.Outputs missing %q", "output_format")
-	}
 }
 
 // TestExtractorComponent_Invoke_HappyPath covers the per-chunk
@@ -161,9 +159,6 @@ func TestExtractorComponent_Invoke_HappyPath(t *testing.T) {
 	s1, _ := chunks[1]["summary"].(string)
 	if !((s0 == "answer for chunk 1" && s1 == "answer for chunk 2") || (s0 == "answer for chunk 2" && s1 == "answer for chunk 1")) {
 		t.Errorf("unexpected summaries: chunk0=%q, chunk1=%q", s0, s1)
-	}
-	if out["output_format"] != "chunks" {
-		t.Errorf("output_format = %v, want chunks", out["output_format"])
 	}
 }
 
@@ -537,7 +532,7 @@ func TestExtractorComponent_Invoke_ToggleOffSkipsExtraction(t *testing.T) {
 		t.Errorf("LLM calls = %d, want 0 for a switched-off keywords group", calls)
 	}
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
-	if _, exists := chunks[0]["important_kwd"]; exists {
+	if _, exists := chunks[0]["keywords"]; exists {
 		t.Errorf("switched-off keywords should not enrich the chunk: %#v", chunks[0])
 	}
 }
@@ -567,9 +562,6 @@ func TestExtractorComponent_InputsOutputs_NonEmpty(t *testing.T) {
 	}
 	if _, ok := outs["chunks"]; !ok {
 		t.Errorf("Outputs() missing %q", "chunks")
-	}
-	if _, ok := outs["output_format"]; !ok {
-		t.Errorf("Outputs() missing %q", "output_format")
 	}
 }
 
@@ -813,7 +805,7 @@ func TestExtractorComponent_runEnableMetadata_CrossChunkUnion(t *testing.T) {
 		stubResponse{Content: `{"people":["关羽","张辽"]}`},
 		stubResponse{Content: `{"people":["张辽","刘备"]}`},
 	)
-	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "string"})
+	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "list"})
 	ck1 := map[string]any{}
 	ck2 := map[string]any{}
 	if err := c.runEnableMetadata(t.Context(), nil, extractorInputs{llmID: "m"}, ck1, "chunk one"); err != nil {
@@ -853,7 +845,7 @@ func TestExtractorComponent_runEnableMetadata_CrossChunkUnion(t *testing.T) {
 // common.SplitCombinedMetadataValues.
 func TestExtractorComponent_runEnableMetadata_CombinedValueSplit(t *testing.T) {
 	withStubChatInvoker(t, stubResponse{Content: `{"people":["关羽、张辽、刘备"]}`})
-	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "string"})
+	c := newMetadataExtractor(common.MetadataFieldDef{Key: "people", Type: "list"})
 	ck := map[string]any{}
 	if err := c.runEnableMetadata(t.Context(), nil, extractorInputs{llmID: "m"}, ck, "chunk text"); err != nil {
 		t.Fatalf("runEnableMetadata: %v", err)
@@ -879,6 +871,52 @@ func TestExtractorComponent_runEnableMetadata_CombinedValueSplit(t *testing.T) {
 		if !want[p] {
 			t.Errorf("unexpected %q", p)
 		}
+	}
+}
+
+// TestCoerceMetadataToDeclaredTypes covers the type contract applied to what the
+// model returned: a list field takes a bare scalar, a number field parses a
+// numeric string, and a string field folds a list into one value.
+func TestCoerceMetadataToDeclaredTypes(t *testing.T) {
+	fields := []common.MetadataFieldDef{
+		{Key: "tags", Type: "list"},
+		{Key: "year", Type: "number"},
+		{Key: "author", Type: "string"},
+		{Key: "untyped"},
+	}
+	parsed := map[string]any{
+		"tags":    "solo",
+		"year":    "2024",
+		"author":  []any{"alice", "bob"},
+		"untyped": "kept",
+	}
+
+	got := coerceMetadataToDeclaredTypes(t.Context(), "", parsed, fields)
+
+	want := map[string]any{
+		"tags":    []any{"solo"},
+		"year":    int64(2024),
+		"author":  "alice, bob",
+		"untyped": "kept",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want %#v", got, want)
+	}
+}
+
+func TestCoerceMetadataToDeclaredTypesDropsUnrepresentableValues(t *testing.T) {
+	fields := []common.MetadataFieldDef{{Key: "year", Type: "number"}}
+	got := coerceMetadataToDeclaredTypes(t.Context(), "", map[string]any{"year": "many"}, fields)
+	if len(got) != 0 {
+		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want the value dropped", got)
+	}
+}
+
+func TestCoerceMetadataToDeclaredTypesWithoutTypesIsANoOp(t *testing.T) {
+	parsed := map[string]any{"year": "2024"}
+	got := coerceMetadataToDeclaredTypes(t.Context(), "", parsed, []common.MetadataFieldDef{{Key: "year"}})
+	if !reflect.DeepEqual(got, parsed) {
+		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want %#v", got, parsed)
 	}
 }
 
@@ -1197,13 +1235,13 @@ func TestExtractorComponent_Invoke_ConcurrentKeywordsAndQuestions(t *testing.T) 
 	}
 
 	for i, ck := range chunks {
-		kwds, hasKW := ck["important_kwd"].([]string)
+		kwds, hasKW := ck["keywords"].([]string)
 		if !hasKW || len(kwds) == 0 {
-			t.Errorf("chunk %d: missing important_kwd", i)
+			t.Errorf("chunk %d: missing keywords", i)
 		}
-		qs, hasQ := ck["question_kwd"].([]string)
+		qs, hasQ := ck["questions"].([]string)
 		if !hasQ || len(qs) == 0 {
-			t.Errorf("chunk %d: missing question_kwd", i)
+			t.Errorf("chunk %d: missing questions", i)
 		}
 	}
 
@@ -1608,11 +1646,16 @@ func TestExtractorModularPromptsExecution(t *testing.T) {
 	}
 
 	ck := chunks[0]
-	if kwds, ok := ck["important_kwd"].([]string); !ok || len(kwds) != 2 {
-		t.Errorf("expected important_kwd = [kw1, kw2], got %v", ck["important_kwd"])
+	if kwds, ok := ck["keywords"].([]string); !ok || len(kwds) != 2 {
+		t.Errorf("expected keywords = [kw1, kw2], got %v", ck["keywords"])
 	}
-	if qs, ok := ck["question_kwd"].([]string); !ok || len(qs) != 2 {
-		t.Errorf("expected question_kwd = [question 1?, question 2?], got %v", ck["question_kwd"])
+	if qs, ok := ck["questions"].([]string); !ok || len(qs) != 2 {
+		t.Errorf("expected questions = [question 1?, question 2?], got %v", ck["questions"])
+	}
+	for _, k := range []string{"important_kwd", "question_kwd", "important_tks", "question_tks"} {
+		if _, exists := ck[k]; exists {
+			t.Errorf("Extractor must not write %s; the Tokenizer owns index fields", k)
+		}
 	}
 	if sum, ok := ck["summary"].(string); !ok || sum != "Summary of chunk" {
 		t.Errorf("expected summary = 'Summary of chunk', got %v", ck["summary"])
@@ -2240,9 +2283,9 @@ func TestExtractor_KeywordsThenTagsSynergy(t *testing.T) {
 		t.Fatalf("expected 1 chunk, got %v", out)
 	}
 
-	kwds, ok := chunks[0]["important_kwd"].([]string)
+	kwds, ok := chunks[0]["keywords"].([]string)
 	if !ok || len(kwds) != 2 {
-		t.Fatalf("expected important_kwd populated with 2 keywords, got %v", chunks[0]["important_kwd"])
+		t.Fatalf("expected keywords populated with 2 keywords, got %v", chunks[0]["keywords"])
 	}
 
 	// Verify getChunkText on the resulting chunk merges extracted keywords and content without title pollution

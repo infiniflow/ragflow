@@ -43,13 +43,13 @@ export function NavItemLink({ item }: { item: NavItem }) {
     <NavItemTooltip collapsed={collapsed} label={t(item.labelKey)}>
       <Button
         asLink
-        to={item.path}
+        to={`${item.path}${item.search ?? ''}`}
         block={!collapsed}
         variant="ghost"
         aria-label={t(item.labelKey)}
         aria-current={isActive ? 'page' : undefined}
         className={cn(
-          'h-10 justify-start gap-1 p-0 text-base',
+          'h-10 justify-start gap-1 rounded-xl p-0 text-base',
           collapsed
             ? 'size-10 justify-center p-0'
             : 'max-md:size-10 max-md:justify-center max-md:p-0',
@@ -127,7 +127,7 @@ export function CollapsibleNavGroup({
           aria-controls={id}
           onClick={toggleExpanded}
           className={cn(
-            'h-10 justify-start gap-1 p-0 text-base',
+            'h-10 justify-start gap-1 rounded-xl p-0 text-base',
             collapsed
               ? 'size-10 justify-center p-0'
               : 'max-md:size-10 max-md:justify-center max-md:p-0',
@@ -159,8 +159,10 @@ export function CollapsibleNavGroup({
         <ul
           id={id}
           className={cn(
-            'mt-1 flex flex-col gap-1',
-            collapsed ? 'items-center' : 'max-md:items-center md:ps-2.5',
+            'mt-1 flex flex-col gap-1 transition-[padding-inline-start] duration-300 ease-in-out',
+            collapsed
+              ? 'items-start max-md:items-center md:ps-0'
+              : 'max-md:items-center md:ps-2.5',
           )}
         >
           {items.map((child) => {
@@ -177,7 +179,7 @@ export function CollapsibleNavGroup({
                     aria-label={t(child.labelKey)}
                     aria-current={isChildActive ? 'page' : undefined}
                     className={cn(
-                      'h-9 justify-start gap-2.5 px-3 text-sm',
+                      'h-9 justify-start gap-2.5 rounded-xl px-3 text-sm',
                       collapsed
                         ? 'size-9 justify-center p-0'
                         : 'max-md:size-9 max-md:justify-center max-md:p-0',

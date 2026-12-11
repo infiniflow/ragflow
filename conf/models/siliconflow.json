@@ -7,6 +7,7 @@
   },
   "url_suffix": {
     "chat": "chat/completions",
+    "decision": "systemone",
     "models": "models",
     "embedding": "embeddings",
     "rerank": "rerank",
@@ -15,6 +16,18 @@
     "asr": "audio/transcriptions"
   },
   "models": [
+    {
+      "name": "Kev-4b",
+      "model_types": [
+        "decision"
+      ]
+    },
+    {
+      "name": "SemIf",
+      "model_types": [
+        "decision"
+      ]
+    },
     {
       "name": "Pro/deepseek-ai/DeepSeek-V4-Pro",
       "context_length": 1048576,

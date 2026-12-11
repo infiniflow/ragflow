@@ -178,8 +178,8 @@ export interface IReferenceChunk {
   doc_id?: string;
   document_name: string;
   docnm_kwd?: string;
-  dataset_id: string | string[];
-  kb_id?: string | string[];
+  dataset_id: string;
+  kb_id?: string;
   image_id: string;
   img_id?: string;
   similarity: number;

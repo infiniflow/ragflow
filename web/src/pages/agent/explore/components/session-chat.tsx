@@ -7,6 +7,7 @@ import { useClickDrawer } from '@/components/pdf-drawer/hooks';
 import { VirtualMessageList } from '@/components/virtual-message-list';
 import { AgentSessionSource } from '@/constants/agent';
 import { MessageType } from '@/constants/chat';
+import { useCanSendAgentSession } from '@/ee/pages/agent/use-can-send-agent-session';
 import { useUploadAgentFileWithProgress } from '@/hooks/use-agent-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IAgentLogResponse } from '@/interfaces/database/agent';
@@ -20,6 +21,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useExploreUrlParams } from '../hooks/use-explore-url-params';
 import { useSendSessionMessage } from '../hooks/use-send-session-message';
+import { SessionParameterBar } from './session-parameter-bar';
 
 interface SessionChatProps {
   session?: IAgentLogResponse;
@@ -30,6 +32,7 @@ interface SessionInputState {
   sessionId?: string;
   isNew: boolean;
   isWaiting: boolean;
+  canSend: boolean;
 }
 
 function isSessionInputDisabled({
@@ -37,6 +40,7 @@ function isSessionInputDisabled({
   sessionId,
   isNew,
   isWaiting,
+  canSend,
 }: SessionInputState) {
   const isReadOnlySession =
     session?.id === sessionId &&
@@ -45,17 +49,19 @@ function isSessionInputDisabled({
   const isSessionDetailPending = Boolean(
     sessionId && !isNew && session?.id !== sessionId,
   );
-  return isWaiting || isReadOnlySession || isSessionDetailPending;
+  return isWaiting || !canSend || isReadOnlySession || isSessionDetailPending;
 }
 
 export function SessionChat({ session }: SessionChatProps) {
   const { t } = useTranslation();
   const { data: userInfo } = useFetchUserInfo();
   const { sessionId, isNew } = useExploreUrlParams();
-  const isEmbedSession =
-    session?.id === sessionId &&
-    session?.source === AgentSessionSource.EmbedWeb;
-  const hasLocalMessageRef = useRef(false);
+  // The list holds a question typed in this view rather than messages loaded
+  // from the session detail.
+  const hasLocalQuestionRef = useRef(false);
+  // The next session navigation lands on the session created for that
+  // question, which must not drop it.
+  const awaitingCreatedSessionRef = useRef(false);
 
   const sessionLoading = false;
 
@@ -74,9 +80,13 @@ export function SessionChat({ session }: SessionChatProps) {
     appendUploadResponseList,
     removeFile,
     parameterDialogVisible,
+    hideParameterDialog,
     handleParametersOk,
+    openParameterDialog,
     beginInputs,
-    shouldShowParameterDialog,
+    beginParams,
+    isBeginParamsMissing,
+    isEmbedSession,
     setDerivedMessages,
     streamSessionId,
     requestedSessionId,
@@ -87,11 +97,13 @@ export function SessionChat({ session }: SessionChatProps) {
     derivedMessages,
     sendFormMessage,
   });
+  const canSend = useCanSendAgentSession(session, isNew === 'true');
   const inputDisabled = isSessionInputDisabled({
     session,
     sessionId,
     isNew: isNew === 'true',
     isWaiting,
+    canSend,
   });
   // An in-flight stream only renders a loading state on the session it
   // belongs to, not on whichever session the user switched to. Before the
@@ -103,7 +115,7 @@ export function SessionChat({ session }: SessionChatProps) {
     sendLoading &&
     (streamOwnerSessionId ? streamOwnerSessionId === sessionId : true);
   const hasActiveSession = Boolean(
-    sessionId || isNew || hasLocalMessageRef.current,
+    sessionId || isNew || hasLocalQuestionRef.current,
   );
 
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
@@ -122,16 +134,20 @@ export function SessionChat({ session }: SessionChatProps) {
       [appendUploadResponseList, uploadAgentFile],
     );
 
+  // Selecting another session replaces the list with that session's detail.
   useEffect(() => {
-    shouldShowParameterDialog();
-  }, [shouldShowParameterDialog]);
-
-  useEffect(() => {
-    hasLocalMessageRef.current = false;
+    if (awaitingCreatedSessionRef.current) {
+      awaitingCreatedSessionRef.current = false;
+      return;
+    }
+    hasLocalQuestionRef.current = false;
   }, [sessionId, isNew]);
 
+  // The session detail is fetched as soon as the created session is
+  // selected, while its first turn is still running, so it cannot contain
+  // the question and answer being streamed.
   useEffect(() => {
-    if (hasLocalMessageRef.current) {
+    if (hasLocalQuestionRef.current) {
       return;
     }
     if (sessionId && session?.id === sessionId && session?.message) {
@@ -159,16 +175,22 @@ export function SessionChat({ session }: SessionChatProps) {
   ]);
 
   useEffect(() => {
-    if (!sessionId && !isNew && !hasLocalMessageRef.current && !sendLoading) {
+    if (!sessionId && !isNew && !hasLocalQuestionRef.current && !sendLoading) {
       setDerivedMessages([]);
     }
   }, [sessionId, isNew, sendLoading, setDerivedMessages]);
 
   const handleSessionPressEnter = useCallback(async () => {
-    if (value.trim()) {
-      hasLocalMessageRef.current = true;
+    if (!value.trim()) {
+      return handlePressEnter();
     }
-    return handlePressEnter();
+    hasLocalQuestionRef.current = true;
+    awaitingCreatedSessionRef.current = true;
+    const sent = await handlePressEnter();
+    if (!sent) {
+      awaitingCreatedSessionRef.current = false;
+    }
+    return sent;
   }, [handlePressEnter, value]);
 
   return (
@@ -261,6 +283,14 @@ export function SessionChat({ session }: SessionChatProps) {
               session of this canvas, so the input stays disabled while any
               session is streaming: a second concurrent stream would
               interleave its frames into the same answer list. */}
+          {!isEmbedSession && beginInputs.length > 0 && (
+            <SessionParameterBar
+              beginInputs={beginInputs}
+              params={beginParams}
+              missing={isBeginParamsMissing}
+              onFill={openParameterDialog}
+            />
+          )}
           <NextMessageInput
             value={value}
             sendLoading={sendLoading}
@@ -280,6 +310,8 @@ export function SessionChat({ session }: SessionChatProps) {
       {!isEmbedSession && parameterDialogVisible && beginInputs.length > 0 && (
         <ParameterDialog
           ok={handleParametersOk}
+          hideModal={hideParameterDialog}
+          closable
           data={beginInputs.reduce(
             (acc, item) => {
               const { key, ...rest } = item;

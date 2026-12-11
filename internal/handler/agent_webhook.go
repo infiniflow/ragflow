@@ -16,11 +16,10 @@
 
 package handler
 
-// Webhook trigger handler — Go port of
-// api/apps/restful_apis/agent_api.py:1563-2248
-// (`/api/v1/agents/<agent_id>/webhook` and `/.../webhook/test`).
+// Webhook trigger handler for
+// `/api/v1/agents/<agent_id>/webhook` and `/.../webhook/test`.
 //
-// Mirrors the python reference's 9-step flow:
+// The handler follows a 9-step flow:
 //  1. Load canvas (IDOR-safe via loadCanvasForUser → LoadCanvasByID).
 //  2. Reject DataFlow canvas category.
 //  3. Parse DSL map.
@@ -149,9 +148,8 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	startTs := time.Now()
 
 	// 1. Load canvas. Webhook collapses missing-vs-foreign into a
-	// single 102 "Canvas not found." (matches Python
-	// api/apps/restful_apis/agent_api.py:1572 and the existing
-	// GetAgentWebhookLogs envelope), so we DO NOT route through
+	// single 102 "Canvas not found." (matching the GetAgentWebhookLogs
+	// envelope), so we DO NOT route through
 	// handler.mapAgentError here.
 	cv, err := h.loader.LoadCanvasByID(ctx, canvasID)
 	if err != nil {

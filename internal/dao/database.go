@@ -27,8 +27,6 @@ import (
 	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
-	"ragflow/internal/entity/models"
-	"ragflow/internal/utility"
 	"regexp"
 	"strings"
 	"time"
@@ -165,7 +163,8 @@ func (m namedIndexMigrator) MigrateColumn(dst interface{}, field *schema.Field, 
 		if !known {
 			return fmt.Errorf("cannot inspect nullability of %s.%s", stmt.Table, field.DBName)
 		}
-		if kind == "integer" {
+		if kind == "integer" || mysqlFollowStoredNullability[stmt.Table+"."+field.DBName] ||
+			mysqlFollowStoredNullabilityEE[stmt.Table+"."+field.DBName] {
 			fieldCopy.NotNull = !nullable
 		}
 		if !hasDefault || value == defaultValue {
@@ -210,6 +209,18 @@ func (m namedIndexMigrator) AlterColumn(dst any, name string) error {
 	})
 }
 
+// mysqlFollowStoredNullability lists columns where the Go model is stricter
+// than an older Python-created column. GORM would otherwise make the column NOT
+// NULL, which can rebuild the table. These columns still keep the declared
+// nullability on fresh installs.
+var mysqlFollowStoredNullability = map[string]bool{
+	"connector.status":            true,
+	"dialog.llm_id":               true,
+	"search.tenant_id":            true,
+	"user_canvas.canvas_category": true,
+	"user_canvas_version.release": true,
+}
+
 var mysqlStoredColumnTypes = map[string]*regexp.Regexp{
 	"integer":  regexp.MustCompile(`(?i)^(?:int|bigint)(?:\([0-9]+\))?$`),
 	"login":    regexp.MustCompile(`(?i)^varchar\((?:191|255)\)$`),
@@ -217,6 +228,33 @@ var mysqlStoredColumnTypes = map[string]*regexp.Regexp{
 	"text":     regexp.MustCompile(`(?i)^(?:text|longtext)$`),
 	"boolean":  regexp.MustCompile(`(?i)^(?:bool|boolean|tinyint\(1\))$`),
 	"category": regexp.MustCompile(`(?i)^varchar\(32\)$`),
+	// The Python release stored model references as varchar(128) and webhook
+	// states as varchar(16); gorm renders the same widths for these columns.
+	"model_ref": regexp.MustCompile(`(?i)^varchar\(128\)$`),
+	// permission.resource_id and the billing payment enum columns were created
+	// as varchar(32) or varchar(255) by the Python release while the Go models
+	// declare the opposite width. Changing a utf8mb4 column between these two
+	// widths crosses the 1-byte/2-byte length-prefix boundary, which MySQL can
+	// only apply by rebuilding the table; accept either stored width.
+	"resource_ref": regexp.MustCompile(`(?i)^varchar\((?:32|255)\)$`),
+	// billing_subscription.status was created as varchar(255) while the Go
+	// model declares varchar(16); narrowing across the utf8mb4 length-prefix
+	// boundary rebuilds the table, so accept either stored width.
+	"status_ref":   regexp.MustCompile(`(?i)^varchar\((?:16|255)\)$`),
+	"real":         regexp.MustCompile(`(?i)^(?:double|float)$`),
+	"short_status": regexp.MustCompile(`(?i)^varchar\(16\)$`),
+	"char1":        regexp.MustCompile(`(?i)^varchar\(1\)$`),
+	// The Python release stored user_tenant.status as varchar(1) while the Go
+	// model declares varchar(16). Both widths use the same utf8mb4 length
+	// prefix, so widening is INPLACE; keeping the stored width avoids that
+	// rebuild entirely.
+	"membership_status": regexp.MustCompile(`(?i)^varchar\((?:1|16)\)$`),
+	// The Python release's custom JSONField subclassed LongTextField, so the
+	// parser_config columns it created are longtext; the Go model declares
+	// type:json for them (a type change MySQL can only apply by copying the
+	// whole table).
+	"json":  regexp.MustCompile(`(?i)^(?:json|longtext)$`),
+	"extra": regexp.MustCompile(`(?i)^varchar\((?:512|1024)\)$`),
 }
 
 func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
@@ -226,15 +264,297 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	case "file_commit.file_count", "knowledgebase.chunk_num", "api_4_conversation.tokens",
 		"api_4_conversation.round", "api_4_conversation.thumb_up":
 		return "integer", "0"
+	// task: the Python release created the numeric columns as int/float NOT NULL without
+	// SQL defaults, and digest as text. The Go model declares int64/float64
+	// with defaults, bigint/double widths, and longtext, so preserve the
+	// stored shape to avoid a table copy on upgrade.
+	case "task.from_page", "task.priority", "task.retry_count":
+		return "integer", "0"
+	case "task.to_page":
+		return "integer", "100000000"
+	case "task.process_duration", "task.progress":
+		return "real", "0"
+	case "task.digest":
+		return "text", ""
+	// dialog.top_n and dialog.rerank_candidates_count: the Python release
+	// created them as int NOT NULL with defaults 6 and 64, while the Go model
+	// declares int64/bigint without a default — a type change MySQL can only
+	// apply by copying the whole table. Adopt the stored int and its defaults
+	// for existing tables; new tables keep the bigint rendering, which gorm's
+	// integer policy treats as compatible.
+	case "dialog.top_n":
+		return "integer", "6"
+	case "dialog.rerank_candidates_count":
+		return "integer", "64"
+	// api_4_conversation.duration and the dialog float columns: existing
+	// installations may store float or double, NOT NULL, with or without a
+	// DB-level default, while the Go model declares float64 without a default.
+	// Preserve the stored width/default so no whole-table ALTER is issued;
+	// new tables keep the plain double rendering.
+	case "api_4_conversation.duration":
+		return "real", "0"
+	// api_4_conversation.errors: the stored column may be longtext while the
+	// Go model declares text. Both are accepted, so no narrowing ALTER is
+	// issued on existing databases; new tables keep the declared text.
+	case "api_4_conversation.errors":
+		return "text", ""
+	// connector: the Python release created the numeric fields as int NOT NULL without SQL
+	// defaults and status as nullable varchar(16) without a default. The Go
+	// model declares int64/bigint with defaults and NOT NULL status; preserve
+	// the stored shape to avoid a table copy or a nullability rebuild. New
+	// tables keep the declared rendering.
+	case "connector.refresh_freq", "connector.prune_freq":
+		return "integer", "0"
+	case "connector.timeout_secs":
+		return "integer", "3600"
+	case "connector.status":
+		return "short_status", "schedule"
+	// connector2kb.auto_parse follows the same create_tables path: the
+	// stored varchar(1) NOT NULL has no SQL default, while the Go model
+	// declares default '1'. Adopt the stored default state; new tables keep
+	// the declared default.
+	case "connector2kb.auto_parse":
+		return "char1", ""
+	case "dialog.similarity_threshold":
+		return "real", "0.2"
+	case "dialog.vector_similarity_weight":
+		return "real", "0.3"
+	// dialog.description: the Python release's TextField created it as text, the Go model
+	// declares longtext — a type change MySQL can only apply by copying the
+	// whole table. Keep the stored text for existing tables; new tables get
+	// longtext.
+	case "dialog.description":
+		return "text", ""
+	// dialog.llm_id / dialog.rerank_id: the stored default may or may not be
+	// present depending on which Python release created the column, and gorm
+	// reconciles defaults bidirectionally. Adopt the stored default state so
+	// either stored shape converges without DDL.
+	case "dialog.llm_id", "dialog.rerank_id":
+		return "model_ref", ""
+	// dialog.prompt_type and dialog.top_k follow the same the Python release's create_tables
+	// path: no SQL default, and top_k was stored as int. The Go model declares
+	// the prompt default and an int64-backed bigint, so preserve the stored
+	// shape while keeping the declared rendering for new columns.
+	case "dialog.prompt_type":
+		return "short_status", ""
+	case "dialog.top_k":
+		return "integer", ""
+	// document: the Python release's create_tables omitted DB defaults and stored thumbnail
+	// as text, token_num/chunk_num as int, progress/process_duration as float.
+	// The Go model declares defaults, longtext, bigint and double; preserving
+	// the stored shape avoids both metadata ALTERs and full-table copies.
+	// New tables keep the declared rendering. source_type reuses the
+	// varchar(128) model_ref kind.
+	case "document.content_hash":
+		return "category", ""
+	case "document.size":
+		return "integer", ""
+	case "document.source_type":
+		return "model_ref", ""
+	case "document.status":
+		return "char1", ""
+	case "document.thumbnail":
+		return "text", ""
+	case "document.token_num", "document.chunk_num":
+		return "integer", "0"
+	case "document.progress", "document.process_duration":
+		return "real", "0"
+	// file.size / source_type follow the same create_tables path: the
+	// stored columns are NOT NULL without a DB default, while the Go model
+	// declares default 0 / ''. Adopt the stored shape so a steady-state start
+	// issues no MODIFY; new tables keep the declared rendering.
+	case "file.size":
+		return "integer", ""
+	case "file.source_type":
+		return "model_ref", ""
+	// file_commit.comments: the Python release's TextField created it as text, the Go model
+	// declares longtext — a type change MySQL can only apply by copying the
+	// whole table. Keep the stored text for existing tables; new tables get
+	// longtext.
+	case "file_commit.comments":
+		return "text", ""
+	// file_commit.message: the stored varchar(512) NOT NULL carries no DB-level
+	// default while the Go model declares default:'' — gorm reconciles
+	// defaults bidirectionally. Adopt the stored default state; new tables
+	// keep the declared default.
+	case "file_commit.message":
+		return "extra", ""
+	// knowledgebase.parser_config: the Python release's custom JSONField
+	// subclasses LongTextField, so the stored column is longtext while the Go
+	// model declares type:json — a type change MySQL can only apply by
+	// copying the whole table. Keep the stored longtext for existing tables;
+	// new tables get json.
+	case "knowledgebase.parser_config":
+		return "json", ""
+	// knowledgebase.parser_id / permission and the memory varchar columns:
+	// the historical DDL emits no DEFAULT, so columns it created carry no
+	// DB-level default while the Go model declares defaults — gorm would
+	// MODIFY each on the first Go start. Where a stored default does exist
+	// (columns created by Python's migration scripts), adopting it avoids
+	// the same ALTER in reverse. The policies are direction-agnostic: adopt
+	// the stored default state whatever it is.
+	case "knowledgebase.parser_id":
+		return "category", "naive"
+	// knowledgebase doc_num / token_num / pagerank: the Python release created
+	// them as int NOT NULL without a DB-level default (the historical DDL
+	// emits no DEFAULT) while the Go model declares int64/bigint with
+	// default:0 — a type change MySQL can only apply by copying the whole
+	// table, plus a default reconciliation ALTER. Adopt the stored int for
+	// existing tables; new tables keep the bigint rendering, which gorm's
+	// integer policy treats as compatible.
+	case "knowledgebase.doc_num", "knowledgebase.token_num", "knowledgebase.pagerank":
+		return "integer", "0"
+	case "knowledgebase.language":
+		return "category", "English"
+	case "knowledgebase.status":
+		return "char1", ""
+	case "knowledgebase.permission", "memory.permissions", "user_canvas.permission":
+		return "short_status", "me"
+	case "memory.storage_type", "memory.forgetting_policy":
+		return "category", "table"
+	// memory.memory_type / memory_size: the Python release created them as int NOT NULL
+	// without SQL defaults while the Go model declares bigint (nullable for
+	// memory_type) with defaults — a type change MySQL can only apply by
+	// copying the whole table, plus a nullability rebuild. The integer policy
+	// adopts both the stored int and its nullability; new tables keep the
+	// declared bigint rendering.
+	case "memory.memory_type":
+		return "integer", "1"
+	case "memory.memory_size":
+		return "integer", "5242880"
+	// user_canvas.tags: the Python release added it through its migration
+	// helper, whose apply_default step writes DEFAULT ''; whether a DB-level
+	// default survived depends on the creating path. Adopt the stored default
+	// state; new tables keep the declared rendering.
+	case "user_canvas.tags":
+		return "extra", ""
+	// user_canvas.avatar, user_canvas.description and
+	// user_canvas_version.description: the Python release's TextField created them as text,
+	// while the Go models declare longtext — a type change MySQL can only
+	// apply by copying the whole table. Keep the stored text for existing
+	// tables; new tables get longtext.
+	case "user_canvas.avatar", "user_canvas.description", "user_canvas_version.description":
+		return "text", ""
+	// llm_factories.logo, mcp_server.description and the memory prompt
+	// columns: the Python release's TextField created them as text, the Go model declares
+	// longtext — a type change MySQL can only apply by copying the whole
+	// table. Keep the stored text for existing tables; new tables get
+	// longtext.
+	case "llm_factories.logo", "mcp_server.description",
+		"memory.avatar", "memory.description", "memory.system_prompt", "memory.user_prompt":
+		return "text", ""
+	// pipeline_operation_log.progress_msg, the search text columns and the
+	// sync_logs message columns: same the Python release's TextField → Go type:longtext
+	// signature. Keep the stored text for existing tables; new tables get
+	// longtext.
+	case "pipeline_operation_log.progress_msg",
+		"search.avatar", "search.description",
+		"sync_logs.error_msg", "sync_logs.full_exception_trace":
+		return "text", ""
+	// sync_logs.task_type: the historical DDL omitted the DB default while the Go model
+	// declares default 'sync' — gorm would MODIFY the column on first start.
+	// Adopt the stored default state; new tables keep the declared rendering.
+	case "sync_logs.task_type":
+		return "category", ""
+	// search.tenant_id: the legacy column is nullable while the Go model is
+	// NOT NULL. Pair the category policy with mysqlFollowStoredNullability so
+	// AutoMigrate keeps the stored nullability; fresh installs stay NOT NULL.
+	case "search.tenant_id":
+		return "category", ""
+	// sync_logs counters: the Python release created them as int NOT NULL without SQL
+	// defaults while the Go model declares nullable bigint with default:0 —
+	// a type change MySQL can only apply by copying the whole table, plus a
+	// nullability rebuild. The integer policy adopts the stored shape; new
+	// tables keep the bigint rendering.
+	case "sync_logs.new_docs_indexed", "sync_logs.total_docs_indexed",
+		"sync_logs.docs_removed_from_index", "sync_logs.error_count":
+		return "integer", "0"
+	// compilation_template.config: the Python release created it as longtext while the Go
+	// model declares text — a type change MySQL can only apply by copying the
+	// whole table. Keep the stored longtext for existing tables; new tables
+	// get text. is_builtin / status: the historical DDL omitted the DB defaults while the
+	// Go model declares them; adopt the stored default state.
+	case "compilation_template.config":
+		return "text", ""
+	case "compilation_template.is_builtin":
+		return "boolean", ""
+	case "compilation_template.status":
+		return "char1", ""
+	// compilation_template_group.status: same default reconciliation as
+	// compilation_template.status — the historical DDL emitted no DB default while the Go
+	// model declares default:'1'.
+	case "compilation_template_group.status":
+		return "char1", ""
+	// pipeline_operation_log.avatar: the Python release's TextField created it as text, the
+	// Go model declares longtext — a type change MySQL can only apply by
+	// copying the whole table. Keep the stored text for existing tables; new
+	// tables get longtext.
+	case "pipeline_operation_log.avatar":
+		return "text", ""
+	// migrateIngestionLogRunIdentity adds run_count as int NULL, while the Go
+	// model's *int maps to bigint on MySQL. Keep the stored int so the ADD
+	// COLUMN is not immediately followed by a whole-table-copy MODIFY; fresh
+	// installs still get the declared bigint rendering.
+	case "pipeline_operation_log.run_count":
+		return "integer", ""
+	// pipeline_operation_log progress / process_duration: the Python release
+	// created them as float NOT NULL without a DB-level default while the Go
+	// model declares float64/double with default:0 — a type change MySQL can
+	// only apply by copying the whole table, plus a default reconciliation
+	// ALTER. Adopt the stored float for existing tables; new tables keep the
+	// double rendering, which gorm's real policy treats as compatible.
+	case "pipeline_operation_log.progress", "pipeline_operation_log.process_duration":
+		return "real", "0"
+	// memory.temperature: the Python release created it as float NOT NULL without a DB
+	// default while the Go model declares double with default 0.5 — a type
+	// change MySQL can only apply by copying the whole table. Adopt the
+	// stored float; new tables keep the double rendering.
+	case "memory.temperature":
+		return "real", "0.5"
+	// pipeline_operation_log.task_type: the historical DDL emits no DEFAULT,
+	// so tables it created carry no DB-level default while the Go model
+	// declares default:'' — gorm would MODIFY the column on the first Go
+	// start. Adopt the stored default state; new tables keep the declared
+	// rendering.
+	case "pipeline_operation_log.task_type":
+		return "category", ""
+	// tenant.status: the historical DDL emits no DEFAULT, so the column
+	// created by create_tables carries no DB-level default while the Go model
+	// declares default:'1' — gorm would MODIFY the column on the first Go
+	// start. Adopt the stored default state; new tables keep the declared
+	// rendering.
+	case "tenant.status":
+		return "char1", ""
+	// user.color_schema / status and user_tenant.status: the historical DDL
+	// emits no DEFAULT, so the columns created by create_tables carry no
+	// DB-level default while the Go model declares defaults — gorm would
+	// MODIFY each on the first Go start. Adopt the stored default state; new
+	// tables keep the declared rendering. user_tenant.status keeps the
+	// declared varchar(16) rendering for new tables while the stored
+	// varchar(1) stays untouched (INPLACE widening is avoided entirely).
+	case "user.color_schema":
+		return "category", "Bright"
+	case "user.status":
+		return "char1", ""
+	case "user_tenant.status":
+		return "membership_status", ""
+	// user is_authenticated / is_active / is_anonymous: same default
+	// reconciliation for the single-char flag columns.
+	case "user.is_authenticated":
+		return "char1", "1"
+	case "user.is_active":
+		return "char1", "1"
+	case "user.is_anonymous":
+		return "char1", "0"
 	case "chat_channel.status":
 		return "integer", "1"
 	case "user.login_channel":
 		return "login", ""
 	case "canvas_template.avatar", "tenant_llm.api_key":
 		return "text", ""
-	case "user_canvas_version.release":
+	case "user_canvas_version.release", "user_canvas.release":
 		return "boolean", "0"
-	case "user_canvas.canvas_category":
+	case "canvas_template.canvas_category", "user_canvas.canvas_category":
 		return "category", "agent_canvas"
 	default:
 		return mysqlColumnPolicyEE(table, column)
@@ -316,7 +636,7 @@ func isVastbaseMetaDB(db *gorm.DB) bool {
 
 // newVastbaseDialector builds the metadata-database dialector. lib/pq is the
 // driver (DriverName "postgres"), matching the document engine's connection to
-// the same instance; WithoutReturning is the peewee returning_clause=False
+// the same instance; WithoutReturning is the returning_clause=False
 // escape hatch, off by default because plain RETURNING is how GORM reads back
 // auto-increment ids.
 //
@@ -450,13 +770,15 @@ func buildVastbaseMetaDSN(cfg config.VastbaseMetaConfig) string {
 // autoMigrateModels lists every entity AutoMigrate converges, as one source
 // for InitDB and the dialect shape tests.
 func autoMigrateModels() []interface{} {
+	// tenant_llm, llm and llm_factories are historical tables. They are not
+	// created or converged here; the HasTable-guarded manual migrations still
+	// read tenant_llm when an existing installation has data in it.
 	dataModels := []interface{}{
 		&entity.User{},
 		&entity.Tenant{},
 		&entity.UserTenant{},
 		&entity.File{},
 		&entity.File2Document{},
-		&entity.TenantLLM{},
 		&entity.Chat{},
 		&entity.ChatChannel{},
 		&entity.ChatSession{},
@@ -472,8 +794,6 @@ func autoMigrateModels() []interface{} {
 		&entity.AgentWebhookCredential{},
 		&entity.CanvasTemplate{},
 		&entity.UserCanvasVersion{},
-		&entity.LLMFactories{},
-		&entity.LLM{},
 		&entity.TenantLangfuse{},
 		&entity.SystemSettings{},
 		&entity.Connector{},
@@ -497,6 +817,11 @@ func autoMigrateModels() []interface{} {
 		&entity.KnowledgeCompileBacklog{},
 		&entity.KnowledgeCompileInflight{},
 		&entity.WikiDocumentDirty{},
+		// The write intents (metadata, projection, blob) are enterprise tables:
+		// they exist to repair a change that straddles the metadata database and
+		// something without a transaction, which only that edition records. The
+		// community build compiles the same paths but opens no intent, so it
+		// carries neither the tables nor their sweeps.
 		// Knowledge-compile compilation templates and their groups. The Go
 		// KnowledgeCompilerComponent resolves a compilation_template (or group)
 		// from these tables at runtime, so the Go side must guarantee they exist.
@@ -510,11 +835,14 @@ func autoMigrateModels() []interface{} {
 	dataModels = append(dataModels, chunkVersionDataModelsEE()...)
 	dataModels = append(dataModels, fileCommitDataModelsEE()...)
 	dataModels = append(dataModels, datasetVersionDataModelsEE()...)
+	// The enterprise write-intent tables (metadata, projection, blob). The
+	// community build returns none here, and its paths open no intent.
+	dataModels = append(dataModels, intentDataModelsEE()...)
 	return dataModels
 }
 
-// InitDB initialize database connection
-func InitDB(ctx context.Context, migrateDB bool) error {
+// InitDB opens the metadata database.
+func InitDB() error {
 	globalConfig := server.GetConfig()
 
 	// The metadata database dialect: mysql/oceanbase share the MySQL wire
@@ -588,74 +916,80 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 	sqlDB.SetMaxOpenConns(maxConnections)
 	sqlDB.SetConnMaxLifetime(time.Duration(staleTimeout) * time.Second)
 
+	return nil
+}
+
+// MigrateLegacy applies the historical metadata schema and data upgrades.
+func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
+	var err error
 	// Auto migrate all dataModels
 	dataModels := autoMigrateModels()
 
-	if globalConfig.DatabaseType() == "sqlite" {
+	if db.Dialector.Name() == "sqlite" {
 		// A desktop store is created by this binary and only ever upgraded by
 		// it, so it needs "create what is missing", not the convergence the
 		// other branches perform. AutoMigrate cannot do that on SQLite: it has
 		// no ALTER COLUMN, so GORM converges an existing table by rebuilding it,
 		// and the rebuild fails as soon as the model and the file disagree.
 		common.Info("Migrating the desktop SQLite store...")
-		if err = migrateSQLiteStore(ctx, DB, dataModels); err != nil {
+		if err = migrateSQLiteStore(ctx, db, dataModels); err != nil {
 			return err
 		}
-		if err = migrateAgentSessionVersions(ctx, DB); err != nil {
+		if err = migrateAgentSessionVersions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate agent session versions: %w", err)
 		}
-	} else if migrateDB {
+	} else {
 		// Mirror the Python flow, where tools/scripts/run_migrations.sh runs before
 		// the ORM creates and converges the schema: the manual migrations have to see
 		// the legacy tables as they are. Running them after AutoMigrate would let
 		// AutoMigrate rewrite tenant_model.model_type from text to int before the
 		// model_type_merge step can read what the Python migration wrote.
-		if err = RunMigrations(ctx, DB); err != nil {
+		if err = RunMigrations(ctx, db); err != nil {
 			return fmt.Errorf("failed to run manual migrations: %w", err)
 		}
-		if err = migrateIngestionLogRunIdentity(ctx, DB); err != nil {
+		if err = migrateIngestionLogRunIdentity(ctx, db); err != nil {
 			return err
 		}
-		if err = migrateUserTenantDuplicates(ctx, DB); err != nil {
+		if err = migrateUserTenantDuplicates(ctx, db); err != nil {
 			return fmt.Errorf("failed to deduplicate user_tenant memberships: %w", err)
 		}
 
 		common.Info("Migrating database schema...")
 		for _, m := range dataModels {
-			if err = autoMigrateSafely(ctx, DB, m); err != nil {
+			if err = autoMigrateSafely(ctx, db, m); err != nil {
 				return fmt.Errorf("failed to migrate model %T: %w", m, err)
 			}
 		}
 
-		if err = migrateBillingSchemaEE(ctx, DB); err != nil {
+		if err = migrateBillingSchemaEE(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate billing schema: %w", err)
 		}
 
 		// Split the conversation message and reference payloads out of their
 		// parent tables. It has to run after AutoMigrate, which unlike
 		// RunMigrations creates the child tables this backfill writes to.
-		if err = migrateConversationHistory(ctx, DB); err != nil {
+		if err = migrateConversationHistory(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate conversation history: %w", err)
 		}
 		// Run ingestion conversion after the conversation split. It invokes the
 		// dataset cleanup last because both use the same version marker.
-		if err = migrateIngestionParserConfigs(ctx, DB); err != nil {
+		if err = migrateIngestionParserConfigs(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate ingestion parser configs: %w", err)
 		}
 
-		if err = migrateTenantModelMaxTokens(ctx, DB); err != nil {
+		if err = migrateTenantModelMaxTokens(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill tenant model max_tokens: %w", err)
 		}
-		if err = migratePermissions(ctx, DB); err != nil {
+		if err = migratePermissions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate permissions: %w", err)
 		}
-		if err = migrateTenantDefaultModels(ctx, DB); err != nil {
+		if err = migrateTenantDefaultModels(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate tenant default models: %w", err)
 		}
-		if err = migrateTenantModelProviderUserUniqueIndex(ctx, DB); err != nil {
+		if err = migrateTenantModelProviderUserUniqueIndex(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate tenant model provider unique index: %w", err)
 		}
-		if err = migrateKnowledgeCompileQueues(ctx, DB); err != nil {
+		if err = migrateKnowledgeCompileQueues(ctx, db); err != nil {
 			return fmt.Errorf("failed to split knowledge compilation queues: %w", err)
 		}
 
@@ -663,95 +997,53 @@ func InitDB(ctx context.Context, migrateDB bool) error {
 		// version. Runs after the lower-target migrations so the marker advances to
 		// v1.0.0-rc3.dev6 after every lower-target migration (notably the
 		// v1.0.0-rc3.dev5 tenant default-model column drop) has already run.
-		if err = MigrateDSLVersionColumns(ctx, DB); err != nil {
+		if err = MigrateDSLVersionColumns(ctx, db); err != nil {
 			return fmt.Errorf("failed to add DSL version columns: %w", err)
 		}
-		if err = BackfillDSLVersionBindings(ctx, DB); err != nil {
+		if err = BackfillDSLVersionBindings(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill DSL version bindings: %w", err)
 		}
-		if err = migrateConversationReferences(ctx, DB); err != nil {
+		if err = migrateConversationReferences(ctx, db); err != nil {
 			return fmt.Errorf("failed to move references into messages: %w", err)
 		}
-		if err = migrateResourceUserIDs(ctx, DB); err != nil {
+		if err = migrateResourceUserIDs(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill resource user IDs: %w", err)
 		}
 		// Normalize the Python / early-Go ingestion shapes that the earlier
 		// parser-config step deliberately left in component nodes and custom canvas DSLs.
-		if err = migrateIngestionLegacyConfigs(ctx, DB); err != nil {
+		if err = migrateIngestionLegacyConfigs(ctx, db); err != nil {
 			return fmt.Errorf("failed to normalize legacy ingestion configs: %w", err)
 		}
-		if err = migrateAgentSessionVersions(ctx, DB); err != nil {
+		if err = migrateAgentSessionVersions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate agent session versions: %w", err)
 		}
 		common.Info("Database schema migrated successfully")
-	} else {
-		for _, column := range []string{"backlog_doc_ids", "inflight_doc_ids"} {
-			if DB.WithContext(ctx).Migrator().HasColumn(&entity.KnowledgeCompileDataset{}, column) {
-				return fmt.Errorf("knowledge compilation queues need migration: stop queue producers and ingestors, then run ragflow_server --migrate")
-			}
-		}
-		if err = migrateIngestionLogRunIdentity(ctx, DB); err != nil {
-			return err
-		}
-		// The version columns are written by every versioned change - a chunk
-		// edit, an upload, a dataset configuration change, a content restore - and
-		// only the full --migrate path creates them. Fail here, while the operator
-		// is watching the start, instead of at the first write with an
-		// unknown-column error.
-		if err = requireDatasetVersionColumnEE(ctx, DB); err != nil {
-			return err
-		}
-		version, err := GetDatabaseMigrationVersion(ctx, DB)
-		if err != nil {
-			return fmt.Errorf("read agent session migration version: %w", err)
-		}
-		if !shouldSkipMigration(version, agentSessionVersionTargetVersion) {
-			return fmt.Errorf("agent sessions need migration: run ragflow_server --migrate")
-		}
-		// Ensure the Go-exclusive runtime tables exist. The manual migrations are
-		// performed by the standalone --migrate action, so a server-mode process
-		// only converges the tables it needs itself.
-		if err = autoMigrateRuntimeModels(ctx, DB); err != nil {
-			return fmt.Errorf("failed to auto-migrate runtime models: %w", err)
-		}
 	}
-	if err = ensureLastLoginTenantColumn(ctx, DB); err != nil {
+	if err = ensureLastLoginTenantColumn(ctx, db); err != nil {
 		return fmt.Errorf("failed to ensure user.last_login_tenant: %w", err)
 	}
-	if err = SeedSystemSettings(ctx, DB); err != nil {
+	if err = SeedSystemSettings(ctx, db); err != nil {
 		return fmt.Errorf("failed to seed system settings: %w", err)
 	}
 	// Conversation lists filter by dialog and usually order by update time.
 	for _, table := range []string{"conversation", "api_4_conversation"} {
 		indexName := "idx_" + table + "_dialog_updated"
-		if !DB.WithContext(ctx).Migrator().HasIndex(table, indexName) {
-			if err = DB.WithContext(ctx).Exec("CREATE INDEX " + indexName + " ON " + table + " (dialog_id, update_time, id)").Error; err != nil {
-				common.Warn("Failed to create conversation list index", zap.String("table", table), zap.Error(err))
+		if !db.WithContext(ctx).Migrator().HasIndex(table, indexName) {
+			if err = db.WithContext(ctx).Exec("CREATE INDEX " + indexName + " ON " + table + " (dialog_id, update_time, id)").Error; err != nil {
+				return fmt.Errorf("create conversation list index for %s: %w", table, err)
 			}
 		}
 	}
-	// ingestion_task.pipeline_log_id cannot be added by AutoMigrate (see the
-	// helper for why), and every ingestion_task query selects all columns, so a
-	// missing column fails the whole API with Error 1054. Ensure it on both
-	// startup paths rather than trusting AutoMigrate.
-	if err = migrateIngestionTaskPipelineLogID(ctx, DB); err != nil {
+	// Older databases may still need this column after legacy schema convergence.
+	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
 	}
 	// Seed built-in agent templates so the Go backend can serve the
 	// "create agent from template" catalogue without relying on Python-side
 	// initialization.
-	if err = SeedCanvasTemplates(ctx, DB); err != nil {
-		common.Warn("Failed to seed canvas templates", zap.Error(err))
+	if err = SeedCanvasTemplates(ctx, db); err != nil {
+		return fmt.Errorf("seed canvas templates: %w", err)
 	}
-	common.Info("Database connected and migrated successfully")
-
-	err = models.InitProviderManager(filepath.Join(utility.ConfDir(), "models"))
-	if err != nil {
-		common.Fatal("Failed to load model providers", zap.Error(err))
-	}
-
-	common.Info("Model providers loaded successfully")
-
 	return nil
 }
 
@@ -871,40 +1163,4 @@ func isPostgresDuplicateObjectErr(err error) bool {
 		return true
 	}
 	return false
-}
-
-// autoMigrateRuntimeModels ensures the Go-exclusive runtime tables exist. The
-// manual migrations run as the standalone --migrate action, so a server-mode
-// process never runs them itself.
-func autoMigrateRuntimeModels(ctx context.Context, db *gorm.DB) error {
-	goRuntimeModels := []interface{}{
-		&entity.IngestionTask{},
-		&entity.IngestionTaskLog{},
-		&entity.MemoryTask{},
-		&entity.KnowledgeCompileBacklog{},
-		&entity.KnowledgeCompileInflight{},
-		&entity.ConversationMessage{},
-		&entity.API4ConversationMessage{},
-		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
-		&entity.CodexThreadMap{},
-	}
-	// Edition-specific runtime tables: the chunk edit history and the dataset
-	// history are written on every chunk and dataset mutation, but the
-	// data-model migrations only run as the standalone --migrate action.
-	// Without them a server started against a database that never ran the new
-	// --migrate would lose that history silently (the writes are best-effort
-	// and only log).
-	goRuntimeModels = append(goRuntimeModels, chunkVersionRuntimeModelsEE()...)
-	goRuntimeModels = append(goRuntimeModels, datasetVersionRuntimeModelsEE()...)
-	goRuntimeModels = append(goRuntimeModels, permissionRuntimeModelsEE()...)
-	for _, m := range goRuntimeModels {
-		if err := autoMigrateSafely(ctx, db, m); err != nil {
-			tableName := fmt.Sprintf("%T", m)
-			if named, ok := m.(interface{ TableName() string }); ok {
-				tableName = named.TableName()
-			}
-			return fmt.Errorf("failed to auto-migrate runtime table %s: %w", tableName, err)
-		}
-	}
-	return nil
 }

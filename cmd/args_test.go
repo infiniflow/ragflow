@@ -190,3 +190,10 @@ func TestConflictingServerModeArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestNotCheckDatabaseFlag(t *testing.T) {
+	args, err := parseArgsFrom([]string{"server", "--not-check-database"})
+	if err != nil || !args.AllowNewerDatabase || *args.HelpFlag || args.Mode != nil {
+		t.Fatalf("--not-check-database startup arguments = %+v, err = %v", args, err)
+	}
+}

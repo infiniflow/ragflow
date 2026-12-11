@@ -25,27 +25,6 @@ import (
 	"ragflow/internal/parser/parser"
 )
 
-// PayloadFormat is the discriminator shared by parser/chunker/tokenizer
-// wire payloads.
-type PayloadFormat string
-
-const (
-	PayloadFormatJSON     PayloadFormat = "json"
-	PayloadFormatMarkdown PayloadFormat = "markdown"
-	PayloadFormatText     PayloadFormat = "text"
-	PayloadFormatHTML     PayloadFormat = "html"
-	PayloadFormatChunks   PayloadFormat = "chunks"
-)
-
-func (f PayloadFormat) isKnown() bool {
-	switch f {
-	case "", PayloadFormatJSON, PayloadFormatMarkdown, PayloadFormatText, PayloadFormatHTML, PayloadFormatChunks:
-		return true
-	default:
-		return false
-	}
-}
-
 // ChunkerFileMeta is the common file descriptor shape carried through
 // parser/chunker/tokenizer boundaries. Known fields are modeled
 // explicitly; any parser-specific enrichments stay in Extra.
@@ -118,8 +97,8 @@ type ChunkDoc struct {
 	Image         string          `json:"image,omitempty"`
 	ContextAbove  string          `json:"context_above,omitempty"`
 	ContextBelow  string          `json:"context_below,omitempty"`
-	Questions     string          `json:"questions,omitempty"`
-	Keywords      string          `json:"keywords,omitempty"`
+	Questions     []string        `json:"questions,omitempty"`
+	Keywords      []string        `json:"keywords,omitempty"`
 	Summary       string          `json:"summary,omitempty"`
 	ChunkOrderInt *int            `json:"chunk_order_int,omitempty"`
 	TitleTks      string          `json:"title_tks,omitempty"`

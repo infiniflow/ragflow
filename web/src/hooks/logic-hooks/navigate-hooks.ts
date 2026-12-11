@@ -39,20 +39,26 @@ type AgentExploreNavigationOptions = {
   isNew?: boolean;
 };
 
-export const useDetailSidebarNavigation = () => {
+export const getAgentsListPath = (
+  canvasCategory?: AgentCategory | AgentListItemType,
+) =>
+  canvasCategory
+    ? `${Routes.Agents}?${AgentQuery.CanvasCategory}=${canvasCategory}`
+    : Routes.Agents;
+
+export const useDetailSidebarNavigation = (listPath: string) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const returnTo = (location.state as DetailLocationState | null)?.listReturnTo;
+  const listReturnTo = (location.state as DetailLocationState | null)
+    ?.listReturnTo;
 
   const handleBack = useCallback(() => {
-    if (returnTo) {
-      navigate(returnTo);
-    }
-  }, [navigate, returnTo]);
+    navigate(listReturnTo || listPath);
+  }, [listPath, listReturnTo, navigate]);
 
   return {
     locationState: location.state,
-    onBack: returnTo ? handleBack : undefined,
+    onBack: handleBack,
   };
 };
 
@@ -144,9 +150,11 @@ export const useNavigatePage = () => {
 
   const navigateToDataFile = useCallback(
     (id: string) => () => {
-      navigate(`${Routes.DatasetBase}${Routes.Files}/${id}`);
+      navigate(`${Routes.DatasetBase}${Routes.Files}/${id}`, {
+        state: listReturnTo ? { listReturnTo } : undefined,
+      });
     },
-    [navigate],
+    [listReturnTo, navigate],
   );
 
   const navigateToDatasetSetting = useCallback(
@@ -222,11 +230,7 @@ export const useNavigatePage = () => {
   // matching tab instead of the default workflow tab.
   const navigateToAgents = useCallback(
     (canvasCategory?: AgentCategory | AgentListItemType) => {
-      navigate(
-        canvasCategory
-          ? `${Routes.Agents}?${AgentQuery.CanvasCategory}=${canvasCategory}`
-          : Routes.Agents,
-      );
+      navigate(getAgentsListPath(canvasCategory));
     },
     [navigate],
   );
@@ -354,12 +358,11 @@ export const useNavigatePage = () => {
 
   const navigateToChunkParsedResult = useCallback(
     (id: string, knowledgeId?: string) => () => {
-      navigate(
-        `${Routes.ParsedResult}/chunks?id=${knowledgeId}&doc_id=${id}`,
-        // `${Routes.DataflowResult}?id=${knowledgeId}&doc_id=${id}&type=chunk`,
-      );
+      navigate(`${Routes.ParsedResult}/chunks?id=${knowledgeId}&doc_id=${id}`, {
+        state: createDetailState(Routes.Datasets, Routes.DatasetBase),
+      });
     },
-    [navigate],
+    [createDetailState, navigate],
   );
 
   const getQueryString = useCallback(

@@ -827,9 +827,8 @@ func (c *TitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs 
 	name := globals.GlobalOrInput(ctx, inputs, "name", "")
 	if name == "" {
 		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        "TitleChunker: missing required upstream field \"name\"",
+			"chunks": []map[string]any{},
+			"_ERROR": "TitleChunker: missing required upstream field \"name\"",
 		}, nil
 	}
 	switch c.param.Method {
@@ -839,9 +838,8 @@ func (c *TitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs 
 		return invokeGroup(ctx, db, withName(inputs, name), &c.param)
 	default:
 		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        fmt.Sprintf("TitleChunker: unsupported method %q", c.param.Method),
+			"chunks": []map[string]any{},
+			"_ERROR": fmt.Sprintf("TitleChunker: unsupported method %q", c.param.Method),
 		}, nil
 	}
 }

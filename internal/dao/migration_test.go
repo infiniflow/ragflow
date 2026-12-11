@@ -82,6 +82,44 @@ func setupOrphanColumnTestDB(t *testing.T) *gorm.DB {
 // TestTenantModelIDColumnSpecsMirrorsBackfillFields guards the shared inventory:
 // the type repair and the backfill must cover exactly the same columns, and the
 // order must be stable so consecutive startups log identically.
+// TestApplyColumnSpecsBatchesAdjacentTableColumns pins the one-ALTER-per-table
+// behavior. Each MODIFY on MySQL rebuilds the table, so two tenant columns that
+// both need widening must share a single ALTER instead of triggering two table
+// copies.
+func TestApplyColumnSpecsBatchesAdjacentTableColumns(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	specs := []columnSpec{
+		{table: "tenant", column: "tenant_llm_id", columnType: "varchar(35)", definition: "varchar(35)", nullable: true},
+		{table: "tenant", column: "tenant_embd_id", columnType: "varchar(35)", definition: "varchar(35)", nullable: true},
+	}
+
+	expectSchemaLookups(mock, "tenant", "tenant_llm_id", "int", "NO")
+	mock.ExpectQuery(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable`).
+		WithArgs("tenant", "tenant_embd_id").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "is_nullable"}).AddRow("int", "NO"))
+	mock.ExpectExec(`ALTER TABLE tenant MODIFY COLUMN tenant_llm_id varchar\(35\), MODIFY COLUMN tenant_embd_id varchar\(35\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	if err := applyColumnSpecs(context.Background(), db, specs); err != nil {
+		t.Fatalf("applyColumnSpecs on narrow columns: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+
+	// Converged shape: no ALTER at all.
+	expectSchemaLookups(mock, "tenant", "tenant_llm_id", "varchar(35)", "YES")
+	mock.ExpectQuery(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable`).
+		WithArgs("tenant", "tenant_embd_id").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "is_nullable"}).AddRow("varchar(35)", "YES"))
+	if err := applyColumnSpecs(context.Background(), db, specs); err != nil {
+		t.Fatalf("applyColumnSpecs on converged columns: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("the converged columns must trigger no further DDL: %v", err)
+	}
+}
+
 func TestTenantModelIDColumnSpecsMirrorsBackfillFields(t *testing.T) {
 	want := 0
 	for _, fields := range tenantModelIDFields {
@@ -276,5 +314,28 @@ func TestDiscardOrphanedColumnValuesIsNoopWithoutKeepLength(t *testing.T) {
 	}
 	if survivor != "3" {
 		t.Errorf("tenant_llm_id = %q, want untouched 3", survivor)
+	}
+}
+
+func TestRenameLegacyProcessDurationPreservesValue(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.Exec("CREATE TABLE task (id TEXT PRIMARY KEY, process_duation REAL)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO task VALUES (?, ?)", "task-1", 1.5).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	for range 2 {
+		if err := renameColumnIfExists(ctx, db, &entity.Task{}, "process_duation", "process_duration"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var duration float64
+	if err := db.Raw("SELECT process_duration FROM task WHERE id = ?", "task-1").Row().Scan(&duration); err != nil {
+		t.Fatal(err)
+	}
+	if duration != 1.5 {
+		t.Fatalf("migrated duration = %v, want 1.5", duration)
 	}
 }

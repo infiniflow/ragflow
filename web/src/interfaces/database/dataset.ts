@@ -69,6 +69,10 @@ export type IDatasetFilter = {
     label: string;
     count: number;
   }>;
+  permission?: Array<{
+    id: string;
+    count: number;
+  }>;
 };
 
 interface Parserconfig {
@@ -98,7 +102,7 @@ interface Parentchild {
 
 export interface IDatasetListResult {
   kbs: IDataset[];
-  total_datasets: number;
+  total: number;
 }
 
 // Types migrated from knowledge.ts

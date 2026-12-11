@@ -231,10 +231,8 @@ var DefaultEmbedderResolver EmbedderResolver
 //	kb_id      (string, optional) — dataset whose embd_id selects the embedding
 //	                             model. The model always comes from the dataset;
 //	                             the DSL never configures it.
-//	output_format (string) — one of json/markdown/text/html/chunks
-//	chunks        (list[map]) — chunk list when output_format == "chunks"
-//	json          (list[map]) — structured parser payload when output_format == "json" or unset
-//	markdown/text/html        — scalar payload matching output_format
+//	chunks        (list[map]) — upstream chunker-produced chunk list
+//	json          (list[map]) — structured parser payload; used when chunks is absent
 //
 // Outputs:
 //
@@ -246,9 +244,8 @@ var DefaultEmbedderResolver EmbedderResolver
 //
 //	`embedding_token_consumption` output)
 //
-// output_format — always "chunks" (matches set_output)
-//
-//	_created_time / _elapsed_time — TrackElapsed bookkeeping
+
+// _created_time / _elapsed_time — TrackElapsed bookkeeping
 type TokenizerComponent struct {
 	param    schema.TokenizerParam
 	resolver EmbedderResolver
@@ -338,15 +335,11 @@ func newTokenizerComponent(params map[string]any, resolver EmbedderResolver) (ru
 // Inputs returns the parameter metadata.
 func (c *TokenizerComponent) Inputs() map[string]string {
 	return map[string]string{
-		"tenant_id":     "Tenant identifier used to resolve the embedding model (mirrors python self._canvas._tenant_id).",
-		"kb_id":         "Knowledgebase identifier used to resolve the bound embedding model (kb.embd_id). The embedding model is taken exclusively from the dataset; the DSL must not configure it.",
-		"output_format": "Upstream payload discriminator: json / markdown / text / html / chunks.",
-		"chunks":        "List of chunk maps when output_format == \"chunks\".",
-		"json":          "Structured parser payload when output_format == \"json\" or unset.",
-		"text":          "Plain-text payload when output_format == \"text\".",
-		"markdown":      "Markdown payload when output_format == \"markdown\".",
-		"html":          "HTML payload when output_format == \"html\".",
-		"name":          "Upstream document name (used for title_tks and the title-blended embedding).",
+		"tenant_id": "Tenant identifier used to resolve the embedding model (mirrors python self._canvas._tenant_id).",
+		"kb_id":     "Knowledgebase identifier used to resolve the bound embedding model (kb.embd_id). The embedding model is taken exclusively from the dataset; the DSL must not configure it.",
+		"chunks":    "Upstream chunker-produced chunk list.",
+		"json":      "Structured parser payload; used when chunks is absent.",
+		"name":      "Upstream document name (used for title_tks and the title-blended embedding).",
 	}
 }
 
@@ -356,7 +349,6 @@ func (c *TokenizerComponent) Outputs() map[string]string {
 	return map[string]string{
 		"chunks":                      "Tokenized chunk list (each entry gains content_ltks / content_sm_ltks / title_tks and, when embedding is requested, q_<n>_vec).",
 		"embedding_token_consumption": "Non-negative token count consumed by the embedding call. Omitted when no embedding ran.",
-		"output_format":               "Always \"chunks\" (matches python set_output).",
 		"_created_time":               "RFC3339Nano creation timestamp (TrackElapsed).",
 		"_elapsed_time":               "Wall-clock seconds (TrackElapsed).",
 	}
@@ -416,7 +408,14 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	// just chunks+full_text. Because it enumerates the slice after filtering,
 	// the values are contiguous and 0-based within Go.
 	for i := range chunks {
-		chunks[i].ChunkOrderInt = intPtr(i)
+		ck := &chunks[i]
+		ck.ChunkOrderInt = intPtr(i)
+		// The Tokenizer owns the *_tks fields: drop inherited ones so they
+		// never outlive the terms they were built from.
+		delete(ck.Extra, "question_tks")
+		delete(ck.Extra, "important_tks")
+		ck.Questions = cleanTerms(ck.Questions, strings.TrimSpace)
+		ck.Keywords = cleanTerms(ck.Keywords, sanitizeKeywordTerm)
 	}
 
 	language := globals.GlobalOrInput(ctx, inputs, "lang", "English")
@@ -427,23 +426,26 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		}
 	}
 
-	out := map[string]any{
-		"output_format": "chunks",
-		"chunks":        schema.ChunkDocsToMaps(chunks),
-	}
+	out := map[string]any{}
 	copyPipelineControlValues(out, inputs)
 
 	if shouldHaveEmbedding(c.param.SearchMethod, kbID) {
-		chunks, tokenCount, err := c.embedChunks(ctx, tenantID, kbID, name, chunks, chunkcache.Client())
+		embedded, tokenCount, err := c.embedChunks(ctx, tenantID, kbID, name, chunks, chunkcache.Client())
 		if err != nil {
 			return nil, err
 		}
+		chunks = embedded
 		out["embedding_token_consumption"] = tokenCount
-		out["chunks"] = schema.ChunkDocsToMaps(chunks)
 	}
 	if err := validateTokenizerOutputs(chunks, c.param.SearchMethod, c.param.Fields, kbID); err != nil {
 		return nil, err
 	}
+	for i := range chunks {
+		if err := exportTerms(&chunks[i]); err != nil {
+			return nil, fmt.Errorf("tokenizer: chunk[%d] terms: %w", i, err)
+		}
+	}
+	out["chunks"] = schema.ChunkDocsToMaps(chunks)
 
 	common.Debug("tokenizer stage",
 		zap.String("component", "Tokenizer"),
@@ -766,19 +768,7 @@ func stripRuntimeTimestamps(inputs map[string]any) map[string]any {
 }
 
 func chunksFromTokenizerUpstream(in schema.TokenizerFromUpstream) []schema.ChunkDoc {
-	var raw []schema.ChunkDoc
-	switch in.OutputFormat {
-	case schema.PayloadFormatChunks:
-		raw = cloneChunkDocs(in.Chunks)
-	case schema.PayloadFormatMarkdown:
-		raw = textPayloadToChunks(in.MarkdownResult)
-	case schema.PayloadFormatText:
-		raw = textPayloadToChunks(in.TextResult)
-	case schema.PayloadFormatHTML:
-		raw = textPayloadToChunks(in.HTMLResult)
-	default:
-		raw = cloneChunkDocs(in.JSONResult)
-	}
+	raw := cloneChunkDocs(schema.PickChunks(in.Chunks, in.JSONResult))
 	// Keep only chunks that have retrievable content: a chunk is dropped only
 	// when canonical text and both media-context fields are empty.
 	// Context-bearing media chunks may intentionally have no display text, but
@@ -793,13 +783,6 @@ func chunksFromTokenizerUpstream(in schema.TokenizerFromUpstream) []schema.Chunk
 		filtered = append(filtered, ck)
 	}
 	return filtered
-}
-
-func textPayloadToChunks(payload *string) []schema.ChunkDoc {
-	if payload == nil || strings.TrimSpace(*payload) == "" {
-		return []schema.ChunkDoc{}
-	}
-	return []schema.ChunkDoc{{Text: *payload}}
 }
 
 func cloneChunkDocs(in []schema.ChunkDoc) []schema.ChunkDoc {
@@ -987,6 +970,39 @@ func declaredTitleTokens(chunks []schema.ChunkDoc) []string {
 	return out
 }
 
+// cleanTerms applies clean to every term and drops the ones that end up empty.
+func cleanTerms(terms []string, clean func(string) string) []string {
+	var out []string
+	for _, term := range terms {
+		if term = clean(term); term != "" {
+			out = append(out, term)
+		}
+	}
+	return out
+}
+
+// exportTerms is the single exit of the extracted terms: it writes them under
+// their index field names, replacing whatever the chunk carried, and clears the
+// pipeline-internal fields so only the index form leaves the Tokenizer.
+func exportTerms(ck *schema.ChunkDoc) error {
+	for _, f := range []struct {
+		terms *[]string
+		key   string
+	}{
+		{&ck.Questions, "question_kwd"},
+		{&ck.Keywords, "important_kwd"},
+	} {
+		delete(ck.Extra, f.key)
+		if len(*f.terms) > 0 {
+			if err := ck.SetExtraValue(f.key, *f.terms); err != nil {
+				return fmt.Errorf("%s marshal: %w", f.key, err)
+			}
+		}
+		*f.terms = nil
+	}
+	return nil
+}
+
 // tokenizeChunks annotates each chunk with title_tks, content_ltks,
 // and (when applicable) question_tks / important_tks / summary fields,
 // matching the upstream tokenize_chunks() step.
@@ -1009,12 +1025,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 		ck.TitleTks = titleTk
 		ck.TitleSmTks = titleSmTk
 
-		// Question / keyword / summary fields are optional. The
-		// path branches on each independently.
-		if q := ck.Questions; q != "" {
-			if err = ck.SetExtraValue("question_kwd", strings.Split(q, "\n")); err != nil {
-				return fmt.Errorf("tokenizer: question keywords marshal: %w", err)
-			}
+		if q := strings.Join(ck.Questions, "\n"); q != "" {
 			qt, err := tok.Tokenize(q)
 			if err != nil {
 				return fmt.Errorf("tokenizer: question tokenize: %w", err)
@@ -1023,24 +1034,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 				return fmt.Errorf("tokenizer: question tokens marshal: %w", err)
 			}
 		}
-		if kw := ck.Keywords; kw != "" {
-			// Split keywords on the ENGLISH COMMA ONLY. The keyword_prompt
-			// contract specifies "delimited by ENGLISH COMMA", so CJK commas,
-			// semicolons and newlines stay part of the keyword rather than
-			// acting as separators. strings.Split also preserves empty
-			// elements, matching "a,,b".split(",") == ["a","","b"]
-			// Each piece is then bounded to the ES keyword field byte limit and
-			// truncated at a UTF-8 character boundary.
-			rawParts := strings.Split(kw, ",")
-			kwdParts := make([]string, len(rawParts))
-			for i, part := range rawParts {
-				// Empty parts are intentionally preserved to match the contract
-				// tested by TestTokenizerComponent_ImportantKwd_PreservesEmptyElements.
-				kwdParts[i] = sanitizeKeywordTerm(part)
-			}
-			if err = ck.SetExtraValue("important_kwd", kwdParts); err != nil {
-				return fmt.Errorf("tokenizer: keyword list marshal: %w", err)
-			}
+		if kw := strings.Join(ck.Keywords, ","); kw != "" {
 			it, err := tok.Tokenize(kw)
 			if err != nil {
 				return fmt.Errorf("tokenizer: keyword tokenize: %w", err)
@@ -1101,9 +1095,9 @@ func concatFields(ck schema.ChunkDoc, fields []string) string {
 		case "text":
 			b.WriteString(schema.ContextualText(ck))
 		case "questions":
-			b.WriteString(ck.Questions)
+			b.WriteString(strings.Join(ck.Questions, "\n"))
 		case "keywords":
-			b.WriteString(ck.Keywords)
+			b.WriteString(strings.Join(ck.Keywords, ","))
 		case "summary":
 			b.WriteString(ck.Summary)
 		default:

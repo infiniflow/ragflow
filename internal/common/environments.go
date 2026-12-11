@@ -139,7 +139,6 @@ func IsLLMDebugEnabled() bool {
 // environment variables
 const (
 	EnvTensorrtDLAServer                 = "TENSORRT_DLA_SVR"
-	EnvRAGFlowDevMode                    = "RAGFLOW_DEV_MODE"
 	EnvRAGFlowTTSCacheTTLSeconds         = "RAGFLOW_TTS_CACHE_TTL_SECONDS"
 	EnvRerankTokenLimitMode              = "RERANK_TOKEN_LIMIT_MODE"
 	EnvComponentExecTimeout              = "COMPONENT_EXEC_TIMEOUT"
@@ -341,7 +340,6 @@ const (
 	EnvBoxWebOAuthRedirectURI            = "BOX_WEB_OAUTH_REDIRECT_URI"
 	EnvGmailWebOAuthRedirectURI          = "GMAIL_WEB_OAUTH_REDIRECT_URI"
 	EnvGoogleDriveWebOAuthRedirectURI    = "GOOGLE_DRIVE_WEB_OAUTH_REDIRECT_URI"
-	EnvSpacyModelDir                     = "SPACY_MODEL_DIR"
 
 	// EnvExtractorConcurrency bounds concurrent chunk extraction jobs across
 	// all Extractor invocations in one process.
@@ -394,6 +392,9 @@ const (
 	// is needed. Port 0 disables the endpoint.
 	EnvIngestorHost = "RAGFLOW_INGESTOR_HOST"
 	EnvIngestorPort = "RAGFLOW_INGESTOR_PORT"
+
+	EnvFileSyncerHost = "RAGFLOW_SYNCER_HOST"
+	EnvFileSyncerPort = "RAGFLOW_SYNCER_PORT"
 
 	// EnvDeepDocInferenceCPUCores bounds the CPU-core budget N for DeepDoc
 	// in-process inference (0 = all cores). It overrides the
@@ -498,11 +499,11 @@ const (
 	// EnvDecisionBackend selects the judge: "decision-api" replaces the head
 	// everywhere the filter asks for a verdict. Empty keeps the default wording.
 	EnvDecisionBackend = "RAGFLOW_DECISION_BACKEND"
-	// EnvDecisionURL is the /v1/systemone endpoint.
+	// EnvDecisionURL is the explicit System One endpoint; it has no default.
 	EnvDecisionURL = "RAGFLOW_DECISION_URL"
 	// EnvDecisionKey is the API key, sent as "Authorization: Bearer <key>".
 	EnvDecisionKey = "RAGFLOW_DECISION_KEY"
-	// EnvDecisionModel is the model name the endpoint expects.
+	// EnvDecisionModel is the explicit model name; it has no default.
 	EnvDecisionModel = "RAGFLOW_DECISION_MODEL"
 	// EnvDecisionMinProb is the P(relevant) at or above which a passage is
 	// kept. The default is the point measured on the labelled set, not a round

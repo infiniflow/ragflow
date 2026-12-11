@@ -92,8 +92,8 @@ func TestParseListModelAssignsModelTypes(t *testing.T) {
 	}
 
 	got := ParseListModel(ModelList{Models: []ModelListItem{
-		{ID: "qwen3-vl-plus"},             // catalog hit: chat+vision+ocr -> chat+vision
-		{ID: "qwen-vl-plus"},              // catalog hit: chat+vision
+		{ID: "qwen3-vl-plus"},             // catalog hit: chat+vlm+ocr -> chat+vlm
+		{ID: "qwen-vl-plus"},              // catalog hit: chat+vlm
 		{ID: "qwen3-vl-flash-2099-01-01"}, // miss: future dated variant -> inferred
 		{ID: "gpt-4o-2099-01-01"},         // miss -> inferred
 		{ID: "text-embedding-v4"},         // miss -> inferred
@@ -104,14 +104,14 @@ func TestParseListModelAssignsModelTypes(t *testing.T) {
 	}})
 
 	want := map[string][]string{
-		"qwen3-vl-plus":             {"chat", "vision"},
-		"qwen-vl-plus":              {"chat", "vision"},
-		"qwen3-vl-flash-2099-01-01": {"chat", "vision"},
-		"gpt-4o-2099-01-01":         {"chat", "vision"},
+		"qwen3-vl-plus":             {"chat", "vlm"},
+		"qwen-vl-plus":              {"chat", "vlm"},
+		"qwen3-vl-flash-2099-01-01": {"chat", "vlm"},
+		"gpt-4o-2099-01-01":         {"chat", "vlm"},
 		"text-embedding-v4":         {"embedding"},
 		"qwen3-reranker-2099":       {"rerank"},
 		"some-unknown-model":        {"chat"},
-		"qwen-vl-max-2099-01-01":    {"chat", "vision"},
+		"qwen-vl-max-2099-01-01":    {"chat", "vlm"},
 	}
 
 	if len(got) != len(want) {

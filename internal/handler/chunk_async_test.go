@@ -130,8 +130,15 @@ func TestUpdateChunkAsync_DispatchesAndReturnsProcessing(t *testing.T) {
 		t.Fatalf("code = %v, want success", resp["code"])
 	}
 	msg, _ := resp["message"].(string)
-	if !strings.Contains(msg, "处理中") {
-		t.Fatalf("message = %q, want processing message", msg)
+	if msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %q, want neutral processing message", msg)
+	}
+	data, ok := resp["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("data missing in ack: %s", w.Body.String())
+	}
+	if got := data["status"]; got != "processing" {
+		t.Fatalf("data.status = %v, want processing", got)
 	}
 }
 
@@ -159,8 +166,15 @@ func TestAddChunkAsync_DispatchesAndReturnsProcessing(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg, _ := resp["message"].(string)
-	if !strings.Contains(msg, "处理中") {
-		t.Fatalf("message = %q, want processing message", msg)
+	if msg != "Processing, please check the chunk content later" {
+		t.Fatalf("message = %q, want neutral processing message", msg)
+	}
+	data, ok := resp["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("data missing in ack: %s", w.Body.String())
+	}
+	if got := data["status"]; got != "processing" {
+		t.Fatalf("data.status = %v, want processing", got)
 	}
 }
 
@@ -256,6 +270,9 @@ func TestAddChunkAsync_ReturnsPreallocatedChunk(t *testing.T) {
 	if !ok {
 		t.Fatalf("data missing in response: %s", w.Body.String())
 	}
+	if got := data["status"]; got != "processing" {
+		t.Fatalf("data.status = %v, want processing; ack: %s", got, w.Body.String())
+	}
 	chunk, ok := data["chunk"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("data.chunk missing in response: %s", w.Body.String())
@@ -308,5 +325,32 @@ func TestAddChunkAsync_AckHasNoImageID(t *testing.T) {
 	}
 	if got := chunk["id"]; got != common.ChunkID("doc-1", "image chunk") {
 		t.Fatalf("chunk id = %v, want deterministic id", got)
+	}
+}
+
+// TestUpdateChunkAsync_RejectedRequestHasNoProcessingStatus is the adversarial
+// counterpart of the acknowledgement contract: a request that fails the
+// synchronous precheck must NOT be told it was accepted for background work.
+func TestUpdateChunkAsync_RejectedRequestHasNoProcessingStatus(t *testing.T) {
+	svc := &mockChunkSvc{}
+	rec := &asyncRecorder{runInline: false}
+	h := asyncTestHandler(svc, rec)
+
+	w := serveAsyncPatch(t, h, `{"unsupported_field":1}`)
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["code"] == float64(common.CodeSuccess) {
+		t.Fatalf("rejected request returned success code: %s", w.Body.String())
+	}
+	if data, ok := resp["data"].(map[string]interface{}); ok {
+		if _, present := data["status"]; present {
+			t.Fatalf("rejected request must not carry processing status: %s", w.Body.String())
+		}
+	}
+	if rec.count() != 0 {
+		t.Fatalf("dispatch count = %d, want 0", rec.count())
 	}
 }

@@ -37,6 +37,7 @@ type DocumentService struct {
 	ingestionTaskSvc    *service.IngestionTaskService
 	docEngine           engine.DocEngine
 	metadataSvc         *service.MetadataService
+	metadataFieldDAO    *dao.DatasetMetadataFieldDAO
 	taskDAO             *dao.TaskDAO
 	file2DocumentDAO    *dao.File2DocumentDAO
 	fileDAO             *dao.FileDAO
@@ -61,6 +62,7 @@ func NewDocumentService() *DocumentService {
 		kbDAO:               dao.NewKnowledgebaseDAO(),
 		docEngine:           engine.Get(),
 		metadataSvc:         service.NewMetadataService(),
+		metadataFieldDAO:    dao.NewDatasetMetadataFieldDAO(),
 		taskDAO:             dao.NewTaskDAO(),
 		file2DocumentDAO:    dao.NewFile2DocumentDAO(),
 		fileDAO:             dao.NewFileDAO(),
@@ -239,6 +241,30 @@ type IngestDocumentRequest struct {
 	Run     interface{} `json:"run" binding:"required"`
 	Delete  bool        `json:"delete"`
 	ApplyKB bool        `json:"apply_kb"`
+	// Outcome, when set, receives what this call actually did per document.
+	// Ingest skips documents that already hold an active task, and completed
+	// ones when Delete is false, so a caller that reports progress cannot count
+	// the request instead of the result.
+	Outcome *IngestOutcome `json:"-"`
+}
+
+// IngestOutcome is the per-document result of one Ingest call. Started holds
+// the ids a new parse was enqueued for; Skipped holds the ids left alone.
+type IngestOutcome struct {
+	Started []string
+	Skipped []string
+}
+
+func (o *IngestOutcome) start(id string) {
+	if o != nil {
+		o.Started = append(o.Started, id)
+	}
+}
+
+func (o *IngestOutcome) skip(id string) {
+	if o != nil {
+		o.Skipped = append(o.Skipped, id)
+	}
 }
 
 // StartParseOptions controls StartParseDocuments behavior.
@@ -283,7 +309,7 @@ type MetadataUpdate struct {
 	Key       string      `json:"key"`
 	Value     interface{} `json:"value"`
 	Match     interface{} `json:"match,omitempty"`
-	ValueType string      `json:"valueType,omitempty"`
+	ValueType string      `json:"value_type,omitempty"`
 }
 
 // MetadataDelete removes a whole key, or a specific value from a list field.

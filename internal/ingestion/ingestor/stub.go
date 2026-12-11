@@ -19,9 +19,19 @@
 package ingestor
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"ragflow/internal/common"
 )
 
-func SetupEERouter(engine *gin.Engine) http.Handler { return engine }
+func SetupEERouter(engine *gin.Engine, svc *Service) http.Handler { return engine }
+
+// nextIngestorName has no enterprise role here: the heartbeat reporter is a
+// no-op in this build, so the name is never reported.
+func nextIngestorName(context.Context) (string, error) {
+	return fmt.Sprintf("ingestor-%s", common.GenerateUUID()[:8]), nil
+}

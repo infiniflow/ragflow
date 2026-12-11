@@ -531,15 +531,15 @@ curl --request GET 'http://localhost:9380/api/v1/recent-apps' \
   --header 'Authorization: Bearer <YOUR_API_KEY>'
 ```
 
-Each entry contains an app `id` and a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`. The response contains `data: []` when the caller has no readable apps.
+Each entry contains an app `id`, a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`, and the card fields `name`, `description`, `avatar`, and `update_time` (a Unix timestamp in milliseconds; the creation time when the app has never been updated). `name`, `description`, and `avatar` are omitted when the app has no value for them. The response contains `data: []` when the caller has no readable apps.
 
 ```json
 {
   "code": 0,
   "message": "success",
   "data": [
-    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset"},
-    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent"}
+    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset", "name": "Leases", "description": "Signed lease agreements", "update_time": 1797600000000},
+    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent", "name": "Support triage", "update_time": 1797500000000}
   ]
 }
 ```
@@ -566,6 +566,7 @@ Creates a dataset.
   - `"parse_type"`: `int`
   - `"parser_id"`: `string`
   - `"pipeline_id"`: `string`
+  - `"pipeline_version_id"`: `string`
   - `"language"`: `string`
   - `"embedding_model"`: `string`
   - `"permission"`: `string`
@@ -601,7 +602,8 @@ curl --request POST \
    "name": "test-sdk",
    "language": "English",
    "parse_type": 2,
-   "pipeline_id": "<PIPELINE_ID_32_HEX>"
+   "pipeline_id": "<PIPELINE_ID_32_HEX>",
+   "pipeline_version_id": "<PIPELINE_VERSION_ID>"
   }'
 ```
 
@@ -649,7 +651,7 @@ curl --request POST \
 - `"parse_type"`: `int`, *Required*
   The parser selection mode:
   - `1`: BuiltIn. Requires `"parser_id"`.
-  - `2`: Pipeline. Requires `"pipeline_id"`.
+  - `2`: Pipeline. Requires `"pipeline_id"` and `"pipeline_version_id"`.
 
 - `"pipeline_id"`: `string`
   The ingestion pipeline ID. Can be found in the corresponding URL in the RAGFlow UI.
@@ -657,11 +659,16 @@ curl --request POST \
   - Must be a 32-character lowercase hexadecimal string, e.g., `"d0bebe30ae2211f0970942010a8e0005"`.
   - Must be omitted when `"parse_type"` is `1`.
 
+- `"pipeline_version_id"`: `string`
+  The ID of a saved version of the pipeline selected by `"pipeline_id"`.
+  - Required when `"parse_type"` is `2`. Without it the request fails with `version information is missing`.
+  - Must be omitted when `"parse_type"` is `1`.
+
 :::caution WARNING
 `"parse_type"` is required when creating a dataset. Choose exactly one mode:
 
 - `"parse_type": 1` with `"parser_id"` for a builtin parser.
-- `"parse_type": 2` with `"pipeline_id"` for an ingestion pipeline.
+- `"parse_type": 2` with `"pipeline_id"` and `"pipeline_version_id"` for an ingestion pipeline.
 
 `"chunk_method"`, `"avatar"`, `"description"`, and `"auto_metadata_config"` are not accepted by the RAGFlow 1.0 create endpoint. Use `"parser_id"` instead of `"chunk_method"`; set avatar and description with the update endpoint, and metadata configuration with the metadata endpoint.
 :::
@@ -975,7 +982,7 @@ Success:
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 
@@ -1018,7 +1025,7 @@ Success (with `include_parsing_status=true`):
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 
@@ -2336,7 +2343,7 @@ Success:
   "data": {
     "summary": {
       "tags": {
-        "type": "string",
+        "type": "list",
         "values": [["bar", 2], ["foo", 1], ["baz", 1]]
       },
       "author": {
@@ -2348,6 +2355,53 @@ Success:
 }
 ```
 
+`type` is the field's value type (`string`, `number`, `time` or `list`): the dataset's declaration, or, for an undeclared field, the type its values have. It is also the write contract. `values` lists each value with its document count, from up to 1000 metadata records; a list field's elements are listed individually. To pick filter operators, use [`GET /api/v1/datasets/metadata/field-types`](#list-metadata-field-types).
+
+---
+
+### List metadata field types
+
+**GET** `/api/v1/datasets/metadata/field-types`
+
+Returns each metadata field's value type across the given datasets, for choosing filter operators (a `list` field has no equality operator).
+
+The type is the datasets' declaration, or else the type recorded when the field was first written (`list` if any selected dataset says so); stored values are not re-scanned. A field that is neither declared nor recorded is omitted — treat an unknown field as any type.
+
+#### Request
+
+- Method: GET
+- URL: `/api/v1/datasets/metadata/field-types?dataset_ids={dataset_ids}`
+- Headers:
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request parameters
+
+- `dataset_ids`: (*Query parameter*), `string`
+  A comma-separated list of dataset IDs, required. Read access is required for every dataset listed.
+
+##### Response
+
+Success:
+
+```json
+{
+  "code": 0,
+  "data": {
+    "tags": {
+      "type": "list"
+    },
+    "author": {
+      "type": "string"
+    },
+    "labels": {
+      "type": "list"
+    }
+  }
+}
+```
+
+A type is fixed once the dataset holds values for that field: a settings save declaring another type is refused with code `102` instead of converting them. Delete the field's values, or use a new key, to give it another type.
+
 ---
 
 ### Update or delete metadata
@@ -2355,6 +2409,10 @@ Success:
 **POST** `/api/v1/datasets/{dataset_id}/metadata/update`
 
 Batch update or delete document-level metadata within a specified dataset. If both `document_ids` and `metadata_condition` are omitted, all documents within that dataset are selected. When both are provided, the intersection is used.
+
+A field has one type per dataset, checked for the whole batch before any document is written. A `value_type` that differs from the field's fails with code `102`; without `value_type`, only the list/scalar split is enforced and the value is coerced (a numeric string becomes a number). A new key takes its type from its first write; an existing field's type can only be changed in the dataset settings.
+
+`"value": null` (or `""`, `[]`) clears the field: the key is removed from the documents, and its recorded type is dropped once no document holds it. Omitting `"value"` is a malformed update, not a clear, and is rejected with code `102`.
 
 #### Request
 
@@ -2400,16 +2458,19 @@ Batch update or delete document-level metadata within a specified dataset. If bo
         - `"not empty"`
       - `"value"`: `string` The key value to search by.
 - `"updates"`: (*Body parameter*), `list[object]`, *optional*
-  Replaces metadata of the retrieved documents. Each object: `{ "key": string, "match": string, "value": string }`.
+  Replaces metadata of the retrieved documents. Each object: `{ "key": string, "match"?: string, "value": string | list[string] | null, "value_type"?: string }`.
   - `"key"`: `string` The name of the key to update.
   - `"match"`: `string` *optional* The current value of the key to update. When omitted, the corresponding keys are updated to `"value"` regardless of their current values.
-  - `"value"`: `string` The new value to set for the specified keys.
+  - `"value"`: `string | list[string] | null` The new value to set for the specified keys. A `list` field takes a list; a `string`/`number`/`time` field takes a single value. `null` clears the key.
+  - `"value_type"`: `string` *optional* `string`, `number`, `time` or `list`. The intended type; one that differs from the field's type is rejected. When omitted, the value is coerced to the field's type, but a list/scalar mismatch is still rejected.
 - `"deletes"`: (*Body parameter*), `list[object]`, *optional*
   Deletes metadata of the retrieved documents. Each object: `{ "key": string, "value": string }`.
   - `"key"`: `string` The name of the key to delete.
   - `"value"`: `string` *Optional* The value of the key to delete.
     - When provided, only keys with a matching value are deleted.
     - When omitted, all specified keys are deleted.
+
+A `time` value is normalized before it is stored: `2026-01-02 03:04:05` → `2026-01-02T03:04:05`, `2026/01/02` → `2026-01-02`, a zoned timestamp is converted to UTC, milliseconds are dropped. An unparseable value is rejected with code `102`; the extraction pipeline and connector sync drop such a value instead of failing the document.
 
 ##### Request example
 
@@ -2428,7 +2489,7 @@ curl --request POST \
          }
        },
        "updates": [
-         {"key": "tags", "match": "foo", "value": "foo_new"}
+         {"key": "tags", "match": "foo", "value": ["foo_new"], "value_type": "list"}
        ],
        "deletes": [
          {"key": "obsolete_key"},
@@ -2448,6 +2509,15 @@ Success:
     "updated": 1,
     "matched_docs": 2
   }
+}
+```
+
+A type mismatch fails before any document is written:
+
+```json
+{
+  "code": 102,
+  "message": "metadata field \"character\" is string in this dataset, a list value cannot be written to it."
 }
 ```
 
@@ -2600,7 +2670,6 @@ Success:
         "chunks": [
             {
                 "content": "ragflow content",
-                "content_ltks": "ragflow content",
                 "document_id": "5c5999ec7be811ef9cab0242ac120005",
                 "document_keyword": "1.txt",
                 "highlight": "<em>ragflow</em> content",

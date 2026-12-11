@@ -2,8 +2,11 @@ import {
   SecondarySidebar,
   SecondarySidebarMenu,
 } from '@/components/secondary-sidebar';
-import { AgentQuery } from '@/constants/agent';
-import { useDetailSidebarNavigation } from '@/hooks/logic-hooks/navigate-hooks';
+import { AgentCategory, AgentQuery } from '@/constants/agent';
+import {
+  getAgentsListPath,
+  useDetailSidebarNavigation,
+} from '@/hooks/logic-hooks/navigate-hooks';
 import { Routes } from '@/routes';
 import {
   ClipboardClock,
@@ -36,9 +39,11 @@ export function AgentSidebar({
 }: AgentSidebarProps) {
   const { t } = useTranslation();
   const { id } = useParams();
-  const { locationState, onBack } = useDetailSidebarNavigation();
   const [searchParams] = useSearchParams();
   const isPipeline = useIsPipeline();
+  const { locationState, onBack } = useDetailSidebarNavigation(
+    getAgentsListPath(isPipeline ? AgentCategory.DataflowCanvas : undefined),
+  );
   const isCanvas = Boolean(
     useMatch({ path: `${Routes.Agent}/:id`, end: true }),
   );

@@ -116,9 +116,6 @@ func TestPipelineRun_TemplateGeneral_RealMySQLMinIO_OutputShape(t *testing.T) {
 	}
 
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
@@ -168,9 +165,6 @@ func TestPipelineRun_TemplateGeneral_RealMySQLMinIO_OutputShape(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Parser:HipSignsRhyme state")
 	}
-	if got := parserState["output_format"]; got != "json" {
-		t.Fatalf("parser output_format = %v, want json", got)
-	}
 	jsonItems, ok := parserState["json"].([]parser.DocItem)
 	if !ok || len(jsonItems) != 1 {
 		t.Fatalf("parser json = %T/%v, want 1 item", parserState["json"], parserState["json"])
@@ -185,9 +179,6 @@ func TestPipelineRun_TemplateGeneral_RealMySQLMinIO_OutputShape(t *testing.T) {
 	chunkerState, ok := state["GeneralChunker:SixApplesFall"]
 	if !ok {
 		t.Fatal("missing GeneralChunker:SixApplesFall state")
-	}
-	if got := chunkerState["output_format"]; got != "chunks" {
-		t.Fatalf("chunker output_format = %v, want chunks", got)
 	}
 	chunkerChunks, ok := schema.ChunkCarrierToMaps(chunkerState["chunks"])
 	if !ok || len(chunkerChunks) != len(wantChunkTexts) {

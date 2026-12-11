@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	dataset "ragflow/internal/service/dataset"
+	"ragflow/internal/service/datasetartifact"
 
 	"github.com/gin-gonic/gin"
 )
@@ -33,12 +34,12 @@ import (
 // DatasetArtifactHandler exposes the knowledge-compilation artifact REST APIs
 // backed by DatasetArtifactService.
 type DatasetArtifactHandler struct {
-	svc        *service.DatasetArtifactService
+	svc        *datasetartifact.DatasetArtifactService
 	datasetSvc *dataset.DatasetService
 }
 
 // NewDatasetArtifactHandler creates a DatasetArtifactHandler.
-func NewDatasetArtifactHandler(svc *service.DatasetArtifactService, datasetSvc *dataset.DatasetService) *DatasetArtifactHandler {
+func NewDatasetArtifactHandler(svc *datasetartifact.DatasetArtifactService, datasetSvc *dataset.DatasetService) *DatasetArtifactHandler {
 	return &DatasetArtifactHandler{svc: svc, datasetSvc: datasetSvc}
 }
 
@@ -102,7 +103,7 @@ func sourceIDsFromMap(value interface{}) []string {
 	return nil
 }
 
-func (h *DatasetArtifactHandler) filterStructureSources(c *gin.Context, datasetID string, graph *service.DatasetStructureGraphResponse) error {
+func (h *DatasetArtifactHandler) filterStructureSources(c *gin.Context, datasetID string, graph *datasetartifact.DatasetStructureGraphResponse) error {
 	if graph == nil {
 		return nil
 	}
@@ -172,11 +173,11 @@ func (h *DatasetArtifactHandler) filterStructureSources(c *gin.Context, datasetI
 	return nil
 }
 
-func (h *DatasetArtifactHandler) filterDocumentStructureSources(c *gin.Context, datasetID string, graph *service.DocumentStructureGraphResponse) error {
+func (h *DatasetArtifactHandler) filterDocumentStructureSources(c *gin.Context, datasetID string, graph *datasetartifact.DocumentStructureGraphResponse) error {
 	if graph == nil {
 		return nil
 	}
-	filtered := &service.DatasetStructureGraphResponse{Templates: graph.Templates}
+	filtered := &datasetartifact.DatasetStructureGraphResponse{Templates: graph.Templates}
 	if err := h.filterStructureSources(c, datasetID, filtered); err != nil {
 		return err
 	}
@@ -192,7 +193,7 @@ func (h *DatasetArtifactHandler) AnyArtifact(c *gin.Context) {
 	if tenantID == "" {
 		return
 	}
-	items, _, err := h.svc.ListWikiPagesWithSourceAccess(c.Request.Context(), tenantID, c.Param("dataset_id"), "", "", "", 1, 1,
+	found, err := h.svc.HasWikiWithSourceAccess(c.Request.Context(), tenantID, c.Param("dataset_id"),
 		func(groups [][]string) ([]bool, error) {
 			return readableArtifactSources(c, c.Param("dataset_id"), groups)
 		})
@@ -200,11 +201,30 @@ func (h *DatasetArtifactHandler) AnyArtifact(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	if len(items) > 0 {
+	if found {
 		c.Status(http.StatusOK)
 	} else {
 		c.Status(http.StatusNotFound)
 	}
+}
+
+// GetCompilationPresence handles GET /compilation/presence — which artifacts
+// views have readable compiled data for this caller.
+func (h *DatasetArtifactHandler) GetCompilationPresence(c *gin.Context) {
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	datasetID := c.Param("dataset_id")
+	presence, err := h.svc.CompilationPresence(c.Request.Context(), tenantID, datasetID,
+		func(groups [][]string) ([]bool, error) {
+			return readableArtifactSources(c, datasetID, groups)
+		})
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, presence, "success")
 }
 
 // ListArtifacts handles GET /artifacts — list wiki pages.
@@ -348,50 +368,11 @@ func (h *DatasetArtifactHandler) ListArtifactTopics(c *gin.Context) {
 		return
 	}
 	datasetID := c.Param("dataset_id")
-	keywords := strings.TrimSpace(c.Query("keywords"))
-	pages := make([]service.WikiPageItem, 0)
-	for _, pageType := range []string{"concept", "entity", "topic"} {
-		visiblePages, _, err := h.svc.ListWikiPagesWithSourceAccess(c.Request.Context(), tenantID, datasetID, pageType, "", "", 1, 1000000,
-			func(groups [][]string) ([]bool, error) { return readableArtifactSources(c, datasetID, groups) })
-		if err != nil {
-			common.RespondError(c, common.CodeDataError, err.Error())
-			return
-		}
-		pages = append(pages, visiblePages...)
-	}
-	counts := make(map[string]int)
-	for _, page := range pages {
-		if page.Topic != "" {
-			counts[page.Topic]++
-		}
-	}
-	orderedTopics, _, err := h.svc.ListWikiTopics(c.Request.Context(), tenantID, datasetID, "")
+	items, err := h.svc.SearchWikiTopicsWithSourceAccess(c.Request.Context(), tenantID, datasetID, strings.TrimSpace(c.Query("keywords")),
+		func(groups [][]string) ([]bool, error) { return readableArtifactSources(c, datasetID, groups) })
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
-	}
-	items := make([]service.WikiTopicItem, 0, len(counts))
-	lowerKeyword := strings.ToLower(keywords)
-	for _, item := range orderedTopics {
-		count, exists := counts[item.Topic]
-		if !exists {
-			continue
-		}
-		item.PageCount = count
-		topic := item.Topic
-		if keywords != "" && !strings.Contains(strings.ToLower(topic), lowerKeyword) && !strings.Contains(strings.ToLower(item.Title), lowerKeyword) {
-			matchedPage := false
-			for _, page := range pages {
-				if page.Topic == topic && (strings.Contains(strings.ToLower(page.Title), lowerKeyword) || strings.Contains(strings.ToLower(page.Slug), lowerKeyword) || strings.Contains(strings.ToLower(page.Summary), lowerKeyword)) {
-					matchedPage = true
-					break
-				}
-			}
-			if !matchedPage {
-				continue
-			}
-		}
-		items = append(items, item)
 	}
 	total := int64(len(items))
 	// Python's list_wiki_topics returns {total, items}; align the Go port so the
@@ -520,7 +501,7 @@ func (h *DatasetArtifactHandler) GetArtifactGraph(c *gin.Context) {
 		if _, ok := visibleSlugs[item.To]; !ok {
 			continue
 		}
-		relations = append(relations, service.WikiGraphRelation{From: item.From, To: item.To})
+		relations = append(relations, datasetartifact.WikiGraphRelation{From: item.From, To: item.To})
 	}
 	graph.Relations = relations
 	graph.TotalEntities = len(graph.Entities)
@@ -546,7 +527,7 @@ func (h *DatasetArtifactHandler) ListStructures(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "kind is required")
 		return
 	}
-	in := service.DatasetStructureGraphInput{
+	in := datasetartifact.DatasetStructureGraphInput{
 		TenantID:  tenantID,
 		DatasetID: datasetID,
 		Kind:      kind,
@@ -554,7 +535,7 @@ func (h *DatasetArtifactHandler) ListStructures(c *gin.Context) {
 	}
 	resp, err := h.svc.GetDatasetStructure(c.Request.Context(), in)
 	if err != nil {
-		if errors.Is(err, service.ErrInvalidStructureKind) {
+		if errors.Is(err, datasetartifact.ErrInvalidStructureKind) {
 			common.RespondError(c, common.CodeArgumentError, err.Error())
 		} else {
 			common.RespondError(c, common.CodeServerError, err.Error())
@@ -574,22 +555,20 @@ func (h *DatasetArtifactHandler) AnySkill(c *gin.Context) {
 	if tenantID == "" {
 		return
 	}
-	groups, err := h.svc.SkillSourceDocGroups(c.Request.Context(), tenantID, c.Param("dataset_id"), "")
+	datasetID := c.Param("dataset_id")
+	var accessErr error
+	has, err := h.svc.HasSkillWithSourceAccess(c.Request.Context(), tenantID, datasetID, func(groups [][]string) ([]bool, error) {
+		var visible []bool
+		visible, accessErr = readableArtifactSources(c, datasetID, groups)
+		return visible, accessErr
+	})
 	if err != nil {
-		common.RespondError(c, common.CodeDataError, err.Error())
-		return
-	}
-	visible, err := readableArtifactSources(c, c.Param("dataset_id"), groups)
-	if err != nil {
-		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
-		return
-	}
-	has := false
-	for _, allowed := range visible {
-		if allowed {
-			has = true
-			break
+		if accessErr != nil {
+			common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")
+		} else {
+			common.RespondError(c, common.CodeDataError, err.Error())
 		}
+		return
 	}
 	if has {
 		c.Status(http.StatusOK)
@@ -765,7 +744,7 @@ func (h *DatasetArtifactHandler) GetDocumentGraph(c *gin.Context) {
 		respondPermissionError(c, err, true)
 		return
 	}
-	resp, err := h.svc.GetDocumentGraph(c.Request.Context(), service.DocumentStructureGraphInput{
+	resp, err := h.svc.GetDocumentGraph(c.Request.Context(), datasetartifact.DocumentStructureGraphInput{
 		TenantID:   tenantID,
 		DatasetID:  datasetID,
 		DocumentID: documentID,
@@ -776,7 +755,7 @@ func (h *DatasetArtifactHandler) GetDocumentGraph(c *gin.Context) {
 		return
 	}
 	if resp == nil {
-		resp = &service.DocumentStructureGraphResponse{Templates: []service.DocumentStructureGraphTemplate{}}
+		resp = &datasetartifact.DocumentStructureGraphResponse{Templates: []datasetartifact.DocumentStructureGraphTemplate{}}
 	}
 	if err := h.filterDocumentStructureSources(c, datasetID, resp); err != nil {
 		common.RespondError(c, common.CodeServerError, "failed to validate artifact source permissions")

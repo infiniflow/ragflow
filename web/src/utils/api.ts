@@ -188,6 +188,8 @@ const apiEndpoints = {
 
   chatsTranscriptions: `${restAPIv1}/chat/audio/transcription`,
 
+  recentApps: `${restAPIv1}/recent-apps`,
+
   // knowledge base
 
   checkEmbedding: (datasetId: string) =>
@@ -205,6 +207,7 @@ const apiEndpoints = {
   deleteKnowledgeGraph: (knowledgeId: string) =>
     `${restAPIv1}/datasets/${knowledgeId}/graph`,
   getMeta: `${restAPIv1}/datasets/metadata/flattened`,
+  getMetaFieldTypes: `${restAPIv1}/datasets/metadata/field-types`,
   getKnowledgeBasicInfo: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/ingestions/summary`,
   artifactsList: (datasetId: string) =>
@@ -268,6 +271,8 @@ const apiEndpoints = {
   // Go scheduler compile-status contract.
   compilationStatus: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/compilation/status`,
+  compilationPresence: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/compilation/presence`,
   unbindPipelineTask: (datasetId: string, indexType: string, wipe?: boolean) =>
     `${restAPIv1}/datasets/${datasetId}/${indexType.toLowerCase()}${wipe === false ? '?wipe=false' : ''}`,
   getMetaData: (datasetId: string) =>
@@ -542,14 +547,6 @@ const apiEndpoints = {
     `${restAPIv1}/admin/users/${username}/permissions`,
 
   adminListResources: `${restAPIv1}/admin/roles/resources`,
-
-  adminListWhitelist: `${restAPIv1}/admin/whitelist`,
-  adminCreateWhitelistEntry: `${restAPIv1}/admin/whitelist/add`,
-  adminUpdateWhitelistEntry: (id: number) =>
-    `${restAPIv1}/admin/whitelist/${id}`,
-  adminDeleteWhitelistEntry: (email: string) =>
-    `${restAPIv1}/admin/whitelist/${email}`,
-  adminImportWhitelist: `${restAPIv1}/admin/whitelist/batch`,
 
   adminGetSystemVersion: `${restAPIv1}/admin/version`,
 

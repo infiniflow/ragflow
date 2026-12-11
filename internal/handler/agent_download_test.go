@@ -26,7 +26,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 )
 
 // fakeAgentFileService satisfies the agentFileService interface declared
@@ -67,6 +70,14 @@ func (f *fakeAgentFileService) DownloadAgentFile(ctx context.Context, _ string) 
 // optional id query parameter and a stubbed authenticated user.
 func downloadCtx(t *testing.T, id string) (*gin.Context, *httptest.ResponseRecorder) {
 	t.Helper()
+	db := setupHandlerAgentsTestDB(t)
+	previousDB := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = previousDB })
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "user-1", "user-1"); err != nil {
+		t.Fatalf("prepare agent download permission fixture: %v", err)
+	}
+
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -75,6 +86,7 @@ func downloadCtx(t *testing.T, id string) (*gin.Context, *httptest.ResponseRecor
 		url += "?id=" + id
 	}
 	c.Request = httptest.NewRequest("GET", url, nil)
+	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
 	c.Set("user", &entity.User{ID: "user-1"})
 	return c, w
 }

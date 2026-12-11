@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// TestNormalizeExtractorParams_NilReturnsNonNilEmpty locks that a nil input
+// TestNormalizeExtractorOverrides_NilReturnsNonNilEmpty locks that a nil input
 // yields a usable (non-nil) empty map, not nil — callers range/assign into it.
-func TestNormalizeExtractorParams_NilReturnsNonNilEmpty(t *testing.T) {
-	out := NormalizeExtractorParams(nil)
+func TestNormalizeExtractorOverrides_NilReturnsNonNilEmpty(t *testing.T) {
+	out := normalizeExtractorOverrides(nil)
 	if out == nil {
 		t.Fatal("nil input must yield a non-nil empty map")
 	}
@@ -18,16 +18,16 @@ func TestNormalizeExtractorParams_NilReturnsNonNilEmpty(t *testing.T) {
 	}
 }
 
-// TestNormalizeExtractorParams_KnownKeyMapIsDistinctCopy locks that each of the
+// TestNormalizeExtractorOverrides_KnownKeyMapIsDistinctCopy locks that each of the
 // five modular keys (keywords/questions/tags/summary/metadata), when its value is
 // a map, is replaced by a fresh copy so callers can mutate it without touching
 // the caller's request map.
-func TestNormalizeExtractorParams_KnownKeyMapIsDistinctCopy(t *testing.T) {
+func TestNormalizeExtractorOverrides_KnownKeyMapIsDistinctCopy(t *testing.T) {
 	for _, key := range []string{"keywords", "questions", "tags", "summary", "metadata"} {
 		t.Run(key, func(t *testing.T) {
 			sub := map[string]any{"top_n": 5}
 			raw := map[string]any{key: sub}
-			out := NormalizeExtractorParams(raw)
+			out := normalizeExtractorOverrides(raw)
 			got, ok := out[key].(map[string]any)
 			if !ok {
 				t.Fatalf("%s: expected map, got %T", key, out[key])
@@ -44,15 +44,15 @@ func TestNormalizeExtractorParams_KnownKeyMapIsDistinctCopy(t *testing.T) {
 	}
 }
 
-// TestNormalizeExtractorParams_UnknownMapKeyIsShared locks the precise contract
+// TestNormalizeExtractorOverrides_UnknownMapKeyIsShared locks the precise contract
 // that ONLY the five modular keys get copied. Any other map-typed value (e.g. a
 // legacy/nested key) must stay shared by reference. This is the adversarial guard
 // against a refactor that loosens the loop to "copy every map value" — that
 // would be a behavior change and must fail.
-func TestNormalizeExtractorParams_UnknownMapKeyIsShared(t *testing.T) {
+func TestNormalizeExtractorOverrides_UnknownMapKeyIsShared(t *testing.T) {
 	custom := map[string]any{"a": 1}
 	raw := map[string]any{"custom_map": custom}
-	out := NormalizeExtractorParams(raw)
+	out := normalizeExtractorOverrides(raw)
 	if mapDataPtr(out["custom_map"]) != mapDataPtr(raw["custom_map"]) {
 		t.Errorf("non-modular map key must remain shared by reference, got %#v", out["custom_map"])
 	}
@@ -68,12 +68,12 @@ func mapDataPtr(v any) uintptr {
 	return reflect.ValueOf(v).Pointer()
 }
 
-// TestNormalizeExtractorParams_TopLevelScalarShared locks that non-map top-level
+// TestNormalizeExtractorOverrides_TopLevelScalarShared locks that non-map top-level
 // values are carried over by reference (the function only clones the five
 // modular sub-maps, never the scalars).
-func TestNormalizeExtractorParams_TopLevelScalarShared(t *testing.T) {
+func TestNormalizeExtractorOverrides_TopLevelScalarShared(t *testing.T) {
 	raw := map[string]any{"llm_id": "llm-a", "temperature": 0.7}
-	out := NormalizeExtractorParams(raw)
+	out := normalizeExtractorOverrides(raw)
 	if out["llm_id"] != "llm-a" {
 		t.Errorf("llm_id = %v, want llm-a", out["llm_id"])
 	}
@@ -82,15 +82,15 @@ func TestNormalizeExtractorParams_TopLevelScalarShared(t *testing.T) {
 	}
 }
 
-// TestNormalizeExtractorParams_OneLevelCopyOfKnownMap locks that the copy of a
+// TestNormalizeExtractorOverrides_OneLevelCopyOfKnownMap locks that the copy of a
 // modular sub-map is one level deep: the sub-map's own entries are new keys, but
 // nested values (slices/maps) are shared by reference. This is the exact
 // behavior the refactor must preserve.
-func TestNormalizeExtractorParams_OneLevelCopyOfKnownMap(t *testing.T) {
+func TestNormalizeExtractorOverrides_OneLevelCopyOfKnownMap(t *testing.T) {
 	inner := []map[string]any{{"key": "cat", "type": "string"}}
 	sub := map[string]any{"metadata": inner}
 	raw := map[string]any{"metadata": sub}
-	out := NormalizeExtractorParams(raw)
+	out := normalizeExtractorOverrides(raw)
 	got, ok := out["metadata"].(map[string]any)
 	if !ok {
 		t.Fatalf("expected metadata map, got %T", out["metadata"])

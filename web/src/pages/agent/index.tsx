@@ -23,7 +23,6 @@ import {
 } from '@/hooks/use-llm-request';
 import { useFetchCanvasPresence } from '@/ee/hooks/use-agent-presence';
 import { AgentEditGuard } from '@/ee/pages/agent/agent-edit-guard';
-import { canEditAgent } from '@/ee/pages/agent/can-edit-agent';
 import { hasReadPermission } from '@/ee/utils/permission-util';
 import { ReactFlowProvider } from '@xyflow/react';
 import {
@@ -88,7 +87,7 @@ export default function Agent() {
   useAgentHistoryManager();
 
   const { handleExportJson } = useHandleExportJsonFile();
-  const { saveGraph, loading } = useSaveGraph();
+  const { saveGraph, loading, canEdit } = useSaveGraph();
   // Manual Save is a draft save, same as auto-save: it refreshes the live
   // canvas without minting a user_canvas_version row. Publishing does that.
   const handleSave = useCallback(async () => {
@@ -105,7 +104,6 @@ export default function Agent() {
   const { issues } = useCanvasChecklist({
     resourceTenantId: agentDetail?.tenant_id,
     ownerUserId: agentDetail?.user_id || null,
-    canvasID: id,
   });
   const { buildDslData } = useBuildDslData();
   const { saveAgent, loading: savingWidgetSettings } = useSaveAgent(false);
@@ -129,11 +127,15 @@ export default function Agent() {
 
   const handleButtonRunClick = useCallback(async () => {
     if (isWebhookMode) {
+      if (!canEdit) {
+        showWebhookTestSheet();
+        return;
+      }
       if ((await saveGraph())?.code === 0) showWebhookTestSheet();
     } else {
       handleRun();
     }
-  }, [handleRun, isWebhookMode, saveGraph, showWebhookTestSheet]);
+  }, [canEdit, handleRun, isWebhookMode, saveGraph, showWebhookTestSheet]);
 
   const handleEmbedClick = useCallback(() => {
     showEmbedModal();
@@ -168,6 +170,8 @@ export default function Agent() {
 
   const handleSaveWidgetSettings = useCallback(
     async (widgetSettings: WidgetSettings) => {
+      if (!canEdit) return;
+
       const dsl = buildDslData();
 
       return saveAgent({
@@ -182,7 +186,7 @@ export default function Agent() {
         },
       });
     },
-    [agentDetail.title, buildDslData, id, saveAgent],
+    [agentDetail.title, buildDslData, canEdit, id, saveAgent],
   );
 
   return (
@@ -196,7 +200,7 @@ export default function Agent() {
           </section>
           <div className="flex items-center gap-5">
             <OnlineUsers></OnlineUsers>
-            <AgentEditGuard operatorPermission={operatorPermission}>
+            <AgentEditGuard canEdit={canEdit}>
               <ButtonLoading
                 variant={'secondary'}
                 onClick={handleSave}
@@ -271,7 +275,7 @@ export default function Agent() {
                     className="h-full"
                     drawerVisible={chatDrawerVisible}
                     hideDrawer={hideChatDrawer}
-                    readOnly={!canEditAgent(operatorPermission)}
+                    readOnly={!canEdit}
                   ></AgentCanvas>
                 </DropdownProvider>
               </ReactFlowProvider>
@@ -296,7 +300,7 @@ export default function Agent() {
         <GlobalParamSheet
           data={{}}
           hideModal={hideGlobalParamSheet}
-          readOnly={!canEditAgent(operatorPermission)}
+          readOnly={!canEdit}
         ></GlobalParamSheet>
       )}
       {webhookTestSheetVisible && (

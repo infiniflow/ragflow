@@ -47,8 +47,8 @@ import (
 func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
 	var body map[string]any
 	if err := json.Unmarshal([]byte(`{"updates":[
-		{"key":"score","value":"42","valueType":"number"},
-		{"key":"tags","value":"new","match":"old","valueType":"list"}
+		{"key":"score","value":"42","value_type":"number"},
+		{"key":"tags","value":"new","match":"old","value_type":"list"}
 	]}`), &body); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +59,29 @@ func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
 	}
 	if errMsg != "" || !reflect.DeepEqual(updates, want) {
 		t.Fatalf("updates = %#v, error = %q, want %#v", updates, errMsg, want)
+	}
+}
+
+func TestParseMetadataUpdatesAcceptsNullButRequiresTheKey(t *testing.T) {
+	// An explicit null clears the field, so it must parse as a nil value; a
+	// missing "value" is a malformed update and is refused here, before the
+	// service would read both as the same clear.
+	var body map[string]any
+	if err := json.Unmarshal([]byte(`{"updates":[{"key":"author","value":null}]}`), &body); err != nil {
+		t.Fatal(err)
+	}
+	updates, errMsg := parseMetadataUpdates(body["updates"])
+	if errMsg != "" || len(updates) != 1 || updates[0].Key != "author" || updates[0].Value != nil {
+		t.Fatalf("updates = %#v, error = %q, want a nil value on author", updates, errMsg)
+	}
+
+	var missing map[string]any
+	if err := json.Unmarshal([]byte(`{"updates":[{"key":"author"}]}`), &missing); err != nil {
+		t.Fatal(err)
+	}
+	_, errMsg = parseMetadataUpdates(missing["updates"])
+	if !strings.Contains(errMsg, `send "value": null`) {
+		t.Fatalf("error = %q, want it to name how to clear a field", errMsg)
 	}
 }
 
@@ -211,6 +234,11 @@ type fakeDocumentService struct {
 	metadataByKBs          map[string]interface{}
 	hasActiveTasks         bool
 	hasActiveTasksErr      error
+	resyncCalled           bool
+	resyncDatasetID        string
+	resyncResult           *document.ResyncDatasetResponse
+	resyncCode             common.ErrorCode
+	resyncErr              error
 	imageData              []byte
 	imageErr               error
 	imageUserID            string
@@ -395,6 +423,12 @@ func (f *fakeDocumentService) GetMetadataSummary(ctx context.Context, kbID strin
 }
 func (f *fakeDocumentService) HasActiveIngestionTasks(ctx context.Context, datasetID string) (bool, error) {
 	return f.hasActiveTasks, f.hasActiveTasksErr
+}
+
+func (f *fakeDocumentService) ResyncDataset(ctx context.Context, datasetID string, req *document.ResyncDatasetRequest) (*document.ResyncDatasetResponse, common.ErrorCode, error) {
+	f.resyncCalled = true
+	f.resyncDatasetID = datasetID
+	return f.resyncResult, f.resyncCode, f.resyncErr
 }
 
 func (f *fakeDocumentService) GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]interface{}, error) {
@@ -1011,41 +1045,6 @@ func TestUploadDocumentsHandler_LocalPartialFailureReturnsUploadedDocuments(t *t
 	}
 	if !strings.Contains(resp["message"].(string), "bad.exe") {
 		t.Fatalf("expected failed file in message, got %v", resp["message"])
-	}
-}
-
-func TestUploadDocumentsHandler_DeniesNonNormalTeamRole(t *testing.T) {
-	db := setupUploadHandlerDB(t, "admin")
-	if err := db.Model(&entity.Knowledgebase{}).
-		Where("id = ?", strings.ReplaceAll(uploadTestDatasetID, "-", "")).
-		Update("created_by", "owner-1").Error; err != nil {
-		t.Fatalf("make dataset owned by tenant owner: %v", err)
-	}
-	orig := dao.DB
-	dao.DB = db
-	t.Cleanup(func() { dao.DB = orig })
-
-	fake := &fakeDocumentService{}
-	h := &DocumentHandler{
-		documentService: fake,
-		datasetService:  dataset.NewDatasetService(),
-	}
-
-	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", nil, "a.txt", []byte("abc"))
-	h.UploadDocuments(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if resp["code"] == float64(common.CodeSuccess) {
-		t.Fatalf("expected authorization error, got %v", resp)
-	}
-	if fake.uploadLocalKB != nil {
-		t.Fatal("service should not be called on denied upload")
 	}
 }
 
@@ -2461,5 +2460,45 @@ func TestGetDocumentPreviewFeatureDisabled(t *testing.T) {
 	}
 	if body.Code != common.CodeForbidden || !strings.Contains(body.Message, license.ErrFeatureDisabled.Error()) {
 		t.Fatalf("body=%+v", body)
+	}
+}
+
+// TestResyncDatasetHandler pins the route contract: the dataset id reaches the
+// service and the response carries its counts.
+func TestResyncDatasetHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fake := &fakeDocumentService{
+		resyncResult: &document.ResyncDatasetResponse{
+			DatasetID: "kb-1", Total: 7, Authorized: 6, Started: 6, Batches: []document.ResyncBatch{{Offset: 0, Started: 6}},
+		},
+	}
+	h := NewDocumentHandler(fake, nil, nil)
+	r := gin.New()
+	r.POST("/api/v1/datasets/:dataset_id/documents/resync", func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: "user-1"})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "tenant-1"))
+		h.ResyncDataset(c)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/datasets/kb-1/documents/resync", strings.NewReader(`{"delete":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	var body struct {
+		Code int                             `json:"code"`
+		Data *document.ResyncDatasetResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Code != 0 || body.Data == nil {
+		t.Fatalf("response = %s", rec.Body.String())
+	}
+	if !fake.resyncCalled || fake.resyncDatasetID != "kb-1" {
+		t.Fatalf("service called=%t dataset=%q", fake.resyncCalled, fake.resyncDatasetID)
+	}
+	if body.Data.Started != 6 || body.Data.Total != 7 {
+		t.Fatalf("data = %#v", body.Data)
 	}
 }

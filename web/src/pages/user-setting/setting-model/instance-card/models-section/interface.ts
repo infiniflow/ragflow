@@ -113,6 +113,7 @@ export interface ModelTypeBadgesProps {
 
 export interface ModelVerifyButtonProps {
   status: VerifyStatus;
+  disabled?: boolean;
   onVerify: () => void;
   modelName: string;
 }

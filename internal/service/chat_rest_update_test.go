@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
 
 func setupChatRESTUpdateServiceTestDB(t *testing.T) *gorm.DB {
@@ -342,6 +344,16 @@ func TestChatServiceUpdateChatRejectsTenantID(t *testing.T) {
 	})
 	if err == nil || err.Error() != "`tenant_id` must not be provided" {
 		t.Fatalf("expected tenant_id error, got %v", err)
+	}
+}
+
+func TestChatServiceUpdateChatMissingResource(t *testing.T) {
+	setupChatRESTUpdateServiceTestDB(t)
+
+	svc := NewChatService()
+	_, err := svc.UpdateChat(serviceTestContext(t, "user-1", "user-1"), "missing-chat", map[string]interface{}{"name": "updated"})
+	if !errors.Is(err, permission.ErrResourceNotFound) {
+		t.Fatalf("UpdateChat error = %v, want resource not found", err)
 	}
 }
 
