@@ -48,6 +48,9 @@ func tenantPDFParserEngine(provider string) string {
 // Bare engine names retain setup/environment-based parsing. A selected tenant
 // reference never falls back to another instance, environment settings or VLM.
 func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
+	if isMistralEngineToken(getStringOr(setup, "parse_method", "")) {
+		return parser.ParseResult{}, false, nil
+	}
 	selector, selected := resolvePDFVisionModelID(setup)
 	if !selected {
 		return parser.ParseResult{}, false, nil

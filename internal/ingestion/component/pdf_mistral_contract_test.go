@@ -17,9 +17,7 @@
 package component
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +26,9 @@ import (
 	"testing"
 
 	"ragflow/internal/entity"
-	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/testutil"
+
+	"github.com/glebarez/sqlite"
 
 	"gorm.io/gorm"
 )
@@ -37,7 +37,7 @@ import (
 // layout_recognizer carries the instance. Selecting the engine token plus a
 // model instance must run Mistral OCR on that instance rather than sending the
 // engine token to the image2text VLM path.
-func TestDispatch_PDFMistralOCR_EngineTokenUsesLayoutInstance(t *testing.T) {
+func TestDispatch_PDFMistralOCR_SelectorContract(t *testing.T) {
 	withSSRFBypass(t)
 	data, err := os.ReadFile("../../parser/parser/testdata/paddleocr_pages.pdf")
 	if err != nil {
@@ -71,48 +71,70 @@ func TestDispatch_PDFMistralOCR_EngineTokenUsesLayoutInstance(t *testing.T) {
 	}))
 	defer server.Close()
 
-	origResolve := resolveModelConfig
-	t.Cleanup(func() { resolveModelConfig = origResolve })
-	instanceID := "0123456789abcdef0123456789abcdef"
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, modelRef string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
-		if tenantID != "test-tenant" || modelType != entity.ModelTypeOCR || modelRef != instanceID {
-			return nil, "", "", nil, 0, fmt.Errorf("unexpected model resolution: tenant=%q type=%v ref=%q", tenantID, modelType, modelRef)
-		}
-		baseURL, apiKey := server.URL, "mistral-secret"
-		driver := modelModule.NewMistralModel(nil, modelModule.URLSuffix{OCR: "v1/ocr"})
-		return driver, "mistral-ocr-latest", instanceID, &modelModule.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}, 0, nil
-	}
-
-	for _, tc := range []struct {
-		name   string
-		method string
-	}{
-		{name: "engine token", method: "mistral"},
-		{name: "engine token alias", method: "mistral ocr"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			setups := defaultSetups()
-			setups["pdf"]["parse_method"] = tc.method
-			setups["pdf"]["layout_recognizer"] = instanceID
-			c := &ParserComponent{setups: setups}
-			out, err := c.Invoke(t.Context(), nil, map[string]any{
-				"binary":    data,
-				"file_type": "pdf",
-				"name":      "sample.pdf",
-				"tenant_id": "test-tenant",
-			})
+	const instanceID = "0123456789abcdef0123456789abcdef"
+	const tenantID = "test-tenant"
+	for _, provider := range []string{"Mistral OCR", "Mistral"} {
+		t.Run(provider, func(t *testing.T) {
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 			if err != nil {
-				t.Fatalf("Invoke: %v", err)
+				t.Fatal(err)
 			}
-			requireJSONText(t, out, "Mistral Heading")
-			requireJSONText(t, out, "Mistral body.")
+			sqlDB, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDB.SetMaxOpenConns(1)
+			t.Cleanup(func() { _ = sqlDB.Close() })
+			if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range []any{
+				&entity.TenantModelProvider{ID: "provider", ProviderName: provider, UserID: tenantID, TenantID: tenantID},
+				&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "b", APIKey: "mistral-secret", Status: "active", Extra: `{"base_url":"` + server.URL + `"}`},
+				&entity.TenantModel{ID: instanceID, ProviderID: "provider", InstanceID: "instance", ModelName: "mistral-ocr-latest", ModelType: int(entity.ModelTypeOCR), Status: "active"},
+			} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatalf("seed %T: %v", row, err)
+				}
+			}
+
+			selector := "mistral-ocr-latest@b@" + provider
+			for _, tc := range []struct {
+				name   string
+				method string
+				layout string
+			}{
+				{name: "engine token with model ID", method: "mistral", layout: instanceID},
+				{name: "engine alias with composite", method: "mistral ocr", layout: selector},
+				{name: "legacy Mistral method wins over a Nace layout", method: selector, layout: "ndi@a@Nace"},
+				{name: "legacy Mistral model ID wins over a Nace layout", method: instanceID, layout: "ndi@a@Nace"},
+				{name: "empty layout auto-selects tenant model", method: "mistral"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					setups := defaultSetups()
+					setups["pdf"]["parse_method"] = tc.method
+					setups["pdf"]["layout_recognizer"] = tc.layout
+					c := &ParserComponent{setups: setups}
+					out, err := c.Invoke(t.Context(), db, map[string]any{
+						"binary":    data,
+						"file_type": "pdf",
+						"name":      "sample.pdf",
+						"tenant_id": tenantID,
+					})
+					if err != nil {
+						t.Fatalf("Invoke: %v", err)
+					}
+					requireJSONText(t, out, "Mistral Heading")
+					requireJSONText(t, out, "Mistral body.")
+				})
+			}
 		})
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(modelsSeen) != 2 {
-		t.Fatalf("OCR requests = %d, want 2: %v", len(modelsSeen), modelsSeen)
+	if len(modelsSeen) != 10 {
+		t.Fatalf("OCR requests = %d, want 10: %v", len(modelsSeen), modelsSeen)
 	}
 	for _, model := range modelsSeen {
 		if model != "mistral-ocr-latest" {

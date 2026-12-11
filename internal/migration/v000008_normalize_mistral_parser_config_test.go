@@ -19,6 +19,7 @@ package migration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -74,6 +75,35 @@ func TestNormalizeMistralParserConfig_CompositeInParseMethod(t *testing.T) {
 	}
 	if pdf["layout_recognizer"] != "mistral-ocr-2512@default@Mistral" {
 		t.Errorf("layout_recognizer = %v, want the original selector", pdf["layout_recognizer"])
+	}
+}
+
+func TestNormalizeMistralParserConfig_MethodSelectorWins(t *testing.T) {
+	const selected = "mistral-ocr-latest@b@Mistral OCR"
+	for _, layout := range []string{"mistral-ocr-latest@a@Mistral OCR", "ndi@default@Nace", "mistral"} {
+		t.Run(layout, func(t *testing.T) {
+			db := openMigrationTestDB(t)
+			if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+				t.Fatal(err)
+			}
+			raw := fmt.Sprintf(`{"Parser:test":{"pdf":{"parse_method":%q,"layout_recognizer":%q}}}`, selected, layout)
+			pdf := runNormalizeMistralAndGetPDF(t, db, raw)
+			if pdf["parse_method"] != "mistral" || pdf["layout_recognizer"] != selected {
+				t.Fatalf("migrated PDF setup = %#v, want engine and method selector %q", pdf, selected)
+			}
+		})
+	}
+}
+
+func TestNormalizeMistralPDFSetup_LayoutDoesNotOverrideMethod(t *testing.T) {
+	const layout = "mistral-ocr-latest@a@Mistral OCR"
+	for _, method := range []string{"ndi@default@Nace", "tenant-model-id", "opendataloader", "plain_text"} {
+		t.Run(method, func(t *testing.T) {
+			setup := map[string]any{"parse_method": method, "layout_recognizer": layout}
+			if normalizeMistralPDFSetup(setup) || setup["parse_method"] != method || setup["layout_recognizer"] != layout {
+				t.Fatalf("changed a non-Mistral selection: %#v", setup)
+			}
+		})
 	}
 }
 

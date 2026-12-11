@@ -66,18 +66,14 @@ func normalizeMistralPDFSetup(setup map[string]any) bool {
 		}
 		return false
 	}
-	if isMistralOCRSelector(layout) {
-		if method != "mistral" {
-			setup["parse_method"] = "mistral"
-			return true
-		}
-		return false
-	}
+	// A legacy model in parse_method takes priority over layout_recognizer.
 	if isMistralOCRSelector(method) {
 		setup["parse_method"] = "mistral"
-		if layout == "" {
-			setup["layout_recognizer"] = method
-		}
+		setup["layout_recognizer"] = method
+		return true
+	}
+	if (method == "" || strings.EqualFold(method, "deepdoc")) && isMistralOCRSelector(layout) {
+		setup["parse_method"] = "mistral"
 		return true
 	}
 	return false

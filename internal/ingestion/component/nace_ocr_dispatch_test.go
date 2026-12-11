@@ -107,6 +107,9 @@ func TestDispatch_PDFNaceOCR(t *testing.T) {
 	}{
 		"parse_method":      {pdf: map[string]any{"parse_method": modelID}},
 		"layout_recognizer": {pdf: map[string]any{"layout_recognizer": modelID}},
+		"legacy Nace method takes precedence over Mistral layout": {
+			pdf: map[string]any{"parse_method": modelID, "layout_recognizer": "mistral-ocr-latest@a@Mistral OCR"},
+		},
 		"pages": {
 			pdf:        map[string]any{"parse_method": modelID, "pages": []any{[]any{1, 2}, []any{5, 5}}},
 			pageRanges: []any{map[string]any{"start": float64(1), "end": float64(2)}, map[string]any{"start": float64(5), "end": float64(5)}},

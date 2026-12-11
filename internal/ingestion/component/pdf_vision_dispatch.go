@@ -171,6 +171,10 @@ func maybeDispatchPDFVision(
 func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
 	method := getStringOr(setup, "parse_method", "")
 	layout := getStringOr(setup, "layout_recognizer", "")
+	if isMistralEngineToken(method) {
+		res, err := dispatchMistralOCRPDF(ctx, db, filename, binary, tenantID, strings.TrimSpace(layout), setup)
+		return res, true, err
+	}
 	layoutLower := strings.ToLower(strings.TrimSpace(layout))
 
 	monkeySelector := layout
@@ -372,30 +376,6 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 		// parser path.
 	}
 
-	// Mistral OCR dispatch: parse_method "mistral"/"mistral ocr" names the
-	// engine, and layout_recognizer carries the instance. Legacy setups that
-	// still put the instance selector directly in parse_method are accepted
-	// so an unmigrated row keeps parsing. An empty selector resolves the
-	// tenant's Mistral OCR model by provider.
-	mistralSelector := strings.TrimSpace(layout)
-	if mistralSelector == "" && !isMistralEngineToken(method) {
-		mistralSelector = strings.TrimSpace(method)
-	}
-	isMistralMatch := isMistralEngineToken(method) ||
-		isMistralOCRModelSelector(ctx, db, tenantID, mistralSelector)
-	if isMistralMatch {
-		if tenantID == "" {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: Mistral OCR requires tenant_id")
-		}
-		pages, err := utility.NormalizePDFPages(setup["pages"])
-		if err != nil {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: Mistral OCR pages: %w", err)
-		}
-		res, err := dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, mistralSelector,
-			"Mistral OCR", "mistral", &modelModule.OCRConfig{Pages: pages})
-		return res, true, err
-	}
-
 	modelID, useVision := resolvePDFVisionModelID(setup)
 	if !useVision {
 		return parser.ParseResult{}, false, nil
@@ -421,6 +401,10 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 			return parser.ParseResult{}, true, err
 		}
 		return res, true, nil
+	}
+	if isMistralOCRModelSelector(ctx, db, tenantID, modelID) {
+		res, err := dispatchMistralOCRPDF(ctx, db, filename, binary, tenantID, modelID, setup)
+		return res, true, err
 	}
 	if tenantID == "" {
 		return parser.ParseResult{}, true, fmt.Errorf(
@@ -2071,6 +2055,14 @@ func dispatchNaceOCRPDF(ctx context.Context, db *gorm.DB, filename string, binar
 	return dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, selector, "Nace", "nace", &modelModule.OCRConfig{Pages: pages})
 }
 
+func dispatchMistralOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector string, setup schema.ParserSetup) (parser.ParseResult, error) {
+	pages, err := utility.NormalizePDFPages(setup["pages"])
+	if err != nil {
+		return parser.ParseResult{}, fmt.Errorf("parser: Mistral OCR pages: %w", err)
+	}
+	return dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, selector, "Mistral OCR", "mistral", &modelModule.OCRConfig{Pages: pages})
+}
+
 func isMistralOCRModelSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
 	if strings.Contains(selector, "@") {
 		return modelModule.IsMistralOCRModelReference(selector)
@@ -2107,8 +2099,8 @@ func isOCRModelSelector(ctx context.Context, db *gorm.DB, tenantID, selector, pr
 
 // dispatchOCRModelPDF parses the PDF with an OCR-only model whose driver
 // returns page blocks, and projects them onto the PDF pages. provider names
-// the model family in errors and warnings; driverName is the driver the
-// selector must resolve to.
+// the model family in errors and warnings, and selects the tenant provider
+// when no model reference is given. driverName is the required driver.
 func dispatchOCRModelPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider, driverName string, config *modelModule.OCRConfig) (parser.ParseResult, error) {
 	if tenantID == "" {
 		return parser.ParseResult{}, fmt.Errorf("parser: %s requires tenant_id", provider)
@@ -2123,7 +2115,15 @@ func dispatchOCRModelPDF(ctx context.Context, db *gorm.DB, filename string, bina
 		apiConfig *modelModule.APIConfig
 	}
 	resolveTarget := func(ctx context.Context) (*ocrModelTarget, error) {
-		driver, modelName, modelID, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, selector)
+		var driver modelModule.ModelDriver
+		var modelName, modelID string
+		var apiConfig *modelModule.APIConfig
+		var err error
+		if selector == "" {
+			driver, modelName, modelID, apiConfig, _, err = resolveTenantOCRModelByProvider(ctx, db, tenantID, provider)
+		} else {
+			driver, modelName, modelID, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, selector)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("parser: %s model: %w", provider, err)
 		}
