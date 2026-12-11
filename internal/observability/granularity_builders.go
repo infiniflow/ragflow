@@ -20,7 +20,6 @@ import (
 	"context"
 	"strings"
 
-	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 )
@@ -35,7 +34,7 @@ func BuildComponentIngestLog(ctx context.Context, task *entity.IngestionTask, do
 	ev.Component = normalizeStage(component)
 	ev.Phase = phase
 	ev.Message = message
-	if runtime.ProgressPhase(phase) == runtime.PhaseError {
+	if phase == 2 { // The persisted component-phase contract uses 2 for errors.
 		ev.ErrorInfo = message
 	}
 	return ev
