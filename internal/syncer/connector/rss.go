@@ -35,6 +35,7 @@ import (
 	"ragflow/internal/utility"
 
 	"github.com/zeebo/xxh3"
+	"golang.org/x/text/encoding/ianaindex"
 )
 
 const (
@@ -394,6 +395,14 @@ type atomCategory struct {
 // parseRSSFeed parses RSS 2.0 and Atom payloads.
 func parseRSSFeed(data []byte) ([]rssEntry, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
+		// XML declarations use IANA encoding names, not HTML's aliases.
+		enc, err := ianaindex.IANA.Encoding(label)
+		if err != nil || enc == nil {
+			return nil, fmt.Errorf("unsupported RSS feed encoding %q", label)
+		}
+		return enc.NewDecoder().Reader(input), nil
+	}
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -402,9 +411,9 @@ func parseRSSFeed(data []byte) ([]rssEntry, error) {
 		if start, ok := token.(xml.StartElement); ok {
 			switch strings.ToLower(start.Name.Local) {
 			case "rss", "rdf":
-				return parseRSSXML(data)
+				return parseRSSXML(decoder, &start)
 			case "feed":
-				return parseAtomXML(data)
+				return parseAtomXML(decoder, &start)
 			default:
 				return nil, fmt.Errorf("failed to parse RSS feed")
 			}
@@ -413,9 +422,9 @@ func parseRSSFeed(data []byte) ([]rssEntry, error) {
 }
 
 // parseRSSXML parses an RSS-style feed document.
-func parseRSSXML(data []byte) ([]rssEntry, error) {
+func parseRSSXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, error) {
 	var root rssRoot
-	if err := xml.Unmarshal(data, &root); err != nil {
+	if err := decoder.DecodeElement(&root, start); err != nil {
 		return nil, fmt.Errorf("failed to parse RSS feed: %w", err)
 	}
 	entries := make([]rssEntry, 0, len(root.Channel.Items))
@@ -436,9 +445,9 @@ func parseRSSXML(data []byte) ([]rssEntry, error) {
 }
 
 // parseAtomXML parses an Atom feed document.
-func parseAtomXML(data []byte) ([]rssEntry, error) {
+func parseAtomXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, error) {
 	var feed atomFeed
-	if err := xml.Unmarshal(data, &feed); err != nil {
+	if err := decoder.DecodeElement(&feed, start); err != nil {
 		return nil, fmt.Errorf("failed to parse RSS feed: %w", err)
 	}
 	entries := make([]rssEntry, 0, len(feed.Entries))
