@@ -528,6 +528,45 @@ describe('layoutCanvasNodes', () => {
     expect(nextGroup.height).toBe(250);
   });
 
+  it('keeps selected cards inside a fixed frame instead of stacking them on top of each other', async () => {
+    const group = node('group', 0, 0, {
+      type: 'iterationNode',
+      width: 700,
+      height: 500,
+      measured: { width: 700, height: 500 },
+    });
+    const left = node('left', 180, 380, { parentId: 'group' });
+    const right = node('right', 520, 380, { parentId: 'group' });
+    const updates = await layoutCanvasNodes({
+      nodes: [group, left, right],
+      edges: [],
+      selectedNodeIds: ['left', 'right'],
+    });
+    expect(updates.has('group')).toBe(false);
+    const next = await placed([group, left, right], updates);
+    const nextGroup = next.find((item) => item.id === 'group')!;
+    const cards = ['left', 'right'].map((id) =>
+      next.find((item) => item.id === id)!,
+    );
+    expect(nextGroup.position).toEqual(group.position);
+    expect(nextGroup.width).toBe(700);
+    expect(nextGroup.height).toBe(500);
+    for (const card of cards) {
+      const boxLeft = card.position.x - WIDTH / 2;
+      const boxRight = card.position.x + WIDTH / 2;
+      const boxBottom = card.position.y + HEIGHT;
+      expect(boxLeft).toBeGreaterThanOrEqual(-0.5);
+      expect(boxRight).toBeLessThanOrEqual(700.5);
+      expect(card.position.y).toBeGreaterThanOrEqual(-0.5);
+      expect(boxBottom).toBeLessThanOrEqual(500.5);
+    }
+    const [first, second] = cards;
+    const overlaps =
+      Math.abs(first.position.x - second.position.x) < WIDTH &&
+      Math.abs(first.position.y - second.position.y) < HEIGHT;
+    expect(overlaps).toBe(false);
+  });
+
   it('leaves an unselected tool in place when its agent is part of a selection', async () => {
     const agent = node('agent', 0, 0);
     const tool = node('tool', 40, 220);

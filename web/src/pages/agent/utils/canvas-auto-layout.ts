@@ -567,6 +567,34 @@ function stackComponents(components: Map<string, Box>[]): Map<string, Box> {
   return placed;
 }
 
+/** Shift a layout into a fixed parent, or reject it when it cannot fit. */
+function containInFrame(
+  boxes: Map<string, Box>,
+  frame: Size,
+): Map<string, Box> | null {
+  const bounds = boundsOf(boxes.values());
+  if (!bounds) return new Map();
+  if (bounds.width > frame.width + 0.5 || bounds.height > frame.height + 0.5) {
+    return null;
+  }
+  let dx = 0;
+  let dy = 0;
+  if (bounds.x < 0) dx = -bounds.x;
+  else if (bounds.x + bounds.width > frame.width) {
+    dx = frame.width - (bounds.x + bounds.width);
+  }
+  if (bounds.y < 0) dy = -bounds.y;
+  else if (bounds.y + bounds.height > frame.height) {
+    dy = frame.height - (bounds.y + bounds.height);
+  }
+  if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return boxes;
+  const shifted = new Map<string, Box>();
+  for (const [id, box] of boxes) {
+    shifted.set(id, { ...box, x: box.x + dx, y: box.y + dy });
+  }
+  return shifted;
+}
+
 function anchorBoxes(
   placed: Map<string, Box>,
   originals: Map<string, Box>,
@@ -950,13 +978,21 @@ export async function layoutCanvasNodes(input: {
     if (scopedChildren.length === 0) continue;
     const resizeFrame =
       scope.has(parentId) && flowChildren.every((node) => scope.has(node.id));
-    const boxes = await layoutLevel(
+    let boxes = await layoutLevel(
       scopedChildren,
       edges,
       resizeFrame ? 'padding' : 'anchor',
       sizeWithFrame,
       layout,
     );
+    if (!resizeFrame) {
+      const parent = byId.get(parentId);
+      const contained = parent
+        ? containInFrame(boxes, nodeSize(parent))
+        : boxes;
+      if (!contained) continue;
+      boxes = contained;
+    }
     for (const [id, box] of boxes) {
       const node = byId.get(id);
       if (!node) continue;

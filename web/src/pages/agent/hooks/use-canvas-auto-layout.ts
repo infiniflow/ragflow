@@ -116,6 +116,7 @@ export function useCanvasAutoLayout(enabled = true): () => void {
             selectedNodeIds: state.selectedNodeIds,
             layout: {
               ...useCanvasEdgeRoute.getState().settings,
+              algorithm: 'elk',
               direction: 'LR',
               route: 'bezier',
             },

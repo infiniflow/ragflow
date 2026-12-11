@@ -6,10 +6,6 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-jest.mock('@/components/originui/select-with-search', () => ({
-  SelectWithSearch: () => <div data-testid="layout-algorithm" />,
-}));
-
 describe('CanvasLayoutPanel', () => {
   it('shows Auto arrange for the shared editor, including an editable pipeline', () => {
     const onArrange = jest.fn();

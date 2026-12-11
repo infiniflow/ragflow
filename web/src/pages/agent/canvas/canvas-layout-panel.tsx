@@ -1,4 +1,3 @@
-import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { Panel } from '@xyflow/react';
 import { GripHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -6,10 +5,7 @@ import {
   CANVAS_HEADER_HEIGHT,
   useDraggablePanel,
 } from '../hooks/use-draggable-panel';
-import {
-  CanvasLayoutAlgorithm,
-  useCanvasEdgeRoute,
-} from '../utils/canvas-edge-route';
+import { useCanvasEdgeRoute } from '../utils/canvas-edge-route';
 
 export function CanvasLayoutPanel({ onArrange }: { onArrange: () => void }) {
   const { t } = useTranslation();
@@ -42,23 +38,6 @@ export function CanvasLayoutPanel({ onArrange }: { onArrange: () => void }) {
         </span>
         <GripHorizontal className="size-4" aria-hidden />
       </div>
-      <label className="block space-y-1">
-        <span className="text-text-secondary">{t('flow.layoutAlgorithm')}</span>
-        <SelectWithSearch
-          options={[
-            { label: 'ELK', value: 'elk' },
-            { label: 'Dagre', value: 'dagre' },
-          ]}
-          value={settings.algorithm}
-          onChange={(value) => {
-            if (value === 'elk' || value === 'dagre') {
-              setSettings({ algorithm: value as CanvasLayoutAlgorithm });
-              onArrange();
-            }
-          }}
-          triggerClassName="h-8 rounded-md text-xs"
-        />
-      </label>
 
       <div className="space-y-3">
         <label className="block space-y-1">
