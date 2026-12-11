@@ -457,3 +457,83 @@ func TestUpdateDataset_RetiredFlatKeyDoesNotResetOverrides(t *testing.T) {
 		t.Fatalf("chunk_token_size = %#v, want 300 preserved when only a retired flat key accompanied the delimiter", node["chunk_token_size"])
 	}
 }
+
+// TestUpdateDataset_RebuildBranchAppliesSubmittedSettings pins the rebuild
+// branch: a submission that really changes a parsing setting is built from the
+// DSL with those settings and stored.
+func TestUpdateDataset_RebuildBranchAppliesSubmittedSettings(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "general"
+	parseType := 1
+	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-rebuild-branch",
+		ParserID:  &chunkMethod,
+		ParseType: &parseType,
+		ParserConfig: map[string]interface{}{
+			service.GeneralChunkerNodeID: map[string]interface{}{"chunk_token_size": 300},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
+	}
+	datasetID, _ := created["id"].(string)
+
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
+		ParserConfig: map[string]interface{}{
+			service.GeneralChunkerNodeID: map[string]interface{}{"chunk_token_size": 640},
+		},
+		ParserConfigProvided: true,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
+	}
+
+	node := chunkerParams(t, loadStoredDataset(t, datasetID).ParserConfig)
+	if got, _ := node["chunk_token_size"].(float64); got != 640 {
+		t.Fatalf("chunk_token_size = %#v, want the submitted 640", node["chunk_token_size"])
+	}
+}
+
+// TestUpdateDataset_ParserSwitchBranchResetsDefaults pins the parser-switch
+// branch: moving to a different built-in parser replaces the saved overrides
+// with that parser's defaults.
+func TestUpdateDataset_ParserSwitchBranchResetsDefaults(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "general"
+	parseType := 1
+	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-parser-switch-branch",
+		ParserID:  &chunkMethod,
+		ParseType: &parseType,
+		ParserConfig: map[string]interface{}{
+			service.GeneralChunkerNodeID: map[string]interface{}{"chunk_token_size": 300},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
+	}
+	datasetID, _ := created["id"].(string)
+
+	switched := "book"
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
+		ParserID:  &switched,
+		ParseType: &parseType,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
+	}
+
+	stored := loadStoredDataset(t, datasetID)
+	node, ok := stored.ParserConfig[service.GeneralChunkerNodeID].(map[string]any)
+	if ok {
+		if got, _ := node["chunk_token_size"].(float64); got == 300 {
+			t.Fatalf("chunk_token_size = %#v, want the new parser's defaults after a switch", node["chunk_token_size"])
+		}
+	}
+}

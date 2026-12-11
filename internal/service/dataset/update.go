@@ -371,10 +371,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		// edit into a parser_config change in the dataset's history. Rebuild only
 		// when the parse selection moves, or when the submitted config is not a
 		// verbatim copy of the stored one.
-		// Compare resolved parser IDs, not raw ones: a migrated row stores "naive"
-		// while the API reports "general", so repeating "general" is not a change.
-		parserIDChanged := parserIDProvided && !sameBuiltinParserID(parserID, lockedKB.ParserID)
-		parseSelectionChanged := parserIDChanged
 		// C3 (T26/V5): an explicit, non-empty version that differs from the
 		// currently pinned version is a version switch even when the pipeline
 		// canvas is unchanged. Such a switch must reset the component params to
@@ -385,35 +381,30 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				versionChanged = true
 			}
 		}
-		parseSelectionChanged = parseSelectionChanged || pipelineChanged || versionChanged
+		// One resolved-selection computation decides every branch below that can
+		// reset parser_config: the delimiter-only branch, the parser-switch
+		// defaults, and the pipeline/version defaults. Comparing raw stored IDs
+		// would read a migrated row's "naive" as a switch away from "general", and
+		// a stored empty pipeline_id as a mode change, so both sides are resolved
+		// before anything is compared.
+		current := service.CurrentSelection(lockedKB.ParserID, lockedKB.PipelineID)
+		eff, resolveErr := service.Resolve(current, sel)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		isPipeline, effParserID, effPipelineID := eff.Effective()
+		parserIDChanged := parserIDProvided && !sameBuiltinParserID(parserID, lockedKB.ParserID)
+		modeChanged := isPipeline != (current.Mode == service.ParseModeBuiltIn)
+		selectionChanged := parserIDChanged || pipelineChanged || versionChanged || modeChanged
+		selectionUnchanged := !selectionChanged
 		parserConfigSubmitted := req.ParserConfig != nil && len(req.ParserConfig) > 0 &&
-			(parseSelectionChanged || !datasetJSONEqual(req.ParserConfig, lockedKB.ParserConfig))
+			(selectionChanged || !datasetJSONEqual(req.ParserConfig, lockedKB.ParserConfig))
 		// A flat top-level delimiter is not part of the stored parser_config shape:
 		// the chunker reads it from its own node, so a delimiter-only PATCH carries
 		// no parser_config at all and would never reach the rebuild below. It is a
 		// parsing change of its own, and it has to be carried onto the node here
 		// (#20497).
 		if parserConfigSubmitted || hasFlatDelimiter {
-			// Resolve the effective mode/IDs once. sel is the request selection
-			// (nil when the whole selection block was omitted); current is the
-			// persisted selection. Resolve applies PATCH semantics: an omitted
-			// block keeps the current mode so only parser_config changes still
-			// load the correct DSL.
-			current := service.CurrentSelection(lockedKB.ParserID, lockedKB.PipelineID)
-			eff, resolveErr := service.Resolve(current, sel)
-			if resolveErr != nil {
-				return resolveErr
-			}
-			isPipeline, effParserID, effPipelineID := eff.Effective()
-			// A repeated selection is not a change, and neither is a legacy alias of
-			// the same builtin parser: a migrated dataset stores "naive" while the
-			// API reports "general". Compare the resolved selections rather than the
-			// raw IDs, or a repeated selection would rebuild the config from the DSL
-			// and reset saved overrides.
-			// current.Mode is the resolved persisted selection: a stored empty
-			// pipeline_id is built-in, so it must not read as a selection change.
-			selectionUnchanged := !isPipeline && current.Mode == service.ParseModeBuiltIn && !versionChanged &&
-				sameBuiltinParserID(effParserID, lockedKB.ParserID)
 			if isPipeline && hasFlatDelimiter {
 				txCode = common.CodeArgumentError
 				return errors.New(
@@ -598,7 +589,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		// settings form itself resets to the new defaults on a switch before
 		// the user edits — so a submitted config is authoritative and must not
 		// be discarded.
-		if pipelineChanged || versionChanged {
+		if selectionChanged {
 			if _, submitted := updates["parser_config"]; !submitted {
 				cfgParserID := lockedKB.ParserID
 				if parserIDProvided {
