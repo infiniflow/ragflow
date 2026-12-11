@@ -138,10 +138,11 @@ func NewRouter(
 
 // Setup setup routes
 func (r *Router) Setup(engine *gin.Engine) {
-	engine.Use(requestBodyLimitMiddleware())
-	// Server span per request. When otel.enable is false the global provider
+	// Server span per request; must precede body-limit so rejected (413)
+	// requests are still traced. When otel.enable is false the global provider
 	// is a no-op and this middleware is effectively free.
 	engine.Use(rflowotel.ServerMiddleware())
+	engine.Use(requestBodyLimitMiddleware())
 	SetupEERouter(engine)
 
 	// Mark all responses from Go with a header for debugging.
