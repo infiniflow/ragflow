@@ -23,11 +23,12 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func setupMigrationVersionTestDB(t *testing.T, migrate bool) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -53,6 +54,9 @@ func TestShouldSkipMigration(t *testing.T) {
 		{name: "missing v prefix", current: "0.27.1", target: "v0.27.1", want: true},
 		{name: "invalid current", current: "not-a-version", target: "v0.27.1", want: false},
 		{name: "invalid target", current: "v0.27.1", target: "not-a-version", want: false},
+		{name: "four-part post-release version", current: "v1.0.0.1", target: "v1.0.0.1", want: true},
+		{name: "four-part post-release follows release candidate", current: "v1.0.0.1", target: "v1.0.0-rc3.dev3", want: true},
+		{name: "release candidate precedes four-part post-release", current: "v1.0.0-rc3.dev3", target: "v1.0.0.1", want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

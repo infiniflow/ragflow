@@ -77,7 +77,7 @@ import NoteNode from './node/note-node';
 import ParserNode from './node/parser-node';
 import { PlaceholderNode } from './node/placeholder-node';
 import { RetrievalNode } from './node/retrieval-node';
-import { RewriteNode } from './node/rewrite-node';
+import { ScoredSwitchNode } from './node/scored-switch-node';
 import { SwitchNode } from './node/switch-node';
 import TokenizerNode from './node/tokenizer-node';
 import { ToolNode } from './node/tool-node';
@@ -91,9 +91,9 @@ export const nodeTypes: NodeTypes = {
   placeholderNode: PlaceholderNode,
   noteNode: NoteNode,
   switchNode: SwitchNode,
+  scoredSwitchNode: ScoredSwitchNode,
   retrievalNode: RetrievalNode,
   messageNode: MessageNode,
-  rewriteNode: RewriteNode,
   keywordNode: KeywordNode,
   // emailNode: EmailNode,
   iterationNode: IterationNode,
@@ -129,6 +129,7 @@ const ReadonlyEdgeTypes = {
 };
 
 interface IProps {
+  className?: string;
   drawerVisible?: boolean;
   hideDrawer?: () => void;
   readOnly?: boolean;
@@ -137,6 +138,7 @@ interface IProps {
 const NoopDrawer = () => {};
 
 function AgentCanvas({
+  className,
   drawerVisible = false,
   hideDrawer = NoopDrawer,
   readOnly = false,
@@ -322,7 +324,7 @@ function AgentCanvas({
       currentEventListWithoutMessageById,
     });
   return (
-    <div className={cn(styles.canvasWrapper, 'px-5 pb-5')}>
+    <div className={cn(styles.canvasWrapper, 'h-[calc(100%-64px)]', className)}>
       <svg
         xmlns="http://www.w3.org/2000/svg"
         style={{ position: 'absolute', top: 10, left: 0 }}

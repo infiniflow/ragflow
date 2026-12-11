@@ -22,11 +22,13 @@ import (
 	"fmt"
 	"path"
 	"ragflow/internal/common"
+	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
 
 	"strconv"
 	"strings"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -48,8 +50,9 @@ type TenantKBIDs struct {
 	KBIDs    []string
 }
 
-// GroupKBIDsByTenant resolves every requested knowledge base and preserves
-// first-seen tenant order. Missing datasets must not yield a partial scope.
+// GroupKBIDsByTenant resolves the requested knowledge bases and preserves
+// first-seen tenant order. Datasets that no longer exist are skipped: a scope is
+// only unusable when the lookup itself fails.
 func GroupKBIDsByTenant(ctx context.Context, db *gorm.DB, kbIDs []string) ([]TenantKBIDs, error) {
 	if len(kbIDs) == 0 {
 		return nil, nil
@@ -65,10 +68,12 @@ func GroupKBIDsByTenant(ctx context.Context, db *gorm.DB, kbIDs []string) ([]Ten
 	}
 	groups := make([]TenantKBIDs, 0)
 	positions := make(map[string]int)
+	missing := make([]string, 0)
 	for _, kbID := range kbIDs {
 		tenantID, ok := tenants[kbID]
 		if !ok || tenantID == "" {
-			return nil, fmt.Errorf("dataset %s has no tenant: %w", kbID, gorm.ErrRecordNotFound)
+			missing = append(missing, kbID)
+			continue
 		}
 		pos, ok := positions[tenantID]
 		if !ok {
@@ -77,6 +82,10 @@ func GroupKBIDsByTenant(ctx context.Context, db *gorm.DB, kbIDs []string) ([]Ten
 			groups = append(groups, TenantKBIDs{TenantID: tenantID})
 		}
 		groups[pos].KBIDs = append(groups[pos].KBIDs, kbID)
+	}
+	if len(missing) > 0 {
+		common.WarnCtx(ctx, "dao: skipping datasets that no longer exist",
+			zap.Strings("dataset_ids", missing))
 	}
 	return groups, nil
 }
@@ -99,52 +108,33 @@ func NewKnowledgebaseDAO() *KnowledgebaseDAO {
 	return &KnowledgebaseDAO{}
 }
 
-// EmbeddingBaseName resolves a knowledge base's embedding model reference to
-// the bare model name (e.g. "BAAI/bge-m3") used to decide whether datasets
-// can be selected and searched together. tenant_embd_id — or embd_id itself
-// when it stores a raw tenant_model id — is resolved through tenant_model;
-// legacy composite "model@instance@provider" values are reduced with
-// common.BaseModelName. An id that no longer resolves falls back to the
-// composite base name when embd_id holds one, otherwise to the id itself so
-// only exact matches group together.
-func (dao *KnowledgebaseDAO) EmbeddingBaseName(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase, cache map[string]string) string {
-	raw := strings.TrimSpace(kb.EmbdID)
-	id := ""
-	if kb.TenantEmbdID != nil {
-		id = strings.TrimSpace(*kb.TenantEmbdID)
-	}
-	if id == "" && raw != "" && !strings.Contains(raw, "@") {
-		id = raw
-	}
+// EmbeddingBaseName resolves the tenant_model reference of one knowledge base
+// to the bare model name (e.g. "BAAI/bge-m3") used to decide whether datasets
+// can be selected and searched together. Which column carries the reference is
+// a business rule answered by transaction.EmbeddingModelRef; what remains here
+// is the read itself, once per call, so callers resolving a batch of datasets
+// memoize through transaction.EmbeddingBaseNameResolver. An id that no longer
+// resolves returns an empty name; the resolver applies the dataset fallback.
+func (dao *KnowledgebaseDAO) EmbeddingBaseName(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) string {
+	id, raw := transaction.EmbeddingModelRef(kb)
 	if id == "" {
 		return common.BaseModelName(raw)
 	}
-	if cache != nil {
-		if cached, ok := cache[id]; ok {
-			return cached
-		}
-	}
-	base := ""
 	if db != nil {
 		if model, err := NewTenantModelDAO().GetByID(ctx, db, id); err == nil && model != nil {
-			base = strings.TrimSpace(model.ModelName)
+			if base := strings.TrimSpace(model.ModelName); base != "" {
+				return base
+			}
 		}
 	}
-	if base == "" {
-		if raw != "" && raw != id {
-			base = common.BaseModelName(raw)
-		} else {
-			base = id
-		}
-	}
-	if cache != nil {
-		cache[id] = base
-	}
-	return base
+	return ""
 }
 
 // Create creates a new knowledge base record
 func (dao *KnowledgebaseDAO) Create(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) error {
+	if kb.UserID == "" {
+		kb.UserID = kb.CreatedBy
+	}
 	return db.WithContext(ctx).Create(kb).Error
 }
 
@@ -156,11 +146,6 @@ func (dao *KnowledgebaseDAO) Update(ctx context.Context, db *gorm.DB, kb *entity
 // UpdateByID updates a knowledge base by ID with the given fields
 func (dao *KnowledgebaseDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	return db.WithContext(ctx).Model(&entity.Knowledgebase{}).Where("id = ?", id).Updates(updates).Error
-}
-
-// Delete soft deletes a knowledge base by setting status to invalid
-func (dao *KnowledgebaseDAO) Delete(ctx context.Context, db *gorm.DB, id string) error {
-	return db.WithContext(ctx).Model(&entity.Knowledgebase{}).Where("id = ?", id).Update("status", string(entity.StatusInvalid)).Error
 }
 
 // GetByID retrieves a knowledge base by ID
@@ -286,19 +271,20 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 	var total int64
 
 	query = query.WithContext(ctx).
-		Select(`knowledgebase.id, knowledgebase.avatar, knowledgebase.name,
-			knowledgebase.language, knowledgebase.description, knowledgebase.tenant_id,
-			knowledgebase.permission, knowledgebase.doc_num, knowledgebase.token_num,
-			knowledgebase.chunk_num, knowledgebase.similarity_threshold,
-			knowledgebase.vector_similarity_weight, knowledgebase.parser_id, knowledgebase.parser_config,
-			knowledgebase.pagerank, knowledgebase.embd_id,
-			knowledgebase.tenant_embd_id,
-			user.nickname, user.avatar as tenant_avatar, knowledgebase.update_time`).
-		Joins("LEFT JOIN user ON knowledgebase.tenant_id = user.id").
+		Select(`knowledgebase.id, knowledgebase.avatar, knowledgebase.user_id, knowledgebase.created_by, knowledgebase.name,
+		knowledgebase.language, knowledgebase.description, knowledgebase.tenant_id,
+		knowledgebase.permission, knowledgebase.doc_num, knowledgebase.token_num,
+		knowledgebase.chunk_num, knowledgebase.similarity_threshold,
+		knowledgebase.vector_similarity_weight, knowledgebase.parser_id, knowledgebase.parser_config,
+		knowledgebase.pagerank, knowledgebase.embd_id,
+		knowledgebase.tenant_embd_id, knowledgebase.pipeline_id, knowledgebase.pipeline_version_id,
+		owner.nickname, tenant.avatar as tenant_avatar, knowledgebase.update_time`).
+		Joins("LEFT JOIN user AS owner ON knowledgebase.user_id = owner.id").
+		Joins("LEFT JOIN user AS tenant ON knowledgebase.tenant_id = tenant.id").
 		Where("knowledgebase.status = ?", string(entity.StatusValid))
 
 	if len(ownerIDs) > 0 {
-		query = query.Where("knowledgebase.tenant_id IN ?", ownerIDs)
+		query = query.Where("knowledgebase.user_id IN ?", ownerIDs)
 	}
 
 	if name != "" {
@@ -338,18 +324,15 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 	return kbs, total, nil
 }
 
-// GetOwnerFilterByResourceIDs groups permission-filtered datasets by owner tenant.
-func (dao *KnowledgebaseDAO) GetOwnerFilterByResourceIDs(ctx context.Context, db *gorm.DB, resourceIDs []string) ([]*entity.DatasetOwnerFilter, error) {
+// GetOwnerFilterByQuery groups the datasets matched by query by resource owner.
+func (dao *KnowledgebaseDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.DatasetOwnerFilter, error) {
 	owners := make([]*entity.DatasetOwnerFilter, 0)
-	if len(resourceIDs) == 0 {
-		return owners, nil
-	}
 
-	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
-		Select("knowledgebase.tenant_id as id, user.nickname as label, COUNT(knowledgebase.id) as count").
-		Joins("LEFT JOIN user ON knowledgebase.tenant_id = user.id").
-		Where("knowledgebase.id IN ? AND knowledgebase.status = ?", resourceIDs, string(entity.StatusValid)).
-		Group("knowledgebase.tenant_id, user.nickname").
+	err := query.WithContext(ctx).Model(&entity.Knowledgebase{}).
+		Select("knowledgebase.user_id as id, owner.nickname as label, COUNT(knowledgebase.id) as count").
+		Joins("LEFT JOIN user AS owner ON knowledgebase.user_id = owner.id").
+		Where("knowledgebase.status = ?", string(entity.StatusValid)).
+		Group("knowledgebase.user_id, owner.nickname").
 		Scan(&owners).Error
 
 	return owners, err
@@ -495,12 +478,6 @@ func (dao *KnowledgebaseDAO) GetByNameInUserTenants(ctx context.Context, db *gor
 		Order("knowledgebase.create_time ASC").
 		Find(&kbs).Error
 	return kbs, err
-}
-
-// DeleteByTenantID deletes all knowledge bases by tenant ID (hard delete)
-func (dao *KnowledgebaseDAO) DeleteByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
-	result := db.WithContext(ctx).Unscoped().Where("tenant_id = ?", tenantID).Delete(&entity.Knowledgebase{})
-	return result.RowsAffected, result.Error
 }
 
 // GetKBIDsByTenantIDSimple GetKBIDsByTenantID gets all knowledge base IDs by tenant ID

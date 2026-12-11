@@ -91,3 +91,75 @@ describe('buildDslComponentsByGraph ManualChunker params', () => {
     });
   });
 });
+
+describe('buildDslComponentsByGraph DataOperations params', () => {
+  it('flattens form rows into the backend string-array shape', () => {
+    const node = {
+      id: 'DataOperations:TestId',
+      type: 'dataOperationsNode',
+      position: { x: 0, y: 0 },
+      data: {
+        label: Operator.DataOperations,
+        name: 'Data Operations',
+        form: {
+          query: [{ input: 'Begin:query' }, { input: 'Parser:result' }],
+          select_keys: [{ name: 'title' }, { name: 'content' }],
+          remove_keys: [{ name: 'secret' }],
+        },
+      },
+    } as any;
+
+    const components = buildDslComponentsByGraph([node], [], {}) as any;
+    const params = components['DataOperations:TestId'].obj.params;
+
+    expect(params.query).toEqual(['Begin:query', 'Parser:result']);
+    expect(params.select_keys).toEqual(['title', 'content']);
+    expect(params.remove_keys).toEqual(['secret']);
+  });
+});
+
+describe('buildDslComponentsByGraph Begin webhook params', () => {
+  const buildBeginNode = (security: Record<string, unknown>) =>
+    ({
+      id: 'begin',
+      type: 'beginNode',
+      position: { x: 0, y: 0 },
+      data: {
+        label: Operator.Begin,
+        name: 'begin',
+        form: {
+          mode: 'Webhook',
+          security,
+          schema: {},
+          response: { status: 200 },
+        },
+      },
+    }) as any;
+
+  it('serializes a security block without ip_whitelist as an empty list', () => {
+    // Switching the Begin mode initializes security.auth_type and rate-limit
+    // fields but not ip_whitelist; serializing must not throw before the save
+    // request is issued.
+    const components = buildDslComponentsByGraph(
+      [buildBeginNode({ auth_type: 'basic' })],
+      [],
+      {},
+    ) as any;
+
+    const params = components.begin.obj.params;
+
+    expect(params.security.ip_whitelist).toEqual([]);
+  });
+
+  it('serializes a JWT security block without required_claims as an empty list', () => {
+    const components = buildDslComponentsByGraph(
+      [buildBeginNode({ auth_type: 'jwt', jwt: { algorithm: 'HS256' } })],
+      [],
+      {},
+    ) as any;
+
+    const params = components.begin.obj.params;
+
+    expect(params.security.jwt.required_claims).toEqual([]);
+  });
+});

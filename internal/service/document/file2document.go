@@ -19,31 +19,29 @@ package document
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/service"
+	"ragflow/internal/service/datasetversion"
+
 	"ragflow/internal/utility"
 )
 
-// Sentinel errors returned by File2DocumentService. Handlers map these to
-// Python-compatible response codes/messages. Returning sentinels (instead of
-// wrapped DAO/runtime errors) prevents internal DB details from leaking through
-// the API response path.
+// Sentinel errors returned by File2DocumentService for missing resources.
 var (
 	// ErrLinkFileNotFound mirrors Python "File not found!".
 	ErrLinkFileNotFound = errors.New("File not found!")
 	// ErrLinkDatasetNotFound mirrors Python "Can't find this dataset!".
 	ErrLinkDatasetNotFound = errors.New("Can't find this dataset!")
-	// ErrLinkInternal is a generic, safe-to-expose internal failure.
-	ErrLinkInternal = errors.New("Internal server error.")
 )
 
 // File2DocumentService handles linking files to datasets.
@@ -77,14 +75,13 @@ type LinkToDatasetsRequest struct {
 // LinkToDatasets validates inputs, expands folders, checks permissions, and
 // schedules convertFiles in a goroutine — mirroring Python convert().
 //
-// On validation failure it returns a sentinel error (see ErrLink* above) so the
-// handler can map it to a Python-compatible response without leaking internals.
-func (s *File2DocumentService) LinkToDatasets(ctx context.Context, userID string, req *LinkToDatasetsRequest, mode string) error {
+// Missing resources return sentinel errors; runtime failures retain their cause.
+func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDatasetsRequest, mode string) error {
 	// ── 1. Validate files exist ───────────────────────────────────────────────
 	files, err := s.fileDAO.GetByIDs(ctx, dao.DB, req.FileIDs)
 	if err != nil {
 		common.Warn("LinkToDatasets: GetByIDs failed", zap.Error(err))
-		return ErrLinkInternal
+		return fmt.Errorf("load files: %w", err)
 	}
 	filesSet := make(map[string]*entity.File, len(files))
 	for _, f := range files {
@@ -107,16 +104,25 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, userID string
 	}
 
 	// ── 3. Expand folders to leaf files, then deduplicate ─────────────────────
-	checker := permission.NewDatabaseChecker(dao.DB)
+	userID := permission.UserIDFromContext(ctx)
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
+		tenantID = userID
+	}
 	checkFileRead := func(file *entity.File) error {
-		kind := permission.ResourceKindFile
-		if file.Type == "folder" {
-			kind = permission.ResourceKindFolder
+		if userID == "" {
+			return permission.ErrUnauthenticated
 		}
-		return checker.CheckResource(ctx, permission.Subject{UserID: userID}, permission.ResourceRef{
-			Kind: kind,
-			ID:   file.ID,
-		}, permission.OperationRead)
+		if file == nil || file.TenantID != tenantID {
+			return permission.ErrResourceNotFound
+		}
+		if file.ParentID == file.ID || (file.SourceType == string(entity.FileSourceKnowledgebase) && file.UserID == "") {
+			return nil
+		}
+		if file.UserID != userID {
+			return permission.ErrPermissionDenied
+		}
+		return nil
 	}
 	// Mixed folder + direct file inputs (or overlapping folders) can yield the
 	// same leaf file more than once; dedupe so each file is converted exactly
@@ -132,7 +138,7 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, userID string
 			inner, err := s.getAllInnermostFileIDs(ctx, id)
 			if err != nil {
 				common.Warn("LinkToDatasets: folder expansion failed", zap.String("fileID", id), zap.Error(err))
-				return ErrLinkInternal
+				return fmt.Errorf("expand folder: %w", err)
 			}
 			expanded = append(expanded, inner...)
 		} else {
@@ -155,7 +161,7 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, userID string
 
 	// ── 5. Validate KB permissions ────────────────────────────────────────────
 	for _, kb := range kbMap {
-		if err := service.CheckDatasetAccess(ctx, permission.Subject{UserID: userID}, kb.ID, permission.OperationUpdate); err != nil {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: kb.ID}, permission.OperationUpdate); err != nil {
 			_, permissionErr := permissionresponse.Normalize(err)
 			return permissionErr
 		}
@@ -164,8 +170,8 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, userID string
 	// ── 6. Run conversion in background (fire-and-forget) ────────────────────
 	kbIDs := req.KbIDs
 	go func() {
-		newCtx := context.Background()
-		if err = s.convertFiles(newCtx, allFileIDs, kbIDs, userID, mode); err != nil {
+		newCtx := context.WithoutCancel(ctx)
+		if err := s.convertFiles(newCtx, allFileIDs, kbIDs, mode); err != nil {
 			common.Warn("file2document.convertFiles failed",
 				zap.Strings("file_ids", allFileIDs),
 				zap.Strings("kb_ids", kbIDs),
@@ -178,13 +184,35 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, userID string
 
 // convertFiles mirrors Python _convert_files: keep existing links, remove links
 // outside the requested KBs in replace mode, then add any missing links.
-func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs []string, userID, mode string) error {
+func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs []string, mode string) error {
+	// The settings the created documents run under are recorded under the upload
+	// version each dataset allocates at the end: the sink holds them until then.
+	ctx = datasetversion.WithStateSink(ctx)
+	userID := permission.UserIDFromContext(ctx)
 	replaceExisting := mode != "add"
 	kbIDs = dedupeStrings(kbIDs)
 	requestedKBIDs := make(map[string]struct{}, len(kbIDs))
 	for _, kbID := range kbIDs {
 		requestedKBIDs[kbID] = struct{}{}
 	}
+	// Datasets this request actually added documents to. The version is
+	// recorded per dataset at the end: one request is one change, however many
+	// files it carried.
+	touchedKBIDs := make(map[string]struct{})
+	// One version per dataset per request, so the change set is collected per
+	// dataset while the files are converted and written with that version.
+	changesByKB := make(map[string][]entity.DatasetVersionChange)
+	// The rows are prepared here - reading the datasets, numbering the names and
+	// resolving the parsers all touch the metadata database - and written by a
+	// single transaction below.
+	type preparedConversion struct {
+		kbID    string
+		fileID  string
+		docName string
+		doc     *entity.Document
+		mapping *entity.File2Document
+	}
+	var prepared []preparedConversion
 	for _, fileID := range fileIDs {
 		mappings, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 		if err != nil {
@@ -241,44 +269,71 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 				continue
 			}
 
-			parserID, parserConfig := resolveDocumentParser(ctx, kb, docName, utility.FileType(file.Type), cloneParserConfigForDocument(kb.ParserConfig))
+			selection, parserConfig := resolveDocumentParser(ctx, kb, docName, utility.FileType(file.Type), cloneParserConfigForDocument(kb.ParserConfig))
+			parserID, pipelineID := parserSelectionColumns(selection)
 			suffix := strings.TrimPrefix(filepath.Ext(docName), ".")
 			doc := &entity.Document{
-				ID:           common.GenerateUUID(),
-				KbID:         kb.ID,
-				ParserID:     parserID,
-				ParserConfig: parserConfig,
-				CreatedBy:    userID,
-				Type:         file.Type,
-				Name:         &docName,
-				Suffix:       suffix,
-				Size:         file.Size,
+				ID:                common.GenerateUUID(),
+				KbID:              kb.ID,
+				UserID:            datasetOwnerUserID(kb),
+				ParserID:          parserID,
+				PipelineID:        pipelineID,
+				PipelineVersionID: kb.PipelineVersionID,
+				ParserConfig:      parserConfig,
+				CreatedBy:         userID,
+				Type:              file.Type,
+				Name:              &docName,
+				Suffix:            suffix,
+				Size:              file.Size,
 			}
 			if file.Location != nil {
 				doc.Location = file.Location
 			}
-			if kb.PipelineID != nil {
-				doc.PipelineID = kb.PipelineID
-				doc.ParserID = "" // canvas pipeline mode — parser_id not applicable
-			}
 
-			// InsertDocument creates the row and increments KB doc_num in one
-			// transaction, so a failed insert never leaves a stale counter.
-			if err = s.documentSvc.InsertDocument(doc); err != nil {
-				common.Warn("convertFiles: InsertDocument failed",
-					zap.String("kbID", kbID), zap.String("fileID", fileID), zap.Error(err))
-				continue
+			touchedKBIDs[kbID] = struct{}{}
+			changesByKB[kbID] = append(changesByKB[kbID],
+				documentVersionChange(entity.DatasetVersionChangeActionAdd, doc))
+			prepared = append(prepared, preparedConversion{
+				kbID:    kbID,
+				fileID:  fileID,
+				docName: docName,
+				doc:     doc,
+				mapping: &entity.File2Document{
+					ID:         common.GenerateUUID(),
+					FileID:     &fileID,
+					DocumentID: &doc.ID,
+				},
+			})
+		}
+	}
+	// Every document this request adds, their file links and one version per
+	// dataset commit together: a conversion is one change to all the datasets it
+	// touches, and half of it would be documents whose addition nothing recorded.
+	if len(prepared) > 0 {
+		if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for _, p := range prepared {
+				if err := s.documentSvc.insertDocumentTx(ctx, tx, p.doc); err != nil {
+					return fmt.Errorf("convertFiles: create document %s in dataset %s: %w", p.docName, p.kbID, err)
+				}
+				if err := s.file2DocumentDAO.Create(ctx, tx, p.mapping); err != nil {
+					return fmt.Errorf("convertFiles: link file %s to document %s: %w", p.fileID, p.doc.ID, err)
+				}
 			}
-
-			mapping := &entity.File2Document{
-				ID:         common.GenerateUUID(),
-				FileID:     &fileID,
-				DocumentID: &doc.ID,
+			for kbID := range touchedKBIDs {
+				// One version per dataset: the states the sink holds for that
+				// dataset go in with it, and the states of the other datasets
+				// wait for their own.
+				version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kbID, entity.DatasetVersionKindUpload, changesByKB[kbID])
+				if verr != nil {
+					return verr
+				}
+				if verr := datasetversion.FlushStates(ctx, tx, kbID, version); verr != nil {
+					return verr
+				}
 			}
-			if err = s.file2DocumentDAO.Create(ctx, dao.DB, mapping); err != nil {
-				common.Warn("convertFiles: Create file2document mapping failed",
-					zap.String("fileID", fileID), zap.String("docID", doc.ID), zap.Error(err))
-			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -309,14 +364,8 @@ func (s *File2DocumentService) getAllInnermostFileIDs(ctx context.Context, folde
 // dedupeStrings returns the input slice with duplicates removed, preserving the
 // first-seen order.
 func dedupeStrings(in []string) []string {
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, v := range in {
-		if _, ok := seen[v]; ok {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
+	if in == nil {
+		return []string{}
 	}
-	return out
+	return common.Deduplicate(in)
 }

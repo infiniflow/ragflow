@@ -9,7 +9,7 @@ export default {
       delete: 'Sil',
       deleteModalTitle: 'Bunu silmək istədiyinizə əminsiniz?',
       deleteThem: 'Bunları silmək istədiyinizə əminsiniz?',
-      removeModalTitle: 'Bunu çıxarmaq istədiyinizə əminsiniz?',
+      removeIt: 'Bunu çıxarmaq istədiyinizə əminsiniz?',
       ok: 'Oldu',
       cancel: 'Ləğv et',
       yes: 'Bəli',
@@ -28,6 +28,7 @@ export default {
       next: 'Növbəti',
       create: 'Yarat',
       edit: 'Redaktə et',
+      configuration: 'Konfiqurasiya',
       upload: 'Yüklə',
       english: 'İngilis dili',
       portugueseBr: 'Portuqal dili (Braziliya)',
@@ -55,7 +56,6 @@ export default {
       viewLess: 'Daha az göstər',
       comingSoon: 'Tezliklə',
       download: 'Endir',
-      figure: 'Şək.',
       close: 'Bağla',
       preview: 'Önbaxış',
       move: 'Köçür',
@@ -388,7 +388,6 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       },
       sideBar: {
         messages: 'Mesajlar',
-        configuration: 'Konfiqurasiya',
       },
     },
     knowledgeList: {
@@ -530,14 +529,13 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       chunkMethodTab: 'Fraqmentlərə bölmə üsulu',
       testResults: 'Nəticələr',
       testSetting: 'Parametr',
-      retrievalTesting: 'Axtarış sınağı',
+      retrievalTesting: 'Axtarış',
       retrievalTestingDescription:
-        'RAGFlow-un LLM üçün nəzərdə tutulan məzmunu tapa bilib-bilmədiyini yoxlamaq üçün axtarış sınağı aparın.',
+        'RAGFlow-un LLM üçün nəzərdə tutulan məzmunu tapa bilib-bilmədiyini yoxlamaq üçün axtarış aparın.',
       Parse: 'Təhlil et',
       dataset: 'Verilənlər dəsti',
-      testing: 'Axtarış sınağı',
+      testing: 'Axtarış',
       files: 'Fayllar',
-      configuration: 'Konfiqurasiya',
       nextConfiguration: 'Verilənlər dəstinin konfiqurasiyası',
       knowledgeGraph: 'Bilik qrafı',
       compilation: 'Tərtib',
@@ -553,7 +551,7 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       webCrawl: 'Veb səhifələrin daranması',
       chunkNumber: 'Fraqmentlər',
       uploadDate: 'Yükləmə tarixi',
-      chunkMethod: 'Fraqmentlərə bölmə üsulu',
+      parsingMode: 'Təhlil rejimi',
       enabled: 'Aktivləşdir',
       disabled: 'Söndür',
       action: 'Əməliyyat',
@@ -568,7 +566,7 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       noTestResultsForNotRuned:
         'Hələ heç bir sınaq aparılmayıb. Nəticələr burada görünəcək.',
       testingDescription:
-        'RAGFlow-un LLM üçün nəzərdə tutulan məzmunu tapa bilib-bilmədiyini yoxlamaq üçün axtarış sınağı aparın. Ən yaxşı nəticələrə nail olmaq üçün açar söz oxşarlığının çəkisi və ya oxşarlıq həddi kimi standart parametrləri dəyişmisinizsə, bu dəyişikliklərin avtomatik yadda saxlanılmayacağını nəzərə alın. Onları söhbət köməkçinizin parametrlərinə və ya axtarış agenti komponentinin parametrlərinə tətbiq etməlisiniz.',
+        'RAGFlow-un LLM üçün nəzərdə tutulan məzmunu tapa bilib-bilmədiyini yoxlamaq üçün axtarış aparın. Ən yaxşı nəticələrə nail olmaq üçün açar söz oxşarlığının çəkisi və ya oxşarlıq həddi kimi standart parametrləri dəyişmisinizsə, bu dəyişikliklərin avtomatik yadda saxlanılmayacağını nəzərə alın. Onları söhbət köməkçinizin parametrlərinə və ya axtarış agenti komponentinin parametrlərinə tətbiq etməlisiniz.',
       similarityThreshold: 'Oxşarlıq həddi',
       similarityThresholdTip:
         'RAGFlow axtarış zamanı ya çəki tətbiq edilmiş açar söz oxşarlığı ilə çəki tətbiq edilmiş vektor kosinus oxşarlığının birləşməsindən, ya da yenidən sıralama modeli seçildikdə çəki tətbiq edilmiş açar söz oxşarlığı ilə çəki tətbiq edilmiş yenidən sıralama balının birləşməsindən istifadə edir. Bu parametr istifadəçi sorğusu ilə fraqmentlər arasındakı oxşarlıq həddini təyin edir. Oxşarlıq balı bu həddən aşağı olan hər bir fraqment nəticələrdən çıxarılacaq. Standart olaraq hədd 20-yə təyin edilir. Bu o deməkdir ki, yalnız hibrid oxşarlıq balı 20 və ya daha yüksək olan fraqmentlər tapılacaq. Vektor oxşarlığının çəkisi 0-a təyin edilərsə, bu hədd tətbiq olunmur.',
@@ -609,10 +607,6 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       layoutRecognize: 'PDF parseri',
       layoutRecognizeTip:
         'Sənəd başlıqlarının, mətn bloklarının, şəkillərin və cədvəllərin yerini səmərəli şəkildə müəyyən etmək üçün PDF tərtibatının təhlilində vizual modeldən istifadə edin. Sadə seçim seçilərsə, PDF-dən yalnız adi mətn çıxarılacaq. Nəzərə alın ki, bu seçim hazırda YALNIZ PDF sənədləri üçün işləyir.',
-      taskPageSize: 'Tapşırıq üzrə səhifə sayı',
-      taskPageSizeMessage: 'Tapşırıq üzrə səhifə sayını daxil edin!',
-      taskPageSizeTip:
-        'Tərtibatın tanınması zamanı emal sürətini artırmaq üçün PDF faylı fraqmentlərə bölünür və paralel emal olunur. Bu parametr hər fraqmentin ölçüsünü təyin edir. Daha böyük fraqment ölçüsü ardıcıl mətnin səhifələr arasında bölünməsi ehtimalını azaldır.',
       addPage: 'Səhifə əlavə et',
       greaterThan: 'Cari dəyər son dəyərdən böyük olmalıdır!',
       greaterThanPrevious: 'Cari dəyər əvvəlki son dəyərdən böyük olmalıdır!',
@@ -644,9 +638,6 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       delimiterPreviewEmpty:
         'Ayırıcı yoxdur — mətn yalnız ölçüsünə görə hissələrə bölünəcək.',
       delimiterPreviewCount: '({{count}})',
-      html4excel: 'Excel-dən HTML-ə',
-      html4excelTip:
-        'Ümumi hissələrə bölmə üsulu ilə istifadə edin. Söndürüldükdə verilənlər dəstindəki elektron cədvəllər (XLSX və ya XLS(Excel 97-2003)) açar-dəyər cütlərinə çevriləcək. Aktivləşdirildikdə isə HTML cədvəllərinə çevriləcək və ilkin cədvəldə 12-dən çox sətir varsa, hər 12 sətirdən bir bölünəcək. Ətraflı məlumat üçün https://ragflow.io/docs/dataset_configuration#other-format-processing-configuration ünvanına baxın.',
       autoKeywords: 'Çıxarılacaq açar sözlərin sayı',
       autoKeywordsTip:
         "Hər hissə üçün avtomatik olaraq N açar söz çıxarır ki, həmin sözləri ehtiva edən sorğularda hissələrin sıralamadakı yeri yüksəlsin. Nəzərə alın ki, 'Konfiqurasiya' bölməsində göstərilən indeksləşdirmə modeli əlavə tokenlər sərf edəcək. Hissəyə əlavə edilmiş açar sözləri hissələr siyahısından yoxlaya və ya yeniləyə bilərsiniz. Ətraflı məlumat üçün https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration ünvanına baxın.",
@@ -720,9 +711,8 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       paddleocrApiUrlPlaceholder:
         'məsələn, https://paddleocr-server.com/layout-parsing',
       paddleocrAccessToken: 'AI Studio giriş tokeni',
-      paddleocrAccessTokenTip:
-        'PaddleOCR API-si üçün giriş tokeni (istəyə bağlı)',
-      paddleocrAccessTokenPlaceholder: 'AI Studio tokeniniz (istəyə bağlı)',
+      paddleocrAccessTokenTip: 'PaddleOCR API-si üçün giriş tokeni',
+      paddleocrAccessTokenPlaceholder: 'AI Studio tokeniniz',
       paddleocrAlgorithm: 'PaddleOCR alqoritmi',
       paddleocrAlgorithmTip:
         'PaddleOCR təhlili üçün istifadə ediləcək alqoritm',
@@ -768,7 +758,7 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
       dataFlowPlaceholder: 'Konveyer seçin.',
       buildItFromScratch: 'Sıfırdan qur',
       dataFlow: 'Konveyer',
-      parseType: 'Təhlil rejimi',
+      parsingMode: 'Təhlil rejimi',
       manualSetup: 'Fərdi verilənlərin qəbulu konveyeri',
       builtIn: 'Daxili təhlil şablonu',
       noConfigChunkerHint:
@@ -792,8 +782,6 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
         "'Komanda' seçilərsə, komandanızın bütün üzvləri verilənlər dəstini idarə edə biləcək.",
       chunkTokenNumberTip:
         'Hissə yaratmaq üçün token həddini müəyyən edir. Token sayı bu həddən az olan seqment token sayı həddi keçənə qədər sonrakı seqmentlərlə birləşdirilir və həmin anda hissə yaradılır. Hədd keçilsə belə, ayırıcıya rast gəlinməyincə yeni hissə yaradılmır.',
-      chunkMethod: 'Hissələrə bölmə üsulu',
-      chunkMethodTip: 'Sağdakı məsləhətlərə baxın.',
       upload: 'Yüklə',
       english: 'İngilis dili',
       chinese: 'Çin dili',
@@ -1065,7 +1053,6 @@ Bu avtomatik etiketləmə funksiyası mövcud verilənlər dəstinə sahəyə ai
         knowledge_graph: 'Bilik qrafı',
         mind_map: 'Düşüncə xəritəsi',
         page_index: 'Səhifə indeksi',
-        timeline: 'Zaman xətti',
         tree: 'Ağac',
         raptor: 'RAPTOR',
       },
@@ -1331,9 +1318,6 @@ Bu avtomatik etiketləmə funksiyası mövcud verilənlər dəstinə sahəyə ai
       },
       cancel: 'Ləğv et',
       chatSetting: 'Söhbət parametri',
-      tocEnhance: 'PageIndex',
-      tocEnhanceTip:
-        "Sənədin təhlili zamanı mündəricat məlumatı yaradılıb (Ümumi üsuldakı 'Mündəricatın çıxarılmasını aktivləşdir' seçiminə baxın). Bu, böyük modelə istifadəçinin sorğusuna uyğun mündəricat elementlərini qaytarmağa, sonra bu elementlərdən istifadə edərək əlaqəli fraqmentləri tapmağa və sıralama zamanı həmin fraqmentlərə çəki tətbiq etməyə imkan verir. Bu yanaşma insanların kitablarda məlumat axtarma davranışını təqlid edir.",
       batchDeleteSessions: 'Kütləvi sil',
       deleteSelectedConfirm: 'Seçilmiş {{count}} seans silinsin?',
       showChunkMetadata: 'Fraqmentin metaverilənlərini göstər',
@@ -1380,21 +1364,10 @@ Bu avtomatik etiketləmə funksiyası mövcud verilənlər dəstinə sahəyə ai
       dataSourceFieldTenantId: 'İcarəçi ID-si',
       dataSourceFieldClientId: 'Müştəri ID-si',
       dataSourceFieldClientSecret: 'Müştəri sirri',
-      dataSourceFieldFolderPathOptional: 'Qovluq yolu (istəyə bağlı)',
+      dataSourceFieldFolderPathOptional: 'Qovluq yolu',
       dataSourceFieldBatchSize: 'Dəstə ölçüsü',
-      dataSourceFieldFeishuAppId: 'Feishu tətbiqinin ID-si',
-      dataSourceFieldFeishuAppSecret: 'Feishu tətbiqinin sirri',
-      dataSourceFieldWikiSpaceId: 'Viki sahəsinin ID-si',
-      dataSourceFieldRootNodeToken: 'Vikinin kök düyününün tokeni',
-      dataSourceFieldIncludeExtensions: 'İcazə verilən fayl genişlənmələri',
-      dataSourceFieldIncludeKeywords: 'Fayl adında tələb olunan açar sözlər',
-      dataSourceFieldExcludeKeywords: 'Fayl adında istisna edilən açar sözlər',
-      dataSourceFieldMaxFileSizeBytes: 'Maksimum fayl ölçüsü (bayt)',
-      dataSourceValidationFeishuBatchSize:
-        'Dəstə ölçüsü 1 ilə 10 arasında olmalıdır',
       dataSourceFieldMailFolder: 'Poçt qovluğu',
-      dataSourceFieldMailboxUserIds:
-        'Poçt qutusu istifadəçilərinin ID-ləri (istəyə bağlı)',
+      dataSourceFieldMailboxUserIds: 'Poçt qutusu istifadəçilərinin ID-ləri',
       dataSourceFieldInstanceUrl: 'Nüsxənin URL-i',
       dataSourceFieldObjects: 'Obyektlər',
       dataSourceFieldApiVersion: 'API versiyası',
@@ -1405,7 +1378,7 @@ Bu avtomatik etiketləmə funksiyası mövcud verilənlər dəstinə sahəyə ai
       dataSourceFieldContainerUrl: 'Konteynerin URL-i',
       dataSourceFieldSasToken: 'SAS tokeni',
       dataSourceFieldContainerName: 'Konteynerin adı',
-      dataSourceFieldPrefixOptional: 'Prefiks (istəyə bağlı)',
+      dataSourceFieldPrefixOptional: 'Prefiks',
       dataSourceFieldFeedUrl: 'Lentin URL-i',
       dataSourceFieldSitemapUrl: 'Sayt xəritəsinin URL-i',
       dataSourceFieldUrlFilter: 'URL süzgəci (müntəzəm ifadə)',
@@ -1669,8 +1642,6 @@ Nümunə: Virtual host üslubu`,
         'Bilik axtarışı üçün Notion-dan səhifələri və verilənlər bazalarını sinxronlaşdırın.',
       google_driveDescription:
         'Google Drive hesabınızı OAuth vasitəsilə qoşun və müəyyən qovluqları və ya diskləri sinxronlaşdırın.',
-      feishu_wikiDescription:
-        'Feishu Wiki alt ağacından endirilə bilən fayl qovşaqlarını sinxronlaşdırın.',
       gmailDescription:
         'E-poçtları sinxronlaşdırmaq üçün Gmail hesabınızı OAuth vasitəsilə qoşun.',
       webdavDescription:
@@ -1781,8 +1752,6 @@ Nümunə: Virtual host üslubu`,
         'Axtarış üçün dəyişikliklərin qəbulu sorğularını və problemləri sinxronlaşdırmaq məqsədilə GitHub-u qoşun.',
       airtableDescription:
         'Airtable-a qoşulun və təyin edilmiş iş sahəsindəki müəyyən cədvəldən faylları sinxronlaşdırın.',
-      dingtalkAITableDescription:
-        'Dingtalk AI Table-a qoşulun və müəyyən cədvəldəki qeydləri sinxronlaşdırın.',
       gitlabDescription:
         'Repozitoriyaları, problemləri, birləşdirmə sorğularını və əlaqəli sənədləri sinxronlaşdırmaq üçün GitLab-ı qoşun.',
       asanaDescription:
@@ -2128,12 +2097,6 @@ Nümunə: Virtual host üslubu`,
       apiKeyTip:
         'Müvafiq LLM provayderində qeydiyyatdan keçməklə API açarını əldə edə bilərsiniz.',
       aimlapiGetKey: 'API açarı al',
-      aimlapiCheckStatus: 'Vəziyyəti yoxla',
-      aimlapiAwaitingConsent: 'AI/ML API pəncərəsində təsdiq gözlənilir…',
-      aimlapiKeyAdded: 'AI/ML API açarınız yaradıldı və yuxarıya əlavə edildi.',
-      aimlapiAuthDenied: 'İcazə verilmədi. Yenidən cəhd edin.',
-      aimlapiAuthExpired: 'Sorğunun vaxtı bitdi. Yenidən cəhd edin.',
-      aimlapiAuthFailed: 'Giriş alınmadı. Yenidən cəhd edin.',
       showMoreModels: 'Modellərə bax',
       hideModels: 'Modelləri gizlət',
       baseUrl: 'Baza URL-i',
@@ -2159,9 +2122,8 @@ Nümunə: Virtual host üslubu`,
       paddleocrApiUrlPlaceholder:
         'Məsələn, https://paddleocr-server.com/layout-parsing',
       paddleocrAccessToken: 'AI Studio giriş tokeni',
-      paddleocrAccessTokenMessage:
-        'PaddleOCR API-si üçün giriş tokeni (istəyə bağlı)',
-      paddleocrAccessTokenPlaceholder: 'AI Studio tokeniniz (istəyə bağlı)',
+      paddleocrAccessTokenMessage: 'PaddleOCR API-si üçün giriş tokeni',
+      paddleocrAccessTokenPlaceholder: 'AI Studio tokeniniz',
       paddleocrAlgorithm: 'PaddleOCR alqoritmi',
       paddleocrAlgorithmMessage: 'PaddleOCR alqoritmini seçin',
       paddleocrSelectAlgorithm: 'Alqoritm seç',
@@ -2198,7 +2160,7 @@ Nümunə: Virtual host üslubu`,
       chatModelTip: 'Hər yeni yaradılan verilənlər dəsti üçün standart LLM.',
       embeddingModel: 'Vektorlaşdırma',
       embeddingModelTip:
-        'Hər yeni yaradılan verilənlər dəsti üçün standart vektorlaşdırma modeli. Açılan siyahıda vektorlaşdırma modeli tapa bilmirsinizsə, RAGFlow slim versiyasından istifadə edib-etmədiyinizi yoxlayın (bu versiyaya vektorlaşdırma modelləri daxil deyil) və ya model provayderinizin bu modeli dəstəkləyib-dəstəkləmədiyini öyrənmək üçün “Model provayderləri” səhifəsinə baxın.',
+        'Hər yeni yaradılan verilənlər dəsti üçün standart vektorlaşdırma modeli. Açılan siyahıda vektorlaşdırma modeli tapa bilmirsinizsə, model provayderinizin bu modeli dəstəkləyib-dəstəkləmədiyini öyrənmək üçün “Model provayderləri” səhifəsinə baxın.',
       img2txtModel: 'VLM',
       img2txtModelTip:
         'Hər yeni yaradılan verilənlər dəsti üçün standart VLM. Şəkli və ya videonu təsvir edir. Açılan siyahıda model tapa bilmirsinizsə, model provayderinizin bu modeli dəstəkləyib-dəstəkləmədiyini öyrənmək üçün “Model provayderləri” səhifəsinə baxın.',
@@ -2242,7 +2204,7 @@ Nümunə: Virtual host üslubu`,
         apiUrlPlaceholder:
           'Məsələn: https://paddleocr-server.com/layout-parsing',
         accessToken: 'AI Studio giriş tokeni',
-        accessTokenPlaceholder: 'AI Studio tokeniniz (istəyə bağlı)',
+        accessTokenPlaceholder: 'AI Studio tokeniniz',
         algorithm: 'PaddleOCR alqoritmi',
         selectAlgorithm: 'Alqoritm seç',
         modelNamePlaceholder: 'Məsələn: paddleocr-from-env-1',
@@ -2434,6 +2396,7 @@ Nümunə: Virtual host üslubu`,
         image2text: 'VLM',
         ocr: 'OCR',
         speech2text: 'ASR',
+        decision: 'Decision',
       },
       showToc: 'Məzmunu göstər',
       hideToc: 'Məzmunu gizlət',
@@ -2526,12 +2489,10 @@ Nümunə: Virtual host üslubu`,
       navTree: 'Ağac/PageIndex',
       graph: 'Qraf',
       structureMindmap: 'Zehin xəritəsi',
-      structureTimeline: 'Zaman zolağı',
       noWikiPages: 'Hələ viki yoxdur',
       noSkills: 'Hələ bacarıq yoxdur',
       noStructureGraph: 'Hələ qraf yoxdur',
       noStructureMindmap: 'Hələ zehin xəritəsi yoxdur',
-      noStructureTimeline: 'Hələ zaman zolağı yoxdur',
       contents: 'Naviqasiya',
       topics: 'Mövzular',
       searchEntity: 'Obyekt axtarışı',
@@ -2674,15 +2635,8 @@ Nümunə: Virtual host üslubu`,
     },
     flow: {
       exportCurrentPage: 'Cari səhifəni ixrac et',
-      preprocess: {
-        preprocess: 'İlkin emal',
-        mainContent: 'Əsas məzmun',
-        abstract: 'Xülasə',
-        author: 'Müəllif',
-        sectionTitle: 'Bölmə başlığı',
-      },
       tags: 'Etiketlər',
-      canvasCategory: 'Kətan kateqoriyası',
+      agentCategory: 'Kətan kateqoriyası',
       editTags: 'Etiketləri redaktə et',
       editTagsDescription:
         'Agentlərinizi təşkil etmək və süzgəcdən keçirmək üçün etiketlər əlavə edin. Əlavə etmək üçün Enter və ya vergül düyməsini basın.',
@@ -2793,9 +2747,6 @@ Nümunə: Virtual host üslubu`,
       oneChunkTitle: 'Qeyd',
       oneChunkDescription:
         'Təhlil edilmiş bütün bölmələr ardıcıllıqla bir hissədə birləşdiriləcək.',
-      flattenMediaToText: 'Görmə modelini söndür',
-      flattenMediaToTextTip:
-        'Şəkil və cədvəl bölmələrini adi mətn kimi qəbul edir və görmə modeli ilə təkmilləşdirməni ötürür.',
       enableChildrenDelimiters: 'Alt hissələr axtarış üçün istifadə olunur',
       merge: 'Birləşdir',
       split: 'Böl',
@@ -2821,20 +2772,6 @@ Nümunə: Virtual host üslubu`,
       toolTimeout: 'Alət üçün vaxt limiti',
       toolTimeoutTip:
         'Tək alət çağırışı üçün saniyə ilə vaxt limiti (MCP alətləri daxil olmaqla). Uzun müddət işləyən alətlər üçün bu dəyəri artırın.',
-      maxSteps: 'Maksimum addım sayı',
-      headless: 'Qrafik interfeyssiz',
-      enableDefaultExtensions: 'Standart genişlənmələri aktivləşdir',
-      enableDefaultExtensionsTip:
-        'browser-use-un standart genişlənmələrini (uBlock, kukilərin idarə olunması, ClearURLs) aktivləşdirir. İcra zamanı genişlənmələrin endirilməməsi üçün bunu söndürün.',
-      chromiumSandbox: 'Chromium-un təcrid mühiti',
-      chromiumSandboxTip:
-        'Chromium-un təcrid mühitinin aktivləşdirilib-aktivləşdirilməyəcəyini müəyyən edir. Docker-in root mühitlərində bu, adətən söndürülür; adi kompüterlərdə aktivləşdirilməsi tövsiyə olunur.',
-      persistSession: 'Sessiyanı saxla',
-      persistSessionTip:
-        'Aktivləşdirildikdə bu brauzer düyünü təkrar girişlərin qarşısını almaq üçün öz brauzer sessiyasından yenidən istifadə edir.',
-      uploadSources: 'Mənbələri yüklə',
-      uploadSourcesTip:
-        'Fayl ID-lərini, fayl URL-lərini və ya dəyişənləri dəstəkləyir. Bir neçə dəyəri vergüllə ayıra və ya JSON massivi formatından istifadə edə bilərsiniz (məsələn, ["id1","https://example.com/a.pdf"]).',
       advancedSettings: 'Genişləndirilmiş parametrlər',
       addTools: 'Alətlər əlavə et',
       sysPromptDefaultValue: `
@@ -2906,6 +2843,16 @@ Nümunə: Virtual host üslubu`,
         'LLM-i cavab yaratmağa yönəldən komponent. Təlimatın düzgün təyin edildiyinə əmin olun.',
       categorizeDescription:
         'İstifadəçi girişlərini əvvəlcədən müəyyən edilmiş kateqoriyalara ayırmaq üçün LLM-dən istifadə edən komponent. Hər kateqoriya üçün ad, təsvir və nümunələri, həmçinin müvafiq növbəti komponenti göstərdiyinizə əmin olun.',
+      scoredSwitchQuestionRequired: 'Hər əlavə sual üçün təlimat lazımdır',
+      scoredSwitchLevelMinimum: 'Ən azı iki səviyyə əlavə edin',
+      scoredSwitchFieldMinimum: 'Ən azı bir sahə əlavə edin',
+      scoredSwitchFieldNameInvalid:
+        'Sahə adı hərf və ya alt xətt ilə başlamalıdır',
+      scoredSwitchListItemsRequired: 'Siyahı üçün element növü lazımdır',
+      scoredSwitchEstimateBoundsRequired:
+        'Qiymətləndirmə üçün minimum və maksimum lazımdır',
+      scoredSwitchForecastRequired: 'Proqnoz üçün üfüq və interval lazımdır',
+      scoredSwitchDecimalsRange: 'Onluqlar 0 ilə 6 arasında olmalıdır',
       relevantDescription:
         'Əvvəlki çıxışın istifadəçinin son sorğusuna uyğun olub-olmadığını qiymətləndirmək üçün LLM-dən istifadə edən komponent. Hər qiymətləndirmə nəticəsi üçün növbəti komponenti göstərdiyinizə əmin olun.',
       rewriteQuestionDescription:
@@ -2980,9 +2927,6 @@ Nümunə: Virtual host üslubu`,
       sofyaApiKeyTip: 'Tələb olunur. sofya.co saytında API açarı yaradın.',
       docGenerator: 'Sənəd yaradıcısı',
       docGeneratorDescription: 'Markdown məzmunundan fayl yaradın.',
-      browser: 'Brauzer',
-      browserDescription:
-        'Brauzer tapşırıqlarını avtomatlaşdırın. Model konfiqurasiyasını və təlimatla idarə olunan əməliyyatları dəstəkləyir. Yükləmə mənbələri fayl ID-lərini və URL-ləri dəstəkləyir, endirilmiş fayllar isə hədəf qovluqda saxlanıla bilər.',
       subtitle: 'Alt başlıq',
       logoImage: 'Loqo şəkli',
       logoPosition: 'Loqonun mövqeyi',
@@ -3335,8 +3279,6 @@ Nümunə: Virtual host üslubu`,
       optional: 'İstəyə bağlı',
       pasteFileLink: 'Fayl keçidini yapışdır',
       testRun: 'Sınaq icrası',
-      debugRunLimits:
-        'Sazlama icrası axının xətasız işlədiyini yoxlayır: PDF faylının yalnız ilk 2 səhifəsi təhlil edilir (digər formatlarda bütün səhifələr təhlil edilir); hissələrə bölmə düyünü varsa, yalnız ilk 3 hissənin önbaxışı göstərilir; bilik tərtibi düyünü varsa, o, yalnız lokal olaraq işləyir və verilənlər dəstinin yenidən qurulmasını və ya bildiriş göndərilməsini başlatmır.',
       template: 'Şablon',
       templateDescription:
         'Digər komponentlərin çıxışını formatlaşdıran komponent. 1. Jinja2 şablonlarını dəstəkləyir, əvvəlcə girişi obyektə çevirir, sonra şablonu formalaşdırır. 2. Eyni zamanda, {parameter} sətrinin əvəzlənməsi ilə işləyən ilkin üsulu saxlayır',
@@ -3363,9 +3305,9 @@ Nümunə: Virtual host üslubu`,
       jsonFormatTip:
         'Əvvəlki komponent aşağıdakı formatda JSON sətri təqdim etməlidir:',
       toEmailTip: 'to_email: Alıcının e-poçtu (məcburi)',
-      ccEmailTip: 'cc_email: CC e-poçtu (istəyə bağlı)',
-      subjectTip: 'subject: E-poçtun mövzusu (istəyə bağlı)',
-      contentTip: 'content: E-poçtun məzmunu (istəyə bağlı)',
+      ccEmailTip: 'cc_email: CC e-poçtu',
+      subjectTip: 'subject: E-poçtun mövzusu',
+      contentTip: 'content: E-poçtun məzmunu',
       jsonUploadTypeErrorMessage: 'JSON faylı yükləyin',
       jsonUploadContentErrorMessage: 'JSON faylı xətası',
       nameExists: 'Ad artıq mövcuddur',
@@ -3405,7 +3347,7 @@ Bu ayırıcı giriş mətnini bir neçə mətn hissəsinə bölmək üçün isti
       mergePath: 'Yolu birləşdir',
       mergePathTip:
         'Aktivləşdirildikdə, dəyişəndən dərhal sonra gələn nöqtə ilə başlayan şəkilçi yol sorğusuna birləşdirilir, məsələn, {node@result.name}.',
-      historyVersion: 'Versiya tarixçəsi',
+      historyVersion: 'Versiyalar',
       version: {
         created: 'Yaradılıb',
         details: 'Versiya təfərrüatları',
@@ -3574,7 +3516,6 @@ Bu proses sonrakı düyünlər üçün vahid konfiqurasiya yaratmaq məqsədilə
       parserDescription:
         'Sonrakı emal üçün fayllardan xam mətni və strukturu çıxarır.',
       tokenizer: 'İndeksləşdirici',
-      tokenizerRequired: 'Əvvəlcə indeksləşdirici düyününü əlavə edin',
       nodeFormInvalid: 'Parametrlər yanlışdır, əvvəlcə onları düzəldin',
       agentModelMissing: 'Model seçilməyib, əvvəlcə birini seçin',
       retrievalDatasetMissing:
@@ -3612,7 +3553,7 @@ Bu proses sonrakı düyünlər üçün vahid konfiqurasiya yaratmaq məqsədilə
         'Bu hissələrə bölücü üçün əlavə konfiqurasiya tələb olunmur.',
       pageChunkerDescription:
         'Bu hissələrə bölücü üçün əlavə konfiqurasiya tələb olunmur.',
-      extractor: 'Çevirici',
+      extractor: 'Çıxarıcı',
       extractorDescription:
         'Sənəd hissələrindən xülasələr, təsnifatlar və s. kimi strukturlaşdırılmış məlumatları çıxarmaq üçün LLM-dən istifadə edin.',
       compiler: 'Kompilyator',
@@ -3651,8 +3592,6 @@ Bu proses sonrakı düyünlər üçün vahid konfiqurasiya yaratmaq məqsədilə
       markdownImageResponseType: 'Markdown şəkil cavabının növü',
       systemPromptPlaceholder:
         'Şəkil təhlili üçün sistem təlimatını daxil edin; boş saxlanılarsa, sistemin standart dəyəri istifadə olunacaq',
-      exportJson: 'JSON ixrac et',
-      viewResult: 'Nəticəyə bax',
       running: 'İcra olunur',
       summary: 'Xülasə',
       keywords: 'Avtomatik açar sözlər',
@@ -4013,10 +3952,10 @@ Vacib strukturlaşdırılmış məlumatlara adlar, tarixlər, məkanlar, hadisə
         write: 'Yaz',
         share: 'Paylaş',
       },
-      serviceStatus: 'Xidmətin vəziyyəti',
-      userManagement: 'İstifadəçilərin idarə edilməsi',
-      sandboxSettings: 'Təcrid olunmuş mühitin parametrləri',
-      registrationWhitelist: 'Qeydiyyata icazə verilənlərin siyahısı',
+      serviceStatus: 'Xidmətlər',
+      userManagement: 'İstifadəçilər',
+      sandboxSettings: 'Qum qutusu',
+      registrationWhitelist: 'Ağ siyahı',
       roles: 'Rollar',
       monitoring: 'Monitorinq',
       sandboxSettingsPage: {
@@ -4103,7 +4042,7 @@ Vacib strukturlaşdırılmış məlumatlara adlar, tarixlər, məkanlar, hadisə
       importWhitelist: 'İcazə verilənlərin siyahısını idxal et (Excel)',
       importSelectExcelFile: 'Excel faylı (.xlsx)',
       importOverwriteExistingEmails: 'Mövcud e-poçt ünvanlarının üzərinə yaz',
-      importInvalidExcelFile: 'Düzgün Excel faylı seçin',
+      importValidExcelFile: 'Düzgün Excel faylı seçin',
       importFileRequired: 'İdxal etmək üçün fayl seçin',
       importFileTips:
         'Faylda başlığı <code>email</code> olan yalnız bir sütun olmalıdır.',
@@ -4115,7 +4054,6 @@ Vacib strukturlaşdırılmış məlumatlara adlar, tarixlər, məkanlar, hadisə
       updateDate: 'Yenilənmə tarixi',
       permission: 'İcazə',
       agentTitle: 'Agentin başlığı',
-      canvasCategory: 'İş sahəsinin kateqoriyası',
       newRole: 'Yeni rol',
       addNewRole: 'Yeni rol əlavə et',
       roleName: 'Rolun adı',
@@ -4131,18 +4069,14 @@ Vacib strukturlaşdırılmış məlumatlara adlar, tarixlər, məkanlar, hadisə
     },
     explore: {
       title: 'Başlat',
-      canvasList: 'İş sahələrinin siyahısı',
       sessions: 'Seanslar',
       newSession: 'Yeni seans',
       newSessionLabel: 'Yeni söhbət başlat',
       deleteSession: 'Seansı sil',
-      searchCanvas: 'İş sahəsi üzrə axtarış...',
       searchSessions: 'Seanslar üzrə axtarış...',
-      noCanvasSelected: 'İş sahəsi seçin',
       noSessionSelected: 'Seans seçin və ya yenisini yaradın',
       noSessionsFound: 'Seans tapılmadı',
       createFirstSession: 'İlk seansınızı yaradın',
-      noCanvasFound: 'İş sahəsi tapılmadı',
       deleteSelectedConfirm: '{{count}} seansı silmək istədiyinizə əminsiniz?',
       batchDeleteSessions: 'Seansları sil',
     },

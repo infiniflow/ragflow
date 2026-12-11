@@ -62,6 +62,7 @@ func (m *GreenPTModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 		switch models[i].Name {
 		case "green-s", "green-s-pro":
 			models[i].ModelTypes = []string{"asr"}
+			models[i].ModelTypesInferred = false
 		}
 	}
 	return models, nil
@@ -221,4 +222,8 @@ func (m *GreenPTModel) TranscribeAudio(ctx context.Context, modelName *string, f
 		return nil, fmt.Errorf("GreenPT ASR response contains no transcript")
 	}
 	return &ASRResponse{Text: result.Results.Channels[0].Alternatives[0].Transcript}, nil
+}
+
+func (g *GreenPTModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
+	return nil, fmt.Errorf("%s: no such method: Decide", g.Name())
 }

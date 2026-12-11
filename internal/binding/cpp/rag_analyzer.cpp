@@ -29,6 +29,7 @@
 #include <cmath>
 #include <fstream>
 #include <algorithm>
+#include <stdexcept>
 #include <unordered_set>
 // import :term;
 // import :stemmer;
@@ -41,6 +42,52 @@
 // import std.compat;
 
 namespace fs = std::filesystem;
+
+namespace {
+
+#ifdef _WIN32
+constexpr char kPathSeparator = '\\';
+#else
+constexpr char kPathSeparator = '/';
+#endif
+
+// The dictionary path arrives canonicalized, so on Windows it carries the \\?\
+// prefix. That form only accepts backslashes, and appending "/rag/huqie.txt"
+// would produce a path no syscall opens — so the separator follows the
+// platform and an existing trailing separator is never doubled.
+// A canonicalized directory arrives with the \\?\ prefix, which only the Win32
+// API understands: OpenCC and the wordnet loader join their own sub-paths with
+// forward slashes, and that combination opens nothing. The dictionary never
+// needs the long-path form, so the prefix is dropped here.
+std::string StripLongPathPrefix(std::string path) {
+#ifdef _WIN32
+    if (path.rfind("\\\\?\\UNC\\", 0) == 0) {
+        return "\\\\" + path.substr(8);
+    }
+    if (path.rfind("\\\\?\\", 0) == 0) {
+        return path.substr(4);
+    }
+#endif
+    return path;
+}
+
+std::string JoinPath(const std::string &base, const std::string &relative) {
+    std::string path = StripLongPathPrefix(base);
+    if (!path.empty() && path.back() != '/' && path.back() != '\\') {
+        path += kPathSeparator;
+    }
+    path += relative;
+#ifdef _WIN32
+    // DICT_PATH & friends are written with forward slashes, and a \\?\-prefixed
+    // path is rejected by the Win32 API unless every separator is a backslash.
+    std::replace(path.begin(), path.end(), '/', '\\');
+#endif
+    return path;
+}
+
+bool PathExists(const std::string &path) { return fs::exists(path); }
+
+} // namespace
 
 static const std::string DICT_PATH = "rag/huqie.txt";
 static const std::string POS_DEF_PATH = "rag/pos-id.def";
@@ -682,8 +729,11 @@ RAGAnalyzer::RAGAnalyzer(const std::string &path)
 }
 
 RAGAnalyzer::RAGAnalyzer(const RAGAnalyzer &other)
-    : own_dict_(false), trie_(other.trie_), pos_table_(other.pos_table_), wordnet_lemma_(other.wordnet_lemma_), stemmer_(std::make_unique<Stemmer>()),
-      opencc_(other.opencc_), lowercase_string_buffer_(term_string_buffer_limit_), fine_grained_(other.fine_grained_) {
+    : dict_path_(other.dict_path_), own_dict_(false), trie_(other.trie_), pos_table_(other.pos_table_), wordnet_lemma_(other.wordnet_lemma_),
+      stemmer_(std::make_unique<Stemmer>()),
+      // OpenCC keeps mutable conversion buffers, so each analyzer needs its own converter.
+      opencc_(other.opencc_ ? std::make_unique<::OpenCC>(JoinPath(other.dict_path_, OPENCC_PATH)) : nullptr),
+      lowercase_string_buffer_(term_string_buffer_limit_), fine_grained_(other.fine_grained_) {
     InitStemmer(STEM_LANG_ENGLISH);
 }
 
@@ -692,7 +742,6 @@ RAGAnalyzer::~RAGAnalyzer() {
         delete trie_;
         delete pos_table_;
         delete wordnet_lemma_;
-        delete opencc_;
     }
 }
 
@@ -727,46 +776,44 @@ void RAGAnalyzer::SetLanguage(const std::string &language) {
         }
     }
 
-    if (stem_lang != STEM_LANG_UNKNOWN) {
-        InitStemmer(stem_lang);
-    }
+    // A language without a stemmer runs with the English defaults. Analyzers are
+    // pooled, so reset them instead of keeping the previous caller's language.
+    InitStemmer(stem_lang != STEM_LANG_UNKNOWN ? stem_lang : STEM_LANG_ENGLISH);
 }
 
 int32_t RAGAnalyzer::Load() {
-    fs::path root(dict_path_);
-
-    fs::path dict_path(root / DICT_PATH);
-    printf("Validate dict file: %s\n", dict_path.string().c_str());
-    if (!fs::exists(dict_path)) {
-        printf("Invalid dict file: %s\n", dict_path.string().c_str());
+    const std::string dict_path = JoinPath(dict_path_, DICT_PATH);
+    printf("Validate dict file: %s\n", dict_path.c_str());
+    if (!PathExists(dict_path)) {
+        printf("Invalid dict file: %s\n", dict_path.c_str());
         return -1;
     }
 
-    fs::path pos_def_path(root / POS_DEF_PATH);
-    printf("Validate pos file: %s\n", pos_def_path.string().c_str());
-    if (!fs::exists(pos_def_path)) {
-        printf("Invalid pos file: %s\n", pos_def_path.string().c_str());
+    const std::string pos_def_path = JoinPath(dict_path_, POS_DEF_PATH);
+    printf("Validate pos file: %s\n", pos_def_path.c_str());
+    if (!PathExists(pos_def_path)) {
+        printf("Invalid pos file: %s\n", pos_def_path.c_str());
         return -2;
     }
     own_dict_ = true;
     trie_ = new DartsTrie();
-    pos_table_ = new POSTable(pos_def_path.string());
-    printf("Load pos file: %s\n", pos_def_path.string().c_str());
+    pos_table_ = new POSTable(pos_def_path);
+    printf("Load pos file: %s\n", pos_def_path.c_str());
     if (pos_table_->Load() != 0) {
-        printf("Fail to load pos file: %s\n", pos_def_path.string().c_str());
+        printf("Fail to load pos file: %s\n", pos_def_path.c_str());
         return -3;
     }
 
-    fs::path trie_path(root / TRIE_PATH);
-    printf("Validate trie file: %s\n", trie_path.string().c_str());
-    if (fs::exists(trie_path)) {
-        printf("Load trie file: %s\n", trie_path.string().c_str());
-        trie_->Load(trie_path.string());
+    const std::string trie_path = JoinPath(dict_path_, TRIE_PATH);
+    printf("Validate trie file: %s\n", trie_path.c_str());
+    if (PathExists(trie_path)) {
+        printf("Load trie file: %s\n", trie_path.c_str());
+        trie_->Load(trie_path);
     } else {
         // Build trie
         try {
-            printf("Build trie file: %s\n", dict_path.string().c_str());
-            std::ifstream from(dict_path.string());
+            printf("Build trie file: %s\n", dict_path.c_str());
+            std::ifstream from(dict_path);
             std::string line;
             re2::RE2 re_pattern(R"([\r\n]+)");
             std::string split_pattern("([ \t])");
@@ -793,29 +840,24 @@ int32_t RAGAnalyzer::Load() {
             printf("Fail to build trie: %s\n", e.what());
             return -4;
         }
-        printf("Save trie file: %s\n", trie_path.string().c_str());
-        trie_->Save(trie_path.string());
+        printf("Save trie file: %s\n", trie_path.c_str());
+        trie_->Save(trie_path);
     }
 
-    fs::path lemma_path(root / WORDNET_PATH);
-    if (!fs::exists(lemma_path)) {
-        printf("Fail to load wordnet: %s\n", lemma_path.string().c_str());
+    const std::string lemma_path = JoinPath(dict_path_, WORDNET_PATH);
+    if (!PathExists(lemma_path)) {
+        printf("Fail to load wordnet: %s\n", lemma_path.c_str());
         return -5;
     }
 
-    wordnet_lemma_ = new WordNetLemmatizer(lemma_path.string());
+    wordnet_lemma_ = new WordNetLemmatizer(lemma_path);
 
-    fs::path opencc_path(root / OPENCC_PATH);
-    printf("Validate opencc file: %s\n", opencc_path.string().c_str());
-    if (!fs::exists(opencc_path)) {
-        printf("opencc_path not exists: %s\n", opencc_path.string().c_str());
-        return -6;
-    }
+    const std::string opencc_path = JoinPath(dict_path_, OPENCC_PATH);
     try {
-        printf("Load opencc file: %s\n", opencc_path.string().c_str());
-        opencc_ = new ::OpenCC(opencc_path.string());
+        printf("Load OpenCC config from: %s\n", opencc_path.c_str());
+        opencc_ = std::make_unique<::OpenCC>(opencc_path);
     } catch (const std::exception &e) {
-        printf("Fail to open opencc: %s\n", opencc_path.string().c_str());
+        printf("Fail to load OpenCC config from %s: %s\n", opencc_path.c_str(), e.what());
         return -7;
     }
 
@@ -849,53 +891,6 @@ void RAGAnalyzer::BuildPositionMapping(const std::string &original, const std::s
     for (size_t i = conv_pos; i < pos_mapping.size(); ++i) {
         pos_mapping[i] = static_cast<unsigned>(original.size());
     }
-}
-
-std::string RAGAnalyzer::StrQ2B(const std::string &input) {
-    std::string output;
-    size_t i = 0;
-
-    while (i < input.size()) {
-        unsigned char c = input[i];
-
-        uint32_t codepoint = 0;
-        if (c < 0x80) {
-            codepoint = c;
-            i += 1;
-        } else if ((c & 0xE0) == 0xC0) {
-            codepoint = (c & 0x1F) << 6;
-            codepoint |= (input[i + 1] & 0x3F);
-            i += 2;
-        } else if ((c & 0xF0) == 0xE0) {
-            codepoint = (c & 0x0F) << 12;
-            codepoint |= (input[i + 1] & 0x3F) << 6;
-            codepoint |= (input[i + 2] & 0x3F);
-            i += 3;
-        } else {
-            output += c;
-            i += 1;
-            continue;
-        }
-
-        if (codepoint >= 0xFF01 && codepoint <= 0xFF5E) {
-            output += static_cast<char>(codepoint - 0xFEE0);
-        } else if (codepoint == 0x3000) {
-            output += ' ';
-        } else {
-            if (codepoint < 0x80) {
-                output += static_cast<char>(codepoint);
-            } else if (codepoint < 0x800) {
-                output += static_cast<char>(0xC0 | (codepoint >> 6));
-                output += static_cast<char>(0x80 | (codepoint & 0x3F));
-            } else if (codepoint < 0x10000) {
-                output += static_cast<char>(0xE0 | (codepoint >> 12));
-                output += static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F));
-                output += static_cast<char>(0x80 | (codepoint & 0x3F));
-            }
-        }
-    }
-
-    return output;
 }
 
 // ASCII base letter for each codepoint in Latin-1 Supplement (U+00C0–U+00FF)
@@ -1497,24 +1492,32 @@ void RAGAnalyzer::MergeWithPosition(const std::vector<std::string> &tokens,
     merged_positions = std::move(res_positions);
 }
 
+std::string RAGAnalyzer::StemWord(const std::string &word) const {
+    std::string lemma = word;
+    if (use_lemmatizer_) {
+        // English only. WordNet and the English stemmer know ASCII words: on
+        // others, the stemmer's y -> i step would turn Vietnamese "ngày" (day)
+        // into "ngài" (sir).
+        if (std::any_of(word.begin(), word.end(), [](unsigned char c) { return c >= 0x80; })) {
+            return word;
+        }
+        lemma = wordnet_lemma_->Lemmatize(word);
+    }
+    if (!use_stemmer_) {
+        return lemma;
+    }
+    std::string stem;
+    stemmer_->Stem(lemma, stem);
+    return stem;
+}
+
 void RAGAnalyzer::EnglishNormalize(const std::vector<std::string> &tokens, std::vector<std::string> &res) {
     for (auto &t : tokens) {
         if (re2::RE2::PartialMatch(t, pattern1_)) { //"[a-zA-Z_-]+$"
+            lowercase_string_buffer_.resize(t.size() + 1);
             char *lowercase_term = lowercase_string_buffer_.data();
-            ToLower(t.c_str(), t.size(), lowercase_term, term_string_buffer_limit_);
-            std::string term_to_stem;
-            if (use_lemmatizer_) {
-                term_to_stem = wordnet_lemma_->Lemmatize(lowercase_term);
-            } else {
-                term_to_stem = lowercase_term;
-            }
-            std::string stem_term;
-            if (use_stemmer_) {
-                stemmer_->Stem(term_to_stem, stem_term);
-            } else {
-                stem_term = term_to_stem;
-            }
-            res.push_back(stem_term);
+            ToLower(t.c_str(), t.size(), lowercase_term, lowercase_string_buffer_.size());
+            res.push_back(StemWord(lowercase_term));
         } else {
             res.push_back(t);
         }
@@ -1866,9 +1869,11 @@ std::string RAGAnalyzer::Tokenize(const std::string &line) {
 
     // Python-style simple tokenization: re.sub(r"\\W+", " ", line)
     std::string processed_line = PCRE2GlobalReplace(*input, R"#(\W+)#", " ");
-    std::string str1 = StrQ2B(processed_line);
+    std::string str1 = FullWidthToHalfWidth(processed_line);
     std::string strline;
-    opencc_->convert(str1, strline);
+    if (opencc_->convert(str1, strline) < 0) {
+        throw std::runtime_error("OpenCC conversion failed during tokenization");
+    }
 
     std::vector<std::string> res;
 
@@ -1886,21 +1891,10 @@ std::string RAGAnalyzer::Tokenize(const std::string &line) {
                 NLTKWordTokenizer::GetInstance().Tokenize(sentence, term_list);
             }
             for (unsigned i = 0; i < term_list.size(); ++i) {
+                lowercase_string_buffer_.resize(term_list[i].size() + 1);
                 char *lowercase_term = lowercase_string_buffer_.data();
-                ToLower(term_list[i].c_str(), term_list[i].size(), lowercase_term, term_string_buffer_limit_);
-                std::string term_to_stem;
-                if (use_lemmatizer_) {
-                    term_to_stem = wordnet_lemma_->Lemmatize(lowercase_term);
-                } else {
-                    term_to_stem = lowercase_term;
-                }
-                std::string stem_term;
-                if (use_stemmer_) {
-                    stemmer_->Stem(term_to_stem, stem_term);
-                } else {
-                    stem_term = term_to_stem;
-                }
-                res.push_back(stem_term);
+                ToLowerUTF8(term_list[i].c_str(), term_list[i].size(), lowercase_term);
+                res.push_back(StemWord(lowercase_term));
             }
             continue;
         }
@@ -1934,7 +1928,7 @@ std::string RAGAnalyzer::Tokenize(const std::string &line) {
 std::pair<std::vector<std::string>, std::vector<std::pair<unsigned, unsigned>>> RAGAnalyzer::TokenizeWithPosition(const std::string &line) {
     // Fold diacritics to ASCII before any other processing when the
     // language asks for it (Slovak, Czech). Folding shrinks 2-byte UTF-8
-    // letters to 1-byte ASCII, so byte offsets shift; like the StrQ2B and
+    // letters to 1-byte ASCII, so byte offsets shift; like full-width folding and
     // OpenCC stages below, a position mapping recovers offsets on the
     // original input.
     std::string folded_line;
@@ -1950,15 +1944,17 @@ std::pair<std::vector<std::string>, std::vector<std::pair<unsigned, unsigned>>> 
     // Get processed line and position mapping from PCRE2GlobalReplace
     auto [processed_line, pcre2_pos_mapping] = PCRE2GlobalReplaceWithPosition(*input, R"#(\W+)#", " ");
 
-    std::string str1 = StrQ2B(processed_line);
+    std::string str1 = FullWidthToHalfWidth(processed_line);
     std::string strline;
-    opencc_->convert(str1, strline);
+    if (opencc_->convert(str1, strline) < 0) {
+        throw std::runtime_error("OpenCC conversion failed during tokenization with positions");
+    }
     std::vector<std::string> tokens;
     std::vector<std::pair<unsigned, unsigned>> positions;
 
-    // Build character position mapping from StrQ2B conversion
-    std::vector<unsigned> strq2b_pos_mapping;
-    BuildPositionMapping(processed_line, str1, strq2b_pos_mapping);
+    // Build character position mapping from full-width folding
+    std::vector<unsigned> fullwidth_pos_mapping;
+    BuildPositionMapping(processed_line, str1, fullwidth_pos_mapping);
 
     // Build character position mapping from OpenCC conversion
     std::vector<unsigned> opencc_pos_mapping;
@@ -1971,8 +1967,8 @@ std::pair<std::vector<std::string>, std::vector<std::pair<unsigned, unsigned>>> 
     for (size_t i = 0; i < strline.size(); ++i) {
         if (i < opencc_pos_mapping.size()) {
             unsigned str1_pos = opencc_pos_mapping[i];
-            if (str1_pos < strq2b_pos_mapping.size()) {
-                unsigned processed_pos = strq2b_pos_mapping[str1_pos];
+            if (str1_pos < fullwidth_pos_mapping.size()) {
+                unsigned processed_pos = fullwidth_pos_mapping[str1_pos];
                 if (processed_pos < pcre2_pos_mapping.size()) {
                     final_pos_mapping[i] = pcre2_pos_mapping[processed_pos].first;
                 } else {
@@ -2034,22 +2030,10 @@ std::pair<std::vector<std::string>, std::vector<std::pair<unsigned, unsigned>>> 
                         unsigned start_pos = sentence_start_pos + static_cast<unsigned>(pos_in_sentence);
                         unsigned end_pos = start_pos + static_cast<unsigned>(term.size());
                         // Apply lowercase before lemmatization to match Python NLTK behavior
+                        lowercase_string_buffer_.resize(term.size() + 1);
                         char *lowercase_term = lowercase_string_buffer_.data();
-                        ToLower(term.c_str(), term.size(), lowercase_term, term_string_buffer_limit_);
-                        std::string term_to_stem;
-                        if (use_lemmatizer_) {
-                            term_to_stem = wordnet_lemma_->Lemmatize(lowercase_term);
-                        } else {
-                            term_to_stem = lowercase_term;
-                        }
-                        std::string stem_term;
-                        if (use_stemmer_) {
-                            stemmer_->Stem(term_to_stem, stem_term);
-                        } else {
-                            stem_term = term_to_stem;
-                        }
-
-                        tokens.push_back(stem_term);
+                        ToLowerUTF8(term.c_str(), term.size(), lowercase_term);
+                        tokens.push_back(StemWord(lowercase_term));
 
                         // Map positions back to original string using final_pos_mapping
                         if (start_pos < final_pos_mapping.size()) {
@@ -2367,22 +2351,10 @@ void RAGAnalyzer::EnglishNormalizeWithPosition(const std::vector<std::string> &t
         const auto &[start_pos, end_pos] = positions[i];
 
         if (re2::RE2::PartialMatch(token, pattern1_)) { //"[a-zA-Z_-]+$"
+            lowercase_string_buffer_.resize(token.size() + 1);
             char *lowercase_term = lowercase_string_buffer_.data();
-            ToLower(token.c_str(), token.size(), lowercase_term, term_string_buffer_limit_);
-            std::string term_to_stem;
-            if (use_lemmatizer_) {
-                term_to_stem = wordnet_lemma_->Lemmatize(lowercase_term);
-            } else {
-                term_to_stem = lowercase_term;
-            }
-            std::string stem_term;
-            if (use_stemmer_) {
-                stemmer_->Stem(term_to_stem, stem_term);
-            } else {
-                stem_term = term_to_stem;
-            }
-
-            normalize_tokens.push_back(stem_term);
+            ToLower(token.c_str(), token.size(), lowercase_term, lowercase_string_buffer_.size());
+            normalize_tokens.push_back(StemWord(lowercase_term));
             normalize_positions.emplace_back(start_pos, end_pos);
         } else {
             normalize_tokens.push_back(token);

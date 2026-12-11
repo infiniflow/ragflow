@@ -17,23 +17,22 @@ package knowledge_compile
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/cespare/xxhash/v2"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
-	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/file"
 	"ragflow/internal/tokenizer"
 )
 
@@ -94,7 +93,6 @@ type Writer interface {
 // folded descriptions and the union of source docs/chunks. It is written as a
 // scope_kwd="dataset" row. Relations carry FromEntity/ToEntity instead of Name.
 type StructureBucket struct {
-	CompileType    string
 	Name           string
 	Type           string
 	Description    string   // folded entity descriptions
@@ -108,26 +106,36 @@ type StructureBucket struct {
 	CompileKwd string
 	// TemplateID is the compilation template id (compilation_template_ids[0]) that
 	// produced this bucket. Stamped on the dataset row so read/delete paths can
-	// filter per template (mirror Python get_dataset_structure).
+	// filter per template (mirror get_dataset_structure)
 	TemplateID string
 	// TemplateKind identifies the producing template and determines CompileKwd.
 	TemplateKind string
-	// RelationType is the relation type (Python default "related"), persisted as
+	// RelationType is the relation type ( default "related"), persisted as
 	// relation_type_kwd and part of the relation bucket/ID identity.
 	RelationType string
 	// MentionCount is the entity mention count (mention_count_int); 0 when unset.
 	MentionCount int
 }
 
-// engineWriter persists dataset-level merged products through the global
-// DocEngine (§11.7). Like engineReader, it depends on the process-wide DocEngine
-// obtained via engine.Get(); the storage schema lives behind the engine
-// abstraction rather than in this package.
+// engineWriter persists dataset-level merged products through the injected
+// DocEngine (§11.7). The engine is wired by the server assembly point (see
+// WithDocEngine); the storage schema lives behind the engine abstraction
+// rather than in this package. A writer without an engine fails fast instead
+// of silently reporting successful writes.
 type engineWriter struct {
-	eng           engine.DocEngine
-	commitService pageCommitter
+	eng engine.DocEngine
+	db  *gorm.DB
+	// pageVersionRecorder is the edition's wiki page history recorder. Nil lets
+	// versionRecorder() ask the build; tests may inject a fake.
+	pageVersionRecorder pageVersionRecorder
+	// artifactVersionRecorder and artifactRemovalRecorder keep the history of the
+	// dataset-level compiled rows a merge writes and retracts. Nil falls back to
+	// the build's recorders (see artifact_version.go); tests may inject fakes.
+	artifactVersionRecorder ArtifactVersionRecorder
+	artifactRemovalRecorder ArtifactRemovalRecorder
 	// resolveLanguage returns the dataset language the dataset-level rows are
-	// tokenized with; nil tokenizes them as English.
+	// tokenized with; nil reads it from the dataset row via db, defaulting to
+	// English when db is nil.
 	resolveLanguage func(ctx context.Context, datasetID string) (string, error)
 }
 
@@ -135,53 +143,224 @@ type engineWriter struct {
 // share the dataset's chunk table with the parsed chunks and are retrieved by
 // the same queries, so they tokenize like them.
 func (w engineWriter) datasetTokenizer(ctx context.Context, kb string) (tokenizer.Tokenizer, error) {
-	if w.resolveLanguage == nil {
-		return tokenizer.New(""), nil
+	resolveLanguage := w.resolveLanguage
+	if resolveLanguage == nil {
+		resolveLanguage = func(ctx context.Context, datasetID string) (string, error) {
+			return datasetLanguageByID(ctx, w.db, datasetID)
+		}
 	}
-	language, err := w.resolveLanguage(ctx, kb)
+	language, err := resolveLanguage(ctx, kb)
 	if err != nil {
 		return tokenizer.Tokenizer{}, fmt.Errorf("resolve dataset language: %w", err)
 	}
 	return tokenizer.New(language), nil
 }
 
-type pageCommitter interface {
-	RecordPageEdit(context.Context, file.PageEditCommitInput) (*entity.FileCommit, error)
-}
-
 func (w engineWriter) DeleteMergedWikiPages(ctx context.Context, tenant, kb string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	if w.eng == nil {
+		return errEngineNotConfigured
+	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	// The pages are named before they go: a delete leaves nothing behind to say
+	// which page it was. The enterprise page history records them first; the
+	// community build has no recorder and skips this.
+	if recorder := w.versionRecorder(); recorder != nil {
+		recorder.RecordRemovals(ctx, tenant, kb, ids, pageRemovalByCompilation)
+	}
 	_, err := eng.DeleteChunks(ctx, map[string]interface{}{
 		"id": ids, "kb_id": kb, "available_int": 1, "scope_kwd": "dataset", "type_kwd": compileKwdWikiPage,
 	}, baseName, kb)
 	return err
 }
 
+var wikiMarkdownLink = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
+
+// removeMergedWikiLinksToPages turns links to deleted dataset pages into plain
+// text and removes the corresponding graph metadata from the surviving pages.
+func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, kb string, pages []kccommon.Product) error {
+	if w.eng == nil {
+		return errEngineNotConfigured
+	}
+	if len(pages) == 0 {
+		return nil
+	}
+	deleted := make(map[string]struct{}, len(pages))
+	for _, page := range pages {
+		slug := strings.TrimSpace(kccommon.MetaString(page.Meta, "slug"))
+		if slug != "" {
+			slug = normalizeWikiLinkSlug(slug)
+			deleted[slug] = struct{}{}
+			if lastSlash := strings.LastIndexByte(slug, '/'); lastSlash >= 0 {
+				deleted[slug[lastSlash+1:]] = struct{}{}
+			}
+		}
+	}
+	if len(deleted) == 0 {
+		return nil
+	}
+
+	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	targets := make([]string, 0, len(deleted))
+	for slug := range deleted {
+		targets = append(targets, slug)
+	}
+	sort.Strings(targets)
+	for _, field := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
+		for {
+			result, err := w.eng.Search(ctx, &types.SearchRequest{
+				IndexNames: []string{baseName},
+				KbIDs:      []string{kb},
+				Filter: map[string]interface{}{
+					"type_kwd":      compileKwdWikiPage,
+					"available_int": 1,
+					"kb_id":         kb,
+					field:           targets,
+				},
+				SelectFields: []string{
+					"id", "slug_kwd", "title_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight",
+					"entity_names_kwd", "source_doc_ids", "source_chunk_ids", "content_with_weight",
+					"outlinks_kwd", "related_kb_pages_kwd",
+				},
+				Limit: 1000,
+			})
+			if err != nil {
+				return err
+			}
+			if result == nil || len(result.Chunks) == 0 {
+				break
+			}
+			for _, row := range result.Chunks {
+				id := kccommon.MetaString(row, "id")
+				if id == "" {
+					return fmt.Errorf("remove links to deleted Wiki page: matching row has no id")
+				}
+				update := make(map[string]interface{})
+				if content := kccommon.MetaString(row, "content_with_weight"); content != "" {
+					if rewritten := unlinkWikiMarkdown(content, kb, deleted); rewritten != content {
+						update["content_with_weight"] = rewritten
+					}
+				}
+				for _, linkField := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
+					links := kccommon.MetaStringSlice(row, linkField)
+					filtered := make([]string, 0, len(links))
+					for _, link := range links {
+						if _, isDeleted := deleted[normalizeWikiLinkSlug(link)]; !isDeleted {
+							filtered = append(filtered, link)
+						}
+					}
+					if len(filtered) != len(links) {
+						update[linkField] = filtered
+					}
+				}
+				if len(update) == 0 {
+					return fmt.Errorf("remove links to deleted Wiki page: search matched %s but found no matching link", id)
+				}
+				if err := w.eng.UpdateChunks(ctx, map[string]interface{}{"id": id, "kb_id": kb}, update, baseName, kb); err != nil {
+					return fmt.Errorf("remove links to deleted Wiki page from %s: %w", id, err)
+				}
+				if recorder := w.versionRecorder(); recorder != nil {
+					oldContent := kccommon.MetaString(row, "content_with_weight")
+					newContent, _ := update["content_with_weight"].(string)
+					if newContent == "" {
+						newContent = oldContent
+					}
+					page := kccommon.Product{
+						ID: id, DocID: kb, TenantID: tenant, Variant: kccommon.VariantWiki, Merged: true,
+						Content: newContent,
+						Meta: map[string]any{
+							"kind":             "page",
+							"slug":             kccommon.MetaString(row, "slug_kwd"),
+							"title":            kccommon.MetaString(row, "title_kwd"),
+							"page_type":        types.WikiPageCategory(row),
+							"topic":            kccommon.MetaString(row, "topic_kwd"),
+							"summary":          kccommon.MetaString(row, "summary_with_weight"),
+							"entity_names":     kccommon.MetaStringSlice(row, "entity_names_kwd"),
+							"source_doc_ids":   kccommon.MetaStringSlice(row, "source_doc_ids"),
+							"source_chunk_ids": kccommon.MetaStringSlice(row, "source_chunk_ids"),
+							"outlinks":         updateOrExisting(update, row, "outlinks_kwd"),
+							"related_kb_pages": updateOrExisting(update, row, "related_kb_pages_kwd"),
+						},
+					}
+					recorder.RecordGenerated(ctx, kb, []kccommon.Product{page}, map[string]string{id: oldContent})
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func updateOrExisting(update map[string]interface{}, row map[string]any, field string) any {
+	if value, exists := update[field]; exists {
+		return value
+	}
+	return row[field]
+}
+
+func unlinkWikiMarkdown(content, kb string, deleted map[string]struct{}) string {
+	return wikiMarkdownLink.ReplaceAllStringFunc(content, func(match string) string {
+		parts := wikiMarkdownLink.FindStringSubmatch(match)
+		if len(parts) != 3 {
+			return match
+		}
+		target := wikiArtifactTarget(parts[2], kb)
+		if _, isDeleted := deleted[target]; isDeleted {
+			return parts[1]
+		}
+		return match
+	})
+}
+
+func wikiArtifactTarget(href, kb string) string {
+	parsed, err := url.Parse(href)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(parsed.EscapedPath(), "/"), "/")
+	if len(parts) < 4 || parts[0] != "artifact" || parts[1] != kb {
+		return ""
+	}
+	target, err := url.PathUnescape(strings.Join(parts[2:], "/"))
+	if err != nil {
+		return ""
+	}
+	return normalizeWikiLinkSlug(target)
+}
+
+func normalizeWikiLinkSlug(slug string) string {
+	slug = strings.Trim(strings.TrimSpace(slug), "/")
+	slug = strings.ReplaceAll(slug, "_", "-")
+	return strings.ToLower(slug)
+}
+
+// Comments put on the commits that record a page leaving the dataset. They are
+// what tells a removal apart from an edit in the page history.
+const (
+	pageRemovalByCompilation = "Removed by artifact compilation"
+	pageRemovalByDocDelete   = "Removed because its source document was deleted"
+)
+
 // datasetStructureSupported reports whether the running doc engine can filter
 // the dataset-structure fields (type_kwd + scope_kwd + raw
-// compile_kwd) this feature writes/deletes. Only infinity and elasticsearch
-// support them today; OceanBase/SeekDB/SereneDB have explicit schemas that lack
+// compile_kwd) this feature writes/deletes. Infinity, Elasticsearch, and
+// OpenSearch support them today; OceanBase/SeekDB/SereneDB have explicit schemas that lack
 // these filter keys and would reject the query or silently drop unknown fields.
 // The guard is checked at every dataset-structure write/delete/rebuild entry so
 // those engines never leave partial state or hit an unknown-filter error (plan §5).
-func datasetStructureSupported() bool {
-	switch engine.GetEngineType() {
-	case "infinity", "elasticsearch":
-		return true
-	case "":
+// It reads the engine injected via engineWriter.eng rather than the process
+// global, so the dependency is explicit.
+func (w engineWriter) datasetStructureSupported() bool {
+	if w.eng == nil {
 		// Engine not initialized (unit tests inject a fake engine directly via
 		// engineWriter.eng). The guard is only meaningful against a real engine
 		// type, so an empty type is treated as supported.
+		return true
+	}
+	switch w.eng.GetType() {
+	case "infinity", "elasticsearch", "opensearch", "":
 		return true
 	default:
 		return false
@@ -190,8 +369,12 @@ func datasetStructureSupported() bool {
 
 // errDatasetStructureUnsupported returns an error (not a silent no-op) naming
 // the engine when a dataset-structure operation runs on an unsupported engine.
-func errDatasetStructureUnsupported() error {
-	return fmt.Errorf("dataset structure graph unsupported on doc engine %q", engine.GetEngineType())
+func (w engineWriter) errDatasetStructureUnsupported() error {
+	engineType := ""
+	if w.eng != nil {
+		engineType = w.eng.GetType()
+	}
+	return fmt.Errorf("dataset structure graph unsupported on doc engine %q", engineType)
 }
 
 // writeMergedBatchSize bounds how many rows each parallel InsertChunks call
@@ -203,17 +386,17 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 		return nil
 	}
 	var existingWikiPageContent map[string]string
-	canRecordWikiCommits := w.commitService != nil
-	if canRecordWikiCommits {
+	recorder := w.versionRecorder()
+	if recorder != nil {
 		var err error
-		existingWikiPageContent, err = w.loadWikiPageContent(ctx, tenant, kb, products)
+		existingWikiPageContent, err = recorder.ExistingContent(ctx, tenant, kb, products)
 		if err != nil {
 			// The compiled page write must not fail because the audit lookup is
 			// unavailable. Skip auditing this batch rather than recording an
 			// incorrect add commit for a page whose old content is unknown.
 			common.Warn("knowledge_compile: failed to load Wiki page content for version history",
 				zap.String("kb_id", kb), zap.Error(err))
-			canRecordWikiCommits = false
+			recorder = nil
 		}
 	}
 	// Dataset-level telemetry: break the merged set down by compile_kwd so a
@@ -230,13 +413,10 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 		zap.Int("total", len(products)),
 		zap.Any("by_compile_kwd", byKwd),
 	)
+	if w.eng == nil {
+		return errEngineNotConfigured
+	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	// Source-tracing fields (tasks/2026-08-07-wiki-duplicates-research.md §5.1):
 	// one runID + inputHash + timestamp per WriteMerged call, shared by every
@@ -267,17 +447,24 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// Shard the rows and drive the inserts through the shared global pool
 	// (docengine-bounded) instead of one monolithic InsertChunks call.
 	jobs := make([]CompilerJob, 0, (len(products)+writeMergedBatchSize-1)/writeMergedBatchSize)
+	// written holds the rows each job hands to the engine, so they can be recorded
+	// in the version history once every shard is in. The shards run concurrently,
+	// so each job writes its own slot rather than appending to a shared slice.
+	written := make([][]map[string]interface{}, 0, len(jobs))
 	for start := 0; start < len(products); start += writeMergedBatchSize {
 		end := start + writeMergedBatchSize
 		if end > len(products) {
 			end = len(products)
 		}
 		batch := products[start:end]
+		written = append(written, nil)
+		slot := len(written) - 1
 		jobs = append(jobs, func() error {
 			chunks := make([]map[string]interface{}, 0, len(batch))
 			for _, p := range batch {
 				chunks = append(chunks, mergedChunkMap(tenant, kb, runID, inputHash, now, p))
 			}
+			written[slot] = chunks
 			// Telemetry: confirm the bytes actually handed to InsertChunks carry
 			// compile_kwd=wiki_page (vs the WriteMerged stats that only reflect
 			// the in-memory Variant). If this shows wiki_page but ES returns "",
@@ -285,9 +472,9 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 			if len(chunks) > 0 {
 				common.Info("knowledge_compile: WriteMerged chunk sample",
 					zap.String("kb_id", kb),
-					zap.String("compile_kwd", metaString(chunks[0], "compile_kwd")),
+					zap.String("compile_kwd", kccommon.MetaString(chunks[0], "compile_kwd")),
 					zap.String("variant", string(batch[0].Variant)),
-					zap.String("id", metaString(chunks[0], "id")),
+					zap.String("id", kccommon.MetaString(chunks[0], "id")),
 				)
 			}
 			_, err := eng.InsertChunks(ctx, chunks, baseName, kb, "")
@@ -297,180 +484,17 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	if err := runCompilerJobs(ctx, jobs); err != nil {
 		return err
 	}
-	if canRecordWikiCommits {
-		w.recordWikiPageCommits(ctx, kb, products, existingWikiPageContent)
+	if recorder != nil {
+		recorder.RecordGenerated(ctx, kb, products, existingWikiPageContent)
+	}
+	// The merged rows are outside every document, so the chunk history that makes
+	// a document restorable does not reach them. Record what this merge wrote, at
+	// the version it belongs to, or a restore to this version has no way to know
+	// the rows existed.
+	for _, rows := range written {
+		w.recordArtifactVersions(ctx, kb, rows)
 	}
 	return nil
-}
-
-type wikiPageCommitTarget struct {
-	key      string
-	fullSlug string
-	bareSlug string
-	pageType string
-}
-
-// loadWikiPageContent returns the currently persisted content for the page
-// products in products. A missing key means that this is the page's first
-// generated version, while an empty value means an existing page currently has
-// empty content; callers must preserve that distinction.
-func (w engineWriter) loadWikiPageContent(ctx context.Context, tenant, kb string, products []kccommon.Product) (map[string]string, error) {
-	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	result := make(map[string]string)
-	if eng == nil {
-		return result, nil
-	}
-
-	pageSlugs := make(map[string]struct{})
-	for _, product := range products {
-		target, ok := wikiPageCommitTargetForProduct(product)
-		if ok {
-			pageSlugs[target.fullSlug] = struct{}{}
-		}
-	}
-	if len(pageSlugs) == 0 {
-		return result, nil
-	}
-
-	slugs := make([]string, 0, len(pageSlugs))
-	for slug := range pageSlugs {
-		slugs = append(slugs, slug)
-	}
-	sort.Strings(slugs)
-	baseName := fmt.Sprintf("ragflow_%s", tenant)
-	const pageBatchSize = 2000
-	for offset := 0; ; offset += pageBatchSize {
-		res, err := eng.Search(ctx, &types.SearchRequest{
-			IndexNames: []string{baseName},
-			KbIDs:      []string{kb},
-			Offset:     offset,
-			Limit:      pageBatchSize,
-			SelectFields: []string{
-				"id", "slug_kwd", "page_type_kwd", "compile_kwd", "entity_type_kwd", "type_kwd", "content_with_weight",
-			},
-			Filter: map[string]interface{}{
-				"type_kwd":      compileKwdWikiPage,
-				"available_int": 1,
-				"kb_id":         kb,
-				"slug_kwd":      slugs,
-			},
-			OrderBy: (&types.OrderByExpr{}).Asc("slug_kwd"),
-		})
-		if err != nil {
-			return nil, err
-		}
-		if res == nil || len(res.Chunks) == 0 {
-			break
-		}
-		for _, row := range res.Chunks {
-			target, ok := wikiPageCommitTargetForRow(
-				types.WikiPageCategory(row),
-				pageEngineString(row["slug_kwd"]),
-			)
-			if !ok {
-				continue
-			}
-			content := types.WikiPageContent(row)
-			if content == "" {
-				raw, err := eng.GetChunk(ctx, baseName, pageEngineString(row["id"]), []string{kb})
-				if err != nil {
-					return nil, err
-				}
-				stored, _ := raw.(map[string]interface{})
-				content = types.WikiPageContent(stored)
-			}
-			result[target.key] = content
-		}
-		if len(res.Chunks) < pageBatchSize {
-			break
-		}
-	}
-	return result, nil
-}
-
-// recordWikiPageCommits records generated page revisions after their merged
-// rows have been written. Sections and other Wiki products are intentionally
-// excluded because Python's generated-page history is page-level only.
-func (w engineWriter) recordWikiPageCommits(ctx context.Context, kb string, products []kccommon.Product, existing map[string]string) {
-	if w.commitService == nil {
-		return
-	}
-	seen := make(map[string]struct{})
-	for _, product := range products {
-		target, ok := wikiPageCommitTargetForProduct(product)
-		if !ok {
-			continue
-		}
-		if _, duplicate := seen[target.key]; duplicate {
-			continue
-		}
-		seen[target.key] = struct{}{}
-
-		_, err := w.commitService.RecordPageEdit(ctx, file.PageEditCommitInput{
-			DatasetID:  kb,
-			Slug:       target.bareSlug,
-			PageType:   target.pageType,
-			Title:      "Regenerated by artifact compilation",
-			Comments:   "Auto-update via incremental wiki compilation",
-			OldContent: existing[target.key],
-			NewContent: product.Content,
-		})
-		if err != nil {
-			common.Warn("knowledge_compile: failed to record generated Wiki page version",
-				zap.String("kb_id", kb),
-				zap.String("slug", target.fullSlug),
-				zap.Error(err))
-		}
-	}
-}
-
-func wikiPageCommitTargetForProduct(product kccommon.Product) (wikiPageCommitTarget, bool) {
-	if product.Variant != kccommon.VariantWiki || strings.ToLower(strings.TrimSpace(metaString(product.Meta, "kind"))) != "page" {
-		return wikiPageCommitTarget{}, false
-	}
-	return wikiPageCommitTargetForRow(
-		metaString(product.Meta, "page_type"),
-		metaString(product.Meta, "slug"),
-	)
-}
-
-func wikiPageCommitTargetForRow(pageType, slug string) (wikiPageCommitTarget, bool) {
-	pageType = strings.TrimSpace(pageType)
-	slug = strings.TrimSpace(slug)
-	if pageType == "" || slug == "" {
-		return wikiPageCommitTarget{}, false
-	}
-	bareSlug := strings.TrimPrefix(slug, pageType+"/")
-	if bareSlug == "" {
-		return wikiPageCommitTarget{}, false
-	}
-	return wikiPageCommitTarget{
-		key:      pageType + "\x00" + bareSlug,
-		fullSlug: pageType + "/" + bareSlug,
-		bareSlug: bareSlug,
-		pageType: pageType,
-	}, true
-}
-
-func pageEngineString(value any) string {
-	switch typed := value.(type) {
-	case string:
-		return typed
-	case []string:
-		if len(typed) > 0 {
-			return typed[0]
-		}
-	case []any:
-		if len(typed) > 0 {
-			if text, ok := typed[0].(string); ok {
-				return text
-			}
-		}
-	}
-	return ""
 }
 
 // WriteMergedStructure writes the dataset-level structure merged rows for a KB
@@ -484,16 +508,13 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 	if len(buckets) == 0 {
 		return nil
 	}
-	if !datasetStructureSupported() {
-		return errDatasetStructureUnsupported()
+	if !w.datasetStructureSupported() {
+		return w.errDatasetStructureUnsupported()
+	}
+	if w.eng == nil {
+		return errEngineNotConfigured
 	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	now := time.Now()
 	staleIDs, err := mergeExistingStructureBuckets(ctx, eng, baseName, tenant, kb, buckets)
@@ -516,12 +537,12 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 		if ckwd == "" {
 			ckwd = compileKwdStructure
 		}
-		// content_with_weight is a JSON payload, matching Python (and the existing
+		// content_with_weight is a JSON payload, matching (and the existing
 		// wiki projection writer below): the structured fields (from/to/type for
 		// relations, name/type for entities) live INSIDE the payload, while
 		// from/to are also copied to from_entity_kwd/to_entity_kwd top-level
 		// columns for filtering. There is NO relation_type_kwd column — the
-		// relation type is carried only in the payload, exactly as Python does.
+		// relation type is carried only in the payload, exactly as does
 		var payloadMap map[string]any
 		if b.FromEntity != "" || b.ToEntity != "" {
 			relType := b.RelationType
@@ -568,13 +589,6 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 			"create_time":          now.Format("2006-01-02 15:04:05"),
 			"create_timestamp_flt": float64(now.Unix()),
 		}
-		if b.CompileType != "" {
-			extra, err := json.Marshal(map[string]string{"compile_type": b.CompileType})
-			if err != nil {
-				return err
-			}
-			row["extra"] = string(extra)
-		}
 		if b.TemplateID != "" {
 			row["compilation_template_ids"] = []string{b.TemplateID}
 		}
@@ -592,7 +606,7 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 			}
 		}
 		if len(b.Vector) > 0 {
-			row["q_"+fmt.Sprintf("%d", len(b.Vector))+"_vec"] = f32ToF64Slice(b.Vector)
+			row[common.VectorColumnName(len(b.Vector))] = f32ToF64Slice(b.Vector)
 		}
 		rows = append(rows, row)
 	}
@@ -600,7 +614,7 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 	// model is keyed by raw kind; template-id granularity is a follow-up when the
 	// bucket key gains a template dimension). The marker is available_int=0 and
 	// carries create_timestamp_flt as its timestamp (build_timestamp_flt is a
-	// Python _META_ROW_KWD legacy field NOT present in the Infinity/ES/OS schemas,
+	// _META_ROW_KWD legacy field NOT present in the Infinity/ES/OS schemas
 	// so writing it would fail with an undefined-column error — see review). It is
 	// a write/delete-side marker — GET discovery does NOT read it (it scans
 	// type_kwd=["entity"] rows instead, per §6).
@@ -649,7 +663,12 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 		if _, err := eng.DeleteChunks(ctx, map[string]interface{}{"id": staleIDs, "kb_id": kb}, baseName, kb); err != nil {
 			return fmt.Errorf("structure merge remove superseded rows: %w", err)
 		}
+		// A superseded row re-keyed under a new id has to be retracted in the
+		// history too, or a restore would bring the old key back alongside the new
+		// one.
+		w.recordArtifactRemovals(ctx, kb, staleIDs)
 	}
+	w.recordArtifactVersions(ctx, kb, rows)
 	return nil
 }
 
@@ -658,7 +677,7 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 	compileKinds := make([]string, 0, len(buckets))
 	for i := range buckets {
 		byIdentity[structureBucketIdentity(buckets[i])] = i
-		compileKinds = appendUnique(compileKinds, []string{structureCompileKind(buckets[i].CompileKwd)})
+		compileKinds = common.AppendUnique(compileKinds, []string{structureCompileKind(buckets[i].CompileKwd)})
 	}
 	if len(byIdentity) == 0 {
 		return nil, nil
@@ -697,8 +716,8 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 			if !structureBucketWritable(*bucket) {
 				continue
 			}
-			bucket.SourceDocIDs = appendUnique(bucket.SourceDocIDs, firstStringSlice(row["source_doc_ids"]))
-			bucket.SourceChunkIDs = appendUnique(bucket.SourceChunkIDs, firstStringSlice(row["source_chunk_ids"]))
+			bucket.SourceDocIDs = common.AppendUnique(bucket.SourceDocIDs, firstStringSlice(row["source_doc_ids"]))
+			bucket.SourceChunkIDs = common.AppendUnique(bucket.SourceChunkIDs, firstStringSlice(row["source_chunk_ids"]))
 			payload := structureRowPayload(row)
 			if bucket.FromEntity == "" && bucket.ToEntity == "" {
 				existingType := structureString(row["entity_type_kwd"])
@@ -787,7 +806,7 @@ func structureRowType(row map[string]interface{}) string {
 }
 
 func structureRowPayload(row map[string]interface{}) map[string]interface{} {
-	// The payload is content_with_weight verbatim (Python json.dumps's it there);
+	// The payload is content_with_weight verbatim ( json.dumps's it there)
 	// there is no separate payload column.
 	if value := structureString(row["content_with_weight"]); value != "" {
 		var payload map[string]interface{}
@@ -817,7 +836,7 @@ func structureString(value interface{}) string {
 }
 
 // DeleteStructureForDocs removes dataset-level structure rows whose source docs
-// are all gone (G3, mirroring Python dataset_structure_merger._cleanup_deleted_docs).
+// are all gone (G3, mirroring dataset_structure_merger._cleanup_deleted_docs)
 // A structure dataset row that still has any non-deleted source doc survives; a
 // row whose source_doc_ids are a subset of the deleted set is a ghost and is
 // removed. This is best-effort in the sense that rows without any source_doc_ids
@@ -826,16 +845,13 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 	if len(deletedDocIDs) == 0 {
 		return nil
 	}
-	if !datasetStructureSupported() {
-		return errDatasetStructureUnsupported()
+	if !w.datasetStructureSupported() {
+		return w.errDatasetStructureUnsupported()
+	}
+	if w.eng == nil {
+		return errEngineNotConfigured
 	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	deleted := make(map[string]bool, len(deletedDocIDs))
 	for _, d := range deletedDocIDs {
@@ -905,6 +921,10 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 	if _, err := eng.DeleteChunks(ctx, map[string]interface{}{"id": ghostIDs, "kb_id": kb}, baseName, kb); err != nil {
 		return fmt.Errorf("structure ghost cleanup: %w", err)
 	}
+	// The ghost rows are dataset-level artifacts: nothing in a document's chunk
+	// history records them, so the retraction is stamped here or a restore brings
+	// them back.
+	w.recordArtifactRemovals(ctx, kb, ghostIDs)
 	// Drop the kg_build_meta build marker for any raw kind that no longer has an
 	// entity/relation row (plan §3.1.1 step 4).
 	for ckwd := range affectedKinds {
@@ -926,14 +946,18 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 		if len(res.Chunks) > 0 {
 			continue // still has entity/relation rows; keep the marker
 		}
-		if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
+		markerFilter := map[string]interface{}{
 			"kb_id":               kb,
 			"scope_kwd":           "dataset",
 			"compile_kwd":         ckwd,
 			"knowledge_graph_kwd": "kg_build_meta",
-		}, baseName, kb); err != nil {
+		}
+		// The marker is a dataset-level row too: name it before it goes.
+		markerIDs := w.datasetArtifactIDs(ctx, tenant, kb, markerFilter)
+		if _, err := eng.DeleteChunks(ctx, markerFilter, baseName, kb); err != nil {
 			return fmt.Errorf("structure meta cleanup (kind %s): %w", ckwd, err)
 		}
+		w.recordArtifactRemovals(ctx, kb, markerIDs)
 	}
 	return nil
 }
@@ -974,8 +998,8 @@ func f32ToF64Slice(v []float32) []float64 {
 // (input_hash_kwd), and now stamps both wall-clock audit fields. We deliberately
 // do not write the full PLAN JSON into the engine.
 func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccommon.Product) map[string]interface{} {
-	srcDocIDs := metaStringSlice(p.Meta, "source_doc_ids")
-	srcChunkIDs := metaStringSlice(p.Meta, "source_chunk_ids")
+	srcDocIDs := kccommon.MetaStringSlice(p.Meta, "source_doc_ids")
+	srcChunkIDs := kccommon.MetaStringSlice(p.Meta, "source_chunk_ids")
 	m := map[string]interface{}{
 		"id":            datasetLevelID(tenant, kb, p),
 		"doc_id":        kb,
@@ -996,7 +1020,7 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 		"create_timestamp_flt": float64(now.Unix()),
 	}
 	if p.Variant == kccommon.VariantWiki {
-		m["type_kwd"] = "wiki_" + kccommon.FirstNonEmpty(metaString(p.Meta, "kind"), "page")
+		m["type_kwd"] = "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
 	}
 	// wiki_incremental port: preserve the original creation timestamp across a
 	// page merge. If the incoming merged product already carries
@@ -1011,12 +1035,12 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 	// Carry wiki metadata onto the merged row so the dataset-level
 	// products retain their category, topic, title, and rendered page body.
 	//
-	// slug_kwd follows the Python writer contract (api/db/db_models.py): it is
+	// slug_kwd follows the writer contract: it is
 	// stored as the full "<page_type>/<slug>" form so GetWikiPage's filter
 	// (page_type + "/" + slug) matches directly.
-	pageType := metaString(p.Meta, "page_type")
-	if slug := metaString(p.Meta, "slug"); slug != "" {
-		// Normalize to the full "<page_type>/<slug>" form (Python writer
+	pageType := kccommon.MetaString(p.Meta, "page_type")
+	if slug := kccommon.MetaString(p.Meta, "slug"); slug != "" {
+		// Normalize to the full "<page_type>/<slug>" form ( writer
 		// contract). Idempotent: slugs that already carry the prefix are kept.
 		fullSlug := slug
 		if pageType != "" && !strings.Contains(slug, "/") {
@@ -1024,31 +1048,31 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 		}
 		m["slug_kwd"] = fullSlug
 	}
-	if v := metaString(p.Meta, "title"); v != "" {
+	if v := kccommon.MetaString(p.Meta, "title"); v != "" {
 		m["title_kwd"] = v
 	}
 	if pageType != "" {
 		m["entity_type_kwd"] = pageType
 	}
-	if v := kccommon.NormalizeWikiTopicPath(metaString(p.Meta, "topic")); v != "" {
+	if v := kccommon.NormalizeWikiTopicPath(kccommon.MetaString(p.Meta, "topic")); v != "" {
 		m["topic_kwd"] = v
 	}
-	if v := metaString(p.Meta, "plan_group"); v != "" {
+	if v := kccommon.MetaString(p.Meta, "plan_group"); v != "" {
 		m["plan_group_kwd"] = v
 	}
-	if v := metaString(p.Meta, "generation"); v != "" {
+	if v := kccommon.MetaString(p.Meta, "generation"); v != "" {
 		m["generation_kwd"] = v
 	}
-	if v := metaString(p.Meta, "summary"); v != "" {
+	if v := kccommon.MetaString(p.Meta, "summary"); v != "" {
 		m["summary_with_weight"] = v
 	}
-	if v := metaStringSlice(p.Meta, "entity_names"); len(v) > 0 {
+	if v := kccommon.MetaStringSlice(p.Meta, "entity_names"); len(v) > 0 {
 		m["entity_names_kwd"] = v
 	}
-	if v := metaStringSlice(p.Meta, "related_kb_pages"); len(v) > 0 {
+	if v := kccommon.MetaStringSlice(p.Meta, "related_kb_pages"); len(v) > 0 {
 		m["related_kb_pages_kwd"] = v
 	}
-	if v := metaStringSlice(p.Meta, "outlinks"); len(v) > 0 {
+	if v := kccommon.MetaStringSlice(p.Meta, "outlinks"); len(v) > 0 {
 		m["outlinks_kwd"] = v
 	}
 	// Persist the merged product's embedding under the dimension-suffixed column
@@ -1056,7 +1080,7 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 	// and the Reader can reconstruct them (otherwise the vector is silently
 	// dropped and KNN search returns nothing for merged rows).
 	if dim := len(p.Vector); dim > 0 {
-		m[fmt.Sprintf("q_%d_vec", dim)] = p.Vector
+		m[common.VectorColumnName(dim)] = p.Vector
 	}
 	return m
 }
@@ -1069,13 +1093,10 @@ func (w engineWriter) DeleteDocLevelForDocs(ctx context.Context, tenant, kb stri
 	if len(deletedDocIDs) == 0 {
 		return nil
 	}
+	if w.eng == nil {
+		return errEngineNotConfigured
+	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	_, err := eng.DeleteChunks(ctx, map[string]interface{}{
 		"doc_id": deletedDocIDs,
@@ -1094,13 +1115,10 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 	if len(deletedDocIDs) == 0 {
 		return nil
 	}
+	if w.eng == nil {
+		return errEngineNotConfigured
+	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	delSet := make(map[string]bool, len(deletedDocIDs))
 	for _, d := range deletedDocIDs {
@@ -1109,6 +1127,7 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 
 	const batchSize = 2000
 	var toDeleteIDs []string
+	var artifactDeleteIDs []string
 	var jobs []CompilerJob
 	offset := 0
 	for {
@@ -1123,9 +1142,12 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 				"available_int":  1,
 				"source_doc_ids": deletedDocIDs,
 			},
-			SelectFields: []string{"id", "source_doc_ids"},
-			Limit:        batchSize,
-			Offset:       offset,
+			SelectFields: []string{"id", "source_doc_ids", "type_kwd", "compile_kwd"},
+			// Same reason as the clear sweep: an unordered offset scan can miss a
+			// row, and the survivor keeps a deleted document in its sources.
+			OrderBy: (&types.OrderByExpr{}).Asc("id"),
+			Limit:   batchSize,
+			Offset:  offset,
 		})
 		if err != nil {
 			return err
@@ -1138,7 +1160,7 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 			if id == "" {
 				continue
 			}
-			src := metaStringSlice(c, "source_doc_ids")
+			src := kccommon.MetaStringSlice(c, "source_doc_ids")
 			kept := make([]string, 0, len(src))
 			changed := false
 			for _, d := range src {
@@ -1153,13 +1175,31 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 			}
 			if len(kept) == 0 {
 				toDeleteIDs = append(toDeleteIDs, id)
+				// A page is retracted in its own commit chain below; any other row
+				// is a dataset-level artifact that only this timeline can name.
+				if kind := types.CompilationRowType(c); kind != compileKwdWikiPage && kind != compileKwdWikiSection {
+					artifactDeleteIDs = append(artifactDeleteIDs, id)
+				}
 				continue
 			}
 			keptCopy := append([]string(nil), kept...)
 			idCopy := id
 			jobs = append(jobs, func() error {
-				return eng.UpdateChunks(ctx, map[string]interface{}{"id": idCopy},
-					map[string]interface{}{"source_doc_ids": keptCopy}, baseName, kb)
+				if err := eng.UpdateChunks(ctx, map[string]interface{}{"id": idCopy},
+					map[string]interface{}{"source_doc_ids": keptCopy}, baseName, kb); err != nil {
+					return err
+				}
+				// The row changed without being rewritten, so the history has to
+				// record it as it now stands: a snapshot left showing the old source
+				// list would hand a restore a row that still points at a deleted
+				// document. The row is read back after the update - a partial update
+				// only names the fields it moved - and the new source list is what
+				// says it moved.
+				if row := w.artifactRowAfterUpdate(ctx, baseName, kb, idCopy); row != nil {
+					row["source_doc_ids"] = keptCopy
+					w.recordArtifactVersions(ctx, kb, []map[string]any{row})
+				}
+				return nil
 			})
 		}
 		if len(res.Chunks) < batchSize {
@@ -1171,14 +1211,44 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 		return err
 	}
 	if len(toDeleteIDs) > 0 {
+		// A page that lost its last source document leaves the dataset here, so the
+		// timeline has to record the removal with the same fidelity as a delete.
+		if recorder := w.versionRecorder(); recorder != nil {
+			recorder.RecordRemovals(ctx, tenant, kb, toDeleteIDs, pageRemovalByDocDelete)
+		}
 		if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
 			"id":    toDeleteIDs,
 			"kb_id": kb,
 		}, baseName, kb); err != nil {
 			return err
 		}
+		w.recordArtifactRemovals(ctx, kb, artifactDeleteIDs)
 	}
 	return nil
+}
+
+// artifactRowAfterUpdate reads a row back after a partial update so the history can
+// record the whole of it. A partial update only names the fields it moved, and a
+// snapshot rebuilt from those alone would carry a body-less row.
+//
+// A failed read returns nil: the update has already landed, so failing the compile
+// would not undo it - it would only stop the rest of the strip and leave the
+// history missing a row that is reported.
+func (w engineWriter) artifactRowAfterUpdate(ctx context.Context, baseName, kb, id string) map[string]any {
+	if w.eng == nil {
+		return nil
+	}
+	raw, err := w.eng.GetChunk(ctx, baseName, id, []string{kb})
+	if err != nil {
+		common.Warn("knowledge_compile: failed to read a stripped row back for the artifact history",
+			zap.String("kb_id", kb), zap.String("id", id), zap.Error(err))
+		return nil
+	}
+	row, ok := raw.(map[string]interface{})
+	if !ok || row == nil {
+		return nil
+	}
+	return row
 }
 
 // canonicalKey derives a stable cluster key for a merged product.
@@ -1206,8 +1276,7 @@ func datasetLevelID(tenant, kb string, p kccommon.Product) string {
 }
 
 func hashStr(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
+	return common.SHA256Hex(s)
 }
 
 // mergedInputHash derives a canonical SHA-256 fingerprint of a WriteMerged
@@ -1219,7 +1288,7 @@ func mergedInputHash(products []kccommon.Product) string {
 	seen := make(map[string]struct{}, 16)
 	docs := make([]string, 0, 16)
 	for _, p := range products {
-		for _, d := range metaStringSlice(p.Meta, "source_doc_ids") {
+		for _, d := range kccommon.MetaStringSlice(p.Meta, "source_doc_ids") {
 			if _, ok := seen[d]; ok {
 				continue
 			}
@@ -1229,57 +1298,6 @@ func mergedInputHash(products []kccommon.Product) string {
 	}
 	sort.Strings(docs)
 	return hashStr(strings.Join(docs, "\n"))
-}
-
-// metaString extracts a string from a map value, tolerating a missing or
-// non-string entry.
-func metaString(m map[string]any, key string) string {
-	if v, ok := m[key].(string); ok {
-		return v
-	}
-	return ""
-}
-
-// firstStringSlice extracts a []string from an engine row value, tolerating both
-// []string and []any forms; it returns nil when the value is not a string slice.
-func firstStringSlice(v any) []string {
-	switch s := v.(type) {
-	case []string:
-		return s
-	case []any:
-		out := make([]string, 0, len(s))
-		for _, x := range s {
-			if str, ok := x.(string); ok {
-				out = append(out, str)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func metaStringSlice(m map[string]any, key string) []string {
-	return firstStringSlice(m[key])
-}
-
-// metaInt extracts an integer from a map value that may be boxed as float64
-// (JSON number), int64, string, or a typed int — the engine/JSON round-trip does
-// not guarantee a single numeric type.
-func metaInt(m map[string]any, key string) (int64, bool) {
-	switch v := m[key].(type) {
-	case int64:
-		return v, true
-	case int:
-		return int64(v), true
-	case float64:
-		return int64(v), true
-	case string:
-		var n int64
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
-			return n, true
-		}
-	}
-	return 0, false
 }
 
 // metaFloat extracts a float64 from a map value that may be boxed as float64,
@@ -1301,6 +1319,24 @@ func metaFloat(m map[string]any, key string) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// firstStringSlice extracts a []string from an engine row value, tolerating both
+// []string and []any forms; it returns nil when the value is not a string slice.
+func firstStringSlice(v any) []string {
+	switch s := v.(type) {
+	case []string:
+		return s
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, x := range s {
+			if str, ok := x.(string); ok {
+				out = append(out, str)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // KwdToVariant maps a stored compilation kind to its execution variant.
@@ -1332,7 +1368,7 @@ const (
 	compileKwdWikiSection   = "wiki_section"
 	compileKwdWikiEntity    = "wiki_entity"
 	compileKwdWikiRelation  = "wiki_relation"
-	compileKwdWikiPageGraph = "wiki_page_graph" // legacy Python blob, swept on drop
+	compileKwdWikiPageGraph = "wiki_page_graph" // keyword for the wiki page-graph blob, swept on drop
 	// Structure is the default execution family when no template kind is supplied.
 	compileKwdStructure = "structure"
 )
@@ -1353,7 +1389,7 @@ func compileKwdForVariant(v kccommon.Variant) string {
 	return types.CanonicalCompilationKind(string(v))
 }
 
-// wikiGraphXXHash derives a stable 16-char hex id (matches Python
+// wikiGraphXXHash derives a stable 16-char hex id (matches
 // xxh64().hexdigest()) for a graph node/edge namespaced under the kb.
 func wikiGraphXXHash(namespace, kb, key string) string {
 	return fmt.Sprintf("%016x", xxhash.Sum64String(namespace+":"+kb+":"+key))
@@ -1377,8 +1413,8 @@ func wikiGraphBareKey(slug string) string {
 	return strings.TrimSpace(s)
 }
 
-// tokenizeWikiGraphContent tokenizes Python's entity search text,
-// `slug + " " + description` (dataset_wiki_generator.py:750-773); the entity row
+// tokenizeWikiGraphContent tokenizes entity search text
+// `slug + " " + description`; the entity row
 // gets no title token column.
 func tokenizeWikiGraphContent(tok tokenizer.Tokenizer, slug, description string) (string, string) {
 	content := strings.TrimSpace(strings.Join([]string{slug, description}, " "))
@@ -1434,17 +1470,135 @@ func (w engineWriter) ProjectWikiGraph(ctx context.Context, tenant, kb string) e
 	// Zero pages: the dataset has no wiki graph. Drop any stale graph rows and
 	// return — a full reprojection of an empty set would only rewrite nothing.
 	if len(pages) == 0 {
-		return w.dropWikiGraph(ctx, tenant, kb)
+		return w.dropWikiGraph(ctx, tenant, kb, true)
 	}
 	rows, err := w.projectWikiGraphRows(ctx, tenant, kb, pages)
 	if err != nil {
 		return err
 	}
 	// delete-then-insert: drop the previous graph first, then write the new one.
-	if err := w.dropWikiGraph(ctx, tenant, kb); err != nil {
+	// The rows the new projection keeps are about to be written, so only the ones
+	// it no longer produces are retracted in the history; recording a tombstone
+	// for a row this same projection re-writes would leave two rows of the same
+	// version disagreeing about whether the id exists.
+	//
+	// The ids are only read when a build keeps tombstones: a build without a
+	// recorder has no history to retract from, and the lookup would be an extra
+	// engine round trip for nothing.
+	var dropped []string
+	if _, removals := w.artifactRecorders(); removals != nil {
+		dropped = w.datasetArtifactIDs(ctx, tenant, kb, wikiGraphDeleteFilter(kb))
+	}
+	if err := w.dropWikiGraph(ctx, tenant, kb, false); err != nil {
 		return err
 	}
-	return w.insertWikiGraphChunks(ctx, tenant, kb, rows)
+	if err := w.insertWikiGraphChunks(ctx, tenant, kb, rows); err != nil {
+		return err
+	}
+	written := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if id, ok := row["id"].(string); ok {
+			written[id] = struct{}{}
+		}
+	}
+	gone := make([]string, 0, len(dropped))
+	for _, id := range dropped {
+		if _, stillThere := written[id]; !stillThere {
+			gone = append(gone, id)
+		}
+	}
+	w.recordArtifactRemovals(ctx, kb, gone)
+	return nil
+}
+
+// wikiGraphDeleteFilter selects the graph projection rows DropWikiGraph clears.
+func wikiGraphDeleteFilter(kb string) map[string]interface{} {
+	return map[string]interface{}{
+		"kb_id": kb,
+		"compile_kwd": []string{
+			compileKwdWikiEntity,
+			compileKwdWikiRelation,
+			compileKwdWikiPageGraph,
+		},
+	}
+}
+
+// datasetArtifactIDs reads the ids a filter would delete. A delete by filter
+// leaves nothing behind to say which rows it removed, and the history needs the
+// ids: a row the history still calls present is one a restore would bring back.
+// A failed read returns what was collected so far, because a partial tombstone
+// set is still better than none.
+func (w engineWriter) datasetArtifactIDs(ctx context.Context, tenant, kb string, filter map[string]interface{}) []string {
+	ids := make([]string, 0, 64)
+	for _, row := range w.datasetArtifactRows(ctx, tenant, kb, filter) {
+		if id, ok := row["id"].(string); ok && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// datasetArtifactRows reads the rows a filter would delete, with the two columns
+// that say which history owns them. The caller reads them before deleting, because
+// a delete by filter leaves nothing behind to say what went.
+func (w engineWriter) datasetArtifactRows(ctx context.Context, tenant, kb string, filter map[string]interface{}) []map[string]interface{} {
+	if w.eng == nil {
+		return nil
+	}
+	const pageSize = 1000
+	rows := make([]map[string]interface{}, 0, pageSize)
+	// Every row is needed: the history has to name each id the delete retracts, so
+	// this walks the rows rather than asking the engine to aggregate them. The walk
+	// is a cursor where the engine has one - an offset scan of a filter-only set has
+	// no total order and cannot pass index.max_result_window.
+	//
+	// A failed read keeps what was collected: a partial tombstone set still
+	// restores better than none.
+	err := engine.WalkRows(ctx, w.eng, &types.SearchRequest{
+		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenant)},
+		KbIDs:        []string{kb},
+		SelectFields: []string{"id", "type_kwd", "compile_kwd"},
+		Filter:       filter,
+		Limit:        pageSize,
+	}, func(page []map[string]interface{}) error {
+		rows = append(rows, page...)
+		return nil
+	})
+	if err != nil && len(rows) == 0 {
+		return nil
+	}
+	return rows
+}
+
+// datasetArtifactClearIDs scans the dataset-level rows a full clear removes, minus
+// the page rows: a page is retracted in its own commit chain (the delete path above
+// records it there), and a tombstone here as well would give one row two timelines.
+//
+// The scan is split per predicate instead of reusing the clear's "or" filter, so it
+// does not depend on the engine's boolean-should shape matching the delete's.
+func (w engineWriter) datasetArtifactClearIDs(ctx context.Context, tenant, kb string) []string {
+	ids := make([]string, 0, 128)
+	seen := make(map[string]struct{}, 128)
+	collect := func(filter map[string]interface{}) {
+		for _, row := range w.datasetArtifactRows(ctx, tenant, kb, filter) {
+			id, _ := row["id"].(string)
+			if id == "" {
+				continue
+			}
+			kind := types.CompilationRowType(row)
+			if kind == compileKwdWikiPage || kind == compileKwdWikiSection {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+	}
+	collect(map[string]interface{}{"kb_id": kb, "type_kwd": []string{"nav_doc", "nav_cluster"}})
+	collect(map[string]interface{}{"kb_id": kb, "scope_kwd": "dataset"})
+	return ids
 }
 
 // loadActiveDocumentWikiPages loads the immutable document-level page
@@ -1453,14 +1607,11 @@ func (w engineWriter) ProjectWikiGraph(ctx context.Context, tenant, kb string) e
 // LLM-composed dataset page, otherwise disabling one of several contributors
 // would leave that contributor's entities and edges in the graph.
 func (w engineWriter) loadActiveDocumentWikiPages(ctx context.Context, tenant, kb string) ([]wikiPageProjection, error) {
+	if w.eng == nil {
+		return nil, errEngineNotConfigured
+	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil, nil
-	}
-	enabledIDs, statusAvailable, err := enabledDocumentIDs(ctx, kb)
+	enabledIDs, statusAvailable, err := enabledDocumentIDs(ctx, w.db, kb)
 	if err != nil {
 		return nil, fmt.Errorf("load enabled Wiki documents for graph: %w", err)
 	}
@@ -1495,7 +1646,7 @@ func (w engineWriter) loadActiveDocumentWikiPages(ctx context.Context, tenant, k
 			break
 		}
 		for _, row := range result.Chunks {
-			slug := metaString(row, "slug_kwd")
+			slug := kccommon.MetaString(row, "slug_kwd")
 			if slug == "" {
 				continue
 			}
@@ -1503,13 +1654,13 @@ func (w engineWriter) loadActiveDocumentWikiPages(ctx context.Context, tenant, k
 			if page.Slug == "" {
 				page.Slug = slug
 				page.PageType = types.WikiPageCategory(row)
-				page.Title = metaString(row, "title_kwd")
-				page.Summary = metaString(row, "summary_with_weight")
+				page.Title = kccommon.MetaString(row, "title_kwd")
+				page.Summary = kccommon.MetaString(row, "summary_with_weight")
 			}
-			page.Aliases = unionStrs(page.Aliases, metaStringSlice(row, "entity_names_kwd"))
-			page.Outlinks = unionStrs(page.Outlinks, metaStringSlice(row, "outlinks_kwd"))
-			page.SourceDocIDs = unionStrs(page.SourceDocIDs, metaStringSlice(row, "source_doc_ids"))
-			page.SourceChunkIDs = unionStrs(page.SourceChunkIDs, metaStringSlice(row, "source_chunk_ids"))
+			page.Aliases = unionStrs(page.Aliases, kccommon.MetaStringSlice(row, "entity_names_kwd"))
+			page.Outlinks = unionStrs(page.Outlinks, kccommon.MetaStringSlice(row, "outlinks_kwd"))
+			page.SourceDocIDs = unionStrs(page.SourceDocIDs, kccommon.MetaStringSlice(row, "source_doc_ids"))
+			page.SourceChunkIDs = unionStrs(page.SourceChunkIDs, kccommon.MetaStringSlice(row, "source_chunk_ids"))
 			bySlug[slug] = page
 		}
 		if len(result.Chunks) < batchSize {
@@ -1530,7 +1681,7 @@ func (w engineWriter) loadActiveDocumentWikiPages(ctx context.Context, tenant, k
 
 // DropWikiGraph deletes every wiki_entity / wiki_relation row for the dataset.
 func (w engineWriter) DropWikiGraph(ctx context.Context, tenant, kb string) error {
-	return w.dropWikiGraph(ctx, tenant, kb)
+	return w.dropWikiGraph(ctx, tenant, kb, true)
 }
 
 // DeleteMerged removes the dataset-level (available_int=1) wiki merged rows for
@@ -1545,20 +1696,25 @@ func (w engineWriter) DeleteMerged(ctx context.Context, tenant, kb string) error
 // DeleteMergedForVariant clears the selected dataset outputs, preserving
 // document-level compilation inputs. An empty variant set clears all outputs.
 func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb string, variants []kccommon.Variant) error {
+	if w.eng == nil {
+		return errEngineNotConfigured
+	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	if len(variants) == 0 {
 		// Navigation roles and searchable wiki outputs are separate from the
 		// dataset-scoped structure sweep.
-		if !datasetStructureSupported() {
-			return errDatasetStructureUnsupported()
+		if !w.datasetStructureSupported() {
+			return w.errDatasetStructureUnsupported()
 		}
+		if recorder := w.versionRecorder(); recorder != nil {
+			recorder.RecordAllRemovals(ctx, tenant, kb, pageRemovalByCompilation, false)
+		}
+		// Read the rows before they go: the clear removes the dataset-level
+		// artifacts by filter, and the history has to name them or a restore hands
+		// them back. The page rows are read out of that set - their commit chain
+		// recorded them above.
+		cleared := w.datasetArtifactClearIDs(ctx, tenant, kb)
 		_, err := eng.DeleteChunks(ctx, map[string]interface{}{
 			"kb_id": kb,
 			"or": []map[string]interface{}{
@@ -1577,6 +1733,7 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 		if err != nil {
 			return fmt.Errorf("delete merged (structure scope): %w", err)
 		}
+		w.recordArtifactRemovals(ctx, kb, cleared)
 		return nil
 	}
 	// Each output family has its own role, scope, and visibility constraints.
@@ -1585,6 +1742,9 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 		case kccommon.VariantWiki:
 			// wiki merged rows are tagged available_int=1 (distinct from
 			// doc-level available_int=0); scope the wiki delete to them only.
+			if recorder := w.versionRecorder(); recorder != nil {
+				recorder.RecordAllRemovals(ctx, tenant, kb, pageRemovalByCompilation, false)
+			}
 			if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
 				"kb_id":         kb,
 				"available_int": 1,
@@ -1593,8 +1753,8 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 				return fmt.Errorf("delete merged (wiki): %w", err)
 			}
 		case kccommon.VariantStructure, kccommon.VariantMindmap:
-			if !datasetStructureSupported() {
-				return errDatasetStructureUnsupported()
+			if !w.datasetStructureSupported() {
+				return w.errDatasetStructureUnsupported()
 			}
 			// structure/mindmap dataset rows are scope_kwd="dataset" +
 			// type_kwd ∈ {entity,relation,kg_build_meta} with a raw
@@ -1603,22 +1763,30 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 			// a scope-only sweep would wrongly delete wiki merged rows too (review
 			// Major). kg_build_meta (the build marker) is deleted together with the
 			// entity/relation rows.
-			if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
+			structureFilter := map[string]interface{}{
 				"kb_id":               kb,
 				"scope_kwd":           "dataset",
 				"knowledge_graph_kwd": []string{"entity", "relation", "kg_build_meta"},
-			}, baseName, kb); err != nil {
+			}
+			// These are dataset-level artifacts: their retraction has to reach the
+			// history, or a restore of a later version hands them back.
+			cleared := w.datasetArtifactIDs(ctx, tenant, kb, structureFilter)
+			if _, err := eng.DeleteChunks(ctx, structureFilter, baseName, kb); err != nil {
 				return fmt.Errorf("delete merged (structure/mindmap): %w", err)
 			}
+			w.recordArtifactRemovals(ctx, kb, cleared)
 		case kccommon.VariantTree:
 			// Navigation rows have available_int=0;
 			// do NOT add available_int=1 (that would exclude them).
-			if _, err := eng.DeleteChunks(ctx, map[string]interface{}{
+			navFilter := map[string]interface{}{
 				"kb_id":    kb,
 				"type_kwd": []string{"nav_doc", "nav_cluster"},
-			}, baseName, kb); err != nil {
+			}
+			cleared := w.datasetArtifactIDs(ctx, tenant, kb, navFilter)
+			if _, err := eng.DeleteChunks(ctx, navFilter, baseName, kb); err != nil {
 				return fmt.Errorf("delete merged (nav): %w", err)
 			}
+			w.recordArtifactRemovals(ctx, kb, cleared)
 		}
 	}
 	return nil
@@ -1627,27 +1795,29 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 // dropWikiGraph is the shared delete path for both ProjectWikiGraph (when the
 // page set is empty, or before re-inserting) and DropWikiGraph. It deletes by
 // kb_id + compile_kwd IN (the graph buckets), also sweeping any legacy
-// wiki_page_graph blob left by an earlier Python writer so the index does not
+// wiki_page_graph blob left by an earlier writer so the index does not
 // accumulate stale state. The dataset-wide full delete of merged rows is owned
 // by DeleteDocLevelForKb elsewhere and is not repeated here.
-func (w engineWriter) dropWikiGraph(ctx context.Context, tenant, kb string) error {
+func (w engineWriter) dropWikiGraph(ctx context.Context, tenant, kb string, recordRemovals bool) error {
+	if w.eng == nil {
+		return errEngineNotConfigured
+	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
-	_, err := eng.DeleteChunks(ctx, map[string]interface{}{
-		"kb_id": kb,
-		"compile_kwd": []string{
-			compileKwdWikiEntity,
-			compileKwdWikiRelation,
-			compileKwdWikiPageGraph,
-		},
-	}, baseName, kb)
-	return err
+	var dropped []string
+	if recordRemovals {
+		// Read the ids before they go: the delete is by filter, and the history
+		// needs to name what it retracted.
+		dropped = w.datasetArtifactIDs(ctx, tenant, kb, wikiGraphDeleteFilter(kb))
+	}
+	_, err := eng.DeleteChunks(ctx, wikiGraphDeleteFilter(kb), baseName, kb)
+	if err != nil {
+		return err
+	}
+	if recordRemovals {
+		w.recordArtifactRemovals(ctx, kb, dropped)
+	}
+	return nil
 }
 
 // loadMergedWikiPages scrolls every merged wiki_page product for the dataset.
@@ -1655,13 +1825,10 @@ func (w engineWriter) dropWikiGraph(ctx context.Context, tenant, kb string) erro
 // title / entity_names_kwd (aliases) / summary_with_weight / outlinks_kwd /
 // source_doc_ids / source_chunk_ids), never the JSON payload.
 func (w engineWriter) loadMergedWikiPages(ctx context.Context, tenant, kb string) ([]wikiPageProjection, error) {
+	if w.eng == nil {
+		return nil, errEngineNotConfigured
+	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil, nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	const batchSize = 2000
 	var out []wikiPageProjection
@@ -1700,21 +1867,21 @@ func (w engineWriter) loadMergedWikiPages(ctx context.Context, tenant, kb string
 		// Filter map is being ignored and wiki_entity rows leak into the page
 		// projection (which then has nothing under compile_kwd=wiki_page).
 		for _, c := range res.Chunks {
-			kwdSeen[metaString(c, "compile_kwd")]++
+			kwdSeen[kccommon.MetaString(c, "compile_kwd")]++
 		}
 		if len(res.Chunks) == 0 {
 			break
 		}
 		for _, c := range res.Chunks {
 			p := wikiPageProjection{
-				Slug:           metaString(c, "slug_kwd"),
+				Slug:           kccommon.MetaString(c, "slug_kwd"),
 				PageType:       types.WikiPageCategory(c),
-				Title:          metaString(c, "title_kwd"),
-				Aliases:        metaStringSlice(c, "entity_names_kwd"),
-				Summary:        metaString(c, "summary_with_weight"),
-				Outlinks:       metaStringSlice(c, "outlinks_kwd"),
-				SourceDocIDs:   metaStringSlice(c, "source_doc_ids"),
-				SourceChunkIDs: metaStringSlice(c, "source_chunk_ids"),
+				Title:          kccommon.MetaString(c, "title_kwd"),
+				Aliases:        kccommon.MetaStringSlice(c, "entity_names_kwd"),
+				Summary:        kccommon.MetaString(c, "summary_with_weight"),
+				Outlinks:       kccommon.MetaStringSlice(c, "outlinks_kwd"),
+				SourceDocIDs:   kccommon.MetaStringSlice(c, "source_doc_ids"),
+				SourceChunkIDs: kccommon.MetaStringSlice(c, "source_chunk_ids"),
 			}
 			out = append(out, p)
 		}
@@ -1733,7 +1900,7 @@ func (w engineWriter) loadMergedWikiPages(ctx context.Context, tenant, kb string
 // projectWikiGraphRows builds the wiki_entity / wiki_relation chunk documents
 // from a full projection of the dataset's merged wiki pages.
 //
-// Graph model (mirrors the Python writer in dataset_wiki_generator.py):
+// Graph model (mirrors the writer in )
 //   - One wiki_entity row per merged wiki page (node = page).
 //   - One wiki_relation row per inter-page outlink: a page lists another page
 //     in its Outlinks, and that target page also exists in the projection.
@@ -1796,8 +1963,8 @@ func (w engineWriter) projectWikiGraphRows(ctx context.Context, tenant, kb strin
 		}
 		seen[entityID] = true
 
-		weight := len(p.Outlinks) // raw outlink count; 0 is allowed (Python parity)
-		// Python's canvas payload (dataset_wiki_generator.py:751-758): aliases /
+		weight := len(p.Outlinks) // raw outlink count; 0 is allowed
+		// canvas payload: aliases /
 		// description / type live inside it. No such columns exist, and Infinity
 		// rejects an insert naming one.
 		content, err := json.Marshal(map[string]any{
@@ -1854,7 +2021,7 @@ func (w engineWriter) projectWikiGraphRows(ctx context.Context, tenant, kb strin
 				continue // dangling edge: target page not in this projection
 			}
 			if tgt == p.Slug {
-				continue // self-loop: Python skips src == tgt (full or bare slug)
+				continue // self-loop: skip src == tgt (full or bare slug)
 			}
 			relID := wikiGraphXXHash("wiki_relation", kb, p.Slug+":"+tgt)
 			if seen[relID] {
@@ -1907,13 +2074,10 @@ func (w engineWriter) insertWikiGraphChunks(ctx context.Context, tenant, kb stri
 	if len(rows) == 0 {
 		return nil
 	}
+	if w.eng == nil {
+		return errEngineNotConfigured
+	}
 	eng := w.eng
-	if eng == nil {
-		eng = engine.Get()
-	}
-	if eng == nil {
-		return nil
-	}
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	jobs := make([]CompilerJob, 0, (len(rows)+wikiGraphBatchSize-1)/wikiGraphBatchSize)
 	for start := 0; start < len(rows); start += wikiGraphBatchSize {
@@ -1927,7 +2091,13 @@ func (w engineWriter) insertWikiGraphChunks(ctx context.Context, tenant, kb stri
 			return err
 		})
 	}
-	return runCompilerJobs(ctx, jobs)
+	if err := runCompilerJobs(ctx, jobs); err != nil {
+		return err
+	}
+	// Graph rows are dataset-level too: nothing else records them, so a restore
+	// would lose the projection without this.
+	w.recordArtifactVersions(ctx, kb, rows)
+	return nil
 }
 
 // capSourceDocs returns up to wikiGraphSourceDocCap source doc ids.

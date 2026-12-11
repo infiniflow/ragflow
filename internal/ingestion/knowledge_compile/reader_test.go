@@ -25,10 +25,11 @@ import (
 
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/testutil"
 )
 
 func TestWikiReadersFilterDisabledDocuments(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -45,16 +46,12 @@ func TestWikiReadersFilterDisabledDocuments(t *testing.T) {
 			t.Fatalf("create document %s: %v", doc.ID, err)
 		}
 	}
-	previousDB := kcDB
-	kcDB = db
-	t.Cleanup(func() { kcDB = previousDB })
-
 	eng := &fakeEngine{searchChunks: []map[string]interface{}{{
 		"id": "page-1", "doc_id": "active-doc", "compile_kwd": "wiki_page",
 		"available_int": 0, "content_with_weight": "page content", "slug_kwd": "entity/page",
 		"page_type_kwd": "entity", "title_kwd": "page", "source_doc_ids": []string{"active-doc"},
 	}}}
-	r := engineReader{eng: eng}
+	r := engineReader{eng: eng, db: db}
 	if _, err := r.LoadDocumentWikiPagesBySlugs(t.Context(), "tenant", "kb1", []string{"entity/page"}); err != nil {
 		t.Fatalf("load document Wiki pages: %v", err)
 	}
@@ -63,7 +60,7 @@ func TestWikiReadersFilterDisabledDocuments(t *testing.T) {
 		t.Fatalf("document Wiki filter = %#v, want active document IDs", wikiFilter)
 	}
 
-	w := engineWriter{eng: eng}
+	w := engineWriter{eng: eng, db: db}
 	if _, err := w.loadActiveDocumentWikiPages(t.Context(), "tenant", "kb1"); err != nil {
 		t.Fatalf("load active document Wiki pages: %v", err)
 	}

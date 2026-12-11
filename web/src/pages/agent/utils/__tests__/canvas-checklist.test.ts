@@ -796,6 +796,57 @@ describe('collectCanvasIssues: stale resources', () => {
     );
   });
 
+  it('accepts a scoring model for Scored Switch while keeping Agent chat-only', () => {
+    const issues = collect({
+      nodes: [
+        makeNode('ScoredSwitch:s1', 'ScoredSwitch', {
+          llm_id: 'scoring-model',
+        }),
+        makeNode('Agent:a1', 'Agent', { llm_id: 'scoring-model' }),
+      ],
+      modelValidIds: new Set(['chat-model']),
+      scoringModelValidIds: new Set(['scoring-model']),
+    });
+
+    expect(
+      issues.filter((x) => x.messageKey === 'common.modelUnavailable'),
+    ).toEqual([
+      expect.objectContaining({ nodeId: 'Agent:a1', blocksRun: true }),
+    ]);
+  });
+
+  it('does not flag Scored Switch while the scoring model list is unsettled', () => {
+    const issues = collect({
+      nodes: [
+        makeNode('ScoredSwitch:s1', 'ScoredSwitch', {
+          llm_id: 'scoring-model',
+        }),
+      ],
+      modelValidIds: new Set(['chat-model']),
+    });
+
+    expect(
+      issues.filter((x) => x.messageKey === 'common.modelUnavailable'),
+    ).toHaveLength(0);
+  });
+
+  it('accepts a decision model for Categorize while keeping Agent chat-only', () => {
+    const issues = collect({
+      nodes: [
+        makeNode('Categorize:c1', 'Categorize', { llm_id: 'decision-model' }),
+        makeNode('Agent:a1', 'Agent', { llm_id: 'decision-model' }),
+      ],
+      modelValidIds: new Set(['chat-model']),
+      categorizeModelValidIds: new Set(['chat-model', 'decision-model']),
+    });
+
+    expect(
+      issues.filter((x) => x.messageKey === 'common.modelUnavailable'),
+    ).toEqual([
+      expect.objectContaining({ nodeId: 'Agent:a1', blocksRun: true }),
+    ]);
+  });
+
   it('flags a stale dataset on a Retrieval node', () => {
     const issues = collect({
       nodes: [
@@ -821,6 +872,15 @@ describe('collectCanvasIssues: required tool API key', () => {
   it.each([
     ['SofyaSearch', 'SofyaSearch:s1'],
     ['Search1APISearch', 'Search1API:s2'],
+    ['SearchApiSearch', 'SearchApiSearch:s5'],
+    ['SpecStreamSearch', 'SpecStreamSearch:s3'],
+    ['SpecStreamExtract', 'SpecStreamExtract:s4'],
+    ['PerplexitySearch', 'PerplexitySearch:p1'],
+    ['perplexitysearch', 'PerplexitySearch:p2'],
+    ['perplexity', 'PerplexitySearch:p3'],
+    ['perplexity_search', 'PerplexitySearch:p4'],
+    [' PerplexitySearch ', 'PerplexitySearch:p5'],
+    [' perplexity ', 'PerplexitySearch:p6'],
   ])('flags a standalone %s node without an API key', (label, id) => {
     const issues = collect({
       nodes: [makeNode(id, label, { api_key: '' })],
@@ -835,22 +895,26 @@ describe('collectCanvasIssues: required tool API key', () => {
     );
   });
 
-  it.each([['SofyaSearch'], ['Search1APISearch']])(
-    'passes a standalone %s node with an API key',
-    (label) => {
-      const issues = collect({
-        nodes: [makeNode(`${label}:s1`, label, { api_key: 'secret' })],
-      });
+  it.each([
+    ['SofyaSearch'],
+    ['Search1APISearch'],
+    ['SearchApiSearch'],
+    ['SpecStreamSearch'],
+    ['SpecStreamExtract'],
+    ['PerplexitySearch'],
+  ])('passes a standalone %s node with an API key', (label) => {
+    const issues = collect({
+      nodes: [makeNode(`${label}:s1`, label, { api_key: 'secret' })],
+    });
 
-      expect(
-        issues.some(
-          (x) =>
-            x.type === CanvasIssueType.MissingRequired &&
-            x.messageKey === 'flow.apiKeyMissing',
-        ),
-      ).toBe(false);
-    },
-  );
+    expect(
+      issues.some(
+        (x) =>
+          x.type === CanvasIssueType.MissingRequired &&
+          x.messageKey === 'flow.apiKeyMissing',
+      ),
+    ).toBe(false);
+  });
 
   it('flags an agent-embedded tool without an API key on the Tool node', () => {
     const agent = makeNode('Agent:a1', 'Agent', {
@@ -901,6 +965,102 @@ describe('collectCanvasIssues: required tool API key', () => {
     );
   });
 
+  it.each([
+    ['perplexity'],
+    ['perplexity_search'],
+    ['PerplexitySearch'],
+    [' PerplexitySearch '],
+    [' perplexity '],
+  ])(
+    'flags an agent-embedded %s tool without an API key on the Tool node',
+    (componentName) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [
+          {
+            component_name: componentName,
+            id: 'tool-3',
+            name: 'Perplexity',
+            params: { api_key: '' },
+          },
+        ],
+      });
+
+      const issues = collect({
+        nodes: [agent, makeNode('Tool:t1', 'Tool')],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-3',
+          nodeName: 'Agent:a1 / Perplexity',
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'PerplexitySearch' }],
+    ['name', { name: ' perplexity ' }],
+    [
+      'blank component_name then tool_name',
+      { component_name: '', tool_name: 'perplexity_search' },
+    ],
+    [
+      'blank component_name and tool_name then name',
+      { component_name: ' ', tool_name: '', name: 'perplexitysearch' },
+    ],
+  ])(
+    'flags an agent-embedded Perplexity tool named through %s without an API key',
+    (_label, discriminator) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [{ ...discriminator, id: 'tool-4', params: { api_key: '' } }],
+      });
+
+      const issues = collect({
+        nodes: [agent, makeNode('Tool:t1', 'Tool')],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-4',
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    },
+  );
+
+  it('does not flag a tool whose component_name is another tool even if name says Perplexity', () => {
+    const agent = makeNode('Agent:a1', 'Agent', {
+      llm_id: 'model-1',
+      tools: [
+        {
+          component_name: 'TavilySearch',
+          name: 'perplexity',
+          id: 'tool-5',
+          params: { api_key: '' },
+        },
+      ],
+    });
+
+    const issues = collect({
+      nodes: [agent, makeNode('Tool:t1', 'Tool')],
+      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+    });
+
+    expect(issues).not.toContainEqual(
+      expect.objectContaining({ messageKey: 'flow.apiKeyMissing' }),
+    );
+  });
+
   it('passes an agent-embedded tool with an API key and skips other tools', () => {
     const agent = makeNode('Agent:a1', 'Agent', {
       llm_id: 'model-1',
@@ -911,7 +1071,19 @@ describe('collectCanvasIssues: required tool API key', () => {
           name: 'Sofya',
           params: { api_key: 'secret' },
         },
-        { component_name: 'ExeSQL', id: 'tool-2', params: {} },
+        {
+          component_name: 'ExeSQL',
+          id: 'tool-2',
+          params: {
+            db_type: 'mysql',
+            database: 'db',
+            username: 'root',
+            host: 'db.internal',
+            port: 3306,
+            password: 'secret',
+            max_records: 1024,
+          },
+        },
       ],
     });
 
@@ -919,6 +1091,63 @@ describe('collectCanvasIssues: required tool API key', () => {
 
     expect(
       issues.filter((x) => x.messageKey === 'flow.apiKeyMissing'),
+    ).toHaveLength(0);
+  });
+
+  it('flags an agent-embedded ExeSQL tool with incomplete connection fields', () => {
+    const agent = makeNode('Agent:a1', 'Agent', {
+      llm_id: 'model-1',
+      tools: [
+        {
+          component_name: 'ExeSQL',
+          id: 'tool-1',
+          name: 'QueryOrders',
+          params: { db_type: 'mysql', username: 'root', port: 3306 },
+        },
+      ],
+    });
+
+    const issues = collect({
+      nodes: [agent, makeNode('Tool:t1', 'Tool')],
+      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+    });
+
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        nodeId: 'Tool:t1',
+        toolId: 'tool-1',
+        nodeName: 'Agent:a1 / QueryOrders',
+        operatorLabel: 'ExeSQL',
+        type: CanvasIssueType.MissingRequired,
+        messageKey: 'flow.nodeFormInvalid',
+        blocksRun: true,
+      }),
+    );
+  });
+
+  it('passes an agent-embedded ExeSQL tool with complete connection fields', () => {
+    const agent = makeNode('Agent:a1', 'Agent', {
+      llm_id: 'model-1',
+      tools: [
+        {
+          component_name: 'ExeSQL',
+          id: 'tool-1',
+          params: {
+            db_type: 'trino',
+            database: 'db',
+            username: 'root',
+            host: 'db.internal',
+            port: 8080,
+            max_records: 1024,
+          },
+        },
+      ],
+    });
+
+    const issues = collect({ nodes: [agent] });
+
+    expect(
+      issues.filter((x) => x.messageKey === 'flow.nodeFormInvalid'),
     ).toHaveLength(0);
   });
 });
@@ -1052,6 +1281,7 @@ describe('collectCanvasIssues: compiler template group', () => {
         nodeId: 'Compiler:c1',
         type: CanvasIssueType.MissingRequired,
         messageKey: 'knowledgeConfiguration.compilationTemplateRequired',
+        blocksRun: true,
       }),
     );
   });

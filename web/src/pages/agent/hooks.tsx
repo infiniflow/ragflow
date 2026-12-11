@@ -189,11 +189,15 @@ export const useValidateConnection = () => {
       const ret =
         !isSelfConnected &&
         isHandleDirectionValid &&
-        RestrictedUpstreamMap[
-          getOperatorTypeFromId(
-            connection.source,
-          ) as keyof typeof RestrictedUpstreamMap
-        ]?.every((x) => x !== getOperatorTypeFromId(connection.target)) &&
+        // An operator absent from the map carries no upstream restrictions;
+        // don't let `?.` short-circuit the whole chain to falsy for it.
+        (
+          RestrictedUpstreamMap[
+            getOperatorTypeFromId(
+              connection.source,
+            ) as keyof typeof RestrictedUpstreamMap
+          ] ?? []
+        ).every((x) => x !== getOperatorTypeFromId(connection.target)) &&
         isSameNodeChild(connection) &&
         hasCanvasCycle(connection) &&
         (!restrictPipelineTopology ||

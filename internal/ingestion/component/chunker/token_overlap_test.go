@@ -2,6 +2,7 @@ package chunker
 
 import (
 	"context"
+	"ragflow/internal/ingestion/component/schema"
 	"strings"
 	"testing"
 )
@@ -51,12 +52,12 @@ func TestTokenChunker_TextOverlapPreservesInterLineSpace(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name": "t", "output_format": "text", "text": text,
+		"name": "t", "json": []map[string]any{{"text": text, "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) == 0 {
 		t.Fatalf("expected chunks, got none")
 	}

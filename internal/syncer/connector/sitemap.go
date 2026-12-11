@@ -18,6 +18,7 @@ package connector
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -47,6 +48,10 @@ const (
 	sitemapFetchTimeout     = 60 * time.Second
 )
 
+// sitemapMaxDecompressedSize caps the decompressed size of a gzipped sitemap.
+// It is a package variable so tests can shrink it without allocating 64 MiB.
+var sitemapMaxDecompressedSize int64 = maxSitemapFileSize
+
 // sitemapFetchFunc downloads one URL and returns its body and Content-Type.
 type sitemapFetchFunc func(ctx context.Context, rawURL string) ([]byte, string, error)
 
@@ -55,8 +60,8 @@ var sitemapAssertURLSafe = common.AssertURLSafe
 
 // SitemapConnector ingests the web pages listed in a sitemap.xml.
 //
-// It supports plain urlset sitemaps and sitemapindex files (recursively, up to
-// maxSitemapDepth levels), incremental polling via <lastmod>, HTML to Markdown
+// It supports plain and gzip-compressed (.xml.gz) urlset sitemaps and
+// sitemapindex files (recursively, up to maxSitemapDepth levels), incremental polling via <lastmod>, HTML to Markdown
 // extraction, PDF documents served directly, and optional discovery of PDF
 // links inside HTML pages. Sitemaps are a public XML standard (sitemaps.org),
 // so there is no vendor SDK: every request is a plain HTTP GET guarded by the
@@ -66,6 +71,7 @@ type SitemapConnector struct {
 	batchSize           int
 	userAgent           string
 	urlFilter           *regexp.Regexp
+	urlExcludeFilter    *regexp.Regexp
 	followPDFLinks      bool
 	restrictPDFToDomain bool
 
@@ -89,11 +95,21 @@ func NewSitemapConnector(config map[string]any) (*SitemapConnector, error) {
 		urlFilter = compiled
 	}
 
+	var urlExcludeFilter *regexp.Regexp
+	if pattern := strings.TrimSpace(stringConfig(config["url_exclude_filter"])); pattern != "" {
+		compiled, err := regexp.Compile(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("url_exclude_filter is not a valid regex: %w", err)
+		}
+		urlExcludeFilter = compiled
+	}
+
 	connector := &SitemapConnector{
 		sitemapURL:          sitemapURL,
 		batchSize:           configInt(config["batch_size"], defaultSitemapBatchSize),
 		userAgent:           userAgent,
 		urlFilter:           urlFilter,
+		urlExcludeFilter:    urlExcludeFilter,
 		followPDFLinks:      configBoolDefault(config["follow_pdf_links"], false),
 		restrictPDFToDomain: configBoolDefault(config["restrict_pdf_to_domain"], true),
 	}
@@ -157,7 +173,7 @@ func (c *SitemapConnector) OpenSync(ctx context.Context, request SyncRequest) (S
 			if entry.lastmod.IsZero() {
 				continue
 			}
-			if beforeOrAtWindowStart(entry.lastmod, request.WindowStart) || afterWindowEnd(entry.lastmod, request.WindowEnd) {
+			if beforeOrAtWindowStart(entry.lastmodEnd(), request.WindowStart) || afterWindowEnd(entry.lastmod, request.WindowEnd) {
 				continue
 			}
 		}
@@ -227,7 +243,7 @@ func (c *SitemapConnector) OpenPrune(ctx context.Context, request PruneRequest) 
 }
 
 // listEntries walks the sitemap (and nested sitemap indexes) and returns the
-// deduplicated entries in document order. url_filter is applied by callers.
+// deduplicated entries in document order. URL filters are applied by callers.
 //
 // Every sitemap URL is fetched at most once (a sitemapindex that references
 // itself or an ancestor is skipped) and the walk stops after maxSitemapFetches
@@ -305,9 +321,13 @@ func (c *SitemapConnector) listEntries(ctx context.Context) ([]sitemapEntry, err
 	return entries, nil
 }
 
-// urlMatches reports whether a URL passes the optional url_filter regex.
+// urlMatches reports whether a URL passes the optional url_filter regex and
+// is not rejected by the optional url_exclude_filter regex.
 func (c *SitemapConnector) urlMatches(rawURL string) bool {
-	return c.urlFilter == nil || c.urlFilter.MatchString(rawURL)
+	if c.urlFilter != nil && !c.urlFilter.MatchString(rawURL) {
+		return false
+	}
+	return c.urlExcludeFilter == nil || !c.urlExcludeFilter.MatchString(rawURL)
 }
 
 // buildDocument downloads one URL and converts it into a source document.
@@ -377,18 +397,23 @@ func (c *SitemapConnector) buildDocument(ctx context.Context, rawURL string, las
 }
 
 // discoverPDFLinks returns the absolute PDF links found in an HTML page that
-// pass the optional same-domain restriction.
+// pass the optional same-domain restriction and are not rejected by
+// url_exclude_filter.
 func (c *SitemapConnector) discoverPDFLinks(body []byte, pageURL string) []string {
 	links := extractPDFLinks(body, pageURL)
-	if !c.restrictPDFToDomain {
+	if !c.restrictPDFToDomain && c.urlExcludeFilter == nil {
 		return links
 	}
 	sitemapHost := hostOf(c.sitemapURL)
 	filtered := links[:0]
 	for _, link := range links {
-		if hostOf(link) == sitemapHost {
-			filtered = append(filtered, link)
+		if c.urlExcludeFilter != nil && c.urlExcludeFilter.MatchString(link) {
+			continue
 		}
+		if c.restrictPDFToDomain && hostOf(link) != sitemapHost {
+			continue
+		}
+		filtered = append(filtered, link)
 	}
 	return filtered
 }
@@ -594,6 +619,20 @@ func (s *sitemapPruneSession) Close() error {
 type sitemapEntry struct {
 	loc     string
 	lastmod time.Time
+	// dateOnly is set when <lastmod> has no time of day (YYYY-MM-DD).
+	dateOnly bool
+}
+
+// lastmodEnd returns the time OpenSync compares with the window start. A date
+// without a time covers the whole day in the site's unstated time zone, and that
+// day ends last at UTC-12, 36 hours after the UTC midnight stored in lastmod;
+// comparing that end keeps a page edited on that day after the previous sync
+// started. Other values are compared as parsed.
+func (e sitemapEntry) lastmodEnd() time.Time {
+	if e.dateOnly {
+		return e.lastmod.Add(36 * time.Hour)
+	}
+	return e.lastmod
 }
 
 // sitemapDocument is a parsed sitemap or sitemap index.
@@ -618,8 +657,34 @@ type sitemapXMLURL struct {
 	Lastmod string `xml:"lastmod"`
 }
 
-// parseSitemapXML parses a urlset or sitemapindex payload.
+// decodeSitemapPayload transparently gunzips .xml.gz payloads (detected by the
+// gzip magic bytes) and bounds the decompressed size.
+func decodeSitemapPayload(data []byte) ([]byte, error) {
+	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+		return data, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("failed to open gzipped sitemap: %w", err)
+	}
+	defer reader.Close()
+
+	decompressed, err := io.ReadAll(io.LimitReader(reader, sitemapMaxDecompressedSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to decompress gzipped sitemap: %w", err)
+	}
+	if int64(len(decompressed)) > sitemapMaxDecompressedSize {
+		return nil, fmt.Errorf("decompressed sitemap exceeds the maximum allowed size of %d bytes", sitemapMaxDecompressedSize)
+	}
+	return decompressed, nil
+}
+
+// parseSitemapXML parses a urlset or sitemapindex payload, gzipped or plain.
 func parseSitemapXML(data []byte) (*sitemapDocument, error) {
+	data, err := decodeSitemapPayload(data)
+	if err != nil {
+		return nil, err
+	}
 	var root sitemapXMLRoot
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	decoder.Strict = false
@@ -641,7 +706,8 @@ func parseSitemapXML(data []byte) (*sitemapDocument, error) {
 			if loc == "" {
 				continue
 			}
-			document.entries = append(document.entries, sitemapEntry{loc: loc, lastmod: parseSitemapLastmod(item.Lastmod)})
+			lastmod, dateOnly := parseSitemapLastmod(item.Lastmod)
+			document.entries = append(document.entries, sitemapEntry{loc: loc, lastmod: lastmod, dateOnly: dateOnly})
 		}
 	default:
 		return nil, fmt.Errorf("unexpected root element <%s>", root.XMLName.Local)
@@ -649,11 +715,12 @@ func parseSitemapXML(data []byte) (*sitemapDocument, error) {
 	return document, nil
 }
 
-// parseSitemapLastmod parses W3C Datetime values used by <lastmod>.
-func parseSitemapLastmod(value string) time.Time {
+// parseSitemapLastmod parses W3C Datetime values used by <lastmod> and reports
+// whether the value is a date without a time.
+func parseSitemapLastmod(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return time.Time{}
+		return time.Time{}, false
 	}
 	layouts := []string{
 		time.RFC3339Nano,
@@ -662,15 +729,15 @@ func parseSitemapLastmod(value string) time.Time {
 		"2006-01-02T15:04:05",
 		"2006-01-02T15:04Z07:00",
 		"2006-01-02T15:04",
-		"2006-01-02",
+		time.DateOnly,
 	}
 	for _, layout := range layouts {
 		if parsed, err := time.Parse(layout, value); err == nil {
-			return parsed.UTC()
+			return parsed.UTC(), layout == time.DateOnly
 		}
 	}
 	common.Debug("sitemap: unrecognised lastmod format", zap.String("value", value))
-	return time.Time{}
+	return time.Time{}, false
 }
 
 // validateSitemapURL checks scheme/host shape and the SSRF guard.

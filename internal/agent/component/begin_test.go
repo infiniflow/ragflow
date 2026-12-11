@@ -188,14 +188,15 @@ func TestBegin_InitializesNilGlobalsAfterRestore(t *testing.T) {
 // arbitrary keys beyond query / user_id — is returned unchanged as
 // outputs. This is the contract downstream components rely on to access
 // DSL-level inputs the engine has not explicitly modeled.
-func TestBegin_PassesThroughInputs(t *testing.T) {
+func TestBegin_PassesThroughInputsWithoutOverridingIdentity(t *testing.T) {
 	c, _ := NewBeginComponent(nil)
 	state := canvas.NewCanvasState("run-2", "task-2")
+	state.SeedIdentity("authenticated-user", "tenant-7")
 	ctx := canvas.WithState(t.Context(), state)
 
 	inputs := map[string]any{
 		"query":   "what is ragflow",
-		"user_id": "tenant-7",
+		"user_id": "input-user",
 		"inputs":  map[string]any{"k": "v"},
 		"extra":   42,
 	}
@@ -206,8 +207,8 @@ func TestBegin_PassesThroughInputs(t *testing.T) {
 	if !reflect.DeepEqual(out, inputs) {
 		t.Errorf("output passthrough failed:\n got  %v\n want %v", out, inputs)
 	}
-	if got, _ := state.Sys["user_id"].(string); got != "tenant-7" {
-		t.Errorf("state.Sys[user_id]: got %q, want %q", got, "tenant-7")
+	if got, _ := state.Sys["user_id"].(string); got != "authenticated-user" {
+		t.Errorf("state.Sys[user_id]: got %q, want authenticated identity", got)
 	}
 }
 
@@ -257,6 +258,19 @@ func TestBegin_InjectsWebhookPayload(t *testing.T) {
 	if outPayload, _ := out["webhook_payload"].(map[string]any); !reflect.DeepEqual(outPayload, payload) {
 		t.Errorf("outputs[webhook_payload] mismatch:\n got  %v\n want %v", outPayload, payload)
 	}
+	for key, value := range out {
+		state.SetVar("Begin", key, value)
+	}
+	for _, tt := range []struct{ ref, want string }{
+		{"Begin@headers.x-token", "abc"},
+		{"Begin@query.q", "hello"},
+		{"Begin@body.k", "v"},
+	} {
+		got, err := canvas.ResolveTemplate("{{"+tt.ref+"}}", state)
+		if err != nil || got != tt.want {
+			t.Errorf("resolve %s = %q, %v; want %q", tt.ref, got, err, tt.want)
+		}
+	}
 }
 
 // TestBegin_AbsentWebhookPayload confirms that the chat path (no
@@ -290,5 +304,96 @@ func TestBegin_EmptyWebhookPayload(t *testing.T) {
 	}
 	if _, ok := state.Sys["webhook_payload"]; ok {
 		t.Errorf("state.Sys[webhook_payload] should not be set for empty payload; got %v", state.Sys["webhook_payload"])
+	}
+}
+
+// TestBegin_ScalarQueryWithMultipleDeclaredInputs pins the Python parity
+// rule: a scalar query maps onto a Begin node's declared inputs only when
+// exactly one field is declared. With several declared fields the scalar
+// is ambiguous, so Python's Begin._merge_runtime_inputs returns {} and no
+// field is populated - the Go component must not copy the whole query
+// into every declared field.
+func TestBegin_ScalarQueryWithMultipleDeclaredInputs(t *testing.T) {
+	c, err := NewBeginComponent(map[string]any{
+		"inputs": map[string]any{
+			"customer_review": map[string]any{},
+			"language":        map[string]any{},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBeginComponent: %v", err)
+	}
+	state := canvas.NewCanvasState("run-multi-field-scalar", "task-multi-field-scalar")
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, map[string]any{"query": "Damaged package"})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if _, ok := out["customer_review"]; ok {
+		t.Errorf("customer_review populated from ambiguous scalar query: %#v", out["customer_review"])
+	}
+	if _, ok := out["language"]; ok {
+		t.Errorf("language populated from ambiguous scalar query: %#v", out["language"])
+	}
+	// The scalar query itself still passes through untouched.
+	if out["query"] != "Damaged package" {
+		t.Errorf("query passthrough = %#v", out["query"])
+	}
+}
+
+// TestBegin_SingleFieldScalarQueryStillMaps guards the valid direction:
+// with exactly one declared field a scalar query populates it.
+func TestBegin_SingleFieldScalarQueryStillMaps(t *testing.T) {
+	c, err := NewBeginComponent(map[string]any{
+		"inputs": map[string]any{
+			"question": map[string]any{},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBeginComponent: %v", err)
+	}
+	state := canvas.NewCanvasState("run-single-field-scalar", "task-single-field-scalar")
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, map[string]any{"query": "hello"})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if out["question"] != "hello" {
+		t.Errorf("single declared field not populated from scalar query: %#v", out)
+	}
+}
+
+func TestBegin_MultiFieldScalarPreservesStoredAndOptionalInputs(t *testing.T) {
+	c, _ := NewBeginComponent(map[string]any{"inputs": map[string]any{
+		"name": map[string]any{}, "language": map[string]any{"optional": true},
+	}})
+	state := canvas.NewCanvasState("run-stored", "task-stored")
+	ctx := canvas.WithState(t.Context(), state)
+	if _, err := c.Invoke(ctx, nil, map[string]any{"name": "Alice", "query": "first"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.Invoke(ctx, nil, map[string]any{"query": "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["name"] != "Alice" || out["language"] != "" || out["query"] != "second" {
+		t.Fatalf("outputs = %#v", out)
+	}
+}
+
+func TestBegin_MultiFieldDirectInputWinsOverScalar(t *testing.T) {
+	c, _ := NewBeginComponent(map[string]any{"inputs": map[string]any{"name": map[string]any{}, "language": map[string]any{}}})
+	state := canvas.NewCanvasState("run-direct", "task-direct")
+	out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, map[string]any{"name": "Alice", "query": "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["name"] != "Alice" || out["query"] != "hello" {
+		t.Fatalf("outputs = %#v", out)
+	}
+	if _, supplied := out["language"]; supplied {
+		t.Fatalf("language copied from scalar: %#v", out)
 	}
 }

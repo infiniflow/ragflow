@@ -18,11 +18,9 @@ package handler
 
 // Webhook security helpers.
 //
-// These mirror api/apps/restful_apis/agent_api.py:1602-1810
-// (validate_webhook_security + the six sub-validators) from the Python
-// webhook handler. The Go port preserves the Python semantics exactly:
+// The helpers implement validate_webhook_security and its six sub-validators:
 //
-//   - max body size (with the 10 MB cap at agent_api.py:1652)
+//   - max body size (10 MB cap)
 //   - IP whitelist (CIDR + exact match)
 //   - rate limit (token bucket via kvrocks.EvalTokenBucketStrict — strict
 //     fail-closed; see kvrocks.go)
@@ -31,8 +29,7 @@ package handler
 //   - JWT (HS/RS256, audience/issuer/required-claims)
 //
 // All helpers return a Go error so the handler can surface the
-// Python-shaped 102 envelope directly. Empty security config means
-// "no checks" (matches agent_api.py:1607).
+// 102 envelope directly. Empty security config means "no checks".
 
 import (
 	"context"
@@ -40,6 +37,7 @@ import (
 	"fmt"
 	"net"
 	"ragflow/internal/common"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,13 +58,8 @@ const (
 	bytesPerKB int64 = 1000
 	bytesPerMB int64 = bytesPerKB * 1000
 
-	// webhookBodyMaxBytes is the hard ceiling above which a configured
-	// max_body_size is rejected at config-validation time. Stated
-	// in decimal MB to match the kb/mb unit base above; 10 MB
-	// decimal = 10 000 000 bytes. The python reference
-	// (agent_api.py:1652) uses 10 * 1024 * 1024 = 10 485 760 bytes,
-	// so this is ~486 KB stricter than python.
-	webhookBodyMaxBytes int64 = 10 * bytesPerMB
+	// webhookBodyMaxBytes is the default and hard maximum request body size.
+	webhookBodyMaxBytes int64 = common.MaxWebhookRequestBodyBytes
 
 	// webhookRateLimitTimeout is the redis call timeout used for the
 	// strict token-bucket lookup. Short on purpose — a security gate
@@ -149,12 +142,11 @@ func validateMaxBodySize(c *gin.Context, cfg map[string]any) error {
 	return nil
 }
 
-// parseMaxBodySize returns the byte limit configured by
-// `max_body_size` (with the 10 MB cap enforced) or 0 when no limit
-// is configured. The handler uses this to wrap c.Request.Body in
-// http.MaxBytesReader so the actual stream read is bounded — the
-// Content-Length header check alone is insufficient because a client
-// can advertise a small Content-Length and stream more.
+// parseMaxBodySize returns the configured body limit, defaulting to 10 MB
+// when `max_body_size` is absent. Configured values cannot exceed that cap.
+// The handler wraps c.Request.Body in http.MaxBytesReader so the actual stream
+// read is bounded — the Content-Length header check alone is insufficient
+// because a client can advertise a small Content-Length and stream more.
 //
 // Unit base: 1 kb = 1 000 B, 1 mb = 1 000 000 B (SI decimal). Per
 // user request; note this DIVERGES from the python reference
@@ -166,11 +158,18 @@ func validateMaxBodySize(c *gin.Context, cfg map[string]any) error {
 // the 10 MB cap. We check the parsed number against the cap before
 // multiplying.
 func parseMaxBodySize(cfg map[string]any) (int64, error) {
-	raw, ok := cfg["max_body_size"].(string)
-	if !ok || raw == "" {
-		return 0, nil
+	rawValue, exists := cfg["max_body_size"]
+	if !exists || rawValue == nil {
+		return webhookBodyMaxBytes, nil
+	}
+	raw, ok := rawValue.(string)
+	if !ok {
+		return 0, fmt.Errorf("invalid max_body_size format")
 	}
 	sizeStr := strings.ToLower(strings.TrimSpace(raw))
+	if sizeStr == "" {
+		return webhookBodyMaxBytes, nil
+	}
 	var limit int64
 	switch {
 	case strings.HasSuffix(sizeStr, "kb"):
@@ -486,7 +485,7 @@ func validateJWTAuth(c *gin.Context, cfg map[string]any) error {
 	required := collectStringSlice(rawJWT["required_claims"])
 	reserved := splitCSV(jwtReservedClaims)
 	for _, claim := range required {
-		if contains(reserved, claim) {
+		if slices.Contains(reserved, claim) {
 			return fmt.Errorf("reserved jwt claim cannot be required: %s", claim)
 		}
 		if _, present := claims[claim]; !present {

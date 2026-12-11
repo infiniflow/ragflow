@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,7 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 
@@ -112,7 +114,7 @@ func (c *visionEnhanceCaptureInvoker) invoke(
 // swapVisionGlobals replaces injectable vars and restores them on t.Cleanup.
 func swapVisionGlobals(
 	t *testing.T,
-	resolver func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error),
+	resolver func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error),
 	invoker func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error),
 	prompt func(string) (string, error),
 ) {
@@ -136,8 +138,8 @@ func swapVisionGlobals(
 	}
 }
 
-func fakeResolver(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-	return &visionEnhanceFakeDriver{}, "vision-model", &modelModule.APIConfig{}, 0, nil
+func fakeResolver(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+	return &visionEnhanceFakeDriver{}, "vision-model", "", &modelModule.APIConfig{}, 0, nil
 }
 
 func fakePrompt(language string) (string, error) {
@@ -162,7 +164,7 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 
 	resolverCalls := 0
 	invoker := &visionEnhanceCaptureInvoker{}
-	swapVisionGlobals(t, func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	swapVisionGlobals(t, func(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		resolverCalls++
 		return fakeResolver(ctx, db, tenantID, modelType)
 	}, invoker.invoke, fakePrompt)
@@ -174,19 +176,21 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 			"tenant_id": "tenant-1",
 		}
 	}
+	ctx := media.WithCache(t.Context(), &materializeCache{data: picturePNG(t)})
 
 	defaultComponent, err := NewParserComponent(nil)
 	if err != nil {
 		t.Fatalf("NewParserComponent(nil): %v", err)
 	}
-	withoutVision, err := defaultComponent.Invoke(t.Context(), nil, inputs())
+	withoutVision, err := defaultComponent.Invoke(ctx, nil, inputs())
 	if err != nil {
 		t.Fatalf("default Invoke: %v", err)
 	}
 	if resolverCalls != 0 || len(invoker.images) != 0 {
 		t.Fatalf("default-off enhancement used model: %d resolves, %d VLM calls", resolverCalls, len(invoker.images))
 	}
-	withoutItems, ok := withoutVision["json"].([]map[string]any)
+	jsonDocs, ok := withoutVision["json"].([]parser.DocItem)
+	withoutItems := parser.ItemsToMaps(jsonDocs)
 	if !ok || len(withoutItems) == 0 {
 		t.Fatalf("default JSON = %T/%v", withoutVision["json"], withoutVision["json"])
 	}
@@ -195,14 +199,15 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewParserComponent(enabled): %v", err)
 	}
-	withVision, err := enabledComponent.Invoke(t.Context(), nil, inputs())
+	withVision, err := enabledComponent.Invoke(ctx, nil, inputs())
 	if err != nil {
 		t.Fatalf("enabled Invoke: %v", err)
 	}
 	if resolverCalls != 1 || len(invoker.images) != 1 {
 		t.Fatalf("enabled enhancement used model %d/%d times, want 1/1", resolverCalls, len(invoker.images))
 	}
-	withItems, ok := withVision["json"].([]map[string]any)
+	jsonDocs, ok = withVision["json"].([]parser.DocItem)
+	withItems := parser.ItemsToMaps(jsonDocs)
 	if !ok || len(withItems) == 0 {
 		t.Fatalf("enabled JSON = %T/%v", withVision["json"], withVision["json"])
 	}
@@ -213,17 +218,81 @@ func TestParserComponent_VisionEnhancementSwitchGatesEmbeddedImage(t *testing.T)
 	}
 }
 
+func TestVisionEnhancement_MaterializesMediaRef(t *testing.T) {
+	invoker := &visionEnhanceCaptureInvoker{}
+	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+
+	uri := "data:image/png;base64," + visionTestPNGBase64(t)
+	html := `<p><img alt="figure" src="` + uri + `"></p>`
+	imageBytes, err := base64.StdEncoding.DecodeString(visionTestPNGBase64(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := &materializeCache{data: imageBytes}
+	ctx := media.WithCache(t.Context(), cache)
+	p := parser.NewHTMLParser()
+	parsed := p.ParseWithResult(ctx, "ref.html", []byte(html))
+	if parsed.Err != nil {
+		t.Fatal(parsed.Err)
+	}
+	if _, ok := parsed.JSON[0].ToMap()["image"]; ok {
+		t.Fatal("parser retained image bytes")
+	}
+
+	res, handled, err := maybeDispatchVisionEnhancement(
+		ctx, dao.DB, utility.FileTypeHTML, parsed,
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{})
+	if err != nil {
+		t.Fatalf("maybeDispatchVisionEnhancement: %v", err)
+	}
+	if !handled {
+		t.Fatal("handled = false, want true")
+	}
+	if len(invoker.images) != 1 {
+		t.Fatalf("VLM calls = %d, want 1", len(invoker.images))
+	}
+	text, _ := res.JSON[0].ToMap()["text"].(string)
+	if !strings.Contains(text, "a diagram of a pipeline") {
+		t.Fatalf("enhanced text = %q, missing the VLM description", text)
+	}
+}
+
+func TestVisionEnhancement_MediaCacheMissFailsTask(t *testing.T) {
+	invoker := &visionEnhanceCaptureInvoker{}
+	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+
+	cache := &materializeCache{err: media.ErrMediaNotFound}
+	ctx := media.WithCache(t.Context(), cache)
+	dispatched := parser.ParseResult{
+		JSON: parser.MapsToItems([]map[string]any{{
+			"text":         "figure",
+			"doc_type_kwd": "image",
+			"media_ref":    cacheMediaRef(),
+		}}),
+	}
+	_, _, err := maybeDispatchVisionEnhancement(
+		ctx, dao.DB, utility.FileTypeHTML, dispatched,
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{})
+	if !errors.Is(err, media.ErrMediaNotFound) {
+		t.Fatalf("maybeDispatchVisionEnhancement error = %v, want cache miss", err)
+	}
+	if len(invoker.images) != 0 {
+		t.Fatalf("VLM calls = %d, want none after cache miss", len(invoker.images))
+	}
+}
+
 func TestVisionEnhancement_AppendsVLMToExistingText(t *testing.T) {
 	invoker := &visionEnhanceCaptureInvoker{}
 	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{{
+		JSON: parser.MapsToItems([]map[string]any{{
 			"text":         "Existing caption",
 			"image":        visionTestPNGBase64(t),
 			"doc_type_kwd": "image",
-		}},
+		}}),
 	}
 	res, handled, err := maybeDispatchVisionEnhancement(
 		t.Context(), dao.DB, utility.FileTypeXLSX, dispatched,
@@ -236,7 +305,7 @@ func TestVisionEnhancement_AppendsVLMToExistingText(t *testing.T) {
 		t.Fatal("handled = false, want true")
 	}
 	want := "Existing caption\na diagram of a pipeline"
-	if got := res.JSON[0]["text"]; got != want {
+	if got := res.JSON[0].ToMap()["text"]; got != want {
 		t.Errorf("enhanced text = %q, want %q", got, want)
 	}
 	if len(invoker.images) != 1 {
@@ -256,11 +325,10 @@ func TestVisionEnhancementPreparesPDFSourceBeforeImageAdmission(t *testing.T) {
 	t.Cleanup(func() { visionImageCropperFactory = originalFactory })
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{{
+		JSON: parser.MapsToItems([]map[string]any{{
 			"image":        cropper.payload,
 			"doc_type_kwd": "image",
-		}},
+		}}),
 	}
 	if _, _, err := maybeDispatchVisionEnhancement(
 		t.Context(), dao.DB, utility.FileTypePDF, dispatched,
@@ -279,11 +347,10 @@ func TestVisionEnhancement_ReportsVLMInvocationFailure(t *testing.T) {
 	}, fakePrompt)
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{{
+		JSON: parser.MapsToItems([]map[string]any{{
 			"image":        visionTestPNGBase64(t),
 			"doc_type_kwd": "image",
-		}},
+		}}),
 	}
 	result, _, err := maybeDispatchVisionEnhancement(t.Context(), dao.DB, utility.FileTypeDOCX, dispatched,
 		map[string]any{"tenant_id": "t1"},
@@ -307,11 +374,10 @@ func TestVisionEnhancement_CropFailureFallsBackToInlineImage(t *testing.T) {
 	t.Cleanup(func() { visionImageCropperFactory = originalFactory })
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{{
+		JSON: parser.MapsToItems([]map[string]any{{
 			"image":        visionTestPNGBase64(t),
 			"doc_type_kwd": "image",
-		}},
+		}}),
 	}
 	result, handled, err := maybeDispatchVisionEnhancement(
 		t.Context(), dao.DB, utility.FileTypePDF, dispatched,
@@ -328,7 +394,7 @@ func TestVisionEnhancement_CropFailureFallsBackToInlineImage(t *testing.T) {
 	if !strings.HasPrefix(invoker.images[0], "data:image/png;base64,") {
 		t.Errorf("VLM image URL = %q, want inline PNG data URI", invoker.images[0])
 	}
-	if got, want := result.JSON[0]["text"], "a diagram of a pipeline"; got != want {
+	if got, want := result.JSON[0].ToMap()["text"], "a diagram of a pipeline"; got != want {
 		t.Errorf("enhanced text = %q, want %q", got, want)
 	}
 }
@@ -340,12 +406,11 @@ func TestVisionEnhancement_EnhancesPDFTablesRegardlessOfOCRProvider(t *testing.T
 			swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
 
 			dispatched := parser.ParseResult{
-				OutputFormat: "json",
-				JSON: []map[string]any{{
+				JSON: parser.MapsToItems([]map[string]any{{
 					"text":         "Existing table",
 					"image":        visionTestPNGBase64(t),
 					"doc_type_kwd": "table",
-				}},
+				}}),
 			}
 			res, handled, err := maybeDispatchVisionEnhancement(
 				t.Context(), dao.DB, utility.FileTypePDF, dispatched,
@@ -357,7 +422,7 @@ func TestVisionEnhancement_EnhancesPDFTablesRegardlessOfOCRProvider(t *testing.T
 			if !handled {
 				t.Fatal("handled = false, want VLM enhancement")
 			}
-			if got, want := res.JSON[0]["text"], "Existing table\na diagram of a pipeline"; got != want {
+			if got, want := res.JSON[0].ToMap()["text"], "Existing table\na diagram of a pipeline"; got != want {
 				t.Errorf("enhanced text = %q, want %q", got, want)
 			}
 		})
@@ -369,8 +434,7 @@ func TestVisionEnhancement_EnhancesTableAndCellImages(t *testing.T) {
 	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
 	imagePayload := visionTestPNGBase64(t)
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "<table><tr><td>figure</td></tr></table>", "image": imagePayload, "doc_type_kwd": "table"},
 			{
 				"text":            "cell alt",
@@ -381,7 +445,7 @@ func TestVisionEnhancement_EnhancesTableAndCellImages(t *testing.T) {
 				"column_index":    1,
 				"media_order":     1,
 			},
-		},
+		}),
 	}
 
 	result, handled, err := maybeDispatchVisionEnhancement(
@@ -393,11 +457,11 @@ func TestVisionEnhancement_EnhancesTableAndCellImages(t *testing.T) {
 	if !handled {
 		t.Fatal("handled = false, want table and cell image VLM processing")
 	}
-	if got, want := result.JSON[0]["text"], "<table><tr><td>figure</td></tr></table>\na diagram of a pipeline"; got != want {
+	if got, want := result.JSON[0].ToMap()["text"], "<table><tr><td>figure</td></tr></table>\na diagram of a pipeline"; got != want {
 		t.Errorf("table text = %q, want %q", got, want)
 	}
 	cellWant := "cell alt\na diagram of a pipeline"
-	if got := result.JSON[1]["text"]; got != cellWant {
+	if got := result.JSON[1].ToMap()["text"]; got != cellWant {
 		t.Errorf("cell image text = %q, want %q", got, cellWant)
 	}
 	if len(invoker.images) != 2 {
@@ -409,8 +473,7 @@ func TestVisionEnhancement_EnhancesExternalPDFImage(t *testing.T) {
 	invoker := &visionEnhanceCaptureInvoker{}
 	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON:         []map[string]any{{"text": "existing", "image": visionTestPNGBase64(t), "doc_type_kwd": "image"}},
+		JSON: parser.MapsToItems([]map[string]any{{"text": "existing", "image": visionTestPNGBase64(t), "doc_type_kwd": "image"}}),
 	}
 
 	result, handled, err := maybeDispatchVisionEnhancement(
@@ -422,7 +485,7 @@ func TestVisionEnhancement_EnhancesExternalPDFImage(t *testing.T) {
 	if !handled {
 		t.Fatal("handled = false, want VLM enhancement")
 	}
-	if got, want := result.JSON[0]["text"], "existing\na diagram of a pipeline"; got != want {
+	if got, want := result.JSON[0].ToMap()["text"], "existing\na diagram of a pipeline"; got != want {
 		t.Errorf("image text = %q, want %q", got, want)
 	}
 	if len(invoker.images) != 1 {
@@ -451,13 +514,12 @@ func TestVisionEnhancement_EnhancesJSONImagesAndTables(t *testing.T) {
 			})
 
 			dispatched := parser.ParseResult{
-				OutputFormat: "json",
-				JSON: []map[string]any{
+				JSON: parser.MapsToItems([]map[string]any{
 					{"text": "Intro paragraph", "image": nil, "doc_type_kwd": "text"},
 					{"text": "", "image": "aGVsbG8taW1hZ2U=", "doc_type_kwd": "image"},
 					{"text": "existing table", "image": "dGFibGUtaW1hZ2U=", "doc_type_kwd": "table"},
 					{"text": "<table></table>", "image": nil, "doc_type_kwd": "table"},
-				},
+				}),
 			}
 
 			res, handled, err := maybeDispatchVisionEnhancement(
@@ -476,18 +538,18 @@ func TestVisionEnhancement_EnhancesJSONImagesAndTables(t *testing.T) {
 			if len(res.JSON) != 4 {
 				t.Fatalf("JSON len = %d, want 4", len(res.JSON))
 			}
-			if got := res.JSON[0]["text"].(string); got != "Intro paragraph" {
+			if got := res.JSON[0].ToMap()["text"].(string); got != "Intro paragraph" {
 				t.Errorf("text item text = %q, want unchanged", got)
 			}
 			// image item: VLM description cleaned of ```markdown and appended
-			if got, _ := res.JSON[1]["text"].(string); got != "a diagram of a pipeline" {
+			if got, _ := res.JSON[1].ToMap()["text"].(string); got != "a diagram of a pipeline" {
 				t.Errorf("image item text = %q, want 'a diagram of a pipeline'", got)
 			}
 			// table item with image: VLM description appended with single \n
-			if got, _ := res.JSON[2]["text"].(string); got != "existing table\na diagram of a pipeline" {
+			if got, _ := res.JSON[2].ToMap()["text"].(string); got != "existing table\na diagram of a pipeline" {
 				t.Errorf("table item text = %q, want 'existing table\\na diagram of a pipeline'", got)
 			}
-			if got, _ := res.JSON[3]["text"].(string); got != "<table></table>" {
+			if got, _ := res.JSON[3].ToMap()["text"].(string); got != "<table></table>" {
 				t.Errorf("table item without image text = %q, want unchanged", got)
 			}
 			if capturedLanguage != "Japanese" {
@@ -498,16 +560,23 @@ func TestVisionEnhancement_EnhancesJSONImagesAndTables(t *testing.T) {
 }
 
 // TestVisionEnhancement_LanguagePriority pins the prompt-language chain:
-// run-level dataset language (inputs) > family setup lang > English. The
-// setup fallback is what makes the DSL's pdf.lang effective, mirroring
-// Python's conf.get("lang") in parser.py:778.
+// explicit enhancement language > run-level dataset language (inputs) > English.
+// The family setup's lang is an OCR engine input, not a caption language.
 func TestVisionEnhancement_LanguagePriority(t *testing.T) {
 	tests := []struct {
 		name   string
 		inputs map[string]any
 		setups map[string]schema.ParserSetup
+		vision visionSettings
 		want   string
 	}{
+		{
+			name:   "explicit enhancement language wins over the dataset language",
+			inputs: map[string]any{"tenant_id": "t1", "lang": "Japanese"},
+			setups: map[string]schema.ParserSetup{"pdf": {"lang": "Chinese"}},
+			vision: visionSettings{language: "French"},
+			want:   "French",
+		},
 		{
 			name:   "dataset language wins over setup lang",
 			inputs: map[string]any{"tenant_id": "t1", "lang": "Japanese"},
@@ -538,15 +607,14 @@ func TestVisionEnhancement_LanguagePriority(t *testing.T) {
 				})
 
 			dispatched := parser.ParseResult{
-				OutputFormat: "json",
-				JSON: []map[string]any{
+				JSON: parser.MapsToItems([]map[string]any{
 					{"text": "", "image": "aGVsbG8taW1hZ2U=", "doc_type_kwd": "image"},
-				},
+				}),
 			}
 
 			_, handled, err := maybeDispatchVisionEnhancement(
 				t.Context(), dao.DB, utility.FileTypePDF, dispatched, tc.inputs,
-				visionSettings{}, progress.Window{})
+				tc.vision, progress.Window{})
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -560,45 +628,25 @@ func TestVisionEnhancement_LanguagePriority(t *testing.T) {
 	}
 }
 
-func TestVisionEnhancement_MarkdownOutputUntouched(t *testing.T) {
-	called := false
-	swapVisionGlobals(t,
-		func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-			called = true
-			return &visionEnhanceFakeDriver{}, "m", &modelModule.APIConfig{}, 0, nil
-		},
-		func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
-			called = true
-			ans := "x"
-			return &modelModule.ChatResponse{Answer: &ans}, nil
-		},
-		nil,
-	)
-
+func TestVisionEnhancement_SendsCustomPromptWithLanguage(t *testing.T) {
+	capture := &visionEnhanceCaptureInvoker{}
+	swapVisionGlobals(t, fakeResolver, capture.invoke, nil)
 	dispatched := parser.ParseResult{
-		OutputFormat: "markdown",
-		Markdown:     "![Image](data:image/png;base64,abc)",
-		File:         map[string]any{"figures": []map[string]any{{"image": "abc", "marker": "x"}}},
+		JSON: parser.MapsToItems([]map[string]any{
+			{"text": "", "image": visionTestPNGBase64(t), "doc_type_kwd": "image"},
+		}),
 	}
-
-	res, handled, err := maybeDispatchVisionEnhancement(
-		t.Context(),
-		dao.DB,
-		utility.FileTypeDOCX,
-		dispatched,
-		map[string]any{"tenant_id": "t1"},
-		visionSettings{}, progress.Window{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	vision := visionSettings{systemPrompt: "Extract the key metrics.", language: "French"}
+	inputs := map[string]any{"tenant_id": "t1", "lang": "Japanese"}
+	_, handled, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePDF, dispatched, inputs, vision, progress.Window{},
+	)
+	if err != nil || !handled {
+		t.Fatalf("maybeDispatchVisionEnhancement: handled=%t, err=%v", handled, err)
 	}
-	if handled {
-		t.Error("handled = true, want false (markdown path must not be enhanced)")
-	}
-	if called {
-		t.Error("vision model was resolved/invoked on the markdown path")
-	}
-	if res.Markdown != "![Image](data:image/png;base64,abc)" {
-		t.Errorf("markdown mutated: %q", res.Markdown)
+	got, ok := firstUserText(capture.captured)
+	if !ok || !strings.Contains(got, "Extract the key metrics.") || !strings.Contains(got, "Respond in French.") {
+		t.Fatalf("VLM user text = %q, want the custom prompt and explicit response language", got)
 	}
 }
 
@@ -606,10 +654,9 @@ func TestVisionEnhancement_UsesVisualPayloadRegardlessOfFileType(t *testing.T) {
 	invoker := &visionEnhanceCaptureInvoker{}
 	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "caption", "image": "aGVsbG8=", "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	res, handled, err := maybeDispatchVisionEnhancement(
@@ -625,7 +672,7 @@ func TestVisionEnhancement_UsesVisualPayloadRegardlessOfFileType(t *testing.T) {
 	if !handled {
 		t.Fatal("handled = false, want true for a visual payload in FileTypeOTHER")
 	}
-	if got, want := res.JSON[0]["text"], "caption\na diagram of a pipeline"; got != want {
+	if got, want := res.JSON[0].ToMap()["text"], "caption\na diagram of a pipeline"; got != want {
 		t.Errorf("text = %q, want %q", got, want)
 	}
 	if len(invoker.images) != 1 {
@@ -635,10 +682,9 @@ func TestVisionEnhancement_UsesVisualPayloadRegardlessOfFileType(t *testing.T) {
 
 func TestVisionEnhancement_EmptyOrNoTenantSkipped(t *testing.T) {
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "", "image": "aGVsbG8=", "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	// No tenant_id
@@ -652,8 +698,8 @@ func TestVisionEnhancement_EmptyOrNoTenantSkipped(t *testing.T) {
 	if err != nil || handled {
 		t.Errorf("handled=%v, err=%v, want false, nil for missing tenant_id", handled, err)
 	}
-	if res.JSON[0]["text"] != "" {
-		t.Errorf("text = %q, want untouched", res.JSON[0]["text"])
+	if res.JSON[0].ToMap()["text"] != "" {
+		t.Errorf("text = %q, want untouched", res.JSON[0].ToMap()["text"])
 	}
 }
 
@@ -662,11 +708,10 @@ func TestVisionEnhancement_EmptyOrNoTenantSkipped(t *testing.T) {
 func TestVisionEnhancement_DispatchedErrSkipped(t *testing.T) {
 	parseErr := errors.New("parse failed")
 	dispatched := parser.ParseResult{
-		Err:          parseErr,
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		Err: parseErr,
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "", "image": "aGVsbG8=", "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	res, handled, err := maybeDispatchVisionEnhancement(
@@ -701,10 +746,9 @@ func TestVisionEnhancement_ContextCancellation(t *testing.T) {
 	cancel() // pre-cancel
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "", "image": "aGVsbG8=", "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	res, handled, err := maybeDispatchVisionEnhancement(
@@ -721,7 +765,7 @@ func TestVisionEnhancement_ContextCancellation(t *testing.T) {
 		t.Error("handled = true with cancelled context, want false")
 	}
 	// text field should be untouched since invoker returned no answer.
-	if got, _ := res.JSON[0]["text"].(string); got != "" {
+	if got, _ := res.JSON[0].ToMap()["text"].(string); got != "" {
 		t.Errorf("text = %q, want empty (no successful VLM response)", got)
 	}
 }
@@ -740,13 +784,12 @@ func TestVisionEnhancement_NonStringImageFieldFiltered(t *testing.T) {
 	)
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			// non-string image field — filtered by target collector
 			{"text": "para", "image": 12345, "doc_type_kwd": "image"},
 			// nil image — also filtered
 			{"text": "para2", "image": nil, "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	_, handled, err := maybeDispatchVisionEnhancement(
@@ -788,8 +831,7 @@ func TestVisionEnhancement_MoreThanConcurrencyItems(t *testing.T) {
 		}
 	}
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON:         items,
+		JSON: parser.MapsToItems(items),
 	}
 
 	res, handled, err := maybeDispatchVisionEnhancement(
@@ -806,7 +848,7 @@ func TestVisionEnhancement_MoreThanConcurrencyItems(t *testing.T) {
 		t.Error("handled = false, want true")
 	}
 	// All n items should have received a description appended.
-	for i, item := range res.JSON {
+	for i, item := range parser.ItemsToMaps(res.JSON) {
 		got, _ := item["text"].(string)
 		if got == fmt.Sprintf("item%d", i) {
 			t.Errorf("item[%d] text unchanged %q, expected description appended", i, got)
@@ -827,10 +869,9 @@ func TestVisionEnhancement_PlainTextResponseNotTruncated(t *testing.T) {
 	)
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "", "image": "aGVsbG8=", "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	res, handled, err := maybeDispatchVisionEnhancement(
@@ -846,7 +887,7 @@ func TestVisionEnhancement_PlainTextResponseNotTruncated(t *testing.T) {
 	if !handled {
 		t.Error("handled = false, want true")
 	}
-	if got, _ := res.JSON[0]["text"].(string); got != plain {
+	if got, _ := res.JSON[0].ToMap()["text"].(string); got != plain {
 		t.Errorf("plain text response = %q, want %q (must not be truncated)", got, plain)
 	}
 }
@@ -866,10 +907,9 @@ func TestVisionEnhancement_PromptBuilderErrorSkipped(t *testing.T) {
 	)
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "", "image": "aGVsbG8=", "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	res, handled, err := maybeDispatchVisionEnhancement(
@@ -885,7 +925,7 @@ func TestVisionEnhancement_PromptBuilderErrorSkipped(t *testing.T) {
 	if handled {
 		t.Error("handled = true, want false when prompt builder fails")
 	}
-	if got, _ := res.JSON[0]["text"].(string); got != "" {
+	if got, _ := res.JSON[0].ToMap()["text"].(string); got != "" {
 		t.Errorf("text = %q, want empty", got)
 	}
 }
@@ -894,8 +934,8 @@ func TestVisionEnhancement_PromptBuilderErrorSkipped(t *testing.T) {
 // (e.g., tenant has no IMAGE2TEXT model) skips enhancement silently.
 func TestVisionEnhancement_ModelResolveFailureSkipped(t *testing.T) {
 	swapVisionGlobals(t,
-		func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-			return nil, "", nil, 0, errors.New("no model")
+		func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			return nil, "", "", nil, 0, errors.New("no model")
 		},
 		func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
 			t.Error("invoker should not be called when model resolve fails")
@@ -905,10 +945,9 @@ func TestVisionEnhancement_ModelResolveFailureSkipped(t *testing.T) {
 	)
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "", "image": "aGVsbG8=", "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	res, handled, err := maybeDispatchVisionEnhancement(
@@ -924,7 +963,7 @@ func TestVisionEnhancement_ModelResolveFailureSkipped(t *testing.T) {
 	if handled {
 		t.Error("handled = true, want false when model resolve fails")
 	}
-	if got, _ := res.JSON[0]["text"].(string); got != "" {
+	if got, _ := res.JSON[0].ToMap()["text"].(string); got != "" {
 		t.Errorf("text = %q, want empty", got)
 	}
 }
@@ -956,8 +995,7 @@ func TestVisionEnhancement_CancellationStopsSchedulingWithManyItems(t *testing.T
 		}
 	}
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON:         items,
+		JSON: parser.MapsToItems(items),
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -977,7 +1015,7 @@ func TestVisionEnhancement_CancellationStopsSchedulingWithManyItems(t *testing.T
 		t.Error("handled = true with cancelled context, want false")
 	}
 	// No item should be modified when dispatch is cancelled before scheduling.
-	for i, item := range res.JSON {
+	for i, item := range parser.ItemsToMaps(res.JSON) {
 		if got, _ := item["text"].(string); got != fmt.Sprintf("item%d", i) {
 			t.Errorf("item[%d] text = %q, want untouched after cancellation", i, got)
 		}
@@ -1162,17 +1200,17 @@ func TestVisionEnhancement_GlobalModelPreferredOverPDFParser(t *testing.T) {
 	})
 
 	tenantResolverCalled := false
-	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		tenantResolverCalled = true
-		return &visionEnhanceFakeDriver{}, "tenant-model", &modelModule.APIConfig{}, 0, nil
+		return &visionEnhanceFakeDriver{}, "tenant-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	var gotRef string
 	var gotType entity.ModelType
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		gotRef = ref
 		gotType = modelType
-		return &visionEnhanceFakeDriver{}, "custom-model", &modelModule.APIConfig{}, 0, nil
+		return &visionEnhanceFakeDriver{}, "custom-model", "", &modelModule.APIConfig{}, 0, nil
 	}
 
 	invoker := &visionEnhanceCaptureInvoker{}
@@ -1180,10 +1218,9 @@ func TestVisionEnhancement_GlobalModelPreferredOverPDFParser(t *testing.T) {
 	figureVisionPromptBuilder = fakePrompt
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "", "image": "aGVsbG8=", "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	_, handled, err := maybeDispatchVisionEnhancement(
@@ -1222,10 +1259,9 @@ func TestVisionEnhancement_InvalidImageDataSkipped(t *testing.T) {
 	)
 
 	dispatched := parser.ParseResult{
-		OutputFormat: "json",
-		JSON: []map[string]any{
+		JSON: parser.MapsToItems([]map[string]any{
 			{"text": "keep", "image": "!!!not-base64!!!", "doc_type_kwd": "image"},
-		},
+		}),
 	}
 
 	res, handled, err := maybeDispatchVisionEnhancement(
@@ -1244,7 +1280,7 @@ func TestVisionEnhancement_InvalidImageDataSkipped(t *testing.T) {
 	if invokerCalled {
 		t.Error("invoker must not be called for invalid image data")
 	}
-	if got, _ := res.JSON[0]["text"].(string); got != "keep" {
+	if got, _ := res.JSON[0].ToMap()["text"].(string); got != "keep" {
 		t.Errorf("text = %q, want unchanged %q", got, "keep")
 	}
 }
@@ -1274,21 +1310,100 @@ func (d *deadlineCaptureDriver) ChatWithMessages(
 	return &modelModule.ChatResponse{Answer: &ans}, nil
 }
 
-func TestDefaultVisionChatInvoker_AppliesDeadline(t *testing.T) {
-	drv := &deadlineCaptureDriver{}
-	if _, err := defaultVisionChatInvoker(context.Background(), drv, "m", nil, nil); err != nil {
-		t.Fatalf("defaultVisionChatInvoker: %v", err)
+// The budget has to travel from VISION_CHAT_TIMEOUT to the request deadline.
+// Each case compares the captured deadline with the configured value, so an
+// invoker that ignored the setting and kept 30s would fail for both overrides.
+func TestDefaultVisionChatInvoker_AppliesConfiguredDeadline(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+		want time.Duration
+	}{
+		{"default budget", "", defaultVisionChatTimeout},
+		{"one second", "1", time.Second},
+		{"two minutes", "120", 120 * time.Second},
 	}
-	if !drv.hasDeadline {
-		t.Fatal("vision chat context must have a deadline")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(common.EnvVisionChatTimeout, tc.env)
+			drv := &deadlineCaptureDriver{}
+			if _, err := defaultVisionChatInvoker(context.Background(), drv, "m", nil, nil); err != nil {
+				t.Fatalf("defaultVisionChatInvoker: %v", err)
+			}
+			if !drv.hasDeadline {
+				t.Fatal("vision chat context must have a deadline")
+			}
+			if drv.remaining <= 0 || drv.remaining > tc.want+time.Second || drv.remaining < tc.want-2*time.Second {
+				t.Fatalf("deadline remaining = %v, want ~%v", drv.remaining, tc.want)
+			}
+			if drv.config == nil || drv.config.Vision == nil || !*drv.config.Vision {
+				t.Fatal("vision chat must enable vision")
+			}
+			if drv.config.Thinking == nil || *drv.config.Thinking {
+				t.Fatal("vision chat must disable thinking by default")
+			}
+		})
 	}
-	if drv.remaining <= 0 || drv.remaining > visionChatTimeout+time.Second {
-		t.Fatalf("deadline remaining = %v, want ~%v", drv.remaining, visionChatTimeout)
+}
+
+func TestVisionChatTimeoutOverride(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+		want time.Duration
+	}{
+		{"unset uses the default", "", defaultVisionChatTimeout},
+		{"seconds override", "120", 120 * time.Second},
+		{"malformed falls back", "abc", defaultVisionChatTimeout},
+		{"zero falls back", "0", defaultVisionChatTimeout},
+		{"negative falls back", "-5", defaultVisionChatTimeout},
+		{"past time.Duration range falls back", fmt.Sprint(int64(math.MaxInt64/int64(time.Second)) + 1), defaultVisionChatTimeout},
+		{"past int64 range falls back", "9223372036854775808", defaultVisionChatTimeout},
 	}
-	if drv.config == nil || drv.config.Vision == nil || !*drv.config.Vision {
-		t.Fatal("vision chat must enable vision")
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(common.EnvVisionChatTimeout, tt.env)
+			if got := visionChatTimeout(); got != tt.want {
+				t.Fatalf("visionChatTimeout() = %v, want %v", got, tt.want)
+			}
+		})
 	}
-	if drv.config.Thinking != nil {
-		t.Fatal("non-Ollama vision chat must preserve provider thinking default")
+}
+
+func TestParserComponent_VisionMediaCacheMissFails(t *testing.T) {
+	invoker := &visionEnhanceCaptureInvoker{}
+	swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+	cache := &materializeCache{err: media.ErrMediaNotFound}
+	ctx := media.WithCache(t.Context(), cache)
+	component, err := NewParserComponent(map[string]any{"enable_vision_enhancement": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = component.Invoke(ctx, nil, map[string]any{
+		"binary":    []byte(`<img alt="figure" src="data:image/png;base64,` + visionTestPNGBase64(t) + `">`),
+		"file_type": "html", "name": "figure.html", "tenant_id": "tenant-1",
+	})
+	if !errors.Is(err, media.ErrMediaNotFound) {
+		t.Fatalf("Invoke error = %v, want cache miss", err)
+	}
+}
+
+func TestDOCXVisionUsesCellContextWithinWindow(t *testing.T) {
+	for _, size := range []int{0, 1, 64} {
+		invoker := &visionEnhanceCaptureInvoker{}
+		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+		c, err := NewParserComponent(map[string]any{"_docx_image_context_size": size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := parser.MapsToItems([]map[string]any{{"doc_type_kwd": "image", "text": "", "image": visionTestPNGBase64(t), "docx_cell_context": "Sample B"}})
+		_, _, err = maybeDispatchVisionEnhancement(t.Context(), dao.DB, utility.FileTypeDOCX, parser.ParseResult{JSON: items}, map[string]any{"tenant_id": "t1"}, c.(*ParserComponent).vision, progress.Window{})
+		if err != nil || len(invoker.captured) != 1 {
+			t.Fatalf("VLM calls=%d err=%v", len(invoker.captured), err)
+		}
+		prompt := invoker.captured[0].Content.([]interface{})[0].(map[string]any)["text"].(string)
+		if strings.Contains(prompt, "Sample") != (size > 0) || strings.Contains(prompt, "Sample B") != (size == 64) {
+			t.Errorf("size %d prompt %q", size, prompt)
+		}
 	}
 }

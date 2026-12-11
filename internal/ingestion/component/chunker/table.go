@@ -14,43 +14,82 @@
 //  limitations under the License.
 //
 
-// TableChunker emits one chunk per upstream table row. It is the faithful
-// Go port of the Python `table` chunk method, whose docstring states:
-// "Every row in table will be treated as a chunk."
+// TableChunker emits chunks grouped by upstream table rows (default 1 row per
+// chunk, configurable via rows_per_chunk).
 //
-// Unlike TokenChunker (which token-shreds a row's text into multiple
-// pieces) or OneChunker (which merges many rows into a single chunk),
-// TableChunker keeps the row as the unit of chunking. Every table arrives as
-// structured TableData on ChunkDoc.TableData — the parsers emit captioned
-// table segments — and each data row becomes one chunk whose text repeats the
-// column names in the Python "- field: value" line format, carrying its own
-// position tuple when the item is a spreadsheet item with a row-aligned
-// matrix. A table whose only row is the header stays one whole chunk.
+// Unlike TokenChunker (which splits text by token count) or OneChunker (which
+// collapses a document into a single chunk), TableChunker keeps complete table
+// rows as the unit of chunking. Every table arrives as structured TableData on
+// ChunkDoc.TableData, and each batch of up to rows_per_chunk non-empty data
+// rows becomes one HTML table chunk carrying the full header rows and caption,
+// plus the matching per-row position tuples for row-aligned spreadsheets. A
+// table with no non-empty data rows stays one whole chunk.
 package chunker
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/tableutil"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
-const ComponentNameTableChunker = "TableChunker"
+type tableChunkerParam struct {
+	schema.TableChunkerParam
+	invalidRowsPerChunk  any
+	invalidIncludeHeader any
+}
 
-type tableChunkerParam struct{}
+func (p *tableChunkerParam) Update(conf map[string]any) {
+	if conf == nil {
+		return
+	}
+	if raw, ok := conf["include_header"]; ok && raw != nil {
+		if b, ok := raw.(bool); ok {
+			p.invalidIncludeHeader = nil
+			p.TableChunkerParam.IncludeHeader = b
+		} else {
+			p.invalidIncludeHeader = raw
+		}
+	}
+	raw, ok := conf["rows_per_chunk"]
+	if !ok || raw == nil {
+		return
+	}
+	v, ok := schema.NumericFromAny(raw)
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v ||
+		v < float64(math.MinInt) || v > float64(math.MaxInt) {
+		p.invalidRowsPerChunk = raw
+		return
+	}
+	p.invalidRowsPerChunk = nil
+	p.TableChunkerParam.RowsPerChunk = int(v)
+}
 
-func (p *tableChunkerParam) Update(conf map[string]any) {}
+func (tableChunkerParam) Defaults() tableChunkerParam {
+	return tableChunkerParam{
+		TableChunkerParam: schema.TableChunkerParam{}.Defaults(),
+	}
+}
 
-func (tableChunkerParam) Defaults() tableChunkerParam { return tableChunkerParam{} }
-
-func (tableChunkerParam) Validate() error { return nil }
+func (p *tableChunkerParam) Validate() error {
+	if p.invalidRowsPerChunk != nil {
+		return fmt.Errorf("rows_per_chunk must be an integer in [1, %d], got %v", schema.MaxTableChunkerRowsPerChunk, p.invalidRowsPerChunk)
+	}
+	if p.invalidIncludeHeader != nil {
+		return fmt.Errorf("include_header must be a boolean, got %v", p.invalidIncludeHeader)
+	}
+	return p.TableChunkerParam.Validate()
+}
 
 type TableChunkerComponent struct {
 	name  string
@@ -60,8 +99,8 @@ type TableChunkerComponent struct {
 func NewTableChunker(params map[string]any) (runtime.Component, error) {
 	p := tableChunkerParam{}.Defaults()
 	(&p).Update(params)
-	if err := p.Validate(); err != nil {
-		return nil, err
+	if err := (&p).Validate(); err != nil {
+		return nil, fmt.Errorf("TableChunker: %w", err)
 	}
 	return &TableChunkerComponent{
 		name:  ComponentNameTableChunker,
@@ -76,173 +115,77 @@ func (c *TableChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs 
 	return c.invoke(ctx, inputs)
 }
 
+// invoke expands the decoded upstream tables into row-grouped table chunks.
 func (c *TableChunkerComponent) invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
 	upstream, err := decodeChunkerFromUpstream(inputs)
 	if err != nil {
-		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        fmt.Sprintf("Input error: %v", err),
-		}, nil
+		return inputErrorOutput(err), nil
 	}
 
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatMarkdown:
-		if upstream.MarkdownResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.MarkdownResult, "text"), nil
-	case schema.PayloadFormatText:
-		if upstream.TextResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.TextResult, "text"), nil
-	case schema.PayloadFormatHTML:
-		if upstream.HTMLResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.HTMLResult, "text"), nil
-	default:
-		// Row-structured payload: one chunk per upstream record.
-		items := tableItems(upstream.JSONResult, upstream.Chunks)
-		if len(items) == 0 {
-			return emptyOutputs(), nil
-		}
-		return chunkOutputs(items), nil
+	// Row-structured payload: batch non-empty table rows according to rows_per_chunk.
+	items := tableItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), c.param.RowsPerChunk, c.param.IncludeHeader)
+	if len(items) == 0 {
+		return emptyOutputs(), nil
 	}
+	return chunkOutputs(items), nil
 }
 
-// tableItems returns the per-row records, preferring JSONResult and
-// falling back to Chunks. Each table row becomes exactly one chunk; every
-// other payload record passes through as one chunk — including pre-upgrade
-// row-IR records (ck_type: table_row/table_header with cells), which hold no
-// markup and therefore keep no per-row positions; documents from before this
-// wire must be re-parsed rather than re-chunked.
-func tableItems(items, chunks []schema.ChunkDoc) []schema.ChunkDoc {
-	source := items
-	if len(source) == 0 {
-		source = chunks
-	}
-	if len(source) == 0 {
+// tableItems expands each table record into row-grouped chunks of at most
+// rowsPerChunk non-empty data rows; every non-table record passes through as
+// one chunk.
+func tableItems(items []schema.ChunkDoc, rowsPerChunk int, includeHeader bool) []schema.ChunkDoc {
+	if len(items) == 0 {
 		return nil
 	}
-	filtered := make([]schema.ChunkDoc, 0, len(source))
-	for _, item := range source {
-		filtered = append(filtered, expandHTMLTableRows(item)...)
+	filtered := make([]schema.ChunkDoc, 0, len(items))
+	for _, item := range items {
+		filtered = append(filtered, expandHTMLTableRows(item, rowsPerChunk, includeHeader)...)
 	}
 	return filtered
 }
 
-// expandHTMLTableRows turns one table payload into one chunk per data row.
-// tableChunkRows projects a structured TableData to row-major cell texts while
-// preserving one value per logical column. Unlike CellTexts it does NOT drop
-// Covered slots: a slot engulfed by a span is resolved back to the spanning
-// origin's text so each projected row keeps the same column count as the header
-// and stays aligned with it. CellTexts would drop a spanned continuation column
-// and shift the surviving cells under the wrong headers — exactly the mis-match
-// a merged HTML table hits when it is expanded per row.
+// expandHTMLTableRows turns one table payload into chunks of at most
+// rowsPerChunk non-empty data rows. When includeHeader is true each chunk
+// carries the cloned header block (preserving header-internal colspan/rowspan)
+// and caption; when false, all chunks emit data rows only with no header and no
+// caption.
 //
-// Resolution works from the grid alone. As rows are scanned top-to-bottom a
-// per-column "active rowspan" remembers the text each ancestor rowspan still
-// contributes, and within a row a running colspan remembers the text of a just
-// seen wide origin. This deliberately avoids OriginRow/OriginCol, which are
-// json:"-" and therefore absent after the TableData is serialized to JSON and
-// read back — the path expandHTMLTableRows actually consumes.
-func tableChunkRows(td *entity.TableData) [][]string {
-	if td == nil {
-		return nil
-	}
-	out := make([][]string, 0, len(td.Grid))
-	rowspanText := []string{}
-	rowspanLeft := []int{}
-	for _, row := range td.Grid {
-		texts := make([]string, 0, len(row))
-		colspanLeft := 0
-		colspanText := ""
-		for c, cell := range row {
-			for len(rowspanText) <= c {
-				rowspanText = append(rowspanText, "")
-				rowspanLeft = append(rowspanLeft, 0)
-			}
-			if cell.Covered {
-				if rowspanLeft[c] > 0 {
-					texts = append(texts, rowspanText[c])
-				} else {
-					texts = append(texts, colspanText)
-				}
-			} else {
-				texts = append(texts, cell.Text)
-				// A merged cell that spans rows AND columns must register its
-				// active rowspan across the full [c, c+ColSpan) span, not just
-				// the origin column. Its continuation rows own every covered
-				// column, so each must resolve back to the origin text; had we
-				// only registered the start column, the extra covered columns
-				// would read as blank and the row would lose those fields.
-				// An unset ColSpan (0) normalizes to 1 so a row-only span still
-				// registers its single start column.
-				if cell.RowSpan > 1 {
-					colSpan := cell.ColSpan
-					if colSpan < 1 {
-						colSpan = 1
-					}
-					for cc := c; cc < c+colSpan; cc++ {
-						for len(rowspanText) <= cc {
-							rowspanText = append(rowspanText, "")
-							rowspanLeft = append(rowspanLeft, 0)
-						}
-						rowspanText[cc] = cell.Text
-						rowspanLeft[cc] = cell.RowSpan
-					}
-				}
-				if cell.ColSpan > 1 {
-					colspanLeft = cell.ColSpan
-					colspanText = cell.Text
-				}
-			}
-			if colspanLeft > 0 {
-				colspanLeft--
-			}
-		}
-		for c := range rowspanLeft {
-			if rowspanLeft[c] > 0 {
-				rowspanLeft[c]--
-			}
-		}
-		out = append(out, texts)
-	}
-	return out
-}
-
-// expandHTMLTableRows turns one table payload into one chunk per data row.
-// It reads the structured TableData contract the parser emits on
-// ChunkDoc.TableData; items without TableData (pre-upgrade HTML markup or
-// non-table records) pass through unchanged as a single chunk. Every emitted
-// chunk carries its content rendered as an HTML <table> on Text, so the
-// persisted content and the chunk id (a hash of Text) describe the same bytes
-// and the UI/index can display a real table; the structured TableData is
-// dropped here and never serialized to the index. Header-only and fallback
-// chunks keep the whole table's HTML (merge geometry intact); per-row chunks
-// carry a flat header+row sub-table (merge-free, see cellGrid).
-func expandHTMLTableRows(item schema.ChunkDoc) []schema.ChunkDoc {
+// It reads data-row merge geometry through tableutil.RowsTable so data-origin
+// spans are repeated across their covered slots and each projected row keeps
+// the same column count as the header, while a header-origin span stays inside
+// the header block and is not stamped into a data row.
+func expandHTMLTableRows(item schema.ChunkDoc, rowsPerChunk int, includeHeader bool) []schema.ChunkDoc {
 	td := item.TableData
 	if td == nil {
 		return []schema.ChunkDoc{item}
 	}
-	rows, headerCount := tableChunkRows(td), td.HeaderRows
+	if rowsPerChunk < 1 {
+		rowsPerChunk = 1
+	}
+	rows, headerCount := tableutil.ResolveRows(td, tableutil.RowsTable), td.HeaderRows
+	if headerCount < 0 {
+		headerCount = 0
+	}
 	if len(rows) <= headerCount {
+		if !includeHeader {
+			common.Warn("TableChunker: dropping table with no data rows because include_header is false",
+				zap.String("sheet", item.Sheet),
+				zap.Int("total_rows", len(rows)),
+				zap.Int("header_rows", headerCount))
+			return nil
+		}
 		out := item
 		out.Text = tableutil.RenderTableHTML(td)
 		out.TableData = nil
 		return []schema.ChunkDoc{out}
 	}
-	names := rows[0]
-	// R1: a row chunk must carry only its own tuple. That is only sound when
-	// the item carries spreadsheet identity and its matrix was built
-	// row-aligned (one five-field tuple per row, header included); a
-	// whole-table tuple must not be copied onto every row, and PDF items write
+	// R1: a row chunk must carry only the tuples of its own data rows. That is
+	// only sound when the item carries spreadsheet identity and its matrix was
+	// built row-aligned (one five-field tuple per row, header included); a
+	// whole-table tuple must not be copied onto every chunk, and PDF items write
 	// layout boxes into the same field, so misaligned or non-spreadsheet
 	// payloads get no positions at all.
 	var matrix [][]float64
@@ -258,43 +201,91 @@ func expandHTMLTableRows(item schema.ChunkDoc) []schema.ChunkDoc {
 			}
 		}
 	}
-	out := make([]schema.ChunkDoc, 0, len(rows)-headerCount)
+	type indexedRow struct {
+		cells  []string
+		rowIdx int
+	}
+	dataRows := make([]indexedRow, 0, len(rows)-headerCount)
 	for i, row := range rows[headerCount:] {
-		// Skip empty rows (no cell content); the HTML render of an empty row
-		// would be a header-only table that duplicates the header-only chunk.
-		if tableRowRecordText(names, row) == "" {
-			continue
-		}
-		doc := item
-		// Render this row as its own HTML table: every projected header row
-		// plus this data row, so the displayed table keeps the full header.
-		doc.Text = tableutil.RenderTableHTML(&entity.TableData{
-			Grid:       cellGrid(append(append([][]string{}, rows[:headerCount]...), row)),
-			HeaderRows: headerCount,
-			Caption:    td.Caption,
-		})
-		doc.TKNums = nil
-		doc.Positions = nil
-		doc.TableData = nil
-		if aligned {
-			if tuple, err := json.Marshal([][]float64{matrix[headerCount+i]}); err == nil {
-				doc.Positions = tuple
+		rowIdx := headerCount + i
+		// Skip rows without any own non-empty cell (including pure layout
+		// spacer rows inside a vertical merge whose text only comes from an
+		// earlier origin row) so each chunk holds up to rowsPerChunk real data
+		// rows.
+		hasOwnText := false
+		for _, cell := range td.Grid[rowIdx] {
+			if !cell.Covered && strings.TrimSpace(cell.Text) != "" {
+				hasOwnText = true
+				break
 			}
 		}
-		out = append(out, doc)
+		if !hasOwnText {
+			continue
+		}
+		dataRows = append(dataRows, indexedRow{cells: row, rowIdx: rowIdx})
 	}
-	if len(out) == 0 {
+	if len(dataRows) == 0 {
+		if !includeHeader {
+			common.Warn("TableChunker: dropping table with no non-empty data rows because include_header is false",
+				zap.String("sheet", item.Sheet),
+				zap.Int("total_rows", len(rows)),
+				zap.Int("header_rows", headerCount))
+			return nil
+		}
 		single := item
 		single.Text = tableutil.RenderTableHTML(td)
 		single.TableData = nil
 		return []schema.ChunkDoc{single}
 	}
+
+	var headerGrid [][]entity.TableCell
+	chunkHeaderRows := 0
+	chunkCaption := ""
+	if includeHeader {
+		headerGrid = tableutil.CloneHeaderBlock(td.Grid, headerCount)
+		chunkHeaderRows = len(headerGrid)
+		chunkCaption = td.Caption
+	}
+
+	out := make([]schema.ChunkDoc, 0, (len(dataRows)+rowsPerChunk-1)/rowsPerChunk)
+	for start := 0; start < len(dataRows); {
+		end := start + min(rowsPerChunk, len(dataRows)-start)
+		batch := dataRows[start:end]
+		batchData := make([][]string, len(batch))
+		for i, r := range batch {
+			batchData[i] = r.cells
+		}
+		chunkGrid := make([][]entity.TableCell, 0, len(headerGrid)+len(batchData))
+		chunkGrid = append(chunkGrid, headerGrid...)
+		chunkGrid = append(chunkGrid, cellGrid(batchData)...)
+
+		doc := item
+		doc.Text = tableutil.RenderTableHTML(&entity.TableData{
+			Grid:       chunkGrid,
+			HeaderRows: chunkHeaderRows,
+			Caption:    chunkCaption,
+		})
+		doc.TKNums = nil
+		doc.Positions = nil
+		doc.TableData = nil
+		if aligned {
+			tuples := make([][]float64, 0, len(batch))
+			for _, r := range batch {
+				tuples = append(tuples, matrix[r.rowIdx])
+			}
+			if encoded, err := json.Marshal(tuples); err == nil {
+				doc.Positions = encoded
+			}
+		}
+		out = append(out, doc)
+		start = end
+	}
 	return out
 }
 
 // cellGrid builds a merge-free dense Grid from row-major cell strings. It is
-// used to render a per-row sub-table (the projected header rows plus one data
-// row) as HTML; merged-cell geometry is intentionally not reconstructed here,
+// used to render a table chunk (the projected header rows plus one or more data
+// rows) as HTML; merged-cell geometry is intentionally not reconstructed here,
 // so the sub-table shows each cell plainly rather than with colspan/rowspan.
 func cellGrid(rows [][]string) [][]entity.TableCell {
 	grid := make([][]entity.TableCell, len(rows))
@@ -314,29 +305,6 @@ func cellGrid(rows [][]string) [][]entity.TableCell {
 // but no TableData, and no HTML fallback is performed (decision §9.1).
 func tableDataOf(item schema.ChunkDoc) *entity.TableData {
 	return item.TableData
-}
-
-// tableRowRecordText renders one row in the Python table chunker's line format:
-// "- {field}: {value}" per non-empty cell, newline joined. A cell whose
-// column has no header name keeps its value alone rather than being dropped.
-func tableRowRecordText(names, cells []string) string {
-	lines := make([]string, 0, len(cells))
-	for j, cell := range cells {
-		value := strings.TrimSpace(cell)
-		if value == "" {
-			continue
-		}
-		name := ""
-		if j < len(names) {
-			name = strings.TrimSpace(names[j])
-		}
-		if name != "" {
-			lines = append(lines, "- "+name+": "+value)
-			continue
-		}
-		lines = append(lines, "- "+value)
-	}
-	return strings.Join(lines, "\n")
 }
 
 func init() {

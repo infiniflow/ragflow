@@ -1,12 +1,39 @@
 package indexdoc
 
 import (
+	"encoding/json"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 )
+
+// TestStampDatasetPagerank pins the index-time stamp: a configured dataset
+// pagerank lands on every chunk the run indexes, and zero leaves chunks
+// untouched (Python only stamps a truthy pagerank).
+func TestStampDatasetPagerank(t *testing.T) {
+	chunks := []map[string]any{{"id": "a"}, {"id": "b"}}
+
+	StampDatasetPagerank(chunks, 0)
+	for _, chunk := range chunks {
+		if _, ok := chunk[common.PAGERANK_FLD]; ok {
+			t.Fatalf("zero pagerank stamped a field: %#v", chunk)
+		}
+	}
+
+	StampDatasetPagerank(chunks, 7)
+	for _, chunk := range chunks {
+		if got := chunk[common.PAGERANK_FLD]; got != int64(7) {
+			t.Fatalf("pagerank_fea = %#v, want 7", got)
+		}
+	}
+}
 
 func TestProcessChunksForPipeline_PreservesTypedMetadata(t *testing.T) {
 	want := map[string]any{
@@ -219,28 +246,6 @@ func TestProcessChunksForPipeline_TableHTMLIDMatchesContent(t *testing.T) {
 	}
 }
 
-func TestProcessChunksForPipeline_QuestionsProcessing(t *testing.T) {
-	chunks := []map[string]any{{"text": "hello", "questions": "Q1\nQ2\nQ3"}}
-	_, err := ProcessChunksForPipeline(chunks, "doc-1", "test-doc.pdf", time.Now())
-	if err != nil {
-		t.Fatalf("ProcessChunksForPipeline: %v", err)
-	}
-
-	if _, exists := chunks[0]["questions"]; exists {
-		t.Error("questions key should be removed")
-	}
-	kwd, ok := chunks[0]["question_kwd"].([]string)
-	if !ok {
-		t.Fatalf("question_kwd should be []string, got %T", chunks[0]["question_kwd"])
-	}
-	if len(kwd) != 3 {
-		t.Errorf("question_kwd len = %d, want 3", len(kwd))
-	}
-	if _, ok := chunks[0]["question_tks"]; ok {
-		t.Errorf("question_tks must NOT be produced by executor (owned by Tokenizer), got %T", chunks[0]["question_tks"])
-	}
-}
-
 // TestProcessChunksForPipeline_MetadataMapAggregated pins the normal contract:
 // ck["metadata"] produced by the Extractor (the merge of enable_metadata +
 // field_name="metadata") is a map[string]any and is aggregated into the
@@ -293,34 +298,26 @@ func TestProcessChunksForPipeline_MetadataNonMapDropped(t *testing.T) {
 	}
 }
 
-func TestProcessChunksForPipeline_KeywordsProcessing(t *testing.T) {
-	chunks := []map[string]any{{"text": "hello", "keywords": "kw1,kw2;kw3"}}
+func TestProcessChunksForPipeline_RemovesConsumedExtractorFields(t *testing.T) {
+	chunks := []map[string]any{{
+		"text":          "hello",
+		"summary":       "This is a summary.",
+		"questions":     []string{"Q1"},
+		"keywords":      []string{"kw1"},
+		"important_kwd": []string{"kw1"},
+	}}
 	_, err := ProcessChunksForPipeline(chunks, "doc-1", "test-doc.pdf", time.Now())
 	if err != nil {
 		t.Fatalf("ProcessChunksForPipeline: %v", err)
 	}
 
-	if _, exists := chunks[0]["keywords"]; exists {
-		t.Error("keywords key should be removed")
+	for _, key := range []string{"summary", "questions", "keywords"} {
+		if _, exists := chunks[0][key]; exists {
+			t.Errorf("%s key should be removed", key)
+		}
 	}
-	kwd, ok := chunks[0]["important_kwd"].([]string)
-	if !ok || len(kwd) == 0 {
-		t.Errorf("important_kwd should be non-empty []string, got %v", chunks[0]["important_kwd"])
-	}
-	if _, ok := chunks[0]["important_tks"]; ok {
-		t.Errorf("important_tks must NOT be produced by executor (owned by Tokenizer), got %T", chunks[0]["important_tks"])
-	}
-}
-
-func TestProcessChunksForPipeline_SummaryProcessing(t *testing.T) {
-	chunks := []map[string]any{{"text": "hello", "summary": "This is a summary."}}
-	_, err := ProcessChunksForPipeline(chunks, "doc-1", "test-doc.pdf", time.Now())
-	if err != nil {
-		t.Fatalf("ProcessChunksForPipeline: %v", err)
-	}
-
-	if _, exists := chunks[0]["summary"]; exists {
-		t.Error("summary key should be removed")
+	if kwd, _ := chunks[0]["important_kwd"].([]string); !slices.Equal(kwd, []string{"kw1"}) {
+		t.Errorf("important_kwd = %v, want the Tokenizer export untouched", chunks[0]["important_kwd"])
 	}
 	if _, ok := chunks[0]["content_ltks"]; ok {
 		t.Errorf("content_ltks must NOT be produced by executor (owned by Tokenizer), got %T", chunks[0]["content_ltks"])
@@ -338,10 +335,10 @@ func TestProcessChunksForPipeline_SummaryProcessing(t *testing.T) {
 func TestProcessChunksForPipeline_PreservesTokenizerProducedFields(t *testing.T) {
 	chunks := []map[string]any{{
 		"text":            "hello",
-		"questions":       "Q1\nQ2",
+		"questions":       []string{"Q1", "Q2"},
 		"question_tks":    "tokenizer-output-tks",
 		"question_kwd":    []string{"preset-q-kwd"},
-		"keywords":        "kw1,kw2",
+		"keywords":        []string{"kw1", "kw2"},
 		"important_tks":   "tokenizer-output-itks",
 		"important_kwd":   []string{"preset-i-kwd"},
 		"summary":         "a summary",
@@ -453,6 +450,135 @@ func TestProcessChunkPositions_2DFloat64(t *testing.T) {
 	}
 }
 
+// TestProcessChunkPositions_ToMapMixedMatrix pins the real production type
+// boundary: ChunkDoc.ToMap() decodes a list-page matrix through the generic
+// JSON path, so the indexer receives []any (not [][]any). Every valid scalar
+// and list-page row must still reach page_num_int/top_int/position_int.
+func TestProcessChunkPositions_ToMapMixedMatrix(t *testing.T) {
+	raw := json.RawMessage(`[[[1,2],10,100,20,80],[3,30,120,40,90]]`)
+	doc := schema.ChunkDoc{
+		Text:         "Figure 1: caption",
+		DocType:      "image",
+		Positions:    raw,
+		PDFPositions: raw,
+	}
+	ck := doc.ToMap()
+	if _, ok := ck["positions"].([]any); !ok {
+		t.Fatalf("production positions type = %T, want []any", ck["positions"])
+	}
+
+	processChunkPositions(ck, false)
+
+	pageNum, ok := ck["page_num_int"].([]int)
+	if !ok {
+		t.Fatalf("page_num_int = %#v, want []int", ck["page_num_int"])
+	}
+	if !reflect.DeepEqual(pageNum, []int{1, 2, 3}) {
+		t.Errorf("page_num_int = %v, want [1 2 3]", pageNum)
+	}
+	top, ok := ck["top_int"].([]int)
+	if !ok {
+		t.Fatalf("top_int = %#v, want []int", ck["top_int"])
+	}
+	if !reflect.DeepEqual(top, []int{20, 20, 40}) {
+		t.Errorf("top_int = %v, want [20 20 40]", top)
+	}
+	matrix, ok := ck["position_int"].([][]int)
+	if !ok || len(matrix) != 3 {
+		t.Fatalf("position_int = %#v, want 3 rows", ck["position_int"])
+	}
+	if !reflect.DeepEqual(matrix[1], []int{2, 10, 100, 20, 80}) {
+		t.Errorf("expanded row = %v, want [2 10 100 20 80]", matrix[1])
+	}
+}
+
+// TestProcessChunkPositions_FlatMultiTuple pins the flat multi-row shape:
+// ChunkDoc.ToMap produces a flat []any of numbers, and every five-tuple must
+// reach the index fields, not just the first.
+func TestProcessChunkPositions_FlatMultiTuple(t *testing.T) {
+	raw := json.RawMessage(`[1,10,100,20,80,2,30,120,40,90]`)
+	doc := schema.ChunkDoc{
+		Text:         "two rows",
+		Positions:    raw,
+		PDFPositions: raw,
+	}
+	ck := doc.ToMap()
+	processChunkPositions(ck, false)
+
+	pageNum, ok := ck["page_num_int"].([]int)
+	if !ok {
+		t.Fatalf("page_num_int = %#v, want []int", ck["page_num_int"])
+	}
+	if !reflect.DeepEqual(pageNum, []int{1, 2}) {
+		t.Errorf("page_num_int = %v, want [1 2]", pageNum)
+	}
+	matrix, ok := ck["position_int"].([][]int)
+	if !ok || len(matrix) != 2 {
+		t.Fatalf("position_int = %#v, want two rows", ck["position_int"])
+	}
+	if !reflect.DeepEqual(matrix[1], []int{2, 30, 120, 40, 90}) {
+		t.Errorf("second row = %v, want [2 30 120 40 90]", matrix[1])
+	}
+}
+
+// TestProcessChunkPositions_SkipsInvalidRows pins the partial-loss guard: a
+// null row must not discard the valid rows around it.
+func TestProcessChunkPositions_SkipsInvalidRows(t *testing.T) {
+	raw := json.RawMessage(`[[1,10,100,20,80],null,[2,30,120,40,90]]`)
+	doc := schema.ChunkDoc{
+		Text:         "Figure 1: caption",
+		DocType:      "image",
+		Positions:    raw,
+		PDFPositions: raw,
+	}
+	ck := doc.ToMap()
+	processChunkPositions(ck, false)
+
+	pageNum, ok := ck["page_num_int"].([]int)
+	if !ok {
+		t.Fatalf("page_num_int = %#v, want []int", ck["page_num_int"])
+	}
+	if !reflect.DeepEqual(pageNum, []int{1, 2}) {
+		t.Errorf("page_num_int = %v, want [1 2]", pageNum)
+	}
+	matrix, ok := ck["position_int"].([][]int)
+	if !ok || len(matrix) != 2 {
+		t.Fatalf("position_int = %#v, want the two valid rows", ck["position_int"])
+	}
+}
+
+// TestProcessChunkPositions_MixedPageList covers the matrix shape left by the
+// title-family merge when a row spans pages: a list page expands into one
+// scalar tuple per page instead of discarding the whole matrix.
+func TestProcessChunkPositions_MixedPageList(t *testing.T) {
+	chunk := map[string]any{
+		"positions": [][]any{
+			{[]any{1, 2}, 100, 50, 200, 150},
+			{3, 200, 60, 300, 250},
+		},
+	}
+	processChunkPositions(chunk, false)
+
+	if _, exists := chunk["positions"]; exists {
+		t.Fatal("positions key must be removed")
+	}
+	pageNum := chunk["page_num_int"].([]int)
+	if len(pageNum) != 3 || pageNum[0] != 1 || pageNum[1] != 2 || pageNum[2] != 3 {
+		t.Errorf("page_num_int = %v, want [1 2 3]", pageNum)
+	}
+	top := chunk["top_int"].([]int)
+	if len(top) != 3 || top[0] != 200 || top[1] != 200 || top[2] != 300 {
+		t.Errorf("top_int = %v, want [200 200 300]", top)
+	}
+	matrix, ok := chunk["position_int"].([][]int)
+	if !ok || len(matrix) != 3 {
+		t.Fatalf("position_int = %v, want 3 rows", chunk["position_int"])
+	}
+	if matrix[1][0] != 2 {
+		t.Errorf("expanded row page = %d, want 2", matrix[1][0])
+	}
+}
+
 func TestProcessChunkPositions_NoPositions(t *testing.T) {
 	// _pdf_positions is pruned unconditionally, even on the early-return path
 	// where "positions" is absent, since the two fields are independent.
@@ -469,81 +595,32 @@ func TestProcessChunkPositions_NoPositions(t *testing.T) {
 	}
 }
 
-// TestCleanupConsumedChunkFields_ImportantKwdMultiDelimiter pins the executor
-// fallback's important_kwd materialization. When the Tokenizer component did
-// NOT pre-produce important_kwd, the executor falls back to
-// utility.SplitKeywords, which splits on the full delimiter set
-// (ASCII + CJK comma/semicolon/ideographic-comma/newline) and DROPS empty
-// parts. This is intentionally different from the Tokenizer component path
-// (internal/ingestion/component/tokenizer.go:690), which splits on the ENGLISH
-// COMMA ONLY and PRESERVES empty elements to match the DSL
-// (rag/flow/tokenizer/tokenizer.py:153 `keywords.split(",")`).
-//
-// The two layers deliberately diverge: the component aligns to the DSL keyword
-// contract ("delimited by ENGLISH COMMA"); the executor fallback mirrors
-// Python task_executor.run_dataflow:879 and tolerates mixed delimiters from
-// older upstream producers. Neither side should be "unified" to the other —
-// changing one without the other silently breaks the documented parity
-// boundary. The component-side half of this contract is locked by
-// TestTokenizerComponent_ImportantKwd_CommaOnly in the component package.
-func TestCleanupConsumedChunkFields_ImportantKwdMultiDelimiter(t *testing.T) {
-	ck := map[string]any{"text": "hello", "keywords": "kw1,kw2;kw3，kw4"}
-
-	cleanupConsumedChunkFields(ck)
-
-	kwd, ok := ck["important_kwd"].([]string)
-	if !ok {
-		t.Fatalf("important_kwd should be []string, got %T", ck["important_kwd"])
-	}
-	// Executor fallback splits on comma/semicolon/CJK-comma and drops empties:
-	// "kw1,kw2;kw3，kw4" -> ["kw1","kw2","kw3","kw4"], NOT the component's
-	// ["kw1","kw2;kw3，kw4"].
-	want := []string{"kw1", "kw2", "kw3", "kw4"}
-	if len(kwd) != len(want) {
-		t.Fatalf("executor important_kwd = %v, want %v (multi-delimiter, empties dropped)", kwd, want)
-	}
-	for i := range want {
-		if kwd[i] != want[i] {
-			t.Errorf("executor important_kwd[%d] = %q, want %q", i, kwd[i], want[i])
-		}
-	}
-	if _, exists := ck["keywords"]; exists {
-		t.Error("keywords source field should be consumed/removed")
-	}
-}
-
-// TestCleanupConsumedChunkFields_ImportantKwdDropsEmptyParts documents that the
-// executor fallback drops empty parts (e.g. the middle empty token in
-// "a,,b"), diverging from the component path which PRESERVES it as ["a","","b"].
-// Together with the component CommaOnly test this locks the intentional
-// divergence: same input, different important_kwd arrays per layer.
-func TestCleanupConsumedChunkFields_ImportantKwdDropsEmptyParts(t *testing.T) {
-	ck := map[string]any{"text": "hello", "keywords": "a,,b"}
-
-	cleanupConsumedChunkFields(ck)
-
-	kwd, ok := ck["important_kwd"].([]string)
-	if !ok {
-		t.Fatalf("important_kwd should be []string, got %T", ck["important_kwd"])
-	}
-	// Executor drops the empty middle part: ["a","b"], NOT ["a","","b"].
-	want := []string{"a", "b"}
-	if len(kwd) != len(want) || kwd[0] != "a" || kwd[1] != "b" {
-		t.Fatalf("executor important_kwd = %v, want %v (empty parts dropped)", kwd, want)
-	}
-}
-
 // TestProcessChunksForPipeline_StripsPipelineOnlyFields pins the index boundary
 // against the parser/chunker bookkeeping keys: none of them is a chunk-store
-// column, and a strict engine rejects the whole insert over one of them
-// ("Column ck_type not found in table", InfinityException 3013). ES only
-// swallowed them because its mapping is dynamic.
+// column, and a strict engine rejects the whole insert over one of them (e.g.
+// Infinity would reject an unknown column). ES only swallowed them because its
+// mapping is dynamic.
+//
+// The media_ref case is realistic rather than a bare map: the upload pass
+// replaces the parser reference with the persisted img_id, and a chunk that
+// still carries both must reach the index with the image key intact and no
+// trace of the run-scoped cache reference (scope or digest).
 func TestProcessChunksForPipeline_StripsPipelineOnlyFields(t *testing.T) {
+	mediaRef := entity.MediaRef{
+		Format: "html",
+		Kind:   entity.MediaKindKV,
+		Scope:  "it-mediacache-index-boundary",
+		SHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		MIME:   "image/png",
+		Size:   4,
+	}
 	ck := map[string]any{
 		"text": "hello",
 		// Every bookkeeping key the chunkers/parsers can leave on a chunk.
-		"ck_type": "text", "tk_nums": 3, "layout": "text", "layout_type": "text",
+		"tk_nums": 3, "layout": "text", "layout_type": "text",
 		"layoutno": "0", "image": "data:image/png;base64,AAAA",
+		"media_ref":     mediaRef,
+		"img_id":        "kb-1-chunk-1",
 		"context_above": "above", "context_below": "below", "page_number": 2,
 		"table_id": "t1", "sheet": "s1", "sheet_index": 0,
 		"headers": []string{"h"}, "cells": []string{"c"},
@@ -564,6 +641,18 @@ func TestProcessChunksForPipeline_StripsPipelineOnlyFields(t *testing.T) {
 	}
 	if ck["doc_id"] != "doc-1" {
 		t.Errorf("doc_id = %v, want doc-1 (the strip must not touch persist fields)", ck["doc_id"])
+	}
+	if ck["img_id"] != "kb-1-chunk-1" {
+		t.Errorf("img_id = %v, want kb-1-chunk-1 (the persisted image key must survive the strip)", ck["img_id"])
+	}
+	encoded, err := json.Marshal(ck)
+	if err != nil {
+		t.Fatalf("marshal processed chunk: %v", err)
+	}
+	for _, leaked := range []string{mediaRef.Scope, mediaRef.SHA256} {
+		if strings.Contains(string(encoded), leaked) {
+			t.Errorf("processed chunk leaks media cache bookkeeping %q: %s", leaked, encoded)
+		}
 	}
 }
 
@@ -597,6 +686,87 @@ func TestProcessChunkPositions_SpreadsheetKeepsRowIndex(t *testing.T) {
 	}
 }
 
+// TestProcessChunkPositions_ParserSpreadsheetWire guards the PARSER wire shape:
+// a spreadsheet DocItem must project positions as [][]float64 (not [][]any), and
+// processChunkPositions must accept that shape. This feeds the parser wire
+// directly (the direct-json path in NormalizeChunks that no built-in template
+// exercises); the production path that flows through the chunker is covered by
+// TestProcessChunkPositions_ChunkerRoundTrip below.
+func TestProcessChunkPositions_ParserSpreadsheetWire(t *testing.T) {
+	td := &entity.TableData{}
+	item := parser.NewTableDataJSONItem(td, "S", parser.SpreadsheetPositions([][]float64{{1, 1, 1, 1, 3}})).ToMap()
+	raw, ok := item["positions"].([][]float64)
+	if !ok {
+		t.Fatalf("parser spreadsheet wire = %T, want [][]float64", item["positions"])
+	}
+	chunk := map[string]any{
+		"positions": raw,
+		"top_int":   []int{41},
+	}
+	processChunkPositions(chunk, true)
+
+	matrix, ok := chunk["position_int"].([][]int)
+	if !ok || len(matrix) != 1 || matrix[0][0] != 1 || matrix[0][4] != 3 {
+		t.Fatalf("position_int = %v, want the sheet tuple [1 1 1 1 3]", chunk["position_int"])
+	}
+	if _, exists := chunk["positions"]; exists {
+		t.Error("raw positions must be removed")
+	}
+}
+
+// TestProcessChunkPositions_ChunkerRoundTrip exercises the PRODUCTION path the
+// ingestion pipeline actually uses: parser DocItems cross the chunker boundary
+// as ChunkDoc (positions stored as json.RawMessage), and ChunkDoc.ToMap
+// re-renders them through decodeStructuredValue, which unmarshals into
+// [][]float64 for any all-numeric array. So by the time processChunkPositions
+// runs, spreadsheet positions are [][]float64 and reach position_int — and the
+// parser's [][]any (PDF) is likewise normalized to [][]float64 here. This is why
+// the parser's per-kind container type is irrelevant to indexing: the chunker
+// erases it. Regression guard for the positions restructuring's real seam.
+func TestProcessChunkPositions_ChunkerRoundTrip(t *testing.T) {
+	// Spreadsheet: RowColumnBox -> [][]float64 on the parser wire.
+	ssItem := parser.NewTableDataJSONItem(&entity.TableData{}, "S",
+		parser.SpreadsheetPositions([][]float64{{1, 1, 1, 1, 3}}))
+	docs, found, err := schema.ChunkDocsFromDocItem([]parser.DocItem{ssItem})
+	if err != nil || !found || len(docs) != 1 {
+		t.Fatalf("ChunkDocsFromDocItem(spreadsheet): found=%v err=%v", found, err)
+	}
+	m := docs[0].ToMap()
+	raw, ok := m["positions"].([][]float64)
+	if !ok {
+		t.Fatalf("chunker-rendered positions = %T, want [][]float64 (decodeStructuredValue)", m["positions"])
+	}
+	chunk := map[string]any{"positions": raw, "top_int": []int{41}, "sheet_index": 1}
+	processChunkPositions(chunk, true)
+	matrix, ok := chunk["position_int"].([][]int)
+	if !ok || len(matrix) != 1 || matrix[0][0] != 1 || matrix[0][4] != 3 {
+		t.Fatalf("position_int = %v, want [[1 1 1 1 3]]", chunk["position_int"])
+	}
+	if _, exists := chunk["positions"]; exists {
+		t.Error("raw positions must be removed")
+	}
+
+	// PDF: AbsoluteBox -> [][]any on the parser wire, but decodeStructuredValue
+	// normalizes it to [][]float64 at the chunker boundary too, so the parser
+	// container type never reaches the indexer.
+	pdfItem := parser.ImageItem{
+		Text:  "fig",
+		Image: "",
+
+		Positions: parser.Positions{
+			parser.AbsoluteBox{PageNumber: 1, Left: 100, Right: 50, Top: 200, Bottom: 150},
+		},
+	}
+	pdfDocs, _, err := schema.ChunkDocsFromDocItem([]parser.DocItem{pdfItem})
+	if err != nil || len(pdfDocs) != 1 {
+		t.Fatalf("ChunkDocsFromDocItem(pdf): err=%v", err)
+	}
+	pm := pdfDocs[0].ToMap()
+	if _, ok := pm["positions"].([][]float64); !ok {
+		t.Fatalf("PDF positions after chunker = %T, want [][]float64 (normalized by decodeStructuredValue)", pm["positions"])
+	}
+}
+
 // TestProcessChunksForPipeline_SpreadsheetPositionsKeepRowIndex pins the whole
 // chunk loop: the spreadsheet identity has to be read before
 // stripPipelineOnlyFields removes sheet_index, or the positions of a
@@ -624,5 +794,31 @@ func TestProcessChunksForPipeline_SpreadsheetPositionsKeepRowIndex(t *testing.T)
 	}
 	if top, ok := ck["top_int"].([]int); !ok || len(top) != 1 || top[0] != 41 {
 		t.Errorf("top_int = %v, want the chunk's own row index [41]", ck["top_int"])
+	}
+}
+
+func TestProcessChunksForPipeline_StripsPipelineOnlyBookkeepingFields(t *testing.T) {
+	chunks := []map[string]any{{
+		"text":                   "完整简历原文",
+		"embedding_text":         "职位方向: 后端\n\n完整简历原文",
+		"_managed_metadata_keys": []string{"highest_degree", "work_experience_years"},
+		"metadata":               map[string]any{"highest_degree": "硕士", "work_experience_years": 6.0},
+	}}
+	meta, err := ProcessChunksForPipeline(chunks, "doc-resume-1", "resume.pdf", time.Now())
+	if err != nil {
+		t.Fatalf("ProcessChunksForPipeline: %v", err)
+	}
+	ck := chunks[0]
+	if _, exists := ck["embedding_text"]; exists {
+		t.Fatalf("embedding_text must be stripped before indexing: %v", ck["embedding_text"])
+	}
+	if _, exists := ck["_managed_metadata_keys"]; exists {
+		t.Fatalf("_managed_metadata_keys must be stripped before indexing: %v", ck["_managed_metadata_keys"])
+	}
+	if ck["content_with_weight"] != "完整简历原文" {
+		t.Fatalf("content_with_weight = %v, want 完整简历原文", ck["content_with_weight"])
+	}
+	if meta["highest_degree"] != "硕士" || meta["work_experience_years"] != 6.0 {
+		t.Fatalf("merged metadata = %#v, want highest_degree=硕士 and work_experience_years=6.0", meta)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"strings"
 
 	"gorm.io/gorm"
@@ -127,6 +128,7 @@ type DocumentListOptions struct {
 	Name               string
 	DocIDs             []string
 	DocIDFilterApplied bool
+	AccessScope        *permission.QueryScope
 	CreateTimeFrom     int64
 	CreateTimeTo       int64
 	OrderBy            string
@@ -161,7 +163,42 @@ const latestIngestionTaskJoin = `LEFT JOIN ingestion_task ON ingestion_task.docu
 		  )
 	)`
 
+// buildDocumentListIngestionStatusExpression is the status a document row shows.
+//
+// It is the latest run's status, with one exception: content a restore put back.
+// A restore does not run the pipeline, so the task row still describes whatever
+// ran last - a parse that failed after the version being restored, or one whose
+// output the restore replaced. For those documents the marker the restore writes
+// decides the terminal status, because it is the only signal a parse never sets:
+// chunks came back means COMPLETED, none came back means UNSTART.
+//
+// A live run still wins over the marker, and every document no restore touched
+// falls through to the run's own status, so the parse paths are untouched: the
+// marker is null there and the expression reduces to what it always was.
+//
+// An empty parse has no chunk count, so its history marker also reads as COMPLETED.
 func buildDocumentListIngestionStatusExpression(db *gorm.DB) string {
+	return `CASE
+		WHEN ingestion_task.status IN ('` + common.CREATED + `', '` + common.SCHEDULED + `', '` + common.RUNNING + `', '` + common.STOPPING + `') THEN ingestion_task.status
+		WHEN document.restored_version IS NOT NULL AND (document.chunk_num > 0 OR ` + restoredParseMarkerExpression(db) + `) THEN '` + common.COMPLETED + `'
+		WHEN document.restored_version IS NOT NULL THEN 'UNSTART'
+		ELSE ` + runStatusExpression(db) + `
+	END`
+}
+
+// restoredParseMarkerExpression falls back to false where chunk_version is not
+// in the schema, so no document query fails on a table it does not use.
+func restoredParseMarkerExpression(db *gorm.DB) string {
+	if !db.Migrator().HasTable("chunk_version") {
+		return "1 = 0"
+	}
+	return restoredParseMarkerExists
+}
+
+// runStatusExpression is the status a row showed before restores were
+// distinguishable: the latest ingestion task's status, or the legacy run column
+// for a database written before the task table existed.
+func runStatusExpression(db *gorm.DB) string {
 	const taskStatus = "COALESCE(NULLIF(ingestion_task.status, ''), 'UNSTART')"
 	if !db.Migrator().HasColumn(&entity.Document{}, "run") {
 		return taskStatus
@@ -235,47 +272,64 @@ func (dao *DocumentDAO) ListByKBIDWithOptions(ctx context.Context, db *gorm.DB, 
 }
 
 // GetFilterByKBID returns aggregate filter counts for documents in a dataset.
+//
+// The counters only need group totals, so the database groups them rather than
+// handing every row back to be tallied here: the result has one row per
+// (suffix, status) pair, however many documents the dataset holds.
 func (dao *DocumentDAO) GetFilterByKBID(ctx context.Context, db *gorm.DB, opts DocumentListOptions) (map[string]interface{}, int64, error) {
 	if circuit := opts.documentCircuit(); circuit.IsCircuitOpen() {
 		return circuit.CircuitOpenFilters(), 0, nil
 	}
 
-	var rows []struct {
-		ID              string  `gorm:"column:id"`
+	var groups []struct {
 		IngestionStatus *string `gorm:"column:ingestion_status"`
 		Suffix          string  `gorm:"column:suffix"`
+		DocCount        int64   `gorm:"column:doc_count"`
 	}
 	ingestionStatus := buildDocumentListIngestionStatusExpression(db)
 
-	query := db.WithContext(ctx).Table("document").
-		Select("document.id, " + ingestionStatus + " as ingestion_status, document.suffix").
+	// The status expression reads ingestion_task.status, so the counters must be
+	// aggregated in SQL - but the grouping cannot reference that expression
+	// directly: under ONLY_FULL_GROUP_BY MySQL rejects both a GROUP BY on the
+	// alias (the unqualified name resolves against the FROM tables, not the
+	// SELECT list) and a GROUP BY on the repeated CASE text. Compute the status
+	// per row in a derived table instead, then aggregate over its columns,
+	// which MySQL groups on safely.
+	rows := db.WithContext(ctx).Table("document").
+		Select("document.suffix AS suffix, " + ingestionStatus + " AS ingestion_status").
 		Joins("JOIN file2document ON file2document.document_id = document.id").
 		Joins("JOIN file ON file.id = file2document.file_id").
 		Joins(latestIngestionTaskJoin)
-	query = applyDocumentListFilters(query, opts, true, ingestionStatus)
+	rows = applyDocumentListFilters(rows, opts, true, ingestionStatus)
 
-	if err := query.Scan(&rows).Error; err != nil {
+	query := db.WithContext(ctx).Table("(?) AS doc_rows", rows).
+		Select("doc_rows.suffix AS suffix, doc_rows.ingestion_status AS ingestion_status, COUNT(*) AS doc_count").
+		Group("doc_rows.suffix, doc_rows.ingestion_status")
+
+	if err := query.Scan(&groups).Error; err != nil {
 		return nil, 0, err
 	}
 
 	suffixCounter := map[string]int64{}
 	statusCounter := map[string]int64{}
-	for _, row := range rows {
-		if row.Suffix != "" {
-			suffixCounter[row.Suffix]++
+	var total int64
+	for _, group := range groups {
+		total += group.DocCount
+		if group.Suffix != "" {
+			suffixCounter[group.Suffix] += group.DocCount
 		}
 		status := "UNSTART"
-		if row.IngestionStatus != nil && *row.IngestionStatus != "" {
-			status = *row.IngestionStatus
+		if group.IngestionStatus != nil && *group.IngestionStatus != "" {
+			status = *group.IngestionStatus
 		}
-		statusCounter[status]++
+		statusCounter[status] += group.DocCount
 	}
 
 	return map[string]interface{}{
 		"suffix":           suffixCounter,
 		"ingestion_status": statusCounter,
 		"metadata":         map[string]interface{}{},
-	}, int64(len(rows)), nil
+	}, total, nil
 }
 
 // ListIDsByKBIDWithOptions lists matching document IDs without pagination.
@@ -301,6 +355,26 @@ func (dao *DocumentDAO) ListIDsByKBIDWithOptions(ctx context.Context, db *gorm.D
 	return ids, nil
 }
 
+// ListValidDocumentIDsByKBID pages the enabled documents of one dataset in
+// ascending id order.
+//
+// It deliberately does not join file2document: a resync must cover documents
+// that carry no file attachment, which the list-with-options query would drop.
+func (dao *DocumentDAO) ListValidDocumentIDsByKBID(ctx context.Context, db *gorm.DB, kbID string, offset, limit int) ([]string, error) {
+	var ids []string
+	query := db.WithContext(ctx).Table("document").
+		Select("document.id").
+		Where("document.kb_id = ? AND document.status = ?", kbID, string(entity.StatusValid)).
+		Order("document.id ASC")
+	if limit > 0 {
+		query = query.Offset(offset).Limit(limit)
+	}
+	if err := query.Scan(&ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 func applyDocumentListFilters(query *gorm.DB, opts DocumentListOptions, qualified bool, ingestionStatus string) *gorm.DB {
 	column := func(name string) string {
 		if qualified {
@@ -310,6 +384,9 @@ func applyDocumentListFilters(query *gorm.DB, opts DocumentListOptions, qualifie
 	}
 
 	query = query.Where(column("kb_id")+" = ?", opts.KbID)
+	if opts.AccessScope != nil {
+		query = opts.AccessScope.Apply(query)
+	}
 	if strings.TrimSpace(opts.Keywords) != "" {
 		query = query.Where("LOWER("+column("name")+") LIKE ?", "%"+strings.ToLower(strings.TrimSpace(opts.Keywords))+"%")
 	}
@@ -397,12 +474,13 @@ func (dao *DocumentDAO) GetChunkingConfig(ctx context.Context, db *gorm.DB, docI
 			knowledgebase.language,
 			knowledgebase.embd_id,
 			tenant.id AS tenant_id,
-			tenant.img2txt_id,
-			tenant.asr_id,
-			tenant.llm_id
+			user_tenant.img2txt_id,
+			user_tenant.asr_id,
+			user_tenant.llm_id
 		`).
 		Joins("JOIN knowledgebase ON document.kb_id = knowledgebase.id").
 		Joins("JOIN tenant ON knowledgebase.tenant_id = tenant.id").
+		Joins("LEFT JOIN user_tenant ON user_tenant.id = (SELECT id FROM user_tenant WHERE tenant_id = tenant.id AND status = '1' AND (role = 'owner' OR user_id = tenant.id) ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END LIMIT 1)").
 		Where("document.id = ?", docID).
 		Take(&row).Error
 	if err != nil {
@@ -432,12 +510,6 @@ func (dao *DocumentDAO) GetChunkingConfig(ctx context.Context, db *gorm.DB, docI
 		config["language"] = nil
 	}
 	return config, nil
-}
-
-// DeleteByTenantID deletes all documents by tenant ID (hard delete)
-func (dao *DocumentDAO) DeleteByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
-	result := db.WithContext(ctx).Unscoped().Where("tenant_id = ?", tenantID).Delete(&entity.Document{})
-	return result.RowsAffected, result.Error
 }
 
 // GetAllDocIDsByKBIDs gets all document IDs by knowledge base IDs
@@ -517,10 +589,23 @@ func (dao *DocumentDAO) GetByDocumentIDAndDatasetID(ctx context.Context, db *gor
 	return &document, err
 }
 
-// CountByTenantID counts documents by tenant ID
+// CountByTenantID counts documents belonging to datasets owned by a tenant.
 func (dao *DocumentDAO) CountByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
 	var count int64
-	err := db.WithContext(ctx).Model(&entity.Document{}).Where("created_by = ?", tenantID).Count(&count).Error
+	err := db.WithContext(ctx).Model(&entity.Document{}).
+		Joins("JOIN knowledgebase ON knowledgebase.id = document.kb_id").
+		Where("knowledgebase.tenant_id = ?", tenantID).
+		Count(&count).Error
+	return count, err
+}
+
+// CountByUserID counts documents attributed to a user. created_by may contain
+// either a user ID or a tenant ID, so it is not a reliable user scope.
+func (dao *DocumentDAO) CountByUserID(ctx context.Context, db *gorm.DB, userID string) (int64, error) {
+	var count int64
+	err := db.WithContext(ctx).Model(&entity.Document{}).
+		Where("user_id = ?", userID).
+		Count(&count).Error
 	return count, err
 }
 

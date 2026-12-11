@@ -27,10 +27,14 @@ package chunker
 
 import (
 	"context"
+	"errors"
+	"strconv"
+	"strings"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
-	"ragflow/internal/ingestion/component/globals"
+	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component/schema"
 
 	"gorm.io/gorm"
 )
@@ -58,48 +62,55 @@ func MustRegisterChunker(name string) {
 
 // imageUploadDecorator wraps a chunker component. Before upload it writes
 // ck["id"] (the single source of chunk identity) for every chunk; then it runs
-// uploadChunkImages which reads ck["id"] and uploads any raw image bytes.
+// uploadChunkMedia which reads ck["id"] and uploads raw or deferred images.
 type imageUploadDecorator struct {
 	inner runtime.Component
 }
 
+// Invoke runs the wrapped chunker, stamps deterministic chunk ids, and uploads
+// any remaining inline or deferred media before the chunks leave the component.
 func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	out, err := d.inner.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
-	if !ok || len(chunks) == 0 {
+	// Chunkers report input-shape failures through _ERROR instead of a Go
+	// error (the legacy flow contract). This decorator is the pipeline-facing
+	// component, so promote that envelope to a real error: otherwise the run
+	// continues with an empty chunk list and a malformed input looks like an
+	// empty document.
+	if msg, _ := out["_ERROR"].(string); strings.TrimSpace(msg) != "" {
+		return nil, errors.New(msg)
+	}
+	// Accept the legacy []map[string]any carrier verbatim (no round-trip, so
+	// the id-stamp/upload logic below sees the exact maps the chunker emitted).
+	// The typed []ChunkDoc carrier is normalized via GetChunks, which also
+	// bridges []any-of-map, so this choke point no longer silently skips the
+	// whole id-stamp/upload pass on a carrier-type mismatch.
+	var chunks []map[string]any
+	switch v := out["chunks"].(type) {
+	case []map[string]any:
+		chunks = v
+	default:
+		if typed, ok := schema.GetChunks(out); ok {
+			chunks = schema.ChunkDocsToMaps(typed)
+			// Write the normalized carrier back so the in-place id-stamp and
+			// image-drop mutations below propagate to the emitted envelope
+			// (the legacy []map[string]any path shares the reference already).
+			out["chunks"] = chunks
+		}
+	}
+	if len(chunks) == 0 {
 		return out, nil
 	}
 
-	// Canvas-debug (dry-run) chunk cap: when set (>=1), keep only the leading
-	// N chunks for preview. This is the single choke point every chunker
-	// variant flows through, so the cap applies regardless of variant, and it
-	// also limits downstream compiler/tokenizer work in the debug run — the
-	// intended cost saving. Truncation happens FIRST, before any per-chunk
-	// work below: dropped chunks get no id computation and no image upload /
-	// byte dropping, so a chunk can never be persisted to storage and then
-	// discarded by this cap. No chunker node (or cap == 0) → untouched.
-	if chunkCap := globals.DebugChunkCap(ctx); chunkCap > 0 && len(chunks) > chunkCap {
-		chunks = chunks[:chunkCap]
-		out["chunks"] = chunks
-	}
+	chunks = previewChunks(ctx, chunks)
+	out["chunks"] = chunks
 
 	kbID, docID := resolveImageUploadContext(ctx, inputs)
 
-	// Compute and write the deterministic chunk id (component.ChunkID) for
-	// every chunk. This happens here — before any upload — so uploadChunkImage
-	// can read ck["id"] without deriving it itself. The id formula itself
-	// lives in canonicalChunkID (common.go); this loop only re-derives it as
-	// a fallback for chunks whose id was not already stamped upstream.
-	//
-	// A chunk id may already be stamped (e.g. by the streamed crop-upload
-	// path, which keys MinIO by the canonical id). Reuse it so the id is
-	// computed exactly once; both routes normalize the text through
-	// canonicalChunkText, so the crop-time key and this id are identical
-	// and cannot diverge. For chunks that bypassed crop, fall back to
-	// deriving it here from the already-finalized text.
+	// Keep IDs assigned by streamed crop uploads or title-family processing.
+	// Assign the rest before upload so the index and object storage use the same ID.
 	for _, ck := range chunks {
 		if id, ok := ck["id"]; ok && id != "" {
 			continue
@@ -108,31 +119,54 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		if err != nil {
 			return nil, err
 		}
+		if occurrence := docxTableImageIdentity(ck); occurrence != "" {
+			text = occurrence
+		} else if text == "" {
+			docType, _ := ck["doc_type_kwd"].(string)
+			matrix := chunkPositionMatrix(ck)
+			if isMediaDocType(docType) && len(matrix) > 0 {
+				text = mediaTextIdentity("", true, matrix)
+			} else {
+				image, _ := ck["image"].(string)
+				imgID, _ := ck["img_id"].(string)
+				text = mediaChunkIdentity(image, imgID, entity.MediaRefFromAny(ck["media_ref"]))
+			}
+		} else {
+			docType, _ := ck["doc_type_kwd"].(string)
+			text = mediaTextIdentity(text, isMediaDocType(docType), chunkPositionMatrix(ck))
+		}
 		ck["id"] = common.ChunkID(docID, text)
 	}
 
-	// kb_id is empty only in canvas debug (dry-run) mode; production ingestion
-	// always supplies a KB, so kb_id == "" never occurs in normal operation.
-	// Image bytes are uploaded to MinIO only when a KB is present (i.e. a
-	// persist run); in debug we drop the raw bytes so they are not held in
-	// memory until a persist stage that will never run.
-	if kbID != "" {
-		if err := uploadChunkImages(ctx, chunks, ChunkImageUploader, kbID); err != nil {
+	if !skipPreviewMedia(kbID, chunks) && kbID != "" {
+		if _, err := uploadChunkMedia(ctx, chunks, ChunkImageUploader, kbID, docID); err != nil {
 			return nil, err
 		}
-	} else {
-		for _, ck := range chunks {
-			delete(ck, "image")
-		}
 	}
+
 	return out, nil
+}
+
+// A Word table can repeat both the image and its caption. The parser's
+// table ID and media order identify the occurrence, and the digest identifies
+// its original bytes independently of the VLM description and run cache.
+func docxTableImageIdentity(ck map[string]any) string {
+	table, _ := ck["parent_table_id"].(string)
+	if ck["doc_type_kwd"] != "image" || table == "" {
+		return ""
+	}
+	ref := entity.MediaRefFromAny(ck["media_ref"])
+	order, ok := schema.NumericFromAny(ck["media_order"])
+	if ref == nil || ref.Format != "docx" || !ok || order < 1 {
+		return ""
+	}
+	return mediaChunkIDPrefix + table + ":" + strconv.FormatFloat(order, 'f', -1, 64) + ":" + ref.SHA256
 }
 
 // ChunkerInputs is the static, registered input descriptor shared
 // by all chunker variants.
 var ChunkerInputs = map[string]string{
 	"text":          "Plain-text input. The chunker slices this into downstream chunks.",
-	"content":       "Alias for \"text\".",
 	"chunks":        "Optional upstream chunk list (structured JSON form).",
 	"name":          "Source document name. Not required on the payload: when absent it is read from the workflow-wide globals bag (CanvasState.Globals) via globals.GlobalOrInput.",
 	"file_type":     "Canonical parser routing extension used by GeneralChunker.",
@@ -149,7 +183,6 @@ var ChunkerInputs = map[string]string{
 // is read directly from ctx (see runtime.CanvasState.Globals and
 // globals.GlobalOrInput). Do not add those keys here.
 var ChunkerOutputs = map[string]string{
-	"output_format": "Always \"chunks\" on success.",
-	"chunks":        "list[object]: per-chunk map (text + optional meta keys).",
-	"_ERROR":        "Set only on validation failure.",
+	"chunks": "list[object]: per-chunk map (text + optional meta keys).",
+	"_ERROR": "Set only on validation failure.",
 }

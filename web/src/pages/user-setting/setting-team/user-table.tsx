@@ -30,26 +30,25 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { useListTenantUser } from '@/hooks/use-user-setting-request';
+import {
+  useFetchTenantInfo,
+  useListTenantUser,
+} from '@/hooks/use-user-setting-request';
 import { formatDate } from '@/utils/date';
 import { upperFirst } from 'lodash';
 import { ArrowDown, ArrowUp, ArrowUpDown, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { TenantRole } from '../constants';
+import { TenantMembershipStatus, TenantRole } from '../constants';
 import { useHandleDeleteUser } from './hooks';
 
-const ColorMap: Record<string, string> = {
-  [TenantRole.Normal]:
-    'bg-gray-100 text-gray-700 hover:bg-gray-200 hover:text-gray-700 dark:bg-gray-700 dark:text-gray-300',
-  [TenantRole.Invite]:
-    'bg-accent-primary-5 text-accent-primary hover:bg-accent-primary/10 rounded-sm',
-  [TenantRole.Owner]:
-    'bg-red-100 text-red-800 hover:bg-red-200 hover:text-red-800',
-};
+const InviteBadgeClassName =
+  'bg-bg-accent text-accent-primary rounded-sm text-sm font-normal';
 
 const UserTable = ({ searchUser }: { searchUser: string }) => {
-  const { data, loading } = useListTenantUser();
+  const { data: tenantInfo } = useFetchTenantInfo();
+  const { data, loading } = useListTenantUser(tenantInfo.tenant_id);
+  //   const { handleDeleteTenantUser } = useHandleDeleteUser();
   const { deleteTenantUser } = useHandleDeleteUser();
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc' | null>(null);
   const { t } = useTranslation();
@@ -98,9 +97,9 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
     }
   };
   return (
-    <div className="rounded-lg bg-bg-input scrollbar-auto overflow-hidden border border-border-default">
+    <div className="rounded-lg scrollbar-auto overflow-hidden border border-border-default">
       <Table rootClassName="rounded-lg">
-        <TableHeader className="bg-bg-title">
+        <TableHeader>
           <TableRow className="hover:bg-bg-title">
             <TableHead className="h-12 px-4">{t('common.name')}</TableHead>
             <TableHead className="h-12 px-4">
@@ -120,7 +119,7 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
             <TableHead className="h-12 px-4">{t('common.action')}</TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody className="bg-bg-base">
+        <TableBody>
           {loading ? (
             <TableRow>
               <TableCell colSpan={5} className="h-24 text-center">
@@ -153,15 +152,18 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
                   <SearchHighlight text={record.email} query={searchUser} />
                 </TableCell>
                 <TableCell className="p-4">
-                  {record.role === TenantRole.Normal && (
-                    <Badge className={ColorMap[record.role]}>
-                      {upperFirst('Member')}
+                  {record.status === TenantMembershipStatus.Invited ? (
+                    <Badge className={InviteBadgeClassName}>
+                      {upperFirst(TenantRole.Invite)}
                     </Badge>
-                  )}
-                  {record.role !== TenantRole.Normal && (
-                    <Badge className={ColorMap[record.role]}>
-                      {upperFirst(record.role)}
-                    </Badge>
+                  ) : (
+                    <span className="text-text-primary">
+                      {upperFirst(
+                        record.role === TenantRole.Normal
+                          ? 'Member'
+                          : record.role,
+                      )}
+                    </span>
                   )}
                 </TableCell>
                 <TableCell className="p-4">

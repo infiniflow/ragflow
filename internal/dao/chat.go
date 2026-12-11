@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
 
 // ChatDAO chat data access object
@@ -38,22 +39,45 @@ func NewChatDAO() *ChatDAO {
 // ListByResourceIDs lists chats that have already been authorized by the
 // permission layer, with the same filters and pagination as the chat list API.
 func (dao *ChatDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, resourceIDs, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords, id, name string) ([]*entity.ChatListItem, int64, error) {
-	if len(resourceIDs) == 0 || (ownerIDs != nil && len(ownerIDs) == 0) {
+	if len(resourceIDs) == 0 {
 		return []*entity.ChatListItem{}, 0, nil
 	}
+	return dao.listByScope(ctx, db, func(query *gorm.DB) *gorm.DB {
+		return query.Where("dialog.id IN ?", resourceIDs)
+	}, ownerIDs, page, pageSize, terms, keywords, id, name)
+}
+
+// ListByQueryScope applies the permission scope before counting and paginating.
+func (dao *ChatDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope permission.QueryScope, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords, id, name string) ([]*entity.ChatListItem, int64, error) {
+	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords, id, name)
+}
+
+func (dao *ChatDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.ChatOwnerFilter, error) {
+	owners := make([]*entity.ChatOwnerFilter, 0)
+	err := query.WithContext(ctx).Model(&entity.Chat{}).
+		Select("dialog.user_id as id, owner.nickname as label, COUNT(*) as count").
+		Joins("LEFT JOIN user AS owner ON dialog.user_id = owner.id").
+		Group("dialog.user_id, owner.nickname").
+		Scan(&owners).Error
+	return owners, err
+}
+
+func (dao *ChatDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords, id, name string) ([]*entity.ChatListItem, int64, error) {
 
 	var chats []*entity.ChatListItem
 	var total int64
 	query := db.WithContext(ctx).Model(&entity.Chat{}).
 		Select(`
 			dialog.*,
-			user.nickname,
-			user.avatar as tenant_avatar
+			owner.nickname,
+			tenant.avatar as tenant_avatar
 		`).
-		Joins("LEFT JOIN user ON dialog.tenant_id = user.id").
-		Where("dialog.id IN ? AND dialog.status = ?", resourceIDs, "1")
-	if ownerIDs != nil {
-		query = query.Where("dialog.tenant_id IN ?", ownerIDs)
+		Joins("LEFT JOIN user AS owner ON dialog.user_id = owner.id").
+		Joins("LEFT JOIN user AS tenant ON dialog.tenant_id = tenant.id").
+		Where("dialog.status = ?", "1")
+	query = applyScope(query)
+	if len(ownerIDs) > 0 {
+		query = query.Where("dialog.user_id IN ?", ownerIDs)
 	}
 	if keywords != "" {
 		query = query.Where("LOWER(dialog.name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
@@ -174,12 +198,6 @@ func (dao *ChatDAO) UpdateManyByID(ctx context.Context, db *gorm.DB, updates []m
 	}
 
 	return tx.Commit().Error
-}
-
-// DeleteByTenantID deletes all chats by tenant ID (hard delete)
-func (dao *ChatDAO) DeleteByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
-	result := db.WithContext(ctx).Unscoped().Where("tenant_id = ?", tenantID).Delete(&entity.Chat{})
-	return result.RowsAffected, result.Error
 }
 
 // GetAllDialogIDsByTenantID gets all dialog IDs by tenant ID

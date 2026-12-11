@@ -17,6 +17,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,8 @@ import (
 
 	modelModule "ragflow/internal/entity/models"
 )
+
+var extraNewlinesRe = regexp.MustCompile(`\n{3,}`)
 
 // MetaFilterCondition represents a single filter condition
 type MetaFilterCondition struct {
@@ -91,37 +94,61 @@ type ManualValueResolver func(map[string]interface{}) map[string]interface{}
 // NoMatchDocIDSentinel forces retrieval to return no documents when filters match nothing.
 const NoMatchDocIDSentinel = "-999"
 
+// metaFilterIfBlock matches one {% if name %}...{% endif %} block of
+// meta_filter.md, together with the newline after each tag so a dropped or
+// unwrapped block leaves no stray blank line (Jinja's trim_blocks).
+func metaFilterIfBlock(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(?s)\{%\s*if\s+` + name + `\s*%\}\n?(.*?)\{%\s*endif\s*%\}\n?`)
+}
+
+var (
+	metaFilterConstraintsBlock  = metaFilterIfBlock("constraints")
+	metaFilterDescriptionsBlock = metaFilterIfBlock("metadata_descriptions")
+)
+
 // renderMetaFilterTemplate renders the Jinja2-like template from meta_filter.md
-func renderMetaFilterTemplate(currentDate, metadataKeys, question, constraints string) (string, error) {
+func renderMetaFilterTemplate(currentDate, metadataKeys, question, constraints, descriptions string) (string, error) {
 	templateContent, err := (prompts.EmbeddedPromptLoader{}).Load("meta_filter")
 	if err != nil {
 		return "", err
 	}
 
-	// Replace variables
-	result := strings.ReplaceAll(templateContent, "{{ current_date }}", currentDate)
-	result = strings.ReplaceAll(result, "{{ metadata_keys }}", metadataKeys)
-	result = strings.ReplaceAll(result, "{{ user_question }}", question)
-
-	// Handle {% if constraints %}...{% endif %}
-	constraintRegex := regexp.MustCompile(`(?s)\{%\s*if\s+constraints\s*%\}(.+?)\{%\s*endif\s*%\}`)
-	if constraints != "" {
-		// Replace with the content inside the if block
-		result = constraintRegex.ReplaceAllString(result, "$1")
-	} else {
-		// Remove the entire if block
-		result = constraintRegex.ReplaceAllString(result, "")
+	// Resolve the conditional blocks before substituting any value, so text
+	// coming from the question or a dataset owner's description is never
+	// parsed as template syntax.
+	result := templateContent
+	for _, block := range []struct {
+		re   *regexp.Regexp
+		keep bool
+	}{
+		{metaFilterConstraintsBlock, constraints != ""},
+		{metaFilterDescriptionsBlock, descriptions != ""},
+	} {
+		if block.keep {
+			result = block.re.ReplaceAllString(result, "$1")
+		} else {
+			result = block.re.ReplaceAllString(result, "")
+		}
 	}
 
+	// A single pass: a substituted value is not scanned for further placeholders.
+	result = strings.NewReplacer(
+		"{{ current_date }}", currentDate,
+		"{{ metadata_keys }}", metadataKeys,
+		"{{ user_question }}", question,
+		"{{ constraints }}", constraints,
+		"{{ metadata_descriptions }}", descriptions,
+	).Replace(result)
+
 	// Clean up any extra newlines from removed blocks
-	result = regexp.MustCompile(`\n{3,}`).ReplaceAllString(result, "\n\n")
+	result = extraNewlinesRe.ReplaceAllString(result, "\n\n")
 
 	return strings.TrimSpace(result), nil
 }
 
 // genMetaFilterPrompt builds the prompt for LLM-based metadata filter generation
-func genMetaFilterPrompt(metaDataJSON, question, constraintsJSON, currentDate string) string {
-	prompt, err := renderMetaFilterTemplate(currentDate, metaDataJSON, question, constraintsJSON)
+func genMetaFilterPrompt(metaDataJSON, question, constraintsJSON, descriptionsJSON, currentDate string) string {
+	prompt, err := renderMetaFilterTemplate(currentDate, metaDataJSON, question, constraintsJSON, descriptionsJSON)
 	if err != nil {
 		common.Warn("Failed to render meta filter template, using fallback", zap.Error(err))
 		// Fallback to empty prompt
@@ -130,8 +157,51 @@ func genMetaFilterPrompt(metaDataJSON, question, constraintsJSON, currentDate st
 	return prompt
 }
 
+// metaFilterDescriptionLimit caps the characters of a single metadata key
+// description that reach the meta_filter prompt.
+const metaFilterDescriptionLimit = 1024
+
+// offeredMetaKeyDescriptions renders the key descriptions for the prompt, as a
+// JSON object, or "" when none apply.
+//
+// Only the keys actually offered are kept: a semi_auto call narrows the key
+// set deliberately, and a description for a key the model cannot filter on is
+// noise it may act upon. HTML escaping is off so a description reaches the
+// model as written, not with "&" turned into "\u0026".
+func offeredMetaKeyDescriptions(offeredKeys map[string][]string, descriptions map[string]string) string {
+	offered := make(map[string]string, len(descriptions))
+	for key, description := range descriptions {
+		if _, ok := offeredKeys[key]; !ok || strings.TrimSpace(description) == "" {
+			continue
+		}
+		// A description is a legend for a value space, but the dataset config
+		// accepts 65535 characters per key. Cap it: this prompt carries no
+		// token budgeting, and a description long enough to crowd out the
+		// value space, the question or the answer costs the filter entirely.
+		if runes := []rune(description); len(runes) > metaFilterDescriptionLimit {
+			description = string(runes[:metaFilterDescriptionLimit]) + "…"
+		}
+		offered[key] = description
+	}
+	if len(offered) == 0 {
+		return ""
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(offered); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(buf.String())
+}
+
 // GenMetaFilter generates filter conditions using LLM based on metadata and question.
-func GenMetaFilter(ctx context.Context, chatModel *modelModule.ChatModel, metaData common.MetaData, question string, constraints map[string]string) (*MetaFilterResult, error) {
+//
+// descriptions optionally maps a metadata key to what it means, for value
+// spaces whose values are codes the model cannot interpret on sight ("SP",
+// "DRP"). They come from the datasets' own metadata config; see
+// loadMetaKeyDescriptions.
+func GenMetaFilter(ctx context.Context, chatModel *modelModule.ChatModel, metaData common.MetaData, question string, constraints map[string]string, descriptions map[string]string) (*MetaFilterResult, error) {
 	if chatModel == nil {
 		return nil, fmt.Errorf("chat model is nil")
 	}
@@ -159,7 +229,8 @@ func GenMetaFilter(ctx context.Context, chatModel *modelModule.ChatModel, metaDa
 
 	// Build the prompt
 	currentDate := time.Now().Format("2006-01-02")
-	systemPrompt := genMetaFilterPrompt(string(metaDataJSON), question, constraintsJSON, currentDate)
+	descriptionsJSON := offeredMetaKeyDescriptions(metaDataStructure, descriptions)
+	systemPrompt := genMetaFilterPrompt(string(metaDataJSON), question, constraintsJSON, descriptionsJSON, currentDate)
 
 	// Build user message
 	userMessage := "Generate filters:"
@@ -234,7 +305,7 @@ func ApplyMetaFilter(metaData common.MetaData, filters []MetaFilterCondition, lo
 }
 
 // convertToMetaCondition converts a MetaFilterCondition to common.MetaCondition,
-// normalizing operator symbols and value types for compatibility with common.MetaFilter.
+// normalizing operator symbols and value types for common.MetaFilter.
 //
 // Operator normalization:
 //   - "==" = "="    "!=" = "≠"
@@ -243,8 +314,10 @@ func ApplyMetaFilter(metaData common.MetaData, filters []MetaFilterCondition, lo
 //     (see common.metadata_utils.operatorMapping for the full list)
 //
 // Value conversion:
-//   - "in" / "not in": comma-separated string → []interface{} (as expected by common.MetaFilter)
-//   - all other operators: passed through as-is (string)
+//   - "in" / "not in": comma-separated strings become []interface{};
+//     arrays are preserved only when every member is a string. Arrays with
+//     non-string members become nil so the condition matches no documents.
+//   - all other operators: passed through as-is.
 func convertToMetaCondition(f MetaFilterCondition) common.MetaCondition {
 	mc := common.MetaCondition{
 		Key:      f.Key,
@@ -253,7 +326,19 @@ func convertToMetaCondition(f MetaFilterCondition) common.MetaCondition {
 	}
 	switch f.Op {
 	case "in", "not in":
-		strVal, _ := f.Value.(string)
+		if values, ok := f.Value.([]interface{}); ok {
+			for _, value := range values {
+				if _, ok := value.(string); !ok {
+					mc.Value = nil
+					return mc
+				}
+			}
+			return mc
+		}
+		strVal, ok := f.Value.(string)
+		if !ok {
+			return mc
+		}
 		parts := strings.Split(strVal, ",")
 		arr := make([]interface{}, 0, len(parts))
 		for _, p := range parts {
@@ -314,7 +399,7 @@ func applySingleCondition(metaData map[string]interface{}, condition MetaFilterC
 		}
 	case "contains":
 		for val, docIDs := range valueMap {
-			if strings.Contains(strings.ToLower(val), strings.ToLower(strValue)) {
+			if common.ContainsFold(val, strValue) {
 				switch v := docIDs.(type) {
 				case []interface{}:
 					for _, id := range v {
@@ -329,7 +414,7 @@ func applySingleCondition(metaData map[string]interface{}, condition MetaFilterC
 		}
 	case "not contains":
 		for val, docIDs := range valueMap {
-			if !strings.Contains(strings.ToLower(val), strings.ToLower(strValue)) {
+			if !common.ContainsFold(val, strValue) {
 				switch v := docIDs.(type) {
 				case []interface{}:
 					for _, id := range v {
@@ -566,7 +651,61 @@ func MetadataConditionToDocIDs(metaData common.MetaData, metadataCondition map[s
 	return strings.Join(filtered, ",")
 }
 
-// ApplyMetaDataFilter applies metadata filtering rules and returns filtered doc_ids
+// loadMetaKeyDescriptions returns what each metadata key means, as declared in
+// the datasets' own metadata config (parser_config.metadata, edited at
+// /datasets/<id>/metadata/config). The parse-time extractor already reads it;
+// the filter generator needs it too, or a value space made of codes leaves it
+// nothing to map the wording of a question onto.
+//
+// Best effort, and only called for the LLM-driven methods, so manual filters
+// never pay for the dataset reads. A dataset without a config contributes
+// nothing, and the first non-empty description for a key wins when several
+// datasets are searched together. A variable so tests can stub the database.
+var loadMetaKeyDescriptions = func(ctx context.Context, kbIDs []string) map[string]string {
+	if len(kbIDs) == 0 || dao.DB == nil {
+		return nil
+	}
+	fields, err := NewMetadataService().DeclaredMetadataFields(ctx, kbIDs)
+	if err != nil {
+		common.Warn("Metadata key descriptions could not be read", zap.Strings("kb_ids", kbIDs), zap.Error(err))
+		return nil
+	}
+	return metaKeyDescriptions(fields)
+}
+
+// metaKeyDescriptions folds declared metadata fields into {key: description},
+// the first non-empty description for a key winning.
+func metaKeyDescriptions(fields []common.MetadataFieldDef) map[string]string {
+	out := make(map[string]string, len(fields))
+	for _, field := range fields {
+		description := strings.TrimSpace(field.Description)
+		if description == "" {
+			continue
+		}
+		if _, seen := out[field.Key]; !seen {
+			out[field.Key] = description
+		}
+	}
+	return out
+}
+
+// genMetaFilterWithFailover runs the GenMetaFilter LLM call under the shared
+// gp- group failover: a member failure flips that member inactive and retries
+// on the next member. A nil chatRef (or one that resolves to no model)
+// surfaces the same error a nil GenMetaFilter model does, so the caller's
+// degrade path — keep the caller's own document scope — is unchanged.
+func genMetaFilterWithFailover(ctx context.Context, chatRef *ChatModelRef, metaData common.MetaData, question string, constraints map[string]string, descriptions map[string]string) (*MetaFilterResult, error) {
+	var filters *MetaFilterResult
+	err := chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		result, gerr := GenMetaFilter(ctx, chatModel, metaData, question, constraints, descriptions)
+		filters = result
+		return gerr
+	})
+	return filters, err
+}
+
+// ApplyMetaDataFilter applies metadata filtering rules and returns the document
+// scope retrieval must be constrained to.
 // Supports three modes:
 // - auto: generate filter conditions via LLM
 // - semi_auto: generate conditions using selected metadata keys only via LLM
@@ -575,18 +714,33 @@ func MetadataConditionToDocIDs(metaData common.MetaData, metadataCondition map[s
 // When kbIDs is supplied, metadata filters are pushed down to the doc metadata
 // index (ES/Infinity) via FilterDocIdsByMetaPushdown instead of being evaluated
 // in-memory. The in-memory meta_filter path remains the fallback.
+//
+// The return value carries three distinct outcomes:
+//
+//   - nil -- no metadata narrowing: the generated filter produced no
+//     conditions, or conditions that selected nothing. Callers keep their own
+//     document scope and search it unfiltered; a filter that fails to narrow is
+//     recoverable, one that narrows to the wrong documents is not.
+//   - []string{NoMatchDocIDSentinel} -- manual conditions that match no document.
+//     Only manual mode produces the sentinel, and it means zero results on
+//     purpose: the user asked for those exact conditions.
+//   - any other slice -- the documents the filter selected.
+//
+// nil must never be turned into the sentinel: that would answer "the metadata
+// was unusable" with "no documents exist", which is the one outcome the user
+// did not ask for.
 func ApplyMetaDataFilter(
 	ctx context.Context,
 	metaDataFilter map[string]interface{},
 	metaData common.MetaData,
 	question string,
-	chatModel *modelModule.ChatModel,
+	chatRef *ChatModelRef,
 	baseDocIDs []string,
 	kbIDs []string,
 	manualValueResolver ...ManualValueResolver,
-) ([]string, bool) {
+) []string {
 	if metaDataFilter == nil {
-		return baseDocIDs, false
+		return baseDocIDs
 	}
 
 	method, _ := metaDataFilter["method"].(string)
@@ -628,17 +782,19 @@ func ApplyMetaDataFilter(
 
 	switch method {
 	case "auto":
-		filters, err := GenMetaFilter(ctx, chatModel, metaData, question, nil)
+		filters, err := genMetaFilterWithFailover(ctx, chatRef, metaData, question, nil, loadMetaKeyDescriptions(ctx, kbIDs))
 		if err != nil {
 			common.Warn("Failed to generate meta filter", zap.Error(err))
-			return baseDocIDs, false
+			return baseDocIDs
 		}
 		filteredIDs := runMetadataFilter(filters.Conditions, filters.Logic)
 		docIDs := constrainDocIDs(baseDocIDs, filteredIDs)
 		if len(docIDs) == 0 {
-			return nil, true // Return nil to indicate auto filter returned empty
+			// No conditions, or conditions that selected nothing: the model was
+			// not able to narrow the search, so it stays unnarrowed.
+			return nil
 		}
-		return docIDs, false
+		return docIDs
 
 	case "semi_auto":
 		selectedKeys := []string{}
@@ -670,17 +826,17 @@ func ApplyMetaDataFilter(
 			}
 
 			if len(filteredMeta) > 0 {
-				filters, err := GenMetaFilter(ctx, chatModel, filteredMeta, question, constraints)
+				filters, err := genMetaFilterWithFailover(ctx, chatRef, filteredMeta, question, constraints, loadMetaKeyDescriptions(ctx, kbIDs))
 				if err != nil {
 					common.Warn("Failed to generate meta filter", zap.Error(err))
-					return baseDocIDs, false
+					return baseDocIDs
 				}
 				filteredIDs := runMetadataFilter(filters.Conditions, filters.Logic)
 				docIDs := constrainDocIDs(baseDocIDs, filteredIDs)
 				if len(docIDs) == 0 {
-					return nil, true
+					return nil
 				}
-				return docIDs, false
+				return docIDs
 			}
 		}
 
@@ -691,7 +847,7 @@ func ApplyMetaDataFilter(
 			logic = logicVal
 		}
 		if len(manualFilters) == 0 {
-			return baseDocIDs, false
+			return baseDocIDs
 		}
 
 		// Apply manual_value_resolver callback if provided
@@ -717,7 +873,7 @@ func ApplyMetaDataFilter(
 					condition.Value = value
 				}
 				if op, ok := cond["op"].(string); ok {
-					condition.Op = op
+					condition.Op = common.NormalizeOperator(op)
 				}
 				conditions = append(conditions, condition)
 			}
@@ -726,12 +882,13 @@ func ApplyMetaDataFilter(
 		filteredIDs := runMetadataFilter(conditions, logic)
 		docIDs := constrainDocIDs(baseDocIDs, filteredIDs)
 		if len(manualFilters) > 0 && len(docIDs) == 0 {
-			return []string{NoMatchDocIDSentinel}, false
+			// The user named these conditions, so no match is the answer.
+			return []string{NoMatchDocIDSentinel}
 		}
-		return docIDs, false
+		return docIDs
 	}
 
-	return baseDocIDs, false
+	return baseDocIDs
 }
 
 // chatMetadataDocIDs is shared by standard retrieval and the agent's corpus tools.
@@ -748,11 +905,8 @@ func (s *ChatPipelineService) chatMetadataDocIDs(ctx context.Context, chat *enti
 		common.Warn("loadMetaData failed; skipping meta_data_filter", zap.Error(err))
 		return docIDs
 	}
-	filtered, empty := ApplyMetaDataFilter(ctx, *chat.MetaDataFilter, meta, question, model, docIDs, kbIDs)
-	if empty {
-		return []string{NoMatchDocIDSentinel}
-	}
-	if filtered != nil {
+	chatRef := &ChatModelRef{TenantID: chat.TenantID, Ref: strings.TrimSpace(chat.LLMID), Model: model}
+	if filtered := ApplyMetaDataFilter(ctx, *chat.MetaDataFilter, meta, question, chatRef, docIDs, kbIDs); filtered != nil {
 		common.Debug("meta_data_filter applied", zap.Int("filtered_count", len(filtered)), zap.Int("pre_filter_count", len(docIDs)))
 		return filtered
 	}

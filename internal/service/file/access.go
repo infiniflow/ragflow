@@ -8,34 +8,84 @@ import (
 	"ragflow/internal/permission"
 )
 
-func checkFileAccess(ctx context.Context, userID string, file *entity.File, operation permission.Operation) error {
+func currentFileTenantID(ctx context.Context) string {
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
+		tenantID = permission.UserIDFromContext(ctx)
+	}
+	return tenantID
+}
+
+// FileOwnerUserID resolves ownership for current and legacy file rows.
+func FileOwnerUserID(file *entity.File, userID, tenantID string) string {
+	if file == nil {
+		return ""
+	}
+	if file.UserID != "" {
+		return file.UserID
+	}
+	if file.CreatedBy != "" {
+		return file.CreatedBy
+	}
+	// Older OSS file rows were created before user_id was populated. In OSS,
+	// the tenant ID is the user ID, so an otherwise unowned legacy row remains
+	// attributable to that same user only.
+	if file.TenantID == tenantID && userID == tenantID {
+		return userID
+	}
+	return ""
+}
+
+func checkFileAccess(ctx context.Context, file *entity.File, operation permission.Operation) error {
+	return checkFileAccessForOwner(ctx, file, operation, permission.UserIDFromContext(ctx))
+}
+
+func checkFileAccessForOwner(ctx context.Context, file *entity.File, operation permission.Operation, ownerUserID string) error {
 	if file == nil {
 		return permission.ErrResourceNotFound
 	}
-	kind := permission.ResourceKindFile
-	if file.Type == FileTypeFolder {
-		kind = permission.ResourceKindFolder
+	userID := permission.UserIDFromContext(ctx)
+	tenantID := currentFileTenantID(ctx)
+	if userID == "" {
+		return permission.ErrUnauthenticated
 	}
-	return permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.Subject{UserID: userID}, permission.ResourceRef{
-		Kind: kind,
-		ID:   file.ID,
-	}, operation)
+	if file.TenantID != tenantID {
+		return permission.ErrResourceNotFound
+	}
+	action := permission.ActionRead
+	if operation != permission.OperationRead {
+		action = permission.ActionWrite
+	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "file", action); err != nil {
+		return err
+	}
+	if file.ParentID == file.ID || (file.SourceType == string(entity.FileSourceKnowledgebase) && file.UserID == "") {
+		if operation == permission.OperationRead || operation == permission.OperationCreate {
+			return nil
+		}
+		return permission.ErrPermissionDenied
+	}
+	if FileOwnerUserID(file, userID, tenantID) != ownerUserID {
+		return permission.ErrPermissionDenied
+	}
+	return nil
 }
 
-func (s *FileService) checkFileTreeAccess(ctx context.Context, userID string, file *entity.File, operation permission.Operation) error {
-	if err := checkFileAccess(ctx, userID, file, operation); err != nil {
-		return err
+func (s *FileService) checkFileTreeAccess(ctx context.Context, file *entity.File, operation permission.Operation) error {
+	if file == nil {
+		return permission.ErrResourceNotFound
 	}
-	if file.Type != FileTypeFolder {
-		return nil
+	entries := []entity.File{*file}
+	if file.Type == FileTypeFolder {
+		descendants, err := s.fileDAO.ListDescendants(ctx, dao.DB, file.ID)
+		if err != nil {
+			return err
+		}
+		entries = append(entries, descendants...)
 	}
 
-	children, err := s.fileDAO.ListByParentID(ctx, dao.DB, file.ID)
-	if err != nil {
-		return err
-	}
-	for _, child := range children {
-		if err := s.checkFileTreeAccess(ctx, userID, child, operation); err != nil {
+	for i := range entries {
+		if err := checkFileAccess(ctx, &entries[i], operation); err != nil {
 			return err
 		}
 	}

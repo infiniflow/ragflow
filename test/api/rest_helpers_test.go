@@ -117,6 +117,14 @@ func diagnosticURL(raw string) string {
 		return "[invalid URL]"
 	}
 	u.User = nil
+	pathParts := strings.Split(u.Path, "/")
+	for i := range pathParts {
+		if i > 0 && (pathParts[i-1] == "tokens" || pathParts[i-1] == "keys") && pathParts[i] != "" {
+			pathParts[i] = "[REDACTED]"
+		}
+	}
+	u.Path = strings.Join(pathParts, "/")
+	u.RawPath = ""
 	q := u.Query()
 	for key := range q {
 		if sensitiveKey(key) {
@@ -182,5 +190,33 @@ func TestRESTHelperRedaction(t *testing.T) {
 	}
 	if strings.Contains(diagnosticBody([]byte("token=secret")), "secret") {
 		t.Fatal("raw body leaked")
+	}
+	if strings.Contains(diagnosticURL("https://host/api/v1/system/tokens/path-secret"), "path-secret") {
+		t.Fatal("path token leaked")
+	}
+}
+
+// retryableChunkStatus reports whether a transient HTTP status from a chunk
+// list/search should be retried by a waiting helper rather than failing the
+// test. Only server-side transient errors (5xx, e.g. ES no_shard_available
+// returning 503 during a background refresh) qualify; client errors (4xx)
+// are real failures and must still fail immediately.
+func retryableChunkStatus(status int) bool {
+	return status >= 500 && status <= 599
+}
+
+func TestRetryableChunkStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   bool
+	}{
+		{200, false}, {201, false}, {204, false},
+		{400, false}, {401, false}, {404, false}, {429, false},
+		{500, true}, {502, true}, {503, true}, {504, true}, {599, true},
+		{600, false},
+	} {
+		if got := retryableChunkStatus(tc.status); got != tc.want {
+			t.Errorf("status %d: retryable = %v, want %v", tc.status, got, tc.want)
+		}
 	}
 }

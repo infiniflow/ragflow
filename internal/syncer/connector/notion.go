@@ -35,6 +35,7 @@ import (
 const (
 	defaultNotionBatchSize    = 32
 	defaultNotionFileMaxBytes = 100 * 1024 * 1024
+	notionRequestTimeout      = 60 * time.Second
 	notionAPIBaseURL          = "https://api.notion.com/v1"
 	notionVersion             = "2022-06-28"
 )
@@ -70,7 +71,7 @@ func NewNotionConnector(config map[string]any) (*NotionConnector, error) {
 		batchSize:       batchSize,
 		fileMaxBytes:    fileMaxBytes,
 		recursiveLookup: true,
-		httpClient:      &http.Client{Timeout: 60 * time.Second},
+		httpClient:      &http.Client{Timeout: notionRequestTimeout},
 		indexedPages:    map[string]bool{},
 		pagePathCache:   map[string]string{},
 	}, nil
@@ -224,7 +225,8 @@ func (c *NotionConnector) readPage(ctx context.Context, page notionPage, request
 		UpdatedAt:          updatedAt,
 		SizeBytes:          int64(len(blob)),
 		Metadata:           map[string]any{"url": page.URL},
-		Fingerprint:        stableFingerprint(map[string]any{"id": page.ID, "last_edited_time": page.LastEditedTime}),
+		// last_edited_time has minute precision, so the title and text tell apart edits made in the same minute.
+		Fingerprint: stableFingerprint(map[string]any{"id": page.ID, "last_edited_time": page.LastEditedTime, "title": title, "content": text}),
 	}}
 	documents = append(documents, attachments...)
 	return documents, children, nil
@@ -545,13 +547,18 @@ func (c *NotionConnector) file(ctx context.Context, rawURL string) ([]byte, erro
 	if c.downloadFile != nil {
 		return c.downloadFile(ctx, rawURL)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
+	timeout := notionRequestTimeout
+	if c.httpClient != nil && c.httpClient.Timeout > 0 {
+		timeout = c.httpClient.Timeout
 	}
-	response, err := c.httpClient.Do(request)
+	response, err := connectorRequest(ctx, connectorRequestOptions{
+		Method:  http.MethodGet,
+		RawURL:  rawURL,
+		Timeout: timeout,
+		Base:    c.httpClient,
+	})
 	if err != nil {
-		return nil, err
+		return nil, connectorUnsafeErr(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -866,7 +873,7 @@ func notionSearchResultsOlderThanWindowStart(pages []notionPage, request SyncReq
 	}
 	for _, page := range pages {
 		updatedAt := parseNotionTime(page.LastEditedTime)
-		if updatedAt.IsZero() || !beforeOrAtWindowStart(updatedAt, request.WindowStart) {
+		if updatedAt.IsZero() || !beforeNotionWindowStart(updatedAt, request.WindowStart) {
 			return false
 		}
 	}
@@ -888,7 +895,15 @@ func includeNotionUpdatedAt(updatedAt time.Time, request SyncRequest) bool {
 	if updatedAt.IsZero() {
 		return true
 	}
-	return !beforeOrAtWindowStart(updatedAt, request.WindowStart) && !afterWindowEnd(updatedAt, request.WindowEnd)
+	return !beforeNotionWindowStart(updatedAt, request.WindowStart) && !afterWindowEnd(updatedAt, request.WindowEnd)
+}
+
+// beforeNotionWindowStart reports whether a Notion timestamp is outside the
+// lower bound. Notion rounds last_edited_time down to the minute, so a page
+// edited after WindowStart within that same minute reports an earlier time;
+// the bound is floored to the minute to keep it.
+func beforeNotionWindowStart(updatedAt time.Time, windowStart *time.Time) bool {
+	return windowStart != nil && updatedAt.Before(windowStart.Truncate(time.Minute))
 }
 
 func parseNotionTime(value string) time.Time {

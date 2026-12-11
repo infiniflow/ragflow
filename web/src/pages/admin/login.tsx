@@ -29,7 +29,7 @@ import { useAuth } from '@/hooks/auth-hooks';
 import { cn } from '@/lib/utils';
 import { Routes } from '@/routes';
 import { rsaPsw } from '@/utils';
-import authorizationUtil from '@/utils/authorization-util';
+import { adminStorage } from '@/utils/authorization-util';
 
 import { login } from '@/services/admin-service';
 
@@ -42,7 +42,7 @@ function AdminLogin() {
   const navigate = useNavigate();
   const [, setCurrentUserInfo] = useContext(CurrentUserInfoContext);
   const { t } = useTranslation('translation', { keyPrefix: 'login' });
-  const { isLogin } = useAuth();
+  const { isLogin } = useAuth(adminStorage);
 
   const loginMutation = useMutation({
     mutationKey: ['adminLogin'],
@@ -68,9 +68,9 @@ function AdminLogin() {
           source: 'serverRequest',
         });
 
-        authorizationUtil.setItems({
-          Authorization: authorization as string,
-          Token: token,
+        adminStorage.saveLoginCredentials({
+          authorization: authorization as string,
+          token,
           userInfo: JSON.stringify({
             ...req.data,
             name: req.data.nickname,
@@ -136,7 +136,7 @@ function AdminLogin() {
 
         <div className="absolute top-3 left-0 w-full">
           <div className="absolute mt-12 ml-12 flex items-center">
-            <img className="size-8 mr-5" src="/logo.svg" alt="logo" />
+            <img className="mr-5 size-8" src="/logo.svg" alt="logo" />
             <span className="text-xl font-bold">RAGFlow</span>
           </div>
 

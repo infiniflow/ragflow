@@ -16,6 +16,8 @@
 
 package utility
 
+import "unicode/utf8"
+
 // TruncateRunes returns s truncated to at most max runes, preserving the
 // original bytes when shorter. Truncation counts runes (not bytes), so
 // multibyte characters are never split. A non-positive max yields the empty
@@ -27,9 +29,8 @@ func TruncateRunes(s string, max int) string {
 	if max <= 0 {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= max {
+	if utf8.RuneCountInString(s) <= max {
 		return s
 	}
-	return string(r[:max])
+	return string([]rune(s)[:max])
 }

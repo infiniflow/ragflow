@@ -1,6 +1,6 @@
+import { Operator, RetrievalFrom } from '@/constants/agent';
 import { isEmpty } from 'lodash';
 import { useMemo } from 'react';
-import { Operator, RetrievalFrom } from '../../constant';
 import { useAgentToolInitialValues } from '../../hooks/use-agent-tool-initial-values';
 import useGraphStore from '../../store';
 
