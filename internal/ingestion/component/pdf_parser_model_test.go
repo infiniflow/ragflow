@@ -31,11 +31,11 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type pdfParserRequest struct {
@@ -88,7 +88,7 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	}))
 	t.Cleanup(decoy.Close)
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

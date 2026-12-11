@@ -46,6 +46,7 @@ import (
 	"ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
 	"github.com/glebarez/sqlite"
@@ -1677,7 +1678,7 @@ func writeMinerUZipResponse(w http.ResponseWriter, markdown string) {
 // resolver run against tenant data instead of stubs.
 func setupMinerUVisionDispatchDB(t *testing.T, baseURL string) (*gorm.DB, string) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -1851,7 +1852,7 @@ func TestDispatch_PDFMinerU_CompositeSelector_ResolvesThroughRealResolver(t *tes
 // provider spelling tolerance: a tenant that configured only the remote
 // "MinerU.Net" provider still resolves through the canonical "MinerU" name.
 func TestResolveTenantOCRModelByProvider_MinerUProviderAlias(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
