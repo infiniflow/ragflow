@@ -400,6 +400,7 @@ var pdfParseMethodSpellings = map[string]string{
 	"plaintext":       "plain_text",
 	"plain text":      "plain_text",
 	"mineru":          "mineru",
+	"nace":            "nace",
 	"monkeyocr":       "monkeyocr",
 	"monkeyocrv2":     "monkeyocrv2",
 	"unlimited_ocr":   "unlimited_ocr",

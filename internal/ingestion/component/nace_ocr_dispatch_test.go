@@ -116,6 +116,14 @@ func TestDispatch_PDFNaceOCR(t *testing.T) {
 			answer: `{"job_id":"job","status":"succeeded","result":{"document":{"page_count":1,"markdown":"Scanned text only.","blocks":[]},"disclosures":[]}}`,
 			texts:  []string{"Scanned text only."},
 		},
+		// Under the unified contract the engine is named by parse_method and
+		// the concrete Nace instance by layout_recognizer.
+		"unified contract with model UUID": {
+			pdf: map[string]any{"parse_method": "nace", "layout_recognizer": modelID},
+		},
+		"unified contract with composite instance": {
+			pdf: map[string]any{"parse_method": "nace", "layout_recognizer": "ndi-parse-low@mineru-prod@Nace"},
+		},
 	}
 	for composite := range composites {
 		cases["layout_recognizer "+composite] = struct {
@@ -308,6 +316,9 @@ func TestDispatchPDFBackendParserNameForms(t *testing.T) {
 		form{"layout_recognizer", "unlimited_ocr", "unlimited-ocr-2"},
 		form{"layout_recognizer", "other-model@unlimited-ocr-prod@OpenAI", "vlm"},
 		form{"layout_recognizer", "other-model@paddleocr-prod@OpenAI", "vlm"},
+		form{"parse_method", "nace", "nace"},
+		form{"parse_method", "NACE", "nace"},
+		form{"layout_recognizer", "nace", "nace"},
 	)
 	for _, f := range forms {
 		if got := route(f.field, f.value); got != f.want {

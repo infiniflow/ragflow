@@ -273,6 +273,15 @@ const deepDocModels = [
     instance_name: 'mineru-instance',
     model_type: ['ocr'],
   },
+  {
+    model_id: 'nace-uuid',
+    name: 'ndi-parse-low',
+    provider_name: 'Nace',
+    provider_id: 'nace-p',
+    instance_id: 'nace-i',
+    instance_name: 'nace-instance',
+    model_type: ['ocr'],
+  },
 ];
 
 const deepDocTree = [
@@ -305,6 +314,17 @@ const deepDocTree = [
         id: 'MinerU||p||i',
         title: 'mineru-instance',
         children: [{ id: 'mineru-uuid', title: 'mineru' }],
+      },
+    ],
+  },
+  {
+    id: 'Nace',
+    title: 'Nace',
+    children: [
+      {
+        id: 'Nace||nace-p||nace-i',
+        title: 'nace-instance',
+        children: [{ id: 'nace-uuid', title: 'ndi-parse-low' }],
       },
     ],
   },
@@ -359,6 +379,50 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       parse_method: 'mineru',
       layout_recognizer: 'mineru-uuid',
     });
+  });
+});
+
+describe('Unified Nace parse_method / layout_recognizer contract', () => {
+  beforeEach(() => {
+    mockDeepDocModels();
+  });
+
+  it('writes a Nace model node as engine token plus instance selector', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('nace-uuid');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'nace',
+      layout_recognizer: 'nace-uuid',
+    });
+  });
+
+  it('derives the selected Nace node from a stored instance_id', () => {
+    render(
+      <Fixture
+        method="nace"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="nace-i"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('nace-uuid');
+  });
+
+  it('restores the selected Nace node from a stored model_id', () => {
+    render(
+      <Fixture
+        method="nace"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="nace-uuid"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('nace-uuid');
   });
 });
 
