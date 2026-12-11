@@ -683,13 +683,14 @@ The RSS data source is used to subscribe public websites, blogs, announcements, 
 
 The Sitemap data source is used to synchronize the web pages listed in a public `sitemap.xml` to a RAGFlow Dataset. It is the simplest way to index a documentation site, a corporate website, or a blog without writing a crawler: the site itself declares which pages exist and when they were last modified.
 
-**Requirements**: Provide a public sitemap and web pages accessible over HTTP or HTTPS from the RAGFlow server. Private and loopback addresses are not supported. Both sitemap files and sitemap indexes are supported; see the [sitemap protocol](https://www.sitemaps.org/protocol.html).
+**Requirements**: Provide a public sitemap and web pages accessible over HTTP or HTTPS from the RAGFlow server. Private and loopback addresses are not supported. Sitemap files, sitemap indexes, and gzip-compressed `.xml.gz` sitemaps are supported; see the [sitemap protocol](https://www.sitemaps.org/protocol.html).
 
 **Configuration parameters**:
 
 - **Name**: Customize the name in RAGFlow to identify this Sitemap connection.
 - **Sitemap URL**: The URL of the `sitemap.xml` or sitemap index to crawl, for example `https://example.com/sitemap.xml`.
 - **URL filter (regex)**: Optionally limit synchronization to matching URLs, for example, `^https://example\.com/docs/`. The connection test fails if no URL matches.
+- **URL exclude filter (regex)**: Optionally skip matching URLs, for example, `/(tags|archive|changelog)/`. It is applied after the URL filter, and also to PDF links discovered inside pages.
 - **Follow PDF links**: When enabled, PDF files linked from the crawled HTML pages are indexed as well. Each PDF is indexed once even when several pages link to it.
 - **Restrict PDFs to sitemap domain**: When enabled (default), only PDF links hosted on the same domain as the sitemap are followed.
 - **User-Agent**: The `User-Agent` header sent with every request. Leave empty to use `RAGFlow-SitemapConnector/1.0`. Set it when the target site filters unknown crawlers.

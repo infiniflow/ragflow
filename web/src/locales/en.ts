@@ -1578,6 +1578,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldFeedUrl: 'Feed URL',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL filter (regex)',
+      dataSourceFieldUrlExcludeFilter: 'URL exclude filter (regex)',
       dataSourceFieldFollowPdfLinks: 'Follow PDF links',
       dataSourceFieldRestrictPdfToDomain: 'Restrict PDFs to sitemap domain',
       dataSourceFieldUserAgent: 'User-Agent',
@@ -1934,9 +1935,11 @@ Example: Virtual Hosted Style`,
       sitemapDescription:
         'Connect a public sitemap.xml to sync the listed web pages and PDF documents into your knowledge base.',
       sitemapUrlTip:
-        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Sitemap indexes are followed recursively (up to 5 levels).',
+        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Gzip-compressed .xml.gz sitemaps are supported. Sitemap indexes are followed recursively (up to 5 levels).',
       sitemapUrlFilterTip:
         'Optional regular expression. Only URLs matching it are indexed, e.g. ^https://example\\.com/docs/ to restrict the sync to a section of the site.',
+      sitemapUrlExcludeFilterTip:
+        'Optional regular expression. URLs matching it are skipped, including PDF links discovered inside pages, e.g. /(tags|archive)/ to exclude specific sections.',
       sitemapFollowPdfLinksTip:
         'Also index the PDF files linked from the crawled HTML pages.',
       sitemapRestrictPdfToDomainTip:
