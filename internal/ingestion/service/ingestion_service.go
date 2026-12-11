@@ -1455,8 +1455,11 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) task
 // pipeline runs, or before the terminal write is attempted), because the value
 // fences the terminal reset later: a retry rebinds the document by stamping
 // process_begin_at again, so a reset that carries the old stamp cannot land on
-// the replacement run. Returns nil when the document carries no stamp; the
-// reset then applies only to a row that still carries none.
+// the replacement run. Returns nil when the document carries no stamp. A nil
+// stamp is only the whole fence when the caller has no run binding to offer:
+// with a run ID the binding already proves ownership, so the reset then needs
+// no timestamp predicate, while without one it applies only to a row that
+// still carries no stamp.
 func (e *Ingestor) documentRunClaim(ctx context.Context, docID string) *time.Time {
 	if docID == "" || e == nil || e.deps == nil || e.deps.DB == nil {
 		return nil
