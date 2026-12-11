@@ -599,6 +599,9 @@ func decodeXiaomiAudioData(data string) ([]byte, error) {
 // Xiaomi model. Xiaomi models reach PDF layout recognition through the VLM
 // path (ChatWithMessages) rather than a dedicated OCR endpoint.
 func IsXiaomiModelReference(ref string) bool {
+	if strings.Count(ref, "@") != 2 {
+		return false
+	}
 	_, _, provider, err := common.ParseCompositeModelName(ref)
 	return err == nil && strings.EqualFold(CatalogProviderName(provider), "Xiaomi")
 }
