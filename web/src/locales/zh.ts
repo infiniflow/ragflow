@@ -2052,6 +2052,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ttsModel: 'TTS',
       ttsModelTip:
         '默认的tts模型会被用于在对话过程中请求语音生成时使用。如未显示可选模型，请前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
+      ocrModel: 'OCR',
+      ocrModelTip:
+        '默认的 OCR 模型。如未显示可选模型，请前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
       embeddingModel: 'Embedding',
       embeddingModelTip:
         '所有新创建的知识库使用的默认 Embedding 模型。如未显示可选模型，前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
