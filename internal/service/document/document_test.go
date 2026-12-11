@@ -1543,7 +1543,7 @@ func TestUploadLocalDocumentsKeepsValidFilesWhenOneIsRejected(t *testing.T) {
 		makeTestFileHeader(t, "file", "same.txt", []byte("second content is longer")),
 		makeTestFileHeader(t, "file", "bad.exe", []byte("not executable")),
 	}
-	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil)
+	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil, "")
 	if len(got) != 2 {
 		t.Fatalf("accepted=%d want=2 (the rejected file must not drop the batch)", len(got))
 	}
