@@ -90,7 +90,7 @@
         "vision"
       ],
       "tools": {
-        "support": true
+        "support": false
       }
     },
     {
@@ -167,7 +167,7 @@
     },
     {
       "name": "grok-4.7",
-      "context_length": 524288,
+      "context_length": 500000,
       "max_output": 125000,
       "model_types": [
         "chat",
