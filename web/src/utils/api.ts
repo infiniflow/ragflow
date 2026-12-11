@@ -271,6 +271,8 @@ const apiEndpoints = {
   // Go scheduler compile-status contract.
   compilationStatus: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/compilation/status`,
+  compilationPresence: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/compilation/presence`,
   unbindPipelineTask: (datasetId: string, indexType: string, wipe?: boolean) =>
     `${restAPIv1}/datasets/${datasetId}/${indexType.toLowerCase()}${wipe === false ? '?wipe=false' : ''}`,
   getMetaData: (datasetId: string) =>

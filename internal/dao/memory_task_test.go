@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -29,7 +30,7 @@ import (
 // setupMemoryTaskTestDB creates an isolated SQLite store for DAO tests.
 func setupMemoryTaskTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

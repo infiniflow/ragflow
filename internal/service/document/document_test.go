@@ -22,11 +22,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -38,7 +36,6 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -51,6 +48,7 @@ import (
 	"ragflow/internal/service/file"
 	"ragflow/internal/storage"
 	syncerconnector "ragflow/internal/syncer/connector"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 )
 
@@ -278,11 +276,12 @@ type failingDeleteMetadataEngine struct {
 
 type rerunDeleteDocEngine struct {
 	fakeChatDocEngine
-	deleteCalls int
-	condition   map[string]interface{}
-	indexName   string
-	datasetID   string
-	search      *types.SearchRequest
+	deleteCalls       int
+	condition         map[string]interface{}
+	indexName         string
+	datasetID         string
+	search            *types.SearchRequest
+	afterSourceDelete func(context.Context) error
 }
 
 type failingDeleteDocEngine struct {
@@ -330,11 +329,14 @@ func (e *rerunDeleteDocEngine) Search(_ context.Context, req *types.SearchReques
 	}, Total: 3}, nil
 }
 
-func (e *rerunDeleteDocEngine) DeleteChunks(_ context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {
+func (e *rerunDeleteDocEngine) DeleteChunks(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {
 	e.deleteCalls++
 	e.condition = condition
 	e.indexName = indexName
 	e.datasetID = datasetID
+	if _, isSourceDelete := condition["id"]; isSourceDelete && e.afterSourceDelete != nil {
+		return 3, e.afterSourceDelete(ctx)
+	}
 	return 3, nil
 }
 
@@ -544,30 +546,12 @@ func setupConcurrentServiceTestDB(t *testing.T) *gorm.DB {
 	return setupServiceTestDBWithDSN(t, dsn)
 }
 
-type testDBLogger struct {
-	logger.Interface
-}
-
-func (l testDBLogger) LogMode(level logger.LogLevel) logger.Interface {
-	return testDBLogger{l.Interface.LogMode(level)}
-}
-
-func (l testDBLogger) Trace(ctx context.Context, _ time.Time, _ func() (string, int64), err error) {
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		l.Error(ctx, "%v", err)
-	}
-}
-
-func newTestDBLogger() logger.Interface {
-	return testDBLogger{logger.New(log.New(os.Stdout, "", log.LstdFlags), logger.Config{LogLevel: logger.Error})}
-}
-
 func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		TranslateError: true,
-		Logger:         newTestDBLogger(),
+		Logger:         testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
@@ -1476,7 +1460,7 @@ func TestUploadLocalDocuments_MirrorsPythonCoreFields(t *testing.T) {
 	fh := makeTestFileHeader(t, "file", "deck.pptx", []byte("abc"))
 	got, errs := svc.UploadLocalDocuments(ctx, kb, []*multipart.FileHeader{fh}, "nested/path", map[string]interface{}{
 		"table_column_mode": "assist",
-	})
+	}, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -1543,7 +1527,7 @@ func TestUploadLocalDocumentsKeepsValidFilesWhenOneIsRejected(t *testing.T) {
 		makeTestFileHeader(t, "file", "same.txt", []byte("second content is longer")),
 		makeTestFileHeader(t, "file", "bad.exe", []byte("not executable")),
 	}
-	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil)
+	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil, "")
 	if len(got) != 2 {
 		t.Fatalf("accepted=%d want=2 (the rejected file must not drop the batch)", len(got))
 	}
@@ -1592,7 +1576,7 @@ func TestUploadLocalDocumentsKeepsStorageKeyWithinByteLimit(t *testing.T) {
 	svc := testDocumentService(t)
 	filename := strings.Repeat("界", 100) + ".pdf"
 	fh := makeTestFileHeader(t, "file", filename, []byte("%PDF-1.7"))
-	got, errs := svc.UploadLocalDocuments(ctx, kb, []*multipart.FileHeader{fh}, "", nil)
+	got, errs := svc.UploadLocalDocuments(ctx, kb, []*multipart.FileHeader{fh}, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -2649,6 +2633,71 @@ func TestStartParseDocumentsSupersedesQueuedRun(t *testing.T) {
 	}
 	if terminal.Message != "Task superseded by a new parse request." {
 		t.Fatalf("terminal message = %q", terminal.Message)
+	}
+}
+
+func TestIngestCompletesRerunAfterRequestCancellation(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 2, 17, 8)
+	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
+	insertTestDoc(t, "doc-2", "kb-1", 7, 3)
+	insertTestIngestionTaskWithStatus(t, "old-task", "user-1", "doc-1", "kb-1", common.COMPLETED)
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "loc-1").Error; err != nil {
+		t.Fatalf("set document location: %v", err)
+	}
+
+	svc := testDocumentService(t)
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+	ctx := documentTestContext(t.Context())
+
+	requestCtx, cancelRequest := context.WithCancel(ctx)
+	defer cancelRequest()
+	svc.docEngine = &rerunDeleteDocEngine{
+		afterSourceDelete: func(deleteCtx context.Context) error {
+			// The engine applied the delete just as the client disconnected.
+			cancelRequest()
+			return deleteCtx.Err()
+		},
+	}
+
+	code, err := svc.Ingest(requestCtx, &IngestDocumentRequest{
+		DocIDs: []string{"doc-1"},
+		Run:    entity.TaskStatusRunning,
+		Delete: true,
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Errorf("ingest reparse = %v, %v, want success", code, err)
+	}
+	if !errors.Is(requestCtx.Err(), context.Canceled) {
+		t.Fatal("request was never canceled during source chunk deletion")
+	}
+
+	doc, err := svc.documentDAO.GetByID(ctx, db, "doc-1")
+	if err != nil {
+		t.Fatalf("reload document: %v", err)
+	}
+	if doc.TokenNum != 0 || doc.ChunkNum != 0 {
+		t.Errorf("document counters = token:%d chunk:%d, want zero", doc.TokenNum, doc.ChunkNum)
+	}
+	kb, err := svc.kbDAO.GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.TokenNum != 7 || kb.ChunkNum != 3 {
+		t.Errorf("dataset counters = token:%d chunk:%d, want token:7 chunk:3", kb.TokenNum, kb.ChunkNum)
+	}
+
+	task, err := svc.ingestionTaskDAO.GetByDocumentID(ctx, db, "doc-1")
+	if err != nil {
+		t.Fatalf("load ingestion task: %v", err)
+	}
+	if task == nil || task.ID == "old-task" || task.Status != common.SCHEDULED {
+		t.Fatalf("ingestion task = %+v, want a new scheduled task", task)
+	}
+	if len(publisher.messages) != 1 || publisher.messages[0].TaskID != task.ID {
+		t.Fatalf("published messages = %+v, want one for task %s", publisher.messages, task.ID)
 	}
 }
 

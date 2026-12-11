@@ -39,6 +39,17 @@ func IsVectorColumn(key string) bool {
 	return strings.HasPrefix(key, "q_") && strings.HasSuffix(key, "_vec")
 }
 
+// PutVectorColumn stores vector in row under the storage column its dimension
+// names. A saved page snapshot and the engine row it describes then carry the
+// vector the same way, which is what lets a restore copy it back instead of
+// asking a model to derive a new one.
+func PutVectorColumn(row map[string]any, vector []float64) {
+	if row == nil || len(vector) == 0 {
+		return
+	}
+	row[VectorColumnName(len(vector))] = vector
+}
+
 // VectorColumnDim extracts the dimension from a vector-column name. It returns
 // ok=false when key is not a vector column (IsVectorColumn is false) or its
 // embedded dimension is not a valid non-negative integer.

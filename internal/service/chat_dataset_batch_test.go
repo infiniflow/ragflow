@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -300,7 +301,7 @@ func insertForeignChatBatchKB(t *testing.T, db *gorm.DB) string {
 // ns/op should stay flat as the dataset count grows, because the batch loads
 // datasets once regardless of how many are requested.
 func BenchmarkValidateCreateDatasetIDsBatches(b *testing.B) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		b.Fatal(err)
 	}

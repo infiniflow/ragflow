@@ -138,7 +138,7 @@ export function RAGFlowPagination({
   }, [pages, currentPage]);
 
   return (
-    <div className="flex items-center justify-end text-text-sub-title-invert">
+    <div className="flex items-center justify-end text-text-secondary">
       <span className="mr-4 text-text-primary">
         {t('pagination.total', { total: total })}
       </span>

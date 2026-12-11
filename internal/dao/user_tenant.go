@@ -157,6 +157,7 @@ func (dao *UserTenantDAO) GetNumMembers(ctx context.Context, db *gorm.DB, tenant
 // TenantInfoByUserID tenant info with user details
 type TenantInfoByUserID struct {
 	TenantID   string `json:"tenant_id"`
+	TenantName string `json:"tenant_name"`
 	Role       string `json:"role"`
 	Status     string `json:"status"`
 	Nickname   string `json:"nickname"`
@@ -213,8 +214,9 @@ func (dao *UserTenantDAO) GetMembersByTenantID(ctx context.Context, db *gorm.DB,
 func (dao *UserTenantDAO) GetTenantsByUserID(ctx context.Context, db *gorm.DB, userID string) ([]*TenantInfoByUserID, error) {
 	var results []*TenantInfoByUserID
 	err := db.WithContext(ctx).Table("user_tenant").
-		Select("user_tenant.tenant_id, user_tenant.role, user_tenant.status, user.nickname, user.email, user.avatar, user.update_date").
-		Joins("JOIN user ON user_tenant.tenant_id = user.id").
+		Select("user_tenant.tenant_id, tenant.name AS tenant_name, user_tenant.role, user_tenant.status, user.nickname, user.email, user.avatar, user.update_date").
+		Joins("JOIN tenant ON tenant.id = user_tenant.tenant_id").
+		Joins("LEFT JOIN user ON user_tenant.tenant_id = user.id").
 		Where("user_tenant.user_id = ? AND user_tenant.status IN ?", userID, []string{
 			entity.TenantMembershipStatusJoined,
 			entity.TenantMembershipStatusInvited,

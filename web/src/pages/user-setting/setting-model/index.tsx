@@ -243,4 +243,6 @@ export default SettingModelV2;
  *   inert ee-stub implementation).
  * - The page opens on default models; Model groups remains a sidebar choice
  *   for tenants that have the feature enabled.
+ * - The bottom "Add instance" affordance is a borderless ghost button (no
+ *   dashed outline) to match the design spec. Preserve this when merging.
  */

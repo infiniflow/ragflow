@@ -215,13 +215,9 @@ function AdminRoles() {
                       className="h-full flex flex-col"
                       defaultValue={resourceTypes?.[0]}
                     >
-                      <TabsList className="p-0 mb-2 gap-4 bg-transparent justify-start">
+                      <TabsList>
                         {resourceTypes?.map((resourceName) => (
-                          <TabsTrigger
-                            key={resourceName}
-                            value={resourceName}
-                            className="text-text-secondary border-0.5 border-border-button data-[state=active]:bg-bg-card"
-                          >
+                          <TabsTrigger key={resourceName} value={resourceName}>
                             {t(
                               `admin.resourceType.${resourceName.toLowerCase()}`,
                             )}
