@@ -333,7 +333,7 @@ func recordTenantPermissionChangeEE(ctx context.Context, tx *gorm.DB, tenantID, 
 }
 
 // resolveTenantInviteRoleEE leaves invite roles to the community default.
-func resolveTenantInviteRoleEE(*gorm.DB, string) (tenantInviteRole, bool, error) {
+func resolveTenantInviteRoleEE(*gorm.DB, string, *int32) (tenantInviteRole, bool, error) {
 	return tenantInviteRole{}, false, nil
 }
 
