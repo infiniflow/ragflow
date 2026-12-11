@@ -272,7 +272,7 @@ func TestApplyComponentScopedParserConfig_BridgesFlatDelimitersList(t *testing.T
 	if !ok {
 		t.Fatalf("expected GeneralChunker:SixApplesFall node to be created, got keys %#v", keysOf(got))
 	}
-	wantDelimiters := []any{"`问：`", "\n\n"}
+	wantDelimiters := []string{"`问：`", "\n\n"}
 	if !reflect.DeepEqual(chunker["delimiters"], wantDelimiters) {
 		t.Fatalf("chunker delimiters = %#v, want %#v", chunker["delimiters"], wantDelimiters)
 	}
@@ -296,8 +296,8 @@ func TestApplyComponentScopedParserConfig_BridgesFlatDelimiterString(t *testing.
 	if !ok {
 		t.Fatalf("expected GeneralChunker:SixApplesFall node, got keys %#v", keysOf(got))
 	}
-	if chunker["delimiters"] != "`问：`" {
-		t.Fatalf("chunker delimiter = %#v, want `问：`", chunker["delimiters"])
+	if !reflect.DeepEqual(chunker["delimiters"], []string{"`问：`"}) {
+		t.Fatalf("chunker delimiters = %#v, want the canonical list [`问：`]", chunker["delimiters"])
 	}
 	if _, dropped := got["delimiter"]; dropped {
 		t.Fatalf("flat top-level delimiter key should have been removed, got %#v", got["delimiter"])
@@ -322,7 +322,7 @@ func TestApplyComponentScopedParserConfig_BridgesIntoExistingChunker(t *testing.
 	if chunker["chunk_token_size"] != 512 {
 		t.Fatalf("existing chunk_token_size lost: got %#v", chunker["chunk_token_size"])
 	}
-	if !reflect.DeepEqual(chunker["delimiters"], []any{"`问：`"}) {
+	if !reflect.DeepEqual(chunker["delimiters"], []string{"`问：`"}) {
 		t.Fatalf("chunker delimiters = %#v, want [`问：`]", chunker["delimiters"])
 	}
 }
@@ -341,7 +341,7 @@ func TestApplyComponentScopedParserConfig_PrefersDelimitersOverDelimiter(t *test
 	got := ApplyComponentScopedParserConfig(parserConfig, "llm-default")
 
 	chunker := got["GeneralChunker:SixApplesFall"].(map[string]any)
-	if !reflect.DeepEqual(chunker["delimiters"], []any{"`问：`"}) {
+	if !reflect.DeepEqual(chunker["delimiters"], []string{"`问：`"}) {
 		t.Fatalf("chunker delimiters = %#v, want [`问：`]", chunker["delimiters"])
 	}
 	if _, leaked := got["delimiter"]; leaked {
@@ -367,7 +367,7 @@ func TestApplyComponentScopedParserConfig_SingularDelimiterOverridesNode(t *test
 		},
 	}, "llm-default")
 	node := got[generalChunkerNodeID].(map[string]any)
-	if node["delimiters"] != "`问：`" || node["chunk_token_size"] != 512 {
+	if !reflect.DeepEqual(node["delimiters"], []string{"`问：`"}) || node["chunk_token_size"] != 512 {
 		t.Fatalf("delimiter update lost or unrelated setting changed: %#v", node)
 	}
 	if _, ok := node["delimiter"]; ok {

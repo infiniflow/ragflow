@@ -81,6 +81,22 @@ func canonicalDatasetParserID(parserID string) (string, error) {
 	return "", parserIDError()
 }
 
+// sameBuiltinParserID reports whether two parser IDs resolve to the same
+// builtin pipeline. A stored row may carry a legacy alias ("naive") while the
+// API reports the canonical ID ("general"), so a repeated selection has to be
+// compared after resolution rather than as raw strings.
+func sameBuiltinParserID(left, right string) bool {
+	if left == right {
+		return true
+	}
+	leftCanonical, leftErr := canonicalDatasetParserID(left)
+	rightCanonical, rightErr := canonicalDatasetParserID(right)
+	if leftErr != nil || rightErr != nil {
+		return false
+	}
+	return leftCanonical == rightCanonical
+}
+
 // validateParserID validates parser_id against the built-in pipeline registry.
 func validateParserID(parserID string) error {
 	_, err := canonicalDatasetParserID(parserID)

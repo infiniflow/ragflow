@@ -107,25 +107,6 @@ const GeneralChunkerNodeID = "GeneralChunker:SixApplesFall"
 // generalChunkerNodeID keeps the package-local name used by the existing tests.
 const generalChunkerNodeID = GeneralChunkerNodeID
 
-// PeekFlatDelimiter returns the flat top-level delimiter alias ("delimiters" or
-// "delimiter") without removing it from parserConfig. The lookup is
-// non-destructive, so a caller can read the value and still hand the same map to
-// ValidateParserConfig before bridging the value onto the chunker node. The
-// alias is an unscoped key, so the validator drops it and it never counts
-// toward the parser-config size limit.
-func PeekFlatDelimiter(parserConfig entity.JSONMap) (any, bool) {
-	if parserConfig == nil {
-		return nil, false
-	}
-	if value, ok := parserConfig["delimiters"]; ok {
-		return value, true
-	}
-	if value, ok := parserConfig["delimiter"]; ok {
-		return value, true
-	}
-	return nil, false
-}
-
 // TakeFlatDelimiter removes a flat top-level delimiter alias ("delimiters" or
 // "delimiter") from parserConfig and returns it. Callers that run
 // ValidateParserConfig must take the value first: the validator drops every
@@ -183,18 +164,36 @@ func NormalizeDelimiterList(value any) ([]string, bool) {
 	return nil, false
 }
 
-// BridgeFlatDelimiterOntoGeneralChunker writes a flat delimiter value onto the
-// canonical General chunker node as the canonical delimiter list. It is a no-op
-// when the config has no General chunker node; callers that must not silently
-// drop the value check GeneralChunkerNode first.
-func BridgeFlatDelimiterOntoGeneralChunker(parserConfig entity.JSONMap, value any) {
-	bridgeFlatDelimiter(parserConfig, value)
+// ScopeFlatDelimiter writes a flat delimiter value into the submitted config as
+// the component-scoped form it belongs on, so the existing validation - the
+// parser-config size limit included - measures it together with the rest of the
+// submission instead of skipping it (#20497). A nil map cannot be written in
+// place, so callers take the returned map.
+func ScopeFlatDelimiter(parserConfig entity.JSONMap, value any) entity.JSONMap {
+	if parserConfig == nil {
+		parserConfig = entity.JSONMap{}
+	}
+	delimiters, ok := NormalizeDelimiterList(value)
+	if !ok {
+		return parserConfig
+	}
+	node, ok := parserConfig[GeneralChunkerNodeID].(map[string]any)
+	if !ok {
+		node = map[string]any{}
+		parserConfig[GeneralChunkerNodeID] = node
+	}
+	node["delimiters"] = delimiters
+	delete(node, "delimiter")
+	return parserConfig
 }
 
 // bridgeFlatDelimiter writes a single delimiter value into the canonical
 // GeneralChunker node's params map under the canonical delimiters key as the
-// canonical list, creating the node if it does not exist. Called once per
-// parser_config by ApplyComponentScopedParserConfig.
+// canonical list. A valid delimiter creates the node when it is absent,
+// including on an allocated empty config, so the value always has a home here;
+// callers that must reject a pipeline without the node check it first with
+// GeneralChunkerNode. Called once per parser_config by
+// ApplyComponentScopedParserConfig.
 func bridgeFlatDelimiter(parserConfig entity.JSONMap, value any) {
 	delimiters, ok := NormalizeDelimiterList(value)
 	if !ok {

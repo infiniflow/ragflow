@@ -157,10 +157,15 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		}
 	}
 
-	// Take the flat delimiter aliases before validation drops them: they are
-	// bridged onto the General chunker node below (#20497), and a canvas dataset
-	// cannot express them.
-	flatDelimiter, hasFlatDelimiter := service.PeekFlatDelimiter(req.ParserConfig)
+	// Take the flat delimiter aliases before validation drops them and scope the
+	// value into the submitted config as the component-scoped form it belongs on
+	// (#20497). Scoping it first means the size limit below measures the
+	// delimiter together with the rest of the submission instead of skipping it.
+	// A canvas dataset cannot express it.
+	flatDelimiter, hasFlatDelimiter := service.TakeFlatDelimiter(req.ParserConfig)
+	if hasFlatDelimiter {
+		req.ParserConfig = service.ScopeFlatDelimiter(req.ParserConfig, flatDelimiter)
+	}
 	if req.ParserConfig != nil {
 		dropped, err := ValidateParserConfig(req.ParserConfig)
 		if len(dropped) > 0 {
@@ -204,11 +209,12 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 			return nil, common.CodeArgumentError, buildErr
 		}
 		if hasFlatDelimiter {
+			// The value is already part of the submitted config, so the build
+			// carries it whenever the pipeline has the node to receive it.
 			if _, ok := service.GeneralChunkerNode(parserConfig); !ok {
 				return nil, common.CodeArgumentError, errors.New(
 					"a flat parser_config delimiter cannot be applied to this parser: its pipeline has no general chunker component to receive it; set the delimiter on the component that chunks the text instead")
 			}
-			service.BridgeFlatDelimiterOntoGeneralChunker(parserConfig, flatDelimiter)
 		}
 	}
 	if dslErr != nil && hasFlatDelimiter {
