@@ -56,6 +56,9 @@ type MarkdownParser struct {
 	// instead of inline payloads. newParser enables it for ingestion; callers
 	// normalizing backend Markdown keep inline payloads.
 	mediaRefs bool
+	// keepFrontMatter is enabled for Markdown files. Backend fragments can
+	// begin with a thematic break followed by a setext heading.
+	keepFrontMatter bool
 }
 
 func NewMarkdownParser(libType string) (*MarkdownParser, error) {
@@ -106,14 +109,45 @@ func (p *MarkdownParser) ParseWithResult(ctx context.Context, filename string, d
 	return result
 }
 
+func splitMarkdownFrontMatter(data []byte) (prefix, body []byte) {
+	rest, ok := bytes.CutPrefix(data, []byte("---\n"))
+	if !ok {
+		return nil, data
+	}
+	firstLine, _, _ := bytes.Cut(rest, []byte("\n"))
+	// A blank line after the opening dashes indicates a thematic break.
+	if len(bytes.TrimSpace(firstLine)) == 0 {
+		return nil, data
+	}
+	for len(rest) > 0 {
+		line, next, _ := bytes.Cut(rest, []byte("\n"))
+		switch string(line) {
+		case "---", "...":
+			end := len(data) - len(rest) + len(line)
+			return data[:end], next
+		}
+		rest = next
+	}
+	return nil, data
+}
+
 // parseWithState keeps media identity and budget across fragments of one document.
 // Its warnings describe this fragment; the caller adds state.warnings once.
 func (p *MarkdownParser) parseWithState(ctx context.Context, filename string, data []byte, state *htmlWalkState) ParseResult {
 	decoded, _ := charset.DecodeToUTF8(data, "text/markdown")
 	// The final blank line also terminates a raw HTML block at EOF.
 	rawText := string(decoded) + "\n\n"
+	body := mdparser.NormalizeNewlines([]byte(rawText))
+	var items []map[string]any
+	if p.keepFrontMatter {
+		var prefix []byte
+		prefix, body = splitMarkdownFrontMatter(body)
+		if prefix != nil {
+			items = append(items, map[string]any{"text": string(prefix), DocTypeKey: DocTypeText})
+		}
+	}
 	blockParser := markdownNew()
-	blockParser.Block(mdparser.NormalizeNewlines([]byte(rawText)))
+	blockParser.Block(body)
 	// Expand tight-list tables before the inline pass. gomarkdown can also
 	// end a list before its indented table, leaving uneven paragraph lines.
 	ast.WalkFunc(blockParser.Doc, func(node ast.Node, entering bool) ast.WalkStatus {
@@ -163,7 +197,6 @@ func (p *MarkdownParser) parseWithState(ctx context.Context, filename string, da
 	})
 	doc := blockParser.Parse(nil)
 
-	var items []map[string]any
 	mediaBudget := state.budget
 	walkCtx := ctx
 	if !state.skipImages {
