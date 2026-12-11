@@ -95,10 +95,15 @@ jest.mock('@/hooks/use-file-request', () => {
     kbs_info: [],
   });
 
+  function useGetFolderId() {
+    const [searchParams] = useSearchParams();
+    return searchParams.get('folderId') ?? '';
+  }
+
   return {
+    useGetFolderId,
     useFetchFileList: () => {
-      const [searchParams] = useSearchParams();
-      const folderId = searchParams.get('folderId') ?? '';
+      const folderId = useGetFolderId();
       const [pagination, setPagination] = React.useState({
         current: 1,
         pageSize: 10,
@@ -132,8 +137,7 @@ jest.mock('@/hooks/use-file-request', () => {
       };
     },
     useFetchParentFolderList: () => {
-      const [searchParams] = useSearchParams();
-      const folderId = searchParams.get('folderId') ?? '';
+      const folderId = useGetFolderId();
       if (!folderId) return [];
       return [
         { id: '', name: '/' },
