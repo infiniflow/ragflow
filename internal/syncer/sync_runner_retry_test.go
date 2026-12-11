@@ -28,6 +28,14 @@ type temporaryFetchError struct{ temporary bool }
 func (e *temporaryFetchError) Error() string   { return "fetch failed" }
 func (e *temporaryFetchError) Temporary() bool { return e.temporary }
 
+// timeoutFetchError reports a network timeout without marking itself
+// temporary, which must still be retried.
+type timeoutFetchError struct{}
+
+func (e *timeoutFetchError) Error() string   { return "fetch timed out" }
+func (e *timeoutFetchError) Temporary() bool { return false }
+func (e *timeoutFetchError) Timeout() bool   { return true }
+
 func TestRetryableFetchErrorClassification(t *testing.T) {
 	if got := retryableFetchError(nil); got != nil {
 		t.Fatalf("nil error = %v, want nil", got)
@@ -50,6 +58,11 @@ func TestRetryableFetchErrorClassification(t *testing.T) {
 	}
 	if !service.IsRetryable(got) {
 		t.Fatalf("Temporary()=true error = %v, want retryable", got)
+	}
+
+	timedOut := &timeoutFetchError{}
+	if got := retryableFetchError(timedOut); !errors.Is(got, timedOut) || !service.IsRetryable(got) {
+		t.Fatalf("Timeout()=true error = %v, want retryable", got)
 	}
 
 	alreadyRetryable := &service.RetryableError{Err: permanent}

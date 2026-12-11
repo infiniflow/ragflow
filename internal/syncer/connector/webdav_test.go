@@ -29,7 +29,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type webdavTestFile struct {
@@ -585,6 +588,93 @@ func TestWebDAVConnectorFetchRejectsExternalHref(t *testing.T) {
 
 	if _, err := connector.Fetch(context.Background(), FetchReference{Key: externalServer.URL + "/secret.txt", SizeHint: 5}); err == nil {
 		t.Fatalf("Fetch of an external-origin ref must fail")
+	}
+}
+
+func TestWebDAVSyncSessionBoundsConcurrentFetches(t *testing.T) {
+	t.Setenv("WEBDAV_CONCURRENT_FETCH_LIMIT", "2")
+	withConnectorLoopbackTestHook(t)
+	files := map[string]webdavTestFile{
+		"/":      {isDir: true},
+		"/docs/": {isDir: true},
+	}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		files["/docs/"+name+".txt"] = webdavTestFile{content: name, size: 1, hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"}
+	}
+	var inFlight, peak int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := r.BasicAuth(); !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		apiPath := r.URL.Path
+		switch r.Method {
+		case "PROPFIND":
+			var body bytes.Buffer
+			body.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n")
+			body.WriteString(`<D:multistatus xmlns:D="DAV:">` + "\n")
+			writeWebDAVTestResponse(&body, apiPath, files[apiPath])
+			for itemPath, item := range files {
+				if itemPath != apiPath && webDAVTestParent(itemPath) == apiPath {
+					writeWebDAVTestResponse(&body, itemPath, item)
+				}
+			}
+			body.WriteString(`</D:multistatus>`)
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = io.WriteString(w, body.String())
+		case "GET":
+			current := atomic.AddInt64(&inFlight, 1)
+			for {
+				seen := atomic.LoadInt64(&peak)
+				if current <= seen || atomic.CompareAndSwapInt64(&peak, seen, current) {
+					break
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
+			atomic.AddInt64(&inFlight, -1)
+			_, _ = io.WriteString(w, "body")
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+	session, err := connector.OpenSync(context.Background(), SyncRequest{
+		FromBeginning: true,
+		WindowEnd:     mustTime(t, "2026-01-07T00:00:00Z"),
+	})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	defer session.Close()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 6 {
+		t.Fatalf("batch documents = %d, want 6", len(batch.Documents))
+	}
+
+	fetcher := session.(Fetcher)
+	var wg sync.WaitGroup
+	for _, document := range batch.Documents {
+		wg.Add(1)
+		go func(ref FetchReference) {
+			defer wg.Done()
+			if _, err := fetcher.Fetch(context.Background(), ref); err != nil {
+				t.Errorf("Fetch %s failed: %v", ref.Key, err)
+			}
+		}(*document.FetchRef)
+	}
+	wg.Wait()
+
+	if got := atomic.LoadInt64(&peak); got > 2 {
+		t.Fatalf("peak concurrent GETs = %d, want at most the session limit of 2", got)
+	}
+	if got := atomic.LoadInt64(&peak); got < 2 {
+		t.Fatalf("peak concurrent GETs = %d, want the session to use its limit", got)
 	}
 }
 
