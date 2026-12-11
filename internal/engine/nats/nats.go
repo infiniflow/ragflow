@@ -309,6 +309,10 @@ func (n *NatsEngine) ListMessages(messageType string, pending bool) ([]map[strin
 func (n *NatsEngine) InitConsumer(subject string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// The ingestor's startup and the administrative pull endpoint both call
+	// this, so the two can run together. Each one only creates or updates the
+	// same consumer with the same configuration, which is why nothing here
+	// takes work away from a running ingestor.
 	return n.ensureConsumers(ctx)
 }
 
@@ -344,7 +348,8 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 		return nil, fmt.Errorf("NATS stream for tier %s is nil, engine not properly initialized", tier)
 	}
 	spec := tierStreams[tier]
-	if err := deleteEphemeralConsumer(ctx, stream, spec.consumerName); err != nil {
+	existing, err := existingConsumerConfig(ctx, stream, spec.consumerName)
+	if err != nil {
 		return nil, err
 	}
 
@@ -353,8 +358,6 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 	// DB) is retried with breathing room instead of the broker default.
 	// INVARIANT: the worker's InProgress heartbeat must stay below BackOff[0]
 	// = 5s, or in-flight messages get redelivered mid-run.
-	// MaxWaiting is immutable after consumer creation; the fallback below keeps
-	// an existing consumer whose MaxWaiting differs.
 	consumerCfg := jetstream.ConsumerConfig{
 		Name:          spec.consumerName,
 		Durable:       spec.consumerName,
@@ -363,6 +366,21 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 		MaxAckPending: 1024 * 128,
 		AckWait:       60 * time.Second,
 		BackOff:       []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second},
+	}
+	if existing != nil {
+		// MaxWaiting is immutable, so the update has to carry the value the
+		// consumer already has: submitting a different one is refused
+		// wholesale, which would leave MaxDeliver at whatever the old
+		// consumer had.
+		consumerCfg.MaxWaiting = existing.MaxWaiting
+		// A consumer created before this lane was durable carries the
+		// server's 5s inactivity threshold, and a zero value cannot clear it:
+		// the client omits it. Push it out of reach instead. The consumer
+		// keeps its unacknowledged messages and their delivery counts, which
+		// on a WorkQueue stream are the only record of the work in flight.
+		if existing.InactiveThreshold != 0 {
+			consumerCfg.InactiveThreshold = retainedConsumerInactivity
+		}
 	}
 	// Each lane currently owns exactly one subject, so the singular
 	// FilterSubject path is taken. FilterSubjects (plural) is retained as a
@@ -375,42 +393,39 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 	}
 	consumer, err := stream.CreateOrUpdateConsumer(ctx, consumerCfg)
 	if err != nil {
-		if strings.Contains(err.Error(), "max waiting can not be updated") {
-			consumer, err = stream.Consumer(ctx, spec.consumerName)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get existing consumer %s: %w", spec.consumerName, err)
-			}
-		} else {
+		if !strings.Contains(err.Error(), "max waiting can not be updated") {
 			return nil, fmt.Errorf("failed to create consumer %s: %w", spec.consumerName, err)
+		}
+		// The consumer stands as it is, with whatever MaxDeliver it was
+		// created with. The worker reads its limit from the consumer that
+		// delivers the message, so it still knows which delivery is the last
+		// one.
+		common.Warn(fmt.Sprintf("NATS consumer %s kept as it is: %v", spec.consumerName, err))
+		consumer, err = stream.Consumer(ctx, spec.consumerName)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get existing consumer %s: %w", spec.consumerName, err)
 		}
 	}
 	return consumer, nil
 }
 
-// deleteEphemeralConsumer deletes a lane consumer that the server treats as
-// ephemeral (created without Durable). The server reaps such a consumer after
-// 5s without a pull, and an update cannot make it durable: the update is
-// accepted but the inactivity threshold stays. The WorkQueue stream keeps
-// every unacknowledged message, so the durable consumer created next delivers
-// them again.
-func deleteEphemeralConsumer(ctx context.Context, stream jetstream.Stream, name string) error {
-	existing, err := stream.Consumer(ctx, name)
+// retainedConsumerInactivity is the inactivity threshold given to a consumer
+// that carries one and cannot be rid of it. It outlasts any downtime that
+// would still make the pending messages worth delivering.
+const retainedConsumerInactivity = 365 * 24 * time.Hour
+
+// existingConsumerConfig returns the configuration of a lane's consumer, or
+// nil when the lane has none yet.
+func existingConsumerConfig(ctx context.Context, stream jetstream.Stream, name string) (*jetstream.ConsumerConfig, error) {
+	consumer, err := stream.Consumer(ctx, name)
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return fmt.Errorf("failed to inspect consumer %s: %w", name, err)
+		return nil, fmt.Errorf("failed to inspect consumer %s: %w", name, err)
 	}
-	cfg := existing.CachedInfo().Config
-	if cfg.Durable != "" && cfg.InactiveThreshold == 0 {
-		return nil
-	}
-	common.Warn(fmt.Sprintf("NATS consumer %s is ephemeral (inactive threshold %s); replacing it with a durable consumer",
-		name, cfg.InactiveThreshold))
-	if err := stream.DeleteConsumer(ctx, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return fmt.Errorf("failed to delete ephemeral consumer %s: %w", name, err)
-	}
-	return nil
+	cfg := consumer.CachedInfo().Config
+	return &cfg, nil
 }
 
 // consumerHandle returns one lane's consumer handle, or an error when the
@@ -640,7 +655,7 @@ func (n *NatsEngine) fetchOnce(ctx context.Context, consumer jetstream.Consumer,
 	}
 	resultMessages := make([]common.TaskHandle, 0, messageCount)
 	for message := range messages.Messages() {
-		resultMessages = append(resultMessages, NewNatsMessageHandle(message))
+		resultMessages = append(resultMessages, NewNatsMessageHandle(message, consumerMaxDeliver(consumer)))
 	}
 	if batchErr := messages.Error(); batchErr != nil {
 		if errors.Is(batchErr, context.Canceled) {
@@ -713,11 +728,19 @@ func (n *NatsEngine) CheckStatus() string {
 
 type NatsMessageHandle struct {
 	message jetstream.Msg
+	// maxDeliver is the delivery limit of the consumer this message came
+	// from, or 0 when the caller has no consumer to read it from. It is read
+	// per message rather than from the requested configuration, because an
+	// update the server refuses leaves a consumer with a different limit, and
+	// a worker that waited for a delivery the broker never makes would leave
+	// its task RUNNING.
+	maxDeliver uint64
 }
 
-func NewNatsMessageHandle(message jetstream.Msg) *NatsMessageHandle {
+func NewNatsMessageHandle(message jetstream.Msg, maxDeliver uint64) *NatsMessageHandle {
 	return &NatsMessageHandle{
-		message: message,
+		message:    message,
+		maxDeliver: maxDeliver,
 	}
 }
 
@@ -750,4 +773,18 @@ func (m *NatsMessageHandle) NumDelivered() uint64 {
 		return 0
 	}
 	return meta.NumDelivered
+}
+
+func (m *NatsMessageHandle) MaxDeliver() uint64 {
+	return m.maxDeliver
+}
+
+// consumerMaxDeliver reports a consumer's delivery limit, or 0 when it has
+// none or the handle carries no cached configuration.
+func consumerMaxDeliver(consumer jetstream.Consumer) uint64 {
+	info := consumer.CachedInfo()
+	if info == nil || info.Config.MaxDeliver <= 0 {
+		return 0
+	}
+	return uint64(info.Config.MaxDeliver)
 }

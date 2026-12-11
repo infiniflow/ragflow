@@ -768,11 +768,15 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 			e.renewDuplicateHandle(hb, handle, taskMessage.TaskID)
 			return
 		}
-		if delivered := handle.NumDelivered(); delivered >= common.TaskMaxDeliver {
+		// The limit comes from the consumer that delivered this message, so a
+		// lane the broker refused to update is read as it actually is: a
+		// worker waiting for a delivery that will never come would leave the
+		// task RUNNING.
+		if limit := handle.MaxDeliver(); limit > 0 && handle.NumDelivered() >= limit {
 			// The broker will not deliver this message again, so a run that
 			// dies now (the previous ones evidently did: OOM kill, native
 			// crash) would leave the task RUNNING forever. Fail it instead.
-			e.failExhaustedTask(hb, handle, task, delivered)
+			e.failExhaustedTask(hb, handle, task, handle.NumDelivered(), limit)
 			return
 		}
 		// Claim the task before applying document/log side effects. A duplicate
@@ -825,11 +829,11 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 
 // failExhaustedTask fails a claimed task whose message reached its last
 // delivery without ever settling, then acks the message.
-func (e *Ingestor) failExhaustedTask(hb *Heartbeat, handle common.TaskHandle, task *entity.IngestionTask, delivered uint64) {
+func (e *Ingestor) failExhaustedTask(hb *Heartbeat, handle common.TaskHandle, task *entity.IngestionTask, delivered, limit uint64) {
 	defer e.releaseTask(task.ID)
 	common.Error(fmt.Sprintf("task %s never settled, marking it FAILED (doc_id=%s kb_id=%s)",
 		task.ID, task.DocumentID, task.DatasetID),
-		fmt.Errorf("delivery %d of %d reached", delivered, common.TaskMaxDeliver))
+		fmt.Errorf("delivery %d of %d reached", delivered, limit))
 	reason := fmt.Sprintf(
 		"Task failed: it was delivered %d times without finishing; the ingestor most likely crashed or ran out of memory while processing this document.",
 		delivered)

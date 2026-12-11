@@ -16,6 +16,7 @@ type controllableHandle struct {
 
 func (h *controllableHandle) GetMessage() common.TaskMessage { return common.TaskMessage{} }
 func (h *controllableHandle) NumDelivered() uint64           { return 1 }
+func (h *controllableHandle) MaxDeliver() uint64             { return common.TaskMaxDeliver }
 func (h *controllableHandle) Subject() string                { return "" }
 func (h *controllableHandle) Ack() error                     { return nil }
 func (h *controllableHandle) Nack() error                    { return nil }

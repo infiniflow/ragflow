@@ -41,6 +41,7 @@ type subjectTaskHandle struct {
 
 func (h *subjectTaskHandle) GetMessage() common.TaskMessage { return h.msg }
 func (h *subjectTaskHandle) NumDelivered() uint64           { return 1 }
+func (h *subjectTaskHandle) MaxDeliver() uint64             { return common.TaskMaxDeliver }
 func (h *subjectTaskHandle) Ack() error                     { h.acks.Add(1); return nil }
 func (h *subjectTaskHandle) Nack() error                    { h.nacks.Add(1); return nil }
 func (h *subjectTaskHandle) InProgress() error              { h.progress.Add(1); return nil }
