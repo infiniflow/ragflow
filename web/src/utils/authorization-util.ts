@@ -113,6 +113,22 @@ export const getAuthorization = () => {
 
 export default storage;
 
+/** Moves the access token an SSO callback passes in `?auth=` into storage and removes it from the URL. */
+export function storeAuthorizationFromUrl() {
+  const url = new URL(window.location.href);
+  const auth = url.searchParams.get('auth');
+  if (!auth) {
+    return;
+  }
+  storage.setAuthorization(auth);
+  url.searchParams.delete('auth');
+  window.history.replaceState(
+    window.history.state,
+    '',
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+}
+
 // Will not jump to the login page
 export function redirectToLogin() {
   // const env = import.meta.env;

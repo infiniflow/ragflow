@@ -16,13 +16,16 @@
 
 import message from '@/components/ui/message';
 import { Authorization } from '@/constants/authorization';
-import userService from '@/services/user-service';
+import userService, {
+  getLoginChannels,
+  loginWithChannel,
+} from '@/services/user-service';
 import {
   default as authorizationUtil,
   redirectToLogin,
   default as storage,
 } from '@/utils/authorization-util';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useSaveSetting } from './use-user-setting-request';
 
@@ -34,6 +37,31 @@ export interface ILoginRequestBody {
 export interface IRegisterRequestBody extends ILoginRequestBody {
   nickname: string;
 }
+
+export interface ILoginChannel {
+  channel: string;
+  display_name: string;
+  icon: string;
+}
+
+export const LoginKeys = {
+  channels: () => ['loginChannels'] as const,
+};
+
+export const useLoginChannels = () => {
+  const { data, isLoading } = useQuery({
+    queryKey: LoginKeys.channels(),
+    queryFn: async () => {
+      const { data: res = {} } = await getLoginChannels();
+      return (res.data || []) as ILoginChannel[];
+    },
+  });
+
+  return { channels: data ?? [], loading: isLoading };
+};
+
+/** Returns a callback that starts the SSO login of a channel by navigating to the server. */
+export const useLoginWithChannel = () => loginWithChannel;
 
 export const useLogin = () => {
   const { saveSetting } = useSaveSetting(true);

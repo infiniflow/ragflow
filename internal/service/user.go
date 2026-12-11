@@ -147,10 +147,21 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		return nil, common.CodeServerError, fmt.Errorf("failed to hash password: %w", err)
 	}
 
+	user, err := s.createUserAccount(ctx, req.Email, req.Nickname, &hashedPassword, nil, "password")
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	return user, common.CodeSuccess, nil
+}
+
+// createUserAccount creates a user together with its own tenant, the owner
+// membership and the root folder in one transaction. password is nil for
+// accounts that sign in only through an external identity provider.
+func (s *UserService) createUserAccount(ctx context.Context, email, nickname string, password, avatar *string, loginChannel string) (*entity.User, error) {
+	cfg := server.GetConfig()
 	userID := common.GenerateToken()
 	accessToken := common.GenerateToken()
 	status := "1"
-	loginChannel := "password"
 	isSuperuser := false
 	language := defaultUserLanguage()
 	colorSchema := "Bright"
@@ -160,9 +171,10 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 	user := &entity.User{
 		ID:              userID,
 		AccessToken:     &accessToken,
-		Email:           req.Email,
-		Nickname:        req.Nickname,
-		Password:        &hashedPassword,
+		Email:           email,
+		Nickname:        nickname,
+		Password:        password,
+		Avatar:          avatar,
 		Status:          &status,
 		Language:        &language,
 		ColorSchema:     &colorSchema,
@@ -175,7 +187,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		IsSuperuser:     &isSuperuser,
 	}
 
-	tenantName := req.Nickname
+	tenantName := nickname
 
 	llmID := cfg.GetDefaultChatModel().Name
 	if llmID == "" {
@@ -244,26 +256,26 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 
 	db := dao.GetDB()
 	tenantDAO := dao.NewTenantDAO()
-	if err = db.Transaction(func(tx *gorm.DB) error {
-		if err = tx.Create(user).Error; err != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(user).Error; err != nil {
 			return fmt.Errorf("failed to create user: %w", err)
 		}
-		if err = tenantDAO.Create(ctx, tx, tenant); err != nil {
+		if err := tenantDAO.Create(ctx, tx, tenant); err != nil {
 			return fmt.Errorf("failed to create tenant: %w", err)
 		}
 
-		if err = tx.Create(userTenant).Error; err != nil {
+		if err := tx.Create(userTenant).Error; err != nil {
 			return fmt.Errorf("failed to create user tenant relation: %w", err)
 		}
 
-		if err = tx.Create(rootFile).Error; err != nil {
+		if err := tx.Create(rootFile).Error; err != nil {
 			return fmt.Errorf("failed to create root folder: %w", err)
 		}
 		return nil
 	}); err != nil {
-		return nil, common.CodeServerError, fmt.Errorf("fail to create transaction: %w", err)
+		return nil, fmt.Errorf("fail to create transaction: %w", err)
 	}
-	return user, common.CodeSuccess, nil
+	return user, nil
 }
 
 // Login user login

@@ -1,4 +1,4 @@
-import { useAuth } from '@/hooks/auth-hooks';
+import { useAuth, useOAuthLoginError } from '@/hooks/auth-hooks';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { useLogin, useRegister } from '@/hooks/use-login-request';
 import { useSystemConfig } from '@/hooks/use-system-request';
@@ -27,6 +27,7 @@ import { BgSvg } from './bg';
 import FlipCard3D, { FlipFaceContext } from './card';
 import './index.less';
 import { LanguageSwitch } from './language-switch';
+import { LoginChannels } from './login-channels';
 
 type LoginFormContentProps = {
   isLoginPage: boolean;
@@ -173,6 +174,8 @@ function LoginFormContent({
           </form>
         </Form>
 
+        {title === 'login' && <LoginChannels />}
+
         <div className="mt-10 flex items-center justify-between gap-4">
           <LanguageSwitch />
           {(title === 'register' || (title === 'login' && registerEnabled)) && (
@@ -215,6 +218,7 @@ const Login = () => {
     config?.registerEnabled === 1 || config?.registerEnabled === true;
 
   const { isLogin } = useAuth();
+  useOAuthLoginError();
   useEffect(() => {
     if (isLogin) {
       navigateToHome();

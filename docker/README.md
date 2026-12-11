@@ -252,6 +252,23 @@ port in `service_conf.yaml.template` directly.
   - `addressing_style`: Optional. The style of addressing to use for the S3 endpoint. This can be `path` or `virtual`.
   - `prefix_path`: Optional. A prefix path to prepend to file names in the S3 bucket, which can help organize files within the bucket.
 
+- `oauth`
+  The SSO configuration for signing in to RAGFlow with an external identity provider. Each key under `oauth` is a login channel; a channel without `client_id` is ignored.
+  - `<channel>`: Custom channel ID.
+    - `type`: Authentication type, `oidc` or `oauth2`. Defaults to the channel ID; a channel with `issuer` always uses OIDC discovery.
+    - `icon`: Icon ID shown on the login button. Defaults to `sso`.
+    - `display_name`: Channel name shown on the login button. Defaults to the channel ID.
+    - `client_id`: Required. Client identifier registered with the identity provider.
+    - `client_secret`: Required. Client secret registered with the identity provider.
+    - `issuer`: OIDC only. Base URL of the identity provider. The authorization, token, userinfo and JWKS endpoints are discovered from `<issuer>/.well-known/openid-configuration`, and the ID token is verified against the discovered JWKS.
+    - `authorization_url`, `token_url`, `userinfo_url`: Plain OAuth2 only. Explicit provider endpoints.
+    - `scope`: Space-separated scopes. Defaults to `openid email profile`.
+    - `redirect_uri`: Required. Must match the callback URI registered with the identity provider: `https://your-app.com/api/v1/auth/oauth/<channel>/callback`.
+    - `trust_email_verified`: Optional, default `false`. A login is accepted only when the provider marks the email as verified (`email_verified`). Set `true` only for an identity provider you control that omits this claim.
+    - `username_claims`, `email_claims`, `nickname_claims`, `avatar_claims`: Optional ordered claim lists; the first non-empty claim wins. Defaults: `["username", "preferred_username", "sub"]`, `["email"]`, `["nickname", "name"]`, `["avatar_url", "picture"]`.
+
+  A first SSO login provisions the account, independent of `REGISTER_ENABLED`. An existing account is matched by email.
+
 ## 📋 Setup Examples
 
 ### 🔒 HTTPS Setup
