@@ -1098,6 +1098,11 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 			// Clearing the override is meaningful: it falls back to the tenant
 			// default rather than disabling the gate for this chat.
 			req["tenant_decision_id"] = nil
+		} else if _, isGroup := common.ParseGroupModelRef(decisionID); isGroup {
+			// Keep a gp- group reference intact: the runtime expands it to the
+			// group's current active decision member and fails over across
+			// members. Collapsing it here would pin the chat to one member.
+			req["tenant_decision_id"] = decisionID
 		} else {
 			modelFactory := NewModelFactory()
 			target, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeDecision, decisionID)
