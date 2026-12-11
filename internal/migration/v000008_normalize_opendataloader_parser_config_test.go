@@ -19,6 +19,7 @@ package migration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -62,6 +63,30 @@ func TestNormalizeOpenDataLoaderParserConfig_CompositeInParseMethod(t *testing.T
 	}
 	if pdf["layout_recognizer"] != "OpenDataLoader-model@default@OpenDataLoader" {
 		t.Errorf("layout_recognizer = %v, want the original selector", pdf["layout_recognizer"])
+	}
+}
+
+func TestNormalizeOpenDataLoaderParserConfig_MethodSelectorWins(t *testing.T) {
+	const selected = "OpenDataLoader-model@b@OpenDataLoader"
+	for _, layout := range []string{"OpenDataLoader-model@a@OpenDataLoader", "opendataloader", "ndi@default@Nace", "model-a"} {
+		t.Run(layout, func(t *testing.T) {
+			db := openMigrationTestDB(t)
+			if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+				t.Fatal(err)
+			}
+			raw := fmt.Sprintf(`{"Parser:test":{"pdf":{"parse_method":%q,"layout_recognizer":%q}}}`, selected, layout)
+			pdf := runNormalizeOpenDataLoader(t, db, raw)
+			if pdf["parse_method"] != "opendataloader" || pdf["layout_recognizer"] != selected {
+				t.Fatalf("migrated PDF setup = %#v, want engine and method selector %q", pdf, selected)
+			}
+		})
+	}
+}
+
+func TestNormalizeOpenDataLoaderPDFSetup_BareLayoutDoesNotOverrideMethod(t *testing.T) {
+	setup := map[string]any{"parse_method": "ndi@default@Nace", "layout_recognizer": "opendataloader"}
+	if normalizeOpenDataLoaderPDFSetup(setup) || setup["parse_method"] != "ndi@default@Nace" || setup["layout_recognizer"] != "opendataloader" {
+		t.Fatalf("changed a non-OpenDataLoader selection: %#v", setup)
 	}
 }
 

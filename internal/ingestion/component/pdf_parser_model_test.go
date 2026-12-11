@@ -606,6 +606,31 @@ func TestTenantPDFParserOpenDataLoaderUnifiedSelection(t *testing.T) {
 	}
 }
 
+func TestTenantPDFParserOpenDataLoaderKeepsMethodSelection(t *testing.T) {
+	db, selected, requests := tenantPDFParserFixture(t, "OpenDataLoader")
+	for _, setup := range []schema.ParserSetup{
+		{"parse_method": selected, "layout_recognizer": "OpenDataLoader-model@a@OpenDataLoader"},
+		{"parse_method": "opendataloader", "layout_recognizer": selected},
+	} {
+		selector, ok := resolvePDFVisionModelID(setup)
+		if !ok || selector != selected {
+			t.Fatalf("setup %#v selected %q, want %q", setup, selector, selected)
+		}
+		_, handled, err := maybeDispatchTenantPDFParser(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1", setup)
+		if !handled || err != nil {
+			t.Fatalf("setup %#v did not dispatch to the selected instance: handled=%v err=%v", setup, handled, err)
+		}
+		select {
+		case request := <-requests:
+			if request.Path != "/file_parse" || request.Authorization != "Bearer fixture-key-b" {
+				t.Fatalf("request = %+v, want OpenDataLoader instance b", request)
+			}
+		default:
+			t.Fatal("selected OpenDataLoader instance did not receive a request")
+		}
+	}
+}
+
 // TestTenantPDFParserExplicitOptions keeps non-secret overrides while ignoring
 // pipeline endpoint/key values in favor of the explicitly selected instance.
 func TestTenantPDFParserExplicitOptions(t *testing.T) {

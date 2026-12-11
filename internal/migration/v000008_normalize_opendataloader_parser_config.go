@@ -40,44 +40,32 @@ func isOpenDataLoaderProvider(provider string) bool {
 // normalizeOpenDataLoaderPDFSetup rewrites one PDF setup onto the unified
 // parse_method/layout_recognizer contract: OpenDataLoader is the engine token
 // and the selected model reference is the instance in layout_recognizer. It is
-// idempotent and preserves an existing instance.
+// idempotent and preserves the effective instance.
 func normalizeOpenDataLoaderPDFSetup(setup map[string]any) bool {
 	method, _ := setup["parse_method"].(string)
 	layout, _ := setup["layout_recognizer"].(string)
 	method = strings.TrimSpace(method)
 	layout = strings.TrimSpace(layout)
-	changed := false
-
-	// A legacy composite selector in parse_method still names the engine
-	// implicitly. Move the engine token in and keep the selector as the
-	// instance reference.
+	// A legacy model in parse_method takes priority over layout_recognizer.
 	if isOpenDataLoaderProvider(compositeProvider(method)) {
-		if layout == "" {
-			layout = method
-			setup["layout_recognizer"] = layout
-		}
-		method = "opendataloader"
-		setup["parse_method"] = method
-		changed = true
+		setup["parse_method"] = "opendataloader"
+		setup["layout_recognizer"] = method
+		return true
 	}
 
+	placeholder := method == "" || strings.EqualFold(method, "deepdoc")
 	// A bare engine token left in layout_recognizer is not an instance.
-	if strings.EqualFold(layout, "opendataloader") {
+	if strings.EqualFold(layout, "opendataloader") && (placeholder || strings.EqualFold(method, "opendataloader")) {
 		setup["parse_method"] = "opendataloader"
 		setup["layout_recognizer"] = ""
 		return true
 	}
 
-	// A composite OpenDataLoader selector in layout_recognizer is the
-	// instance. The engine must be explicit; the common legacy placeholder is
-	// deepdoc.
-	if isOpenDataLoaderProvider(compositeProvider(layout)) {
-		if method == "" || strings.EqualFold(method, "deepdoc") {
-			setup["parse_method"] = "opendataloader"
-			changed = true
-		}
+	if placeholder && isOpenDataLoaderProvider(compositeProvider(layout)) {
+		setup["parse_method"] = "opendataloader"
+		return true
 	}
-	return changed
+	return false
 }
 
 // normalizeOpenDataLoaderInParserConfig walks every parser node's PDF setup in
