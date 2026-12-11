@@ -17,6 +17,7 @@
 package chunker
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -535,13 +536,15 @@ func TestHierarchyTitleChunker_ConsecutiveNonTextOrder(t *testing.T) {
 	}
 }
 
-// hierarchyChunkTexts runs HierarchyTitleChunker over structured items
-// and returns the emitted chunk texts in order.
+// hierarchyChunkTexts runs TitleChunker (method=hierarchy) over structured
+// items and returns the emitted chunk texts in order.
 func hierarchyChunkTexts(t *testing.T, params map[string]any, items []map[string]any) []string {
 	t.Helper()
-	c, err := NewHierarchyTitleChunker(params)
+	conf := map[string]any{"method": "hierarchy"}
+	maps.Copy(conf, params)
+	c, err := NewTitleChunker(conf)
 	if err != nil {
-		t.Fatalf("NewHierarchyTitleChunker: %v", err)
+		t.Fatalf("NewTitleChunker: %v", err)
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"name":   "doc",
@@ -716,6 +719,31 @@ func TestHierarchyTitleChunker_HeadingPathSurvivesMedia(t *testing.T) {
 				"# Chapter 1\n## 1.1 Background\nbackground body\n## 1.2 Goals\ngoals body\n",
 				"figure",
 				"# Chapter 1\n## 1.2 Goals\nafter figure\n",
+			},
+		},
+		{
+			// The post-media run keeps its own section boundaries: the
+			// carried chapter is context for each new section and does
+			// not pull them under one chunk, and the closed Background
+			// heading is not carried into them.
+			name:           "shallow hierarchy keeps sibling sections after media",
+			hierarchy:      1,
+			includeHeading: true,
+			items: []map[string]any{
+				textItem("# Chapter"),
+				textItem("## Background"),
+				textItem("background body"),
+				imageItem("figure"),
+				textItem("## Goals"),
+				textItem("goals body"),
+				textItem("## Results"),
+				textItem("results body"),
+			},
+			want: []string{
+				"# Chapter\n## Background\nbackground body\n",
+				"figure",
+				"# Chapter\n## Goals\ngoals body\n",
+				"# Chapter\n## Results\nresults body\n",
 			},
 		},
 	}

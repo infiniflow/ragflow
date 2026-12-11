@@ -41,6 +41,7 @@ package chunker
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"go.uber.org/zap"
@@ -141,7 +142,10 @@ func (n *chunkNode) getPaths(paths *[][]int, titles []int, depth int, includeHea
 
 // openHeadings returns the headings of a text run that are still open at
 // its end: the last heading of each level, dropping any that a later
-// heading of the same or a higher level closed.
+// heading of the same or a higher level closed. The returned records keep
+// their text but drop their source positions: they are carried into later
+// chunks as context only, and those chunks take their coordinates from
+// their own content.
 func openHeadings(run []lineRecord, levels []int) ([]lineRecord, []int) {
 	var openRecs []lineRecord
 	var openLevels []int
@@ -153,7 +157,10 @@ func openHeadings(run []lineRecord, levels []int) ([]lineRecord, []int) {
 		for n > 0 && openLevels[n-1] >= lvl {
 			n--
 		}
-		openRecs = append(openRecs[:n], run[i])
+		rec := run[i]
+		rec.pdfPositions = nil
+		rec.positions = nil
+		openRecs = append(openRecs[:n], rec)
 		openLevels = append(openLevels[:n], lvl)
 	}
 	return openRecs, openLevels
@@ -206,12 +213,13 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	// python makes inside flush_text_records (Gap H: the hierarchy
 	// pointer is dereferenced defensively so a nil never panics).
 	//
-	// A media record does not close the section around it: after each
-	// flush the open heading chain is carried into the next run, so
-	// body text after an image/table keeps its ancestor path. The first
-	// `carried` records of a run are those headings. Path indexes are in
-	// document order, so a path ending below `carried` holds only
-	// headings the previous run already emitted, and is skipped.
+	// A media record does not close the section around it: the headings
+	// still open when a run is flushed are carried as context into the
+	// following runs. A run still builds its tree from its own records
+	// only, so its target level and section boundaries do not depend on
+	// the carried headings. Each emitted group is prefixed with the carried
+	// headings that still govern it: those of a lower level than every
+	// heading of the run up to the group's first record.
 	//
 	// recordGroups and groupPrefixes stay aligned: groupPrefixes[i] is the
 	// leading segment (up to and including the last title, each line + "\n")
@@ -222,7 +230,30 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	var groupPrefixes []string
 	var textRun []lineRecord
 	var textLevels []int
-	carried := 0
+	var carried []lineRecord
+	var carriedLevels []int
+
+	// emit appends the group made of the carried headings that are open
+	// below minLevel, followed by the run records at path. titles is how
+	// many of the path records belong to the group's leading segment.
+	emit := func(path []int, titles int, minLevel int) {
+		n := 0
+		for n < len(carriedLevels) && carriedLevels[n] < minLevel {
+			n++
+		}
+		grp := make([]lineRecord, 0, n+len(path))
+		grp = append(grp, carried[:n]...)
+		for _, idx := range path {
+			grp = append(grp, textRun[idx])
+		}
+		var chain strings.Builder
+		for _, rec := range grp[:n+titles] {
+			chain.WriteString(removeTag(rec.text))
+			chain.WriteByte('\n')
+		}
+		recordGroups = append(recordGroups, grp)
+		groupPrefixes = append(groupPrefixes, chain.String())
+	}
 
 	flush := func() {
 		if len(textRun) == 0 {
@@ -237,25 +268,31 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 			// resolve_target_level returned None (no heading levels in
 			// the run): emit the whole run as a single group, exactly
 			// like python's `record_groups.append(text_records.copy())`.
-			runCopy := make([]lineRecord, len(textRun))
-			copy(runCopy, textRun)
-			recordGroups = append(recordGroups, runCopy)
-			groupPrefixes = append(groupPrefixes, "")
+			path := make([]int, len(textRun))
+			for j := range path {
+				path[j] = j
+			}
+			emit(path, 0, bodyLevel)
 		} else {
 			indexed := make([]indexedLine, len(textRun))
+			// minLevel[j] is the highest (numerically lowest) heading
+			// level among textRun[:j+1]; it closes the carried headings
+			// at or below it.
+			minLevel := make([]int, len(textRun))
+			lowest := bodyLevel
 			for j := range textRun {
 				indexed[j] = indexedLine{level: textLevels[j], index: j}
+				if lvl := textLevels[j]; lvl > 0 && lvl < lowest {
+					lowest = lvl
+				}
+				minLevel[j] = lowest
 			}
 			root := buildTree(indexed, targetLevel)
 			var pathIndexes [][]int
 			root.getPaths(&pathIndexes, nil, targetLevel, p.IncludeHeadingContent)
 			for _, path := range pathIndexes {
-				if len(path) == 0 || path[len(path)-1] < carried {
+				if len(path) == 0 {
 					continue
-				}
-				grp := make([]lineRecord, len(path))
-				for k, idx := range path {
-					grp[k] = textRun[idx]
 				}
 				// The re-attached chain is the chunk text's leading segment:
 				// every path record up to and including the last title
@@ -263,23 +300,21 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 				// getPaths sits between the titles, so a titles-only chain
 				// would not be a text prefix. Position tags are stripped to
 				// match the built chunk text.
-				lastTitle := -1
+				titles := 0
 				for k, idx := range path {
 					if textLevels[idx] <= targetLevel {
-						lastTitle = k
+						titles = k + 1
 					}
 				}
-				var chain strings.Builder
-				for k := 0; k <= lastTitle; k++ {
-					chain.WriteString(removeTag(textRun[path[k]].text))
-					chain.WriteByte('\n')
-				}
-				recordGroups = append(recordGroups, grp)
-				groupPrefixes = append(groupPrefixes, chain.String())
+				emit(path, titles, minLevel[path[0]])
 			}
 		}
-		textRun, textLevels = openHeadings(textRun, textLevels)
-		carried = len(textRun)
+		carried, carriedLevels = openHeadings(
+			append(slices.Clone(carried), textRun...),
+			append(slices.Clone(carriedLevels), textLevels...),
+		)
+		textRun = textRun[:0]
+		textLevels = textLevels[:0]
 	}
 
 	for i, rec := range records {
