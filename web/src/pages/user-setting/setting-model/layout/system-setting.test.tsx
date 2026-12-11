@@ -16,8 +16,15 @@
 
 import { render, screen, waitFor } from '@testing-library/react';
 
+// Local type alias (not an imported binding) keeps the Tooltip mock typed
+// without tripping the babel mock-hoisting transformer, which cannot rewrite
+// an imported binding used in a type annotation.
+type TooltipProps = { children: unknown };
+
 const mockFetchDict = jest.fn<Record<string, string>, []>(() => ({}));
-const mockSetDefaultModel = jest.fn(async () => ({}));
+const mockSetDefaultModel = jest.fn<Promise<unknown>, [Record<string, string>]>(
+  async () => ({}),
+);
 
 jest.mock('@/hooks/common-hooks', () => ({
   useTranslate: () => ({ t: (key: string) => key }),
@@ -50,9 +57,9 @@ jest.mock('@/components/model-tree-select', () => {
 });
 
 jest.mock('@/components/ui/tooltip', () => ({
-  Tooltip: ({ children }) => <>{children}</>,
-  TooltipContent: ({ children }) => <>{children}</>,
-  TooltipTrigger: ({ children }) => <>{children}</>,
+  Tooltip: ({ children }: TooltipProps) => <>{children}</>,
+  TooltipContent: ({ children }: TooltipProps) => <>{children}</>,
+  TooltipTrigger: ({ children }: TooltipProps) => <>{children}</>,
 }));
 
 // eslint-disable-next-line import/first
