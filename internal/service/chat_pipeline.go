@@ -1236,11 +1236,7 @@ func (s *ChatPipelineService) AsyncChat(
 			if i < len(messages)-1 {
 				llmMessage["files"] = m["files"]
 			}
-			content := llmMessage["content"]
-			if contentStr, ok := content.(string); ok {
-				content = historyMessageContent(role, contentStr)
-			}
-			llmMessage["content"] = content
+			llmMessage["content"] = historyMessageContentValue(role, llmMessage["content"])
 			llmMessages = append(llmMessages, llmMessage)
 		}
 		if attachments != "" && len(llmMessages) > 0 {
@@ -1839,11 +1835,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				}
 			}
 			llmMessage := normalizeLLMMessage(m)
-			content := llmMessage["content"]
-			if contentStr, ok := content.(string); ok {
-				content = historyMessageContent(role, contentStr)
-			}
-			llmMessage["content"] = content
+			llmMessage["content"] = historyMessageContentValue(role, llmMessage["content"])
 			msg = append(msg, llmMessage)
 		}
 		// Append text attachments to the last user message (no separator).
@@ -2929,13 +2921,83 @@ func truncateForLog(s string, n int) string {
 // numbers open the new turn's passages. That covers the delimited [ID:n]
 // shapes and the bare "[n]" one, which ExtractCitationMarkers accepts through
 // CitationMarkerPattern. A bare "ref12" stays, since it may be ordinary text,
-// and so do the subscripts and code of an answer about code. Other messages
-// only lose the ##n$$ markers.
+// and so do the subscripts and code of an answer about code, and a number the
+// answer never cited. Other messages only lose the ##n$$ markers.
 func historyMessageContent(role, content string) string {
+	var cited map[string]struct{}
 	if role == "assistant" {
-		return stripBareCitations(stripDelimitedCitations(content))
+		// The citation context comes from the answer as it was written: the
+		// shapes that prove an index was cited are the ones stripped next.
+		cited = citedIndices(content)
 	}
-	return cleanCitationMarkers(content)
+	return historyMessageText(role, content, cited)
+}
+
+// historyMessageText cleans one run of a history message against the citation
+// context of the whole message, which a content-part array spreads over its
+// parts.
+func historyMessageText(role, text string, cited map[string]struct{}) string {
+	if role == "assistant" {
+		return stripBareCitations(stripDelimitedCitations(text), cited)
+	}
+	return cleanCitationMarkers(text)
+}
+
+// historyMessageContentValue cleans a history message whose content an
+// OpenAI-compatible client may send either as a string or as the array of
+// content parts the driver passes on as it arrives. Parts are kept, with
+// their other fields: only the text of a text part is cleaned. The parts are
+// runs of one answer, so the citation context is read across all of them
+// first: an index cited in one part is cited in the message that repeats it
+// bare in another.
+func historyMessageContentValue(role string, content interface{}) interface{} {
+	typed, ok := content.([]interface{})
+	if !ok {
+		if text, isText := content.(string); isText {
+			return historyMessageContent(role, text)
+		}
+		return content
+	}
+	var cited map[string]struct{}
+	if role == "assistant" {
+		cited = make(map[string]struct{})
+		for _, part := range typed {
+			text, isText := historyPartText(part)
+			if !isText {
+				continue
+			}
+			for index := range citedIndices(text) {
+				cited[index] = struct{}{}
+			}
+		}
+	}
+	parts := make([]interface{}, len(typed))
+	for i, part := range typed {
+		parts[i] = part
+		text, isText := historyPartText(part)
+		if !isText {
+			continue
+		}
+		partMap := part.(map[string]interface{})
+		cleaned := make(map[string]interface{}, len(partMap))
+		for key, value := range partMap {
+			cleaned[key] = value
+		}
+		cleaned["text"] = historyMessageText(role, text, cited)
+		parts[i] = cleaned
+	}
+	return parts
+}
+
+// historyPartText returns the text of a content part that carries one, in the
+// shape NormalizeOpenAIMessageContent reads.
+func historyPartText(part interface{}) (string, bool) {
+	partMap, ok := part.(map[string]interface{})
+	if !ok || partMap["type"] != "text" {
+		return "", false
+	}
+	text, ok := partMap["text"].(string)
+	return text, ok
 }
 
 // resolveReferenceMetadata mirrors Python's

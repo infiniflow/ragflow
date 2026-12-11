@@ -22,7 +22,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -448,32 +447,104 @@ var citationStreamTailPattern = regexp.MustCompile(`(?i)[\[(【][\s*idslotref:=�
 var bareCitationPattern = regexp.MustCompile(`\[([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\]`)
 
 // codeRegionPattern matches the Markdown code regions a bare "[n]" belongs to
-// as source text: fenced blocks and inline spans. An unterminated fence runs
-// to the end of the message, as it renders.
-var codeRegionPattern = regexp.MustCompile("(?s)```.*?(?:```|$)|`[^`\n]*`")
+// as source text: both fence characters CommonMark defines, and inline spans.
+// A tilde fence needs three of them, so it cannot be read as the two of
+// ~~strikethrough~~. An unterminated fence runs to the end of the message, as
+// it renders.
+var codeRegionPattern = regexp.MustCompile("(?s)```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`\n]*`")
+
+// citationIndexPatterns are the citation shapes that cannot be ordinary text,
+// each capturing the index it cites in its first group. The bare "ref12" is
+// not among them: stripDelimitedCitations keeps it because it may be ordinary
+// text, and a shape that survives as text proves nothing about what the
+// answer cited. Its bracketed forms are in delimitedBadCitationPatterns and
+// the "ref=12" one is removed, so both remain evidence.
+var citationIndexPatterns = append(
+	append([]*regexp.Regexp{}, delimitedBadCitationPatterns...),
+	slotCitationPattern, standaloneRefCitationPattern,
+)
+
+// citedIndices collects the indices text cites in a shape that cannot be
+// ordinary text. A bare "[n]" repeats one of those indices; a number the
+// answer never cited, such as the [2024] of "the allowed years are [2024]",
+// does not. It must read the answer as it was written, before
+// stripDelimitedCitations removes the shapes this evidence comes from.
+func citedIndices(text string) map[string]struct{} {
+	cited := make(map[string]struct{})
+	add := func(digits string) {
+		if digits != "" {
+			cited[normalizeArabicDigits(digits)] = struct{}{}
+		}
+	}
+	// citationMarkerRe carries no capture group: its digits are what the
+	// delimiters enclose.
+	for _, marker := range citationMarkerRe.FindAllString(text, -1) {
+		add(strings.TrimSuffix(strings.TrimPrefix(marker, "##"), "$$"))
+	}
+	// canonicalIDMarkerPattern carries no capture group either. "ID" holds no
+	// digit, so a match is its index once the other characters are dropped.
+	for _, match := range canonicalIDMarkerPattern.FindAllString(text, -1) {
+		add(digitsOf(match))
+	}
+	for _, pattern := range citationIndexPatterns {
+		for _, match := range pattern.FindAllStringSubmatch(text, -1) {
+			add(match[1])
+		}
+	}
+	// A range cites every index it spans.
+	for _, match := range rangeCitationPattern.FindAllStringSubmatch(text, -1) {
+		low, lowErr := strconv.Atoi(match[1])
+		high, highErr := strconv.Atoi(match[2])
+		if lowErr != nil || highErr != nil || high-low > maxCitationRangeSpan {
+			continue
+		}
+		for i := low; i <= high; i++ {
+			add(strconv.Itoa(i))
+		}
+	}
+	return cited
+}
+
+// digitsOf returns the ASCII digits of s, Arabic-Indic ones converted.
+func digitsOf(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range normalizeArabicDigits(s) {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// maxCitationRangeSpan bounds how many indices one range contributes, so a
+// malformed "[ID:1-999999999]" cannot cost a long loop.
+const maxCitationRangeSpan = 128
 
 // stripBareCitations removes the bare "[n]" citation markers of text, which
 // ExtractCitationMarkers reads as citations through CitationMarkerPattern.
-// Subscripts keep theirs ("arr[0]", "x[12]"): an identifier character
-// precedes them, which a citation never follows. Code blocks and spans are
-// copied verbatim.
-func stripBareCitations(text string) string {
+// Only a cited index is removed: a number the answer did not cite is its own
+// content, which the model may need to answer a follow-up about it.
+// Subscripts keep their markers ("arr[0]", "x[12]") whether or not the index
+// was cited: an identifier character precedes them, which a citation never
+// follows. Code blocks and spans are copied verbatim.
+func stripBareCitations(text string, cited map[string]struct{}) string {
 	var b strings.Builder
 	b.Grow(len(text))
 	last := 0
 	for _, span := range codeRegionPattern.FindAllStringIndex(text, -1) {
-		b.WriteString(stripBareCitationsInProse(text[last:span[0]]))
+		b.WriteString(stripBareCitationsInProse(text[last:span[0]], cited))
 		b.WriteString(text[span[0]:span[1]])
 		last = span[1]
 	}
-	b.WriteString(stripBareCitationsInProse(text[last:]))
+	b.WriteString(stripBareCitationsInProse(text[last:], cited))
 	return b.String()
 }
 
-// stripBareCitationsInProse removes the bare "[n]" markers of a run of text
-// that holds no code region.
-func stripBareCitationsInProse(text string) string {
-	matches := bareCitationPattern.FindAllStringIndex(text, -1)
+// stripBareCitationsInProse removes the cited bare "[n]" markers of a run of
+// text that holds no code region.
+func stripBareCitationsInProse(text string, cited map[string]struct{}) string {
+	matches := bareCitationPattern.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return text
 	}
@@ -482,7 +553,9 @@ func stripBareCitationsInProse(text string) string {
 	last := 0
 	for _, m := range matches {
 		b.WriteString(text[last:m[0]])
-		if r, _ := utf8.DecodeLastRuneInString(text[:m[0]]); isIdentifierRune(r) {
+		_, isCited := cited[normalizeArabicDigits(text[m[2]:m[3]])]
+		r, _ := utf8.DecodeLastRuneInString(text[:m[0]])
+		if !isCited || isIdentifierRune(r) {
 			b.WriteString(text[m[0]:m[1]])
 		}
 		last = m[1]
@@ -492,9 +565,14 @@ func stripBareCitationsInProse(text string) string {
 }
 
 // isIdentifierRune reports whether r can carry an identifier a subscript
-// follows, so "arr[0]" is read as indexing rather than as a citation.
+// follows, so "arr[0]" is read as indexing rather than as a citation. Only
+// ASCII counts: an indexed expression is written in it, while a letter of a
+// script that puts no space before its punctuation says nothing about
+// indexing - reading it as an identifier is what kept a citation in
+// "决议已通过[3]。". Prose in that script relies on the turn's citations
+// instead, which is the stronger evidence anyway.
 func isIdentifierRune(r rune) bool {
-	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+	return r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
 }
 
 // stripCitations removes every citation shape the answer path accepts,

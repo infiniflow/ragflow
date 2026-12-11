@@ -565,24 +565,121 @@ func TestHistoryMessageContent(t *testing.T) {
 // TestHistoryMessageContentStripsBareMarkers pins that a previous answer also
 // loses the bare "[n]" markers, which ExtractCitationMarkers reads as
 // citations, while the brackets of code and of a subscript survive and a user
-// message is left alone.
+// message is left alone. Every answer here cites the index its bare marker
+// repeats: that is what makes the marker a citation rather than content.
 func TestHistoryMessageContentStripsBareMarkers(t *testing.T) {
 	cases := []struct {
 		name, role, in, want string
 	}{
-		{"bare marker", "assistant", "La giunta ha approvato la delibera [3].", "La giunta ha approvato la delibera ."},
+		{"bare marker", "assistant", "La giunta ha approvato la delibera [3]. Fonte [ID:3].", "La giunta ha approvato la delibera . Fonte ."},
 		{"bare and canonical", "assistant", "testo [3] e [ID:3] fine", "testo  e  fine"},
-		{"arabic digits", "assistant", "testo [\u0663] fine", "testo  fine"},
-		{"subscript", "assistant", "Leggi arr[0] e poi x[12] [4].", "Leggi arr[0] e poi x[12] ."},
-		{"code span", "assistant", "Usa `a[1]` cosi\u0300 [2].", "Usa `a[1]` cosi\u0300 ."},
-		{"code block", "assistant", "prima [1]\n```go\nv := arr[2]\nw := m[3]\n```\ndopo [4]", "prima \n```go\nv := arr[2]\nw := m[3]\n```\ndopo "},
-		{"unterminated code block", "assistant", "prima [1]\n```go\nv := m[2]\n", "prima \n```go\nv := m[2]\n"},
+		{"arabic digits", "assistant", "testo [\u0663] fine [ID:\u0663]", "testo  fine "},
+		{"arabic bare with ascii citation", "assistant", "testo [\u0663] fine [ID:3]", "testo  fine "},
+		{"subscript", "assistant", "Leggi arr[0] e poi x[12] [4]. [ID:0][ID:12][ID:4]", "Leggi arr[0] e poi x[12] . "},
+		{"code span", "assistant", "Usa `a[1]` cosi\u0300 [2]. [ID:1][ID:2]", "Usa `a[1]` cosi\u0300 . "},
+		{"code block", "assistant", "prima [1]\n```go\nv := arr[2]\nw := m[3]\n```\ndopo [4] [ID:1][ID:2][ID:3][ID:4]", "prima \n```go\nv := arr[2]\nw := m[3]\n```\ndopo  "},
+		{"unterminated code block", "assistant", "prima [1] [ID:1]\n```go\nv := m[2]\n", "prima  \n```go\nv := m[2]\n"},
+		{"range covers the bare marker", "assistant", "primo [2] poi [ID:1-3]", "primo  poi "},
+		{"slot citation covers the bare marker", "assistant", "primo [0] poi [ID:Slot 0]", "primo  poi "},
+		{"legacy marker covers the bare marker", "assistant", "primo [7] poi ##7$$", "primo  poi "},
 		{"user keeps bare marker", "user", "cosa dice [3]?", "cosa dice [3]?"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if got := historyMessageContent(c.role, c.in); got != c.want {
 				t.Fatalf("historyMessageContent(%q, %q) = %q, want %q", c.role, c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHistoryMessageContentKeepsUncitedNumbers pins that a number an answer
+// did not cite stays, so a follow-up that depends on it still has it. The
+// bracketed year of "the allowed years are [2024]" is the shape that made the
+// blind strip destructive: it reads as a citation and is content.
+func TestHistoryMessageContentKeepsUncitedNumbers(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"no citation in the turn", "The allowed years are [2024].", "The allowed years are [2024]."},
+		{"cited turn, uncited number", "Il bilancio [ID:2] copre gli anni [2024].", "Il bilancio  copre gli anni [2024]."},
+		{"cited turn, uncited small number", "Vedi il capitolo [3] della relazione [ID:1].", "Vedi il capitolo [3] della relazione ."},
+		{"json array of one element", "La risposta e\u0300 [1] quando il campo manca.", "La risposta e\u0300 [1] quando il campo manca."},
+		// A bare "ref123" survives as text, so it cannot prove index 123 was
+		// cited: reading it as evidence would cost the number its own answer
+		// carries.
+		{"bare ref text is not evidence", "The filing is ref123 and the allowed years are [123].", "The filing is ref123 and the allowed years are [123]."},
+		{"ref= is evidence, it is removed too", "Fonte ref=123, anno [123].", "Fonte , anno ."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent("assistant", c.in); got != c.want {
+				t.Fatalf("historyMessageContent(assistant, %q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHistoryMessageContentKeepsTildeFencedCode pins that the other fence
+// CommonMark defines protects its content as the backtick one does: inside it
+// a bare marker is source text, whatever the turn cited.
+func TestHistoryMessageContentKeepsTildeFencedCode(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"tilde fence", "prima [1]\n~~~json\n{\"years\": [1]}\n~~~\ndopo [1] [ID:1]", "prima \n~~~json\n{\"years\": [1]}\n~~~\ndopo  "},
+		{"unterminated tilde fence", "prima [1] [ID:1]\n~~~json\n{\"years\": [1]}\n", "prima  \n~~~json\n{\"years\": [1]}\n"},
+		{"strikethrough is not a fence", "il testo ~~vecchio~~ [1] [ID:1]", "il testo ~~vecchio~~  "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent("assistant", c.in); got != c.want {
+				t.Fatalf("historyMessageContent(assistant, %q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHistoryMessageContentStripsMarkersAfterLetters pins that a marker goes
+// even where the character before it is a letter, which happens wherever a
+// script writes no space before its punctuation. The answer path reads such a
+// marker as a citation of the new turn's passages, so leaving it in is the
+// defect, and an indexed expression is told apart by the turn's citations
+// rather than by that character.
+func TestHistoryMessageContentStripsMarkersAfterLetters(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"chinese prose", "\u6839\u636e\u6587\u4ef6[ID:3]\uff0c\u51b3\u8bae\u5df2\u901a\u8fc7[3]\u3002", "\u6839\u636e\u6587\u4ef6\uff0c\u51b3\u8bae\u5df2\u901a\u8fc7\u3002"},
+		{"japanese prose", "\u6c7a\u8b70\u306f\u901a\u904e\u3057\u305f[2]\u3002[ID:2]", "\u6c7a\u8b70\u306f\u901a\u904e\u3057\u305f\u3002"},
+		{"chinese prose, uncited index", "\u51b3\u8bae\u5df2\u901a\u8fc7[3]\u3002", "\u51b3\u8bae\u5df2\u901a\u8fc7[3]\u3002"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent("assistant", c.in); got != c.want {
+				t.Fatalf("historyMessageContent(assistant, %q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// TestHistoryMessageContentKeepsIndexedExpressions pins that an indexed
+// expression keeps its brackets whether or not the turn cited that index: the
+// identifier before it is evidence of its own, and an answer about code cites
+// passages whose numbers its arrays also use.
+func TestHistoryMessageContentKeepsIndexedExpressions(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"cited index", "Il valore e\u0300 arr[3] come nel brano [ID:3].", "Il valore e\u0300 arr[3] come nel brano ."},
+		{"uncited index", "Il valore e\u0300 arr[3].", "Il valore e\u0300 arr[3]."},
+		{"underscore identifier", "Il valore e\u0300 my_arr[3] [ID:3]", "Il valore e\u0300 my_arr[3] "},
+		{"digit before the bracket", "Il valore e\u0300 x2[3] [ID:3]", "Il valore e\u0300 x2[3] "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := historyMessageContent("assistant", c.in); got != c.want {
+				t.Fatalf("historyMessageContent(assistant, %q) = %q, want %q", c.in, got, c.want)
 			}
 		})
 	}
