@@ -351,6 +351,44 @@ function values() {
 }
 
 describe('Unified parse_method / layout_recognizer contract', () => {
+  const modelTreeMock = jest.mocked(useModelTree);
+  const defaultModelTree = modelTreeMock.getMockImplementation()!;
+
+  beforeEach(() => {
+    modelTreeMock.mockImplementation((options) => ({
+      ...defaultModelTree(options),
+      treeData: [
+        { id: 'XiaomiOCR', title: 'XiaomiOCR' },
+        { id: 'Other', title: 'Other' },
+      ],
+    }));
+  });
+
+  afterEach(() => {
+    modelTreeMock.mockImplementation(defaultModelTree);
+  });
+
+  it.each([
+    { name: 'upload parser', defaultSelector: true },
+    { name: 'presentation parser', defaultSelector: false },
+  ])('hides XiaomiOCR from the $name picker', ({ defaultSelector }) => {
+    render(
+      <Fixture
+        method="deepdoc"
+        defaultSelector={defaultSelector}
+        optionsWithoutLLM={
+          defaultSelector ? undefined : [{ value: 'DeepDOC', label: 'DeepDOC' }]
+        }
+      />,
+    );
+    expect(mockTreeProps.current.data).not.toContainEqual(
+      expect.objectContaining({ id: 'XiaomiOCR' }),
+    );
+    expect(mockTreeProps.current.data).toContainEqual(
+      expect.objectContaining({ id: 'Other' }),
+    );
+  });
+
   it.each([
     ['mineru-uuid', 'mineru'],
     ['xiaomi-uuid', 'xiaomiocr'],
@@ -362,6 +400,9 @@ describe('Unified parse_method / layout_recognizer contract', () => {
           method="deepdoc"
           layoutRecognizerField="setups.0.layout_recognizer"
         />,
+      );
+      expect(mockTreeProps.current.data).toContainEqual(
+        expect.objectContaining({ id: 'XiaomiOCR' }),
       );
       await act(async () => {
         await mockTreeProps.current.onChange!(nodeId);

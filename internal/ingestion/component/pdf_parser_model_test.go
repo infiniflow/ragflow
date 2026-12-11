@@ -127,18 +127,25 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 
 func TestPDFPlainTextIgnoresXiaomiOCRLayoutReference(t *testing.T) {
 	db, composite, _ := tenantPDFParserFixture(t, "XiaomiOCR")
-	for _, ref := range []string{composite, "model-b"} {
-		t.Run(ref, func(t *testing.T) {
-			setups := map[string]schema.ParserSetup{
-				"pdf": {"parse_method": "plain_text", "layout_recognizer": ref},
-			}
-			inputs := map[string]any{"tenant_id": "tenant-1"}
-			_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
-			if handled || err != nil {
-				t.Fatalf("plain_text must bypass external OCR: handled=%v, err=%v", handled, err)
-			}
-		})
+	assertPlainText := func(t *testing.T, ref string) {
+		t.Helper()
+		setups := map[string]schema.ParserSetup{
+			"pdf": {"parse_method": "plain_text", "layout_recognizer": ref},
+		}
+		inputs := map[string]any{"tenant_id": "tenant-1"}
+		_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
+		if handled || err != nil {
+			t.Fatalf("plain_text must bypass external OCR: handled=%v, err=%v", handled, err)
+		}
 	}
+	t.Run("composite", func(t *testing.T) { assertPlainText(t, composite) })
+	t.Run("active model ID", func(t *testing.T) { assertPlainText(t, "model-b") })
+	t.Run("inactive model ID", func(t *testing.T) {
+		if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error; err != nil {
+			t.Fatal(err)
+		}
+		assertPlainText(t, "model-b")
+	})
 }
 
 // TestTenantPDFParserModelSelection prevents UUID and composite references from

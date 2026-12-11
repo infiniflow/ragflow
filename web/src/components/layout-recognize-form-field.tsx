@@ -180,7 +180,7 @@ export function LayoutRecognizeFormField({
     const hasInstanceField = instanceField !== '__instance_unused__';
     const models = hasInstanceField
       ? collapseInstanceModels(modelTree)
-      : modelTree;
+      : modelTree.filter((node) => node.id.toLowerCase() !== xiaomiOCREngine);
     // DeepDoc is the default engine for PDF parsing; keep its tree at the top
     // instead of burying it after static options and ranked model providers.
     const deepDocNodes = hasInstanceField

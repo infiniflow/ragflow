@@ -18,6 +18,8 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/utility"
+
+	"gorm.io/gorm"
 )
 
 func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
@@ -63,10 +65,7 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"# Analysis\n\nMass is \\(mc^2\\).\n\n<fcel>A<fcel>B<nl><fcel>first\nsecond\n\n<fcel>\\(x+y\\)<nl>"}}]}`))
 	}))
 	defer server.Close()
-	extra, _ := json.Marshal(map[string]string{"base_url": server.URL + "/v1"})
-	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("extra", string(extra)).Error; err != nil {
-		t.Fatal(err)
-	}
+	setXiaomiOCRFixtureEndpoint(t, db, server.URL)
 	for _, tc := range []struct{ name, ref string }{{"model ID", "model-b"}, {"composite selector", composite}} {
 		t.Run(tc.name, func(t *testing.T) {
 			setup := schema.ParserSetup{
@@ -108,5 +107,46 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 	})
 	if calls.Load() != 2 {
 		t.Fatalf("sent %d pages, want one per invocation", calls.Load())
+	}
+}
+
+func TestXiaomiOCRPDFPreservesSeparateTables(t *testing.T) {
+	db, composite, _ := tenantPDFParserFixture(t, "XiaomiOCR")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"<fcel>A\n\nBetween tables.\n\n<fcel>B<nl>"}}]}`))
+	}))
+	defer server.Close()
+	setXiaomiOCRFixtureEndpoint(t, db, server.URL)
+
+	setups := map[string]schema.ParserSetup{
+		"pdf": {"parse_method": "xiaomiocr", "layout_recognizer": composite},
+	}
+	inputs := map[string]any{"tenant_id": "tenant-1"}
+	res, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(1), inputs, setups)
+	if err != nil || !handled || res.Err != nil {
+		t.Fatalf("handled=%v, err=%v, result=%v", handled, err, res.Err)
+	}
+	if len(res.JSON) != 3 {
+		t.Fatalf("want two tables with a paragraph between them, got %+v", res.JSON)
+	}
+	if text := res.JSON[1].ToMap()["text"]; text != "Between tables." {
+		t.Fatalf("paragraph = %q, want %q", text, "Between tables.")
+	}
+	for index, want := range map[int]string{0: "A", 2: "B"} {
+		fields := res.JSON[index].ToMap()
+		table, ok := fields["table"].(*entity.TableData)
+		if !ok || table == nil || table.Page != 1 || len(table.Grid) != 1 ||
+			len(table.Grid[0]) != 1 || table.Grid[0][0].Text != want {
+			t.Errorf("item %d = %+v, want one cell containing %q on page 1", index, fields, want)
+		}
+	}
+}
+
+func setXiaomiOCRFixtureEndpoint(t *testing.T, db *gorm.DB, serverURL string) {
+	t.Helper()
+	extra, _ := json.Marshal(map[string]string{"base_url": serverURL + "/v1"})
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("extra", string(extra)).Error; err != nil {
+		t.Fatal(err)
 	}
 }

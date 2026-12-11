@@ -76,6 +76,7 @@ func xiaomiTableStart(line string) bool {
 func xiaomiTableEnd(lines []string, start int) int {
 	end := start + 1
 	rowClosed := strings.HasSuffix(strings.TrimSpace(lines[start]), "<nl>")
+	paragraph := false
 	for i := end; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
 		if xiaomiCodeFence(line) {
@@ -85,12 +86,21 @@ func xiaomiTableEnd(lines []string, start int) int {
 		if rowClosed && (tag == nil || tag[0] != 0) {
 			break
 		}
-		// Inside an open row, the next tag confirms that intervening lines
-		// belong to the cell. Leave unconfirmed trailing prose outside.
-		if tag != nil {
-			end = i + 1
-			rowClosed = strings.HasSuffix(line, "<nl>")
+		afterBlankLine := strings.TrimSpace(lines[i-1]) == ""
+		if tag == nil {
+			paragraph = paragraph || (line != "" && afterBlankLine)
+			continue
 		}
+		// A standalone paragraph between blank lines separates tables even
+		// when the first table's final row has no <nl>.
+		if paragraph && afterBlankLine && xiaomiTableStart(line) {
+			break
+		}
+		// The next tag confirms wrapped cell text. Leave unconfirmed
+		// trailing prose outside the table.
+		end = i + 1
+		rowClosed = strings.HasSuffix(line, "<nl>")
+		paragraph = false
 	}
 	return end
 }

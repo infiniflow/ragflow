@@ -2020,6 +2020,12 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		}
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
 		if err != nil {
+			// A disabled XiaomiOCR model still identifies its provider. Keep
+			// its reference out of generic VLM dispatch.
+			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
+			if lookupErr == nil && strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
+				return "XiaomiOCR"
+			}
 			return ""
 		}
 		name = resolved.driver.Name()
