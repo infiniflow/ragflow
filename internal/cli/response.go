@@ -19,6 +19,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -1331,4 +1332,99 @@ func (r *ChatCompletionsResponse) PrintOut() {
 		printReferenceChunks(r.Data.Reference)
 	}
 	fmt.Printf("Time: %f\n", r.Duration)
+}
+
+type adminIngestionTasksResponse struct {
+	CommonResponse
+	Total int64
+}
+
+func (r *adminIngestionTasksResponse) PrintOut() {
+	if r.Code != 0 || r.OutputFormat != OutputFormatJSON {
+		r.CommonResponse.PrintOut()
+		if r.Code == 0 {
+			fmt.Printf("Total %d\n", r.Total)
+		}
+		return
+	}
+	body, err := json.MarshalIndent(struct {
+		Data  []map[string]interface{} `json:"data"`
+		Total int64                    `json:"total"`
+	}{Data: r.Data, Total: r.Total}, "", "  ")
+	if err != nil {
+		fmt.Printf("Error marshaling ingestion tasks: %v\n", err)
+		return
+	}
+	fmt.Println(string(body))
+}
+
+func handleAdminIngestionTasksResponse(response *Response) (*adminIngestionTasksResponse, error) {
+	result, err := HandleCommonResponse(response, "list admin ingestion tasks")
+	if err != nil {
+		return nil, err
+	}
+	var metadata struct {
+		Total int64 `json:"total"`
+	}
+	if err := json.Unmarshal(response.Body, &metadata); err != nil {
+		return nil, fmt.Errorf("failed to decode admin ingestion task total: %w", err)
+	}
+	commonResponse := result.(*CommonResponse)
+	if commonResponse.Data == nil {
+		commonResponse.Data = []map[string]interface{}{}
+	}
+	return &adminIngestionTasksResponse{CommonResponse: *commonResponse, Total: metadata.Total}, nil
+}
+
+type adminIngestionLogResponse struct {
+	CommonDataResponse
+}
+
+func (r *adminIngestionLogResponse) PrintOut() {
+	if r.OutputFormat == OutputFormatJSON {
+		data, err := json.MarshalIndent(r.Data, "", "  ")
+		if err != nil {
+			fmt.Printf("Error marshaling JSON: %v\n", err)
+			return
+		}
+		fmt.Println(string(data))
+		return
+	}
+	fields := make([]string, 0, len(r.Data))
+	for name := range r.Data {
+		if name != "items" {
+			fields = append(fields, name)
+		}
+	}
+	sort.Strings(fields)
+	metadata := make([]map[string]interface{}, 0, len(fields))
+	for _, name := range fields {
+		metadata = append(metadata, map[string]interface{}{"field": name, "value": r.Data[name]})
+	}
+	printAdminIngestionLogRows(metadata, r.OutputFormat, "field", "value")
+	if items, ok := r.Data["items"].([]interface{}); ok {
+		rows := make([]map[string]interface{}, 0, len(items))
+		for _, item := range items {
+			if row, ok := item.(map[string]interface{}); ok {
+				rows = append(rows, row)
+			}
+		}
+		fmt.Println()
+		printAdminIngestionLogRows(rows, r.OutputFormat, "id", "ts", "event_type", "component", "phase", "message")
+	}
+}
+
+func printAdminIngestionLogRows(rows []map[string]interface{}, format OutputFormat, columns ...string) {
+	if format != OutputFormatPlain || len(rows) == 0 {
+		PrintTableSimpleByFormat(rows, format)
+		return
+	}
+	fmt.Println(strings.Join(columns, "  "))
+	for _, row := range rows {
+		values := make([]string, 0, len(columns))
+		for _, column := range columns {
+			values = append(values, formatValue(row[column]))
+		}
+		fmt.Println(strings.Join(values, "  "))
+	}
 }

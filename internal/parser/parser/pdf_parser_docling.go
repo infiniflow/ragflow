@@ -99,7 +99,7 @@ func parsePDFWithDocling(ctx context.Context, filename string, data []byte, pars
 		},
 	}
 
-	sourcePages := doclingSourcePageCount(data)
+	sourcePages := doclingSourcePageCount(ctx, data)
 
 	var lastErr error
 	for _, candidate := range payloads {
@@ -690,7 +690,7 @@ func doclingPageCount(docs []doclingDocument, sourcePages int) int {
 		case []any:
 			count = len(pages)
 		}
-		for _, entry := range doclingTextEntries(doc.JSONContent) {
+		for _, entry := range doclingProvEntries(doc.JSONContent) {
 			for _, prov := range doclingProvs(entry) {
 				if page, ok := numericAny(prov["page_no"]); ok && int(page) > count {
 					count = int(page)
@@ -718,9 +718,24 @@ func doclingPageCount(docs []doclingDocument, sourcePages int) int {
 const doclingMaxSourcePageCount = 1_000_000
 
 // doclingSourcePageCount counts the pages of the source PDF so a Docling
-// response without page metadata still reports the real page count. It
-// returns 0 when the bytes cannot be opened or the count is implausible.
-func doclingSourcePageCount(data []byte) int {
+// response without page metadata still reports the real page count. PDFium
+// reads it first where the build has cgo: the pure-Go reader cannot open
+// every PDF that PDFium and Docling can, such as one encrypted with AES-256
+// and an empty user password. It returns 0 when neither can open the bytes
+// or the count is implausible.
+func doclingSourcePageCount(ctx context.Context, data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	if pages := pdfiumPageCount(ctx, data); pages > 0 && pages <= doclingMaxSourcePageCount {
+		return pages
+	}
+	return doclingReaderPageCount(data)
+}
+
+// doclingReaderPageCount counts the pages of the source PDF with the pure-Go
+// reader, the only page counter in builds without cgo.
+func doclingReaderPageCount(data []byte) int {
 	if len(data) == 0 {
 		return 0
 	}
@@ -732,6 +747,19 @@ func doclingSourcePageCount(data []byte) int {
 		return pages
 	}
 	return 0
+}
+
+func doclingProvEntries(content map[string]any) []map[string]any {
+	var entries []map[string]any
+	for _, key := range []string{"texts", "tables", "pictures"} {
+		rawEntries, _ := content[key].([]any)
+		for _, raw := range rawEntries {
+			if entry, ok := raw.(map[string]any); ok {
+				entries = append(entries, entry)
+			}
+		}
+	}
+	return entries
 }
 
 func doclingTextEntries(content map[string]any) []map[string]any {

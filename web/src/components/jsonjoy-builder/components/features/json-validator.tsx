@@ -130,7 +130,7 @@ export function JsonValidator({
                 beforeMount={handleJsonEditorBeforeMount}
                 onMount={handleEditorDidMount}
                 loading={
-                  <div className="flex items-center justify-center h-full w-full bg-secondary/30">
+                  <div className="flex items-center justify-center h-full w-full bg-[color-mix(in_srgb,var(--bg-card)_30%,transparent)]">
                     <Loader2 className="h-6 w-6 animate-spin" />
                   </div>
                 }
@@ -151,7 +151,7 @@ export function JsonValidator({
                 value={JSON.stringify(schema, null, 2)}
                 beforeMount={handleSchemaEditorBeforeMount}
                 loading={
-                  <div className="flex items-center justify-center h-full w-full bg-secondary/30">
+                  <div className="flex items-center justify-center h-full w-full bg-[color-mix(in_srgb,var(--bg-card)_30%,transparent)]">
                     <Loader2 className="h-6 w-6 animate-spin" />
                   </div>
                 }

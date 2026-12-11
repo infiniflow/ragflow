@@ -23,7 +23,7 @@ export function useFetchPipelineVersionCatalog(
     isError,
   } = useQuery({
     queryKey: PipelineVersionKeys.catalog(accessUserId),
-    enabled: enabled && accessUserId !== null,
+    enabled: enabled && accessUserId !== null && accessUserId !== '',
     staleTime: 60_000,
     gcTime: 5 * 60_000,
     queryFn: async (): Promise<IAgentVersionCatalogItem[]> => {
@@ -41,7 +41,11 @@ export function useFetchPipelineVersionCatalog(
     },
   });
 
-  return { data, loading: loading || accessUserId === null, isError };
+  return {
+    data,
+    loading: loading || accessUserId === null || accessUserId === '',
+    isError,
+  };
 }
 
 export function useFetchPipelineVersionList(

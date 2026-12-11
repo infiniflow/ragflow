@@ -55,7 +55,7 @@ import (
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
+	"ragflow/internal/utility/modelcontext"
 
 	"go.uber.org/zap"
 )
@@ -68,18 +68,17 @@ const defaultAgentDeferredTimeout = 10 * time.Minute
 // when no `@<provider>` suffix exists. The bare model name is
 // always `parts[0]` (the FIRST `@`-delimited segment); the
 // provider is `parts[1]` for the 2-part shape and `parts[2]` for
-// the 3+ shape. Any middle `@<seg>` segments (the "instance" in
-// Python's split_model_name) are intentionally dropped — the Go
-// drivers key on the bare model name, not on the instance.
+// the 3+ shape. Any middle `@<seg>` segments (the "instance") are
+// intentionally dropped — the Go drivers key on the bare model name,
+// not on the instance.
 //
-// Mirrors Python's split_model_name at
-// api/db/joint_services/tenant_model_service.py:163-178:
+// split_model_name maps:
 //   - "model"                     → ("model", "",       false)
 //   - "model@provider"            → ("model", "provider", true)
 //   - "model@instance@provider"   → ("model", "provider", true)
 //   - 4+ parts                    → ("parts[0]", "parts[2]", true) —
 //     the trailing segment wins, anything between instance and
-//     provider is dropped (Python uses parts[2] unconditionally).
+//     provider is dropped (parts[2] is used unconditionally).
 func agentProviderLastSegmentSplit(s string) (modelName, providerName string, hasProvider bool) {
 	return splitCompositeLLMID(s)
 }
@@ -144,7 +143,10 @@ type AgentParam struct {
 	// modelGroup carries gp- failover wiring for this invocation: the
 	// original reference, the tenant, and the pre-resolution credentials.
 	// nil when the model is not a gp- group reference.
-	modelGroup    *agentModelGroup
+	modelGroup *agentModelGroup
+	// memberModelID is the tenant-model ID resolution picked for this
+	// invocation; the failover flip retires exactly it.
+	memberModelID string
 	contextLength int
 }
 
@@ -243,7 +245,7 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 		// member is retried with a freshly resolved chat model. The wrapper
 		// sits outside the limiter so the per-member retry budget (and the
 		// round budget) stays intact per member.
-		toolCallingModel = newGroupFailoverChatModel(toolCallingModel, *p.modelGroup, func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error) {
+		toolCallingModel = newGroupFailoverChatModel(toolCallingModel, p.memberModelID, *p.modelGroup, func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error) {
 			member := p
 			member.ModelID, member.Driver, member.APIKey, member.BaseURL = modelName, driver, apiKey, baseURL
 			return buildAgentChatModel(ctx, member)
@@ -1326,7 +1328,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 
 	var err error
 	preDriver, preKey, preURL := p.Driver, p.APIKey, p.BaseURL
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
+	p.ModelID, p.Driver, p.APIKey, p.BaseURL, p.memberModelID, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1597,10 +1599,8 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 
 	// When the Agent DSL omits `driver`, derive it from the composite
 	// llm_id format. The RAGFlow DSL stores the model identifier as
-	// "<model>@<instance>@<provider>" (mirrors Python's
-	// split_model_name at
-	// api/db/joint_services/tenant_model_service.py:163-178. Two-part
-	// "<model>@<provider>" and bare "<model>" are also accepted —
+	// "<model>@<instance>@<provider>", as split_model_name parses it.
+	// Two-part "<model>@<provider>" and bare "<model>" are also accepted —
 	// bare means no driver known, which falls through to the dummy
 	// driver below. The trailing "@<provider>" suffix must also be
 	// stripped from the model id before passing to the driver — the

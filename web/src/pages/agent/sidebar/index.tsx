@@ -2,7 +2,11 @@ import {
   SecondarySidebar,
   SecondarySidebarMenu,
 } from '@/components/secondary-sidebar';
-import { AgentQuery } from '@/constants/agent';
+import { AgentCategory, AgentQuery } from '@/constants/agent';
+import {
+  getAgentsListPath,
+  useDetailSidebarNavigation,
+} from '@/hooks/logic-hooks/navigate-hooks';
 import { Routes } from '@/routes';
 import {
   ClipboardClock,
@@ -37,6 +41,9 @@ export function AgentSidebar({
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const isPipeline = useIsPipeline();
+  const { locationState, onBack } = useDetailSidebarNavigation(
+    getAgentsListPath(isPipeline ? AgentCategory.DataflowCanvas : undefined),
+  );
   const isCanvas = Boolean(
     useMatch({ path: `${Routes.Agent}/:id`, end: true }),
   );
@@ -90,6 +97,7 @@ export function AgentSidebar({
     return list.map((item) => ({
       ...item,
       to: { pathname: item.path, search },
+      state: locationState,
       onSelect: onMenuSelect,
     }));
   }, [
@@ -99,13 +107,14 @@ export function AgentSidebar({
     isPipeline,
     isSetting,
     isVersionHistory,
+    locationState,
     onMenuSelect,
     searchParams,
     t,
   ]);
 
   return (
-    <SecondarySidebar title={title} onCollapse={onCollapse}>
+    <SecondarySidebar title={title} onBack={onBack} onCollapse={onCollapse}>
       <SecondarySidebarMenu items={items} navigationLabel={title} />
     </SecondarySidebar>
   );

@@ -52,6 +52,8 @@ import { getExtension } from '@/utils/document-util';
 import { useMemoizedFn } from 'ahooks';
 import { ArrowLeft } from 'lucide-react';
 
+const EMPTY_POSITIONS: number[][] = [];
+
 function Chunk() {
   const [filterChunkIds, setFilterChunkIds] = useState<string[]>([]);
   const [selectedChunkIds, setSelectedChunkIds] = useState<string[]>([]);
@@ -97,7 +99,7 @@ function Chunk() {
   const handleBack = navigateToDataFile(
     getQueryString(QueryStringMap.id) as string,
   );
-  const fileUrl = useGetDocumentUrl(false);
+  const fileUrl = useGetDocumentUrl();
 
   // Entering the chunk page collapses the primary sidebar to the icon rail
   // (same persisted preference the dataset pages write). The rail's expand
@@ -248,9 +250,15 @@ function Chunk() {
   const { highlights, setWidthAndHeight } =
     useGetChunkHighlights(selectedChunkId);
   const selectedChunk = useGetSelectedChunk(selectedChunkId);
-  const positions = Array.isArray(selectedChunk?.positions)
-    ? selectedChunk.positions
-    : [];
+  // Stable identity while nothing is selected: a fresh [] per render would
+  // re-run every effect keyed on positions inside the preview.
+  const positions = useMemo(
+    () =>
+      Array.isArray(selectedChunk?.positions)
+        ? selectedChunk.positions
+        : EMPTY_POSITIONS,
+    [selectedChunk],
+  );
 
   // Two columns until the artifact tree opens a claims / evidence panel: the
   // middle column only exists while there is something to show in it.
@@ -286,7 +294,7 @@ function Chunk() {
 
   return (
     <main className="h-full flex flex-col">
-      <Card className="m-5 flex-1 h-0 p-0 bg-transparent shadow-none flex flex-col">
+      <Card className="m-2.5 ml-0 flex-1 h-0 p-0 bg-transparent shadow-none flex flex-col">
         <header className="flex shrink-0 items-center gap-2 p-5 border-b-0.5 border-b-border-button">
           <Button
             variant="ghost"

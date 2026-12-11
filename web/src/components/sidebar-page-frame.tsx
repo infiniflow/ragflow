@@ -9,6 +9,8 @@ type SidebarPageFrameProps = PropsWithChildren<{
   containerClassName?: string;
   panelClassName?: string;
   contentPanelClassName?: string;
+  className?: string;
+  frameClassName?: string;
 }>;
 
 export function SidebarPageFrame({
@@ -17,11 +19,18 @@ export function SidebarPageFrame({
   containerClassName,
   panelClassName,
   contentPanelClassName,
+  className,
+  frameClassName,
   children,
 }: SidebarPageFrameProps) {
   return (
-    <div className="size-full p-2.5 [&>.page-frame]:pr-0 [&>.page-frame]:pb-0">
-      <PageFrame className="relative">
+    <div
+      className={cn(
+        'size-full p-2.5 [&>.page-frame]:pr-0 [&>.page-frame]:pb-0',
+        className,
+      )}
+    >
+      <PageFrame className={cn('relative', frameClassName)}>
         {closeButton}
         <div
           className={cn(

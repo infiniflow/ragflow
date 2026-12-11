@@ -37,6 +37,11 @@ func TestCharsetEncodingSharedLabelContract(t *testing.T) {
 		"ISO8859-1":  "iso-8859-1",
 		"Latin1":     "latin1",
 		" Big5 ":     "big5",
+		// Code page 949 labels used by Python, Java and Korean mail systems.
+		"CP949":         "euc-kr",
+		"ms949":         "euc-kr",
+		"UHC":           "euc-kr",
+		"x-windows-949": "euc-kr",
 	}
 	for alias, label := range aliases {
 		aliasEnc, aliasOK := CharsetEncoding(alias)
@@ -187,6 +192,44 @@ func TestDecodeToUTF8_XMLEncoding_HZGB2312(t *testing.T) {
 	}
 }
 
+// An XML declaration is only an XML declaration at the very start of a
+// document (XML 1.0 §2.8). A UTF-8 Markdown or text file that quotes one in a
+// code sample keeps its UTF-8 text instead of being re-decoded under the
+// quoted label.
+func TestDecodeToUTF8_QuotedXMLDeclarationDoesNotOverrideUTF8(t *testing.T) {
+	for _, heading := range []string{"# 配置示例 café", "# Résumé café"} {
+		for _, enc := range []string{"ISO-8859-1", "latin1", "windows-1252", "GBK"} {
+			src := heading + "\n\n```xml\n<?xml version=\"1.0\" encoding=\"" + enc + "\"?>\n<config/>\n```\n"
+			for _, hint := range []string{"text/markdown", "text/plain", "text/csv", "application/json", ""} {
+				out, label := DecodeToUTF8([]byte(src), hint)
+				if string(out) != src || label != "utf-8" {
+					t.Errorf("heading=%q encoding=%q hint=%q: got (%q, %q), want the input unchanged as utf-8", heading, enc, hint, out, label)
+				}
+			}
+		}
+	}
+}
+
+// A declaration that does open the document still decides its encoding, also
+// after leading whitespace.
+func TestDecodeToUTF8_LeadingXMLDeclarationStillDecides(t *testing.T) {
+	const body = "<html><body><p>章节测试</p></body></html>"
+	for _, prefix := range []string{"", "\n", " \r\n"} {
+		raw, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(prefix + `<?xml version="1.0" encoding="GB2312"?>` + body))
+		if err != nil {
+			t.Fatalf("GBK encode: %v", err)
+		}
+		out, label := DecodeToUTF8(raw, "application/xhtml+xml")
+		if !strings.HasSuffix(string(out), body) || label != "gb2312" {
+			t.Errorf("prefix %q: got (%q, %q), want the GB2312 body decoded", prefix, out, label)
+		}
+	}
+	latin1 := append([]byte(`<?xml version="1.0" encoding="ISO-8859-1"?><p>caf`), 0xe9, '<', '/', 'p', '>')
+	if out, label := DecodeToUTF8(latin1, "application/xhtml+xml"); string(out) != `<?xml version="1.0" encoding="ISO-8859-1"?><p>café</p>` || label != "iso88591" {
+		t.Errorf("ISO-8859-1 declaration: got (%q, %q)", out, label)
+	}
+}
+
 func TestDecodeToUTF8_UnrecognizedHint_UTF8Payload(t *testing.T) {
 	// Unrecognized charset labels (e.g. unknown-8bit from MIME) must not trigger
 	// a bogus latin-1 decode or corrupt valid UTF-8 input.
@@ -267,5 +310,25 @@ func TestDecodeToUTF8_KeepsNonLeadingZeroWidthNoBreakSpace(t *testing.T) {
 	out, _ := DecodeToUTF8([]byte(src), "text/plain")
 	if string(out) != src {
 		t.Errorf("got %q, want %q", out, src)
+	}
+}
+
+// TestDecodeToUTF8_CP949Hint covers a payload declared with a code page 949
+// label. The label is not a WHATWG label, so before it was resolved the
+// declared charset was skipped and the short Korean text fell through to the
+// GB18030 fallback (returning Chinese characters). The text includes "똠",
+// which exists only in code page 949, not in strict EUC-KR.
+func TestDecodeToUTF8_CP949Hint(t *testing.T) {
+	const want = "똠방각하 회의 안내"
+	raw, err := korean.EUCKR.NewEncoder().Bytes([]byte(want))
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	for _, hint := range []string{"cp949", "CP949", "ms949", "x-windows-949", "text/plain; charset=cp949"} {
+		got, label := DecodeToUTF8(raw, hint)
+		wantLabel := canonicalCharsetLabel(extractCharsetHint(hint))
+		if string(got) != want || label != wantLabel {
+			t.Errorf("DecodeToUTF8(hint=%q) = (%q, %q), want (%q, %q)", hint, got, label, want, wantLabel)
+		}
 	}
 }

@@ -1,5 +1,8 @@
 kind: knowledge_graph
 display_name: Knowledge graph
+description: >-
+  Extracts entities and relationships from document content. Produces a
+  knowledge graph connecting people, organizations, and other entities.
 config:
   kind: knowledge_graph
   rechunk_rules: |

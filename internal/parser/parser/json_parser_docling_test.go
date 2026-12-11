@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"ragflow/internal/entity"
 	"ragflow/internal/utility"
 )
 
@@ -85,4 +86,149 @@ func TestJSONParser_DoclingDetectionKeepsOrdinaryRecords(t *testing.T) {
 	docling := `{"body":{"children":[]},"schema_name":"DoclingDocument","texts":[]}`
 	assertJSONTexts(t, p.ParseWithResult(t.Context(), "other.json", []byte(ordinary)), ordinary)
 	assertJSONTexts(t, p.ParseWithResult(t.Context(), "records.jsonl", []byte(docling+"\n")), docling)
+}
+
+func TestJSONParser_DoclingPreservesTablesWithCaptionsAndProvenance(t *testing.T) {
+	data := []byte(`{
+		"schema_name": "DoclingDocument",
+		"version": "1.5.0",
+		"body": {"children": [
+			{"$ref": "#/texts/0"},
+			{"$ref": "#/tables/0"},
+			{"$ref": "#/texts/1"},
+			{"$ref": "#/texts/2"},
+			{"$ref": "#/texts/3"}
+		]},
+		"texts": [
+			{"text": "Financial Summary", "label": "section_header", "level": 1, "prov": [
+				{"page_no": 1, "bbox": {"l": 10, "t": 90, "r": 80, "b": 80, "coord_origin": "BOTTOMLEFT"}}
+			]},
+			{"text": "Table 1: Quarterly revenue", "label": "caption"},
+			{"text": "All figures in USD millions.", "label": "footnote"},
+			{"text": "Margins expanded in Q2.", "label": "text", "prov": [
+				{"page_no": 2, "bbox": {"l": 10, "t": 20, "r": 90, "b": 10, "coord_origin": "BOTTOMLEFT"}}
+			]}
+		],
+		"tables": [
+			{
+				"label": "table",
+				"children": [{"$ref": "#/texts/1"}],
+				"captions": [{"$ref": "#/texts/1"}],
+				"footnotes": [{"$ref": "#/texts/2"}],
+				"prov": [
+					{"page_no": 2, "bbox": {"l": 15, "t": 80, "r": 85, "b": 40, "coord_origin": "BOTTOMLEFT"}}
+				],
+				"data": {
+					"grid": [
+						[
+							{"text": "Quarter", "column_header": true, "start_row_offset_idx": 0, "start_col_offset_idx": 0},
+							{"text": "Revenue", "column_header": true, "start_row_offset_idx": 0, "start_col_offset_idx": 1}
+						],
+						[
+							{"text": "Q1", "start_row_offset_idx": 1, "start_col_offset_idx": 0},
+							{"text": "120", "start_row_offset_idx": 1, "start_col_offset_idx": 1}
+						]
+					]
+				}
+			}
+		],
+		"pages": {"1": {"size": {"height": 100}}, "2": {"size": {"height": 100}}}
+	}`)
+
+	res := NewJSONParser().ParseWithResult(t.Context(), "financials.json", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	items := ItemsToMaps(res.JSON)
+	if len(items) != 4 {
+		t.Fatalf("expected 4 items (heading, table, footnote, paragraph) without duplicate caption/footnote, got %d: %#v", len(items), items)
+	}
+	if items[0]["text"] != "Financial Summary\n" {
+		t.Fatalf("item[0] = %#v, want heading", items[0])
+	}
+	tbl := items[1]
+	if tbl[DocTypeKey] != DocTypeTable || tbl["layout"] != "table" {
+		t.Fatalf("item[1] should be a table item, got %#v", tbl)
+	}
+	if tbl["text"] != nil {
+		t.Fatalf("table item text should be empty so downstream chunkers render TableData, got %#v", tbl["text"])
+	}
+	td, ok := tbl["table"].(*entity.TableData)
+	if !ok || td == nil {
+		t.Fatalf("expected projected *entity.TableData, got %#v", tbl["table"])
+	}
+	if td.Caption != "Table 1: Quarterly revenue" {
+		t.Fatalf("table caption = %q, want %q", td.Caption, "Table 1: Quarterly revenue")
+	}
+	if td.Page != 2 || tbl["page_number"] != 2 {
+		t.Fatalf("table page = (%d, %v), want 2", td.Page, tbl["page_number"])
+	}
+	if td.HeaderRows != 1 || len(td.Grid) != 2 || len(td.Grid[0]) != 2 ||
+		td.Grid[0][0].Text != "Quarter" || td.Grid[0][1].Text != "Revenue" ||
+		td.Grid[1][0].Text != "Q1" || td.Grid[1][1].Text != "120" {
+		t.Fatalf("unexpected table grid: headerRows=%d grid=%#v", td.HeaderRows, td.Grid)
+	}
+	wantPos := [][]any{{2, 15.0, 85.0, 20.0, 60.0}}
+	gotPos, ok := ExtractPDFPositions(tbl)
+	if !ok || !reflect.DeepEqual(gotPos, wantPos) || !reflect.DeepEqual(tbl["_pdf_positions"], wantPos) {
+		t.Fatalf("table positions = (%#v, %#v), want %#v", gotPos, tbl["_pdf_positions"], wantPos)
+	}
+	note := items[2]
+	if note[DocTypeKey] != DocTypeText || note["layout"] != "text" || note["text"] != "All figures in USD millions." || note["page_number"] != 2 {
+		t.Fatalf("item[2] = %#v, want split table footnote on page 2", note)
+	}
+	if items[3]["text"] != "Margins expanded in Q2.\n" {
+		t.Fatalf("item[3] = %#v, want trailing paragraph", items[3])
+	}
+}
+
+func TestJSONParser_DoclingTableCellsAndPageCountWithoutPagesMap(t *testing.T) {
+	data := []byte(`{
+		"schema_name": "DoclingDocument",
+		"body": {"children": [{"$ref": "#/tables/0"}]},
+		"tables": [
+			{
+				"prov": [{"page_no": 3}],
+				"data": {
+					"table_cells": [
+						{"text": "Metric", "column_header": true, "start_row_offset_idx": 0, "start_col_offset_idx": 0},
+						{"text": "Value", "column_header": true, "start_row_offset_idx": 0, "start_col_offset_idx": 1},
+						{"text": "Recall@5", "start_row_offset_idx": 1, "start_col_offset_idx": 0},
+						{"text": "0.94", "start_row_offset_idx": 1, "start_col_offset_idx": 1}
+					]
+				}
+			}
+		]
+	}`)
+
+	res := NewJSONParser().ParseWithResult(t.Context(), "table_only.json", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if res.File["page_count"] != 3 {
+		t.Fatalf("page_count = %#v, want 3 from table provenance", res.File["page_count"])
+	}
+	items := ItemsToMaps(res.JSON)
+	if len(items) != 1 || items[0][DocTypeKey] != DocTypeTable {
+		t.Fatalf("expected 1 table item, got %#v", items)
+	}
+	td, ok := items[0]["table"].(*entity.TableData)
+	if !ok || td == nil || len(td.Grid) != 2 || len(td.Grid[1]) != 2 || td.Grid[1][1].Text != "0.94" {
+		t.Fatalf("unexpected table data: %#v", items[0]["table"])
+	}
+}
+
+func TestJSONParser_DoclingEmptyTableFallsBackToCaption(t *testing.T) {
+	data := []byte(`{
+		"schema_name": "DoclingDocument",
+		"body": {"children": [{"$ref": "#/tables/0"}]},
+		"texts": [{"text": "Table 2: Empty placeholder", "label": "caption"}],
+		"tables": [{"captions": [{"$ref": "#/texts/0"}], "data": {"grid": []}}]
+	}`)
+
+	res := NewJSONParser().ParseWithResult(t.Context(), "empty_table.json", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	assertJSONTexts(t, res, "Table 2: Empty placeholder")
 }

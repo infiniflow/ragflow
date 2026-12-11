@@ -39,21 +39,7 @@ data or validate its JSON shape; accepted types retain their custom JSON encodin
 
 ## 1. Prepare dependencies
 
-### 1.1 Install CMake and build RAGFlow on Ubuntu 24.04
-
-```shell
-sudo apt update
-sudo apt install ca-certificates gpg wget
-test -f /usr/share/doc/kitware-archive-keyring/copyright || wget -O - https://apt.kitware.com/keys/kitware-archive-latest.asc 2>/dev/null | gpg --dearmor - | sudo tee /usr/share/keyrings/kitware-archive-keyring.gpg >/dev/null
-echo 'deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ noble main' | sudo tee /etc/apt/sources.list.d/kitware.list >/dev/null
-sudo apt update
-test -f /usr/share/doc/kitware-archive-keyring/copyright || sudo rm /usr/share/keyrings/kitware-archive-keyring.gpg
-sudo apt install -y kitware-archive-keyring
-sudo apt update
-sudo apt install -y cmake
-```
-
-### 1.2 Install clang-20
+### 1.1 Install the Linux C toolchain
 
 ```shell
 sudo apt install clang-20 lld-20
@@ -70,12 +56,6 @@ sudo ln -s /usr/bin/ld.lld-20 /usr/bin/ld.lld
 > - GCC ≥ 13 (libstdc++ ≥ 13) — symbols like
 >   `std::__cxx11::basic_string::_M_replace_cold` need GCC 13+; bookworm's
 >   GCC 12 fails.
-> - `libsimde-dev` — SIMDe supplies the x86 SSE/AVX headers the C++ sources
->   include (`simde/x86/sse4.1.h`, …); without it `./build.sh --cpp` fails at
->   the include stage.
-> - cmake ≥ 4.0 — the DeepDoc C++ project requires cmake 4.x; Ubuntu 24.04's
->   default-repo cmake is older than that (§1.1's kitware route installs a
->   current one).
 > - lld ≥ 20 — **lld-18 is not enough**. With lld-18 the Go binaries link
 >   successfully but then hang at startup: 100% CPU spin, zero output, before
 >   any Go init runs (`GODEBUG=inittrace=1` prints nothing). Root cause:
@@ -90,7 +70,7 @@ sudo ln -s /usr/bin/ld.lld-20 /usr/bin/ld.lld
 > trixie-based container or the LLVM apt repository — an ARM64 host that
 > silently keeps lld-18 hits the startup hang described above.
 
-### 1.3 Install golang
+### 1.2 Install Go
 
 ```shell
 wget https://go.dev/dl/go1.25.4.linux-amd64.tar.gz
@@ -101,13 +81,16 @@ source ~/.bashrc
 go version
 ```
 
-### 1.4 Install dependent library
+### 1.3 Install native dependencies
 ```shell
-sudo apt install libpcre2-dev
 uv run tools/scripts/download_dev_deps.py   # local-dev one-stop: native .a + cl100k, DeepDoc .ort, tokenizer assets
 ```
 
 Install `uv` before running the downloaders; it installs each script's declared Python dependencies.
+
+On supported Linux and macOS targets, `download_dev_deps.py` installs the pinned `infinity-dev` release and `build.sh` reuses it for Go builds and tests. The build downloads it on demand if the cache is missing. The downloader uses a DEB or RPM where the matching extractor is available on Linux, and a tarball on macOS or as a fallback. The static libraries, headers, and dictionaries are cached under `~/ragflow-native-libs/infinity-embedded/<tag>/<os>-<arch>/usr`. The server and desktop link the Rust analyzer from this package, and Desktop also links its embedded engine. Set `RAGFLOW_INFINITY_VERSION` to use another release. `RAGFLOW_INFINITY_EMBEDDED_LIB` and `RAGFLOW_INFINITY_DIR` override the Desktop engine. Windows uses the MinGW tokenizer DLL, which the build prepares automatically.
+
+The packages support Linux ARM64, Linux x86-64-v3, and Apple Silicon. Linux amd64 binaries require x86-64-v3, including AVX2 and FMA3. The Go runtime checks the CPU at startup. Intel macOS is unsupported by the published packages.
 
 `download_dev_deps.py` is the local-dev one-stop: it provisions the Go native libraries under `~/ragflow-native-libs` AND the `.ort` weights, embedding tokenizer assets, and `cl100k_base.tiktoken` into `internal/rag/res/deepdoc/` and `deps/huggingface.co/`. Run it once and the local environment is ready. The image-facing `deps/download_deps.py` provisions the same runtime resources and skips the native `.a`; run it only when building the dependency image or in CI. Native archives are fetched per target platform (linux/darwin on amd64/arm64; override with `RAGFLOW_TARGET_OS` / `RAGFLOW_TARGET_ARCH`).
 
@@ -480,9 +463,6 @@ RAGFLOW_SINGLE_PROCESS_TEST_CONFIG=/absolute/path/to/test-service-conf.yaml bash
 
 The test migrates the supplied test database, checks both HTTP listeners and
 verifies that no child RAGFlow server is launched before shutting everything down.
-
-Leave `RAGFLOW_DEV_MODE` unset in production. It bypasses the code-versus-database
-version check and is intended only for development checkouts.
 
 ```bash
 # Run CLI in API mode

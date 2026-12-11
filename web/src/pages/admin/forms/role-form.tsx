@@ -102,13 +102,9 @@ export const CreateRoleForm = ({
           <Label>{t('admin.resources')}</Label>
 
           <Tabs defaultValue={resourceTypes?.[0]} className="w-full mt-2">
-            <TabsList className="p-0 mb-2 gap-4 bg-transparent justify-start">
+            <TabsList>
               {resourceTypes?.map((resourceType) => (
-                <TabsTrigger
-                  key={resourceType}
-                  value={resourceType}
-                  className="text-text-secondary border-0.5 border-border-button data-[state=active]:bg-bg-card"
-                >
+                <TabsTrigger key={resourceType} value={resourceType}>
                   {t(`admin.resourceType.${resourceType.toLowerCase()}`)}
                 </TabsTrigger>
               ))}

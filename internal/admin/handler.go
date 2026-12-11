@@ -955,7 +955,6 @@ func writeSandboxError(c *gin.Context, err error) {
 // AuthMiddleware authenticates system administrators for admin routes.
 func (h *Handler) AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		ctx := c.Request.Context()
 		token := c.GetHeader("Authorization")
 		if token == "" {
 			common.RespondError(c, common.CodeUnauthorized, "Missing authorization header")
@@ -963,8 +962,7 @@ func (h *Handler) AuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// Get user by access token
-		identity, code, err := h.userService.ResolveAccessToken(ctx, token)
+		identity, code, err := h.resolveAdminIdentity(c, token)
 		if err != nil {
 			common.Respond(c, http.StatusUnauthorized, code, nil, "Invalid access token")
 			c.Abort()

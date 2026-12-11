@@ -1,0 +1,57 @@
+{
+  "name": "Lunomi",
+  "url": {
+    "default": "https://api.lunomi.io/v1"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "class": "lunomi",
+  "models": [
+    {
+      "name": "deepseek-v4.1-flash-uncensored",
+      "context_length": 1048576,
+      "max_output": 32768,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "deepseek-v4.1-flash-uncensored-nothink",
+      "context_length": 1048576,
+      "max_output": 32768,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "qwen4-35b-a3b-uncensored",
+      "context_length": 1048576,
+      "max_output": 32768,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "qwen4-35b-a3b-uncensored-nothink",
+      "context_length": 1048576,
+      "max_output": 32768,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    }
+  ]
+}
