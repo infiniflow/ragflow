@@ -15,10 +15,9 @@ import (
 )
 
 // UpdateDocumentMetadataConfig updates the metadata config for a document in a dataset.
-func (d *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, userID, datasetID, documentID string, req map[string]interface{}) (*entity.Document, common.ErrorCode, error) {
-	userID = strings.TrimSpace(userID)
+func (d *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, datasetID, documentID string, req map[string]interface{}) (*entity.Document, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
-	if err := service.CheckDatasetAccess(ctx, permission.Subject{UserID: userID}, datasetID, permission.OperationUpdate); err != nil {
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}
@@ -28,7 +27,11 @@ func (d *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, userI
 		if dao.IsNotFoundErr(err) {
 			return nil, common.CodeDataError, fmt.Errorf("document %s not found in dataset %s", documentID, datasetID)
 		}
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
+	}
+	if err := service.CheckDocumentManage(ctx, documentID, datasetID, permission.OperationUpdate, ""); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
 	}
 
 	metadata, ok := req["metadata"]
@@ -43,33 +46,35 @@ func (d *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, userI
 	parserConfig["metadata"] = metadata
 	kb, kbErr := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
 	if kbErr != nil {
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", kbErr)
 	}
 	if kb == nil {
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, errors.New("dataset not found")
 	}
 	if _, tenantErr := d.tenantDAO.GetByID(ctx, dao.DB, kb.TenantID); tenantErr != nil {
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", tenantErr)
 	}
-	llmID, _, _ := service.NewTenantService().GetDefaultModelRefsForUser(ctx, userID, kb.TenantID, entity.ModelTypeChat)
+	llmID := ""
+	if modelInfo, modelErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
+		llmID = modelInfo
+	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 
 	if err = d.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]interface{}{"parser_config": parserConfig}); err != nil {
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
 	}
 
 	doc, err = d.documentDAO.GetByID(ctx, dao.DB, doc.ID)
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
 	}
 	return doc, common.CodeSuccess, nil
 }
 
 // GetMetadataConfig gets the auto-metadata configuration for a dataset.
-func (d *DatasetService) GetMetadataConfig(ctx context.Context, datasetID, userID string) (map[string]interface{}, common.ErrorCode, error) {
+func (d *DatasetService) GetMetadataConfig(ctx context.Context, datasetID string) (map[string]interface{}, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
-	userID = strings.TrimSpace(userID)
-	if err := d.CheckAccess(ctx, permission.Subject{UserID: userID}, datasetID, permission.OperationRead); err != nil {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRead); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}
@@ -80,7 +85,7 @@ func (d *DatasetService) GetMetadataConfig(ctx context.Context, datasetID, userI
 			code, permissionErr := permissionresponse.Normalize(permission.ErrResourceNotFound)
 			return nil, code, permissionErr
 		}
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
 	}
 	if kb == nil {
 		code, permissionErr := permissionresponse.Normalize(permission.ErrResourceNotFound)
@@ -97,11 +102,14 @@ func (d *DatasetService) GetMetadataConfig(ctx context.Context, datasetID, userI
 }
 
 // UpdateMetadataConfig updates the auto-metadata configuration for a dataset.
-func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID, userID string, req *service.MetadataConfigRequest) (map[string]interface{}, common.ErrorCode, error) {
+func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID string, req *service.MetadataConfigRequest) (map[string]interface{}, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
-	userID = strings.TrimSpace(userID)
+	if err := service.CheckDatasetRole(ctx, permission.ActionWrite); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
 
-	if err := service.CheckDatasetAccess(ctx, permission.Subject{UserID: userID}, datasetID, permission.OperationUpdate); err != nil {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationShare); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
 	}
@@ -112,14 +120,14 @@ func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID, us
 			code, permissionErr := permissionresponse.Normalize(permission.ErrResourceNotFound)
 			return nil, code, permissionErr
 		}
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
 	}
 	if kb == nil {
 		code, permissionErr := permissionresponse.Normalize(permission.ErrResourceNotFound)
 		return nil, code, permissionErr
 	}
 	if _, tenantErr := d.tenantDAO.GetByID(ctx, dao.DB, kb.TenantID); tenantErr != nil {
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", tenantErr)
 	}
 
 	if req == nil {
@@ -132,6 +140,11 @@ func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID, us
 	}
 	builtInMetadata, err := normalizeMetadataConfigFields(req.BuiltInMetadata, "built_in_metadata")
 	if err != nil {
+		return nil, common.CodeDataError, err
+	}
+	// Both lists live in one metadata namespace, so a key declared twice with
+	// different types would make every value's type ambiguous.
+	if err := validateMetadataConfigTypes(metadata, builtInMetadata); err != nil {
 		return nil, common.CodeDataError, err
 	}
 
@@ -159,11 +172,29 @@ func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID, us
 	}
 	delete(parserConfig, "enable_metadata")
 	delete(parserConfig, "built_in_metadata")
-	llmID, _, _ := service.NewTenantService().GetDefaultModelRefsForUser(ctx, userID, kb.TenantID, entity.ModelTypeChat)
+	llmID := ""
+	if modelInfo, modelErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
+		llmID = modelInfo
+	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 
+	// A field the dataset already holds values for keeps the type it was
+	// recorded with: the registry row is the contract writes are checked
+	// against, so a declaration that disagrees with it would reject every
+	// later write instead of converting the stored values.
+	if err = validateDeclaredMetadataTypeChanges(
+		ctx, dao.DB, datasetID, common.DeclaredMetadataTypes(map[string]interface{}(parserConfig)),
+	); err != nil {
+		return nil, common.CodeDataError, err
+	}
+	// Built-in fields are written as text by the pipeline, so only string/time
+	// can describe them.
+	if err = validateBuiltInMetadataTypes(map[string]interface{}(parserConfig)); err != nil {
+		return nil, common.CodeDataError, err
+	}
+
 	if err = d.kbDAO.UpdateByID(ctx, dao.DB, kb.ID, map[string]interface{}{"parser_config": parserConfig}); err != nil {
-		return nil, common.CodeServerError, errors.New("update auto-metadata error.(Database error)")
+		return nil, common.CodeServerError, fmt.Errorf("update auto-metadata error.(Database error): %w", err)
 	}
 
 	return map[string]interface{}{
@@ -189,11 +220,8 @@ func modularMetadataConfig(parserConfig map[string]any) (bool, bool, []any, []an
 		builtIn := anyOrEmptyList(metaObj["built_in_metadata"])
 		return true, enabled, metadata, builtIn
 	}
-	for cpnID, raw := range parserConfig {
-		lower := strings.ToLower(cpnID)
-		if !strings.HasPrefix(lower, "extractor:") && !strings.HasPrefix(lower, "extractor_") {
-			continue
-		}
+	for _, cpnID := range common.SortedExtractorKeys(parserConfig) {
+		raw := parserConfig[cpnID]
 		params, ok := raw.(map[string]any)
 		if !ok {
 			continue

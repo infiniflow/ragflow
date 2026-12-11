@@ -34,17 +34,20 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"ragflow/internal/dao"
 	"strings"
 	"time"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	permissionresponse "ragflow/internal/permission/response"
 )
 
 // ChatbotSSEFrame is one envelope pushed to the SSE writer by the
@@ -83,15 +86,11 @@ type ChatbotSSEFrame struct {
 // WriteChatbotFrame emits one SSE frame and flushes the underlying
 // http.ResponseWriter. The frame is `data: <json>\n\n`.
 //
-// Error frames sanitize the message — internal errors (gorm stack
-// frames, SQL details, storage paths) MUST NOT be echoed to the
-// client. The caller is expected to log the real error via
-// common.Error / zap before publishing the frame; only a generic
-// placeholder is rendered here. Mirrors the python
-// `api/db/services/conversation_service.py` error frame shape.
+// Error frames log the failure server-side and use a generic client message.
 func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 	var payload map[string]any
 	if f.Err != nil {
+		common.Error("Chatbot pipeline failed", f.Err)
 		const clientErrMsg = "an internal error occurred"
 		payload = map[string]any{
 			"code":    500,
@@ -218,6 +217,8 @@ func WriteChatbotRunEvent(w http.ResponseWriter, ev canvas.RunEvent) error {
 			} else if s, _ := m["message"].(string); s != "" {
 				msg = s
 			}
+		} else if s, ok := data.(string); ok && s != "" {
+			msg = s
 		}
 		payload := map[string]any{
 			"code":    500,
@@ -281,14 +282,12 @@ func writeSSEJSON(w http.ResponseWriter, payload map[string]any) error {
 // same RAG pipeline that serves the regular chat endpoints — so
 // knowledge-base retrieval, the dialog's configured empty_response
 // fallback, citations and the system prompt all behave identically
-// to the in-app chat. Mirrors the python
-// api/db/services/conversation_service.py::async_iframe_completion,
-// which delegates to the same async_chat used by regular sessions.
+// to the in-app chat, which uses the same async_chat path.
 //
 // Authorization is checked against the Chat resource before the
 // completion pipeline or session state is touched.
 func (s *BotService) ChatbotCompletion(
-	ctx context.Context, userID, dialogID string, req ChatbotCompletionRequest,
+	ctx context.Context, dialogID string, req ChatbotCompletionRequest,
 ) (<-chan ChatbotSSEFrame, common.ErrorCode, error) {
 	receivedAt := float64(time.Now().UnixNano()) / 1e9
 	question, err := ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
@@ -297,31 +296,25 @@ func (s *BotService) ChatbotCompletion(
 	}
 	req.Question = question
 	// 1. Authorize and load the dialog before touching session state.
-	if err := checkChatPermission(ctx, nil, userID, dialogID, permission.OperationRun); err != nil {
-		code, normalizedErr := normalizeChatPermissionError(err)
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: dialogID}, permission.OperationRun); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
 	}
+	userID := permission.UserIDFromContext(ctx)
 	dialog, err := s.chatDAO.GetDialogByID(ctx, dao.DB, dialogID)
 	if err != nil {
 		if dao.IsNotFoundErr(err) {
-			code, normalizedErr := normalizeChatPermissionError(permission.ErrResourceNotFound)
+			code, normalizedErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
 			return nil, code, normalizedErr
 		}
 		return nil, common.CodeServerError, err
 	}
 	if dialog == nil {
-		code, normalizedErr := normalizeChatPermissionError(permission.ErrResourceNotFound)
+		code, normalizedErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
 		return nil, code, normalizedErr
 	}
 
 	// 2. Resolve or create the session row.
-	//
-	// API4ConversationDAO.GetBySessionID returns (nil, nil) on miss
-	// (not an error) — see internal/dao/api_token.go:146. We MUST
-	// check the pointer before dereferencing, otherwise the
-	// session-tenant check below nil-derefs. Plan Risk R7.
-	//
-	// API4 conversation history is owned by the caller's user ID.
 	if req.SessionID == "" {
 		// Seed a new session. An empty question is the opening handshake;
 		// a supplied question continues through the normal generation path.
@@ -330,7 +323,10 @@ func (s *BotService) ChatbotCompletion(
 		// the share page calls this endpoint once with an empty
 		// question to obtain a session_id, then sends the real
 		// questions with that session_id.
-		prologue := stringFromMap(dialog.PromptConfig, "prologue")
+		prologue, err := compliance.FilterOutput(ctx, stringFromMap(dialog.PromptConfig, "prologue"))
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
 		seedMsg, _ := json.Marshal([]map[string]any{
 			{
 				"role":       "assistant",
@@ -338,13 +334,15 @@ func (s *BotService) ChatbotCompletion(
 				"created_at": time.Now().Unix(),
 			},
 		})
-		session := &entity.API4Conversation{
+		session := &entity.ChatSession{
 			ID:       common.GenerateUUID(),
 			DialogID: dialogID,
-			UserID:   userID,
+			Name:     new(embedWebSessionName(req.Question)),
+			UserID:   &userID,
 			Message:  seedMsg,
+			Source:   entity.ChatSessionSourceEmbedWeb,
 		}
-		if err = s.api4ConversationDAO.Create(ctx, dao.DB, session); err != nil {
+		if err = s.chatDAO.Create(ctx, dao.DB, session); err != nil {
 			return nil, common.CodeServerError, err
 		}
 
@@ -371,18 +369,19 @@ func (s *BotService) ChatbotCompletion(
 		}
 	}
 
-	session, err := s.api4ConversationDAO.GetBySessionID(ctx, dao.DB, req.SessionID, dialogID)
+	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, req.SessionID, dialogID)
 	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			return nil, common.CodeDataError, errors.New("session not found")
+		}
 		return nil, common.CodeServerError, err
 	}
-	if session == nil || session.UserID != userID {
+	if session.Source != entity.ChatSessionSourceEmbedWeb || session.UserID == nil || *session.UserID != userID {
 		return nil, common.CodeDataError, errors.New("session not found")
 	}
 
-	// 3. Guard rails mirroring the previous implementation: surface
-	// a sanitised error before any SSE byte is written when the
-	// service is unwired (test boot path) or the dialog has no LLM
-	// configured — see WriteChatbotFrame's sanitization contract.
+	// 3. Surface an error before any SSE byte is written when the service is
+	// unwired (test boot path) or the dialog has no LLM configured.
 	// NewBotService wires the pipeline; the nil check only guards a
 	// hand-rolled zero-value BotService against panicking.
 	if s.pipeline == nil {
@@ -394,25 +393,24 @@ func (s *BotService) ChatbotCompletion(
 
 	// 4. Build the pipeline input. The hydrated Message value is a JSON array of
 	// {role, content, created_at} dicts; the pipeline expects the
-	// same filtered shape python builds in async_iframe_completion
-	// (drop system turns, drop the leading assistant prologue,
-	// append the new user turn last).
+	// filtered shape used by async_iframe_completion (drop system turns,
+	// drop the leading assistant prologue, append the new user turn last).
 	messageID := common.GenerateUUID()
 	messages := buildChatbotPipelineMessages(session.Message, req.Question, messageID)
 
-	// python bot_api.py:72-73 defaults quote to False for chatbot
-	// completions when the caller omits it.
+	// Quote defaults to false for chatbot completions when the caller
+	// omits it.
 	kwargs := map[string]interface{}{
 		"quote": req.Quote != nil && *req.Quote,
 	}
-	// Pass the raw reasoning level (0..4) straight through to the pipeline.
+	// Pass the raw reasoning level (0..6) straight through to the pipeline.
 	// The previous normalizeBotBoolFlag coercion only accepted a bool or 0/1,
-	// silently dropping medium/high/ultra agentic-RAG levels (2/3/4) so the
-	// new-tab/embed chat fell back to plain RAG. resolveReasoningLevel
-	// (chat_pipeline.go) reads this value first and tolerates float64/int/bool/
-	// string/json.Number via asInt64, then falls back to the dialog's
-	// prompt_config when the key is absent — so omitting it keeps the old
-	// default behaviour.
+	// silently dropping the depth levels (2/3/4) and the engine-selecting ones
+	// (5, 6) so the new-tab/embed chat fell back to plain RAG.
+	// resolveReasoningLevel (chat_pipeline.go) reads this value first and
+	// tolerates float64/int/bool/string/json.Number via asInt64, then falls back
+	// to the dialog's prompt_config when the key is absent — so omitting it keeps
+	// the old default behaviour.
 	if req.Reasoning != nil {
 		kwargs["reasoning"] = req.Reasoning
 	}
@@ -426,7 +424,8 @@ func (s *BotService) ChatbotCompletion(
 	if err := s.persistChatbotQuestion(ctx, session, req.Question, messageID, receivedAt); err != nil {
 		return nil, common.CodeServerError, err
 	}
-	results, err := s.pipeline.AsyncChat(ctx, userID, dialog, messages, true, kwargs)
+	ctx = common.WithSessionID(ctx, session.ID)
+	results, err := s.pipeline.AsyncChat(ctx, dialog, messages, true, kwargs)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -451,21 +450,17 @@ func (s *BotService) ChatbotCompletion(
 //     reference object; only the final frame carries the retrieval
 //     reference.
 //   - The final frame's `answer` is empty whenever text was already
-//     streamed as deltas (python async_chat sets final["answer"] = ""),
-//     so accumulating consumers do not double the text. The full text
-//     is sent when nothing was streamed (single-shot results such as
-//     the structured-SQL path) and on error finals, so a mid-stream
-//     pipeline failure still reaches the wire after partial deltas.
-//   - The persisted assistant turn is the raw streamed text, NOT the
-//     decorated final answer. The decorated text carries server-side
-//     [ID:n] citation markers; persisting it feeds fabricated markers
-//     back into the next turn's prompt, and models that imitate the
-//     history format then emit markers for turns whose retrieval
-//     returned nothing — which the widget renders as a citation icon
-//     with "Reference unavailable".
+//     streamed as deltas, so accumulating consumers do not double the
+//     text. Authoritative final results are the exception: they contain
+//     the compacted answer that must replace the streamed text. The full
+//     text is also sent when nothing was streamed and on error finals.
+//   - Ordinary turns persist the raw streamed text because decorated
+//     answers carry server-side [ID:n] citation markers. Authoritative
+//     results are already the canonical, compacted answer, so that final
+//     answer is persisted instead.
 func (s *BotService) streamChatbotTurn(
 	ctx context.Context,
-	session *entity.API4Conversation,
+	session *entity.ChatSession,
 	question, messageID string,
 	results <-chan AsyncChatResult,
 ) <-chan ChatbotSSEFrame {
@@ -479,6 +474,19 @@ func (s *BotService) streamChatbotTurn(
 		// no-delta fallback.
 		var rawAnswer, fullAnswer string
 		var finalRef map[string]any
+
+		sendFrame := func(frame ChatbotSSEFrame) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			select {
+			case out <- frame:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+
 		for res := range results {
 			if res.Final {
 				completedAt := float64(time.Now().UnixNano()) / 1e9
@@ -496,18 +504,19 @@ func (s *BotService) streamChatbotTurn(
 				}
 				errored := strings.HasPrefix(fullAnswer, "**ERROR**")
 				// Save the completed answer before delivering the final SSE frame.
-				// The question was saved before generation; failures leave it intact.
-				if !errored && ctx.Err() == nil {
+				if !errored {
 					persisted := rawAnswer
-					if persisted == "" {
+					if persisted == "" || res.AnswerIsAuthoritative {
 						persisted = fullAnswer
 					}
-					if pErr := s.persistChatbotTurn(ctx, session, question, persisted, messageID, finalRef, completedAt); pErr != nil {
+					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					if pErr := s.persistChatbotTurn(saveCtx, session, question, persisted, messageID, finalRef, completedAt); pErr != nil {
 						common.Error("bot: ChatbotCompletion session update failed", pErr, zap.String("dialog_id", session.DialogID), zap.String("session_id", session.ID))
 					}
+					cancel()
 				}
 				finalData := ""
-				if rawAnswer == "" || errored {
+				if rawAnswer == "" || errored || res.AnswerIsAuthoritative {
 					// The final frame is the only carrier of the text
 					// when nothing was streamed as deltas; on a
 					// pipeline-level error it must still carry the
@@ -515,11 +524,13 @@ func (s *BotService) streamChatbotTurn(
 					// client would see a silently truncated answer.
 					finalData = fullAnswer
 				}
-				out <- ChatbotSSEFrame{
+				if !sendFrame(ChatbotSSEFrame{
 					Data:      finalData,
 					Reference: referenceOrEmpty(finalRef),
 					SessionID: session.ID,
 					Final:     true,
+				}) {
+					return
 				}
 				continue
 			}
@@ -531,12 +542,14 @@ func (s *BotService) streamChatbotTurn(
 				} else {
 					rawAnswer += "</think>"
 				}
-				out <- ChatbotSSEFrame{
+				if !sendFrame(ChatbotSSEFrame{
 					Data:         "",
 					Reference:    map[string]any{},
 					SessionID:    session.ID,
 					StartToThink: res.StartToThink,
 					EndToThink:   res.EndToThink,
+				}) {
+					return
 				}
 				continue
 			}
@@ -568,14 +581,16 @@ func (s *BotService) streamChatbotTurn(
 				// carries the retrieval reference.
 				finalRef = res.Reference
 			}
-			out <- ChatbotSSEFrame{
+			if !sendFrame(ChatbotSSEFrame{
 				Data:      delta,
 				Reference: map[string]any{},
 				SessionID: session.ID,
+			}) {
+				return
 			}
 		}
 
-		out <- ChatbotSSEFrame{Done: true}
+		sendFrame(ChatbotSSEFrame{Done: true})
 	}()
 	return out
 }
@@ -604,7 +619,14 @@ func buildChatbotPipelineMessages(raw json.RawMessage, question, messageID strin
 		if role == "assistant" && len(msg) == 0 {
 			continue
 		}
-		msg = append(msg, m)
+		message := make(map[string]interface{}, len(m))
+		for key, value := range m {
+			if key == "prompt" || key == "usage" || key == "elapsed_ms" || key == "reference" {
+				continue
+			}
+			message[key] = value
+		}
+		msg = append(msg, message)
 	}
 	return msg
 }
@@ -623,22 +645,29 @@ func parseChatbotTurns(raw json.RawMessage) []map[string]any {
 	return turns
 }
 
-func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity.API4Conversation, question, messageID string, receivedAt float64) error {
+func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity.ChatSession, question, messageID string, receivedAt float64) error {
 	message := map[string]interface{}{"role": "user", "content": question, "id": messageID, "created_at": receivedAt}
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, session.ID, session.DialogID, session.UserID, nil, dao.ConversationHistoryUpdate{Message: message})
+	updates := map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{Message: message}}
+	if session.Name == nil || *session.Name == embedWebSessionNamePrefix {
+		updates["name"] = gorm.Expr("CASE WHEN name IS NULL OR name = ? THEN ? ELSE name END", embedWebSessionNamePrefix, embedWebSessionName(question))
+	}
+	return s.chatDAO.UpdateByID(ctx, dao.DB, session.ID, updates)
 }
 
 // persistChatbotTurn completes an already-persisted user turn with its
 // assistant message and immutable retrieval reference.
 func (s *BotService) persistChatbotTurn(
-	ctx context.Context, session *entity.API4Conversation, question, answer, messageID string, reference map[string]any,
+	ctx context.Context, session *entity.ChatSession, question, answer, messageID string, reference map[string]any,
 	completedAt float64,
 ) error {
 	if reference == nil {
 		reference = map[string]any{"chunks": []any{}, "doc_aggs": []any{}}
 	}
 	message := map[string]interface{}{"role": "assistant", "content": answer, "id": messageID, "created_at": completedAt}
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, session.ID, session.DialogID, session.UserID, nil, dao.ConversationHistoryUpdate{Message: message, QuestionID: messageID, Reference: reference, AppendReference: true})
+	message["reference"] = reference
+	return s.chatDAO.UpdateByID(ctx, dao.DB, session.ID, map[string]interface{}{
+		"history_update": dao.ConversationHistoryUpdate{Message: message, QuestionID: messageID},
+	})
 }
 
 // normalizeBotBoolFlag coerces the JSON-encoded reasoning / internet

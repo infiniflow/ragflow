@@ -22,11 +22,13 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func TestMigrateTenantModelProviderUserUniqueIndex(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}

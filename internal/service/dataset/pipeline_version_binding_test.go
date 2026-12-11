@@ -84,7 +84,7 @@ func TestCreateDataset_BindsLatestPipelineVersion(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertCreateDatasetTenant(t, "tenant-1")
-	ctx := t.Context()
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 
 	canvasID := "0123456789abcdef0123456789abcdef"
 	versionID := "version0000000000000000000000aa"
@@ -99,7 +99,7 @@ func TestCreateDataset_BindsLatestPipelineVersion(t *testing.T) {
 		PipelineID:        &canvasID,
 		PipelineVersionID: &versionID,
 		ParseType:         &parseType,
-	}, testDatasetSubject("tenant-1"))
+	})
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("CreateDataset err=%v code=%d", err, code)
 	}
@@ -117,7 +117,7 @@ func TestCreateDataset_BuiltInHasNoPipelineVersion(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertCreateDatasetTenant(t, "tenant-1")
-	ctx := t.Context()
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 
 	parseType := 1
 	parserID := "general"
@@ -125,7 +125,7 @@ func TestCreateDataset_BuiltInHasNoPipelineVersion(t *testing.T) {
 		Name:      "ds-builtin",
 		ParserID:  &parserID,
 		ParseType: &parseType,
-	}, testDatasetSubject("tenant-1"))
+	})
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("CreateDataset err=%v code=%d", err, code)
 	}
@@ -156,7 +156,7 @@ func TestUpdateDataset_RewritesVersionOnPipelineChange(t *testing.T) {
 	// C5/G3: switching the bound pipeline now requires an explicit version (the
 	// empty version is no longer auto-backfilled to the new canvas latest). Supply
 	// canvas2's version to verify the rewrite still pins the chosen version.
-	_, code, err := testDatasetUpdateService(t).UpdateDataset(t.Context(), "kb-change", "tenant-1", service.UpdateDatasetRequest{
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), "kb-change", service.UpdateDatasetRequest{
 		PipelineID:        &canvas2,
 		ParseType:         &parseType,
 		PipelineVersionID: &ver2,
@@ -185,7 +185,7 @@ func TestUpdateDataset_PreservesVersionWhenPipelineUnchanged(t *testing.T) {
 
 	parseType := 2
 	name := "kb-preserve-renamed"
-	_, code, err := testDatasetUpdateService(t).UpdateDataset(t.Context(), "kb-preserve", "tenant-1", service.UpdateDatasetRequest{
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), "kb-preserve", service.UpdateDatasetRequest{
 		Name:       &name,
 		PipelineID: &canvas1,
 		ParseType:  &parseType,
@@ -199,6 +199,41 @@ func TestUpdateDataset_PreservesVersionWhenPipelineUnchanged(t *testing.T) {
 	}
 	if kb.PipelineVersionID == nil || *kb.PipelineVersionID != ver1 {
 		t.Fatalf("PipelineVersionID = %v, want preserved %s", kb.PipelineVersionID, ver1)
+	}
+}
+
+// T8: leaving the pipeline for a built-in method drops the version pin with it.
+// The pin names a version of the canvas the dataset no longer binds, so keeping
+// it leaves the row naming a version it does not run under - and the history
+// reads the leftover pin as "the dataset was tracking the canvas's latest
+// version" instead of naming the version that was let go.
+func TestUpdateDataset_ClearsVersionWhenLeavingPipeline(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+
+	canvasID := "0123456789abcdef0123456789abcdef"
+	versionID := "version0000000000000000000000cc"
+	seedDataflowCanvasWithVersion(t, db, canvasID, versionID)
+	seedBoundKB(t, db, "kb-leave", canvasID, versionID)
+
+	parseType := 1
+	parserID := "general"
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), "kb-leave", service.UpdateDatasetRequest{
+		ParseType: &parseType,
+		ParserID:  &parserID,
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset err=%v code=%d", err, code)
+	}
+	var kb entity.Knowledgebase
+	if err := db.Where("id = ?", "kb-leave").Take(&kb).Error; err != nil {
+		t.Fatalf("load kb: %v", err)
+	}
+	if kb.PipelineID != nil {
+		t.Fatalf("PipelineID = %v, want cleared", *kb.PipelineID)
+	}
+	if kb.PipelineVersionID != nil {
+		t.Fatalf("PipelineVersionID = %v, want cleared with the pipeline", *kb.PipelineVersionID)
 	}
 }
 
@@ -276,7 +311,7 @@ func TestCreateDataset_BindsExplicitPipelineVersion(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertCreateDatasetTenant(t, "tenant-1")
-	ctx := t.Context()
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 
 	canvasID := "0123456789abcdef0123456789abcdef"
 	verOld := "version0000000000000000000000aa"
@@ -291,7 +326,7 @@ func TestCreateDataset_BindsExplicitPipelineVersion(t *testing.T) {
 		PipelineID:        &canvasID,
 		PipelineVersionID: &verOld, // explicitly pin the older version
 		ParseType:         &parseType,
-	}, testDatasetSubject("tenant-1"))
+	})
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("CreateDataset err=%v code=%d", err, code)
 	}
@@ -310,7 +345,7 @@ func TestCreateDataset_RejectsForeignPipelineVersion(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertCreateDatasetTenant(t, "tenant-1")
-	ctx := t.Context()
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 
 	canvas1 := "0123456789abcdef0123456789abcdef"
 	canvas2 := "fedcba9876543210fedcba9876543210"
@@ -327,7 +362,7 @@ func TestCreateDataset_RejectsForeignPipelineVersion(t *testing.T) {
 		PipelineID:        &canvas1,
 		PipelineVersionID: &verForeign, // belongs to canvas2
 		ParseType:         &parseType,
-	}, testDatasetSubject("tenant-1"))
+	})
 	if err == nil && code == common.CodeSuccess {
 		t.Fatalf("expected rejection of foreign pipeline version, got success")
 	}
@@ -351,7 +386,7 @@ func TestUpdateDataset_RebindsExplicitVersion(t *testing.T) {
 	seedBoundKB(t, db, "kb-repin", canvas1, verOld)
 
 	parseType := 2
-	_, code, err := testDatasetUpdateService(t).UpdateDataset(t.Context(), "kb-repin", "tenant-1", service.UpdateDatasetRequest{
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), "kb-repin", service.UpdateDatasetRequest{
 		PipelineID:        &canvas1,
 		PipelineVersionID: &verNew,
 		ParseType:         &parseType,
@@ -411,7 +446,7 @@ func TestUpdateDataset_EmptyVersionClearsPin(t *testing.T) {
 
 	parseType := 2
 	empty := ""
-	_, code, err := testDatasetUpdateService(t).UpdateDataset(t.Context(), "kb-clear", "tenant-1", service.UpdateDatasetRequest{
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), "kb-clear", service.UpdateDatasetRequest{
 		PipelineID:        &canvas1,
 		ParseType:         &parseType,
 		PipelineVersionID: &empty,
@@ -454,9 +489,9 @@ func TestUpdateDataset_VersionChangeResetsParserConfigToNewVersionDefault(t *tes
 		t.Fatalf("seed parser_config: %v", err)
 	}
 
-	ctx := t.Context()
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 	parseType := 2
-	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-c3", "tenant-1", service.UpdateDatasetRequest{
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-c3", service.UpdateDatasetRequest{
 		PipelineID:        &canvas1,
 		PipelineVersionID: &verNew,
 		ParseType:         &parseType,
@@ -473,7 +508,7 @@ func TestUpdateDataset_VersionChangeResetsParserConfigToNewVersionDefault(t *tes
 	if kb.PipelineVersionID == nil || *kb.PipelineVersionID != verNew {
 		t.Fatalf("PipelineVersionID = %v, want re-pinned %s", kb.PipelineVersionID, verNew)
 	}
-	// C3 (full reset, design A3 整体重置): the pre-switch marker must be gone
+	// C3 (full reset): the pre-switch marker must be gone
 	// (not merged), and the resolved config must come from the NEW version.
 	if v, ok := kb.ParserConfig["__c3_marker__"]; ok && v == "OLD" {
 		t.Fatalf("parser_config still holds pre-switch marker; C3 reset did not run: %v", kb.ParserConfig)
@@ -500,12 +535,12 @@ func TestUpdateDataset_VersionChangeResetsParserConfigToNewVersionDefault(t *tes
 	}
 }
 
-// T26/C3 regression: a version switch must STILL reset parser_config to the new
-// version DSL defaults when the client echoes the previous (edited) parser_config
-// back. The settings form keeps the user's manual edit (e.g. chunk size 757) until
-// the save, so the request carries the old parser_config. The C3 reset must take
-// precedence over the echoed value (design A3 整体重置).
-func TestUpdateDataset_VersionChangeWithEchoedParserConfigResets(t *testing.T) {
+// T26/C3: a version switch with a submitted parser_config keeps the submitted
+// values, reconciled against the NEW version's DSL by BuildParserConfig. The
+// settings form resets itself to the new version's defaults on a switch, so
+// the submitted config carries the user's edits of the new version — the
+// backend must not discard it with a full reset.
+func TestUpdateDataset_VersionChangeKeepsSubmittedParserConfig(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 
@@ -517,23 +552,23 @@ func TestUpdateDataset_VersionChangeWithEchoedParserConfigResets(t *testing.T) {
 	seedCanvasVersionDSL(t, db, canvas1, verNew, dslWithResetMarker("NEW_VER_DEFAULT"), 1000)
 	seedBoundKB(t, db, "kb-c3-echo", canvas1, verOld)
 
-	// The form still holds the user's manual edit (e.g. chunk size 757) as a real
-	// component param when the version is switched. Use the version DSL's own
-	// component so the override is recognized and survives BuildParserConfig.
-	echoed := entity.JSONMap{"Parser:ResetCpn": map[string]any{"c3_reset_marker": "ECHOED_757"}}
+	// The user's edit of the new version's defaults (e.g. chunk size 757) as a
+	// real component param. Use the version DSL's own component so the override
+	// is recognized by BuildParserConfig.
+	submitted := entity.JSONMap{"Parser:ResetCpn": map[string]any{"c3_reset_marker": "ECHOED_757"}}
 	if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-c3-echo").
-		Update("parser_config", echoed).Error; err != nil {
+		Update("parser_config", entity.JSONMap{"Parser:ResetCpn": map[string]any{"c3_reset_marker": "OLD_VER_DEFAULT"}}).Error; err != nil {
 		t.Fatalf("seed parser_config: %v", err)
 	}
 
-	ctx := t.Context()
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 	parseType := 2
-	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-c3-echo", "tenant-1", service.UpdateDatasetRequest{
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-c3-echo", service.UpdateDatasetRequest{
 		PipelineID:        &canvas1,
 		PipelineVersionID: &verNew,
 		ParseType:         &parseType,
-		// Echoed (edited) parser_config — must be discarded on version switch.
-		ParserConfig: echoed,
+		// Edited parser_config of the new version — must survive the switch.
+		ParserConfig: submitted,
 	})
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("UpdateDataset err=%v code=%d", err, code)
@@ -546,24 +581,21 @@ func TestUpdateDataset_VersionChangeWithEchoedParserConfigResets(t *testing.T) {
 	if kb.PipelineVersionID == nil || *kb.PipelineVersionID != verNew {
 		t.Fatalf("PipelineVersionID = %v, want re-pinned %s", kb.PipelineVersionID, verNew)
 	}
-	// The echoed component override must NOT survive the version switch.
+	// The submitted override must survive the version switch, reconciled onto
+	// the NEW version's DSL (same component set, submitted value wins).
 	cpn, ok := kb.ParserConfig["Parser:ResetCpn"].(map[string]any)
 	if !ok {
 		t.Fatalf("Parser:ResetCpn missing after switch: %v", kb.ParserConfig)
 	}
-	if cpn["c3_reset_marker"] == "ECHOED_757" {
-		t.Fatalf("parser_config still holds echoed value; C3 reset did not take precedence: %v", kb.ParserConfig)
+	if cpn["c3_reset_marker"] != "ECHOED_757" {
+		t.Fatalf("parser_config lost the submitted edit on version switch: %v", kb.ParserConfig)
 	}
-	resolved, derr := service.ResolveComponentParamsDefaults(ctx, string(entity.ParserTypeNaive), &canvas1, &verNew)
-	if derr != nil {
-		t.Fatalf("resolve new-version defaults: %v", derr)
-	}
-	expected := service.ApplyComponentScopedParserConfig(resolved, "")
+	// The persisted component set comes from the NEW version's DSL: nothing
+	// beyond its components may survive.
+	expected := service.ApplyComponentScopedParserConfig(
+		entity.JSONMap{"Parser:ResetCpn": map[string]any{"c3_reset_marker": "ECHOED_757"}}, "")
 	if !reflect.DeepEqual(kb.ParserConfig, expected) {
-		t.Fatalf("parser_config = %v, want new-version default %v", kb.ParserConfig, expected)
-	}
-	if cpn["c3_reset_marker"] != "NEW_VER_DEFAULT" {
-		t.Fatalf("reset did not load the NEW version default: %v", kb.ParserConfig)
+		t.Fatalf("parser_config = %v, want submitted values on new-version DSL %v", kb.ParserConfig, expected)
 	}
 }
 
@@ -586,9 +618,9 @@ func TestUpdateDataset_SameVersionKeepsParserConfig(t *testing.T) {
 		t.Fatalf("seed parser_config: %v", err)
 	}
 
-	ctx := t.Context()
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 	parseType := 2
-	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-c3-same", "tenant-1", service.UpdateDatasetRequest{
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-c3-same", service.UpdateDatasetRequest{
 		PipelineID:        &canvas1,
 		PipelineVersionID: &verOld, // same version, no change
 		ParseType:         &parseType,

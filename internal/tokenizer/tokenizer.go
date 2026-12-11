@@ -115,13 +115,10 @@ func Init(cfg *PoolConfig) error {
 		cfg = &PoolConfig{}
 	}
 
-	// Set default values
+	// Set default values. ResourceDir() resolves RAGFLOW_DICT_PATH first, then the
+	// tree a packaged build ships next to (or inside) the binary.
 	if cfg.DictPath == "" {
-		if env := common.GetEnv(common.EnvRAGFlowDictPath); env != "" {
-			cfg.DictPath = env
-		} else {
-			cfg.DictPath = "/usr/share/infinity/resource"
-		}
+		cfg.DictPath = common.ResourceDir()
 	}
 	if cfg.MinSize <= 0 {
 		cfg.MinSize = runtime.NumCPU() * 2
@@ -442,10 +439,10 @@ func (p *analyzerPool) Close() {
 	// the lock; stopCh is already closed, so it returns promptly.
 	p.wg.Wait()
 
-	// A copied analyzer references the base analyzer's loaded dictionaries
+	// A copied analyzer references the base analyzer's loaded tokenizer dictionaries
 	// (RAGAnalyzer_Copy shares trie_/pos_table_/wordnet_lemma_ and does not own
-	// them), so the base must outlive every checked-out instance. Wait for the
-	// borrowers to return before destroying it.
+	// them), but owns its OpenCC converter. Keep the base alive until every checked-out
+	// instance has been returned.
 	p.borrowers.Wait()
 
 	// Phase 2: close the channel and release the analyzers. The read lock keeps
@@ -498,30 +495,16 @@ func Close() {
 // withAnalyzer acquires an analyzer instance, applies the given language
 // (with "" mapping to defaultLanguage), and executes fn.
 func withAnalyzer(lang string, fn func(*rag.Analyzer) error) error {
-	// Load the pool once and use that pointer for both acquire and release, so a
-	// concurrent Init cannot swap the global pool between the two.
-	pool := globalPool.Load()
-	if pool == nil {
-		return fmt.Errorf("tokenizer pool not initialized")
-	}
-
-	instance, err := pool.acquire()
-	if err != nil {
-		return err
-	}
-	defer pool.release(instance)
-
-	if lang == "" {
-		lang = defaultLanguage
-	}
-	instance.analyzer.SetLanguage(lang)
-
-	return fn(instance.analyzer)
+	_, err := withAnalyzerResult(lang, func(analyzer *rag.Analyzer) (struct{}, error) {
+		return struct{}{}, fn(analyzer)
+	})
+	return err
 }
 
 // withAnalyzerResult is the result-returning variant of withAnalyzer.
 func withAnalyzerResult[T any](lang string, fn func(*rag.Analyzer) (T, error)) (T, error) {
 	var result T
+	// Pin the pool so a concurrent Init cannot separate acquisition and release.
 	pool := globalPool.Load()
 	if pool == nil {
 		return result, fmt.Errorf("tokenizer pool not initialized")
@@ -533,10 +516,12 @@ func withAnalyzerResult[T any](lang string, fn func(*rag.Analyzer) (T, error)) (
 	}
 	defer pool.release(instance)
 
-	if lang == "" {
-		lang = defaultLanguage
+	// The C ABI leaves the current language in place for unsupported languages.
+	// Reset the pooled instance so such requests always get English.
+	instance.analyzer.SetLanguage(defaultLanguage)
+	if lang != "" && lang != defaultLanguage {
+		instance.analyzer.SetLanguage(lang)
 	}
-	instance.analyzer.SetLanguage(lang)
 
 	return fn(instance.analyzer)
 }

@@ -1,17 +1,17 @@
 import { FilterCollection } from '@/components/list-filter-bar/interface';
 import { AgentCategory } from '@/constants/agent';
+import { buildPermissionFilterCollection } from '@/ee/utils/permission-filter';
 import {
   useFetchAgentFilters,
   useFetchAgentTags,
 } from '@/hooks/use-agent-request';
-import { AgentListItemType } from '@/interfaces/database/agent';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-export function useSelectFilters() {
+export function useSelectFilters(canvasCategory?: string) {
   const { t } = useTranslation();
-  const { data: agentFilters } = useFetchAgentFilters();
-  const { data: tagCounts } = useFetchAgentTags();
+  const { data: agentFilters } = useFetchAgentFilters(canvasCategory);
+  const { data: tagCounts } = useFetchAgentTags(canvasCategory);
 
   const tagList = useMemo(
     () =>
@@ -23,52 +23,27 @@ export function useSelectFilters() {
     [tagCounts],
   );
 
-  const filters: FilterCollection[] = useMemo(
-    () => [
+  const filters: FilterCollection[] = useMemo(() => {
+    const permissionFilters =
+      canvasCategory === AgentCategory.AgentCanvas ||
+      canvasCategory === AgentCategory.DataflowCanvas
+        ? buildPermissionFilterCollection(agentFilters, t)
+        : [];
+
+    return [
       {
         field: 'owner',
         list: agentFilters?.owner,
         label: t('common.owner'),
       },
-      {
-        field: 'canvasCategory',
-        list: [
-          {
-            id: AgentCategory.DataflowCanvas,
-            label: t('flow.tabList.ingestionPipeline'),
-            count:
-              agentFilters?.canvas_category.find(
-                (item) => item.id === AgentCategory.DataflowCanvas,
-              )?.count ?? 0,
-          },
-          {
-            id: AgentListItemType.CompilationTemplateGroup,
-            label: t('flow.tabList.compilationOperator'),
-            count:
-              agentFilters?.canvas_category.find(
-                (item) =>
-                  item.id === AgentListItemType.CompilationTemplateGroup,
-              )?.count ?? 0,
-          },
-          {
-            id: AgentCategory.AgentCanvas,
-            label: t('flow.tabList.workflow'),
-            count:
-              agentFilters?.canvas_category.find(
-                (item) => item.id === AgentCategory.AgentCanvas,
-              )?.count ?? 0,
-          },
-        ],
-        label: t('flow.canvasCategory'),
-      },
+      ...permissionFilters,
       {
         field: 'tags',
         list: tagList,
         label: t('flow.tags'),
       },
-    ],
-    [agentFilters, tagList, t],
-  );
+    ];
+  }, [agentFilters, canvasCategory, tagList, t]);
 
   return filters;
 }

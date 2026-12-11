@@ -54,29 +54,12 @@
                             }
                         },
                         "spreadsheet": {
-                            "flatten_media_to_text": false,
                             "parse_method": "DeepDOC",
-                            "preprocess": [
-                                "main_content"
-                            ],
-                            "suffix": [
-                                "xls",
-                                "xlsx",
-                                "csv"
-                            ],
-                            "vlm": {},
                             "column_mode": "auto",
                             "column_roles": {},
                             "column_names": []
                         },
-                        "text&code": {
-                            "preprocess": [
-                                "main_content"
-                            ],
-                            "suffix": [
-                                "txt"
-                            ]
-                        }
+                        "text&code": {}
                     }
                 },
                 "upstream": [
@@ -90,6 +73,8 @@
                 "obj": {
                     "component_name": "TableChunker",
                     "params": {
+                        "rows_per_chunk": 1,
+                        "include_header": true,
                         "outputs": {
                             "chunks": {
                                 "type": "Array<Object>",
@@ -195,18 +180,10 @@
                             "setups": [
                                 {
                                     "fileFormat": "spreadsheet",
-                                    "flatten_media_to_text": false,
-                                    "parse_method": "DeepDOC",
-                                    "preprocess": [
-                                        "main_content"
-                                    ],
-                                    "vlm": {}
+                                    "parse_method": "DeepDOC"
                                 },
                                 {
-                                    "fileFormat": "text&code",
-                                    "preprocess": [
-                                        "main_content"
-                                    ]
+                                    "fileFormat": "text&code"
                                 }
                             ]
                         },
@@ -231,6 +208,8 @@
                 {
                     "data": {
                         "form": {
+                            "rows_per_chunk": 1,
+                            "include_header": true,
                             "outputs": {
                                 "chunks": {
                                     "type": "Array<Object>",

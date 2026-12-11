@@ -29,9 +29,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"ragflow/internal/tokenizer"
+	"ragflow/internal/utility"
 )
 
 // joinModelNames extracts model names from a ListModelResponse slice and
@@ -259,7 +261,7 @@ func TestBedrockConfigPreservesEmbeddingMaxTokens(t *testing.T) {
 }
 
 func TestLocalOCRProviderConfigsLoadLocalDrivers(t *testing.T) {
-	dir, restore := setupProviderTestDir(t, "mineru_local.json", "monkeyocr.json", "monkeyocrv2.json", "paddleocr_local.json")
+	dir, restore := setupProviderTestDir(t, "mineru_local.json", "monkeyocr.json", "monkeyocrv2.json", "paddleocr_local.json", "unlimited_ocr.json")
 	defer restore()
 
 	err := InitProviderManager(dir)
@@ -268,6 +270,20 @@ func TestLocalOCRProviderConfigsLoadLocalDrivers(t *testing.T) {
 	}
 
 	pm := GetProviderManager()
+
+	unlimitedOCR := pm.FindProvider("Unlimited-OCR-2")
+	if unlimitedOCR == nil {
+		t.Fatal("Unlimited-OCR-2 provider not found")
+	}
+	if _, ok := unlimitedOCR.ModelDriver.(*UnlimitedOCRModel); !ok {
+		t.Fatalf("Unlimited-OCR-2 ModelDriver=%T, want *models.UnlimitedOCRModel", unlimitedOCR.ModelDriver)
+	}
+	if unlimitedOCR.ModelDriver.Name() != "unlimited_ocr" {
+		t.Fatalf("Unlimited-OCR-2 Name()=%q, want unlimited_ocr", unlimitedOCR.ModelDriver.Name())
+	}
+	if unlimitedOCR.URLSuffix.DocumentParse != "file_parse" {
+		t.Errorf("Unlimited-OCR-2 doc_parse suffix=%q", unlimitedOCR.URLSuffix.DocumentParse)
+	}
 
 	minerU := pm.FindProvider("MinerU")
 	if minerU == nil {
@@ -590,8 +606,8 @@ func TestSiliconFlowProviderConfigLoadsCNAndIntlModelUnion(t *testing.T) {
 	if provider.ModelDriver.Name() != "SILICONFLOW" {
 		t.Errorf("ModelDriver.Name()=%q", provider.ModelDriver.Name())
 	}
-	if len(provider.Models) != 111 {
-		t.Fatalf("SILICONFLOW model count=%d, want 111", len(provider.Models))
+	if len(provider.Models) != 113 {
+		t.Fatalf("SILICONFLOW model count=%d, want 113", len(provider.Models))
 	}
 
 	for _, modelName := range []string{
@@ -633,8 +649,8 @@ func TestSiliconFlowProviderConfigLoadsCNAndIntlModelUnion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetModelByName Qwen3.6: %v", err)
 	}
-	if !visionModel.ModelTypeMap["chat"] || !visionModel.ModelTypeMap["vision"] {
-		t.Errorf("Qwen3.6 model types=%v, want chat+vision", visionModel.ModelTypes)
+	if !visionModel.ModelTypeMap["chat"] || !visionModel.ModelTypeMap["vlm"] {
+		t.Errorf("Qwen3.6 model types=%v, want chat+vlm", visionModel.ModelTypes)
 	}
 
 	glm53, err := pm.GetModelByName("SILICONFLOW", "zai-org/GLM-5.3")
@@ -655,8 +671,8 @@ func TestSiliconFlowProviderConfigLoadsCNAndIntlModelUnion(t *testing.T) {
 	if qwen38.ContextLength == nil || *qwen38.ContextLength != 262144 {
 		t.Errorf("Qwen3.8-27B context_length=%v, want 262144", qwen38.ContextLength)
 	}
-	if !qwen38.ModelTypeMap["chat"] || !qwen38.ModelTypeMap["vision"] {
-		t.Errorf("Qwen3.8-27B model types=%v, want chat+vision", qwen38.ModelTypes)
+	if !qwen38.ModelTypeMap["chat"] || !qwen38.ModelTypeMap["vlm"] {
+		t.Errorf("Qwen3.8-27B model types=%v, want chat+vlm", qwen38.ModelTypes)
 	}
 
 	for _, limits := range []struct {
@@ -722,8 +738,8 @@ func TestSiliconFlowProviderConfigLoadsCNAndIntlModelUnion(t *testing.T) {
 	if *kimiK26.MaxOutput != 65536 || *kimiK26.ContextLength != 262144 {
 		t.Errorf("Kimi-K2.6 max_output=%d context_length=%d", *kimiK26.MaxOutput, *kimiK26.ContextLength)
 	}
-	if !kimiK26.ModelTypeMap["chat"] || !kimiK26.ModelTypeMap["vision"] {
-		t.Errorf("Kimi-K2.6 model types=%v, want chat+vision", kimiK26.ModelTypes)
+	if !kimiK26.ModelTypeMap["chat"] || !kimiK26.ModelTypeMap["vlm"] {
+		t.Errorf("Kimi-K2.6 model types=%v, want chat+vlm", kimiK26.ModelTypes)
 	}
 
 	glm51, err := pm.GetModelByName("SiliconFlow", "Pro/zai-org/GLM-5.1")
@@ -755,7 +771,7 @@ func TestAllModelsCatalogHasNoDuplicateKeys(t *testing.T) {
 		t.Fatalf("detector control: got %d duplicates (%v), want 3 (a, c, e)", len(dups), dups)
 	}
 
-	target := filepath.Join(findRepoRoot(), "conf", "all_models.json")
+	target := filepath.Join(utility.ConfDir(), "all_models.json")
 	data, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read %s: %v", target, err)
@@ -859,7 +875,7 @@ func lineAtOffset(data []byte, offset int64) int {
 // definitions, and the duplicate key meant the column the doc-delete fix (#17685) added -
 // with its analyzer - never took effect.
 func TestConfFilesHaveNoDuplicateKeys(t *testing.T) {
-	confDir := filepath.Join(findRepoRoot(), "conf")
+	confDir := utility.ConfDir()
 	var files []string
 	err := filepath.WalkDir(confDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -912,7 +928,7 @@ func TestAllModelsCatalogTokenizerTagsAreKnown(t *testing.T) {
 		t.Fatal("tokenizer.CounterStatuses reports no counters; the check would pass vacuously")
 	}
 
-	target := filepath.Join(findRepoRoot(), "conf", "all_models.json")
+	target := filepath.Join(utility.ConfDir(), "all_models.json")
 	data, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatalf("read %s: %v", target, err)
@@ -962,15 +978,20 @@ func TestChatModelWithDefaults(t *testing.T) {
 	if config.ModelClass == nil || *config.ModelClass != "chat" {
 		t.Fatalf("ModelClass = %v, want chat", config.ModelClass)
 	}
-	if config.Thinking == nil || !*config.Thinking {
-		t.Fatalf("Thinking = %v, want true", config.Thinking)
+	if config.Thinking == nil || *config.Thinking {
+		t.Fatalf("Thinking = %v, want false even when the model defaults to thinking", config.Thinking)
 	}
 
 	modelClass := "custom"
-	thinking := false
+	thinking := true
 	config = model.withDefaults(&ChatConfig{ModelClass: &modelClass, Thinking: &thinking})
 	if config.ModelClass != &modelClass || config.Thinking != &thinking {
 		t.Fatal("explicit chat config values should not be overwritten by model defaults")
+	}
+
+	config = (&ChatModel{}).withDefaults(nil)
+	if config.Thinking == nil || *config.Thinking {
+		t.Fatalf("Thinking without metadata = %v, want false", config.Thinking)
 	}
 }
 
@@ -1013,4 +1034,45 @@ func sortedKeys(set map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// TestProviderManagerPublishIsVisibleToConcurrentReaders pins the publication
+// contract: InitProviderManager hands the catalog to an atomic pointer, so a
+// reader running while a publish is in flight observes a complete catalog
+// instead of racing on the field. Run with -race to catch a regression back to
+// a plain package variable.
+func TestProviderManagerPublishIsVisibleToConcurrentReaders(t *testing.T) {
+	saved := GetProviderManager()
+	published := &ProviderManager{Providers: []Provider{{Name: "atomic-fixture"}}}
+	setProviderManager(published)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				setProviderManager(published)
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		wg.Wait()
+		setProviderManager(saved)
+	})
+
+	for i := 0; i < 1000; i++ {
+		got := GetProviderManager()
+		if got == nil {
+			t.Fatal("GetProviderManager returned nil while a catalog was published")
+		}
+		if len(got.Providers) != 1 || got.Providers[0].Name != "atomic-fixture" {
+			t.Fatalf("reader observed a catalog that was never published: %+v", got)
+		}
+	}
 }

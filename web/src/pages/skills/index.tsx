@@ -40,10 +40,11 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { Routes } from '@/routes';
+import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import fileManagerService from '@/services/file-manager-service';
 import { formatFileSize } from '@/utils/common-util';
 import { formatDate } from '@/utils/date';
+import { cn } from '@/lib/utils';
 import {
   Eye,
   FolderOpen,
@@ -57,7 +58,7 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate } from 'react-router';
+import { useLocation } from 'react-router';
 import { CreateSpaceDialog } from './components/create-space-dialog';
 import DeleteSelectedSpacesDialog from './components/delete-selected-spaces-dialog';
 import DeleteSpaceDialog from './components/delete-space-dialog';
@@ -99,7 +100,7 @@ const formatRelative = (timestamp: number): string => {
 const SkillsPage: React.FC = () => {
   const { t } = useTranslation();
   const { pathname } = useLocation();
-  const navigate = useNavigate();
+  const { navigateToFolder } = useNavigatePage();
   const [spaces, setSpaces] = useState<Array<{ id: string; name: string }>>([]);
   const [spaceInput, setSpaceInput] = useState('');
   const [selectedSpaceId, setSelectedSpaceId] = useState<string>('');
@@ -181,6 +182,7 @@ const SkillsPage: React.FC = () => {
     [rowSelection],
   );
   const hasSelectedSpaces = selectedSpaceCount > 0;
+  const showSpaceBulkBar = hasSelectedSpaces && spaceViewMode === 'list';
 
   const clearModalLocks = useCallback(() => {
     setDetailOpen(false);
@@ -566,7 +568,7 @@ const SkillsPage: React.FC = () => {
     <div className="flex items-center gap-2">
       <span
         className="text-text-secondary cursor-pointer hover:text-text-primary"
-        onClick={() => navigate(Routes.Files)}
+        onClick={navigateToFolder()}
       >
         root
       </span>
@@ -580,7 +582,7 @@ const SkillsPage: React.FC = () => {
     <div className="flex items-center gap-2">
       <span
         className="text-text-secondary cursor-pointer hover:text-text-primary"
-        onClick={() => navigate(Routes.Files)}
+        onClick={navigateToFolder()}
       >
         root
       </span>
@@ -608,7 +610,7 @@ const SkillsPage: React.FC = () => {
     return (
       <>
         <article
-          className="size-full flex flex-col"
+          className="relative size-full flex flex-col"
           data-testid="skill-space-list"
         >
           <header className="px-5 pt-8 mb-4">
@@ -634,22 +636,6 @@ const SkillsPage: React.FC = () => {
                 </Button>
               </div>
             </ListFilterBar>
-
-            {hasSelectedSpaces && spaceViewMode === 'list' && (
-              <BulkOperateBar
-                className="mt-4"
-                count={selectedSpaceCount}
-                unit={t('skills.space') || 'spaces'}
-                list={[
-                  {
-                    id: 'delete',
-                    label: t('common.delete'),
-                    icon: <Trash2 className="size-4" />,
-                    onClick: handleOpenDeleteSelectedModal,
-                  },
-                ]}
-              />
-            )}
           </header>
 
           <div className="flex-1 px-5 flex flex-col overflow-hidden">
@@ -714,9 +700,14 @@ const SkillsPage: React.FC = () => {
                   ))}
                 </CardContainer>
               ) : (
-                <div className="flex-1 overflow-auto border border-border rounded-lg">
+                <div
+                  className={cn(
+                    'flex-1 overflow-auto border border-border rounded-lg',
+                    showSpaceBulkBar && 'pb-24',
+                  )}
+                >
                   <Table>
-                    <TableHeader className="bg-bg-title sticky top-0">
+                    <TableHeader>
                       <TableRow>
                         <TableHead className="w-[50px] text-center">
                           <Checkbox
@@ -743,7 +734,7 @@ const SkillsPage: React.FC = () => {
                           {t('skills.spaceName') || 'Name'}
                         </TableHead>
                         <TableHead className="w-[160px]">
-                          {t('fileManager.uploadDate') || 'Upload Date'}
+                          {t('fileManager.uploadDate') || 'Uploaded at'}
                         </TableHead>
                         <TableHead className="w-[96px]">
                           {t('fileManager.size') || 'Size'}
@@ -857,6 +848,22 @@ const SkillsPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {showSpaceBulkBar && (
+            <BulkOperateBar
+              className="bottom-4"
+              count={selectedSpaceCount}
+              unit={t('skills.space', { defaultValue: 'spaces' })}
+              list={[
+                {
+                  id: 'delete',
+                  label: t('common.delete'),
+                  icon: <Trash2 className="size-4" />,
+                  onClick: handleOpenDeleteSelectedModal,
+                },
+              ]}
+            />
+          )}
         </article>
 
         {/* Create Space Modal */}
@@ -933,8 +940,8 @@ const SkillsPage: React.FC = () => {
               onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
               title={
                 sortOrder === 'asc'
-                  ? t('skills.sortDesc') || 'Sort Descending'
-                  : t('skills.sortAsc') || 'Sort Ascending'
+                  ? t('skills.sortDesc', { defaultValue: 'Sort Descending' })
+                  : t('skills.sortAsc', { defaultValue: 'Sort Ascending' })
               }
             >
               {sortOrder === 'asc' ? (

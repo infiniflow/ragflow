@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 )
 
 type codeExecSandboxRecorder struct {
@@ -220,7 +221,7 @@ func TestRetrieval_NodeQueryResolvedFromCanvasState(t *testing.T) {
 }
 
 func TestRetrieval_LegacyQueryStringNormalized(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -276,7 +277,7 @@ func TestRetrieval_LegacyQueryStringNormalized(t *testing.T) {
 	state := runtime.NewCanvasState("run-1", "task-1")
 	state.Sys["user_id"] = "user-1"
 	state.Sys["tenant_id"] = "tenant-1"
-	ctx := permission.WithSubject(runtime.WithState(t.Context(), state), permission.Subject{UserID: "user-1", TenantID: "tenant-1"})
+	ctx := permission.WithIdentity(runtime.WithState(t.Context(), state), "user-1", "tenant-1")
 	normalizeLegacyRetrievalInputs(ctx, db, merged)
 
 	if got, _ := merged["query"].(string); got != "diamond necklace" {
@@ -289,7 +290,7 @@ func TestRetrieval_LegacyQueryStringNormalized(t *testing.T) {
 }
 
 func TestRetrieval_StructuredUserFillInputNormalized(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -347,7 +348,7 @@ func TestRetrieval_StructuredUserFillInputNormalized(t *testing.T) {
 	state := runtime.NewCanvasState("run-1", "task-1")
 	state.Sys["user_id"] = "user-1"
 	state.Sys["tenant_id"] = "tenant-1"
-	ctx := permission.WithSubject(runtime.WithState(t.Context(), state), permission.Subject{UserID: "user-1", TenantID: "tenant-1"})
+	ctx := permission.WithIdentity(runtime.WithState(t.Context(), state), "user-1", "tenant-1")
 	normalizeLegacyRetrievalInputs(ctx, db, merged)
 
 	if got, _ := merged["query"].(string); got != "合同" {
@@ -360,7 +361,7 @@ func TestRetrieval_StructuredUserFillInputNormalized(t *testing.T) {
 }
 
 func TestRetrieval_ResolveDatasetIDByTenantName(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -391,7 +392,7 @@ func TestRetrieval_ResolveDatasetIDByTenantName(t *testing.T) {
 	state := runtime.NewCanvasState("run-1", "task-1")
 	state.Sys["user_id"] = "tenant-1"
 	state.Sys["tenant_id"] = "tenant-1"
-	ctx := permission.WithSubject(runtime.WithState(t.Context(), state), permission.Subject{UserID: "tenant-1", TenantID: "tenant-1"})
+	ctx := permission.WithIdentity(runtime.WithState(t.Context(), state), "tenant-1", "tenant-1")
 	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "tenant-1"); err != nil {
 		t.Fatalf("prepare permission fixture: %v", err)
 	}
@@ -411,7 +412,7 @@ func TestRetrieval_ResolveDatasetIDByUserPermission(t *testing.T) {
 		{name: "private-denied", visibility: string(entity.TenantPermissionMe)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+			db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 			if err != nil {
 				t.Fatalf("failed to open sqlite: %v", err)
 			}
@@ -447,7 +448,7 @@ func TestRetrieval_ResolveDatasetIDByUserPermission(t *testing.T) {
 
 			state := runtime.NewCanvasState("run-1", "task-1")
 			state.Sys["user_id"] = "member"
-			ctx := permission.WithSubject(runtime.WithState(t.Context(), state), permission.Subject{UserID: "member", TenantID: "tenant-1"})
+			ctx := permission.WithIdentity(runtime.WithState(t.Context(), state), "member", "tenant-1")
 			if got := resolveRetrievalDatasetID(ctx, db, "named-dataset"); got != tc.wantID {
 				t.Fatalf("resolveRetrievalDatasetID = %q, want %q", got, tc.wantID)
 			}

@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/testutil"
 )
 
 func TestConfiguredAudioModelID(t *testing.T) {
@@ -62,16 +63,16 @@ func TestConfiguredAudioModelID(t *testing.T) {
 // reference, enrolled or catalog-only. The instance key is passed through as
 // stored; OCRFile reads the bare key from it.
 func TestResolveModelConfigForStoredMistralOCRProvider(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	const storedKey = `{"MISTRAL_OCR_API_KEY": "sk-env"}`
 	for _, row := range []interface{}{
-		&entity.TenantModelProvider{ID: "provider-mistral-ocr", TenantID: "tenant-1", ProviderName: "Mistral OCR"},
+		&entity.TenantModelProvider{ID: "provider-mistral-ocr", UserID: "tenant-1", TenantID: "tenant-1", ProviderName: "Mistral OCR"},
 		&entity.TenantModelInstance{ID: "instance-mistral-ocr", ProviderID: "provider-mistral-ocr", InstanceName: "default", APIKey: storedKey, Status: "active", Extra: "{}"},
 		&entity.TenantModel{ID: "model-mistral-ocr", ProviderID: "provider-mistral-ocr", InstanceID: "instance-mistral-ocr", ModelName: "mistral-ocr-latest", ModelType: int(entity.ModelTypeOCR), Status: "active"},
 	} {
@@ -90,7 +91,7 @@ func TestResolveModelConfigForStoredMistralOCRProvider(t *testing.T) {
 		{name: "catalog composite", modelRef: "mistral-ocr-2512@default@Mistral OCR", wantModel: "mistral-ocr-2512"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, modelName, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, tc.modelRef)
+			driver, modelName, _, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, tc.modelRef)
 			if err != nil {
 				t.Fatalf("resolve %q: %v", tc.modelRef, err)
 			}
@@ -106,6 +107,136 @@ func TestResolveModelConfigForStoredMistralOCRProvider(t *testing.T) {
 			}
 			if apiConfig == nil || apiConfig.ApiKey == nil || *apiConfig.ApiKey != storedKey {
 				t.Fatalf("api config = %+v, want the stored key", apiConfig)
+			}
+		})
+	}
+}
+
+// Models stored under "Unlimited-OCR-2" provider name resolve to the
+// UnlimitedOCR driver and catalog entry, by tenant model id and by composite
+// reference. This asserts that a tenant row with provider_name = "Unlimited-OCR-2"
+// resolves through CatalogProviderName -> FindProvider -> NewInstance and returns
+// driver.Name() == "unlimited_ocr".
+func TestResolveModelConfigForStoredUnlimitedOCRProvider(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	const storedKey = `{"unlimited_ocr_api_key": "sk-unlimited"}`
+	for _, row := range []interface{}{
+		&entity.TenantModelProvider{ID: "provider-unlimited-ocr", UserID: "tenant-1", TenantID: "tenant-1", ProviderName: "Unlimited-OCR-2"},
+		&entity.TenantModelInstance{ID: "instance-unlimited-ocr", ProviderID: "provider-unlimited-ocr", InstanceName: "default", APIKey: storedKey, Status: "active", Extra: `{"base_url":"http://127.0.0.1:18000"}`},
+		&entity.TenantModel{ID: "model-unlimited-ocr", ProviderID: "provider-unlimited-ocr", InstanceID: "instance-unlimited-ocr", ModelName: "Unlimited-OCR-2", ModelType: int(entity.ModelTypeOCR), Status: "active"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		modelRef  string
+		wantModel string
+	}{
+		{name: "tenant model id", modelRef: "model-unlimited-ocr", wantModel: "Unlimited-OCR-2"},
+		{name: "enrolled composite", modelRef: "Unlimited-OCR-2@default@Unlimited-OCR-2", wantModel: "Unlimited-OCR-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, modelName, _, apiConfig, _, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, tc.modelRef)
+			if err != nil {
+				t.Fatalf("resolve %q: %v", tc.modelRef, err)
+			}
+			if driver == nil || driver.Name() != "unlimited_ocr" {
+				t.Fatalf("driver = %v, want the unlimited_ocr driver", driver)
+			}
+			if modelName != tc.wantModel {
+				t.Fatalf("model name = %q, want %q", modelName, tc.wantModel)
+			}
+			if apiConfig == nil || apiConfig.ApiKey == nil || *apiConfig.ApiKey != storedKey {
+				t.Fatalf("api config = %+v, want the stored key", apiConfig)
+			}
+		})
+	}
+
+	t.Run("resolveModelConfigByID directly", func(t *testing.T) {
+		resolved, err := resolveModelConfigByID(t.Context(), db, "tenant-1", entity.ModelTypeOCR, "model-unlimited-ocr")
+		if err != nil {
+			t.Fatalf("resolveModelConfigByID: %v", err)
+		}
+		if resolved.driver == nil || resolved.driver.Name() != "unlimited_ocr" {
+			t.Fatalf("resolved.driver = %v, want unlimited_ocr", resolved.driver)
+		}
+		if resolved.model.ModelName != "Unlimited-OCR-2" {
+			t.Fatalf("resolved.model = %q, want Unlimited-OCR-2", resolved.model.ModelName)
+		}
+	})
+
+	t.Run("resolveTenantOCRModelByProvider directly", func(t *testing.T) {
+		driver, modelName, _, _, _, err := defaultResolveTenantOCRModelByProvider(t.Context(), db, "tenant-1", "Unlimited-OCR-2")
+		if err != nil {
+			t.Fatalf("defaultResolveTenantOCRModelByProvider: %v", err)
+		}
+		if driver == nil || driver.Name() != "unlimited_ocr" {
+			t.Fatalf("driver = %v, want unlimited_ocr", driver)
+		}
+		if modelName != "Unlimited-OCR-2" {
+			t.Fatalf("modelName = %q, want Unlimited-OCR-2", modelName)
+		}
+	})
+
+	t.Run("disabled model returns error", func(t *testing.T) {
+		if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-unlimited-ocr").Update("status", "disabled").Error; err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		defer db.Model(&entity.TenantModel{}).Where("id = ?", "model-unlimited-ocr").Update("status", "active")
+
+		_, _, _, _, _, err := defaultResolveTenantOCRModelByProvider(t.Context(), db, "tenant-1", "Unlimited-OCR-2")
+		if err == nil {
+			t.Fatal("expected error for disabled model, got nil")
+		}
+	})
+}
+
+// TestUnlimitedOCRLayoutModelPredicate pins the layout_recognizer probe used to
+// route PDFs to Unlimited-OCR-2: a bare tenant-model ID keeps resolving through
+// its enrolled provider, while a model that resolves to another OCR driver is
+// rejected. Group (gp-) references need the enterprise group picker, which the
+// community build stubs out, so they have no constructible fixture here.
+func TestUnlimitedOCRLayoutModelPredicate(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	for _, row := range []interface{}{
+		&entity.TenantModelProvider{ID: "provider-unlimited-ocr", UserID: "tenant-1", TenantID: "tenant-1", ProviderName: "Unlimited-OCR-2"},
+		&entity.TenantModelInstance{ID: "instance-unlimited-ocr", ProviderID: "provider-unlimited-ocr", InstanceName: "default", APIKey: `{"unlimited_ocr_api_key":"sk-unlimited"}`, Status: "active", Extra: `{"base_url":"http://127.0.0.1:18000"}`},
+		&entity.TenantModel{ID: "model-unlimited-ocr", ProviderID: "provider-unlimited-ocr", InstanceID: "instance-unlimited-ocr", ModelName: "Unlimited-OCR-2", ModelType: int(entity.ModelTypeOCR), Status: "active"},
+		&entity.TenantModelProvider{ID: "provider-paddleocr", UserID: "tenant-1", TenantID: "tenant-1", ProviderName: "PaddleOCR"},
+		&entity.TenantModelInstance{ID: "instance-paddleocr", ProviderID: "provider-paddleocr", InstanceName: "default", APIKey: "fixture-key", Status: "active", Extra: `{"base_url":"http://127.0.0.1:18001"}`},
+		&entity.TenantModel{ID: "model-paddleocr", ProviderID: "provider-paddleocr", InstanceID: "instance-paddleocr", ModelName: "PaddleOCR-VL-1.5", ModelType: int(entity.ModelTypeOCR), Status: "active"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		ref  string
+		want bool
+	}{
+		{name: "tenant model id with unlimited ocr driver", ref: "model-unlimited-ocr", want: true},
+		{name: "tenant model id with another ocr driver", ref: "model-paddleocr", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := defaultIsUnlimitedOCRLayoutModelID(t.Context(), db, "tenant-1", tc.ref); got != tc.want {
+				t.Fatalf("defaultIsUnlimitedOCRLayoutModelID(%q) = %v, want %v", tc.ref, got, tc.want)
 			}
 		})
 	}
@@ -136,8 +267,8 @@ func TestResolveModelConfigInaccessibleIDs(t *testing.T) {
 				}
 			}
 			counts := imageOCRModelLookupCounts(t, db)
-			_, _, _, _, missingErr := defaultResolveModelConfig(t.Context(), db, "tenant-2", entity.ModelTypeOCR, "missing-model")
-			driver, name, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-2", entity.ModelTypeOCR, "model-b")
+			_, _, _, _, _, missingErr := defaultResolveModelConfig(t.Context(), db, "tenant-2", entity.ModelTypeOCR, "missing-model")
+			driver, name, _, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-2", entity.ModelTypeOCR, "model-b")
 			if missingErr == nil || err == nil {
 				t.Fatalf("missing and foreign IDs must be rejected: missing=%v foreign=%v", missingErr, err)
 			}
@@ -180,7 +311,7 @@ func TestResolveModelConfigAuthorizedModelValidation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			driver, name, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, "model-b")
+			driver, name, _, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, "model-b")
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.wantError) {
 					t.Fatalf("authorized model validation changed: %v", err)
@@ -218,7 +349,7 @@ func TestResolveModelConfigLookupFailureIsNotMissing(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, "model-b")
+	_, _, _, _, _, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeOCR, "model-b")
 	if !errors.Is(err, lookupErr) {
 		t.Fatalf("database failure was masked as missing/inaccessible or a composite fallback: %v", err)
 	}
@@ -228,7 +359,7 @@ func TestResolveModelConfigLookupFailureIsNotMissing(t *testing.T) {
 // SQL to verify tenant scoping and separate tenant/model bind parameters.
 // Quote-bearing IDs must remain values, not become SQL conditions.
 func TestResolveModelConfigByIDScopedQuerySQL(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,12 +393,12 @@ func TestResolveModelConfigByIDScopedQuerySQL(t *testing.T) {
 		t.Fatalf("model queries=%d, want one scoped lookup: %+v", len(queries), queries)
 	}
 	query := queries[0]
-	const wantSQL = "SELECT * FROM `tenant_model` WHERE provider_id IN (SELECT `id` FROM `tenant_model_provider` WHERE tenant_id = ?) AND id = ? LIMIT 1"
+	const wantSQL = "SELECT * FROM `tenant_model` WHERE provider_id IN (SELECT `id` FROM `tenant_model_provider` WHERE tenant_id = ? AND user_id = ?) AND id = ? LIMIT 1"
 	if query.sql != wantSQL {
 		t.Errorf("scoped SQL=%q, want %q", query.sql, wantSQL)
 	}
-	if len(query.vars) != 2 || query.vars[0] != tenantID || query.vars[1] != modelID {
-		t.Errorf("bound vars=%#v, want tenant ID then model ID", query.vars)
+	if len(query.vars) != 3 || query.vars[0] != tenantID || query.vars[2] != modelID {
+		t.Errorf("bound vars=%#v, want tenant ID, owner user ID, then model ID", query.vars)
 	}
 	if strings.Contains(query.sql, tenantID) || strings.Contains(query.sql, modelID) {
 		t.Errorf("an ID was interpolated into SQL: %q", query.sql)
@@ -307,7 +438,7 @@ func TestResolveModelConfigChainedDBStatementIsolationFixedOnly(t *testing.T) {
 	}
 	assertCallerUnchanged()
 
-	driver, name, apiConfig, _, err := defaultResolveModelConfig(t.Context(), chainedDB, "tenant-1", entity.ModelTypeOCR, "model-b")
+	driver, name, _, apiConfig, _, err := defaultResolveModelConfig(t.Context(), chainedDB, "tenant-1", entity.ModelTypeOCR, "model-b")
 	if err != nil {
 		t.Fatalf("resolve selected model with chained DB: %v", err)
 	}
@@ -339,7 +470,7 @@ func TestResolveModelConfigChainedDBStatementIsolationFixedOnly(t *testing.T) {
 	assertCallerUnchanged()
 
 	// Isolation must preserve caller scopes, not clear them with NewDB.
-	_, _, _, _, err = defaultResolveModelConfig(t.Context(), db.Where("1 = ?", 0), "tenant-1", entity.ModelTypeOCR, "model-b")
+	_, _, _, _, _, err = defaultResolveModelConfig(t.Context(), db.Where("1 = ?", 0), "tenant-1", entity.ModelTypeOCR, "model-b")
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("resolver dropped the caller's rejecting scope: %v", err)
 	}
@@ -349,11 +480,11 @@ func TestResolveModelConfigChainedDBStatementIsolationFixedOnly(t *testing.T) {
 // tenant model tables the dispatch resolvers read.
 func openDispatchModelTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return db
@@ -367,7 +498,7 @@ func openDispatchModelTestDB(t *testing.T) *gorm.DB {
 func TestResolveModelConfig_InactiveInstanceIsAnExplicitFailure(t *testing.T) {
 	db := openDispatchModelTestDB(t)
 	for _, row := range []interface{}{
-		&entity.TenantModelProvider{ID: "provider-openai", TenantID: "tenant-1", ProviderName: "OpenAI"},
+		&entity.TenantModelProvider{ID: "provider-openai", UserID: "tenant-1", TenantID: "tenant-1", ProviderName: "OpenAI"},
 		&entity.TenantModelInstance{ID: "instance-default", ProviderID: "provider-openai", InstanceName: "default", APIKey: `{"OPENAI_API_KEY": "sk-inactive"}`, Status: "inactive"},
 		&entity.TenantModel{ID: "model-1", ProviderID: "provider-openai", InstanceID: "instance-default", ModelName: "gpt-4o", ModelType: int(entity.ModelTypeChat), Status: "active"},
 	} {
@@ -382,7 +513,7 @@ func TestResolveModelConfig_InactiveInstanceIsAnExplicitFailure(t *testing.T) {
 		{name: "legacy two-part reference", modelRef: "gpt-4o@OpenAI"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, modelName, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, tc.modelRef)
+			driver, modelName, _, apiConfig, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, tc.modelRef)
 			if err == nil {
 				t.Fatalf("an inactive instance must fail explicitly, got driver=%v model=%q", driver, modelName)
 			}
@@ -403,7 +534,7 @@ func TestResolveModelConfig_InactiveInstanceIsAnExplicitFailure(t *testing.T) {
 func TestResolveModelConfig_MaxTokensOverrideSetsContextWindowOnly(t *testing.T) {
 	db := openDispatchModelTestDB(t)
 	for _, row := range []interface{}{
-		&entity.TenantModelProvider{ID: "provider-openai", TenantID: "tenant-1", ProviderName: "OpenAI"},
+		&entity.TenantModelProvider{ID: "provider-openai", UserID: "tenant-1", TenantID: "tenant-1", ProviderName: "OpenAI"},
 		&entity.TenantModelInstance{ID: "instance-default", ProviderID: "provider-openai", InstanceName: "default", Status: "active"},
 		&entity.TenantModel{ID: "model-1", ProviderID: "provider-openai", InstanceID: "instance-default", ModelName: "gpt-4o", ModelType: int(entity.ModelTypeChat), Status: "active"},
 	} {
@@ -421,7 +552,7 @@ func TestResolveModelConfig_MaxTokensOverrideSetsContextWindowOnly(t *testing.T)
 	}
 
 	// Without an override the catalog context window is used.
-	_, _, _, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, "gpt-4o@default@OpenAI")
+	_, _, _, _, contextLength, err := defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, "gpt-4o@default@OpenAI")
 	if err != nil {
 		t.Fatalf("resolve model config: %v", err)
 	}
@@ -434,7 +565,7 @@ func TestResolveModelConfig_MaxTokensOverrideSetsContextWindowOnly(t *testing.T)
 		Update("extra", `{"max_tokens": 2000}`).Error; err != nil {
 		t.Fatalf("set model extra: %v", err)
 	}
-	_, _, _, contextLength, err = defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, "gpt-4o@default@OpenAI")
+	_, _, _, _, contextLength, err = defaultResolveModelConfig(t.Context(), db, "tenant-1", entity.ModelTypeChat, "gpt-4o@default@OpenAI")
 	if err != nil {
 		t.Fatalf("resolve model config with override: %v", err)
 	}
@@ -443,5 +574,27 @@ func TestResolveModelConfig_MaxTokensOverrideSetsContextWindowOnly(t *testing.T)
 	}
 	if catalogModel.MaxOutput != nil && *catalogModel.MaxOutput == contextLength {
 		t.Fatalf("resolved context length %d equals the catalog max_output; the context window and the output cap are indistinguishable", contextLength)
+	}
+}
+
+func TestOCRProviderAliases(t *testing.T) {
+	tests := []struct {
+		provider string
+		want     []string
+	}{
+		{"PaddleOCR", []string{"PaddleOCR", "PaddleOCR.local"}},
+		{"PaddleOCR.local", []string{"PaddleOCR", "PaddleOCR.local"}},
+		{"MinerU", []string{"MinerU", "MinerU.Net"}},
+		{"MinerU.Net", []string{"MinerU", "MinerU.Net"}},
+		{"Unlimited-OCR-2", []string{"Unlimited-OCR-2", "Unlimited-OCR", "unlimited_ocr"}},
+		{"Unlimited-OCR", []string{"Unlimited-OCR-2", "Unlimited-OCR", "unlimited_ocr"}},
+		{"unlimited_ocr", []string{"Unlimited-OCR-2", "Unlimited-OCR", "unlimited_ocr"}},
+		{"Other", []string{"Other"}},
+	}
+	for _, tc := range tests {
+		got := ocrProviderAliases(tc.provider)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("ocrProviderAliases(%q) = %v, want %v", tc.provider, got, tc.want)
+		}
 	}
 }

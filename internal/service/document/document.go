@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"ragflow/internal/service"
-	"ragflow/internal/storage"
 	"regexp"
 	"time"
 
@@ -38,6 +37,7 @@ type DocumentService struct {
 	ingestionTaskSvc    *service.IngestionTaskService
 	docEngine           engine.DocEngine
 	metadataSvc         *service.MetadataService
+	metadataFieldDAO    *dao.DatasetMetadataFieldDAO
 	taskDAO             *dao.TaskDAO
 	file2DocumentDAO    *dao.File2DocumentDAO
 	fileDAO             *dao.FileDAO
@@ -62,6 +62,7 @@ func NewDocumentService() *DocumentService {
 		kbDAO:               dao.NewKnowledgebaseDAO(),
 		docEngine:           engine.Get(),
 		metadataSvc:         service.NewMetadataService(),
+		metadataFieldDAO:    dao.NewDatasetMetadataFieldDAO(),
 		taskDAO:             dao.NewTaskDAO(),
 		file2DocumentDAO:    dao.NewFile2DocumentDAO(),
 		fileDAO:             dao.NewFileDAO(),
@@ -100,10 +101,14 @@ type DocumentResponse struct {
 	ProcessBeginAt          *time.Time                  `json:"process_begin_at,omitempty"`
 	ProcessDuration         float64                     `json:"process_duration"`
 	Suffix                  string                      `json:"suffix"`
-	IngestionStatus         string                      `json:"ingestion_status"`
-	Status                  *string                     `json:"status,omitempty"`
-	CreatedAt               string                      `json:"created_at"`
-	UpdatedAt               string                      `json:"updated_at"`
+	// RestoredVersion is the dataset version the content was replayed from, null
+	// for content a parse produced. Read with ChunkNum it says whether the
+	// restore brought chunks back.
+	RestoredVersion *int64  `json:"restored_version,omitempty"`
+	IngestionStatus string  `json:"ingestion_status"`
+	Status          *string `json:"status,omitempty"`
+	CreatedAt       string  `json:"created_at"`
+	UpdatedAt       string  `json:"updated_at"`
 }
 
 type ThumbnailResponse struct {
@@ -132,7 +137,12 @@ type UpdateDatasetDocumentRequest struct {
 	Enabled      *int           `json:"enabled"`
 	Progress     *float64       `json:"progress"`
 	ParserConfig map[string]any `json:"parser_config"`
-	MetaFields   map[string]any `json:"meta_fields"`
+	// ParserConfigDefaults is what the settings panel started from for the
+	// parser_config it submits. The state's diff is computed on write, so this is
+	// only read then - it is never stored; a caller with no form sends none and
+	// the template stands in.
+	ParserConfigDefaults map[string]any `json:"parser_config_defaults,omitempty"`
+	MetaFields           map[string]any `json:"meta_fields"`
 	// PipelineVersionID pins the document to a specific dataflow canvas version
 	// (design section 5/C2). Empty/omitted means the latest version is used.
 	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
@@ -188,6 +198,9 @@ var (
 	// preview response, so the sentinel text itself is never sent to
 	// clients.
 	ErrPreviewFileEmpty = errors.New("preview file empty")
+	// ErrPreviewNotReady marks a type whose preview artifact has not been
+	// generated yet, typically because ingestion is still running or failed.
+	ErrPreviewNotReady = errors.New("preview not ready")
 )
 
 var artifactForceAttachmentExtensions = map[string]struct{}{
@@ -228,6 +241,30 @@ type IngestDocumentRequest struct {
 	Run     interface{} `json:"run" binding:"required"`
 	Delete  bool        `json:"delete"`
 	ApplyKB bool        `json:"apply_kb"`
+	// Outcome, when set, receives what this call actually did per document.
+	// Ingest skips documents that already hold an active task, and completed
+	// ones when Delete is false, so a caller that reports progress cannot count
+	// the request instead of the result.
+	Outcome *IngestOutcome `json:"-"`
+}
+
+// IngestOutcome is the per-document result of one Ingest call. Started holds
+// the ids a new parse was enqueued for; Skipped holds the ids left alone.
+type IngestOutcome struct {
+	Started []string
+	Skipped []string
+}
+
+func (o *IngestOutcome) start(id string) {
+	if o != nil {
+		o.Started = append(o.Started, id)
+	}
+}
+
+func (o *IngestOutcome) skip(id string) {
+	if o != nil {
+		o.Skipped = append(o.Skipped, id)
+	}
 }
 
 // StartParseOptions controls StartParseDocuments behavior.
@@ -267,16 +304,12 @@ type valueInfo struct {
 // that holds per-dataset subfolders, mirroring Python KNOWLEDGEBASE_FOLDER_NAME.
 const knowledgebaseFolderName = ".knowledgebase"
 
-// maxUploadDocSize bounds a single uploaded file held in memory, mirroring the
-// Python DOC_MAXIMUM_SIZE default (128 MiB; overridable there via MAX_CONTENT_LENGTH).
-const maxUploadDocSize = 128 * 1024 * 1024
-
 // MetadataUpdate is one update item: set key to value.
 type MetadataUpdate struct {
 	Key       string      `json:"key"`
 	Value     interface{} `json:"value"`
 	Match     interface{} `json:"match,omitempty"`
-	ValueType string      `json:"valueType,omitempty"`
+	ValueType string      `json:"value_type,omitempty"`
 }
 
 // MetadataDelete removes a whole key, or a specific value from a list field.
@@ -297,27 +330,6 @@ type BatchUpdateMetadatasResponse struct {
 	MatchedDocs int `json:"matched_docs"`
 }
 
-// removeObjectBestEffort retries blob deletion on a context that survives the
-// originating request. Bounded by a timeout so a wedged storage SDK cannot
-// block the caller forever. It always uses the parent request's storage impl,
-// but deliberately NOT the request context, because a cancelled request must
-// not leak the blob it already wrote (or orphan a blob whose row was deleted).
-func removeObjectBestEffort(ctx context.Context, storageImpl storage.Storage, bucket, object string) error {
-	newCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := storageImpl.Remove(newCtx, bucket, object); err != nil {
-			lastErr = err
-			// Treat cancellation of the *new* cleanup ctx as terminal.
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				break
-			}
-			time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
-			continue
-		}
-		return nil
-	}
-	return lastErr
-}
+// Blob deletion lives in storage.RemoveBlob: the dataset service reclaims the
+// objects of a removed document with the same retry rule, and sharing it keeps the
+// two services from importing each other for it.

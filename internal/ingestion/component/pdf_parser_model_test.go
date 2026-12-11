@@ -31,11 +31,11 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type pdfParserRequest struct {
@@ -88,7 +88,7 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	}))
 	t.Cleanup(decoy.Close)
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,10 +98,10 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&entity.TenantModelProvider{ID: "provider", ProviderName: provider, TenantID: "tenant-1"}).Error; err != nil {
+	if err := db.Create(&entity.TenantModelProvider{ID: "provider", ProviderName: provider, UserID: "tenant-1", TenantID: "tenant-1"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, inst := range []struct{ id, url string }{{"a", decoy.URL}, {"b", server.URL}} {
@@ -142,7 +142,7 @@ func TestTenantPDFParserModelSelection(t *testing.T) {
 					if form == "id" {
 						ref = "model-b"
 					}
-					setup := schema.ParserSetup{"parse_method": "deepdoc", field: ref}
+					setup := schema.ParserSetup{"parse_method": strings.ToLower(provider), field: ref}
 					before, _ := json.Marshal(setup)
 					res, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF,
 						"sample.pdf", []byte("%PDF local protocol fixture"), map[string]any{"tenant_id": "tenant-1"},
@@ -257,7 +257,7 @@ func TestTenantPDFParserMissingModelIDIsHandled(t *testing.T) {
 		for _, field := range []string{"parse_method", "layout_recognizer"} {
 			t.Run(provider+"/"+field, func(t *testing.T) {
 				db, _, requests := tenantPDFParserFixture(t, provider)
-				setup := schema.ParserSetup{"parse_method": "deepdoc", field: missingModelID}
+				setup := schema.ParserSetup{"parse_method": strings.ToLower(provider), field: missingModelID}
 				before, err := json.Marshal(setup)
 				if err != nil {
 					t.Fatal(err)
@@ -294,8 +294,7 @@ func TestTenantPDFParserMissingModelIDInvokeDoesNotFallback(t *testing.T) {
 		field  string
 		method string
 	}{
-		{"parse_method", "deepdoc"},
-		{"layout_recognizer", "deepdoc"},
+		{"parse_method", ""},
 		{"layout_recognizer", "somark"},
 		{"layout_recognizer", "opendataloader"},
 	} {
@@ -329,9 +328,9 @@ func TestTenantPDFParserMissingModelIDInvokeDoesNotFallback(t *testing.T) {
 				renderCalls++
 				return []pdfVisionPage{{PageNumber: 1, WidthPts: 100, HeightPts: 200, ImageURL: "data:image/png;base64,fixture"}}, nil
 			}
-			pdfVisionModelResolver = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+			pdfVisionModelResolver = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 				resolveCalls++
-				return nil, "unexpected-vlm", nil, nil
+				return nil, "unexpected-vlm", "", nil, nil
 			}
 			pdfVisionPromptLoader = func(string) (string, error) {
 				promptCalls++
@@ -483,7 +482,7 @@ func TestTenantPDFParserEnvironmentIsolation(t *testing.T) {
 // bypass the repository's production transport policy.
 func TestTenantPDFParserKeepsSSRFGuard(t *testing.T) {
 	db, ref, requests := tenantPDFParserFixture(t, "SoMark")
-	common.AllowAnyHostForTest = false
+	t.Setenv(common.EnvAllowAnyHost, "")
 	_, handled, err := maybeDispatchTenantPDFParser(t.Context(), db, "sample.pdf", []byte("pdf"),
 		"tenant-1", schema.ParserSetup{"parse_method": ref})
 	if !handled || err == nil || !strings.Contains(err.Error(), "non-public address") || len(requests) != 0 {

@@ -20,9 +20,10 @@
 // nlp.RetrievalService, which requires a doc engine + document
 // DAO. Those require network access and aren't worth standing up
 // in a unit test. Instead we exercise the translation layer
-// (translateChunk + helpers) directly — that's the surface that
+// (translateChunk + helpers) and the rank-feature resolution
+// (resolveRankFeature) directly — that's the surface that
 // differs between the nlp chunk shape and the agent-tool chunk
-// shape, and it's the only piece the adapter owns.
+// shape, and the only piece the adapter itself decides.
 
 package tool
 
@@ -38,6 +39,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service/nlp"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -397,27 +399,35 @@ func TestNLPRetrievalAdapter_ResolveDatasetsRequiresEveryDataset(t *testing.T) {
 	}
 }
 
-func TestNLPRetrievalAdapter_SearchRejectsDatasetsFromMultipleTenants(t *testing.T) {
-	a := &NLPRetrievalAdapter{
-		svc: &nlp.RetrievalService{},
-		kbDAO: fakeKnowledgebaseLookup{
-			kbs: []*entity.Knowledgebase{
-				{ID: "kb-1", TenantID: "tenant-a", EmbdID: "embedding@provider"},
-				{ID: "kb-2", TenantID: "tenant-b", EmbdID: "embedding@provider"},
-			},
-		},
-	}
-	_, err := a.Search(t.Context(), nil, RetrievalRequest{
+func TestNLPRetrievalAdapter_RequestKeepsEveryDatasetTenant(t *testing.T) {
+	// Datasets bound to one conversation may live in different tenants (a
+	// team-shared dataset stays in the sharing tenant), and the retrieval request
+	// must carry all of them so the engine searches every dataset's index.
+	got := nlpRequestFromRetrieval(RetrievalRequest{
 		Query:      "hi",
 		DatasetIDs: []string{"kb-1", "kb-2"},
+	}, []string{"tenant-a", "tenant-b"}, 3, &modelModule.EmbeddingModel{}, false)
+	if len(got.TenantIDs) != 2 || got.TenantIDs[0] != "tenant-a" || got.TenantIDs[1] != "tenant-b" {
+		t.Fatalf("TenantIDs = %v, want [tenant-a tenant-b]", got.TenantIDs)
+	}
+}
+
+func TestNLPRetrievalAdapter_SearchRequiresTenantContext(t *testing.T) {
+	adapter := &NLPRetrievalAdapter{svc: &nlp.RetrievalService{}}
+	state := runtime.NewCanvasState("run-1", "session-1")
+	state.SeedIdentity("user-1", "")
+	ctx := runtime.WithState(t.Context(), state)
+
+	_, err := adapter.Search(ctx, nil, RetrievalRequest{
+		Query: "hello", DatasetIDs: []string{"kb-1"}, TenantID: "request-tenant",
 	})
-	if err == nil || err.Error() != "retrieval: datasets span multiple tenants" {
-		t.Fatalf("Search error = %v, want multiple-tenant rejection", err)
+	if !errors.Is(err, permission.ErrPermissionDenied) {
+		t.Fatalf("Search error = %v, want permission denial for missing tenant context", err)
 	}
 }
 
 func TestNLPRetrievalAdapter_SearchRequiresDatasetUsePermission(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -450,7 +460,7 @@ func TestNLPRetrievalAdapter_SearchRequiresDatasetUsePermission(t *testing.T) {
 	state := runtime.NewCanvasState("run-1", "session-1")
 	state.Sys["user_id"] = "member"
 	state.Sys["tenant_id"] = "tenant-1"
-	ctx := permission.WithSubject(runtime.WithState(t.Context(), state), permission.Subject{UserID: "member", TenantID: "tenant-1"})
+	ctx := permission.WithIdentity(runtime.WithState(t.Context(), state), "member", "tenant-1")
 	_, err = adapter.Search(ctx, db, RetrievalRequest{
 		Query: "hello", DatasetIDs: []string{dataset.ID}, UserID: "owner",
 	})
@@ -497,68 +507,6 @@ func TestNLPRetrievalAdapter_ResolveDatasetsUsesDatasetTenants(t *testing.T) {
 	}
 	if len(got.tenantIDs) != 1 || got.tenantIDs[0] != "tenant-b" {
 		t.Fatalf("tenantIDs=%v want [tenant-b]", got.tenantIDs)
-	}
-}
-
-func TestNLPRetrievalAdapter_ResolveEmbeddingModelPriority(t *testing.T) {
-	tenantEmbeddingID := "tenant-embedding-1"
-	tests := []struct {
-		name     string
-		kb       *entity.Knowledgebase
-		wantCall string
-	}{
-		{
-			name: "tenant embedding id",
-			kb: &entity.Knowledgebase{
-				ID:           "kb-1",
-				TenantID:     "tenant-1",
-				EmbdID:       "embedding@provider",
-				TenantEmbdID: &tenantEmbeddingID,
-			},
-			wantCall: "resolve:tenant-embedding-1",
-		},
-		{
-			name: "knowledge base embedding reference",
-			kb: &entity.Knowledgebase{
-				ID:       "kb-1",
-				TenantID: "tenant-1",
-				EmbdID:   "embedding@provider",
-			},
-			wantCall: "resolve:embedding@provider",
-		},
-		{
-			name: "tenant default only when knowledge base has no model",
-			kb: &entity.Knowledgebase{
-				ID:       "kb-1",
-				TenantID: "tenant-1",
-			},
-			wantCall: "resolve:",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			var gotRef string
-			adapter := &NLPRetrievalAdapter{
-				modelConstructors: RetrievalModelConstructors{
-					Embedding: func(_ context.Context, _ string, modelRef string) (*modelModule.EmbeddingModel, error) {
-						gotRef = modelRef
-						modelName := "resolved-model"
-						return modelModule.NewEmbeddingModel(&modelModule.DummyModel{}, &modelName, &modelModule.APIConfig{}, 512), nil
-					},
-				},
-			}
-			model, err := adapter.resolveEmbeddingModel(t.Context(), test.kb)
-			if err != nil {
-				t.Fatalf("resolveEmbeddingModel: %v", err)
-			}
-			if got := "resolve:" + gotRef; got != test.wantCall {
-				t.Fatalf("constructor model ref = %q, want %q", got, test.wantCall)
-			}
-			if model == nil || model.ModelName == nil || *model.ModelName != "resolved-model" {
-				t.Fatalf("resolved model = %#v", model)
-			}
-		})
 	}
 }
 
@@ -625,4 +573,143 @@ func (f fakeKnowledgebaseLookup) GetByName(_ context.Context, _ *gorm.DB, name, 
 		}
 	}
 	return nil, gorm.ErrRecordNotFound
+}
+
+// stubRankFeatureEnhancer records whether the question was labelled.
+type stubRankFeatureEnhancer struct {
+	labels map[string]float64
+	calls  int
+}
+
+func (s *stubRankFeatureEnhancer) CrossLanguages(context.Context, string, string, []string) (string, error) {
+	return "", nil
+}
+
+func (s *stubRankFeatureEnhancer) FilterDocuments(
+	context.Context, map[string]any, string, string, *modelModule.ChatModel, []string, []string,
+) ([]string, error) {
+	return nil, nil
+}
+
+func (s *stubRankFeatureEnhancer) LabelQuestion(
+	context.Context, string, []*entity.Knowledgebase,
+) map[string]float64 {
+	s.calls++
+	return s.labels
+}
+
+func (s *stubRankFeatureEnhancer) RetrieveByChildren(
+	context.Context, []map[string]any, []string,
+) []map[string]any {
+	return nil
+}
+
+func testRankFeatureKBs() []*entity.Knowledgebase {
+	return []*entity.Knowledgebase{{ID: "kb-1", TenantID: "tenant-1"}}
+}
+
+// No tag source: labelling yields nil, which must still reach the request as an
+// empty map instead of letting the nlp layer apply its default.
+func TestResolveRankFeature_NoTagSourceReturnsEmptyMap(t *testing.T) {
+	enhancer := &stubRankFeatureEnhancer{labels: nil}
+
+	got := resolveRankFeature(context.Background(), nil, enhancer, "q", testRankFeatureKBs(), false)
+
+	if got == nil {
+		t.Fatal("rankFeature = nil, want an empty (non-nil) map")
+	}
+	if len(got) != 0 {
+		t.Fatalf("rankFeature = %v, want empty", got)
+	}
+	if enhancer.calls != 1 {
+		t.Fatalf("LabelQuestion calls = %d, want 1", enhancer.calls)
+	}
+}
+
+func TestResolveRankFeature_TagMatchIsForwarded(t *testing.T) {
+	enhancer := &stubRankFeatureEnhancer{labels: map[string]float64{"tag_1": 0.8}}
+
+	got := resolveRankFeature(context.Background(), nil, enhancer, "q", testRankFeatureKBs(), false)
+
+	if got["tag_1"] != 0.8 {
+		t.Fatalf("rankFeature = %v, want tag_1=0.8", got)
+	}
+}
+
+// A caller-supplied feature wins over the enhancer and must not trigger a label
+// lookup.
+func TestResolveRankFeature_PrefersRequestSuppliedFeature(t *testing.T) {
+	enhancer := &stubRankFeatureEnhancer{labels: map[string]float64{"from_enhancer": 0.1}}
+	requested := map[string]float64{"from_request": 0.5}
+
+	got := resolveRankFeature(context.Background(), &requested, enhancer, "q", testRankFeatureKBs(), false)
+
+	if got["from_request"] != 0.5 || len(got) != 1 {
+		t.Fatalf("rankFeature = %v, want only from_request=0.5", got)
+	}
+	if enhancer.calls != 0 {
+		t.Fatalf("LabelQuestion calls = %d, want 0", enhancer.calls)
+	}
+}
+
+// A vector-only request skips the label lookup; the map must still be non-nil.
+func TestResolveRankFeature_VectorOnlySkipsLabelling(t *testing.T) {
+	enhancer := &stubRankFeatureEnhancer{labels: map[string]float64{"tag_1": 0.8}}
+
+	got := resolveRankFeature(context.Background(), nil, enhancer, "q", testRankFeatureKBs(), true)
+
+	if got == nil {
+		t.Fatal("rankFeature = nil, want an empty (non-nil) map")
+	}
+	if len(got) != 0 {
+		t.Fatalf("rankFeature = %v, want empty", got)
+	}
+	if enhancer.calls != 0 {
+		t.Fatalf("LabelQuestion calls = %d, want 0", enhancer.calls)
+	}
+}
+
+func TestResolveRankFeature_NilEnhancerReturnsEmptyMap(t *testing.T) {
+	got := resolveRankFeature(context.Background(), nil, nil, "q", testRankFeatureKBs(), false)
+
+	if got == nil {
+		t.Fatal("rankFeature = nil, want an empty (non-nil) map")
+	}
+	if len(got) != 0 {
+		t.Fatalf("rankFeature = %v, want empty", got)
+	}
+}
+
+// nil and {} are distinct: nil asks for labelling, {} means there are none.
+func TestResolveRankFeature_ExplicitEmptyMapSuppressesLabelling(t *testing.T) {
+	enhancer := &stubRankFeatureEnhancer{labels: map[string]float64{"tag_1": 0.8}}
+	requested := map[string]float64{}
+
+	got := resolveRankFeature(context.Background(), &requested, enhancer, "q", testRankFeatureKBs(), false)
+
+	if got == nil {
+		t.Fatal("rankFeature = nil, want an empty (non-nil) map")
+	}
+	if len(got) != 0 {
+		t.Fatalf("rankFeature = %v, want empty", got)
+	}
+	if enhancer.calls != 0 {
+		t.Fatalf("LabelQuestion calls = %d, want 0", enhancer.calls)
+	}
+}
+
+// The result must not alias the caller's map.
+func TestResolveRankFeature_ReturnsDetachedCopy(t *testing.T) {
+	requested := map[string]float64{"tag_1": 0.4}
+
+	got := resolveRankFeature(context.Background(), &requested, nil, "q", testRankFeatureKBs(), false)
+	got["tag_1"] = 0.9
+	got["injected"] = 1.0
+
+	if requested["tag_1"] != 0.4 {
+		t.Fatalf("caller map mutated through the result: %v", requested)
+	}
+	if _, ok := requested["injected"]; ok {
+		t.Fatalf("caller map gained a key through the result: %v", requested)
+	}
 }

@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // TestUserCanvasVersionDAO_Constructor verifies the DAO constructor returns
@@ -91,7 +92,7 @@ func TestUserCanvasVersionDAO_InterfaceSatisfied(t *testing.T) {
 // reference scan sums references across both the knowledgebase and document
 // tables (design section 12 A4).
 func TestCountPipelineVersionReferences_SumsKBAndDocument(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -149,7 +150,7 @@ func TestCountPipelineVersionReferences_SumsKBAndDocument(t *testing.T) {
 // field (design A2) is persisted on version save (T15: alias 存储/返回). The
 // alias column was previously write-dead: the DAO never copied it into the row.
 func TestUserCanvasVersionDAO_SaveOrReplaceLatestTxStoresAlias(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -188,3 +189,38 @@ func TestUserCanvasVersionDAO_SaveOrReplaceLatestTxStoresAlias(t *testing.T) {
 }
 
 func ptrStr(v string) *string { return &v }
+
+func TestLoadCanvasVersionDSLReturnsResolvedVersionID(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&entity.UserCanvasVersion{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	rows := []entity.UserCanvasVersion{
+		{
+			ID: "v-old", UserCanvasID: "canvas-1", DSL: entity.JSONMap{"version": "old"},
+			BaseModel: entity.BaseModel{CreateTime: int64Ptr(1000)},
+		},
+		{
+			ID: "v-new", UserCanvasID: "canvas-1", DSL: entity.JSONMap{"version": "new"},
+			BaseModel: entity.BaseModel{CreateTime: int64Ptr(2000)},
+		},
+	}
+	for i := range rows {
+		if err := db.Create(&rows[i]).Error; err != nil {
+			t.Fatalf("seed version %s: %v", rows[i].ID, err)
+		}
+	}
+
+	if _, resolved, err := LoadCanvasVersionDSL(t.Context(), db, "canvas-1", "v-old"); err != nil || resolved != "v-old" {
+		t.Fatalf("explicit pin resolved = %q, err = %v, want v-old", resolved, err)
+	}
+	if _, resolved, err := LoadCanvasVersionDSL(t.Context(), db, "canvas-1", ""); err != nil || resolved != "v-new" {
+		t.Fatalf("latest pin resolved = %q, err = %v, want v-new", resolved, err)
+	}
+	if _, resolved, err := LoadCanvasVersionDSL(t.Context(), db, "canvas-1", "missing"); err == nil || resolved != "" {
+		t.Fatalf("missing pin resolved = %q, err = %v, want empty + error", resolved, err)
+	}
+}

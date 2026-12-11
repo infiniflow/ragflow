@@ -44,8 +44,9 @@ func createRESTRetrievalFixture(t *testing.T) retrievalFixture {
 		f.documentIDs = append(f.documentIDs, docID)
 		for j := range 2 {
 			content := fmt.Sprintf("Coriander botanical archive records dataset %s document %d entry %d.", id, i, j)
-			added := object(t, restOK(t, restCall(t, TestConfig, http.MethodPost, "/datasets/"+id+"/documents/"+docID+"/chunks", apiObject{"content": content}, nil))["data"])
-			chunk := object(t, added["chunk"])
+			chunkPath := "/datasets/" + id + "/documents/" + docID + "/chunks"
+			restOK(t, restCall(t, TestConfig, http.MethodPost, chunkPath, apiObject{"content": content}, nil))
+			chunk := waitForRESTChunk(t, chunkPath, content)
 			chunkID, ok := chunk["id"].(string)
 			if !ok || chunkID == "" {
 				t.Fatal("chunk lacks nonempty id")
@@ -354,16 +355,16 @@ func TestRESTRetrievalChunkDeletionConsistency(t *testing.T) {
 	// Establish all target chunks are searchable before either deletion, so an empty index cannot pass.
 	waitRESTRetrievalIDs(t, f.request(), f.chunkIDs)
 	path := "/datasets/" + f.datasetID + "/documents/" + f.documentIDs[0] + "/chunks"
-	deleted := restOK(t, restCall(t, TestConfig, http.MethodDelete, path, apiObject{"chunk_ids": f.chunkIDs[:1]}, nil))["data"]
+	deleted := object(t, restOK(t, restCall(t, TestConfig, http.MethodDelete, path, apiObject{"chunk_ids": f.chunkIDs[:1]}, nil))["data"])["deleted_count"]
 	if deleted != float64(1) {
 		t.Fatalf("deleted count=%v want 1", deleted)
 	}
 	waitRESTRetrievalIDs(t, f.request(), f.chunkIDs[1:])
-	if count := restOK(t, restCall(t, TestConfig, http.MethodDelete, path, apiObject{"chunk_ids": f.chunkIDs[1:2]}, nil))["data"]; count != float64(1) {
+	if count := object(t, restOK(t, restCall(t, TestConfig, http.MethodDelete, path, apiObject{"chunk_ids": f.chunkIDs[1:2]}, nil))["data"])["deleted_count"]; count != float64(1) {
 		t.Fatalf("deleted count=%v want 1", count)
 	}
 	path = "/datasets/" + f.datasetID + "/documents/" + f.documentIDs[1] + "/chunks"
-	deleted = restOK(t, restCall(t, TestConfig, http.MethodDelete, path, apiObject{"chunk_ids": f.chunkIDs[2:]}, nil))["data"]
+	deleted = object(t, restOK(t, restCall(t, TestConfig, http.MethodDelete, path, apiObject{"chunk_ids": f.chunkIDs[2:]}, nil))["data"])["deleted_count"]
 	if deleted != float64(2) {
 		t.Fatalf("batch deleted count=%v want 2", deleted)
 	}
@@ -371,7 +372,7 @@ func TestRESTRetrievalChunkDeletionConsistency(t *testing.T) {
 }
 
 func TestRESTRelatedQuestions(t *testing.T) {
-	path := "/searchbots/related_questions"
+	path := "/searchbots/related-questions"
 	for _, token := range []string{"", "invalid-api-key"} {
 		config := *TestConfig
 		config.APIKey = token

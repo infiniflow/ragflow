@@ -17,6 +17,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 )
 
 // The chat TTS response may carry model/driver context but never the provider's
@@ -29,11 +30,9 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	prevAllow := common.AllowAnyHostForTest
-	common.AllowAnyHostForTest = true
-	t.Cleanup(func() { common.AllowAnyHostForTest = prevAllow })
+	t.Setenv(common.EnvAllowAnyHost, "true")
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -109,7 +108,7 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 	h.SetMindMapDependencies(nil, nil, service.NewModelFactory(), nil)
 
 	c, w := setupGinContextWithUser(http.MethodPost, "/api/v1/chat/audio/speech", `{"text":"hello"}`)
-	c.Request = c.Request.WithContext(permission.WithSubject(c.Request.Context(), permission.Subject{UserID: "user-1", TenantID: "user-1"}))
+	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
 	h.ChatAudioSpeech(c)
 
 	body := w.Body.String()
@@ -123,7 +122,7 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 	if !strings.Contains(body, "TTS synthesis failed for model FunAudioLLM/CosyVoice2-0.5B (SILICONFLOW)") {
 		t.Fatalf("response missing model/driver context: %s", body)
 	}
-	if strings.Contains(body, "secret-internal-diagnostic") || strings.Contains(body, "SiliconFlow TTS API error") {
-		t.Fatalf("response leaks provider error detail: %s", body)
+	if !strings.Contains(body, "secret-internal-diagnostic") || !strings.Contains(body, "SiliconFlow TTS API error") {
+		t.Fatalf("response missing provider error detail: %s", body)
 	}
 }

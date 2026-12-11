@@ -29,7 +29,7 @@ export const seafileConstant = (t: TFunction) => [
   {
     label: t('setting.dataSourceFieldSyncScope'),
     name: 'config.sync_scope',
-    type: FormFieldType.Segmented,
+    type: FormFieldType.RadioGroup,
     options: [
       { label: t('setting.dataSourceOptionEntireAccount'), value: 'account' },
       { label: t('setting.dataSourceOptionSingleLibrary'), value: 'library' },
@@ -77,9 +77,11 @@ export const seafileConstant = (t: TFunction) => [
   {
     label: t('setting.dataSourceFieldIncludeSharedLibraries'),
     name: 'config.include_shared',
-    type: FormFieldType.Checkbox,
+    type: FormFieldType.Switch,
     required: false,
     defaultValue: true,
+    horizontal: true,
+    valueClassName: 'items-end',
     tooltip: t('setting.seafileIncludeSharedTip'),
     shouldRender: (formValues: any) => {
       const scope = formValues?.config?.sync_scope ?? 'account';

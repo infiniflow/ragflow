@@ -18,11 +18,9 @@ package handler
 
 // Webhook security helpers.
 //
-// These mirror api/apps/restful_apis/agent_api.py:1602-1810
-// (validate_webhook_security + the six sub-validators) from the Python
-// webhook handler. The Go port preserves the Python semantics exactly:
+// The helpers implement validate_webhook_security and its six sub-validators:
 //
-//   - max body size (with the 10 MB cap at agent_api.py:1652)
+//   - max body size (10 MB cap)
 //   - IP whitelist (CIDR + exact match)
 //   - rate limit (token bucket via kvrocks.EvalTokenBucketStrict — strict
 //     fail-closed; see kvrocks.go)
@@ -31,8 +29,7 @@ package handler
 //   - JWT (HS/RS256, audience/issuer/required-claims)
 //
 // All helpers return a Go error so the handler can surface the
-// Python-shaped 102 envelope directly. Empty security config means
-// "no checks" (matches agent_api.py:1607).
+// 102 envelope directly. Empty security config means "no checks".
 
 import (
 	"context"
@@ -40,6 +37,7 @@ import (
 	"fmt"
 	"net"
 	"ragflow/internal/common"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -487,7 +485,7 @@ func validateJWTAuth(c *gin.Context, cfg map[string]any) error {
 	required := collectStringSlice(rawJWT["required_claims"])
 	reserved := splitCSV(jwtReservedClaims)
 	for _, claim := range required {
-		if contains(reserved, claim) {
+		if slices.Contains(reserved, claim) {
 			return fmt.Errorf("reserved jwt claim cannot be required: %s", claim)
 		}
 		if _, present := claims[claim]; !present {

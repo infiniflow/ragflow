@@ -23,10 +23,11 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func TestGetOwnerByTenantIDFallsBackToTenantIDUserID(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -48,5 +49,23 @@ func TestGetOwnerByTenantIDFallsBackToTenantIDUserID(t *testing.T) {
 	}
 	if membership.UserID != "tenant-1" || membership.LLMID != "owner-default@provider" {
 		t.Fatalf("GetOwnerByTenantID() = %#v, want the tenant_id=user_id membership", membership)
+	}
+}
+
+func TestGetOwnerByTenantIDUsesTenantIDWhenOwnerRowIsMissing(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&entity.UserTenant{}); err != nil {
+		t.Fatalf("migrate user_tenant: %v", err)
+	}
+
+	owner, err := NewUserTenantDAO().GetOwnerByTenantID(t.Context(), db, "personal-tenant")
+	if err != nil {
+		t.Fatalf("GetOwnerByTenantID() error = %v", err)
+	}
+	if owner.UserID != "personal-tenant" || owner.TenantID != "personal-tenant" {
+		t.Fatalf("GetOwnerByTenantID() = %#v, want tenant ID as the personal owner", owner)
 	}
 }

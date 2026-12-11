@@ -9,7 +9,7 @@ export default {
       delete: 'O‘chirish',
       deleteModalTitle: 'Buni o‘chirishni xohlaysizmi ?',
       deleteThem: 'Bularni o‘chirishni xohlaysizmi ?',
-      removeModalTitle: 'Buni olib tashlashni xohlaysizmi ?',
+      removeIt: 'Buni olib tashlashni xohlaysizmi ?',
       ok: 'Ok',
       cancel: 'Bekor qilish',
       yes: 'Ha',
@@ -29,6 +29,7 @@ export default {
       next: 'Keyingi',
       create: 'Yaratish',
       edit: 'Tahrirlash',
+      configuration: 'Sozlamalar',
       upload: 'Yuklash',
       english: 'Ingliz tili',
       portugueseBr: 'Portugal tili (Braziliya)',
@@ -56,7 +57,6 @@ export default {
       viewLess: 'Kamroq ko‘rish',
       comingSoon: 'Tez orada',
       download: 'Yuklab olish',
-      figure: 'Rasm',
       close: 'Yopish',
       preview: 'Ko‘rish',
       move: 'Ko‘chirish',
@@ -388,7 +388,6 @@ export default {
       },
       sideBar: {
         messages: 'Xabarlar',
-        configuration: 'Sozlamalar',
       },
     },
     knowledgeList: {
@@ -535,14 +534,13 @@ export default {
       chunkMethodTab: 'Bo‘laklash usuli',
       testResults: 'Natijalar',
       testSetting: 'Sozlash',
-      retrievalTesting: 'Qidiruv testi',
+      retrievalTesting: 'Qidiruv',
       retrievalTestingDescription:
-        'RAGFlow LLM uchun mo‘ljallangan kontentni qaytarib olishini tekshirish uchun qidiruv testini o‘tkazing.',
+        'RAGFlow LLM uchun mo‘ljallangan kontentni qaytarib olishini tekshirish uchun qidiruvni bajaring.',
       Parse: 'Tahlil qilish',
       dataset: 'Ma’lumotlar to‘plami',
-      testing: 'Qidiruv testi',
+      testing: 'Qidiruv',
       files: 'fayl',
-      configuration: 'Sozlamalar',
       nextConfiguration: 'Ma’lumotlar to‘plami sozlamalari',
       knowledgeGraph: 'Bilimlar grafi',
       compilation: 'Kompilyatsiya',
@@ -573,7 +571,7 @@ export default {
       noTestResultsForNotRuned:
         'Hali test o‘tkazilmagan. Natijalar shu yerda paydo bo‘ladi.',
       testingDescription:
-        'RAGFlow LLM uchun mo‘ljallangan kontentni qaytarib olishini tekshirish uchun qidiruv testini o‘tkazing. Optimal natijalarga erishish uchun standart sozlamalarni (masalan, kalit so‘z o‘xshashlik og‘irligi yoki o‘xshashlik chegarasi) o‘zgartirgan bo‘lsangiz, bu o‘zgarishlar avtomatik saqlanmasligini yodda tuting. Ularni chat yordamchisi sozlamalariga yoki Qidiruv agent komponenti sozlamalariga qo‘llashingiz kerak.',
+        'RAGFlow LLM uchun mo‘ljallangan kontentni qaytarib olishini tekshirish uchun qidiruvni bajaring. Optimal natijalarga erishish uchun standart sozlamalarni (masalan, kalit so‘z o‘xshashlik og‘irligi yoki o‘xshashlik chegarasi) o‘zgartirgan bo‘lsangiz, bu o‘zgarishlar avtomatik saqlanmasligini yodda tuting. Ularni chat yordamchisi sozlamalariga yoki Qidiruv agent komponenti sozlamalariga qo‘llashingiz kerak.',
       similarityThreshold: 'O‘xshashlik chegarasi',
       similarityThresholdTip:
         'RAGFlow qidiruvda vaznli kalit so‘z o‘xshashligi va vaznli vektor kosinus o‘xshashligi kombinatsiyasidan, yoki reranker modeli tanlanganda vaznli kalit so‘z o‘xshashligi va vaznli qayta reyting balli kombinatsiyasidan foydalanadi. Bu parametr foydalanuvchi so‘rovi va bo‘laklar o‘rtasidagi o‘xshashlik chegarasini belgilaydi. Bu chegaramdan past ball olgan bo‘lak natijalardan chiqarib tashlanadi. Standart bo‘yicha chegara 20 ga teng: gibrid o‘xshashlik balli 20 yoki undan yuqori bo‘lgan bo‘laklargina qidirib olinadi. Agar vektor o‘xshashligi vazni 0 qilib belgilansa, bu chegara qo‘llanilmaydi.',
@@ -614,10 +612,6 @@ export default {
       layoutRecognize: 'PDF parseri',
       layoutRecognizeTip:
         'PDF maketini tahlil qilish uchun vizual modeldan foydalanib, hujjat sarlavhalari, matn bloklari, rasmlari va jadvallarini aniq joylashtiradi. Naive varianti tanlansa, PDFdan faqat oddiy matn olinadi. E’tibor bering, bu variant hozircha FAQAT PDF hujjatlari uchun ishlaydi.',
-      taskPageSize: 'Vazifa sahifa hajmi',
-      taskPageSizeMessage: 'Iltimos, vazifa sahifa hajmini kiriting!',
-      taskPageSizeTip:
-        'Maketni aniqlash paytida PDF fayli bo‘laklarga bo‘linadi va qayta ishlash tezligini oshirish uchun parallel qayta ishlanadi. Bu parametr har bir bo‘lak hajmini belgilaydi. Kattaroq bo‘lak hajmi sahifalar orasidagi uzluksiz matnni bo‘lib yuborish ehtimolini kamaytiradi.',
       addPage: 'Sahifa qo‘shish',
       greaterThan: 'Joriy qiymat "gacha" qiymatidan katta bo‘lishi kerak!',
       greaterThanPrevious:
@@ -649,9 +643,6 @@ export default {
       delimiterPreviewEmpty:
         'Ajratgichlar yo‘q — matn faqat hajm bo‘yicha bo‘laklanadi.',
       delimiterPreviewCount: '({{count}})',
-      html4excel: 'Excel’dan HTML’ga',
-      html4excelTip:
-        'Umumiy bo‘laklash usuli bilan ishlatiladi. O‘chirilganda, to‘plamdagi elektron jadvallar (XLSX yoki XLS (Excel 97-2003)) kalit-qiymat juftliklariga tahlil qilinadi. Yoqilganda, ular HTML jadvallarga tahlil qilinadi va agar original jadval 12 qatordan ko‘p bo‘lsa, har 12 qatorda bo‘linadi. Tafsilotlar uchun https://ragflow.io/docs/dataset_configuration#other-format-processing-configuration ga qarang.',
       autoKeywords: 'Ajratib olinadigan kalit so‘zlar soni',
       autoKeywordsTip:
         'Har bir bo‘lak uchun N ta kalit so‘zni avtomatik ajratib olib, ushbu kalit so‘zlarni o‘z ichiga olgan so‘rovlar uchun ularning reytingini oshiradi. ‘Sozlash’da belgilangan indekslash modeli tomonidan qo‘shimcha tokenlar sarflanishini yodda tuting. Bo‘lak uchun qo‘shilgan kalit so‘zlarni bo‘laklar ro‘yxatidan tekshirishingiz yoki yangilashingiz mumkin. Tafsilotlar uchun https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration ga qarang.',
@@ -708,9 +699,8 @@ export default {
       paddleocrApiUrlPlaceholder:
         'masalan, https://paddleocr-server.com/layout-parsing',
       paddleocrAccessToken: 'AI Studio Access Token',
-      paddleocrAccessTokenTip: 'PaddleOCR API uchun access token (ixtiyoriy)',
-      paddleocrAccessTokenPlaceholder:
-        'Sizning AI Studio tokeningiz (ixtiyoriy)',
+      paddleocrAccessTokenTip: 'PaddleOCR API uchun access token',
+      paddleocrAccessTokenPlaceholder: 'Sizning AI Studio tokeningiz',
       paddleocrAlgorithm: 'PaddleOCR algoritmi',
       paddleocrAlgorithmTip: 'PaddleOCR tahlili uchun ishlatiladigan algoritm',
       paddleocrSelectAlgorithm: 'Algoritmni tanlash',
@@ -963,7 +953,6 @@ export default {
         knowledge_graph: 'Bilimlar grafi',
         mind_map: 'On’a xaritasi',
         page_index: 'Sahifa indeksi',
-        timeline: 'Vaqt chizig‘i',
         tree: 'Daraxt',
         raptor: 'RAPTOR',
       },
@@ -1265,22 +1254,10 @@ export default {
       dataSourceFieldTenantId: 'Tenant ID',
       dataSourceFieldClientId: 'Client ID',
       dataSourceFieldClientSecret: 'Client Secret',
-      dataSourceFieldFolderPathOptional: 'Papka yo‘li (ixtiyoriy)',
+      dataSourceFieldFolderPathOptional: 'Papka yo‘li',
       dataSourceFieldBatchSize: 'Partiya hajmi',
-      dataSourceFieldFeishuAppId: 'Feishu app ID',
-      dataSourceFieldFeishuAppSecret: 'Feishu app kaliti (secret)',
-      dataSourceFieldWikiSpaceId: 'Wiki maydon ID',
-      dataSourceFieldRootNodeToken: 'Wiki ildiz tugmasi tokeni',
-      dataSourceFieldIncludeExtensions: 'Ruxsat etilgan fayl kengaytmalari',
-      dataSourceFieldIncludeKeywords: 'Majburiy fayl nomi kalit so‘zlari',
-      dataSourceFieldExcludeKeywords:
-        'Istisno qilinadigan fayl nomi kalit so‘zlari',
-      dataSourceFieldMaxFileSizeBytes: 'Maksimal fayl hajmi (bayt)',
-      dataSourceValidationFeishuBatchSize:
-        'Partiya hajmi 1 dan 10 gacha bo‘lishi kerak',
       dataSourceFieldMailFolder: 'Pochta papkasi',
-      dataSourceFieldMailboxUserIds:
-        'Pochta qutilari foydalanuvchi ID’lari (ixtiyoriy)',
+      dataSourceFieldMailboxUserIds: 'Pochta qutilari foydalanuvchi ID’lari',
       dataSourceFieldInstanceUrl: 'Instansiya URL',
       dataSourceFieldObjects: 'Obyektlar',
       dataSourceFieldApiVersion: 'API versiyasi',
@@ -1291,7 +1268,7 @@ export default {
       dataSourceFieldContainerUrl: 'Konteyner URL',
       dataSourceFieldSasToken: 'SAS Token',
       dataSourceFieldContainerName: 'Konteyner nomi',
-      dataSourceFieldPrefixOptional: 'Prefiks (ixtiyoriy)',
+      dataSourceFieldPrefixOptional: 'Prefiks',
       dataSourceFieldFeedUrl: 'Feed URL',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL filtri (regex)',
@@ -1553,8 +1530,6 @@ export default {
         'Bilim olish uchun Notion’dan sahifa va ma’lumotlar bazalarini sinxronlang.',
       google_driveDescription:
         'Google Drive’ingizni OAuth orqali ulang va aniq papkalar yoki drivelarni sinxronlang.',
-      feishu_wikiDescription:
-        'Feishu Wiki subtreesidan yuklab olinadigan fayl tugmalarini sinxronlash.',
       gmailDescription:
         'Email sinxronlash uchun Gmail’ingizni OAuth orqali ulang.',
       webdavDescription:
@@ -1665,8 +1640,6 @@ export default {
         'Olish uchun GitHub’dan pull request va issue’larni sinxronlang.',
       airtableDescription:
         'Airtable’ga ulaning va belgilangan workspace’dagi aniq jadvaldan fayllarni sinxronlang.',
-      dingtalkAITableDescription:
-        'Dingtalk AI Table’ga ulaning va aniq jadvaldan yozuvlarni sinxronlang.',
       gitlabDescription:
         'GitLab’ni ulab, repositorylar, issue’lar, merge requestlar va tegishli hujjatlarni sinxronlang.',
       asanaDescription:
@@ -2017,14 +1990,6 @@ export default {
       apiKeyTip:
         'API Key mos LLM provayderida ro‘yxatdan o‘tish orqali olinishi mumkin.',
       aimlapiGetKey: 'API kalitini olish',
-      aimlapiCheckStatus: 'Holatni tekshirish',
-      aimlapiAwaitingConsent: 'AI/ML API oynasida tasdiqlanishi kutilmoqda…',
-      aimlapiKeyAdded: 'AI/ML API kalitingiz yaratildi va yuqorida qo‘shildi.',
-      aimlapiAuthDenied: 'Ruxsat rad etildi. Iltimos, qayta urinib ko‘ring.',
-      aimlapiAuthExpired:
-        'So‘rov muddati tugadi. Iltimos, qayta urinib ko‘ring.',
-      aimlapiAuthFailed:
-        'Kirish amalga oshmadi. Iltimos, qayta urinib ko‘ring.',
       showMoreModels: 'Modellarni ko‘rish',
       hideModels: 'Modellarni yashirish',
       baseUrl: 'Base URL',
@@ -2050,10 +2015,8 @@ export default {
       paddleocrApiUrlPlaceholder:
         'masalan, https://paddleocr-server.com/layout-parsing',
       paddleocrAccessToken: 'AI Studio Access Token',
-      paddleocrAccessTokenMessage:
-        'PaddleOCR API uchun access token (ixtiyoriy)',
-      paddleocrAccessTokenPlaceholder:
-        'Sizning AI Studio tokeningiz (ixtiyoriy)',
+      paddleocrAccessTokenMessage: 'PaddleOCR API uchun access token',
+      paddleocrAccessTokenPlaceholder: 'Sizning AI Studio tokeningiz',
       paddleocrAlgorithm: 'PaddleOCR algoritmi',
       paddleocrAlgorithmMessage: 'Iltimos, PaddleOCR algoritmini tanlang',
       paddleocrSelectAlgorithm: 'Algoritmni tanlash',
@@ -2091,7 +2054,7 @@ export default {
         'Har bir yangi yaratilgan ma’lumotlar to‘plami uchun standart LLM.',
       embeddingModel: 'Embedding',
       embeddingModelTip:
-        'Har bir yangi yaratilgan ma’lumotlar to‘plami uchun standart embedding modeli. Ochiladigan ro‘yxatdan embedding modelini topa olmasangiz, RAGFlow slim nashrini ishlatayotganingizni (u embedding modellarini o‘z ichiga olmaydi) yoki model provayderingiz bu modelni qo‘llab-quvvatlashini “Model provayderlari” sahifasidan tekshiring.',
+        'Har bir yangi yaratilgan ma’lumotlar to‘plami uchun standart embedding modeli. Ochiladigan ro‘yxatdan embedding modelini topa olmasangiz, model provayderingiz bu modelni qo‘llab-quvvatlashini “Model provayderlari” sahifasidan tekshiring.',
       img2txtModel: 'VLM',
       img2txtModelTip:
         'Har bir yangi yaratilgan ma’lumotlar to‘plami uchun standart VLM. Rasm yoki videoni tasvirlaydi. Ochiladigan ro‘yxatdan modelni topa olmasangiz, “Model provayderlari” sahifasidan model provayderingiz bu modelni qo‘llab-quvvatlashini tekshiring.',
@@ -2135,7 +2098,7 @@ export default {
         apiUrlPlaceholder:
           'Misol uchun: https://paddleocr-server.com/layout-parsing',
         accessToken: 'AI Studio Access Token',
-        accessTokenPlaceholder: 'Sizning AI Studio tokeningiz (ixtiyoriy)',
+        accessTokenPlaceholder: 'Sizning AI Studio tokeningiz',
         algorithm: 'PaddleOCR algoritmi',
         selectAlgorithm: 'Algoritmni tanlash',
         modelNamePlaceholder: 'Misol uchun: paddleocr-from-env-1',
@@ -2418,12 +2381,10 @@ export default {
       navTree: 'Daraxt/PageIndex',
       graph: 'Graf',
       structureMindmap: 'On’a xaritasi',
-      structureTimeline: 'Vaqt chizig‘i',
       noWikiPages: 'Hozircha wiki yo‘q',
       noSkills: 'Hozircha ko‘nikmalar yo‘q',
       noStructureGraph: 'Hozircha graf yo‘q',
       noStructureMindmap: 'Hozircha on’a xaritasi yo‘q',
-      noStructureTimeline: 'Hozircha vaqt chizig‘i yo‘q',
       contents: 'Mundarija',
       topics: 'Mavzular',
       searchEntity: 'Obyektni qidirish',
@@ -2570,15 +2531,8 @@ export default {
     },
     flow: {
       exportCurrentPage: 'Joriy sahifani eksport qilish',
-      preprocess: {
-        preprocess: 'Oldindan qayta ishlash',
-        mainContent: 'Asosiy kontent',
-        abstract: 'Annotatsiya',
-        author: 'Muallif',
-        sectionTitle: 'Bo‘lim sarlavhasi',
-      },
       tags: 'Teglar',
-      canvasCategory: 'Canvas toifasi',
+      agentCategory: 'Canvas toifasi',
       editTags: 'Teglarni tahrirlash',
       editTagsDescription:
         'Agentlaringizni tartiblash va filtrlash uchun teglar qo‘shing. Qo‘shish uchun Enter yoki vergulni bosing.',
@@ -2690,9 +2644,6 @@ export default {
       oneChunkTitle: 'Eslatma',
       oneChunkDescription:
         'Tahlil qilingan barcha bo‘limlar tartib bilan bitta bo‘lakka birlashtiriladi.',
-      flattenMediaToText: 'Vizual modelni o‘chirish',
-      flattenMediaToTextTip:
-        'Rasm va jadval bo‘limlarini oddiy matn sifatida qarab, vizual yaxshilashni o‘tkazib yuboradi.',
       enableChildrenDelimiters: 'Qidiruv uchun bola bo‘laklar ishlatiladi',
       merge: 'Birlashtirish',
       split: 'Bo‘lish',
@@ -2719,20 +2670,6 @@ export default {
       toolTimeout: 'Vosita timeouti',
       toolTimeoutTip:
         'Bitta vosita chaqiruvi (MCP vositalari ham) uchun soniyadagi timeout. Uzoq ishlaydigan vositalar uchun oshiring.',
-      maxSteps: 'Maksimal qadamlar',
-      headless: 'Headless',
-      enableDefaultExtensions: 'Standart kengaytmalarni yoqish',
-      enableDefaultExtensionsTip:
-        'browser-use standart kengaytmalarini (uBlock, cookie ishlov berish, ClearURLs) yoqing. Ish vaqti kengaytma yuklanishlaridan qochish uchun o‘chiring.',
-      chromiumSandbox: 'Chromium sandbox',
-      chromiumSandboxTip:
-        'Chromium sandbox yoqilsinmi. Docker root muhitlarida odatda o‘chiriladi; oddiy hostlarda yoqish tavsiya etiladi.',
-      persistSession: 'Sessiyani saqlash',
-      persistSessionTip:
-        'Yoqilganda, bu Brauzer tuguni takroriy kirishlardan qochish uchun brauzer sessiyasini qayta ishlatadi.',
-      uploadSources: 'Manbalarni yuklash',
-      uploadSourcesTip:
-        'Fayl ID’lari, fayl URL’lari yoki o‘zgaruvchilar qo‘llab-quvvatlanadi. Bir nechta qiymatni vergul bilan ajratishingiz yoki JSON massiv formatidan foydalanishingiz mumkin (masalan ["id1","https://example.com/a.pdf"]).',
       advancedSettings: 'Qo‘shimcha sozlamalar',
       addTools: 'Vositalar qo‘shish',
       sysPromptDefaultValue:
@@ -2795,6 +2732,17 @@ export default {
         'LLMdan javoblar generatsiya qilishni so‘raydigan komponent. Prompt to‘g‘ri belgilanganiga ishonch hosil qiling.',
       categorizeDescription:
         'LLM yordamida foydalanuvchi kirishlarini oldindan belgilangan toifalarga tasniflaydigan komponent. Har bir toifa uchun nom, tavsif va misollarni, hamda mos keyingi komponentni belgilang.',
+      scoredSwitchQuestionRequired:
+        'Har bir qo‘shimcha savol uchun ko‘rsatma kerak',
+      scoredSwitchLevelMinimum: 'Kamida ikkita daraja qo‘shing',
+      scoredSwitchFieldMinimum: 'Kamida bitta maydon qo‘shing',
+      scoredSwitchFieldNameInvalid:
+        'Maydon nomi harf yoki pastki chiziq bilan boshlanishi kerak',
+      scoredSwitchListItemsRequired: 'Ro‘yxat uchun element turi kerak',
+      scoredSwitchEstimateBoundsRequired:
+        'Baholash uchun eng past va eng yuqori qiymat kerak',
+      scoredSwitchForecastRequired: 'Bashorat uchun ufqlik va oraliq kerak',
+      scoredSwitchDecimalsRange: 'O‘nliklar 0 dan 6 gacha bo‘lishi kerak',
       relevantDescription:
         'LLM yordamida yuqoridagi chiqish foydalanuvchining oxirgi so‘roviga tegishlimi yoki yo‘qligini baholaydigan komponent. Har bir hakamlik natijasi uchun keyingi komponentni belgilang.',
       rewriteQuestionDescription:
@@ -2868,9 +2816,6 @@ export default {
       sofyaApiKeyTip: 'Talab qilinadi. sofya.co’da API Key yarating.',
       docGenerator: 'Doc Generator',
       docGeneratorDescription: 'Markdown kontentidan fayl generatsiya qilish.',
-      browser: 'Brauzer',
-      browserDescription:
-        'Brauzer vazifalarini avtomatlashtiring. Model sozlamasi va prompt asosidagi amallar qo‘llab-quvvatlanadi. Yuklash manbalari fayl ID’lari va URL’larni qo‘llaydi, yuklab olingan fayllar maqsadli papkaga saqlanishi mumkin.',
       subtitle: 'Subtitr',
       logoImage: 'Logo rasmi',
       logoPosition: 'Logo joylashuvi',
@@ -3229,8 +3174,6 @@ export default {
       optional: 'Ixtiyoriy',
       pasteFileLink: 'Fayl havolasini joylash',
       testRun: 'Sinov ishga tushirish',
-      debugRunLimits:
-        'Sinov ishga tushirish oqim xatosiz bajarilishini tekshiradi: PDF faqat birinchi 2 sahifani tahlil qiladi (boshqa formatlar barcha sahifalarni); bo‘laklagich tugun mavjud bo‘lsa, faqat birinchi 3 bo‘lak ko‘rsatiladi; bilim kompilyatori tuguni mavjud bo‘lsa, u faqat lokal ishlaydi va to‘plamni qayta qurish yoki bildirishnomani ishga tushirmaydi.',
       template: 'Shablon',
       templateDescription:
         'Boshqa komponentlar chiqishini formatlaydigan komponent.1. Jinja2 shablonlarini qo‘llab-quvvatlaydi, avval kirishni obyektga aylantiradi va so‘ngra shablonni render qiladi, 2. Shu bilan birga {parameter} satr almashtirishning original usulini saqlaydi',
@@ -3257,9 +3200,9 @@ export default {
       jsonFormatTip:
         'Yuqoridagi komponent quyidagi formatda JSON satrini ta’minlashi kerak:',
       toEmailTip: 'to_email: Qabul qiluvchi pochtasi (Majburiy)',
-      ccEmailTip: 'cc_email: Nusxa pochtasi (Ixtiyoriy)',
-      subjectTip: 'subject: Email mavzusi (Ixtiyoriy)',
-      contentTip: 'content: Email kontenti (Ixtiyoriy)',
+      ccEmailTip: 'cc_email: Nusxa pochtasi',
+      subjectTip: 'subject: Email mavzusi',
+      contentTip: 'content: Email kontenti',
       jsonUploadTypeErrorMessage: 'Iltimos, json faylini yuklang',
       jsonUploadContentErrorMessage: 'json fayl xatosi',
       nameExists: 'Nom allaqachon mavjud',
@@ -3296,7 +3239,7 @@ export default {
       mergePath: 'Yo‘lni birlashtirish',
       mergePathTip:
         'Yoqilganda, o‘zgaruvchidan darhol keyingi nuqta qo‘shimchasi {node@result.name} kabi yo‘l so‘roviga birlashtiriladi.',
-      historyVersion: 'Versiyalar tarixi',
+      historyVersion: 'Versiyalar',
       version: {
         created: 'Yaratilgan',
         details: 'Versiya tafsilotlari',
@@ -3464,7 +3407,6 @@ export default {
       parserDescription:
         'Pastdagi qayta ishlash uchun fayllardan xom matn va struktura ajratib oladi.',
       tokenizer: 'Indekslashchi',
-      tokenizerRequired: 'Iltimos, avval Indekslashchi tugunini qo‘shing',
       nodeFormInvalid: 'Noto‘g‘ri sozlamalar, iltimos, avval tuzating',
       agentModelMissing: 'Model tanlanmagan, iltimos, avval birini tanlang',
       extractorModelMissing: 'Model tanlanmagan, iltimos, avval birini tanlang',
@@ -3507,7 +3449,7 @@ export default {
         'Bu chunker uchun qo‘shimcha sozlash talab etilmaydi.',
       pageChunkerDescription:
         'Bu chunker uchun qo‘shimcha sozlash talab etilmaydi.',
-      extractor: 'Transformer',
+      extractor: 'Extractor',
       extractorDescription:
         'LLM yordamida hujjat bo‘laklaridan tuzilgan tushunchalarni — xulosalar, tasniflar va h.k. — ajratib oladi.',
       compiler: 'Kompilyator',
@@ -3546,8 +3488,6 @@ export default {
       markdownImageResponseType: 'Markdown rasm javob turi',
       systemPromptPlaceholder:
         'Rasm tahlili uchun tizim promptini kiriting, bo‘sh bo‘lsa tizim standart qiymati ishlatiladi',
-      exportJson: 'JSON eksport',
-      viewResult: 'Natijani ko‘rish',
       running: 'Bajarilmoqda',
       summary: 'Xulosa',
       keywords: 'Avto kalit so‘zlar',
@@ -3866,10 +3806,10 @@ export default {
         write: 'Yozish',
         share: 'Ulashish',
       },
-      serviceStatus: 'Xizmatlar holati',
-      userManagement: 'Foydalanuvchilarni boshqarish',
-      sandboxSettings: 'Sandbox sozlamalari',
-      registrationWhitelist: 'Ro‘yxatdan o‘tish uchun oq ro‘yxat',
+      serviceStatus: 'Xizmatlar',
+      userManagement: 'Foydalanuvchilar',
+      sandboxSettings: 'Qum qutisi',
+      registrationWhitelist: 'Oq ro‘yxat',
       roles: 'Rollar',
       monitoring: 'Monitoring',
       sandboxSettingsPage: {
@@ -3956,7 +3896,7 @@ export default {
       importWhitelist: 'Oq ro‘yxatni import qilish (Excel)',
       importSelectExcelFile: 'Excel fayli (.xlsx)',
       importOverwriteExistingEmails: 'Mavjud pochtalarni almashtirish',
-      importInvalidExcelFile: 'Iltimos, yaroqli Excel faylini tanlang',
+      importValidExcelFile: 'Iltimos, yaroqli Excel faylini tanlang',
       importFileRequired: 'Iltimos, import qilish uchun fayl tanlang',
       importFileTips:
         'Fayl <code>email</code> nomli bitta sarlavha ustunini o‘z ichiga olishi kerak.',
@@ -3968,7 +3908,6 @@ export default {
       updateDate: 'Yangilanish sanasi',
       permission: 'Ruxsat',
       agentTitle: 'Agent sarlavhasi',
-      canvasCategory: 'Canvas toifasi',
       newRole: 'Yangi rol',
       addNewRole: 'Yangi rol qo‘shish',
       roleName: 'Rol nomi',
@@ -3984,18 +3923,14 @@ export default {
     },
     explore: {
       title: 'Ishga tushirish',
-      canvasList: 'Canvas ro‘yxati',
       sessions: 'Sessiyalar',
       newSession: 'Yangi sessiya',
       newSessionLabel: 'Yangi suhbatni boshlash',
       deleteSession: 'Sessiyani o‘chirish',
-      searchCanvas: 'Canvas qidirish...',
       searchSessions: 'Sessiyalarni qidirish...',
-      noCanvasSelected: 'Iltimos, canvas tanlang',
       noSessionSelected: 'Iltimos, sessiya tanlang yoki yangi yarating',
       noSessionsFound: 'Sessiyalar topilmadi',
       createFirstSession: 'Birinchi sessiyangizni yarating',
-      noCanvasFound: 'Canvas topilmadi',
       deleteSelectedConfirm:
         'Haqiqatan ham {{count}} sessiyani o‘chirmoqchimisiz?',
       batchDeleteSessions: 'Sessiyalarni o‘chirish',

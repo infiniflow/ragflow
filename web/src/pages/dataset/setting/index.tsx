@@ -1,15 +1,17 @@
-import { ParserSelect } from '@/components/parser-select';
+import { useFetchDatasetPipelineConfiguration } from '@/hooks/use-knowledge-request';
+import {
+  ModelResourceAccessUserIdContext,
+  ModelResourceTenantIdContext,
+} from '@/hooks/use-llm-request';
+import { KnowledgeBaseProvider } from '../contexts/knowledge-base-context';
+import { PageFrame } from '@/components/page-frame';
+import { ParserTreeSelect } from '@/components/parser-tree-select';
+import { SettingsFormLayout } from '@/components/settings-form-layout';
+import { useParserTreeData } from '@/components/parser-tree-select/use-parser-tree-data';
+import { usePrefillLatestPipelineVersion } from '@/components/parser-tree-select/use-prefill-latest-pipeline-version';
 import PipelineOperatorTabs from '@/components/pipeline-operator-tabs';
 import { Button, ButtonLoading } from '@/components/ui/button';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
 import Divider from '@/components/ui/divider';
-import { Modal } from '@/components/ui/modal/modal';
 import {
   Form,
   FormField,
@@ -25,18 +27,25 @@ import {
   usePipelineOperatorNodes,
   useResetParserConfigOnPipelineChange,
 } from '@/hooks/use-pipeline-operator';
+import { useParserConfigDefaults } from '@/ee/hooks/use-parser-config-defaults';
 import { buildParserConfigFromNodes } from '@/utils/pipeline-operator';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { isEqual } from 'lodash';
-import { useCallback, useEffect, useState } from 'react';
+import type { DSLComponents } from '@/interfaces/database/agent';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { FieldErrors, useForm, useFormState, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { z } from 'zod';
 import ChunkMethodLearnMore from './chunk-method-learn-more';
 import LinkDataSource, {
   IDataSourceNodeProps,
 } from './components/link-data-source';
-import { formSchema } from './form-schema';
+import { buildFormSchema, DatasetSettingFormValues } from './form-schema';
 import { GeneralForm } from './general-form';
 import {
   useConnectorHandlers,
@@ -45,16 +54,36 @@ import {
   useSaveDatasetSetting,
 } from './hooks';
 import { normalizeParserConfigForComparison } from './parser-config';
-import { PipelineVersionSelect } from '@/components/pipeline-version-select';
-import { RAGFlowTooltip } from '@/components/ui/tooltip';
-import { useFetchCanvasVersionList } from '@/hooks/use-agent-request';
+import { useFetchPipelineVersionList } from '@/hooks/use-pipeline-version-request';
 import { useRevealSubmitErrors } from './use-reveal-submit-errors';
+import { ApplyParserConfigDialog } from './apply-parser-config-dialog';
+import { hasManagePermissionPermission } from '@/ee/utils/permission-util';
 
 export default function DatasetSetting() {
+  const { data, loading } = useFetchDatasetPipelineConfiguration();
+
+  return (
+    <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
+      <ModelResourceAccessUserIdContext.Provider value={data?.user_id || null}>
+        <KnowledgeBaseProvider knowledgeBase={data} loading={loading}>
+          <DatasetSettingForm />
+        </KnowledgeBaseProvider>
+      </ModelResourceAccessUserIdContext.Provider>
+    </ModelResourceTenantIdContext.Provider>
+  );
+}
+
+function DatasetSettingForm() {
   const { t } = useTranslation();
 
-  const form = useForm<z.infer<typeof formSchema>>({
-    resolver: zodResolver(formSchema),
+  const validation = useRef<{ missing: boolean; components?: DSLComponents }>({
+    missing: false,
+  });
+  const form = useForm<DatasetSettingFormValues>({
+    resolver: (...args) => {
+      const { missing, components } = validation.current;
+      return zodResolver(buildFormSchema(missing, components))(...args);
+    },
     defaultValues: {
       parse_type: ParseType.BuiltIn,
       pipeline_id: '',
@@ -78,7 +107,17 @@ export default function DatasetSetting() {
     loading: datasetSettingLoading,
     sourceData,
   } = useFetchDatasetSettingOnMount(form);
-  const { handleSave, loading: saveLoading } = useSaveDatasetSetting();
+  const [applyParserConfigOpen, setApplyParserConfigOpen] = useState(false);
+  // What the form held before the save that opens the apply dialog. It has to be
+  // taken then, not when the dialog renders: resetting the form moves the
+  // operator nodes onto the saved values, and a diff computed against those
+  // compares every parameter with itself and reports nothing.
+  const [applyParserConfigDefaults, setApplyParserConfigDefaults] =
+    useState<Record<string, any>>();
+  const canManageSettings = hasManagePermissionPermission(
+    knowledgeDetails?.operator_permission ?? 0,
+  );
+  const readOnly = !canManageSettings;
 
   const [sourceDataState, setSourceDataState] =
     useState<IDataSourceNodeProps[]>();
@@ -109,6 +148,18 @@ export default function DatasetSetting() {
     defaultValue: '',
   });
 
+  const parserSelectValue = buildParserSelectValue({
+    parseType,
+    parserId: builtinPipelineId,
+    pipelineId,
+    pipelineVersionId,
+  });
+
+  // The merged parser tree owns the option data; reusing its existence
+  // verdict (same React Query cache, no extra fetches) flags a saved parser
+  // or pinned pipeline version that has since been deleted.
+  const { selectedLeafExists, loading: parserOptionsLoading } =
+    useParserTreeData({ value: parserSelectValue });
   const pipelineParserConfig = knowledgeDetails?.parser_config as
     | Record<string, any>
     | undefined;
@@ -127,11 +178,17 @@ export default function DatasetSetting() {
         ? knowledgeDetails?.pipeline_id
         : knowledgeDetails?.parser_id
       : undefined;
+  const savedVersionId = isPipelineMode
+    ? (knowledgeDetails?.pipeline_version_id ?? '')
+    : '';
 
-  // Published versions of the selected dataflow canvas (design C1/C2).
-  const { data: canvasVersions } = useFetchCanvasVersionList(
-    parseType === ParseType.Pipeline && pipelineId ? pipelineId : undefined,
-  );
+  // Reuse the select's catalog cache to prefill the latest saved version for
+  // unpinned datasets.
+  const { data: canvasVersions, loading: versionsLoading } =
+    useFetchPipelineVersionList(
+      parseType === ParseType.Pipeline && pipelineId ? pipelineId : undefined,
+    );
+  const latestVersionId = canvasVersions?.[0]?.id;
   // Show the outdated bang only while the form still holds the SAVED pin:
   // once the user picks a different (unsaved) version the bang would be
   // misleading (design D3: hint only, never auto-upgrade).
@@ -139,95 +196,151 @@ export default function DatasetSetting() {
     !!knowledgeDetails?.pipeline_version_outdated &&
     (pipelineVersionId ?? '') === (knowledgeDetails?.pipeline_version_id ?? '');
 
-  // Design section 8 (T37): an unpinned dataset must still pre-select the latest
-  // concrete canvas version instead of the "Latest version" placeholder. We only
-  // fill an empty field, so a saved pin or a user selection wins. This effect
-  // runs after the on-mount form.reset (which sets an unpinned dataset to ''),
-  // so the latest concrete id wins once the version list resolves.
-  useEffect(() => {
-    const savedPin = knowledgeDetails?.pipeline_version_id;
-    if (
-      !savedPin &&
-      canvasVersions?.length &&
-      !form.getValues('pipeline_version_id')
-    ) {
-      form.setValue('pipeline_version_id', canvasVersions[0].id);
-    }
-  }, [knowledgeDetails, canvasVersions, form]);
-
-  const { operatorNodes, loading: operatorNodesLoading } =
-    usePipelineOperatorNodes(
-      selectedPipelineId,
-      selectedPipelineId && selectedPipelineId === savedPipelineId
-        ? pipelineParserConfig
-        : undefined,
-      !isPipelineMode,
-    );
-
-  useResetParserConfigOnPipelineChange(
+  // Design section 8 (T37): an unpinned dataset still pre-selects the latest
+  // concrete canvas version once the version list resolves.
+  usePrefillLatestPipelineVersion(
     form,
-    selectedPipelineId,
-    savedPipelineId,
-    operatorNodes,
+    knowledgeDetails?.pipeline_version_id,
+    latestVersionId,
   );
 
-  // A pinned version belongs to the canvas it was pinned on (design section
-  // 5/B4 sticky snapshot). Switching the dataflow canvas invalidates any
-  // previously pinned version, so clear it; otherwise a version id from the
-  // old canvas would be submitted against the new pipeline. The initial load
-  // keeps the saved version (selected equals saved).
+  // The saved parser_config overrides the DSL defaults only while the
+  // selection matches the saved pipeline+version binding; a different version
+  // renders that version's own DSL defaults. (The form's parser_config stays
+  // the display source of truth via operatorValues either way.)
+  const isSavedBindingSelected =
+    !!selectedPipelineId &&
+    selectedPipelineId === savedPipelineId &&
+    (!isPipelineMode ||
+      (pipelineVersionId ?? '') === (savedVersionId || latestVersionId || ''));
+
+  const {
+    operatorNodes,
+    loading: operatorNodesLoading,
+    components,
+    definitionUnavailable,
+  } = usePipelineOperatorNodes({
+    pipelineId: selectedPipelineId,
+    versionId: isPipelineMode ? pipelineVersionId : undefined,
+    savedParserConfig: isSavedBindingSelected
+      ? pipelineParserConfig
+      : undefined,
+    isBuiltin: !isPipelineMode,
+    versionPending: versionsLoading || (!!latestVersionId && !savedVersionId),
+  });
+
+  const { handleSave, loading: saveLoading } =
+    useSaveDatasetSetting(components);
+
+  const parserOptionMissing =
+    definitionUnavailable ||
+    (!!parserSelectValue && !parserOptionsLoading && !selectedLeafExists);
+
+  useLayoutEffect(() => {
+    validation.current = { missing: parserOptionMissing, components };
+  }, [parserOptionMissing, components]);
+
+  // A persisted value never fires onChange validation, so once the parser
+  // options have loaded, revalidate explicitly — the saved parser or pinned
+  // version may have been deleted, and the error should be visible before
+  // submit. Re-running on selection changes clears the error as soon as a
+  // valid option is picked. parserOptionMissing is a dep too: the verdict can
+  // flip without a loading/selection transition (e.g. version data arriving
+  // for an already-idle tree), and the RHF error is sticky until revalidated.
+  // (Same pattern as ModelTreeSelectFormField.)
+  const trigger = form.trigger;
+  const parserFieldName =
+    parseType === ParseType.Pipeline ? 'pipeline_id' : 'parser_id';
   useEffect(() => {
-    if (selectedPipelineId !== savedPipelineId) {
-      form.setValue('pipeline_version_id', '');
-    }
-  }, [selectedPipelineId, savedPipelineId, form]);
+    if (
+      parserOptionsLoading ||
+      operatorNodesLoading ||
+      (!parserSelectValue && !parserOptionMissing)
+    )
+      return;
+    trigger(parserFieldName);
+  }, [
+    trigger,
+    operatorNodesLoading,
+    parserOptionsLoading,
+    parserSelectValue,
+    parserFieldName,
+    parserOptionMissing,
+  ]);
+
+  useResetParserConfigOnPipelineChange({
+    form,
+    pipelineId: selectedPipelineId,
+    versionId: isPipelineMode ? pipelineVersionId : undefined,
+    savedPipelineId,
+    savedVersionId: isPipelineMode ? savedVersionId : undefined,
+    savedParserConfig: isSavedBindingSelected
+      ? pipelineParserConfig
+      : undefined,
+    components,
+    operatorNodes,
+  });
 
   const { activeTab, setActiveTab } = useActiveTab(operatorNodes);
+
+  // The tabs' starting values, in the shape the server stores. The enterprise
+  // seam supplies them for the version diff it writes; the open-source build
+  // gets undefined and the save carries no defaults at all.
+  const panelDefaults = useParserConfigDefaults(operatorNodes, components);
 
   const { scrollContainerRef, handleInvalidSubmit } =
     useRevealSubmitErrors(setActiveTab);
 
-  useEffect(() => {
-    if (parseType === ParseType.BuiltIn) {
-      form.setValue('pipeline_id', '');
-    }
-  }, [parseType, form]);
-
   const handleSubmit = useCallback(
-    async (data: z.infer<typeof formSchema>) => {
+    async (data: DatasetSettingFormValues) => {
+      if (readOnly) return;
       const savedValues = form.formState.defaultValues;
       const operatorDefaults = buildParserConfigFromNodes(operatorNodes);
       const [savedParserConfig, parserConfig] = [
         savedValues?.parser_config,
-        data.parser_config,
+        form.getValues('parser_config'),
       ].map((config) =>
-        normalizeParserConfigForComparison(config, operatorDefaults, t),
+        normalizeParserConfigForComparison(
+          config,
+          operatorDefaults,
+          t,
+          components,
+        ),
       );
       const parserSettingsChanged =
         data.parse_type !== savedValues?.parse_type ||
         (data.parser_id || '') !== (savedValues?.parser_id || '') ||
         (data.pipeline_id || '') !== (savedValues?.pipeline_id || '') ||
+        (data.pipeline_version_id || '') !==
+          (savedValues?.pipeline_version_id ||
+            (isPipelineMode && latestVersionId) ||
+            '') ||
         !isEqual(parserConfig, savedParserConfig);
 
-      if (knowledgeDetails.chunk_count > 0 && parserSettingsChanged) {
-        await new Promise<void>((resolve) => {
-          Modal.warning({
-            title: t('common.warn'),
-            content: t('knowledgeConfiguration.parserSettingsChangeWarning'),
-            okText: t('common.ok'),
-            closable: false,
-            showCancel: false,
-            onOk: resolve,
-          });
-        });
-      }
-
-      const result = await handleSave(data);
+      // The tabs' starting values travel with the save: the version diff is
+      // computed on the server while it is written, so a parameter the form
+      // filled in is not read back as one the user chose.
+      const result = await handleSave(data, panelDefaults);
       if (result.code === 0) {
         form.reset(data);
+        if (knowledgeDetails.document_count > 0 && parserSettingsChanged) {
+          setApplyParserConfigDefaults(panelDefaults);
+          setApplyParserConfigOpen(true);
+        }
       }
     },
-    [form, handleSave, knowledgeDetails.chunk_count, operatorNodes, t],
+    [
+      form,
+      isPipelineMode,
+      latestVersionId,
+      handleSave,
+      knowledgeDetails.document_count,
+      operatorNodes,
+      panelDefaults,
+      components,
+      readOnly,
+      t,
+    ],
   );
 
   const { errors } = useFormState({
@@ -267,121 +380,58 @@ export default function DatasetSetting() {
     ((parseType === ParseType.Pipeline && !!pipelineId) ||
       (parseType === ParseType.BuiltIn && !!builtinPipelineId));
 
-  return (
-    <div className="pr-5 pb-5">
-      <Card className="p-0 h-full flex flex-col bg-transparent shadow-none">
-        <CardHeader className="p-5 border-b-0.5 border-border-button">
-          <header>
-            <CardTitle as="h1">
-              {t('knowledgeDetails.nextConfiguration')}
-            </CardTitle>
-            <CardDescription>
-              {t('knowledgeConfiguration.titleDescription')}
-            </CardDescription>
-          </header>
-        </CardHeader>
+  const handleReset = useCallback(() => {
+    form.reset();
+  }, [form]);
 
-        <CardContent className="p-0 flex-1 h-0 flex divide-x-0.5">
-          <Form {...form}>
-            <form
-              onSubmit={form.handleSubmit(handleSubmit, handleInvalidSubmit)}
-              className="flex flex-col"
+  const settingsActions = !readOnly ? (
+    <>
+      <Button type="reset" variant="transparent" onClick={handleReset}>
+        {t('knowledgeConfiguration.cancel')}
+      </Button>
+
+      <ButtonLoading
+        type="submit"
+        disabled={parserOptionMissing}
+        loading={
+          datasetSettingLoading ||
+          saveLoading ||
+          form.formState.isSubmitting ||
+          (operatorNodesLoading && operatorNodes.length === 0)
+        }
+      >
+        {t('knowledgeConfiguration.save')}
+      </ButtonLoading>
+    </>
+  ) : undefined;
+
+  return (
+    <>
+      <ApplyParserConfigDialog
+        datasetId={knowledgeDetails.id}
+        parserConfigDefaults={applyParserConfigDefaults}
+        open={applyParserConfigOpen}
+        onOpenChange={setApplyParserConfigOpen}
+      />
+      <PageFrame>
+        <Form {...form}>
+          <form
+            onSubmit={form.handleSubmit(handleSubmit, handleInvalidSubmit)}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <SettingsFormLayout
+              scrollContainerRef={scrollContainerRef}
+              actions={settingsActions}
             >
-              <div
-                ref={scrollContainerRef}
-                className="flex-1 h-0 w-[768px] px-5 pt-5 overflow-y-auto scrollbar-auto"
-              >
-                <section className="space-y-5 text-text-secondary">
+              <fieldset className="m-0 w-full min-w-0 space-y-5 border-0 p-0 text-text-secondary">
+                <fieldset
+                  disabled={readOnly}
+                  className="m-0 w-full min-w-0 space-y-5 border-0 p-0"
+                >
                   <div className="text-base font-medium text-text-primary">
                     {t('knowledgeConfiguration.baseInfo')}
                   </div>
                   <GeneralForm></GeneralForm>
-
-                  <Divider />
-                  <div className="text-base font-medium text-text-primary">
-                    {t('knowledgeConfiguration.dataPipeline')}
-                  </div>
-                  <FormItem className="items-center space-y-0">
-                    <div className="flex items-center gap-1">
-                      <FormLabel className="text-sm text-text-secondary whitespace-wrap w-1/4">
-                        {t('knowledgeConfiguration.parsingMode')}
-                      </FormLabel>
-                      <div className="text-muted-foreground w-3/4">
-                        <FormField
-                          control={form.control}
-                          name={
-                            parseType === ParseType.BuiltIn
-                              ? 'parser_id'
-                              : 'pipeline_id'
-                          }
-                          render={() => (
-                            <FormItem className="space-y-1">
-                              <ParserSelect
-                                value={buildParserSelectValue({
-                                  parseType,
-                                  parserId: builtinPipelineId,
-                                  pipelineId,
-                                })}
-                                onChange={handleParserSelect}
-                              />
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-                    </div>
-                  </FormItem>
-                  {parseType === ParseType.Pipeline && !!pipelineId && (
-                    <FormItem className="items-center space-y-0">
-                      <div className="flex items-center gap-1">
-                        <FormLabel className="text-sm text-text-secondary whitespace-wrap w-1/4">
-                          {t('flow.version.label')}
-                        </FormLabel>
-                        <div className="text-muted-foreground w-3/4">
-                          <FormField
-                            control={form.control}
-                            name="pipeline_version_id"
-                            render={({ field }) => (
-                              <FormItem className="space-y-1">
-                                <div className="flex items-center gap-2">
-                                  <PipelineVersionSelect
-                                    versions={canvasVersions}
-                                    value={field.value ?? ''}
-                                    onChange={field.onChange}
-                                  />
-                                  {savedVersionOutdated && (
-                                    <RAGFlowTooltip
-                                      tooltip={t('flow.version.outdated')}
-                                    >
-                                      <span className="text-destructive cursor-help font-bold">
-                                        !
-                                      </span>
-                                    </RAGFlowTooltip>
-                                  )}
-                                </div>
-                                <FormMessage />
-                              </FormItem>
-                            )}
-                          />
-                        </div>
-                      </div>
-                    </FormItem>
-                  )}
-                  {showOperatorTabs && (
-                    <PipelineOperatorTabs
-                      nodes={operatorNodes}
-                      activeTab={activeTab}
-                      onTabChange={setActiveTab}
-                      onOperatorValuesChange={handleOperatorValuesChange}
-                      operatorValues={parserConfigValues}
-                      operatorFormErrors={
-                        errors.parser_config as
-                          | Record<string, FieldErrors | undefined>
-                          | undefined
-                      }
-                      fixedFileFormats
-                    />
-                  )}
 
                   <Divider />
                   <LinkDataSource
@@ -390,42 +440,69 @@ export default function DatasetSetting() {
                     unbindFunc={unbindFunc}
                     handleAutoParse={handleAutoParse}
                   />
-                </section>
-              </div>
+                </fieldset>
 
-              <div className="p-5 text-right items-center flex justify-end gap-3 w-[768px]">
-                <Button
-                  type="reset"
-                  variant="transparent"
-                  onClick={() => {
-                    form.reset();
-                  }}
-                >
-                  {t('knowledgeConfiguration.cancel')}
-                </Button>
-
-                <ButtonLoading
-                  type="submit"
-                  loading={
-                    datasetSettingLoading ||
-                    saveLoading ||
-                    form.formState.isSubmitting ||
-                    (operatorNodesLoading && operatorNodes.length === 0)
-                  }
-                >
-                  {t('knowledgeConfiguration.save')}
-                </ButtonLoading>
-              </div>
-            </form>
-          </Form>
-
-          <div className="flex-1 p-5 overflow-auto">
-            {parseType === ParseType.BuiltIn && builtinPipelineId && (
-              <ChunkMethodLearnMore parserId={builtinPipelineId} />
-            )}
-          </div>
-        </CardContent>
-      </Card>
-    </div>
+                <Divider />
+                <div className="flex items-center justify-between gap-4">
+                  <div className="text-base font-medium text-text-primary">
+                    {t('knowledgeConfiguration.parsingMode')}
+                  </div>
+                  {parseType === ParseType.BuiltIn && builtinPipelineId && (
+                    <ChunkMethodLearnMore parserId={builtinPipelineId} />
+                  )}
+                </div>
+                <FormItem className="items-center space-y-0">
+                  <div className="flex items-center gap-1">
+                    <FormLabel className="text-sm text-text-secondary whitespace-wrap w-1/4">
+                      {t('knowledgeConfiguration.parsingMode')}
+                    </FormLabel>
+                    <div className="text-muted-foreground w-3/4">
+                      <FormField
+                        control={form.control}
+                        name={
+                          parseType === ParseType.BuiltIn
+                            ? 'parser_id'
+                            : 'pipeline_id'
+                        }
+                        render={({ fieldState }) => (
+                          <FormItem className="space-y-1">
+                            <ParserTreeSelect
+                              value={parserSelectValue}
+                              onChange={handleParserSelect}
+                              outdated={savedVersionOutdated}
+                              invalid={fieldState.invalid}
+                              disabled={readOnly}
+                              accessUserId={knowledgeDetails?.user_id}
+                            />
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+                  </div>
+                </FormItem>
+                {showOperatorTabs && (
+                  <PipelineOperatorTabs
+                    key={parserSelectValue}
+                    nodes={operatorNodes}
+                    activeTab={activeTab}
+                    onTabChange={setActiveTab}
+                    onOperatorValuesChange={handleOperatorValuesChange}
+                    operatorValues={parserConfigValues}
+                    operatorFormErrors={
+                      errors.parser_config as
+                        | Record<string, FieldErrors | undefined>
+                        | undefined
+                    }
+                    fixedFileFormats
+                    readOnly={readOnly}
+                  />
+                )}
+              </fieldset>
+            </SettingsFormLayout>
+          </form>
+        </Form>
+      </PageFrame>
+    </>
   );
 }

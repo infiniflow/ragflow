@@ -42,6 +42,9 @@ func (f *fakeWriter) ProjectWikiGraph(context.Context, string, string) error {
 	return nil
 }
 func (f *fakeWriter) DropWikiGraph(context.Context, string, string) error { return nil }
+func (f *fakeWriter) removeMergedWikiLinksToPages(context.Context, string, string, []kccommon.Product) error {
+	return nil
+}
 
 // TestMergeStructureDataset_GroupsByName covers G1: structure products are
 // bucketed by name, descriptions folded, source ids unioned, and only
@@ -324,12 +327,12 @@ func TestDatasetLevelStructureID_StableAndCaseInsensitive(t *testing.T) {
 }
 
 // TestKwdToVariant_MapsStructureSubKinds covers B1a: structure doc-level products
-// stamp their inferred compile kind verbatim (hypergraph/list/set/timeline/
+// stamp their inferred compile kind verbatim (hypergraph/list/set/
 // page_index/...), and KwdToVariant must reverse-map each to VariantStructure so
 // the reader does NOT drop them before the dataset-level merge / nav dispatch.
 func TestKwdToVariant_MapsStructureSubKinds(t *testing.T) {
 	for _, kwd := range []string{
-		"hypergraph", "list", "set", "timeline", "page_index",
+		"hypergraph", "list", "set", "page_index",
 		"session_essence", "session_graph", "knowledge_graph", "graph", "structure",
 	} {
 		v, err := KwdToVariant(kwd)

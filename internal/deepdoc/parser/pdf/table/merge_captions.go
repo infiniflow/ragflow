@@ -2,8 +2,12 @@ package table
 
 import (
 	"html"
+	"math"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
@@ -47,8 +51,81 @@ func captionSep(text string) string {
 	return ""
 }
 
+// captionContinuationGap is the maximum vertical gap (PDF points) between a
+// caption line and its predecessor for the line to count as the same caption
+// block. Real continuation lines sit within a point or two; 4 tolerates
+// box-boundary jitter without bridging a paragraph break.
+const captionContinuationGap = 4.0
+
+// labelOnlyCaption reports whether a caption kind came only from the layout
+// label: the text carries no caption marker of its own.
+func labelOnlyCaption(s pdf.Section) bool {
+	return strings.Contains(s.LayoutType, "caption") &&
+		!captionMarkerPrefix(strings.TrimSpace(s.Text))
+}
+
+// startsLowerLetter reports whether text starts with a lowercase letter — the
+// shape of a sentence that continues the previous line or column.
+func startsLowerLetter(text string) bool {
+	r, _ := utf8.DecodeRuneInString(strings.TrimSpace(text))
+	return unicode.IsLower(r)
+}
+
+// continuesCaption reports whether s follows a caption MergeCaptions already
+// accepted, on the same page and vertically contiguous. Real multi-line
+// captions continue with lowercase lines ("ering, lateral gathering, ..."), so
+// a lowercase start alone does not make a labeled caption prose.
+func continuesCaption(sections []pdf.Section, accepted []bool, i int) bool {
+	if i == 0 || !accepted[i-1] {
+		return false
+	}
+	prev, cur := sections[i-1], sections[i]
+	if len(prev.Positions) == 0 || len(cur.Positions) == 0 {
+		return false
+	}
+	cp := cur.Positions[0]
+	shared, constrained := sharedPageNumbers(cp, prev.Positions)
+	if constrained && len(shared) == 0 {
+		return false
+	}
+	pp := prev.Positions[0]
+	return cp.Top <= pp.Bottom+captionContinuationGap
+}
+
+// unfinishedTextBefore reports whether the section immediately before i is body
+// text whose sentence is still open. A lowercase caption candidate at the top
+// of a column is a paragraph tail when the preceding column ends mid-sentence.
+// Requiring a text section (or an unannotated box, which defaults to text) also
+// keeps the check away from tables, figures and equations, whose serialized
+// text never ends in sentence punctuation.
+func unfinishedTextBefore(sections []pdf.Section, i int) bool {
+	if i == 0 {
+		return false
+	}
+	prev := sections[i-1]
+	if prev.LayoutType != pdf.LayoutTypeText && prev.LayoutType != "" {
+		return false
+	}
+	text := strings.TrimSpace(prev.Text)
+	if text == "" {
+		return false
+	}
+	last, _ := utf8.DecodeLastRuneInString(text)
+	return !strings.ContainsRune(".!?。！？:：;；", last)
+}
+
+// MergeCaptions folds caption sections into their nearest table or figure.
+// Table captions are injected as one <caption> element and move their boxes
+// into the target's Positions; figure captions keep the historical raw-text
+// append. Target sections are mutated in place. Sections must be in reading
+// order: the prose guard compares each candidate with the section immediately
+// before it.
 func MergeCaptions(sections []pdf.Section) []pdf.Section {
 	captions := make([]int, 0, 4)
+	// accepted marks the sections already classified as captions, so a
+	// lowercase continuation can tell a caption's next line from a paragraph
+	// tail that the layout detector mislabelled as a caption.
+	accepted := make([]bool, len(sections))
 	// Group caption texts by the target section index they attach to, so
 	// multiple caption boxes for the SAME table/figure collapse into a single
 	// <caption> element. HTML allows only one <caption> per <table>; injecting
@@ -62,7 +139,7 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 		// classified there. Without this skip, CaptionKind's text patterns would
 		// classify a figure whose embedded text starts with a caption marker
 		// (图1 …, Figure 1: …) as its own caption, and findNearestParent would
-		// match it to ITSELF (CollectFigures includes it — center distance 0) —
+		// match it to ITSELF (CollectFigures includes it — distance 0) —
 		// the figure would become its own merge target and be removed with the
 		// caption, deleting the image from the output (go_bug
 		// figure-self-caption-deleted).
@@ -73,6 +150,28 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 		if captionType == "" {
 			continue
 		}
+		// A DLA table-caption label over a lowercase line that continues an
+		// unfinished body sentence is a paragraph tail, not a caption (#21884).
+		// The detector labels body text directly above a table as "table
+		// caption" (the reported 27-page RAG paper, Table 1), while real
+		// multi-line captions also continue with lowercase lines ("ering,
+		// lateral gathering, ..."), so the label alone cannot decide. Keep the
+		// prose as body text: merging it would move the sentence into the
+		// table's <caption> and extend the table's highlight over an unrelated
+		// region.
+		//
+		// Uppercase-starting prose (a new sentence mislabeled the same way) is
+		// still merged: without part-of-speech information it is
+		// indistinguishable from a title-case caption.
+		if captionType == pdf.LayoutTypeTable &&
+			labelOnlyCaption(s) &&
+			startsLowerLetter(s.Text) &&
+			unfinishedTextBefore(sections, i) &&
+			!continuesCaption(sections, accepted, i) {
+			sections[i].LayoutType = pdf.LayoutTypeText
+			continue
+		}
+		accepted[i] = true
 		target := findNearestParent(s, sections, captionType)
 		if target >= 0 {
 			// Emit the caption inside the target table's HTML as a <caption>
@@ -132,9 +231,45 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 	return out
 }
 
-// maxCaptionGap is the squared centre distance (PDF points²) beyond which a
-// caption is not attached to a candidate parent: 40000 — about 200pt (~7cm).
+// maxCaptionGap is the squared gap (PDF points²) beyond which a figure caption
+// is not attached to a candidate parent: 40000 — about 200pt at zero horizontal
+// offset. See captionGapDistance for how the gap is measured.
 const maxCaptionGap = 40000.0
+
+// captionGapDistance returns the squared gap between a caption box and a
+// candidate parent: the vertical gap between the two boxes (0 when their Y
+// bands overlap) plus the horizontal offset between their centres. It also
+// returns that vertical gap, which callers use as the adjacency signal on its
+// own.
+//
+// The vertical part is edge-to-edge because a parent's CENTRE says nothing
+// about adjacency: a caption just above a 69pt diagram is 12pt from that
+// diagram's edge but further from its centre than from the centre of a short
+// equation on the other side of the caption (go_bug
+// diagram-caption-attached-to-equation, issue #21389), and a caption above a
+// tall cross-page table is hundreds of points from the table's centre while
+// touching its edge (go_bug tall-table-caption-dropped). The horizontal part
+// compares centres so that a narrow caption above a wide table is ranked by
+// how far it is from the table's middle, not punished twice for the table's
+// width.
+//
+// Equation identity is not available here: DLA maps equations to
+// LayoutTypeFigure and Section drops the "equation-N" LayoutNo, so adjacency
+// is the only signal this layer can rank on. That is enough for the reported
+// case (a caption between its diagram and an equation), but a caption placed
+// nearer the equation than its own diagram will still attach to the equation.
+func captionGapDistance(caption, target pdf.Position) (dist, gapY float64) {
+	if caption.Bottom <= target.Top {
+		gapY = target.Top - caption.Bottom
+	} else if caption.Top >= target.Bottom {
+		gapY = caption.Top - target.Bottom
+	}
+	dx := (target.Left+target.Right)/2 - (caption.Left+caption.Right)/2
+	if dx < 0 {
+		dx = -dx
+	}
+	return gapY*gapY + dx*dx, gapY
+}
 
 // occupiesPage reports whether a section's recorded positions place it on
 // `page`, and whether the section carries page metadata at all. Page-local
@@ -161,8 +296,8 @@ func occupiesPage(s pdf.Section, page int) (onPage, hasPages bool) {
 }
 
 // nearestFigureIn returns the index in `sections` of the figure closest to
-// caption by page-local centre distance, or -1 when none is within
-// maxCaptionGap.
+// caption by page-local gap (see captionGapDistance), or -1 when none is
+// within maxCaptionGap.
 //
 // Candidates are read straight off `sections` and the section index is tracked
 // directly. A position box is NOT a figure's identity: page-local coordinates
@@ -172,7 +307,7 @@ func occupiesPage(s pdf.Section, page int) (onPage, hasPages bool) {
 //
 // requirePage restricts candidates to figures that occupy the caption's page.
 // Without it the search is page-blind, and the nearest figure by page-local
-// centre is usually on a DIFFERENT page. A figure with no page metadata stays a
+// gap is usually on a DIFFERENT page. A figure with no page metadata stays a
 // candidate in both modes, so a caller that must not lose text (the
 // table-caption fallback) cannot be defeated by missing metadata — see
 // occupiesPage.
@@ -187,8 +322,6 @@ func nearestFigureIn(sections []pdf.Section, caption pdf.Section, requirePage bo
 		}
 	}
 	cp := caption.Positions[0]
-	ccx := (cp.Left + cp.Right) / 2
-	ccy := (cp.Top + cp.Bottom) / 2
 
 	// Candidates are ranked in two tiers so a figure recorded on the caption's
 	// own page always beats a page-less one: tier 0 is occupied-by-capPage,
@@ -213,10 +346,7 @@ func nearestFigureIn(sections []pdf.Section, caption pdf.Section, requirePage bo
 				continue
 			}
 		}
-		tp := t.Positions[0]
-		cx := (tp.Left + tp.Right) / 2
-		cy := (tp.Top + tp.Bottom) / 2
-		dist := (cx-ccx)*(cx-ccx) + (cy-ccy)*(cy-ccy)
+		dist, _ := captionGapDistance(cp, t.Positions[0])
 		if tier < bestTier || (tier == bestTier && dist < bestDist) {
 			bestTier, bestDist, bestIdx = tier, dist, i
 		}
@@ -237,23 +367,18 @@ func nearestFigureIn(sections []pdf.Section, caption pdf.Section, requirePage bo
 // figure instead of being dropped. Returns the index in `sections`, or -1
 // when no parent is in range.
 func findNearestParent(caption pdf.Section, sections []pdf.Section, captionType string) int {
-	// maxCaptionVGap is the vertical band within which a caption attaches to a
-	// table regardless of its horizontal offset. A narrow caption (e.g. a short
-	// Chinese label) sitting directly above a much wider table has a large dx to
-	// the table's center; dx² alone can exceed maxCaptionGap and wrongly reject
-	// the match, dropping a legitimate caption. Vertical adjacency (small gapY)
-	// is the primary signal that the caption belongs to that table; dx only
-	// discriminates between candidate tables, which findTables already resolves
-	// via min-distance. Keep this in line with the vertical tolerance implied by
-	// maxCaptionGap when dx≈0 (~200pt).
+	// maxCaptionVGap is the vertical gap within which a table caption attaches
+	// regardless of its horizontal offset: vertical adjacency is the signal
+	// that the caption belongs to that table, and dx only ranks candidates
+	// within the band. A narrow caption (e.g. a short Chinese label) above a
+	// much wider table has a large centre offset; rejecting it on the combined
+	// distance would drop a legitimate caption. The figure search below has no
+	// such offset escape — but it needs none: an unattached figure caption
+	// stays a standalone section, so it is never lost. 200pt matches the
+	// vertical tolerance maxCaptionGap allows at dx≈0.
 	const maxCaptionVGap = 200.0
 	if captionType == pdf.LayoutTypeTable {
-		idx, dist, gapY := findTables(sections, caption)
-		// Attach a vertically-adjacent caption even when it is horizontally
-		// offset from the (often much wider) table's center. See
-		// maxCaptionVGap for the rationale (narrow captions above wide
-		// tables, e.g. icbccs '请求参数').
-		if idx >= 0 && (dist < maxCaptionGap || gapY <= maxCaptionVGap) {
+		if idx := findTables(sections, caption, maxCaptionVGap); idx >= 0 {
 			return idx
 		}
 		// No table in range: fall through to the figure search below —
@@ -262,8 +387,8 @@ func findNearestParent(caption pdf.Section, sections []pdf.Section, captionType 
 	}
 	// Two-pass figure search (see nearestFigureIn). Page-local coordinates
 	// repeat on every page, so proximity alone picks a figure on the wrong
-	// page: Figure 1's caption on page 0, page-local centre (415,474), matched
-	// a formula figure on page 13 at (417,480) — dist²=45, ~7pt.
+	// page: Figure 1's caption on page 0 and a formula figure on page 13
+	// carried page-local boxes within a few points of each other.
 	//
 	// A genuine FIGURE caption is restricted to its own page: when no figure
 	// shares that page it stays a standalone section, which MergeCaptions keeps
@@ -283,92 +408,35 @@ func findNearestParent(caption pdf.Section, sections []pdf.Section, captionType 
 	return -1
 }
 
-// findTables returns the nearest section whose LayoutType is table, by
-// distance from the caption to the table's NEAREST EDGE (top/bottom) plus
-// horizontal center offset. Restricting to table sections (not all sections)
-// prevents a caption sitting in the left margin — far from the table's
-// horizontal center — from matching a nearer non-table section (e.g. another
-// caption) and being wrongly dropped.
-//
-// The distance is edge-based, NOT center-based: a cross-page table is one tall
-// merged section, so its CENTER is far from a caption sitting just above/below
-// it — center-distance exceeded maxCaptionGap and the caption was dropped
-// (real content loss, e.g. 13's 'Extended Financial Report' / 14's 'Table 1:
-// Revenue'). A caption just above the table (gap to its top) or just below
-// (gap to its bottom) has a small edge distance and attaches; one that
-// vertically overlaps the table has gap 0.
-func findTables(sections []pdf.Section, caption pdf.Section) (int, float64, float64) {
+// findTables ranks table regions on the caption's page by their edge-to-edge
+// gap. Regions beyond maxGapY are excluded before ranking.
+func findTables(sections []pdf.Section, caption pdf.Section, maxGapY float64) int {
 	bestIdx := -1
-	bestDist := 1e9
-	bestGapY := 0.0
+	bestGap, bestCenterDist := math.Inf(1), math.Inf(1)
 	if len(caption.Positions) == 0 {
-		return bestIdx, bestDist, bestGapY
+		return bestIdx
 	}
 	cp := caption.Positions[0]
-	ccx := (cp.Left + cp.Right) / 2
-	// Page-scope guard: a caption attaches to a table only on its OWN page (a
-	// table whose page set includes the caption's page — a genuine cross-page
-	// merged table carries multiple Position entries, one per spanned page, so
-	// a caption on any of those pages is on-page). A caption on a DIFFERENT
-	// page may attach ONLY to such a cross-page merged table when it vertically
-	// overlaps the table's Y band (gapY==0) — the cross-page continuation case
-	// (13's later-page caption 'Table: Monthly financial summary FY2024' lands
-	// inside the merged table's Y band in page-local coordinates). A caption on
-	// a different page that merely repeats a single-page table's page-local Y
-	// (page-local Y ranges repeat every page) is a FALSE attachment and must be
-	// rejected: this was the icbccs bug where a page-3 caption wrongly attached
-	// to a page-5 table and was concatenated into the <caption>, duplicating it
-	// ("请求参数 请求参数").
-	capKnown := len(cp.PageNumbers) > 0
-	capPage := 0
-	if capKnown {
-		capPage = cp.PageNumbers[0]
-	}
 	for i, t := range sections {
-		if t.LayoutType != pdf.LayoutTypeTable || len(t.Positions) == 0 {
+		if t.LayoutType != pdf.LayoutTypeTable {
 			continue
 		}
-		tp := t.Positions[0]
-		// Vertical gap to the table's nearest edge. A caption fully above the
-		// table measures the gap to the top; fully below, to the bottom;
-		// vertically overlapping the table, the gap is 0.
-		gapY := 0.0
-		if cp.Bottom <= tp.Top {
-			gapY = tp.Top - cp.Bottom
-		} else if cp.Top >= tp.Bottom {
-			gapY = cp.Top - tp.Bottom
-		}
-		if capKnown {
-			// Page-scope guard: a caption attaches to a table only on a page
-			// the table actually occupies. A genuine cross-page MERGED table
-			// carries every spanned page in its Position.PageNumbers (set by
-			// tableRegionBox/createTableBoxFromItem from the merged TableItem's
-			// Positions), so a caption on any of those pages is on-page and
-			// attaches. A caption on a DIFFERENT page that merely repeats a
-			// single-page table's page-local Y (page-local Y ranges repeat
-			// every page) is a FALSE attachment and is rejected — this was the
-			// icbccs bug where a page-3 caption wrongly attached to a page-5
-			// table and was concatenated into the <caption>, duplicating it
-			// ("请求参数 请求参数").
-			// A table whose positions carry no page metadata is rejected,
-			// matching the pre-existing behavior (see occupiesPage).
-			if onPage, _ := occupiesPage(t, capPage); !onPage {
+		for _, position := range t.Positions {
+			// Page-local coordinates only describe the region on that page.
+			if len(cp.PageNumbers) > 0 && !slices.Contains(position.PageNumbers, cp.PageNumbers[0]) {
 				continue
 			}
-		}
-		// Horizontal center offset: a caption far to the side ranks worse.
-		dx := (tp.Left+tp.Right)/2 - ccx
-		if dx < 0 {
-			dx = -dx
-		}
-		dist := gapY*gapY + dx*dx
-		if dist < bestDist {
-			bestDist = dist
-			bestGapY = gapY
-			bestIdx = i
+			centerDist, gapY := captionGapDistance(cp, position)
+			gapX := max(0, cp.Left-position.Right, position.Left-cp.Right)
+			gap := gapX*gapX + gapY*gapY
+			// A left-aligned title can be far from the center of its own table.
+			// Rank by the gap between the rectangles and use centers for ties.
+			if gapY <= maxGapY && (gap < bestGap || gap == bestGap && centerDist < bestCenterDist) {
+				bestGap, bestCenterDist, bestIdx = gap, centerDist, i
+			}
 		}
 	}
-	return bestIdx, bestDist, bestGapY
+	return bestIdx
 }
 
 // appendRawCaptions concatenates caption texts onto a non-table section
@@ -418,7 +486,8 @@ func appendRawCaptions(target *pdf.Section, captions []string) {
 // earlier in the loop cannot widen what a later one is allowed to claim.
 //
 // Appending (not prepending) keeps Positions[0] as the primary box, which
-// reading-order sorting and the proximity searches elsewhere depend on.
+// reading-order sorting and the proximity searches elsewhere depend on. The
+// appended tail is then put back in page/reading order.
 func extendCaptionPositions(target *pdf.Section, entries []captionText) {
 	base := make([]pdf.Position, len(target.Positions))
 	copy(base, target.Positions)
@@ -434,6 +503,32 @@ func extendCaptionPositions(target *pdf.Section, entries []captionText) {
 			target.Positions = append(target.Positions, p)
 		}
 	}
+	// Captions arrive ordered by top edge only, so a caption on an earlier
+	// page of a cross-page table would stay after the later page's row in the
+	// serialized _pdf_positions. Sort the tail (Positions[0] stays primary) so
+	// the metadata matches page and reading order.
+	if len(target.Positions) > 1 {
+		tail := target.Positions[1:]
+		sort.SliceStable(tail, func(i, j int) bool {
+			a, b := tail[i], tail[j]
+			if ap, bp := positionSortPage(a), positionSortPage(b); ap != bp {
+				return ap < bp
+			}
+			if a.Top != b.Top {
+				return a.Top < b.Top
+			}
+			return a.Left < b.Left
+		})
+	}
+}
+
+// positionSortPage ranks a position's first page for ordering. A position
+// with no page metadata sorts after every placed one.
+func positionSortPage(p pdf.Position) int {
+	if len(p.PageNumbers) == 0 {
+		return math.MaxInt
+	}
+	return p.PageNumbers[0]
 }
 
 // sharedPageNumbers returns the page numbers p and have have in common.

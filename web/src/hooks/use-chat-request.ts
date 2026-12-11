@@ -17,6 +17,7 @@
 import { FileUploadProps } from '@/components/file-upload';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { ChatSearchParams } from '@/constants/chat';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import {
@@ -39,7 +40,7 @@ import { markListItemsDeleted } from '@/utils/list-deletion-util';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import { has } from 'lodash';
-import { useCallback, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, useSearchParams } from 'react-router';
 import {
@@ -47,9 +48,11 @@ import {
   useHandleSearchChange,
 } from './logic-hooks';
 import { useHandleSearchStrChange } from './logic-hooks/use-change-search';
+import { useSessionList } from './use-session-list';
 
 export const enum ChatApiAction {
   FetchChatList = 'fetchChatList',
+  FetchChatFilter = 'fetchChatFilter',
   DeleteChat = 'deleteChat',
   CreateChat = 'createChat',
   UpdateChat = 'updateChat',
@@ -74,6 +77,11 @@ export const AgenticRagKeys = {
   all: ['agenticRag'] as const,
   config: (chatId?: string) =>
     [...AgenticRagKeys.all, 'config', chatId] as const,
+};
+
+export const ChatSessionKeys = {
+  all: [ChatApiAction.FetchSessionList] as const,
+  list: (chatId?: string) => [...ChatSessionKeys.all, chatId] as const,
 };
 
 export const useGetChatSearchParams = () => {
@@ -119,6 +127,7 @@ export const useFetchChatList = () => {
             page_size: pagination.pageSize,
             page: pagination.current,
             owner_ids: filterValue.owner,
+            ...getPermissionListParams(filterValue),
           },
           data: {},
           paramsSerializer: { indexes: null },
@@ -152,6 +161,38 @@ export const useFetchChatList = () => {
   };
 };
 
+export interface ChatFiltersResponse {
+  filter: {
+    owner: Array<{ id: string; label: string; count: number }>;
+    permission?: Array<{ id: string; count: number }>;
+  };
+  total: number;
+}
+
+export const useFetchChatFilters = () => {
+  const {
+    data,
+    isFetching: loading,
+    isError,
+  } = useQuery<ChatFiltersResponse, Error>({
+    queryKey: [ChatApiAction.FetchChatFilter],
+    initialData: { filter: { owner: [], permission: [] }, total: 0 },
+    queryFn: async () => {
+      const { data } = await chatService.listChats(
+        {
+          params: { type: 'filter' },
+          data: {},
+          paramsSerializer: { indexes: null },
+        },
+        true,
+      );
+      return data?.data ?? { filter: { owner: [], permission: [] }, total: 0 };
+    },
+  });
+
+  return { data, loading, isError };
+};
+
 export const useDeleteChat = () => {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
@@ -167,6 +208,9 @@ export const useDeleteChat = () => {
       if (data.code === 0) {
         queryClient.invalidateQueries({
           queryKey: [ChatApiAction.FetchChatList],
+        });
+        queryClient.invalidateQueries({
+          queryKey: [ChatApiAction.FetchChatFilter],
         });
         markListItemsDeleted(ListDeletionKey.ChatList);
         message.success(t('message.deleted'));
@@ -195,9 +239,13 @@ export const useCreateChat = () => {
           exact: false,
           queryKey: [ChatApiAction.FetchChatList],
         });
+        queryClient.invalidateQueries({
+          queryKey: [ChatApiAction.FetchChatFilter],
+        });
         message.success(t('message.created'));
+        return data.data as IDialog;
       }
-      return data?.code;
+      return undefined;
     },
   });
 
@@ -323,34 +371,31 @@ export const useFetchSessionList = () => {
   const { searchString, handleInputChange, setSearchString } =
     useHandleSearchStrChange();
 
-  const {
-    data,
-    isFetching: loading,
-    refetch,
-  } = useQuery<IConversation[]>({
-    queryKey: [ChatApiAction.FetchSessionList, id],
-    initialData: [],
-    gcTime: 0,
-    refetchOnWindowFocus: false,
+  const result = useSessionList<IConversation>({
+    queryKey: ChatSessionKeys.list(id),
     enabled: !!id,
-    select(data) {
-      return searchString
-        ? data.filter((x) => x.name.includes(searchString))
-        : data;
-    },
-    queryFn: async () => {
+    fetchPage: async (params) => {
       const { data } = await chatService.listSessions(
-        { url: api.listSessions(id!) },
+        { chatId: id, params: { ...params, include_history: false } },
         true,
       );
-      return data?.data;
+      return { items: data?.data ?? [], total: data?.total ?? 0 };
     },
   });
 
+  const keyword = searchString.trim();
+  const data = useMemo(
+    () =>
+      keyword
+        ? result.data.filter((session) => session.name?.includes(keyword))
+        : result.data,
+    [result.data, keyword],
+  );
+
   return {
+    ...result,
     data,
-    loading,
-    refetch,
+    total: keyword ? data.length : result.total,
     searchString,
     handleInputChange,
     setSearchString,
@@ -367,7 +412,10 @@ export function useFetchSessionManually() {
     mutationKey: [ChatApiAction.FetchSessionManually],
     mutationFn: async (sessionId) => {
       const { data } = await chatService.getSession(
-        { url: api.getSession(chatId!, sessionId) },
+        {
+          url: api.getSession(chatId!, sessionId),
+          params: { include_reference: true, include_prompt: true },
+        },
         true,
       );
 
@@ -397,7 +445,7 @@ export const useCreateSession = () => {
       );
       if (data.code === 0) {
         queryClient.invalidateQueries({
-          queryKey: [ChatApiAction.FetchSessionList],
+          queryKey: ChatSessionKeys.all,
         });
       }
       return data;
@@ -431,7 +479,7 @@ export const useUpdateSession = () => {
       );
       if (data.code === 0) {
         queryClient.invalidateQueries({
-          queryKey: [ChatApiAction.FetchSessionList],
+          queryKey: ChatSessionKeys.all,
         });
         message.success(t(`message.modified`));
       }
@@ -459,7 +507,7 @@ export const useRemoveSessions = () => {
       );
       if (data.code === 0) {
         queryClient.invalidateQueries({
-          queryKey: [ChatApiAction.FetchSessionList],
+          queryKey: ChatSessionKeys.all,
         });
       }
       return data.code;
@@ -606,7 +654,7 @@ export const useFetchExternalChatInfo = () => {
     queryFn: async () => {
       const { data } = await chatService.fetchExternalChatInfo(id!);
 
-      return data?.data;
+      return data?.data ?? ({} as IExternalChatInfo);
     },
   });
 

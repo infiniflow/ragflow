@@ -9,17 +9,17 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // setupVersionTestDB stands up an in-memory sqlite with the canvas and version
 // tables, swaps it into dao.DB, and returns a teardown func.
 func setupVersionTestDB(t *testing.T) func() {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestLoadDSLFromCanvas_PinnedMissingVersionFails(t *testing.T) {
 			if !errors.Is(err, ErrPipelineVersionMissing) {
 				t.Fatalf("err = %v, want ErrPipelineVersionMissing", err)
 			}
-			if !strings.Contains(err.Error(), "pipeline 版本不存在，请重新选择版本") {
+			if !strings.Contains(err.Error(), "pipeline version does not exist. Please select a version again") {
 				t.Fatalf("err message missing user hint: %v", err)
 			}
 		})

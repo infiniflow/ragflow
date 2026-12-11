@@ -22,9 +22,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
+
+	"ragflow/internal/utility"
 )
 
 // ReasoningSimple represents simple reasoning capability
@@ -237,10 +241,21 @@ func decodeProviderConfig(data []byte) (Provider, error) {
 	return provider, nil
 }
 
-var providerManager *ProviderManager
+// providerManager holds the published catalog. The catalog is immutable once
+// built, so publishing it through an atomic pointer gives every reader a fully
+// initialized snapshot without a lock.
+var providerManager atomic.Pointer[ProviderManager]
 
+// GetProviderManager returns the published provider catalog, or nil when no
+// catalog has been published yet.
 func GetProviderManager() *ProviderManager {
-	return providerManager
+	return providerManager.Load()
+}
+
+// setProviderManager publishes a catalog built by InitProviderManager. Tests
+// use it to install and restore fixture catalogs.
+func setProviderManager(pm *ProviderManager) {
+	providerManager.Store(pm)
 }
 
 // InitProviderManager creates a new ProviderManager by reading all JSON files from a directory
@@ -295,6 +310,7 @@ func InitProviderManager(dirPath string) error {
 				model.Class = &provider.Name
 			}
 
+			model.ModelTypes = canonicalModelTypeNames(model.ModelTypes)
 			model.ModelTypeMap = make(map[string]bool)
 			for _, modelType := range model.ModelTypes {
 				model.ModelTypeMap[modelType] = true
@@ -314,10 +330,11 @@ func InitProviderManager(dirPath string) error {
 		return fmt.Errorf("no JSON files found in directory %s", dirPath)
 	}
 
-	// Read the file.  Use a repo-root-relative path so that go test
-	// (which sets CWD to the package directory) can still find it.
+	// Read the file through ConfDir, which resolves the bundle's copy, an
+	// install beside the binary, or the source tree — never the working
+	// directory alone, which a Finder-launched app does not have.
 	var data []byte
-	data, err = os.ReadFile(filepath.Join(findRepoRoot(), "conf", "all_models.json"))
+	data, err = os.ReadFile(filepath.Join(utility.ConfDir(), "all_models.json"))
 	if err != nil {
 		return fmt.Errorf("error reading file 'conf/all_models.json': %w", err)
 	}
@@ -329,6 +346,10 @@ func InitProviderManager(dirPath string) error {
 	var allModels AllModels
 	if err = json.Unmarshal(data, &allModels); err != nil {
 		return fmt.Errorf("error parsing JSON from file 'conf/all_models.json': %w", err)
+	}
+
+	for idx := range allModels.Models {
+		allModels.Models[idx].ModelTypes = canonicalModelTypeNames(allModels.Models[idx].ModelTypes)
 	}
 
 	alias2ModelIndex := make(map[string]int)
@@ -355,11 +376,11 @@ func InitProviderManager(dirPath string) error {
 		}
 	}
 
-	providerManager = &ProviderManager{
+	setProviderManager(&ProviderManager{
 		Providers:        providers,
 		AllModels:        allModels.Models,
 		Alias2ModelIndex: alias2ModelIndex,
-	}
+	})
 	return nil
 }
 
@@ -571,17 +592,16 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 	var modelList []map[string]interface{}
 	for _, model := range provider.Models {
 		// Field name "model_type" (singular) matches the IInstanceModel
-		// contract in web/src/interfaces/database/llm.ts:75 and Python's
-		// LLM.to_dict() (api/db/db_models.py). The Go port previously
-		// emitted the plural "model_types", which broke used-model.tsx
-		// — the view rendered empty because the "model_type" key was
-		// undefined. IAvailableProvider.model_types (plural) is the
-		// other interface used by un-add-model.tsx and continues to
-		// receive the plural form from the dedicated /api/v1/providers/
-		// handler.
+		// contract in web/src/interfaces/database/llm.ts:75 and the
+		// LLM.to_dict() shape. The Go port previously emitted the plural
+		// "model_types", which broke used-model.tsx — the view rendered
+		// empty because the "model_type" key was undefined.
+		// IAvailableProvider.model_types (plural) is the other interface
+		// used by un-add-model.tsx and continues to receive the plural form
+		// from the dedicated /api/v1/providers/ handler.
 		//
 		// `max_dimension` and `dimensions` are always emitted (nil → null,
-		// empty slice → null in JSON) to match Python's LLM.to_dict() and
+		// empty slice → null in JSON) to match the LLM.to_dict() shape and
 		// keep the response shape stable for clients that destructure
 		// the object.
 		modelData := map[string]interface{}{
@@ -700,7 +720,7 @@ func (pm *ProviderManager) SearchModelInfo(providerName, modelName string, filte
 			}
 		case "type":
 			if typeVal, ok := filterValue.(string); ok {
-				if !containsModelType(model.ModelTypes, typeVal) {
+				if !slices.ContainsFunc(model.ModelTypes, func(t string) bool { return strings.EqualFold(t, typeVal) }) {
 					matchFilter = false
 					resp.Code = 400
 					resp.Message = fmt.Sprintf("Model does not meet filter criteria: type '%s' not found", typeVal)
@@ -738,21 +758,6 @@ func (pm *ProviderManager) SearchByFeature(featureType string) ModelResponse {
 		Message: "success",
 	}
 
-	//for _, provider := range pm.Providers {
-	//	for _, model := range provider.Models {
-	//		if modelHasFeature(model.Features, featureType) {
-	//			modelData := map[string]interface{}{
-	//				"provider":    provider.Name,
-	//				"name":        model.Name,
-	//				"max_tokens":  model.MaxTokens,
-	//				"model_types": model.ModelTypes,
-	//				"features":    getFeaturesMap(model.Features),
-	//			}
-	//			resp.Data = append(resp.Data, modelData)
-	//		}
-	//	}
-	//}
-
 	if len(resp.Data) == 0 {
 		resp.Code = 404
 		resp.Message = fmt.Sprintf("No models found with feature '%s'", featureType)
@@ -770,7 +775,7 @@ func (pm *ProviderManager) SearchByType(modelType string) ModelResponse {
 
 	for _, provider := range pm.Providers {
 		for _, model := range provider.Models {
-			if containsModelType(model.ModelTypes, modelType) {
+			if slices.ContainsFunc(model.ModelTypes, func(t string) bool { return strings.EqualFold(t, modelType) }) {
 				modelData := map[string]interface{}{
 					"provider":       provider.Name,
 					"name":           model.Name,
@@ -858,23 +863,6 @@ func getFeaturesMap(features Features) map[string]interface{} {
 	return featuresMap
 }
 
-// findRepoRoot walks up from CWD until it finds the repo root (marked by
-// conf/all_models.json).  This makes tests work regardless of the Go test
-// binary's CWD (which is set to the package directory by go test).
-func findRepoRoot() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		return "."
-	}
-	for dir != "/" && dir != "" {
-		if _, err := os.Stat(filepath.Join(dir, "conf", "all_models.json")); err == nil {
-			return dir
-		}
-		dir = filepath.Dir(dir)
-	}
-	return "."
-}
-
 // storedCatalogProviders maps provider names found in
 // tenant_model_provider.provider_name and in model references onto the
 // catalog provider that serves those models. Rows created by Python's
@@ -912,14 +900,4 @@ func (pm *ProviderManager) FindModel(provider *Provider, modelName string) *Mode
 		}
 	}
 	return nil
-}
-
-// Helper: Check if model types contains target
-func containsModelType(types []string, target string) bool {
-	for _, t := range types {
-		if strings.EqualFold(t, target) {
-			return true
-		}
-	}
-	return false
 }

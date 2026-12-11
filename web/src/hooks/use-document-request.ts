@@ -14,8 +14,6 @@
  *  limitations under the License.
  */
 
-import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
-
 import message from '@/components/ui/message';
 import { IngestionTaskStatus } from '@/constants/knowledge';
 import { ResponseType } from '@/interfaces/database/base';
@@ -28,6 +26,7 @@ import {
 import {
   IClaimsResponse,
   IStructureGraphResponse,
+  IStructureGraphTemplate,
 } from '@/interfaces/database/document-structure';
 import { IChangeParserConfigRequestBody } from '@/interfaces/request/document';
 import i18n from '@/locales/config';
@@ -50,6 +49,7 @@ import kbService, {
   documentFilter,
   listDocument,
   renameDocument,
+  stopAllDocuments,
   uploadDocument,
 } from '@/services/knowledge-service';
 import { restAPIv1 } from '@/utils/api';
@@ -57,13 +57,14 @@ import { buildChunkHighlights } from '@/utils/document-util';
 import {
   keepPreviousData,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import dayjs from 'dayjs';
 import { get } from 'lodash';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IHighlight } from 'react-pdf-highlighter';
 import { useParams } from 'react-router';
 import {
@@ -86,6 +87,7 @@ import {
 } from './route-hook';
 import { KnowledgeApiAction } from './use-knowledge-request';
 import { DocumentApiAction, DocumentKeys } from './document-query-keys';
+import { useDocumentListState } from './use-document-list-state';
 
 export { DocumentApiAction, DocumentKeys } from './document-query-keys';
 
@@ -95,6 +97,8 @@ export const enum DocumentStructureApiAction {
 }
 
 export const DocumentStructureKeys = {
+  // all pins every structure-graph query, whatever keyword scoping it used.
+  all: () => [DocumentStructureApiAction.FetchDocumentStructureGraph] as const,
   graph: (datasetId: string, documentId: string) =>
     [
       DocumentStructureApiAction.FetchDocumentStructureGraph,
@@ -187,15 +191,31 @@ export const useUploadDocument = () => {
   return { uploadDocument: upload, loading, data };
 };
 
+/** Use restored preferences for the first query; debounce edits within a dataset visit. */
 export const useFetchDocumentList = (loop = true) => {
   const { knowledgeId } = useGetKnowledgeSearchParams();
-  const { searchString, handleInputChange } = useHandleSearchChange();
   const { pagination, setPagination } = useGetPaginationWithRouter();
   const { id } = useParams();
+  const datasetId = knowledgeId || id || '';
+  const {
+    searchString,
+    initialSearch,
+    handleInputChange,
+    filterValue,
+    handleFilterSubmit,
+    checkValue,
+  } = useDocumentListState(datasetId);
   const queryClient = useQueryClient();
-  const debouncedSearchString = useDebounce(searchString, { wait: 500 });
-  const { filterValue, handleFilterSubmit, checkValue } =
-    useHandleFilterSubmit();
+  const search = useMemo(
+    () => ({ initialSearch, value: searchString }),
+    [initialSearch, searchString],
+  );
+  const debouncedSearch = useDebounce(search, { wait: 500 });
+  // A rapid return must not reuse the previous visit's debounced search.
+  const debouncedSearchString =
+    debouncedSearch.initialSearch === initialSearch
+      ? debouncedSearch.value
+      : initialSearch.value;
 
   const {
     data,
@@ -206,7 +226,12 @@ export const useFetchDocumentList = (loop = true) => {
     total: number;
     has_active_tasks?: boolean;
   }>({
-    queryKey: DocumentKeys.list(debouncedSearchString, pagination, filterValue),
+    queryKey: DocumentKeys.list(
+      datasetId,
+      debouncedSearchString,
+      pagination,
+      filterValue,
+    ),
     initialData: { docs: [], total: 0, has_active_tasks: false },
     refetchInterval: (query) => {
       if (!loop) return false;
@@ -268,14 +293,6 @@ export const useFetchDocumentList = (loop = true) => {
       };
     },
   });
-  const onInputChange: React.ChangeEventHandler<HTMLInputElement> = useCallback(
-    (e) => {
-      setPagination({ page: 1 });
-      handleInputChange(e);
-    },
-    [handleInputChange, setPagination],
-  );
-
   useEffect(() => {
     queryClient.invalidateQueries({
       queryKey: [KnowledgeApiAction.FetchKnowledgeDetail],
@@ -316,7 +333,7 @@ export const useFetchDocumentList = (loop = true) => {
     searchString,
     documents: data.docs,
     pagination: { ...pagination, total: data?.total },
-    handleInputChange: onInputChange,
+    handleInputChange,
     setPagination,
     filterValue,
     handleFilterSubmit,
@@ -367,9 +384,13 @@ export const useFetchDocumentsByIds = (
   return { documents: data.docs, loading };
 };
 
-// get document filter
+/** Distinguish loading/errors from successful empty catalogs before pruning saved filters. */
 export const useGetDocumentFilter = (): {
   filter: IDocumentInfoFilter;
+  filterLoaded: boolean;
+  statusCounts: Record<string, number>;
+  parsingCount: number;
+  pendingCount: number;
   onOpenChange: (open: boolean) => void;
 } => {
   const { knowledgeId } = useGetKnowledgeSearchParams();
@@ -378,8 +399,8 @@ export const useGetDocumentFilter = (): {
   const debouncedSearchString = useDebounce(searchString, { wait: 500 });
   const [open, setOpen] = useState<number>(0);
   const datasetId = knowledgeId || id;
-  const { data } = useQuery({
-    queryKey: DocumentKeys.filter(debouncedSearchString, knowledgeId),
+  const { data, isSuccess } = useQuery({
+    queryKey: DocumentKeys.filter(debouncedSearchString, datasetId),
     queryFn: async () => {
       if (!datasetId) {
         return;
@@ -396,7 +417,9 @@ export const useGetDocumentFilter = (): {
       setOpen(currentOpen);
     }
   };
+  const statusCounts = data?.filter?.ingestion_status ?? {};
   return {
+    filterLoaded: isSuccess && Boolean(data?.filter),
     filter: data?.filter
       ? adaptDocumentFilter(data.filter)
       : {
@@ -404,6 +427,11 @@ export const useGetDocumentFilter = (): {
           suffix: {},
           metadata: {},
         },
+    // Per-status exact counts (UNSTART/CREATED/SCHEDULED/RUNNING/...) before
+    // the display-bucket adaptation, for callers that act on a single status.
+    statusCounts,
+    parsingCount: statusCounts[IngestionTaskStatus.RUNNING] ?? 0,
+    pendingCount: statusCounts[IngestionTaskStatus.SCHEDULED] ?? 0,
     onOpenChange: handleOpenChange,
   };
 };
@@ -549,6 +577,12 @@ export const useRunDocument = () => {
             queryKey: DocumentKeys.all(),
           });
         }
+        // The status facet is independent of the list's optimistic state.
+        // Refresh it as soon as the start succeeds so the dataset-wide cancel
+        // control appears without waiting for the next list poll.
+        queryClient.invalidateQueries({
+          queryKey: DocumentKeys.allFilters(),
+        });
         message.success(i18n.t('message.operated'));
       } else {
         queryClient.invalidateQueries({
@@ -577,6 +611,48 @@ export const useRunDocument = () => {
   return { runDocumentByIds, loading, data };
 };
 
+// Cancel every parsing task whose status is in runStatuses (dataset-wide,
+// server-side document resolution). Mirrors the per-document cancel flow of
+// useRunDocument: drop in-flight list refetches first so a pre-cancel
+// response cannot land after the mutation, then invalidate the list and the
+// status facet counts so both refresh immediately.
+export const useStopAllDocuments = () => {
+  const queryClient = useQueryClient();
+
+  const {
+    data,
+    isPending: loading,
+    mutateAsync,
+  } = useMutation({
+    mutationKey: [DocumentApiAction.StopAllDocuments],
+    mutationFn: async ({
+      datasetId,
+      runStatuses,
+    }: {
+      datasetId: string;
+      runStatuses: string[];
+    }) => {
+      await queryClient.cancelQueries({ queryKey: DocumentKeys.all() });
+      const { data } = await stopAllDocuments(datasetId, runStatuses);
+      if (data.code === 0) {
+        message.success(
+          i18n.t('knowledgeDetails.cancelTasksSuccess', {
+            count: data.data?.success_count ?? 0,
+          }),
+        );
+      }
+      queryClient.invalidateQueries({ queryKey: DocumentKeys.all() });
+      queryClient.invalidateQueries({ queryKey: DocumentKeys.allFilters() });
+      return data;
+    },
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: DocumentKeys.all() });
+    },
+  });
+
+  return { stopAllDocuments: mutateAsync, loading, data };
+};
+
 export const useRemoveDocument = () => {
   const queryClient = useQueryClient();
   const { id: datasetId } = useParams();
@@ -590,10 +666,15 @@ export const useRemoveDocument = () => {
       const ids = Array.isArray(documentIds) ? documentIds : [documentIds];
       const { data } = await deleteDocument(datasetId!, ids);
       if (data.code === 0) {
-        message.success(i18n.t('message.deleted'));
         queryClient.invalidateQueries({
           queryKey: DocumentKeys.all(),
         });
+        // The bulk count confirms completed cleanup, but cannot identify failed IDs.
+        if (Array.isArray(documentIds) && data.data?.deleted !== ids.length) {
+          message.warning(i18n.t('message.deleteIncomplete'));
+          return;
+        }
+        message.success(i18n.t('message.deleted'));
       }
       return data.code;
     },
@@ -657,6 +738,7 @@ export const useSetDocumentPipelineParser = () => {
       documentId,
       datasetId,
       parserConfig,
+      parserConfigDefaults,
       pipelineVersionId,
     }: {
       parserId: string;
@@ -665,6 +747,7 @@ export const useSetDocumentPipelineParser = () => {
       documentId: string;
       datasetId: string;
       parserConfig?: IChangeParserConfigRequestBody;
+      parserConfigDefaults?: IChangeParserConfigRequestBody;
       pipelineVersionId?: string;
     }) => {
       const updateData: Record<string, unknown> = {
@@ -689,6 +772,16 @@ export const useSetDocumentPipelineParser = () => {
         updateData.parser_config = isPipelineParserConfig(parserConfig)
           ? parserConfig
           : normalizeParserConfig(parserConfig);
+      }
+
+      // The same shaping as parser_config: the server matches the two by path
+      // while it computes the state's diff.
+      if (parserConfigDefaults) {
+        updateData.parser_config_defaults = isPipelineParserConfig(
+          parserConfigDefaults,
+        )
+          ? parserConfigDefaults
+          : normalizeParserConfig(parserConfigDefaults);
       }
 
       const { data } = await changeDocumentParser(
@@ -829,6 +922,63 @@ export function useFetchDocumentStructureGraphById(
   });
 
   return { data, loading, isPlaceholderData };
+}
+
+// useFetchDocumentStructuresByIds preloads several documents' structure graphs at
+// once: the nav tree's search mode mounts a hit's chapter tree together with the
+// results instead of waiting for an expand. The queries share the singular hook's
+// keys, so opening a preloaded document reuses the response.
+export function useFetchDocumentStructuresByIds(
+  datasetId: string,
+  documentIds: string[],
+) {
+  // combine runs on every render, so the map it builds needs a stable reference:
+  // the caller memoises the tree on it, and a fresh object would re-render every
+  // row each time. Cached against the inputs it reads.
+  const combined = useRef<{
+    ids: string[];
+    data: unknown[];
+    structures: Record<string, IStructureGraphTemplate[]>;
+  } | null>(null);
+
+  return useQueries({
+    queries: documentIds.map((documentId) => ({
+      queryKey: DocumentStructureKeys.graph(datasetId, documentId),
+      enabled: !!datasetId && !!documentId,
+      gcTime: 0,
+      queryFn: async (): Promise<IStructureGraphResponse | null> => {
+        const { data } =
+          await documentStructureService.getDocumentStructureGraph(
+            datasetId,
+            documentId,
+          );
+        return data?.data ?? null;
+      },
+    })),
+    // One map keyed by document id, mirroring the accumulated map the singular
+    // hook feeds: the tree reads a document's templates by its id either way.
+    combine: (results) => {
+      const data = results.map((result) => result.data);
+      const cached = combined.current;
+      if (
+        cached &&
+        cached.ids === documentIds &&
+        cached.data.length === data.length &&
+        cached.data.every((value, index) => value === data[index])
+      ) {
+        return cached.structures;
+      }
+      const structures: Record<string, IStructureGraphTemplate[]> = {};
+      results.forEach((result, index) => {
+        const documentId = documentIds[index];
+        if (documentId && result.data?.templates) {
+          structures[documentId] = result.data.templates;
+        }
+      });
+      combined.current = { ids: documentIds, data, structures };
+      return structures;
+    },
+  });
 }
 
 export function useFetchDocumentStructureGraph(keywords?: string) {

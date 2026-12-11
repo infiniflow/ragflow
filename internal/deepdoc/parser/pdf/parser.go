@@ -616,7 +616,7 @@ func (p *Parser) buildLayout(ctx context.Context,
 	}
 
 	if len(result.Tables) > 0 {
-		result.Tables = tbl.MergeTablesAcrossPages(result.Tables, medianHeights, result.PageHeight)
+		result.Tables = tbl.MergeTablesAcrossPages(result.Tables, medianHeights, result.PageHeight, boxes)
 	}
 
 	boxes = tbl.ExtractTableAndReplace(boxes, result.Tables)
@@ -627,6 +627,7 @@ func (p *Parser) buildLayout(ctx context.Context,
 	result.Sections = lyt.BoxesToSections(boxes, result.PageHeight)
 	result.Metrics.BoxesFinal = len(result.Sections)
 	result.Sections = tbl.MergeCaptions(result.Sections)
+	result.Sections = lyt.JoinPageContinuations(result.Sections)
 	return nil
 }
 
