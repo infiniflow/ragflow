@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/png"
@@ -17,6 +18,8 @@ import (
 
 	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
+	"ragflow/internal/entity"
+	"ragflow/internal/parser/tableutil"
 )
 
 func createTestExcelBytes(t *testing.T) []byte {
@@ -331,5 +334,138 @@ func TestXLSXParser_CapsEmbeddedImageCount(t *testing.T) {
 	}
 	if warnings := strings.Join(result.Warnings, "\n"); !strings.Contains(warnings, "stopped extracting embedded images after the 256-item run limit") {
 		t.Fatalf("warnings = %q, want image-count limit warning", warnings)
+	}
+}
+
+func biff8TestRecord(typ uint16, payload []byte) []byte {
+	return append(binary.LittleEndian.AppendUint16(binary.LittleEndian.AppendUint16(nil, typ), uint16(len(payload))), payload...)
+}
+
+func biff8TestLabel(row, col uint16, text string) []byte {
+	payload := make([]byte, 0, 9+len(text))
+	payload = binary.LittleEndian.AppendUint16(payload, row)
+	payload = binary.LittleEndian.AppendUint16(payload, col)
+	payload = binary.LittleEndian.AppendUint16(payload, 0) // xf
+	payload = binary.LittleEndian.AppendUint16(payload, uint16(len(text)))
+	payload = append(payload, 0) // compressed 8-bit string
+	payload = append(payload, text...)
+	return biff8TestRecord(0x0204, payload)
+}
+
+func biff8TestMergedCells(merges ...biff8MergeRange) []byte {
+	payload := make([]byte, 0, 2+len(merges)*8)
+	payload = binary.LittleEndian.AppendUint16(payload, uint16(len(merges)))
+	for _, m := range merges {
+		payload = binary.LittleEndian.AppendUint16(payload, uint16(m.Row1))
+		payload = binary.LittleEndian.AppendUint16(payload, uint16(m.Row2))
+		payload = binary.LittleEndian.AppendUint16(payload, uint16(m.Col1))
+		payload = binary.LittleEndian.AppendUint16(payload, uint16(m.Col2))
+	}
+	return biff8TestRecord(0x00e5, payload)
+}
+
+func buildTestBIFF8Workbook(t *testing.T, sheets []struct {
+	name    string
+	records []byte
+}) []byte {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString(genuineBIFF8FixtureBase64)
+	if err != nil {
+		t.Fatalf("decode BIFF8 container: %v", err)
+	}
+	workbook := data[512 : 512+4096]
+	clear(workbook)
+
+	globalBOF := biff8TestRecord(0x0809, []byte{0, 6, 5, 0})
+	sheetBOF := biff8TestRecord(0x0809, []byte{0, 6, 0x10, 0})
+	eof := biff8TestRecord(0x000a, nil)
+
+	stream := append([]byte{}, globalBOF...)
+	boundOffsets := make([]int, len(sheets))
+	for i, sh := range sheets {
+		boundOffsets[i] = len(stream) + 4
+		entry := append([]byte{0, 0, 0, 0, 0, 0, byte(len(sh.name)), 0}, []byte(sh.name)...)
+		stream = append(stream, biff8TestRecord(0x0085, entry)...)
+	}
+	stream = append(stream, eof...)
+
+	for i, sh := range sheets {
+		binary.LittleEndian.PutUint32(stream[boundOffsets[i]:], uint32(len(stream)))
+		stream = append(stream, sheetBOF...)
+		stream = append(stream, sh.records...)
+		stream = append(stream, eof...)
+	}
+	if len(stream) > len(workbook) {
+		t.Fatalf("BIFF8 test stream (%d bytes) exceeds container (%d bytes)", len(stream), len(workbook))
+	}
+	copy(workbook, stream)
+	return data
+}
+
+func TestXLSParser_PreservesBIFF8MergedCellsAcrossSpacerRows(t *testing.T) {
+	sheet1 := append([]byte{}, biff8TestLabel(0, 0, "Phase")...)
+	sheet1 = append(sheet1, biff8TestLabel(0, 1, "Task")...)
+	sheet1 = append(sheet1, biff8TestLabel(0, 2, "Doc")...)
+	sheet1 = append(sheet1, biff8TestLabel(1, 0, "Design")...)
+	sheet1 = append(sheet1, biff8TestLabel(1, 1, "Review")...)
+	sheet1 = append(sheet1, biff8TestLabel(1, 2, "Spec")...)
+	// Row 2 (1-based row 3) is intentionally omitted (blank spacer row inside merges).
+	sheet1 = append(sheet1, biff8TestLabel(3, 2, "Report")...)
+	sheet1 = append(sheet1, biff8TestMergedCells(
+		biff8MergeRange{Row1: 1, Row2: 3, Col1: 0, Col2: 0},
+		biff8MergeRange{Row1: 1, Row2: 3, Col1: 1, Col2: 1},
+	)...)
+
+	sheet2 := append([]byte{}, biff8TestLabel(0, 0, "Banner")...)
+	sheet2 = append(sheet2, biff8TestLabel(1, 0, "K")...)
+	sheet2 = append(sheet2, biff8TestLabel(1, 1, "V")...)
+	sheet2 = append(sheet2, biff8TestMergedCells(
+		biff8MergeRange{Row1: 0, Row2: 0, Col1: 0, Col2: 1},
+	)...)
+
+	data := buildTestBIFF8Workbook(t, []struct {
+		name    string
+		records []byte
+	}{
+		{name: "Plan", records: sheet1},
+		{name: "Summary", records: sheet2},
+	})
+
+	p, err := NewXLSParser("excelize")
+	if err != nil {
+		t.Fatalf("NewXLSParser: %v", err)
+	}
+	res := p.ParseWithResult(t.Context(), "merged.xls", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	if len(res.JSON) != 2 {
+		t.Fatalf("res.JSON len = %d, want 2", len(res.JSON))
+	}
+
+	td1, ok := res.JSON[0].ToMap()["table"].(*entity.TableData)
+	if !ok || td1 == nil {
+		t.Fatalf("sheet 1 missing TableData: %#v", res.JSON[0].ToMap())
+	}
+	if len(td1.Grid) != 4 {
+		t.Fatalf("sheet 1 grid rows = %d, want 4 (header + 3 rows across vertical merge)", len(td1.Grid))
+	}
+	if td1.Grid[1][0].RowSpan != 3 || td1.Grid[1][1].RowSpan != 3 {
+		t.Fatalf("sheet 1 row 1 spans = (%d, %d), want (3, 3)", td1.Grid[1][0].RowSpan, td1.Grid[1][1].RowSpan)
+	}
+	if !td1.Grid[3][0].Covered || !td1.Grid[3][1].Covered {
+		t.Fatalf("sheet 1 row 3 covered = (%v, %v), want (true, true)", td1.Grid[3][0].Covered, td1.Grid[3][1].Covered)
+	}
+	resolved := tableutil.ResolveRows(td1, tableutil.RowsTable)
+	if want := []string{"Design", "Review", "Report"}; !slices.Equal(resolved[3], want) {
+		t.Fatalf("resolved row 3 = %v, want %v", resolved[3], want)
+	}
+
+	td2, ok := res.JSON[1].ToMap()["table"].(*entity.TableData)
+	if !ok || td2 == nil {
+		t.Fatalf("sheet 2 missing TableData: %#v", res.JSON[1].ToMap())
+	}
+	if td2.Grid[0][0].ColSpan != 2 || !td2.Grid[0][1].Covered {
+		t.Fatalf("sheet 2 header merge = %+v, want ColSpan=2 + Covered", td2.Grid[0])
 	}
 }

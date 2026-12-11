@@ -383,7 +383,7 @@ func TestNavigateStructureQueryOnlyAppliesBoundDocumentScope(t *testing.T) {
 	installFakeStructureReader(t, fakeStructureReader{byDoc: map[string][]structureRow{"d1": {graphRow()}}})
 
 	tool := NewNavigateStructureTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(context.Background(), []string{"d1"})
+	ctx := WithDocumentScope(context.Background(), []string{"d1"})
 	if _, err := tool.InvokableRun(ctx, `{"query":"q"}`); err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
@@ -400,7 +400,7 @@ func TestNavigateStructureQueryOnlyWithEmptyDocumentScopeSkipsTheRoute(t *testin
 	installFakeStructureReader(t, fakeStructureReader{byDoc: map[string][]structureRow{"d1": {graphRow()}}})
 
 	tool := NewNavigateStructureTool("tenant-1", []string{"kb1"})
-	ctx := WithConversationKey(withDocumentScope(context.Background(), []string{}), "test-nav-structure-empty-doc-scope")
+	ctx := WithConversationKey(WithDocumentScope(context.Background(), []string{}), "test-nav-structure-empty-doc-scope")
 	out, err := tool.InvokableRun(ctx, `{"query":"q"}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
@@ -572,7 +572,7 @@ func TestNavigateStructureToolRejectsDocumentOutsideBoundScope(t *testing.T) {
 	}})
 
 	tool := NewNavigateStructureTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(context.Background(), []string{"d1"})
+	ctx := WithDocumentScope(context.Background(), []string{"d1"})
 	out, err := tool.InvokableRun(ctx, `{"query":"q","doc_ids":["d2"]}`)
 	if err != nil {
 		t.Fatalf("out-of-scope document must not abort the loop: %v", err)
@@ -591,7 +591,7 @@ func TestNavigateStructureToolReadsOnlyTheBoundDocument(t *testing.T) {
 	}})
 
 	tool := NewNavigateStructureTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(context.Background(), []string{"d1"})
+	ctx := WithDocumentScope(context.Background(), []string{"d1"})
 	out, err := tool.InvokableRun(ctx, `{"query":"q","doc_ids":["d1"]}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)

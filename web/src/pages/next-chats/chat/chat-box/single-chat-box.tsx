@@ -3,6 +3,7 @@ import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access'
 import MessageItem from '@/components/message-item';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
+import { SettingsFormContainer } from '@/components/settings-form-container';
 import { VirtualMessageList } from '@/components/virtual-message-list';
 import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
@@ -53,7 +54,8 @@ export function SingleChatBox({ conversation }: IProps) {
     useCreateConversationBeforeUploadDocument();
   const disabled = useGetSendButtonDisabled();
   const sendDisabled = useSendButtonDisabled(value);
-  const isChannelConversation =
+  const isReadOnlyConversation =
+    conversation.source === ChatSessionSource.EmbedWeb ||
     conversation.source === ChatSessionSource.ChatChannel;
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
     useClickDrawer();
@@ -86,7 +88,7 @@ export function SingleChatBox({ conversation }: IProps) {
   ]);
 
   return (
-    <section className="flex flex-col h-full gap-4">
+    <SettingsFormContainer className="flex h-full flex-col gap-4">
       <div
         ref={messageContainerRef}
         className="p-5 flex-1 overflow-auto min-h-0 scrollbar-auto"
@@ -111,14 +113,16 @@ export function SingleChatBox({ conversation }: IProps) {
               index={i}
               isLast={(messages?.length ?? 0) - 1 === i}
               removeMessageById={
-                isChannelConversation || !sessionAccess.canDeleteMessages
+                isReadOnlyConversation || !sessionAccess.canDeleteMessages
                   ? undefined
                   : removeMessageById
               }
-              showLikeButton={sessionAccess.canFeedback}
+              showLikeButton={
+                !isReadOnlyConversation && sessionAccess.canFeedback
+              }
               deleteDisabled={message.awaitingServerId}
               regenerateMessage={
-                isChannelConversation || !sessionAccess.canSend
+                isReadOnlyConversation || !sessionAccess.canSend
                   ? undefined
                   : regenerateMessage
               }
@@ -130,9 +134,11 @@ export function SingleChatBox({ conversation }: IProps) {
 
       <div className="p-5 pt-0">
         <NextMessageInput
-          disabled={disabled || isChannelConversation || !sessionAccess.canSend}
+          disabled={
+            disabled || isReadOnlyConversation || !sessionAccess.canSend
+          }
           sendDisabled={
-            sendDisabled || isChannelConversation || !sessionAccess.canSend
+            sendDisabled || isReadOnlyConversation || !sessionAccess.canSend
           }
           sendLoading={sendLoading}
           value={value}
@@ -159,6 +165,6 @@ export function SingleChatBox({ conversation }: IProps) {
           ></PdfSheet>
         )}
       </div>
-    </section>
+    </SettingsFormContainer>
   );
 }

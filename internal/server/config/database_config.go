@@ -48,9 +48,12 @@ type MySQLConfig struct {
 	MaxAllowedPacket int    `mapstructure:"max_allowed_packet"`
 	Charset          string `mapstructure:"charset"`
 	// TLS mode for the metadata connection, passed to go-sql-driver/mysql as
-	// the `tls` DSN parameter: "", "true", "skip-verify" or "preferred".
-	// Empty keeps the driver default (no TLS).
+	// the `tls` DSN parameter: "", "true", "skip-verify", "preferred" or
+	// "custom". Empty keeps the driver default (no TLS). "custom" verifies
+	// against the CA bundle in TLSCAFile in addition to the system roots.
 	TLS string `mapstructure:"tls"`
+	// TLSCAFile is the PEM CA bundle used when TLS is "custom".
+	TLSCAFile string `mapstructure:"tls_ca_file"`
 }
 
 // VastbaseMetaConfig is the Vastbase G100 metadata database configuration. It
@@ -68,11 +71,10 @@ type VastbaseMetaConfig struct {
 	StaleTimeout   int    `mapstructure:"stale_timeout"`
 	SSLMode        string `mapstructure:"ssl_mode"`
 	// DisableReturning suppresses the INSERT/UPDATE/DELETE RETURNING clause
-	// the postgres dialect adds, mirroring peewee's returning_clause=False on
-	// the Python side. Vastbase B mode rejects RETURNING combined with
-	// ON CONFLICT; the default keeps plain RETURNING (needed to read back
-	// auto-increment ids) and only flips this when a deployment finds its
-	// Vastbase build rejects plain RETURNING too.
+	// the postgres dialect adds. Vastbase B mode rejects RETURNING combined
+	// with ON CONFLICT; the default keeps plain RETURNING (needed to read
+	// back auto-increment ids) and only flips this when a deployment finds
+	// its Vastbase build rejects plain RETURNING too.
 	DisableReturning bool `mapstructure:"disable_returning"`
 }
 
@@ -265,6 +267,10 @@ func (c *Config) parseMySQLConfig(v *viper.Viper) {
 	if sub.IsSet("tls") {
 		c.database.MySQL.TLS = sub.GetString("tls")
 	}
+
+	if sub.IsSet("tls_ca_file") {
+		c.database.MySQL.TLSCAFile = sub.GetString("tls_ca_file")
+	}
 }
 
 func (c *Config) GetMySQLConfig() MySQLConfig {
@@ -302,5 +308,6 @@ func (m *MySQLConfig) ExportConfigs() map[string]interface{} {
 	mysqlConfigs["stale_timeout"] = m.StaleTimeout
 	mysqlConfigs["max_allowed_packet"] = m.MaxAllowedPacket
 	mysqlConfigs["tls"] = m.TLS
+	mysqlConfigs["tls_ca_file"] = m.TLSCAFile
 	return mysqlConfigs
 }

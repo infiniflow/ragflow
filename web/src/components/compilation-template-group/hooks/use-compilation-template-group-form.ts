@@ -19,32 +19,44 @@ import { useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
-import { ICompilationTemplateGroup } from '@/interfaces/database/compilation-template';
+import {
+  ICompilationTemplateBuiltin,
+  ICompilationTemplateGroup,
+} from '@/interfaces/database/compilation-template';
 
 import { buildFormSchema, FormSchemaType } from '../schema';
 import { DefaultValues } from '../constant';
-import { transformGroupDetailToForm } from '../utils';
+import {
+  buildFormFromLockedTemplate,
+  transformGroupDetailToForm,
+} from '../utils';
 
 type UseCompilationTemplateGroupFormOptions = {
   detail?: ICompilationTemplateGroup;
+  lockedTemplate?: ICompilationTemplateBuiltin;
 };
 
 export const useCompilationTemplateGroupForm = ({
   detail,
+  lockedTemplate,
 }: UseCompilationTemplateGroupFormOptions) => {
   const { t } = useTranslation();
 
   const form = useForm<FormSchemaType>({
     resolver: zodResolver(buildFormSchema(t)),
-    defaultValues: DefaultValues,
+    defaultValues: lockedTemplate
+      ? buildFormFromLockedTemplate(lockedTemplate)
+      : DefaultValues,
     mode: 'onChange',
   });
 
   useEffect(() => {
     if (detail) {
       form.reset(transformGroupDetailToForm(detail));
+    } else if (lockedTemplate) {
+      form.reset(buildFormFromLockedTemplate(lockedTemplate));
     }
-  }, [detail, form]);
+  }, [detail, form, lockedTemplate]);
 
   return { form };
 };

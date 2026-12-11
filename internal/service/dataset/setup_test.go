@@ -9,6 +9,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -18,6 +19,7 @@ import (
 func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -49,6 +51,9 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 		&entity.TenantModelInstance{},
 		&entity.TenantModel{},
 		&entity.UserCanvas{},
+		// A dataset delete drops its recorded metadata field types in the same
+		// transaction, so the table has to exist here.
+		&entity.DatasetMetadataField{},
 	}
 	models = append(models, datasetTestExtraModels()...)
 	if err = db.AutoMigrate(models...); err != nil {

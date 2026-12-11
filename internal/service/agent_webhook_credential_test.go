@@ -10,10 +10,11 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 )
 
 func TestAgentWebhookCredentialUsesBoundPrincipalAndCanBeRotated(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -105,6 +106,9 @@ func TestAgentWebhookCredentialUsesBoundPrincipalAndCanBeRotated(t *testing.T) {
 	}
 	if err := svc.Revoke(permission.WithIdentity(t.Context(), "", ""), canvas.ID); !errors.Is(err, permission.ErrUnauthenticated) {
 		t.Fatalf("revoke without authenticated user error = %v, want unauthenticated", err)
+	}
+	if err := db.Model(&entity.UserTenant{}).Where("user_id = ? AND tenant_id = ?", "caller-1", tenantID).Update("status", joined).Error; err != nil {
+		t.Fatalf("restore caller membership for credential revocation: %v", err)
 	}
 	if err := svc.Revoke(ctx, canvas.ID); err != nil {
 		t.Fatalf("revoke credential: %v", err)

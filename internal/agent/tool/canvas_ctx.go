@@ -18,7 +18,6 @@ package tool
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -62,7 +61,6 @@ func CheckCanvasDependencies(ctx context.Context, db *gorm.DB, kind permission.R
 	entry := permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}
 	seen := make(map[string]struct{}, len(ids))
 	dependencies := make([]permission.ResourceRef, 0, len(ids))
-	orderedIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -72,34 +70,20 @@ func CheckCanvasDependencies(ctx context.Context, db *gorm.DB, kind permission.R
 			continue
 		}
 		seen[id] = struct{}{}
-		orderedIDs = append(orderedIDs, id)
 		dependencies = append(dependencies, permission.ResourceRef{Kind: kind, ID: id})
 	}
-	if batchErr := checker.CheckDependencies(ctx, entry, dependencies, permission.OperationRun, permission.OperationUse); batchErr != nil {
-		// Preserve the original first-failure message, which names the denied
-		// dependency. Re-check in order only on this rare error path.
-		for i, dependency := range dependencies {
-			if err := checker.CheckDependency(ctx, entry, dependency, permission.OperationRun, permission.OperationUse); err != nil {
-				return fmt.Errorf("%s %q: %w", kind, orderedIDs[i], err)
-			}
-		}
-		return batchErr
-	}
-	return nil
+	return checker.CheckDependencies(ctx, entry, dependencies, permission.OperationRun, permission.OperationUse)
 }
 
-// canvasTenantID derives the tenant id from canvas state, falling back to
-// user_id. Shared by agentic search and dataset-navigation tools.
+// canvasTenantID prefers the canvas tenant and falls back to the tenant in the
+// permission context.
 func canvasTenantID(ctx context.Context) string {
-	state, err := runtime.GetStateFromContext(ctx)
-	if err != nil || state == nil {
-		return ""
+	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
+		if tenantID, _ := state.GetSysString("tenant_id"); tenantID != "" {
+			return tenantID
+		}
 	}
-	if tenantID, _ := state.GetSysString("tenant_id"); tenantID != "" {
-		return tenantID
-	}
-	userID, _ := state.GetSysString("user_id")
-	return userID
+	return permission.TenantIDFromContext(ctx)
 }
 
 // canvasDatasetIDs returns the explicit dataset ids (all of them, preserving

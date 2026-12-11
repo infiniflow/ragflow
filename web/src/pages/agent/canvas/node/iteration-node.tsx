@@ -26,7 +26,7 @@ export function InnerIterationNode({
     <ToolBar selected={selected} id={id} label={data.label} showRun={false}>
       <section
         className={cn(
-          'h-full bg-transparent rounded-b-md group border border-border-button border-t-0',
+          'h-full bg-transparent rounded-b-4xl group border border-border-button border-t-0',
           {
             ['border-x border-accent-primary']: selected,
           },
@@ -55,7 +55,7 @@ export function InnerIterationNode({
           name={data.name}
           label={data.label}
           wrapperClassName={cn(
-            'pointer-events-auto bg-background-header-bar p-2 rounded-t-[10px] absolute w-full top-[-38px] left-[-0.3px] border-x border-t border-border-button',
+            'pointer-events-auto bg-background-header-bar p-2 rounded-t-4xl absolute w-full top-[-38px] left-[-0.3px] border-x border-t border-border-button',
             {
               ['border-x border-t border-accent-primary']: selected,
             },

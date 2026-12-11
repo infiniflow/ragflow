@@ -94,6 +94,9 @@ func structureBatchCap() int {
 func Run(ctx context.Context, deps common.Deps, param common.Param, inputs common.Inputs) (common.Outputs, error) {
 	parserConfig, _ := inputs.VariantSpecific["parser_config"].(map[string]any)
 	compileType := InferType(parserConfig)
+	if err := common.RequireCompilationFeature(string(compileType)); err != nil {
+		return common.Outputs{}, err
+	}
 	switch compileType {
 	case TypeList, TypeSet, TypeHypergraph:
 	default:

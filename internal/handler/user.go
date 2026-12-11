@@ -104,6 +104,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 		return
 	}
 	operationLog.UserID = user.ID
+	operationLog.Resources = map[string]any{"user_name": user.Email}
 
 	secretKey, err := server.GetSecretKey(ctx, kvrocks.Get())
 	if err != nil {

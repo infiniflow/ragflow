@@ -107,6 +107,9 @@ export const initialParserValues = {
     {
       fileFormat: FileType.Image,
       ocr_enabled: true,
+      parse_method: 'deepdoc',
+      layout_recognizer: '',
+      image_vision_model_id: '',
     },
     {
       fileFormat: FileType.Email,
@@ -186,6 +189,14 @@ export const initialGeneralChunkerValues = {
   image_context_size: 0,
   enable_children: false,
   children_delimiters: [],
+};
+
+export const initialTableChunkerValues = {
+  outputs: {
+    chunks: { type: 'Array<Object>', value: [] },
+  },
+  rows_per_chunk: 1,
+  include_header: true,
 };
 
 export enum Hierarchy {

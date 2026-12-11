@@ -33,8 +33,7 @@ import (
 type DocAnalyzerInfo struct {
 	// ID is the parse_method the engine maps to (e.g. "deepdoc").
 	ID string `json:"id"`
-	// Kind is "builtin" for the in-process (Go) DeepDoc backend; additional
-	// backends may be contributed by a provider hook.
+	// Kind is "builtin" for the in-process (Go) DeepDoc backend.
 	Kind string `json:"kind"`
 	// Available reports whether the backend can currently serve: the
 	// builtin entry checks local model weights.
@@ -43,17 +42,13 @@ type DocAnalyzerInfo struct {
 	Label string `json:"label,omitempty"`
 }
 
-// docAnalyzers returns the merged, availability-probed list of doc
-// analyzers. The in-process DeepDoc backend is always present (builtin);
-// optional HTTP backends are contributed by a provider hook. The probe runs
-// on every call: this is a low-frequency health check and the cost (a
-// filesystem stat) does not warrant memoization, so there is no
-// package-global cache to go stale.
-func docAnalyzers(ctx context.Context) []DocAnalyzerInfo {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	list := []DocAnalyzerInfo{
+// docAnalyzers returns the availability-probed list of doc analyzers. The
+// in-process DeepDoc backend is the only engine advertised here; additional
+// inference backends are selected through model providers. The probe runs on
+// every call: this is a low-frequency health check and the cost (a filesystem
+// stat) does not warrant memoization, so there is no package-global cache.
+func docAnalyzers(_ context.Context) []DocAnalyzerInfo {
+	return []DocAnalyzerInfo{
 		{
 			ID:        "deepdoc",
 			Kind:      "builtin",
@@ -61,13 +56,11 @@ func docAnalyzers(ctx context.Context) []DocAnalyzerInfo {
 			Label:     "DeepDoc (in-process)",
 		},
 	}
-	list = append(list, eeDocAnalyzers(ctx)...)
-	return list
 }
 
 // DocAnalyzers handles GET /api/v1/system/doc-analyzers, returning the
-// merged availability-probed list of doc analyzers so the front end can
-// offer only engines this deployment can actually run.
+// availability-probed list of doc analyzers so the front end can offer only
+// engines this deployment can actually run.
 func (h *SystemHandler) DocAnalyzers(c *gin.Context) {
 	common.RespondSuccess(c, docAnalyzers(c.Request.Context()), "success")
 }

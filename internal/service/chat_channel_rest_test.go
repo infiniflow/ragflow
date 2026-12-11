@@ -131,8 +131,8 @@ func TestChatChannelRESTRejectsMissingKeyAndStopsDisabledChannel(t *testing.T) {
 	defer api.Close()
 	client := NewChatChannelRESTClient(api.URL)
 	msg := ChatChannelIncomingMessage{AccountID: "no-key", ChatID: "external", Text: "hello"}
-	if _, err := client.HandleIncomingMessage(t.Context(), msg, nil); err == nil || !strings.Contains(err.Error(), "Please create API Key first") {
-		t.Fatalf("missing key error=%v", err)
+	if answer, err := client.HandleIncomingMessage(t.Context(), msg, nil); err != nil || answer != "This channel cannot respond because no RAGFlow API key is configured. Ask your workspace administrator to create one." {
+		t.Fatalf("missing key answer=%q error=%v", answer, err)
 	}
 	if err := db.Model(&entity.ChatChannel{}).Where("id = ?", "no-key").Update("status", 0).Error; err != nil {
 		t.Fatal(err)

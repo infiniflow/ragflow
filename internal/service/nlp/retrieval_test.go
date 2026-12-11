@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -492,6 +495,7 @@ func TestRetrievalFirstPageWithRerankModelCallsReranker(t *testing.T) {
 	}
 }
 
+// TestRetrievalPreservesCompilationKindWhenPresent verifies that compile_kwd and source_doc_ids are preserved in compiled chunks.
 func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	newRetrievalTestDB(t, "doc-1")
 	oldQueryBuilder := globalQueryBuilder
@@ -499,7 +503,7 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	defer func() { globalQueryBuilder = oldQueryBuilder }()
 
 	docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
-		{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "_score": 0.9},
+		{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "source_doc_ids": []string{"doc-1", "doc-2"}, "_score": 0.9},
 		{"id": "ordinary", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "_score": 0.8},
 	}}
 	service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
@@ -522,6 +526,9 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 		if !slices.Contains(fields, "compile_kwd") {
 			t.Fatalf("search fields = %v, want compile_kwd", fields)
 		}
+		if !slices.Contains(fields, "source_doc_ids") {
+			t.Fatalf("search fields = %v, want source_doc_ids", fields)
+		}
 	}
 	if len(result.Chunks) != 2 {
 		t.Fatalf("chunks = %#v, want compiled and ordinary chunks", result.Chunks)
@@ -529,8 +536,68 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	if got := result.Chunks[0]["compile_kwd"]; got != "page_index" {
 		t.Fatalf("compiled chunk compile_kwd = %v, want page_index", got)
 	}
+	if got, ok := result.Chunks[0]["source_doc_ids"].([]string); !ok || !reflect.DeepEqual(got, []string{"doc-1", "doc-2"}) {
+		t.Fatalf("compiled chunk source_doc_ids = %v, want [doc-1 doc-2]", result.Chunks[0]["source_doc_ids"])
+	}
 	if _, ok := result.Chunks[1]["compile_kwd"]; ok {
 		t.Fatalf("ordinary chunk unexpectedly has compile_kwd: %#v", result.Chunks[1])
+	}
+	if _, ok := result.Chunks[1]["source_doc_ids"]; ok {
+		t.Fatalf("ordinary chunk unexpectedly has source_doc_ids: %#v", result.Chunks[1])
+	}
+}
+
+// TestRetrievalPreservesSourceDocIDsShapes tests that source_doc_ids is correctly normalized across different raw input shapes.
+func TestRetrievalPreservesSourceDocIDsShapes(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	shapes := []struct {
+		name string
+		raw  interface{}
+		want []string
+	}{
+		{name: "string slice", raw: []string{"doc-1", "doc-2"}, want: []string{"doc-1", "doc-2"}},
+		{name: "any slice", raw: []interface{}{"doc-1", "doc-2"}, want: []string{"doc-1", "doc-2"}},
+		{name: "csv string", raw: "doc-1, doc-2", want: []string{"doc-1", "doc-2"}},
+		{name: "json array string", raw: `["doc-1", "doc-2"]`, want: []string{"doc-1", "doc-2"}},
+		{name: "single string", raw: "doc-1", want: []string{"doc-1"}},
+	}
+
+	for _, tt := range shapes {
+		t.Run(tt.name, func(t *testing.T) {
+			docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
+				{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "source_doc_ids": tt.raw, "_score": 0.9},
+			}}
+			service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
+			threshold := 0.0
+			vectorWeight := 1.0
+			aggs := false
+			result, err := service.Retrieval(t.Context(), &RetrievalRequest{
+				Question:               "alpha",
+				TenantIDs:              []string{"tenant-1"},
+				Page:                   1,
+				PageSize:               1,
+				SimilarityThreshold:    &threshold,
+				VectorSimilarityWeight: &vectorWeight,
+				Aggs:                   &aggs,
+			})
+			if err != nil {
+				t.Fatalf("Retrieval failed: %v", err)
+			}
+			if len(result.Chunks) != 1 {
+				t.Fatalf("chunks count = %d, want 1", len(result.Chunks))
+			}
+			got, ok := result.Chunks[0]["source_doc_ids"].([]string)
+			if !ok {
+				t.Fatalf("source_doc_ids type = %T, want []string", result.Chunks[0]["source_doc_ids"])
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("source_doc_ids = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -741,7 +808,7 @@ func TestRetrievalReturnsRegexHighlightWithoutFallbackOrCleanup(t *testing.T) {
 }
 
 func TestRetrievalPreservesDatasetCompilationChunks(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -969,15 +1036,20 @@ func (e *retrievalCountEngine) FilterDocIdsByMetaPushdown(context.Context, *gorm
 
 type parentChunkMissingEngine struct{ engine.DocEngine }
 
+func (parentChunkMissingEngine) GetType() string { return string(engine.EngineElasticsearch) }
+
 func (parentChunkMissingEngine) Search(context.Context, *types.SearchRequest) (*types.SearchResult, error) {
 	return nil, errors.New("parent chunk missing")
 }
 
 type parentChunkScopeEngine struct {
 	engine.DocEngine
+	engineType   engine.EngineType
 	parentSearch *types.SearchRequest
 	parentChunk  map[string]interface{}
 }
+
+func (e *parentChunkScopeEngine) GetType() string { return string(e.engineType) }
 
 func (e *parentChunkScopeEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.parentSearch = req
@@ -988,7 +1060,7 @@ func (e *parentChunkScopeEngine) Search(_ context.Context, req *types.SearchRequ
 }
 
 func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
-	engine := &parentChunkScopeEngine{}
+	docEngine := &parentChunkScopeEngine{engineType: engine.EngineElasticsearch}
 	child := map[string]interface{}{
 		"chunk_id":            "child-a",
 		"mom_id":              "legacy-shared-parent-id",
@@ -996,40 +1068,67 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 		"kb_id":               "kb-1",
 		"content_with_weight": "matching child text",
 		"similarity":          0.8,
+		"term_similarity":     0.6,
+		"vector_similarity":   0.9,
 	}
 
-	got := RetrievalByChildren([]map[string]interface{}{child}, []string{"tenant-1", "tenant-2"}, engine, t.Context())
+	got := RetrievalByChildren([]map[string]interface{}{child}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
 
 	if len(got) != 1 || got[0]["chunk_id"] != "child-a" {
 		t.Fatalf("retrieval result = %#v, want fallback child", got)
 	}
-	if engine.parentSearch == nil {
+	if docEngine.parentSearch == nil {
 		t.Fatal("parent lookup did not use a document-scoped search")
 	}
-	if engine.parentSearch.Filter["doc_id"] != "doc-a" {
-		t.Fatalf("parent lookup filter = %#v, want doc_id doc-a", engine.parentSearch.Filter)
+	if docEngine.parentSearch.Filter["doc_id"] != "doc-a" {
+		t.Fatalf("parent lookup filter = %#v, want doc_id doc-a", docEngine.parentSearch.Filter)
 	}
-	if !slices.Equal(engine.parentSearch.IndexNames, buildIndexNames([]string{"tenant-1", "tenant-2"})) {
-		t.Fatalf("parent lookup indices = %v, want both tenant indices", engine.parentSearch.IndexNames)
+	if !slices.Equal(docEngine.parentSearch.IndexNames, buildIndexNames([]string{"tenant-1", "tenant-2"})) {
+		t.Fatalf("parent lookup indices = %v, want both tenant indices", docEngine.parentSearch.IndexNames)
 	}
-	if !slices.Equal(engine.parentSearch.KbIDs, []string{"kb-1"}) {
-		t.Fatalf("parent lookup KBs = %v, want the child's dataset", engine.parentSearch.KbIDs)
+	if !slices.Equal(docEngine.parentSearch.KbIDs, []string{"kb-1"}) {
+		t.Fatalf("parent lookup KBs = %v, want the child's dataset", docEngine.parentSearch.KbIDs)
 	}
-	if !engine.parentSearch.IncludeUnavailable {
+	if !docEngine.parentSearch.IncludeUnavailable {
 		t.Fatal("parent lookup must include hidden parent chunks")
 	}
-	engine.parentChunk = map[string]interface{}{
+	docEngine.parentChunk = map[string]interface{}{
 		"id": "legacy-shared-parent-id", "doc_id": "doc-a", "kb_id": "kb-1",
 		"available_int": 0, "content_with_weight": "parent text",
 	}
-	got = RetrievalByChildren([]map[string]interface{}{child}, []string{"tenant-1", "tenant-2"}, engine, t.Context())
-	if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
-		t.Fatalf("retrieval result = %#v, want aggregated parent", got)
+	sibling := map[string]interface{}{
+		"chunk_id":          "child-b",
+		"mom_id":            "legacy-shared-parent-id",
+		"doc_id":            "doc-a",
+		"kb_id":             "kb-1",
+		"similarity":        0.6,
+		"term_similarity":   0.2,
+		"vector_similarity": 0.7,
 	}
-	if _, ok := got[0]["available_int"]; ok {
-		t.Fatal("available_int should not be returned in aggregated retrieval results")
+	for _, tc := range []struct {
+		engineType engine.EngineType
+		wantTerm   float64
+		wantVector float64
+	}{
+		{engineType: engine.EngineElasticsearch, wantTerm: 0.4, wantVector: 0.8},
+		{engineType: engine.EngineInfinity, wantTerm: 0.7, wantVector: 0.7},
+		{engineType: engine.EngineOpenSearch, wantTerm: 0.7, wantVector: 0.7},
+	} {
+		docEngine.engineType = tc.engineType
+		got = RetrievalByChildren([]map[string]interface{}{child, sibling}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
+		if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
+			t.Fatalf("%s retrieval result = %#v, want aggregated parent", tc.engineType, got)
+		}
+		for field, want := range map[string]float64{"similarity": 0.7, "term_similarity": tc.wantTerm, "vector_similarity": tc.wantVector} {
+			if score, ok := got[0][field].(float64); !ok || math.Abs(score-want) > 1e-9 {
+				t.Errorf("%s parent %s = %v, want %v", tc.engineType, field, got[0][field], want)
+			}
+		}
+		if _, ok := got[0]["available_int"]; ok {
+			t.Fatalf("%s returned available_int in aggregated retrieval results", tc.engineType)
+		}
 	}
-	if engine.parentChunk["available_int"] != 0 {
+	if docEngine.parentChunk["available_int"] != 0 {
 		t.Fatal("stored parent availability should remain unchanged")
 	}
 }
@@ -1564,7 +1663,7 @@ func TestSearchDefaultsDenseFallbackOn(t *testing.T) {
 // rebuilds the result. PruneDeletedChunks returns the caller's struct untouched
 // when there is nothing to prune, so only the rebuild branch can drop a field.
 func TestPruneDeletedChunksPreservesIndexNames(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1607,7 +1706,7 @@ func TestPruneDeletedChunksPreservesIndexNames(t *testing.T) {
 // replaces the filter-only fallback: chunks that exist but are not relevant
 // yield nothing, rather than a whole document of 0.0 rows (infinity#3523).
 func TestRetrievalReturnsNothingWhenDocumentScopeHasNoRelevantContent(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,6 +21,13 @@ type pdfPostProcessOptions struct {
 	// be resolved per request (in-process vs a registered external backend).
 	// Empty means the historical in-process default.
 	parseMethod string
+	// deepDocInstanceID carries the parser_config instance reference so the
+	// DeepDoc analyzer can be selected per request. Empty
+	// means the deployment default resolved by method.
+	deepDocInstanceID string
+	// instanceResolver is the tenant-scoped resolver set by the ingestion
+	// component. Takes priority over the package-level resolver hook.
+	instanceResolver func(string) (deepdoctype.DocAnalyzer, error)
 }
 
 func applyPDFPostProcess(result *deepdoctype.ParseResult, opts pdfPostProcessOptions) {

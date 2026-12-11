@@ -22,6 +22,7 @@ export default {
       next: 'Weiter',
       create: 'Erstellen',
       edit: 'Bearbeiten',
+      configuration: 'Konfiguration',
       upload: 'Hochladen',
       english: 'Englisch',
       portugueseBr: 'Portugiesisch (Brasilien)',
@@ -179,7 +180,6 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       },
       sideBar: {
         messages: 'Nachrichten',
-        configuration: 'Konfiguration',
       },
     },
     knowledgeList: {
@@ -297,7 +297,6 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
       dataset: 'Datensatz',
       testing: 'Abruf',
       files: 'Dateien',
-      configuration: 'Konfiguration',
       knowledgeGraph: 'Wissensgraph',
       name: 'Name',
       namePlaceholder: 'Bitte Namen eingeben!',
@@ -2196,7 +2195,6 @@ Dieser Prozess aggregiert Variablen aus mehreren Zweigen in eine einzelne Variab
       parserDescription:
         'Extrahiert Rohtext und Struktur aus Dateien für die nachgelagerte Verarbeitung.',
       tokenizer: 'Indexer',
-      tokenizerRequired: 'Bitte fügen Sie zuerst den Indexer-Knoten hinzu',
       tokenizerDescription:
         'Transformiert Text in die erforderliche Datenstruktur (z.B. Vektoreinbettungen für die Embedding-Suche) abhängig von der gewählten Suchmethode.',
       tokenChunkerDescription:
@@ -2234,8 +2232,6 @@ Der Indexer speichert den Inhalt in den entsprechenden Datenstrukturen für die 
       markdownImageResponseType: 'Markdown-Bildantworttyp',
       systemPromptPlaceholder:
         'System-Prompt für Bildanalyse eingeben, wenn leer, wird der Systemstandardwert verwendet',
-      exportJson: 'JSON exportieren',
-      viewResult: 'Ergebnis anzeigen',
       running: 'Läuft',
       summary: 'Zusammenfassung',
       keywords: 'Schlüsselwörter',

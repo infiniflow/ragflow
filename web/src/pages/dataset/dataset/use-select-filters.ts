@@ -4,14 +4,16 @@ import {
 } from '@/components/list-filter-bar/interface';
 import { useTranslate } from '@/hooks/common-hooks';
 import { useGetDocumentFilter } from '@/hooks/use-document-request';
+import { formatDate } from '@/utils/date';
 import { RunningStatus } from '@/constants/knowledge';
 import { useMemo } from 'react';
 
 export const EMPTY_METADATA_FIELD = 'empty_metadata';
 
+/** Expose catalog readiness alongside options so empty results remain distinguishable from loading. */
 export function useSelectDatasetFilters() {
   const { t } = useTranslate('knowledgeDetails');
-  const { filter, onOpenChange } = useGetDocumentFilter();
+  const { filter, filterLoaded, onOpenChange } = useGetDocumentFilter();
 
   const fileTypes = useMemo(() => {
     if (filter.suffix) {
@@ -59,7 +61,9 @@ export function useSelectDatasetFilters() {
             list: Object.keys(filter.metadata[x]).map((y) => ({
               id: y.toString(),
               field: y.toString(),
-              label: y.toString(),
+              label: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(y)
+                ? formatDate(y)
+                : y.toString(),
               value: [y],
               count: filter.metadata[x][y],
             })),
@@ -90,5 +94,11 @@ export function useSelectDatasetFilters() {
     [t('systemAttribute')]: ['type', 'run'],
     // [t('metadataField')]: ['metadata'],
   };
-  return { filters, onOpenChange, filterGroup };
+  return { filters, filterLoaded, onOpenChange, filterGroup };
 }
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Format ISO metadata datetime labels for display in this dataset-only hook;
+ *   the shared filter component has no enterprise overlay for value formatting.
+ */

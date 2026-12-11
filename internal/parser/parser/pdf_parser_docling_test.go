@@ -363,13 +363,25 @@ func TestDoclingPageCountMaxAcrossDuplicateDocuments(t *testing.T) {
 }
 
 func TestDoclingSourcePageCount(t *testing.T) {
-	if got := doclingSourcePageCount(buildDoclingPDFWithCount(t, 50)); got != 50 {
+	if got := doclingSourcePageCount(t.Context(), buildDoclingPDFWithCount(t, 50)); got != 50 {
 		t.Fatalf("source page count = %d, want 50", got)
 	}
-	if got := doclingSourcePageCount([]byte("%PDF-1.4\nmock")); got != 0 {
+	if got := doclingSourcePageCount(t.Context(), []byte("%PDF-1.4\nmock")); got != 0 {
 		t.Fatalf("unopenable PDF must yield 0, got %d", got)
 	}
-	if got := doclingSourcePageCount(buildDoclingPDFWithCount(t, 1<<30)); got != 0 {
+	if got := doclingSourcePageCount(t.Context(), nil); got != 0 {
+		t.Fatalf("empty input must yield 0, got %d", got)
+	}
+}
+
+func TestDoclingReaderPageCount(t *testing.T) {
+	if got := doclingReaderPageCount(buildDoclingPDFWithCount(t, 50)); got != 50 {
+		t.Fatalf("source page count = %d, want 50", got)
+	}
+	if got := doclingReaderPageCount([]byte("%PDF-1.4\nmock")); got != 0 {
+		t.Fatalf("unopenable PDF must yield 0, got %d", got)
+	}
+	if got := doclingReaderPageCount(buildDoclingPDFWithCount(t, 1<<30)); got != 0 {
 		t.Fatalf("implausible /Count must be ignored, got %d", got)
 	}
 }

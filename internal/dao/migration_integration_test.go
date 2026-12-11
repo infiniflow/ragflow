@@ -29,6 +29,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	"gorm.io/gorm"
 )
@@ -83,7 +84,7 @@ func TestModifyColumnTypesHealsLegacyTenantModelIDColumns_Integration(t *testing
 		t.Skip("RAGFLOW_TEST_MYSQL_DSN unset: this test needs a throwaway MySQL database")
 	}
 
-	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to connect: %v", err)
 	}
@@ -188,7 +189,7 @@ func TestRunMigrationsKeepsModelReferencesWhenWidening_Integration(t *testing.T)
 		t.Skip("RAGFLOW_TEST_MYSQL_DSN unset: this test needs a throwaway MySQL database")
 	}
 
-	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to connect: %v", err)
 	}
@@ -275,7 +276,7 @@ func TestMigrateKnowledgeCompileQueues_Integration(t *testing.T) {
 		t.Skip("RAGFLOW_TEST_MYSQL_DSN unset: this test needs a throwaway MySQL database")
 	}
 
-	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to connect: %v", err)
 	}
@@ -366,7 +367,7 @@ func openIngestionTaskMigrationDB(t *testing.T) (*gorm.DB, context.Context) {
 		t.Skip("RAGFLOW_TEST_MYSQL_DSN unset: this test needs a throwaway MySQL database")
 	}
 
-	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to connect: %v", err)
 	}
@@ -511,7 +512,7 @@ func TestMigrateColumnWidths_Integration(t *testing.T) {
 		t.Skip("RAGFLOW_TEST_MYSQL_DSN unset: this test needs a throwaway MySQL database")
 	}
 
-	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to connect: %v", err)
 	}

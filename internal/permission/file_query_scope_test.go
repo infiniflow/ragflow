@@ -8,13 +8,14 @@ import (
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
 func TestFileQueryScopeFiltersInSQLAndReturnsBatchAccessMasks(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -98,9 +99,14 @@ func TestFileQueryScopeFiltersInSQLAndReturnsBatchAccessMasks(t *testing.T) {
 		{Kind: ResourceKindFile, ID: "reader-owned"},
 		{Kind: ResourceKindFile, ID: "team-linked"},
 	}
-	accesses, err := checker.FilterAccesses(WithIdentity(ctx, "reader", "file-tenant"), refs, OperationRead)
+	accesses, err := checker.ResolveAccesses(WithIdentity(ctx, "reader", "file-tenant"), refs)
 	if err != nil {
 		t.Fatalf("resolve page access masks: %v", err)
+	}
+	for _, ref := range refs {
+		if !accesses[ref].Allows(OperationRead) {
+			t.Errorf("file %q is visible in the query scope but cannot be read", ref.ID)
+		}
 	}
 	if accesses[refs[0]].PermissionMask != ResourcePermissionOwner {
 		t.Errorf("owner access mask = %d, want %d", accesses[refs[0]].PermissionMask, ResourcePermissionOwner)
@@ -122,7 +128,7 @@ func TestFileQueryScopeFiltersInSQLAndReturnsBatchAccessMasks(t *testing.T) {
 }
 
 func TestFileQueryScopeUsesLinkedDatasetOwner(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
