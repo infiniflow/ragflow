@@ -353,8 +353,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		// fall back to the persisted (locked) binding rather than resetting to
 		// latest/nil. This is what makes the sticky snapshot (B4), the pinned-DSL
 		// parser_config rebuild (B1), and single-field PATCH (B2) correct.
+		// The destination binding, not the stored one: a request that switches to a
+		// built-in parser is leaving the canvas, so it must not keep reading
+		// defaults from the canvas it is leaving.
 		canvasCtx := pipelineID
-		if canvasCtx == nil {
+		if canvasCtx == nil && !parserIDProvided {
 			canvasCtx = lockedKB.PipelineID
 		}
 		pipelineChanged := pipelineID != nil && (lockedKB.PipelineID == nil || *pipelineID != *lockedKB.PipelineID)
@@ -394,7 +397,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		}
 		isPipeline, effParserID, effPipelineID := eff.Effective()
 		parserIDChanged := parserIDProvided && !sameBuiltinParserID(parserID, lockedKB.ParserID)
-		modeChanged := isPipeline != (current.Mode == service.ParseModeBuiltIn)
+		// Both sides of this comparison must be the same question: whether the
+		// effective selection is a pipeline. Comparing the requested pipeline flag
+		// with the stored built-in flag made every built-in update look like a
+		// mode change.
+		modeChanged := isPipeline != (current.Mode == service.ParseModePipeline)
 		selectionChanged := parserIDChanged || pipelineChanged || versionChanged || modeChanged
 		selectionUnchanged := !selectionChanged
 		parserConfigSubmitted := req.ParserConfig != nil && len(req.ParserConfig) > 0 &&

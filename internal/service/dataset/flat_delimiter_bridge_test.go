@@ -537,3 +537,40 @@ func TestUpdateDataset_ParserSwitchBranchResetsDefaults(t *testing.T) {
 		}
 	}
 }
+
+// TestUpdateDataset_DescriptionOnlyUpdateKeepsParserConfig pins the guard that
+// no parsing change means no parser_config write: a rename must not reach any
+// of the branches that reset the config.
+func TestUpdateDataset_DescriptionOnlyUpdateKeepsParserConfig(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "general"
+	parseType := 1
+	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-description-only",
+		ParserID:  &chunkMethod,
+		ParseType: &parseType,
+		ParserConfig: map[string]interface{}{
+			service.GeneralChunkerNodeID: map[string]interface{}{"chunk_token_size": 300},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
+	}
+	datasetID, _ := created["id"].(string)
+
+	renamed := "ds-description-only-renamed"
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
+		Name: &renamed,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
+	}
+
+	node := chunkerParams(t, loadStoredDataset(t, datasetID).ParserConfig)
+	if got, _ := node["chunk_token_size"].(float64); got != 300 {
+		t.Fatalf("chunk_token_size = %#v, want the saved 300 untouched by a rename", node["chunk_token_size"])
+	}
+}
