@@ -106,8 +106,8 @@ func TestAtlaraListModelsAndCheckConnection(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
+				{"id": "claude-haiku-5.5"},
 				{"id": "DeepSeek-V4.1-Flash"},
-				{"id": "moonshotai/kimi-k3.1-pro"},
 			},
 		})
 	}))
@@ -118,7 +118,7 @@ func TestAtlaraListModelsAndCheckConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	if joinModelNames(list, ",") != "DeepSeek-V4.1-Flash,moonshotai/kimi-k3.1-pro" {
+	if joinModelNames(list, ",") != "claude-haiku-5.5,DeepSeek-V4.1-Flash" {
 		t.Errorf("models=%v", list)
 	}
 	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {

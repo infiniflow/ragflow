@@ -12,21 +12,10 @@
     {
       "name": "DeepSeek-V4.1-Flash",
       "context_length": 1000000,
-      "max_output": 32768,
+      "max_output": 393216,
       "model_types": [
         "chat",
         "vision"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "NVIDIA-Nemotron-3-Ultra-550B-A55B",
-      "context_length": 256000,
-      "max_output": 32768,
-      "model_types": [
-        "chat"
       ],
       "tools": {
         "support": true
@@ -35,7 +24,7 @@
     {
       "name": "GLM-5.3",
       "context_length": 1000000,
-      "max_output": 32768,
+      "max_output": 131072,
       "model_types": [
         "chat"
       ],
@@ -44,20 +33,9 @@
       }
     },
     {
-      "name": "deepseek/deepseek-v4-pro",
-      "context_length": 1048576,
-      "max_output": 32768,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "moonshotai/kimi-k3.1-pro",
-      "context_length": 1048576,
-      "max_output": 32768,
+      "name": "sonnet-5.5",
+      "context_length": 1000000,
+      "max_output": 128000,
       "model_types": [
         "chat",
         "vision"
@@ -67,9 +45,9 @@
       }
     },
     {
-      "name": "qwen3.5:122b",
-      "context_length": 262144,
-      "max_output": 32768,
+      "name": "claude-haiku-5.5",
+      "context_length": 1000000,
+      "max_output": 128000,
       "model_types": [
         "chat",
         "vision"
@@ -79,9 +57,9 @@
       }
     },
     {
-      "name": "gemma4:26b",
-      "context_length": 262144,
-      "max_output": 32768,
+      "name": "Claude-Opus-5.5",
+      "context_length": 1000000,
+      "max_output": 128000,
       "model_types": [
         "chat",
         "vision"
@@ -91,9 +69,21 @@
       }
     },
     {
-      "name": "meta-llama/llama-4-maverick",
-      "context_length": 1048576,
-      "max_output": 32768,
+      "name": "gpt-sol-6.2",
+      "context_length": 1000000,
+      "max_output": 128000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "gpt-6-luna",
+      "context_length": 1000000,
+      "max_output": 128000,
       "model_types": [
         "chat",
         "vision"
