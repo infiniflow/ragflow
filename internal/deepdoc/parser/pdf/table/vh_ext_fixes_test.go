@@ -24,7 +24,7 @@ func TestMergeTablesAcrossPages_NoContinuation_EmptyVHPageSpans(t *testing.T) {
 			Cells:     []pdf.TSRCell{{Text: "page3", X0: 0, Y0: 0, X1: 10, Y1: 10}},
 		},
 	}
-	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 842, 3: 842})
+	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 842, 3: 842}, nil)
 	if len(merged) != 2 {
 		t.Fatalf("expected 2 unmerged tables, got %d", len(merged))
 	}
@@ -56,7 +56,7 @@ func TestMergeTablesAcrossPages_WithContinuation_HasVHPageSpans(t *testing.T) {
 			},
 		},
 	}
-	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 820, 1: 820})
+	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 820, 1: 820}, nil)
 	if len(merged) != 1 {
 		t.Fatalf("expected 1 merged table, got %d", len(merged))
 	}

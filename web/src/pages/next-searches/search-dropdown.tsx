@@ -27,7 +27,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   SearchDropdownGuard,
-  shouldShowSearchDropdown,
+  useCanManageSearch,
 } from '@/ee/pages/next-searches/search-dropdown-guard';
 import { PenLine, Trash2 } from 'lucide-react';
 import { MouseEventHandler, PropsWithChildren, useCallback } from 'react';
@@ -46,6 +46,10 @@ export function SearchDropdown({
 }) {
   const { t } = useTranslation();
   const { deleteSearch } = useDeleteSearch();
+  const canManage = useCanManageSearch(
+    dataset.operator_permission ?? 0,
+    dataset.tenant_id,
+  );
   const handleShowChatRenameModal: MouseEventHandler<HTMLDivElement> =
     useCallback(
       (e) => {
@@ -58,7 +62,7 @@ export function SearchDropdown({
     deleteSearch({ search_id: dataset.id });
   }, [dataset.id, deleteSearch]);
 
-  if (!shouldShowSearchDropdown(dataset)) {
+  if (!canManage) {
     return null;
   }
 
@@ -67,7 +71,7 @@ export function SearchDropdown({
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <SearchDropdownGuard
-          dataset={dataset}
+          canManage={canManage}
           showPrivilegeModal={showPrivilegeModal}
           manageItems={
             <DropdownMenuItem

@@ -30,7 +30,7 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - `internal/`: main Go application code. Important subtrees:
 - `internal/agent/`: Go agent runtime, canvas execution, components, tool bindings, workflow helpers.
 - `internal/admin/`: Go admin routes, handlers, and services.
-- `internal/binding/cpp/`: C++ tokenizer binding built by `build.sh` for the Go server.
+- `internal/binding/`: Go tokenizer binding to the Infinity Rust analyzer. The source under `cpp/` builds the Windows tokenizer DLL.
 - `internal/cli/`: CLI parsing, HTTP transport, command execution, response formatting.
 - `internal/dao/`: Go data-access layer and persistence-facing helpers.
 - `internal/migration/`: explicit metadata migrations and the entry point for the historical baseline. Use `ragflow_server --migrate` for schema changes and upgrade backfills.

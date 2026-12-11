@@ -204,7 +204,10 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 			// Python's construct_table groups boxes by their R/C labels —
 			// rows are produced only for R values that carry boxes. Fall back
 			// to the cross-product grid when no box carries annotations.
-			if rcGrid := tbl.GroupBoxesByRC(boxInCrop); len(rcGrid) > 0 {
+			if bestAngle != 0 {
+				cropped = nil // Rotated text has a different reading direction.
+			}
+			if rcGrid := tbl.GroupCropBoxesByRC(boxInCrop, cropped); len(rcGrid) > 0 {
 				grid = rcGrid
 			} else {
 				grid = annotGrid

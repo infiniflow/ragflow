@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 )
 
 // python027MaximalIngestionConfig carries every Python-era key the migration can
@@ -724,7 +725,7 @@ func effectiveComponentParams(t *testing.T, parserID string, config map[string]a
 
 func openIngestionRuntimeDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -208,6 +208,25 @@ func (h *DatasetArtifactHandler) AnyArtifact(c *gin.Context) {
 	}
 }
 
+// GetCompilationPresence handles GET /compilation/presence — which artifacts
+// views have readable compiled data for this caller.
+func (h *DatasetArtifactHandler) GetCompilationPresence(c *gin.Context) {
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	datasetID := c.Param("dataset_id")
+	presence, err := h.svc.CompilationPresence(c.Request.Context(), tenantID, datasetID,
+		func(groups [][]string) ([]bool, error) {
+			return readableArtifactSources(c, datasetID, groups)
+		})
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, presence, "success")
+}
+
 // ListArtifacts handles GET /artifacts — list wiki pages.
 func (h *DatasetArtifactHandler) ListArtifacts(c *gin.Context) {
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))

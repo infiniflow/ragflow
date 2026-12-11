@@ -9,22 +9,35 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ViewMode, ViewModeLabelKeyMap, VisibleViewModes } from './constants';
+import {
+  ViewMode,
+  ViewModeLabelKeyMap,
+  ViewModePresenceKindMap,
+  VisibleViewModes,
+} from './constants';
 
 type ViewModeNavProps = {
   viewMode: ViewMode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onViewModeChange: (mode: ViewMode) => void;
+  /** Per-kind presence map; a view gets the dot when its kind has data. */
+  presence?: Record<string, boolean>;
 };
 
 type ViewModeItemProps = {
   mode: ViewMode;
   selected: boolean;
+  hasData: boolean;
   onSelect: (mode: ViewMode) => void;
 };
 
-function ViewModeItem({ mode, selected, onSelect }: ViewModeItemProps) {
+function ViewModeItem({
+  mode,
+  selected,
+  hasData,
+  onSelect,
+}: ViewModeItemProps) {
   const { t } = useTranslation();
   const handleClick = useCallback(() => {
     onSelect(mode);
@@ -45,6 +58,13 @@ function ViewModeItem({ mode, selected, onSelect }: ViewModeItemProps) {
         onClick={handleClick}
       >
         <span className="truncate">{t(ViewModeLabelKeyMap[mode])}</span>
+        {hasData && (
+          <span
+            aria-hidden="true"
+            data-testid={`view-mode-presence-${mode}`}
+            className="ml-auto size-1 shrink-0 rounded-full bg-accent-primary"
+          />
+        )}
       </Button>
     </li>
   );
@@ -55,6 +75,7 @@ export function ViewModeNav({
   open,
   onOpenChange,
   onViewModeChange,
+  presence = {},
 }: ViewModeNavProps) {
   const { t } = useTranslation();
 
@@ -83,6 +104,7 @@ export function ViewModeNav({
               key={mode}
               mode={mode}
               selected={viewMode === mode}
+              hasData={Boolean(presence[ViewModePresenceKindMap[mode] ?? ''])}
               onSelect={onViewModeChange}
             />
           ))}

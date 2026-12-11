@@ -22,11 +22,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -38,7 +36,6 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -51,6 +48,7 @@ import (
 	"ragflow/internal/service/file"
 	"ragflow/internal/storage"
 	syncerconnector "ragflow/internal/syncer/connector"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 )
 
@@ -91,9 +89,11 @@ func (r *recordingTaskPublisher) PublishTaskMessage(subject string, msg common.T
 }
 
 type fakeUploadStorage struct {
-	objects  map[string][]byte
-	afterPut func()
-	getCalls int
+	objects     map[string][]byte
+	afterPut    func()
+	removeErr   error
+	getCalls    int
+	removeCalls int
 }
 
 func newFakeUploadStorage() *fakeUploadStorage {
@@ -131,6 +131,10 @@ func (e *imageOwnershipEngine) Search(_ context.Context, req *types.SearchReques
 	return e.result, e.err
 }
 func (f *fakeUploadStorage) Remove(ctx context.Context, bucket, fnm string, tenantID ...string) error {
+	f.removeCalls++
+	if f.removeErr != nil {
+		return f.removeErr
+	}
 	delete(f.objects, f.key(bucket, fnm))
 	return nil
 }
@@ -538,30 +542,12 @@ func setupConcurrentServiceTestDB(t *testing.T) *gorm.DB {
 	return setupServiceTestDBWithDSN(t, dsn)
 }
 
-type testDBLogger struct {
-	logger.Interface
-}
-
-func (l testDBLogger) LogMode(level logger.LogLevel) logger.Interface {
-	return testDBLogger{l.Interface.LogMode(level)}
-}
-
-func (l testDBLogger) Trace(ctx context.Context, _ time.Time, _ func() (string, int64), err error) {
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		l.Error(ctx, "%v", err)
-	}
-}
-
-func newTestDBLogger() logger.Interface {
-	return testDBLogger{logger.New(log.New(os.Stdout, "", log.LstdFlags), logger.Config{LogLevel: logger.Error})}
-}
-
 func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		TranslateError: true,
-		Logger:         newTestDBLogger(),
+		Logger:         testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
@@ -589,6 +575,9 @@ func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 		// service without the table would be reading its own inability to type.
 		&entity.DatasetMetadataField{},
 	}
+	// The write-intent tables (metadata, projection, blob) exist only in an
+	// enterprise build, so only its fixtures migrate them.
+	models = append(models, documentIntentTestModels()...)
 	if err = db.AutoMigrate(models...); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
@@ -961,7 +950,11 @@ func TestDeleteDocumentFullDeletesTaskBeforePurgingState(t *testing.T) {
 	}
 }
 
-func TestDeleteDocumentFullKeepsDocumentWhenChunkDeletionFails(t *testing.T) {
+// TestDeleteDocumentFullRemovesTheRowEvenWhenChunkDeletionFails pins the order the
+// removal commits in: the row goes first, so a refused engine write leaves chunks
+// nothing can reach instead of a document that reports a failed delete while being
+// gone. The error is not reported either - the retry could not act on it.
+func TestDeleteDocumentFullRemovesTheRowEvenWhenChunkDeletionFails(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
@@ -971,11 +964,11 @@ func TestDeleteDocumentFullKeepsDocumentWhenChunkDeletionFails(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = &failingDeleteDocEngine{err: deleteErr}
 
-	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); !errors.Is(err, deleteErr) {
-		t.Fatalf("deleteDocumentFull error = %v, want chunk deletion error", err)
+	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); err != nil {
+		t.Fatalf("deleteDocumentFull error = %v, want the removal reported as done", err)
 	}
-	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil {
-		t.Fatalf("document was deleted after chunk deletion failure: %v", err)
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err == nil {
+		t.Fatal("document row must be gone: the engine cleanup does not decide whether the removal happened")
 	}
 }
 
@@ -1463,7 +1456,7 @@ func TestUploadLocalDocuments_MirrorsPythonCoreFields(t *testing.T) {
 	fh := makeTestFileHeader(t, "file", "deck.pptx", []byte("abc"))
 	got, errs := svc.UploadLocalDocuments(ctx, kb, []*multipart.FileHeader{fh}, "nested/path", map[string]interface{}{
 		"table_column_mode": "assist",
-	})
+	}, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -1494,6 +1487,56 @@ func TestUploadLocalDocuments_MirrorsPythonCoreFields(t *testing.T) {
 	}
 	if string(storedBlob) != "abc" {
 		t.Fatalf("stored blob=%q, want abc", storedBlob)
+	}
+	assertKBDocNum(t, kb.ID, 2)
+}
+
+func TestUploadLocalDocumentsKeepsValidFilesWhenOneIsRejected(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+
+	mockStorage := newFakeUploadStorage()
+	factory := storage.GetStorageFactory()
+	origStorage := factory.GetStorage()
+	factory.SetStorage(mockStorage)
+	t.Cleanup(func() { factory.SetStorage(origStorage) })
+
+	ensureTestTenantOwner(t, "user-1", "tenant-1")
+	valid := string(entity.StatusValid)
+	kb := &entity.Knowledgebase{
+		ID:           "kb-partial",
+		TenantID:     "tenant-1",
+		CreatedBy:    "user-1",
+		Name:         "kb-partial",
+		ParserID:     "naive",
+		ParserConfig: entity.JSONMap{},
+		Status:       &valid,
+	}
+	if err := dao.DB.Create(kb).Error; err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+
+	ctx := permission.WithIdentity(t.Context(), "user-1", "")
+	svc := testDocumentService(t)
+	files := []*multipart.FileHeader{
+		makeTestFileHeader(t, "file", "same.txt", []byte("first content")),
+		makeTestFileHeader(t, "file", "same.txt", []byte("second content is longer")),
+		makeTestFileHeader(t, "file", "bad.exe", []byte("not executable")),
+	}
+	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil, "")
+	if len(got) != 2 {
+		t.Fatalf("accepted=%d want=2 (the rejected file must not drop the batch)", len(got))
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0], "bad.exe") || !strings.Contains(errs[0], "not been supported") {
+		t.Fatalf("errs=%v want one bad.exe rejection", errs)
+	}
+	// Names are handed out against the batch as well as the database: the two
+	// same.txt rows only become visible to NameExistsInKB when the request commits.
+	if got[0]["name"] != "same.txt" || got[1]["name"] != "same(1).txt" {
+		t.Fatalf("names=%v,%v want same.txt,same(1).txt", got[0]["name"], got[1]["name"])
+	}
+	if got[1]["location"] != "same(1).txt" {
+		t.Fatalf("location=%v want same(1).txt", got[1]["location"])
 	}
 	assertKBDocNum(t, kb.ID, 2)
 }
@@ -1529,7 +1572,7 @@ func TestUploadLocalDocumentsKeepsStorageKeyWithinByteLimit(t *testing.T) {
 	svc := testDocumentService(t)
 	filename := strings.Repeat("界", 100) + ".pdf"
 	fh := makeTestFileHeader(t, "file", filename, []byte("%PDF-1.7"))
-	got, errs := svc.UploadLocalDocuments(ctx, kb, []*multipart.FileHeader{fh}, "", nil)
+	got, errs := svc.UploadLocalDocuments(ctx, kb, []*multipart.FileHeader{fh}, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -5939,7 +5982,10 @@ func TestRemoveDocumentKeepFilePreservesFileRecord(t *testing.T) {
 	}
 }
 
-func TestRemoveDocumentKeepFileKeepsRowOnEngineFailure(t *testing.T) {
+// TestRemoveDocumentKeepFileRemovesTheRowEvenWhenTheEngineFails pins the same order
+// on the keep-file path: the row and its counters commit first, the engine retry is
+// behind them, and its refusal does not turn a removal that happened into an error.
+func TestRemoveDocumentKeepFileRemovesTheRowEvenWhenTheEngineFails(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 30, 10)
@@ -5947,25 +5993,28 @@ func TestRemoveDocumentKeepFileKeepsRowOnEngineFailure(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = &keepFileCleanupDocEngine{deleteChunksError: fmt.Errorf("partial delete")}
 	svc.metadataSvc = nil
-	if err := svc.RemoveDocumentKeepFile(t.Context(), "doc-1"); err == nil {
-		t.Fatal("expected engine error")
+	if err := svc.RemoveDocumentKeepFile(t.Context(), "doc-1"); err != nil {
+		t.Fatalf("RemoveDocumentKeepFile error = %v, want the removal reported as done", err)
 	}
-	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err != nil {
-		t.Fatalf("document row must remain: %v", err)
+	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err == nil {
+		t.Fatal("document row must be gone")
 	}
 	kb, err := dao.NewKnowledgebaseDAO().GetByID(t.Context(), db, "kb-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kb.DocNum != 1 {
-		t.Fatalf("doc_num=%d, want 1", kb.DocNum)
+	if kb.DocNum != 0 {
+		t.Fatalf("doc_num=%d, want 0", kb.DocNum)
 	}
 	if got := svc.docEngine.(*keepFileCleanupDocEngine).deleteChunksCalls; got != 2 {
 		t.Fatalf("failed cleanup calls=%d, want bounded retry of 2", got)
 	}
 }
 
-func TestRemoveDocumentKeepFileKeepsRowOnMetadataFailure(t *testing.T) {
+// TestRemoveDocumentKeepFileRemovesTheRowEvenWhenMetadataCleanupFails also pins the
+// metadata cleanup itself: the row is gone by the time it runs, so it has to work
+// from the ids the caller already holds instead of looking the row up again.
+func TestRemoveDocumentKeepFileRemovesTheRowEvenWhenMetadataCleanupFails(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 30, 10)
@@ -5974,22 +6023,22 @@ func TestRemoveDocumentKeepFileKeepsRowOnMetadataFailure(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	if err := svc.RemoveDocumentKeepFile(t.Context(), "doc-1"); err == nil {
-		t.Fatal("expected metadata error")
+	if err := svc.RemoveDocumentKeepFile(t.Context(), "doc-1"); err != nil {
+		t.Fatalf("RemoveDocumentKeepFile error = %v, want the removal reported as done", err)
 	}
-	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err != nil {
-		t.Fatalf("document row must remain: %v", err)
+	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err == nil {
+		t.Fatal("document row must be gone")
 	}
+	// The cleanup still has to reach the engine: a lookup of the row it already
+	// deleted would silently skip the metadata delete.
 	if engine.deleteMetadataCalls != 1 {
-		t.Fatalf("metadata calls=%d", engine.deleteMetadataCalls)
+		t.Fatalf("metadata calls=%d, want 1", engine.deleteMetadataCalls)
 	}
 }
 
-// TestDeleteDocumentFullKeepsDocumentWhenMetadataDeletionFails pins the
-// shared-helper contract on the full path too: a metadata cleanup failure
-// surfaces before the document row is removed, so a retry can complete the
-// delete instead of leaving orphan ragflow_doc_meta_<tenant> records.
-func TestDeleteDocumentFullKeepsDocumentWhenMetadataDeletionFails(t *testing.T) {
+// TestDeleteDocumentFullRemovesTheRowEvenWhenMetadataCleanupFails is the same pin on
+// the full path.
+func TestDeleteDocumentFullRemovesTheRowEvenWhenMetadataCleanupFails(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 30, 10)
@@ -5998,18 +6047,18 @@ func TestDeleteDocumentFullKeepsDocumentWhenMetadataDeletionFails(t *testing.T) 
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); err == nil {
-		t.Fatal("expected metadata error")
+	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); err != nil {
+		t.Fatalf("deleteDocumentFull error = %v, want the removal reported as done", err)
 	}
-	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err != nil {
-		t.Fatalf("document row must remain after metadata failure: %v", err)
+	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err == nil {
+		t.Fatal("document row must be gone")
 	}
 	kb, err := dao.NewKnowledgebaseDAO().GetByID(t.Context(), db, "kb-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kb.DocNum != 1 {
-		t.Fatalf("doc_num=%d, want 1", kb.DocNum)
+	if kb.DocNum != 0 {
+		t.Fatalf("doc_num=%d, want 0", kb.DocNum)
 	}
 	if engine.deleteMetadataCalls != 1 {
 		t.Fatalf("metadata calls=%d, want 1", engine.deleteMetadataCalls)
@@ -6085,7 +6134,9 @@ func TestRenameDocumentChunkStore(t *testing.T) {
 				err      error
 				updates  int
 			}{
-				{name: "unparsed"}, {name: "zero count indexed", exists: true, updates: 1}, {name: "store error", storeErr: errors.New("store unavailable")}, {name: "parsed", chunks: 1, updates: 1}, {name: "engine error", chunks: 1, err: errors.New("unavailable"), updates: 1},
+				// A refused mirror is retried before it is reported, so the engine sees
+				// the whole budget rather than one attempt.
+				{name: "unparsed"}, {name: "zero count indexed", exists: true, updates: 1}, {name: "store error", storeErr: errors.New("store unavailable")}, {name: "parsed", chunks: 1, updates: 1}, {name: "engine error", chunks: 1, err: errors.New("unavailable"), updates: titleMirrorAttempts + 1},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					db := setupServiceTestDB(t)

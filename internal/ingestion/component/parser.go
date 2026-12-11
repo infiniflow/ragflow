@@ -175,6 +175,22 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 	// Canvases saved by the -era frontend nest the per-family setups
 	// under a "setups" key; lift them so every family lands at the top level.
 	params = schema.FlattenLegacyParserSetups(params)
+	// Normalize the image setup BEFORE the default overlay below. The image
+	// default carries ocr_enabled:true (new contract); if a legacy VLM-ref
+	// canvas were merged first, that default switch would flip OCR on and
+	// silently discard the VLM reference. Normalizing here makes the caller's
+	// config authoritative: its ocr_enabled is derived from its own shape.
+	if rawImage, exists := params["image"]; exists {
+		imageSetup, ok := rawImage.(map[string]any)
+		if !ok {
+			return nil, errors.New("parser: image setup must be an object")
+		}
+		normalized, err := common.NormalizeImageSetup(imageSetup)
+		if err != nil {
+			return nil, fmt.Errorf("parser: %w", err)
+		}
+		params["image"] = normalized
+	}
 	var enableVisionEnhancement bool
 	if raw, exists := params["enable_vision_enhancement"]; exists {
 		var ok bool
@@ -305,6 +321,13 @@ func (c *ParserComponent) Check() error {
 				return errors.New("parser: image ocr_model_id must be a string")
 			}
 		}
+		// An explicit paddleocr engine needs a model reference. NewParserComponent
+		// already rejects this via normalization; this guard keeps directly-built
+		// components from silently falling back to an empty model id at run time.
+		if strings.EqualFold(strings.TrimSpace(getStringOr(img, "parse_method", "")), "paddleocr") &&
+			strings.TrimSpace(getStringOr(img, "layout_recognizer", "")) == "" {
+			return errors.New("parser: image paddleocr engine requires layout_recognizer")
+		}
 		// An image needs at least one text source: local OCR or the global
 		// vision enhancement. With neither, the item carries no text and the
 		// Tokenizer drops it, so reject the configuration at build time
@@ -361,13 +384,14 @@ func defaultSetups() map[string]schema.ParserSetup {
 			"parse_method": "deepdoc",
 		},
 		"image": {
-			// Default stays on the legacy parse_method shape. ocr_enabled is
-			// deliberately NOT set here: NewParserComponent overlays params on
-			// top of these defaults, so the mere presence of ocr_enabled in the
-			// merged setup proves the caller chose the switch shape. A default
-			// value would leak the flag onto legacy (parse_method-only) canvases.
-			"parse_method":  "ocr",
-			"system_prompt": "",
+			// Unified contract. NewParserComponent normalizes any caller setup
+			// before this default is overlaid, so a legacy canvas can no longer
+			// be mistaken for the switch shape by a missing ocr_enabled key.
+			"ocr_enabled":           true,
+			"parse_method":          "deepdoc",
+			"layout_recognizer":     "",
+			"image_vision_model_id": "",
+			"system_prompt":         "",
 		},
 		"email": {
 			"fields": []string{
