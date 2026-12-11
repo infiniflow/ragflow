@@ -61,6 +61,13 @@ type DatasetVersionChange struct {
 	// key. Only a metadata version carries it, since the metadata store has no
 	// diff of its own. It is bounded twice (see normalizeChanges).
 	MetaChanges []MetadataFieldChange `json:"meta_changes,omitempty"`
+	// SourceDocIDs names the documents an artifact entry's page was built from:
+	// the page's text is those documents' content, so the reading question a page
+	// entry raises is theirs, and a restore that rewrites the page touches what
+	// they produced. Empty on document and chunk entries, and on artifact rows
+	// written before the field existed - a reader then falls back to the change the
+	// regeneration was scheduled by (see datasetVersionArtifactGateDocuments).
+	SourceDocIDs []string `json:"source_doc_ids,omitempty"`
 }
 
 // MetadataFieldChange is one metadata key a version moved: the value before the

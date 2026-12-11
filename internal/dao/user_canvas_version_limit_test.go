@@ -27,6 +27,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // seedCanvas creates the parent canvas row that SaveOrReplaceLatestTx locks.
@@ -70,7 +71,7 @@ func countVersions(t *testing.T, db *gorm.DB, canvasID string) int64 {
 // row is added. This is the core off-by-one: the 64th version is allowed, the
 // 65th is not.
 func TestCanvasVersionLimit_RejectsAtCap(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -113,7 +114,7 @@ func TestCanvasVersionLimit_RejectsAtCap(t *testing.T) {
 // TestCanvasVersionLimit_AllowsBelowCap verifies that one version below the cap
 // still accepts a new write (count becomes exactly the cap).
 func TestCanvasVersionLimit_AllowsBelowCap(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -146,7 +147,7 @@ func TestCanvasVersionLimit_AllowsBelowCap(t *testing.T) {
 // NEW rows. An in-place DSL refresh (ForceNew=false, same DSL) does not consume
 // the budget and must succeed even at the cap.
 func TestCanvasVersionLimit_RefreshInPlaceAllowedAtCap(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -179,7 +180,7 @@ func TestCanvasVersionLimit_RefreshInPlaceAllowedAtCap(t *testing.T) {
 // TestCanvasVersionLimit_PerCanvasIsolation verifies the cap is enforced per
 // canvas: a full canvas must not block a different (empty) canvas.
 func TestCanvasVersionLimit_PerCanvasIsolation(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -216,7 +217,7 @@ func TestCanvasVersionLimit_PerCanvasIsolation(t *testing.T) {
 // interfere with metadata-only version PATCH (alias edit), which never creates a
 // version row and must succeed even when the canvas is at the cap.
 func TestCanvasVersionLimit_AliasPatchUnaffected(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

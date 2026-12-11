@@ -123,6 +123,12 @@ function SystemSetting() {
         tooltip: t('img2txtModelTip'),
       },
       {
+        id: 'ocr_id',
+        label: t('ocrModel'),
+        value: defaultModelDictionary.ocr_id ?? '',
+        tooltip: t('ocrModelTip'),
+      },
+      {
         id: 'asr_id',
         label: t('sequence2txtModel'),
         value: defaultModelDictionary.asr_id ?? '',

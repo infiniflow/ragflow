@@ -19,6 +19,7 @@ import (
 	"ragflow/internal/entity"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
+	"ragflow/internal/testutil"
 )
 
 // The engine double replaces persistence only; replacement, scope checks,
@@ -121,7 +122,7 @@ func dirtyWikiReconcileSetup(t *testing.T, fileDB ...bool) (*dirtyWikiReconcileE
 	if len(fileDB) > 0 && fileDB[0] {
 		dsn = filepath.Join(t.TempDir(), "wiki.db") + "?_pragma=busy_timeout(0)"
 	}
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
