@@ -307,3 +307,26 @@ func TestTranslateEqualOnPlainStringKeepsKeywordTerm(t *testing.T) {
 		t.Errorf("Must:\n got  %#v\n want %#v", got.Must, want)
 	}
 }
+
+// TestTranslateEqualOnImpossibleDateKeepsKeywordTerm pins that a value shaped
+// like a date but absent from the calendar stays on the `.keyword` clause. A
+// term carrying it is rejected by a date-typed field, and the rejection fails
+// the whole pushdown query, so every other condition of the filter would lose
+// the index too.
+func TestTranslateEqualOnImpossibleDateKeepsKeywordTerm(t *testing.T) {
+	for _, value := range []string{"2026-02-30", "2026-13-45"} {
+		t.Run(value, func(t *testing.T) {
+			got, err := NewMetaFilterTranslator().Translate(map[string]interface{}{"key": "date", "op": "=", "value": value})
+			if err != nil {
+				t.Fatalf("Translate: %v", err)
+			}
+			want := []map[string]interface{}{{"term": map[string]interface{}{"meta_fields.date.keyword": map[string]interface{}{
+				"value":            value,
+				"case_insensitive": true,
+			}}}}
+			if !reflect.DeepEqual(got.Must, want) {
+				t.Errorf("Must:\n got  %#v\n want %#v", got.Must, want)
+			}
+		})
+	}
+}

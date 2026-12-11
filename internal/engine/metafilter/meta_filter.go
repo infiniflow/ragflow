@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"ragflow/internal/common"
 
@@ -527,6 +528,13 @@ func keywordPath(fieldPath string) string {
 // sub-field case-insensitively. ES dynamic date detection maps a field whose
 // first value is YYYY-MM-DD as `date`, which has no `.keyword` sub-field, so
 // an ISO-date value also matches the field itself.
+//
+// The value has to be a day the calendar holds, not merely one shaped like it:
+// a term carrying 2026-02-30 is rejected by a date-typed field, and the
+// rejection fails the whole pushdown query, not just that condition, which
+// sends the caller back to a filter over a capped read. A day that does not
+// exist matches nothing on `.keyword` either way, so it keeps that clause
+// alone.
 func termOrMatch(fieldPath string, value interface{}) map[string]interface{} {
 	if s, ok := value.(string); ok {
 		keywordTerm := map[string]interface{}{
@@ -538,6 +546,9 @@ func termOrMatch(fieldPath string, value interface{}) map[string]interface{} {
 			},
 		}
 		if !dateRegex.MatchString(s) {
+			return keywordTerm
+		}
+		if _, err := time.Parse("2006-01-02", s); err != nil {
 			return keywordTerm
 		}
 		return map[string]interface{}{
