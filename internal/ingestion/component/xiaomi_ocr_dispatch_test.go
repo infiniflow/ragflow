@@ -67,9 +67,13 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("extra", string(extra)).Error; err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ field, ref string }{{"parse_method", "model-b"}, {"layout_recognizer", composite}} {
-		t.Run(tc.field, func(t *testing.T) {
-			setup := schema.ParserSetup{"pages": []any{[]any{2, 2}}, tc.field: tc.ref}
+	for _, tc := range []struct{ name, ref string }{{"model ID", "model-b"}, {"composite selector", composite}} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := schema.ParserSetup{
+				"parse_method":      "xiaomiocr",
+				"layout_recognizer": tc.ref,
+				"pages":             []any{[]any{2, 2}},
+			}
 			res, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), map[string]any{"tenant_id": "tenant-1"}, map[string]schema.ParserSetup{"pdf": setup})
 			if err != nil || !handled || res.Err != nil {
 				t.Fatalf("handled=%v, err=%v, result=%v", handled, err, res.Err)
@@ -93,6 +97,13 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 			}
 		})
 	}
+	t.Run("DeepDoc engine takes precedence", func(t *testing.T) {
+		setup := schema.ParserSetup{"parse_method": "deepdoc", "layout_recognizer": composite}
+		_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), map[string]any{"tenant_id": "tenant-1"}, map[string]schema.ParserSetup{"pdf": setup})
+		if handled || err != nil {
+			t.Fatalf("DeepDoc must bypass external OCR: handled=%v, err=%v", handled, err)
+		}
+	})
 	if calls.Load() != 2 {
 		t.Fatalf("sent %d pages, want one per invocation", calls.Load())
 	}

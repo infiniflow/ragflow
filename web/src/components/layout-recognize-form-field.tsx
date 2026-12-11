@@ -60,6 +60,7 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
 const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
+const xiaomiOCREngine = LLMFactory.XiaomiOCR.toLowerCase();
 
 /**
  * Collapses the model layer for providers whose instances each carry a single
@@ -92,11 +93,14 @@ function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
   });
 }
 
-/** Selects a parser model and scopes provider-specific options to its form path. */
-function isMinerUProviderName(provider: string): boolean {
-  return [LLMFactory.MinerU, LLMFactory.MinerUNet].some(
-    (factory) => factory.toLowerCase() === provider.toLowerCase(),
-  );
+function pdfEngineForProvider(provider: string): string | undefined {
+  switch (provider.toLowerCase()) {
+    case LLMFactory.MinerU.toLowerCase():
+    case LLMFactory.MinerUNet.toLowerCase():
+      return 'mineru';
+    case xiaomiOCREngine:
+      return xiaomiOCREngine;
+  }
 }
 
 export function LayoutRecognizeFormField({
@@ -200,16 +204,15 @@ export function LayoutRecognizeFormField({
           field.value;
         const isMinerU =
           typeof provider === 'string' &&
-          [LLMFactory.MinerU, LLMFactory.MinerUNet].some(
-            (factory) => factory.toLowerCase() === provider.toLowerCase(),
-          );
+          pdfEngineForProvider(provider) === 'mineru';
         const isUnlimitedOCR =
           typeof provider === 'string' &&
           provider.toLowerCase().replaceAll('_', '-').includes('unlimited-ocr');
         const namePrefix = name.split('.').slice(0, -1).join('.');
+        const method =
+          typeof field.value === 'string' ? field.value.toLowerCase() : '';
         const isDeepDocMethod =
-          typeof field.value === 'string' &&
-          field.value.toLowerCase() === ParseDocumentType.DeepDOC.toLowerCase();
+          method === ParseDocumentType.DeepDOC.toLowerCase();
         const hasBuiltInNode = allAddedModels.some(
           (model) => model.model_id === ParseDocumentType.DeepDOC.toLowerCase(),
         );
@@ -248,8 +251,25 @@ export function LayoutRecognizeFormField({
             )?.model_id ?? ''
           );
         };
+        const nodeIDForLayout = (reference: string) => {
+          if (method === 'mineru') {
+            return nodeIDForInstance(reference) || reference;
+          }
+          const selector = parseModelValue(reference);
+          if (selector?.model_provider.toLowerCase() !== xiaomiOCREngine) {
+            return reference;
+          }
+          return (
+            allAddedModels.find(
+              (model) =>
+                model.provider_name.toLowerCase() === xiaomiOCREngine &&
+                model.name === selector.model_name &&
+                model.instance_name === selector.model_instance,
+            )?.model_id ?? reference
+          );
+        };
         const normalizedValue =
-          instanceField !== '__instance_unused__' && isDeepDocMethod
+          layoutRecognizerField && isDeepDocMethod
             ? typeof watchedInstanceID === 'string' &&
               watchedInstanceID.trim() !== ''
               ? nodeIDForInstance(watchedInstanceID)
@@ -259,40 +279,24 @@ export function LayoutRecognizeFormField({
                   ? deepDocInMemoryRef
                   : ParseDocumentType.DeepDOC.toLowerCase()
             : layoutRecognizerField &&
-                typeof field.value === 'string' &&
-                field.value.toLowerCase() === 'mineru' &&
+                (method === 'mineru' || method === xiaomiOCREngine) &&
                 typeof watchedLayoutRecognizer === 'string' &&
                 watchedLayoutRecognizer.trim() !== ''
-              ? (() => {
-                  // A stored instance_id maps to a model_id TreeNode; a
-                  // legacy stored model_id has no instance match and is used
-                  // as-is.
-                  const nodeID = nodeIDForInstance(watchedLayoutRecognizer);
-                  return nodeID || watchedLayoutRecognizer;
-                })()
+              ? nodeIDForLayout(watchedLayoutRecognizer)
               : field.value;
         const handleChange = (value: string) => {
+          const selectedProvider = allAddedModels.find(
+            (model) => model.model_id === value,
+          )?.provider_name;
           if (
             instanceField === '__instance_unused__' ||
-            allAddedModels.find((model) => model.model_id === value)
-              ?.provider_name !== deepDocProviderName
+            selectedProvider !== deepDocProviderName
           ) {
-            // Under the unified contract a MinerU model node selects the
-            // engine via parse_method and the concrete instance via
-            // layout_recognizer, instead of putting the model id in
-            // parse_method.
-            const selectedProvider = allAddedModels.find(
-              (model) => model.model_id === value,
-            )?.provider_name;
-            if (
-              layoutRecognizerField &&
-              isMinerUProviderName(
-                selectedProvider ??
-                  parseModelValue(value)?.model_provider ??
-                  '',
-              )
-            ) {
-              form.setValue(name, 'mineru', {
+            const engine = pdfEngineForProvider(
+              selectedProvider ?? parseModelValue(value)?.model_provider ?? '',
+            );
+            if (layoutRecognizerField && engine) {
+              form.setValue(name, engine, {
                 shouldDirty: true,
                 shouldValidate: true,
               });

@@ -48,6 +48,14 @@ func tenantPDFParserEngine(provider string) string {
 // Bare engine names retain setup/environment-based parsing. A selected tenant
 // reference never falls back to another instance, environment settings or VLM.
 func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
+	if strings.EqualFold(strings.TrimSpace(getStringOr(setup, "parse_method", "")), "xiaomiocr") {
+		selector := strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
+		if selector == "" {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: XiaomiOCR requires layout_recognizer")
+		}
+		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, "XiaomiOCR", setup)
+		return res, true, err
+	}
 	selector, selected := resolvePDFVisionModelID(setup)
 	if !selected {
 		return parser.ParseResult{}, false, nil

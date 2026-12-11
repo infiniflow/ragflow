@@ -33,6 +33,12 @@ jest.mock('./model-tree-select', () => ({
     allAddedModels: [
       { model_id: 'mineru-uuid', provider_name: 'MinerU' },
       { model_id: 'minerunet-uuid', provider_name: 'MinerU.Net' },
+      {
+        model_id: 'xiaomi-uuid',
+        provider_name: 'XiaomiOCR',
+        name: 'SeerRay-Lab/Xiaomi-OCR-0',
+        instance_name: 'default',
+      },
       { model_id: 'other-uuid', provider_name: 'Other' },
     ],
     isFetched: true,
@@ -345,21 +351,42 @@ function values() {
 }
 
 describe('Unified parse_method / layout_recognizer contract', () => {
-  it('writes a MinerU model node as engine token plus instance selector', async () => {
-    render(
-      <Fixture
-        method="deepdoc"
-        layoutRecognizerField="setups.0.layout_recognizer"
-      />,
-    );
-    await act(async () => {
-      await mockTreeProps.current.onChange!('mineru-uuid');
-    });
-    expect(values().setups[0]).toMatchObject({
-      parse_method: 'mineru',
-      layout_recognizer: 'mineru-uuid',
-    });
-  });
+  it.each([
+    ['mineru-uuid', 'mineru'],
+    ['xiaomi-uuid', 'xiaomiocr'],
+  ])(
+    'writes %s as an engine token plus instance selector',
+    async (nodeId, engine) => {
+      render(
+        <Fixture
+          method="deepdoc"
+          layoutRecognizerField="setups.0.layout_recognizer"
+        />,
+      );
+      await act(async () => {
+        await mockTreeProps.current.onChange!(nodeId);
+      });
+      expect(values().setups[0]).toMatchObject({
+        parse_method: engine,
+        layout_recognizer: nodeId,
+      });
+      expect(mockTreeProps.current.value).toBe(nodeId);
+    },
+  );
+
+  it.each(['xiaomi-uuid', 'SeerRay-Lab/Xiaomi-OCR-0@default@XiaomiOCR'])(
+    'restores the XiaomiOCR selection %s when the form opens',
+    (reference) => {
+      render(
+        <Fixture
+          method="xiaomiocr"
+          layoutRecognizer={reference}
+          layoutRecognizerField="setups.0.layout_recognizer"
+        />,
+      );
+      expect(mockTreeProps.current.value).toBe('xiaomi-uuid');
+    },
+  );
 });
 
 describe('DeepDoc instance selection scoped to the PDF parser', () => {

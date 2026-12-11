@@ -20,27 +20,27 @@ import {
 import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
 
 describe('transformParserParams instance selector', () => {
-  it('preserves layout_recognizer for a MinerU instance through save', () => {
-    const config = {
-      'Parser:primary': {
-        pdf: {
-          parse_method: 'mineru',
-          layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+  it.each(['mineru', 'xiaomiocr'])(
+    'preserves the engine and instance selector for %s through save',
+    (engine) => {
+      const config = {
+        'Parser:primary': {
+          pdf: {
+            parse_method: engine,
+            layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+          },
         },
-      },
-    };
-    const form = transformSavedParserConfigToForm(config)!;
-    const saved = Object.fromEntries(
-      Object.entries(form).map(([id, values]) => [
-        id,
-        transformParserParams(FormSchema.parse(values)),
-      ]),
-    );
-    expect(saved['Parser:primary'].pdf).toMatchObject({
-      parse_method: 'mineru',
-      layout_recognizer: '286b073823dc4984b213e1382e6961ee',
-    });
-  });
+      };
+      const form = transformSavedParserConfigToForm(config)!;
+      const saved = Object.fromEntries(
+        Object.entries(form).map(([id, values]) => [
+          id,
+          transformParserParams(FormSchema.parse(values)),
+        ]),
+      );
+      expect(saved['Parser:primary']).toMatchObject(config['Parser:primary']);
+    },
+  );
 });
 
 describe('transformParserParams MinerU settings', () => {
