@@ -63,6 +63,7 @@ func TestMigrateParserChunkerTokenizerConfig(t *testing.T) {
 		{name: "tcadp result options without the engine", parser: "table", input: `{"layout_recognize":"DeepDOC","table_result_type":"2"}`, want: `{}`},
 		{name: "model reference stays a layout recognizer", input: `{"layout_recognize":"bge-m3@mineru"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":"bge-m3@mineru"}}}`},
 		{name: "PaddleOCR model reference becomes the engine", input: `{"layout_recognize":"PaddleOCR-VL-1.5@paddle1.5@PaddleOCR"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"paddleocr"}}}`},
+		{name: "Xiaomi model reference stays a layout recognizer", input: `{"layout_recognize":"mimo-v2.5-pro@default@xiaomi"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":"mimo-v2.5-pro@default@xiaomi"}}}`},
 		{name: "existing engine wins over old model reference", input: `{"layout_recognize":"foo@MinerU","Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`},
 		{name: "existing model reference wins over old engine", input: `{"layout_recognize":"DeepDOC","Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":"foo@MinerU"}}}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":"foo@MinerU"}}}`},
 		{name: "existing engine supersedes unsupported old engine", input: `{"layout_recognize":"MagicOCR","Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`},
@@ -179,6 +180,7 @@ func TestMigrateParserChunkerTokenizerConfigRejectsMalformedValues(t *testing.T)
 	for _, raw := range []string{
 		`{"layout_recognize":"MagicOCR"}`,
 		`{"layout_recognize":"foo@mistral ocr"}`,
+		`{"layout_recognize":"foo@xiaomi"}`,
 		`{"layout_recognize":"model@instance@somark"}`,
 		`{"layout_recognize":"model@instance@opendataloader"}`,
 		`{"pages":"1-5"}`,
@@ -309,6 +311,37 @@ func TestMigrateIngestionParserConfigsMistralOCR(t *testing.T) {
 	selectors := map[string]string{
 		"knowledgebase": "mistral-ocr-latest@default@Mistral OCR",
 		"document":      "mistral-ocr-2512@Mistral OCR",
+	}
+	for table, selector := range selectors {
+		insertIngestionConfig(t, db, table, "row-1", "general", fmt.Sprintf(`{"layout_recognize":%q}`, selector))
+	}
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	for table, selector := range selectors {
+		var row ingestionConfigMigrationRow
+		if err := db.Table(table).Where("id = ?", "row-1").Take(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.ParserConfig == nil {
+			t.Fatalf("%s: parser config is missing", table)
+		}
+		got := decodeIngestionConfig(t, *row.ParserConfig)
+		want := decodeIngestionConfig(t, fmt.Sprintf(`{"Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":%q}}}`, selector))
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %v, want %v", table, got, want)
+		}
+	}
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
+		t.Fatalf("version=%s, want %s", got, ingestionParserConfigTargetVersion)
+	}
+}
+
+func TestMigrateIngestionParserConfigsXiaomiOCR(t *testing.T) {
+	db := openIngestionMigrationDB(t)
+	selectors := map[string]string{
+		"knowledgebase": "mimo-v2.5-pro@default@xiaomi",
+		"document":      "mimo-v2.5@prod@Xiaomi",
 	}
 	for table, selector := range selectors {
 		insertIngestionConfig(t, db, table, "row-1", "general", fmt.Sprintf(`{"layout_recognize":%q}`, selector))

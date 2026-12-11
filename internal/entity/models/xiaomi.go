@@ -595,6 +595,14 @@ func decodeXiaomiAudioData(data string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(data)
 }
 
+// IsXiaomiModelReference reports whether a composite model name refers to a
+// Xiaomi model. Xiaomi models reach PDF layout recognition through the VLM
+// path (ChatWithMessages) rather than a dedicated OCR endpoint.
+func IsXiaomiModelReference(ref string) bool {
+	_, _, provider, err := common.ParseCompositeModelName(ref)
+	return err == nil && strings.EqualFold(CatalogProviderName(provider), "Xiaomi")
+}
+
 func (x *XiaomiModel) OCRFile(ctx context.Context, modelName *string, content []byte, url *string, apiConfig *APIConfig, ocrConfig *OCRConfig, modelUsage *common.ModelUsage) (*OCRFileResponse, error) {
 	return nil, fmt.Errorf("%s: no such method: OCRFile", x.Name())
 }

@@ -627,6 +627,12 @@ func convertIngestionLayoutRecognize(raw any, config map[string]any, target buil
 				if !models.IsMistralOCRModelReference(trimmed) {
 					return fmt.Errorf("layout_recognize %q is not a Mistral OCR model reference", trimmed)
 				}
+			case "xiaomi":
+				// Xiaomi models are used as VLM via ChatWithMessages, not OCRFile.
+				// They reach the runtime vision path through layout_recognizer.
+				if !models.IsXiaomiModelReference(trimmed) {
+					return fmt.Errorf("layout_recognize %q is not a Xiaomi model reference", trimmed)
+				}
 			case "somark", "opendataloader":
 				// These OCR selectors cannot be resolved by the Go ingestion
 				// dispatcher. Preserve them by stopping rather than sending them to
