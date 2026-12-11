@@ -117,6 +117,7 @@ func NewTenantService() *TenantService {
 // TenantListItem tenant list item response
 type TenantListItem struct {
 	TenantID     string  `json:"tenant_id"`
+	TenantName   string  `json:"tenant_name"`
 	Role         string  `json:"role"`
 	Status       string  `json:"status"`
 	Nickname     string  `json:"nickname"`
@@ -148,6 +149,7 @@ func (s *TenantService) GetTenantList(ctx context.Context) ([]*TenantListItem, e
 
 		result[i] = &TenantListItem{
 			TenantID:     t.TenantID,
+			TenantName:   t.TenantName,
 			Role:         t.Role,
 			Status:       t.Status,
 			Nickname:     t.Nickname,
