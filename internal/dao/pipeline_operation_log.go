@@ -296,8 +296,8 @@ func (dao *PipelineOperationLogDAO) AdvanceOpenLog(ctx context.Context, db *gorm
 	return result.RowsAffected == 1, nil
 }
 
-// UpdateCompletedProgress refreshes only the progress snapshot of a completed
-// run after the progress sink has flushed its final document state.
+// UpdateCompletedProgress refreshes the caller's successful run by ID after the
+// final sink flush, regardless of persisted status. It reports whether the run exists.
 func (dao *PipelineOperationLogDAO) UpdateCompletedProgress(ctx context.Context, db *gorm.DB, logID string, progress float64) (bool, error) {
 	result := db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).
 		Where("id = ?", logID).
@@ -305,7 +305,14 @@ func (dao *PipelineOperationLogDAO) UpdateCompletedProgress(ctx context.Context,
 	if result.Error != nil {
 		return false, result.Error
 	}
-	return result.RowsAffected == 1, nil
+	if result.RowsAffected > 0 {
+		return true, nil
+	}
+	// MySQL can report zero changed rows when the stored progress is identical.
+	var count int64
+	err := db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).
+		Where("id = ?", logID).Count(&count).Error
+	return count > 0, err
 }
 
 // SetResolvedPipeline records the pipeline and version a run resolved.

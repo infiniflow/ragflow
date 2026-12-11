@@ -1413,10 +1413,10 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 		return err
 	}
 	if pipelineLogID != "" {
-		updated, err := dao.NewPipelineOperationLogDAO().UpdateCompletedProgress(ctx, e.deps.DB, pipelineLogID, sink.progress.Percent())
+		found, err := dao.NewPipelineOperationLogDAO().UpdateCompletedProgress(ctx, e.deps.DB, pipelineLogID, sink.progress.Percent())
 		if err != nil {
 			common.Warn(fmt.Sprintf("update completed progress for run %s: %v", pipelineLogID, err))
-		} else if !updated {
+		} else if !found {
 			common.Warn(fmt.Sprintf("completed progress refresh found no run %s", pipelineLogID))
 		}
 	}
