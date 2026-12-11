@@ -17,11 +17,11 @@
 import { render } from '@testing-library/react';
 import { AgentBackground } from './background';
 import {
-  canvasBackgroundForSave,
+  applyCanvasBackground,
+  canvasBackgroundFromDsl,
   canvasBackgroundFromGlobals,
   parseCanvasBackground,
   readStoredCanvasBackground,
-  rememberCanvasBackground,
   writeStoredCanvasBackground,
 } from './canvas-background';
 
@@ -48,32 +48,54 @@ describe('canvas background', () => {
     ).toEqual({ mode: 'default' });
   });
 
-  it('reads the setting stored on agent globals', () => {
+  it('reads the setting stored on the draft or a legacy global', () => {
     expect(
       canvasBackgroundFromGlobals({
         'sys.canvas_background': { mode: 'color', color: '#0f2744' },
       }),
     ).toEqual({ mode: 'color', color: '#0f2744' });
+    expect(
+      canvasBackgroundFromDsl({
+        canvas_background: { mode: 'color', color: '#111827' },
+        globals: {
+          'sys.canvas_background': { mode: 'color', color: '#0f2744' },
+        },
+      }),
+    ).toEqual({ mode: 'color', color: '#111827' });
+    expect(
+      canvasBackgroundFromDsl({
+        canvas_background: { mode: 'default' },
+        globals: {
+          'sys.canvas_background': { mode: 'color', color: '#111827' },
+        },
+      }),
+    ).toEqual({ mode: 'default' });
+    expect(
+      canvasBackgroundFromDsl({
+        globals: {
+          'sys.canvas_background': { mode: 'color', color: '#0f2744' },
+        },
+      }),
+    ).toEqual({ mode: 'color', color: '#0f2744' });
   });
 
-  it('patches a later save with the background chosen in this session', () => {
-    rememberCanvasBackground('agent-1', { mode: 'color', color: '#111827' });
+  it('writes the draft background outside sys and drops the legacy key', () => {
     expect(
-      canvasBackgroundForSave('agent-1', {
-        globals: { 'sys.query': '' },
-        graph: {},
-      }),
+      applyCanvasBackground(
+        {
+          globals: {
+            'sys.query': '',
+            'sys.canvas_background': { mode: 'color', color: '#111827' },
+          },
+          graph: { nodes: [{ id: 'n1', position: { x: 40, y: 8 } }] },
+        },
+        { mode: 'default' },
+      ),
     ).toEqual({
-      globals: {
-        'sys.query': '',
-        'sys.canvas_background': { mode: 'color', color: '#111827' },
-      },
-      graph: {},
+      globals: { 'sys.query': '' },
+      graph: { nodes: [{ id: 'n1', position: { x: 40, y: 8 } }] },
+      canvas_background: { mode: 'default' },
     });
-    expect(canvasBackgroundForSave('agent-2', { globals: {} })).toEqual({
-      globals: {},
-    });
-    expect(canvasBackgroundForSave('agent-1', undefined)).toBeUndefined();
   });
 
   it('ignores blocked session storage', () => {

@@ -1,5 +1,5 @@
 import { AgentBackground } from '@/components/canvas/background';
-import { canvasBackgroundFromGlobals } from '@/components/canvas/canvas-background';
+import { canvasBackgroundFromDsl } from '@/components/canvas/canvas-background';
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import Spotlight from '@/components/spotlight';
@@ -238,7 +238,7 @@ export default function AgentVersionHistory() {
     }
   }, [data, selectedId]);
 
-  const previewBackground = canvasBackgroundFromGlobals(agent?.dsl?.globals);
+  const previewBackground = canvasBackgroundFromDsl(agent?.dsl);
 
   return (
     <DropdownProvider>

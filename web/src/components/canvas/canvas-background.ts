@@ -1,4 +1,7 @@
-export const CanvasBackgroundGlobalKey = 'sys.canvas_background';
+import { create } from 'zustand';
+
+export const CanvasBackgroundField = 'canvas_background';
+export const LegacyCanvasBackgroundGlobalKey = 'sys.canvas_background';
 
 export type CanvasBackgroundSetting = {
   mode: 'default' | 'color' | 'image';
@@ -52,38 +55,53 @@ export function canvasBackgroundFromGlobals(
 ): CanvasBackgroundSetting {
   if (!globals) return { mode: 'default' };
   return parseCanvasBackground(
-    (globals as Record<string, unknown>)[CanvasBackgroundGlobalKey],
+    (globals as Record<string, unknown>)[LegacyCanvasBackgroundGlobalKey],
   );
 }
 
-function canvasBackgroundStorageKey(agentId: string): string {
-  return `${CanvasBackgroundGlobalKey}:${agentId}`;
+export function canvasBackgroundFromDsl(
+  dsl?: {
+    globals?: object | null;
+    canvas_background?: unknown;
+  } | null,
+): CanvasBackgroundSetting {
+  if (!dsl || typeof dsl !== 'object') return { mode: 'default' };
+  if ('canvas_background' in dsl && dsl.canvas_background != null) {
+    return parseCanvasBackground(dsl.canvas_background);
+  }
+  return canvasBackgroundFromGlobals(dsl.globals);
 }
 
-const rememberedCanvasBackground = new Map<string, CanvasBackgroundSetting>();
-
-export function rememberCanvasBackground(
-  agentId: string,
-  setting: CanvasBackgroundSetting,
-): void {
-  rememberedCanvasBackground.set(agentId, setting);
-}
-
-export function canvasBackgroundForSave<T>(
-  agentId: string | undefined,
-  dsl: T,
-): T {
-  if (!agentId || !dsl || typeof dsl !== 'object') return dsl;
-  const setting = rememberedCanvasBackground.get(agentId);
-  if (!setting) return dsl;
-  const current = dsl as T & { globals?: Record<string, unknown> };
+export function applyCanvasBackground<
+  T extends { globals?: Record<string, unknown> | null },
+>(dsl: T, setting: CanvasBackgroundSetting): T {
+  const globals = { ...(dsl.globals ?? {}) };
+  delete globals[LegacyCanvasBackgroundGlobalKey];
   return {
-    ...current,
-    globals: {
-      ...(current.globals ?? {}),
-      [CanvasBackgroundGlobalKey]: setting,
-    },
+    ...dsl,
+    globals,
+    canvas_background: setting,
   };
+}
+
+type DraftCanvasBackgroundState = {
+  agentId?: string;
+  setting: CanvasBackgroundSetting | null;
+  setSetting: (
+    agentId: string,
+    setting: CanvasBackgroundSetting | null,
+  ) => void;
+};
+
+export const useDraftCanvasBackground = create<DraftCanvasBackgroundState>()(
+  (set) => ({
+    setting: null,
+    setSetting: (agentId, setting) => set({ agentId, setting }),
+  }),
+);
+
+function canvasBackgroundStorageKey(agentId: string): string {
+  return `${LegacyCanvasBackgroundGlobalKey}:${agentId}`;
 }
 
 export function readStoredCanvasBackground(
