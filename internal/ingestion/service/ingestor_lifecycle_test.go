@@ -229,8 +229,11 @@ func TestStopDeadlineStopsStuckWorkerHeartbeat(t *testing.T) {
 
 	close(release)
 	ingestor.workerWg.Wait()
-	if handle.acks.Load() != 0 || handle.nacks.Load() != 0 {
-		t.Fatalf("timed-out handle settlement = %d Ack / %d Nack, want none", handle.acks.Load(), handle.nacks.Load())
+	// An abandoned lease must be Nacked so the broker redelivers promptly
+	// instead of idling until AckWait expires. It must never be acked: the
+	// task's work may have been interrupted by the shutdown deadline.
+	if handle.acks.Load() != 0 || handle.nacks.Load() != 1 {
+		t.Fatalf("timed-out handle settlement = %d Ack / %d Nack, want 0 Ack / 1 Nack", handle.acks.Load(), handle.nacks.Load())
 	}
 }
 

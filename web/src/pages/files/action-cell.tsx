@@ -99,7 +99,7 @@ export function ActionCell({
   }
 
   return (
-    <section className="flex gap-2 items-center text-text-sub-title-invert opacity-0 group-hover:opacity-100 transition-opacity">
+    <section className="flex gap-2 items-center text-text-secondary opacity-0 group-hover:opacity-100 transition-opacity">
       {isKnowledgeBase || (
         <Button
           variant="transparent"
@@ -150,7 +150,7 @@ export function ActionCell({
           documentId={documentId}
           documentName={record.name}
           resource="files"
-          className="text-text-sub-title-invert"
+          className="text-text-secondary"
         >
           <Button
             variant="transparent"

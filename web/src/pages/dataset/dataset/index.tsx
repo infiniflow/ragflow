@@ -41,6 +41,7 @@ import {
 } from '@/ee/pages/dataset/dataset/use-show-privilege-dialog';
 import { useHandleUploadDocument } from './use-upload-document';
 
+/** Wait for catalog success before pruning restored choices, so loading cannot discard them. */
 export default function Dataset() {
   const datasetEditButtonDisabled = useDatasetEditButtonDisabled();
 
@@ -67,7 +68,8 @@ export default function Dataset() {
 
   useGoToPreviousPageOnEmpty(documents?.length, loading);
 
-  const { filters, onOpenChange, filterGroup } = useSelectDatasetFilters();
+  const { filters, filterLoaded, onOpenChange, filterGroup } =
+    useSelectDatasetFilters();
 
   const {
     createLoading,
@@ -86,8 +88,8 @@ export default function Dataset() {
   } = useManageMetadata();
 
   useEffect(() => {
-    checkValue(filters);
-  }, [filters]);
+    checkValue(filters, filterLoaded);
+  }, [checkValue, filterLoaded, filters]);
 
   const {
     rowSelection,
@@ -196,14 +198,6 @@ export default function Dataset() {
             </DropdownMenu>
           </div>
         </ListFilterBar>
-
-        {rowSelectionIsEmpty || (
-          <BulkOperateBar
-            className="!mt-2.5 !-mb-2.5"
-            list={updatedList as BulkOperateItemType[]}
-            count={selectedCount}
-          />
-        )}
       </CardHeader>
 
       <CardContent className="px-5 py-0 flex-1 min-h-0 flex flex-col">
@@ -216,6 +210,15 @@ export default function Dataset() {
             setRowSelection={setRowSelection}
             showManageMetadataModal={showManageMetadataModal}
             loading={loading}
+            bulkOperateBar={
+              rowSelectionIsEmpty ? undefined : (
+                <BulkOperateBar
+                  className="bottom-[calc(100%+0.75rem)]"
+                  list={updatedList as BulkOperateItemType[]}
+                  count={selectedCount}
+                />
+              )
+            }
           ></DatasetTable>
         </ShowPrivilegeModalContext.Provider>
 

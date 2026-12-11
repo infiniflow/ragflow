@@ -21,9 +21,17 @@ jest.mock('../hooks/use-memory-setting', () => ({
 function renderSidebar(
   onMenuSelect: jest.Mock = jest.fn(),
   onCollapse: jest.Mock = jest.fn(),
+  returnTo?: string,
 ) {
   render(
-    <MemoryRouter initialEntries={['/memory/memory-setting/memory-1']}>
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: '/memory/memory-setting/memory-1',
+          state: { listReturnTo: returnTo },
+        },
+      ]}
+    >
       <TooltipProvider>
         <RouterRoutes>
           <Route
@@ -35,6 +43,7 @@ function renderSidebar(
               />
             }
           />
+          <Route path="/memories" element={<div>Memory list</div>} />
         </RouterRoutes>
       </TooltipProvider>
     </MemoryRouter>,
@@ -60,8 +69,24 @@ describe('MemorySidebar', () => {
       screen.getByRole('link', { name: 'memory.sideBar.messages' }),
     ).toHaveAttribute('href', '/memory/memory-message/memory-1');
     expect(
-      screen.getByRole('link', { name: 'memory.sideBar.configuration' }),
+      screen.getByRole('link', { name: 'common.configuration' }),
     ).toHaveAttribute('href', '/memory/memory-setting/memory-1');
+  });
+
+  it('shows the back button only with a list return location', () => {
+    renderSidebar(jest.fn(), jest.fn(), '/memories');
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Memory list')).toBeInTheDocument();
+  });
+
+  it('returns to the memory list without a list return location', () => {
+    renderSidebar();
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }));
+
+    expect(screen.getByText('Memory list')).toBeInTheDocument();
   });
 
   it('marks the active route and forwards menu and collapse actions', () => {
@@ -71,7 +96,7 @@ describe('MemorySidebar', () => {
       name: 'memory.sideBar.messages',
     });
     const settings = screen.getByRole('link', {
-      name: 'memory.sideBar.configuration',
+      name: 'common.configuration',
     });
 
     expect(messages).not.toHaveAttribute('aria-current');

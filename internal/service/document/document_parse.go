@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -5,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"ragflow/internal/service"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -117,6 +132,18 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	if permission.UserIDFromContext(ctx) == "" {
 		return permission.ErrUnauthenticated
 	}
+	if doc != nil {
+		if err := service.CheckDocumentWrite(ctx, doc.ID, doc.KbID, permission.OperationRun, ""); err != nil {
+			_, permissionErr := permissionresponse.Normalize(err)
+			return permissionErr
+		}
+	}
+	if err := RequireDocumentParserFeature(ctx, doc); err != nil {
+		return err
+	}
+	if err := service.CheckDatasetReembedding(ctx, dao.DB, kb.ID); err != nil {
+		return err
+	}
 	// Validate storage first so we don't clear prior results and then fail
 	// because the document can't be read, leaving the document with neither
 	// old nor new parse results.
@@ -133,6 +160,16 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	}
 
 	if opts.RerunWithDelete {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if opts.ContinueOnRequestCancel {
+			// The engine can delete chunks before acknowledging the operation.
+			// Keep cleanup and enqueue running if the HTTP client disconnects.
+			rerunCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			ctx = rerunCtx
+		}
 		if err := s.clearDocumentParseResults(ctx, doc, kb.TenantID, taskTerminalMessageSuperseded); err != nil {
 			return err
 		}
@@ -331,12 +368,13 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 	if err := s.cleanupDocumentTask(ctx, doc.ID, terminalMessage); err != nil {
 		return err
 	}
-	if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
-		return err
-	}
-	cleanupPreviewArtifacts(ctx, doc)
 
 	if s.docEngine == nil {
+		// No engine, no rows to remove: the counters are the whole record.
+		if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
+			return err
+		}
+		cleanupPreviewArtifacts(ctx, doc)
 		return nil
 	}
 
@@ -346,6 +384,10 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 		return err
 	}
 	if !exists {
+		if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
+			return err
+		}
+		cleanupPreviewArtifacts(ctx, doc)
 		return nil
 	}
 	variants, taskTypes, err := s.documentKnowledgeCompileTypes(ctx, tenantID, doc.KbID, doc.ID)
@@ -361,6 +403,15 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 	if err = s.deleteSourceChunks(ctx, tenantID, doc.KbID, doc.ID); err != nil {
 		return err
 	}
+	// The counters are cleared only once the rows are gone. Clearing them first -
+	// the old order - turned a failed removal into a document that reports zero
+	// chunks while the engine still answers with them, and nothing repaired that:
+	// the counts the reparse was about to reset had already been thrown away, so
+	// the state looked finished to every later reader.
+	if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
+		return err
+	}
+	cleanupPreviewArtifacts(ctx, doc)
 	if len(variants) == 0 {
 		common.Warn(fmt.Sprintf("skip document cleanup event for %s: existing knowledge products have no routing metadata", doc.ID))
 		return nil
@@ -435,29 +486,41 @@ func (s *DocumentService) ParseDocuments(ctx context.Context, datasetID string, 
 
 	var responses []*service.ParseDocumentResponse
 
-	// query database, if the document ids are valid
-	for _, docID := range uniqueDocIDs {
-		doc, err := s.documentDAO.GetByID(ctx, dao.DB, docID)
+	documents := make(map[string]*entity.Document, len(uniqueDocIDs))
+	loadErrors := make(map[string]error)
+	for _, batch := range chunkDocumentIDs(uniqueDocIDs, cancelAllTaskBatchSize) {
+		rows, err := s.documentDAO.GetByIDs(ctx, dao.DB, batch)
 		if err != nil {
-			errorMessage := err.Error()
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			for _, id := range batch {
+				documents[id], loadErrors[id] = s.documentDAO.GetByID(ctx, dao.DB, id)
+			}
 			continue
 		}
+		for _, doc := range rows {
+			documents[doc.ID] = doc
+		}
+	}
+	inDataset := make([]string, 0, len(documents))
+	for _, id := range uniqueDocIDs {
+		if doc := documents[id]; doc != nil && doc.KbID == datasetID {
+			inDataset = append(inDataset, id)
+		}
+	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+	for _, docID := range uniqueDocIDs {
+		doc := documents[docID]
 		if doc == nil {
-			errorMessage := "no such document"
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			err := loadErrors[docID]
+			if err == nil {
+				err = gorm.ErrRecordNotFound
+			}
+			responses = append(responses, &service.ParseDocumentResponse{DocumentID: docID, Result: err.Error()})
 			continue
 		}
 		if doc.KbID != datasetID {
 			return nil, fmt.Errorf("document %s not found in dataset", docID)
 		}
-		if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationRun, ""); err != nil {
+		if err := checkWrite(doc.ID); err != nil {
 			_, permissionErr := permissionresponse.Normalize(err)
 			return nil, permissionErr
 		}
@@ -505,8 +568,9 @@ func (s *DocumentService) StopParseDocuments(ctx context.Context, datasetID stri
 		}
 		return nil, err
 	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, deduped, permission.OperationRun, "")
 	for _, doc := range docs {
-		if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationRun, ""); err != nil {
+		if err := checkWrite(doc.ID); err != nil {
 			_, permissionErr := permissionresponse.Normalize(err)
 			return nil, permissionErr
 		}
@@ -608,11 +672,16 @@ func (s *DocumentService) StopParseDocumentsAll(ctx context.Context, datasetID s
 		if err != nil {
 			return nil, err
 		}
+		inDataset := make([]string, 0, len(docs))
 		for _, doc := range docs {
 			if doc == nil || doc.KbID != datasetID {
 				continue
 			}
-			if err := service.CheckDocumentWrite(ctx, doc.ID, datasetID, permission.OperationRun, ""); err != nil {
+			inDataset = append(inDataset, doc.ID)
+		}
+		checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+		for _, id := range inDataset {
+			if err := checkWrite(id); err != nil {
 				_, permissionErr := permissionresponse.Normalize(err)
 				return nil, permissionErr
 			}
@@ -834,27 +903,4 @@ func firstStringField(m map[string]interface{}, keys ...string) string {
 		}
 	}
 	return ""
-}
-
-func (s *DocumentService) updateDocumentStatusOnly(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, status int) error {
-	statusStr := strconv.Itoa(status)
-	if doc.Status != nil && *doc.Status == statusStr {
-		return nil
-	}
-
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]interface{}{"status": statusStr}); err != nil {
-		return fmt.Errorf("database error (Document update): %w", err)
-	}
-
-	if s.docEngine != nil {
-		if err := s.updateDocumentChunkAvailability(ctx, kb.TenantID, doc.KbID, doc.ID, status); err != nil {
-			return err
-		}
-	}
-	// A status transition changes document availability, not its parsed
-	// content. The status event handles dataset-level retraction/re-enable;
-	// scheduling a delayed Wiki recompilation here creates duplicate events
-	// and a visible 20-second oscillation.
-	s.publishKnowledgeCompileStatusChange(ctx, kb.TenantID, doc.KbID, doc.ID, status)
-	return nil
 }

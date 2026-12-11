@@ -18,6 +18,7 @@ import { FileUploadProps } from '@/components/file-upload';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
 import { AgentCategory, AgentGlobals } from '@/constants/agent';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { Permission } from '@/ee/constants/team';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
@@ -56,11 +57,13 @@ import agentService, {
   uploadAgentFile,
 } from '@/services/agent-service';
 import { buildMessageListWithUuid } from '@/utils/chat';
+import { normalizeAgentTemplates } from '@/utils/agent-template';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import { get, isEmpty, set } from 'lodash';
-import { useCallback, useState } from 'react';
+import { useCallback, useContext, useState } from 'react';
+import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import { useParams, useSearchParams } from 'react-router';
 import {
   useGetPaginationWithRouter,
@@ -92,7 +95,6 @@ export const enum AgentApiAction {
   FetchExternalAgentInputs = 'fetchExternalAgentInputs',
   SetAgentSetting = 'setAgentSetting',
   FetchPrompt = 'fetchPrompt',
-  CancelDataflow = 'cancelDataflow',
   CancelCanvas = 'cancelCanvas',
   FetchWebhookTrace = 'fetchWebhookTrace',
   CreateWebhookCredential = 'createWebhookCredential',
@@ -151,17 +153,17 @@ export const AgentKeys = {
 };
 
 export const useFetchAgentTemplates = () => {
-  const { data } = useQuery<IFlowTemplate[]>({
+  const { data, isFetching: loading } = useQuery<IFlowTemplate[]>({
     queryKey: AgentKeys.templates(),
     initialData: [],
     queryFn: async () => {
       const { data } = await agentService.listAgentTemplate();
 
-      return data.data;
+      return normalizeAgentTemplates(data.data);
     },
   });
 
-  return data;
+  return { data, loading };
 };
 
 const buildAgentListParams = ({
@@ -171,6 +173,7 @@ const buildAgentListParams = ({
   canvasCategory,
   ownerIds,
   tags,
+  permissions,
 }: {
   page: number;
   pageSize: number;
@@ -178,6 +181,7 @@ const buildAgentListParams = ({
   canvasCategory?: string;
   ownerIds?: string[];
   tags?: string[];
+  permissions?: string;
 }) => {
   const params: Record<string, unknown> = {
     page,
@@ -195,6 +199,9 @@ const buildAgentListParams = ({
   }
   if (Array.isArray(tags) && tags.length > 0) {
     params.tags = tags.join(',');
+  }
+  if (permissions) {
+    params.permissions = permissions;
   }
 
   return params;
@@ -217,6 +224,7 @@ export const useFetchAgentListByPage = (canvasCategory?: string) => {
     canvasCategory,
     ownerIds: Array.isArray(owner) ? owner : undefined,
     tags,
+    permissions: getPermissionListParams(filterValue).permissions,
   });
 
   const { data, isFetching: loading } = useQuery<{
@@ -1123,16 +1131,25 @@ export interface IAgentCategoryFilter {
   count: number;
 }
 
+export interface IAgentPermissionFilter {
+  id: string;
+  count: number;
+}
+
 export const useFetchAgentFilters = (canvasCategory?: string) => {
   const { data, isFetching: loading } = useQuery<{
     filter: {
       owner: IAgentOwnerFilter[];
       canvas_category: IAgentCategoryFilter[];
+      permission?: IAgentPermissionFilter[];
     };
     total: number;
   }>({
     queryKey: AgentKeys.filters(canvasCategory),
-    initialData: { filter: { owner: [], canvas_category: [] }, total: 0 },
+    initialData: {
+      filter: { owner: [], canvas_category: [], permission: [] },
+      total: 0,
+    },
     gcTime: 0,
     queryFn: async () => {
       const { data } = await agentService.listAgents(
@@ -1145,36 +1162,51 @@ export const useFetchAgentFilters = (canvasCategory?: string) => {
         true,
       );
       return (
-        data?.data ?? { filter: { owner: [], canvas_category: [] }, total: 0 }
+        data?.data ?? {
+          filter: { owner: [], canvas_category: [], permission: [] },
+          total: 0,
+        }
       );
     },
   });
 
   return {
-    data: data?.filter ?? { owner: [], canvas_category: [] },
+    data: data?.filter ?? {
+      owner: [],
+      canvas_category: [],
+      permission: [],
+    },
     loading,
   };
 };
 
 export const BuiltinPipelineKeys = {
-  list: (type: string) =>
-    [AgentApiAction.FetchBuiltinPipelineList, type] as const,
+  list: (type: string, accessUserId?: string | null) =>
+    [AgentApiAction.FetchBuiltinPipelineList, type, accessUserId] as const,
   detail: (id: string) =>
     [AgentApiAction.FetchBuiltinPipelineDetail, id] as const,
 };
 
-export const useFetchBuiltinPipelines = () => {
+export const useFetchBuiltinPipelines = (requestedAccessUserId?: string) => {
+  const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
+  const accessUserId = requestedAccessUserId ?? contextAccessUserId;
   const {
     data,
     isFetching: loading,
     isError,
   } = useQuery<IBuiltinPipelineListResponse>({
-    queryKey: BuiltinPipelineKeys.list('builtin'),
+    queryKey: BuiltinPipelineKeys.list('builtin', accessUserId),
+    enabled: accessUserId !== null && accessUserId !== '',
     initialData: { canvas: [], total: 0 },
     gcTime: 0,
     queryFn: async () => {
       const { data } = await agentService.listBuiltinPipelines(
-        { params: { type: 'builtin' } },
+        {
+          params: {
+            type: 'builtin',
+            ...(accessUserId ? { access_user_id: accessUserId } : {}),
+          },
+        },
         true,
       );
       return data?.data ?? { canvas: [], total: 0 };
@@ -1188,27 +1220,6 @@ export const useFetchBuiltinPipelines = () => {
     })) ?? [];
 
   return { data, loading, isError, options };
-};
-
-export const useCancelDataflow = () => {
-  const {
-    data,
-    isPending: loading,
-    mutateAsync,
-  } = useMutation({
-    mutationKey: [AgentApiAction.CancelDataflow],
-    mutationFn: async (taskId: string) => {
-      const ret = await agentService.cancelDataflow(taskId);
-      if (ret?.data?.code === 0) {
-        message.success('success');
-      } else {
-        message.error(ret?.data?.message);
-      }
-      return ret?.data?.code;
-    },
-  });
-
-  return { data, loading, cancelDataflow: mutateAsync };
 };
 
 // export const useFetchKnowledgeList = () => {
@@ -1455,6 +1466,7 @@ export function useFetchSessionManually() {
       const { data } = await fetchAgentLogsById(canvasId, sessionId, {
         include_reference: true,
         include_prompt: true,
+        include_dsl: true,
       });
 
       return data?.data;

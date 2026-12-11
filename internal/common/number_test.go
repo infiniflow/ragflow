@@ -19,6 +19,7 @@ package common
 import (
 	"encoding/json"
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -94,5 +95,40 @@ func TestPyFloat64InConvertedChunk(t *testing.T) {
 	want := `{"create_timestamp":1763800000.0,"similarity":1.0,"vector":[0.0,0.25]}`
 	if string(got) != want {
 		t.Fatalf("json.Marshal = %s, want %s", got, want)
+	}
+}
+
+func TestPairwiseSumMatchesNumPy(t *testing.T) {
+	cancellation := []float64{1e16, -1e16, 1, 0, 1e16, 1, -1e16, 0}
+	reciprocals := make([]float64, 200)
+	for i := range reciprocals {
+		reciprocals[i] = 1 / float64(i+1)
+	}
+	negativeZero := math.Copysign(0, -1)
+
+	// Expected values are from numpy.sum on the same float64 inputs.
+	cases := []struct {
+		name string
+		xs   []float64
+		want float64
+	}{
+		{"empty", nil, 0},
+		{"singleton", []float64{3}, 3},
+		{"negative_zero", slices.Repeat([]float64{negativeZero}, 129), 0},
+		{"seven_values", cancellation[:7], 0},
+		{"eight_values", cancellation, 1},
+		{"ten_decimals", []float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1}, 5.5},
+		{"twenty_reciprocals", reciprocals[:20], 0x1.cc82bbab7a28bp+1},
+		{"full_block", reciprocals[:128], 0x1.5bb8ae9541ca7p+2},
+		{"first_recursive_split", reciprocals[:129], 0x1.5c37b09149ba9p+2},
+		{"two_hundred_reciprocals", reciprocals, 0x1.7831a8b7c3adbp+2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := PairwiseSum(slices.Clone(c.xs))
+			if math.Float64bits(got) != math.Float64bits(c.want) {
+				t.Errorf("PairwiseSum(%d values) = %.17g, want %.17g", len(c.xs), got, c.want)
+			}
+		})
 	}
 }

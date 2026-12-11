@@ -31,4 +31,5 @@ const (
 	ComponentNameTokenChunker   = common.ComponentNameTokenChunker
 	ComponentNameTitleChunker   = common.ComponentNameTitleChunker
 	ComponentNameManualChunker  = common.ComponentNameManualChunker
+	ComponentNameTableChunker   = common.ComponentNameTableChunker
 )

@@ -670,7 +670,7 @@ func TestRESTDocumentParsingValidationCompletionAndRepeatedStart(t *testing.T) {
 		var content strings.Builder
 		for _, item := range items {
 			chunk := object(t, item)
-			text, ok := chunk["content_with_weight"].(string)
+			text, ok := chunk["content"].(string)
 			if !ok || text == "" {
 				t.Fatalf("parsed chunk has no source text: %v", chunk)
 			}

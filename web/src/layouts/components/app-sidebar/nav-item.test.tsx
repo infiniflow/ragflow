@@ -1,14 +1,22 @@
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { LucidePlug } from 'lucide-react';
 import { Link, MemoryRouter } from 'react-router';
-import { CollapsibleNavGroup } from './nav-item';
+import { CollapsibleNavGroup, NavItemLink } from './nav-item';
+import { McpIcon, ModelIcon } from './nav-icons';
+import { NavItems, NavItemKey } from './navigation';
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+let mockCollapsed = false;
+
+beforeEach(() => {
+  mockCollapsed = false;
+});
 jest.mock('./use-sidebar-collapse', () => ({
-  useSidebarCollapse: () => ({ collapsed: false }),
+  useSidebarCollapse: () => ({ collapsed: mockCollapsed }),
 }));
 
 jest.mock('@/ee/hooks/use-visible-integration-children', () => ({
@@ -16,25 +24,98 @@ jest.mock('@/ee/hooks/use-visible-integration-children', () => ({
 }));
 
 const Children = [
-  { key: 'model', path: '/integrations/model', labelKey: 'Model' },
-  { key: 'mcp', path: '/integrations/mcp', labelKey: 'MCP' },
+  {
+    key: 'model',
+    path: '/integrations/model',
+    labelKey: 'Model',
+    icon: ModelIcon,
+  },
+  { key: 'mcp', path: '/integrations/mcp', labelKey: 'MCP', icon: McpIcon },
 ];
 
 function renderGroup(initialPath: string) {
   return render(
     <MemoryRouter initialEntries={[initialPath]}>
-      <CollapsibleNavGroup
-        id="integrations-nav-children"
-        labelKey="Integrations"
-        icon={LucidePlug}
-        items={Children}
-      />
-      <Link to="/">Outside</Link>
-      <Link to="/integrations/model">Model page</Link>
-      <Link to="/integrations/mcp">MCP page</Link>
+      <TooltipProvider>
+        <CollapsibleNavGroup
+          id="integrations-nav-children"
+          labelKey="Integrations"
+          icon={LucidePlug}
+          items={Children}
+        />
+        <Link to="/">Outside</Link>
+        <Link to="/integrations/model">Model page</Link>
+        <Link to="/integrations/mcp">MCP page</Link>
+      </TooltipProvider>
     </MemoryRouter>,
   );
 }
+
+describe('NavItemLink', () => {
+  it('opens Studio with the Compilation tab selected', () => {
+    const studioItem = NavItems.find((item) => item.key === NavItemKey.Studio)!;
+
+    render(
+      <MemoryRouter initialEntries={['/agents?canvas_category=agent_canvas']}>
+        <TooltipProvider>
+          <NavItemLink item={studioItem} />
+        </TooltipProvider>
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByRole('link', { name: 'sidebar.studio' }),
+    ).toHaveAttribute(
+      'href',
+      '/agents?canvas_category=compilation_template_group',
+    );
+  });
+});
+
+describe('CollapsibleNavGroup children', () => {
+  it('renders each child with its own icon', () => {
+    renderGroup('/integrations/model');
+
+    expect(
+      screen
+        .getByRole('link', { name: 'MCP' })
+        .querySelector('use[xlink\\:href="#icon-mcp"]'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: 'MCP' }).querySelector('svg'),
+    ).toHaveClass('size-4', 'scale-[1.2]');
+    expect(
+      screen
+        .getByRole('link', { name: 'Model' })
+        .querySelector('use[xlink\\:href="#icon-models"]'),
+    ).toBeInTheDocument();
+  });
+
+  it('aligns the child highlight with the parent icon when expanded', () => {
+    renderGroup('/integrations/model');
+
+    expect(document.getElementById('integrations-nav-children')).toHaveClass(
+      'md:ps-2.5',
+    );
+  });
+
+  it('shows only icons when the sidebar is collapsed', () => {
+    mockCollapsed = true;
+    renderGroup('/integrations/model');
+
+    expect(
+      screen
+        .getByRole('link', { name: 'Model' })
+        .querySelector('use[xlink\\:href="#icon-models"]'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: 'MCP' }).querySelector('use'),
+    ).toBeInTheDocument();
+    expect(
+      document.getElementById('integrations-nav-children'),
+    ).not.toHaveClass('md:ps-2.5');
+  });
+});
 
 describe('CollapsibleNavGroup', () => {
   it('expands after navigating to another child even when manually collapsed', () => {

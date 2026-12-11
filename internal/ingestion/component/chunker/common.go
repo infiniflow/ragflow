@@ -297,8 +297,7 @@ func toString(v any) string {
 // emptyOutputs returns the canonical no-chunks payload.
 func emptyOutputs() map[string]any {
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        []map[string]any{},
+		"chunks": []map[string]any{},
 	}
 }
 
@@ -306,13 +305,11 @@ func emptyOutputs() map[string]any {
 // payload, shared by every chunker variant's decode step.
 func inputErrorOutput(err error) map[string]any {
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        []map[string]any{},
-		"_ERROR":        fmt.Sprintf("Input error: %v", err),
+		"chunks": []map[string]any{},
+		"_ERROR": fmt.Sprintf("Input error: %v", err),
 	}
 }
 
-// chunkOutputs builds the canonical chunker output (output_format="chunks" +
 // chunks). The Go runtime passes only this explicit output to the next node,
 // so the run-level metadata that downstream components still need (e.g.
 // `name` for Tokenizer title embedding, or tenant_id/kb_id for embedding
@@ -324,18 +321,19 @@ func inputErrorOutput(err error) map[string]any {
 // step: every variant passes through this builder, so the folded text is what
 // the chunk id, the extractor, the tokenizer and the index write all see.
 func chunkOutputs(chunks []schema.ChunkDoc) map[string]any {
-	materialized := make([]schema.ChunkDoc, len(chunks))
-	for i := range chunks {
-		materialized[i] = materializeMediaContext(chunks[i])
+	wire := make([]map[string]any, len(chunks))
+	for i, ck := range chunks {
+		ck = materializeMediaContext(ck)
 		// Structural layout is chunker-internal: it is consumed by merge,
 		// split, and crop, and must not cross the output boundary. PDF model
 		// layouts (title/figure/equation/...) are not structural and pass
 		// through unchanged.
-		clearStructuralLayout(&materialized[i])
+		clearStructuralLayout(&ck)
+		wire[i] = ck.ToMap()
+		delete(wire[i], entity.DOCXCellContextKey)
 	}
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        schema.ChunkDocsToMaps(materialized),
+		"chunks": wire,
 	}
 }
 

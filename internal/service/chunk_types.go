@@ -88,6 +88,43 @@ type AddChunkResponse struct {
 	Chunk map[string]interface{} `json:"chunk"`
 }
 
+// PendingChunk builds the client-visible identity of a chunk that is about to
+// be written by the background add task. The id is deterministic (a hash of
+// the text and document id), so it can be handed back with the "processing"
+// acknowledgement and used by SDK/HTTP clients to track the pending chunk.
+// The returned fields mirror AddChunkResponse.Chunk so callers see the same
+// shape whether the write is synchronous or queued.
+func PendingChunk(req *AddChunkRequest) map[string]interface{} {
+	chunkID := common.ChunkID(req.DocumentID, req.Content)
+	chunk := map[string]interface{}{
+		"id":                 chunkID,
+		"content":            req.Content,
+		"dataset_id":         req.DatasetID,
+		"document_id":        req.DocumentID,
+		"important_keywords": req.ImportantKeywords,
+		"questions":          req.Questions,
+		"tag_kwd":            req.TagKwd,
+	}
+	if chunk["important_keywords"] == nil {
+		chunk["important_keywords"] = []string{}
+	}
+	questions := make([]string, 0, len(req.Questions))
+	for _, q := range req.Questions {
+		if trimmed := strings.TrimSpace(q); trimmed != "" {
+			questions = append(questions, trimmed)
+		}
+	}
+	chunk["questions"] = questions
+	if chunk["tag_kwd"] == nil {
+		chunk["tag_kwd"] = []string{}
+	}
+	// No image_id here: the real value embeds a hash of the uploaded image
+	// bytes, which is only known after the background task stores the image.
+	// A fabricated "<dataset>-<chunkID>" would be a storage key that never
+	// exists; clients must GET the chunk later to obtain the real image_id.
+	return chunk
+}
+
 // ErrorCoder exposes an application error code alongside an error string.
 type ErrorCoder interface {
 	error

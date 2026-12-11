@@ -79,8 +79,8 @@ func (a *memorySaverAdapter) Save(ctx context.Context, req component.MemorySaveR
 			if memoryID == "" {
 				continue
 			}
-			if err := checker.CheckDependency(ctx, entry,
-				permission.ResourceRef{Kind: permission.ResourceKindMemory, ID: memoryID},
+			if err := checker.CheckDependencies(ctx, entry,
+				[]permission.ResourceRef{{Kind: permission.ResourceKindMemory, ID: memoryID}},
 				permission.OperationRun, permission.OperationUse); err != nil {
 				return fmt.Errorf("memory %q: %w", memoryID, err)
 			}

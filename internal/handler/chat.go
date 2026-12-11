@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"ragflow/internal/common"
+	"ragflow/internal/permission"
 	"strconv"
 	"strings"
 
@@ -87,6 +88,19 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 		return
 	}
 
+	if c.Query("type") == "filter" {
+		result, err := h.chatService.ListChatFilters(c.Request.Context())
+		if err != nil {
+			if respondPermissionErrorIf(c, err, false) {
+				return
+			}
+			common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
+			return
+		}
+		common.RespondSuccess(c, result, "success")
+		return
+	}
+
 	// `sort` supersedes the older pair, so a request it can order is not rejected
 	// for the spelling of an `orderby` that will not be read.
 	sortTerms := sortTermsFromQuery(c)
@@ -107,10 +121,15 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 	terms := orderTerms(sortTerms, orderBy, desc)
 
 	ownerIDs := getOwnerIDs(c)
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
 	ctx := c.Request.Context()
 
 	// List chats - default to valid status "1" (same as Python StatusEnum.VALID.value)
-	result, err := h.chatService.ListChats(ctx, "1", keywords, id, name, page, pageSize, terms, ownerIDs)
+	result, err := h.chatService.ListChats(ctx, "1", keywords, id, name, page, pageSize, terms, ownerIDs, permissionFilter)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
 			return
@@ -217,6 +236,14 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 		return
 	}
 
+	var finishCompletion func(any, error)
+	if req.SearchID != "" {
+		logCtx := ctx
+		if modelTenantID != "" {
+			logCtx = permission.WithTenantID(ctx, modelTenantID)
+		}
+		finishCompletion = service.StartSearchCompletionLog(logCtx, req.SearchID, req.Question)
+	}
 	mindMap, err := runMindMap(ctx, mindMapRunConfig{
 		Question:      req.Question,
 		KbIDs:         kbIDs,
@@ -227,6 +254,9 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 		LLM:           h.modelFactory,
 		TenantSvc:     h.tenantSvc,
 	})
+	if finishCompletion != nil {
+		finishCompletion(mindMap, err)
+	}
 	if err != nil {
 		common.Warn("mindmap failed", zap.String("error", err.Error()))
 		common.RespondError(c, common.CodeOperatingError, err.Error())
@@ -319,9 +349,6 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 // @Param chat_id path string true "chat ID"
 // @Success 200 {object} service.GetChatResponse
 // @Router /api/v1/chats/{chat_id} [get]
-// Reference: api/apps/restful_apis/chat_api.py::get_chat
-// Python implementation details:
-// - Route: @manager.route("/chats/<chat_id>", methods=["GET"])
 func (h *ChatHandler) GetChat(c *gin.Context) {
 	// Get chat_id from path parameter (same as Python <chat_id>)
 	chatID := c.Param("chat_id")

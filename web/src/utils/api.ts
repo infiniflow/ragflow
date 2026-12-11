@@ -188,6 +188,8 @@ const apiEndpoints = {
 
   chatsTranscriptions: `${restAPIv1}/chat/audio/transcription`,
 
+  recentApps: `${restAPIv1}/recent-apps`,
+
   // knowledge base
 
   checkEmbedding: (datasetId: string) =>
@@ -205,6 +207,7 @@ const apiEndpoints = {
   deleteKnowledgeGraph: (knowledgeId: string) =>
     `${restAPIv1}/datasets/${knowledgeId}/graph`,
   getMeta: `${restAPIv1}/datasets/metadata/flattened`,
+  getMetaFieldTypes: `${restAPIv1}/datasets/metadata/field-types`,
   getKnowledgeBasicInfo: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/ingestions/summary`,
   artifactsList: (datasetId: string) =>
@@ -215,10 +218,6 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/artifacts/topics`,
   getArtifactPage: (datasetId: string, pageType: string, slug: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/${pageType}/${slug}`,
-  listWikiCommits: (datasetId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits`,
-  getWikiCommit: (datasetId: string, commitId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits/${commitId}`,
   getArtifactGraph: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/graph`,
   artifactsStructure: (datasetId: string) =>
@@ -272,6 +271,8 @@ const apiEndpoints = {
   // Go scheduler compile-status contract.
   compilationStatus: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/compilation/status`,
+  compilationPresence: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/compilation/presence`,
   unbindPipelineTask: (datasetId: string, indexType: string, wipe?: boolean) =>
     `${restAPIv1}/datasets/${datasetId}/${indexType.toLowerCase()}${wipe === false ? '?wipe=false' : ''}`,
   getMetaData: (datasetId: string) =>
@@ -423,7 +424,6 @@ const apiEndpoints = {
   fetchExternalAgentInputs: (canvasId: string) =>
     `${restAPIv1}/agentbots/${canvasId}/inputs`,
   prompt: `${restAPIv1}/agents/prompts`,
-  cancelDataflow: (id: string) => `${restAPIv1}/tasks/${id}/cancel`,
   getAttachmentFileDownload: (docId: string) =>
     `${restAPIv1}/agents/attachments/${docId}/download`,
   getAttachmentFilePreview: ({
@@ -504,11 +504,6 @@ const apiEndpoints = {
     `${restAPIv1}/messages/${data.memory_id}:${data.message_id}`,
 
   // data pipeline
-  fetchDataflow: (id: string) => `${webAPI}/dataflow/get/${id}`,
-  setDataflow: `${webAPI}/dataflow/set`,
-  removeDataflow: `${webAPI}/dataflow/rm`,
-  listDataflow: `${webAPI}/dataflow/list`,
-  runDataflow: `${webAPI}/dataflow/run`,
   listBuiltinPipelines: `${restAPIv1}/pipelines`,
   getBuiltinPipeline: (id: string) => `${restAPIv1}/pipelines/${id}`,
 
@@ -551,15 +546,7 @@ const apiEndpoints = {
   adminGetUserPermissions: (username: string) =>
     `${restAPIv1}/admin/users/${username}/permissions`,
 
-  adminListResources: `${restAPIv1}/admin/roles/resource`,
-
-  adminListWhitelist: `${restAPIv1}/admin/whitelist`,
-  adminCreateWhitelistEntry: `${restAPIv1}/admin/whitelist/add`,
-  adminUpdateWhitelistEntry: (id: number) =>
-    `${restAPIv1}/admin/whitelist/${id}`,
-  adminDeleteWhitelistEntry: (email: string) =>
-    `${restAPIv1}/admin/whitelist/${email}`,
-  adminImportWhitelist: `${restAPIv1}/admin/whitelist/batch`,
+  adminListResources: `${restAPIv1}/admin/roles/resources`,
 
   adminGetSystemVersion: `${restAPIv1}/admin/version`,
 

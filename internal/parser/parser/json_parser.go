@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -62,8 +63,14 @@ func (p *JSONParser) ParseWithResult(ctx context.Context, filename string, data 
 	var items []map[string]any
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".jsonl", ".ldjson":
-		// A line can hold any JSON value, including an array or scalar.
-		items = parseJSONLines(text)
+		// Read the file as a stream of values first, so a pretty-printed value
+		// among compact lines is kept. When the stream has a malformed value,
+		// fall back to one value per line, which skips the lines that do not
+		// parse. A line can hold any JSON value, including an array or scalar.
+		items = parseJSONStream(text)
+		if items == nil {
+			items = parseJSONLines(text)
+		}
 	}
 	if items == nil {
 		items = parseJSONContent(text, file)
@@ -95,8 +102,16 @@ func parseJSONContent(text string, file map[string]any) []map[string]any {
 	// standard-library probe did this too, but by decoding twice).
 	if strings.HasPrefix(trimmed, "{") {
 		if !json.Valid([]byte(trimmed)) {
+			// Values written one after another, such as pretty-printed objects
+			// from `jq '.[]'`, span several lines each, so read them as a stream
+			// before trying one value per line.
+			if items := parseJSONStream(trimmed); items != nil {
+				return items
+			}
 			if isJSONL(trimmed) {
-				return parseJSONLines(trimmed)
+				if items := parseJSONLines(trimmed); items != nil {
+					return items
+				}
 			}
 			return []map[string]any{{"text": trimmed, "doc_type_kwd": "text"}}
 		}
@@ -154,26 +169,7 @@ func parseJSONArray(text string) []map[string]any {
 	}
 	items := make([]map[string]any, 0, len(arr))
 	for _, elem := range arr {
-		if s, ok := elem.(string); ok {
-			items = append(items, map[string]any{
-				"text":         s,
-				"doc_type_kwd": "text",
-			})
-		} else {
-			// Re-marshal non-string elements.
-			b, err := marshalJSON(elem)
-			if err != nil {
-				items = append(items, map[string]any{
-					"text":         fmt.Sprintf("%v", elem),
-					"doc_type_kwd": "text",
-				})
-			} else {
-				items = append(items, map[string]any{
-					"text":         string(b),
-					"doc_type_kwd": "text",
-				})
-			}
-		}
+		items = append(items, jsonValueItem(elem))
 	}
 	return items
 }
@@ -197,6 +193,39 @@ func singleObjectItems(obj map[string]any) []map[string]any {
 	return []map[string]any{{"text": string(b), "doc_type_kwd": "text"}}
 }
 
+// parseJSONStream reads JSON values separated only by whitespace, whatever
+// their line breaks, and emits one item per value. It returns nil when the
+// text is not such a stream.
+func parseJSONStream(text string) []map[string]any {
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	var items []map[string]any
+	for {
+		var val any
+		err := decoder.Decode(&val)
+		if err == io.EOF {
+			return items
+		}
+		if err != nil {
+			return nil
+		}
+		items = append(items, jsonValueItem(val))
+	}
+}
+
+// jsonValueItem renders one decoded JSON value as a text item: a string as
+// itself, anything else re-encoded.
+func jsonValueItem(val any) map[string]any {
+	if s, ok := val.(string); ok {
+		return map[string]any{"text": s, "doc_type_kwd": "text"}
+	}
+	b, err := marshalJSON(val)
+	if err != nil {
+		return map[string]any{"text": fmt.Sprintf("%v", val), "doc_type_kwd": "text"}
+	}
+	return map[string]any{"text": string(b), "doc_type_kwd": "text"}
+}
+
 // parseJSONLines parses line-delimited JSON. Each non-empty line is
 // independently unmarshalled; lines that fail to parse are skipped.
 func parseJSONLines(text string) []map[string]any {
@@ -215,18 +244,7 @@ func parseJSONLines(text string) []map[string]any {
 				// Unparseable line — skip, matching Python behaviour.
 				continue
 			} else {
-				if s, ok := val.(string); ok {
-					items = append(items, map[string]any{
-						"text":         s,
-						"doc_type_kwd": "text",
-					})
-				} else {
-					b, _ := marshalJSON(val)
-					items = append(items, map[string]any{
-						"text":         string(b),
-						"doc_type_kwd": "text",
-					})
-				}
+				items = append(items, jsonValueItem(val))
 			}
 			continue
 		}

@@ -689,6 +689,21 @@ func metaKeyDescriptions(fields []common.MetadataFieldDef) map[string]string {
 	return out
 }
 
+// genMetaFilterWithFailover runs the GenMetaFilter LLM call under the shared
+// gp- group failover: a member failure flips that member inactive and retries
+// on the next member. A nil chatRef (or one that resolves to no model)
+// surfaces the same error a nil GenMetaFilter model does, so the caller's
+// degrade path — keep the caller's own document scope — is unchanged.
+func genMetaFilterWithFailover(ctx context.Context, chatRef *ChatModelRef, metaData common.MetaData, question string, constraints map[string]string, descriptions map[string]string) (*MetaFilterResult, error) {
+	var filters *MetaFilterResult
+	err := chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		result, gerr := GenMetaFilter(ctx, chatModel, metaData, question, constraints, descriptions)
+		filters = result
+		return gerr
+	})
+	return filters, err
+}
+
 // ApplyMetaDataFilter applies metadata filtering rules and returns the document
 // scope retrieval must be constrained to.
 // Supports three modes:
@@ -719,7 +734,7 @@ func ApplyMetaDataFilter(
 	metaDataFilter map[string]interface{},
 	metaData common.MetaData,
 	question string,
-	chatModel *modelModule.ChatModel,
+	chatRef *ChatModelRef,
 	baseDocIDs []string,
 	kbIDs []string,
 	manualValueResolver ...ManualValueResolver,
@@ -767,7 +782,7 @@ func ApplyMetaDataFilter(
 
 	switch method {
 	case "auto":
-		filters, err := GenMetaFilter(ctx, chatModel, metaData, question, nil, loadMetaKeyDescriptions(ctx, kbIDs))
+		filters, err := genMetaFilterWithFailover(ctx, chatRef, metaData, question, nil, loadMetaKeyDescriptions(ctx, kbIDs))
 		if err != nil {
 			common.Warn("Failed to generate meta filter", zap.Error(err))
 			return baseDocIDs
@@ -811,7 +826,7 @@ func ApplyMetaDataFilter(
 			}
 
 			if len(filteredMeta) > 0 {
-				filters, err := GenMetaFilter(ctx, chatModel, filteredMeta, question, constraints, loadMetaKeyDescriptions(ctx, kbIDs))
+				filters, err := genMetaFilterWithFailover(ctx, chatRef, filteredMeta, question, constraints, loadMetaKeyDescriptions(ctx, kbIDs))
 				if err != nil {
 					common.Warn("Failed to generate meta filter", zap.Error(err))
 					return baseDocIDs
@@ -890,7 +905,8 @@ func (s *ChatPipelineService) chatMetadataDocIDs(ctx context.Context, chat *enti
 		common.Warn("loadMetaData failed; skipping meta_data_filter", zap.Error(err))
 		return docIDs
 	}
-	if filtered := ApplyMetaDataFilter(ctx, *chat.MetaDataFilter, meta, question, model, docIDs, kbIDs); filtered != nil {
+	chatRef := &ChatModelRef{TenantID: chat.TenantID, Ref: strings.TrimSpace(chat.LLMID), Model: model}
+	if filtered := ApplyMetaDataFilter(ctx, *chat.MetaDataFilter, meta, question, chatRef, docIDs, kbIDs); filtered != nil {
 		common.Debug("meta_data_filter applied", zap.Int("filtered_count", len(filtered)), zap.Int("pre_filter_count", len(docIDs)))
 		return filtered
 	}

@@ -45,9 +45,7 @@ export default function DatasetWrapper() {
 
   return (
     <ModelResourceTenantIdContext.Provider value={data?.tenant_id}>
-      <ModelResourceAccessUserIdContext.Provider
-        value={loading ? null : (data?.user_id ?? null)}
-      >
+      <ModelResourceAccessUserIdContext.Provider value={data?.user_id || null}>
         <ResourceTenantIdContext.Provider value={data?.tenant_id ?? ''}>
           <KnowledgeBaseProvider knowledgeBase={data} loading={loading}>
             <article
@@ -66,7 +64,9 @@ export default function DatasetWrapper() {
                 />
               )}
 
-              <div className="min-h-0 min-w-0 pt-2.5">
+              <div
+                className={cn('min-h-0 min-w-0', !isCompilation && 'pt-2.5')}
+              >
                 <Outlet />
               </div>
             </article>

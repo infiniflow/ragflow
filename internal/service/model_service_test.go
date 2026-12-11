@@ -20,6 +20,7 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	"ragflow/internal/testutil"
 )
 
 type remoteModelProbeDriver struct {
@@ -358,7 +359,7 @@ func (d *decisionProbeDriver) Decide(_ context.Context, modelName *string, _ *mo
 	if d.decideErr != nil {
 		return nil, d.decideErr
 	}
-	return &modelModule.DecideResponse{}, nil
+	return &modelModule.DecideResponse{Answers: map[string]modelModule.DecisionAnswer{decisionProbeQuestionID: {Type: "noul", Noul: new(0.5)}}}, nil
 }
 
 func TestVerifyProviderModelVerifiesDecisionModels(t *testing.T) {
@@ -550,7 +551,7 @@ func TestModelInfoWithTenantExtraAppliesEmbeddingConstraints(t *testing.T) {
 
 func setupModelProviderServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
