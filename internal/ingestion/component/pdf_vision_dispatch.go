@@ -372,6 +372,30 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 		// parser path.
 	}
 
+	// Mistral OCR dispatch: parse_method "mistral"/"mistral ocr" names the
+	// engine, and layout_recognizer carries the instance. Legacy setups that
+	// still put the instance selector directly in parse_method are accepted
+	// so an unmigrated row keeps parsing. An empty selector resolves the
+	// tenant's Mistral OCR model by provider.
+	mistralSelector := strings.TrimSpace(layout)
+	if mistralSelector == "" && !isMistralEngineToken(method) {
+		mistralSelector = strings.TrimSpace(method)
+	}
+	isMistralMatch := isMistralEngineToken(method) ||
+		isMistralOCRModelSelector(ctx, db, tenantID, mistralSelector)
+	if isMistralMatch {
+		if tenantID == "" {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: Mistral OCR requires tenant_id")
+		}
+		pages, err := utility.NormalizePDFPages(setup["pages"])
+		if err != nil {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: Mistral OCR pages: %w", err)
+		}
+		res, err := dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, mistralSelector,
+			"Mistral OCR", "mistral", &modelModule.OCRConfig{Pages: pages})
+		return res, true, err
+	}
+
 	modelID, useVision := resolvePDFVisionModelID(setup)
 	if !useVision {
 		return parser.ParseResult{}, false, nil
@@ -397,15 +421,6 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 			return parser.ParseResult{}, true, err
 		}
 		return res, true, nil
-	}
-	if isMistralOCRModelSelector(ctx, db, tenantID, modelID) {
-		pages, err := utility.NormalizePDFPages(setup["pages"])
-		if err != nil {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: Mistral OCR pages: %w", err)
-		}
-		res, err := dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, modelID,
-			"Mistral OCR", "mistral", &modelModule.OCRConfig{Pages: pages})
-		return res, true, err
 	}
 	if tenantID == "" {
 		return parser.ParseResult{}, true, fmt.Errorf(
@@ -2061,6 +2076,17 @@ func isMistralOCRModelSelector(ctx context.Context, db *gorm.DB, tenantID, selec
 		return modelModule.IsMistralOCRModelReference(selector)
 	}
 	return isOCRModelSelector(ctx, db, tenantID, selector, "Mistral", "mistral")
+}
+
+// isMistralEngineToken reports whether raw is the Mistral OCR engine token
+// rather than an instance selector. The token names the engine in
+// parse_method; the concrete instance lives in layout_recognizer.
+func isMistralEngineToken(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "mistral", "mistral ocr", "mistral_ocr", "mistral-ocr":
+		return true
+	}
+	return false
 }
 
 // isOCRModelSelector reports whether selector names an OCR model of the given
