@@ -85,6 +85,7 @@ type documentServiceIface interface {
 	Ingest(ctx context.Context, req *document.IngestDocumentRequest) (common.ErrorCode, error)
 	RemoveIngestionTasks(ctx context.Context, tasks []string) ([]map[string]string, error)
 	BatchUpdateDocumentStatus(ctx context.Context, datasetID, status string, DocumentIDs []string) (map[string]interface{}, common.ErrorCode, error)
+	ResyncDataset(ctx context.Context, datasetID string, req *document.ResyncDatasetRequest) (*document.ResyncDatasetResponse, common.ErrorCode, error)
 	HasActiveIngestionTasks(ctx context.Context, datasetID string) (bool, error)
 }
 
@@ -566,6 +567,55 @@ func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
 
 	result, code, err := h.documentService.BatchUpdateDocumentStatus(ctx, datasetID, status, documentIDs)
 	if err != nil {
+		common.RespondError(c, code, err.Error())
+		return
+	}
+
+	common.RespondSuccess(c, result, "success")
+}
+
+// ResyncDataset re-runs ingestion for every document of a dataset, rebuilding
+// its chunks in the document engine.
+func (h *DocumentHandler) ResyncDataset(c *gin.Context) {
+	common.StartOperationLog(c, "resync_dataset_index")
+	defer common.FinishOperationLog(c)
+
+	_, code, errorMessage := GetUser(c)
+	if code != common.CodeSuccess {
+		common.RespondError(c, code, errorMessage)
+		return
+	}
+
+	ctx := c.Request.Context()
+	if permission.UserIDFromContext(ctx) == "" {
+		common.RespondError(c, common.CodeArgumentError, "invalid user id")
+		return
+	}
+
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	if datasetID == "" {
+		common.RespondError(c, common.CodeArgumentError, "dataset_id is required")
+		return
+	}
+	common.SetOperationResource(c, "dataset_id", datasetID)
+
+	var req document.ResyncDatasetRequest
+	// Bind unconditionally: a chunked request reports ContentLength -1, and
+	// skipping the body there would turn a dry run into a real rebuild.
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+
+	result, code, err := h.documentService.ResyncDataset(ctx, datasetID, &req)
+	if err != nil {
+		// A rebuild that enqueued nothing still read the dataset and counted
+		// what it authorized and failed; the error envelope carries those counts
+		// in detail so the caller can see how far it got.
+		if result != nil {
+			common.RespondError(c, code, err.Error(), common.ResponseOptions{Detail: result})
+			return
+		}
 		common.RespondError(c, code, err.Error())
 		return
 	}

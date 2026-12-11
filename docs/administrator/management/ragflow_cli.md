@@ -65,7 +65,7 @@ If you are developing or modifying the CLI, build the Go server and CLI binaries
 bash build.sh --all
 ```
 
-Use `--all` for the initial build from a fresh checkout. After the native libraries and C++ bindings are available, use `bash build.sh --go` for subsequent Go-only rebuilds.
+Use `bash build.sh --go` to build the CLI and server. The build prepares missing native libraries.
 
 Start the required dependencies as described in [Start supporting services](../../develop/launch_ragflow_from_source.md#2-start-supporting-services), then follow [Launch the Go backend](../../develop/launch_ragflow_from_source.md#3-launch-the-go-backend). The OSS server runs database migrations and initializes the superuser automatically, then runs Admin, API, Ingestor, Syncer and Chatter in one Go process. The CLI connects to this server; it does not start it.
 

@@ -25,7 +25,8 @@ All long-running RAGFlow processes started below use `bin/ragflow_server`.
 - A recommended starting configuration of 4 CPU cores, 16 GB RAM, and 50 GB free disk space. Actual requirements depend on the selected document engine, local models, data volume, parsing workload, and concurrency.
 - Docker 24.0.0 or later and Docker Compose v2.26.1 or later.
 - Go 1.27 or later, as declared in `go.mod` (check `go version`).
-- CMake 4.0 or later, Clang 20, LLD 20, and PCRE2 development headers.
+- Linux ARM64 or an x86-64-v3 CPU with AVX2 and FMA3 for the packaged Infinity analyzer.
+- A cgo toolchain, LLD 20, and binutils.
 - Node.js 18.20.4 or later and npm for the frontend.
 - Python 3.10 or later for `tools/scripts/download_dev_deps.py` and `deps/download_deps.py`, which download the native libraries and model resources required by the Go build.
 
@@ -37,22 +38,20 @@ See the [Docker installation guide](https://docs.docker.com/engine/install/) if 
 git clone https://github.com/infiniflow/ragflow.git
 cd ragflow
 go version
-cmake --version
-clang++ --version
 ld.lld --version
 ```
 
-Install Go 1.27 or later if needed; make sure the Go executable selected by your shell meets the requirement in `go.mod`. Install `uv` as well; the dependency downloaders run through it. On Ubuntu, install the compiler, linker, PCRE2 headers, Python 3, and command-line tools used by the build with:
+Install Go 1.27 or later if needed; make sure the Go executable selected by your shell meets the requirement in `go.mod`. Install `uv` as well; the dependency downloaders run through it. On Ubuntu, install the compiler, linker, Python 3, and command-line tools used by the build with:
 
 ```bash
 sudo apt update
-sudo apt install -y clang-20 lld-20 libpcre2-dev python3-venv \
+sudo apt install -y clang-20 lld-20 python3-venv \
   build-essential binutils pkg-config curl ca-certificates
 ```
 
 Ubuntu's enabled repositories may not provide `clang-20` and `lld-20`. If APT cannot locate them, configure the official LLVM APT repository for LLVM 20, then run the installation command again. Follow the repository instructions at [apt.llvm.org](https://apt.llvm.org/) rather than substituting an older LLVM release.
 
-Make `clang++` resolve to Clang 20 and `ld.lld` to LLD 20 before building. Installing `lld-20` alone does not necessarily replace an older system default `ld.lld`. Check both versions above: an older LLD can produce a binary that builds successfully but fails before the Go server starts. Install CMake 4.0 or later separately if your distribution package is older; the Go development guide includes the Ubuntu 24.04 Kitware repository setup. The `binutils` package supplies `objcopy` and `nm`; do not ignore a missing-`objcopy` warning because skipping the RE2 symbol-renaming step can cause a runtime crash.
+Make `ld.lld` resolve to LLD 20 before building. Installing `lld-20` alone does not necessarily replace an older system default `ld.lld`. An older LLD can produce a binary that builds successfully but fails before the Go server starts. The `binutils` package supplies `objcopy` and `nm` for preparing the static archives.
 
 Download the native static libraries and the runtime model / tokenizer resources with the two dependency downloaders (`uv run` installs each script's declared Python dependencies):
 
@@ -64,7 +63,7 @@ uv run tools/scripts/download_dev_deps.py   # local-dev one-stop: native .a + cl
 
 Skip either script if you have prepared the same resources by other means.
 
-Build the C++ bindings and Go binaries:
+Build the Go server and CLI. The build installs the pinned `infinity-dev` package and links its Rust analyzer.
 
 ```bash
 bash build.sh --all
@@ -84,7 +83,7 @@ Check that the newly built executable can load and parse its arguments:
 
 It should print server usage information and exit successfully. This command only checks that the binary can load and parse arguments; it does not initialize DeepDoc, connect to dependencies, or prove that the API can start. Complete the runtime checks in section 5 after starting the dependencies and Go processes.
 
-The Go/C++ build requires LLD 20. Confirm that `ld.lld --version` reports LLD 20 before building; merely installing `lld-20` is insufficient when an older `ld.lld` remains the system default. If the binary builds successfully but exits or crashes before reaching Go `main`, verify the selected linker and rebuild with LLD 20.
+The Go build requires LLD 20. Confirm that `ld.lld --version` reports LLD 20 before building; merely installing `lld-20` is insufficient when an older `ld.lld` remains the system default. If the binary builds successfully but exits or crashes before reaching Go `main`, verify the selected linker and rebuild with LLD 20.
 
 To prepare the resource image used by the Go Dockerfile, first run `uv run deps/download_deps.py` (above) to populate `deps/`, then build from `deps/`:
 

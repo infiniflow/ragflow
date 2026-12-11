@@ -80,6 +80,22 @@ const ChunkCard = ({
     clickChunkCard(item.chunk_id);
   };
 
+  /**
+   * The whole card locates the chunk in the PDF, but its controls (checkbox,
+   * switch, edit/delete, links) keep their own click behaviour.
+   */
+  const handleCardClick = (e: React.MouseEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    if (
+      target.closest(
+        '[role="checkbox"], [role="switch"], button, a, input, select, textarea',
+      )
+    ) {
+      return;
+    }
+    handleContentClick();
+  };
+
   useEffect(() => {
     setEnabled(available === 1);
   }, [available]);
@@ -91,8 +107,9 @@ const ChunkCard = ({
   return (
     <Card
       as="article"
+      onClick={handleCardClick}
       className={classNames(
-        'group relative flex-none p-3 pt-6 shadow-none transition-colors hover:border-border-default',
+        'group relative flex-none cursor-pointer p-3 pt-6 shadow-none transition-colors hover:border-border-default',
         selected && 'bg-text-primary/15',
       )}
     >
@@ -125,7 +142,7 @@ const ChunkCard = ({
         {/* Using <Tooltip> instead of <Popover> to avoid flickering when hovering over the image */}
         {item.image_id && (
           <Tooltip>
-            <TooltipTrigger>
+            <TooltipTrigger onClick={handleContentClick}>
               <Image
                 t={imageCacheKey}
                 id={item.image_id}
@@ -151,10 +168,7 @@ const ChunkCard = ({
           </Tooltip>
         )}
 
-        <section
-          className={cn(styles.content, 'flex-1')}
-          onClick={handleContentClick}
-        >
+        <section className={cn(styles.content, 'flex-1')}>
           <div
             dangerouslySetInnerHTML={{
               __html: sanitizeChunkText(item.content_with_weight),

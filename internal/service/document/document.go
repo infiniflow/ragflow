@@ -241,6 +241,30 @@ type IngestDocumentRequest struct {
 	Run     interface{} `json:"run" binding:"required"`
 	Delete  bool        `json:"delete"`
 	ApplyKB bool        `json:"apply_kb"`
+	// Outcome, when set, receives what this call actually did per document.
+	// Ingest skips documents that already hold an active task, and completed
+	// ones when Delete is false, so a caller that reports progress cannot count
+	// the request instead of the result.
+	Outcome *IngestOutcome `json:"-"`
+}
+
+// IngestOutcome is the per-document result of one Ingest call. Started holds
+// the ids a new parse was enqueued for; Skipped holds the ids left alone.
+type IngestOutcome struct {
+	Started []string
+	Skipped []string
+}
+
+func (o *IngestOutcome) start(id string) {
+	if o != nil {
+		o.Started = append(o.Started, id)
+	}
+}
+
+func (o *IngestOutcome) skip(id string) {
+	if o != nil {
+		o.Skipped = append(o.Skipped, id)
+	}
 }
 
 // StartParseOptions controls StartParseDocuments behavior.

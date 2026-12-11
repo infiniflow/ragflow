@@ -1014,6 +1014,34 @@ func (c *CLI) DevCreateChunkStoreCommand(commandCount int, cmd *Command) (Respon
 	return &result, nil
 }
 
+// APIResyncDatasetCommand rebuilds a dataset's document index by re-ingesting
+// every enabled document. It is the CLI entry for POST
+// /datasets/{id}/documents/resync.
+func (c *CLI) APIResyncDatasetCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	httpClient, err := c.apiModeClient()
+	if err != nil {
+		return nil, err
+	}
+
+	datasetName, ok := cmd.Params["dataset_name"].(string)
+	if !ok || datasetName == "" {
+		return nil, fmt.Errorf("dataset name is required")
+	}
+	datasetID, err := c.getDatasetIDByName(datasetName)
+	if err != nil {
+		return nil, err
+	}
+
+	payload := map[string]interface{}{"delete": true}
+	resp, err := httpClient.Request(commandCount, "POST",
+		fmt.Sprintf("/datasets/%s/documents/resync", netUrl.PathEscape(datasetID)),
+		httpClient.AuthKind(), nil, payload)
+	if err != nil {
+		return nil, err
+	}
+	return HandleCommonDataResponse(resp, fmt.Sprintf("resync dataset %s", datasetName))
+}
+
 // DevDropChunkStoreCommand drops a chunk store in doc engine
 func (c *CLI) DevDropChunkStoreCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 	httpClient, err := c.apiModeClient()

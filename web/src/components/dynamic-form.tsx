@@ -1021,7 +1021,7 @@ const DynamicForm = {
             }}
           >
             <>
-              {fields.map((field) => {
+              {fields.map((field, index) => {
                 const shouldShow = field.shouldRender
                   ? field.shouldRender(formValues)
                   : true;
@@ -1030,8 +1030,13 @@ const DynamicForm = {
                 // hidden-class behavior since it's a separate static concern.
                 if (!shouldShow) return null;
                 return (
+                  // Key by position too: some field configs intentionally repeat
+                  // the same `name` (a conditional visible field plus a hidden
+                  // fallback that keeps the value in form state). `name` alone is
+                  // not unique, so keying by it makes React reconcile duplicate
+                  // keys and duplicate DOM nodes on every re-render.
                   <div
-                    key={field.name}
+                    key={`${field.name}-${index}`}
                     className={cn({ hidden: field.hidden })}
                   >
                     <RenderField

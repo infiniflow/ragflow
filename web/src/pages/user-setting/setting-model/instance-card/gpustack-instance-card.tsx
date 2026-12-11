@@ -25,6 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { ModelInstanceOwnerBadge } from '@/ee/components/model-instance-owner-badge';
 import {
   useAddInstanceModel,
   useAddProviderInstance,
@@ -739,6 +740,11 @@ export const GPUStackInstanceCard = forwardRef<
           <span className="truncate text-sm font-medium text-text-primary">
             {instance.instance_name}
           </span>
+          <ModelInstanceOwnerBadge
+            isOwner={instance.is_owner}
+            userId={instance.user_id}
+            nickname={instance.nickname}
+          />
           {open && savedBaseUrl && (
             <span className="truncate text-xs text-text-secondary">
               {savedBaseUrl}
@@ -869,3 +875,10 @@ export const GPUStackInstanceCard = forwardRef<
     </div>
   );
 });
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * The saved GPUStack instance header now shows `ModelInstanceOwnerBadge` next
+ * to the instance name so shared instances show their owner. Preserve this when
+ * merging from upstream.
+ */

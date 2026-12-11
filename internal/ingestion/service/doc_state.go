@@ -203,9 +203,12 @@ func (u *docStateUpdater) removeDroppedChunks(ctx context.Context, r *taskpkg.Pi
 // this produces cost a row each and restore to the same content, so the noise is
 // bounded by how often someone re-parses a document that produces nothing.
 //
-// A failure is returned to the run that produced it: the chunks are indexed, so
-// the run reports the failure and is retried, but the history never silently
-// loses the version that would have closed it.
+// A run that fails never reaches this function, and that is the point: the
+// version row is written here and nowhere else, so a parse that indexed half a
+// document and died leaves no version in the history. What it did write — the
+// baselines and (on a run that got as far as closing) the tombstones — carries a
+// number no version names, and the replay reads past those rows: the document
+// keeps the state its last successful version recorded.
 func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docName string, keptChunkIDs []string, pinnedVersion int64) ([]string, error) {
 	if docID == "" || datasetID == "" || db == nil {
 		return nil, nil
@@ -236,7 +239,17 @@ func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docN
 		// two can share the dataset number.
 		// No actor: a re-parse dropped these chunks, so the history credits the
 		// parse rather than a person.
-		chunkversion.AppendTombstones(writeCtx, db, datasetID, docID, anchor, dropped, "")
+		if err := chunkversion.AppendTombstones(writeCtx, db, datasetID, docID, anchor, dropped, ""); err != nil {
+			// The run's version row is written below on the same number, so a lost
+			// tombstone makes that version keep describing the chunks it dropped -
+			// a restore of it would bring them back. Logged, not returned: the parse
+			// did succeed and the rows are already gone from the engine.
+			common.Warn("Ingestion: failed to record the chunks the parse dropped",
+				zap.String("dataset_id", datasetID),
+				zap.String("document_id", docID),
+				zap.Int64("dataset_version", anchor),
+				zap.Error(err))
+		}
 	}
 	// A parse that produced no chunks still needs a history row, or a restore
 	// cannot tell it from a lost history. Best effort, like the per-batch baselines.
@@ -262,7 +275,16 @@ func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docN
 	}}
 	var version int64
 	if anchor > 0 {
-		version, err = datasetversion.RecordContentVersionChangesAtVersionOwnTx(
+		// This is where the run's version row is written: the parser only reserved
+		// the number, so a run that fails never records one. The baselines and the
+		// tombstones above already carry that number, which is why they are written
+		// first - until this row exists, the history names no version for them and a
+		// replay ignores them, exactly as if the failed run had never happened.
+		//
+		// Ensure rather than a plain insert: closing twice (a retried run, a worker
+		// that lost the connection after the write) must confirm the row instead of
+		// failing on its own work.
+		version, err = datasetversion.EnsureContentVersionAtVersionOwnTx(
 			writeCtx,
 			datasetID,
 			entity.DatasetVersionKindParse,
