@@ -22,7 +22,7 @@ const similarityList: Array<{ field: keyof ITestingChunk; label: string }> = [
 const ChunkTitle = ({ item }: { item: ITestingChunk }) => {
   const { t } = useTranslate('knowledgeDetails');
   return (
-    <div className="text-xs text-text-sub-title-invert italic space-x-4 rtl:space-x-reverse">
+    <div className="text-xs text-text-secondary italic space-x-4 rtl:space-x-reverse">
       {similarityList.map((x) => (
         <p key={x.field} className="inline">
           {((item[x.field] as number) * 100).toFixed(2)}{' '}
@@ -98,7 +98,7 @@ export function TestingResult({
                         __html: sanitizeChunkText(x.highlight || x.content),
                       }}
                     />
-                    <div className="mt-2.5 text-right text-xs text-text-sub-title-invert">
+                    <div className="mt-2.5 text-right text-xs text-text-secondary">
                       {x.document_keyword}
                     </div>
                   </Card>
