@@ -167,7 +167,7 @@ const (
 // - Retrieve candidates for reranking
 // - Perform reranking via scoreSearchResult()
 // - Sort indices by score descending and filter by threshold
-// - Require Page * PageSize to fit within RerankCandidatesCount
+// - Require the page start offset to fall within RerankCandidatesCount
 // - Support only the first page when a rerank model is configured
 // - Calculate pagination to extract actual page returned from reranked results
 // - Build chunks

@@ -211,7 +211,7 @@ func TestRetrievalRejectsPageBeyondCandidateWindow(t *testing.T) {
 	result, err := service.Retrieval(t.Context(), &RetrievalRequest{
 		Question:               "alpha",
 		TenantIDs:              []string{"tenant-1"},
-		Page:                   7,
+		Page:                   8,
 		PageSize:               10,
 		KNNTopK:                &top,
 		SimilarityThreshold:    &threshold,
@@ -1783,6 +1783,7 @@ func (e *unscoredDocScopeEngine) Search(_ context.Context, req *types.SearchRequ
 // 64/10 to 6 and rejected page 7, even though page 7 starts at offset 60 and
 // holds 4 of the 64 candidates.
 func TestRetrievalLastPartialPageNotRejected(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
 	oldQueryBuilder := globalQueryBuilder
 	globalQueryBuilder = NewQueryBuilder()
 	defer func() { globalQueryBuilder = oldQueryBuilder }()
@@ -1792,6 +1793,7 @@ func TestRetrievalLastPartialPageNotRejected(t *testing.T) {
 	for i := range rows {
 		rows[i] = map[string]interface{}{
 			"id":                  fmt.Sprintf("chunk-%02d", i),
+			"doc_id":              "doc-1",
 			"content_ltks":        "alpha",
 			"content_with_weight": "alpha",
 			"_score":              0.9,
