@@ -1,6 +1,7 @@
 package table
 
 import (
+	"image"
 	"math"
 	"sort"
 	"strings"
@@ -19,6 +20,12 @@ type rb struct {
 // Rows split on R changes; missing-R boxes keep their Y position and also
 // split when Y advances, so a row missed by TSR is still assembled.
 func GroupBoxesByRC(boxes []pdf.TextBox) [][]pdf.TSRCell {
+	return GroupCropBoxesByRC(boxes, nil)
+}
+
+// GroupCropBoxesByRC also uses the original crop to verify two-line cells
+// before preserving their incoming reading order.
+func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) [][]pdf.TSRCell {
 	if len(boxes) == 0 {
 		return nil
 	}
@@ -35,12 +42,13 @@ func GroupBoxesByRC(boxes []pdf.TextBox) [][]pdf.TSRCell {
 		return GroupBoxesByYX(boxes)
 	}
 
+	orders := twoLineCellOrders(boxes, crop)
 	sortRFirstly(boxes)
 
 	rowOf := assignRows(boxes)
 	compressed := rowOf[len(rowOf)-1]
 
-	cmap := collectBoxesPerRow(boxes, rowOf)
+	cmap := collectBoxesPerRow(boxes, rowOf, orders)
 	cCompressed, maxCol := compressColIndices(boxes, rowOf, compressed)
 
 	return buildGrid(cmap, cCompressed, maxCol, compressed)
@@ -252,7 +260,7 @@ func cellPosFromBox(b pdf.TextBox) (x0, y0, x1, y1 float64, label string) {
 // collectBoxesPerRow collects boxes into row groups, merging boxes in the same cell.
 // rowOf holds the row index assigned to each box by assignRows.
 // Returns cmap (row → col → entry).
-func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int) map[int]map[int]*rb {
+func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int, orders map[[2]int]string) map[int]map[int]*rb {
 	cmap := make(map[int]map[int]*rb) // row → col → entry
 	for i, b := range boxes {
 		t := strings.TrimSpace(b.Text)
@@ -269,7 +277,11 @@ func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int) map[int]map[int]*rb {
 		x0, y0, x1, y1, label := cellPosFromBox(b)
 		if v, ok := cmap[r][c]; ok {
 			if t != "" {
-				v.txt += " " + t
+				if orderedText, ok := orders[[2]int{b.R, b.C}]; ok {
+					v.txt = orderedText
+				} else {
+					v.txt += " " + t
+				}
 			}
 			// Keep the spanning label if any box in this cell is a span;
 			// CalSpans only spans cells labelled "table spanning cell".
@@ -322,19 +334,22 @@ func compressColIndices(boxes []pdf.TextBox, rowOf []int, compressed int) (map[i
 
 	cCompressed := make(map[int]map[int]int) // row → (original C → compressed col)
 	for ri := 0; ri <= compressed; ri++ {
-		cMap := make(map[int]int)
-		for i, b := range boxes {
-			if rowOf[i] != ri {
-				continue
-			}
-			if strings.TrimSpace(b.Text) == "" && b.H <= 0 && b.SP <= 0 {
-				continue
-			}
-			if cr, ok := rank[b.C]; ok {
-				cMap[b.C] = cr
-			}
+		cCompressed[ri] = make(map[int]int) // pre-create so empty rows read identically
+	}
+	// Collect in a single pass over boxes instead of rescanning every row.
+	// rowOf[i] > compressed boxes are intentionally skipped (matching the
+	// original bounded row loop).
+	for i, b := range boxes {
+		ri := rowOf[i]
+		if ri > compressed {
+			continue
 		}
-		cCompressed[ri] = cMap
+		if strings.TrimSpace(b.Text) == "" && b.H <= 0 && b.SP <= 0 {
+			continue
+		}
+		if cr, ok := rank[b.C]; ok {
+			cCompressed[ri][b.C] = cr
+		}
 	}
 	return cCompressed, maxCol
 }

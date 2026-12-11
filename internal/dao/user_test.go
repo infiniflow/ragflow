@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // userID is a real RAGFlow user id: a 32-char hex UUID string produced by
@@ -33,7 +34,7 @@ const userIDHex = "0a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
 func newUserTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

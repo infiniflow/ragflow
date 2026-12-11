@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 
+	"ragflow/internal/common"
+
 	infinity "github.com/infiniflow/infinity-go-sdk"
 )
 
@@ -106,12 +108,38 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (string, er
 	return "", fmt.Errorf("no handler for operator %q", op)
 }
 
+// translateEmpty answers "this field has no value" the way every backend does:
+// the key is absent, or it holds a blank. `""` alone is not enough - a metadata
+// row written before the blank-is-absence rule existed can simply lack the key,
+// and a stored `[]` is as empty as a stored `""` (ES does not index an empty
+// array at all, OceanBase/OpenGauss treat it as empty).
+//
+// JSON_EXISTS_PATH returns false for a missing key (and is never NULL, unlike
+// JSON_EXTRACT_STRING, which is NULL where the key is missing), so the absent
+// case needs no extra null handling: a NULL comparison against the empty string
+// is not true, and the OR still holds.
+//
+// The comparison is against the empty string, not against a quoted pair of
+// double quotes: JSON_EXTRACT_STRING returns the unquoted value of a string
+// leaf (Infinity #3411), which is the same convention the range, start-with and
+// end-with clauses here rely on.
 func (t *MetaFilterTranslator) translateEmpty(key string) string {
-	return fmt.Sprintf("JSON_EXTRACT_STRING(meta_fields, '$.%s') = '\"\"'", key)
+	path := "$." + key
+	return fmt.Sprintf(
+		"(NOT JSON_EXISTS_PATH(meta_fields, '%s') OR JSON_EXTRACT_STRING(meta_fields, '%s') = '' OR JSON_EXTRACT_STRING(meta_fields, '%s') = '[]')",
+		path, path, path)
 }
 
+// translateNotEmpty is the complement of translateEmpty: the key exists and
+// holds something that is neither "" nor an empty list. Requiring the exists
+// test keeps a missing key out of both buckets - without it, a missing key
+// would be "not empty" purely because a NULL comparison is not true, which is a third
+// state no caller can name.
 func (t *MetaFilterTranslator) translateNotEmpty(key string) string {
-	return fmt.Sprintf("JSON_EXTRACT_STRING(meta_fields, '$.%s') != '\"\"'", key)
+	path := "$." + key
+	return fmt.Sprintf(
+		"(JSON_EXISTS_PATH(meta_fields, '%s') AND JSON_EXTRACT_STRING(meta_fields, '%s') != '' AND JSON_EXTRACT_STRING(meta_fields, '%s') != '[]')",
+		path, path, path)
 }
 
 func (t *MetaFilterTranslator) translateEqual(key string, value interface{}, flt map[string]interface{}) string {
@@ -433,21 +461,7 @@ func escapeLikeWildcards(text string) string {
 
 // coerceToFloat tries to convert interface{} to float64
 func coerceToFloat(value interface{}) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	case string:
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			return f, true
-		}
-	}
-	return 0, false
+	return common.ToFloat(value)
 }
 
 // isNumericZero checks if value is numeric zero (0, 0.0, etc.)

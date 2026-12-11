@@ -30,6 +30,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 )
 
 const (
@@ -51,6 +52,7 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -88,6 +90,8 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 		&entity.ChatSession{},
 		&entity.ConversationMessage{},
 		&entity.ConversationReference{},
+		// The metadata field types endpoint reads the recorded per-dataset rows.
+		&entity.DatasetMetadataField{},
 	); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
@@ -248,6 +252,7 @@ func insertTestKB(t *testing.T, id, tenantID string, docNum, tokenNum, chunkNum 
 	t.Helper()
 	kb := &entity.Knowledgebase{
 		ID:         id,
+		UserID:     "user-1",
 		TenantID:   tenantID,
 		Name:       "test-kb",
 		EmbdID:     "embd-1",
@@ -269,6 +274,7 @@ func insertTestDoc(t *testing.T, id, kbID string, tokenNum, chunkNum int64) {
 	doc := &entity.Document{
 		ID:           id,
 		KbID:         kbID,
+		UserID:       "user-1",
 		ParserID:     "naive",
 		ParserConfig: entity.JSONMap{},
 		TokenNum:     tokenNum,

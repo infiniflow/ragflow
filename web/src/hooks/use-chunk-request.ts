@@ -16,12 +16,15 @@
 
 import { evictDocumentImage } from '@/components/image';
 import message from '@/components/ui/message';
+import { useChunkHistoryCache } from '@/ee/hooks/use-chunk-history-cache';
+import { useChunkIdQuery } from '@/ee/hooks/use-chunk-id-query';
 import { PaginationProps } from '@/interfaces/antd-compat';
 import { ResponseGetType, ResponseType } from '@/interfaces/database/base';
 import { IChunk, IKnowledgeFile } from '@/interfaces/database/dataset';
 import kbService from '@/services/knowledge-service';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
+import isEqual from 'lodash/isEqual';
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -80,9 +83,48 @@ export const useDeleteChunk = () => {
   return { data, loading, deleteChunk: mutateAsync };
 };
 
+export type CreateChunkAction = 'noop' | 'failed' | 'submitted';
+
+export interface CreateChunkResult {
+  code: number;
+  action: CreateChunkAction;
+  chunkId?: string;
+}
+
+// The editable fields, expressed in the shape GET returns. Comparing this
+// projection keeps an edit from being submitted when the user changed nothing,
+// without comparing engine-owned fields the editor never writes.
+const EDITABLE_FIELDS = [
+  'content_with_weight',
+  'important_kwd',
+  'question_kwd',
+  'available_int',
+  'tag_kwd',
+  'tag_feas',
+] as const;
+
+const isNoopEdit = (payload: any): boolean => {
+  const original = payload.originalChunk;
+  if (!original || payload.image_base64) {
+    return false;
+  }
+  const submitted = {
+    content_with_weight: payload.content ?? payload.content_with_weight ?? '',
+    important_kwd: payload.important_kwd ?? payload.important_keywords ?? [],
+    question_kwd: payload.question_kwd ?? payload.questions ?? [],
+    available_int:
+      payload.available_int ??
+      (payload.available === undefined ? undefined : payload.available ? 1 : 0),
+    tag_kwd: payload.tag_kwd ?? [],
+    tag_feas: payload.tag_feas ?? {},
+  };
+  return EDITABLE_FIELDS.every((field) =>
+    isEqual(original[field], submitted[field]),
+  );
+};
+
 export const useCreateChunk = () => {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
   const { knowledgeId } = useGetKnowledgeSearchParams();
 
   const {
@@ -91,33 +133,46 @@ export const useCreateChunk = () => {
     mutateAsync,
   } = useMutation({
     mutationKey: ['createChunk'],
-    mutationFn: async (payload: any) => {
-      let service = kbService.createChunk;
-      if (payload.chunk_id) {
-        service = kbService.setChunk;
+    mutationFn: async (payload: any): Promise<CreateChunkResult> => {
+      const isEdit = Boolean(payload.chunk_id);
+      if (isNoopEdit(payload)) {
+        message.info(t('chunk.noChange'));
+        return { code: 0, action: 'noop' };
       }
-      const { data } = await service({
-        ...payload,
-        kb_id: payload.kb_id || knowledgeId,
-      });
-      if (data.code === 0) {
-        message.success(t('message.created'));
-        const updatedChunkId = payload.chunk_id || payload.id;
-        const updatedDatasetId = payload.kb_id || knowledgeId;
-        if (payload.image_base64 && updatedChunkId && updatedDatasetId) {
-          // The UI renders a chunk image under the backend's img_id,
-          // `<dataset_id>-<chunk_id>` (see the Go/Python chunk APIs). That id
-          // survives an image replacement, so it is the cache entry to drop.
-          evictDocumentImage(
-            `${updatedDatasetId}-${updatedChunkId}`,
-            payload.doc_id || payload.document_id,
-          );
-        }
-        setTimeout(() => {
-          queryClient.invalidateQueries({ queryKey: ['fetchChunkList'] });
-        }, 1000); // Delay to ensure the list is updated
+
+      const datasetId = payload.kb_id || knowledgeId;
+      // originalChunk was the baseline for the removed poll; never forward it
+      // to the API, which only accepts editable fields.
+      const rest = { ...payload };
+      delete rest.originalChunk;
+      const { data: resp } = await (
+        isEdit ? kbService.setChunk : kbService.createChunk
+      )({ ...rest, kb_id: datasetId });
+
+      if (resp?.code !== 0) {
+        return { code: resp?.code ?? -1, action: 'failed' };
       }
-      return data?.code;
+      if (resp?.data?.status !== 'processing') {
+        return { code: resp.code, action: 'failed' };
+      }
+
+      const chunkId = isEdit
+        ? payload.chunk_id
+        : (resp?.data?.chunk?.id ?? payload.id);
+      // The write is asynchronous and fire-and-forget: acknowledge it and let
+      // the user reload to see the result. Polling the chunk back would guess
+      // at when the background write became visible — the race that produced
+      // a "chunk not found" error toast for a just-added chunk.
+      if (payload.image_base64 && chunkId && datasetId) {
+        // An edited image replaces the stored one; its cached URL is now stale
+        // even though the write is still in flight.
+        evictDocumentImage(
+          `${datasetId}-${chunkId}`,
+          payload.doc_id || payload.document_id,
+        );
+      }
+      message.info(t('chunk.processingTip'));
+      return { code: resp.code, action: 'submitted', chunkId };
     },
   });
 
@@ -157,12 +212,19 @@ export const useFetchNextChunkList = (
   documentInfo: IKnowledgeFile;
 }> &
   IChunkListResult => {
-  const chunkIds = options?.chunkIds?.slice(0, 100);
+  const optionChunkIds = options?.chunkIds?.slice(0, 100);
   const { pagination, setPagination } = useGetPaginationWithRouter();
   const { documentId, knowledgeId } = useGetKnowledgeSearchParams();
   const { searchString, handleInputChange } = useHandleSearchChange();
   const [available, setAvailable] = useState<number | undefined>();
   const debouncedSearchString = useDebounce(searchString, { wait: 500 });
+  // The enterprise build can read the box as a chunk id lookup; upstream's stub
+  // answers undefined here, which leaves this a text search.
+  const idQuery = useChunkIdQuery(debouncedSearchString);
+  // The tree/entity selection is a scope, not another query intent. Keep the
+  // pinned ids in both content and id modes so an id lookup stays inside the
+  // selected node instead of searching the whole document.
+  const chunkIds = optionChunkIds;
 
   const {
     data,
@@ -178,6 +240,10 @@ export const useFetchNextChunkList = (
       debouncedSearchString,
       available,
       chunkIds,
+      // The mode, not only the text: it lives in the URL, so without it a switch
+      // changes the request but not the key, and the list keeps the previous
+      // mode's rows.
+      idQuery?.prefix,
     ],
     placeholderData: (previousData: any) =>
       previousData ?? { data: [], total: 0, documentInfo: {} }, // https://github.com/TanStack/query/issues/8183
@@ -190,8 +256,13 @@ export const useFetchNextChunkList = (
         page: pagination.current,
         size: Math.min(pagination.pageSize, 100),
         available_int: available,
-        keywords: searchString,
+        // Id and text search are mutually exclusive, but the pinned tree/entity
+        // scope still applies to both: it narrows results, it is not a query.
+        keywords: idQuery ? undefined : searchString,
         chunk_ids: chunkIds,
+        // Matched by the server at the start of the id. An empty string (nothing
+        // typed) sends no filter; anything else goes out so the server decides.
+        chunk_id_prefix: idQuery?.prefix || undefined,
       });
       if (data.code === 0) {
         const res = data.data;
@@ -244,6 +315,7 @@ export const useFetchNextChunkList = (
 export const useSwitchChunk = () => {
   const { t } = useTranslation();
   const { knowledgeId } = useGetKnowledgeSearchParams();
+  const { invalidateAfterSwitch } = useChunkHistoryCache();
   const {
     data,
     isPending: loading,
@@ -261,6 +333,9 @@ export const useSwitchChunk = () => {
       });
       if (data.code === 0) {
         message.success(t('message.modified'));
+        // A switch may open a version of its own, so an edition that keeps one
+        // refreshes the badge it shows; the community edition has neither.
+        invalidateAfterSwitch();
       }
       return data?.code;
     },

@@ -20,7 +20,6 @@ package schema
 // Tokenizer component. It mirrors
 // TokenizerFromUpstream, including the
 // Pydantic `model_validator(mode="after")` invariant on
-// `output_format <-> payload` consistency.
 //
 // Wire shape (Pydantic):
 //
@@ -28,7 +27,6 @@ package schema
 //	elapsed_time:      float | None  (alias _elapsed_time)
 //	name:              str          (default "")
 //	file:              dict | None
-//	output_format:     Literal["json","markdown","text","html","chunks"] | None
 //	chunks:            list[dict]   | None
 //	json_result:       list[dict]   | None  (alias "json")
 //	markdown_result:   str          | None  (alias "markdown")
@@ -45,68 +43,17 @@ type TokenizerFromUpstream struct {
 	// File is the optional upstream file descriptor.
 	File *ChunkerFileMeta `json:"file,omitempty"`
 
-	// OutputFormat controls which of the *Result fields below is the
-	// active payload. Allowed values:
-	//   "json"     -> JSONResult
-	//   "markdown" -> MarkdownResult
-	//   "text"     -> TextResult
-	//   "html"     -> HTMLResult
-	//   "chunks"   -> Chunks
-	OutputFormat PayloadFormat `json:"output_format,omitempty"`
-
-	// Chunks is the upstream chunk list. Set when OutputFormat == "chunks".
+	// Chunks is the upstream chunker-produced payload.
 	Chunks []ChunkDoc `json:"chunks,omitempty"`
 
-	// JSONResult is the upstream structured JSON list (alias "json").
+	// JSONResult is the parser-produced structured payload (alias "json").
 	JSONResult []ChunkDoc `json:"json,omitempty"`
-
-	// MarkdownResult is the upstream Markdown payload (alias "markdown").
-	MarkdownResult *string `json:"markdown,omitempty"`
-
-	// TextResult is the upstream plain-text payload (alias "text").
-	TextResult *string `json:"text,omitempty"`
-
-	// HTMLResult is the upstream HTML payload (alias "html").
-	HTMLResult *string `json:"html,omitempty"`
 }
 
-// Validate enforces the model_validator invariants: when
-// OutputFormat is "markdown" / "text" / "html", the matching
-// *Result field must be non-nil (the Go equivalent of a non-None
-// string in ); when OutputFormat is empty, nil, or any other
-// value, JSONResult (or Chunks) must be supplied.
-//
-// The intent is to mirror the error messages verbatim where
-// possible. The Tokenizer's runtime contract treats an empty chunk
-// list as valid (the component short-circuits silently), so Chunks
-// being nil is allowed even when OutputFormat == "chunks".
+// Validate is a no-op: the active payload is selected by PickChunks from
+// Chunks/JSONResult, and an empty chunk list is a valid no-op input for the
+// Tokenizer (the component short-circuits silently).
 func (t *TokenizerFromUpstream) Validate() error {
-	if !t.OutputFormat.isKnown() {
-		return errInvalidValue{Field: "output_format", Value: string(t.OutputFormat)}
-	}
-	switch t.OutputFormat {
-	case PayloadFormatChunks:
-		// Chunks may be nil (zero-length is valid). No-op.
-		return nil
-	case PayloadFormatMarkdown:
-		if t.MarkdownResult == nil {
-			return errRequiredField{Field: "markdown"}
-		}
-	case PayloadFormatText:
-		if t.TextResult == nil {
-			return errRequiredField{Field: "text"}
-		}
-	case PayloadFormatHTML:
-		if t.HTMLResult == nil {
-			return errRequiredField{Field: "html"}
-		}
-	default:
-		// Empty / "json" / any other value: require a JSON list payload
-		// OR a Chunks list. Mirrors the check
-		if t.JSONResult == nil && t.Chunks == nil {
-			return errRequiredField{Field: "json"}
-		}
-	}
 	return nil
 }
 
@@ -162,16 +109,12 @@ func (p *TokenizerParam) Validate() error {
 // its _invoke entrypoint.
 //
 // Always sets:
-//   - output_format = "chunks"
 //   - chunks        (the tokenized chunk list)
 //
 // Optionally sets:
 //   - embedding_token_consumption (when search_method includes "embedding")
 //   - _ERROR
 type TokenizerOutputs struct {
-	// OutputFormat is always "chunks".
-	OutputFormat PayloadFormat `json:"output_format,omitempty"`
-
 	// Chunks is the tokenized chunk list. Each entry is a free-form map
 	// containing tokenized fields (title_tks, content_ltks, ...),
 	// chunk_order_int, and (when "embedding" is in search_method)

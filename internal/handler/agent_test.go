@@ -39,6 +39,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
 )
 
@@ -47,6 +48,7 @@ func setupHandlerAgentsTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -356,22 +358,48 @@ func TestCreateAgentUsesAuthenticatedUserID(t *testing.T) {
 	}
 }
 
-func TestCreateAgentSessionReturnsAgentBinding(t *testing.T) {
-	c, w, db := setupGinContextWithUserAndDB(t, http.MethodPost, "/api/v1/agents/canvas-1/sessions")
-	c.Params = gin.Params{{Key: "canvas_id", Value: "canvas-1"}}
-	if err := db.Create(&entity.UserCanvas{ID: "canvas-1", UserID: "user-1", TenantID: sptr("user-1"), DSL: entity.JSONMap{}}).Error; err != nil {
-		t.Fatal(err)
+func TestCreateAgentSessionSourceAndAgentBinding(t *testing.T) {
+	tests := []struct {
+		name        string
+		requestBody string
+		wantSource  string
+	}{
+		{name: "channel source is server controlled", requestBody: `{"source":"chat_channel"}`, wantSource: string(entity.AgentSessionSourceAgent)},
+		{name: "embed source is server controlled", requestBody: `{"source":"embed_web"}`, wantSource: string(entity.AgentSessionSourceAgent)},
+		{name: "custom source is preserved", requestBody: `{"source":"sdk"}`, wantSource: "sdk"},
+		{name: "missing source defaults to agent", requestBody: `{}`, wantSource: string(entity.AgentSessionSourceAgent)},
 	}
-	NewAgentHandler(t.Context(), service.NewAgentService(), nil).CreateAgentSession(c)
-	var response struct {
-		Code int
-		Data map[string]any
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
-		t.Fatal(err)
-	}
-	if response.Code != 0 || response.Data["agent_id"] != "canvas-1" {
-		t.Fatalf("response: %s", w.Body.String())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, w, db := setupGinContextWithUserAndDB(t, http.MethodPost, "/api/v1/agents/canvas-1/sessions")
+			c.Params = gin.Params{{Key: "canvas_id", Value: "canvas-1"}}
+			c.Request.Body = io.NopCloser(strings.NewReader(tt.requestBody))
+			if err := db.Create(&entity.UserCanvas{ID: "canvas-1", UserID: "user-1", TenantID: sptr("user-1"), DSL: entity.JSONMap{}}).Error; err != nil {
+				t.Fatal(err)
+			}
+			NewAgentHandler(t.Context(), service.NewAgentService(), nil).CreateAgentSession(c)
+			var response struct {
+				Code int
+				Data map[string]any
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != 0 || response.Data["agent_id"] != "canvas-1" {
+				t.Fatalf("response: %s", w.Body.String())
+			}
+			if response.Data["source"] != tt.wantSource {
+				t.Fatalf("response source = %v, want %q: %s", response.Data["source"], tt.wantSource, w.Body.String())
+			}
+			sessionID, _ := response.Data["id"].(string)
+			var stored entity.API4Conversation
+			if err := db.Where("id = ?", sessionID).Take(&stored).Error; err != nil {
+				t.Fatalf("load created session: %v", err)
+			}
+			if stored.Source == nil || *stored.Source != tt.wantSource {
+				t.Fatalf("persisted source = %v, want %q", stored.Source, tt.wantSource)
+			}
+		})
 	}
 }
 
@@ -478,7 +506,7 @@ type fakeAgentService struct {
 
 // agentServiceIface is the minimum interface the handler depends on.
 type agentServiceIface interface {
-	ListAgents(userID, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string, canvasCategory string, tags []string) (*service.ListAgentsResponse, common.ErrorCode, error)
+	ListAgents(userID, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string, canvasCategory string, tags []string, permissionFilter int32) (*service.ListAgentsResponse, common.ErrorCode, error)
 	ListTemplates() ([]*entity.CanvasTemplate, error)
 }
 
@@ -493,7 +521,7 @@ func (h *agentHandlerTestable) listAgents(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
-	result, code, err := h.svc.ListAgents(user.ID, "", 0, 0, "create_time", true, nil, "", nil)
+	result, code, err := h.svc.ListAgents(user.ID, "", 0, 0, "create_time", true, nil, "", nil, 0)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -517,7 +545,7 @@ func (h *agentHandlerTestable) listTemplates(c *gin.Context) {
 	common.RespondSuccessList(c, templates, "success")
 }
 
-func (f *fakeAgentService) ListAgents(userID, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string, canvasCategory string, tags []string) (*service.ListAgentsResponse, common.ErrorCode, error) {
+func (f *fakeAgentService) ListAgents(userID, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string, canvasCategory string, tags []string, permissionFilter int32) (*service.ListAgentsResponse, common.ErrorCode, error) {
 	return f.result, f.code, f.err
 }
 
@@ -590,7 +618,7 @@ type fullFakeAgentService struct {
 	versions []*entity.UserCanvasVersion
 }
 
-func (f *fullFakeAgentService) ListAgents(string, string, int, int, string, bool, []string, string, []string) (*service.ListAgentsResponse, common.ErrorCode, error) {
+func (f *fullFakeAgentService) ListAgents(string, string, int, int, string, bool, []string, string, []string, int32) (*service.ListAgentsResponse, common.ErrorCode, error) {
 	return &service.ListAgentsResponse{}, common.CodeSuccess, nil
 }
 func (f *fullFakeAgentService) CreateAgent(context.Context, string, *service.CreateAgentRequest) (*entity.UserCanvas, common.ErrorCode, error) {
@@ -747,10 +775,8 @@ var _ = func() bool {
 // both surface as CodeOperatingError(103) with the same "Make sure you
 // have permission to access the agent." message, so the front-end
 // cannot use the response code to distinguish a missing canvas from a
-// foreign one. This matches the Python agent API's
-// _require_canvas_access_sync / _require_canvas_owner_sync decorators
-// (api/apps/restful_apis/agent_api.py:74-100). ErrAgentNotOwner is the
-// owner-level sentinel used by DeleteAgent only.
+// foreign one. The access and ownership checks share that same message.
+// ErrAgentNotOwner is the owner-level sentinel used by DeleteAgent only.
 //
 // Storage failures use a generic message even when a wrapped cause contains
 // database diagnostics; errors.Is must still find the classification sentinel.
@@ -1167,8 +1193,7 @@ func TestAgentChatCompletions_EmptyOutputReturnsGeneratedSession(t *testing.T) {
 // TestAgentChatCompletions_DerivesUserInputFromMessages covers the
 // fallback path: the request omits `query` but supplies `messages`
 // with a trailing user message. The handler must use that message's
-// content as the user input — mirrors the Python derivation in
-// api/apps/restful_apis/agent_api.py:1258.
+// content as the user input.
 func TestAgentChatCompletions_DerivesUserInputFromMessages(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
@@ -2009,6 +2034,21 @@ func TestListAgentsPreservesImplicitMergedOrdering(t *testing.T) {
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			c, w, db := setupGinContextWithUserAndDB(t, "GET", "/api/v1/agents"+tc.query)
+			active := string(entity.StatusValid)
+			var ownerCount int64
+			if err := db.Model(&entity.UserTenant{}).
+				Where("user_id = ? AND tenant_id = ? AND status = ?", "user-1", "user-1", active).
+				Count(&ownerCount).Error; err != nil {
+				t.Fatalf("count active tenant owner: %v", err)
+			}
+			if ownerCount == 0 {
+				if err := db.Create(&entity.UserTenant{
+					ID: "ut-agent-list-owner", UserID: "user-1", TenantID: "user-1",
+					Role: string(permission.RoleOwner), Status: &active,
+				}).Error; err != nil {
+					t.Fatalf("seed active tenant owner: %v", err)
+				}
+			}
 			if err := db.AutoMigrate(&entity.CompilationTemplateGroup{}); err != nil {
 				t.Fatal(err)
 			}

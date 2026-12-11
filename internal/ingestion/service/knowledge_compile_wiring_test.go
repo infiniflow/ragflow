@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/engine"
+	"ragflow/internal/testutil"
 )
 
 // stubEngine embeds engine.DocEngine so it satisfies the interface at compile
@@ -41,11 +42,11 @@ func (stubEngine) GetType() string { return "stub" }
 // silently disable every production merge; this catches it by asserting the
 // exact deps the ingestor provides actually reach the consumer's reader/writer.
 func TestNewKnowledgeCompileConsumerWiresStorage(t *testing.T) {
-	ingestor := newUnitIngestor("test-kc-wiring", 1, nil)
+	ingestor := newUnitIngestor("test-kc-wiring", 1)
 	// Provide the deps the production path threads through WithStorage and
 	// assert they propagate verbatim to the consumer (not just the flag).
 	eng := stubEngine{}
-	db, err := gorm.Open(sqlite.Open("file:test-kc-wiring?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:test-kc-wiring?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

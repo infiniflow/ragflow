@@ -370,6 +370,9 @@ func normalizeImportantKeywordFields(fields map[string]interface{}) map[string]i
 
 func encodeUpdateValue(kind, columnName string, value interface{}) (interface{}, error) {
 	if vectorColumnPattern.MatchString(columnName) {
+		if value == nil {
+			return nil, nil
+		}
 		return encodeVector(value)
 	}
 	if kind == "chunk" || kind == "metadata" {

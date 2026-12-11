@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build integration
 
 package component
@@ -13,10 +29,10 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/server"
+	"ragflow/internal/testutil"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // TestCategorizeDecisionConfiguredModel reads an added SystemOne model from the
@@ -38,7 +54,7 @@ func TestCategorizeDecisionConfiguredModel(t *testing.T) {
 	cfg := server.GetConfig().GetMySQLConfig()
 	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=%s&parseTime=True&timeout=10s", cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.DatabaseName, cfg.Charset)
 	// Open a connection directly: InitDB also performs migrations and seeding.
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal("connect to configured database:", err)
 	}

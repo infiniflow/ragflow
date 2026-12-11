@@ -82,6 +82,9 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 	// convert keywords to small case
 	keywords = strings.ToLower(keywords)
 	if keywords == "true" {
+		if !h.requireModelProviderFeature(c) {
+			return
+		}
 		// list pool providers
 		providers, err := dao.GetModelProviderManager().ListProviders()
 		if err != nil {
@@ -168,6 +171,9 @@ func (h *ProviderHandler) ShowProvider(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
 		return
 	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
 
 	provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
 	if err != nil {
@@ -183,15 +189,24 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
 		return
 	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
 
 	apiKey, apiKeyProvided := c.GetQuery("api_key")
 	apiKey = strings.TrimSpace(apiKey)
 	baseURL := strings.TrimSpace(c.Query("base_url"))
 	region := strings.TrimSpace(c.Query("region"))
 	instanceName := strings.TrimSpace(c.Query("instance_name"))
+	providerID := strings.TrimSpace(c.Query("provider_id"))
+	instanceID := strings.TrimSpace(c.Query("instance_id"))
+	if (providerID == "") != (instanceID == "") {
+		common.Respond(c, http.StatusBadRequest, 400, nil, "provider_id and instance_id must be provided together")
+		return
+	}
 	if strings.EqualFold(c.Query("use_saved_credentials"), "true") {
-		if instanceName == "" {
-			common.Respond(c, http.StatusBadRequest, 400, nil, "Saved credentials require an instance name")
+		if instanceName == "" && instanceID == "" {
+			common.Respond(c, http.StatusBadRequest, 400, nil, "Saved credentials require an instance ID")
 			return
 		}
 		var baseURLOverride, regionOverride *string
@@ -203,6 +218,8 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 		}
 		apiKeyConfig := json.RawMessage(c.Query("api_key_config"))
 		instanceModels, err := h.fetchSavedProviderModels(c.Request.Context(), providerName, instanceName, service.SavedProviderModelOptions{
+			ProviderID:   providerID,
+			InstanceID:   instanceID,
 			APIKeyConfig: apiKeyConfig,
 			BaseURL:      baseURLOverride,
 			Region:       regionOverride,
@@ -216,8 +233,8 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 	}
 	_, baseURLProvided := c.GetQuery("base_url")
 	_, regionProvided := c.GetQuery("region")
-	if instanceName != "" && !apiKeyProvided && !baseURLProvided && !regionProvided {
-		instanceModels, err := h.fetchSavedProviderModels(c.Request.Context(), providerName, instanceName, service.SavedProviderModelOptions{})
+	if (instanceName != "" || instanceID != "") && !apiKeyProvided && !baseURLProvided && !regionProvided {
+		instanceModels, err := h.fetchSavedProviderModels(c.Request.Context(), providerName, instanceName, service.SavedProviderModelOptions{ProviderID: providerID, InstanceID: instanceID})
 		if err == nil {
 			common.RespondSuccessList(c, instanceModels, "success")
 			return
@@ -247,7 +264,7 @@ func (h *ProviderHandler) fetchSavedProviderModels(ctx context.Context, provider
 		return nil, err
 	}
 
-	return FetchProviderModels(ctx, providerName, config.APIKey, config.BaseURL, config.Region)
+	return FetchProviderModels(ctx, config.ProviderName, config.APIKey, config.BaseURL, config.Region)
 }
 
 // FetchProviderModels returns the bundled model catalog, optionally enriched
@@ -496,6 +513,9 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 	modelName := c.Param("model_name")
 	if modelName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Model name is required")
+		return
+	}
+	if !h.requireModelProviderFeature(c) {
 		return
 	}
 	model, err := dao.GetModelProviderManager().GetModelByName(providerName, modelName)
@@ -841,7 +861,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 	if keywords == "true" {
 		// list supported models
 
-		modelList, err := h.fetchSavedProviderModels(ctx, providerName, instanceName, service.SavedProviderModelOptions{})
+		modelList, err := h.fetchSavedProviderModels(ctx, providerName, instanceName, service.SavedProviderModelOptions{ProviderID: providerName, InstanceID: instanceName})
 		if err != nil {
 			common.RespondError(c, common.CodeServerError, err.Error())
 			return
@@ -1104,22 +1124,24 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		modelRef = fmt.Sprintf("%s@%s@%s", *req.ModelName, *req.InstanceName, *req.ProviderName)
 	}
 
+	requireThinkingOff := !req.Thinking && req.Effort != nil && *req.Effort == "none"
 	if !req.Thinking {
 		req.Effort = nil
 		req.Verbosity = nil
 	}
 
 	chatConfig := models.ChatConfig{
-		Thinking:    &req.Thinking,
-		Stream:      &req.Stream,
-		Vision:      nil,
-		Stop:        &[]string{},
-		DoSample:    nil,
-		MaxTokens:   nil,
-		Temperature: nil,
-		TopP:        nil,
-		Effort:      req.Effort,
-		Verbosity:   req.Verbosity,
+		Thinking:           &req.Thinking,
+		RequireThinkingOff: requireThinkingOff,
+		Stream:             &req.Stream,
+		Vision:             nil,
+		Stop:               &[]string{},
+		DoSample:           nil,
+		MaxTokens:          nil,
+		Temperature:        nil,
+		TopP:               nil,
+		Effort:             req.Effort,
+		Verbosity:          req.Verbosity,
 	}
 
 	email := c.GetString("email")
@@ -1710,10 +1732,11 @@ func (h *ProviderHandler) ParseFile(c *gin.Context) {
 // user and selected tenant context.
 func (h *ProviderHandler) ListModelsForUserInTenant(c *gin.Context) {
 	modelType := c.Query("type")
-	tenantID := c.Query("tenant_id")
+	ownerIDs := getOwnerIDs(c)
+	accessUserID := c.Query("access_user_id")
 	ctx := c.Request.Context()
 
-	models, code, err := h.modelProviderService.ListModelsForUserInTenant(ctx, tenantID, modelType)
+	models, code, err := h.modelProviderService.ListModelsForUserInTenant(ctx, "", ownerIDs, accessUserID, modelType)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return

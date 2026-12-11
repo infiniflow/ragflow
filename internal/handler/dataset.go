@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"sort"
@@ -29,8 +28,10 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 	"ragflow/internal/dao"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
@@ -83,7 +84,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 
 	if c.Query("type") == "filter" {
 		ctx := c.Request.Context()
-		data, code, err := h.datasetsService.ListDatasetFilters(ctx, c.Query("canvas_id"))
+		data, code, err := h.datasetsService.ListDatasetFilters(ctx)
 		if err != nil {
 			common.RespondError(c, code, err.Error())
 			return
@@ -131,6 +132,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 
 	keywords := c.Query("keywords")
 	parserID := c.Query("parser_id")
+	accessUserID := strings.TrimSpace(c.Query("access_user_id"))
 	var ownerIDs []string
 	for _, item := range c.QueryArray("owner_ids") {
 		for _, ownerID := range strings.Split(item, ",") {
@@ -138,6 +140,12 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 				ownerIDs = append(ownerIDs, ownerID)
 			}
 		}
+	}
+
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
 	}
 
 	// Mirror pydantic: a present-but-empty id fails UUID validation.
@@ -191,21 +199,17 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		terms,
 		keywords,
 		ownerIDs,
+		accessUserID,
 		parserID,
 		ids,
-		c.Query("canvas_id"),
+		permissionFilter,
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"code":           common.CodeSuccess,
-		"data":           data,
-		"message":        "success",
-		"total_datasets": total,
-	})
+	common.RespondSuccessList(c, data, "success", total)
 }
 
 // CreateDataset handles POST /api/v1/datasets.
@@ -396,8 +400,8 @@ func pythonJSONTypeName(v interface{}) string {
 var listDatasetsAllowedParams = map[string]bool{
 	"id": true, "ids": true, "name": true, "page": true, "page_size": true,
 	"orderby": true, "desc": true, "sort": true, "include_parsing_status": true,
-	"keywords": true, "owner_ids": true, "parser_id": true, "type": true,
-	"canvas_id": true,
+	"keywords": true, "owner_ids": true, "access_user_id": true, "parser_id": true, "type": true,
+	"permissions": true,
 }
 
 var createDatasetAllowedFields = map[string]bool{
@@ -407,7 +411,9 @@ var createDatasetAllowedFields = map[string]bool{
 }
 
 // updateDatasetAllowedFields mirrors the field set of Python's UpdateDatasetReq
-// (CreateDatasetReq fields + dataset_id/pagerank/language/connectors).
+// (CreateDatasetReq fields + dataset_id/pagerank/language/connectors). The
+// enterprise build adds parser_config_defaults - the settings panel's starting
+// values, which its version diff reads while the version is written.
 var updateDatasetAllowedFields = map[string]bool{
 	"name": true, "avatar": true, "description": true, "embedding_model": true,
 	"permission": true, "parse_type": true, "pipeline_id": true, "pipeline_version_id": true, "chunk_method": true,
@@ -625,6 +631,22 @@ func (h *DatasetsHandler) GetIngestionLog(c *gin.Context) {
 		return
 	}
 
+	common.RespondSuccess(c, result, "success")
+}
+
+// GetIngestionProgress handles GET
+// /api/v1/datasets/:dataset_id/ingestions/:log_id/progress.
+func (h *DatasetsHandler) GetIngestionProgress(c *gin.Context) {
+	_, errorCode, errorMessage := GetUser(c)
+	if errorCode != common.CodeSuccess {
+		common.RespondError(c, errorCode, errorMessage)
+		return
+	}
+	result, code, err := h.datasetsService.GetIngestionProgress(c.Request.Context(), c.Param("dataset_id"), c.Param("log_id"))
+	if err != nil {
+		common.RespondError(c, code, err.Error())
+		return
+	}
 	common.RespondSuccess(c, result, "success")
 }
 
@@ -924,7 +946,10 @@ func (h *DatasetsHandler) CheckEmbedding(c *gin.Context) {
 	ctx := c.Request.Context()
 	data, code, err := h.datasetsService.CheckEmbedding(ctx, datasetID, &req)
 	if err != nil {
-		common.RespondError(c, code, err.Error())
+		if data != nil {
+			data.Results = nil
+		}
+		common.Respond(c, 0, code, data, err.Error(), common.ResponseOptions{})
 		return
 	}
 	common.RespondSuccess(c, data, "success")
@@ -994,6 +1019,27 @@ func (h *DatasetsHandler) GetCompilationStatus(c *gin.Context) {
 	common.RespondSuccess(c, st, "success")
 }
 
+// checkDatasetsReadable verifies read access to every requested dataset with
+// one shared resource load instead of one authorization round-trip per dataset.
+func checkDatasetsReadable(ctx context.Context, db *gorm.DB, datasetIDs []string) error {
+	if len(datasetIDs) == 0 {
+		return nil
+	}
+	refs := make([]permission.ResourceRef, 0, len(datasetIDs))
+	seen := make(map[string]bool, len(datasetIDs))
+	for _, id := range datasetIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: id})
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	return permission.CheckResources(ctx, permission.NewDatabaseChecker(db), refs, permission.OperationRead)
+}
+
 // ListMetadataFlattened handles GET /api/v1/datasets/metadata/flattened.
 // @Summary List flattened metadata for datasets
 // @Description Get flattened metadata for multiple datasets
@@ -1025,12 +1071,9 @@ func (h *DatasetsHandler) ListMetadataFlattened(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	// Check access for each dataset
-	for _, datasetID := range datasetIDs {
-		if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}, permission.OperationRead); err != nil {
-			respondPermissionError(c, err, false)
-			return
-		}
+	if err := checkDatasetsReadable(ctx, dao.DB, datasetIDs); err != nil {
+		respondPermissionError(c, err, false)
+		return
 	}
 
 	flattenedMeta, err := h.metadataService.GetFlattedMetaByKBs(ctx, datasetIDs)
@@ -1040,6 +1083,44 @@ func (h *DatasetsHandler) ListMetadataFlattened(c *gin.Context) {
 	}
 
 	common.RespondSuccess(c, flattenedMeta, "success")
+}
+
+// ListMetadataFieldTypes handles GET /api/v1/datasets/metadata/field-types.
+// @Summary List metadata field types for datasets
+// @Description Get each metadata field's value type so the filter UI can offer only the operators the type supports
+// @Tags datasets
+// @Produce json
+// @Security ApiKeyAuth
+// @Param dataset_ids query string true "Comma-separated dataset IDs"
+// @Success 200 {object} map[string]service.MetadataFieldType
+// @Router /api/v1/datasets/metadata/field-types [get]
+func (h *DatasetsHandler) ListMetadataFieldTypes(c *gin.Context) {
+
+	rawIDs := strings.Split(c.Query("dataset_ids"), ",")
+	datasetIDs := make([]string, 0, len(rawIDs))
+	for _, id := range rawIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			datasetIDs = append(datasetIDs, id)
+		}
+	}
+	if len(datasetIDs) == 0 {
+		common.RespondError(c, common.CodeDataError, "dataset_ids is required")
+		return
+	}
+
+	ctx := c.Request.Context()
+	if err := checkDatasetsReadable(ctx, dao.DB, datasetIDs); err != nil {
+		respondPermissionError(c, err, false)
+		return
+	}
+
+	fieldTypes, err := h.metadataService.GetMetadataFieldTypes(ctx, datasetIDs)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "Failed to get metadata field types: "+err.Error())
+		return
+	}
+
+	common.RespondSuccess(c, fieldTypes, "success")
 }
 
 func (h *DatasetsHandler) UpdateDocumentMetadataConfig(c *gin.Context) {
@@ -1091,6 +1172,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	var req service.SearchDatasetsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1143,6 +1225,10 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
+	if err := compliance.ValidateQuestion(c.Request.Context(), req.Question); err != nil {
+		common.RespondSuccess(c, service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}}, err.Error())
+		return
+	}
 
 	searchService := h.searchDatasetsService
 	if searchService == nil {
@@ -1164,7 +1250,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		return
 	}
 
-	common.RespondSuccess(c, resp, "success")
+	respondDatasetSearch(c, resp)
 }
 
 // SearchDataset searches chunks within a single dataset based on a question.
@@ -1181,6 +1267,7 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	datasetID := c.Param("dataset_id")
 	if datasetID == "" {
@@ -1209,6 +1296,10 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
+	if err := compliance.ValidateQuestion(c.Request.Context(), req.Question); err != nil {
+		common.RespondSuccess(c, service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}}, err.Error())
+		return
+	}
 
 	searchService := h.searchDatasetService
 	if searchService == nil {
@@ -1230,6 +1321,17 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 		return
 	}
 
+	respondDatasetSearch(c, resp)
+}
+
+func respondDatasetSearch(c *gin.Context, resp *service.SearchDatasetsResponse) {
+	if !filterSearchResponse(c, &resp.Chunks, &resp.DocAggs) {
+		return
+	}
+	for _, chunk := range resp.Chunks {
+		delete(chunk, "content_ltks")
+		delete(chunk, "content_sm_ltks")
+	}
 	common.RespondSuccess(c, resp, "success")
 }
 

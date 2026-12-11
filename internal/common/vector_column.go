@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import (
@@ -21,6 +37,17 @@ func VectorColumnName(dim int) string {
 // excluded. Use VectorColumnDim to recover the dimension from a matching key.
 func IsVectorColumn(key string) bool {
 	return strings.HasPrefix(key, "q_") && strings.HasSuffix(key, "_vec")
+}
+
+// PutVectorColumn stores vector in row under the storage column its dimension
+// names. A saved page snapshot and the engine row it describes then carry the
+// vector the same way, which is what lets a restore copy it back instead of
+// asking a model to derive a new one.
+func PutVectorColumn(row map[string]any, vector []float64) {
+	if row == nil || len(vector) == 0 {
+		return
+	}
+	row[VectorColumnName(len(vector))] = vector
 }
 
 // VectorColumnDim extracts the dimension from a vector-column name. It returns

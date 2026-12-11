@@ -21,8 +21,10 @@ import (
 	"fmt"
 	"strings"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -37,6 +39,7 @@ var tenantDefaultModelColumns = []string{
 	"tts_id", "tenant_tts_id",
 	"ocr_id", "tenant_ocr_id",
 	"decision_id", "tenant_decision_id",
+	"scoring_id", "tenant_scoring_id",
 }
 
 type tenantDefaultModelsLegacySchema struct {
@@ -57,6 +60,8 @@ type tenantDefaultModelsLegacySchema struct {
 	TenantOCRID      *string `gorm:"column:tenant_ocr_id"`
 	DecisionID       *string `gorm:"column:decision_id"`
 	TenantDecisionID *string `gorm:"column:tenant_decision_id"`
+	ScoringID        *string `gorm:"column:scoring_id"`
+	TenantScoringID  *string `gorm:"column:tenant_scoring_id"`
 }
 
 func (tenantDefaultModelsLegacySchema) TableName() string {
@@ -74,6 +79,84 @@ func tenantDefaultModelColumnExists(migrator gorm.Migrator, name string) (bool, 
 		}
 	}
 	return false, nil
+}
+
+// dropTenantDefaultModelColumns removes the legacy tenant-wide model columns.
+// On MySQL a separate DROP COLUMN for each column rebuilds the table each time,
+// so the present columns are gathered once and dropped in a single ALTER. The
+// one-by-one path stays as the fallback if the combined ALTER fails and for
+// dialects without multi-column DROP COLUMN support.
+func dropTenantDefaultModelColumns(ctx context.Context, db *gorm.DB) error {
+	if db.WithContext(ctx).Dialector.Name() == "mysql" {
+		present := make([]string, 0, len(tenantDefaultModelColumns))
+		for _, column := range tenantDefaultModelColumns {
+			_, _, exists, err := columnDefinition(ctx, db, "tenant", column)
+			if err != nil {
+				return fmt.Errorf("inspect tenant.%s: %w", column, err)
+			}
+			if exists {
+				present = append(present, column)
+			}
+		}
+		if len(present) == 0 {
+			return nil
+		}
+
+		clauses := make([]string, 0, len(present))
+		for _, column := range present {
+			clauses = append(clauses, "DROP COLUMN "+column)
+		}
+		common.Info("Dropping legacy tenant default model columns", zap.Strings("columns", present))
+		if err := db.WithContext(ctx).Exec("ALTER TABLE tenant " + strings.Join(clauses, ", ")).Error; err == nil {
+			for _, column := range present {
+				_, _, exists, err := columnDefinition(ctx, db, "tenant", column)
+				if err != nil {
+					return fmt.Errorf("inspect tenant.%s after dropping it: %w", column, err)
+				}
+				if exists {
+					return fmt.Errorf("tenant.%s still exists after dropping it", column)
+				}
+			}
+			return nil
+		} else {
+			common.Warn("Batched tenant column drop failed, retrying one by one", zap.Error(err))
+		}
+	}
+	return dropTenantDefaultModelColumnsOneByOne(ctx, db)
+}
+
+func dropTenantDefaultModelColumnsOneByOne(ctx context.Context, db *gorm.DB) error {
+	scoped := db.WithContext(ctx)
+	migrator := scoped.Migrator()
+	for _, column := range tenantDefaultModelColumns {
+		exists, err := tenantDefaultModelColumnExists(migrator, column)
+		if err != nil {
+			return fmt.Errorf("inspect tenant.%s: %w", column, err)
+		}
+		if !exists {
+			continue
+		}
+		if err := migrator.DropColumn(&tenantDefaultModelsLegacySchema{}, column); err != nil {
+			return fmt.Errorf("drop tenant.%s: %w", column, err)
+		}
+		exists, err = tenantDefaultModelColumnExists(migrator, column)
+		if err != nil {
+			return fmt.Errorf("inspect tenant.%s after dropping it: %w", column, err)
+		}
+		if exists {
+			if err := scoped.Exec("ALTER TABLE tenant DROP COLUMN " + column).Error; err != nil {
+				return fmt.Errorf("drop tenant.%s: %w", column, err)
+			}
+		}
+		exists, err = tenantDefaultModelColumnExists(migrator, column)
+		if err != nil {
+			return fmt.Errorf("inspect tenant.%s after dropping it: %w", column, err)
+		}
+		if exists {
+			return fmt.Errorf("tenant.%s still exists after dropping it", column)
+		}
+	}
+	return nil
 }
 
 // migrateTenantDefaultModels moves the old tenant-wide model selections to
@@ -118,33 +201,8 @@ func migrateTenantDefaultModels(ctx context.Context, db *gorm.DB) error {
 			return fmt.Errorf("copy tenant default models: %w", err)
 		}
 
-		for _, column := range tenantDefaultModelColumns {
-			exists, err := tenantDefaultModelColumnExists(migrator, column)
-			if err != nil {
-				return fmt.Errorf("inspect tenant.%s: %w", column, err)
-			}
-			if !exists {
-				continue
-			}
-			if err := migrator.DropColumn(&tenantDefaultModelsLegacySchema{}, column); err != nil {
-				return fmt.Errorf("drop tenant.%s: %w", column, err)
-			}
-			exists, err = tenantDefaultModelColumnExists(migrator, column)
-			if err != nil {
-				return fmt.Errorf("inspect tenant.%s after dropping it: %w", column, err)
-			}
-			if exists {
-				if err := scoped.Exec("ALTER TABLE tenant DROP COLUMN " + column).Error; err != nil {
-					return fmt.Errorf("drop tenant.%s: %w", column, err)
-				}
-			}
-			exists, err = tenantDefaultModelColumnExists(migrator, column)
-			if err != nil {
-				return fmt.Errorf("inspect tenant.%s after dropping it: %w", column, err)
-			}
-			if exists {
-				return fmt.Errorf("tenant.%s still exists after dropping it", column)
-			}
+		if err := dropTenantDefaultModelColumns(ctx, db); err != nil {
+			return err
 		}
 	}
 

@@ -44,6 +44,7 @@ func createSearchServiceTestSearch(t *testing.T, id, tenantID, name string) {
 	status := string(entity.StatusValid)
 	if err := dao.DB.Create(&entity.Search{
 		ID:           id,
+		UserID:       tenantID,
 		TenantID:     tenantID,
 		Name:         name,
 		CreatedBy:    tenantID,
@@ -183,7 +184,7 @@ func TestSearchServiceListSearchesReturnsOwnerDisplayFields(t *testing.T) {
 	createSearchServiceTestSearch(t, "search-1", "user-1", "Search One")
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	result, err := NewSearchService().ListSearches(ctx, "", 0, 0, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil)
+	result, err := NewSearchService().ListSearches(ctx, "", 0, 0, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, 0)
 	if err != nil {
 		t.Fatalf("ListSearches failed: %v", err)
 	}
@@ -195,13 +196,13 @@ func TestSearchServiceListSearchesReturnsOwnerDisplayFields(t *testing.T) {
 	}
 }
 
-func TestSearchServiceListSearchesNicknameFallsBackToTenantID(t *testing.T) {
+func TestSearchServiceListSearchesNicknameFallsBackToUserID(t *testing.T) {
 	setupSearchServiceTestDB(t)
 
 	createSearchServiceTestSearch(t, "search-1", "user-1", "Search One")
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	result, err := NewSearchService().ListSearches(ctx, "", 0, 0, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil)
+	result, err := NewSearchService().ListSearches(ctx, "", 0, 0, []dao.OrderTerm{{Column: "create_time", Desc: true}}, nil, 0)
 	if err != nil {
 		t.Fatalf("ListSearches failed: %v", err)
 	}
@@ -237,7 +238,7 @@ func TestSearchServiceListSearchesUsesPermissionScope(t *testing.T) {
 	}
 
 	ctx := serviceTestContext(t, "member-1", "team-tenant", "team-owner")
-	result, err := NewSearchService().ListSearches(ctx, "", 0, 0, nil, nil)
+	result, err := NewSearchService().ListSearches(ctx, "", 0, 0, nil, nil, 0)
 	if err != nil {
 		t.Fatalf("ListSearches failed: %v", err)
 	}
@@ -299,6 +300,7 @@ func TestSearchServiceListSearchesPaginatesOwnerFilter(t *testing.T) {
 		status := string(entity.StatusValid)
 		if err := dao.DB.Create(&entity.Search{
 			ID:           fmt.Sprintf("search-%d", i),
+			UserID:       "tenant-1",
 			TenantID:     "tenant-1",
 			Name:         fmt.Sprintf("Search %d", i),
 			CreatedBy:    "tenant-1",
@@ -321,7 +323,7 @@ func TestSearchServiceListSearchesPaginatesOwnerFilter(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := NewSearchService().ListSearches(ctx, "", tt.page, tt.pageSize, []dao.OrderTerm{{Column: "create_time", Desc: true}}, []string{"tenant-1"})
+			result, err := NewSearchService().ListSearches(ctx, "", tt.page, tt.pageSize, []dao.OrderTerm{{Column: "create_time", Desc: true}}, []string{"tenant-1"}, 0)
 			if err != nil {
 				t.Fatalf("ListSearches failed: %v", err)
 			}

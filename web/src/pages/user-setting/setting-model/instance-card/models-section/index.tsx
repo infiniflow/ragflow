@@ -99,11 +99,15 @@ export function ModelsSection(props: ModelsSectionProps) {
   const currentCreds = resolveCreds();
 
   // 2. Per-instance saved models (shared by catalog, derived, verify).
+  // Use persisted IDs so same-named instances under different providers do
+  // not resolve to each other's models or share a React Query cache entry.
+  const providerID = isDraftInstance ? '' : (instance?.provider_id ?? '');
+  const instanceID = isDraftInstance ? '' : (instance?.id ?? '');
   const {
     data: instanceModels,
     loading: instanceModelsLoading,
     isSuccess: instanceModelsSucceeded,
-  } = useFetchInstanceModels(providerName, instanceName);
+  } = useFetchInstanceModels(providerID, instanceID);
 
   useLayoutEffect(() => {
     if (
@@ -267,7 +271,9 @@ export function ModelsSection(props: ModelsSectionProps) {
     batchLoading,
   } = useModelMutations({
     providerName,
+    providerID,
     instanceName,
+    instanceID,
     isDraftInstance,
     hideActions,
     resolveCreds,
@@ -294,9 +300,12 @@ export function ModelsSection(props: ModelsSectionProps) {
     providerFeatureKeys,
   } = useModelEdit({
     providerName,
+    providerID,
     instanceName,
+    instanceID,
     isModelAdded,
     isDraftInstance,
+    defaultToolsEnabled: isDraftInstance,
     updateCatalogModel,
     clearCatalogOverride,
     updateDraftModel,
@@ -381,7 +390,7 @@ export function ModelsSection(props: ModelsSectionProps) {
         )}
       </div>
 
-      <div className="flex flex-col gap-2 border rounded-sm p-5 border-border-button">
+      <div className="flex flex-col gap-2 bg-bg-card rounded-sm p-5">
         <div className="flex flex-col gap-2 ">
           <div className="flex items-center gap-2">
             <SearchInput
@@ -453,7 +462,7 @@ export function ModelsSection(props: ModelsSectionProps) {
           </div>
         </div>
 
-        <div className="bg-bg-card rounded-lg max-h-80 overflow-auto scrollbar-auto border border-border-button">
+        <div className="rounded-lg max-h-80 overflow-auto scrollbar-auto ">
           {filteredModels.length === 0 ? (
             <div className="flex items-center justify-center text-text-secondary text-sm py-6 gap-2">
               <Search className="size-4" />

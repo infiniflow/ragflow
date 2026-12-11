@@ -18,6 +18,7 @@ export default {
       total: 'Total',
       top: 'Top {{top}}',
       rename: 'Rename',
+      renameDescription: 'Enter a new name for this item.',
       name: 'Name',
       save: 'Save',
       stop: 'Stop',
@@ -28,7 +29,9 @@ export default {
       descriptionMaxLength: 'Description must be at most {{max}} characters.',
       next: 'Next',
       create: 'Create',
+      createdAt: 'Created at',
       edit: 'Edit',
+      configuration: 'Configuration',
       upload: 'Upload',
       english: 'English',
       portugueseBr: 'Portuguese (Brazil)',
@@ -61,6 +64,21 @@ export default {
       download: 'Download',
       close: 'Close',
       preview: 'Preview',
+      documentPreview: {
+        htmlTitle: 'HTML document preview',
+        emailHtmlTitle: 'Email HTML preview',
+        decodeFailed: 'Failed to decode document content',
+        emailParseFallback:
+          'Failed to parse this email. Showing the original source instead.',
+        from: 'From',
+        to: 'To',
+        cc: 'CC',
+        date: 'Date',
+        noSubject: '(No subject)',
+        emptyEmailBody: '(No body content)',
+        attachments: 'Attachments ({{count}})',
+        unnamedAttachment: 'Unnamed attachment',
+      },
       move: 'Move',
       warn: 'Warn',
       action: 'Action',
@@ -141,6 +159,15 @@ export default {
       github: 'GitHub',
       help: 'Help',
     },
+    home: {
+      banner: 'Featured updates',
+      slide: 'Slide {{number}}',
+      recents: 'Recents',
+      noRecents: 'No recent applications',
+      templates: 'Templates',
+      loading: 'Loading templates...',
+      noTemplates: 'No templates available',
+    },
     sidebar: {
       context: 'Context',
       application: 'Application',
@@ -148,9 +175,12 @@ export default {
       library: 'Library',
       integrations: 'Integrations',
       team: 'Team',
-      models: 'Models',
       mcp: 'MCP',
       theme: 'Theme',
+      darkTheme: 'Dark theme',
+      lightTheme: 'Light theme',
+      systemTheme: 'System theme',
+      docs: 'Docs',
       language: 'Language',
       version: 'Version',
       collapseSidebar: 'Collapse sidebar',
@@ -412,7 +442,6 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       },
       sideBar: {
         messages: 'Messages',
-        configuration: 'Configuration',
       },
     },
     knowledgeList: {
@@ -430,6 +459,13 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       dataFlowRequired: 'Data flow is required',
     },
     knowledgeDetails: {
+      infoFields: {
+        name: 'Name',
+        size: 'Size',
+        type: 'Type',
+        create_time: 'Created at',
+        update_time: 'Updated at',
+      },
       continueUpload: 'Continue upload',
       uploadPipelineDeletedTitle: 'Parsing pipeline unavailable',
       uploadPipelineDeletedContent:
@@ -500,6 +536,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         metadata: 'Metadata',
         values: 'Values',
         value: 'Value',
+        valueRequired: 'Metadata values cannot be empty',
         action: 'Action',
         field: 'Field',
         type: 'Type',
@@ -567,21 +604,55 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       failed: 'Failed',
       completed: 'Completed',
       datasetLog: 'Dataset log',
+      ingestionProgress: {
+        status: 'Status',
+        parsing: 'Parsing',
+        completed: 'Completed',
+        failed: 'Failed',
+        stopped: 'Stopped',
+        totalDuration: 'Total duration',
+        chunks: 'Chunks',
+        currentStage: 'Current stage',
+        progress: 'Progress',
+        elapsed: 'Elapsed',
+        updatedAt: 'Updated at',
+        unavailable:
+          'Progress information is temporarily unavailable; see the full log.',
+        detailUnavailable: 'Detailed progress is temporarily unavailable',
+        viewFullLog: 'View full log',
+        loadingEarlierEvents: 'Loading earlier events…',
+        units: {
+          'page:parse': 'Page parsing',
+          'chunk:final': 'Text splitting',
+          'chunk:keywords': 'Keyword extraction',
+          'chunk:tags': 'Tag extraction',
+          'chunk:resume': 'Checkpoint recovery',
+          'chunk:remaining': 'Information completion',
+          'image:crop': 'Image cropping',
+          'chunk:embed': 'Embedding',
+          'chunk:claim': 'Claim extraction',
+          'batch:generate': 'Batch generation',
+          'batch:embed': 'Batch embedding',
+          'batch:map': 'Batch mapping',
+          'job:plan': 'Job planning',
+          'page:refine': 'Page refinement',
+          'row:dedup': 'Row deduplication',
+        },
+      },
       created: 'Created',
       learnMore: 'View built-in parser details',
+      builtInParserDetails: 'Built-in parser details',
       general: 'General',
       chunkMethodTab: 'Chunk method',
       testResults: 'Results',
       testSetting: 'Setting',
-      retrievalTesting: 'Retrieval testing',
+      retrievalTesting: 'Retrieval',
       retrievalTestingDescription:
-        'Conduct a retrieval test to check if RAGFlow can recover the intended content for the LLM.',
+        'Run retrieval to check if RAGFlow can recover the intended content for the LLM.',
       Parse: 'Parse',
       dataset: 'Dataset',
-      testing: 'Retrieval testing',
+      testing: 'Retrieval',
       files: 'files',
-      configuration: 'Configuration',
-      nextConfiguration: 'Dataset configuration',
       knowledgeGraph: 'Knowledge graph',
       compilation: 'Compilation',
       name: 'Name',
@@ -599,6 +670,10 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       parsingMode: 'Parsing mode',
       enabled: 'Enable',
       disabled: 'Disable',
+      enabledStatus: 'Enabled',
+      disabledStatus: 'Disabled',
+      info: 'Info',
+      viewError: 'View error',
       action: 'Action',
       parsingStatus: 'Parsing status',
       parsingStatusTip:
@@ -611,7 +686,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       noTestResultsForNotRuned:
         'No test has been run yet. Results will appear here.',
       testingDescription:
-        'Conduct a retrieval test to check if RAGFlow can recover the intended content for the LLM. If you have adjusted the default settings, such as keyword similarity weight or similarity threshold, to achieve the optimal results, be aware that these changes will not be automatically saved. You must apply them to your chat assistant settings or the Retrieval agent component settings.',
+        'Run retrieval to check if RAGFlow can recover the intended content for the LLM. If you have adjusted the default settings, such as keyword similarity weight or similarity threshold, to achieve the optimal results, be aware that these changes will not be automatically saved. You must apply them to your chat assistant settings or the Retrieval agent component settings.',
       similarityThreshold: 'Similarity threshold',
       similarityThresholdTip:
         'RAGFlow employs either a combination of weighted keyword similarity and weighted vector cosine similarity, or a combination of weighted keyword similarity and weighted reranking score during retrieval when a reranker model is selected. This parameter sets the threshold for similarities between the user query and chunks. Any chunk with a similarity score below this threshold will be excluded from the results. By default, the threshold is set to 20. This means that only chunks with hybrid similarity score of 20 or higher will be retrieved. If the vector similarity weight is set to 0, this threshold does not apply.',
@@ -620,6 +695,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         'This sets the weight of keyword similarity in the combined similarity score. The total of the vector and keyword weights must equal 1.0.',
       testText: 'Test text',
       testTextPlaceholder: 'Input your question here!',
+      testIntegerValidation: 'Please enter an integer',
       testingLabel: 'Run',
       similarity: 'Hybrid similarity',
       termSimilarity: 'Term similarity',
@@ -800,7 +876,6 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       editLinkDataPipeline: 'Edit ingestion pipeline',
       linkPipelineSetTip: 'Manage ingestion pipeline linkage with this dataset',
       default: 'Default',
-      dataPipeline: 'Select or switch the parsing mode',
       linkDataPipeline: 'Link ingestion pipeline',
       enableAutoGenerate: 'Enable auto generate',
       teamPlaceholder: 'Please select a team.',
@@ -819,8 +894,6 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         'Dataset settings saved, but existing files were not updated. Choose “Yes” to retry.',
       noConfigChunkerHint:
         'The built-in {{name}} parser handles chunking automatically, so no additional configuration is required.',
-      titleDescription:
-        'Update your dataset configuration here, particularly the LLM and prompts.',
       name: 'Dataset name',
       photo: 'Dataset photo',
       photoTip: 'You can upload an image up to 4 MB.',
@@ -1066,7 +1139,11 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       top: 'Top',
     },
     chunk: {
+      noChange: 'No changes were made; nothing was submitted.',
+      processingTip:
+        'Submitted. The chunk is being processed in the background.',
       type: 'Type',
+      copyChunkId: 'Copy chunk ID',
       docType: {
         image: 'Image',
         table: 'Table',
@@ -1104,7 +1181,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
         knowledge_graph: 'Knowledge graph',
         mind_map: 'Mind map',
         page_index: 'Page index',
-        timeline: 'Timeline',
         tree: 'Tree',
         raptor: 'RAPTOR',
       },
@@ -1120,7 +1196,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       addPhotosAndFiles: 'Add photos and files',
       exit: 'Exit',
       multipleModels: 'Multiple models',
-      settings: 'Settings',
       applyModelConfigs:
         'Use this model and its settings in single-model Chat.',
       conversations: 'Conversations',
@@ -1191,7 +1266,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       variableKeyMessage: 'Please input the variable key',
       optional: 'Optional',
       operation: 'Operation',
-      model: 'Model',
+      model: 'LLM Model',
       modelTip: 'Large language chat model',
       tokensSpent: '{{total}} tokens ({{prompt}} input, {{completion}} output)',
       turnElapsed: '{{seconds}}s',
@@ -1236,7 +1311,6 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       thinkingDisabled: 'Disabled',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
-      thinkingLevelAgenticDescription: 'Self-directed corpus exploration',
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic template',
@@ -1245,7 +1319,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       agenticTemplateTooLong: 'Template must be at most 32768 characters',
       resetToDefault: 'Reset to default',
       thinkingTip:
-        'Only controls thinking mode for official Qwen, Kimi, and GLM model providers. System default disables Qwen thinking to avoid long-running tasks.',
+        'Thinking is disabled by default. Select Enabled to turn it on for models that support thinking mode.',
       quote: 'Show citations',
       quoteTip: 'Whether to display the original text as a reference.',
       selfRag: 'Self-RAG',
@@ -1343,12 +1417,18 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       firecrawlApiKeyTip:
         'When Firecrawl is selected, its search results supplement dataset retrieval. Only the search snippets are pulled, not a full page scrape.',
       firecrawlApiKeyMessage: 'Please enter your Firecrawl API Key',
+      keirolabsApiKeyTip:
+        'When Keirolabs is selected, its web results supplement dataset retrieval.',
+      keirolabsApiKeyMessage: 'Please enter your Keirolabs API Key',
       linkupApiKeyTip:
         'When Linkup is selected, its web results supplement dataset retrieval.',
       linkupApiKeyMessage: 'Please enter your Linkup API Key',
       parallelApiKeyTip:
         'When Parallel is selected, its search excerpts supplement dataset retrieval.',
       parallelApiKeyMessage: 'Please enter your Parallel API Key',
+      perplexityApiKeyTip:
+        'When Perplexity is selected, results from the Perplexity Search API supplement dataset retrieval.',
+      perplexityApiKeyMessage: 'Please enter your Perplexity API Key',
       queritApiKeyTip:
         'When Querit is selected, its web search results supplement dataset retrieval.',
       queritApiKeyMessage: 'Please enter your Querit API Key',
@@ -1361,6 +1441,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       serplyApiKeyTip:
         'When Serply is selected, its web search results supplement dataset retrieval.',
       serplyApiKeyMessage: 'Please enter your Serply API Key',
+      specstreamApiKeyTip:
+        'When SpecStream is selected, its web search results supplement dataset retrieval.',
+      specstreamApiKeyMessage: 'Please enter your SpecStream API Key',
       tavilyApiKeyTip:
         'If an API Key is correctly set here, Tavily-based web searches will be used to supplement dataset retrieval.',
       tavilyApiKeyMessage: 'Please enter your Tavily API Key',
@@ -1496,6 +1579,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldFeedUrl: 'Feed URL',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL filter (regex)',
+      dataSourceFieldUrlExcludeFilter: 'URL exclude filter (regex)',
       dataSourceFieldFollowPdfLinks: 'Follow PDF links',
       dataSourceFieldRestrictPdfToDomain: 'Restrict PDFs to sitemap domain',
       dataSourceFieldUserAgent: 'User-Agent',
@@ -1510,7 +1594,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldR2AccessKeyId: 'R2 Access Key ID',
       dataSourceFieldR2SecretAccessKey: 'R2 Secret Access Key',
       dataSourceFieldNotionIntegrationToken: 'Notion Integration Token',
-      dataSourceFieldRootPageId: 'Root Page Id',
+      dataSourceFieldRootPageId: 'Root Page ID',
       dataSourceFieldDiscordBotToken: 'Discord Bot Token',
       dataSourceFieldServerIds: 'Server IDs',
       dataSourceFieldChannels: 'Channels',
@@ -1554,6 +1638,25 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldZendeskDomain: 'Zendesk Domain',
       dataSourceFieldZendeskEmail: 'Zendesk Email',
       dataSourceFieldZendeskToken: 'Zendesk Token',
+      dataSourceFieldTaskadeToken: 'Personal access token',
+      dataSourceFieldTaskadeTokenTip:
+        'Create a personal access token in Taskade under Settings > API. RAGFlow only reads with it.',
+      dataSourceFieldTaskadeWorkspaceIds: 'Workspace IDs',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        'Optional. Comma-separated Taskade workspace IDs. Leave blank to sync every workspace the token can read.',
+      dataSourceFieldTaskadeIncludeNotes: 'Include task notes',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        'Reads the note of every task. This needs one API request for each task, so a large workspace syncs more slowly.',
+      dataSourceFieldMaydayClientId: 'Client ID',
+      dataSourceFieldMaydayClientSecret: 'Client secret',
+      dataSourceFieldMaydayBaseUrl: 'API base URL',
+      dataSourceFieldMaydayTokenUrl: 'OAuth token URL',
+      dataSourceFieldMaydayCollections: 'Collections',
+      dataSourceFieldMaydayCollectionsTip:
+        'Optional. Comma-separated collection IDs or names; sub-collections are included. Leave blank to sync all collections.',
+      dataSourceFieldMaydayLanguages: 'Languages',
+      dataSourceFieldMaydayLanguagesTip:
+        'Optional. Comma-separated Mayday locales such as fr-fr or en-gb. Leave blank to sync every language that has published articles.',
       dataSourceFieldContent: 'Content',
       dataSourceFieldDatabase: 'Database',
       dataSourceFieldSqlQuery: 'SQL Query',
@@ -1579,6 +1682,10 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldApiKeyHeaderName: 'API Key Header Name',
       dataSourceFieldApiKeyValue: 'API Key Value',
       dataSourceFieldBearerToken: 'Bearer Token',
+      dataSourceFieldTokenUrl: 'Token URL',
+      dataSourceFieldScope: 'Scope',
+      dataSourceFieldClientAuthMethod: 'Client authentication',
+      dataSourceFieldTokenParams: 'Extra token parameters',
       dataSourceFieldContentFields: 'Content Fields',
       dataSourceFieldMetadataFields: 'Metadata Fields',
       dataSourceFieldPaginationType: 'Pagination Type',
@@ -1660,6 +1767,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceOptionApiKeyHeader: 'API Key (Header)',
       dataSourceOptionBearerToken: 'Bearer Token',
       dataSourceOptionBasicAuth: 'Basic Auth',
+      dataSourceOptionOAuth2ClientCredentials: 'OAuth 2.0 client credentials',
+      dataSourceOptionClientAuthBody: 'Credentials in request body',
+      dataSourceOptionClientAuthBasic: 'HTTP Basic',
       dataSourceOptionPage: 'Page',
       dataSourceOptionOffset: 'Offset',
       dataSourceOptionCursor: 'Cursor',
@@ -1766,6 +1876,8 @@ Example: Virtual Hosted Style`,
         'Email address that has access to the Drive content being synced',
       zendeskDescription:
         'Connect your Zendesk to sync tickets, articles, and other content.',
+      maydayDescription:
+        'Connect your Mayday knowledge base to sync customer service articles and collections.',
       zoteroDescription:
         'Connect your Zotero library to sync PDF attachments from papers and references.',
       dataSourceFieldZoteroUserId: 'Zotero user ID',
@@ -1833,9 +1945,11 @@ Example: Virtual Hosted Style`,
       sitemapDescription:
         'Connect a public sitemap.xml to sync the listed web pages and PDF documents into your knowledge base.',
       sitemapUrlTip:
-        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Sitemap indexes are followed recursively (up to 5 levels).',
+        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Gzip-compressed .xml.gz sitemaps are supported. Sitemap indexes are followed recursively (up to 5 levels).',
       sitemapUrlFilterTip:
         'Optional regular expression. Only URLs matching it are indexed, e.g. ^https://example\\.com/docs/ to restrict the sync to a section of the site.',
+      sitemapUrlExcludeFilterTip:
+        'Optional regular expression. URLs matching it are skipped, including PDF links discovered inside pages, e.g. /(tags|archive)/ to exclude specific sections.',
       sitemapFollowPdfLinksTip:
         'Also index the PDF files linked from the crawled HTML pages.',
       sitemapRestrictPdfToDomainTip:
@@ -1860,12 +1974,12 @@ Example: Virtual Hosted Style`,
         'Connect GitHub to sync pull requests and issues for retrieval.',
       airtableDescription:
         'Connect to Airtable and synchronize files from a specified table within a designated workspace.',
-      dingtalkAITableDescription:
-        'Connect to Dingtalk AI Table and synchronize records from a specified table.',
       gitlabDescription:
         'Connect GitLab to sync repositories, issues, merge requests, and related documentation.',
       asanaDescription:
         'Connect to Asana and synchronize files from a specified workspace.',
+      taskadeDescription:
+        'Connect Taskade to sync projects, with their tasks and task notes, as Markdown documents.',
       imapDescription:
         'Connect to your IMAP mailbox to sync emails for knowledge retrieval.',
       dropboxAccessTokenTip:
@@ -2103,16 +2217,37 @@ Example: Virtual Hosted Style`,
         'Username is required when Auth Type is Basic Auth.',
       restApiValidationBasicPasswordRequired:
         'Password is required when Auth Type is Basic Auth.',
+      restApiValidationTokenUrlRequired:
+        'Token URL is required when auth type is OAuth 2.0 client credentials.',
+      restApiValidationClientIdRequired:
+        'Client ID is required when auth type is OAuth 2.0 client credentials.',
+      restApiValidationClientSecretRequired:
+        'Client secret is required when auth type is OAuth 2.0 client credentials.',
+      restApiTokenUrlTip:
+        'OAuth 2.0 token endpoint. RAGFlow exchanges the client ID and secret here for an access token and requests a new one before it expires. The token URL and base URL must use HTTPS.',
+      restApiScopeTip:
+        'Optional space-separated scopes to request with the access token.',
+      restApiTokenParamsTip:
+        'Optional extra token request parameters as key=value, one per line, such as audience.',
       restApiTestConnection: 'Test connection',
       restApiTestSuccess: 'REST API connector validated successfully.',
       restApiTestFailed:
         'REST API connector validation failed. Please check your configuration and logs.',
-      dataSourceTestConnection: 'Test connection',
+      dataSourceTestConnection: 'Verify',
       dataSourceTestSuccess: 'Data source connection validated successfully.',
       dataSourceTestFailed:
         'Data source connection validation failed. Please check your configuration and logs.',
-      availableSourcesDescription: 'Select a data source to add',
-      availableSources: 'Available sources',
+      dataSourceCategories: {
+        knowledgeAndLearning: 'Knowledge & learning',
+        fileStorage: 'File storage',
+        objectStorage: 'Object storage',
+        messagingAndEmail: 'Messaging & email',
+        developmentAndProjectManagement: 'Development & project management',
+        businessApplications: 'Business applications',
+        databasesAndApis: 'Databases & APIs',
+        webAndSocial: 'Web & social',
+        other: 'Other',
+      },
       datasourceDescription: 'Manage your data source and connections',
       chatChannels: 'Chat channels',
       chatChannelsDescription: 'Manage your chat channel bots and credentials',
@@ -2161,8 +2296,14 @@ Example: Virtual Hosted Style`,
       save: 'Save',
       search: 'Search',
       availableModels: 'Available models',
+      modelTypeFilter: 'Filter by model type',
       recommended: 'Recommended',
-      profile: 'Profile',
+      settings: 'Settings',
+      account: 'Account',
+      profile: 'Account',
+      profilePage: 'Profile',
+      preferences: 'Preferences',
+      displayLanguage: 'Display language',
       avatar: 'Avatar',
       avatarTip: 'This will be displayed on your profile.',
       profileDescription: 'Update your photo and personal details here.',
@@ -2177,7 +2318,7 @@ Example: Virtual Hosted Style`,
       password: 'Password',
       passwordDescription:
         'Please enter your current password to change your password.',
-      model: 'Model providers',
+      model: 'Models',
       systemModelDescription: 'Please complete these settings before beginning',
       dataSources: 'Data sources',
       team: 'Team',
@@ -2256,6 +2397,10 @@ Example: Virtual Hosted Style`,
       mineruApiserver: 'MinerU API Server',
       mineruApiserverMessage: 'Please input the MinerU API Server URL!',
       mineruApiserverPlaceholder: 'e.g. http://host.docker.internal:9987',
+      unlimitedOcrServerUrl: 'Unlimited-OCR-2 Server URL',
+      unlimitedOcrServerUrlMessage:
+        'Please input the Unlimited-OCR-2 Server URL!',
+      unlimitedOcrServerUrlPlaceholder: 'e.g. http://127.0.0.1:18000',
       mineruApiToken: 'MinerU API token',
       mineruApiTokenPlaceholder: 'Token from mineru.net API management',
       mineruApiTokenTip:
@@ -2294,6 +2439,9 @@ Example: Virtual Hosted Style`,
       embeddingModel: 'Embedding',
       embeddingModelTip:
         'The default embedding model for each newly created dataset. If you cannot find an embedding model from the dropdown, check the Model providers page to see if your model provider supports this model.',
+      scoringModel: 'Scoring',
+      scoringModelTip:
+        'The default model for Scored Switch. Only models added with the scoring type appear here.',
       img2txtModel: 'VLM',
       img2txtModelTip:
         'The default VLM for each newly created dataset. It describes a picture or video. If you cannot find a model from the dropdown, check the Model providers page to see if your model provider supports this model.',
@@ -2316,6 +2464,7 @@ Example: Virtual Hosted Style`,
         'A unique name to identify this provider instance under the same factory.',
       instanceNamePlaceholder: 'Please input instance name',
       instanceNameExists: 'Instance name already exists',
+      noChangesToSave: 'No changes to save',
       deleteInstance: 'Delete instance',
       modelName: 'Model name',
       modelID: 'Model ID',
@@ -2431,6 +2580,9 @@ Example: Virtual Hosted Style`,
       modelProvidersWarn: `Please add both embedding model and LLM in <b>Settings > Model providers</b> first. Then, set them in 'Set default models'.`,
       apiVersion: 'API-Version',
       apiVersionMessage: 'Please input API version',
+      scalewayBaseUrlPlaceholder: 'https://api.scaleway.ai/<project_id>/v1',
+      scalewayBaseUrlTip:
+        'Replace <project_id> with your Scaleway Project ID, or enter the URL of a dedicated deployment.',
       add: 'Add',
       updateDate: 'Date',
       role: 'State',
@@ -2526,9 +2678,10 @@ Example: Virtual Hosted Style`,
         ocr: 'OCR',
         speech2text: 'ASR',
         decision: 'Decision',
+        scoring: 'Scoring',
       },
-      showToc: 'Show content',
-      hideToc: 'Hide content',
+      showToc: 'Show table of contents',
+      hideToc: 'Hide table of contents',
       listModels: 'List models',
       allModels: 'All models',
       listModelsSearchPlaceholder: 'Search models…',
@@ -2548,6 +2701,41 @@ Example: Virtual Hosted Style`,
       modelMaxTokens: 'Max context length',
       modelFeatures: 'Model features',
       modelFeatureToolCall: 'Tool calling',
+      modelFeatureImageSupport: 'Image support',
+      modelFeatureImageSupportTip:
+        'Scored Switch accepts images only when this is on.',
+      modelFeatureBoxSupport: 'Find in image',
+      modelFeatureBoxSupportTip:
+        'Scored Switch can ask where something is in an image only when this is on.',
+      modelFeatureYesNo: 'Yes/no questions',
+      modelFeatureYesNoTip:
+        'Scored Switch can ask a yes/no question and read its probability only when this is on.',
+      modelFeatureLevels: 'Ordered levels',
+      modelFeatureLevelsTip:
+        'Scored Switch can rate the case on ordered levels only when this is on.',
+      modelFeatureFields: 'Field extraction',
+      modelFeatureFieldsTip:
+        'Scored Switch sends typed fields and does not choose a branch only when this is on.',
+      modelFeatureFieldText: 'Text fields',
+      modelFeatureFieldTextTip:
+        'Extract a span of text. The value may be null.',
+      modelFeatureFieldDate: 'Date fields',
+      modelFeatureFieldDateTip: 'Extract or calculate a date.',
+      modelFeatureFieldTime: 'Time fields',
+      modelFeatureFieldTimeTip: 'Extract a time of day.',
+      modelFeatureFieldDateTime: 'Date and time fields',
+      modelFeatureFieldDateTimeTip: 'Extract a date with a time.',
+      modelFeatureFieldDuration: 'Duration fields',
+      modelFeatureFieldDurationTip: 'Extract a length of time.',
+      modelFeatureFieldNumber: 'Number fields',
+      modelFeatureFieldNumberTip: 'Extract or calculate a number.',
+      modelFeatureFieldList: 'List fields',
+      modelFeatureFieldListTip: 'Extract a list of text, numbers, or dates.',
+      modelFeatureFieldEstimate: 'Estimate fields',
+      modelFeatureFieldEstimateTip:
+        'Return a value with a middle and a low-to-high interval.',
+      modelFeatureFieldForecast: 'Forecast fields',
+      modelFeatureFieldForecastTip: 'Return one estimate for each future step.',
       modelFeatureFunctionCall: 'Function call',
       modelNameRequired: 'Model name is required',
       modelNameDuplicate: 'Model name already exists',
@@ -2557,6 +2745,8 @@ Example: Virtual Hosted Style`,
     },
     knowledgeCompilation: {
       addTemplateGroup: 'Add template',
+      addTemplateGroupDescription:
+        'Configure the template and save it to create a compilation template group.',
       editTemplateGroup: 'Edit template',
       deleteTemplateGroupTitle: 'Delete template group',
       deleteTemplateGroupDescription:
@@ -2620,16 +2810,30 @@ Example: Virtual Hosted Style`,
       navTree: 'Tree/PageIndex',
       graph: 'Graph',
       structureMindmap: 'Mind map',
-      structureTimeline: 'Timeline',
       noWikiPages: 'No wiki yet',
       noSkills: 'No skills yet',
       noStructureGraph: 'No graph yet',
       noStructureMindmap: 'No mind map yet',
-      noStructureTimeline: 'No timeline yet',
       contents: 'Navigation',
       topics: 'Topics',
       searchEntity: 'Search entity',
       graphEntityCount: '{{returned}} / {{total}} entities',
+      expandGraph: 'Expand graph',
+      minimizeGraph: 'Minimize graph',
+      graphLegend: 'Graph legend',
+      graphNodeTypes: {
+        entity_one: 'Entity',
+        entity_other: 'Entities',
+        concept_one: 'Concept',
+        concept_other: 'Concepts',
+        topic_one: 'Topic',
+        topic_other: 'Topics',
+        other_one: 'Other',
+        other_other: 'Others',
+      },
+      graphNodeCount: '{{count}} {{type}}',
+      graphLinkCount_one: '{{count}} Link',
+      graphLinkCount_other: '{{count}} Links',
       sourceDocuments: 'Source documents',
       clearWikiTitle: 'Clear wiki',
       clearWikiDescription:
@@ -2744,6 +2948,7 @@ Example: Virtual Hosted Style`,
       uploadFolderTitle: 'Upload folder',
       folder: 'Folder',
       files: 'Files',
+      allFiles: 'All files',
       name: 'Name',
       uploadDate: 'Uploaded at',
       knowledgeBase: 'Dataset',
@@ -2781,6 +2986,9 @@ Example: Virtual Hosted Style`,
       includeHeadingContent: 'Separate parent-heading content',
       includeHeadingContentTip:
         'When enabled, chunks include only their heading path and content; content immediately following a parent heading is kept as a separate chunk.',
+      chunkTokenCap: 'Chunk token cap',
+      chunkTokenCapTip:
+        'Maximum tokens per text chunk. Chunks exceeding the cap are re-split on sentence boundaries; boundary-less runs are hard-split. Tables and images are not split.',
       rootAsHeading: 'Set first chunk as global context',
       rootAsHeadingTip:
         'Treats the first split as a global heading to maintain consistent context across the document hierarchy. Ideal for resumes where the first section identifies the subject.',
@@ -2896,6 +3104,11 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'DeepDoc runs locally and performs OCR, layout analysis, and table structure recognition. An external OCR model uses an added PaddleOCR model and returns text only. Turning OCR off keeps this choice but skips OCR; SVG text is read directly.',
       imageOcrDeepDoc: 'DeepDoc',
       imageOcrDeepDocDescription: 'OCR + layout analysis + table structure',
+      deepdocInstance: 'Inference instance',
+      deepdocInstanceTip:
+        'Choose which DeepDoc inference backend parses this file. Use the startup default, the built-in local backend, or a configured instance.',
+      builtInInstance: 'Built In Instance',
+      localInProcess: 'Local in-process',
       imageOcrExternal: 'External OCR model',
       imageOcrExternalDescription: 'Text only; no table structure',
       imageOcrModelPlaceholder: 'Select an OCR model',
@@ -2903,6 +3116,9 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'Could not load OCR models. Your selection is unchanged. Try again later, or choose DeepDoc for local OCR.',
       imageOcrNoModels:
         'No PaddleOCR models added. Use DeepDoc for local OCR, or add a PaddleOCR model in model settings.',
+      imageVisionModel: 'Vision model for this image',
+      imageVisionModelTip:
+        'Used only when OCR is off to describe this image. Leave empty to use the global vision model; this choice overrides the global model and falls back to the tenant default when neither is set.',
       imageTextSourceRequired:
         'Images need a text source: keep OCR or vision enhancement on.',
       visionEnhancementPromptTip:
@@ -3005,6 +3221,123 @@ Best for: Documents with flowing, contextually connected content — such as boo
       retrievalDescription: `A component that retrieves information from specified datasets (datasets). Ensure that the datasets you select use the same embedding model.`,
       generateDescription: `A component that prompts the LLM to generate responses. Ensure the prompt is set correctly.`,
       categorizeDescription: `Uses a chat model (LLM) or a SystemOne or Nace decision model to classify the current input into one predefined category and route the workflow to its connected component. Specify a name, description, and examples for each category.`,
+      scoredSwitchDescription:
+        'A model-backed switch. The selected scoring model scores every option. The highest score wins. Optional escalation hands the case to a downstream LLM node when scores are too close or too low.',
+      scoredSwitchModel: 'Scoring model',
+      scoredSwitchModelTip:
+        'Only models added with the scoring type are listed. A chat model cannot be selected.',
+      scoredSwitchEscalateToLlm: 'Escalate to LLM',
+      scoredSwitchEscalateToLlmTip:
+        'When this is on, a thin margin, a low top score, or an exact tie uses the escalate handle. Connect that handle to an LLM node. When this is off, the highest score always wins, ties keep the earliest option, and the escalate handle is hidden.',
+      scoredSwitchMarginThreshold: 'Score gap',
+      scoredSwitchMarginThresholdTip:
+        'Escalate when the top score minus the second score is smaller than this. 0.15 means a gap under 0.15 is too close. The default is 0.15. An exact tie always escalates while escalation is on.',
+      scoredSwitchMinTopScore: 'Minimum winning score',
+      scoredSwitchMinTopScoreTip:
+        'Escalate when the top score is below this. 0 turns this check off. The default is 0.',
+      scoredSwitchRequestFormat: 'How images are sent',
+      scoredSwitchRequestFormatTip:
+        'Inside the message sends each image with the case text. As separate files sends each image on its own, which some scoring models require.',
+      scoredSwitchContentParts: 'Inside the message',
+      scoredSwitchAssets: 'As separate files',
+      scoredSwitchOutputChosenId:
+        'Id of the winning option. Empty when the case is escalated.',
+      scoredSwitchOutputChosenLabel:
+        'Label of the winning option. Empty when the case is escalated.',
+      scoredSwitchOutputScores:
+        'Object whose keys are the option labels and whose values are probabilities between 0 and 1. Example: {"Approve": 0.82, "Reject": 0.18}',
+      scoredSwitchOutputMargin: 'Top score minus the second score.',
+      scoredSwitchOutputEscalated:
+        'True when the case was sent out through the escalate handle.',
+      scoredSwitchOutputSelectedHandle: 'Id of the output handle that ran.',
+      scoredSwitchOutputConfidence:
+        'Model confidence, when the model returns one.',
+      scoredSwitchOutputRaw: 'Truncated model response.',
+      scoredSwitchYesNo: 'Yes/no question',
+      scoredSwitchYesNoTip:
+        'The model returns the probability that the answer is yes, from 0 to 1. This does not add a branch.',
+      scoredSwitchLevels: 'Ordered levels',
+      scoredSwitchLevelsTip:
+        'The model returns a position on your levels, which can fall between two levels. This does not add a branch.',
+      scoredSwitchBox: 'Find in image',
+      scoredSwitchBoxTip:
+        'Returns the four edges of one target, each a fraction from 0 to 1. This does not add a branch.',
+      scoredSwitchAddQuestion: 'Add question',
+      scoredSwitchQuestionInstructions: 'Question',
+      scoredSwitchLevelName: 'Level name',
+      scoredSwitchAddLevel: 'Add level',
+      scoredSwitchTrueMeans: 'Yes means',
+      scoredSwitchFalseMeans: 'No means',
+      scoredSwitchOutputAnswers:
+        'Answers keyed by question or field name. Choice branches are still driven only by the route choice. A yes/no answer is a probability from 0 to 1. An ordered level answer is a position on the levels. A box is {top, bottom, left, right}, each from 0 to 1. A text, date, time, date-time, duration, or number answer has value, guess, span, p_null, and confidence. value is null when the input does not determine it. A list answer has value plus spans. An estimate has value, mean, median, p10, p90, p_below, and p_above. A forecast adds one estimate per step.',
+      scoredSwitchOutputUsage:
+        'state_tokens, image_tokens, schema_tokens, input_tokens, output_tokens, and passes, when the model reports them.',
+      scoredSwitchOutputStateText:
+        'The text that character spans index into, when it is requested.',
+      scoredSwitchImage: 'Image',
+      scoredSwitchImageTip:
+        'Optional image variable. PNG, JPEG, or WebP bytes are sent with the case. Leave this empty to send text only.',
+      scoredSwitchInstructions: 'Instructions',
+      scoredSwitchInstructionsTip:
+        'Question sent with the options. Leave this empty to use the default choice question.',
+      scoredSwitchAddOption: 'Add option',
+      scoredSwitchEscalate: 'Escalate',
+      scoredSwitchOptionMinimum: 'Add at least two options',
+      scoredSwitchQuestionRequired: 'Every extra question needs instructions',
+      scoredSwitchLevelMinimum: 'Add at least two levels',
+      scoredSwitchFieldMinimum: 'Add at least one field',
+      scoredSwitchFieldName: 'Field name',
+      scoredSwitchFieldNameInvalid:
+        'Field name must start with a letter or underscore',
+      scoredSwitchListItemsRequired: 'A list needs an item type',
+      scoredSwitchEstimateBoundsRequired:
+        'An estimate needs a minimum and a maximum',
+      scoredSwitchForecastRequired:
+        'A forecast needs a horizon and an interval',
+      scoredSwitchDecimalsRange: 'Decimals must be from 0 to 6',
+      scoredSwitchFieldText: 'Text',
+      scoredSwitchFieldDate: 'Date',
+      scoredSwitchFieldTime: 'Time',
+      scoredSwitchFieldDateTime: 'Date and time',
+      scoredSwitchFieldDuration: 'Duration',
+      scoredSwitchFieldNumber: 'Number',
+      scoredSwitchFieldList: 'List',
+      scoredSwitchFieldEstimate: 'Estimate',
+      scoredSwitchFieldForecast: 'Forecast',
+      scoredSwitchFieldUnit: 'Unit',
+      scoredSwitchFieldDecimals: 'Decimals',
+      scoredSwitchFieldInteger: 'Whole number',
+      scoredSwitchFieldMin: 'Minimum',
+      scoredSwitchFieldMax: 'Maximum',
+      scoredSwitchFieldStep: 'Step',
+      scoredSwitchFieldHorizon: 'Steps ahead',
+      scoredSwitchScaleLinear: 'Linear',
+      scoredSwitchScaleLog: 'Log',
+      scoredSwitchReferenceDate: 'Reference date',
+      scoredSwitchReferenceDateTip:
+        'Optional ISO date that anchors dates written without a year.',
+      scoredSwitchQuantiles: 'Include quantiles',
+      scoredSwitchQuantilesTip: 'Add 99 percentiles to estimates.',
+      scoredSwitchStateText: 'Return source text',
+      scoredSwitchStateTextTip:
+        'Return the text that character spans index into.',
+      scoredSwitchFieldImageTip:
+        'Up to 4 embedded PNG, JPEG, or WebP images. Remote addresses are not accepted. Leave this empty to send text only.',
+      scoredSwitchUnit_seconds: 'Seconds',
+      scoredSwitchUnit_minutes: 'Minutes',
+      scoredSwitchUnit_hours: 'Hours',
+      scoredSwitchUnit_days: 'Days',
+      scoredSwitchUnit_weeks: 'Weeks',
+      scoredSwitchUnit_months: 'Months',
+      scoredSwitchUnit_years: 'Years',
+      scoredSwitchInterval_step: 'Step',
+      scoredSwitchInterval_minute: 'Minute',
+      scoredSwitchInterval_hour: 'Hour',
+      scoredSwitchInterval_day: 'Day',
+      scoredSwitchInterval_week: 'Week',
+      scoredSwitchInterval_month: 'Month',
+      scoredSwitchInterval_quarter: 'Quarter',
+      scoredSwitchInterval_year: 'Year',
       relevantDescription: `A component that uses the LLM to assess whether the upstream output is relevant to the user's latest query. Ensure you specify the next component for each judge result.`,
       messageDescription:
         'This component returns the final data output of the workflow along with predefined message content. ',
@@ -3020,6 +3353,7 @@ Best for: Documents with flowing, contextually connected content — such as boo
       generate: 'Generate',
       answer: 'Interact',
       categorize: 'Categorize',
+      scoredSwitch: 'Scored switch',
       begin: 'Begin',
       message: 'Message',
       blank: 'Blank',
@@ -3056,6 +3390,31 @@ Best for: Documents with flowing, contextually connected content — such as boo
       youComFreshnessMonth: 'Past month',
       youComFreshnessYear: 'Past year',
       youComApiKeyTip: 'Optional. Leave blank to use the keyless free tier.',
+      perplexitySearch: 'Perplexity',
+      perplexitySearchDescription:
+        'A web search component powered by the Perplexity Search API. Each result carries a title, URL, snippet and, when known, a publication date. Requires an API Key.',
+      perplexitySearchType: 'Search type',
+      perplexitySearchTypeTip:
+        'Web is the default search type. Fast prioritizes lower latency.',
+      perplexitySearchTypeWeb: 'Web',
+      perplexitySearchTypeFast: 'Fast',
+      perplexityRecency: 'Recency',
+      perplexityRecencyTip:
+        'Restrict results by how recently they were published.',
+      perplexityRecencyAny: 'Any time',
+      perplexityRecencyHour: 'Past hour',
+      perplexityRecencyDay: 'Past day',
+      perplexityRecencyWeek: 'Past week',
+      perplexityRecencyMonth: 'Past month',
+      perplexityRecencyYear: 'Past year',
+      perplexityDomainFilter: 'Domain filter',
+      perplexityDomainFilterTip:
+        'Comma-separated list of up to 20 domains. Use one mode per request: either list only the domains to search (for example "ragflow.io, docs.example.com"), or list only the domains to exclude with a "-" prefix (for example "-pinterest.com, -reddit.com"). Mixing the two is rejected. Leave blank to search the whole web.',
+      perplexityCountry: 'Country',
+      perplexityCountryTip:
+        'Optional ISO 3166-1 alpha-2 country code (for example US) used to prefer results from that country.',
+      perplexityApiKeyTip:
+        'Required. Create an API Key at perplexity.ai/account/api/keys.',
       sofyaSearch: 'Sofya',
       sofyaSearchDescription:
         'A web search component powered by Sofya. Results carry the content of each result page, or only its search snippet, depending on the search depth. An API Key is required.',
@@ -3082,6 +3441,67 @@ Best for: Documents with flowing, contextually connected content — such as boo
       search1APICrawlUrl: 'URL',
       search1APICrawlUrlTip:
         'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      searchApiSearch: 'SearchApi',
+      searchApiSearchDescription:
+        'A Google web search component powered by SearchApi. Each result carries a title, URL, snippet and, when known, a publication date. Requires an API Key.',
+      searchApiTimePeriod: 'Time period',
+      searchApiTimePeriodTip:
+        'Restrict results by how recently they were published.',
+      searchApiTimePeriodAny: 'Any time',
+      searchApiTimePeriodHour: 'Past hour',
+      searchApiTimePeriodDay: 'Past day',
+      searchApiTimePeriodWeek: 'Past week',
+      searchApiTimePeriodMonth: 'Past month',
+      searchApiTimePeriodYear: 'Past year',
+      searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      specStreamSearch: 'SpecStream',
+      specStreamSearchDescription:
+        'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
+      specStreamApiKeyTip: 'Required. Create an API Key at specstream.ai.',
+      specStreamPassages: 'Passages',
+      specStreamPassagesTip:
+        'Also return extracted text passages from the top matching pages, so no separate fetch is needed.',
+      specStreamExtract: 'SpecStream extract',
+      specStreamExtractDescription:
+        'Read a web page or document (PDF, Word, Excel) with the SpecStream Extract API and return its title and main text. An API Key is required.',
+      specStreamExtractUrl: 'URL',
+      specStreamExtractUrlTip:
+        'The absolute HTTP or HTTPS URL of the page or document to read. As an agent tool, the agent supplies the URL.',
+      anySearchSearch: 'AnySearch',
+      anySearchSearchDescription:
+        'Web and vertical search through AnySearch: general web results, or finance, academic, code, legal and other verticals. Works without an API key.',
+      anySearchDiscover: 'AnySearch Discover',
+      anySearchDiscoverDescription:
+        "Lists AnySearch's current domains and the vertical tags and params each one takes, so the Agent can choose a valid tag.",
+      anySearchExtract: 'AnySearch Extract',
+      anySearchExtractDescription:
+        'Reads one web page through AnySearch and returns its text. Supports HTML, text, JSON and Markdown (not PDF or Office files). Works without an API key.',
+      anySearchExtractUrl: 'URL',
+      anySearchExtractUrlTip:
+        'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      anySearchApiKeyTip:
+        "Optional. AnySearch works without a key. Add one to use your account's quota; service limits apply.",
+      anySearchZone: 'Zone',
+      anySearchZoneTip:
+        "The region to search. Leave it unset to use AnySearch's default. As an agent tool, the agent can pick a zone for each call.",
+      anySearchZoneUnset: 'Not set',
+      anySearchZoneIntl: 'International',
+      anySearchZoneCn: 'China',
+      anySearchLanguage: 'Language',
+      anySearchLanguageTip:
+        "The preferred result language, such as en or zh-CN. Leave it blank to use AnySearch's default. As an agent tool, the agent can pick a language for each call.",
+      datacircle: 'Datacircle',
+      datacircleDescription:
+        'Find the best GTM APIs with Datacircle: list every API, see who is best for each and search every plan. No API Key is needed.',
+      datacircleApi: 'API',
+      datacircleApiTip:
+        'The API whose plans to list, such as Employee email or email-finder. Leave it and the query empty to list every API with its best plan. As an agent tool, the agent picks the API for each call.',
+      datacircleSort: 'Sort by',
+      datacircleSortTip:
+        'Score puts the best plans first. Price puts the lowest price per 1,000 first. Provider sorts by name. As an agent tool, the agent can change the order for each call.',
+      datacircleSortScore: 'Score',
+      datacircleSortPrice: 'Price',
+      datacircleSortProvider: 'Provider',
       docGenerator: 'Doc Generator',
       docGeneratorDescription: `Generate a file from Markdown content.`,
       subtitle: 'Subtitle',
@@ -3448,8 +3868,6 @@ Best for: Documents with flowing, contextually connected content — such as boo
       noModelInputs: 'No model calls were captured in this run.',
       modelInputsUnavailable: 'Model inputs are unavailable for this run.',
       testRunError: 'Test run failed ({{code}}): {{message}}',
-      debugRunLimits:
-        'A debug run verifies that the flow executes without errors: PDF parses only the first 2 pages (other formats parse all pages); if a chunker node is present, only the first 3 chunks are previewed; if a knowledge-compiler node is present, it runs locally only and does not trigger a dataset rebuild or notification.',
       template: 'Template',
       templateDescription:
         'A component that formats the output of other components.1. Supports Jinja2 templates, will first convert the input to an object and then render the template, 2. Simultaneously retains the original method of using {parameter} string replacement',
@@ -3521,7 +3939,7 @@ This delimiter is used to split the input text into several text pieces echo of 
       mergePath: 'Merge path',
       mergePathTip:
         'When enabled, a dot suffix immediately after a variable is merged into a path query, such as {node@result.name}.',
-      historyVersion: 'Version history',
+      historyVersion: 'Versions',
       version: {
         created: 'Created',
         details: 'Version details',
@@ -3553,16 +3971,16 @@ This delimiter is used to split the input text into several text pieces echo of 
           'The current agent DSL will be replaced by this version. Save again to create a new version.',
       },
       canvas: 'Canvas',
-      setting: 'Setting',
+      setting: 'Settings',
       settings: {
         agentSetting: 'Agent settings',
-        title: 'title',
-        description: 'description',
+        title: 'Name',
+        description: 'Description',
         upload: 'Upload',
-        photo: 'Photo',
-        permissions: 'Permissions',
+        photo: 'Avatar',
+        permissions: 'Permission',
         permissionsTip: 'You can set the permissions of the team members here.',
-        me: 'me',
+        me: 'Only Me',
         team: 'Team',
       },
       noMoreData: 'No more data',
@@ -3611,6 +4029,9 @@ This process aggregates variables from multiple branches into a single variable 
       switchPromptMessage:
         'The prompt words will change. Please confirm whether you want to discard the existing prompt words?',
       queryRequired: 'Query is required',
+      highlight: 'Highlight',
+      highlightTip:
+        'Mark the matched words in retrieved chunks. The highlight text is returned with each chunk.',
       queryTip: 'Select the variable you want to use',
       agent: 'Agent',
       addAgent: 'Add agent',
@@ -3664,6 +4085,9 @@ This process aggregates variables from multiple branches into a single variable 
         tavilySearch: 'Searching the web',
         queritSearch: 'Searching the web with Querit',
         queritContents: 'Reading web pages with Querit',
+        anySearchSearch: 'Searching with AnySearch',
+        anySearchDiscover: 'Looking up AnySearch verticals',
+        anySearchExtract: 'Reading the page with AnySearch',
         tavilyExtract: 'Reading the page',
         exeSQL: 'Querying database',
         google: 'Searching the web',
@@ -3694,17 +4118,17 @@ This process aggregates variables from multiple branches into a single variable 
       createPipeline: 'Ingestion pipeline',
       createIngestionPipeline: 'Create ingestion pipeline',
       createWorkflow: 'Create workflow',
+      createDialogDescription: 'Complete the form to continue.',
       createCompilationOperator: 'Create compilation operator',
       tabList: {
-        ingestionPipeline: 'Ingestion pipeline',
-        compilationOperator: 'Compilation operator',
+        ingestionPipeline: 'Pipeline',
+        compilationOperator: 'Compilation',
         workflow: 'Workflow',
       },
       parser: 'Parser',
       parserDescription:
         'Extracts raw text and structure from files for downstream processing.',
       tokenizer: 'Indexer',
-      tokenizerRequired: 'Please add the Indexer node first',
       nodeFormInvalid: 'Invalid settings, please fix them first',
       apiKeyRequired: 'Please enter the API Key',
       apiKeyMissing: 'No API key configured, please enter one first',
@@ -3758,7 +4182,7 @@ This process aggregates variables from multiple branches into a single variable 
         'No additional configuration is required for this chunker.',
       pageChunkerDescription:
         'No additional configuration is required for this chunker.',
-      extractor: 'Transformer',
+      extractor: 'Extractor',
       extractorDescription:
         'Use an LLM to extract structured insights from document chunks—such as summaries, classifications, etc.',
       compiler: 'Compiler',
@@ -3789,6 +4213,15 @@ This process aggregates variables from multiple branches into a single variable 
       addRegularExpressions: 'Add regular expressions',
       regularExpressions: 'Regular Expressions',
       overlappedPercent: 'Overlapped percent (%)',
+      tableRowsPerChunk: 'Rows per chunk',
+      tableRowsPerChunkUnit: 'rows',
+      tableRowsPerChunkRangeMessage:
+        'Enter an integer between {{min}} and {{max}}',
+      tableRowsPerChunkTip:
+        'Number of non-empty data rows grouped into each chunk.',
+      tableChunkerIncludeHeader: 'Include header and caption in each chunk',
+      tableChunkerIncludeHeaderDescription:
+        'Repeat the table header rows (preserving merged multi-level headers) and caption in every chunk. When off, chunks contain data rows only.',
       searchMethod: 'Search method',
       searchMethodTip: `Defines how the content can be searched — by full-text, embedding, or both.
 The Indexer will store the content in the corresponding data structures for the selected methods.`,
@@ -3799,8 +4232,6 @@ The Indexer will store the content in the corresponding data structures for the 
       // systemPrompt: 'System Prompt',
       systemPromptPlaceholder:
         'Enter system prompt for image analysis, if empty the system default value will be used',
-      exportJson: 'Export JSON',
-      viewResult: 'View result',
       running: 'Running',
       summary: 'Summary',
       keywords: 'Auto keywords',
@@ -4036,11 +4467,16 @@ Important structured information may include: names, dates, locations, events, k
       welcomeBack: 'Welcome back',
       searchSettings: 'Search settings',
       name: 'Name',
+      nameRequired: 'Name is required',
       avatar: 'Avatar',
       description: 'Description',
       datasets: 'Datasets',
+      datasetRequired: 'At least one dataset is required',
       rerankModel: 'Rerank model',
+      rerankModelRequired: 'Rerank model is required when rerank is enabled',
       AISummary: 'AI summary',
+      modelRequired:
+        'Model is required when AI summary, related search, or query mindmap is enabled',
       enableWebSearch: 'Enable web search',
       enableRelatedSearch: 'Enable related search',
       showQueryMindmap: 'Show query mindmap',
@@ -4235,7 +4671,8 @@ Important structured information may include: names, dates, locations, events, k
       newUser: 'New user',
       email: 'Email',
       name: 'Name',
-      nickname: 'Nickname',
+      nickname: 'Name',
+      nicknameMaxLength: 'Name must be at most 100 characters',
       status: 'Status',
       id: 'ID',
       serviceType: 'Service type',
@@ -4324,7 +4761,7 @@ Important structured information may include: names, dates, locations, events, k
     },
     explore: {
       title: 'Launch',
-      sessions: 'Sessions',
+      sessions: 'Conversation',
       newSession: 'New Session',
       newSessionLabel: 'Start a new conversation',
       deleteSession: 'Delete Session',
@@ -4335,6 +4772,10 @@ Important structured information may include: names, dates, locations, events, k
       deleteSelectedConfirm:
         'Are you sure you want to delete {{count}} session(s)?',
       batchDeleteSessions: 'Delete Sessions',
+      beginParametersRequired:
+        'This agent needs {{count}} parameters before it can run.',
+      fillBeginParameters: 'Fill in',
+      beginParameters: 'Parameters',
     },
   },
 };

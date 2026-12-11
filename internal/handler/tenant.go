@@ -22,19 +22,18 @@ import (
 	"net/http"
 	"net/mail"
 	"net/smtp"
-
-	"ragflow/internal/permission"
-	"ragflow/internal/server"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	"ragflow/internal/common"
-	"ragflow/internal/service"
-	dataset "ragflow/internal/service/dataset"
-
-	"go.uber.org/zap"
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/server"
+	"ragflow/internal/service"
+	"ragflow/internal/service/dataset"
 )
 
 // TenantHandler tenant handler
@@ -80,6 +79,9 @@ func (h *TenantHandler) setDefaultModels(c *gin.Context, wrapModels bool) {
 	}
 
 	common.SetOperationResource(c, "model_id", req.ModelID)
+	common.SetOperationResource(c, "model_provider", req.ModelProvider)
+	common.SetOperationResource(c, "model_instance", req.ModelInstance)
+	common.SetOperationResource(c, "model_name", req.ModelName)
 	common.SetOperationResource(c, "model_type", req.ModelType)
 	ctx := c.Request.Context()
 	code, err := h.userTenantService.SetModelSettings(ctx, &service.SetModelSettingsRequest{
@@ -104,10 +106,9 @@ func (h *TenantHandler) setDefaultModels(c *gin.Context, wrapModels bool) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-// GetDefaultModels returns the user's model selections for the current tenant. The
-// response wraps the model list under `data.models` to mirror the
-// Python `list_tenant_default_models` contract (api/apps/restful_apis/
-// models_api.py:84). The frontend hook `useFetchDefaultModels`
+// GetDefaultModels returns the user's effective model defaults for the current tenant,
+// including role defaults when the user has not selected a model. The response wraps the model list under `data.models`.
+// The frontend hook `useFetchDefaultModels`
 // (web/src/hooks/use-llm-request.tsx:423) reads `data.data.models`.
 func (h *TenantHandler) GetDefaultModels(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -119,9 +120,8 @@ func (h *TenantHandler) GetDefaultModels(c *gin.Context) {
 	}
 
 	// Empty selection is a normal state for a freshly created tenant, not a
-	// data error. Match Python's `list_tenant_default_models` (which returns
-	// get_result(data=[])) and the frontend's expectation that `data.data.models`
-	// is always an array.
+	// data error. Return an empty list (get_result(data=[])) so the frontend's
+	// expectation that `data.data.models` is always an array holds.
 	if defaultModels == nil {
 		defaultModels = []service.ModelItem{}
 	}
@@ -352,20 +352,26 @@ func tenantSMTPConfig() (common.SMTPConfig, bool) {
 	return smtpCfg, true
 }
 
-func sendTenantInviteEmail(smtpCfg common.SMTPConfig, toEmail, recipientEmail, tenantID, inviter string) error {
+func sendTenantInviteEmail(smtpCfg common.SMTPConfig, toEmail, recipientEmail, tenantID, inviter string, joined bool) error {
 	from := mail.Address{
 		Name:    smtpCfg.MailFromName,
 		Address: smtpCfg.MailFromAddress,
 	}
 	to := mail.Address{Address: toEmail}
 	subject := "RAGFlow Invitation"
-	body := fmt.Sprintf(
-		"Hi %s,\n%s has invited you to join their team (ID: %s).\nClick the link below to complete your registration:\n%s\nIf you did not request this, please ignore this email.\n",
-		recipientEmail,
-		inviter,
-		tenantID,
-		smtpCfg.MailFrontendURL,
-	)
+	var body string
+	if joined {
+		subject = "You have been added to a RAGFlow team"
+		body = fmt.Sprintf(
+			"Hi %s,\n%s added you to their team (ID: %s).\nSign in to RAGFlow to access the team:\n%s\nIf you did not expect this, please contact the team owner.\n",
+			recipientEmail, inviter, tenantID, smtpCfg.MailFrontendURL,
+		)
+	} else {
+		body = fmt.Sprintf(
+			"Hi %s,\n%s has invited you to join their team (ID: %s).\nClick the link below to complete your registration:\n%s\nIf you did not request this, please ignore this email.\n",
+			recipientEmail, inviter, tenantID, smtpCfg.MailFrontendURL,
+		)
+	}
 	message := strings.Join([]string{
 		fmt.Sprintf("From: %s", from.String()),
 		fmt.Sprintf("To: %s", to.String()),
@@ -510,10 +516,10 @@ func (h *TenantHandler) AddTenantMember(c *gin.Context) {
 	if inviter == "" {
 		inviter = user.Email
 	}
-	// The member is already invited at this point; a missing or broken SMTP
-	// setup must not turn the whole invitation into a failure.
+	// A missing or broken SMTP setup must not roll back the member change.
 	if smtpCfg, ok := tenantSMTPConfig(); ok {
-		if err = sendTenantInviteEmail(smtpCfg, req.Email, req.Email, tenantID, inviter); err != nil {
+		joined := resp.Status == entity.TenantMembershipStatusJoined
+		if err = sendTenantInviteEmail(smtpCfg, req.Email, req.Email, tenantID, inviter, joined); err != nil {
 			common.Warn("failed to send tenant invite email",
 				zap.String("tenant_id", tenantID),
 				zap.String("email", req.Email),

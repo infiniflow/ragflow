@@ -142,32 +142,12 @@ export const getBase64FromUploadFileList = async (fileList?: UploadFile[]) => {
   return '';
 };
 
-async function fetchPreviewBlob(
-  id: string,
-  resource: 'document' | 'files',
-  mimeType?: FileMimeType,
-) {
+async function fetchPreviewBlob(id: string, resource: 'document' | 'files') {
   const response =
     resource === 'files'
       ? await fileManagerService.getFile({}, id)
       : await fileManagerService.getDocumentFile({}, id);
-  const blob = new Blob([response.data], {
-    type: mimeType || response.data.type,
-  });
-
-  return blob;
-}
-
-export async function previewHtmlFile(
-  id: string,
-  resource: 'document' | 'files' = 'document',
-) {
-  const blob = await fetchPreviewBlob(id, resource, FileMimeType.Html);
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.click();
-  URL.revokeObjectURL(url);
+  return new Blob([response.data], { type: response.data.type });
 }
 
 export const downloadFileFromBlob = (blob: Blob, name?: string) => {
@@ -210,6 +190,33 @@ export const formatBytes = (x: string | number) => {
   return n.toFixed(n < 10 && l > 0 ? 1 : 0) + ' ' + Units[l];
 };
 
+// sortKeysDeep returns a structural copy of `value` with every
+// plain-object key sorted alphabetically. Array element order is
+// preserved (semantic — nodes/edges are not interchangeable), but
+// each element is recursively sorted if it is itself an object.
+// Primitives, `null`, and non-plain objects are passed through
+// unchanged. Used to make the exported dsl byte-stable: JSON
+// property iteration order is implementation-defined in JS, and
+// React Flow nodes carry fields in a stable order today but we
+// don't want to depend on that.
+const sortKeysDeep = (value: any): any => {
+  if (Array.isArray(value)) {
+    return value.map(sortKeysDeep);
+  }
+  if (value !== null && typeof value === 'object') {
+    // Only sort plain {…} objects — skip Date, RegExp, Map, etc.
+    if (Object.getPrototypeOf(value) !== Object.prototype) {
+      return value;
+    }
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, sortKeysDeep(value[key])]),
+    );
+  }
+  return value;
+};
+
 export const downloadJsonFile = async (
   data: Record<string, any>,
   fileName: string,
@@ -229,34 +236,6 @@ export const downloadJsonFile = async (
     type: FileMimeType.Json,
   });
   downloadFileFromBlob(blob, fileName);
-};
-
-// sortKeysDeep returns a structural copy of `value` with every
-// plain-object key sorted alphabetically. Array element order is
-// preserved (semantic — nodes/edges are not interchangeable), but
-// each element is recursively sorted if it is itself an object.
-// Primitives, `null`, and non-plain objects are passed through
-// unchanged. Used to make the exported dsl byte-stable: JSON
-// property iteration order is implementation-defined in JS, and
-// React Flow nodes carry fields in a stable order today but we
-// don't want to depend on that.
-const sortKeysDeep = (value: any): any => {
-  if (Array.isArray(value)) {
-    return value.map(sortKeysDeep);
-  }
-  if (value !== null && typeof value === 'object') {
-    // Only sort plain {…} objects — skip Date, RegExp, Map, etc.
-    if (Object.getPrototypeOf(value) !== Object.prototype) {
-      return value;
-    }
-    return Object.keys(value)
-      .sort()
-      .reduce<Record<string, any>>((acc, key) => {
-        acc[key] = sortKeysDeep(value[key]);
-        return acc;
-      }, {});
-  }
-  return value;
 };
 
 export function transformBase64ToFileWithPreview(

@@ -29,22 +29,21 @@
 //
 // In the Go port there is no per-canvas "Graph" runtime — the
 // executor is reconstructed from the DSL on every Run. So the
-// Python "Graph.reset()" side (step 1) is implicitly handled by the
+// The Graph.reset() runtime side (step 1) is implicitly handled by the
 // per-run rebuild and the Redis keys are still owned by the runtime. The Go
-// port is responsible for the
-// per-DSL-state wipe (step 2): it transforms the persisted DSL
-// saved in user_canvas.dsl, the same way the Python handler does
-// before writing it back via UserCanvasService.update_by_id.
+// port handles the per-DSL-state wipe (step 2): it transforms the persisted
+// DSL saved in user_canvas.dsl before writing it back via
+// UserCanvasService.update_by_id.
 //
-// Frontend parity note: api/apps/restful_apis/agent_api.py:992
-// (reset_agent) calls Canvas.reset() and returns the reset DSL in
-// the response. The Go handler returns the same shape so existing
-// frontends that call POST /api/v1/agents/:canvas_id/reset continue
-// to receive the new DSL.
+// Frontend parity note: reset_agent calls Canvas.reset() and returns the
+// reset DSL in the response. The Go handler returns the same shape so existing
+// frontends that call POST /api/v1/agents/:canvas_id/reset continue to
+// receive the new DSL.
 
 package dsl
 
 import (
+	"maps"
 	"ragflow/internal/common"
 )
 
@@ -90,7 +89,7 @@ func ResetForCanvas(dsl map[string]any) map[string]any {
 	if dsl == nil {
 		return map[string]any{}
 	}
-	out := copyMapStringAny(dsl)
+	out := maps.Clone(dsl)
 
 	// Per-run accumulators. The Python implementation assigns fresh
 	// empty lists to each; we mirror that by replacing whatever is

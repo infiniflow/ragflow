@@ -2,6 +2,7 @@ package knowledge_compile
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,10 +13,11 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/testutil"
 )
 
 func TestDatasetCompileLogLifecycle(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:dataset-log?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:dataset-log?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -92,7 +94,8 @@ func TestDatasetCompileLogLifecycle(t *testing.T) {
 
 func TestTaskTypesForEntryLegacyFallbacks(t *testing.T) {
 	got := taskTypesForEntry(BacklogEntry{Variants: []string{"structure"}})
-	want := []string{kccommon.TaskTypeGraph, kccommon.TaskTypePageIndex, kccommon.TaskTypeTimeline}
+	want := append([]string{kccommon.TaskTypeGraph, kccommon.TaskTypePageIndex}, additionalStructureTaskTypes...)
+	slices.Sort(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("legacy structure task types = %v, want %v", got, want)
 	}

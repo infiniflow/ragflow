@@ -86,7 +86,7 @@ function ChecklistIssueItem({
         type="button"
         data-testid="canvas-checklist-issue"
         onClick={handleClick}
-        className="group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-bg-base-hover"
+        className="group flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-bg-base-hover"
       >
         <span className="size-1.5 shrink-0 rounded-full bg-state-warning" />
         <span className="flex-1 text-sm text-state-warning">

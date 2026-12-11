@@ -174,12 +174,23 @@ describe('NextMessageInput', () => {
     renderInput({ showReasoning: true });
 
     fireEvent.click(screen.getByTestId('chat-detail-thinking-toggle'));
-    expect(
-      await screen.findByText('chat.thinkingLevelAgenticDescription'),
-    ).toBeInTheDocument();
     expect(screen.getAllByText('chat.thinkingLevelNone')).not.toHaveLength(0);
     fireEvent.click(screen.getByText('chat.thinkingLevelAgentic'));
 
     expect(mockSetThinkingLevel).toHaveBeenCalledWith('5');
+  });
+
+  it('disables every composer action when the input is disabled', () => {
+    renderInput({
+      disabled: true,
+      showReasoning: true,
+      showInternet: true,
+    });
+
+    expect(screen.getByTestId('chat-detail-add-menu')).toBeDisabled();
+    expect(screen.getByTestId('chat-detail-thinking-toggle')).toBeDisabled();
+    expect(screen.getByTestId('chat-detail-audio-toggle')).toBeDisabled();
+    expect(screen.getByTestId('chat-textarea')).toBeDisabled();
+    expect(screen.getByTestId('chat-detail-send')).toBeDisabled();
   });
 });

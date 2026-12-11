@@ -107,6 +107,9 @@ export const initialParserValues = {
     {
       fileFormat: FileType.Image,
       ocr_enabled: true,
+      parse_method: 'deepdoc',
+      layout_recognizer: '',
+      image_vision_model_id: '',
     },
     {
       fileFormat: FileType.Email,
@@ -114,7 +117,6 @@ export const initialParserValues = {
     },
     {
       fileFormat: FileType.TextMarkdown,
-      remove_toc: false,
     },
     {
       fileFormat: FileType.Code,
@@ -187,6 +189,14 @@ export const initialGeneralChunkerValues = {
   image_context_size: 0,
   enable_children: false,
   children_delimiters: [],
+};
+
+export const initialTableChunkerValues = {
+  outputs: {
+    chunks: { type: 'Array<Object>', value: [] },
+  },
+  rows_per_chunk: 1,
+  include_header: true,
 };
 
 export enum Hierarchy {
@@ -323,16 +333,6 @@ export const NoDebugOperatorsList = [Operator.File];
 // Chunker operators available on the Go pipeline canvas. GeneralChunker is a
 // legacy Python operator and is deliberately excluded.
 export const ChunkerOperators = [Operator.TokenChunker, Operator.TitleChunker];
-
-// Operators offered in the flat top-level list of the pipeline "next step"
-// menu, distinct from the chunker group. Single-instance filtering happens
-// per entry in buildPipelineNextOperators.
-export const TopLevelOperators = [
-  Operator.Parser,
-  Operator.Tokenizer,
-  Operator.Compiler,
-  Operator.Extractor,
-];
 
 // Pipeline operators limited to a single instance per canvas. Title/Token
 // chunkers are separate entries here (each blocks its own duplication) but

@@ -44,8 +44,9 @@ func createRESTRetrievalFixture(t *testing.T) retrievalFixture {
 		f.documentIDs = append(f.documentIDs, docID)
 		for j := range 2 {
 			content := fmt.Sprintf("Coriander botanical archive records dataset %s document %d entry %d.", id, i, j)
-			added := object(t, restOK(t, restCall(t, TestConfig, http.MethodPost, "/datasets/"+id+"/documents/"+docID+"/chunks", apiObject{"content": content}, nil))["data"])
-			chunk := object(t, added["chunk"])
+			chunkPath := "/datasets/" + id + "/documents/" + docID + "/chunks"
+			restOK(t, restCall(t, TestConfig, http.MethodPost, chunkPath, apiObject{"content": content}, nil))
+			chunk := waitForRESTChunk(t, chunkPath, content)
 			chunkID, ok := chunk["id"].(string)
 			if !ok || chunkID == "" {
 				t.Fatal("chunk lacks nonempty id")

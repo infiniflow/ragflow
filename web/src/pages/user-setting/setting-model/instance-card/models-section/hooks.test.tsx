@@ -338,7 +338,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
     );
   });
 
-  it.each(['RAGcon', 'Nace'])(
+  it.each(['RAGcon'])(
     'defers the %s draft auto-fetch without an API key',
     async (providerName) => {
       let apiKey = '';
@@ -370,6 +370,36 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
           provider_name: providerName,
           api_key: apiKey,
           base_url: baseUrl,
+        }),
+      );
+    },
+  );
+
+  it.each(['MonkeyOCR', 'MonkeyOCRv2', 'Nace'])(
+    'auto-fetches the %s draft model list on open without credentials',
+    async (providerName) => {
+      // These providers serve their models from the bundled catalog, so the
+      // draft card lists them immediately even before an api_key / base_url
+      // is entered.
+      const resolveCreds = () => ({ apiKey: '', baseUrl: undefined });
+
+      renderHook(() =>
+        useModelsCatalog({
+          providerName,
+          instanceName: DRAFT_INSTANCE_SENTINEL,
+          hideActions: false,
+          resolveCreds,
+          instanceModels: undefined,
+          apiKeyValue: '',
+          baseUrlValue: undefined,
+        }),
+      );
+
+      await waitFor(() =>
+        expect(mockListProviderModels).toHaveBeenCalledWith({
+          provider_name: providerName,
+          api_key: '',
+          base_url: undefined,
         }),
       );
     },
@@ -662,6 +692,67 @@ describe('saved instance model baseline', () => {
     expect(queryClient.getQueryData(queryKey)).toEqual([
       expect.objectContaining({ max_tokens: 8192 }),
     ]);
+  });
+});
+
+describe('model edit tool-calling default', () => {
+  const renderEdit = (defaultToolsEnabled: boolean) => {
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}>
+        {children}
+      </QueryClientProvider>
+    );
+    return renderHook(
+      () =>
+        useModelEdit({
+          providerName: 'DeepSeek',
+          instanceName: DRAFT_INSTANCE_SENTINEL,
+          isModelAdded: () => true,
+          isDraftInstance: true,
+          defaultToolsEnabled,
+          updateCatalogModel: jest.fn(),
+          clearCatalogOverride: jest.fn(),
+          updateDraftModel: jest.fn(),
+        }),
+      { wrapper },
+    );
+  };
+
+  it('pre-selects tool calling for drafts when the model has no explicit flag', () => {
+    const { result } = renderEdit(true);
+    act(() => {
+      result.current.setEditingModel({
+        name: 'model',
+        model_types: ['chat'],
+        max_tokens: 0,
+      });
+    });
+    expect(result.current.editDefaultValues?.features).toEqual(['is_tools']);
+  });
+
+  it('keeps an explicit off state for drafts', () => {
+    const { result } = renderEdit(true);
+    act(() => {
+      result.current.setEditingModel({
+        name: 'model',
+        model_types: ['chat'],
+        max_tokens: 0,
+        extra: { is_tools: false },
+      });
+    });
+    expect(result.current.editDefaultValues?.features).toEqual([]);
+  });
+
+  it('leaves the switch off for saved instances', () => {
+    const { result } = renderEdit(false);
+    act(() => {
+      result.current.setEditingModel({
+        name: 'model',
+        model_types: ['chat'],
+        max_tokens: 0,
+      });
+    });
+    expect(result.current.editDefaultValues?.features).toEqual([]);
   });
 });
 

@@ -180,7 +180,17 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 		})
 	}
 	var grid [][]pdf.TSRCell
-	if len(cells) > 0 && len(boxInCrop) > 0 {
+	// A builder that renders its own HTML from assembled cells (the EE V/H
+	// builder) needs no OSS cross-product grid or R/C annotation. Skip the
+	// grid path for it so item.Grid stays nil and its grid-free cell stream
+	// is preserved. OSS builders do not implement RendersOwnHTML, so their
+	// behavior is unchanged.
+	type htmlRenderingBuilder interface{ RendersOwnHTML() bool }
+	renderOwn := false
+	if vh, ok := tb.(htmlRenderingBuilder); ok {
+		renderOwn = vh.RendersOwnHTML()
+	}
+	if len(cells) > 0 && len(boxInCrop) > 0 && !renderOwn {
 		// Cross-product grid (structure lines, de-duplicated like Python's
 		// gather) is used ONLY to derive per-box R/C annotations.
 		annotGrid := tb.GroupCells(cells)
@@ -194,7 +204,10 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 			// Python's construct_table groups boxes by their R/C labels —
 			// rows are produced only for R values that carry boxes. Fall back
 			// to the cross-product grid when no box carries annotations.
-			if rcGrid := tbl.GroupBoxesByRC(boxInCrop); len(rcGrid) > 0 {
+			if bestAngle != 0 {
+				cropped = nil // Rotated text has a different reading direction.
+			}
+			if rcGrid := tbl.GroupCropBoxesByRC(boxInCrop, cropped); len(rcGrid) > 0 {
 				grid = rcGrid
 			} else {
 				grid = annotGrid

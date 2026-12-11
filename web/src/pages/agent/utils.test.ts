@@ -17,6 +17,31 @@ import {
   transformParserParams,
   transformTokenChunkerParams,
 } from './utils';
+import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
+
+describe('transformParserParams instance selector', () => {
+  it('preserves layout_recognizer for a MinerU instance through save', () => {
+    const config = {
+      'Parser:primary': {
+        pdf: {
+          parse_method: 'mineru',
+          layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+        },
+      },
+    };
+    const form = transformSavedParserConfigToForm(config)!;
+    const saved = Object.fromEntries(
+      Object.entries(form).map(([id, values]) => [
+        id,
+        transformParserParams(FormSchema.parse(values)),
+      ]),
+    );
+    expect(saved['Parser:primary'].pdf).toMatchObject({
+      parse_method: 'mineru',
+      layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+    });
+  });
+});
 
 describe('transformParserParams MinerU settings', () => {
   it('round-trips component-scoped choices through validation, save and reload', () => {
@@ -74,7 +99,9 @@ describe('transformParserParams MinerU settings', () => {
           },
           image: {
             ocr_enabled: ocrEnabled,
-            ocr_model_id: modelId,
+            parse_method: modelId ? 'paddleocr' : 'deepdoc',
+            layout_recognizer: modelId,
+            image_vision_model_id: '',
           },
         },
       };
@@ -136,27 +163,73 @@ describe('transformParserParams MinerU settings', () => {
           mineru_parse_method: 'ocr',
           mineru_lang: 'Japanese',
         });
-        if (formulaEnabled === undefined) {
-          expect(saved).not.toHaveProperty('mineru_formula_enable');
-        } else {
-          expect(saved.mineru_formula_enable).toBe(formulaEnabled);
-        }
-        if (tableEnabled === undefined) {
-          expect(saved).not.toHaveProperty('mineru_table_enable');
-        } else {
-          expect(saved.mineru_table_enable).toBe(tableEnabled);
-        }
+        // An untouched switch is written out rather than left off: a comparison
+        // needs a key on both sides to tell "the form preset it" from "the user
+        // turned it on". The written value is the parser's own default, which is
+        // "on" for the MinerU extraction switches.
+        expect(saved.mineru_formula_enable).toBe(formulaEnabled ?? true);
+        expect(saved.mineru_table_enable).toBe(tableEnabled ?? true);
       }
     },
   );
+
+  it('preserves Unlimited-OCR-2 options when serializing PDF setups', () => {
+    const result = transformParserParams({
+      setups: [
+        {
+          fileFormat: FileType.PDF,
+          parse_method: 'unlimited-ocr-model-id',
+          unlimited_ocr_crop_mode: 'gundam',
+          unlimited_ocr_no_repeat_ngram_size: 40,
+          unlimited_ocr_page_guard: false,
+        },
+      ],
+    } as any);
+    const saved = JSON.parse(JSON.stringify(result)).pdf;
+    expect(saved).toMatchObject({
+      parse_method: 'unlimited-ocr-model-id',
+      unlimited_ocr_crop_mode: 'gundam',
+      unlimited_ocr_no_repeat_ngram_size: 40,
+      unlimited_ocr_page_guard: false,
+    });
+  });
 });
 
 describe('transformParserParams markdown settings', () => {
-  it.each([true, false])('keeps the remove_toc switch %s', (removeToc) => {
+  it('omits a saved remove_toc switch from Markdown params', () => {
     const result: Record<string, any> = transformParserParams({
-      setups: [{ fileFormat: FileType.TextMarkdown, remove_toc: removeToc }],
+      setups: [{ fileFormat: FileType.TextMarkdown, remove_toc: true }],
     } as any);
-    expect(result.markdown.remove_toc).toBe(removeToc);
+    expect(result.markdown).toEqual({ order_index: 0 });
+  });
+});
+
+it('drops the saved Markdown TOC switch when saving a parser canvas', () => {
+  const node = {
+    id: 'Parser:test',
+    type: 'ragNode',
+    position: { x: 0, y: 0 },
+    data: {
+      label: Operator.Parser,
+      name: 'Parser',
+      form: {
+        setups: [
+          { fileFormat: FileType.TextMarkdown, remove_toc: true },
+          { fileFormat: FileType.PDF, remove_toc: true },
+        ],
+      },
+    },
+  } satisfies RAGFlowNodeType;
+
+  const saved = graphToDsl([node], [], initialEmptyDsl(false));
+
+  expect(saved.graph?.nodes[0].data.form?.setups).toEqual([
+    { fileFormat: FileType.TextMarkdown },
+    { fileFormat: FileType.PDF, remove_toc: true },
+  ]);
+  expect(saved.components[node.id].obj.params).toMatchObject({
+    markdown: { order_index: 0 },
+    pdf: { remove_toc: true },
   });
 });
 
@@ -170,13 +243,17 @@ describe('transformParserParams vision settings', () => {
           {
             fileFormat: FileType.Image,
             ocr_enabled: true,
-            ocr_model_id: modelId,
+            parse_method: modelId ? 'paddleocr' : 'deepdoc',
+            layout_recognizer: modelId,
+            image_vision_model_id: '',
           },
         ],
       } as any);
       expect(result.image).toMatchObject({
         ocr_enabled: true,
-        ocr_model_id: modelId,
+        parse_method: modelId ? 'paddleocr' : 'deepdoc',
+        layout_recognizer: modelId,
+        image_vision_model_id: '',
       });
       expect(result.vlm.llm_id).toBe('');
       const reloaded = transformApiConfigToForm(
@@ -251,8 +328,10 @@ describe('transformParserParams vision settings', () => {
   });
 
   it('writes the image OCR switch without retired vision fields', () => {
-    // The saved shape is the contract the Go parser reads, so pin it: the
-    // switch out, and the retired per-family keys never written back.
+    // The saved shape is the contract the Go parser reads. An invalid engine
+    // token is preserved verbatim (never silently rewritten to deepdoc) so the
+    // schema/backend can reject it explicitly; retired per-family keys are
+    // still dropped.
     const result: Record<string, any> = transformParserParams({
       enable_vision_enhancement: false,
       vlm: { llm_id: '', system_prompt: '' },
@@ -268,8 +347,10 @@ describe('transformParserParams vision settings', () => {
       ],
     } as any);
 
-    expect(result.image).toMatchObject({ ocr_enabled: false });
-    expect(result.image).not.toHaveProperty('parse_method');
+    expect(result.image).toMatchObject({
+      ocr_enabled: false,
+      parse_method: 'stale-model@provider',
+    });
     expect(result.image).not.toHaveProperty('lang');
     expect(result.image).not.toHaveProperty('system_prompt');
     // output_format is retired: the Go Parser normalizes every family to
@@ -566,5 +647,157 @@ describe('generateNodeNamesWithIncreasingIndex', () => {
         createNamedNode('Retrieval_1_extra'),
       ]),
     ).toBe('Retrieval');
+  });
+});
+
+describe('transformParserParams file-type switches', () => {
+  // A switch the form never touched used to drop out of the saved values, so
+  // turning multi-column detection on could read as "nothing changed" when the
+  // two sides were compared; writing it out keeps a key on both sides. The value
+  // written is the parser's own default for a missing key, so the saved row
+  // never disagrees with what a parse would have done.
+  it('writes out the switches the form left off', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [
+            { fileFormat: FileType.PDF, parse_method: 'DeepDOC' },
+            { fileFormat: FileType.Html },
+          ],
+        } as any),
+      ),
+    );
+
+    expect(saved.pdf.enable_multi_column).toBe(false);
+    expect(saved.pdf.remove_toc).toBe(false);
+    expect(saved.html.remove_header_footer).toBe(false);
+  });
+
+  it('writes the switches a missing key leaves enabled', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [{ fileFormat: FileType.PDF, parse_method: 'MinerU' }],
+        } as any),
+      ),
+    );
+
+    // The parser reads an absent key as "on" for these three, so the saved value
+    // has to be true rather than the false an untouched switch would suggest.
+    expect(saved.pdf.mineru_formula_enable).toBe(true);
+    expect(saved.pdf.mineru_table_enable).toBe(true);
+    expect(saved.pdf.unlimited_ocr_page_guard).toBe(true);
+  });
+
+  it('keeps a switch the user turned on', () => {
+    const saved = JSON.parse(
+      JSON.stringify(
+        transformParserParams({
+          setups: [{ fileFormat: FileType.PDF, enable_multi_column: true }],
+        } as any),
+      ),
+    );
+
+    expect(saved.pdf.enable_multi_column).toBe(true);
+  });
+});
+
+describe('transformParserParams DeepDoc instance selection', () => {
+  it('round-trips the instance reference through validation, save and reload', () => {
+    const config = {
+      'Parser:primary': {
+        pdf: {
+          parse_method: 'deepdoc',
+          layout_recognizer: 'tenant-model-id',
+        },
+        image: {
+          ocr_enabled: true,
+          parse_method: 'deepdoc',
+          layout_recognizer: 'deepdoc@default@infiniflow',
+          image_vision_model_id: '',
+        },
+      },
+    };
+    const form = transformSavedParserConfigToForm(config)!;
+    const saved = {
+      'Parser:primary': transformParserParams(
+        FormSchema.parse(form['Parser:primary']),
+      ),
+    };
+    const stored = JSON.parse(JSON.stringify(normalizeParserConfig(saved)));
+    expect(stored).toMatchObject(config);
+    // The retired key must not be re-emitted: the backend PDF reader only
+    // consumes layout_recognizer, so writing it back keeps a dead field alive.
+    expect(stored['Parser:primary'].pdf).not.toHaveProperty(
+      'deepdoc_instance_id',
+    );
+  });
+});
+
+describe('transformParserParams unified image contract', () => {
+  // The save serializer is a whitelist. A new field can be loaded and rendered
+  // correctly yet silently dropped here — the fixture below makes that failure
+  // observable by asserting the full unified contract survives save + reload.
+  it('round-trips every unified image field and retires the legacy keys', () => {
+    const result: Record<string, any> = transformParserParams({
+      enable_vision_enhancement: false,
+      setups: [
+        {
+          fileFormat: FileType.Image,
+          ocr_enabled: true,
+          parse_method: 'paddleocr',
+          layout_recognizer: 'model-b',
+          image_vision_model_id: '',
+        },
+      ],
+    } as any);
+    expect(result.image).toMatchObject({
+      ocr_enabled: true,
+      parse_method: 'paddleocr',
+      layout_recognizer: 'model-b',
+      image_vision_model_id: '',
+    });
+    // Adversarial: the retired keys must not be re-emitted by the serializer.
+    expect(result.image).not.toHaveProperty('ocr_model_id');
+    expect(result.image).not.toHaveProperty('deepdoc_instance_id');
+
+    const reloaded = transformApiConfigToForm(
+      Operator.Parser,
+      JSON.parse(JSON.stringify(result)),
+    );
+    const savedAgain: Record<string, any> = transformParserParams(
+      reloaded as any,
+    );
+    expect(savedAgain.image).toEqual(result.image);
+  });
+
+  // Coupled-field pair: a per-image VLM override only makes sense with OCR off.
+  // Assert both halves of the pair survive a full save/reload cycle.
+  it('preserves a per-image VLM override with OCR off through save and reload', () => {
+    const result: Record<string, any> = transformParserParams({
+      enable_vision_enhancement: true,
+      setups: [
+        {
+          fileFormat: FileType.Image,
+          ocr_enabled: false,
+          parse_method: 'deepdoc',
+          layout_recognizer: '',
+          image_vision_model_id: 'per-image@Provider',
+        },
+      ],
+    } as any);
+    expect(result.image).toMatchObject({
+      ocr_enabled: false,
+      parse_method: 'deepdoc',
+      image_vision_model_id: 'per-image@Provider',
+    });
+    const reloaded = transformApiConfigToForm(
+      Operator.Parser,
+      JSON.parse(JSON.stringify(result)),
+    );
+    const savedAgain: Record<string, any> = transformParserParams(
+      reloaded as any,
+    );
+    expect(savedAgain.image).toEqual(result.image);
   });
 });

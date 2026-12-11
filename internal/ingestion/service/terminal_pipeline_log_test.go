@@ -3,6 +3,7 @@ package service
 import (
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
@@ -48,8 +49,12 @@ func TestRecordTerminalPipelineLogPreservesRunIdentity(t *testing.T) {
 	pipelineLogID := "run-1"
 	task := &entity.IngestionTask{
 		ID: "task-1", DocumentID: "doc-1", DatasetID: "kb-1", PipelineLogID: &pipelineLogID,
+		UserID: "user-1", Status: common.RUNNING,
 	}
-	ingestor := newUnitIngestor("test", 1, nil)
+	if err := db.Create(task).Error; err != nil {
+		t.Fatalf("seed ingestion task: %v", err)
+	}
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.recordTerminalPipelineLog(t.Context(), task, string(entity.TaskStatusFail), "boom")
 
 	var run entity.PipelineOperationLog

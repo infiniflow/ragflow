@@ -24,8 +24,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { SearchInput } from '@/components/ui/input';
-import { Segmented } from '@/components/ui/segmented';
 import { Spin } from '@/components/ui/spin';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Table,
   TableBody,
@@ -44,6 +44,7 @@ import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import fileManagerService from '@/services/file-manager-service';
 import { formatFileSize } from '@/utils/common-util';
 import { formatDate } from '@/utils/date';
+import { cn } from '@/lib/utils';
 import {
   Eye,
   FolderOpen,
@@ -136,6 +137,14 @@ const SkillsPage: React.FC = () => {
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [spaceViewMode, setSpaceViewMode] = useState<'grid' | 'list'>('grid');
+
+  const handleViewModeChange = useCallback((value: string) => {
+    setViewMode(value as 'grid' | 'list');
+  }, []);
+
+  const handleSpaceViewModeChange = useCallback((value: string) => {
+    setSpaceViewMode(value as 'grid' | 'list');
+  }, []);
   const [detailOpen, setDetailOpen] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -181,6 +190,7 @@ const SkillsPage: React.FC = () => {
     [rowSelection],
   );
   const hasSelectedSpaces = selectedSpaceCount > 0;
+  const showSpaceBulkBar = hasSelectedSpaces && spaceViewMode === 'list';
 
   const clearModalLocks = useCallback(() => {
     setDetailOpen(false);
@@ -608,7 +618,7 @@ const SkillsPage: React.FC = () => {
     return (
       <>
         <article
-          className="size-full flex flex-col"
+          className="relative size-full flex flex-col"
           data-testid="skill-space-list"
         >
           <header className="px-5 pt-8 mb-4">
@@ -620,36 +630,25 @@ const SkillsPage: React.FC = () => {
               icon="file"
             >
               <div className="flex items-center gap-2">
-                <Segmented
+                <Tabs
                   value={spaceViewMode}
-                  onChange={(v) => setSpaceViewMode(v as 'grid' | 'list')}
-                  options={[
-                    { value: 'grid', label: <LayoutGrid className="size-4" /> },
-                    { value: 'list', label: <List className="size-4" /> },
-                  ]}
-                />
+                  onValueChange={handleSpaceViewModeChange}
+                >
+                  <TabsList>
+                    <TabsTrigger value="grid">
+                      <LayoutGrid className="size-4" />
+                    </TabsTrigger>
+                    <TabsTrigger value="list">
+                      <List className="size-4" />
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
                 <Button onClick={() => setCreateSpaceModalOpen(true)}>
                   <Plus className="size-[1em]" />
                   {t('skills.createSpace') || 'Create Skill Space'}
                 </Button>
               </div>
             </ListFilterBar>
-
-            {hasSelectedSpaces && spaceViewMode === 'list' && (
-              <BulkOperateBar
-                className="mt-4"
-                count={selectedSpaceCount}
-                unit={t('skills.space', { defaultValue: 'spaces' })}
-                list={[
-                  {
-                    id: 'delete',
-                    label: t('common.delete'),
-                    icon: <Trash2 className="size-4" />,
-                    onClick: handleOpenDeleteSelectedModal,
-                  },
-                ]}
-              />
-            )}
           </header>
 
           <div className="flex-1 px-5 flex flex-col overflow-hidden">
@@ -714,9 +713,14 @@ const SkillsPage: React.FC = () => {
                   ))}
                 </CardContainer>
               ) : (
-                <div className="flex-1 overflow-auto border border-border rounded-lg">
+                <div
+                  className={cn(
+                    'flex-1 overflow-auto border border-border rounded-lg',
+                    showSpaceBulkBar && 'pb-24',
+                  )}
+                >
                   <Table>
-                    <TableHeader className="bg-bg-title sticky top-0">
+                    <TableHeader>
                       <TableRow>
                         <TableHead className="w-[50px] text-center">
                           <Checkbox
@@ -857,6 +861,22 @@ const SkillsPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {showSpaceBulkBar && (
+            <BulkOperateBar
+              className="bottom-4"
+              count={selectedSpaceCount}
+              unit={t('skills.space', { defaultValue: 'spaces' })}
+              list={[
+                {
+                  id: 'delete',
+                  label: t('common.delete'),
+                  icon: <Trash2 className="size-4" />,
+                  onClick: handleOpenDeleteSelectedModal,
+                },
+              ]}
+            />
+          )}
         </article>
 
         {/* Create Space Modal */}
@@ -961,14 +981,16 @@ const SkillsPage: React.FC = () => {
             </Button>
 
             {/* Grid/List toggle */}
-            <Segmented
-              value={viewMode}
-              onChange={(v) => setViewMode(v as 'grid' | 'list')}
-              options={[
-                { value: 'grid', label: <LayoutGrid className="size-4" /> },
-                { value: 'list', label: <List className="size-4" /> },
-              ]}
-            />
+            <Tabs value={viewMode} onValueChange={handleViewModeChange}>
+              <TabsList>
+                <TabsTrigger value="grid">
+                  <LayoutGrid className="size-4" />
+                </TabsTrigger>
+                <TabsTrigger value="list">
+                  <List className="size-4" />
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
