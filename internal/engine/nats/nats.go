@@ -364,7 +364,7 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		MaxDeliver:    common.TaskMaxDeliver,
 		MaxAckPending: 1024 * 128,
-		AckWait:       60 * time.Second,
+		AckWait:       common.TaskAckWait,
 		BackOff:       []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second},
 	}
 	if existing != nil {

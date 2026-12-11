@@ -164,6 +164,10 @@ type Ingestor struct {
 	// capability (e.g. a nil DB skips startup task scheduling).
 	deps *ingestion.Deps
 
+	// runProgress reads a run's latest progress snapshot, which is how a
+	// worker in another process proves it is still writing. Production uses
+	// the store backed by deps.KV; tests inject one.
+	runProgress runProgressReader
 	// progressAttemptStarter opens the KV progress window for a claimed task.
 	// Production uses the store backed by deps.KV; tests inject an observer to
 	// verify that each delivery opens a fresh attempt and propagates its token.
@@ -775,8 +779,8 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		if limit := handle.MaxDeliver(); limit > 0 && handle.NumDelivered() >= limit {
 			// The broker will not deliver this message again, so a run that
 			// dies now (the previous ones evidently did: OOM kill, native
-			// crash) would leave the task RUNNING forever. Fail it instead.
-			e.failExhaustedTask(hb, handle, task, handle.NumDelivered(), limit)
+			// crash) would leave the task RUNNING forever.
+			e.settleLastDelivery(hb, handle, task, handle.NumDelivered(), limit)
 			return
 		}
 		// Claim the task before applying document/log side effects. A duplicate
@@ -827,55 +831,200 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	e.executeTaskWithHeartbeat(taskRootCtx, taskCtx, hb)
 }
 
-// failExhaustedTask fails a claimed task whose message reached its last
-// delivery without ever settling, then acks the message.
-func (e *Ingestor) failExhaustedTask(hb *Heartbeat, handle common.TaskHandle, task *entity.IngestionTask, delivered, limit uint64) {
+// runProgressReader reads a run's latest progress snapshot. The run is named
+// by its pipeline_log_id, the identity that survives task retries.
+type runProgressReader interface {
+	Load(ctx context.Context, pipelineLogID string) (*ingestprogress.Snapshot, bool)
+}
+
+// runStillWriting reports whether an execution of this run has written
+// progress recently enough that a worker must be assumed to be at it. A
+// redelivery means the broker saw no heartbeat for a whole lease, so progress
+// newer than that came from a process that is working now - in another
+// ingestor, since the local claim already ruled out this one.
+func (e *Ingestor) runStillWriting(run string) bool {
+	if run == "" {
+		return false
+	}
+	reader := e.runProgress
+	if reader == nil {
+		if e.deps == nil || e.deps.KV == nil {
+			return false
+		}
+		reader = ingestprogress.New(e.deps.KV)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
+	defer cancel()
+	snapshot, ok := reader.Load(ctx, run)
+	if !ok || snapshot == nil || snapshot.UpdatedAt.IsZero() {
+		return false
+	}
+	return time.Since(snapshot.UpdatedAt) < common.TaskAckWait
+}
+
+// settleLastDelivery settles a claimed task whose message reached its last
+// delivery without ever settling. The message is the only copy of the work
+// left: a WorkQueue stream drops it on acknowledgement, while an
+// unacknowledged one stays in the stream even once the broker stops
+// delivering it, so it is only acked against a durable outcome.
+func (e *Ingestor) settleLastDelivery(hb *Heartbeat, handle common.TaskHandle, task *entity.IngestionTask, delivered, limit uint64) {
 	defer e.releaseTask(task.ID)
+	run := ""
+	if task.PipelineLogID != nil {
+		run = *task.PipelineLogID
+	}
+	if e.runStillWriting(run) {
+		// Another ingestor is writing this run's chunks. Its execution has
+		// the right to finish and settle its own message, so this delivery
+		// ends here, unacknowledged, instead of burying a live run.
+		common.Warn(fmt.Sprintf("task %s reached delivery %d of %d while its run %s is still being written, leaving it to its worker (doc_id=%s kb_id=%s)",
+			task.ID, delivered, limit, run, task.DocumentID, task.DatasetID))
+		e.nackHandle(hb, handle, task.ID)
+		return
+	}
 	common.Error(fmt.Sprintf("task %s never settled, marking it FAILED (doc_id=%s kb_id=%s)",
 		task.ID, task.DocumentID, task.DatasetID),
 		fmt.Errorf("delivery %d of %d reached", delivered, limit))
 	reason := fmt.Sprintf(
 		"Task failed: it was delivered %d times without finishing; the ingestor most likely crashed or ran out of memory while processing this document.",
 		delivered)
-	e.markTerminalProgress(task)
-	if !e.markFailedWithRetry(task.ID, reason) {
-		// A Nack is useless here: the broker does not redeliver past its
-		// last delivery, so settle the message and leave a trace instead.
-		common.Error(fmt.Sprintf("task %s left RUNNING: could not mark it FAILED on its last delivery, acking (doc_id=%s kb_id=%s)",
-			task.ID, task.DocumentID, task.DatasetID),
-			errors.New("retries exhausted"))
+
+	err := e.failRunWithRetry(task, reason)
+	if err == nil {
+		// Fenced on the execution just failed: the document progress and the
+		// run's log belong to it.
+		e.markTerminalProgress(task)
+		e.recordTerminalPipelineLog(e.ctx, task, string(entity.TaskStatusFail), reason)
 		e.ackHandle(hb, handle, task.ID)
 		return
 	}
-	e.recordTerminalPipelineLog(e.ctx, task, string(entity.TaskStatusFail), reason)
-	e.ackHandle(hb, handle, task.ID)
+
+	var conflict *servicepkg.TaskStatusConflictError
+	if errors.As(err, &conflict) {
+		e.settleLostRun(hb, handle, task, run, conflict.ActualCurrent)
+		return
+	}
+	var identityErr *servicepkg.InvalidRunIdentityError
+	if errors.As(err, &identityErr) {
+		// Without a run identity there is no execution to fence a terminal
+		// write on. The run identity path owns that repair.
+		common.Error(fmt.Sprintf("task %s cannot be failed on its last delivery: %s (doc_id=%s kb_id=%s)",
+			task.ID, identityErr.Reason, task.DocumentID, task.DatasetID), err)
+		e.nackHandle(hb, handle, task.ID)
+		return
+	}
+	// The write never landed. Acknowledging here would drop the message from
+	// the stream and leave a RUNNING task no path recovers, so the message is
+	// left in the stream: it is still there after the broker stops delivering
+	// it, and a rebuilt consumer hands it out again.
+	common.Error(fmt.Sprintf("task %s left RUNNING: its FAILED write did not land on the last delivery, leaving the message in the stream (doc_id=%s kb_id=%s)",
+		task.ID, task.DocumentID, task.DatasetID), err)
+	e.nackHandle(hb, handle, task.ID)
 }
 
-// lastDeliveryRetryDelays spaces the retries of the FAILED write on a task's
-// last delivery, where a transient database error cannot be left to a
+// settleLostRun settles a last delivery whose execution no longer owns the
+// task row.
+func (e *Ingestor) settleLostRun(hb *Heartbeat, handle common.TaskHandle, task *entity.IngestionTask, run, current string) {
+	switch {
+	case current == common.STOPPING:
+		// Cancellation was accepted after this delivery was validated. Only
+		// the stop can finish now: a FAILED write is refused from STOPPING on
+		// every attempt, which would leave the document blocked until a
+		// restart.
+		if e.finalizeStoppingRun(task, run) {
+			e.ackHandle(hb, handle, task.ID)
+			return
+		}
+		e.nackHandle(hb, handle, task.ID)
+	case common.IsTerminalTaskStatus(current):
+		common.Info(fmt.Sprintf("task %s is already %s on its last delivery, ack", task.ID, current))
+		e.ackHandle(hb, handle, task.ID)
+	default:
+		// The row carries another execution - the document was reopened and
+		// its task republished. That run has its own message; marking it
+		// failed here would bury it and its own delivery would then be
+		// skipped as already terminal.
+		common.Warn(fmt.Sprintf("task %s moved on to another run while its last delivery was settled (status %s, this run %s), ack",
+			task.ID, current, run))
+		e.ackHandle(hb, handle, task.ID)
+	}
+}
+
+// finalizeStoppingRun converges a STOPPING task that still carries this
+// execution, and reports whether the message can be settled.
+func (e *Ingestor) finalizeStoppingRun(task *entity.IngestionTask, run string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 10*time.Second)
+	defer cancel()
+	current, err := e.ingestionTaskSvc.GetTask(ctx, task.ID)
+	if err != nil {
+		common.Error(fmt.Sprintf("reload task %s to finalize its stop", task.ID), err)
+		return false
+	}
+	if current.PipelineLogID == nil || *current.PipelineLogID != run {
+		common.Warn(fmt.Sprintf("task %s is STOPPING under another run, leaving it to that worker (this run %s)", task.ID, run))
+		return true
+	}
+	if err := e.ingestionTaskSvc.FinalizeStoppingTask(ctx, task.ID); err != nil {
+		common.Error(fmt.Sprintf("finalize the stop of task %s on its last delivery", task.ID), err)
+		return false
+	}
+	common.Info(fmt.Sprintf("task %s was cancelled while its last delivery was settled, finalized as STOPPED", task.ID))
+	return true
+}
+
+// lastDeliveryRetryDelays spaces the retries of the terminal write on a
+// task's last delivery, where a transient database error cannot be left to a
 // redelivery.
 var lastDeliveryRetryDelays = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
-// markFailedWithRetry marks the task FAILED with reason, retrying after each
-// of lastDeliveryRetryDelays until it succeeds or the ingestor stops. The
+// failRunWithRetry fails the task's own execution, retrying after each of
+// lastDeliveryRetryDelays while the error is a storage failure. A conflict is
+// returned at once: the row has moved on and waiting cannot change that. The
 // caller's heartbeat keeps renewing the message lease meanwhile.
-func (e *Ingestor) markFailedWithRetry(taskID, reason string) bool {
-	if e.markFailed(e.ctx, taskID, reason) {
-		return true
+func (e *Ingestor) failRunWithRetry(task *entity.IngestionTask, reason string) error {
+	attempt := func() error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
+		defer cancel()
+		return e.ingestionTaskSvc.FailRun(ctx, task, reason)
 	}
+	err := attempt()
 	for _, delay := range lastDeliveryRetryDelays {
+		if err == nil || !transientTaskWriteErr(err) {
+			return err
+		}
+		common.Warn(fmt.Sprintf("FAILED write for task %s did not land, retrying in %s: %v", task.ID, delay, err))
 		timer := time.NewTimer(delay)
 		select {
 		case <-e.ctx.Done():
 			timer.Stop()
-			return false
+			return err
 		case <-timer.C:
 		}
-		if e.markFailed(e.ctx, taskID, reason) {
-			return true
-		}
+		err = attempt()
 	}
-	return false
+	return err
+}
+
+// transientTaskWriteErr reports whether a terminal write can be expected to
+// land on a later attempt: a storage failure can, while a status conflict or
+// a missing run identity is settled by reading what the row holds.
+func transientTaskWriteErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var conflict *servicepkg.TaskStatusConflictError
+	if errors.As(err, &conflict) {
+		return false
+	}
+	var identityErr *servicepkg.InvalidRunIdentityError
+	if errors.As(err, &identityErr) {
+		return false
+	}
+	var transitionErr *servicepkg.InvalidTaskTransitionError
+	if errors.As(err, &transitionErr) {
+		return false
+	}
+	return !errors.Is(err, common.ErrTaskNotFound)
 }
 
 func (e *Ingestor) ackHandle(hb *Heartbeat, handle common.TaskHandle, taskID string) {

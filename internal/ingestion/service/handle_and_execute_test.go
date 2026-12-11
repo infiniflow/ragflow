@@ -777,6 +777,21 @@ func failTaskStatusWrites(t *testing.T, db *gorm.DB, n int32, onAttempt func(int
 	return &attempts
 }
 
+// fakeRunProgress stands for the progress a worker in another process writes.
+type fakeRunProgress struct {
+	run      string
+	snapshot *ingestprogress.Snapshot
+	loads    atomic.Int32
+}
+
+func (f *fakeRunProgress) Load(_ context.Context, pipelineLogID string) (*ingestprogress.Snapshot, bool) {
+	f.loads.Add(1)
+	if f.snapshot == nil || pipelineLogID != f.run {
+		return nil, false
+	}
+	return f.snapshot, true
+}
+
 func shortenLastDeliveryRetries(t *testing.T) {
 	t.Helper()
 	old := lastDeliveryRetryDelays
@@ -849,10 +864,13 @@ func TestHandleAndExecute_LastDeliveryRetriesMarkFailed(t *testing.T) {
 	}
 }
 
-// TestHandleAndExecute_LastDeliveryAcksWhenMarkFailedKeepsFailing checks that
-// once the retries are exhausted the message is acked, since a Nack after the
-// last delivery is never redelivered, and the stranded task is logged.
-func TestHandleAndExecute_LastDeliveryAcksWhenMarkFailedKeepsFailing(t *testing.T) {
+// TestHandleAndExecute_LastDeliveryKeepsTheMessageWhenTheWriteNeverLands
+// checks that a terminal write that never lands does not cost the work: an
+// acknowledgement drops the message from the WorkQueue stream for good, while
+// an unacknowledged one stays in it even after the broker stops delivering
+// it, so a rebuilt consumer can still hand it out. The stranded task is
+// logged either way.
+func TestHandleAndExecute_LastDeliveryKeepsTheMessageWhenTheWriteNeverLands(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
@@ -884,8 +902,8 @@ func TestHandleAndExecute_LastDeliveryAcksWhenMarkFailedKeepsFailing(t *testing.
 	if got, want := attempts.Load(), int32(len(lastDeliveryRetryDelays)+1); got != want {
 		t.Fatalf("FAILED write attempts = %d, want %d", got, want)
 	}
-	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
-		t.Fatalf("expected 1 Ack/0 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+	if handle.acks.Load() != 0 || handle.nacks.Load() != 1 {
+		t.Fatalf("expected 0 Ack/1 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
 	}
 	logged := false
 	for _, entry := range recorded.All() {
@@ -899,5 +917,199 @@ func TestHandleAndExecute_LastDeliveryAcksWhenMarkFailedKeepsFailing(t *testing.
 	}
 	if !ingestor.claimTask(taskID) {
 		t.Fatal("the claim was not released after giving up on the task")
+	}
+}
+
+// TestHandleAndExecute_LastDeliveryLeavesALiveRunToItsWorker checks that the
+// final redelivery reaching a second ingestor does not bury the execution the
+// first one is still writing. The broker handing the message over says nothing
+// about the run: only the run's own progress does, and while that advances the
+// delivery ends unacknowledged, which keeps the message in the stream without
+// touching the row.
+func TestHandleAndExecute_LastDeliveryLeavesALiveRunToItsWorker(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+
+	_, _, _, taskID := testutil.SeedTestData(t, db)
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("status", common.RUNNING).Error; err != nil {
+		t.Fatalf("set status RUNNING: %v", err)
+	}
+	// No write may be attempted at all, so the counter runs without failing any.
+	attempts := failTaskStatusWrites(t, db, 0, nil)
+
+	ingestor := newUnitIngestor("test-last-delivery-live-run", 1)
+	progress := &fakeRunProgress{
+		run: "run-" + taskID,
+		snapshot: &ingestprogress.Snapshot{
+			PipelineLogID: "run-" + taskID,
+			Status:        ingestprogress.StatusRunning,
+			UpdatedAt:     time.Now().UTC(),
+			AttemptID:     "another-worker",
+		},
+	}
+	ingestor.runProgress = progress
+	ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+		t.Fatal("pipeline ran on the last delivery")
+		return nil
+	}
+	handle := &fakeTaskHandle{
+		msg:       common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask},
+		delivered: common.TaskMaxDeliver,
+	}
+
+	ingestor.handleAndExecute(nil, handle)
+
+	if got := progress.loads.Load(); got == 0 {
+		t.Fatal("the run's progress was never read: the decision cannot have been based on it")
+	}
+	if got := attempts.Load(); got != 0 {
+		t.Fatalf("FAILED write attempts = %d, want 0 against a run that is still being written", got)
+	}
+	if handle.acks.Load() != 0 || handle.nacks.Load() != 1 {
+		t.Fatalf("expected 0 Ack/1 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+	}
+	var task entity.IngestionTask
+	if err := db.First(&task, "id = ?", taskID).Error; err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if task.Status != common.RUNNING {
+		t.Fatalf("task status = %q, want RUNNING: its worker still owns it", task.Status)
+	}
+}
+
+// settleLastDeliveryForTest drives the settlement of a last delivery the way
+// handleAndExecute does, with a task read before the row moved on: that stale
+// read is precisely what a settlement has to cope with, since the row can
+// change between the validation of a delivery and its terminal write.
+func settleLastDeliveryForTest(t *testing.T, ingestor *Ingestor, handle *fakeTaskHandle, task *entity.IngestionTask) {
+	t.Helper()
+	if !ingestor.claimTask(task.ID) {
+		t.Fatalf("claim task %s", task.ID)
+	}
+	hb := NewHeartbeat(task.ID, handle, 5*time.Millisecond).WithContext(context.Background())
+	hb.Start()
+	ingestor.registerLease(hb)
+	defer ingestor.unregisterLease(hb)
+	ingestor.settleLastDelivery(hb, handle, task, common.TaskMaxDeliver, common.TaskMaxDeliver)
+}
+
+// runningTaskForTest loads a task and returns it with the run identity it had
+// when its delivery was validated.
+func runningTaskForTest(t *testing.T, db *gorm.DB, taskID, validatedRun string) *entity.IngestionTask {
+	t.Helper()
+	var task entity.IngestionTask
+	if err := db.First(&task, "id = ?", taskID).Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	task.Status = common.RUNNING
+	task.PipelineLogID = &validatedRun
+	return &task
+}
+
+// TestHandleAndExecute_LastDeliveryFinalizesAnAcceptedStop checks that a
+// cancellation accepted after the delivery was validated is carried through by
+// the finalizer. A FAILED write is refused from STOPPING on every attempt, so
+// retrying it would spend the delivery and leave the document blocked until a
+// restart.
+func TestHandleAndExecute_LastDeliveryFinalizesAnAcceptedStop(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	shortenLastDeliveryRetries(t)
+
+	_, _, _, taskID := testutil.SeedTestData(t, db)
+	validatedRun := "run-" + taskID
+	task := runningTaskForTest(t, db, taskID, validatedRun)
+	// The user cancelled between the validation and the terminal write.
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("status", common.STOPPING).Error; err != nil {
+		t.Fatalf("accept the stop: %v", err)
+	}
+	attempts := failTaskStatusWrites(t, db, 0, nil)
+
+	ingestor := newUnitIngestor("test-last-delivery-stop", 1)
+	handle := &fakeTaskHandle{
+		msg:       common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask},
+		delivered: common.TaskMaxDeliver,
+	}
+
+	settleLastDeliveryForTest(t, ingestor, handle, task)
+
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("FAILED write attempts = %d, want 1: a status conflict is read once, not retried", got)
+	}
+	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+		t.Fatalf("expected 1 Ack/0 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+	}
+	var settled entity.IngestionTask
+	if err := db.First(&settled, "id = ?", taskID).Error; err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if settled.Status != common.STOPPED {
+		t.Fatalf("task status = %q, want STOPPED: the stop had won", settled.Status)
+	}
+}
+
+// TestHandleAndExecute_LastDeliveryDoesNotBuryAReplacementRun checks that a
+// spent delivery cannot fail the run that replaced its own. Reopening a
+// document republishes its task under a new run; marking that one FAILED here
+// would bury it, and its own delivery would then be skipped as already
+// terminal - the document never parses again.
+func TestHandleAndExecute_LastDeliveryDoesNotBuryAReplacementRun(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	shortenLastDeliveryRetries(t)
+
+	_, _, docID, taskID := testutil.SeedTestData(t, db)
+	task := runningTaskForTest(t, db, taskID, "run-"+taskID)
+	// The replacement run has the document in progress.
+	if err := db.Model(&entity.Document{}).Where("id = ?", docID).
+		Update("progress", 0.5).Error; err != nil {
+		t.Fatalf("set document progress: %v", err)
+	}
+	// The document was reopened: the row now carries another execution,
+	// RUNNING under its own run.
+	const replacementRun = "run-reopened"
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Updates(map[string]interface{}{"status": common.RUNNING, "pipeline_log_id": replacementRun}).Error; err != nil {
+		t.Fatalf("republish the task under a new run: %v", err)
+	}
+	attempts := failTaskStatusWrites(t, db, 0, nil)
+
+	ingestor := newUnitIngestor("test-last-delivery-replacement", 1)
+	handle := &fakeTaskHandle{
+		msg:       common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask},
+		delivered: common.TaskMaxDeliver,
+	}
+
+	settleLastDeliveryForTest(t, ingestor, handle, task)
+
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("FAILED write attempts = %d, want 1: a status conflict is read once, not retried", got)
+	}
+	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+		t.Fatalf("expected 1 Ack/0 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+	}
+	var settled entity.IngestionTask
+	if err := db.First(&settled, "id = ?", taskID).Error; err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if settled.Status != common.RUNNING {
+		t.Fatalf("task status = %q, want RUNNING: the replacement run must still be runnable", settled.Status)
+	}
+	if settled.PipelineLogID == nil || *settled.PipelineLogID != replacementRun {
+		t.Fatalf("pipeline_log_id = %v, want the replacement run %q", settled.PipelineLogID, replacementRun)
+	}
+	// The document's progress belongs to the replacement run: a settlement
+	// that reset it would blank a bar that is still moving.
+	var document entity.Document
+	if err := db.First(&document, "id = ?", docID).Error; err != nil {
+		t.Fatalf("reload document: %v", err)
+	}
+	if document.Progress != 0.5 {
+		t.Fatalf("document progress = %v, want 0.5 left to the replacement run", document.Progress)
 	}
 }

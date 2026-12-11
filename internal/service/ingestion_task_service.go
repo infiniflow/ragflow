@@ -763,6 +763,27 @@ func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, reason st
 	return nil
 }
 
+// FailRun marks a RUNNING task FAILED while the row still carries the
+// execution the caller validated. A late delivery of a message belongs to one
+// execution: by the time it is read the task may have been cancelled or
+// restarted, and failing it then would bury a run nobody has given up on. The
+// conflict it returns names the status found instead, so the caller can settle
+// the delivery against what the row actually holds.
+func (s *IngestionTaskService) FailRun(ctx context.Context, task *entity.IngestionTask, reason string, causes ...error) error {
+	if task == nil {
+		return errors.New("cannot fail a nil ingestion task")
+	}
+	if task.PipelineLogID == nil || *task.PipelineLogID == "" {
+		return &InvalidRunIdentityError{TaskID: task.ID, Reason: "missing_pipeline_log_id"}
+	}
+	updated, err := s.transitionToWithRun(ctx, dao.DB, task, []string{common.RUNNING}, common.FAILED, *task.PipelineLogID)
+	if err != nil {
+		return err
+	}
+	s.emitLifecycleEvent(ctx, updated, common.FAILED, reason, causes...)
+	return nil
+}
+
 // MarkStopped transitions the task from STOPPING to STOPPED (terminal).
 // Idempotent: returns nil if the task is already in a terminal state
 // (STOPPED, COMPLETED, or FAILED).
