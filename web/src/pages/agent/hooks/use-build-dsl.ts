@@ -22,15 +22,17 @@ export const useBuildDslData = () => {
       otherParam?: { globalVariables: Record<string, GlobalVariableType> },
     ) => {
       const { nodes, edges } = useGraphStore.getState();
-      const draft = useDraftCanvasBackground.getState();
+      const setting = id
+        ? useDraftCanvasBackground.getState().settings[id]
+        : undefined;
       const dsl = graphToDsl(
         currentNodes ?? nodes,
         edges,
         data?.dsl ?? {},
         otherParam?.globalVariables,
       );
-      if (!id || draft.agentId !== id || !draft.setting) return dsl;
-      return applyCanvasBackground(dsl, draft.setting);
+      if (!setting) return dsl;
+      return applyCanvasBackground(dsl, setting);
     },
     [data?.dsl, id],
   );

@@ -20,7 +20,7 @@ import { useBuildDslData } from './use-build-dsl';
 
 let draftSaveQueue: Promise<unknown> = Promise.resolve();
 
-function enqueueDraftSave<T>(run: () => Promise<T>): Promise<T> {
+export function enqueueDraftSave<T>(run: () => Promise<T>): Promise<T> {
   const task = draftSaveQueue.then(run, run);
   draftSaveQueue = task.then(
     () => undefined,
@@ -54,32 +54,41 @@ export const useSaveGraph = (
       autosave?: boolean,
       alias?: string,
     ) => {
+      if (!id || !canEdit) {
+        return undefined;
+      }
+      let params: Record<string, any>;
+      try {
+        // Build the payload for this canvas now. The shared queue may run
+        // after the route has loaded another graph.
+        params = {
+          id,
+          title: data.title,
+          dsl: buildDslData(currentNodes, otherParam),
+        };
+      } catch (error) {
+        message.error(
+          error instanceof Error && error.message
+            ? error.message
+            : i18n.t('message.requestError'),
+        );
+        return undefined;
+      }
+      if (release) {
+        params.release = 'true';
+      }
+      // Both the debounced auto-save and the explicit Save button pass
+      // autosave:true so the backend refreshes only the live draft and never
+      // mints a new version. Only publishing (release) writes a version row,
+      // optionally carrying an alias into user_canvas_version.
+      if (autosave) {
+        params.autosave = true;
+      }
+      if (alias) {
+        params.alias = alias;
+      }
       return enqueueDraftSave(async () => {
-        if (!id || !canEdit) {
-          return;
-        }
-
         try {
-          const params: Record<string, any> = {
-            id,
-            title: data.title,
-            dsl: buildDslData(currentNodes, otherParam),
-          };
-
-          if (release) {
-            params.release = 'true';
-          }
-          // Both the debounced auto-save and the explicit Save button pass
-          // autosave:true so the backend refreshes only the live draft and never
-          // mints a new version. Only publishing (release) writes a version row,
-          // optionally carrying an alias into user_canvas_version.
-          if (autosave) {
-            params.autosave = true;
-          }
-          if (alias) {
-            params.alias = alias;
-          }
-
           return await saveAgent(params);
         } catch (error) {
           message.error(

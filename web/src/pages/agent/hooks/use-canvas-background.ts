@@ -1,6 +1,7 @@
 import {
   CanvasBackgroundSetting,
   canvasBackgroundFromDsl,
+  consumeCanvasDraftRestored,
   readStoredCanvasBackground,
   useDraftCanvasBackground,
   writeStoredCanvasBackground,
@@ -25,48 +26,59 @@ export function useCanvasBackground() {
   const { id } = useParams();
   const { data } = useFetchAgent();
   const { saveGraph } = useSaveGraph(false, true);
-  const draftAgentId = useDraftCanvasBackground((state) => state.agentId);
-  const draftSetting = useDraftCanvasBackground((state) => state.setting);
+  const draftSetting = useDraftCanvasBackground((state) =>
+    id ? state.settings[id] : undefined,
+  );
 
   useLayoutEffect(() => {
     if (!id || data?.id !== id || !data.dsl) return;
+    const restored = consumeCanvasDraftRestored(id);
+    const state = useDraftCanvasBackground.getState();
     const fromServer = canvasBackgroundFromDsl(data.dsl);
-    useDraftCanvasBackground.getState().setSetting(id, fromServer);
+    if (!restored && state.held[id]) {
+      if (sameBackground(state.settings[id], fromServer)) {
+        state.releaseHold(id);
+        writeStoredCanvasBackground(id, fromServer);
+      }
+      return;
+    }
+    state.setSetting(id, fromServer);
+    state.releaseHold(id);
     writeStoredCanvasBackground(id, fromServer);
   }, [data, id]);
 
   const setting =
-    draftAgentId === id && draftSetting
-      ? draftSetting
-      : (readStoredCanvasBackground(id) ?? { mode: 'default' as const });
+    draftSetting ??
+    readStoredCanvasBackground(id) ??
+    ({ mode: 'default' } as const);
 
   const update = useCallback(
     (next: CanvasBackgroundSetting) => {
       if (!id || data?.id !== id || !data.title) return;
       const store = useDraftCanvasBackground.getState();
-      const previous =
-        store.agentId === id
-          ? store.setting
-          : canvasBackgroundFromDsl(data.dsl);
+      const previous = store.settings[id] ?? canvasBackgroundFromDsl(data.dsl);
       store.setSetting(id, next);
+      store.hold(id);
       writeStoredCanvasBackground(id, next);
       return saveGraph(undefined, undefined, undefined, true).then(
         (response) => {
           const latest = useDraftCanvasBackground.getState();
           if (
             response?.code !== 0 &&
-            latest.agentId === id &&
-            sameBackground(latest.setting, next)
+            latest.held[id] &&
+            sameBackground(latest.settings[id], next)
           ) {
             latest.setSetting(id, previous);
+            latest.releaseHold(id);
             if (previous) writeStoredCanvasBackground(id, previous);
           }
           return response;
         },
         (error: unknown) => {
           const latest = useDraftCanvasBackground.getState();
-          if (latest.agentId === id && sameBackground(latest.setting, next)) {
+          if (latest.held[id] && sameBackground(latest.settings[id], next)) {
             latest.setSetting(id, previous);
+            latest.releaseHold(id);
             if (previous) writeStoredCanvasBackground(id, previous);
           }
           throw error;

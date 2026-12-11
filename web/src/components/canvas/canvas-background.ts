@@ -85,20 +85,48 @@ export function applyCanvasBackground<
 }
 
 type DraftCanvasBackgroundState = {
-  agentId?: string;
-  setting: CanvasBackgroundSetting | null;
+  settings: Record<string, CanvasBackgroundSetting>;
+  held: Record<string, true>;
   setSetting: (
     agentId: string,
     setting: CanvasBackgroundSetting | null,
   ) => void;
+  hold: (agentId: string) => void;
+  releaseHold: (agentId: string) => void;
 };
 
 export const useDraftCanvasBackground = create<DraftCanvasBackgroundState>()(
   (set) => ({
-    setting: null,
-    setSetting: (agentId, setting) => set({ agentId, setting }),
+    settings: {},
+    held: {},
+    setSetting: (agentId, setting) =>
+      set((state) => {
+        const settings = { ...state.settings };
+        if (setting) settings[agentId] = setting;
+        else delete settings[agentId];
+        return { settings };
+      }),
+    hold: (agentId) =>
+      set((state) => ({ held: { ...state.held, [agentId]: true } })),
+    releaseHold: (agentId) =>
+      set((state) => {
+        if (!state.held[agentId]) return {};
+        const held = { ...state.held };
+        delete held[agentId];
+        return { held };
+      }),
   }),
 );
+
+const restoredCanvasIds = new Set<string>();
+
+export function noteCanvasDraftRestored(agentId: string) {
+  restoredCanvasIds.add(agentId);
+}
+
+export function consumeCanvasDraftRestored(agentId: string): boolean {
+  return restoredCanvasIds.delete(agentId);
+}
 
 function canvasBackgroundStorageKey(agentId: string): string {
   return `${LegacyCanvasBackgroundGlobalKey}:${agentId}`;
