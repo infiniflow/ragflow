@@ -392,3 +392,141 @@ func TestStrictSSRFClientKeepsOneBudgetAcrossAStalledAddress(t *testing.T) {
 		t.Fatalf("hostname lookups = %d, want exactly 1 (validation only, no re-resolution)", got)
 	}
 }
+
+// trackedDialConn records whether it was closed, so a test can assert that a
+// connection losing the dial race is closed rather than leaked.
+type trackedDialConn struct {
+	net.Conn
+	closed atomic.Bool
+}
+
+func (c *trackedDialConn) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+// TestDialValidatedAddressesClosesTheLoserOfTheRace pins the ownership rule: a
+// dial that connects after the race is decided must close its connection
+// instead of leaving it open. The fixture keeps the first attempt in flight past
+// the fallback delay, lets the second one win, then completes the first.
+func TestDialValidatedAddressesClosesTheLoserOfTheRace(t *testing.T) {
+	var mu sync.Mutex
+	conns := map[string]*trackedDialConn{}
+	inner := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if host == "127.0.0.1" {
+			// Started first, answers after the race has been decided.
+			time.Sleep(500 * time.Millisecond)
+		}
+		client, server := net.Pipe()
+		_ = server.Close()
+		conn := &trackedDialConn{Conn: client}
+		mu.Lock()
+		conns[host] = conn
+		mu.Unlock()
+		return conn, nil
+	}
+
+	conn, err := dialValidatedAddresses(context.Background(), inner, "tcp", []string{"127.0.0.1", "127.0.0.2"}, "443")
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	if conn == nil {
+		t.Fatal("dial returned no connection")
+	}
+	defer conn.Close()
+
+	mu.Lock()
+	winner := conns["127.0.0.2"]
+	mu.Unlock()
+	if winner == nil || net.Conn(winner) != conn {
+		t.Fatalf("the returned connection is not the second address's connection")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		loser := conns["127.0.0.1"]
+		mu.Unlock()
+		if loser != nil && loser.closed.Load() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the connection that lost the dial race was never closed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestDialValidatedAddressesStartsOneAddressPerFamily pins the happy-eyeballs
+// ordering: the first round starts one address from each family, so a stalled
+// IPv6 set cannot delay a healthy IPv4 address by one fallback delay per
+// preceding address.
+func TestDialValidatedAddressesStartsOneAddressPerFamily(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	release := make(chan struct{})
+	inner := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		mu.Lock()
+		order = append(order, addr)
+		mu.Unlock()
+		if strings.HasPrefix(addr, "[2001:db8::") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		<-release
+		client, server := net.Pipe()
+		_ = server.Close()
+		return client, nil
+	}
+
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan result, 1)
+	go func() {
+		conn, err := dialValidatedAddresses(ctx, inner, "tcp",
+			[]string{"2001:db8::1", "2001:db8::2", "2001:db8::3", "127.0.0.1"}, "443")
+		done <- result{conn, err}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := len(order)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d addresses were started", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(release)
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("dial failed although a healthy IPv4 address was in the list: %v", res.err)
+	}
+	_ = res.conn.Close()
+
+	mu.Lock()
+	first := append([]string(nil), order[:2]...)
+	mu.Unlock()
+	started := false
+	for _, addr := range first {
+		if strings.HasPrefix(addr, "127.0.0.1:") {
+			started = true
+		}
+	}
+	if !started {
+		t.Fatalf("first started addresses = %v, want the IPv4 address among them", first)
+	}
+}

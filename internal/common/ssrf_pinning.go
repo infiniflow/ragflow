@@ -170,27 +170,72 @@ func dialValidatedAddresses(ctx context.Context, inner func(context.Context, str
 	dialCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
+	// The race is decided once. Every attempt that loses it closes the connection
+	// it opened, which is the ownership rule the standard dialer follows: a
+	// connection this function does not hand back is not left to the garbage
+	// collector. done is closed on return, and results is unbuffered, so a sender
+	// either pairs with this loop or sees done and cleans up.
+	done := make(chan struct{})
+	defer close(done)
+
 	type dialResult struct {
 		conn net.Conn
 		err  error
 	}
-	results := make(chan dialResult, len(addresses))
-	started := 0
-	startNext := func() bool {
-		if started >= len(addresses) {
-			return false
-		}
-		address := addresses[started]
-		started++
+	results := make(chan dialResult)
+
+	started := make([]bool, len(addresses))
+	start := func(index int) {
+		started[index] = true
+		address := addresses[index]
 		go func() {
 			conn, err := inner(dialCtx, network, net.JoinHostPort(address, port))
-			results <- dialResult{conn: conn, err: err}
+			if err == nil && conn == nil {
+				err = errors.New("dialer returned no connection")
+			}
+			select {
+			case <-done:
+				if conn != nil {
+					_ = conn.Close()
+				}
+			case results <- dialResult{conn: conn, err: err}:
+			}
 		}()
-		return true
 	}
 
-	startNext()
+	firstUnstarted := func() int {
+		for i := range addresses {
+			if !started[i] {
+				return i
+			}
+		}
+		return -1
+	}
+	// The standard dialer gives the other address family a chance after the
+	// fallback delay rather than walking the list in order, so several stalled
+	// addresses of one family cannot hold up a healthy address in the other.
+	alternateFamily := func() int {
+		if len(addresses) == 0 {
+			return -1
+		}
+		preferredIsIPv4 := isIPv4Address(addresses[0])
+		for i := range addresses {
+			if !started[i] && isIPv4Address(addresses[i]) != preferredIsIPv4 {
+				return i
+			}
+		}
+		return -1
+	}
+
+	// Happy-eyeballs ordering: one address from each family starts immediately, so
+	// a stalled preferred family cannot hold back the other, and the remaining
+	// addresses are staggered after that.
+	start(0)
 	pending := 1
+	if index := alternateFamily(); index >= 0 {
+		start(index)
+		pending++
+	}
 	var lastErr error
 	fallback := time.NewTimer(strictFallbackDelay)
 	defer fallback.Stop()
@@ -199,19 +244,20 @@ func dialValidatedAddresses(ctx context.Context, inner func(context.Context, str
 		case result := <-results:
 			pending--
 			if result.err == nil {
-				// The other attempts are abandoned: the context is cancelled when
-				// this function returns, and the buffered channel keeps a late
-				// sender from blocking.
 				return result.conn, nil
 			}
 			lastErr = result.err
-			if startNext() {
+			if index := firstUnstarted(); index >= 0 {
+				start(index)
 				pending++
 			}
 		case <-fallback.C:
-			// The current address has not answered in time: start the next one
-			// instead of waiting for its own timeout.
-			if startNext() {
+			index := alternateFamily()
+			if index < 0 {
+				index = firstUnstarted()
+			}
+			if index >= 0 {
+				start(index)
 				pending++
 			}
 			fallback.Reset(strictFallbackDelay)
@@ -226,4 +272,11 @@ func dialValidatedAddresses(ctx context.Context, inner func(context.Context, str
 		return nil, lastErr
 	}
 	return nil, errors.New("no validated address could be dialed")
+}
+
+// isIPv4Address reports whether a validated address is IPv4, so the fallback can
+// offer the other address family the way the standard dialer does.
+func isIPv4Address(address string) bool {
+	ip := net.ParseIP(address)
+	return ip != nil && ip.To4() != nil
 }
