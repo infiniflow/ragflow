@@ -5,9 +5,27 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
+
+// Only suppress a synthetic space across vertically distinct, horizontally
+// overlapping lines. Inspect the raw text so authored whitespace survives.
+func wrappedCellSeparator(upper, lower pdf.TextBox) string {
+	if upper.Bottom <= upper.Top || lower.Bottom <= lower.Top || upper.Bottom > lower.Top ||
+		max(upper.X0, lower.X0) >= min(upper.X1, lower.X1) {
+		return " "
+	}
+	left, _ := utf8.DecodeLastRuneInString(upper.Text)
+	right, _ := utf8.DecodeRuneInString(lower.Text)
+	leftHan, rightHan := unicode.Is(unicode.Han, left), unicode.Is(unicode.Han, right)
+	if (leftHan && rightHan) || (leftHan && unicode.IsDigit(right)) || (unicode.IsDigit(left) && rightHan) {
+		return ""
+	}
+	return " "
+}
 
 // Capture incoming order before sortRFirstly sorts every annotated row by X.
 func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]string {
@@ -67,7 +85,7 @@ func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]string 
 		}
 		if complete {
 			a, b := strings.TrimSpace(upper.Text), strings.TrimSpace(lower.Text)
-			orders[key] = a + " " + b
+			orders[key] = a + wrappedCellSeparator(upper, lower) + b
 		}
 	}
 	return orders
