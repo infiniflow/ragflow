@@ -10,7 +10,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
@@ -726,27 +725,8 @@ func (d *DatasetService) updateDatasetPagerankChunks(ctx context.Context, update
 	return err
 }
 
-type datasetSyncTaskPublisher interface {
-	PublishSyncerTask(taskID string) error
-}
-
 func publishDatasetSyncerTasks(taskIDs []string) {
-	if len(taskIDs) == 0 {
-		return
-	}
-	publisher, ok := engine.GetMessageQueueEngine().(datasetSyncTaskPublisher)
-	if !ok {
-		common.Warn("syncer task publisher is not configured")
-		return
-	}
-	for _, taskID := range taskIDs {
-		if taskID == "" {
-			continue
-		}
-		if err := publisher.PublishSyncerTask(taskID); err != nil {
-			common.Warn("syncer task publish failed", zap.String("task_id", taskID), zap.Error(err))
-		}
-	}
+	service.PublishSyncerTasks(taskIDs)
 }
 
 func (d *DatasetService) lockAccessibleDatasetForUpdate(ctx context.Context, tx *gorm.DB, datasetID string) (*entity.Knowledgebase, common.ErrorCode, error) {

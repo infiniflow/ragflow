@@ -41,6 +41,10 @@ type DocumentUpsertInput struct {
 	NewID          string
 	SourceDocument syncerconnector.SourceDocument
 	AutoParse      bool
+	// ImportMode decides whether the sink stores a copy or an address. It is
+	// copied from the connector binding; an empty value means "copy", which is
+	// what every binding created before zero-copy sources holds.
+	ImportMode string
 }
 
 // DocumentUpsertResult describes one sink write result.

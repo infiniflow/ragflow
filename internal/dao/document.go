@@ -128,13 +128,38 @@ type DocumentListOptions struct {
 	Name               string
 	DocIDs             []string
 	DocIDFilterApplied bool
-	AccessScope        *permission.QueryScope
-	CreateTimeFrom     int64
-	CreateTimeTo       int64
-	OrderBy            string
-	Desc               bool
-	Offset             int
-	Limit              int
+	// ParentPath, when non-nil, restricts the list to documents whose source
+	// directory is exactly this folder ("" = the source root). It is only set
+	// for folder navigation over a zero-copy source.
+	ParentPath     *string
+	AccessScope    *permission.QueryScope
+	CreateTimeFrom int64
+	CreateTimeTo   int64
+	OrderBy        string
+	Desc           bool
+	Offset         int
+	Limit          int
+}
+
+// SourceDirectoryCount is one distinct source folder and how many documents it
+// (directly) holds.
+type SourceDirectoryCount struct {
+	Dir   string `gorm:"column:source_dir"`
+	Total int64  `gorm:"column:total"`
+}
+
+// ListSourceDirectoryCounts groups a dataset's documents by their source folder.
+func (dao *DocumentDAO) ListSourceDirectoryCounts(ctx context.Context, db *gorm.DB, kbID string) ([]SourceDirectoryCount, error) {
+	var rows []SourceDirectoryCount
+	err := db.WithContext(ctx).Model(&entity.Document{}).
+		Select("source_dir, COUNT(*) AS total").
+		Where("kb_id = ? AND source_dir IS NOT NULL AND source_dir <> ''", kbID).
+		Group("source_dir").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // ListByKBID list documents by knowledge base ID
@@ -381,6 +406,13 @@ func applyDocumentListFilters(query *gorm.DB, opts DocumentListOptions, qualifie
 	}
 	if opts.Name != "" {
 		query = query.Where(column("name")+" = ?", opts.Name)
+	}
+	if opts.ParentPath != nil {
+		if strings.TrimSpace(*opts.ParentPath) == "" {
+			query = query.Where("(" + column("source_dir") + " IS NULL OR " + column("source_dir") + " = '')")
+		} else {
+			query = query.Where(column("source_dir")+" = ?", strings.TrimSpace(*opts.ParentPath))
+		}
 	}
 	// The document ID clause is not gated on DocIDFilterApplied here: with the
 	// flag false and IDs present, applying them narrows the query instead of

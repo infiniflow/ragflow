@@ -33,6 +33,17 @@ The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
 
+Migration `000004` adds the columns a zero-copy source records its address in:
+`document.source_locator` / `source_revision` / `source_dir`,
+`file.source_identity` / `source_locator`, `connector.root_identity` /
+`source_state`, and `connector2kb.import_mode`. Every column is nullable or
+defaulted, so existing rows keep their meaning (a NULL locator is still "RAGFlow
+holds the copy"). The step only adds a column when it is missing, so rerunning it
+after a partially applied upgrade is a no-op. An existing store needs this step:
+the SQLite path creates missing tables but never alters an existing one, so
+without it a server started against an older database keeps failing every
+document-list request with `no such column: source_dir`.
+
 Migration `000002` adds nullable connector name, dataset name, owner user ID,
 nickname, and email snapshots to `sync_logs`. New sync and prune tasks capture
 these values on creation; Admin history and name filters read the stored values.
@@ -475,6 +486,10 @@ column definitions.
 | `knowledgebase` | Adds `pipeline_version_id varchar(32) NULL` (dataflow canvas version binding; design section 5/B4). |
 | `document` | Adds `pipeline_version_id varchar(32) NULL` (inherits the dataset pinned version at upload; design section 5). |
 | `user_canvas_version` | Adds `alias varchar(255) NULL` (free-text version alias for the version list filter; design A2/F1). |
+| `document` | Adds `source_locator longtext NULL` and `source_revision varchar(64) NULL`: the address of a document whose bytes stay at a zero-copy source, and its cheap change token. NULL keeps the historical meaning "RAGFlow holds the copy at `location`", so no row is rewritten and every existing document keeps reading from object storage. |
+| `file` | Adds `source_identity varchar(96) NULL` and `source_locator longtext NULL`: the stable identity and current path of a mirrored file/folder row. NULL for every row RAGFlow owns. |
+| `connector` | Adds `root_identity varchar(128) NOT NULL DEFAULT ''` (the volume a filesystem source lives on, so a different disk mounted at the same path is detected instead of silently re-pointing the index) and `source_state varchar(16) NOT NULL DEFAULT ''` (last observed availability: `unreachable`, `replaced`, or empty). Both are empty for every other source. |
+| `connector2kb` | Adds `import_mode varchar(16) NOT NULL DEFAULT 'copy'`: `reference` keeps source bytes in place. The default keeps every existing binding on the copy path. |
 
 `migrateColumnWidths` performs the width changes above. It reads
 `ColumnTypes().Length()` and only issues `ALTER COLUMN` when the current width is

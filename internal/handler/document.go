@@ -59,6 +59,7 @@ type documentServiceIface interface {
 	ListDocuments(ctx context.Context, page, pageSize int) ([]*document.DocumentResponse, int64, error)
 	ListDocumentsByDatasetID(ctx context.Context, kbID, keywords string, page, pageSize int) ([]*entity.DocumentListItem, int64, error)
 	ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, page, pageSize int) ([]*entity.DocumentListItem, int64, error)
+	ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error)
 	ListDocumentIDsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions) ([]string, error)
 	GetDocumentFiltersByDatasetID(ctx context.Context, opts dao.DocumentListOptions) (map[string]interface{}, int64, error)
 	GetMetadataByKBs(ctx context.Context, kbIDs []string) (map[string]interface{}, error)
@@ -574,6 +575,23 @@ func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
 }
 
 // ListDocuments document list
+// ListDatasetDirectories lists the source folders directly under parent_path, so
+// the dataset page can browse a zero-copy source's structure.
+func (h *DocumentHandler) ListDatasetDirectories(c *gin.Context) {
+	datasetID := c.Param("dataset_id")
+	ctx := c.Request.Context()
+	if _, err := documentReadAccessScope(ctx, datasetID); err != nil {
+		respondPermissionError(c, err, false)
+		return
+	}
+	folders, err := h.documentService.ListSourceDirectories(ctx, datasetID, c.Query("parent_path"))
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to list source folders: "+err.Error())
+		return
+	}
+	common.RespondSuccess(c, gin.H{"folders": folders}, "success")
+}
+
 func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 
 	datasetID := c.Param("dataset_id")
@@ -745,6 +763,10 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 		return opts, fmt.Sprintf("Invalid filter run status conditions: %s", strings.Join(invalidRunStatuses(queryValues(c, "run", "run_status", "ingestion_status")), ", "))
 	}
 
+	if parentPath, ok := c.GetQuery("parent_path"); ok {
+		trimmed := strings.Trim(strings.TrimSpace(parentPath), "/")
+		opts.ParentPath = &trimmed
+	}
 	opts.Name = c.Query("name")
 	docID := c.Query("id")
 	docIDs := queryValues(c, "ids")

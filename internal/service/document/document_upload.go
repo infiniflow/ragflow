@@ -287,6 +287,11 @@ func (s *DocumentService) newAFileFromKB(ctx context.Context, db *gorm.DB, tenan
 // dataset folder plus a file2document mapping. Mirrors Python
 // FileService.add_file_from_kb (idempotent on the document mapping).
 func (s *DocumentService) addFileFromKB(ctx context.Context, doc *entity.Document, kbFolderID, tenantID, ownerUserID string) error {
+	// A mirrored document belongs in the folder tree that mirrors its source
+	// path; the flat dataset folder is for documents RAGFlow holds a copy of.
+	if doc.SourceLocator != nil && *doc.SourceLocator != "" {
+		return dao.NewFileDAO().AddMirroredFile(ctx, dao.DB, doc, kbFolderID, tenantID, ownerUserID)
+	}
 	if existing, err := s.file2DocumentDAO.GetByDocumentID(ctx, dao.DB, doc.ID); err == nil && len(existing) > 0 {
 		for _, mapping := range existing {
 			if mapping.FileID == nil {

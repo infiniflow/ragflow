@@ -38,6 +38,9 @@ import {
   isDocumentStopping,
 } from '@/pages/dataset/dataset/utils';
 import documentStructureService from '@/services/document-structure-service';
+import type { ISourceFolder } from '@/pages/dataset/dataset/dataset-directory-bar';
+import api from '@/utils/api';
+import request from '@/utils/request';
 import { buildDocumentIngestPayload } from '@/services/document-ingest-adapter';
 import {
   adaptDocumentFilter,
@@ -192,7 +195,33 @@ export const useUploadDocument = () => {
   return { uploadDocument: upload, loading, data };
 };
 
-export const useFetchDocumentList = (loop = true) => {
+// The source folders directly under parentPath, so the dataset page can browse
+// a zero-copy source's structure.
+export const useFetchDocumentDirectories = (
+  datasetId?: string,
+  parentPath = '',
+) => {
+  const { data } = useQuery<{ folders: ISourceFolder[] }>({
+    queryKey: ['dataset-source-folders', datasetId, parentPath],
+    enabled: !!datasetId,
+    // A background scan adds folders without any document changing state, so
+    // the navigation bar refreshes itself the same way the list does.
+    refetchInterval: datasetId ? 10000 : false,
+    queryFn: async () => {
+      const { data } = await request.get(
+        api.listDocumentDirectories(datasetId!),
+        {
+          params: { parent_path: parentPath },
+        },
+      );
+      return data?.data ?? { folders: [] };
+    },
+  });
+
+  return { folders: data?.folders ?? [] };
+};
+
+export const useFetchDocumentList = (loop = true, parentPath = '') => {
   const { knowledgeId } = useGetKnowledgeSearchParams();
   const { searchString, handleInputChange } = useHandleSearchChange();
   const { pagination, setPagination } = useGetPaginationWithRouter();
@@ -216,6 +245,7 @@ export const useFetchDocumentList = (loop = true) => {
       debouncedSearchString,
       pagination,
       filterValue,
+      parentPath,
     ),
     initialData: { docs: [], total: 0, has_active_tasks: false },
     refetchInterval: (query) => {
@@ -230,6 +260,15 @@ export const useFetchDocumentList = (loop = true) => {
       }
       if (current.has_active_tasks || current.docs.some(isDocumentProcessing)) {
         return 5000;
+      }
+      // A mirrored dataset changes without any document entering a processing
+      // state (a background scan inserts rows), so poll it while it is open.
+      if (
+        current.docs.some((doc) =>
+          (doc.source_type ?? '').startsWith('filesystem'),
+        )
+      ) {
+        return 10000;
       }
       return false;
     },
@@ -262,6 +301,10 @@ export const useFetchDocumentList = (loop = true) => {
           run_status: adaptDocumentRunStatusFilter(run as string[] | undefined),
           return_empty_metadata: returnEmptyMetadata,
           metadata: filterValue.metadata as Record<string, string[]>,
+          // Always send it: an empty value means "the source root". Omitting it
+          // means "no folder filter", which returns every document of the
+          // dataset and makes the root view look flat.
+          parent_path: parentPath,
         },
       );
       if (ret.data.code === 0) {

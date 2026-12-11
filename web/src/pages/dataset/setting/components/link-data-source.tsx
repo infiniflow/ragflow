@@ -69,7 +69,7 @@ const DataSourceItem = (props: DataSourceItemProps) => {
       <div className="flex items-center gap-1">
         <div className="w-6 h-6 flex-shrink-0">{icon}</div>
         <div className="text-base text-text-primary">
-          {dataSourceInfo[source].name}
+          {dataSourceInfo[source]?.name ?? source}
         </div>
         <div>{name}</div>
       </div>

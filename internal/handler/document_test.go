@@ -364,6 +364,10 @@ func (f *fakeDocumentService) ListDocuments(ctx context.Context, page, pageSize 
 func (f *fakeDocumentService) ListDocumentsByDatasetID(ctx context.Context, kbID, keywords string, page, pageSize int) ([]*entity.DocumentListItem, int64, error) {
 	return nil, 0, nil
 }
+func (f *fakeDocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error) {
+	return nil, f.err
+}
+
 func (f *fakeDocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, page, pageSize int) ([]*entity.DocumentListItem, int64, error) {
 	f.listOpts = opts
 	return f.documentList, f.documentListTotal, nil

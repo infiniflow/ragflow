@@ -688,7 +688,7 @@ func readParserBinary(ctx context.Context, db *gorm.DB, inputs map[string]any) (
 		if err != nil {
 			return ctx, nil, fmt.Errorf("parser: resolve doc_id %q: %w", docID, err)
 		}
-		data, err := FetchBinary(ctx, ref.Bucket, ref.Path)
+		data, err := FetchRef(ctx, ref)
 		return bindDocumentPreview(ctx, docID, ref.documentLocation), data, err
 	}
 	return ctx, nil, nil

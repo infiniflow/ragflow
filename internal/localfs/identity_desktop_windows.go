@@ -1,0 +1,58 @@
+//go:build desktop && windows
+
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package localfs
+
+import (
+	"strings"
+	"syscall"
+)
+
+// rootIdentity returns the volume serial number Windows reports for the drive
+// that holds path. The call takes a drive root ("C:\"), not a directory, so the
+// path is reduced to its volume first.
+func rootIdentity(path string) string {
+	volume := strings.TrimSpace(path)
+	if len(volume) < 2 || volume[1] != ':' {
+		return ""
+	}
+	root := volume[:2] + `\`
+	rootPtr, err := syscall.UTF16PtrFromString(root)
+	if err != nil {
+		return ""
+	}
+	var serial, maxComponent, flags uint32
+	if err := syscall.GetVolumeInformation(rootPtr, nil, 0, &serial, &maxComponent, &flags, nil, 0); err != nil {
+		return ""
+	}
+	return "v1:" + itoa(serial)
+}
+
+func itoa(value uint32) string {
+	if value == 0 {
+		return "0"
+	}
+	var digits [10]byte
+	index := len(digits)
+	for value > 0 {
+		index--
+		digits[index] = byte('0' + value%10)
+		value /= 10
+	}
+	return string(digits[index:])
+}

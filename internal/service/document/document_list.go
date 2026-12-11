@@ -3,6 +3,7 @@ package document
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -169,6 +170,51 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, docIDs []string) (m
 	}
 
 	return result, nil
+}
+
+// SourceDirectory is one navigable folder inside a zero-copy source.
+type SourceDirectory struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Total int64  `json:"total"`
+}
+
+// ListSourceDirectories returns the folders directly under parentPath, with the
+// number of documents in each subtree, so the dataset page can browse the source
+// structure the same way the file page does.
+func (s *DocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]SourceDirectory, error) {
+	counts, err := s.documentDAO.ListSourceDirectoryCounts(ctx, dao.DB, kbID)
+	if err != nil {
+		return nil, err
+	}
+	prefix := strings.Trim(strings.TrimSpace(parentPath), "/")
+	folders := make([]SourceDirectory, 0, 8)
+	index := map[string]int{}
+	for _, row := range counts {
+		rest := row.Dir
+		if prefix != "" {
+			if !strings.HasPrefix(row.Dir, prefix+"/") {
+				continue
+			}
+			rest = strings.TrimPrefix(row.Dir, prefix+"/")
+		}
+		name, _, _ := strings.Cut(rest, "/")
+		if name == "" {
+			continue
+		}
+		folderPath := name
+		if prefix != "" {
+			folderPath = prefix + "/" + name
+		}
+		if position, ok := index[folderPath]; ok {
+			folders[position].Total += row.Total
+			continue
+		}
+		index[folderPath] = len(folders)
+		folders = append(folders, SourceDirectory{Name: name, Path: folderPath, Total: row.Total})
+	}
+	sort.Slice(folders, func(i, j int) bool { return folders[i].Name < folders[j].Name })
+	return folders, nil
 }
 
 // ListDocumentsByDatasetID list documents by knowledge base ID
@@ -419,6 +465,7 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		SourceType:              doc.SourceType,
 		CreatedBy:               doc.CreatedBy,
 		Location:                doc.Location,
+		SourceLocator:           doc.SourceLocator,
 		Size:                    doc.Size,
 		TokenNum:                doc.TokenNum,
 		ChunkNum:                doc.ChunkNum,

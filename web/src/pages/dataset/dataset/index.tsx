@@ -21,9 +21,12 @@ import {
   useRowSelection,
   useSelectedIds,
 } from '@/hooks/logic-hooks/use-row-selection';
-import { useFetchDocumentList } from '@/hooks/use-document-request';
+import {
+  useFetchDocumentDirectories,
+  useFetchDocumentList,
+} from '@/hooks/use-document-request';
 import { LucidePlus } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PageFrame } from '@/components/page-frame';
 import { MetadataType } from '../components/metedata/constant';
@@ -31,6 +34,7 @@ import { useManageMetadata } from '../components/metedata/hooks/use-manage-modal
 import { ManageMetadataModal } from '../components/metedata/manage-modal';
 import { useKnowledgeBaseContext } from '../contexts/knowledge-base-context';
 import { CancelParsingDropdown } from './cancel-parsing-dropdown';
+import { DatasetDirectoryBar } from './dataset-directory-bar';
 import { DatasetTable } from './dataset-table';
 import { useBulkOperateDataset } from './use-bulk-operate-dataset';
 import { useCreateEmptyDocument } from './use-create-empty-document';
@@ -53,6 +57,10 @@ export default function Dataset() {
     onDocumentUploadOk,
     documentUploadLoading,
   } = useHandleUploadDocument(knowledgeBase?.pipeline_id);
+  // Folder the user has navigated into, relative to the source root. Uploaded
+  // documents live at the root, so the default view is unchanged.
+  const [parentPath, setParentPath] = useState('');
+
   const {
     searchString,
     documents,
@@ -63,7 +71,17 @@ export default function Dataset() {
     handleFilterSubmit,
     loading,
     checkValue,
-  } = useFetchDocumentList();
+  } = useFetchDocumentList(true, parentPath);
+  const { folders } = useFetchDocumentDirectories(
+    knowledgeBase?.id,
+    parentPath,
+  );
+  // Switching datasets must start at that dataset's root: a folder from the
+  // previous one does not exist here and would render an empty list.
+  const datasetId = knowledgeBase?.id;
+  useEffect(() => {
+    setParentPath('');
+  }, [datasetId]);
 
   useGoToPreviousPageOnEmpty(documents?.length, loading);
 
@@ -200,7 +218,19 @@ export default function Dataset() {
 
       <CardContent className="px-5 py-0 flex-1 min-h-0 flex flex-col">
         <ShowPrivilegeModalContext.Provider value={{ handShowPrivilegeModal }}>
+          <DatasetDirectoryBar
+            parentPath={parentPath}
+            onChange={(path) => {
+              setParentPath(path);
+              setPagination({ page: 1 });
+            }}
+          />
           <DatasetTable
+            folders={folders}
+            onEnterFolder={(path) => {
+              setParentPath(path);
+              setPagination({ page: 1 });
+            }}
             documents={documents}
             pagination={pagination}
             setPagination={setPagination}

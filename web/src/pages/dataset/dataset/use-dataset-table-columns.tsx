@@ -18,7 +18,7 @@ import { IDocumentInfo } from '@/interfaces/database/document';
 import { cn } from '@/lib/utils';
 import { formatDate } from '@/utils/date';
 import { ColumnDef } from '@tanstack/table-core';
-import { ArrowUpDown } from 'lucide-react';
+import { ArrowUpDown, Folder } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MetadataType } from '../components/metedata/constant';
@@ -34,6 +34,7 @@ type UseDatasetTableColumnsType = UseChangeDocumentParserShowType &
     showLog: (record: IDocumentInfo) => void;
     showInfo: (record: IDocumentInfo) => void;
     showManageMetadataModal: (config: ShowManageMetadataModalProps) => void;
+    onEnterFolder?: (path: string) => void;
   };
 
 export function useDatasetTableColumns({
@@ -43,6 +44,7 @@ export function useDatasetTableColumns({
   showLog,
   showInfo,
   setRowSelection,
+  onEnterFolder,
 }: UseDatasetTableColumnsType) {
   const datasetEditButtonDisabled = useDatasetEditButtonDisabled();
   const { t } = useTranslation('translation', {
@@ -106,6 +108,19 @@ export function useDatasetTableColumns({
         meta: { cellClassName: 'max-w-[20vw]' },
         cell: ({ row }) => {
           const name: string = row.getValue('name');
+          if (row.original.is_folder) {
+            return (
+              <div
+                className="flex items-center gap-2 cursor-pointer"
+                onClick={() =>
+                  onEnterFolder?.(row.original.source_locator ?? '')
+                }
+              >
+                <Folder className="size-4" />
+                <span className="truncate">{name}</span>
+              </div>
+            );
+          }
           const canReadDocument = hasReadPermission(
             row.original.operator_permission ?? 0,
           );
@@ -134,6 +149,34 @@ export function useDatasetTableColumns({
               </TooltipTrigger>
               <TooltipContent>
                 <p>{name}</p>
+              </TooltipContent>
+            </Tooltip>
+          );
+        },
+      },
+      {
+        accessorKey: 'source_locator',
+        header: t('knowledgeDetails.sourceDirectory'),
+        enableSorting: false,
+        meta: { cellClassName: 'max-w-[16vw]' },
+        cell: ({ row }) => {
+          const locator: string | undefined = row.original.source_locator;
+          const directory =
+            locator && locator.includes('/')
+              ? locator.slice(0, locator.lastIndexOf('/'))
+              : '';
+          if (!directory) {
+            return <span className="text-text-secondary">—</span>;
+          }
+          return (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="truncate text-text-secondary">
+                  {directory}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>
+                <p>{directory}</p>
               </TooltipContent>
             </Tooltip>
           );
@@ -235,6 +278,9 @@ export function useDatasetTableColumns({
         accessorKey: 'run',
         header: t('Parse'),
         cell: ({ row }) => {
+          if (row.original.is_folder) {
+            return <span className="text-text-secondary">—</span>;
+          }
           return (
             <ParseCell
               record={row.original}
@@ -250,6 +296,9 @@ export function useDatasetTableColumns({
         id: 'run-status',
         header: t('status'),
         cell: ({ row }) => {
+          if (row.original.is_folder) {
+            return <span className="text-text-secondary">—</span>;
+          }
           return <ParsingStatusCell record={row.original} showLog={showLog} />;
         },
       },
@@ -259,6 +308,9 @@ export function useDatasetTableColumns({
         enableHiding: false,
         cell: ({ row }) => {
           const record = row.original;
+          if (record.is_folder) {
+            return null;
+          }
 
           return (
             <DatasetActionCell

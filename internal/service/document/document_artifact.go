@@ -25,6 +25,7 @@ import (
 	"ragflow/internal/license"
 	"strings"
 
+	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	enginetypes "ragflow/internal/engine/types"
@@ -342,19 +343,14 @@ func (s *DocumentService) GetDocumentPreview(ctx context.Context, docID string) 
 		}, nil
 	}
 
-	bucket, name, err := s.GetDocumentStorageAddress(ctx, doc)
+	ref, err := s.ResolveDocumentBlob(ctx, doc)
 	if err != nil {
 		return nil, fmt.Errorf("resolve storage address for document %s: %w", docID, err)
 	}
 
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return nil, fmt.Errorf("storage not initialized")
-	}
-
-	data, err := storageImpl.Get(ctx, bucket, name)
+	data, err := blobs.Fetch(ctx, ref)
 	if err != nil {
-		return nil, fmt.Errorf("read document object %s/%s: %w", bucket, name, err)
+		return nil, fmt.Errorf("read document bytes for %s: %w", docID, err)
 	}
 	if len(data) == 0 {
 		return nil, ErrPreviewFileEmpty

@@ -51,6 +51,91 @@ func syncDocumentParseContext(ctx context.Context, taskContext service.SyncTaskC
 	return permission.WithIdentity(ctx, userID, tenantID), nil
 }
 
+// syncWrite is what one upsert stores about a document's bytes.
+type syncWrite struct {
+	// reference means the bytes stay at the source: nothing is written to
+	// object storage, Location stays empty, and the source locator is
+	// published instead.
+	reference   bool
+	locator     string
+	dir         string
+	location    string
+	fingerprint string
+}
+
+// syncDocumentSourceDir returns the folder part of a source locator. The empty
+// string means the source root.
+func syncDocumentSourceDir(locator string) string {
+	if i := strings.LastIndex(locator, "/"); i > 0 {
+		return locator[:i]
+	}
+	return ""
+}
+
+// syncDocumentSize returns the size the connector reported, falling back to the
+// fetched blob for sources that only send bytes.
+func syncDocumentSize(input service.DocumentUpsertInput) int64 {
+	if input.SourceDocument.SizeBytes > 0 {
+		return input.SourceDocument.SizeBytes
+	}
+	if input.SourceDocument.Blob != nil {
+		return int64(len(input.SourceDocument.Blob))
+	}
+	return 0
+}
+
+// syncDocumentUnchanged reports whether the stored row already describes this
+// source revision, at this address.
+func syncDocumentUnchanged(doc *entity.Document, w syncWrite) bool {
+	if doc == nil {
+		return false
+	}
+	if w.reference {
+		if doc.SourceLocator == nil || *doc.SourceLocator != w.locator {
+			return false
+		}
+		return doc.SourceRevision != nil && *doc.SourceRevision == w.fingerprint
+	}
+	return doc.ContentHash != nil && *doc.ContentHash == w.fingerprint
+}
+
+// syncDocumentMoved reports whether the row describes the same revision at a
+// different address. Only reference documents can move: a copy's address is
+// generated per write.
+func syncDocumentMoved(doc *entity.Document, w syncWrite) bool {
+	if doc == nil || !w.reference {
+		return false
+	}
+	if doc.SourceRevision == nil || *doc.SourceRevision != w.fingerprint {
+		return false
+	}
+	return doc.SourceLocator == nil || *doc.SourceLocator != w.locator
+}
+
+// applySyncDocumentMove re-points a moved document without re-parsing it. The
+// file-manager row follows: it moves into the folder that mirrors the new path,
+// so the tree the user browses is the tree on disk.
+func (s *DocumentService) applySyncDocumentMove(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, filename string, w syncWrite) error {
+	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]any{
+		"name":           filename,
+		"source_locator": w.locator,
+		"source_dir":     w.dir,
+	}); err != nil {
+		return err
+	}
+	doc.Name = &filename
+	doc.SourceLocator = &w.locator
+	if err := s.updateSyncDocumentFile(ctx, input, doc); err != nil {
+		return err
+	}
+	kb := &input.TaskContext.Knowledgebase
+	kbFolder, err := s.ensureKBFolder(ctx, kb, input.TaskContext.Connector.TenantID)
+	if err != nil {
+		return err
+	}
+	return s.fileDAO.MoveMirrorFile(ctx, dao.DB, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID)
+}
+
 // Upsert stores one normalized source document.
 func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpsertInput) (service.DocumentUpsertResult, error) {
 	if input.DocumentID == "" {
@@ -67,17 +152,26 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 		return service.DocumentUpsertResult{}, fmt.Errorf("document type %q is not supported", filename)
 	}
 
-	// get storage
+	// What this revision looks like on the source side.
+	w := syncWrite{fingerprint: input.SourceDocument.Fingerprint}
+	if w.fingerprint == "" {
+		w.fingerprint = contentHashHex(input.SourceDocument.Blob)
+	}
+	w.reference = input.ImportMode == entity.ImportModeReference
+	if w.reference {
+		w.locator = strings.TrimSpace(input.SourceDocument.Locator)
+		w.dir = syncDocumentSourceDir(w.locator)
+		if w.locator == "" {
+			return service.DocumentUpsertResult{}, fmt.Errorf("reference import needs a source locator for %s", input.DocumentID)
+		}
+	}
+
+	// get storage (only the copy path writes to it)
 	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
+	if !w.reference && storageImpl == nil {
 		return service.DocumentUpsertResult{}, fmt.Errorf("storage not initialized")
 	}
 
-	// get content hash
-	contentHash := input.SourceDocument.Fingerprint
-	if contentHash == "" {
-		contentHash = contentHashHex(input.SourceDocument.Blob)
-	}
 	// Serialize publication and all dependent side effects, including the
 	// unchanged-revision path. A final fingerprint CAS cannot undo stale
 	// metadata written by an earlier concurrent revision.
@@ -92,26 +186,51 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	if err != nil && !errorsIsRecordNotFound(err) {
 		return service.DocumentUpsertResult{}, err
 	}
-	if existing != nil && existing.ContentHash != nil && *existing.ContentHash == contentHash {
-		// Content is unchanged but the source may have renamed the document
-		// (a moved node, or a name that only now resolves), so re-align the name.
+	if syncDocumentUnchanged(existing, w) {
+		// Nothing changed at the source. The display name may still have moved
+		// (a folder rename), so re-align it without touching parse results.
+		updates := map[string]any{}
 		if existing.Name == nil || *existing.Name != filename {
-			if err := s.documentDAO.UpdateByID(ctx, dao.DB, existing.ID, map[string]any{"name": filename}); err != nil {
+			updates["name"] = filename
+			existing.Name = &filename
+		}
+		// Align the folder column with the locator: rows written before the
+		// column existed (or before a rename) would otherwise stay behind.
+		if w.reference && (existing.SourceDir == nil || *existing.SourceDir != w.dir) {
+			updates["source_dir"] = w.dir
+			dir := w.dir
+			existing.SourceDir = &dir
+		}
+		if len(updates) > 0 {
+			if err := s.documentDAO.UpdateByID(ctx, dao.DB, existing.ID, updates); err != nil {
 				return service.DocumentUpsertResult{}, err
 			}
-			existing.Name = &filename
 		}
 		if err := s.ensureSyncDocumentPostWrite(ctx, input, existing); err != nil {
 			return service.DocumentUpsertResult{}, err
 		}
 		return service.DocumentUpsertResult{DocID: input.DocumentID, Action: service.DocumentActionSkipped}, nil
 	}
+	if syncDocumentMoved(existing, w) {
+		// Same revision, different path: the source renamed or moved the file.
+		// Update the address only; the chunks and vectors still describe the
+		// same bytes, so nothing is re-parsed.
+		if err := s.applySyncDocumentMove(ctx, input, existing, filename, w); err != nil {
+			return service.DocumentUpsertResult{}, err
+		}
+		return service.DocumentUpsertResult{DocID: input.DocumentID, Action: service.DocumentActionUpdated}, nil
+	}
 
-	// store location
-	location := syncDocumentStagedLocation(input.SourceType, input.DocumentID, filename)
-	cleanupLocation := true
-	defer func() {
-		if cleanupLocation {
+	// A copy is staged under a unique key and cleaned up if the write fails.
+	// Reference imports publish an address instead and never touch storage.
+	cleanupLocation := false
+	if !w.reference {
+		w.location = syncDocumentStagedLocation(input.SourceType, input.DocumentID, filename)
+		cleanupLocation = true
+		defer func() {
+			if !cleanupLocation {
+				return
+			}
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBatchTimeout)
 			defer cancel()
 			// A downstream failure can leave the staged key published. Only
@@ -120,27 +239,27 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 			if lookupErr != nil && !errorsIsRecordNotFound(lookupErr) {
 				return
 			}
-			if current != nil && current.Location != nil && *current.Location == location {
+			if current != nil && current.Location != nil && *current.Location == w.location {
 				return
 			}
-			_ = storageImpl.Remove(cleanupCtx, kb.ID, location)
+			_ = storageImpl.Remove(cleanupCtx, kb.ID, w.location)
+		}()
+		if err = storageImpl.Put(ctx, kb.ID, w.location, input.SourceDocument.Blob); err != nil {
+			cleanupLocation = false
+			return service.DocumentUpsertResult{}, err
 		}
-	}()
-	if err = storageImpl.Put(ctx, kb.ID, location, input.SourceDocument.Blob); err != nil {
-		cleanupLocation = false
-		return service.DocumentUpsertResult{}, err
 	}
 
 	// not existing, insert a new 'file'
 	if existing == nil {
-		result, insertErr := s.insertSyncDocument(ctx, input, filename, location, string(filetype), contentHash, tenantID)
+		result, insertErr := s.insertSyncDocument(ctx, input, filename, w, string(filetype), w.fingerprint, tenantID)
 		if insertErr == nil {
 			cleanupLocation = false
 		}
 		return result, insertErr
 	}
 	// just update the file
-	result, updateErr := s.updateSyncDocument(ctx, input, existing, filename, location, string(filetype), contentHash)
+	result, updateErr := s.updateSyncDocument(ctx, input, existing, filename, w, string(filetype), w.fingerprint)
 	if updateErr == nil {
 		cleanupLocation = false
 	}
@@ -148,7 +267,7 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 }
 
 // insertSyncDocument inserts a new synced document and file-manager link.
-func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.DocumentUpsertInput, filename, location, filetype, contentHash, tenantID string) (service.DocumentUpsertResult, error) {
+func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.DocumentUpsertInput, filename string, w syncWrite, filetype, contentHash, tenantID string) (service.DocumentUpsertResult, error) {
 	// The settings and values the document is created with are recorded under the
 	// upload version this request allocates at the end (see InsertDocument and
 	// afterSyncDocumentUpsert): the sink holds them until the number exists.
@@ -162,7 +281,7 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 
 	// create the 'doc'
 	selection, parserConfig := resolveDocumentParser(ctx, kb, filename, utility.FileType(filetype), kb.ParserConfig)
-	doc := s.newDatasetDocument(kb, tenantID, filename, "", filetype, selection, parserConfig, input.SourceType, int64(len(input.SourceDocument.Blob)), input.SourceDocument.Blob)
+	doc := s.newDatasetDocument(kb, tenantID, filename, "", filetype, selection, parserConfig, input.SourceType, syncDocumentSize(input), input.SourceDocument.Blob)
 	if ownerID := strings.TrimSpace(kb.CreatedBy); ownerID != "" {
 		doc.CreatedBy = ownerID
 	}
@@ -174,7 +293,7 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 	if err = s.InsertDocument(ctx, doc); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
-	if err = s.publishSyncDocument(ctx, doc, location); err != nil {
+	if err = s.publishSyncDocument(ctx, doc, w); err != nil {
 		return service.DocumentUpsertResult{}, s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
 	}
 	// link 'file' 2 'file_system'
@@ -182,7 +301,7 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 		return service.DocumentUpsertResult{}, s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
 	}
 	// write metadata and do `auto_parse` (or not)
-	if err = s.afterSyncDocumentUpsert(ctx, input, doc, false, contentHash); err != nil {
+	if err = s.afterSyncDocumentUpsert(ctx, input, doc, false, contentHash, w); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
 	// A synced document is an added document: the dataset's history should show
@@ -200,12 +319,13 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 }
 
 // updateSyncDocument updates an existing synced document and file-manager row.
-func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, filename, location, filetype, contentHash string) (service.DocumentUpsertResult, error) {
+func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, filename string, w syncWrite, filetype, contentHash string) (service.DocumentUpsertResult, error) {
 	previousSource := *doc
 	suffix := strings.TrimPrefix(strings.ToLower(filepath.Ext(filename)), ".")
+	size := syncDocumentSize(input)
 	updates := map[string]any{
 		"name":        filename,
-		"size":        int64(len(input.SourceDocument.Blob)),
+		"size":        size,
 		"type":        filetype,
 		"suffix":      suffix,
 		"source_type": input.SourceType,
@@ -215,12 +335,12 @@ func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.
 	}
 
 	doc.Name = &filename
-	doc.Size = int64(len(input.SourceDocument.Blob))
+	doc.Size = size
 	doc.Type = filetype
 	doc.Suffix = suffix
 	doc.SourceType = input.SourceType
 
-	if err := s.publishSyncDocument(ctx, doc, location); err != nil {
+	if err := s.publishSyncDocument(ctx, doc, w); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
 	cleanupPreviewArtifacts(ctx, &previousSource)
@@ -229,25 +349,43 @@ func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.
 		return service.DocumentUpsertResult{}, err
 	}
 	// write metadata and do `auto_parse`
-	if err := s.afterSyncDocumentUpsert(ctx, input, doc, true, contentHash); err != nil {
+	if err := s.afterSyncDocumentUpsert(ctx, input, doc, true, contentHash, w); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
 	return service.DocumentUpsertResult{DocID: doc.ID, Action: service.DocumentActionUpdated}, nil
 }
 
-// publishSyncDocument publishes the staged object key after the document row exists.
-func (s *DocumentService) publishSyncDocument(ctx context.Context, doc *entity.Document, location string) error {
-	// Invalidate the old fingerprint atomically with the location change so
+// publishSyncDocument publishes the address of the new revision after the
+// document row exists. Copy writes publish an object key; reference writes
+// publish the source locator and clear the object key, so a document can never
+// claim to have both.
+func (s *DocumentService) publishSyncDocument(ctx context.Context, doc *entity.Document, w syncWrite) error {
+	// Invalidate the old fingerprint atomically with the address change so
 	// runners and connectors cannot skip an incompletely processed revision.
-	contentHash := ""
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]interface{}{
-		"location":     location,
-		"content_hash": contentHash,
-	}); err != nil {
+	updates := map[string]interface{}{"content_hash": ""}
+	if w.reference {
+		updates["source_locator"] = w.locator
+		updates["source_dir"] = w.dir
+		updates["source_revision"] = w.fingerprint
+		updates["location"] = nil
+	} else {
+		updates["location"] = w.location
+	}
+	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, updates); err != nil {
 		return err
 	}
-	doc.Location = &location
+	contentHash := ""
 	doc.ContentHash = &contentHash
+	if w.reference {
+		locator := w.locator
+		revision := w.fingerprint
+		doc.SourceLocator = &locator
+		doc.SourceRevision = &revision
+		doc.Location = nil
+	} else {
+		location := w.location
+		doc.Location = &location
+	}
 	return nil
 }
 
@@ -276,7 +414,7 @@ func (s *DocumentService) storeSyncedDocumentMetadata(ctx context.Context, doc *
 }
 
 // afterSyncDocumentUpsert writes metadata and optionally enqueues parsing.
-func (s *DocumentService) afterSyncDocumentUpsert(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, rerun bool, contentHash string) error {
+func (s *DocumentService) afterSyncDocumentUpsert(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, rerun bool, contentHash string, w syncWrite) error {
 	// write metadata
 	if len(input.SourceDocument.Metadata) > 0 && s.docEngine != nil {
 		if err := s.storeSyncedDocumentMetadata(ctx, doc, input.SourceDocument.Metadata, input.TaskContext.Connector.TenantID); err != nil {
@@ -294,12 +432,20 @@ func (s *DocumentService) afterSyncDocumentUpsert(ctx context.Context, input ser
 		}
 	}
 	// Defend against non-sync writers replacing the document while metadata
-	// or parsing was being prepared. Never acknowledge another blob's hash.
+	// or parsing was being prepared. Never acknowledge another revision's hash.
 	ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBatchTimeout)
 	defer cancel()
-	result := dao.DB.WithContext(ackCtx).Model(&entity.Document{}).
-		Where("id = ? AND location = ?", doc.ID, doc.Location).
-		Updates(map[string]interface{}{"content_hash": contentHash})
+	ack := dao.DB.WithContext(ackCtx).Model(&entity.Document{}).Where("id = ?", doc.ID)
+	ackUpdates := map[string]interface{}{"content_hash": contentHash}
+	if w.reference {
+		// location is NULL for a reference document, and "location = NULL" is
+		// never true in SQL, so the CAS keys on the locator instead.
+		ack = ack.Where("source_locator = ?", w.locator)
+		ackUpdates["source_revision"] = w.fingerprint
+	} else {
+		ack = ack.Where("location = ?", w.location)
+	}
+	result := ack.Updates(ackUpdates)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -307,6 +453,12 @@ func (s *DocumentService) afterSyncDocumentUpsert(ctx context.Context, input ser
 		return fmt.Errorf("synced document %s changed before its fingerprint was committed", doc.ID)
 	}
 	doc.ContentHash = &contentHash
+	if w.reference {
+		revision := w.fingerprint
+		locator := w.locator
+		doc.SourceRevision = &revision
+		doc.SourceLocator = &locator
+	}
 	return nil
 }
 
@@ -358,17 +510,22 @@ func (s *DocumentService) updateSyncDocumentFile(ctx context.Context, input serv
 		name = *doc.Name
 	}
 
-	location := ""
-	if doc.Location != nil {
-		location = *doc.Location
+	updates := map[string]interface{}{
+		"name": name,
+		"size": doc.Size,
+		"type": doc.Type,
 	}
-
-	return s.fileDAO.UpdateByID(ctx, dao.DB, *mappings[0].FileID, map[string]interface{}{
-		"name":     name,
-		"location": location,
-		"size":     doc.Size,
-		"type":     doc.Type,
-	})
+	// A reference document has no object key; writing an empty string there
+	// would make a later cleanup try to delete "".
+	if doc.Location != nil && *doc.Location != "" {
+		updates["location"] = *doc.Location
+	}
+	if doc.SourceLocator != nil {
+		// The file row mirrors the path only; the folder column is a document
+		// query dimension and has no counterpart on files.
+		updates["source_locator"] = *doc.SourceLocator
+	}
+	return s.fileDAO.UpdateByID(ctx, dao.DB, *mappings[0].FileID, updates)
 }
 
 // syncDocumentFilename returns a bounded filename for a synced source document.

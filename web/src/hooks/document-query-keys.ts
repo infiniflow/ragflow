@@ -39,6 +39,7 @@ export const DocumentKeys = {
     searchString: string,
     pagination: unknown,
     filter: unknown,
+    parentPath?: string,
   ) =>
     [
       ...DocumentKeys.all(),
@@ -46,6 +47,7 @@ export const DocumentKeys = {
       searchString,
       pagination,
       filter,
+      parentPath ?? '',
     ] as const,
   allFilters: () => [DocumentApiAction.FetchDocumentFilter] as const,
   filter: (searchString: string, knowledgeId?: string) =>
