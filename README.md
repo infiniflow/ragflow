@@ -238,6 +238,11 @@ Docker deployment uses `docker/.env` and `docker/docker-compose.yml`. Configure 
 
 For document-engine changes, configuration updates, restarting services, and retaining or removing existing data, follow the Docker configuration guide.
 
+### Kubernetes deployment
+
+See the [RAGFlow Helm chart](helm/README.md) for installing RAGFlow and its
+dependencies on Kubernetes, including the values for v1.0.0.
+
 ### 🔨 Launch from Source
 
 #### 📝 Source Build Prerequisites

@@ -1,0 +1,11 @@
+image:
+  tag: v1.0.0
+
+# The v1.0.0 entrypoint enables the admin server and first-start admin
+# initialization with these flags. The v1.1.0 entrypoint enables both by default.
+args:
+  - --enable-adminserver
+  - --init-superuser
+
+elasticsearch:
+  image: elasticsearch:8.11.3
