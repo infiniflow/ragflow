@@ -88,10 +88,7 @@
       "model_types": [
         "chat",
         "vision"
-      ],
-      "tools": {
-        "support": false
-      }
+      ]
     },
     {
       "name": "claude-opus-5-5",
