@@ -729,6 +729,18 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	switch task.Status {
 	case common.COMPLETED, common.STOPPED, common.FAILED:
 		common.Info(fmt.Sprintf("task %s is already %s", taskMessage.TaskID, task.Status))
+		// The delivery that wrote this status may have died before closing the
+		// run row (its worker stopped while the database refused the write,
+		// which is why the message came back). Every later attempt stops here,
+		// so this is the last chance to close that row: an open row would
+		// otherwise keep the run listed as running forever. Both writes are
+		// idempotent - a settled run costs one no-op update and no second
+		// terminal event - so repeating them on a healthy run changes nothing.
+		if !e.recordTerminalPipelineLog(taskRootCtx, task, ledgerStatusOfSettledTask(task.Status),
+			fmt.Sprintf("Task was already %s when the delivery was redelivered.", task.Status)) {
+			e.nackHandle(hb, handle, taskMessage.TaskID)
+			return
+		}
 		e.ackHandle(hb, handle, taskMessage.TaskID)
 		return
 	case common.RUNNING:
@@ -1495,6 +1507,21 @@ func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask, claimAt *tim
 		common.Info(fmt.Sprintf("document %s no longer carries the claim of task %s; leaving its progress alone", task.DocumentID, task.ID))
 	}
 	return true
+}
+
+// ledgerStatusOfSettledTask maps a task that is already terminal to the run
+// record status the delivery that settled it would have written. The task
+// status is the coarse lifecycle state; the run record distinguishes a cancel
+// from a failure.
+func ledgerStatusOfSettledTask(status string) string {
+	switch status {
+	case common.COMPLETED:
+		return string(entity.TaskStatusDone)
+	case common.STOPPED:
+		return string(entity.TaskStatusCancel)
+	default:
+		return string(entity.TaskStatusFail)
+	}
 }
 
 // terminalDuration converts a claim stamp read while the delivery still owned
