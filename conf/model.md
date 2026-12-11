@@ -175,6 +175,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Alibaba Cloud (Bailian)** | Hosts Qwen and third-party models |
 | **Aliyun** | Chinese cloud platform |
 | **AstraFlow** | Multi-provider aggregator |
+| **Atlara** | OpenAI-compatible API: open models (DeepSeek, GLM, Qwen) alongside Claude, GPT and Gemini on one key |
 | **Avian** | Multi-provider aggregator |
 | **Baidu (Qianwen)** | Ernie + third-party models |
 | **cheapaimodel** | OpenAI-compatible gateway for open-weight models (DeepSeek, GLM, Kimi) plus Grok |
