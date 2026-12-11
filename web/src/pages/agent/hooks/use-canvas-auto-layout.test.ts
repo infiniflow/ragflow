@@ -19,6 +19,21 @@ describe('layout result freshness', () => {
     ).toBe(true);
   });
 
+  it('rejects a result after a height-only resize', () => {
+    const revision = canvasGraphRevision(graph);
+    const resized = canvasGraphRevision({
+      ...graph,
+      nodes: [{ id: 'a', position: { x: 1, y: 2 }, height: 320 }],
+    });
+    expect(resized).not.toBe(revision);
+    expect(
+      layoutResultIsCurrent(
+        { canvasId: 'canvas-1', revision },
+        { canvasId: 'canvas-1', revision: resized },
+      ),
+    ).toBe(false);
+  });
+
   it('rejects a result after the graph moves or the canvas changes', () => {
     const revision = canvasGraphRevision(graph);
     const moved = canvasGraphRevision({

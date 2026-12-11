@@ -501,6 +501,50 @@ describe('layoutCanvasNodes', () => {
     expect(c.position).toEqual({ x: 50, y: 700 });
   });
 
+  it('keeps an unselected iteration frame fixed when only its children are selected', async () => {
+    const group = node('group', 400, 120, {
+      type: 'iterationNode',
+      width: 500,
+      height: 250,
+      measured: { width: 500, height: 250 },
+    });
+    const start = node('start', 80, 200, {
+      parentId: 'group',
+      width: 80,
+      height: 40,
+      measured: { width: 80, height: 40 },
+    });
+    const step = node('step', 40, 40, { parentId: 'group' });
+    const updates = await layoutCanvasNodes({
+      nodes: [group, start, step],
+      edges: [edge('start', 'step')],
+      selectedNodeIds: ['start', 'step'],
+    });
+    expect(updates.has('group')).toBe(false);
+    const next = await placed([group, start, step], updates);
+    const nextGroup = next.find((item) => item.id === 'group')!;
+    expect(nextGroup.position).toEqual({ x: 400, y: 120 });
+    expect(nextGroup.width).toBe(500);
+    expect(nextGroup.height).toBe(250);
+  });
+
+  it('leaves an unselected tool in place when its agent is part of a selection', async () => {
+    const agent = node('agent', 0, 0);
+    const tool = node('tool', 40, 220);
+    const nextNode = node('next', 640, 80);
+    const updates = await layoutCanvasNodes({
+      nodes: [agent, tool, nextNode],
+      edges: [edge('agent', 'tool', 'tool'), edge('agent', 'next')],
+      selectedNodeIds: ['agent', 'next'],
+    });
+    expect(updates.has('tool')).toBe(false);
+    const next = await placed([agent, tool, nextNode], updates);
+    expect(next.find((item) => item.id === 'tool')!.position).toEqual({
+      x: 40,
+      y: 220,
+    });
+  });
+
   it('keeps a scored switch escalate output below earlier outputs', async () => {
     const scored = node('sw', 0, 0, {
       handles: [
@@ -528,6 +572,48 @@ describe('layoutCanvasNodes', () => {
       ],
     });
     const next = await placed(nodes, updates);
+    const top = (id: string) => next.find((item) => item.id === id)!.position.y;
+    expect(top('a')).toBeLessThan(top('b'));
+    expect(top('b')).toBeLessThan(top('esc'));
+  });
+
+  it('keeps scored switch output order when Dagre lays out the editor', async () => {
+    const scored = node('sw', 0, 0, {
+      handles: [
+        { id: 'opt-a', type: 'source', y: 20 },
+        { id: 'opt-b', type: 'source', y: 60 },
+        { id: 'escalate', type: 'source', y: 100 },
+      ],
+      data: {
+        label: 'sw',
+        form: { items: [{ uuid: 'opt-a' }, { uuid: 'opt-b' }] },
+      },
+    });
+    const nodes = [
+      scored,
+      node('a', 500, 0),
+      node('b', 500, 40),
+      node('esc', 480, 20),
+    ];
+    const edges = [
+      edge('sw', 'a', 'opt-a'),
+      edge('sw', 'b', 'opt-b'),
+      edge('sw', 'esc', 'escalate'),
+    ];
+    const next = await placed(
+      nodes,
+      await layoutCanvasNodes({
+        nodes,
+        edges,
+        layout: {
+          algorithm: 'dagre',
+          direction: 'LR',
+          nodeSpacing: 96,
+          rankSpacing: 128,
+          route: 'bezier',
+        },
+      }),
+    );
     const top = (id: string) => next.find((item) => item.id === id)!.position.y;
     expect(top('a')).toBeLessThan(top('b'));
     expect(top('b')).toBeLessThan(top('esc'));

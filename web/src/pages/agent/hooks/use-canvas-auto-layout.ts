@@ -13,6 +13,9 @@ type GraphSnapshot = {
     id: string;
     position: { x: number; y: number };
     parentId?: string;
+    width?: number | null;
+    height?: number | null;
+    measured?: { width?: number | null; height?: number | null } | null;
   }>;
   edges: Array<{
     id?: string;
@@ -26,7 +29,7 @@ export function canvasGraphRevision(state: GraphSnapshot): string {
   const nodes = state.nodes
     .map(
       (node) =>
-        `${node.id}:${node.position.x}:${node.position.y}:${node.parentId ?? ''}`,
+        `${node.id}:${node.position.x}:${node.position.y}:${node.parentId ?? ''}:${node.width ?? ''}:${node.height ?? ''}:${node.measured?.width ?? ''}:${node.measured?.height ?? ''}`,
     )
     .join('|');
   const edges = state.edges

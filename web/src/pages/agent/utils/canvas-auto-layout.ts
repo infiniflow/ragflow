@@ -775,10 +775,9 @@ function resolveScope(
   );
   const selected = new Set(selectedNodeIds ?? []);
   const selectedEligible = eligible.filter((node) => selected.has(node.id));
+  const partial = selectedEligible.length >= 2;
   const scope = new Set(
-    (selectedEligible.length >= 2 ? selectedEligible : eligible).map(
-      (node) => node.id,
-    ),
+    (partial ? selectedEligible : eligible).map((node) => node.id),
   );
 
   const expandAttachments = () => {
@@ -799,20 +798,27 @@ function resolveScope(
     }
   };
 
-  expandAttachments();
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const node of nodes) {
-      if (!node.parentId || !scope.has(node.parentId) || scope.has(node.id)) {
-        continue;
+  const expandSelectedFrames = () => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const node of nodes) {
+        if (!node.parentId || !scope.has(node.parentId) || scope.has(node.id)) {
+          continue;
+        }
+        if (isAutoLayoutNote(node) || isPlaceholder(node)) continue;
+        scope.add(node.id);
+        changed = true;
       }
-      if (isAutoLayoutNote(node) || isPlaceholder(node)) continue;
-      scope.add(node.id);
-      changed = true;
     }
-  }
-  expandAttachments();
+  };
+
+  // A partial selection arranges only the chosen cards. Unselected tools,
+  // sub-agents, and frames stay where they are. A full-canvas arrange still
+  // keeps each attachment with its agent.
+  if (!partial) expandAttachments();
+  expandSelectedFrames();
+  if (!partial) expandAttachments();
   return scope;
 }
 
@@ -897,8 +903,10 @@ function changed(node: CanvasLayoutNode, update: CanvasLayoutUpdate): boolean {
  * Returns new positions (and, for iteration/loop frames, new sizes) for the
  * nodes that should move. An empty map means the canvas is already tidy.
  * Two or more selected flow nodes are arranged on their own; otherwise the
- * whole canvas is arranged. Notes stay put unless one fully covers nodes
- * that moved, in which case it sits on their new bottom edge.
+ * whole canvas is arranged. An unselected frame stays fixed, and a partial
+ * selection does not pull in unselected tools or sub-agents. Notes stay put
+ * unless one fully covers nodes that moved, in which case it sits on their
+ * new bottom edge.
  */
 export async function layoutCanvasNodes(input: {
   nodes: CanvasLayoutNode[];
@@ -940,11 +948,12 @@ export async function layoutCanvasNodes(input: {
     );
     const scopedChildren = flowChildren.filter((node) => scope.has(node.id));
     if (scopedChildren.length === 0) continue;
-    const allScoped = flowChildren.every((node) => scope.has(node.id));
+    const resizeFrame =
+      scope.has(parentId) && flowChildren.every((node) => scope.has(node.id));
     const boxes = await layoutLevel(
       scopedChildren,
       edges,
-      allScoped ? 'padding' : 'anchor',
+      resizeFrame ? 'padding' : 'anchor',
       sizeWithFrame,
       layout,
     );
@@ -958,20 +967,9 @@ export async function layoutCanvasNodes(input: {
       };
       if (changed(node, update)) updates.set(id, update);
     }
-    if (!allScoped) continue;
+    if (!resizeFrame) continue;
     const fitted = fitFrame(boxes);
-    const parent = byId.get(parentId);
-    if (!parent) continue;
     frameSize.set(parentId, fitted);
-    if (scope.has(parentId)) continue;
-    const current = nodeSize(parent);
-    const update: CanvasLayoutUpdate = {
-      x: parent.position.x + (fitted.width - current.width) / 2,
-      y: parent.position.y,
-      width: fitted.width,
-      height: fitted.height,
-    };
-    if (changed(parent, update)) updates.set(parentId, update);
   }
 
   const rootNodes = nodes.filter(
