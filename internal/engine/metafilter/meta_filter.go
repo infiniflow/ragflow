@@ -368,20 +368,23 @@ func IsPushdownSupported(filters []map[string]interface{}) bool {
 	return true
 }
 
-// ExtractDocIDs extracts doc IDs from ES search response
+// ExtractDocIDs extracts doc IDs from ES search response.
+//
+// A well-formed response with no hits returns a non-nil empty slice so
+// callers can distinguish a definitive zero-match result from nil, which
+// means the response shape was unusable.
 func ExtractDocIDs(esResponse map[string]interface{}) []string {
-	var docIDs []string
-
 	hitsRoot, ok := esResponse["hits"].(map[string]interface{})
 	if !ok {
-		return docIDs
+		return nil
 	}
 
 	rawHits, ok := hitsRoot["hits"].([]interface{})
 	if !ok {
-		return docIDs
+		return nil
 	}
 
+	docIDs := make([]string, 0, len(rawHits))
 	for _, hit := range rawHits {
 		hitMap, ok := hit.(map[string]interface{})
 		if !ok {

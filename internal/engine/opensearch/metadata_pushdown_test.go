@@ -94,3 +94,38 @@ func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 		})
 	}
 }
+
+// TestMetadataPushdownEmptyResultIsDefinitive guards the three-way return
+// contract of FilterDocIdsByMetaPushdown: a query that ran successfully and
+// matched nothing must return a non-nil empty slice, not nil. nil is reserved
+// for "push-down not viable", so returning it here makes callers repeat the
+// whole metadata scan in memory for every legitimate zero-match filter.
+func TestMetadataPushdownEmptyResultIsDefinitive(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
+		fmt.Fprint(w, `{"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "author", "op": "=", "value": "Nobody"}}
+	got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and")
+	if got == nil {
+		t.Fatal("empty push-down result = nil, want non-nil empty slice so callers treat it as definitive")
+	}
+	if len(got) != 0 {
+		t.Fatalf("empty push-down result = %v, want empty slice", got)
+	}
+}
