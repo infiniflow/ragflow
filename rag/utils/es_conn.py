@@ -208,9 +208,12 @@ class ESConnection(ESConnectionBase):
         knowledgebase_ids: list[str],
         agg_fields: list[str] | None = None,
         rank_feature: dict | None = None,
+        search_after: list | None = None,
     ):
         """
         Refers to https://www.elastic.co/guide/en/elasticsearch/reference/current/query-dsl.html
+
+        search_after is an ES-only cursor for sequential, explicitly sorted pages.
         """
         if isinstance(index_names, str):
             index_names = index_names.split(",")
@@ -322,17 +325,31 @@ class ESConnection(ESConnectionBase):
                 s.aggs.bucket(f"aggs_{fld}", "terms", field=fld, size=1000000)
 
         has_dense = any(isinstance(m, MatchDenseExpr) for m in match_expressions)
+        # ``orders`` can be shorter than ``order_by.fields`` when an id sort is
+        # dropped because the index has no sortable id field.
         has_explicit_sort = bool(orders)
-        use_search_after = limit > 0 and (offset + limit > MAX_RESULT_WINDOW) and has_explicit_sort and not has_dense
+        if search_after is not None:
+            if not has_explicit_sort or has_dense or offset != 0 or limit <= 0:
+                raise ValueError("search_after requires an explicit sort, offset=0 and a positive limit without dense matching")
+            # Without a point-in-time search, the final sort field needs to
+            # distinguish documents tied on every preceding field.
+            if order_by.fields[-1][0] != "id" or len(orders) != len(order_by.fields):
+                raise ValueError("search_after requires id as the final unique sort field")
+            if not isinstance(search_after, (list, tuple)) or len(search_after) != len(order_by.fields):
+                raise ValueError("search_after must contain every returned sort value")
+        use_search_after = search_after is None and limit > 0 and (offset + limit > MAX_RESULT_WINDOW) and has_explicit_sort and not has_dense
 
         if limit > 0 and not use_search_after:
-            s = s[offset : offset + limit]
+            s = s[0:limit] if search_after is not None else s[offset : offset + limit]
         # Filter _source to only requested fields for efficiency, and add vector
         # fields to "fields" param so they appear in hit.fields when ES 9.x
         # exclude_source_vectors is enabled (dense_vector not in _source).
         if select_fields:
             s = s.source(select_fields)
         q = s.to_dict()
+        if search_after is not None:
+            q.pop("from", None)
+            q["search_after"] = search_after
         # ES 9.x: dense_vector fields excluded from _source; request them via fields.
         # Note: knn does NOT have a "fields" parameter - adding it inside the knn
         # object causes BadRequestError on ES 9.x. We add "fields" at top level.
