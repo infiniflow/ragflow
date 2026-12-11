@@ -52,7 +52,6 @@ import (
 
 var (
 	figureVisionPromptBuilder func(language string) (string, error) = buildFigureVisionPrompt
-	slideVisionPromptBuilder  func(language string) (string, error) = buildSlideVisionPrompt
 	visionChatInvoker                                               = defaultVisionChatInvoker
 	visionImageCropperFactory                                       = newVisionImageCropper
 )
@@ -269,7 +268,7 @@ func maybeDispatchVisionEnhancement(
 			prompt = strings.TrimSpace(vision.systemPrompt)
 			if prompt == "" {
 				if isSlideFileType(fileType) {
-					prompt, err = slideVisionPromptBuilder(language)
+					prompt, err = buildSlideVisionPrompt(language)
 				} else {
 					prompt, err = figureVisionPromptBuilder(language)
 				}
@@ -494,16 +493,6 @@ func maybeDispatchVisionEnhancement(
 			firstFailure = failure
 		}
 	}
-	decorativeItems := 0
-	for _, isDeco := range decorative {
-		if isDeco {
-			decorativeItems++
-		}
-	}
-	if decorativeItems > 0 {
-		common.Debug("vision enhancement: skipped decorative slide images",
-			zap.Int("skipped_items", decorativeItems))
-	}
 	if failedItems > 0 {
 		warning := fmt.Sprintf("vision enhancement failed for %d item(s): %s", failedItems, firstFailure)
 		dispatched.Warnings = append(dispatched.Warnings, warning)
@@ -517,6 +506,7 @@ func maybeDispatchVisionEnhancement(
 	// item so it never reaches the chunker.
 	enhanced := make([]parser.DocItem, 0, len(dispatched.JSON)+len(items))
 	slot := 0
+	decorativeItems := 0
 	for itemIdx, item := range dispatched.JSON {
 		clean := item
 		if m := item.ToMap(); isBackendDescribed(m) {
@@ -533,8 +523,10 @@ func maybeDispatchVisionEnhancement(
 		slot++
 		if desc == "" {
 			if isDeco {
+				decorativeItems++
 				m := maps.Clone(clean.ToMap())
-				m[entity.SlideDecorativeKey] = true
+				delete(m, "media_ref")
+				delete(m, "image")
 				clean = parser.DocItemFromMap(m)
 			}
 			enhanced = append(enhanced, clean)
@@ -551,6 +543,10 @@ func maybeDispatchVisionEnhancement(
 			enhanced = append(enhanced, parser.DocItemFromMap(m))
 		}
 		modified = true
+	}
+	if decorativeItems > 0 {
+		common.Debug("vision enhancement: skipped decorative slide images",
+			zap.Int("skipped_items", decorativeItems))
 	}
 	dispatched.JSON = enhanced
 

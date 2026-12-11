@@ -105,7 +105,7 @@ func ProcessChunksForPipeline(
 		metadata = mergeChunkMetadata(metadata, ck)
 		RenameTextToContentWithWeight(ck)
 		processChunkPositions(ck, spreadsheet)
-		if !spreadsheet && pageNum > 0 {
+		if pageNum > 0 {
 			if _, exists := ck["page_num_int"]; !exists {
 				ck["page_num_int"] = []int{pageNum}
 			}
@@ -172,7 +172,7 @@ func cleanupConsumedChunkFields(ck map[string]any) {
 // the index.
 var pipelineOnlyFields = []string{
 	"tk_nums", "layout", "layout_type", "layoutno", "image", "media_ref",
-	"context_above", "context_below", entity.DOCXCellContextKey, entity.SlideVisionContextKey, entity.SlideDecorativeKey,
+	"context_above", "context_below", entity.DOCXCellContextKey, entity.SlideVisionContextKey,
 	"page_number", "slide_number", "media_order", "_preserve_order",
 	"table_id", "sheet", "sheet_index", "headers", "cells",
 	"row_start", "row_end", "col_start", "col_end",

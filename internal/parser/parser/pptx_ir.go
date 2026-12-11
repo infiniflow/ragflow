@@ -130,11 +130,16 @@ func finalizeSlideItems(slideNum int, slideItems []map[string]any) []map[string]
 	if len(slideItems) == 0 {
 		slideItems = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
 	}
-	slideContext := collectSlideItemsContext(slideItems)
+	var slideContext string
+	contextBuilt := false
 	mediaOrder := 0
 	for _, item := range slideItems {
 		item["slide_number"] = slideNum
 		if item["doc_type_kwd"] == "image" {
+			if !contextBuilt {
+				slideContext = collectSlideItemsContext(slideItems)
+				contextBuilt = true
+			}
 			mediaOrder++
 			item["media_order"] = mediaOrder
 			if slideContext != "" {

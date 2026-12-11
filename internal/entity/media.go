@@ -29,11 +29,6 @@ const DOCXCellContextKey = "docx_cell_context"
 // without repeating already-extracted slide text.
 const SlideVisionContextKey = "slide_vision_context"
 
-// SlideDecorativeKey marks a presentation image that VLM classified as purely
-// decorative (NONE), so PageChunker skips it when choosing a slide's primary
-// visual attachment or deciding whether a slide is blank.
-const SlideDecorativeKey = "slide_decorative"
-
 // MediaKind names how a MediaRef locates its image bytes.
 type MediaKind string
 

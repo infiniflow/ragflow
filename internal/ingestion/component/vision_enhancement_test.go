@@ -1409,10 +1409,6 @@ func TestDOCXVisionUsesCellContextWithinWindow(t *testing.T) {
 }
 
 func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
-	origSlideBuilder := slideVisionPromptBuilder
-	t.Cleanup(func() { slideVisionPromptBuilder = origSlideBuilder })
-	slideVisionPromptBuilder = buildSlideVisionPrompt
-
 	makeInvoker := func(ans string) (*[]modelModule.Message, func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error)) {
 		var captured []modelModule.Message
 		return &captured, func(_ context.Context, _ modelModule.ModelDriver, _ string, messages []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
@@ -1470,7 +1466,10 @@ func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
 	if got := res2.JSON[0].ToMap()["text"]; got != "" {
 		t.Errorf("NONE answer text = %q, want empty", got)
 	}
-	if got := res2.JSON[0].ToMap()[entity.SlideDecorativeKey]; got != true {
-		t.Errorf("NONE answer %s = %#v, want true", entity.SlideDecorativeKey, got)
+	if got := res2.JSON[0].ToMap()["image"]; got != nil && got != "" {
+		t.Errorf("NONE answer must strip decorative image payload, got %#v", got)
+	}
+	if got := res2.JSON[0].ToMap()["media_ref"]; got != nil {
+		t.Errorf("NONE answer must strip decorative media_ref, got %#v", got)
 	}
 }

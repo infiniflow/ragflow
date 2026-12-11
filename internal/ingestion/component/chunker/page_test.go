@@ -470,22 +470,19 @@ func TestPageChunker_ImageOnlySlidesAndLiteralSuffixChunkIDsNeverCollide(t *test
 	}
 }
 
-func TestPageChunker_MediaRefClearsInlineImageAndSkipsDecorativeVLMImages(t *testing.T) {
+func TestPageChunker_MediaRefClearsInlineImageAndSkipsEmptyDecorativeSlide(t *testing.T) {
 	realRef := &entity.MediaRef{SHA256: "real-diagram", MIME: "image/png", Size: 40_000}
-	decoRef := &entity.MediaRef{SHA256: "huge-bg", MIME: "image/png", Size: 500_000}
 	items := []schema.ChunkDoc{
-		// Slide 1: inline image arrives before MediaRef -> MediaRef must win AND clear inlineImage;
-		// huge decorative VLM-NONE background must be ignored so realRef wins.
+		// Slide 1: inline image arrives before MediaRef -> MediaRef must win AND clear inlineImage.
 		{Text: "Architecture", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
 		{DocType: "image", Image: "inline-stale", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{DocType: "image", MediaRef: decoRef, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`), entity.SlideDecorativeKey: json.RawMessage(`true`)}},
 		{DocType: "image", MediaRef: realRef, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		// Slide 2: only a VLM-NONE decorative image and no text -> skipped as blank slide.
-		{DocType: "image", MediaRef: decoRef, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`), entity.SlideDecorativeKey: json.RawMessage(`true`)}},
+		// Slide 2: image item whose decorative media was stripped by VLM (NONE) and has no text -> skipped.
+		{DocType: "image", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
 	}
 	chunks := mergeSlideItems(items, defaultMaxSlideChunkTokens)
 	if len(chunks) != 1 {
-		t.Fatalf("chunks = %d, want 1 (slide 2 decorative-only skipped)", len(chunks))
+		t.Fatalf("chunks = %d, want 1 (slide 2 stripped decorative-only skipped)", len(chunks))
 	}
 	if chunks[0].MediaRef == nil || chunks[0].MediaRef.SHA256 != "real-diagram" {
 		t.Fatalf("slide 1 media_ref = %+v, want real-diagram", chunks[0].MediaRef)
