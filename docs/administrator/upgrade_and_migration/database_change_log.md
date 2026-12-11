@@ -33,15 +33,18 @@ The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
 
-Migrations `000004` and `000006` rewrite stored `parser_config` in `knowledgebase`
-and `document`. `000004` normalizes the PDF family onto a `parse_method` engine
-token plus `layout_recognizer` instance. `000006` normalizes the image family
-onto the `ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`
-reference, and `image_vision_model_id` override; it consumes the retired
-`ocr_model_id` and `deepdoc_instance_id` keys. Both are idempotent. A row whose
-image setup has a wrong-typed legacy field is left untouched by `000006` and
-reports an explicit error at parser construction time. Apply both before
-starting services that read these configs.
+Migrations `000004`, `000006`, and `000008` rewrite stored `parser_config` in
+`knowledgebase` and `document`. `000004` normalizes the PDF family onto a
+`parse_method` engine token plus `layout_recognizer` instance. `000006`
+normalizes the image family onto the `ocr_enabled` switch, `parse_method`
+engine token, `layout_recognizer` reference, and `image_vision_model_id`
+override; it consumes the retired `ocr_model_id` and `deepdoc_instance_id`
+keys. `000008` re-applies the PDF normalizer so databases already past `000004`
+also move MonkeyOCR / MonkeyOCRv2 selectors onto `parse_method` +
+`layout_recognizer`. All three are idempotent. A row whose image setup has a
+wrong-typed legacy field is left untouched by `000006` and reports an explicit
+error at parser construction time. Apply them before starting services that
+read these configs.
 
 Migration `000002` adds nullable connector name, dataset name, owner user ID,
 nickname, and email snapshots to `sync_logs`. New sync and prune tasks capture
@@ -104,6 +107,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000002` | Preserve identity snapshots in `sync_logs` and fill existing rows from surviving resources | Explicit migration runner |
 | `000004` | Normalize stored PDF `parser_config` setups (`parse_method` engine token + `layout_recognizer` instance) | Explicit migration runner |
 | `000006` | Normalize stored image `parser_config` setups (`ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`, `image_vision_model_id`) | Explicit migration runner |
+| `000008` | Re-apply the PDF `parser_config` normalizer for MonkeyOCR / MonkeyOCRv2 selectors on databases already past `000004` | Explicit migration runner |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
 

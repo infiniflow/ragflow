@@ -184,10 +184,15 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 		isMonkeyByUUID = isMonkeyOCRv2LayoutModelID(ctx, db, tenantID, monkeySelector)
 	}
 	if isMonkeyMatch || isMonkeyByUUID {
+		// Under the unified contract layout_recognizer carries the instance
+		// reference (a model id, instance id, or composite selector). Pass a
+		// non-engine value through when the layout_recognizer owns selection, or
+		// when a bare UUID probe identified it, so the resolver uses the selected
+		// instance instead of the tenant's first MonkeyOCRv2 model.
 		modelRef := ""
-		if isMonkeyByUUID {
-			modelRef = monkeySelector
-		} else if strings.Contains(monkeySelector, "@") {
+		if isMonkeyByUUID || strings.Contains(monkeySelector, "@") ||
+			(strings.EqualFold(strings.TrimSpace(method), "monkeyocrv2") &&
+				monkeySelector != "" && !parser.IsPDFParseMethod(monkeySelector)) {
 			modelRef = monkeySelector
 		}
 		res, err := dispatchMonkeyOCRv2PDF(ctx, db, filename, binary, tenantID, setup, modelRef)
@@ -287,8 +292,15 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 		if tenantID == "" {
 			return parser.ParseResult{}, true, fmt.Errorf("parser: MonkeyOCR requires tenant_id")
 		}
+		// Under the unified contract layout_recognizer carries the instance
+		// reference. A bare model/instance id must reach the resolver just like
+		// a composite selector when parse_method names the engine, otherwise the
+		// wrong MonkeyOCR model is used. A legacy composite in parse_method still
+		// keeps its own selector.
 		dispatchModelID := ""
-		if isMonkeyOCRByUUID || strings.Contains(monkeyOCRSelector, "@") {
+		if isMonkeyOCRByUUID || strings.Contains(monkeyOCRSelector, "@") ||
+			(strings.EqualFold(strings.TrimSpace(method), "monkeyocr") &&
+				monkeyOCRSelector != "" && !parser.IsPDFParseMethod(monkeyOCRSelector)) {
 			dispatchModelID = monkeyOCRSelector
 		}
 		res, err := dispatchMonkeyOCRPDF(ctx, db, filename, binary, tenantID, setup, dispatchModelID)

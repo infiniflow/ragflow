@@ -60,6 +60,7 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
 const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
+const monkeyOCRProviderNames = ['MonkeyOCR', 'MonkeyOCRv2'];
 
 /**
  * Collapses the model layer for providers whose instances each carry a single
@@ -96,6 +97,39 @@ function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
 function isMinerUProviderName(provider: string): boolean {
   return [LLMFactory.MinerU, LLMFactory.MinerUNet].some(
     (factory) => factory.toLowerCase() === provider.toLowerCase(),
+  );
+}
+
+/**
+ * Maps a unified-contract provider to the engine token stored in parse_method.
+ * MonkeyOCR and MonkeyOCRv2 each name their own engine, just like MinerU.
+ */
+function unifiedEngineForProvider(provider: string): string | null {
+  if (isMinerUProviderName(provider)) return 'mineru';
+  switch (provider.toLowerCase()) {
+    case 'monkeyocr':
+      return 'monkeyocr';
+    case 'monkeyocrv2':
+      return 'monkeyocrv2';
+    default:
+      return null;
+  }
+}
+
+/** True when parse_method already names a unified engine token. */
+function isUnifiedEngineToken(method: string): boolean {
+  const lower = method.toLowerCase();
+  return lower === 'mineru' || lower === 'monkeyocr' || lower === 'monkeyocrv2';
+}
+
+/** True for providers whose instance reference lives in layout_recognizer. */
+function isUnifiedInstanceProvider(provider: string): boolean {
+  return (
+    provider === deepDocProviderName ||
+    minerUProviderNames.includes(provider) ||
+    monkeyOCRProviderNames.some(
+      (name) => name.toLowerCase() === provider.toLowerCase(),
+    )
   );
 }
 
@@ -242,8 +276,7 @@ export function LayoutRecognizeFormField({
           return (
             allAddedModels.find(
               (model) =>
-                (model.provider_name === deepDocProviderName ||
-                  minerUProviderNames.includes(model.provider_name)) &&
+                isUnifiedInstanceProvider(model.provider_name) &&
                 model.instance_id === instanceID,
             )?.model_id ?? ''
           );
@@ -260,7 +293,7 @@ export function LayoutRecognizeFormField({
                   : ParseDocumentType.DeepDOC.toLowerCase()
             : layoutRecognizerField &&
                 typeof field.value === 'string' &&
-                field.value.toLowerCase() === 'mineru' &&
+                isUnifiedEngineToken(field.value) &&
                 typeof watchedLayoutRecognizer === 'string' &&
                 watchedLayoutRecognizer.trim() !== ''
               ? (() => {
@@ -277,22 +310,18 @@ export function LayoutRecognizeFormField({
             allAddedModels.find((model) => model.model_id === value)
               ?.provider_name !== deepDocProviderName
           ) {
-            // Under the unified contract a MinerU model node selects the
-            // engine via parse_method and the concrete instance via
-            // layout_recognizer, instead of putting the model id in
+            // Under the unified contract a MinerU / MonkeyOCR model node
+            // selects the engine via parse_method and the concrete instance
+            // via layout_recognizer, instead of putting the model id in
             // parse_method.
             const selectedProvider = allAddedModels.find(
               (model) => model.model_id === value,
             )?.provider_name;
-            if (
-              layoutRecognizerField &&
-              isMinerUProviderName(
-                selectedProvider ??
-                  parseModelValue(value)?.model_provider ??
-                  '',
-              )
-            ) {
-              form.setValue(name, 'mineru', {
+            const engine = unifiedEngineForProvider(
+              selectedProvider ?? parseModelValue(value)?.model_provider ?? '',
+            );
+            if (layoutRecognizerField && engine) {
+              form.setValue(name, engine, {
                 shouldDirty: true,
                 shouldValidate: true,
               });
