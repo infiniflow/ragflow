@@ -106,6 +106,23 @@ const GeneralChunkerNodeID = "GeneralChunker:SixApplesFall"
 // generalChunkerNodeID keeps the package-local name used by the existing tests.
 const generalChunkerNodeID = GeneralChunkerNodeID
 
+// PeekFlatDelimiter returns the flat top-level delimiter alias ("delimiters" or
+// "delimiter") without removing it, so the value still counts toward the
+// parser-config size limit when ValidateParserConfig runs. Callers bridge the
+// returned value onto the chunker node after the config is built.
+func PeekFlatDelimiter(parserConfig entity.JSONMap) (any, bool) {
+	if parserConfig == nil {
+		return nil, false
+	}
+	if value, ok := parserConfig["delimiters"]; ok {
+		return value, true
+	}
+	if value, ok := parserConfig["delimiter"]; ok {
+		return value, true
+	}
+	return nil, false
+}
+
 // TakeFlatDelimiter removes a flat top-level delimiter alias ("delimiters" or
 // "delimiter") from parserConfig and returns it. Callers that run
 // ValidateParserConfig must take the value first: the validator drops every

@@ -159,7 +159,7 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	// Take the flat delimiter aliases before validation drops them: they are
 	// bridged onto the General chunker node below (#20497), and a canvas dataset
 	// cannot express them.
-	flatDelimiter, hasFlatDelimiter := service.TakeFlatDelimiter(req.ParserConfig)
+	flatDelimiter, hasFlatDelimiter := service.PeekFlatDelimiter(req.ParserConfig)
 	if req.ParserConfig != nil {
 		dropped, err := ValidateParserConfig(req.ParserConfig)
 		if len(dropped) > 0 {

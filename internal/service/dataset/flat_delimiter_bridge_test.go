@@ -124,3 +124,51 @@ func TestCreateDataset_RejectsFlatDelimiterForCanvas(t *testing.T) {
 		t.Fatalf("code = %d, want %d", code, common.CodeArgumentError)
 	}
 }
+
+// TestUpdateDataset_FlatDelimiterKeepsExistingOverrides guards the path a
+// delimiter-only PATCH takes: it must change the delimiter without resetting
+// the other component overrides the dataset already carries.
+func TestUpdateDataset_FlatDelimiterKeepsExistingOverrides(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	chunkMethod := "naive"
+	parseType := 1
+	created, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-flat-delimiter-overrides",
+		ParserID:  &chunkMethod,
+		ParseType: &parseType,
+		ParserConfig: map[string]interface{}{
+			service.GeneralChunkerNodeID: map[string]interface{}{"chunk_token_size": 300},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateDataset failed: code=%d err=%v", code, err)
+	}
+	datasetID, _ := created["id"].(string)
+
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, datasetID, service.UpdateDatasetRequest{
+		ParserConfig:         map[string]interface{}{"delimiter": "\n##\n"},
+		ParserConfigProvided: true,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset failed: code=%d err=%v", code, err)
+	}
+
+	var stored entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", datasetID).Take(&stored).Error; err != nil {
+		t.Fatalf("load persisted dataset: %v", err)
+	}
+	node, ok := stored.ParserConfig[service.GeneralChunkerNodeID].(map[string]any)
+	if !ok {
+		t.Fatalf("no chunker node after the delimiter update: %#v", stored.ParserConfig)
+	}
+	if got := node["delimiters"]; got != "\n##\n" {
+		t.Fatalf("delimiters = %#v, want the flat update value", got)
+	}
+	if got, _ := node["chunk_token_size"].(float64); got != 300 {
+		t.Fatalf("chunk_token_size = %#v, want the existing 300 preserved", node["chunk_token_size"])
+	}
+}
+
