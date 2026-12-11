@@ -309,3 +309,63 @@ def test_deep_page_does_not_duplicate_an_existing_id_sort():
     sorts = queries[0].get("sort") or []
     id_entries = [s for s in sorts if isinstance(s, dict) and "id" in s]
     assert len(id_entries) == 1, f"expected exactly one id sort, got: {sorts}"
+
+
+def _timeout_batch(body: dict) -> dict:
+    """A timed-out response: only part of the requested rows came back."""
+    cursor = body.get("search_after")
+    start = int(cursor[0]) + 1 if cursor else int(body.get("from", 0) or 0)
+    size = int(body.get("size", 0) or 0)
+    partial = max(1, size // 4) if size > 0 else 0
+    ids = [f"{i:06d}" for i in range(start, min(start + partial, _TOTAL_DOCS))]
+    hits = [{"_id": i, "_source": {"id": i}, "sort": [i]} for i in ids]
+    return {
+        "timed_out": True,
+        "hits": {"total": {"value": _TOTAL_DOCS, "relation": "eq"}, "hits": hits},
+    }
+
+
+def _timeout_when(queries: list, should_timeout):
+    """Serve the normal fake universe, but let the numbered calls time out."""
+    ok = _fake_search(queries)
+    calls = {"n": 0}
+
+    def search(index=None, body=None, **_kwargs):
+        calls["n"] += 1
+        if should_timeout(calls["n"]):
+            return _timeout_batch(body or {})
+        return ok(index=index, body=body, **_kwargs)
+
+    return search
+
+
+def test_timed_out_later_batch_fails_instead_of_truncating():
+    """A timeout after the first batch must fail the page, not shorten it.
+
+    The first response supplies the template (and its ``timed_out`` flag);
+    later responses supply the returned hits. If a later batch times out and
+    its partial rows are consumed, the skip walk ends before the requested
+    offset and the caller reads the short (here empty) page as the end of the
+    data set, silently dropping matching documents.
+    """
+    queries = []
+    conn = _deep_conn(queries)
+    conn.os.search.side_effect = _timeout_when(queries, lambda n: n % 2 == 0)
+
+    with pytest.raises(Exception) as excinfo:
+        _search(conn, 11000, 1000)
+    assert "timeout" in str(excinfo.value).lower()
+
+
+def test_transient_later_batch_timeout_retries_the_whole_page():
+    """One timed-out batch must be retried, and the retry returns the page."""
+    queries = []
+    conn = _deep_conn(queries)
+    conn.os.search.side_effect = _timeout_when(queries, lambda n: n == 2)
+
+    res = _search(conn, 11000, 1000)
+
+    ids = [h["_id"] for h in res["hits"]["hits"]]
+    assert len(ids) == 1000, f"retry returned a partial page of {len(ids)} rows"
+    assert ids[0] == "011000"
+    assert ids[-1] == "011999"

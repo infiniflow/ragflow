@@ -377,6 +377,18 @@ class OSConnection(DocStoreConnection):
         remaining_take = max(0, limit)
         with_aggs = True
 
+        def reject_timed_out_batch(res):
+            # A batch that reports ``timed_out`` may have returned only part of
+            # its rows. Consuming those hits would advance the cursor and the
+            # skip/take counters as if the batch were complete: a short skip
+            # batch ends the walk before the requested offset, and a short take
+            # batch looks exactly like the end of the data set. Either way the
+            # caller drops matching documents without an error. Surface the
+            # timeout like the single-shot path does, so search() retries the
+            # whole page instead of returning a silently truncated one.
+            if str(res.get("timed_out", "")).lower() == "true":
+                raise Exception("OpenSearch Timeout.")
+
         while remaining_skip > 0:
             batch = min(SEARCH_AFTER_BATCH_SIZE, remaining_skip)
             q_iter = copy.deepcopy(q_base)
@@ -386,6 +398,7 @@ class OSConnection(DocStoreConnection):
             if not with_aggs:
                 q_iter.pop("aggs", None)
             res = self._os_search_once(index_names, q_iter, track_total_hits=template_res is None, **kwargs)
+            reject_timed_out_batch(res)
             if template_res is None:
                 template_res = res
             hits = res.get("hits", {}).get("hits", [])
@@ -409,6 +422,7 @@ class OSConnection(DocStoreConnection):
             if not with_aggs:
                 q_iter.pop("aggs", None)
             res = self._os_search_once(index_names, q_iter, track_total_hits=template_res is None, **kwargs)
+            reject_timed_out_batch(res)
             if template_res is None:
                 template_res = res
             hits = res.get("hits", {}).get("hits", [])
