@@ -433,8 +433,8 @@ func (r *SyncRunner) processDocumentWithRetry(ctx context.Context, taskContext d
 // network timeout.
 func isTransientFetchError(err error) bool {
 	var transient interface{ Temporary() bool }
-	if errors.As(err, &transient) {
-		return transient.Temporary()
+	if errors.As(err, &transient) && transient.Temporary() {
+		return true
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) {

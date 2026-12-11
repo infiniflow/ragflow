@@ -215,7 +215,12 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 	}
 	sort.Slice(documents, func(i, j int) bool { return documents[i].SourceID < documents[j].SourceID })
 
-	session := &webdavSyncSession{connector: c, documents: documents, batchSize: c.batchSize}
+	session := &webdavSyncSession{
+		connector:  c,
+		documents:  documents,
+		batchSize:  c.batchSize,
+		fetchSlots: make(chan struct{}, webDAVConcurrentFetchLimit()),
+	}
 	if err := session.applyResume(request.Resume); err != nil {
 		return nil, err
 	}
@@ -292,10 +297,11 @@ func (c *WebDAVConnector) isAcceptedExtension(file webdavFile) bool {
 }
 
 type webdavSyncSession struct {
-	connector *WebDAVConnector
-	documents []SourceDocument
-	batchSize int
-	index     int
+	connector  *WebDAVConnector
+	documents  []SourceDocument
+	batchSize  int
+	index      int
+	fetchSlots chan struct{}
 }
 
 // NextBatch returns the next WebDAV document batch.
@@ -313,8 +319,18 @@ func (s *webdavSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	return batch, nil
 }
 
-// Fetch downloads a delayed WebDAV document body.
+// Fetch downloads a delayed WebDAV document body, bounded by the session's
+// concurrent GET limit so one source never floods the server.
 func (s *webdavSyncSession) Fetch(ctx context.Context, ref FetchReference) ([]byte, error) {
+	if s.fetchSlots == nil {
+		return s.connector.Fetch(ctx, ref)
+	}
+	select {
+	case s.fetchSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-s.fetchSlots }()
 	return s.connector.Fetch(ctx, ref)
 }
 
@@ -688,4 +704,18 @@ func webDAVSizeThreshold() int64 {
 		return int64(n)
 	}
 	return defaultWebDAVSizeThreshold
+}
+
+// defaultWebDAVConcurrentFetchLimit bounds the GETs one sync session keeps in
+// flight. Sync hands batches to the shared executor, so without a bound a
+// single catch-up run could open hundreds of connections to one server that
+// the serial OpenSync download never produced.
+const defaultWebDAVConcurrentFetchLimit = 4
+
+// webDAVConcurrentFetchLimit returns the configured per-session GET limit.
+func webDAVConcurrentFetchLimit() int {
+	if n := common.GetEnvInt("WEBDAV_CONCURRENT_FETCH_LIMIT", 0); n > 0 {
+		return n
+	}
+	return defaultWebDAVConcurrentFetchLimit
 }
