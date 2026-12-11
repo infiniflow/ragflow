@@ -1833,11 +1833,32 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 				settledStatus, settledMessage = string(entity.TaskStatusCancel), "Task stopped by user."
 			}
 			if settledStatus != "" {
+				// The task row is already terminal, and the delivery scan skips
+				// bookkeeping for a terminal task, so this is the only chance to
+				// close the run row: a ledger write that fails here would leave
+				// it open forever while the message is Acked. The retry reuses
+				// the same loop as the FAILED write above and renews the lease,
+				// so a database that recovers a moment later still records the
+				// outcome. Both writes behind it are idempotent - a closed row
+				// and an existing terminal event are accepted as done.
+				//
 				// The duration comes from the claim stamp read above, not from
 				// the document: this branch can settle a run that never flushed
 				// progress, and the row would then record zero for a run that
 				// ran for minutes.
-				e.recordTerminalPipelineLogAt(ctx, task, settledStatus, settledMessage, terminalDuration(claimAt))
+				ledgerDone := retryTerminalWrite(ctx, taskCtx.Handle, func() bool {
+					return e.recordTerminalPipelineLogAt(ctx, task, settledStatus, settledMessage, terminalDuration(claimAt))
+				}, terminalWriteRetryDelays)
+				if !ledgerDone {
+					// The worker is stopping with the database still refusing
+					// writes. Acking now would drop the only pending record of
+					// this outcome, so keep the message in the stream: a later
+					// delivery is what closes the run row.
+					hb.Stop()
+					common.Error(fmt.Sprintf("Task %s settled as %s but its run record did not land; leaving the message unsettled", task.ID, settledStatus), cause)
+					e.nackTask(taskCtx, task.ID)
+					return true
+				}
 				// The snapshot store rejects a terminal write whose attempt
 				// token does not match the one the run opened, and that token
 				// lives on taskCtx.Ctx - not on the root context this
@@ -2263,8 +2284,8 @@ func (e *Ingestor) publishPendingCompileEvent(ctx context.Context, task *entity.
 	}
 }
 
-func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, causes ...error) {
-	e.recordTerminalPipelineLogAt(ctx, ingestionTask, status, message, nil, causes...)
+func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, causes ...error) bool {
+	return e.recordTerminalPipelineLogAt(ctx, ingestionTask, status, message, nil, causes...)
 }
 
 // recordTerminalPipelineLogAt is recordTerminalPipelineLog with the run's
@@ -2273,23 +2294,34 @@ func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask 
 // and once the run is terminal the progress API reads the row's value, so the
 // row has to carry the duration the terminal reset is about to write to the
 // document. A nil duration keeps the document's value.
-func (e *Ingestor) recordTerminalPipelineLogAt(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, duration *float64, causes ...error) {
+//
+// It reports whether the run record is settled: false only when a database
+// error left the write undone, so the caller can retry while it still holds
+// the delivery. A run row that is gone or already closed counts as settled -
+// repeating the write cannot change either outcome.
+func (e *Ingestor) recordTerminalPipelineLogAt(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, duration *float64, causes ...error) bool {
 	if ingestionTask == nil || status == "" {
-		return
+		return true
 	}
 	ctx = context.WithoutCancel(ctx)
 	if ingestionTask.PipelineLogID == nil || *ingestionTask.PipelineLogID == "" {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: missing run identity", ingestionTask.ID))
-		return
+		return true
 	}
 	run, err := dao.NewPipelineOperationLogDAO().GetByID(ctx, e.deps.DB, *ingestionTask.PipelineLogID)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// The run row was dropped with a superseded task; there is nothing
+			// left to close and no retry can create it.
+			common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: run %s is gone", ingestionTask.ID, *ingestionTask.PipelineLogID))
+			return true
+		}
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: load run %s: %v", ingestionTask.ID, *ingestionTask.PipelineLogID, err))
-		return
+		return false
 	}
 	if run.DocumentID != ingestionTask.DocumentID || run.KbID != ingestionTask.DatasetID {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: run %s belongs to document %s/dataset %s, expected %s/%s", ingestionTask.ID, run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID))
-		return
+		return true
 	}
 	// Keep the run's own binding: the document may have been re-bound since.
 	pipelineID := ""
@@ -2311,11 +2343,13 @@ func (e *Ingestor) recordTerminalPipelineLogAt(ctx context.Context, ingestionTas
 	}
 	if err := taskpkg.RecordPipelineLog(ctx, e.deps.DB, input); err != nil {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s document %s: %v", ingestionTask.ID, ingestionTask.DocumentID, err))
-		return
+		return false
 	}
 	if err := e.ingestionTaskSvc.RecordTerminal(ctx, *ingestionTask.PipelineLogID, ingestionTask.ID, message, causes...); err != nil {
 		common.Warn(fmt.Sprintf("record terminal event for task %s document %s: %v", ingestionTask.ID, ingestionTask.DocumentID, err))
+		return false
 	}
+	return true
 }
 
 // Stop first stops worker registration and the dispatcher's Pull, then cancels

@@ -79,6 +79,56 @@ func TestDeferTransientTaskNacksWithPacedDelay(t *testing.T) {
 	}
 }
 
+// The task row is already terminal when the run record is written, and the
+// delivery scan skips bookkeeping for a terminal task, so no later delivery
+// would close the run row. A failing ledger write must therefore be retried
+// while this worker still holds the delivery, not logged and Acked away.
+func TestDeferTransientTaskRetriesTheTerminalRunRecord(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+	// A missing run table makes every run-record write fail, which is what a
+	// database that is down looks like to the settlement path.
+	if err := db.Migrator().DropTable(&entity.PipelineOperationLog{}); err != nil {
+		t.Fatalf("drop run table: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	handle := &transientTaskHandle{delivered: 16, limit: 16, budgetKnown: true, renewed: make(chan struct{}, 4)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	taskCtx := newTransientTaskCtx(ctx, taskID, docID, handle)
+
+	done := make(chan bool, 1)
+	go func() { done <- ingestor.deferTransientTask(ctx, taskCtx, nil, errors.New("Infinity is initing")) }()
+
+	select {
+	case <-handle.renewed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the settlement never renewed the delivery while retrying the run record")
+	}
+	// The retry has already renewed the lease once, so returning here would
+	// mean the failed write was accepted as final.
+	select {
+	case handled := <-done:
+		t.Fatalf("settlement returned %v while the run record was still unwritten", handled)
+	case <-time.After(400 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case handled := <-done:
+		if !handled {
+			t.Fatal("expected an unsettled message to be nacked, not acked")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("settlement did not stop after cancellation")
+	}
+	if handle.nacks.Load() != 1 || handle.acks.Load() != 0 {
+		t.Fatalf("expected 1 Nack / 0 Ack, got nacks=%d acks=%d", handle.nacks.Load(), handle.acks.Load())
+	}
+}
+
 // Once the broker stops delivering, leaving the task RUNNING would be a dead
 // end: the last delivery must mark it FAILED so the caller Acks.
 func TestDeferTransientTaskFailsAtDeliveryLimit(t *testing.T) {
