@@ -110,10 +110,11 @@ func (c *RSSConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncS
 		if !request.WindowEnd.IsZero() && entry.updatedAt.After(request.WindowEnd) {
 			continue
 		}
-		if !request.FromBeginning && request.WindowStart != nil { // not reindex
-			if !entry.updatedAt.After(*request.WindowStart) {
-				continue
-			}
+		// RSS items may omit their publication date. Let the sync runner
+		// use the content fingerprint to detect changes for those items.
+		if !request.FromBeginning && request.WindowStart != nil &&
+			!entry.updatedAt.IsZero() && !entry.updatedAt.After(*request.WindowStart) {
+			continue
 		}
 		documents = append(documents, entry.toSourceDocument(c.feedURL))
 	}
