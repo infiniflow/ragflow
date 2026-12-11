@@ -171,4 +171,3 @@ func TestUpdateDataset_FlatDelimiterKeepsExistingOverrides(t *testing.T) {
 		t.Fatalf("chunk_token_size = %#v, want the existing 300 preserved", node["chunk_token_size"])
 	}
 }
-

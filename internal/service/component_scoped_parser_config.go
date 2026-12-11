@@ -107,9 +107,11 @@ const GeneralChunkerNodeID = "GeneralChunker:SixApplesFall"
 const generalChunkerNodeID = GeneralChunkerNodeID
 
 // PeekFlatDelimiter returns the flat top-level delimiter alias ("delimiters" or
-// "delimiter") without removing it, so the value still counts toward the
-// parser-config size limit when ValidateParserConfig runs. Callers bridge the
-// returned value onto the chunker node after the config is built.
+// "delimiter") without removing it from parserConfig. The lookup is
+// non-destructive, so a caller can read the value and still hand the same map to
+// ValidateParserConfig before bridging the value onto the chunker node. The
+// alias is an unscoped key, so the validator drops it and it never counts
+// toward the parser-config size limit.
 func PeekFlatDelimiter(parserConfig entity.JSONMap) (any, bool) {
 	if parserConfig == nil {
 		return nil, false
