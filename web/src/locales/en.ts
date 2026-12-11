@@ -2453,6 +2453,9 @@ Example: Virtual Hosted Style`,
       ttsModel: 'TTS',
       ttsModelTip:
         'The default text-to-speech model. If you cannot find a model from the dropdown, check the Model providers page to see if your model provider supports this model.',
+      ocrModel: 'OCR',
+      ocrModelTip:
+        'The default OCR model. If you cannot find a model from the dropdown, check the Model providers page to see if your model provider supports this model.',
       workspace: 'workspace',
       upgrade: 'Upgrade',
       addLlmTitle: 'Add LLM',
