@@ -5,12 +5,20 @@ import { memo, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { FormWrapper } from '../../components/form-wrapper';
-import { OctenWidgets, useOctenFormPartialSchema } from '../../octen-form';
+import {
+  OctenWidgets,
+  useOctenFormPartialSchema,
+  withOctenTopNDefault,
+} from '../../octen-form';
 import { useValues } from '../use-values';
 import { useWatchFormChange } from '../use-watch-change';
 
 function OctenForm() {
-  const values = useValues();
+  const persistedValues = useValues();
+  const values = useMemo(
+    () => withOctenTopNDefault(persistedValues),
+    [persistedValues],
+  );
 
   const partialSchema = useOctenFormPartialSchema();
   const FormSchema = useMemo(() => z.object(partialSchema), [partialSchema]);

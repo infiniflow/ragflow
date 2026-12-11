@@ -62,6 +62,17 @@ export function useOctenFormPartialSchema() {
   );
 }
 
+// An imported DSL may omit top_n; the slider would then register 0, which the
+// backend rejects, so fall back to the default the node is created with.
+export function withOctenTopNDefault<T extends Record<string, any>>(
+  values: T,
+): T {
+  if (values?.top_n !== undefined && values?.top_n !== null) {
+    return values;
+  }
+  return { ...values, top_n: initialOctenSearchValues.top_n };
+}
+
 export function OctenWidgets() {
   const { t } = useTranslate('flow');
   const form = useFormContext();
@@ -101,7 +112,11 @@ export function OctenWidgets() {
 const OctenOutputList = buildOutputList(initialOctenSearchValues.outputs);
 
 function OctenForm({ node }: INextOperatorForm) {
-  const defaultValues = useFormValues(initialOctenSearchValues, node);
+  const formValues = useFormValues(initialOctenSearchValues, node);
+  const defaultValues = useMemo(
+    () => withOctenTopNDefault(formValues),
+    [formValues],
+  );
   const partialSchema = useOctenFormPartialSchema();
   const FormSchema = useMemo(
     () => z.object({ query: z.string(), ...partialSchema }),

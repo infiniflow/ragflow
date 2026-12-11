@@ -1,7 +1,12 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { render, renderHook, screen } from '@testing-library/react';
 import { z } from 'zod';
-import OctenForm, { useOctenFormPartialSchema } from './index';
+import OctenForm, {
+  useOctenFormPartialSchema,
+  withOctenTopNDefault,
+} from './index';
+
+let mockForm: any;
 
 jest.mock('@/hooks/common-hooks', () => ({
   useTranslate: () => ({ t: (key: string) => key }),
@@ -20,7 +25,9 @@ jest.mock('../components/query-variable', () => ({
   QueryVariable: () => null,
 }));
 jest.mock('../../hooks/use-watch-form-change', () => ({
-  useWatchFormChange: () => {},
+  useWatchFormChange: (_id: string, form: any) => {
+    mockForm = form;
+  },
 }));
 
 class ResizeObserverStub {
@@ -66,5 +73,55 @@ describe('OctenForm', () => {
       schema.safeParse({ api_key: 'key', time_range: 'week', top_n: 5 })
         .success,
     ).toBe(true);
+  });
+
+  it('marks the API key input as required', () => {
+    const node = { id: 'OctenSearch:0', data: { form: {} } };
+    render(
+      <TooltipProvider>
+        <OctenForm node={node as any} />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByPlaceholderText('octenApiKeyTip')).toHaveAttribute(
+      'aria-required',
+      'true',
+    );
+  });
+
+  it('starts a node saved without top_n at the default of 5', () => {
+    const node = {
+      id: 'OctenSearch:0',
+      data: { form: { api_key: 'key', query: 'sys.query' } },
+    };
+    render(
+      <TooltipProvider>
+        <OctenForm node={node as any} />
+      </TooltipProvider>,
+    );
+
+    expect(mockForm.getValues('top_n')).toBe(5);
+  });
+
+  it('keeps a supplied top_n', () => {
+    const node = {
+      id: 'OctenSearch:0',
+      data: { form: { api_key: 'key', query: 'sys.query', top_n: 3 } },
+    };
+    render(
+      <TooltipProvider>
+        <OctenForm node={node as any} />
+      </TooltipProvider>,
+    );
+    expect(mockForm.getValues('top_n')).toBe(3);
+
+    expect(withOctenTopNDefault({ api_key: 'key', top_n: 3 })).toEqual({
+      api_key: 'key',
+      top_n: 3,
+    });
+    expect(withOctenTopNDefault({ api_key: 'key' })).toEqual({
+      api_key: 'key',
+      top_n: 5,
+    });
   });
 });
