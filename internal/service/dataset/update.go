@@ -140,6 +140,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		return nil, common.CodeDataError, err
 	}
 
+	// Take the flat delimiter aliases before validation drops them (#20497):
+	// they are bridged onto the General chunker node when the config is rebuilt
+	// below, and a canvas dataset cannot express them.
+	flatDelimiter, hasFlatDelimiter := service.TakeFlatDelimiter(req.ParserConfig)
 	if req.ParserConfig != nil {
 		dropped, err := ValidateParserConfig(req.ParserConfig)
 		if len(dropped) > 0 {
@@ -311,7 +315,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			requestedVersion = lockedKB.PipelineVersionID
 		}
 
-		if req.ParserConfig != nil && len(req.ParserConfig) > 0 {
+		if (req.ParserConfig != nil && len(req.ParserConfig) > 0) || hasFlatDelimiter {
 			// Resolve the effective mode/IDs once. sel is the request selection
 			// (nil when the whole selection block was omitted); current is the
 			// persisted selection. Resolve applies PATCH semantics: an omitted
@@ -323,6 +327,12 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				return resolveErr
 			}
 			isPipeline, effParserID, effPipelineID := eff.Effective()
+			if isPipeline && hasFlatDelimiter {
+				txCode = common.CodeArgumentError
+				return fmt.Errorf(
+					"a flat parser_config delimiter cannot be applied to a canvas dataset; set it on the %q component instead",
+					service.GeneralChunkerNodeID)
+			}
 			// Thread the effective pipeline version (design §5): use the §5 fallback
 			// requestedVersion (explicit pin when supplied, else the persisted
 			// pinned version) so a parser_config-only PATCH (B1) rebuilds from the
@@ -340,6 +350,9 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				if buildErr != nil {
 					txCode = common.CodeDataError
 					return buildErr
+				}
+				if hasFlatDelimiter {
+					service.BridgeFlatDelimiterOntoGeneralChunker(parserConfig, flatDelimiter)
 				}
 				updates["parser_config"] = preserveDatasetParserConfigState(parserConfig, lockedKB.ParserConfig, req.ParserConfig)
 			}

@@ -101,17 +101,48 @@ func ApplyComponentScopedParserConfig(
 // from its own params map (internal/ingestion/component/chunker/general.go:69-77)
 // so any flat-top-level delimiter must be bridged onto this node before it
 // will take effect.
-const generalChunkerNodeID = "GeneralChunker:SixApplesFall"
+const GeneralChunkerNodeID = "GeneralChunker:SixApplesFall"
+
+// generalChunkerNodeID keeps the package-local name used by the existing tests.
+const generalChunkerNodeID = GeneralChunkerNodeID
+
+// TakeFlatDelimiter removes a flat top-level delimiter alias ("delimiters" or
+// "delimiter") from parserConfig and returns it. Callers that run
+// ValidateParserConfig must take the value first: the validator drops every
+// unscoped key, so the alias is gone before it can be bridged onto the chunker
+// node (#20497).
+func TakeFlatDelimiter(parserConfig entity.JSONMap) (any, bool) {
+	if parserConfig == nil {
+		return nil, false
+	}
+	if value, ok := parserConfig["delimiters"]; ok {
+		delete(parserConfig, "delimiters")
+		delete(parserConfig, "delimiter")
+		return value, true
+	}
+	if value, ok := parserConfig["delimiter"]; ok {
+		delete(parserConfig, "delimiter")
+		return value, true
+	}
+	return nil, false
+}
+
+// BridgeFlatDelimiterOntoGeneralChunker writes a flat delimiter value onto the
+// canonical General chunker node, creating the node when the config does not
+// carry it yet.
+func BridgeFlatDelimiterOntoGeneralChunker(parserConfig entity.JSONMap, value any) {
+	bridgeFlatDelimiter(parserConfig, value)
+}
 
 // bridgeFlatDelimiter writes a single delimiter value (either a string or a
 // JSON-array of strings) into the canonical GeneralChunker node's params map
 // under the canonical delimiters key, creating the node if it does not exist.
 // Called once per parser_config by ApplyComponentScopedParserConfig.
 func bridgeFlatDelimiter(parserConfig entity.JSONMap, value any) {
-	node, ok := parserConfig[generalChunkerNodeID].(map[string]any)
+	node, ok := parserConfig[GeneralChunkerNodeID].(map[string]any)
 	if !ok {
 		node = map[string]any{}
-		parserConfig[generalChunkerNodeID] = node
+		parserConfig[GeneralChunkerNodeID] = node
 	}
 	node["delimiters"] = value
 	delete(node, "delimiter")

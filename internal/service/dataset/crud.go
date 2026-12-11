@@ -156,6 +156,10 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		}
 	}
 
+	// Take the flat delimiter aliases before validation drops them: they are
+	// bridged onto the General chunker node below (#20497), and a canvas dataset
+	// cannot express them.
+	flatDelimiter, hasFlatDelimiter := service.TakeFlatDelimiter(req.ParserConfig)
 	if req.ParserConfig != nil {
 		dropped, err := ValidateParserConfig(req.ParserConfig)
 		if len(dropped) > 0 {
@@ -172,6 +176,11 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		}
 	}
 	isPipeline := pipelineID != nil && strings.TrimSpace(*pipelineID) != ""
+	if isPipeline && hasFlatDelimiter {
+		return nil, common.CodeArgumentError, fmt.Errorf(
+			"a flat parser_config delimiter cannot be applied to a canvas dataset; set it on the %q component instead",
+			service.GeneralChunkerNodeID)
+	}
 	// design C5/G3: an empty version in Pipeline mode is no longer auto-backfilled
 	// to the canvas latest; the Save is rejected so the UI can show the red Missing
 	// badge and surface the "版本信息缺失" error. BuiltIn mode (no canvas bound) is
@@ -193,6 +202,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		parserConfig, buildErr = pipelinepkg.BuildParserConfig(dslJSON, req.ParserConfig)
 		if buildErr != nil {
 			return nil, common.CodeArgumentError, buildErr
+		}
+		if hasFlatDelimiter {
+			service.BridgeFlatDelimiterOntoGeneralChunker(parserConfig, flatDelimiter)
 		}
 	}
 
