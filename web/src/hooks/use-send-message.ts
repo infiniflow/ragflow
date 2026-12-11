@@ -136,6 +136,9 @@ export const useSendMessageBySSE = (url: string) => {
   const [done, setDone] = useState(true);
   const timer = useRef<any>();
   const sseRef = useRef<AbortController>();
+  // Identifies the latest send; a superseded request must not touch the
+  // event list or the loading state of the request that replaced it.
+  const requestIdRef = useRef(0);
 
   const initializeSseRef = useCallback(() => {
     sseRef.current = new AbortController();
@@ -156,7 +159,13 @@ export const useSendMessageBySSE = (url: string) => {
       body: any,
       controller?: AbortController,
     ): Promise<{ response: Response; data: ResponseType } | undefined> => {
+      const requestId = ++requestIdRef.current;
+      const isCurrentRequest = () => requestIdRef.current === requestId;
       initializeSseRef();
+      // Drop the previous turn's events and its pending cleanup, so they
+      // can neither mix into this turn nor clear it mid-stream.
+      clearTimeout(timer.current);
+      setAnswerList([]);
       try {
         setDone(false);
         const response = await fetch(url, {
@@ -243,6 +252,9 @@ export const useSendMessageBySSE = (url: string) => {
               }
               const val = normalizeAgentEvent(JSON.parse(payload));
               console.log('agent chat sse event', val);
+              if (!isCurrentRequest()) {
+                continue;
+              }
 
               if (typeof val?.code === 'number' && val.code !== 0) {
                 message.error(val.message);
@@ -283,8 +295,10 @@ export const useSendMessageBySSE = (url: string) => {
         console.warn(e);
         return undefined;
       } finally {
-        setDone(true);
-        resetAnswerList();
+        if (isCurrentRequest()) {
+          setDone(true);
+          resetAnswerList();
+        }
       }
     },
     [initializeSseRef, url, resetAnswerList],
