@@ -73,12 +73,16 @@ function decorateStructureItems(
   entityById: Map<string, IStructureGraphEntity>,
   idPrefix: string,
   onEntityClick?: (entity: IStructureGraphEntity) => void,
+  hitNames?: ReadonlySet<string>,
 ): TreeDataItem[] {
   return items.map((item) => {
     const entity = entityById.get(item.id);
     return {
       ...item,
       id: `${idPrefix}/${item.id}`,
+      // Only the chapter a keyword search matched is a hit; the rest of the
+      // subgraph is the context that makes it readable.
+      highlighted: isChapterHit(entity, item, hitNames) || undefined,
       onClick:
         entity && onEntityClick ? () => onEntityClick(entity) : undefined,
       children: item.children?.length
@@ -87,10 +91,60 @@ function decorateStructureItems(
             entityById,
             idPrefix,
             onEntityClick,
+            hitNames,
           )
         : undefined,
     };
   });
+}
+
+// isChapterHit tells whether a chapter row is one the keywords matched. The
+// structure graph's keyword mode marks those itself, but that mode also SCOPES
+// the response to the matched subgraph, and the nav tree fetches a hit's graph
+// unfiltered, so the signal is normally the search's matched names (lowercased by
+// the writer, hence the comparison).
+function isChapterHit(
+  entity: IStructureGraphEntity | undefined,
+  item: TreeDataItem,
+  hitNames?: ReadonlySet<string>,
+): boolean {
+  if (entity?.matched === true) {
+    return true;
+  }
+  if (!hitNames?.size) {
+    return false;
+  }
+  return hitNames.has((entity?.name ?? item.id ?? '').toLowerCase());
+}
+
+// pruneToMatchedRows keeps each matched chapter with EVERYTHING below it, plus
+// the ancestors needed to reach it. A match is the root of the evidence: its
+// section is shown whole, so an unmatched subsection under it survives unmarked,
+// while a row beside it (nothing matched, no match below) is dropped and a pure
+// path row keeps the path alone. underHit carries that down.
+//
+// A kept row that ends up holding nothing loses its branch state: the tree reads
+// children/hasChildren, so a stale flag would leave an empty expandable row.
+function pruneToMatchedRows(
+  items: TreeDataItem[],
+  underHit = false,
+): TreeDataItem[] {
+  const kept: TreeDataItem[] = [];
+  for (const item of items) {
+    const hit = underHit || item.highlighted === true;
+    const children = item.children?.length
+      ? pruneToMatchedRows(item.children, hit)
+      : [];
+    if (!hit && children.length === 0) {
+      continue;
+    }
+    kept.push(
+      children.length
+        ? { ...item, children, hasChildren: true }
+        : { ...item, children: undefined, hasChildren: undefined },
+    );
+  }
+  return kept;
 }
 
 // Entity items mount directly under the document node — the template itself
@@ -100,6 +154,7 @@ function buildStructureTreeData(
   templates: IStructureGraphTemplate[],
   idPrefix: string,
   onEntityClick?: (entity: IStructureGraphEntity) => void,
+  hitNames?: ReadonlySet<string>,
 ): TreeDataItem[] {
   return templates.flatMap((template) => {
     const entityById = new Map<string, IStructureGraphEntity>(
@@ -112,13 +167,18 @@ function buildStructureTreeData(
       entityById,
       `${idPrefix}/${template.template_id}`,
       onEntityClick,
+      hitNames,
     );
   });
 }
 
-// navNodeIdentity is the forest's node key. Identity, not display name: two
-// documents may share a name, and a cluster's display name is exactly the key
-// its children reference through parent_kwd.
+// navNodeIdentity is the key every rendered row is identified by, in both browse
+// and search mode: two documents may share a name, and a cluster's display name
+// is the key its children reference through parent_kwd.
+//
+// The type comes from the API, never from how a row renders: a document with a
+// chapter tree is still a document although it draws as a branch, so icons and
+// indents cannot stand in for `type`.
 function navNodeIdentity(node: DatasetNavNode): string {
   return node.type === 'doc' && node.doc_id
     ? `doc:${node.doc_id}`
@@ -129,6 +189,40 @@ type NavSearchForest = {
   roots: DatasetNavNode[];
   children: Record<string, DatasetNavNode[]>;
 };
+
+// searchPreloadDocIds lists the documents whose chapter trees mount together
+// with the search results, in tree order. The results mount already expanded, so
+// nothing would otherwise ask for the chapters that made them a hit.
+//
+// Every hit needs its chapter graph whichever half matched, so the whole graph is
+// fetched — the response is not scoped by keywords — and the tree then renders
+// each matched chapter's whole branch (matched_chapters) plus the ancestors that
+// reach it, dropping the rows that neither matched nor hold a match.
+//
+// limit is optional and unbounded by default: one hit costs one structure-graph
+// request, so a caller that caps it is trading completeness for that cost.
+export function searchPreloadDocIds(
+  items: DatasetNavNode[] | undefined,
+  limit = Number.POSITIVE_INFINITY,
+): string[] {
+  if (limit <= 0) {
+    return [];
+  }
+  const docIds: string[] = [];
+  const seen = new Set<string>();
+  for (const node of items ?? []) {
+    const docId = node.doc_id;
+    if (!node.matched || !docId || seen.has(docId)) {
+      continue;
+    }
+    seen.add(docId);
+    docIds.push(docId);
+    if (docIds.length >= limit) {
+      break;
+    }
+  }
+  return docIds;
+}
 
 // nestNavSearchHits groups a search response into the tree its rows describe: a
 // row whose parent edge points at another returned row becomes that row's child,
@@ -184,16 +278,34 @@ function mountDocumentStructure(
     }
     return;
   }
-  const children = buildStructureTreeData(templates, id, (entity) =>
-    options.onEntityClick?.(
-      node,
-      getEntityDisplayName(entity),
-      getEntityDescription(entity),
-    ),
+  // The chapters the search matched. The graph itself is fetched unfiltered (a
+  // hit expands to the chapter tree it was found in), so these names are what
+  // marks the rows AND what the tree is pruned to: each matched chapter keeps its
+  // whole branch, the ancestors that reach it stay as the path, everything else
+  // is dropped.
+  const hitNames = node.matched_chapters?.length
+    ? new Set(node.matched_chapters.map((name) => name.toLowerCase()))
+    : undefined;
+  const built = buildStructureTreeData(
+    templates,
+    id,
+    (entity) =>
+      options.onEntityClick?.(
+        node,
+        getEntityDisplayName(entity),
+        getEntityDescription(entity),
+      ),
+    hitNames,
   );
-  if (children.length) {
+  // Unresolvable names (the chapter rows the search read are titled differently
+  // from the graph entities) would otherwise leave the hit expanding to nothing,
+  // so the unpruned tree is the fallback: better the document's structure than an
+  // empty hit.
+  const children = hitNames ? pruneToMatchedRows(built) : built;
+  const visible = children.length ? children : built;
+  if (visible.length) {
     item.hasChildren = true;
-    item.children = children;
+    item.children = visible;
   }
   // No entity nodes: leave hasChildren unset so the node stays a leaf.
 }
@@ -215,6 +327,11 @@ function buildNavSearchTreeData(
     const item: TreeDataItem = {
       id,
       name: trim(node.name),
+      // A document hit marks the document row (its summary matched); a
+      // chapter-only hit leaves the row plain and the matched chapters are
+      // marked inside the expanded tree instead — that tree is the whole chapter
+      // tree either way. Cluster rows are path, never hits.
+      highlighted: (node.matched && node.match_kind !== 'chapter') || undefined,
       onClick: () => onNodeClick(node, parentName),
     };
 
@@ -266,7 +383,11 @@ export function buildNavTreeData(
   } = options;
 
   return items.map((node) => {
-    const id = idPrefix ? `${idPrefix}/${node.name}` : node.name;
+    // Same identity the search forest uses, so a row keeps its id (and therefore
+    // its expansion/selection state) whichever mode produced the list, and two
+    // documents sharing a name stay two distinct rows.
+    const identity = navNodeIdentity(node);
+    const id = idPrefix ? `${idPrefix}/${identity}` : identity;
     const item: TreeDataItem = {
       id,
       name: trim(node.name),

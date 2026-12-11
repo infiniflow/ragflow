@@ -350,7 +350,19 @@ func (cc *cancelContext) buildCancelFunc() AgentCancelFunc {
 			cc.setRecursive(req.Recursive)
 			close(cc.cancelChan)
 		} else {
-			cc.setMode(join(cc.getMode(), req.Mode))
+			// The timeout goroutine escalates to Immediate without holding
+			// cancelMu. A join must not overwrite that escalation with a
+			// graceful mode, so store the joined mode only while the current
+			// mode is still graceful.
+			for {
+				current := cc.getMode()
+				if current == CancelImmediate {
+					break
+				}
+				if atomic.CompareAndSwapInt32(&cc.mode, int32(current), int32(join(current, req.Mode))) {
+					break
+				}
+			}
 			if req.Recursive {
 				cc.setRecursive(true)
 			}

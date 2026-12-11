@@ -14,7 +14,6 @@
  *  limitations under the License.
  */
 
-import { cn } from '@/lib/utils';
 import { ReactNode, useCallback } from 'react';
 import { MoreButton } from './more-button';
 
@@ -47,7 +46,6 @@ function ConversationListRow<Item extends ConversationListItemData>({
 
   const trigger = (
     <MoreButton
-      className={cn(selected ? 'block' : 'hidden')}
       data-testid={`${testIdPrefix}-actions`}
       data-session-id={item.id}
     />
@@ -55,7 +53,7 @@ function ConversationListRow<Item extends ConversationListItemData>({
 
   return (
     <li
-      className="group flex min-w-0 items-center gap-1 rounded-lg pr-3 data-[selected=true]:bg-bg-card has-[>button:focus-visible]:bg-bg-card"
+      className="group flex min-w-0 items-center gap-1 rounded-xl pr-3 hover:bg-bg-card data-[selected=true]:bg-bg-card has-[>button:focus-visible]:bg-bg-card"
       data-selected={selected}
     >
       <button

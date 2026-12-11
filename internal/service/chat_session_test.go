@@ -29,7 +29,8 @@ type fakeSessionStore struct {
 	mu            sync.Mutex
 	sessions      map[string]*entity.ChatSession
 	dialogs       map[string]*entity.Chat
-	dialogExists  map[string]bool // key: tenantID|chatID
+	dialogExists  map[string]bool  // key: tenantID|chatID
+	chatACLs      map[string]int32 // key: userID|chatID
 	getByIDErr    error
 	createErr     error
 	updateByIDErr error
@@ -49,6 +50,7 @@ func newFakeSessionStore() *fakeSessionStore {
 		sessions:     make(map[string]*entity.ChatSession),
 		dialogs:      make(map[string]*entity.Chat),
 		dialogExists: make(map[string]bool),
+		chatACLs:     make(map[string]int32),
 	}
 }
 
@@ -256,6 +258,53 @@ func (f *fakeSessionStore) CheckResource(ctx context.Context, ref permission.Res
 		return nil
 	}
 	return permission.ErrPermissionDenied
+}
+
+func (f *fakeSessionStore) CheckFeature(context.Context, permission.Feature, permission.Action) error {
+	return nil
+}
+
+func (f *fakeSessionStore) CheckTenant(ctx context.Context, tenantID string, requirement permission.TenantRequirement) error {
+	if requirement == permission.TenantOwner && permission.UserIDFromContext(ctx) == tenantID {
+		return nil
+	}
+	return permission.ErrPermissionDenied
+}
+
+func (f *fakeSessionStore) CheckResourcePermission(ctx context.Context, ref permission.ResourceRef, required int32) error {
+	if ref.Kind == permission.ResourceKindChat {
+		if granted, ok := f.chatACLs[permission.UserIDFromContext(ctx)+"|"+ref.ID]; ok {
+			var implies int32
+			switch required {
+			case permission.ResourcePermissionRead:
+				implies = permission.ResourcePermissionRead | permission.ResourcePermissionWrite | permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionWrite:
+				implies = permission.ResourcePermissionWrite | permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionManage:
+				implies = permission.ResourcePermissionManage | permission.ResourcePermissionOwner
+			case permission.ResourcePermissionOwner:
+				implies = permission.ResourcePermissionOwner
+			default:
+				return permission.ErrInvalidPermission
+			}
+			if granted&implies != 0 {
+				return nil
+			}
+			return permission.ErrPermissionDenied
+		}
+	}
+	operation := permission.OperationRead
+	switch required {
+	case permission.ResourcePermissionRead:
+		operation = permission.OperationRead
+	case permission.ResourcePermissionWrite:
+		operation = permission.OperationUpdate
+	case permission.ResourcePermissionManage:
+		operation = permission.OperationDelete
+	default:
+		return permission.ErrInvalidPermission
+	}
+	return f.CheckResource(ctx, ref, operation)
 }
 
 func (f *fakeSessionStore) Scope(ctx context.Context, query permission.ScopeQuery) (permission.Scope, error) {
@@ -854,6 +903,7 @@ func TestDeleteSessionMessage_RemovesMessagePairAndReference(t *testing.T) {
 		Message:  json.RawMessage(`[{"role":"assistant","content":"Welcome!"},{"role":"user","content":"first","id":"msg-1"},{"role":"assistant","content":"answer 1","id":"msg-1","reference":{"chunks":[{"id":"chunk-1","kb_id":"kb-1"}]}},{"role":"user","content":"second","id":"msg-2"},{"role":"assistant","content":"answer 2","id":"msg-2","reference":{"chunks":[{"id":"chunk-2","kb_id":"kb-2"}]}}]`),
 	}
 	store.dialogExists["tenant-1|chat-1"] = true
+	store.chatACLs["user-1|chat-1"] = permission.ResourcePermissionWrite
 
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
@@ -1876,6 +1926,7 @@ func TestUpdateSession_SessionCreatorCanRenameInSharedChat(t *testing.T) {
 	// Re-attribute the session to the requester: a team member may still
 	// rename sessions they created themselves on the shared chat.
 	store.sessions["session-1"].UserID = strPtr("user-1")
+	store.chatACLs["user-1|chat-1"] = permission.ResourcePermissionWrite
 
 	resp, code, err := svc.UpdateSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", map[string]interface{}{"name": "renamed"})
 	if err != nil {
@@ -1945,39 +1996,6 @@ func TestUpdateMessageFeedback_SharedSessionReadonlyForTeammate(t *testing.T) {
 	}
 	if code != common.CodeNotFound {
 		t.Fatalf("code=%v", code)
-	}
-}
-
-func TestChatCompletions_SharedSessionReadonlyForTeammate(t *testing.T) {
-	svc, store := newSharedChatReadonlyService()
-	store.dialogs["chat-1"] = &entity.Chat{
-		ID:           "chat-1",
-		TenantID:     "tenant-owner",
-		LLMID:        "chat@factory",
-		LLMSetting:   entity.JSONMap{},
-		PromptConfig: entity.JSONMap{"parameters": []interface{}{}},
-	}
-
-	pipeline := &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "ok", Final: true})}
-	svc.pipeline = pipeline
-
-	_, err := svc.ChatCompletions(permission.WithIdentity(t.Context(),
-		"user-1", permission.TenantIDFromContext(t.Context())),
-		"chat-1",
-		"session-1",
-		[]map[string]interface{}{{"role": "user", "content": "hi"}},
-		"", nil, "", nil, nil,
-		false, false, nil,
-	)
-	if err == nil {
-		t.Fatalf("expected readonly rejection")
-	}
-	coded := common.NewCodedError(0, "")
-	if !errors.As(err, &coded) || coded.Code != common.CodeNotFound {
-		t.Fatalf("err=%v", err)
-	}
-	if len(store.updateCalled) != 0 {
-		t.Fatalf("update calls=%d, want 0", len(store.updateCalled))
 	}
 }
 

@@ -28,7 +28,7 @@ export default function RetrievalTesting() {
         </header>
       </CardHeader>
 
-      <CardContent className="flex-1 min-h-0 overflow-hidden p-0 grid grid-rows-1 grid-cols-2 divide-x-0.5">
+      <CardContent className="flex-1 min-h-0 overflow-hidden p-0 grid grid-rows-1 grid-cols-2 divide-x-0.5 divide-border-button">
         <article className="min-h-0 min-w-0 flex flex-col">
           <header className="px-5 py-3 shrink-0">
             <h2 className="font-semibold text-base leading-8">

@@ -540,11 +540,8 @@ func normalizeDuckDuckGoLink(raw string) string {
 		return raw
 	}
 	if strings.Contains(parsed.Host, "duckduckgo.com") {
-		q := parsed.Query().Get("uddg")
-		if q != "" {
-			if decoded, err := url.QueryUnescape(q); err == nil && decoded != "" {
-				return decoded
-			}
+		// Query() decodes uddg once, matching how DuckDuckGo encodes the target.
+		if q := parsed.Query().Get("uddg"); q != "" {
 			return q
 		}
 	}

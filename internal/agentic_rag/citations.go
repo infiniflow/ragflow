@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Citation support for agentic deliverables.
@@ -86,6 +88,12 @@ func RewriteProvenance(answer string, index map[string]int) string {
 		if !strings.Contains(line, "chunk_id:") && !strings.Contains(line, "source: web") {
 			continue
 		}
+		line = rewriteDocumentTuples(line, func(chunkID, _ string) string {
+			if n, ok := index[chunkID]; ok && chunkID != "" {
+				return fmt.Sprintf("[ID:%d]", n)
+			}
+			return ""
+		})
 		lines[li] = replaceProvenance(line, index)
 	}
 	return strings.Join(lines, "\n")
@@ -145,6 +153,142 @@ func tupleMark(group string, index map[string]int) (int, bool) {
 	}
 	n, ok := index[m[1]]
 	return n, ok
+}
+
+var documentMarkerFieldRE = regexp.MustCompile(`^(?:\[ID:\d+\]\s*)+$`)
+
+// rewriteDocumentTuples replaces single-line document tuples with recognized sources.
+func rewriteDocumentTuples(line string, replacement func(string, string) string) string {
+	if !strings.Contains(line, "doc_id:") {
+		return line
+	}
+	var out strings.Builder
+	copied := 0
+	for i := 0; i < len(line); {
+		offset := strings.IndexAny(line[i:], "(（")
+		if offset < 0 {
+			break
+		}
+		start := i + offset
+		_, width := utf8.DecodeRuneInString(line[start:])
+		i = start + width
+		end, chunkID, markers := parseDocumentTuple(line[i:])
+		if end == 0 {
+			continue
+		}
+		rewritten := replacement(chunkID, markers)
+		if rewritten == "" {
+			continue
+		}
+		out.WriteString(line[copied:start])
+		out.WriteString(rewritten)
+		i += end
+		copied = i
+	}
+	out.WriteString(line[copied:])
+	return out.String()
+}
+
+// parseDocumentTuple scans top-level fields and returns the offset after the
+// closing parenthesis, measured from the first byte inside the group.
+func parseDocumentTuple(s string) (end int, chunkID, markers string) {
+	var fields []string
+	depth, fieldStart := 0, 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch r {
+		case '"', '“':
+			size = scanDocumentQuote(s[i:])
+			if size == 0 {
+				return 0, "", ""
+			}
+		case '(', '（':
+			depth++
+		case ')', '）':
+			if depth == 0 {
+				fields = append(fields, s[fieldStart:i])
+				chunkID, markers := parseDocumentSources(fields)
+				return i + size, chunkID, markers
+			}
+			depth--
+		case ',', '，':
+			if depth == 0 {
+				fields = append(fields, s[fieldStart:i])
+				fieldStart = i + size
+			}
+		}
+		i += size
+	}
+	return 0, "", ""
+}
+
+// scanDocumentQuote returns the byte offset after a quoted value, or zero if
+// it cannot find a matching closing quote.
+func scanDocumentQuote(s string) int {
+	open, size := utf8.DecodeRuneInString(s)
+	closeQuote := open
+	switch open {
+	case '"':
+	case '“':
+		closeQuote = '”'
+	default:
+		return 0
+	}
+	depth := 1
+	for i := size; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		i += width
+		switch {
+		case open == '"' && r == '\\':
+			_, escapedWidth := utf8.DecodeRuneInString(s[i:])
+			i += escapedWidth
+		case open == '“' && r == open:
+			depth++
+		case r == closeQuote:
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return 0
+}
+
+func parseDocumentSources(fields []string) (chunkID, citationMarkers string) {
+	var hasDocID bool
+	var markers strings.Builder
+	for _, field := range fields {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		key, value, _ := strings.Cut(field, ":")
+		switch key {
+		case "doc", "doc_name":
+		case "doc_id":
+			hasDocID = strings.TrimSpace(value) != ""
+		case "chunk_id":
+			match := citedChunkIDRe.FindStringSubmatch(field)
+			if match == nil || match[0] != field {
+				return "", ""
+			}
+			chunkID = match[1]
+		case "snippet":
+			snippet := strings.TrimSpace(value)
+			if end := scanDocumentQuote(snippet); end == 0 || end != len(snippet) {
+				return "", ""
+			}
+		default:
+			if !documentMarkerFieldRE.MatchString(field) {
+				return "", ""
+			}
+			markers.WriteString(field)
+		}
+	}
+	if !hasDocID {
+		return "", ""
+	}
+	return chunkID, markers.String()
 }
 
 // CitedWebSource is a web passage the answer cites, exactly as the model declared it. The
@@ -241,6 +385,46 @@ func tupleEnd(s string, start int) (int, bool) {
 // numbers such as years remain untouched when they do not name a passage.
 var citedRefRE = regexp.MustCompile(`(?i)\[(?:id\s*:\s*)?(\d+)\]`)
 
+var citedURLRE = regexp.MustCompile(`(?i)\bhttps?://`)
+
+// citationMarkerSpans excludes bare numbers inside URLs, where [1] can be a
+// path or query component. Balanced URL parentheses are kept, while prose
+// terminators and unmatched Markdown closing parentheses end a span.
+// Explicit [ID:n] handles remain citation syntax.
+func citationMarkerSpans(answer string) [][]int {
+	matches := citedRefRE.FindAllStringSubmatchIndex(answer, -1)
+	urls := citedURLRE.FindAllStringIndex(answer, -1)
+	for _, span := range urls {
+		end, depth := span[1], 0
+		for end < len(answer) {
+			r, width := utf8.DecodeRuneInString(answer[end:])
+			if unicode.IsSpace(r) || strings.ContainsRune("<>\"`。！？；，、（）", r) || (r == ')' && depth == 0) {
+				break
+			}
+			switch r {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			end += width
+		}
+		span[1] = end
+	}
+	kept := matches[:0]
+	urlIndex := 0
+	for _, m := range matches {
+		for urlIndex < len(urls) && urls[urlIndex][1] <= m[0] {
+			urlIndex++
+		}
+		if m[2] == m[0]+1 && urlIndex < len(urls) && m[0] >= urls[urlIndex][0] {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	return kept
+}
+
 // commaCitationRE matches a handle group the model compressed into ONE marker
 // ("[ID:47, ID:115]") instead of writing one marker per passage.
 var commaCitationRE = regexp.MustCompile(`\[\s*ID\s*:\s*[0-9]+(?:\s*,\s*ID\s*:\s*[0-9]+)+\s*\]`)
@@ -291,8 +475,8 @@ func CitedIDsFromMarkers(answer string, registry *EvidenceRegistry) []string {
 	}
 	seen := make(map[string]struct{})
 	var out []string
-	for _, m := range citedRefRE.FindAllStringSubmatch(answer, -1) {
-		n, err := strconv.Atoi(m[1])
+	for _, m := range citationMarkerSpans(answer) {
+		n, err := strconv.Atoi(answer[m[2]:m[3]])
 		if err != nil || n < 0 || n >= len(ids) {
 			continue
 		}
@@ -313,8 +497,8 @@ func CitedIDsFromMarkers(answer string, registry *EvidenceRegistry) []string {
 // reference.chunks — already narrowed to the passages that resolved. The first
 // passage the answer cites becomes [ID:0], the next new one [ID:1], and so on;
 // a handle naming a passage absent from publishable is dropped rather than left
-// pointing at a wrong index. This is the mechanical compaction that lets a run
-// stamp run-level handles ("[ID:265]") while the answer ships "[ID:0]".
+// pointing at a wrong index. A document tuple with standalone handles becomes
+// the compacted markers after resolution.
 func ResolveCitations(answer string, registry *EvidenceRegistry, publishable []string) (string, []string) {
 	if answer == "" || registry == nil || len(publishable) == 0 {
 		return answer, nil
@@ -328,27 +512,46 @@ func ResolveCitations(answer string, registry *EvidenceRegistry, publishable []s
 	}
 	seen := make(map[int]struct{})
 	var cited []string
-	out := citedRefRE.ReplaceAllStringFunc(answer, func(m string) string {
-		sub := citedRefRE.FindStringSubmatch(m)
-		n, err := strconv.Atoi(sub[1])
+	var b strings.Builder
+	b.Grow(len(answer))
+	last := 0
+	for _, m := range citationMarkerSpans(answer) {
+		b.WriteString(answer[last:m[0]])
+		last = m[1]
+		marker := answer[m[0]:m[1]]
+		n, err := strconv.Atoi(answer[m[2]:m[3]])
 		if err != nil || n < 0 || n >= len(ids) {
-			if strings.Contains(strings.ToLower(m), "id") {
-				return ""
+			if !strings.Contains(strings.ToLower(marker), "id") {
+				b.WriteString(marker)
 			}
-			return m
+			continue
 		}
 		k, ok := pos[ids[n]]
 		if !ok {
-			if strings.Contains(strings.ToLower(m), "id") {
-				return ""
+			if !strings.Contains(strings.ToLower(marker), "id") {
+				b.WriteString(marker)
 			}
-			return m
+			continue
 		}
 		if _, dup := seen[k]; !dup {
 			seen[k] = struct{}{}
 			cited = append(cited, ids[n])
 		}
-		return fmt.Sprintf("[ID:%d]", k)
-	})
-	return out, cited
+		writeMarker(&b, k)
+	}
+	b.WriteString(answer[last:])
+	out := b.String()
+	if !strings.Contains(out, "doc_id:") {
+		return out, cited
+	}
+	lines := strings.Split(out, "\n")
+	for i, line := range lines {
+		lines[i] = rewriteDocumentTuples(line, func(chunkID, markers string) string {
+			if chunkID != "" {
+				return ""
+			}
+			return markers
+		})
+	}
+	return strings.Join(lines, "\n"), cited
 }

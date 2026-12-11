@@ -156,8 +156,8 @@ func TestListSyncLogsReturnsOnlyCurrentlyLinkedDatasetConnectors(t *testing.T) {
 	if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: "kb-1"}, permission.OperationRead); err != nil {
 		t.Fatalf("check dataset access fixture: %v", err)
 	}
-	if err := checker.CheckDependency(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: "connector-1"},
-		permission.ResourceRef{Kind: permission.ResourceKindSyncTask, ID: "sync-kb-1"},
+	if err := checker.CheckDependencies(ctx, permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: "connector-1"},
+		[]permission.ResourceRef{{Kind: permission.ResourceKindSyncTask, ID: "sync-kb-1"}},
 		permission.OperationUse, permission.OperationRead); err != nil {
 		t.Fatalf("check linked sync log access fixture: %v", err)
 	}
@@ -337,6 +337,17 @@ func TestIngestionEventWriterFeedsRunScopedLogReaders(t *testing.T) {
 	}
 	insertCompilationOwnerKB(t, "kb-1", "user-1")
 	insertMessageRun(t, "run-1", "kb-1", "doc-1", entity.TaskStatusRunning, 1)
+
+	if err := db.Create(&entity.IngestionTask{
+		ID:            "task-1",
+		UserID:        "user-1",
+		DocumentID:    "doc-1",
+		DatasetID:     "kb-1",
+		Status:        common.RUNNING,
+		PipelineLogID: sptr("run-1"),
+	}).Error; err != nil {
+		t.Fatalf("insert ingestion task: %v", err)
+	}
 
 	writer := service.NewIngestionTaskService()
 	if err := writer.RecordLifecycle(t.Context(), "run-1", "task-1", "Parser", 0, "Parser started"); err != nil {

@@ -37,12 +37,15 @@ mysql:
   stale_timeout: 300
   max_allowed_packet: ${MYSQL_MAX_PACKET:-1073741824}
   tls: '${MYSQL_TLS:-}'
+  tls_ca_file: '${MYSQL_TLS_CA_FILE:-}'
 minio:
   user: '${MINIO_USER:-rag_flow}'
   password: '${MINIO_PASSWORD:-infini_rag_flow}'
   host: '${MINIO_HOST:-minio}:9000'
   bucket: '${MINIO_BUCKET:-}'
   prefix_path: '${MINIO_PREFIX_PATH:-}'
+  # Unauthenticated liveness route the storage health check probes.
+  health_path: '${MINIO_HEALTH_PATH:-/minio/health/live}'
   # optional: set to true for HTTPS (SSL/TLS). Used by MinIO client and health check.
   # secure: ${MINIO_SECURE:-false}
   # optional: set to false to allow self-signed certificates (e.g. in development).
@@ -129,6 +132,8 @@ otel:
   stdout: false
   enable: false
 ingestor:
+  host: 0.0.0.0
+  port: 9383
   mq_type: 'nats'
   # NATS consumer worker count (K). How many ingestion tasks run in parallel.
   # Override with RAGFLOW_INGESTOR_CONCURRENT_WORKERS (highest precedence).
@@ -147,6 +152,8 @@ ingestor:
     # max_backups: 10         # retained rotated files
     # max_age: 30             # days
 file_syncer:
+  host: 0.0.0.0
+  port: 9384
   max_concurrent_syncs: 5
 deepdoc:
   name: 'deepdoc'

@@ -14,14 +14,30 @@
  *  limitations under the License.
  */
 
-import { Background } from '@xyflow/react';
+const CanvasBackgroundStyle = {
+  backgroundColor: 'rgb(var(--bg-canvas))',
+};
+
+const CanvasDotsStyle = {
+  backgroundImage:
+    'radial-gradient(circle, rgb(var(--text-secondary)) 1px, transparent 1px)',
+  backgroundSize: '16px 16px',
+  filter: 'blur(1px)',
+};
 
 export function AgentBackground() {
   return (
-    <Background
-      color="var(--text-primary)"
-      bgColor="rgb(var(--bg-canvas))"
-      className="rounded-lg"
-    />
+    <>
+      <div
+        aria-hidden
+        className="react-flow__background absolute inset-0 rounded-lg"
+        style={CanvasBackgroundStyle}
+      />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 z-0 rounded-lg"
+        style={CanvasDotsStyle}
+      />
+    </>
   );
 }

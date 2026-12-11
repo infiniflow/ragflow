@@ -178,11 +178,11 @@ func TestMaybeDispatchImageSVG(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			driver := &imagePromptCaptureDriver{}
 			originalTenant, originalConfig := resolveTenantModelByType, resolveModelConfig
-			resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-				return driver, "vision", &modelModule.APIConfig{}, 0, nil
+			resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+				return driver, "vision", "", &modelModule.APIConfig{}, 0, nil
 			}
-			resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-				return driver, "vision", &modelModule.APIConfig{}, 0, nil
+			resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+				return driver, "vision", "", &modelModule.APIConfig{}, 0, nil
 			}
 			t.Cleanup(func() { resolveTenantModelByType, resolveModelConfig = originalTenant, originalConfig })
 			params["image"].(map[string]any)["ocr_enabled"] = tc.ocr
@@ -216,8 +216,8 @@ func TestMaybeDispatchImageSVGWarnings(t *testing.T) {
 	withSVGTranscoderForTest(t, nil)
 	driver := &imagePromptCaptureDriver{}
 	original := resolveTenantModelByType
-	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-		return driver, "vision", &modelModule.APIConfig{}, 0, nil
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return driver, "vision", "", &modelModule.APIConfig{}, 0, nil
 	}
 	t.Cleanup(func() { resolveTenantModelByType = original })
 	textless := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>`)
@@ -270,8 +270,8 @@ func TestMaybeDispatchImageSVGWithTranscoder(t *testing.T) {
 
 		driver := &imagePromptCaptureDriver{}
 		origTenant := resolveTenantModelByType
-		resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-			return driver, "vision", &modelModule.APIConfig{}, 0, nil
+		resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			return driver, "vision", "", &modelModule.APIConfig{}, 0, nil
 		}
 		t.Cleanup(func() { resolveTenantModelByType = origTenant })
 
@@ -357,8 +357,8 @@ func TestMaybeDispatchImageSVGWithTranscoder(t *testing.T) {
 		})
 		driver := &imagePromptCaptureDriver{}
 		origTenant := resolveTenantModelByType
-		resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-			return driver, "vision", &modelModule.APIConfig{}, 0, nil
+		resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			return driver, "vision", "", &modelModule.APIConfig{}, 0, nil
 		}
 		t.Cleanup(func() { resolveTenantModelByType = origTenant })
 

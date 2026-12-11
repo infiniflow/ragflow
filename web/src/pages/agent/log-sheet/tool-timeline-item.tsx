@@ -38,11 +38,13 @@ type IToolIcon =
   | Operator.SofyaSearch
   | Operator.Search1APISearch
   | Operator.Search1APICrawl
+  | Operator.SearchApiSearch
   | Operator.SpecStreamSearch
   | Operator.SpecStreamExtract
   | Operator.AnySearchSearch
   | Operator.AnySearchDiscover
   | Operator.AnySearchExtract
+  | Operator.Datacircle
   | Operator.Wikipedia
   | Operator.YahooFinance
   | Operator.WenCai

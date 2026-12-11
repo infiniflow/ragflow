@@ -19,7 +19,7 @@ import type { ReactElement, ReactNode } from 'react';
 
 const URL_REGEX = /(https?:\/\/[^\s<>)"{}|^`[\]]+)/gi;
 const TRAILING_PUNCTUATION_REGEX = /[.,!?;:'。，！？；：）】》」』’”]+$/u;
-const LINK_CLASS_NAME = 'text-buttonBlueText underline hover:opacity-80';
+const LINK_CLASS_NAME = 'text-accent-primary underline hover:opacity-80';
 
 interface LinkifyTextProps {
   children: ReactNode;

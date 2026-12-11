@@ -23,11 +23,9 @@ const generalParserID = "general"
 
 // dedicatedDocumentParserID returns the pipeline that owns a document of the
 // given file type, or "" when no pipeline owns it and the dataset's selection
-// governs the file. Mirrors Python's FileService.get_parser
-// (api/db/services/file_service.py:734-743): images and video are parsed by the
-// picture pipeline, audio by audio, presentations by presentation and mail by
-// email. An edition may add a file type of its own through
-// dedicatedParserExtension.
+// governs the file. Images and video are parsed by the picture pipeline, audio
+// by audio, presentations by presentation and mail by email. An edition may add
+// a file type of its own through dedicatedParserExtension.
 func dedicatedDocumentParserID(filetype utility.FileType, filename string) string {
 	if id := dedicatedParserExtension(filetype, filename); id != "" {
 		return id
@@ -210,8 +208,8 @@ func rebuildParserConfig(ctx context.Context, kb *entity.Knowledgebase, target, 
 	inheritFallbackParserOptions(cleaned, raw, componentpkg.ParserFileFamily(utility.GetFileExtension(filename)))
 	pipelinepkg.ApplyParentChildChunkerConfig(cleaned, raw)
 	llmID := ""
-	if modelInfo, modelErr := service.NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
-		llmID = service.ModelReference(modelInfo)
+	if modelInfo, modelErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
+		llmID = modelInfo
 	}
 	cleaned = service.ApplyComponentScopedParserConfig(cleaned, llmID)
 	return cleaned, true

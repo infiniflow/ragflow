@@ -30,13 +30,13 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/chunker"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/testutil"
 )
 
 type imageOCREmbedder struct{ texts []string }
@@ -87,7 +87,7 @@ func TestImageOCRSavedConfigToSearchableChunk(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":%q}}]}}`, text)
 	}))
 	defer server.Close()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

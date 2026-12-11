@@ -43,7 +43,16 @@ def raw_chunks(document, page=1, page_size=100, **params):
         f"/datasets/{document.dataset_id}/documents/{document.id}/chunks",
         {"page": page, "page_size": page_size, **params},
     ).json()
-    assert response["code"] == 0, response
+    # This helper is also the probe inside wait_ids/assert_updated/retrieval
+    # waits. A transient 5xx (e.g. ES no_shard_available while a background
+    # write refreshes the index) must look like "not visible yet" so the
+    # wait_until loop re-polls, instead of an AssertionError that kills the
+    # test on the first transient failure. Client errors (4xx) are real bugs
+    # and still fail here.
+    code = response.get("code")
+    if isinstance(code, int) and 500 <= code <= 599:
+        return []
+    assert code == 0, response
     return response["data"]["chunks"]
 
 

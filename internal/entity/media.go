@@ -21,6 +21,9 @@ import (
 	"strings"
 )
 
+// DOCXCellContextKey identifies the source text local to an embedded Word table image.
+const DOCXCellContextKey = "docx_cell_context"
+
 // MediaKind names how a MediaRef locates its image bytes.
 type MediaKind string
 

@@ -111,7 +111,7 @@ const ScrollPicker = React.memo<ScrollPickerProps>(
                   if (!isDisabled) onChange(option);
                 }}
                 className={cn(
-                  'h-8 flex items-center justify-center cursor-pointer text-sm',
+                  'h-8 flex items-center justify-center rounded-xl cursor-pointer text-sm',
                   'transition-colors duration-150',
                   {
                     'text-text-primary bg-bg-card': isSelected,

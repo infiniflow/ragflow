@@ -767,13 +767,10 @@ func ParseOrderByExpr(orderBy *types.OrderByExpr) []map[string]interface{} {
 			direction = "desc"
 		}
 
-		// Skip id field (cannot order by text field). The logical "id" column is
-		// shimmed from the ES _id in the response path, but ordering on _id
-		// requires indices.id_field_data, which is disabled by default on the
-		// bundled Elasticsearch 8.x deployment and would make every id-ordered
-		// query fail at runtime. Callers that need deep pagination must supply a
-		// real stored, sortable field instead of relying on the logical id.
-		if field.Field == "id" {
+		// The logical id is supplied by _id, which Elasticsearch cannot sort
+		// on by default. The stored id can be sorted when the caller explicitly
+		// requests it for an index that maps id as a keyword.
+		if field.Field == "id" && !field.Stored {
 			continue
 		}
 

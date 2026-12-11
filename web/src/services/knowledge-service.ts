@@ -39,6 +39,7 @@ const {
   listTagByKnowledgeIds,
   listPipelines,
   getMeta,
+  getMetaFieldTypes,
   retrievalTestShare,
 } = api;
 
@@ -69,6 +70,10 @@ const methods = {
   },
   getMeta: {
     url: getMeta,
+    method: 'get',
+  },
+  getMetaFieldTypes: {
+    url: getMetaFieldTypes,
     method: 'get',
   },
   retrievalTestShare: {
@@ -365,18 +370,12 @@ export const listDataset = (params?: IFetchKnowledgeListRequestParams) =>
 
 // Fetch datasets by a set of IDs via the `ids` query param (comma-joined).
 // Used to echo back already-selected datasets whose names are not present
-// in the first page of the paginated list. `canvasID` limits results to
-// datasets usable by both the canvas owner and the current user.
-export const listDatasetByIds = (
-  ids: string[],
-  canvasID?: string,
-  accessUserID?: string,
-) =>
+// in the first page of the paginated list.
+export const listDatasetByIds = (ids: string[], accessUserID?: string) =>
   request.get(api.kbList, {
     params: {
       ids: ids.join(','),
       page_size: ids.length,
-      ...(canvasID ? { canvas_id: canvasID } : {}),
       ...(accessUserID ? { access_user_id: accessUserID } : {}),
     },
   });
@@ -412,6 +411,22 @@ export const getDatasetCompilationStatus = (datasetId: string, kind: string) =>
     true,
   );
 
+// getCompilationPresence reports which artifacts views have readable compiled
+// data. It is a cosmetic probe for the view-mode dots, so a failed read must
+// leave the dots hidden instead of surfacing an error.
+const compilationPresenceProxy = registerNextServer({
+  getCompilationPresence: {
+    url: ({ datasetId }: { datasetId: string }) =>
+      api.compilationPresence(datasetId),
+    method: 'get',
+  },
+} as const);
+export const getCompilationPresence = (datasetId: string) =>
+  compilationPresenceProxy.getCompilationPresence(
+    { datasetId, skipGlobalErrorNotification: true },
+    true,
+  );
+
 const datasetParserConfigProxy = registerNextServer({
   applyDatasetParserConfig: {
     url: ({ datasetId }: { datasetId: string }) =>
@@ -420,9 +435,18 @@ const datasetParserConfigProxy = registerNextServer({
   },
 });
 
-export const applyDatasetParserConfig = (datasetId: string) =>
+export const applyDatasetParserConfig = (
+  datasetId: string,
+  parserConfigDefaults?: Record<string, any>,
+) =>
   datasetParserConfigProxy.applyDatasetParserConfig(
-    { datasetId, skipGlobalErrorNotification: true },
+    {
+      datasetId,
+      data: parserConfigDefaults
+        ? { parser_config_defaults: parserConfigDefaults }
+        : undefined,
+      skipGlobalErrorNotification: true,
+    },
     true,
   );
 
@@ -504,6 +528,8 @@ export const updateDocumentsMetadata = ({
   selector,
   updates,
   deletes,
+  // The modal shows a refused save inline, so skip the interceptor's toast.
+  skipGlobalErrorNotification = false,
 }: {
   dataset_id: string;
   selector?: {
@@ -512,9 +538,11 @@ export const updateDocumentsMetadata = ({
   };
   updates?: any[];
   deletes?: any[];
+  skipGlobalErrorNotification?: boolean;
 }) =>
   request.patch(api.updateDocumentsMetadata(dataset_id), {
     data: { selector, updates, deletes },
+    noToast: skipGlobalErrorNotification,
   });
 
 export const updateDocumentMetaDataConfig = ({
@@ -612,22 +640,6 @@ export const updateArtifactPage = (
   slug: string,
   data: IUpdateArtifactPageRequestBody,
 ) => request.put(api.getArtifactPage(datasetId, pageType, slug), { data });
-
-export const listWikiCommits = (
-  datasetId: string,
-  pageType: string,
-  slug: string,
-  params?: { page?: number; page_size?: number },
-) =>
-  request.get(api.listWikiCommits(datasetId), {
-    params: {
-      ...params,
-      slug: slug.startsWith(`${pageType}/`) ? slug : `${pageType}/${slug}`,
-    },
-  });
-
-export const getWikiCommit = (datasetId: string, commitId: string) =>
-  request.get(api.getWikiCommit(datasetId, commitId));
 
 export const clearWiki = (datasetId: string) =>
   nextRequest.delete(api.clearWiki(datasetId), {});

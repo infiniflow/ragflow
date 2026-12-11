@@ -54,11 +54,15 @@ func OpenChunkIDs(context.Context, *gorm.DB, string) ([]string, error) {
 
 // AppendTombstones records nothing: without a history there is no timeline to
 // keep straight.
-func AppendTombstones(context.Context, *gorm.DB, string, string, int64, []string, string) {}
+func AppendTombstones(context.Context, *gorm.DB, string, string, int64, []string, string) error {
+	return nil
+}
 
 // AppendDocumentTombstones records nothing: the community edition keeps no
 // history to replay.
-func AppendDocumentTombstones(context.Context, *gorm.DB, string, string, int64, string) {}
+func AppendDocumentTombstones(context.Context, *gorm.DB, string, string, int64, string) error {
+	return nil
+}
 
 // StatesAt has no history to replay.
 func StatesAt(context.Context, *gorm.DB, string, int64) ([]ChunkState, error) {
@@ -74,3 +78,19 @@ func HasAnyHistory(context.Context, *gorm.DB, string) (bool, error) {
 // PurgeDocumentHistoryEE purges nothing: the community edition keeps no chunk
 // history, so there is nothing to drop with a removed document.
 func PurgeDocumentHistoryEE(_ context.Context, _ *gorm.DB, _, _ string) error { return nil }
+
+// AppendWikiStagingVersions records nothing: the community edition keeps no
+// chunk history for a restore to read.
+func AppendWikiStagingVersions(context.Context, *gorm.DB, string, int64, SnapshotMeta, []map[string]interface{}) error {
+	return nil
+}
+
+// AppendDatasetArtifactVersions records nothing: the community edition keeps no
+// history for a restore to read.
+func AppendDatasetArtifactVersions(context.Context, *gorm.DB, string, int64, SnapshotMeta, []map[string]interface{}) error {
+	return nil
+}
+
+// AppendDatasetArtifactRemovals records nothing: the community edition keeps no
+// history for a restore to read.
+func AppendDatasetArtifactRemovals(context.Context, *gorm.DB, string, int64, []string) {}

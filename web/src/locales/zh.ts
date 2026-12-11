@@ -18,6 +18,7 @@ export default {
       total: '总共',
       top: '前 {{top}} 条',
       rename: '重命名',
+      renameDescription: '为此项目输入一个新名称。',
       name: '名称',
       save: '保存',
       stop: '停止',
@@ -30,6 +31,7 @@ export default {
       create: '创建',
       createdAt: '创建时间',
       edit: '编辑',
+      configuration: '配置',
       upload: '上传',
       english: '英文',
       portugueseBr: '葡萄牙语 (巴西)',
@@ -49,6 +51,20 @@ export default {
       download: '下载',
       close: '关闭',
       preview: '预览',
+      documentPreview: {
+        htmlTitle: 'HTML 文档预览',
+        emailHtmlTitle: '邮件 HTML 正文预览',
+        decodeFailed: '文档内容解码失败',
+        emailParseFallback: '邮件解析失败，已改为显示原始内容。',
+        from: '发件人',
+        to: '收件人',
+        cc: '抄送',
+        date: '日期',
+        noSubject: '（无主题）',
+        emptyEmailBody: '（无正文内容）',
+        attachments: '附件（{{count}}）',
+        unnamedAttachment: '未命名附件',
+      },
       move: '移动',
       warn: '提醒',
       action: '操作',
@@ -121,6 +137,15 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: '帮助',
+    },
+    home: {
+      banner: '精选动态',
+      slide: '第 {{number}} 张幻灯片',
+      recents: '最近使用',
+      noRecents: '暂无最近使用的应用',
+      templates: '模板',
+      loading: '正在加载模板...',
+      noTemplates: '暂无可用模板',
     },
     sidebar: {
       context: '上下文',
@@ -372,7 +397,6 @@ export default {
       },
       sideBar: {
         messages: '消息',
-        configuration: '配置',
       },
     },
     knowledgeList: {
@@ -460,6 +484,7 @@ export default {
         metadata: '元数据',
         values: '值',
         value: '值',
+        valueRequired: '元数据值不能为空',
         action: '操作',
         field: '字段',
         type: '类型',
@@ -544,6 +569,7 @@ export default {
           'chunk:tags': '标签提取',
           'chunk:resume': '断点恢复',
           'chunk:remaining': '信息补全',
+          'image:crop': '图片截图',
           'chunk:embed': '向量化',
           'chunk:claim': '观点抽取',
           'batch:generate': '批次生成',
@@ -567,7 +593,6 @@ export default {
       Parse: '解析',
       dataset: '知识库',
       testing: '检索',
-      configuration: '配置',
       knowledgeGraph: 'Graph',
       compilation: '编译',
       files: '个文件',
@@ -708,7 +733,7 @@ export default {
     knowledgeConfiguration: {
       builtInSuffix: '内置',
       builtInBadge: '内置',
-      builtInPipelines: '内置解析流程',
+      builtInPipelines: 'Built-in pipelines',
       parserSelectPlaceholder: '选择解析方式',
       parserOptionUnavailable: '不可用',
       parserOptionUnavailableMessage:
@@ -1018,8 +1043,11 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       top: '前n条',
     },
     chunk: {
+      noChange: '内容未变化，未提交修改。',
+      processingTip: '已提交，后台正在处理。',
       chunk: '解析块',
       chunks: '个解析块',
+      copyChunkId: '复制解析块 ID',
       createChunk: '创建解析块',
       editChunk: '编辑解析块',
       bulk: '批量',
@@ -1061,7 +1089,6 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       addPhotosAndFiles: '添加照片和文件',
       exit: '退出',
       multipleModels: '多模型',
-      settings: '设置',
       applyModelConfigs: '在单模型对话中使用此模型及其设置',
       conversations: '会话',
       chatApps: '聊天',
@@ -1126,7 +1153,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       variableKeyMessage: '请输入变量 key',
       optional: '可选的',
       operation: '操作',
-      model: '模型',
+      model: '大语言模型',
       modelTip: '大语言聊天模型',
       tokensSpent:
         '消耗 {{total}} tokens（输入 {{prompt}}, 输出 {{completion}}）',
@@ -1173,7 +1200,6 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       thinkingDisabled: '关闭',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
-      thinkingLevelAgenticDescription: '自主探索语料库',
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic 模板',
@@ -1510,13 +1536,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '连接公开的 sitemap.xml，将其中列出的网页和 PDF 文档同步到知识库。',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL 过滤（正则）',
+      dataSourceFieldUrlExcludeFilter: 'URL 排除规则（正则）',
       dataSourceFieldFollowPdfLinks: '跟随 PDF 链接',
       dataSourceFieldRestrictPdfToDomain: '仅限 sitemap 所在域名的 PDF',
       dataSourceFieldUserAgent: 'User-Agent',
       sitemapUrlTip:
-        '要抓取的 sitemap.xml 或 sitemap 索引的 URL，例如 https://example.com/sitemap.xml。sitemap 索引会被递归跟随（最多 5 层）。',
+        '要抓取的 sitemap.xml 或 sitemap 索引的 URL，例如 https://example.com/sitemap.xml。支持 gzip 压缩的 .xml.gz 站点地图。sitemap 索引会被递归跟随（最多 5 层）。',
       sitemapUrlFilterTip:
         '可选的正则表达式。仅索引与之匹配的 URL，例如 ^https://example\\.com/docs/ 可将同步限制在站点的某个栏目。',
+      sitemapUrlExcludeFilterTip:
+        '可选的正则表达式。与之匹配的 URL（包括页面内发现的 PDF 链接）将被跳过，例如 /(tags|archive)/ 可排除指定栏目。',
       sitemapFollowPdfLinksTip: '同时索引已抓取 HTML 页面中链接的 PDF 文件。',
       sitemapRestrictPdfToDomainTip: '仅跟随与 sitemap 同域名下的 PDF 链接。',
       sitemapUserAgentTip:
@@ -1605,6 +1634,25 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceFieldZendeskDomain: 'Zendesk 域名',
       dataSourceFieldZendeskEmail: 'Zendesk 邮箱',
       dataSourceFieldZendeskToken: 'Zendesk 令牌',
+      dataSourceFieldTaskadeToken: '个人访问令牌',
+      dataSourceFieldTaskadeTokenTip:
+        '在 Taskade 的 Settings > API 中创建个人访问令牌。RAGFlow 仅使用它读取数据。',
+      dataSourceFieldTaskadeWorkspaceIds: '工作区 ID',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        '可选。以逗号分隔的 Taskade 工作区 ID。留空则同步该令牌可读取的所有工作区。',
+      dataSourceFieldTaskadeIncludeNotes: '包含任务备注',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        '读取每个任务的备注。每个任务需要一次 API 请求，因此大型工作区同步较慢。',
+      dataSourceFieldMaydayClientId: '客户端 ID',
+      dataSourceFieldMaydayClientSecret: '客户端密钥',
+      dataSourceFieldMaydayBaseUrl: 'API 基础 URL',
+      dataSourceFieldMaydayTokenUrl: 'OAuth 令牌 URL',
+      dataSourceFieldMaydayCollections: '合集',
+      dataSourceFieldMaydayCollectionsTip:
+        '可选。以逗号分隔的合集 ID 或名称，包含子合集。留空则同步全部合集。',
+      dataSourceFieldMaydayLanguages: '语言',
+      dataSourceFieldMaydayLanguagesTip:
+        '可选。以逗号分隔的 Mayday 语言代码，例如 fr-fr、en-gb。留空则同步所有包含已发布文章的语言。',
       dataSourceFieldContent: '内容',
       dataSourceFieldDatabase: '数据库',
       dataSourceFieldSqlQuery: 'SQL 查询',
@@ -1630,6 +1678,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceFieldApiKeyHeaderName: 'API Key 请求头名称',
       dataSourceFieldApiKeyValue: 'API Key 值',
       dataSourceFieldBearerToken: 'Bearer 令牌',
+      dataSourceFieldTokenUrl: '令牌 URL',
+      dataSourceFieldScope: '作用域',
+      dataSourceFieldClientAuthMethod: '客户端认证方式',
+      dataSourceFieldTokenParams: '额外令牌参数',
       dataSourceFieldContentFields: '内容字段',
       dataSourceFieldMetadataFields: '元数据字段',
       dataSourceFieldPaginationType: '分页类型',
@@ -1711,6 +1763,20 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceOptionApiKeyHeader: 'API Key（请求头）',
       dataSourceOptionBearerToken: 'Bearer 令牌',
       dataSourceOptionBasicAuth: 'Basic 认证',
+      dataSourceOptionOAuth2ClientCredentials: 'OAuth 2.0 客户端凭证',
+      dataSourceOptionClientAuthBody: '凭证放在请求体中',
+      dataSourceOptionClientAuthBasic: 'HTTP Basic',
+      restApiValidationTokenUrlRequired:
+        '认证类型为 OAuth 2.0 客户端凭证时，令牌 URL 为必填项。',
+      restApiValidationClientIdRequired:
+        '认证类型为 OAuth 2.0 客户端凭证时，客户端 ID 为必填项。',
+      restApiValidationClientSecretRequired:
+        '认证类型为 OAuth 2.0 客户端凭证时，客户端密钥为必填项。',
+      restApiTokenUrlTip:
+        'OAuth 2.0 令牌端点。RAGFlow 在此用客户端 ID 和密钥换取访问令牌，并在令牌过期前重新获取。令牌 URL 和基础 URL 必须使用 HTTPS。',
+      restApiScopeTip: '可选，请求访问令牌时使用的作用域，多个用空格分隔。',
+      restApiTokenParamsTip:
+        '可选，额外的令牌请求参数，每行一个 key=value，例如 audience。',
       dataSourceOptionPage: '页码',
       dataSourceOptionOffset: '偏移量',
       dataSourceOptionCursor: '游标',
@@ -1766,12 +1832,15 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       gitlabDescription:
         '连接 GitLab，同步仓库、Issue、合并请求（MR）及相关文档内容。',
       asanaDescription: '连接 Asana，同步工作区中的文件。',
+      taskadeDescription:
+        '连接 Taskade，将项目及其任务和任务备注同步为 Markdown 文档。',
       imapDescription:
         '连接你的 IMAP 邮箱，同步指定mailboxes中的邮件，用于知识检索与分析',
       r2Description: '连接你的 Cloudflare R2 存储桶以导入和同步文件。',
       dropboxAccessTokenTip:
         '请在 Dropbox App Console 生成 Access Token，并勾选 files.metadata.read、files.content.read、sharing.read 等必要权限。',
       jiraDescription: '接入 Jira 工作区，持续同步Issues、评论与附件。',
+      maydayDescription: '连接 Mayday 知识库，同步客户服务文章和合集。',
       jiraBaseUrlTip:
         'Jira 的 Base URL，例如：https://your-domain.atlassian.net。',
       jiraProjectKeyTip: '可选：仅同步指定的项目（如 RAG）。',
@@ -1849,9 +1918,13 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       save: '保存',
       search: '搜索',
       availableModels: '可选模型',
+      modelTypeFilter: '按模型类型过滤',
       recommended: '推荐',
       settings: '设置',
+      account: '账户',
       profile: '账户',
+      profilePage: '个人资料',
+      preferences: '偏好设置',
       displayLanguage: '显示语言',
       avatar: '头像',
       avatarTip: '这会在你的个人主页展示',
@@ -1866,7 +1939,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       maxTokensMinMessage: '最大令牌数不能小于 0。',
       password: '密码',
       passwordDescription: '请输入您当前的密码以更改您的密码。',
-      model: '模型供应商',
+      model: '模型',
       systemModelDescription: '请在开始之前完成这些设置',
       dataSources: '数据源',
       team: '团队',
@@ -1979,6 +2052,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ttsModel: 'TTS',
       ttsModelTip:
         '默认的tts模型会被用于在对话过程中请求语音生成时使用。如未显示可选模型，请前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
+      ocrModel: 'OCR',
+      ocrModelTip:
+        '默认的 OCR 模型。如未显示可选模型，请前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
       embeddingModel: 'Embedding',
       embeddingModelTip:
         '所有新创建的知识库使用的默认 Embedding 模型。如未显示可选模型，前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
@@ -2243,6 +2319,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
     },
     knowledgeCompilation: {
       addTemplateGroup: '添加模板',
+      addTemplateGroupDescription: '配置模板并保存，以创建编译模板分组。',
       editTemplateGroup: '编辑模板',
       deleteTemplateGroupTitle: '删除模板分组',
       deleteTemplateGroupDescription:
@@ -2313,6 +2390,17 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       topics: 'Topic',
       searchEntity: '搜索 Entity',
       graphEntityCount: '实体 {{returned}} / {{total}}',
+      expandGraph: '全屏查看 Graph',
+      minimizeGraph: '退出全屏',
+      graphLegend: '图例',
+      graphNodeTypes: {
+        entity_other: '实体',
+        concept_other: '概念',
+        topic_other: '主题',
+        other_other: '其他',
+      },
+      graphNodeCount: '{{count}} {{type}}',
+      graphLinkCount_other: '{{count}} 条链接',
       sourceDocuments: '来源文档',
       clearWikiTitle: '清空 Wiki',
       clearWikiDescription:
@@ -2349,7 +2437,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       skillDeleteAllDescription: '确定要删除全部 Skills 吗？此操作无法撤销。',
       skillDeleteTitle: '删除 Skill',
       skillDeleteDescription: '确定要删除该 Skill 吗？',
-      navTitle: 'PageIndex',
+      navTitle: '导航树',
       navLogTitle: '导航树日志',
       navEmpty: '暂无导航节点',
       navLoadFailed: '加载目录树失败',
@@ -2568,6 +2656,11 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         'DeepDoc 在本地运行，执行 OCR、版面分析与表格结构识别；外部 OCR 模型使用已添加的 PaddleOCR 模型，仅返回文字。关闭 OCR 会保留选择但不执行 OCR；SVG 直接读取文字。',
       imageOcrDeepDoc: 'DeepDoc',
       imageOcrDeepDocDescription: 'OCR + 版面分析 + 表格结构',
+      deepdocInstance: '推理实例',
+      deepdocInstanceTip:
+        '选择解析此文件所用的 DeepDoc 推理后端：使用启动默认、内置本地推理，或已配置的实例。',
+      builtInInstance: '内置实例',
+      localInProcess: '本地推理',
       imageOcrExternal: '外部 OCR 模型',
       imageOcrExternalDescription: '仅提取文字，无表格结构',
       imageOcrModelPlaceholder: '选择 OCR 模型',
@@ -2575,6 +2668,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         'OCR 模型加载失败，已保留当前选择。请稍后重试，或选择 DeepDoc 使用本地 OCR。',
       imageOcrNoModels:
         '尚未添加 PaddleOCR 模型。可使用本地 DeepDoc OCR，或在模型设置中添加 PaddleOCR 模型。',
+      imageVisionModel: '此图片的视觉模型',
+      imageVisionModelTip:
+        '仅在关闭 OCR 时用于描述图片。留空则使用全局视觉模型；该选择优先于全局模型，两者都未设置时使用租户默认模型。',
       imageTextSourceRequired: '图片需要文本来源，请保留 OCR 或视觉增强。',
       visionEnhancementPromptTip:
         '自定义视觉模型的指令。留空则使用内置提示词。',
@@ -2913,6 +3009,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       search1APICrawlUrl: '网页地址',
       search1APICrawlUrlTip:
         '要读取页面的完整 HTTP 或 HTTPS 地址。作为智能体工具时，由智能体提供地址。',
+      searchApiSearch: 'SearchApi',
+      searchApiSearchDescription:
+        '基于 SearchApi 的 Google 网页搜索组件。每条结果包含标题、URL、摘要，以及（如已知）发布日期。需要配置 API Key。',
+      searchApiTimePeriod: '时间范围',
+      searchApiTimePeriodTip: '按发布时间限制搜索结果。',
+      searchApiTimePeriodAny: '不限',
+      searchApiTimePeriodHour: '过去一小时',
+      searchApiTimePeriodDay: '过去一天',
+      searchApiTimePeriodWeek: '过去一周',
+      searchApiTimePeriodMonth: '过去一月',
+      searchApiTimePeriodYear: '过去一年',
+      searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',
@@ -2949,6 +3057,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       anySearchLanguage: '语言',
       anySearchLanguageTip:
         '结果的首选语言，例如 en 或 zh-CN。留空则使用 AnySearch 的默认值。作为智能体工具时，智能体可以在每次调用时选择语言。',
+      datacircle: 'Datacircle',
+      datacircleDescription:
+        '用 Datacircle 找到最好的 GTM API：列出所有 API，查看每个 API 谁最好，并搜索所有套餐。无需 API Key。',
+      datacircleApi: 'API',
+      datacircleApiTip:
+        '要列出套餐的 API，例如 Employee email 或 email-finder。与查询同时留空则列出所有 API 及其最佳套餐。作为 Agent 工具时，由 Agent 为每次调用选择 API。',
+      datacircleSort: '排序方式',
+      datacircleSortTip:
+        '评分：最好的套餐排在前面。价格：每 1,000 次价格最低的排在前面。提供商：按名称排序。作为 Agent 工具时，Agent 可以为每次调用更改排序。',
+      datacircleSortScore: '评分',
+      datacircleSortPrice: '价格',
+      datacircleSortProvider: '提供商',
       docGenerator: '文档生成器',
       docGeneratorDescription: `从 Markdown 内容生成文件。`,
       subtitle: '副标题',
@@ -3299,8 +3419,6 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       optional: '可选项',
       pasteFileLink: '粘贴文件链接',
       testRun: '试运行',
-      debugRunLimits:
-        '调试运行用于验证流程能否正常执行：PDF 仅解析前 2 页（其他格式解析全部）；若含分块节点，仅取前 3 个分块预览；若含知识编译节点，仅本地验证、不会触发知识库重建或通知。',
       template: '模板转换',
       templateDescription:
         '该组件用于排版各种组件的输出。1、支持 Jinja2 模板,会先将输入转为对象后进行模版渲染2、同时保留原使用{参数}字符串替换的方式',
@@ -3472,16 +3590,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       createPipeline: '数据管道',
       createIngestionPipeline: '创建数据管道',
       createWorkflow: '创建工作流',
+      createDialogDescription: '填写表单以继续。',
       createCompilationOperator: '创建编译算子',
       tabList: {
-        ingestionPipeline: '数据管道',
-        compilationOperator: '编译算子',
-        workflow: '工作流',
+        ingestionPipeline: 'Pipeline',
+        compilationOperator: 'Compilation',
+        workflow: 'Workflow',
       },
       parser: 'Parser',
       parserDescription: '从文件中提取原始文本和结构以供下游处理。',
       tokenizer: 'Indexer',
-      tokenizerRequired: '请先添加索引器节点',
       nodeFormInvalid: '配置有误，请先修正',
       apiKeyRequired: '请输入 API Key',
       apiKeyMissing: '未配置 API Key，请先填写',
@@ -3555,6 +3673,13 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       // hierarchy: '层次结构',
       regularExpressions: '正则表达式',
       overlappedPercent: '重叠比例（%）',
+      tableRowsPerChunk: '每块行数',
+      tableRowsPerChunkUnit: '行',
+      tableRowsPerChunkRangeMessage: '请输入 {{min}} 到 {{max}} 之间的整数',
+      tableRowsPerChunkTip: '每个分块包含的非空数据行数。',
+      tableChunkerIncludeHeader: '每个分块携带表头和标题',
+      tableChunkerIncludeHeaderDescription:
+        '为每个表格分块附上完整表头（保留多级合并表头结构）和标题（Caption）；关闭时所有分块仅包含纯数据行。',
       searchMethod: '搜索方法',
       searchMethodTip: `决定该知识库启用的搜索方式，可选择全文、向量，或两者兼有。
 Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
@@ -3564,8 +3689,6 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       markdownImageResponseType: '图片返回形式',
       systemPromptPlaceholder:
         '请输入用于图像分析的系统提示词，若为空则使用系统缺省值',
-      exportJson: '导出 JSON',
-      viewResult: '查看结果',
       running: '运行中',
       summary: '增强上下文',
       keywords: '自动关键词',
@@ -3776,7 +3899,6 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       copySuccess: '复制成功',
       welcomeBack: '欢迎回来',
       searchSettings: '搜索设置',
-      settings: '设置',
       name: '姓名',
       nameRequired: '请输入名称',
       avatar: '头像',
@@ -4074,6 +4196,9 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       createFirstSession: '创建您的第一个会话',
       deleteSelectedConfirm: '确定要删除 {{count}} 个会话吗？',
       batchDeleteSessions: '删除会话',
+      beginParametersRequired: '运行此智能体前需要填写 {{count}} 个参数',
+      fillBeginParameters: '填写',
+      beginParameters: '参数',
     },
   },
 };
