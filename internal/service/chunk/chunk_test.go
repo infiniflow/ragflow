@@ -2927,6 +2927,9 @@ func TestChunkServiceParse_CallsStartParseDocumentsWithRerunWithDelete(t *testin
 	if !calledOpts.RerunWithDelete {
 		t.Fatal("expected RerunWithDelete=true")
 	}
+	if !calledOpts.ContinueOnRequestCancel {
+		t.Fatal("expected reparse to continue after request cancellation")
+	}
 }
 
 func TestChunkServiceParse_ReturnsPartialSuccessForDuplicateDocumentIDs(t *testing.T) {

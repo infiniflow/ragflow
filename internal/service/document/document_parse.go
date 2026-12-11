@@ -163,12 +163,13 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// The engine can delete chunks before acknowledging the operation.
-		// Once cleanup starts, keep it and the replacement enqueue independent
-		// of request cancellation.
-		rerunCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-		defer cancel()
-		ctx = rerunCtx
+		if opts.ContinueOnRequestCancel {
+			// The engine can delete chunks before acknowledging the operation.
+			// Keep cleanup and enqueue running if the HTTP client disconnects.
+			rerunCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			ctx = rerunCtx
+		}
 		if err := s.clearDocumentParseResults(ctx, doc, kb.TenantID, taskTerminalMessageSuperseded); err != nil {
 			return err
 		}

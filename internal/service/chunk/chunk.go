@@ -900,7 +900,10 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 
 	for _, docID := range docIDs {
 		doc := docByID[docID]
-		if err = startParse(ctx, doc, kb, document.StartParseOptions{RerunWithDelete: true}); err != nil {
+		if err = startParse(ctx, doc, kb, document.StartParseOptions{
+			RerunWithDelete:         true,
+			ContinueOnRequestCancel: true,
+		}); err != nil {
 			if errors.Is(err, license.ErrFeatureDisabled) {
 				return nil, common.CodeForbidden, err
 			}

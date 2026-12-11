@@ -2636,7 +2636,7 @@ func TestStartParseDocumentsSupersedesQueuedRun(t *testing.T) {
 	}
 }
 
-func TestStartParseDocumentsCompletesRerunAfterRequestCancellation(t *testing.T) {
+func TestIngestCompletesRerunAfterRequestCancellation(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 2, 17, 8)
@@ -2651,14 +2651,6 @@ func TestStartParseDocumentsCompletesRerunAfterRequestCancellation(t *testing.T)
 	publisher := &recordingTaskPublisher{}
 	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
 	ctx := documentTestContext(t.Context())
-	kb, err := svc.kbDAO.GetByID(ctx, db, "kb-1")
-	if err != nil {
-		t.Fatalf("load dataset: %v", err)
-	}
-	doc, err := svc.documentDAO.GetByID(ctx, db, "doc-1")
-	if err != nil {
-		t.Fatalf("load document: %v", err)
-	}
 
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
@@ -2670,21 +2662,26 @@ func TestStartParseDocumentsCompletesRerunAfterRequestCancellation(t *testing.T)
 		},
 	}
 
-	if err := svc.StartParseDocuments(requestCtx, doc, kb, StartParseOptions{RerunWithDelete: true}); err != nil {
-		t.Errorf("start reparse: %v", err)
+	code, err := svc.Ingest(requestCtx, &IngestDocumentRequest{
+		DocIDs: []string{"doc-1"},
+		Run:    entity.TaskStatusRunning,
+		Delete: true,
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Errorf("ingest reparse = %v, %v, want success", code, err)
 	}
 	if !errors.Is(requestCtx.Err(), context.Canceled) {
 		t.Fatal("request was never canceled during source chunk deletion")
 	}
 
-	doc, err = svc.documentDAO.GetByID(ctx, db, "doc-1")
+	doc, err := svc.documentDAO.GetByID(ctx, db, "doc-1")
 	if err != nil {
 		t.Fatalf("reload document: %v", err)
 	}
 	if doc.TokenNum != 0 || doc.ChunkNum != 0 {
 		t.Errorf("document counters = token:%d chunk:%d, want zero", doc.TokenNum, doc.ChunkNum)
 	}
-	kb, err = svc.kbDAO.GetByID(ctx, db, "kb-1")
+	kb, err := svc.kbDAO.GetByID(ctx, db, "kb-1")
 	if err != nil {
 		t.Fatalf("reload dataset: %v", err)
 	}
