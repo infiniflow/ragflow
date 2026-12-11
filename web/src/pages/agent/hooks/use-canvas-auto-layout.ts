@@ -1,11 +1,52 @@
 import { useStore, useStoreApi } from '@xyflow/react';
 import { useCallback, useEffect, useRef } from 'react';
+import { useParams } from 'react-router';
 import useGraphStore from '../store';
 import {
   type CanvasLayoutNode,
   layoutCanvasNodes,
 } from '../utils/canvas-auto-layout';
 import { useCanvasEdgeRoute } from '../utils/canvas-edge-route';
+
+type GraphSnapshot = {
+  nodes: Array<{
+    id: string;
+    position: { x: number; y: number };
+    parentId?: string;
+  }>;
+  edges: Array<{
+    id?: string;
+    source: string;
+    target: string;
+    sourceHandle?: string | null;
+  }>;
+};
+
+export function canvasGraphRevision(state: GraphSnapshot): string {
+  const nodes = state.nodes
+    .map(
+      (node) =>
+        `${node.id}:${node.position.x}:${node.position.y}:${node.parentId ?? ''}`,
+    )
+    .join('|');
+  const edges = state.edges
+    .map(
+      (edge) =>
+        `${edge.id ?? ''}:${edge.source}:${edge.target}:${edge.sourceHandle ?? ''}`,
+    )
+    .join('|');
+  return `${nodes}#${edges}`;
+}
+
+export function layoutResultIsCurrent(
+  captured: { canvasId: string | undefined; revision: string },
+  current: { canvasId: string | undefined; revision: string },
+): boolean {
+  return (
+    captured.canvasId === current.canvasId &&
+    captured.revision === current.revision
+  );
+}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -19,11 +60,19 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 export function useCanvasAutoLayout(enabled = true): () => void {
+  const { id: canvasId } = useParams();
   const nodesDraggable = useStore((state) => state.nodesDraggable);
   const interactive = enabled && nodesDraggable;
   const flowStore = useStoreApi();
   const busy = useRef(false);
   const queued = useRef(false);
+  const generation = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      generation.current += 1;
+    };
+  }, [canvasId]);
 
   const arrange = useCallback(() => {
     if (!interactive) return;
@@ -36,7 +85,9 @@ export function useCanvasAutoLayout(enabled = true): () => void {
       try {
         do {
           queued.current = false;
+          const token = generation.current;
           const state = useGraphStore.getState();
+          const revision = canvasGraphRevision(state);
           const lookup = flowStore.getState().nodeLookup;
           const updates = await layoutCanvasNodes({
             nodes: state.nodes.map((node) => {
@@ -60,11 +111,26 @@ export function useCanvasAutoLayout(enabled = true): () => void {
             }),
             edges: state.edges,
             selectedNodeIds: state.selectedNodeIds,
-            layout: useCanvasEdgeRoute.getState().settings,
+            layout: {
+              ...useCanvasEdgeRoute.getState().settings,
+              direction: 'LR',
+              route: 'bezier',
+            },
           });
+          if (generation.current !== token) return;
+          const latest = useGraphStore.getState();
+          if (
+            !layoutResultIsCurrent(
+              { canvasId, revision },
+              { canvasId, revision: canvasGraphRevision(latest) },
+            )
+          ) {
+            if (queued.current) continue;
+            return;
+          }
           if (updates.size === 0) continue;
           useGraphStore.getState().setNodes(
-            useGraphStore.getState().nodes.map((node) => {
+            latest.nodes.map((node) => {
               const update = updates.get(node.id);
               if (!update) return node;
               if (update.width === undefined || update.height === undefined) {
@@ -92,7 +158,7 @@ export function useCanvasAutoLayout(enabled = true): () => void {
       }
     };
     void run();
-  }, [flowStore, interactive]);
+  }, [canvasId, flowStore, interactive]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

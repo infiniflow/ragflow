@@ -103,6 +103,7 @@ function handleRank(
       (item) => item != null && item.uuid === sourceHandle,
     );
     if (index >= 0) return index;
+    if (sourceHandle === 'escalate') return items.length;
   }
   const conditions = node?.data?.form?.conditions;
   if (Array.isArray(conditions)) {

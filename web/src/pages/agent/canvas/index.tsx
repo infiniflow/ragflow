@@ -31,7 +31,6 @@ import {
 import FormSheet from '../form-sheet/next';
 import { useIsPipeline } from '../hooks/use-is-pipeline';
 import { useCanvasAutoLayout } from '../hooks/use-canvas-auto-layout';
-import { useCanvasBackground } from '../hooks/use-canvas-background';
 import { hasPipelineNextOperators } from '../utils/pipeline-connection';
 import { useSelectCanvasData, useValidateConnection } from '../hooks';
 import { useAddNode } from '../hooks/use-add-node';
@@ -45,7 +44,6 @@ import { useMoveNote } from '../hooks/use-move-note';
 import { usePlaceholderManager } from '../hooks/use-placeholder-manager';
 import { useDropdownManager } from './context';
 import { CanvasLayoutPanel } from './canvas-layout-panel';
-import { CanvasBackgroundControl } from './canvas-background-control';
 
 import { AgentBackground } from '@/components/canvas/background';
 import Spotlight from '@/components/spotlight';
@@ -219,7 +217,6 @@ function AgentCanvas({
       !logSheetVisible &&
       !imgVisible,
   );
-  const canvasBackground = useCanvasBackground();
   const [layoutOpen, setLayoutOpen] = useState(() => {
     if (typeof window === 'undefined') return true;
     try {
@@ -439,13 +436,8 @@ function AgentCanvas({
             onBeforeDelete={handleBeforeDelete}
             panActivationKeyCode={null}
           >
-            <AgentBackground
-              setting={canvasBackground.setting}
-            ></AgentBackground>
-            {!canvasBackground.setting ||
-            canvasBackground.setting.mode === 'default' ? (
-              <Spotlight className="z-0" opcity={0.7} coverage={70} />
-            ) : null}
+            <AgentBackground></AgentBackground>
+            <Spotlight className="z-0" opcity={0.7} coverage={70} />
             {layoutOpen && !readOnly ? (
               <CanvasLayoutPanel onArrange={arrangeNodes} />
             ) : null}
@@ -454,12 +446,6 @@ function AgentCanvas({
               orientation="horizontal"
               className="bg-bg-base px-4 py-2 h-auto w-auto [&>button]:bg-transparent [&>button]:border-0 [&>button]:text-text-primary [&>button]:hover:bg-bg-base-hover [&>button]:hover:text-text-primary [&>button]:active:bg-bg-base-active [&>button]:p-0 [&>button]:size-4 gap-2.5 rounded-md"
             >
-              {!readOnly && (
-                <CanvasBackgroundControl
-                  setting={canvasBackground.setting ?? { mode: 'default' }}
-                  onChange={canvasBackground.update}
-                />
-              )}
               {!readOnly && (
                 <ControlButton
                   onClick={toggleLayoutPanel}

@@ -14,7 +14,6 @@
  *  limitations under the License.
  */
 
-import { canvasBackgroundForSave } from '@/components/canvas/canvas-background';
 import { FileUploadProps } from '@/components/file-upload';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
@@ -552,7 +551,7 @@ export const useSaveAgent = (
       }
       const { data = {} } = await updateAgent(agentId, {
         title: params.title,
-        dsl: canvasBackgroundForSave(agentId, params.dsl),
+        dsl: params.dsl,
         avatar: params.avatar,
         description: params.description,
         permission: params.permission,

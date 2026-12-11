@@ -9,9 +9,12 @@
 
 const ATTACHMENT = new Set(['tool', 'agentBottom']);
 
+type HandleLike = { id?: string | null; type?: string; y?: number };
+
 type NodeLike = {
   id: string;
   position: { x: number; y: number };
+  handles?: HandleLike[];
   data?: {
     form?: {
       items?: Array<{ uuid?: string } | null>;
@@ -36,14 +39,36 @@ export type FlowAnalysis = {
   switches: string[];
 };
 
+function measuredSourceRank(
+  node: NodeLike | undefined,
+  sourceHandle: string,
+): number | undefined {
+  const sources = (node?.handles ?? []).filter(
+    (handle) => handle.type !== 'target',
+  );
+  if (sources.length === 0) return undefined;
+  const ordered = [...sources].sort(
+    (a, b) =>
+      (a.y ?? 0) - (b.y ?? 0) ||
+      String(a.id ?? '').localeCompare(String(b.id ?? '')),
+  );
+  const index = ordered.findIndex(
+    (handle) => (handle.id || 'start') === sourceHandle,
+  );
+  return index >= 0 ? index : undefined;
+}
+
 function handleRank(node: NodeLike | undefined, sourceHandle?: string | null) {
   if (!sourceHandle) return 0;
+  const measured = measuredSourceRank(node, sourceHandle);
+  if (measured !== undefined) return measured;
   const items = node?.data?.form?.items;
   if (Array.isArray(items)) {
     const index = items.findIndex(
       (item) => item != null && item.uuid === sourceHandle,
     );
     if (index >= 0) return index;
+    if (sourceHandle === 'escalate') return items.length;
   }
   const conditions = node?.data?.form?.conditions;
   if (Array.isArray(conditions)) {

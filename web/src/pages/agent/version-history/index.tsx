@@ -1,5 +1,4 @@
 import { AgentBackground } from '@/components/canvas/background';
-import { canvasBackgroundFromGlobals } from '@/components/canvas/canvas-background';
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import Spotlight from '@/components/spotlight';
@@ -238,8 +237,6 @@ export default function AgentVersionHistory() {
     }
   }, [data, selectedId]);
 
-  const previewBackground = canvasBackgroundFromGlobals(agent?.dsl?.globals);
-
   return (
     <DropdownProvider>
       <SidebarPageFrame
@@ -415,16 +412,8 @@ export default function AgentVersionHistory() {
                         nodesConnectable={false}
                         elementsSelectable={false}
                       >
-                        <AgentBackground
-                          setting={previewBackground}
-                        ></AgentBackground>
-                        {previewBackground.mode === 'default' ? (
-                          <Spotlight
-                            className="z-0"
-                            opcity={0.7}
-                            coverage={70}
-                          />
-                        ) : null}
+                        <AgentBackground></AgentBackground>
+                        <Spotlight className="z-0" opcity={0.7} coverage={70} />
                       </ReactFlow>
                     </CanvasSnapshotContext.Provider>
                   </ReactFlowProvider>

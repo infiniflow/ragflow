@@ -239,6 +239,7 @@ export function handleRank(
       (item) => item != null && item.uuid === sourceHandle,
     );
     if (index >= 0) return index;
+    if (sourceHandle === 'escalate') return items.length;
   }
   const conditions = node?.data?.form?.conditions;
   if (Array.isArray(conditions)) {
@@ -767,11 +768,17 @@ async function layoutLevel(
 function resolveScope(
   nodes: CanvasLayoutNode[],
   edges: CanvasLayoutEdge[],
+  selectedNodeIds?: string[],
 ): Set<string> {
+  const eligible = nodes.filter(
+    (node) => !isAutoLayoutNote(node) && !isPlaceholder(node),
+  );
+  const selected = new Set(selectedNodeIds ?? []);
+  const selectedEligible = eligible.filter((node) => selected.has(node.id));
   const scope = new Set(
-    nodes
-      .filter((node) => !isAutoLayoutNote(node) && !isPlaceholder(node))
-      .map((node) => node.id),
+    (selectedEligible.length >= 2 ? selectedEligible : eligible).map(
+      (node) => node.id,
+    ),
   );
 
   const expandAttachments = () => {
@@ -907,7 +914,7 @@ export async function layoutCanvasNodes(input: {
     route:
       input.layout?.route ?? input.edgeRouting ?? defaultCanvasLayout.route,
   };
-  const scope = resolveScope(nodes, edges);
+  const scope = resolveScope(nodes, edges, input.selectedNodeIds);
   const updates = new Map<string, CanvasLayoutUpdate>();
   if (scope.size === 0) return updates;
 

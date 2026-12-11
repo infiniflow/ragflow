@@ -485,20 +485,52 @@ describe('layoutCanvasNodes', () => {
     expect(updates.has('ph')).toBe(false);
   });
 
-  it('arranges the whole canvas even when some nodes are selected', async () => {
+  it('keeps unselected nodes fixed when two or more nodes are selected', async () => {
     const nodes = [node('a', 10, 10), node('b', 600, 400), node('c', 50, 700)];
     const updates = await layoutCanvasNodes({
       nodes,
       edges: [edge('a', 'b'), edge('b', 'c')],
       selectedNodeIds: ['a', 'b'],
     });
-    expect(updates.has('a') || updates.has('b') || updates.has('c')).toBe(true);
+    expect(updates.has('c')).toBe(false);
     const next = await placed(nodes, updates);
     const a = next.find((item) => item.id === 'a')!;
     const b = next.find((item) => item.id === 'b')!;
     const c = next.find((item) => item.id === 'c')!;
     expect(a.position.x).toBeLessThan(b.position.x);
-    expect(b.position.x).toBeLessThan(c.position.x);
+    expect(c.position).toEqual({ x: 50, y: 700 });
+  });
+
+  it('keeps a scored switch escalate output below earlier outputs', async () => {
+    const scored = node('sw', 0, 0, {
+      handles: [
+        { id: 'opt-a', type: 'source', y: 20 },
+        { id: 'opt-b', type: 'source', y: 60 },
+        { id: 'escalate', type: 'source', y: 100 },
+      ],
+      data: {
+        label: 'sw',
+        form: { items: [{ uuid: 'opt-a' }, { uuid: 'opt-b' }] },
+      },
+    });
+    const nodes = [
+      scored,
+      node('a', 500, 0),
+      node('b', 500, 40),
+      node('esc', 480, 20),
+    ];
+    const updates = await layoutCanvasNodes({
+      nodes,
+      edges: [
+        edge('sw', 'a', 'opt-a'),
+        edge('sw', 'b', 'opt-b'),
+        edge('sw', 'esc', 'escalate'),
+      ],
+    });
+    const next = await placed(nodes, updates);
+    const top = (id: string) => next.find((item) => item.id === id)!.position.y;
+    expect(top('a')).toBeLessThan(top('b'));
+    expect(top('b')).toBeLessThan(top('esc'));
   });
 
   it('arranges the full graph when a node lists only some of its handles', async () => {

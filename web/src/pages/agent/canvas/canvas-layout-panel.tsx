@@ -1,12 +1,6 @@
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { Panel } from '@xyflow/react';
-import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
-  GripHorizontal,
-} from 'lucide-react';
+import { GripHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   CANVAS_HEADER_HEIGHT,
@@ -14,20 +8,8 @@ import {
 } from '../hooks/use-draggable-panel';
 import {
   CanvasLayoutAlgorithm,
-  CanvasLayoutDirection,
   useCanvasEdgeRoute,
 } from '../utils/canvas-edge-route';
-
-const directions: Array<{
-  id: CanvasLayoutDirection;
-  icon: typeof ArrowRight;
-  label: string;
-}> = [
-  { id: 'LR', icon: ArrowRight, label: 'Left to right' },
-  { id: 'RL', icon: ArrowLeft, label: 'Right to left' },
-  { id: 'TB', icon: ArrowDown, label: 'Top to bottom' },
-  { id: 'BT', icon: ArrowUp, label: 'Bottom to top' },
-];
 
 export function CanvasLayoutPanel({ onArrange }: { onArrange: () => void }) {
   const { t } = useTranslation();
@@ -78,35 +60,6 @@ export function CanvasLayoutPanel({ onArrange }: { onArrange: () => void }) {
         />
       </label>
 
-      <div className="space-y-1">
-        <span className="text-text-secondary">{t('flow.layoutDirection')}</span>
-        <div className="grid grid-cols-4 gap-1">
-          {directions.map((item) => {
-            const Icon = item.icon;
-            const selected = settings.direction === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-label={t(`flow.layoutDirection${item.id}`)}
-                title={t(`flow.layoutDirection${item.id}`)}
-                className={
-                  selected
-                    ? 'flex h-8 items-center justify-center rounded-md border border-accent-primary bg-bg-base-hover text-text-primary'
-                    : 'flex h-8 items-center justify-center rounded-md border border-border-button text-text-secondary hover:bg-bg-base-hover hover:text-text-primary'
-                }
-                onClick={() => {
-                  setSettings({ direction: item.id as CanvasLayoutDirection });
-                  onArrange();
-                }}
-              >
-                <Icon className="h-3.5 w-3.5" />
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       <div className="space-y-3">
         <label className="block space-y-1">
           <span className="flex items-center justify-between text-text-secondary">
@@ -145,24 +98,6 @@ export function CanvasLayoutPanel({ onArrange }: { onArrange: () => void }) {
           />
         </label>
       </div>
-
-      <label className="block space-y-1">
-        <span className="text-text-secondary">{t('flow.edgeRoute')}</span>
-        <SelectWithSearch
-          options={[
-            { label: t('flow.edgeRouteBezier'), value: 'bezier' },
-            { label: t('flow.edgeRouteOrthogonal'), value: 'orthogonal' },
-          ]}
-          value={settings.route}
-          onChange={(value) => {
-            if (value === 'bezier' || value === 'orthogonal') {
-              setSettings({ route: value });
-              onArrange();
-            }
-          }}
-          triggerClassName="h-8 rounded-md text-xs"
-        />
-      </label>
 
       <button
         type="button"
