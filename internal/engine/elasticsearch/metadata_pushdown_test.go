@@ -17,10 +17,13 @@
 package elasticsearch
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -28,6 +31,27 @@ import (
 
 	"ragflow/internal/entity"
 )
+
+// metaMapping is the shape the doc-metadata index reports: meta_fields is
+// dynamic, so each field's type is whatever its first value made it. The two
+// typed fields are the ones conf/doc_meta_es_mapping.json pins, and `date` is
+// what dynamic date detection produces for a field whose first value was a day.
+const metaMapping = `{"%s":{"mappings":{"properties":{"meta_fields":{"properties":{` +
+	`"author":{"type":"text","fields":{"keyword":{"type":"keyword","ignore_above":256}}},` +
+	`"date":{"type":"date"},` +
+	`"work_experience_years":{"type":"double"}}}}}}}`
+
+// serveMetaMapping answers a mapping read for one index. A handler that does
+// not call it leaves the push-down unable to tell a date field from a double,
+// which is the point of reading the mapping at all.
+func serveMetaMapping(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/_mapping") {
+		return false
+	}
+	index := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/_mapping")
+	fmt.Fprintf(w, metaMapping, index)
+	return true
+}
 
 func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -68,6 +92,9 @@ func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 					}
 					return
 				}
+				if serveMetaMapping(w, r) {
+					return
+				}
 				searches++
 				if r.URL.Path != "/ragflow_doc_meta_a,ragflow_doc_meta_b/_search" {
 					t.Errorf("search path = %s, want both tenant indices once", r.URL.Path)
@@ -94,5 +121,180 @@ func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 				t.Fatal("searched despite incomplete tenant scope")
 			}
 		})
+	}
+}
+
+// findClause walks a query body for a clause of one kind on one field, so a
+// test can say where an operand landed without restating the whole bool tree.
+func findClause(node interface{}, kind, fieldPath string) (interface{}, bool) {
+	switch typed := node.(type) {
+	case map[string]interface{}:
+		if clause, ok := typed[kind].(map[string]interface{}); ok {
+			if value, ok := clause[fieldPath]; ok {
+				return value, true
+			}
+		}
+		for _, child := range typed {
+			if value, ok := findClause(child, kind, fieldPath); ok {
+				return value, true
+			}
+		}
+	case []interface{}:
+		for _, child := range typed {
+			if value, ok := findClause(child, kind, fieldPath); ok {
+				return value, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// pushdownQuery runs the push-down against a server that reports the mapping
+// and returns the query body it received.
+func pushdownQuery(t *testing.T, conditions []map[string]interface{}, logic string) map[string]interface{} {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var query map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		if r.Method == http.MethodHead || serveMetaMapping(w, r) {
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read search body: %v", err)
+			return
+		}
+		if err := json.Unmarshal(body, &query); err != nil {
+			t.Errorf("decode search body: %v", err)
+		}
+		// One hit, because a push-down that matches nothing returns nil, which
+		// the caller reads as "not viable" - so an empty answer here could not
+		// tell a query that ran from one that never left.
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a"}]}}`)
+	}))
+	defer srv.Close()
+
+	if got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, logic); got == nil {
+		t.Fatal("push-down declined; it cannot have sent a query")
+	}
+	if query == nil {
+		t.Fatal("no query reached the server")
+	}
+	return query
+}
+
+// TestMetadataPushdownReadsTheMappingBeforeBuildingClauses is the engine half
+// of the rule the clause builders follow: Elasticsearch picks a field's parser
+// from the mapping, so the mapping decides the clause. A day sent to the double
+// the shipped mapping declares for work_experience_years does not fail that one
+// condition, it has the whole request rejected - and with
+// allow_partial_search_results=false the push-down then returns nothing and the
+// caller falls back to a filter over a read capped at 10.000 rows per tenant,
+// where the other branch of an OR can lose matches it had in the index.
+func TestMetadataPushdownReadsTheMappingBeforeBuildingClauses(t *testing.T) {
+	t.Run("date field compares the day as an instant", func(t *testing.T) {
+		query := pushdownQuery(t, []map[string]interface{}{{"key": "date", "op": "=", "value": "2026-04-23"}}, "and")
+		bounds, ok := findClause(query, "range", "meta_fields.date")
+		if !ok {
+			t.Fatalf("no range on the date field: %v", query)
+		}
+		want := map[string]interface{}{
+			"gte":    "2026-04-23T00:00:00.000",
+			"lte":    "2026-04-23T00:00:00.000",
+			"format": "strict_date_optional_time",
+		}
+		if !reflect.DeepEqual(bounds, want) {
+			t.Fatalf("date bounds = %#v, want %#v", bounds, want)
+		}
+		if _, onField := findClause(query, "term", "meta_fields.date"); onField {
+			t.Fatalf("a term on a date field is a whole-day range: %v", query)
+		}
+	})
+
+	t.Run("numeric field never receives the day", func(t *testing.T) {
+		for _, op := range []string{"=", ">"} {
+			t.Run(op, func(t *testing.T) {
+				query := pushdownQuery(t, []map[string]interface{}{
+					{"key": "work_experience_years", "op": op, "value": "2026-04-23"},
+				}, "and")
+				for _, kind := range []string{"term", "range", "terms"} {
+					if _, onField := findClause(query, kind, "meta_fields.work_experience_years"); onField {
+						t.Fatalf("%s clause reaches the double: %v", kind, query)
+					}
+				}
+			})
+		}
+	})
+
+	// The OR is where a rejected request costs the most: the branch that would
+	// have matched in the index goes down with it.
+	t.Run("or keeps both branches", func(t *testing.T) {
+		query := pushdownQuery(t, []map[string]interface{}{
+			{"key": "work_experience_years", "op": "=", "value": "2026-04-23"},
+			{"key": "author", "op": "=", "value": "Alice"},
+		}, "or")
+		if _, onField := findClause(query, "term", "meta_fields.work_experience_years"); onField {
+			t.Fatalf("the day reaches the double and takes the other branch down with it: %v", query)
+		}
+		if _, ok := findClause(query, "term", "meta_fields.author.keyword"); !ok {
+			t.Fatalf("the other branch is missing: %v", query)
+		}
+		if _, ok := findClause(query, "term", "meta_fields.work_experience_years.keyword"); !ok {
+			t.Fatalf("the numeric branch must still be asked for, on a sub-field that cannot be rejected: %v", query)
+		}
+	})
+}
+
+// TestMetadataPushdownDeclinesWithoutTheMapping: a clause built without knowing
+// the field is a guess, and both ways of guessing wrong are worse than being
+// slow - one loses the request, the other silently loses documents. The
+// in-memory fallback is capped but right.
+func TestMetadataPushdownDeclinesWithoutTheMapping(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	searches := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping") {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":{"reason":"mapping unavailable"}}`)
+			return
+		}
+		searches++
+		fmt.Fprint(w, `{"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "date", "op": "=", "value": "2026-04-23"}}
+	if got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and"); got != nil {
+		t.Fatalf("doc IDs = %v, want the fallback", got)
+	}
+	if searches != 0 {
+		t.Fatalf("searched %d times without the mapping", searches)
 	}
 }

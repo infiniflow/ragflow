@@ -690,8 +690,21 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		indexNames = append(indexNames, indexName)
 	}
 
+	// Each clause follows the field it reads, so the mapping has to be known
+	// before the query is built: a clause the mapping refuses does not fail its
+	// own condition, it has the whole request rejected. Without the mapping the
+	// push-down declines and the caller filters in memory, which is slower and
+	// capped but right.
+	fieldKinds, err := e.metaFieldKinds.Resolver(ctx, indexNames, func(ctx context.Context, indexName string) (map[string]interface{}, error) {
+		return e.doIndicesGetMapping(ctx, []string{indexName})
+	})
+	if err != nil {
+		common.Warn("FilterDocIdsByMetaPushdown: failed to read the metadata mapping", zap.Strings("indices", indexNames), zap.Error(err))
+		return nil
+	}
+
 	// Build the filter query using the full meta_filter logic
-	queryBody, err := metafilter.BuildMetaFilterQuery(conditions, logic, kbIDs)
+	queryBody, err := metafilter.BuildMetaFilterQuery(conditions, logic, kbIDs, metafilter.WithFieldKinds(fieldKinds))
 	if err != nil {
 		common.Debug("FilterDocIdsByMetaPushdown: build query failed", zap.String("error", err.Error()))
 		return nil

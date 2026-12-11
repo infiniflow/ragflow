@@ -25,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
 	"time"
@@ -35,8 +36,9 @@ import (
 
 // Engine is the Elasticsearch engine implementation
 type Engine struct {
-	client *elasticsearch.Client
-	config *config.ElasticsearchConfig
+	client         *elasticsearch.Client
+	config         *config.ElasticsearchConfig
+	metaFieldKinds esoscommon.MetaFieldKinds
 }
 
 // NewEngine creates an Elasticsearch engine

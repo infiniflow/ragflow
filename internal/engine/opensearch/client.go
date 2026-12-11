@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
@@ -39,9 +40,10 @@ import (
 )
 
 type Engine struct {
-	client    *opensearch.Client
-	apiClient *opensearchapi.Client
-	config    *config.OpenSearchConfig
+	client         *opensearch.Client
+	apiClient      *opensearchapi.Client
+	config         *config.OpenSearchConfig
+	metaFieldKinds esoscommon.MetaFieldKinds
 }
 
 func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, error) {
