@@ -72,7 +72,7 @@ type documentServiceIface interface {
 	GetDocumentMetadataByIDs(ctx context.Context, kbID string, docIDs []string) (map[string]map[string]interface{}, error)
 	GetDocumentArtifact(ctx context.Context, filename string) (*document.ArtifactResponse, error)
 	GetDocumentPreview(ctx context.Context, docID string) (*document.DocumentPreview, error)
-	UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string)
+	UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string)
 	UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, name, url string) (map[string]interface{}, common.ErrorCode, error)
 	UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, name string) (map[string]interface{}, common.ErrorCode, error)
 	DownloadDocument(ctx context.Context, datasetID, docID string) (*document.DownloadDocumentResp, error)
@@ -1136,8 +1136,26 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 			}
 		}
 	}
+	// Optional creation status: "0" (disabled) or "1" (enabled, the default). A
+	// caller that never sets it keeps the old behaviour; a caller that sets it to
+	// anything else is refused here rather than stored, because the column is a flag
+	// other components read, and a third value would be treated as "enabled" by every
+	// existing comparison while looking disabled in the row. GetPostForm
+	// distinguishes an omitted field (defaults to enabled) from an explicitly
+	// blank one: a staging caller that sends status= should not silently get an
+	// enabled upload it asked to keep quarantined.
+	status := ""
+	if raw, ok := c.GetPostForm("status"); ok {
+		switch strings.TrimSpace(raw) {
+		case "0", "1":
+			status = strings.TrimSpace(raw)
+		default:
+			common.RespondError(c, common.CodeArgumentError, `"status" must be "0" or "1".`)
+			return
+		}
+	}
 	ctx := c.Request.Context()
-	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override)
+	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override, status)
 	if len(data) == 0 {
 		if len(errMsgs) > 0 {
 			common.RespondError(c, common.CodeServerError, strings.Join(errMsgs, "\n"))

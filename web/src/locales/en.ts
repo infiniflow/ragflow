@@ -1578,6 +1578,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldFeedUrl: 'Feed URL',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL filter (regex)',
+      dataSourceFieldUrlExcludeFilter: 'URL exclude filter (regex)',
       dataSourceFieldFollowPdfLinks: 'Follow PDF links',
       dataSourceFieldRestrictPdfToDomain: 'Restrict PDFs to sitemap domain',
       dataSourceFieldUserAgent: 'User-Agent',
@@ -1636,6 +1637,15 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldZendeskDomain: 'Zendesk Domain',
       dataSourceFieldZendeskEmail: 'Zendesk Email',
       dataSourceFieldZendeskToken: 'Zendesk Token',
+      dataSourceFieldTaskadeToken: 'Personal access token',
+      dataSourceFieldTaskadeTokenTip:
+        'Create a personal access token in Taskade under Settings > API. RAGFlow only reads with it.',
+      dataSourceFieldTaskadeWorkspaceIds: 'Workspace IDs',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        'Optional. Comma-separated Taskade workspace IDs. Leave blank to sync every workspace the token can read.',
+      dataSourceFieldTaskadeIncludeNotes: 'Include task notes',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        'Reads the note of every task. This needs one API request for each task, so a large workspace syncs more slowly.',
       dataSourceFieldMaydayClientId: 'Client ID',
       dataSourceFieldMaydayClientSecret: 'Client secret',
       dataSourceFieldMaydayBaseUrl: 'API base URL',
@@ -1934,9 +1944,11 @@ Example: Virtual Hosted Style`,
       sitemapDescription:
         'Connect a public sitemap.xml to sync the listed web pages and PDF documents into your knowledge base.',
       sitemapUrlTip:
-        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Sitemap indexes are followed recursively (up to 5 levels).',
+        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Gzip-compressed .xml.gz sitemaps are supported. Sitemap indexes are followed recursively (up to 5 levels).',
       sitemapUrlFilterTip:
         'Optional regular expression. Only URLs matching it are indexed, e.g. ^https://example\\.com/docs/ to restrict the sync to a section of the site.',
+      sitemapUrlExcludeFilterTip:
+        'Optional regular expression. URLs matching it are skipped, including PDF links discovered inside pages, e.g. /(tags|archive)/ to exclude specific sections.',
       sitemapFollowPdfLinksTip:
         'Also index the PDF files linked from the crawled HTML pages.',
       sitemapRestrictPdfToDomainTip:
@@ -1965,6 +1977,8 @@ Example: Virtual Hosted Style`,
         'Connect GitLab to sync repositories, issues, merge requests, and related documentation.',
       asanaDescription:
         'Connect to Asana and synchronize files from a specified workspace.',
+      taskadeDescription:
+        'Connect Taskade to sync projects, with their tasks and task notes, as Markdown documents.',
       imapDescription:
         'Connect to your IMAP mailbox to sync emails for knowledge retrieval.',
       dropboxAccessTokenTip:

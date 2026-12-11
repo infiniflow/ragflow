@@ -69,6 +69,7 @@ func RegisterBuiltIns(registry *Registry) {
 	registerBuiltIn(registry, "bigquery", NewBigQueryConnector)
 	registerBuiltIn(registry, "zotero", NewZoteroConnector)
 	registerBuiltIn(registry, "mayday", NewMaydayConnector)
+	registerBuiltIn(registry, "taskade", NewTaskadeConnector)
 	registerEnterpriseBuiltIns(registry)
 }
 
