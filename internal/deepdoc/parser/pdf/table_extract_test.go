@@ -145,6 +145,21 @@ func TestProcessOneTable_AutoRotateNormalizesCellBounds(t *testing.T) {
 	}
 }
 
+func TestPreservesTableColumnStructureRejectsMergedColumns(t *testing.T) {
+	original := pdf.TableItem{Grid: [][]pdf.TSRCell{{
+		{Text: "Sample"}, {Text: "71"}, {Text: "76"}, {Text: "77"},
+	}}}
+	cropped := pdf.TableItem{Grid: [][]pdf.TSRCell{{
+		{Text: "Sample"}, {Text: "71"}, {Text: "76 77"},
+	}}}
+	if preservesTableColumnStructure(original, cropped) {
+		t.Fatal("crop that merges two original columns must be rejected")
+	}
+	if !preservesTableColumnStructure(original, original) {
+		t.Fatal("crop with the original column structure must be accepted")
+	}
+}
+
 // TestProcessOneTable_CropOffUsesFixedMargin locks the parity contract that
 // the TSR crop offset is a fixed margin (TSRRegionMarginPx = 10pt * DlaScale =
 // 30px), not a proportional percentage of the region. processOneTable computes

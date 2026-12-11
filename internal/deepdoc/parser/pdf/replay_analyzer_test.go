@@ -156,6 +156,7 @@ func (b *PythonIntermediateTableBuilder) DetectCells(ctx context.Context, _ imag
 	ti, _ := ctx.Value(tableIdxCtxKey).(int)
 	cropOffX, _ := ctx.Value(cropOffXKey).(float64)
 	cropOffY, _ := ctx.Value(cropOffYKey).(float64)
+	part, cropped := ctx.Value(tablePartRegionCtxKey).(pdf.DLARegion)
 
 	cells, err := tool.LoadPythonTSR(filepath.Join(b.analyzer.tsrDir, b.analyzer.name+".json"))
 	if err != nil {
@@ -193,7 +194,11 @@ func (b *PythonIntermediateTableBuilder) DetectCells(ctx context.Context, _ imag
 		if c.Page != pg || c.TableIndex != wantIdx {
 			continue
 		}
-		out = append(out, c.ToTSRCell(cropOffX, cropOffY, cumOffsetPx))
+		cell := c.ToTSRCell(cropOffX, cropOffY, cumOffsetPx)
+		if cropped && (cell.Y0+cropOffY < part.Y0 || cell.Y1+cropOffY > part.Y1) {
+			continue
+		}
+		out = append(out, cell)
 	}
 	return out, nil
 }
