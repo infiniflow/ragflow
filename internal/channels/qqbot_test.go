@@ -19,6 +19,7 @@ package channels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -298,6 +299,7 @@ func TestQQBotGatewayIdentifiesAndDispatches(t *testing.T) {
 	}
 }
 
+// TestQQBotGatewayResumesExistingSession checks session resume and the gateway reconnect delay.
 func TestQQBotGatewayResumesExistingSession(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	resume := make(chan map[string]any, 1)
@@ -322,10 +324,23 @@ func TestQQBotGatewayResumesExistingSession(t *testing.T) {
 	channel := newQQBotChannel(qqBotAccount{AccountID: "account-1"})
 	channel.sessionID = "session-1"
 	channel.setSequence(42)
+	channel.retryAttempts = 9
 	gatewayURL := "ws" + strings.TrimPrefix(server.URL, "http")
 	allowChannelURLForTest(t, gatewayURL)
-	if err := channel.runGatewaySession(context.Background(), gatewayURL, "token-1"); err == nil {
-		t.Fatal("runGatewaySession() succeeded, want reconnect request")
+	err := channel.runGatewaySession(context.Background(), gatewayURL, "token-1")
+	if !errors.Is(err, errQQBotGatewayReconnect) {
+		t.Fatalf("runGatewaySession() error = %v, want reconnect request", err)
+	}
+	for range 2 {
+		if delay := channel.gatewayRetryDelay(err); delay != 5*time.Second {
+			t.Errorf("gateway reconnect delay = %v, want 5s", delay)
+		}
+	}
+	if channel.retryAttempts != 9 {
+		t.Errorf("retry attempts after gateway reconnect = %d, want 9", channel.retryAttempts)
+	}
+	if delay := channel.gatewayRetryDelay(errors.New("connection closed")); delay != time.Minute || channel.retryAttempts != 10 {
+		t.Errorf("connection failure: delay = %v, attempts = %d, want 1m and 10", delay, channel.retryAttempts)
 	}
 
 	select {
