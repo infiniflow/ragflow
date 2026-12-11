@@ -3099,23 +3099,14 @@ Best for: Documents with flowing, contextually connected content — such as boo
       imageOcr: 'OCR',
       imageOcrTip:
         'Extract text from images. DeepDoc parses an image as a one-page document, so it includes layout analysis and table structure; an external OCR model returns text only. Vision enhancement adds descriptions independently of this switch.',
-      imageOcrParsingMethod: 'Parsing method',
+      imageOcrParsingMethod: 'OCR model',
       imageOcrParsingMethodTip:
-        'DeepDoc runs locally and performs OCR, layout analysis, and table structure recognition. An external OCR model uses an added PaddleOCR model and returns text only. Turning OCR off keeps this choice but skips OCR; SVG text is read directly.',
-      imageOcrDeepDoc: 'DeepDoc',
-      imageOcrDeepDocDescription: 'OCR + layout analysis + table structure',
-      deepdocInstance: 'Inference instance',
-      deepdocInstanceTip:
-        'Choose which DeepDoc inference backend parses this file. Use the startup default, the built-in local backend, or a configured instance.',
-      builtInInstance: 'Built In Instance',
-      localInProcess: 'Local in-process',
-      imageOcrExternal: 'External OCR model',
-      imageOcrExternalDescription: 'Text only; no table structure',
+        'Choose a configured OCR model instance. DeepDoc runs locally and includes layout analysis and table structure; external OCR models return text only.',
       imageOcrModelPlaceholder: 'Select an OCR model',
       imageOcrModelsError:
-        'Could not load OCR models. Your selection is unchanged. Try again later, or choose DeepDoc for local OCR.',
+        'Could not load OCR models. Your selection is unchanged. Try again later.',
       imageOcrNoModels:
-        'No PaddleOCR models added. Use DeepDoc for local OCR, or add a PaddleOCR model in model settings.',
+        'No supported OCR models added. Add one in model settings, or keep OCR off with vision enhancement on.',
       imageVisionModel: 'Vision model for this image',
       imageVisionModelTip:
         'Used only when OCR is off to describe this image. Leave empty to use the global vision model; this choice overrides the global model and falls back to the tenant default when neither is set.',

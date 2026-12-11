@@ -136,6 +136,14 @@ func imageOCRFixture(t *testing.T, provider string, fail bool) (*gorm.DB, *image
 		http.Error(w, "wrong instance", http.StatusBadRequest)
 	}))
 	t.Cleanup(decoy.Close)
+	return seedImageOCRDB(t, provider, decoy.URL, server.URL), requests
+}
+
+// seedImageOCRDB seeds one provider with a decoy instance A and a selected
+// instance B. The HTTP services are owned by the caller so a test can speak a
+// provider-specific OCR protocol.
+func seedImageOCRDB(t *testing.T, provider, decoyURL, serverURL string) *gorm.DB {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +158,7 @@ func imageOCRFixture(t *testing.T, provider string, fail bool) (*gorm.DB, *image
 		t.Fatal(err)
 	}
 	rows := []any{&entity.TenantModelProvider{ID: "provider", UserID: "tenant-1", TenantID: "tenant-1", ProviderName: provider}}
-	for _, instance := range []struct{ id, url string }{{"a", decoy.URL}, {"b", server.URL}} {
+	for _, instance := range []struct{ id, url string }{{"a", decoyURL}, {"b", serverURL}} {
 		rows = append(rows,
 			&entity.TenantModelInstance{ID: "instance-" + instance.id, ProviderID: "provider", InstanceName: instance.id,
 				APIKey: "fixture-key-" + instance.id, Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, instance.url)},
@@ -162,7 +170,7 @@ func imageOCRFixture(t *testing.T, provider string, fail bool) (*gorm.DB, *image
 			t.Fatal(err)
 		}
 	}
-	return db, requests
+	return db
 }
 
 // TestImageOCRSelectedTenantModel checks the selected instance, credentials,
@@ -402,12 +410,108 @@ func TestImageOCRKeepsCloudSSRFGuard(t *testing.T) {
 	}
 }
 
-// TestImageOCRRejectsOtherOCRDrivers restricts this selector to PaddleOCR.
+// TestImageOCRRejectsOtherOCRDrivers keeps the selector limited to drivers
+// that really implement OCRFile for images.
 func TestImageOCRRejectsOtherOCRDrivers(t *testing.T) {
-	db, requests := imageOCRFixture(t, "MinerU", false)
+	db, requests := imageOCRFixture(t, "OpenAI", false)
 	_, err := extractSelectedImageOCR(t.Context(), db, "tenant-1", "model-b", picturePNG(t))
-	if err == nil || !strings.Contains(err.Error(), "requires a PaddleOCR") || len(requests.list()) != 0 {
+	if err == nil || !strings.Contains(err.Error(), "unsupported OCR driver") || len(requests.list()) != 0 {
 		t.Fatalf("unsupported driver accepted: err=%v requests=%v", err, requests.list())
+	}
+}
+
+// TestImageOCRAcceptsSupportedOCRDriver proves the driver gate is no longer
+// PaddleOCR-only: a supported non-PaddleOCR OCR driver reaches invocation,
+// where its own transport result decides the outcome.
+func TestImageOCRAcceptsSupportedOCRDriver(t *testing.T) {
+	db, requests := imageOCRFixture(t, "MinerU", false)
+	// Drop the endpoint so resolution stops with a deterministic error instead
+	// of calling the fixture's unsupported health/mock paths.
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("extra", "{}").Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err := extractSelectedImageOCR(t.Context(), db, "tenant-1", "model-b", picturePNG(t))
+	if err == nil || !strings.Contains(err.Error(), "no base URL") {
+		t.Fatalf("expected resolution past the driver gate to fail on the endpoint: %v", err)
+	}
+	if strings.Contains(err.Error(), "requires a PaddleOCR") || strings.Contains(err.Error(), "unsupported OCR driver") {
+		t.Fatalf("supported OCR driver was rejected by the gate: %v", err)
+	}
+	if len(requests.list()) != 0 {
+		t.Fatalf("no OCR request should be made without an endpoint: %v", requests.list())
+	}
+}
+
+// TestImageOCRDoesNotBorrowPaddleOCREndpointForOtherProviders keeps the
+// PaddleOCR-specific endpoint fallback scoped to PaddleOCR drivers after the
+// general driver allowlist was widened.
+func TestImageOCRDoesNotBorrowPaddleOCREndpointForOtherProviders(t *testing.T) {
+	db, requests := imageOCRFixture(t, "MinerU", false)
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Updates(map[string]any{
+		"extra":   "{}",
+		"api_key": `{"paddleocr_base_url":"http://paddle-only.invalid"}`,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err := extractSelectedImageOCR(t.Context(), db, "tenant-1", "model-b", picturePNG(t))
+	if err == nil || !strings.Contains(err.Error(), "no base URL") {
+		t.Fatalf("non-PaddleOCR driver borrowed the PaddleOCR endpoint: %v", err)
+	}
+	if len(requests.list()) != 0 {
+		t.Fatalf("no OCR request should be made without a valid endpoint: %v", requests.list())
+	}
+}
+
+// TestImageOCRInvokesNonPaddleOCRDriver proves that a newly allowed provider is
+// actually invoked through OCRFile, not merely accepted by the driver gate.
+func TestImageOCRInvokesNonPaddleOCRDriver(t *testing.T) {
+	withSSRFBypass(t)
+	requests := &imageOCRRequests{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := imageOCRRequest{path: r.URL.Path, auth: r.Header.Get("Authorization")}
+		if r.URL.Path != "/ocr/paddleocr" {
+			t.Errorf("unexpected OCR path: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Model    string `json:"model"`
+			File     string `json:"file"`
+			FileType int    `json:"fileType"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		req.content, _ = base64.StdEncoding.DecodeString(body.File)
+		requests.append(req)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"result":{"layoutParsingResults":[{"markdown":{"text":"Baidu OCR text."}}]}}`)
+	}))
+	t.Cleanup(server.Close)
+	decoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unselected instance was called: %s", r.URL.Path)
+		http.Error(w, "wrong instance", http.StatusBadRequest)
+	}))
+	t.Cleanup(decoy.Close)
+	db := seedImageOCRDB(t, "BaiduYiyan", decoy.URL, server.URL)
+	setups := imageSwitchSetups(t, true)
+	setups["image"]["parse_method"] = "paddleocr"
+	setups["image"]["layout_recognizer"] = "model-b"
+	data := picturePNG(t)
+	res, handled, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
+		"invoice.png", data, map[string]any{"tenant_id": "tenant-1"}, setups, false, visionSettings{})
+	if err != nil || !handled {
+		t.Fatalf("handled=%v error=%v", handled, err)
+	}
+	if got := res.JSON[0].ToMap()["text"]; strings.TrimSpace(fmt.Sprint(got)) != "Baidu OCR text." {
+		t.Fatalf("text=%q warnings=%v", got, res.Warnings)
+	}
+	if len(requests.list()) != 1 {
+		t.Fatalf("selected OCR driver was called %d times: %v", len(requests.list()), requests.list())
+	}
+	req := requests.list()[0]
+	if req.auth != "Bearer fixture-key-b" || !bytes.Equal(req.content, data) {
+		t.Fatalf("selected instance credentials or image bytes were not used: %+v", req)
 	}
 }
 
