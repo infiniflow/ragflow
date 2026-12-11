@@ -238,15 +238,19 @@ type tracingBody struct {
 
 func (b *tracingBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err == io.EOF {
-		b.endOnce.Do(b.span.End)
+	if err != nil {
+		if err != io.EOF {
+			b.span.RecordError(err)
+			b.span.SetStatus(codes.Error, err.Error())
+		}
+		b.endOnce.Do(func() { b.span.End() })
 	}
 	return n, err
 }
 
 func (b *tracingBody) Close() error {
 	err := b.ReadCloser.Close()
-	b.endOnce.Do(b.span.End)
+	b.endOnce.Do(func() { b.span.End() })
 	return err
 }
 

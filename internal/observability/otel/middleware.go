@@ -62,6 +62,13 @@ func ServerMiddleware() gin.HandlerFunc {
 		// gin recovery middleware still handles the request normally.
 		defer func() {
 			if r := recover(); r != nil {
+				// Record 500 if headers haven't been written yet; otherwise
+				// use the actual status already set by the handler.
+				status := c.Writer.Status()
+				if !c.Writer.Written() {
+					status = 500
+				}
+				span.SetAttributes(semconv.HTTPResponseStatusCode(status))
 				span.SetStatus(codes.Error, fmt.Sprintf("panic: %v", r))
 				span.End()
 				panic(r) // re-panic for gin.Recovery to handle
