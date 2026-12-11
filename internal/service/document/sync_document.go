@@ -221,11 +221,30 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 		return service.DocumentUpsertResult{DocID: input.DocumentID, Action: service.DocumentActionUpdated}, nil
 	}
 
-	// A copy is staged under a unique key and cleaned up if the write fails.
-	// Reference imports publish an address instead and never touch storage.
+	// A copy is staged under a unique key, recorded as an intent before the
+	// write. Reference imports publish an address instead and never touch
+	// storage, so neither the intent nor the cleanup below applies to them.
+	var location string
+	var blobIntents []string
 	cleanupLocation := false
 	if !w.reference {
-		w.location = syncDocumentStagedLocation(input.SourceType, input.DocumentID, filename)
+		location = syncDocumentStagedLocation(input.SourceType, input.DocumentID, filename)
+		w.location = location
+		blobIntents, err = blobIntentBegin(ctx, []blobIntentRow{{
+			DatasetID: kb.ID,
+			TenantID:  tenantID,
+			Bucket:    kb.ID,
+			Location:  location,
+			OwnerKind: blobOwnerDocument,
+		}})
+		if err != nil {
+			return service.DocumentUpsertResult{}, fmt.Errorf("record the staged blob of %s: %w", input.DocumentID, err)
+		}
+		// Object storage has no transaction to join, so the record of the write
+		// goes first, as in the upload path: a process killed between the blob
+		// and the row that names it leaves an intent the startup sweep removes
+		// the object from. The deferred cleanup below is no substitute - a defer
+		// does not survive a kill.
 		cleanupLocation = true
 		defer func() {
 			if !cleanupLocation {
@@ -239,35 +258,48 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 			if lookupErr != nil && !errorsIsRecordNotFound(lookupErr) {
 				return
 			}
-			if current != nil && current.Location != nil && *current.Location == w.location {
+			if current != nil && current.Location != nil && *current.Location == location {
+				// Published: the commit that did it settled the intent. Leave both.
 				return
 			}
-			_ = storageImpl.Remove(cleanupCtx, kb.ID, w.location)
+			if rmErr := storage.RemoveBlob(cleanupCtx, storageImpl, kb.ID, location); rmErr != nil {
+				// The object may still be there, so its intent stays for the sweep:
+				// dropping the record now would leave a blob nothing can find again.
+				common.Warn("SyncDocument: failed to remove the abandoned staged blob, keeping its intent",
+					zap.String("docID", input.DocumentID),
+					zap.String("location", location),
+					zap.Error(rmErr))
+				return
+			}
+			blobIntentDiscard(cleanupCtx, blobIntents)
 		}()
-		if err = storageImpl.Put(ctx, kb.ID, w.location, input.SourceDocument.Blob); err != nil {
+		if err = storageImpl.Put(ctx, kb.ID, location, input.SourceDocument.Blob); err != nil {
 			cleanupLocation = false
+			// A failed put leaves no object, so the intent describes nothing.
+			blobIntentDiscard(ctx, blobIntents)
 			return service.DocumentUpsertResult{}, err
 		}
 	}
 
 	// not existing, insert a new 'file'
 	if existing == nil {
-		result, insertErr := s.insertSyncDocument(ctx, input, filename, w, string(filetype), w.fingerprint, tenantID)
+		result, insertErr := s.insertSyncDocument(ctx, input, filename, w, string(filetype), w.fingerprint, tenantID, blobIntents)
 		if insertErr == nil {
 			cleanupLocation = false
 		}
 		return result, insertErr
 	}
 	// just update the file
-	result, updateErr := s.updateSyncDocument(ctx, input, existing, filename, w, string(filetype), w.fingerprint)
+	result, updateErr := s.updateSyncDocument(ctx, input, existing, filename, w, string(filetype), w.fingerprint, blobIntents)
 	if updateErr == nil {
 		cleanupLocation = false
 	}
 	return result, updateErr
 }
 
-// insertSyncDocument inserts a new synced document and file-manager link.
-func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.DocumentUpsertInput, filename string, w syncWrite, filetype, contentHash, tenantID string) (service.DocumentUpsertResult, error) {
+// insertSyncDocument inserts a new synced document and file-manager link, retiring
+// the intents of the object it names inside the same transaction.
+func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.DocumentUpsertInput, filename string, w syncWrite, filetype, contentHash, tenantID string, blobIntents []string) (service.DocumentUpsertResult, error) {
 	// The settings and values the document is created with are recorded under the
 	// upload version this request allocates at the end (see InsertDocument and
 	// afterSyncDocumentUpsert): the sink holds them until the number exists.
@@ -289,37 +321,48 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 	// A fingerprint is acknowledged only after all dependent work succeeds.
 	doc.ContentHash = nil
 
-	// put 'file' in mysql `document`
-	if err = s.InsertDocument(ctx, doc); err != nil {
+	// The row, its address, the file-manager link and the version that records
+	// the addition commit together. A synced document is an added document: the
+	// dataset's history should show that its content grew even when nobody
+	// uploaded it by hand, and a version that cannot be written must take the row
+	// with it rather than leave content no restore can reach.
+	if err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
+			return err
+		}
+		if err := s.publishSyncDocumentTx(ctx, tx, doc, w); err != nil {
+			return err
+		}
+		if err := s.addFileFromKBTx(ctx, tx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
+			return err
+		}
+		version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload,
+			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
+		if verr != nil {
+			return verr
+		}
+		if err := datasetversion.FlushStates(ctx, tx, kb.ID, version); err != nil {
+			return err
+		}
+		// The row that names this object is in this commit, so retiring the
+		// intent here is what makes "recorded" mean "the document exists".
+		return blobIntentRecord(ctx, tx, blobIntents)
+	}); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
-	if err = s.publishSyncDocument(ctx, doc, w); err != nil {
-		return service.DocumentUpsertResult{}, s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
-	}
-	// link 'file' 2 'file_system'
-	if err = s.addFileFromKB(ctx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
-		return service.DocumentUpsertResult{}, s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
-	}
-	// write metadata and do `auto_parse` (or not)
+	// write metadata and do `auto_parse` (or not): the store and the task queue
+	// are outside the transaction, so they follow the commit.
 	if err = s.afterSyncDocumentUpsert(ctx, input, doc, false, contentHash, w); err != nil {
 		return service.DocumentUpsertResult{}, err
-	}
-	// A synced document is an added document: the dataset's history should show
-	// that its content grew even when nobody uploaded it by hand.
-	version, verr := datasetversion.RecordContentVersionChangesOwnTx(ctx, kb.ID, entity.DatasetVersionKindUpload,
-		[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
-	if verr != nil {
-		return service.DocumentUpsertResult{}, verr
-	}
-	if verr := datasetversion.FlushStates(ctx, dao.DB, kb.ID, version); verr != nil {
-		return service.DocumentUpsertResult{}, verr
 	}
 
 	return service.DocumentUpsertResult{DocID: doc.ID, Action: service.DocumentActionAdded}, nil
 }
 
-// updateSyncDocument updates an existing synced document and file-manager row.
-func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, filename string, w syncWrite, filetype, contentHash string) (service.DocumentUpsertResult, error) {
+// updateSyncDocument updates an existing synced document and file-manager row. The
+// intents of the new object are retired by the transaction that publishes the
+// address, which is the commit that makes them true.
+func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, filename string, w syncWrite, filetype, contentHash string, blobIntents []string) (service.DocumentUpsertResult, error) {
 	previousSource := *doc
 	suffix := strings.TrimPrefix(strings.ToLower(filepath.Ext(filename)), ".")
 	size := syncDocumentSize(input)
@@ -340,7 +383,7 @@ func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.
 	doc.Suffix = suffix
 	doc.SourceType = input.SourceType
 
-	if err := s.publishSyncDocument(ctx, doc, w); err != nil {
+	if err := s.publishSyncDocument(ctx, doc, w, blobIntents); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
 	cleanupPreviewArtifacts(ctx, &previousSource)
@@ -358,11 +401,24 @@ func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.
 // publishSyncDocument publishes the address of the new revision after the
 // document row exists. Copy writes publish an object key; reference writes
 // publish the source locator and clear the object key, so a document can never
-// claim to have both.
-func (s *DocumentService) publishSyncDocument(ctx context.Context, doc *entity.Document, w syncWrite) error {
+// claim to have both. The intents of a staged object are retired in the same
+// commit, so the sweep never has to guess which of the two a dead process got.
+func (s *DocumentService) publishSyncDocument(ctx context.Context, doc *entity.Document, w syncWrite, blobIntents []string) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.publishSyncDocumentTx(ctx, tx, doc, w); err != nil {
+			return err
+		}
+		return blobIntentRecord(ctx, tx, blobIntents)
+	})
+}
+
+// publishSyncDocumentTx points a synced document at its new address inside the
+// caller's transaction, so the insertion that records the version can carry it.
+func (s *DocumentService) publishSyncDocumentTx(ctx context.Context, tx *gorm.DB, doc *entity.Document, w syncWrite) error {
 	// Invalidate the old fingerprint atomically with the address change so
 	// runners and connectors cannot skip an incompletely processed revision.
-	updates := map[string]interface{}{"content_hash": ""}
+	contentHash := ""
+	updates := map[string]interface{}{"content_hash": contentHash}
 	if w.reference {
 		updates["source_locator"] = w.locator
 		updates["source_dir"] = w.dir
@@ -371,15 +427,16 @@ func (s *DocumentService) publishSyncDocument(ctx context.Context, doc *entity.D
 	} else {
 		updates["location"] = w.location
 	}
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, updates); err != nil {
+	if err := s.documentDAO.UpdateByID(ctx, tx, doc.ID, updates); err != nil {
 		return err
 	}
-	contentHash := ""
 	doc.ContentHash = &contentHash
 	if w.reference {
 		locator := w.locator
+		dir := w.dir
 		revision := w.fingerprint
 		doc.SourceLocator = &locator
+		doc.SourceDir = &dir
 		doc.SourceRevision = &revision
 		doc.Location = nil
 	} else {

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -27,7 +28,7 @@ import (
 
 func TestMigrateAgentSessionVersions(t *testing.T) {
 	ctx := t.Context()
-	db, err := gorm.Open(sqlite.Open("file::memory:?_pragma=foreign_keys(1)"))
+	db, err := gorm.Open(sqlite.Open("file::memory:?_pragma=foreign_keys(1)"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

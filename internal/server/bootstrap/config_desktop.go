@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"ragflow/internal/desktop"
 	"ragflow/internal/server/config"
 )
 
@@ -72,6 +73,9 @@ func ApplyConfigOverrides(cfg *config.Config) {
 	})
 
 	cfg.SetMinioEndpoint(desktopEndpoints.S3Endpoint, desktopEndpoints.S3AccessKey, desktopEndpoints.S3SecretKey)
+	// The gateway is versitygw, not MinIO: probe its own unauthenticated
+	// health route instead of MinIO's.
+	cfg.SetMinioHealthPath(desktop.S3HealthPath)
 
 	// A desktop installation has exactly one metadata store and exactly one
 	// document engine, both in this process. Pinning the type here (rather than

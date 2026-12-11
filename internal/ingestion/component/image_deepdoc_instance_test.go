@@ -42,7 +42,7 @@ func TestRunImageOCRUsesInstanceResolver(t *testing.T) {
 
 	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
 	_, _, err := runImageOCR(
-		context.Background(), nil, "", "inst-42", // ocr_model_id empty -> DeepDoc path
+		context.Background(), nil, "deepdoc", "inst-42", // engine=deepdoc -> DeepDoc path
 		map[string]any{"tenant_id": "t-1"},
 		img, nil, func() {},
 	)

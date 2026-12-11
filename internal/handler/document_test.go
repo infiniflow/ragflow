@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/service"
 	dataset "ragflow/internal/service/dataset"
 	"ragflow/internal/service/document"
+	"ragflow/internal/testutil"
 )
 
 func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
@@ -216,6 +217,7 @@ type fakeDocumentService struct {
 	metadataByIDsErr       error
 	metadataSingleCalls    int
 	uploadLocalData        []map[string]interface{}
+	uploadLocalStatus      string
 	uploadLocalErrs        []string
 	uploadLocalKB          *entity.Knowledgebase
 	uploadLocalPath        string
@@ -234,6 +236,11 @@ type fakeDocumentService struct {
 	metadataByKBs          map[string]interface{}
 	hasActiveTasks         bool
 	hasActiveTasksErr      error
+	resyncCalled           bool
+	resyncDatasetID        string
+	resyncResult           *document.ResyncDatasetResponse
+	resyncCode             common.ErrorCode
+	resyncErr              error
 	imageData              []byte
 	imageErr               error
 	imageUserID            string
@@ -424,6 +431,12 @@ func (f *fakeDocumentService) HasActiveIngestionTasks(ctx context.Context, datas
 	return f.hasActiveTasks, f.hasActiveTasksErr
 }
 
+func (f *fakeDocumentService) ResyncDataset(ctx context.Context, datasetID string, req *document.ResyncDatasetRequest) (*document.ResyncDatasetResponse, common.ErrorCode, error) {
+	f.resyncCalled = true
+	f.resyncDatasetID = datasetID
+	return f.resyncResult, f.resyncCode, f.resyncErr
+}
+
 func (f *fakeDocumentService) GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]interface{}, error) {
 	f.metadataSingleCalls++
 	if f.metadataByIDsResult != nil {
@@ -437,10 +450,11 @@ func (f *fakeDocumentService) GetDocumentMetadataByIDs(ctx context.Context, kbID
 	f.metadataByIDsDocIDs = append([]string(nil), docIDs...)
 	return f.metadataByIDsResult, f.metadataByIDsErr
 }
-func (f *fakeDocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string) {
+func (f *fakeDocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string) {
 	f.uploadLocalKB = kb
 	f.uploadLocalPath = parentPath
 	f.uploadOverride = parserConfigOverride
+	f.uploadLocalStatus = status
 	return f.uploadLocalData, f.uploadLocalErrs
 }
 func (f *fakeDocumentService) UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, name, url string) (map[string]interface{}, common.ErrorCode, error) {
@@ -498,6 +512,7 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -831,6 +846,7 @@ func setupUploadHandlerDB(t *testing.T, role string) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -992,6 +1008,97 @@ func TestUploadDocumentsHandler_LocalUsesFullKBAndIgnoresBadParserConfig(t *test
 	}
 	if fake.uploadOverride != nil {
 		t.Fatalf("bad parser_config should be ignored, got %v", fake.uploadOverride)
+	}
+}
+
+// TestUploadDocumentsHandler_PassesTheRequestedCreationStatus pins doc/306 §8.2's
+// "create it disabled" capability at the only place the request shape exists: the
+// staging caller sends `status=0`, the flag reaches the service unchanged, and a
+// third value is refused before anything is written. The refusal matters as much as
+// the pass-through — the column is read by retrieval as "disabled" only for "0", so
+// storing "2" would create a row that looks quarantined and is actually served.
+func TestUploadDocumentsHandler_PassesTheRequestedCreationStatus(t *testing.T) {
+	db := setupUploadHandlerDB(t, "normal")
+	orig := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = orig })
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1", "owner-1"); err != nil {
+		t.Fatalf("prepare upload permission fixture: %v", err)
+	}
+
+	fake := &fakeDocumentService{
+		uploadLocalData: []map[string]interface{}{
+			{"id": "doc-1", "kb_id": "ds-1", "parser_id": "naive", "chunk_num": int64(0), "token_num": int64(0), "name": "a.txt"},
+		},
+	}
+	h := &DocumentHandler{
+		documentService: fake,
+		datasetService:  dataset.NewDatasetService(),
+	}
+
+	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{
+		"status": "0",
+	}, "a.txt", []byte("abc"))
+	h.UploadDocuments(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if fake.uploadLocalStatus != "0" {
+		t.Fatalf("status reaching the service = %q, want \"0\"", fake.uploadLocalStatus)
+	}
+
+	fake.uploadLocalStatus = ""
+	c, w = setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{
+		"status": "2",
+	}, "a.txt", []byte("abc"))
+	h.UploadDocuments(c)
+	// This engine answers a bad argument with HTTP 200 and a business code; the
+	// refusal is the code, not the transport status (the error-code contract).
+	var refused map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &refused); err != nil {
+		t.Fatalf("decode refusal: %v", err)
+	}
+	if refused["code"] != float64(common.CodeArgumentError) {
+		t.Fatalf("status=2 must be refused with code %d, got %v: %s", common.CodeArgumentError, refused["code"], w.Body.String())
+	}
+	if fake.uploadLocalStatus != "" {
+		t.Fatalf("a refused status must not reach the service, got %q", fake.uploadLocalStatus)
+	}
+
+	// An explicitly blank status is a supplied value, not an omission: the
+	// advertised contract enables the default only for requests that omit the
+	// field, and promises CodeArgumentError for anything supplied that is not
+	// "0" or "1". Whitespace-only is as invalid as "2" — the default must not
+	// silently kick in for a caller who went out of their way to send a blank.
+	for _, blank := range []string{"", "   "} {
+		fake.uploadLocalStatus = ""
+		c, w = setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{
+			"status": blank,
+		}, "a.txt", []byte("abc"))
+		h.UploadDocuments(c)
+		var refusedBlank map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &refusedBlank); err != nil {
+			t.Fatalf("decode refusal for blank %q: %v", blank, err)
+		}
+		if refusedBlank["code"] != float64(common.CodeArgumentError) {
+			t.Fatalf("explicit blank status %q must be refused with code %d, got %v: %s", blank, common.CodeArgumentError, refusedBlank["code"], w.Body.String())
+		}
+		if fake.uploadLocalStatus != "" {
+			t.Fatalf("a refused blank status %q must not reach the service, got %q", blank, fake.uploadLocalStatus)
+		}
+	}
+
+	// An omitted status keeps the old default: the request succeeds and the
+	// empty status reaches the service, which is where the "enabled" default
+	// has always been applied.
+	fake.uploadLocalStatus = ""
+	c, w = setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", map[string]string{}, "a.txt", []byte("abc"))
+	h.UploadDocuments(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for omitted status, got %d: %s", w.Code, w.Body.String())
+	}
+	if fake.uploadLocalStatus != "" {
+		t.Fatalf("omitted status must reach the service unchanged, got %q", fake.uploadLocalStatus)
 	}
 }
 
@@ -1355,6 +1462,7 @@ func setupHandlerAccessDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -2453,5 +2561,45 @@ func TestGetDocumentPreviewFeatureDisabled(t *testing.T) {
 	}
 	if body.Code != common.CodeForbidden || !strings.Contains(body.Message, license.ErrFeatureDisabled.Error()) {
 		t.Fatalf("body=%+v", body)
+	}
+}
+
+// TestResyncDatasetHandler pins the route contract: the dataset id reaches the
+// service and the response carries its counts.
+func TestResyncDatasetHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fake := &fakeDocumentService{
+		resyncResult: &document.ResyncDatasetResponse{
+			DatasetID: "kb-1", Total: 7, Authorized: 6, Started: 6, Batches: []document.ResyncBatch{{Offset: 0, Started: 6}},
+		},
+	}
+	h := NewDocumentHandler(fake, nil, nil)
+	r := gin.New()
+	r.POST("/api/v1/datasets/:dataset_id/documents/resync", func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: "user-1"})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "tenant-1"))
+		h.ResyncDataset(c)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/datasets/kb-1/documents/resync", strings.NewReader(`{"delete":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	var body struct {
+		Code int                             `json:"code"`
+		Data *document.ResyncDatasetResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Code != 0 || body.Data == nil {
+		t.Fatalf("response = %s", rec.Body.String())
+	}
+	if !fake.resyncCalled || fake.resyncDatasetID != "kb-1" {
+		t.Fatalf("service called=%t dataset=%q", fake.resyncCalled, fake.resyncDatasetID)
+	}
+	if body.Data.Started != 6 || body.Data.Total != 7 {
+		t.Fatalf("data = %#v", body.Data)
 	}
 }

@@ -116,8 +116,7 @@ if [ -z "$PDF_OXIDE_VERSION" ]; then
 fi
 PDF_OXIDE_PREFIX="${NATIVE_LIBS_DIR}/pdf_oxide/v${PDF_OXIDE_VERSION}"
 
-# pcre2 native library settings — static linking for the tokenizer. Only Windows
-# needs it from the cache: the Linux and macOS toolchains ship pcre2 themselves.
+# PCRE2 is linked into the Windows tokenizer DLL.
 PCRE2_STATIC_VERSION="$(pcre2_static_version "$PROJECT_ROOT")"
 if [ -z "$PCRE2_STATIC_VERSION" ]; then
     echo -e "${RED}Error: could not read the pcre2 version from native_lib_version.sh${NC}" >&2
@@ -131,11 +130,12 @@ PDF_OXIDE_SYMBOL_PREFIX="pdfoxide_"
 
 # ── Infinity embedded engine (desktop build dependency) ─────────────────
 # The desktop binaries link Infinity's embedded engine, the Rust library from
-# infinitiflow/infinity rust_engine/crates/embedded-ffi. It is built from
-# source, never downloaded, so a checkout is the input:
+# infiniflow/infinity rust_engine/crates/embedded-ffi.
+#   RAGFLOW_INFINITY_VERSION    release tag for the Linux/macOS infinity-dev
+#                               package in the versioned native-lib cache.
 #   RAGFLOW_INFINITY_DIR        the checkout: the repo root, its rust_engine/
-#                               workspace, or crates/embedded-ffi itself. Unset
-#                               means the usual local checkouts are probed.
+#                               workspace, or crates/embedded-ffi itself. Set
+#                               this to build from source.
 #   RAGFLOW_INFINITY_EMBEDDED_LIB  a pre-built libinfinity_embedded.a; it wins
 #                               over everything and skips both discovery and the
 #                               build.
@@ -147,6 +147,8 @@ PDF_OXIDE_SYMBOL_PREFIX="pdfoxide_"
 # staged into .cache/infinity-embedded, whose path goes onto CGO_LDFLAGS (see
 # prepare_infinity_embedded).
 INFINITY_EMBEDDED_LIB="${RAGFLOW_INFINITY_EMBEDDED_LIB:-}"
+INFINITY_VERSION="${RAGFLOW_INFINITY_VERSION:-$(infinity_release_tag)}"
+INFINITY_DEV_PREFIX=""
 INFINITY_DIR="${RAGFLOW_INFINITY_DIR:-}"
 INFINITY_SKIP_BUILD="${RAGFLOW_INFINITY_SKIP_BUILD:-}"
 # Cargo target triple for the engine archive. Empty means the host toolchain,
@@ -537,53 +539,6 @@ print_section() {
     echo -e "\n${YELLOW}>>> $1${NC}"
 }
 
-# Detect the package-install command for pcre2 development files.
-# Outputs the command on stdout; empty string if no supported manager is found.
-detect_pcre2_install_cmd() {
-    if [ "$(uname)" = "Darwin" ]; then
-        echo "brew install pcre2"
-    elif command -v apt-get >/dev/null 2>&1; then
-        echo "sudo apt-get install -y libpcre2-dev"
-    elif command -v zypper >/dev/null 2>&1; then
-        echo "sudo zypper install -y pcre2-devel"
-    elif command -v dnf >/dev/null 2>&1; then
-        echo "sudo dnf install -y pcre2-devel"
-    elif command -v pacman >/dev/null 2>&1; then
-        echo "sudo pacman -S --noconfirm pcre2"
-    else
-        echo ""
-    fi
-}
-
-# Check whether libpcre2-8 is available (static or shared).
-check_pcre2() {
-    # Prefer pkg-config when available — works across distros.
-    if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libpcre2-8; then
-        return 0
-    fi
-    # Fall back to known library paths:
-    #   Debian/Ubuntu  -> /usr/lib/x86_64-linux-gnu
-    #   openSUSE/RHEL  -> /usr/lib64
-    #   generic Linux  -> /usr/lib, /usr/local/lib
-    #   macOS Homebrew -> /opt/homebrew/lib (Apple Silicon), /usr/local/lib (Intel)
-    for p in \
-        "$BUILD_DIR/libpcre2-8.a" \
-        /usr/lib/x86_64-linux-gnu/libpcre2-8.a \
-        /usr/lib/x86_64-linux-gnu/libpcre2-8.so \
-        /usr/lib64/libpcre2-8.a \
-        /usr/lib64/libpcre2-8.so \
-        /usr/lib/libpcre2-8.a \
-        /usr/lib/libpcre2-8.so \
-        /usr/local/lib/libpcre2-8.a \
-        /usr/local/lib/libpcre2-8.so \
-        /usr/local/lib/libpcre2-8.dylib \
-        /opt/homebrew/lib/libpcre2-8.a \
-        /opt/homebrew/lib/libpcre2-8.dylib; do
-        [ -f "$p" ] && return 0
-    done
-    return 1
-}
-
 # A toolchain that is no longer installed must not poison the build. A removed
 # Homebrew LLVM, for example, leaves CC/CXX and -I/-L/LIBRARY_PATH entries
 # behind, and both cmake and cgo honour them — every compiler probe then fails
@@ -620,44 +575,6 @@ drop_stale_toolchain_env() {
             break
         done
     done
-}
-
-# Check dependencies
-check_cpp_deps() {
-    print_section "Checking c++ dependencies"
-
-    drop_stale_toolchain_env
-
-    command -v cmake >/dev/null 2>&1 || { echo -e "${RED}Error: cmake is required but not installed.${NC}"; exit 1; }
-    # Linux and macOS build the tokenizer with clang++. Windows cannot: cgo links
-    # with MinGW-w64, so the C++ archive has to come from the same GCC toolchain
-    # or the C++ runtime symbols do not match the ones cgo emits.
-    case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*)
-            command -v g++ >/dev/null 2>&1 || { echo -e "${RED}Error: g++ (MinGW-w64) is required but not installed.${NC}"; exit 1; }
-            ;;
-        *)
-            command -v clang++ >/dev/null 2>&1 || { echo -e "${RED}Error: clang++ is required but not installed.${NC}"; exit 1; }
-            ;;
-    esac
-
-    if [ "$TARGET_OS" = "windows" ]; then
-        # pcre2 comes from the pinned static archive (see build_cpp), not from a
-        # package manager: Windows has no system pcre2 to probe for.
-        echo "✓ pcre2: static archive resolved by the C++ build"
-    elif check_pcre2; then
-        echo "✓ pcre2 library found"
-    else
-        install_cmd="$(detect_pcre2_install_cmd)"
-        echo -e "${YELLOW}Warning: libpcre2-8 not found. You may need to install it:${NC}"
-        if [ -n "$install_cmd" ]; then
-            echo "  $install_cmd"
-        else
-            echo "  (No supported package manager detected — install pcre2 development files manually)"
-        fi
-    fi
-
-    echo "✓ Required tools are available"
 }
 
 check_go_deps() {
@@ -1014,45 +931,6 @@ check_pdf_oxide_deps() {
     return 1
 }
 
-# Go 1.27+ scans every linker input named in #cgo LDFLAGS and rejects an ELF
-# archive whose members carry LLVM's SHT_LLVM_LINKER_OPTIONS section
-# (".linker-options", type 0x6fff4c01):
-#   "disallowed ELF embedded linker options section in #cgo LDFLAGS: ..."
-# clang-20 emits that section into every object of librag_tokenizer_c_api.a
-# (along with .llvm_addrsig, which Go permits), so strip it before any Go
-# build/test links the archive. Removing the section drops no code or symbols;
-# the dependencies it advertises are already listed explicitly in #cgo LDFLAGS
-# (-lstdc++ -lm -lpthread -lpcre2-8).
-# Idempotent: a no-op when the section is absent (gcc-built archives, or an
-# archive already stripped). Linux/ELF only; macOS objects are Mach-O.
-strip_tokenizer_linker_options() {
-    [ "$(uname -s)" = "Linux" ] || return 0
-    local tok_a="$BUILD_DIR/librag_tokenizer_c_api.a"
-    [ -f "$tok_a" ] || return 0
-
-    # Detect before writing so a clean archive stays byte-for-byte untouched,
-    # and a missing objcopy is only fatal when the section is actually present.
-    # Without readelf, fall through to the strip: objcopy treats a section that
-    # is not there as a no-op, so a gcc-built archive stays valid.
-    if command -v readelf >/dev/null 2>&1; then
-        if ! readelf -S "$tok_a" 2>/dev/null | grep -q '\.linker-options'; then
-            return 0
-        fi
-    fi
-
-    local objcopy_bin=""
-    if command -v objcopy >/dev/null 2>&1; then
-        objcopy_bin=objcopy
-    elif command -v llvm-objcopy >/dev/null 2>&1; then
-        objcopy_bin=llvm-objcopy
-    else
-        echo -e "${RED}Error: librag_tokenizer_c_api.a contains .linker-options sections that Go 1.27+ rejects, but neither objcopy nor llvm-objcopy is installed.${NC}" >&2
-        return 1
-    fi
-    "$objcopy_bin" --remove-section=.linker-options "$tok_a"
-    echo -e "${GREEN}✓ Removed LLVM .linker-options sections from librag_tokenizer_c_api.a${NC}"
-}
-
 # Rewrite symbol names in a static archive from an "old new" map (objcopy's
 # --redefine-syms format). Linux uses GNU objcopy; macOS has no objcopy in the
 # base toolchain (llvm-objcopy ships only with a Homebrew LLVM install) and ld64
@@ -1078,176 +956,28 @@ rename_archive_symbols() {
     "$objcopy_bin" --redefine-syms="$map" "$archive"
 }
 
-# Build C++ static library
-build_cpp() {
-    print_section "Building C++ static library"
-
-    # A cache left behind by a compiler that has since been removed (e.g. a
-    # purged Homebrew LLVM) makes cmake abort before it can reconfigure itself.
-    # Start over in that case: a full rebuild is the only correct answer.
-    local cache="$BUILD_DIR/CMakeCache.txt" cached_compiler
-    if [ -f "$cache" ]; then
-        for cached_compiler in $(sed -nE 's/^CMAKE_(C|CXX)_COMPILER:FILEPATH=(.*)$/\2/p' "$cache"); do
-            if ! command -v "$cached_compiler" >/dev/null 2>&1; then
-                echo -e "${YELLOW}Warning: CMake cache points at a missing compiler ($cached_compiler); reconfiguring${NC}"
-                rm -rf "$BUILD_DIR"
-                break
-            fi
-        done
+# Windows uses a MinGW tokenizer DLL. Let CMake rebuild it incrementally.
+prepare_windows_tokenizer() (
+    local dll="$BUILD_DIR/librag_tokenizer_c_api.dll"
+    local pcre2="${RAGFLOW_PCRE2_STATIC_LIB:-${PCRE2_STATIC_PREFIX}/lib/libpcre2-8.a}"
+    if [ ! -f "$pcre2" ]; then
+        echo "Error: missing $pcre2. Run bash tools/scripts/build_windows_native_dlls.sh." >&2
+        return 1
     fi
-
-    mkdir -p "$BUILD_DIR"
-    cd "$BUILD_DIR"
-
-    # The tokenizer archive is linked into the Go binary, so it has to be built
-    # for the architecture Go produces. Deriving it from `go env GOARCH` keeps
-    # the two in step even when the shell runs under Rosetta (uname reports
-    # x86_64) or cmake itself is an Intel-only Homebrew build.
-    local cmake_args=(-DCMAKE_BUILD_TYPE=Release)
-    if [ "$(uname -s)" = "Darwin" ]; then
-        local goarch
-        goarch="$(go env GOARCH 2>/dev/null)"
-        # Use the same Intel architecture name as CMake and lipo.
-        [ "$goarch" = "amd64" ] && goarch="x86_64"
-        [ -n "$goarch" ] && cmake_args+=("-DCMAKE_OSX_ARCHITECTURES=${goarch}")
+    print_section "Building the Windows tokenizer DLL"
+    local cmake_args=(-DCMAKE_BUILD_TYPE=Release "-DPCRE2_STATIC_LIB=$pcre2")
+    if [ ! -f "$BUILD_DIR/CMakeCache.txt" ] && command -v ninja >/dev/null 2>&1; then
+        cmake_args=(-G Ninja "${cmake_args[@]}")
     fi
-    # Extra arguments for the C++ configure step, e.g. to point pcre2 at a
-    # specific static archive:
-    #   RAGFLOW_CMAKE_ARGS=-DPCRE2_STATIC_LIB=/path/to/libpcre2-8.a bash build.sh
     if [ -n "${RAGFLOW_CMAKE_ARGS:-}" ]; then
-        # shellcheck disable=SC2206 # deliberate word splitting of the flag list
+        # shellcheck disable=SC2206 # extra CMake flags are space-separated
         cmake_args+=(${RAGFLOW_CMAKE_ARGS})
     fi
-
-    # Windows/MinGW: there is no system pcre2, so the configure step points at
-    # the pinned static archive in the native-lib cache (RAGFLOW_PCRE2_STATIC_LIB
-    # overrides it for a host that keeps one elsewhere). Ninja is the generator
-    # because the winlibs toolchain ships no make.
-    case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*)
-            command -v cmake >/dev/null 2>&1 || {
-                echo -e "${RED}Error: cmake is required but not installed.${NC}" >&2
-                return 1
-            }
-            local pcre2_static="${RAGFLOW_PCRE2_STATIC_LIB:-${PCRE2_STATIC_PREFIX}/lib/libpcre2-8.a}"
-            if [ ! -f "$pcre2_static" ]; then
-                echo -e "${RED}Error: no static pcre2 archive for the MinGW build.${NC}" >&2
-                echo "  Expected: ${pcre2_static}" >&2
-                echo "  Build pcre2 ${PCRE2_STATIC_VERSION} with the same MinGW toolchain," >&2
-                echo "  or point RAGFLOW_PCRE2_STATIC_LIB at an existing libpcre2-8.a." >&2
-                return 1
-            fi
-            cmake_args+=("-DPCRE2_STATIC_LIB=${pcre2_static}")
-            if command -v ninja >/dev/null 2>&1; then
-                cmake_args=(-G Ninja "${cmake_args[@]}")
-            fi
-            ;;
-    esac
-
-    echo "Running cmake..."
-    cmake .. "${cmake_args[@]}"
-
-    echo "Building librag_tokenizer_c_api.a..."
-    local jobs
-    jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)"
-    case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*)
-            # `make` is not part of the MinGW toolchain; the CMake driver knows
-            # which generator wrote the tree.
-            cmake --build . --target rag_tokenizer_c_api -j "$jobs"
-            ;;
-        *)
-            make rag_tokenizer_c_api -j"$jobs"
-            ;;
-    esac
-
-    # Windows builds a DLL: cgo links its import library and the DLL is copied
-    # beside the Go binary, because the loader resolves it from the executable's
-    # directory. Every other platform keeps the static archive.
-    local tok_a="$BUILD_DIR/librag_tokenizer_c_api.a"
-    local tok_dll=""
-    case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*)
-            tok_a="$BUILD_DIR/librag_tokenizer_c_api.dll.a"
-            tok_dll="$BUILD_DIR/librag_tokenizer_c_api.dll"
-            ;;
-    esac
-
-    if [ ! -f "$tok_a" ]; then
-        echo -e "${RED}Error: Failed to build the C++ tokenizer library${NC}"
-        exit 1
-    fi
-
-    strip_tokenizer_linker_options
-
-    # Rename the tokenizer's bundled re2 symbols into a private namespace so they
-    # never collide with onnxruntime's copy of re2 at final link time.
-    #
-    # Why this is needed: onnxruntime.a and librag_tokenizer_c_api.a both embed a
-    # copy of re2, but they are built against different toolchains/libstdc++ and
-    # are ABI-incompatible. Symbol-localization approaches (--exclude-libs, linker
-    # version scripts) cannot fix it: both re2 copies must live in the same global
-    # symbol table, and the linker resolves the tokenizer's re2 references to
-    # whichever copy was archived first (here, onnxruntime's), regardless of which
-    # copy is localized. SIGSEGV in re2::DFA::InlinedSearchLoop is the symptom.
-    #
-    # Renaming the tokenizer's re2 symbols into a private prefix gives each copy
-    # its own namespace, so the tokenizer calls its own ABI-compatible re2 and
-    # onnxruntime keeps calling its own. Verified to eliminate the crash.
-    #
-    # Both desktop linkers reject the duplicate symbols the two copies define
-    # (GNU ld only on request, ld64 never), so this rename is required on every
-    # platform: rename_archive_symbols() picks objcopy on Linux and the in-tree
-    # Go rewriter on macOS.
-    # The re2 collision with onnxruntime only exists for the static archive: a
-    # Windows DLL keeps its copy private, so the import library exposes nothing
-    # but the extern "C" entry points.
-    if [ -z "$tok_dll" ]; then
-        local rename_map="$BUILD_DIR/re2_rename.map"
-        # Mach-O prefixes C++ symbols with an extra underscore (__ZN3re2...).
-        nm "$tok_a" \
-            | awk '$2 ~ /^[TDBRWtdbrwiIVv]$/ && $3 ~ /^_?_Z(N|NK|TVN|TIN|TSN)3re2/ { print $3" ragtokre2_"$3 }' \
-            | sort -u > "$rename_map"
-        if [ -s "$rename_map" ]; then
-            rename_archive_symbols "$tok_a" "$rename_map" || exit 1
-            echo -e "${GREEN}✓ Renamed $(wc -l < "$rename_map") tokenizer re2 symbols into private namespace (ragtokre2_)${NC}"
-        fi
-    fi
-
-    if [ -n "$tok_dll" ]; then
-        mkdir -p "$PROJECT_ROOT/bin"
-        cp -f "$tok_dll" "$PROJECT_ROOT/bin/"
-        echo -e "${GREEN}✓ Staged $(basename "$tok_dll") next to the Go binary${NC}"
-    fi
-
-    echo -e "${GREEN}✓ C++ tokenizer library built successfully${NC}"
-}
-
-# Build C++ test executable
-build_cpp_test() {
-    print_section "Building C++ test executable"
-
-    if [ ! -d "$BUILD_DIR" ]; then
-        echo "Build directory not found, running cmake first..."
-        mkdir -p "$BUILD_DIR"
-        cd "$BUILD_DIR"
-        cmake .. -DCMAKE_BUILD_TYPE=Release
-    else
-        cd "$BUILD_DIR"
-    fi
-
-    echo "Building rag_analyzer_c_test..."
-    local jobs
-    jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)"
-    make rag_analyzer_c_test -j"$jobs"
-
-    if [ ! -f "$BUILD_DIR/rag_analyzer_c_test" ]; then
-        echo -e "${RED}Error: Failed to build rag_analyzer_c_test${NC}"
-        exit 1
-    fi
-
-    echo -e "${GREEN}✓ C++ test executable built successfully: $BUILD_DIR/rag_analyzer_c_test${NC}"
-}
+    cmake -S "$CPP_DIR" -B "$BUILD_DIR" "${cmake_args[@]}" || return 1
+    cmake --build "$BUILD_DIR" --target rag_tokenizer_c_api --parallel || return 1
+    mkdir -p "$PROJECT_ROOT/bin"
+    cp -f "$dll" "$PROJECT_ROOT/bin/"
+)
 
 # Build the Go binaries for one variant.
 #   build_go_binaries <label> <build-tags> <server-out> <cli-out>
@@ -1350,50 +1080,10 @@ build_go_binaries() {
 
     cd "$PROJECT_ROOT"
 
-    # Check if the tokenizer library exists. Windows builds it as a DLL, so the
-    # Go link consumes the import library and the artifact name differs.
-    local tokenizer_lib="$BUILD_DIR/librag_tokenizer_c_api.a"
-    if [ "$TARGET_OS" = "windows" ]; then
-        tokenizer_lib="$BUILD_DIR/librag_tokenizer_c_api.dll.a"
-    fi
-    if [ ! -f "$tokenizer_lib" ]; then
-        echo -e "${RED}Error: $(basename "$tokenizer_lib") not found. Run with --cpp first.${NC}"
-        exit 1
-    fi
+    setup_cgo_env || return 1
 
-    if [ "$TARGET_OS" = "windows" ]; then
-        # Windows has no system pcre2 to probe for: the tokenizer already links
-        # the static archive staged into the C++ build dir, which is what the Go
-        # link appends (see setup_cgo_env).
-        if [ -f "${BUILD_DIR}/libpcre2-8.a" ]; then
-            echo "✓ pcre2 static archive staged in ${BUILD_DIR}"
-        else
-            echo -e "${RED}Error: ${BUILD_DIR}/libpcre2-8.a is missing.${NC}" >&2
-            return 1
-        fi
-    elif check_pcre2; then
-        echo "✓ pcre2 library found"
-    else
-        install_cmd="$(detect_pcre2_install_cmd)"
-        if [ -z "$install_cmd" ]; then
-            echo -e "${RED}Error: libpcre2-8 not found and no supported package manager detected.${NC}"
-            echo "Please install pcre2 development files manually."
-            exit 1
-        fi
-        if [ "$(uname)" = "Darwin" ]; then
-            echo -e "${RED}Error: libpcre2-8 not found. Install with: $install_cmd${NC}"
-            exit 1
-        fi
-        echo -e "${YELLOW}Warning: libpcre2-8 not found. Installing with: $install_cmd${NC}"
-        eval "$install_cmd"
-    fi
-
-    setup_cgo_env
-
-    # The desktop variant links Infinity's embedded engine, so it has to be staged
-    # (built from the checkout when needed) before the link happens. It also
-    # serves the web frontend from the binary, so the bundle has to exist and sit
-    # where go:embed can reach it.
+    # The desktop variant links the staged Infinity archive and serves the web
+    # frontend from the binary, so the bundle must be available to go:embed.
     case ",$tags," in
         *,desktop,*)
             ensure_infinity_embedded_staged || return 1
@@ -1453,6 +1143,9 @@ build_go_binaries() {
     echo -e "${GREEN}✓ Go $label server built successfully: $server_out${NC}"
 
     stage_native_dlls "$(dirname "$server_out")"
+    if [ "$TARGET_OS" != "windows" ] || [ "$label" = "desktop" ]; then
+        link_analyzer_resources
+    fi
 }
 
 # Build the server binaries: external services, configured by the operator.
@@ -1466,8 +1159,7 @@ build_go() {
 build_desktop() {
     prepare_infinity_embedded || exit 1
     build_go_binaries "desktop" "$GO_BUILD_TAGS,desktop" \
-        "$RAGFLOW_DESKTOP_BINARY" "$RAGFLOW_DESKTOP_CLI_BINARY" || return 1
-    link_desktop_resources
+        "$RAGFLOW_DESKTOP_BINARY" "$RAGFLOW_DESKTOP_CLI_BINARY"
 }
 
 # The analyzer dictionaries, OpenCC, WordNet and the spaCy models are a data
@@ -1492,7 +1184,7 @@ find_resource_tree() {
     return 1
 }
 
-link_desktop_resources() {
+link_analyzer_resources() {
     local tree
     if ! tree="$(find_resource_tree)"; then
         echo -e "${YELLOW}Warning: no analyzer resource tree found. Set RAGFLOW_DICT_PATH when running the binaries, or RAGFLOW_RESOURCE_DIR when building the app bundle.${NC}" >&2
@@ -1737,9 +1429,34 @@ build_infinity_embedded() {
     return 0
 }
 
-# Resolve the engine archive the desktop build links. RAGFLOW_INFINITY_EMBEDDED_LIB
-# wins, then a pre-seeded native-lib cache (CI mounts one), then the checkout —
-# which cargo then brings up to date. Prints the path.
+ensure_infinity_dev() {
+    [ "$TARGET_OS" != "windows" ] || return 0
+    if [ "$TARGET_OS-$TARGET_ARCH" = "darwin-amd64" ]; then
+        echo "Error: infinity-dev supports Apple Silicon on macOS. There is no Intel macOS package." >&2
+        return 1
+    fi
+    [ -z "$INFINITY_DEV_PREFIX" ] || return 0
+    if [[ ! "$INFINITY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]; then
+        echo "Error: invalid RAGFLOW_INFINITY_VERSION '$INFINITY_VERSION'; expected a tag such as v0.7.6-dev2." >&2
+        return 1
+    fi
+    local prefix="$NATIVE_LIBS_DIR/infinity-embedded/$INFINITY_VERSION/$TARGET_OS-$TARGET_ARCH/usr"
+    local resources="$prefix/share/infinity-dev/resource"
+    local file
+    for file in lib/libinfinity_embedded.a lib/librag_analyzer.a include/infinity/infinity_embedded.h \
+        include/infinity/rag_analyzer_c_api.h share/infinity-dev/resource/{rag/huqie.trie,opencc/zht2zhs.ini,wordnet/index.noun}; do
+        if [ ! -f "$prefix/$file" ] || [ ! -s "$prefix/$file" ]; then
+            uv run "$PROJECT_ROOT/tools/scripts/download_dev_deps.py" \
+                --infinity-only "$INFINITY_VERSION" --target-os "$TARGET_OS" --target-arch "$TARGET_ARCH" >&2 || return 1
+            break
+        fi
+    done
+    INFINITY_DEV_PREFIX="$prefix"
+    export RAGFLOW_RESOURCE_DIR="${RAGFLOW_RESOURCE_DIR:-$resources}"
+}
+
+# Resolve the engine archive. Use the versioned release cache on Linux/macOS,
+# an explicitly selected source tree, or the Windows archive/source build.
 infinity_embedded_lib() {
     local lib root
     if [ -n "$INFINITY_EMBEDDED_LIB" ]; then
@@ -1761,7 +1478,11 @@ infinity_embedded_lib() {
         printf '%s\n' "$INFINITY_EMBEDDED_LIB"
         return 0
     fi
-    if lib="$(_infinity_embedded_lib_in "${NATIVE_LIBS_DIR}/infinity-embedded/lib")"; then
+    if [ -z "$INFINITY_DIR" ] && [ "$TARGET_OS" != "windows" ]; then
+        printf '%s\n' "$INFINITY_DEV_PREFIX/lib/libinfinity_embedded.a"
+        return 0
+    fi
+    if [ "$TARGET_OS" = "windows" ] && lib="$(_infinity_embedded_lib_in "${NATIVE_LIBS_DIR}/infinity-embedded/lib")"; then
         printf '%s\n' "$lib"
         return 0
     fi
@@ -1810,7 +1531,7 @@ infinity_embedded_lib() {
 # without the rename the linker picks definitions per symbol, so one zstd could
 # allocate a context the other compresses with. Renaming covers definitions and
 # references inside this archive, so the engine keeps calling its own copy — the
-# same approach build_cpp() applies to the tokenizer's bundled re2.
+# same approach used to isolate overlapping symbols in the other Rust archives.
 #
 # liboffice_oxide.a and libpdf_oxide.a are the other Rust staticlibs in the link
 # and also define `rust_eh_personality`. Linux tolerates that through
@@ -1843,19 +1564,43 @@ _infinity_rename_pairs() {
     esac
 }
 
-# Prepare the static archive the Go link consumes, on a copy so the checkout's
-# cargo output stays pristine:
-#
-#   1. ELF only: drop the LLVM sections a Rust staticlib carries (.llvmbc /
-#      .llvmcmd from the rlib members, .linker-options from the C++ objects). Go
-#      1.27+ refuses any archive named in #cgo LDFLAGS that still has them — the
-#      tokenizer archive runs into the same check (strip_tokenizer_linker_options).
-#      Mach-O archives link as cargo leaves them, so nothing is stripped there.
-#   2. Rename the symbols _infinity_rename_pairs lists into their private
-#      namespaces, so the archives in one link stop defining the same names.
-#
-# Prints the staged archive path. The caller keys the destination directory by
-# the source artifact, so an existing file there is already up to date.
+# Go 1.27+ rejects these LLVM sections in ELF archives passed to cgo.
+_infinity_strip_elf_sections() {
+    local archive="$1" objcopy_bin
+    if ! objcopy_bin="$(command -v objcopy || command -v llvm-objcopy)"; then
+        echo "Error: install binutils or llvm-objcopy to prepare the Infinity static archives." >&2
+        return 1
+    fi
+    "$objcopy_bin" --remove-section=.llvmbc --remove-section=.llvmcmd \
+        --remove-section=.linker-options "$archive"
+}
+
+# Stage a private copy and include the release and platform in the link path.
+stage_infinity_analyzer() (
+    local archive="$INFINITY_DEV_PREFIX/lib/librag_analyzer.a"
+    local stamp dir staged work
+    stamp="$(stat -c '%s-%Y' "$archive" 2>/dev/null || stat -f '%z-%m' "$archive")" || return 1
+    dir="$PROJECT_ROOT/.cache/infinity-analyzer/$INFINITY_VERSION/$TARGET_OS-$TARGET_ARCH/v1-$stamp"
+    staged="$dir/librag_analyzer.a"
+    if [ ! -f "$staged" ]; then
+        mkdir -p "$dir" || return 1
+        work="$(mktemp -d "$dir/.stage.XXXXXX")" || return 1
+        trap 'rm -rf "$work"' EXIT
+        cp "$archive" "$work/librag_analyzer.a" || return 1
+        chmod u+w "$work/librag_analyzer.a" || return 1
+        if [ "$TARGET_OS" = "darwin" ]; then
+            # ld64 needs a private Rust personality symbol for each archive.
+            printf '%s\n' '_rust_eh_personality _infanalyzer_rust_eh_personality' > "$work/rename.map"
+            rename_archive_symbols "$work/librag_analyzer.a" "$work/rename.map" || return 1
+        else
+            _infinity_strip_elf_sections "$work/librag_analyzer.a" || return 1
+        fi
+        mv -f "$work/librag_analyzer.a" "$staged" || return 1
+    fi
+    printf '%s\n' "$staged"
+)
+
+# Stage the engine archive and isolate bundled symbols shared by other archives.
 _infinity_stage_static_archive() {
     local src="$1" dir="$2"
     local staged="${dir}/libinfinity_embedded.a"
@@ -1872,19 +1617,7 @@ _infinity_stage_static_archive() {
     chmod u+w "$tmp"
 
     if [ "$(uname -s)" != "Darwin" ]; then
-        local objcopy_bin=""
-        if command -v objcopy >/dev/null 2>&1; then
-            objcopy_bin=objcopy
-        elif command -v llvm-objcopy >/dev/null 2>&1; then
-            objcopy_bin=llvm-objcopy
-        else
-            echo -e "${RED}Error: objcopy is required to prepare the static engine archive.${NC}" >&2
-            echo "  Install binutils (llvm-objcopy also works)." >&2
-            rm -f "$tmp"
-            return 1
-        fi
-        "$objcopy_bin" --remove-section=.llvmbc --remove-section=.llvmcmd \
-            --remove-section=.linker-options "$tmp" || {
+        _infinity_strip_elf_sections "$tmp" || {
             echo -e "${RED}Error: could not strip the LLVM sections from the engine archive.${NC}" >&2
             rm -f "$tmp"
             return 1
@@ -1932,16 +1665,19 @@ _infinity_stage_static_archive() {
 # A stable symlink next to the keyed directories keeps the layout obvious for a
 # human.
 prepare_infinity_embedded() {
-    local lib stamp key dir staged
+    local lib stamp key dir staged resources
+    ensure_infinity_dev || return 1
     if ! lib="$(infinity_embedded_lib)"; then
         echo -e "${RED}Error: the desktop build needs Infinity's embedded engine.${NC}" >&2
-        echo "  Point RAGFLOW_INFINITY_DIR at infinitiflow/infinity (or its rust_engine/)," >&2
-        echo "  set RAGFLOW_INFINITY_EMBEDDED_LIB to a pre-built libinfinity_embedded.a," >&2
-        echo "  or pre-seed ${NATIVE_LIBS_DIR}/infinity-embedded/lib." >&2
-        echo "  Preparation is described in docs/develop/build_desktop_app.md." >&2
+        echo "  Set RAGFLOW_INFINITY_VERSION to a published release, RAGFLOW_INFINITY_DIR" >&2
+        echo "  to a source checkout, or RAGFLOW_INFINITY_EMBEDDED_LIB to a pre-built archive." >&2
         return 1
     fi
     INFINITY_EMBEDDED_RESOLVED="$lib"
+    resources="${lib%/lib/libinfinity_embedded.a}/share/infinity-dev/resource"
+    if [ -z "${RAGFLOW_RESOURCE_DIR:-}" ] && [ -f "$resources/rag/huqie.trie" ]; then
+        export RAGFLOW_RESOURCE_DIR="$resources"
+    fi
 
     stamp="$(stat -c '%s-%Y' "$lib" 2>/dev/null || stat -f '%z-%m' "$lib" 2>/dev/null)"
     [ -n "$stamp" ] || stamp="unknown"
@@ -2043,32 +1779,14 @@ darwin_pdf_oxide_archive() {
 setup_cgo_env() {
     detect_target_platform
 
-    # macOS links pcre2 from the static archive the CMake build stages next to
-    # the tokenizer archive (see the cgo directives in internal/binding): cgo
-    # cannot search library paths, so the path has to be a build artifact
-    # instead of a machine-specific Homebrew prefix. Windows has no system pcre2
-    # at all, so it takes the same staged archive.
-    if [ "$TARGET_OS" = "darwin" ] || [ "$TARGET_OS" = "windows" ]; then
-        if [ ! -f "${BUILD_DIR}/libpcre2-8.a" ]; then
-            echo -e "${RED}Error: ${BUILD_DIR}/libpcre2-8.a is missing.${NC}" >&2
-            echo "  The ${TARGET_OS} Go link takes pcre2 from the C++ build dir." >&2
-            echo "  Run 'bash build.sh --cpp' so CMake stages it there." >&2
-            return 1
-        fi
-    fi
-
-    # --test/--go reuse the existing librag_tokenizer_c_api.a without rebuilding
-    # the C++ library. --cpp strips the clang-20 .linker-options section right
-    # after make, but a stale archive from an earlier build would still trip
-    # Go 1.27+'s cgo LDFLAGS check, so sanitize it on every path that links it.
-    strip_tokenizer_linker_options
+    ensure_infinity_dev || return 1
 
     # Controlled auto-download: fill any missing version-keyed native lib from
     # the user cache before resolving individual libs. On an already-provisioned
     # host (the common CI case, where the cache is mounted in) this is a no-op;
     # on a fresh host it runs the one-stop downloader once. There is no /opt
     # pre-bake and no flat fallback to recover from.
-    _ensure_native_libs_installed
+    _ensure_native_libs_installed || return 1
 
     # ── office_oxide ──────────────────────────────────────────────────
     check_office_oxide_deps
@@ -2133,11 +1851,6 @@ setup_cgo_env() {
             \"${pdfium_link_dir}/libc++.a\" \
             \"${pdfium_link_dir}/libc++abi.a\" \
             -fuse-ld=lld -Wl,--allow-multiple-definition"
-        # The re2 regex-library collision between onnxruntime.a and
-        # librag_tokenizer_c_api.a is fixed at the .a level in build_cpp():
-        # the tokenizer's bundled re2 symbols are renamed into a private
-        # namespace (ragtokre2_) so the two re2 copies never share a symbol.
-        # See build_cpp() for details.
     fi
     if [ "$TARGET_OS" = "windows" ]; then
         # Same duplicate-symbol situation as Linux: office_oxide's own archive and
@@ -2267,14 +1980,23 @@ setup_cgo_env() {
     fi
     echo "  onnxruntime (static) → $ONNXRUNTIME_STATIC_PREFIX"
     fi
-    # The re2 regex-library collision between onnxruntime.a and
-    # librag_tokenizer_c_api.a is fixed at the .a level in build_cpp():
-    # the tokenizer's bundled re2 symbols are renamed into a private
-    # namespace (ragtokre2_) so the two re2 copies never share a symbol
-    # name. OrtGetApiBase is exported into the process dynamic symbol
-    # table on Linux via --dynamic-list (above) — or, on macOS, via
-    # -export_dynamic — which is what the binding's dlopen(NULL)+dlsym
-    # lookup needs at runtime.
+
+    if [ "$TARGET_OS" = "windows" ]; then
+        prepare_windows_tokenizer || return 1
+    else
+        if [ "$TARGET_OS-$TARGET_ARCH" = "linux-amd64" ]; then
+            # Match the native archive baseline. Go checks this before main,
+            # including when the binary runs on a different host from the build.
+            case "${GOAMD64:-}" in
+                ""|v1|v2) export GOAMD64=v3 ;;
+            esac
+        fi
+        local analyzer_archive
+        analyzer_archive="$(stage_infinity_analyzer)" || return 1
+        export CGO_CPPFLAGS="\"-I$INFINITY_DEV_PREFIX/include/infinity\"${CGO_CPPFLAGS:+ $CGO_CPPFLAGS}"
+        export CGO_LDFLAGS="$CGO_LDFLAGS \"$analyzer_archive\""
+        export RAGFLOW_DICT_PATH="${RAGFLOW_DICT_PATH:-$RAGFLOW_RESOURCE_DIR}"
+    fi
 
     # Optional build extension hook (no-op unless defined by build_ee.sh).
     if declare -F setup_ee_cgo_env >/dev/null 2>&1; then
@@ -2321,7 +2043,7 @@ run_go_tests() {
     _ensure_cl100k_table || true
 
     cd "$PROJECT_ROOT"
-    setup_cgo_env
+    setup_cgo_env || return 1
 
     if [ "$#" -eq 0 ]; then
         set -- ./...
@@ -2422,7 +2144,7 @@ run_go_tests_tagged() {
     _ensure_cl100k_table || true
 
     cd "$PROJECT_ROOT"
-    setup_cgo_env
+    setup_cgo_env || return 1
 
     if [ "$#" -eq 0 ]; then
         set -- ./...
@@ -2469,32 +2191,26 @@ show_help() {
     cat << 'EOF'
 Usage: $0 [OPTIONS]
 
-Build script for RAGFlow Go server with C++ bindings.
+Build script for the RAGFlow server, CLI, and desktop.
 
 OPTIONS:
-    --all, -a       Build everything (C++ library + Go server) [default]
-    --cpp, -c       Build only C++ static library
-    --cpp-test      Build C++ test executable (builds the C++ library if needed)
-    --go, -g        Build only Go server (requires C++ library to be built)
+    --all, -a       Build the Go server and CLI [default]
+    --go, -g        Build only the Go server and CLI
     --desktop, -d   Build the desktop binaries: bin/ragflow-desktop and
-                    bin/ragflow-desktop-cli (requires the C++ library, i.e.
-                    --cpp first). Infinity's embedded engine is built from a
-                    checkout automatically when it is missing or stale (see
-                    --infinity). Same entry points as the server build,
+                    bin/ragflow-desktop-cli. On Linux/macOS, the embedded
+                    engine comes from the versioned infinity-dev package.
+                    Same entry points as the server build,
                     compiled with the `desktop` tag so the cache (pebbis),
                     message queue (JetStream), object store (S3 gateway),
                     metadata store (SQLite) and document engine (embedded
                     Infinity) are the process itself. These names never collide
                     with the server build's binaries.
-    --infinity      Build/refresh Infinity's embedded engine and stage it for
-                    the desktop build, without building Go. Resolves the
-                    checkout from RAGFLOW_INFINITY_DIR (or a sibling/known
-                    checkout), runs `cargo build --release -p embedded-ffi` and
-                    stages a private copy of the resulting static archive in
-                    .cache/infinity-embedded.
+    --infinity      Download the required Infinity release if missing and stage
+                    its static archive in .cache/infinity-embedded without
+                    building Go. Also supports a pre-built archive or source
+                    checkout through the overrides below.
     --test, -t      Run Go unit tests (no build tag). Sets up the CGO env and
-                    native static libs (office_oxide/pdfium/pdf_oxide) needed to
-                    build (same contract as the Go tier table in AGENTS.md).
+                    native static libraries needed to build (same contract as the Go tier table in AGENTS.md).
                     Extra args are forwarded to `go test`, e.g.
                     `$0 --test -run TestFoo ./internal/admin/...`
     --test-integration   Run Go tests tagged 'integration' (need real services,
@@ -2522,12 +2238,10 @@ OPTIONS:
     --help, -h      Show this help message
 
 EXAMPLES:
-    $0              # Build everything
-    $0 --cpp        # Build only C++ library
+    $0              # Build the Go server and CLI
     $0 --go         # Build only Go server
     $0 --desktop    # Build the desktop binaries (in-process backends)
     $0 --infinity   # Only build/stage Infinity's embedded engine
-    $0 --cpp-test   # Build C++ test executable
     $0 --test       # Run all Go tests (unit tier, no build tag)
     $0 --test -run TestFoo ./internal/admin/...      # Targeted Go tests
     $0 --test-integration ./internal/engine/...      # integration + native tiers
@@ -2539,40 +2253,28 @@ EXAMPLES:
     $0 --clean      # Clean build artifacts
 
 DEPENDENCIES:
-    - cmake >= 4.0
-    - go >= 1.26.4
-    - clang++ with C++20 support
+    - go >= 1.26.4 and a C compiler for cgo
     - office_oxide native library:
         - Linux/macOS: uv run tools/scripts/download_dev_deps.py
         - Windows:     bash tools/scripts/build_windows_native_dlls.sh
     - lld (Linux only): sudo apt install lld-20 && sudo ln -s /usr/bin/ld.lld-20 /usr/bin/ld.lld
-    - pcre2
-        - Debian/Ubuntu: libpcre2-dev
-        - openSUSE/RHEL/Fedora: pcre2-devel
-        - macOS (Homebrew): pcre2
-        - Windows: built from source by build_windows_native_dlls.sh (no system pcre2)
-    - Rust/cargo (desktop builds only): Infinity's embedded engine is compiled
-      from a checkout; rustup installs the pinned nightly automatically. See
-      docs/develop/build_desktop_app.md for preparing the engine (checkout or
-      pre-built archive), the frontend bundle and the analyzer resources.
+    - uv: installs infinity-dev for Linux (x86-64-v3 or ARM64) and Apple Silicon.
+    - Windows: CMake and MinGW for the tokenizer DLL.
+    - Rust/cargo: required when building Infinity from a source checkout.
 
 ENVIRONMENT:
     RAGFLOW_GO_TAGS=ee      # build the enterprise sources
-    RAGFLOW_CMAKE_ARGS=...  # extra arguments for the C++ configure step, e.g.
-                            # -DPCRE2_STATIC_LIB=/path/to/libpcre2-8.a
+    RAGFLOW_CMAKE_ARGS=...  # extra configure flags for the Windows tokenizer
 
-    # Analyzer resources (dictionaries, OpenCC, WordNet, spaCy models). --desktop
-    # links bin/resource at this tree so the binaries run straight out of bin/;
-    # desktop/stage-resources.sh bundles a copy into the app.
-    RAGFLOW_RESOURCE_DIR=...            # default: resource/, ../resource,
-                                        # ../../resource, ~/.ragflow/resource,
-                                        # /usr/share/infinity/resource
+    # The binaries look for analyzer dictionaries at bin/resource.
+    # desktop/stage-resources.sh also bundles them into the app.
+    RAGFLOW_RESOURCE_DIR=...            # override the dictionaries from infinity-dev
+                                        # or the discovered local resource tree
 
-    # Infinity's embedded engine (--desktop/--infinity). Built from source with
-    # cargo; the Rust toolchain is pinned by the checkout's rust-toolchain.toml.
+    RAGFLOW_INFINITY_VERSION=v...       # pin infinity-dev for all Linux/macOS builds
+    # Embedded engine overrides (--desktop/--infinity).
     RAGFLOW_INFINITY_DIR=...            # checkout: repo root, rust_engine/, or
-                                        # crates/embedded-ffi (default: probe
-                                        # ../infinity and known local paths)
+                                        # crates/embedded-ffi for a source build
     RAGFLOW_INFINITY_EMBEDDED_LIB=...   # use this pre-built libinfinity_embedded.a
     RAGFLOW_INFINITY_SKIP_BUILD=1       # never run cargo; reuse an existing artifact
     RAGFLOW_INFINITY_CARGO_JOBS=N       # cargo --jobs (default: CPU count)
@@ -2591,14 +2293,6 @@ main() {
     done
 
     case "${args[0]:-}" in
-        --cpp|-c)
-            check_cpp_deps
-            build_cpp
-            ;;
-        --cpp-test)
-            check_cpp_deps
-            build_cpp_test
-            ;;
         --go|-g)
             check_go_deps
             build_go
@@ -2610,9 +2304,7 @@ main() {
             echo "Binary: $RAGFLOW_DESKTOP_BINARY, $RAGFLOW_DESKTOP_CLI_BINARY"
             ;;
         --infinity|--infinity-embedded)
-            # Build/reuse the engine and stage it, without building Go. Useful on
-            # its own after updating the Infinity checkout: --desktop then finds
-            # the staged artifact and links it without rebuilding anything.
+            # Prepare the Infinity archive independently of the Go build.
             prepare_infinity_embedded || exit 1
             echo "Staged: ${INFINITY_EMBEDDED_STAGED}"
             ;;
@@ -2698,9 +2390,7 @@ main() {
             check_ort_version_consistency
             ;;
         --run|-r)
-            check_cpp_deps
             check_go_deps
-            build_cpp
             build_go
             run "${args[@]:1}"
             ;;
@@ -2708,9 +2398,7 @@ main() {
             show_help
             ;;
         --all|-a|"")
-            check_cpp_deps
             check_go_deps
-            build_cpp
             build_go
             echo -e "\n${GREEN}=== Build completed successfully! ===${NC}"
             echo "Binary: $RAGFLOW_SERVER_BINARY, $RAGFLOW_CLI_BINARY"

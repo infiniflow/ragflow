@@ -38,6 +38,7 @@ import (
 	"ragflow/internal/server/config"
 	"ragflow/internal/service/datasetartifact"
 	"ragflow/internal/service/nlp"
+	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
 
 	"github.com/glebarez/sqlite"
@@ -328,7 +329,7 @@ func TestOpenGaussRetrievalAcrossDatasets(t *testing.T) {
 	if err := nlp.InitQueryBuilder(""); err != nil {
 		t.Fatal(err)
 	}
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +406,7 @@ func (r *deletingMetadataReader) SearchMetadata(ctx context.Context, req *types.
 func TestOpenGaussMetadataBeyondFirstPage(t *testing.T) {
 	store := openGaussTestEngine(t)
 	ctx := t.Context()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

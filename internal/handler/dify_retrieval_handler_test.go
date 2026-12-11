@@ -39,6 +39,7 @@ import (
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 	"ragflow/internal/service/nlp"
+	"ragflow/internal/testutil"
 
 	"github.com/gin-gonic/gin"
 )
@@ -160,7 +161,7 @@ func (m *mockDocEngine) GetChunk(ctx context.Context, _, _ string, _ []string) (
 
 func setupDifyTest(t *testing.T, userID string) (*DifyRetrievalHandler, *gin.Engine) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

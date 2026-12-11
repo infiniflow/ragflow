@@ -263,39 +263,33 @@ func TestSyncDocumentRunningParseRetryAndSourceRevert(t *testing.T) {
 	}
 }
 
-func TestSyncDocumentInsertLinkRollbackCleanup(t *testing.T) {
-	for _, rollbackFails := range []bool{false, true} {
-		name := "rollback-success"
-		if rollbackFails {
-			name = "rollback-failure"
+// TestSyncDocumentInsertLinkFailureLeavesNothing pins the transactional insert: a
+// synced document whose file-manager link cannot be written is rolled back whole,
+// so it leaves no row, no blob and no version behind.
+//
+// The old compensating delete (and the case where it failed, leaving an
+// unlinked document behind) no longer exists: the link is written in the same
+// transaction as the row, so there is no second write to fail.
+func TestSyncDocumentInsertLinkFailureLeavesNothing(t *testing.T) {
+	svc, db, store, input := setupSyncDocumentTest(t, false)
+	if err := db.Callback().Create().Before("gorm:create").Register("link-fault", func(tx *gorm.DB) {
+		if file, ok := tx.Statement.Dest.(*entity.File); ok && file.Type != "folder" {
+			tx.AddError(errors.New("file link failed"))
 		}
-		t.Run(name, func(t *testing.T) {
-			svc, db, store, input := setupSyncDocumentTest(t, false)
-			if err := db.Callback().Create().Before("gorm:create").Register("link-fault", func(tx *gorm.DB) {
-				if file, ok := tx.Statement.Dest.(*entity.File); ok && file.Type != "folder" {
-					tx.AddError(errors.New("file link failed"))
-				}
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if rollbackFails {
-				if err := db.Callback().Delete().Before("gorm:delete").Register("rollback-fault", func(tx *gorm.DB) {
-					if tx.Statement.Table == "document" {
-						tx.AddError(errors.New("rollback failed"))
-					}
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := svc.Upsert(t.Context(), input); err == nil {
-				t.Fatal("expected file link failure")
-			}
-			if rollbackFails {
-				assertSyncDocumentState(t, db, store, input, "")
-			} else if len(store.objects) != 0 {
-				t.Fatalf("rolled-back document left %d unreferenced blobs", len(store.objects))
-			}
-		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Upsert(t.Context(), input); err == nil {
+		t.Fatal("expected file link failure")
+	}
+	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID); !dao.IsNotFoundErr(err) {
+		t.Fatalf("document row survives the failed insert: %v", err)
+	}
+	if len(store.objects) != 0 {
+		t.Fatalf("rolled-back document left %d unreferenced blobs", len(store.objects))
+	}
+	if versions := datasetVersionCountForTest(t, db, input.TaskContext.Knowledgebase.ID); versions != 0 {
+		t.Fatalf("failed insert recorded %d versions, want none", versions)
 	}
 }
 
@@ -478,6 +472,33 @@ func TestSyncDocumentAcknowledgesParseEnqueueAfterCancellation(t *testing.T) {
 	result, err = svc.Upsert(t.Context(), input)
 	if err != nil || result.Action != service.DocumentActionSkipped || len(publisher.messages) != 1 {
 		t.Fatalf("completed revision retried enqueue: result = %+v err = %v publications = %d", result, err, len(publisher.messages))
+	}
+}
+
+func TestSyncDocumentReparseRespectsExecutionContext(t *testing.T) {
+	svc, _, _, input := setupSyncDocumentTest(t, true)
+	input.AutoParse = true
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+
+	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	svc.docEngine = &rerunDeleteDocEngine{
+		afterSourceDelete: func(deleteCtx context.Context) error {
+			if got, ok := deleteCtx.Deadline(); !ok || !got.Equal(deadline) {
+				t.Errorf("source deletion deadline = %v, want %v", got, deadline)
+			}
+			cancel()
+			return deleteCtx.Err()
+		},
+	}
+
+	if _, err := svc.Upsert(ctx, input); !errors.Is(err, context.Canceled) {
+		t.Errorf("Upsert error = %v, want connector context cancellation", err)
+	}
+	if len(publisher.messages) != 0 {
+		t.Fatalf("parse publications = %d, want none", len(publisher.messages))
 	}
 }
 

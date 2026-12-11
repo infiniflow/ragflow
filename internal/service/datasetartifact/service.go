@@ -22,7 +22,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
+	"go.uber.org/zap"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 	"gorm.io/gorm"
@@ -431,7 +433,11 @@ type WikiPageDetail struct {
 	RelatedKbPages []string `json:"related_kb_pages"`
 	SourceChunkIDs []string `json:"source_chunk_ids"`
 	SourceDocIDs   []string `json:"source_doc_ids"`
-	CanEdit        bool     `json:"can_edit"`
+	// Vector is the vector the body was last written with. It stays out of the
+	// response (`json:"-"`): the version recorded for an edit saves it beside the
+	// body, and no client has a use for it.
+	Vector  []float64 `json:"-"`
+	CanEdit bool      `json:"can_edit"`
 }
 
 // GetWikiPage returns a single wiki page by page_type and slug.
@@ -536,6 +542,7 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 	// embedding runs before the engine is touched, so a provider failure refuses the
 	// edit instead of storing a body and a vector that disagree.
 	update := map[string]interface{}{}
+	var written []float64
 	if contentMd != "" {
 		field, vector, err := wikiPageEmbedding(ctx, tenantID, datasetID, contentMd)
 		if err != nil {
@@ -544,6 +551,7 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 		update["content_with_weight"] = contentMd
 		if field != "" {
 			update[field] = vector
+			written = vector
 		}
 	}
 	if title != "" {
@@ -558,7 +566,16 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 			return nil, err
 		}
 	}
-	return s.GetWikiPage(ctx, tenantID, datasetID, pageType, slug)
+	detail, err := s.GetWikiPage(ctx, tenantID, datasetID, pageType, slug)
+	if err != nil {
+		return nil, err
+	}
+	if detail != nil {
+		// Stays in memory: the caller records it beside the body in the page's own
+		// version, so a later restore copies the vector instead of deriving one.
+		detail.Vector = written
+	}
+	return detail, nil
 }
 
 // restorableWikiPageFields are the page fields a restore writes back. They are
@@ -566,9 +583,9 @@ func (s *DatasetArtifactService) UpdateWikiPage(ctx context.Context, tenantID, d
 // keys would also write back ids and hashes, which describe that moment's
 // document rather than the page.
 //
-// The vector column is absent on purpose: it is derived from the body being
-// restored (RestoreWikiPage), so a snapshot never has to carry one and a restore
-// never replays a vector that disagrees with the text it puts back.
+// The vector is not in this list because its column name carries the dimension
+// (see copyWikiPageVector): a snapshot holds it under "q_<dim>_vec", the same way
+// the row it describes does, and a restore copies it rather than deriving one.
 var restorableWikiPageFields = []string{
 	"content_with_weight",
 	"title_kwd",
@@ -914,36 +931,33 @@ func canonicalWikiPageList(value interface{}) string {
 // version had and not only fix the ones that survived, and the snapshot is the only
 // thing that remembers them.
 //
-// The vector is the one piece not taken from the snapshot: a snapshot carries the
-// page, not its embedding, so the restored body is embedded on the way in.
-func (s *DatasetArtifactService) RestoreWikiPage(ctx context.Context, tenantID, datasetID string, page WikiPageIdentity, id string, snapshot map[string]interface{}) error {
+// The vector is copied when the snapshot carries one, so a restore that has it
+// costs no model call and needs no grant on the dataset's provider. A snapshot
+// taken before vectors were saved carries none, and deriving one is then the only
+// way to keep the row off the vector of the body being replaced (see
+// restoreWikiPageVector). derivation shares that answer across a run that restores
+// many pages; nil asks every time.
+//
+// The fields actually written come back to the caller, which records them as the
+// restored page's own version: a snapshot of the new version that left the vector
+// out would lose it for every restore after this one.
+func (s *DatasetArtifactService) RestoreWikiPage(ctx context.Context, tenantID, datasetID string, page WikiPageIdentity, id string, snapshot map[string]interface{}, derivation *WikiPageVectorDerivation) (map[string]interface{}, error) {
 	docEngine := s.compiledSearchEngine()
 	if docEngine == nil {
-		return fmt.Errorf("document engine is not initialized")
+		return nil, fmt.Errorf("document engine is not initialized")
 	}
 	if len(snapshot) == 0 {
-		return nil
+		return nil, nil
 	}
 	fields := wikiPageRestoreFields(page, snapshot)
-	// The snapshot records the page, not its vector, so the vector is derived from
-	// the body being put back: a replayed row has to be matched by the compile pass
-	// against the text the restore wrote, which is the one the version held, not the
-	// one it replaces. Doing it here - before either write - keeps a failed embedding
-	// from leaving the page restored under a vector that describes other text; the
-	// caller retries the page on the next restore of this version.
-	if content, ok := fields["content_with_weight"].(string); ok {
-		field, vector, err := wikiPageEmbedding(ctx, tenantID, datasetID, content)
-		if err != nil {
-			return err
-		}
-		if field != "" {
-			fields[field] = vector
-		}
-	}
+	restoreWikiPageVector(ctx, tenantID, datasetID, page, fields, derivation)
 	indexName := wikiIndexName(tenantID)
 	if id != "" {
 		cond := map[string]interface{}{"id": id, "kb_id": datasetID}
-		return docEngine.UpdateChunks(ctx, cond, fields, indexName, datasetID)
+		if err := docEngine.UpdateChunks(ctx, cond, fields, indexName, datasetID); err != nil {
+			return nil, err
+		}
+		return fields, nil
 	}
 	fields["id"] = common.GenerateUUID()
 	fields["kb_id"] = datasetID
@@ -960,8 +974,10 @@ func (s *DatasetArtifactService) RestoreWikiPage(ctx context.Context, tenantID, 
 	fields["doc_id"] = datasetID
 	fields["compile_kwd"] = compileKwdWiki
 	fields["scope_kwd"] = "dataset"
-	_, err := docEngine.InsertChunks(ctx, []map[string]interface{}{fields}, indexName, datasetID, "")
-	return err
+	if _, err := docEngine.InsertChunks(ctx, []map[string]interface{}{fields}, indexName, datasetID, ""); err != nil {
+		return nil, err
+	}
+	return fields, nil
 }
 
 // compileKwdWiki is the compile_kwd of every dataset-level wiki row (the compiler
@@ -973,7 +989,7 @@ const compileKwdWiki = "wiki"
 // wikiPageRestoreFields is the engine document a restore writes: the snapshot's own
 // fields plus the identity that keeps the page addressable.
 func wikiPageRestoreFields(page WikiPageIdentity, snapshot map[string]interface{}) map[string]interface{} {
-	fields := make(map[string]interface{}, len(restorableWikiPageFields)+3)
+	fields := make(map[string]interface{}, len(restorableWikiPageFields)+4)
 	for _, key := range restorableWikiPageFields {
 		if value, ok := snapshot[key]; ok {
 			fields[key] = value
@@ -982,7 +998,166 @@ func wikiPageRestoreFields(page WikiPageIdentity, snapshot map[string]interface{
 	fields["slug_kwd"] = page.Key()
 	fields["entity_type_kwd"] = page.PageType
 	fields["available_int"] = 1
+	copyWikiPageVector(fields, snapshot)
 	return fields
+}
+
+// NormalizeWikiPageSnapshot is the page a version records for itself: the fields a
+// restore reads back (restorableWikiPageFields) plus the vector column.
+//
+// RestoreWikiPage hands back the row it wrote, which also carries the engine's
+// bookkeeping - row id, doc_id, kb_id, type_kwd, the availability flag. None of it
+// describes the page, and its id names the row of the moment a page was rebuilt.
+// Nothing restorable left means nil, and the caller keeps what it had.
+func NormalizeWikiPageSnapshot(fields map[string]interface{}) map[string]interface{} {
+	if len(fields) == 0 {
+		return nil
+	}
+	normalized := make(map[string]interface{}, len(restorableWikiPageFields)+1)
+	for _, key := range restorableWikiPageFields {
+		if value, ok := fields[key]; ok && value != nil {
+			normalized[key] = value
+		}
+	}
+	copyWikiPageVector(normalized, fields)
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
+}
+
+// WikiPageVectorDerivation is one restore's answer about deriving the page vectors
+// its snapshots do not hold, shared from page to page.
+//
+// Snapshots recorded before vectors were saved carry none, and deriving one is a
+// model call that can hang on a provider timeout. Once that call fails, the provider
+// is down for the rest of this run; a dataset with no model will not grow one
+// mid-restore either. The pages that follow then go back without a vector instead of
+// each paying the same timeout. The zero value is ready to use, a nil pointer asks
+// every time, and it is safe for concurrent use because a restore writes its pages a
+// bounded handful at a time.
+type WikiPageVectorDerivation struct {
+	stop atomic.Bool
+}
+
+// stopped reports whether this restore has already given up deriving vectors.
+func (d *WikiPageVectorDerivation) stopped() bool {
+	return d != nil && d.stop.Load()
+}
+
+// giveUp records that the rest of this restore should not ask again.
+func (d *WikiPageVectorDerivation) giveUp() {
+	if d != nil {
+		d.stop.Store(true)
+	}
+}
+
+// restoreWikiPageVector fills the vector column a snapshot did not carry.
+//
+// A snapshot recorded before vectors were saved holds a body and nothing else. The
+// row such a restore overwrites still carries the vector of the body it replaces, so
+// writing the body alone leaves the page ranked by text it no longer has - for
+// search, and for the compile pass, which matches new wiki products against these
+// rows by q_<dim>_vec. Deriving one here puts the row's vector back on the text the
+// restore wrote, and because the fields come back to the caller the version the
+// restore records carries it too, so the chain stops losing it.
+//
+// Best-effort by design: a restore must not depend on the dataset's provider. A
+// caller who cannot reach the model, or a dataset that has none, still restores the
+// body - the page goes back without a vector and the log says so.
+func restoreWikiPageVector(ctx context.Context, tenantID, datasetID string, page WikiPageIdentity, fields map[string]interface{}, derivation *WikiPageVectorDerivation) {
+	if hasWikiPageVector(fields) {
+		return
+	}
+	content, ok := fields["content_with_weight"].(string)
+	if !ok || strings.TrimSpace(content) == "" {
+		return
+	}
+	// One restore pays a broken provider once: after the first failure the pages
+	// that follow go back without a vector rather than each waiting on the same
+	// timeout, and the answer is not asked of every one of them either.
+	if derivation.stopped() {
+		return
+	}
+	field, vector, err := wikiPageEmbedding(ctx, tenantID, datasetID, content)
+	if err != nil {
+		derivation.giveUp()
+		common.Warn("Wiki page restore: the snapshot carries no vector and one cannot be derived, the rest of this restore goes back without one",
+			zap.String("dataset_id", datasetID),
+			zap.String("slug", page.Key()),
+			zap.Error(err))
+		return
+	}
+	if field == "" {
+		derivation.giveUp()
+		common.Warn("Wiki page restore: the snapshot carries no vector and the dataset has no embedding model, the rest of this restore goes back without one",
+			zap.String("dataset_id", datasetID),
+			zap.String("slug", page.Key()))
+		return
+	}
+	fields[field] = vector
+}
+
+// copyWikiPageVector moves the vector a snapshot holds into the row being
+// written, under the column its dimension names.
+//
+// The snapshot carries the vector the row was written with (see
+// wikiPageSnapshotOfProduct), so putting the page back is a copy: no model call,
+// no permission on the dataset's provider, and the page ranks exactly as the
+// version did. A snapshot taken before vectors were saved carries none, and the
+// caller derives one for the restored body (restoreWikiPageVector).
+//
+// The dimension in the column name has to match the array it names; a mismatch
+// is a malformed snapshot and is dropped rather than written to a column the
+// engine would then compare against vectors of another size.
+func copyWikiPageVector(fields map[string]interface{}, snapshot map[string]interface{}) {
+	for key, value := range snapshot {
+		dim, ok := common.VectorColumnDim(key)
+		if !ok {
+			continue
+		}
+		vector, ok := snapshotVector(value, dim)
+		if !ok {
+			continue
+		}
+		fields[key] = vector
+	}
+}
+
+// snapshotVector reads a stored vector, accepting what a JSON snapshot decodes
+// to as well as the slice the writer builds in memory.
+func snapshotVector(value interface{}, dim int) ([]float64, bool) {
+	switch vector := value.(type) {
+	case []float64:
+		if len(vector) != dim {
+			return nil, false
+		}
+		return vector, true
+	case []interface{}:
+		if len(vector) != dim {
+			return nil, false
+		}
+		out := make([]float64, len(vector))
+		for i, item := range vector {
+			number, ok := item.(float64)
+			if !ok {
+				return nil, false
+			}
+			out[i] = number
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// hasWikiPageVector reports whether a rebuilt row carries a vector column.
+func hasWikiPageVector(fields map[string]interface{}) bool {
+	for key := range fields {
+		if _, ok := common.VectorColumnDim(key); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // WikiTopicItem is a single topic entry returned by ListWikiTopics.

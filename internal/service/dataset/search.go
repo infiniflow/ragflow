@@ -261,8 +261,15 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 		}
 	}
+	// coveredAllDocuments is set only when the readable list provably equals
+	// every document row of the datasets, read in the same snapshot. The checks
+	// below only narrow docIDs further, so a narrowed list can no longer stand
+	// for the whole dataset and the flag is dropped when the length changes.
+	coveredAllDocuments := false
+	listedDocuments := 0
 	if !metadataApplied {
-		docIDs, err = service.ListReadableDocumentIDs(ctx, datasetIDs, docIDs)
+		docIDs, coveredAllDocuments, err = service.ListReadableDocumentScope(ctx, datasetIDs, docIDs)
+		listedDocuments = len(docIDs)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
 		}
@@ -302,6 +309,15 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		emptyLabels := map[string]float64{}
 		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
+
+	// A whole-dataset search hands the engine every readable document id as a
+	// doc_id terms filter, which exceeds the terms-query ceiling on a large
+	// corpus. When the readable set provably covers the whole dataset, the id
+	// list says nothing the kb_id filter does not already say, so drop it. A
+	// partial grant keeps the list and with it the per-document restriction, and
+	// so does any narrowing applied above: it can only shrink docIDs, so a
+	// changed length means the list no longer stands for the dataset.
+	elideDocScope := coveredAllDocuments && len(docIDs) == listedDocuments
 
 	// Apply cross_languages and keyword extraction
 	modifiedQuestion := question
@@ -360,7 +376,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
 		}
 		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
-		if includeDatasetProducts {
+		if elideDocScope {
+			retrievalReq.DocIDs = nil
+		} else if includeDatasetProducts {
 			// Dataset artifacts use dataset IDs instead of source document IDs.
 			retrievalReq.DocIDs = append(slices.Clone(docIDs), datasetIDs...)
 		}

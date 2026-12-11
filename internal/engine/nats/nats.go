@@ -226,7 +226,10 @@ func (n *NatsEngine) ShowMessageQueue() (map[string]string, error) {
 
 		consumer, err := stream.Consumer(ctx, spec.consumerName)
 		if err != nil {
-			continue
+			// Dropping the lane would report a zero pending count for messages
+			// that are still queued, and a caller that treats "nothing pending"
+			// as idle would then republish work a live consumer still owns.
+			return nil, fmt.Errorf("failed to get consumer %s: %w", spec.consumerName, err)
 		}
 		consumerInfo, err := consumer.Info(ctx)
 		if err != nil {

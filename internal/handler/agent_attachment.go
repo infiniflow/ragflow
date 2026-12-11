@@ -80,6 +80,9 @@ func attachmentRequestMeta(c *gin.Context) attachmentRequestMetadata {
 // always uses attachment disposition. Mirrors Python
 // _stream_agent_attachment().
 func (h *AgentHandler) streamAgentAttachment(c *gin.Context, attachmentID string, inline bool) {
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 	if h.fileService == nil {
 		common.RespondError(c, common.CodeServerError, "file service not configured")
 		return

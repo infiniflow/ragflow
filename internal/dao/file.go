@@ -762,6 +762,12 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 // whose bytes stay at a zero-copy source. The document service delegates here so
 // a synced document lands in the mirrored tree, not flat under the dataset.
 func (dao *FileDAO) AddMirroredFile(ctx context.Context, db *gorm.DB, doc *entity.Document, datasetFolderID, tenantID, ownerUserID string) error {
+	return dao.AddMirroredFileTx(ctx, db, doc, datasetFolderID, tenantID, ownerUserID)
+}
+
+// AddMirroredFileTx is AddMirroredFile inside the caller's transaction, which is
+// how an upload commits its document, file row and dataset version together.
+func (dao *FileDAO) AddMirroredFileTx(ctx context.Context, db *gorm.DB, doc *entity.Document, datasetFolderID, tenantID, ownerUserID string) error {
 	return dao.addFileFromKB(ctx, db, doc, datasetFolderID, tenantID, ownerUserID, NewFile2DocumentDAO())
 }
 

@@ -29,7 +29,9 @@ export function useCopyBuiltinPipeline() {
         const { data } = await agentService.getBuiltinPipeline(id);
         const dsl = data?.data?.dsl;
         if (!dsl) {
-          message.error(i18n.t('message.requestError'));
+          if (data?.code === 0) {
+            message.error(i18n.t('message.requestError'));
+          }
           return null;
         }
 
@@ -53,10 +55,8 @@ export function useCopyBuiltinPipeline() {
           return created;
         }
 
-        message.error(created?.message ?? i18n.t('message.requestError'));
         return null;
       } catch {
-        message.error(i18n.t('message.requestError'));
         return null;
       }
     },

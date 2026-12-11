@@ -17,6 +17,7 @@
 package metafilter
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
@@ -604,9 +605,16 @@ func parseJSONArray(s string) []interface{} {
 		if p == "" {
 			continue
 		}
-		// Remove quotes if present
 		if len(p) >= 2 {
-			if (p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'') {
+			if p[0] == '"' && p[len(p)-1] == '"' {
+				var decoded string
+				if err := json.Unmarshal([]byte(p), &decoded); err == nil {
+					result = append(result, decoded)
+					continue
+				}
+				// Not a valid JSON string (e.g. an unknown escape such as `\D`): use the text between the quotes.
+				p = p[1 : len(p)-1]
+			} else if p[0] == '\'' && p[len(p)-1] == '\'' {
 				p = p[1 : len(p)-1]
 			}
 		}
