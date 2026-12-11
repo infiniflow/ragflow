@@ -421,7 +421,13 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 					merged = entity.JSONMap{}
 				}
 				service.BridgeFlatDelimiterOntoGeneralChunker(merged, flatDelimiter)
-				updates["parser_config"] = preserveDatasetParserConfigState(merged, lockedKB.ParserConfig, nil)
+				// Same rule as the rebuild below: only a config that differs from the
+				// stored one is a change, so re-sending a delimiter the dataset
+				// already carries cannot version its parsing settings.
+				applied := preserveDatasetParserConfigState(merged, lockedKB.ParserConfig, nil)
+				if !datasetJSONEqual(applied, lockedKB.ParserConfig) {
+					updates["parser_config"] = applied
+				}
 			} else if dslJSON != nil {
 				parserConfig, buildErr := pipelinepkg.BuildParserConfig(dslJSON, map[string]interface{}(req.ParserConfig))
 				if buildErr != nil {
