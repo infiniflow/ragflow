@@ -1514,9 +1514,18 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// explicit clear in deriveFieldsFromDSL.
 	if req.ImportantKwd != nil {
 		d["important_kwd"] = filterTrimmedStrings(req.ImportantKwd)
+		// The edited list must not keep ranking on its old terms. Clearing the token
+		// column drops them; the derive step refills it from the tokenizer when this
+		// pipeline runs full-text, and leaves it empty when it does not, which is what
+		// insert stores for the same configuration.
+		d["important_tks"] = ""
 	}
 	if req.Questions != nil {
 		d["question_kwd"] = filterTrimmedStrings(req.Questions)
+		// question_tks is what the reranker and the question boost read, so a stale value
+		// keeps a deleted question matching. Same rule as above: clear, then let the derive
+		// step put back freshly tokenised text.
+		d["question_tks"] = ""
 	}
 
 	// Available
