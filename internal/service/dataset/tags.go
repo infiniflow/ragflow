@@ -85,7 +85,12 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string)
 		})
 	}
 
-	docConfigs, err := d.documentDAO.ListParserConfigsByKBIDs(ctx, dao.DB, orderedIDs)
+	readableDocumentIDs, err := permission.ListReadableDocumentIDs(ctx, dao.DB, orderedIDs, nil)
+	if err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
+	docConfigs, err := d.documentDAO.ListParserConfigsByKBIDs(ctx, dao.DB, orderedIDs, readableDocumentIDs)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Database operation failed: %w", err)
 	}
