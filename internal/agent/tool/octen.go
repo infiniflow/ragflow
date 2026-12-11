@@ -32,6 +32,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/utility"
 )
 
@@ -70,6 +71,9 @@ type octenArgs struct {
 type octenDefaults struct {
 	TimeRange string
 	TopN      int
+	// Query is the variable selected on a standalone Canvas node, such as
+	// sys.query or begin@terms. Agent tool calls ignore it.
+	Query string
 }
 
 type octenRequestBody struct {
@@ -106,6 +110,7 @@ type OctenTool struct {
 
 var _ ToolComponent = (*OctenTool)(nil)
 var _ ReferenceBuilder = (*OctenTool)(nil)
+var _ ComponentInputResolver = (*OctenTool)(nil)
 
 func newOctenTool(h *HTTPHelper, apiKey string, defaults octenDefaults) *OctenTool {
 	if h == nil {
@@ -118,6 +123,52 @@ func newOctenTool(h *HTTPHelper, apiKey string, defaults octenDefaults) *OctenTo
 		defaults.TopN = octenDefaultTopN
 	}
 	return &OctenTool{helper: h, apiKey: strings.TrimSpace(apiKey), defaults: defaults}
+}
+
+// NewOctenToolWith builds an Octen tool from node params with the given HTTP helper.
+func NewOctenToolWith(h *HTTPHelper, params map[string]any) (*OctenTool, error) {
+	apiKey, defaults, err := parseOctenParams(params)
+	if err != nil {
+		return nil, err
+	}
+	return newOctenTool(h, apiKey, defaults), nil
+}
+
+// ResolveComponentInputs replaces the incoming query with the node's selected
+// variable, so a standalone node searches what its Query setting names rather
+// than whatever query field the upstream node happens to output.
+func (o *OctenTool) ResolveComponentInputs(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	ref := strings.TrimSpace(o.defaults.Query)
+	if ref == "" {
+		return inputs, nil
+	}
+	// Single-component debug submits the selected variable under its own name.
+	query, ok := inputs[ref].(string)
+	if !ok {
+		state, err := runtime.GetStateFromContext(ctx)
+		if err != nil || state == nil {
+			return inputs, nil
+		}
+		if isOctenVariableRef(ref) {
+			ref = "{" + ref + "}"
+		}
+		// Unset variables render as "", which skips the request.
+		query = runtime.ResolveTemplateForDisplay(ref, state)
+	}
+	resolved := make(map[string]any, len(inputs)+1)
+	for key, value := range inputs {
+		resolved[key] = value
+	}
+	resolved["query"] = query
+	return resolved, nil
+}
+
+// isOctenVariableRef reports whether the whole value is one Canvas variable
+// reference, such as sys.query or begin@terms, rather than literal text.
+func isOctenVariableRef(ref string) bool {
+	braced := "{" + ref + "}"
+	match := runtime.VarRefPattern.FindString(braced)
+	return match == braced
 }
 
 // Info returns the tool's metadata for the chat model.
@@ -300,7 +351,7 @@ func (o *OctenTool) ComponentSpec() ComponentSpec {
 			"json":               "Raw Octen search result list.",
 		},
 		InputForm: map[string]any{
-			"query": map[string]any{"name": "Query", "type": "line"},
+			o.queryFormKey(): map[string]any{"name": "Query", "type": "line"},
 			"time_range": map[string]any{
 				"name":    "Time range",
 				"type":    "options",
@@ -309,6 +360,15 @@ func (o *OctenTool) ComponentSpec() ComponentSpec {
 			},
 		},
 	}
+}
+
+// queryFormKey names the debug input after the selected variable, so the
+// debug handler seeds it into Canvas state the way it does for Agent prompts.
+func (o *OctenTool) queryFormKey() string {
+	if ref := strings.TrimSpace(o.defaults.Query); isOctenVariableRef(ref) {
+		return ref
+	}
+	return "query"
 }
 
 func (o *OctenTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {

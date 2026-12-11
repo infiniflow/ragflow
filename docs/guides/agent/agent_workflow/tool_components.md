@@ -369,13 +369,13 @@ SearchApi returns Google organic search results through [SearchApi](https://www.
 
 ### Octen
 
-Octen searches the live web through the [Octen Web Search API](https://docs.octen.ai/api-reference/search) and returns each result with a title, URL, an excerpt relevant to the query, and, when known, a publication date. When it is added to an Agent as a tool, the node settings are defaults: the Agent can set the time range and the number of results for each call. An API key is required and can be created at [octen.ai](https://octen.ai/platform/api-keys).
+Octen searches the live web through the [Octen Web Search API](https://docs.octen.ai/api-reference/search) and returns each result with a title, URL, an excerpt relevant to the query, and, when known, a publication date. As a standalone node, it searches the variable selected in **Query**. When it is added to an Agent as a tool, the Agent writes the query, and the node settings are defaults: the Agent can set the time range and the number of results for each call. An API key is required and can be created at [octen.ai](https://octen.ai/platform/api-keys).
 
 #### Parameter Description
 
 | Field | Type | Required | Default Value | Description |
 | --- | --- | --- | --- | --- |
-| query | string | Yes | `{sys.query}` | Search keywords. Queries longer than 500 characters are truncated. |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query` or a Begin input. Only used by a standalone node. Queries longer than 500 characters are truncated. |
 | api_key | string | Yes | Empty | Octen API key. |
 | time_range | string | No | any | Limit results to a recent time window: `day`, `week`, `month`, `year`, or `any`. The Agent can override the node value. |
 | top_n | integer | No | 5 | Default number of results, from 1 to 20. The model can override it with max_results, clamped to 1 to 20. |
@@ -384,7 +384,7 @@ Octen searches the live web through the [Octen Web Search API](https://docs.octe
 
 | Configuration Item | Example Value |
 | --- | --- |
-| Query | RAGFlow release notes |
+| Query | `sys.query` |
 | API Key | `<your-octen-api-key>` |
 | Time range | month |
 | Top N | 5 |
