@@ -5,6 +5,7 @@ import {
   KeyboardEvent,
   MouseEventHandler,
   ReactNode,
+  UIEvent,
   forwardRef,
   useCallback,
   useEffect,
@@ -29,6 +30,7 @@ import {
 } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { Separator } from '../ui/separator';
+import { Spin } from '../ui/spin';
 import { useTranslation } from 'react-i18next';
 
 export type SelectWithSearchOptionType = {
@@ -66,6 +68,8 @@ export type SelectWithSearchFlagProps = {
   alwaysShowSearch?: boolean;
   // Show only the selected option's icon in the trigger instead of its label
   onlyShowSelectedIcon?: boolean;
+  // Show the selected option's icon next to its label in the trigger
+  showSelectedIcon?: boolean;
   // Return false to veto selecting the custom value on Enter
   onNoMatchEnter?(searchValue: string): boolean | void;
   disableAutoSelectOnEnter?: boolean;
@@ -75,9 +79,32 @@ export type SelectWithSearchFlagProps = {
   // While true, an unmatched value is treated as not-yet-loaded instead of
   // missing, so the missing-value display doesn't flash before options arrive.
   loading?: boolean;
+  // Scroll pagination: fires when the list scrolls within
+  // LoadMoreScrollThreshold px of the bottom.
+  onLoadMore?(): void;
+  // Whether another page may exist. Set false once the last page is loaded.
+  hasMore?: boolean;
+  // Set while a page request is in flight so the trigger doesn't fire again.
+  loadingMore?: boolean;
+  // Rendered above the search input inside the popover.
+  popoverHeader?: ReactNode;
+  // When set, only this option group's items are listed. Selected-value
+  // lookup still spans every group, so the trigger keeps its label while
+  // another group is shown.
+  activeGroupValue?: string;
+  // Filter the loaded items locally with cmdk. Set false when the parent
+  // filters server-side; onSearchChange reports the typed query.
+  shouldFilter?: boolean;
+  onSearchChange?(searchValue: string): void;
   testId?: string;
   optionTestIdPrefix?: string;
 };
+
+// Distance from the list bottom (px) at which the next page is requested.
+const LoadMoreScrollThreshold = 24;
+// Stable identity for the omitted-options default: a fresh `[]` on every render
+// invalidates the memos and callbacks that depend on `options`.
+const EmptyOptions: SelectWithSearchFlagOptionType[] = [];
 
 function filterFn(value: string, search: string, keywords?: string[]) {
   const searchLower = search.toLowerCase();
@@ -141,7 +168,7 @@ export const SelectWithSearch = forwardRef<
       value: val = '',
       onChange,
       onTriggerClick,
-      options = [],
+      options = EmptyOptions,
       triggerClassName,
       triggerId,
       allowClear = false,
@@ -151,10 +178,18 @@ export const SelectWithSearch = forwardRef<
       allowCustomValue = false,
       alwaysShowSearch = false,
       onlyShowSelectedIcon = false,
+      showSelectedIcon = false,
       onNoMatchEnter,
       disableAutoSelectOnEnter = false,
       renderMissingValue,
       loading = false,
+      onLoadMore,
+      hasMore = false,
+      loadingMore = false,
+      popoverHeader,
+      activeGroupValue,
+      shouldFilter = true,
+      onSearchChange,
       testId,
       optionTestIdPrefix,
     },
@@ -255,6 +290,14 @@ export const SelectWithSearch = forwardRef<
       [onChange],
     );
 
+    const handleSearchChange = useCallback(
+      (nextValue: string) => {
+        setSearchValue(nextValue);
+        onSearchChange?.(nextValue);
+      },
+      [onSearchChange],
+    );
+
     const handleInputKeyDown = useCallback(
       (e: KeyboardEvent<HTMLInputElement>) => {
         const keywords = searchValue.trim();
@@ -273,6 +316,22 @@ export const SelectWithSearch = forwardRef<
         }
       },
       [searchValue, options, onNoMatchEnter, disableAutoSelectOnEnter],
+    );
+
+    const handleListScroll = useCallback(
+      (event: UIEvent<HTMLDivElement>) => {
+        if (!onLoadMore || !hasMore || loadingMore) {
+          return;
+        }
+        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+        if (
+          scrollHeight - scrollTop - clientHeight <=
+          LoadMoreScrollThreshold
+        ) {
+          onLoadMore();
+        }
+      },
+      [onLoadMore, hasMore, loadingMore],
     );
 
     useEffect(() => {
@@ -301,10 +360,17 @@ export const SelectWithSearch = forwardRef<
                 {renderMissingValue(missingValue)}
               </span>
             ) : selectLabel || value ? (
-              <span className="flex min-w-0 options-center gap-2 truncate text-text-primary">
-                {onlyShowSelectedIcon && selectedOption?.icon
-                  ? selectedOption.icon
-                  : selectLabel || value}
+              <span className="flex min-w-0 items-center gap-2 text-text-primary">
+                {onlyShowSelectedIcon && selectedOption?.icon ? (
+                  selectedOption.icon
+                ) : (
+                  <>
+                    {showSelectedIcon && selectedOption?.icon}
+                    <span className="min-w-0 truncate">
+                      {selectLabel || value}
+                    </span>
+                  </>
+                )}
               </span>
             ) : (
               <span className="min-w-0 flex-1 truncate text-left text-text-disabled">
@@ -336,7 +402,12 @@ export const SelectWithSearch = forwardRef<
           className="rounded-2xl border-border-button w-full min-w-[var(--radix-popper-anchor-width)] p-0"
           align="start"
         >
-          <Command className="p-5" filter={filterFn}>
+          <Command
+            className="p-5"
+            filter={filterFn}
+            shouldFilter={shouldFilter}
+          >
+            {popoverHeader}
             {showSearch && (
               <CommandInput
                 placeholder={
@@ -346,16 +417,21 @@ export const SelectWithSearch = forwardRef<
                 }
                 className="placeholder:text-text-disabled"
                 value={searchValue}
-                onValueChange={setSearchValue}
+                onValueChange={handleSearchChange}
                 onKeyDown={handleInputKeyDown}
               />
             )}
-            <CommandList className="mt-2 outline-none">
-              <CommandEmpty>
-                <div
-                  dangerouslySetInnerHTML={{ __html: resolvedEmptyData }}
-                ></div>
-              </CommandEmpty>
+            <CommandList
+              className="mt-2 outline-none"
+              onScroll={handleListScroll}
+            >
+              {!loadingMore && (
+                <CommandEmpty>
+                  <div
+                    dangerouslySetInnerHTML={{ __html: resolvedEmptyData }}
+                  ></div>
+                </CommandEmpty>
+              )}
               {hasCustomSearchValue && (
                 <CommandItem
                   value={searchValue.trim()}
@@ -366,11 +442,21 @@ export const SelectWithSearch = forwardRef<
                 </CommandItem>
               )}
               {options.map((group, groupIndex) => {
+                if (
+                  activeGroupValue !== undefined &&
+                  group.value !== activeGroupValue
+                ) {
+                  return null;
+                }
                 if (group.options) {
                   return (
                     <CommandGroup
                       key={group.value || `group-${groupIndex}`}
-                      heading={group.label}
+                      // The group heading repeats the active group's label,
+                      // which the popover header already shows.
+                      heading={
+                        activeGroupValue === undefined ? group.label : undefined
+                      }
                       className="mb-1"
                     >
                       {group.options.map((option, optionIndex) => (
@@ -470,6 +556,14 @@ export const SelectWithSearch = forwardRef<
                   );
                 }
               })}
+              {loadingMore && (
+                <div
+                  className="flex items-center justify-center py-2"
+                  data-testid="combobox-loading-more"
+                >
+                  <Spin size="small" />
+                </div>
+              )}
             </CommandList>
           </Command>
         </PopoverContent>
