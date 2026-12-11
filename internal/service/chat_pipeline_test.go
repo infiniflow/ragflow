@@ -38,6 +38,7 @@ import (
 	"ragflow/internal/permission"
 	ragprompts "ragflow/internal/rag/prompts"
 	"ragflow/internal/service/graph"
+	"ragflow/internal/testutil"
 )
 
 // dialForTest builds a minimal *entity.Chat suitable for the
@@ -2063,7 +2064,7 @@ func thinkEventWireKeys(t *testing.T, ev ThinkEvent) []string {
 func setupChatPipelineToolSupportTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/service"
 	dataset "ragflow/internal/service/dataset"
 	"ragflow/internal/service/document"
+	"ragflow/internal/testutil"
 )
 
 func TestParseMetadataUpdatesPreservesTypeAndMatch(t *testing.T) {
@@ -505,6 +506,7 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -838,6 +840,7 @@ func setupUploadHandlerDB(t *testing.T, role string) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -1362,6 +1365,7 @@ func setupHandlerAccessDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {

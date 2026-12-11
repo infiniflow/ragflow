@@ -17,6 +17,7 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -807,7 +808,7 @@ func TestRetrievalReturnsRegexHighlightWithoutFallbackOrCleanup(t *testing.T) {
 }
 
 func TestRetrievalPreservesDatasetCompilationChunks(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1662,7 +1663,7 @@ func TestSearchDefaultsDenseFallbackOn(t *testing.T) {
 // rebuilds the result. PruneDeletedChunks returns the caller's struct untouched
 // when there is nothing to prune, so only the rebuild branch can drop a field.
 func TestPruneDeletedChunksPreservesIndexNames(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1705,7 +1706,7 @@ func TestPruneDeletedChunksPreservesIndexNames(t *testing.T) {
 // replaces the filter-only fallback: chunks that exist but are not relevant
 // yield nothing, rather than a whole document of 0.0 rows (infinity#3523).
 func TestRetrievalReturnsNothingWhenDocumentScopeHasNoRelevantContent(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
