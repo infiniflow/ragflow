@@ -80,6 +80,7 @@ export enum DataSourceKey {
   SLACK = 'slack',
   SHAREPOINT = 'sharepoint',
   MAYDAY = 'mayday',
+  TASKADE = 'taskade',
 }
 
 export enum DataSourceCategory {
@@ -162,6 +163,7 @@ export const DataSourceCategoryGroups: Array<{
       DataSourceKey.AZURE_DEVOPS,
       DataSourceKey.JIRA,
       DataSourceKey.ASANA,
+      DataSourceKey.TASKADE,
     ],
   },
   {
@@ -267,6 +269,9 @@ export const DataSourceFeatureVisibilityMap: Partial<
     syncDeletedFiles: true,
   },
   [DataSourceKey.ASANA]: {
+    syncDeletedFiles: true,
+  },
+  [DataSourceKey.TASKADE]: {
     syncDeletedFiles: true,
   },
   [DataSourceKey.RSS]: {
@@ -450,6 +455,11 @@ export const generateDataSourceInfo = (t: TFunction) => {
       name: 'Asana',
       description: t(`setting.${DataSourceKey.ASANA}Description`),
       icon: <SvgIcon name={'data-source/asana'} width={38} />,
+    },
+    [DataSourceKey.TASKADE]: {
+      name: 'Taskade',
+      description: t(`setting.${DataSourceKey.TASKADE}Description`),
+      icon: <SvgIcon name={'data-source/taskade'} width={38} />,
     },
     [DataSourceKey.GITHUB]: {
       name: 'GitHub',
@@ -1523,6 +1533,34 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       type: FormFieldType.Text,
       required: false,
       placeholder: '1234567890123456',
+    },
+  ],
+  [DataSourceKey.TASKADE]: [
+    {
+      label: t('setting.dataSourceFieldTaskadeToken'),
+      name: 'config.credentials.taskade_api_token',
+      type: FormFieldType.Password,
+      required: true,
+      placeholder: 'tskdp_...',
+      tooltip: t('setting.dataSourceFieldTaskadeTokenTip'),
+    },
+    {
+      label: t('setting.dataSourceFieldTaskadeWorkspaceIds'),
+      name: 'config.workspace_ids',
+      type: FormFieldType.Text,
+      required: false,
+      placeholder: 'abc123def456ghi7, xyz987uvw654rst3',
+      tooltip: t('setting.dataSourceFieldTaskadeWorkspaceIdsTip'),
+    },
+    {
+      label: t('setting.dataSourceFieldTaskadeIncludeNotes'),
+      name: 'config.include_notes',
+      type: FormFieldType.Switch,
+      required: false,
+      defaultValue: true,
+      horizontal: true,
+      valueClassName: 'items-end',
+      tooltip: t('setting.dataSourceFieldTaskadeIncludeNotesTip'),
     },
   ],
   [DataSourceKey.GITHUB]: [
@@ -2845,6 +2883,17 @@ export const DataSourceFormDefaultValues = {
       asana_team_id: '',
       credentials: {
         asana_api_token_secret: '',
+      },
+    },
+  },
+  [DataSourceKey.TASKADE]: {
+    name: '',
+    source: DataSourceKey.TASKADE,
+    config: {
+      workspace_ids: '',
+      include_notes: true,
+      credentials: {
+        taskade_api_token: '',
       },
     },
   },
