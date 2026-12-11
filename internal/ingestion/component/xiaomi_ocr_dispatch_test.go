@@ -60,7 +60,7 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"# Analysis\n\nMass is \\(mc^2\\).\n\n<fcel>A<fcel>B<nl><fcel>first\nsecond<fcel>\\(x+y\\)<nl>"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"# Analysis\n\nMass is \\(mc^2\\).\n\n<fcel>A<fcel>B<nl><fcel>first\nsecond\n\n<fcel>\\(x+y\\)<nl>"}}]}`))
 	}))
 	defer server.Close()
 	extra, _ := json.Marshal(map[string]string{"base_url": server.URL + "/v1"})
@@ -79,6 +79,7 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 				t.Fatalf("handled=%v, err=%v, result=%v", handled, err, res.Err)
 			}
 			var heading, formula, table bool
+			tableCount := 0
 			for _, item := range res.JSON {
 				fields := item.ToMap()
 				if fields["page_number"] != 2 {
@@ -88,11 +89,12 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 				heading = heading || strings.Contains(text, "Analysis")
 				formula = formula || strings.Contains(text, "mc^2")
 				if td, ok := fields["table"].(*entity.TableData); ok && td != nil {
+					tableCount++
 					table = td.Page == 2 && len(td.Grid) == 2 && len(td.Grid[1]) == 2 &&
 						td.Grid[1][0].Text == "first\nsecond" && td.Grid[1][1].Text == "$x+y$"
 				}
 			}
-			if !heading || !formula || !table || res.File["page_count"] != 3 {
+			if !heading || !formula || !table || tableCount != 1 || res.File["page_count"] != 3 {
 				t.Fatalf("unexpected result: %+v, %v", res.JSON, res.File)
 			}
 		})

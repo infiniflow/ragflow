@@ -78,7 +78,7 @@ func xiaomiTableEnd(lines []string, start int) int {
 	rowClosed := strings.HasSuffix(strings.TrimSpace(lines[start]), "<nl>")
 	for i := end; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
-		if xiaomiCodeFence(line) || (xiaomiTableStart(line) && strings.TrimSpace(lines[i-1]) == "") {
+		if xiaomiCodeFence(line) {
 			break
 		}
 		tag := xiaomiCellTag.FindStringIndex(line)

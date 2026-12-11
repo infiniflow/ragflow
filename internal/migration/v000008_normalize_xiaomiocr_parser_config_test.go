@@ -28,7 +28,7 @@ func TestMigrateXiaomiOCRPDFConfigs(t *testing.T) {
 	if err := db.AutoMigrate(&entity.DatabaseVersion{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordVersion(db, 6, "Normalize image parser configs"); err != nil {
+	if err := recordVersion(db, 7, "Record the documents a version's pages were built from"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -55,10 +55,10 @@ func TestMigrateXiaomiOCRPDFConfigs(t *testing.T) {
 	if err := db.Create(&entity.Document{ID: "doc-1", KbID: "kb-1", ParserConfig: docConfig}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := migrate(t.Context(), db, migrateLegacy, []migrationStep{steps[7]}); err != nil {
+	if err := Migrate(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
-	if latest, initialized, err := readVersion(t.Context(), db); latest != 7 || !initialized || err != nil {
+	if latest, initialized, err := readVersion(t.Context(), db); latest != 8 || !initialized || err != nil {
 		t.Fatalf("migration version = %d, initialized = %t, err = %v", latest, initialized, err)
 	}
 

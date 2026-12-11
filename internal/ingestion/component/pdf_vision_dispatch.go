@@ -378,6 +378,10 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 	}
 	// Selected OCR models supply structured pages to the shared PDF parser.
 	if provider := selectedPDFOCRProvider(ctx, db, tenantID, modelID); provider != "" {
+		// XiaomiOCR is routed by its explicit parse method in maybeDispatchTenantPDFParser.
+		if provider == "XiaomiOCR" {
+			return parser.ParseResult{}, false, nil
+		}
 		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, modelID, provider, setup)
 		return res, true, err
 	}

@@ -33,6 +33,11 @@ func TestXiaomiOCRTableBoundaries(t *testing.T) {
 			"Before\n\n<table><tr><td>A<br>B</td><td>C</td></tr><tr><td>D<br><br>E</td></tr></table>\n\nAfter",
 		},
 		{
+			"blank line before the next cell in an open row",
+			"<fcel>A\n\nB\n\n<fcel>C<nl>",
+			"\n<table><tr><td>A<br><br>B</td><td>C</td></tr></table>\n",
+		},
+		{
 			"cell math",
 			`<fcel>\(x<y\)<fcel>\[a=b\]<nl>` + "\n" + fence,
 			"\n" + `<table><tr><td>$x&lt;y$</td><td>$$a=b$$</td></tr></table>` + "\n\n" + fence,
@@ -44,7 +49,7 @@ func TestXiaomiOCRTableBoundaries(t *testing.T) {
 		},
 		{
 			"separate tables around a paragraph",
-			"<fcel>A\n\nBetween tables.\n\n<fcel>B<nl>",
+			"<fcel>A<nl>\n\nBetween tables.\n\n<fcel>B<nl>",
 			"\n<table><tr><td>A</td></tr></table>\n\n\nBetween tables.\n\n\n<table><tr><td>B</td></tr></table>\n",
 		},
 	} {
