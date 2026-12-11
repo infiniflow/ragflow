@@ -29,6 +29,11 @@ type DeepDocConfig struct {
 	// DefaultInferenceURL is the startup-configured DeepDoc inference service
 	// URL used when a parse request does not name a specific instance.
 	DefaultInferenceURL string `mapstructure:"default_inference_url"`
+	// ModelDir is the single source of truth for the deepdoc inference server's
+	// weight directory. Read from deepdoc.model_dir (YAML) or, equivalently, the
+	// RAGFLOW_DEEPDOC_MODEL_DIR env via viper's AutomaticEnv. Empty means the
+	// server preflight must fail at startup.
+	ModelDir string `mapstructure:"model_dir"`
 }
 
 func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
@@ -52,6 +57,12 @@ func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
 	// instance resolver relies on this being authoritative.
 	c.deepdoc.DefaultInferenceURL = strings.TrimSpace(v.GetString("deepdoc.default_inference_url"))
 
+	// model_dir follows the repository-wide convention: viper's AutomaticEnv
+	// maps the deepdoc.model_dir key to RAGFLOW_DEEPDOC_MODEL_DIR, so one read
+	// honours both the config file and the env form. TrimSpace keeps a blank
+	// value "unconfigured". This is the ONLY config source for the weight dir.
+	c.deepdoc.ModelDir = strings.TrimSpace(v.GetString("deepdoc.model_dir"))
+
 	return nil
 }
 
@@ -61,6 +72,12 @@ func (c *Config) GetDeepDocServerConfig() DeepDocConfig {
 
 func (c *Config) SetDeepDocServerPort(port int) {
 	c.deepdoc.Port = port
+}
+
+// SetDeepDocModelDir overrides the resolved model directory. Used by embedded
+// callers and tests that construct the server without a config file.
+func (c *Config) SetDeepDocModelDir(dir string) {
+	c.deepdoc.ModelDir = strings.TrimSpace(dir)
 }
 
 // GetDeepDocDefaultInferenceURL returns the startup-configured default
