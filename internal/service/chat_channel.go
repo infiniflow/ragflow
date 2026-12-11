@@ -318,8 +318,10 @@ var channelIDCitationPattern = regexp.MustCompile(`(?i)[\[(【]\s*\**\s*ID\s*[:�
 // channelNumericCitationPattern matches bare "[1]" citations. A bracket that
 // continues an expression (arr[0], f()[0], a[0][1]) is code, not a citation,
 // so the opening bracket has to start a token. \p{Zs} covers the Unicode
-// spaces (U+00A0, U+202F, U+3000, ...) a model may put before a citation.
-var channelNumericCitationPattern = regexp.MustCompile(`(^|[\s\p{Zs}.;:!?"'”’、。；：！？])(?:\[[0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+\])+`)
+// spaces (U+00A0, U+202F, U+3000, ...) a model may put before a citation; the
+// full-width punctuation of a CJK sentence counts as a boundary too, so
+// U+FF0C is listed alongside U+3001/U+3002 and the rest.
+var channelNumericCitationPattern = regexp.MustCompile(`(^|[\s\p{Zs}.;:!?"'”’、。；：！？，])(?:\[[0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+\])+`)
 
 // channelCitationTailPattern matches a marker a streamed snapshot may have cut
 // in half. A complete answer keeps its own trailing text (a "C#" language name,
