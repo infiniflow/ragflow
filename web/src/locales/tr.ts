@@ -2918,22 +2918,14 @@ En uygun olduğu durumlar: Anlatı bütünlüğünün bitişik paragrafları bir
       imageOcr: 'OCR',
       imageOcrTip:
         'Görüntülerdeki metni çıkarır. DeepDoc bir görüntüyü tek sayfalık belge olarak ayrıştırır, bu yüzden düzen analizi ve tablo yapısını da içerir; harici OCR modeli yalnızca metin döndürür. Görsel geliştirme, bu ayardan bağımsız olarak açıklama ekler.',
-      imageOcrParsingMethod: 'Ayrıştırma yöntemi',
+      imageOcrParsingMethod: 'OCR modeli',
       imageOcrParsingMethodTip:
-        "DeepDoc yerel olarak çalışır; OCR, düzen analizi ve tablo yapısı tanıma yapar. Harici OCR modeli, eklenmiş bir PaddleOCR modelini kullanır ve yalnızca metin döndürür. OCR'yi kapatmak bu seçimi korur ama OCR'yi atlar; SVG metni doğrudan okunur.",
-      imageOcrDeepDoc: 'DeepDoc',
-      imageOcrDeepDocDescription: 'OCR + düzen analizi + tablo yapısı',
-      imageOcrExternal: 'Harici OCR modeli',
-      imageOcrExternalDescription: 'Yalnızca metin; tablo yapısı yok',
+        'Yapılandırılmış bir OCR model örneği seçin. DeepDoc yerel olarak çalışır ve düzen analizi ile tablo yapısını içerir; harici OCR modelleri yalnızca metin döndürür.',
       imageOcrModelPlaceholder: 'Bir OCR modeli seçin',
-      imageOcrModel: 'OCR modeli',
-      imageOcrLocal: 'DeepDoc',
-      imageOcrModelTip:
-        "Yerel OCR için DeepDoc'u ya da eklenmiş bir PaddleOCR veya PaddleOCR.local modelini seçin. OCR'yi kapatmak bu seçimi korur ancak OCR'yi atlar; SVG metni doğrudan okunur.",
       imageOcrModelsError:
-        "OCR modelleri yüklenemedi. Seçiminiz değişmedi. Daha sonra tekrar deneyin veya yerel OCR için DeepDoc'u seçin.",
+        'OCR modelleri yüklenemedi. Seçiminiz değişmedi. Lütfen daha sonra tekrar deneyin.',
       imageOcrNoModels:
-        "PaddleOCR modeli eklenmemiş. Yerel OCR için DeepDoc'u kullanın veya model ayarlarından bir PaddleOCR modeli ekleyin.",
+        'Desteklenen OCR modeli eklenmedi. Model ayarlarından ekleyin veya OCR’ı kapatıp görsel geliştirmeyi açın.',
       imageTextSourceRequired:
         "Görüntüler için bir metin kaynağı gerekir: OCR'yi veya görsel geliştirmeyi açık tutun.",
       visionEnhancementPromptTip:

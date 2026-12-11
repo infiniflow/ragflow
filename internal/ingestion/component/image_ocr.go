@@ -28,6 +28,35 @@ import (
 	modelModule "ragflow/internal/entity/models"
 )
 
+// imageOCRDrivers lists the drivers whose OCRFile really parses an image for
+// this selector. Most ModelDriver implementations return "no such method" for
+// OCRFile, so the OCR model-type bit alone is not enough to decide whether a
+// selected model can serve image OCR. Keep this list in sync with the provider
+// allowlist used by the parser configuration UI.
+var imageOCRDrivers = map[string]struct{}{
+	"paddleocr":       {},
+	"paddleocr.local": {},
+	"mineru":          {},
+	"mineru.net":      {},
+	"minicpm-ocr":     {},
+	"mistral":         {},
+	"somark":          {},
+	"unlimited_ocr":   {},
+	"monkeyocrv2":     {},
+	"302ai":           {},
+	"baiduyiyan":      {},
+	"giteeai":         {},
+	"nace":            {},
+}
+
+func supportsImageOCRDriver(driver modelModule.ModelDriver) bool {
+	if driver == nil {
+		return false
+	}
+	_, ok := imageOCRDrivers[strings.ToLower(driver.Name())]
+	return ok
+}
+
 // extractSelectedImageOCR accepts an enrolled tenant-model ID or a gp- model
 // group reference, not an engine alias or catalog-only composite. An explicit
 // selection never substitutes the tenant default, another instance, local
@@ -58,11 +87,14 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 			return nil, fmt.Errorf("selected image OCR instance is disabled")
 		}
 		target := &selectedImageOCRTarget{driver: resolved.driver, modelName: model.ModelName, modelID: model.ID, apiConfig: resolved.apiConfig}
-		if !isPaddleOCRDriver(target.driver) {
-			return nil, fmt.Errorf("selected image OCR requires a PaddleOCR model")
+		if !supportsImageOCRDriver(target.driver) {
+			return nil, fmt.Errorf("selected image OCR: unsupported OCR driver %q", target.driver.Name())
 		}
 		baseURL := strings.TrimSpace(stringValue(target.apiConfig.BaseURL))
-		if baseURL == "" {
+		// The PaddleOCR-specific compatibility keys and catalog endpoint are
+		// only meaningful for a PaddleOCR driver; another provider must fail
+		// loudly instead of silently borrowing PaddleOCR's endpoint.
+		if baseURL == "" && isPaddleOCRDriver(target.driver) {
 			baseURL = modelModule.ProviderJSONConfigValueFromAPIConfig(target.apiConfig,
 				"paddleocr_base_url", "PADDLEOCR_BASE_URL", "paddleocr_api_url", "PADDLEOCR_API_URL")
 		}
