@@ -13,6 +13,13 @@ import (
 // chat request body and answers with a single OpenAI-style choice.
 func newBaiduChatServer(t *testing.T, captured *map[string]interface{}) (*BaiduModel, *APIConfig) {
 	t.Helper()
+	return newBaiduChatServerAt(t, captured, "")
+}
+
+// newBaiduChatServerAt is newBaiduChatServer with the API mounted under path,
+// so tests can exercise the v2 endpoint alongside a legacy one.
+func newBaiduChatServerAt(t *testing.T, captured *map[string]interface{}, path string) (*BaiduModel, *APIConfig) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -30,8 +37,8 @@ func newBaiduChatServer(t *testing.T, captured *map[string]interface{}) (*BaiduM
 	}))
 	t.Cleanup(server.Close)
 	apiKey := "test-key"
-	baseURL := server.URL
-	model := NewBaiduModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
+	baseURL := server.URL + path
+	model := NewBaiduModel(map[string]string{"default": baseURL}, URLSuffix{Chat: "chat/completions"})
 	return model, &APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}
 }
 
@@ -61,6 +68,52 @@ func TestBaiduChatMovesSystemPromptToTopLevelField(t *testing.T) {
 	}
 	if len(sent) != 1 || sent[0]["role"] != "user" || sent[0]["content"] != "hi" {
 		t.Fatalf("expected only the user message in messages, got %s", raw)
+	}
+}
+
+func TestBaiduV2KeepsSystemPromptInMessages(t *testing.T) {
+	withSSRFBypass(t)
+	var captured map[string]interface{}
+	model, apiConfig := newBaiduChatServerAt(t, &captured, "/v2")
+
+	messages := []Message{
+		{Role: "system", Content: "You are a helpful assistant."},
+		{Role: "user", Content: "hi"},
+	}
+	if _, err := model.ChatWithMessages(context.Background(), "ernie-4.5", messages, apiConfig, nil, nil); err != nil {
+		t.Fatalf("ChatWithMessages: %v", err)
+	}
+
+	if _, ok := captured["system"]; ok {
+		t.Fatalf("v2 must not receive a top-level system field, got %v", captured["system"])
+	}
+	raw, err := json.Marshal(captured["messages"])
+	if err != nil {
+		t.Fatalf("marshal messages: %v", err)
+	}
+	var sent []map[string]interface{}
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		t.Fatalf("unmarshal messages: %v", err)
+	}
+	if len(sent) != 2 || sent[0]["role"] != "system" || sent[1]["role"] != "user" {
+		t.Fatalf("expected the system role to stay in messages on v2, got %s", raw)
+	}
+}
+
+func TestBaiduTakesSystemInMessages(t *testing.T) {
+	cases := []struct {
+		endpoint string
+		want     bool
+	}{
+		{"https://qianfan.baidubce.com/v2/chat/completions", true},
+		{"https://qianfan.baidubce.com/v2", true},
+		{"https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/completions", false},
+		{"http://127.0.0.1:8080/chat/completions", false},
+	}
+	for _, tc := range cases {
+		if got := baiduTakesSystemInMessages(tc.endpoint); got != tc.want {
+			t.Errorf("baiduTakesSystemInMessages(%q) = %v, want %v", tc.endpoint, got, tc.want)
+		}
 	}
 }
 
@@ -142,7 +195,7 @@ func TestSplitBaiduSystemMessages(t *testing.T) {
 }
 
 func TestBuildBaiduChatBodyRejectsSystemOnlyMessages(t *testing.T) {
-	if _, err := buildBaiduChatBody(nil, "ernie-4.5", []Message{{Role: "system", Content: "only system"}}, false); err == nil {
+	if _, err := buildBaiduChatBody("https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/completions", nil, "ernie-4.5", []Message{{Role: "system", Content: "only system"}}, false); err == nil {
 		t.Fatal("expected an error when only system messages remain")
 	}
 }

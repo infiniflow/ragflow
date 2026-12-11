@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"ragflow/internal/common"
 	"strings"
 )
@@ -50,11 +51,12 @@ func (b *BaiduModel) Name() string {
 	return "BaiduYiyan"
 }
 
-// ERNIE / Qianfan chat APIs take the system prompt through a dedicated
+// Legacy ERNIE / Qianfan chat APIs take the system prompt through a dedicated
 // top-level `system` field, and older ERNIE versions reject a "system" role
-// inside messages. Mirror the Python BaiduYiyanChat driver: leading system
-// messages become the system prompt, and system roles are removed from the
-// message list wherever they appear.
+// inside messages. Mirror the Python BaiduYiyanChat driver there: leading
+// system messages become the system prompt, and system roles are removed from
+// the message list wherever they appear. The v2 API is OpenAI-compatible and
+// takes the system prompt as an ordinary message, so it is left untouched.
 func splitBaiduSystemMessages(messages []Message) (string, []Message) {
 	rest := make([]Message, 0, len(messages))
 	systemParts := make([]string, 0, 1)
@@ -83,7 +85,26 @@ func isBaiduSystemRole(msg Message) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Role), "system")
 }
 
-func buildBaiduChatBody(cfg *ChatConfig, modelName string, messages []Message, stream bool) (map[string]interface{}, error) {
+// baiduTakesSystemInMessages reports whether the resolved endpoint is the
+// OpenAI-compatible v2 API, where a "system" role inside messages is the
+// documented form and a top-level `system` field is not part of the schema.
+func baiduTakesSystemInMessages(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	for _, part := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+		if part == "v2" {
+			return true
+		}
+	}
+	return false
+}
+
+func buildBaiduChatBody(endpoint string, cfg *ChatConfig, modelName string, messages []Message, stream bool) (map[string]interface{}, error) {
+	if baiduTakesSystemInMessages(endpoint) {
+		return buildRequestBody(cfg, modelName, messages, stream), nil
+	}
 	system, chatMessages := splitBaiduSystemMessages(messages)
 	if len(chatMessages) == 0 {
 		return nil, fmt.Errorf("baidu: no user/assistant messages after extracting system prompt")
@@ -108,7 +129,7 @@ func (b *BaiduModel) ChatWithMessages(ctx context.Context, modelName string, mes
 		return nil, err
 	}
 
-	reqBody, err := buildBaiduChatBody(chatModelConfig, modelName, messages, false)
+	reqBody, err := buildBaiduChatBody(url, chatModelConfig, modelName, messages, false)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +201,7 @@ func (b *BaiduModel) ChatStreamlyWithSender(ctx context.Context, modelName strin
 	}
 
 	// Build request body with streaming enabled
-	reqBody, err := buildBaiduChatBody(modelConfig, modelName, messages, true)
+	reqBody, err := buildBaiduChatBody(url, modelConfig, modelName, messages, true)
 	if err != nil {
 		return err
 	}
