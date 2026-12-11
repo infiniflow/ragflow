@@ -419,19 +419,31 @@ func TestScanSkillInspectsHeredocSubstitutionAcrossLines(t *testing.T) {
 	}
 }
 
-// The recursion bound must not hide a command: a substitution body that is no
-// longer rescanned is reported instead of being dropped. One level under the
-// bound is still inspected normally.
+// The recursion bound must not hide a command, and it must not claim to have
+// read one either. A body the walk inspected raises the confirmed-deletion
+// rule; a body past the bound is reported under its own rule, so a harmless
+// substitution is not described as a recursive rm.
 func TestScanSkillReportsSubstitutionAtRecursionBound(t *testing.T) {
-	build := func(levels int) string {
+	build := func(levels int, body string) string {
 		return "#!/bin/sh\ncat > " + strings.Repeat(">(", levels) +
-			`rm -rf "a; $T"` + strings.Repeat(")", levels) + "\n"
+			body + strings.Repeat(")", levels) + "\n"
 	}
-	if findings := scanContent(build(maxSplitDepth)); !hasPattern(findings, "rm_quoted_expansion") {
+	if findings := scanContent(build(maxSplitDepth, `rm -rf "a; $T"`)); !hasPattern(findings, "rm_quoted_expansion") {
 		t.Fatalf("nested substitution under the bound was not inspected: %v", findings)
 	}
-	if findings := scanContent(build(maxSplitDepth + 1)); !hasPattern(findings, "rm_quoted_expansion") {
-		t.Fatalf("substitution body at the recursion bound was dropped: %v", findings)
+	atBound := scanContent(build(maxSplitDepth+1, `rm -rf "a; $T"`))
+	if !hasPattern(atBound, "rm_expansion_uninspected") {
+		t.Fatalf("substitution body at the recursion bound was dropped: %v", atBound)
+	}
+	if hasPattern(atBound, "rm_quoted_expansion") {
+		t.Fatalf("uninspected body raised the confirmed-deletion rule: %v", atBound)
+	}
+	harmless := scanContent(build(maxSplitDepth+1, "printf ok"))
+	if hasPattern(harmless, "rm_quoted_expansion") {
+		t.Fatalf("harmless body past the bound was reported as a recursive rm: %v", harmless)
+	}
+	if !hasPattern(harmless, "rm_expansion_uninspected") {
+		t.Fatalf("harmless body past the bound was not reported as uninspected: %v", harmless)
 	}
 }
 

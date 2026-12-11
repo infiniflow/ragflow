@@ -157,14 +157,24 @@ func (s *Scanner) scanFile(filename, content string) []Finding {
 			if idx := strings.Index(line.text[hit.start:hit.end], hit.operand); idx >= 0 {
 				at += idx
 			}
+			patternID := "rm_quoted_expansion"
+			description := "recursive rm of an operand that hides its target behind an expansion"
+			if hit.uninspected {
+				// The walk stopped at its recursion bound, so the text may or
+				// may not run rm. Report it under its own rule: severity stays
+				// high, so an install is still held for review, but the finding
+				// no longer claims to have read a command it never scanned.
+				patternID = "rm_expansion_uninspected"
+				description = "command substitution nested past the scan depth; its body was not inspected"
+			}
 			findings = append(findings, Finding{
-				PatternID:   "rm_quoted_expansion",
+				PatternID:   patternID,
 				Severity:    "high",
 				Category:    "destructive",
 				File:        filename,
 				Line:        line.at(at),
 				Match:       strings.TrimSpace(hit.operand),
-				Description: "recursive rm of an operand that hides its target behind an expansion",
+				Description: description,
 			})
 		}
 	}
@@ -446,6 +456,13 @@ func logicalLines(content string, prose bool) []logicalLine {
 			}
 			pos++
 		}
+		if comment {
+			// A comment that ends the file has no newline to close it. The
+			// shell still ignores the text, so the newline branch's truncation
+			// applies here too; otherwise a comment holding an `rm` example is
+			// scanned as if it were a command.
+			buf = buf[:commentStart]
+		}
 		lines = append(lines, logicalLine{number: start, text: string(buf), folds: folds})
 		if pos >= len(content) {
 			break
@@ -575,6 +592,9 @@ type heredocExpansion struct {
 	depth  int
 	start  int
 	buf    []byte
+	// folds records where each following body line starts in buf, so a command
+	// found on a later line is reported on the line it was written on.
+	folds []lineFold
 }
 
 // feed consumes one physical body line and returns the substitutions that
@@ -628,6 +648,10 @@ func (h *heredocExpansion) feed(line string, number int) []logicalLine {
 	}
 	if h.active {
 		h.buf = append(h.buf, ';')
+		// The substitution stays open, so the next body line continues this
+		// same logical line. The separator occupies the byte before the fold,
+		// which is where the next line's first command starts.
+		h.folds = append(h.folds, lineFold{offset: len(h.buf), number: number + 1})
 	}
 	return out
 }
@@ -645,12 +669,14 @@ func (h *heredocExpansion) flush() []logicalLine {
 func (h *heredocExpansion) open(paren bool, depth, number int) {
 	h.active, h.paren, h.depth, h.start = true, paren, depth, number
 	h.buf = h.buf[:0]
+	h.folds = nil
 }
 
 func (h *heredocExpansion) close() logicalLine {
-	out := logicalLine{number: h.start, text: string(h.buf)}
+	out := logicalLine{number: h.start, text: string(h.buf), folds: h.folds}
 	h.active, h.paren, h.depth = false, false, 0
 	h.buf = h.buf[:0]
+	h.folds = nil
 	return out
 }
 
@@ -789,12 +815,17 @@ type quotedRmHit struct {
 	operand string
 	start   int
 	end     int
+	// uninspected marks text reported at a recursion bound rather than a
+	// confirmed rm operand. The scanner stops looking past the bound, so the
+	// text may or may not hold a recursive rm; reporting it under the
+	// confirmed-deletion rule would name a command it never read.
+	uninspected bool
 }
 
 // shift moves a hit read from a slice back into the line that slice was cut
 // from, so the span stays an offset in that line.
 func (h quotedRmHit) shift(base int) quotedRmHit {
-	return quotedRmHit{operand: h.operand, start: h.start + base, end: h.end + base}
+	return quotedRmHit{operand: h.operand, start: h.start + base, end: h.end + base, uninspected: h.uninspected}
 }
 
 func scanQuotedRmExpansion(line string) (quotedRmHit, bool) {
@@ -819,7 +850,7 @@ func scanBacktickBodies(line string, depth int) (quotedRmHit, bool) {
 		// Same bound as the env -S rescan: the body is no longer inspected past
 		// it, so its text is reported instead of silently dropping a command.
 		if depth >= maxSplitDepth {
-			return quotedRmHit{operand: line[i+1 : close], start: i + 1, end: close}, true
+			return quotedRmHit{operand: line[i+1 : close], start: i + 1, end: close, uninspected: true}, true
 		}
 		if hit, found := scanQuotedRmExpansionDepth(line[i+1:close], depth+1); found {
 			return hit.shift(i + 1), true
@@ -884,7 +915,7 @@ func scanDoubleQuotedSubstitutions(line string, depth int) (quotedRmHit, bool) {
 		// Same bound as the env -S rescan: past it the body is no longer
 		// inspected, so its text is reported instead of dropping a command.
 		if depth >= maxSplitDepth {
-			return quotedRmHit{operand: line[bodyStart:close], start: bodyStart, end: close}, true
+			return quotedRmHit{operand: line[bodyStart:close], start: bodyStart, end: close, uninspected: true}, true
 		}
 		if hit, found := scanQuotedRmExpansionDepth(line[bodyStart:close], depth+1); found {
 			return hit.shift(bodyStart), true
@@ -965,7 +996,7 @@ func scanQuotedRmExpansionDepth(line string, depth int) (quotedRmHit, bool) {
 					// body is no longer inspected, so its text is reported
 					// instead of silently dropping a command it may contain.
 					if depth >= maxSplitDepth {
-						return quotedRmHit{operand: line[i+1 : close], start: i + 1, end: close}, true
+						return quotedRmHit{operand: line[i+1 : close], start: i + 1, end: close, uninspected: true}, true
 					}
 					if hit, found := scanQuotedRmExpansionDepth(line[i+1:close], depth+1); found {
 						return hit.shift(i + 1), true
@@ -1174,10 +1205,11 @@ func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, 
 			// The words were split from a string, so the span stays the whole
 			// simple command.
 			if depth >= maxSplitDepth {
-				return quotedRmHit{operand: argvText(words), start: start, end: end}, true, lastWordEnd, chain, inCase
+				return quotedRmHit{operand: argvText(words), start: start, end: end, uninspected: true}, true, lastWordEnd, chain, inCase
 			}
-			if operand, found := scanArgvForQuotedRm(words, depth+1); found {
-				return quotedRmHit{operand: operand, start: start, end: end}, true, lastWordEnd, chain, inCase
+			if hit, found := scanArgvForQuotedRm(words, depth+1); found {
+				hit.start, hit.end = start, end
+				return hit, true, lastWordEnd, chain, inCase
 			}
 			continue
 		}
@@ -1240,6 +1272,24 @@ func isRedirection(word string) bool {
 	return true
 }
 
+// redirectionWithTarget reports whether word starts with a redirection
+// operator that carries its target in the same word (`>"log"`, `>out`). The
+// shell does not require a blank between the operator and its target, so such
+// a word is neither an operator alone nor an operand of the command.
+func redirectionWithTarget(word string) bool {
+	i := 0
+	for i < len(word) && word[i] >= '0' && word[i] <= '9' {
+		i++
+	}
+	op := i
+	for ; i < len(word); i++ {
+		if word[i] != '<' && word[i] != '>' && word[i] != '&' {
+			break
+		}
+	}
+	return i > op && i < len(word)
+}
+
 // quotedRmOperand returns the first recursive operand after the executable rm
 // whose operand hides an expansion behind a separator inside a quoted span.
 // Word boundaries come from scan, the line with substitution bodies masked;
@@ -1255,6 +1305,11 @@ func quotedRmOperand(line, scan string, base, after, end int) (quotedRmHit, bool
 		}
 		if isRedirection(word) {
 			target = true
+			continue
+		}
+		if redirectionWithTarget(word) {
+			// The target is written in the same word, so there is no separate
+			// word to skip and the word itself is not an operand.
 			continue
 		}
 		if !endOfOptions && word == "--" {
@@ -1405,16 +1460,16 @@ type cmdWord struct {
 // scanArgvForQuotedRm inspects the argv env would execute. The words arrive as
 // arguments with no shell separators, so only a word that still belongs to the
 // shell line can carry an expansion; depth bounds nested split strings.
-func scanArgvForQuotedRm(words []cmdWord, depth int) (string, bool) {
+func scanArgvForQuotedRm(words []cmdWord, depth int) (quotedRmHit, bool) {
 	var chain prefixChain
 	for i, word := range words {
 		if chain.broken || chain.lookup {
-			return "", false
+			return quotedRmHit{}, false
 		}
 		if value, ok := chain.takeSplitString(word.text); ok {
 			split, valid := envSplitWords(value)
 			if !valid {
-				return "", false
+				return quotedRmHit{}, false
 			}
 			next := make([]cmdWord, 0, len(split)+len(words)-i)
 			for _, v := range split {
@@ -1422,16 +1477,19 @@ func scanArgvForQuotedRm(words []cmdWord, depth int) (string, bool) {
 			}
 			next = append(next, words[i+1:]...)
 			if depth >= maxSplitDepth {
-				return argvText(next), true
+				return quotedRmHit{operand: argvText(next), uninspected: true}, true
 			}
 			return scanArgvForQuotedRm(next, depth+1)
 		}
 		if !chain.wrapperConsumes(word.text) && isRmArgvWord(word.text) {
-			return quotedRmArgvOperands(words[i+1:])
+			if operand, found := quotedRmArgvOperands(words[i+1:]); found {
+				return quotedRmHit{operand: operand}, true
+			}
+			return quotedRmHit{}, false
 		}
 		chain.feed(word.text)
 	}
-	return "", false
+	return quotedRmHit{}, false
 }
 
 // argvText joins an argv back into one operand for a report, so a finding

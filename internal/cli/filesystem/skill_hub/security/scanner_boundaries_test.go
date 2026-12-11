@@ -63,8 +63,18 @@ func TestScanSkillKeepsOperandsAcrossDescriptorDuplication(t *testing.T) {
 	}
 	for _, line := range lines {
 		t.Run(line, func(t *testing.T) {
-			if !hasPattern(scanLine(line), "rm_quoted_expansion") {
-				t.Fatalf("%q did not raise rm_quoted_expansion: %v", line, scanLine(line))
+			findings := scanLine(line)
+			var operands []string
+			for _, finding := range findings {
+				if finding.PatternID == "rm_quoted_expansion" {
+					operands = append(operands, finding.Match)
+				}
+			}
+			// A redirection target written in the same word as its operator
+			// (`>"log; $T"`) is not an operand of the rm, so the report must
+			// name the operand the command actually deletes.
+			if len(operands) != 1 || operands[0] != `"a; $T"` {
+				t.Fatalf("%q reported operands %v, want only %q", line, operands, `"a; $T"`)
 			}
 		})
 	}
@@ -129,5 +139,35 @@ func TestScanSkillMasksSubstitutionsWithoutCopyingTheLine(t *testing.T) {
 	large := measure(4000)
 	if large > 6*small {
 		t.Fatalf("allocating %d bytes for 1000 commands and %d for 4000 grows faster than the input", small, large)
+	}
+}
+
+// A comment that ends the file has no newline to close it. The shell ignores
+// the text either way, so a substitution written there is not a command. The
+// double-quoted substitution pass runs before the code mask, which is why the
+// comment has to be dropped from the logical line itself.
+func TestScanSkillIgnoresACommentThatEndsTheFile(t *testing.T) {
+	for _, content := range []string{
+		"#!/bin/sh\nprintf outer # \"$(rm -rf \"a; $T\")\"\n",
+		"#!/bin/sh\nprintf outer # \"$(rm -rf \"a; $T\")\"",
+	} {
+		if findings := scanContent(content); hasPattern(findings, "rm_quoted_expansion") {
+			t.Fatalf("comment text %q raised rm_quoted_expansion: %v", content, findings)
+		}
+	}
+}
+
+// A substitution that spans the physical lines of a here-document body is
+// reported on the line its operand was written on, not on the opener's line.
+func TestScanSkillReportsTheHereDocumentLineOfTheOperand(t *testing.T) {
+	content := "#!/bin/sh\ncat <<EOF\n$(\nrm -rf \"a; $T\"\n)\nEOF\n"
+	got := 0
+	for _, finding := range scanContent(content) {
+		if finding.PatternID == "rm_quoted_expansion" {
+			got = finding.Line
+		}
+	}
+	if got != 4 {
+		t.Fatalf("rm_quoted_expansion line = %d, want 4: %v", got, scanContent(content))
 	}
 }
