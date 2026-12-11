@@ -39,12 +39,12 @@ import (
 // exists to enforce.
 type PinTable struct {
 	mu   sync.RWMutex
-	pins map[string]string
+	pins map[string][]string
 }
 
 // NewPinTable returns an empty PinTable.
 func NewPinTable() *PinTable {
-	return &PinTable{pins: map[string]string{}}
+	return &PinTable{pins: map[string][]string{}}
 }
 
 func normalizePinHostname(hostname string) string {
@@ -58,24 +58,55 @@ func normalizePinHostname(hostname string) string {
 // latest AssertURLSafe call. Later dials for the same hostname
 // dial resolvedIP instead of re-resolving.
 func (p *PinTable) Pin(hostname, resolvedIP string) {
-	if hostname == "" || resolvedIP == "" {
+	p.PinAll(hostname, []string{resolvedIP})
+}
+
+// PinAll records every address that passed validation for hostname, in
+// resolution order. Later dials for the hostname try them in that order and
+// never resolve the name again, so a hostname with several validated
+// addresses keeps its fallback without reopening the DNS-rebinding window.
+func (p *PinTable) PinAll(hostname string, resolvedIPs []string) {
+	if hostname == "" {
+		return
+	}
+	kept := make([]string, 0, len(resolvedIPs))
+	for _, ip := range resolvedIPs {
+		if ip != "" {
+			kept = append(kept, ip)
+		}
+	}
+	if len(kept) == 0 {
 		return
 	}
 	p.mu.Lock()
-	p.pins[normalizePinHostname(hostname)] = resolvedIP
+	p.pins[normalizePinHostname(hostname)] = kept
 	p.mu.Unlock()
 }
 
 // Lookup returns the pinned resolvedIP for hostname, if any.
 // Hostnames use the same IDNA normalization as the HTTP transport.
 func (p *PinTable) Lookup(hostname string) (string, bool) {
-	if hostname == "" {
+	ips := p.LookupAll(hostname)
+	if len(ips) == 0 {
 		return "", false
 	}
+	return ips[0], true
+}
+
+// LookupAll returns every pinned address for hostname in resolution order.
+func (p *PinTable) LookupAll(hostname string) []string {
+	if hostname == "" {
+		return nil
+	}
 	p.mu.RLock()
-	ip, ok := p.pins[normalizePinHostname(hostname)]
+	ips, ok := p.pins[normalizePinHostname(hostname)]
 	p.mu.RUnlock()
-	return ip, ok
+	if !ok {
+		return nil
+	}
+	out := make([]string, len(ips))
+	copy(out, ips)
+	return out
 }
 
 // WrapDialContext returns a DialContext that dials the pinned IP
@@ -100,8 +131,23 @@ func (p *PinTable) WrapDialContext(inner func(ctx context.Context, network, addr
 		if net.ParseIP(host) != nil {
 			return inner(ctx, network, addr)
 		}
-		if ip, ok := p.Lookup(host); ok {
-			return inner(ctx, network, net.JoinHostPort(ip, port))
+		if ips := p.LookupAll(host); len(ips) > 0 {
+			// Try the validated addresses in resolution order: a hostname whose
+			// first address refuses the connection can still be served by the
+			// next one, without a second lookup and without ever dialing an
+			// address that failed validation.
+			var lastErr error
+			for _, ip := range ips {
+				conn, err := inner(ctx, network, net.JoinHostPort(ip, port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
+			}
+			return nil, lastErr
 		}
 		return inner(ctx, network, addr)
 	}

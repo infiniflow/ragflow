@@ -19,6 +19,7 @@ package common
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // stubLookupHost replaces common.LookupHost with f and restores it
@@ -246,5 +248,61 @@ func TestGetSSRFHTTPClientDoesNotUseProxy(t *testing.T) {
 	_, _ = client.Do(req)
 	if len(rec.addrs) != 1 || rec.addrs[0] != "93.184.216.34:80" {
 		t.Fatalf("strict SSRF client dialed %v, want validated origin without a proxy", rec.addrs)
+	}
+}
+
+// TestStrictSSRFTransportFallsBackToNextValidatedAddress pins the fallback
+// requirement: when a hostname resolves to several addresses that all pass
+// validation, a refused connection to the first must fall through to the next
+// validated address, and the hostname must not be resolved a second time.
+//
+// ALLOW_ANY_HOST is set so the two addresses can be loopback: the first has no
+// listener and refuses, the second is the httptest server.
+func TestStrictSSRFTransportFallsBackToNextValidatedAddress(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "1")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	port := strconv.Itoa(srv.Listener.Addr().(*net.TCPAddr).Port)
+
+	const host = "multi-address.example"
+	var lookups atomic.Int64
+	stubLookupHost(t, func(h string, _ int64) ([]string, error) {
+		lookups.Add(1)
+		if h != host {
+			return nil, &net.DNSError{Err: "no such host", Name: h}
+		}
+		// 127.0.0.2 has no listener; 127.0.0.1 is the test server.
+		return []string{"127.0.0.2", "127.0.0.1"}, nil
+	})
+
+	var attempts []string
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		attempts = append(attempts, addr)
+		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
+	}
+
+	pins := NewPinTable()
+	transport := &http.Transport{DialContext: pins.WrapDialContext(dial)}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: &strictSSRFTransport{base: transport, pins: pins}}
+
+	resp, err := client.Get("http://" + host + ":" + port + "/")
+	if err != nil {
+		t.Fatalf("request failed although a second validated address could serve it: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "ok" {
+		t.Fatalf("body = %q, want ok", body)
+	}
+	want := []string{"127.0.0.2:" + port, "127.0.0.1:" + port}
+	if len(attempts) != len(want) || attempts[0] != want[0] || attempts[1] != want[1] {
+		t.Fatalf("dial attempts = %v, want %v", attempts, want)
+	}
+	if got := lookups.Load(); got != 1 {
+		t.Fatalf("hostname lookups = %d, want exactly 1 (validation only, no re-resolution)", got)
 	}
 }

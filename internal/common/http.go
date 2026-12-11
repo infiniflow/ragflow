@@ -468,12 +468,12 @@ type strictSSRFTransport struct {
 }
 
 func (t *strictSSRFTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	hostname, resolvedIP, err := AssertURLSafe(req.URL.String())
+	hostname, resolvedIPs, err := AssertURLSafeAddresses(req.URL.String())
 	if err != nil {
 		return nil, err
 	}
 	if t.pins != nil {
-		t.pins.Pin(hostname, resolvedIP)
+		t.pins.PinAll(hostname, resolvedIPs)
 	}
 	return t.base.RoundTrip(req)
 }
@@ -518,54 +518,80 @@ var AssertURLSafe = func(rawURL string) (hostname, resolvedIP string, err error)
 	return assertURLSafe(rawURL, LookupHost)
 }
 
+// AssertURLSafeAddresses validates every resolved address and returns the whole
+// list, mirroring AssertURLSafeAddressesWithContext without a context.
+var AssertURLSafeAddresses = func(rawURL string) (hostname string, addresses []string, err error) {
+	return assertURLSafeAddresses(rawURL, LookupHost)
+}
+
 // AssertURLSafeWithContext validates every resolved address while allowing
 // cancellation and deadlines to interrupt DNS resolution.
 var AssertURLSafeWithContext = func(ctx context.Context, rawURL string) (hostname, resolvedIP string, err error) {
-	return assertURLSafe(rawURL, func(host string) ([]string, error) {
+	hostname, addresses, err := AssertURLSafeAddressesWithContext(ctx, rawURL)
+	if err != nil {
+		return "", "", err
+	}
+	return hostname, addresses[0], nil
+}
+
+// AssertURLSafeAddressesWithContext validates every resolved address and
+// returns all of them in resolution order. Callers that pin the result (the
+// strict transport) use the whole list so a failed connection can fall back to
+// the next validated address instead of re-resolving the hostname.
+var AssertURLSafeAddressesWithContext = func(ctx context.Context, rawURL string) (hostname string, addresses []string, err error) {
+	return assertURLSafeAddresses(rawURL, func(host string) ([]string, error) {
 		return net.DefaultResolver.LookupHost(ctx, host)
 	})
 }
 
 func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostname, resolvedIP string, err error) {
+	hostname, addresses, err := assertURLSafeAddresses(rawURL, lookup)
+	if err != nil {
+		return "", "", err
+	}
+	return hostname, addresses[0], nil
+}
+
+// assertURLSafeAddresses is the shared validator: it returns the hostname and
+// every address that passed the public-routability check, in resolution order.
+func assertURLSafeAddresses(rawURL string, lookup func(string) ([]string, error)) (hostname string, validated []string, err error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return "", "", fmt.Errorf("invalid url")
+		return "", nil, fmt.Errorf("invalid url")
 	}
 
 	scheme := strings.ToLower(parsed.Scheme)
 	if !slices.Contains(AllowedURLSchemes, scheme) {
 		sorted := append([]string(nil), AllowedURLSchemes...)
 		sort.Strings(sorted)
-		return "", "", fmt.Errorf("disallowed URL scheme: '%s'. Only %v are allowed", scheme, sorted)
+		return "", nil, fmt.Errorf("disallowed URL scheme: '%s'. Only %v are allowed", scheme, sorted)
 	}
 
 	hostname = parsed.Hostname()
 	if hostname == "" {
-		return "", "", fmt.Errorf("URL is missing a host")
+		return "", nil, fmt.Errorf("URL is missing a host")
 	}
 
 	allowAny := allowAnyHost()
 	addresses, err := lookup(hostname)
 	if err != nil {
-		return "", "", fmt.Errorf("could not resolve hostname '%s': %w", hostname, err)
+		return "", nil, fmt.Errorf("could not resolve hostname '%s': %w", hostname, err)
 	}
 	if len(addresses) == 0 {
-		return "", "", fmt.Errorf("hostname '%s' resolved to no addresses", hostname)
+		return "", nil, fmt.Errorf("hostname '%s' resolved to no addresses", hostname)
 	}
 
 	for _, addr := range addresses {
 		ip := net.ParseIP(addr)
 		if ip == nil {
-			return "", "", fmt.Errorf("could not parse resolved address '%s' for hostname '%s'", addr, hostname)
+			return "", nil, fmt.Errorf("could not parse resolved address '%s' for hostname '%s'", addr, hostname)
 		}
 		if !allowAny && !isGlobalIP(effectiveIP(ip)) {
-			return "", "", fmt.Errorf("URL resolves to a non-public address (%s), which is not allowed", ip.String())
+			return "", nil, fmt.Errorf("URL resolves to a non-public address (%s), which is not allowed", ip.String())
 		}
-		if resolvedIP == "" {
-			resolvedIP = ip.String()
-		}
+		validated = append(validated, ip.String())
 	}
-	return hostname, resolvedIP, nil
+	return hostname, validated, nil
 }
 
 // AssertHostSafe validates a bare host (a hostname or a literal IP, with no
