@@ -822,3 +822,26 @@ func TestProcessChunksForPipeline_StripsPipelineOnlyBookkeepingFields(t *testing
 		t.Fatalf("merged metadata = %#v, want highest_degree=硕士 and work_experience_years=6.0", meta)
 	}
 }
+
+func TestProcessChunksForPipeline_SlidePageNumberMapsToPageNumIntAndStripsSlideKeys(t *testing.T) {
+	chunks := []map[string]any{{
+		"text":                       "Slide 3 summary",
+		"page_number":                3,
+		"slide_number":               3,
+		"media_order":                1,
+		entity.SlideVisionContextKey: "raw context",
+	}}
+	if _, err := ProcessChunksForPipeline(chunks, "doc-ppt-1", "deck.pptx", time.Now()); err != nil {
+		t.Fatalf("ProcessChunksForPipeline: %v", err)
+	}
+	ck := chunks[0]
+	pageNums, ok := ck["page_num_int"].([]int)
+	if !ok || len(pageNums) != 1 || pageNums[0] != 3 {
+		t.Fatalf("page_num_int = %#v, want []int{3}", ck["page_num_int"])
+	}
+	for _, key := range []string{"page_number", "slide_number", "media_order", entity.SlideVisionContextKey} {
+		if _, exists := ck[key]; exists {
+			t.Errorf("bookkeeping key %q must be stripped before index", key)
+		}
+	}
+}

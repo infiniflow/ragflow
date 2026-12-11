@@ -111,6 +111,7 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 
 	// Keep IDs assigned by streamed crop uploads or title-family processing.
 	// Assign the rest before upload so the index and object storage use the same ID.
+	seenPageIDs := make(map[string]int)
 	for _, ck := range chunks {
 		if id, ok := ck["id"]; ok && id != "" {
 			continue
@@ -131,6 +132,8 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 				imgID, _ := ck["img_id"].(string)
 				text = mediaChunkIdentity(image, imgID, entity.MediaRefFromAny(ck["media_ref"]))
 			}
+		} else if pageIdentity := pageScopedChunkIdentity(ck, text, seenPageIDs); pageIdentity != "" {
+			text = pageIdentity
 		} else {
 			docType, _ := ck["doc_type_kwd"].(string)
 			text = mediaTextIdentity(text, isMediaDocType(docType), chunkPositionMatrix(ck))
@@ -161,6 +164,33 @@ func docxTableImageIdentity(ck map[string]any) string {
 		return ""
 	}
 	return mediaChunkIDPrefix + table + ":" + strconv.FormatFloat(order, 'f', -1, 64) + ":" + ref.SHA256
+}
+
+// pageScopedChunkIdentity disambiguates non-PDF page-scoped chunks (such as
+// presentation slides and split sub-chunks) that carry identical text on
+// different pages or with different attached media so they do not overwrite
+// each other's chunk ID or uploaded image object.
+func pageScopedChunkIdentity(ck map[string]any, text string, seen map[string]int) string {
+	if len(chunkPositionMatrix(ck)) > 0 {
+		return ""
+	}
+	page, ok := schema.NumericFromAny(ck["page_number"])
+	if !ok || int(page) <= 0 {
+		return ""
+	}
+	mediaKey := ""
+	if ref := entity.MediaRefFromAny(ck["media_ref"]); ref != nil {
+		mediaKey = ref.SHA256
+	} else if img, _ := ck["image"].(string); img != "" {
+		mediaKey = img
+	}
+	base := "\x00page:" + strconv.Itoa(int(page)) + ":" + mediaKey + ":" + text
+	occ := seen[base]
+	seen[base] = occ + 1
+	if occ > 0 {
+		return base + ":" + strconv.Itoa(occ)
+	}
+	return base
 }
 
 // ChunkerInputs is the static, registered input descriptor shared
