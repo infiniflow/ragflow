@@ -216,6 +216,17 @@ func (p *SSHProvider) Initialize(ctx context.Context) error {
 	if p.maxOutputBytes <= 0 {
 		return fmt.Errorf("ssh: max_output_bytes must be greater than 0")
 	}
+	// Same reasoning for the artifact budget. collectArtifacts decides
+	// whether to read a file from the size the SSH peer reports, and it
+	// admits an entry whose reported size equals the limit; a peer that
+	// under-reports can therefore reach remoteReadFile. That read draws on
+	// newOutputBudget, which treats a non-positive limit as unlimited, so a
+	// zero here would turn the peer's misreport into an unbounded read.
+	// catalog.go rejects the value on the settings path; the env-var path
+	// reaches Initialize without that validator.
+	if p.maxArtifactBytes <= 0 {
+		return fmt.Errorf("ssh: max_artifact_bytes must be greater than 0")
+	}
 	p.mu.Lock()
 	p.initialized = true
 	p.mu.Unlock()

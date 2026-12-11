@@ -349,3 +349,76 @@ func TestSSH_Initialize_AcceptsPositiveOutputLimit(t *testing.T) {
 		t.Error("provider not flagged initialized after a valid config")
 	}
 }
+
+// TestSSH_Initialize_RejectsNonPositiveArtifactLimit covers the same boundary
+// as the output-limit guard, for the artifact budget. collectArtifacts admits
+// an entry whose peer-reported size equals the limit, and the subsequent read
+// draws on newOutputBudget, where a non-positive limit means "unlimited".
+func TestSSH_Initialize_RejectsNonPositiveArtifactLimit(t *testing.T) {
+	for _, limit := range []int{0, -1} {
+		p := newSSHProviderFromConfig(map[string]any{
+			"host": "h", "username": "u", "password": "p",
+			"max_artifact_bytes": limit,
+		})
+		err := p.Initialize(t.Context())
+		if err == nil {
+			t.Errorf("max_artifact_bytes=%d: Initialize succeeded, want a rejection", limit)
+			continue
+		}
+		if !strings.Contains(err.Error(), "max_artifact_bytes") {
+			t.Errorf("max_artifact_bytes=%d: err = %v, want it to name max_artifact_bytes", limit, err)
+		}
+		if p.isInitialized() {
+			t.Errorf("max_artifact_bytes=%d: provider flagged initialized after a rejected config", limit)
+		}
+	}
+}
+
+// TestSSH_InitFromEnv_RejectsNonPositiveArtifactLimit exercises the path the
+// settings validator cannot cover. ProviderManager.InitFromEnv builds the
+// provider from SSH_* environment variables and calls Initialize directly, so
+// SSH_MAX_ARTIFACT_BYTES bypasses catalog.go entirely. SSH_MAX_OUTPUT_BYTES is
+// set to a valid value so a failure can only come from the artifact budget.
+func TestSSH_InitFromEnv_RejectsNonPositiveArtifactLimit(t *testing.T) {
+	for _, limit := range []string{"0", "-1"} {
+		t.Run("limit="+limit, func(t *testing.T) {
+			t.Setenv("SANDBOX_PROVIDER_TYPE", "ssh")
+			t.Setenv("SSH_HOST", "h")
+			t.Setenv("SSH_USERNAME", "u")
+			t.Setenv("SSH_PASSWORD", "p")
+			t.Setenv("SSH_MAX_OUTPUT_BYTES", "1048576")
+			t.Setenv("SSH_MAX_ARTIFACT_BYTES", limit)
+
+			m := &ProviderManager{}
+			err := m.InitFromEnv(t.Context())
+			if err == nil {
+				t.Fatalf("InitFromEnv with SSH_MAX_ARTIFACT_BYTES=%s succeeded, want a rejection", limit)
+			}
+			if !strings.Contains(err.Error(), "max_artifact_bytes") {
+				t.Errorf("err = %v, want it to name max_artifact_bytes", err)
+			}
+			if m.Provider() != nil {
+				t.Error("provider registered despite a rejected config")
+			}
+		})
+	}
+}
+
+// TestSSH_InitFromEnv_AcceptsPositiveLimits keeps the env-path guards from
+// rejecting a valid configuration.
+func TestSSH_InitFromEnv_AcceptsPositiveLimits(t *testing.T) {
+	t.Setenv("SANDBOX_PROVIDER_TYPE", "ssh")
+	t.Setenv("SSH_HOST", "h")
+	t.Setenv("SSH_USERNAME", "u")
+	t.Setenv("SSH_PASSWORD", "p")
+	t.Setenv("SSH_MAX_OUTPUT_BYTES", "1048576")
+	t.Setenv("SSH_MAX_ARTIFACT_BYTES", "10485760")
+
+	m := &ProviderManager{}
+	if err := m.InitFromEnv(t.Context()); err != nil {
+		t.Fatalf("InitFromEnv with positive limits: %v", err)
+	}
+	if m.Provider() == nil {
+		t.Error("provider not registered after a valid env config")
+	}
+}
