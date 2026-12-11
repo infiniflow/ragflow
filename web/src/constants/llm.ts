@@ -144,6 +144,7 @@ export enum LLMFactory {
   UncensoredLabs = 'UncensoredLabs',
   Lunomi = 'Lunomi',
   RuAPI = 'RuAPI',
+  Vuto = 'Vuto',
   Infer = 'Infer',
 }
 
@@ -269,6 +270,7 @@ export const IconMap = {
   [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
   [LLMFactory.Lunomi]: 'lunomi',
   [LLMFactory.RuAPI]: 'ruapi',
+  [LLMFactory.Vuto]: 'vuto',
   [LLMFactory.Infer]: 'infer',
 };
 
@@ -342,6 +344,7 @@ export const APIMapUrl = {
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
   [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
   [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
+  [LLMFactory.Vuto]: 'https://vuto.ai/console/keys',
   [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',

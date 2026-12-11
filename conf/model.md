@@ -223,6 +223,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **WorldRouter** | Multi-provider gateway with an OpenAI-compatible inference API |
 | **AI Stupid Level** | Benchmark-based router (routes each request to the best-scoring model, with your own provider keys) |
 | **TokenPony** | Multi-provider aggregator |
+| **Vuto** | OpenAI-compatible AI API serving Vuto 2 (524k context, vision, tool calling) at https://vuto.ai/v2 |
 | **Volcengine (Doubao)** | ByteDance's cloud (hosts Doubao + third-party) |
 
 ---
