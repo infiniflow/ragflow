@@ -329,4 +329,54 @@ func TestGeneralChunkerStructuredTableEdgeCases(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("staggered_rowspan_groups_stay_together", func(t *testing.T) {
+		component, err := NewGeneralChunker(map[string]any{"chunk_token_size": 40})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Data row 0 spans rows 0..1 in col 0, and data row 1 spans rows 1..2
+		// in col 1 (staggered chain), followed by an independent data row 3.
+		// Row 0 alone exceeds the 40-token budget so a cut is requested at 1;
+		// safeCut must advance past both overlapping spans to cut at 3.
+		pad := strings.Repeat("word ", 40)
+		rows := [][]tableutil.CellInput{
+			{{Text: "ColA"}, {Text: "ColB"}, {Text: "ColC"}},
+			{{Text: "SPAN-A", RowSpan: 2}, {Text: "ROW-0-B"}, {Text: "ROW-0-C " + pad}},
+			{{Text: "SPAN-B", RowSpan: 2}, {Text: "ROW-1-C"}},
+			{{Text: "ROW-2-A"}, {Text: "ROW-2-C"}},
+			{{Text: "ROW-3-A"}, {Text: "ROW-3-B"}, {Text: "ROW-3-C"}},
+		}
+		headerFlags := []bool{true, false, false, false, false}
+		td := tableutil.BuildTableData(rows, headerFlags, "")
+
+		out, err := component.Invoke(context.Background(), nil, map[string]any{
+			"name":          "staggered.docx",
+			"file_type":     "docx",
+			"output_format": "json",
+			"json":          []map[string]any{{"table": td, "doc_type_kwd": "table"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks := outputChunks(t, out)
+		if len(chunks) != 2 {
+			t.Fatalf("chunks = %d, want 2 (staggered rows 0..2 together, row 3 in second part)", len(chunks))
+		}
+		first, _ := chunks[0]["text"].(string)
+		second, _ := chunks[1]["text"].(string)
+		for _, want := range []string{"SPAN-A", "SPAN-B", "ROW-0-B", "ROW-1-C", "ROW-2-A", "ROW-2-C"} {
+			if !strings.Contains(first, want) {
+				t.Fatalf("first chunk missing staggered-group cell %q: %q", want, first)
+			}
+		}
+		if strings.Contains(first, "ROW-3-A") {
+			t.Fatalf("first chunk unexpectedly absorbed row 3: %q", first)
+		}
+		for _, want := range []string{"<th>ColA</th>", "ROW-3-A", "ROW-3-B", "ROW-3-C"} {
+			if !strings.Contains(second, want) {
+				t.Fatalf("second chunk missing %q: %q", want, second)
+			}
+		}
+	})
 }

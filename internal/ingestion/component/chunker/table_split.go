@@ -103,18 +103,22 @@ func splitLargeTable(td *entity.TableData, maxTokens int, countTokens func(strin
 		}
 		spanThrough[i] = maxEnd
 	}
-	// safeCut moves a desired cut at j right to the end of the span group it
-	// would otherwise split. Span-group integrity wins over the budget, the
-	// same way single-row integrity already does.
+	// safeCut advances a desired cut at j until no rowspan crosses the boundary,
+	// keeping overlapping/staggered span groups together. Span-group integrity
+	// wins over the budget, the same way single-row integrity already does.
 	safeCut := func(j int) int {
-		if j <= 0 || j >= len(dataRows) {
+		if j <= 0 {
 			return j
 		}
-		if end := spanThrough[j-1]; end >= j {
-			if end+1 > len(dataRows) {
-				return len(dataRows)
+		for j < len(dataRows) {
+			end := spanThrough[j-1]
+			if end < j {
+				break
 			}
-			return end + 1
+			j = end + 1
+		}
+		if j > len(dataRows) {
+			return len(dataRows)
 		}
 		return j
 	}
