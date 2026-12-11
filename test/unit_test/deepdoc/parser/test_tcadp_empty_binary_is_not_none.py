@@ -77,3 +77,30 @@ def test_runtime_nonempty_bytes_unchanged():
     fn = _load_file_to_base64()
     payload = b"real pdf bytes"
     assert fn(None, "unused.pdf", binary=payload) == base64.b64encode(payload).decode("utf-8")
+
+
+def test_parse_pdf_rejects_empty_upload_without_opening_display_name(monkeypatch, tmp_path):
+    """A zero-byte upload reaches request validation, not the file-path fallback."""
+    from unittest.mock import Mock
+
+    import pytest
+
+    from deepdoc.parser import tcadp_parser
+
+    # Avoid loading OCR models or consulting local service credentials.
+    monkeypatch.setattr(tcadp_parser.RAGFlowPdfParser, "__init__", lambda self: None)
+    monkeypatch.setattr(tcadp_parser, "get_base_config", lambda _key, default: default)
+    outlines = Mock(wraps=tcadp_parser.extract_pdf_outlines)
+    monkeypatch.setattr(tcadp_parser, "extract_pdf_outlines", outlines)
+    sdk_call = Mock(side_effect=AssertionError("empty content must not reach Tencent"))
+    monkeypatch.setattr(tcadp_parser.lkeap_client.LkeapClient, "ReconstructDocumentSSE", sdk_call)
+
+    parser = tcadp_parser.TCADPParser(secret_id="test-id", secret_key="test-key")
+    display_name = str(tmp_path / "empty-upload.pdf")
+    with pytest.raises(RuntimeError, match=r"^\[TCADP\] Document parsing failed, retried 1 times$"):
+        parser.parse_pdf(filepath=display_name, binary=b"")
+
+    outlines.assert_called_once_with(b"")
+    assert parser.outlines == []
+    sdk_call.assert_not_called()
+
