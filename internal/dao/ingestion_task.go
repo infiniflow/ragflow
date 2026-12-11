@@ -98,7 +98,7 @@ type TaskInfo struct {
 	FilesToDelete []string `json:"files_to_delete"`
 }
 
-func (dao *IngestionTaskDAO) Delete(ctx context.Context, db *gorm.DB, taskID string, userID *string) (*TaskInfo, error) {
+func (dao *IngestionTaskDAO) Delete(ctx context.Context, db *gorm.DB, taskID string, userID *string) (info *TaskInfo, err error) {
 	tx := db.WithContext(ctx).Begin()
 	if tx.Error != nil {
 		return nil, tx.Error
@@ -107,7 +107,14 @@ func (dao *IngestionTaskDAO) Delete(ctx context.Context, db *gorm.DB, taskID str
 
 	defer func() {
 		if committed {
-			tx.Commit()
+			// This runs after the return values were evaluated, so it has to
+			// assign them itself. Without that a failed commit is reported to
+			// the caller as a successful delete while the row survives, and
+			// callers act on that (purging task state, treating a rollback as
+			// done).
+			if commitErr := tx.Commit().Error; commitErr != nil {
+				info, err = nil, commitErr
+			}
 		} else {
 			tx.Rollback()
 			if r := recover(); r != nil {
@@ -117,7 +124,7 @@ func (dao *IngestionTaskDAO) Delete(ctx context.Context, db *gorm.DB, taskID str
 	}()
 
 	var tasks []*entity.IngestionTask
-	err := tx.Where("id = ?", taskID).Find(&tasks).Error
+	err = tx.Where("id = ?", taskID).Find(&tasks).Error
 	if err != nil {
 		return nil, err
 	}
