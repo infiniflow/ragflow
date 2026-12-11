@@ -176,3 +176,52 @@ def test_non_stream_path_unaffected_by_encoding_pin(stub_post):
     assert len(messages) == 1
     assert messages[0].content == _UNICODE_ANSWER
     assert stub_post.captured["stream"] is False
+
+
+def test_agent_stream_keeps_event_intact_when_answer_contains_u0085():
+    """A U+0085 inside a JSON string must not split the SSE event.
+
+    The stub above splits the body into byte lines before decoding, so it cannot
+    reproduce the failure: a real ``requests`` response decodes the whole stream
+    first and then splits on Unicode line boundaries, which cuts an event that
+    contains U+0085 into fragments that fail to parse and are dropped. Serve the
+    same body over HTTP with a charset-free ``text/event-stream`` header and read
+    it through a real ``requests.Response``.
+    """
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import requests
+
+    from ragflow_sdk.modules.session import Session
+
+    answer = "first\u0085second"
+    body = _agent_sse_body(answer)
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - http.server API
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):  # silence the test server
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/agents/chat/completions"
+
+    def _post(path, json=None, stream=False, files=None):
+        return requests.post(url, json=json, stream=stream, files=files)
+
+    try:
+        session = Session(SimpleNamespace(post=_post), {"agent_id": "agent-1", "id": "session-1"})
+        messages = list(session.ask("hello", stream=True))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    contents = [m.content for m in messages if m.content]
+    assert contents == [answer]
