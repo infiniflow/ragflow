@@ -22,6 +22,7 @@ import (
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/testutil"
 )
 
 func TestMistralOCRPageNumbersThroughPipeline(t *testing.T) {
@@ -68,7 +69,7 @@ func TestMistralOCRPageNumbersThroughPipeline(t *testing.T) {
 	}))
 	defer server.Close()
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatal(err)
 	}

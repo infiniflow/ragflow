@@ -291,6 +291,7 @@ export const ModelTypeToField: Record<string, string> = {
   asr: 'asr_id',
   rerank: 'rerank_id',
   tts: 'tts_id',
+  ocr: 'ocr_id',
 };
 
 export const FieldToModelType: Record<string, string> = {
@@ -302,6 +303,7 @@ export const FieldToModelType: Record<string, string> = {
   asr_id: 'asr',
   rerank_id: 'rerank',
   tts_id: 'tts',
+  ocr_id: 'ocr',
 };
 
 export const APIMapUrl = {

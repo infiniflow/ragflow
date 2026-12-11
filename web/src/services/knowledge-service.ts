@@ -411,6 +411,22 @@ export const getDatasetCompilationStatus = (datasetId: string, kind: string) =>
     true,
   );
 
+// getCompilationPresence reports which artifacts views have readable compiled
+// data. It is a cosmetic probe for the view-mode dots, so a failed read must
+// leave the dots hidden instead of surfacing an error.
+const compilationPresenceProxy = registerNextServer({
+  getCompilationPresence: {
+    url: ({ datasetId }: { datasetId: string }) =>
+      api.compilationPresence(datasetId),
+    method: 'get',
+  },
+} as const);
+export const getCompilationPresence = (datasetId: string) =>
+  compilationPresenceProxy.getCompilationPresence(
+    { datasetId, skipGlobalErrorNotification: true },
+    true,
+  );
+
 const datasetParserConfigProxy = registerNextServer({
   applyDatasetParserConfig: {
     url: ({ datasetId }: { datasetId: string }) =>

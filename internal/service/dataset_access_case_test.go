@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"ragflow/internal/dao"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -32,7 +33,7 @@ import (
 // requested id.
 func newCaseTestDB(t *testing.T, collate string) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,6 +20,7 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/service/document"
 	"ragflow/internal/storage"
+	"ragflow/internal/testutil"
 	"reflect"
 	"slices"
 	"strings"
@@ -140,7 +141,7 @@ func TestKnowledgebaseEmbeddingKey(t *testing.T) {
 		},
 	}
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -809,6 +810,25 @@ func TestListBuildsMatchTextExprForKeywords(t *testing.T) {
 	}
 	if got := matchText.ExtraOptions["minimum_should_match"]; got != 0.3 {
 		t.Fatalf("minimum_should_match = %#v, want 0.3", got)
+	}
+
+	engine.engineType = "infinity"
+	if _, err := svc.List(ctx, &service.ListChunksRequest{
+		DatasetID: datasetID,
+		DocID:     documentID,
+		Keywords:  "galaxies",
+	}); err != nil {
+		t.Fatalf("List() with Infinity: %v", err)
+	}
+	if len(engine.searchReq.MatchExprs) != 1 {
+		t.Fatalf("Infinity MatchExprs length = %d, want 1", len(engine.searchReq.MatchExprs))
+	}
+	matchText, ok = engine.searchReq.MatchExprs[0].(*types.MatchTextExpr)
+	if !ok {
+		t.Fatalf("Infinity MatchExprs[0] = %T, want *types.MatchTextExpr", engine.searchReq.MatchExprs[0])
+	}
+	if got := matchText.ExtraOptions["minimum_should_match"]; got != 0.0 {
+		t.Fatalf("Infinity minimum_should_match = %#v, want 0", got)
 	}
 }
 
@@ -2145,6 +2165,7 @@ func setupChunkTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -2480,7 +2501,8 @@ func (e *addChunkTestEngine) Search(_ context.Context, req *types.SearchRequest)
 
 type listChunksSearchEngine struct {
 	parseTestDocEngine
-	searchReq *types.SearchRequest
+	engineType string
+	searchReq  *types.SearchRequest
 	// chunks optionally overrides the canned list rows.
 	chunks []map[string]interface{}
 }
@@ -2506,6 +2528,8 @@ func (e *getChunkTestEngine) GetChunk(_ context.Context, baseName, chunkID strin
 	}
 	return e.chunk, nil
 }
+
+func (e *listChunksSearchEngine) GetType() string { return e.engineType }
 
 func (e *listChunksSearchEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.searchReq = req
@@ -2662,7 +2686,7 @@ func (e *parseTestDocEngine) FilterDocIdsByMetaPushdown(context.Context, *gorm.D
 }
 
 func TestSwitchChunksUpdatesDocEngineWithAvailableInt(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -2902,6 +2926,9 @@ func TestChunkServiceParse_CallsStartParseDocumentsWithRerunWithDelete(t *testin
 	}
 	if !calledOpts.RerunWithDelete {
 		t.Fatal("expected RerunWithDelete=true")
+	}
+	if !calledOpts.ContinueOnRequestCancel {
+		t.Fatal("expected reparse to continue after request cancellation")
 	}
 }
 

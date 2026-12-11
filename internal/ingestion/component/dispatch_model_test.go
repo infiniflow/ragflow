@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/testutil"
 )
 
 func TestConfiguredAudioModelID(t *testing.T) {
@@ -62,7 +63,7 @@ func TestConfiguredAudioModelID(t *testing.T) {
 // reference, enrolled or catalog-only. The instance key is passed through as
 // stored; OCRFile reads the bare key from it.
 func TestResolveModelConfigForStoredMistralOCRProvider(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -117,7 +118,7 @@ func TestResolveModelConfigForStoredMistralOCRProvider(t *testing.T) {
 // resolves through CatalogProviderName -> FindProvider -> NewInstance and returns
 // driver.Name() == "unlimited_ocr".
 func TestResolveModelConfigForStoredUnlimitedOCRProvider(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -205,7 +206,7 @@ func TestResolveModelConfigForStoredUnlimitedOCRProvider(t *testing.T) {
 // rejected. Group (gp-) references need the enterprise group picker, which the
 // community build stubs out, so they have no constructible fixture here.
 func TestUnlimitedOCRLayoutModelPredicate(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -358,7 +359,7 @@ func TestResolveModelConfigLookupFailureIsNotMissing(t *testing.T) {
 // SQL to verify tenant scoping and separate tenant/model bind parameters.
 // Quote-bearing IDs must remain values, not become SQL conditions.
 func TestResolveModelConfigByIDScopedQuerySQL(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +480,7 @@ func TestResolveModelConfigChainedDBStatementIsolationFixedOnly(t *testing.T) {
 // tenant model tables the dispatch resolvers read.
 func openDispatchModelTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

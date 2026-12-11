@@ -39,6 +39,28 @@ describe('ViewModeNav', () => {
     ).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it('marks only the views that have data', () => {
+    render(
+      <ViewModeNav
+        {...defaultProps}
+        presence={{ wiki: true, mindmap: true }}
+      />,
+    );
+
+    expect(
+      screen.getByTestId(`view-mode-presence-${ViewMode.LlmWiki}`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`view-mode-presence-${ViewMode.MindMap}`),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`view-mode-presence-${ViewMode.Tree}`),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`view-mode-presence-${ViewMode.Graph}`),
+    ).not.toBeInTheDocument();
+  });
+
   it('selects the clicked view', () => {
     render(<ViewModeNav {...defaultProps} />);
 

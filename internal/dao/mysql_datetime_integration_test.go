@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"ragflow/internal/testutil"
 )
 
 type mysqlDatetimeFixture struct {
@@ -26,7 +28,7 @@ func TestMySQLDatetimePrecision_Integration(t *testing.T) {
 	if dsn == "" {
 		t.Skip("RAGFLOW_TEST_MYSQL_DSN unset: this test needs a throwaway MySQL database")
 	}
-	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{})
+	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
