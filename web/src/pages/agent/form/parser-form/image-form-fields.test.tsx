@@ -3,8 +3,6 @@ import { FormProvider, useForm } from 'react-hook-form';
 import { FileType } from '@/constants/file';
 import message from '@/components/ui/message';
 import { useFetchAllAddedModels } from '@/hooks/use-llm-request';
-import en from '@/locales/en';
-import zh from '@/locales/zh';
 import { ImageFormFields } from './image-form-fields';
 
 jest.mock('@/components/ui/message', () => ({
@@ -15,13 +13,7 @@ jest.mock('@/components/ui/message', () => ({
 jest.mock('react-i18next', () => ({
   ...jest.requireActual('react-i18next'),
   useTranslation: () => ({
-    t: (key: string) => {
-      const labels: Record<string, string> = {
-        'flow.imageOcrDeepDoc': 'DeepDoc',
-        'flow.imageOcrExternal': 'External OCR model',
-      };
-      return labels[key] ?? key;
-    },
+    t: (key: string) => key,
   }),
 }));
 
@@ -47,9 +39,8 @@ jest.mock('@/components/model-tree-select', () => {
   const actual = jest.requireActual('@/components/model-tree-select');
   return {
     ...actual,
-    // A silent <div> mock hid the whole per-image VLM path. Use a real
-    // controller-bound stub so tests can assert both visibility and the value
-    // written into the form.
+    // A silent mock would hide the per-image vision path; use a real
+    // controller-bound input so writes are observable.
     ModelTreeSelectFormField: ({ name }: { name: string }) => {
       const { Controller, useFormContext } = require('react-hook-form');
       const { control } = useFormContext();
@@ -59,9 +50,9 @@ jest.mock('@/components/model-tree-select', () => {
           control={control}
           render={({ field }: any) => (
             <input
-              data-testid={`vlm-field-${name}`}
+              data-testid={`field-${name}`}
               value={field.value ?? ''}
-              onChange={(e) => field.onChange(e.target.value)}
+              onChange={(event) => field.onChange(event.target.value)}
             />
           )}
         />
@@ -104,14 +95,68 @@ jest.mock('@/components/ragflow-form', () => ({
 
 const warningMock = message.warning as jest.Mock;
 
+function addedModel(overrides: Record<string, unknown>) {
+  return {
+    model_id: '',
+    name: 'model',
+    provider_id: 'provider-id',
+    provider_name: 'Provider',
+    instance_id: 'instance-id',
+    instance_name: 'instance',
+    model_type: ['ocr'],
+    ...overrides,
+  };
+}
+
+const ocrModels = [
+  addedModel({
+    model_id: 'local-b',
+    name: 'PP-OCRv6',
+    provider_name: 'PaddleOCR.local',
+    instance_id: 'inst-local-b',
+    instance_name: 'Local B',
+  }),
+  addedModel({
+    model_id: 'cloud-b',
+    name: 'PaddleOCR-VL-1.5',
+    provider_name: 'PaddleOCR',
+    instance_id: 'inst-cloud-b',
+    instance_name: 'Cloud B',
+  }),
+  addedModel({
+    model_id: 'deepdoc-model',
+    name: 'DeepDoc OCR',
+    provider_name: 'DeepDoc',
+    instance_id: 'inst-deepdoc',
+    instance_name: 'DeepDoc Built-in',
+  }),
+  // Provider whose driver has no real OCRFile implementation: must be hidden.
+  addedModel({
+    model_id: 'silicon-ocr',
+    name: 'Unsupported OCR',
+    provider_name: 'SILICONFLOW',
+    instance_name: 'Other',
+  }),
+  // Wrong model type must be hidden even under a supported provider.
+  addedModel({
+    model_id: 'vision',
+    name: 'Not an OCR model',
+    provider_name: 'PaddleOCR',
+    instance_name: 'Vision',
+    model_type: ['vlm'],
+  }),
+];
+
 function ParserImageForm({
   visionEnabled = false,
   ocrEnabled = true,
-  modelId = '',
+  engine = 'deepdoc',
+  modelRef = '',
 }: {
   visionEnabled?: boolean;
   ocrEnabled?: boolean;
-  modelId?: string;
+  engine?: string;
+  modelRef?: string;
 }) {
   const form = useForm({
     defaultValues: {
@@ -121,8 +166,8 @@ function ParserImageForm({
         {
           fileFormat: FileType.Image,
           ocr_enabled: ocrEnabled,
-          parse_method: modelId ? 'paddleocr' : 'deepdoc',
-          layout_recognizer: modelId,
+          parse_method: engine,
+          layout_recognizer: modelRef,
         },
       ],
     },
@@ -135,227 +180,130 @@ function ParserImageForm({
   );
 }
 
+function setModels(data: unknown[], isFetched = true, isError = false) {
+  (useFetchAllAddedModels as jest.Mock).mockReturnValue({
+    data,
+    isFetched,
+    isError,
+  });
+}
+
 beforeEach(() => {
   warningMock.mockClear();
-  (useFetchAllAddedModels as jest.Mock).mockReturnValue({
-    data: [],
-    isFetched: true,
-    isError: false,
-  });
+  setModels([]);
 });
 
-describe('image OCR engine selection', () => {
-  const models = [
-    {
-      model_id: 'local-b',
-      name: 'PP-OCRv6',
-      provider_name: 'PaddleOCR.local',
-      instance_name: 'Local B',
-      model_type: ['ocr'],
-    },
-    {
-      model_id: 'cloud-b',
-      name: 'PaddleOCR-VL-1.5',
-      provider_name: 'PaddleOCR',
-      instance_name: 'Cloud B',
-      model_type: ['ocr'],
-    },
-    {
-      model_id: 'mineru',
-      name: 'Unsupported OCR',
-      provider_name: 'MinerU',
-      instance_name: 'Other',
-      model_type: ['ocr'],
-    },
-    {
-      model_id: 'vision',
-      name: 'Not an OCR model',
-      provider_name: 'PaddleOCR',
-      instance_name: 'Vision',
-      model_type: ['vlm'],
-    },
-  ];
-
-  it('defaults to DeepDoc and fetches the canvas owner models', () => {
+describe('image OCR model tree', () => {
+  it('renders one provider -> instance tree and no engine radio', () => {
+    setModels(ocrModels);
     render(<ParserImageForm />);
-    expect(screen.getByRole('radio', { name: 'DeepDoc' })).toBeChecked();
-    expect(
-      screen.getByRole('radio', { name: 'External OCR model' }),
-    ).toBeDisabled();
-    expect(screen.queryByTestId('image-ocr-model')).not.toBeInTheDocument();
-    expect(useFetchAllAddedModels).toHaveBeenCalledWith(
-      undefined,
-      'canvas-owner',
-      undefined,
-    );
-  });
 
-  it('names the built-in OCR engine DeepDoc in English and Chinese', () => {
-    expect(en.translation.flow.imageOcrDeepDoc).toBe('DeepDoc');
-    expect(zh.translation.flow.imageOcrDeepDoc).toBe('DeepDoc');
-  });
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    expect(screen.getByTestId('image-ocr-model')).toBeInTheDocument();
 
-  it('auto-selects the first model for external and restores the last pick after a DeepDoc detour', () => {
-    (useFetchAllAddedModels as jest.Mock).mockReturnValue({
-      data: models,
-      isFetched: true,
-      isError: false,
-    });
-    render(<ParserImageForm />);
-    fireEvent.click(screen.getByRole('radio', { name: 'External OCR model' }));
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"paddleocr","layout_recognizer":"local-b"',
-    );
     fireEvent.click(screen.getByTestId('image-ocr-model'));
-    fireEvent.click(screen.getByText('PaddleOCR-VL-1.5'));
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
-    );
-    fireEvent.click(screen.getByRole('radio', { name: 'DeepDoc' }));
-    expect(screen.getByRole('radio', { name: 'DeepDoc' })).toBeChecked();
-    expect(screen.queryByTestId('image-ocr-model')).not.toBeInTheDocument();
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"deepdoc","layout_recognizer":""',
-    );
-    fireEvent.click(screen.getByRole('radio', { name: 'External OCR model' }));
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
-    );
+    expect(screen.getByText('PaddleOCR.local')).toBeInTheDocument();
+    expect(screen.getByText('PaddleOCR')).toBeInTheDocument();
+    expect(screen.getByText('DeepDoc')).toBeInTheDocument();
+    expect(screen.getByText('Local B')).toBeInTheDocument();
+    // A single-model instance is collapsed to its instance name.
+    expect(screen.queryByText('PP-OCRv6')).not.toBeInTheDocument();
+    // Adversarial: unsupported provider and wrong model type are excluded.
+    expect(screen.queryByText('Unsupported OCR')).not.toBeInTheDocument();
+    expect(screen.queryByText('Not an OCR model')).not.toBeInTheDocument();
+    expect(screen.queryByText('SILICONFLOW')).not.toBeInTheDocument();
   });
 
-  it('distinguishes a successful empty list from a failed request', () => {
+  it('derives paddleocr + model id when an external instance is selected', () => {
+    setModels(ocrModels);
     render(<ParserImageForm />);
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'flow.imageOcrNoModels',
+
+    fireEvent.click(screen.getByTestId('image-ocr-model'));
+    fireEvent.click(screen.getByText('Cloud B'));
+
+    expect(screen.getByTestId('saved-values')).toHaveTextContent(
+      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
     );
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(
-      screen.getByRole('radio', { name: 'External OCR model' }),
-    ).toBeDisabled();
   });
 
-  it('shows a request failure and a missing saved model after loading ends', () => {
-    const modelQuery = useFetchAllAddedModels as jest.Mock;
-    modelQuery.mockReturnValue({
-      data: [],
-      isFetched: false,
-      isError: false,
-    });
-    const { rerender } = render(<ParserImageForm modelId="deleted-model" />);
-    expect(
-      screen.queryByText('Missing: deleted-model'),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
-    modelQuery.mockReturnValue({
-      data: [],
-      isFetched: true,
-      isError: true,
-    });
-    rerender(<ParserImageForm modelId="deleted-model" />);
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'flow.imageOcrModelsError',
+  it('derives deepdoc + instance id, never the model id', () => {
+    setModels(ocrModels);
+    render(<ParserImageForm engine="paddleocr" modelRef="cloud-b" />);
+
+    fireEvent.click(screen.getByTestId('image-ocr-model'));
+    fireEvent.click(screen.getByText('DeepDoc Built-in'));
+
+    expect(screen.getByTestId('saved-values')).toHaveTextContent(
+      '"parse_method":"deepdoc","layout_recognizer":"inst-deepdoc"',
     );
-    expect(
-      screen.getByRole('radio', { name: 'External OCR model' }),
-    ).toBeChecked();
+    expect(screen.getByTestId('saved-values')).not.toHaveTextContent(
+      '"layout_recognizer":"deepdoc-model"',
+    );
+  });
+
+  it('maps a stored DeepDoc instance id back to its tree node', () => {
+    setModels(ocrModels);
+    render(<ParserImageForm engine="deepdoc" modelRef="inst-deepdoc" />);
+
+    expect(screen.getByTestId('image-ocr-model')).toHaveTextContent(
+      'DeepDoc Built-in',
+    );
+  });
+
+  it('keeps a deleted external model visible instead of switching engines', () => {
+    setModels(ocrModels);
+    render(<ParserImageForm engine="paddleocr" modelRef="deleted-model" />);
+
     expect(screen.getByTestId('image-ocr-model')).toHaveTextContent(
       'Missing: deleted-model',
     );
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
       '"parse_method":"paddleocr","layout_recognizer":"deleted-model"',
     );
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('radio', { name: 'DeepDoc' }));
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"deepdoc","layout_recognizer":""',
-    );
   });
 
-  it('preserves cached models and the selected ID when refetch fails', () => {
-    (useFetchAllAddedModels as jest.Mock).mockReturnValue({
-      data: models,
-      isFetched: true,
-      isError: true,
-    });
-    render(<ParserImageForm modelId="cloud-b" />);
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'flow.imageOcrModelsError',
+  it('preserves the choice while OCR is off and restores the tree', () => {
+    setModels(ocrModels);
+    render(
+      <ParserImageForm visionEnabled engine="paddleocr" modelRef="cloud-b" />,
     );
-    expect(screen.getByTestId('image-ocr-model')).toHaveTextContent(
-      'PaddleOCR-VL-1.5',
-    );
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
-    );
-    expect(screen.queryByText('Missing: cloud-b')).not.toBeInTheDocument();
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
-  });
 
-  it('keeps DeepDoc selected and external disabled when the first model request fails', () => {
-    (useFetchAllAddedModels as jest.Mock).mockReturnValue({
-      data: [],
-      isFetched: true,
-      isError: true,
-    });
-    render(<ParserImageForm />);
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'flow.imageOcrModelsError',
-    );
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: 'DeepDoc' })).toBeChecked();
-    expect(
-      screen.getByRole('radio', { name: 'External OCR model' }),
-    ).toBeDisabled();
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"deepdoc","layout_recognizer":""',
-    );
-  });
-
-  it('offers only supported enrolled OCR models and saves their IDs', () => {
-    (useFetchAllAddedModels as jest.Mock).mockReturnValue({
-      data: models,
-      isFetched: true,
-    });
-    render(<ParserImageForm modelId="cloud-b" />);
-    fireEvent.click(screen.getByTestId('image-ocr-model'));
-    expect(screen.queryByText('Unsupported OCR')).not.toBeInTheDocument();
-    expect(screen.queryByText('Not an OCR model')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByText('PP-OCRv6'));
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"paddleocr","layout_recognizer":"local-b"',
-    );
-  });
-
-  it('preserves the selected model while OCR is off and restores it on re-enable', () => {
-    (useFetchAllAddedModels as jest.Mock).mockReturnValue({
-      data: models,
-      isFetched: true,
-    });
-    render(<ParserImageForm visionEnabled modelId="cloud-b" />);
     fireEvent.click(screen.getByRole('switch'));
-    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
     expect(screen.queryByTestId('image-ocr-model')).not.toBeInTheDocument();
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
       '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
     );
+
     fireEvent.click(screen.getByRole('switch'));
-    expect(
-      screen.getByRole('radio', { name: 'External OCR model' }),
-    ).toBeChecked();
-    expect(screen.getByTestId('image-ocr-model')).toHaveTextContent(
-      'PaddleOCR-VL-1.5',
-    );
+    expect(screen.getByTestId('image-ocr-model')).toHaveTextContent('Cloud B');
   });
 
-  it('keeps a deleted model visible instead of silently choosing DeepDoc', () => {
-    render(<ParserImageForm modelId="deleted-model" />);
+  it('binds the tree to layout_recognizer so its validation error has a form item', () => {
+    setModels(ocrModels);
+    render(<ParserImageForm engine="paddleocr" modelRef="" />);
+
     expect(
-      screen.getByRole('radio', { name: 'External OCR model' }),
-    ).toBeChecked();
-    expect(screen.getByTestId('image-ocr-model')).toHaveTextContent(
-      'Missing: deleted-model',
+      screen.getByTestId('form-item-setups.0.layout_recognizer'),
+    ).toBeInTheDocument();
+  });
+
+  it('distinguishes an empty model list from a failed request', () => {
+    render(<ParserImageForm />);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'flow.imageOcrNoModels',
     );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows a request failure while keeping a cached selection', () => {
+    setModels(ocrModels, true, true);
+    render(<ParserImageForm engine="paddleocr" modelRef="cloud-b" />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'flow.imageOcrModelsError',
+    );
+    expect(screen.getByTestId('image-ocr-model')).toHaveTextContent('Cloud B');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 });
 
@@ -389,7 +337,7 @@ describe('image OCR switch guard', () => {
 });
 
 describe('per-image vision model control', () => {
-  const fieldTestId = 'vlm-field-setups.0.image_vision_model_id';
+  const fieldTestId = 'field-setups.0.image_vision_model_id';
 
   it('is hidden while OCR is on', () => {
     render(<ParserImageForm ocrEnabled={true} visionEnabled={true} />);
@@ -404,29 +352,5 @@ describe('per-image vision model control', () => {
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
       '"image_vision_model_id":"per-image@Provider"',
     );
-  });
-});
-
-describe('PaddleOCR model field binding', () => {
-  it('binds the model selector to its own layout_recognizer form item', () => {
-    (useFetchAllAddedModels as jest.Mock).mockReturnValue({
-      data: [
-        {
-          model_id: 'model-b',
-          name: 'PP-OCRv6',
-          provider_name: 'PaddleOCR.local',
-          model_type: ['ocr'],
-        },
-      ],
-      isFetched: true,
-      isError: false,
-    });
-    render(<ParserImageForm ocrEnabled={true} modelId="" />);
-    fireEvent.click(screen.getByRole('radio', { name: 'External OCR model' }));
-    // The validation error for an empty paddleocr model is emitted on
-    // layout_recognizer; its form item must exist so the message can show.
-    expect(
-      screen.getByTestId('form-item-setups.0.layout_recognizer'),
-    ).toBeInTheDocument();
   });
 });

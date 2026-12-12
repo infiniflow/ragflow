@@ -23,6 +23,7 @@ import { ReactNode, useMemo } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { MinerUOptionsFormField } from './mineru-options-form-field';
 import { UnlimitedOCROptionsFormField } from './unlimited-ocr-options-form-field';
+import { collapseInstanceModels } from './model-tree-utils';
 import { useModelTree } from './model-tree-select';
 import { PaddleOCROptionsFormField } from './paddleocr-options-form-field';
 import { TreeSelect, TreeSelectNode } from './tree-select';
@@ -60,37 +61,6 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
 const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
-
-/**
- * Collapses the model layer for providers whose instances each carry a single
- * model (DeepDoc, MinerU), so selecting an instance is enough and the tree
- * shows the operator-defined instance name instead of a generic model name.
- * Instances with more than one model keep their model leaves: hiding the model
- * layer there would make two models on one instance indistinguishable.
- */
-function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
-  const collapsedProviders = [deepDocProviderName, ...minerUProviderNames];
-  return nodes.map((node) => {
-    if (!collapsedProviders.includes(node.id) || !node.children?.length) {
-      return node;
-    }
-    return {
-      ...node,
-      children: node.children.map((instance) => {
-        const models = instance.children;
-        if (!models || models.length !== 1) return instance;
-        const model = models[0];
-        return {
-          id: model.id,
-          title: instance.title,
-          label: instance.label,
-          searchKeywords: instance.searchKeywords,
-          disabled: instance.disabled,
-        };
-      }),
-    };
-  });
-}
 
 /** Selects a parser model and scopes provider-specific options to its form path. */
 function isMinerUProviderName(provider: string): boolean {
@@ -175,7 +145,10 @@ export function LayoutRecognizeFormField({
 
     const hasInstanceField = instanceField !== '__instance_unused__';
     const models = hasInstanceField
-      ? collapseInstanceModels(modelTree)
+      ? collapseInstanceModels(modelTree, [
+          deepDocProviderName,
+          ...minerUProviderNames,
+        ])
       : modelTree;
     // DeepDoc is the default engine for PDF parsing; keep its tree at the top
     // instead of burying it after static options and ranked model providers.

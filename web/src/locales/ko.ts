@@ -2942,18 +2942,14 @@ export default {
       imageOcr: 'OCR',
       imageOcrTip:
         '이미지에서 텍스트를 추출합니다. DeepDoc은 이미지를 한 페이지짜리 문서로 파싱하므로 레이아웃 분석과 표 구조 인식이 포함되며, 외부 OCR 모델은 텍스트만 반환합니다. 비전 보강은 이 스위치와 관계없이 설명을 추가합니다.',
-      imageOcrParsingMethod: '파싱 방식',
+      imageOcrParsingMethod: 'OCR 모델',
       imageOcrParsingMethodTip:
-        'DeepDoc은 로컬에서 실행되며 OCR, 레이아웃 분석, 표 구조 인식을 수행합니다. 외부 OCR 모델은 추가해 둔 PaddleOCR 모델을 사용하며 텍스트만 반환합니다. OCR을 끄면 이 선택은 유지되지만 OCR은 건너뛰며, SVG 텍스트는 직접 읽습니다.',
-      imageOcrDeepDoc: 'DeepDoc',
-      imageOcrDeepDocDescription: 'OCR + 레이아웃 분석 + 표 구조',
-      imageOcrExternal: '외부 OCR 모델',
-      imageOcrExternalDescription: '텍스트만, 표 구조 없음',
+        '구성된 OCR 모델 인스턴스를 선택하세요. DeepDoc은 로컬에서 실행되며 레이아웃 분석과 표 구조를 포함합니다. 외부 OCR 모델은 텍스트만 반환합니다.',
       imageOcrModelPlaceholder: 'OCR 모델 선택',
       imageOcrModelsError:
-        'OCR 모델을 불러오지 못했습니다. 선택은 변경되지 않았습니다. 나중에 다시 시도하거나 로컬 OCR을 위해 DeepDoc을 선택하세요.',
+        'OCR 모델을 불러오지 못했습니다. 선택은 변경되지 않았습니다. 나중에 다시 시도하세요.',
       imageOcrNoModels:
-        '추가된 PaddleOCR 모델이 없습니다. 로컬 OCR에는 DeepDoc을 사용하거나, 모델 설정에서 PaddleOCR 모델을 추가하세요.',
+        '사용 가능한 OCR 모델이 없습니다. 모델 설정에서 추가하거나, OCR을 끄고 비전 보강을 켜세요.',
       imageTextSourceRequired:
         '이미지에는 텍스트 소스가 필요합니다. OCR 또는 비전 보강 중 하나는 켜두세요.',
       visionEnhancementPromptTip:
