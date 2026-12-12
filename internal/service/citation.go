@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // sentenceSplitRE splits text on Chinese / English / Arabic sentence-ending
@@ -39,14 +40,22 @@ type Embedder interface {
 // allowing optional whitespace after "ID:" (e.g. "[ID: 12]").
 var CitationMarkerPattern = regexp.MustCompile(`\[(?:ID:\s*)?([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\]`)
 
-// badCitationPatterns match malformed citation shapes that LLMs sometimes emit
-var badCitationPatterns = []*regexp.Regexp{
+// badCitationPatterns match malformed citation shapes that LLMs sometimes emit:
+// the delimited shapes plus the bare "ref12" shape.
+var badCitationPatterns = append(append([]*regexp.Regexp{}, delimitedBadCitationPatterns...), refCitationPattern)
+
+// refCitationPattern matches the bare "ref12" citation shape. Unlike the
+// delimited shapes it also matches ordinary text such as "The filing is ref123".
+var refCitationPattern = regexp.MustCompile(`(?i)\bref\s*([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\b`) // ref12
+
+// delimitedBadCitationPatterns match the malformed citation shapes that carry
+// "ID" or "ref" inside brackets or parentheses, so they cannot be ordinary text.
+var delimitedBadCitationPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\(\s*ID\s*[:： ]*\s*([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\s*\)`),            // (ID: 12)
 	regexp.MustCompile(`\[\s*ID\s*[:： ]*\s*([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\s*\]`),            // [ID: 12]
 	regexp.MustCompile(`【\s*ID\s*[:： ]*\s*([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\s*】`),              // 【ID: 12】
 	regexp.MustCompile(`(?i)\[\s*ref\s*(?:[:=]\s*|\s+)([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\s*\]`), // [ref=12], [ref: 12], [ref 12]
 	regexp.MustCompile(`(?i)\[\s*ref\s*([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\s*\]`),                // [ref12]
-	regexp.MustCompile(`(?i)\bref\s*([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\b`),                      // ref12
 	// (**ID:5**) / (*ID: 5*) — markdown-asterisk-wrapped parenthetical cites that
 	// models sometimes emit instead of [ID:5]. Mirrors Python agentic_rag.py:885
 	// `re.sub(r"\(\**(ID:\d+)\**\)", r"[\1]", ...)`, which deep-research runs over
@@ -433,12 +442,154 @@ var rangeCitationPattern = regexp.MustCompile(`(?i)\[\s*ID\s*[:： ]*\s*([0-9]+)
 // the trailing word also preserves the word boundaries used by refN markers.
 var citationStreamTailPattern = regexp.MustCompile(`(?i)[\[(【][\s*idslotref:=：0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}–—~～-]*$|#{1,2}(?:[0-9]+\$?)?$|\bref\s*[:=]?\s*[0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]*$|\w+$`)
 
+// bareCitationPattern matches the bare "[n]" citation shape, with the same
+// digits CitationMarkerPattern accepts.
+var bareCitationPattern = regexp.MustCompile(`\[([0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+)\]`)
+
+// codeRegionPattern matches the Markdown code regions a bare "[n]" belongs to
+// as source text: both fence characters CommonMark defines, and inline spans.
+// A tilde fence needs three of them, so it cannot be read as the two of
+// ~~strikethrough~~. An unterminated fence runs to the end of the message, as
+// it renders.
+var codeRegionPattern = regexp.MustCompile("(?s)```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`\n]*`")
+
+// citationIndexPatterns are the citation shapes that cannot be ordinary text,
+// each capturing the index it cites in its first group. The bare "ref12" is
+// not among them: stripDelimitedCitations keeps it because it may be ordinary
+// text, and a shape that survives as text proves nothing about what the
+// answer cited. Its bracketed forms are in delimitedBadCitationPatterns and
+// the "ref=12" one is removed, so both remain evidence.
+var citationIndexPatterns = append(
+	append([]*regexp.Regexp{}, delimitedBadCitationPatterns...),
+	slotCitationPattern, standaloneRefCitationPattern,
+)
+
+// citedIndices collects the indices text cites in a shape that cannot be
+// ordinary text. A bare "[n]" repeats one of those indices; a number the
+// answer never cited, such as the [2024] of "the allowed years are [2024]",
+// does not. It must read the answer as it was written, before
+// stripDelimitedCitations removes the shapes this evidence comes from.
+func citedIndices(text string) map[string]struct{} {
+	cited := make(map[string]struct{})
+	add := func(digits string) {
+		if digits != "" {
+			cited[normalizeArabicDigits(digits)] = struct{}{}
+		}
+	}
+	// citationMarkerRe carries no capture group: its digits are what the
+	// delimiters enclose.
+	for _, marker := range citationMarkerRe.FindAllString(text, -1) {
+		add(strings.TrimSuffix(strings.TrimPrefix(marker, "##"), "$$"))
+	}
+	// canonicalIDMarkerPattern carries no capture group either. "ID" holds no
+	// digit, so a match is its index once the other characters are dropped.
+	for _, match := range canonicalIDMarkerPattern.FindAllString(text, -1) {
+		add(digitsOf(match))
+	}
+	for _, pattern := range citationIndexPatterns {
+		for _, match := range pattern.FindAllStringSubmatch(text, -1) {
+			add(match[1])
+		}
+	}
+	// A range cites every index it spans.
+	for _, match := range rangeCitationPattern.FindAllStringSubmatch(text, -1) {
+		low, lowErr := strconv.Atoi(match[1])
+		high, highErr := strconv.Atoi(match[2])
+		if lowErr != nil || highErr != nil || high-low > maxCitationRangeSpan {
+			continue
+		}
+		for i := low; i <= high; i++ {
+			add(strconv.Itoa(i))
+		}
+	}
+	return cited
+}
+
+// digitsOf returns the ASCII digits of s, Arabic-Indic ones converted.
+func digitsOf(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range normalizeArabicDigits(s) {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// maxCitationRangeSpan bounds how many indices one range contributes, so a
+// malformed "[ID:1-999999999]" cannot cost a long loop.
+const maxCitationRangeSpan = 128
+
+// stripBareCitations removes the bare "[n]" citation markers of text, which
+// ExtractCitationMarkers reads as citations through CitationMarkerPattern.
+// Only a cited index is removed: a number the answer did not cite is its own
+// content, which the model may need to answer a follow-up about it.
+// Subscripts keep their markers ("arr[0]", "x[12]") whether or not the index
+// was cited: an identifier character precedes them, which a citation never
+// follows. Code blocks and spans are copied verbatim.
+func stripBareCitations(text string, cited map[string]struct{}) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	for _, span := range codeRegionPattern.FindAllStringIndex(text, -1) {
+		b.WriteString(stripBareCitationsInProse(text[last:span[0]], cited))
+		b.WriteString(text[span[0]:span[1]])
+		last = span[1]
+	}
+	b.WriteString(stripBareCitationsInProse(text[last:], cited))
+	return b.String()
+}
+
+// stripBareCitationsInProse removes the cited bare "[n]" markers of a run of
+// text that holds no code region.
+func stripBareCitationsInProse(text string, cited map[string]struct{}) string {
+	matches := bareCitationPattern.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	for _, m := range matches {
+		b.WriteString(text[last:m[0]])
+		_, isCited := cited[normalizeArabicDigits(text[m[2]:m[3]])]
+		r, _ := utf8.DecodeLastRuneInString(text[:m[0]])
+		if !isCited || isIdentifierRune(r) {
+			b.WriteString(text[m[0]:m[1]])
+		}
+		last = m[1]
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// isIdentifierRune reports whether r can carry an identifier a subscript
+// follows, so "arr[0]" is read as indexing rather than as a citation. Only
+// ASCII counts: an indexed expression is written in it, while a letter of a
+// script that puts no space before its punctuation says nothing about
+// indexing - reading it as an identifier is what kept a citation in
+// "决议已通过[3]。". Prose in that script relies on the turn's citations
+// instead, which is the stronger evidence anyway.
+func isIdentifierRune(r rune) bool {
+	return r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+// stripCitations removes every citation shape the answer path accepts,
+// including the bare "ref12" shape.
 func stripCitations(text string) string {
+	return refCitationPattern.ReplaceAllString(stripDelimitedCitations(text), "")
+}
+
+// stripDelimitedCitations removes the citation shapes that cannot be ordinary
+// text: ##n$$, [ID:n] and its slot/range variants, and the delimited bad
+// shapes. It keeps "ref12", which a previous answer may use as plain text.
+func stripDelimitedCitations(text string) string {
 	text = cleanCitationMarkers(text)
 	text = canonicalIDMarkerPattern.ReplaceAllString(text, "")
 	text = slotCitationPattern.ReplaceAllString(text, "")
 	text = rangeCitationPattern.ReplaceAllString(text, "")
-	for _, pattern := range badCitationPatterns {
+	for _, pattern := range delimitedBadCitationPatterns {
 		text = pattern.ReplaceAllString(text, "")
 	}
 	text = replaceStandaloneRefCitations(text, func(string) string { return "" })
