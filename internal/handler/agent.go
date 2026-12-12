@@ -1526,7 +1526,16 @@ func (h *AgentHandler) persistAgentToolInvocations(ctx context.Context, canvasID
 	var entries []map[string]any
 	if h.redisGet != nil {
 		if payload, err := h.redisGet(ctx, key); err == nil {
-			_ = decodeJSONStringWithNumber(payload, &entries)
+			// The decoder fills entries before it reports trailing data, so a
+			// failed decode leaves a partial list behind. Merging into that
+			// list and writing it back would replace the stored traces of
+			// every other component with the truncated prefix, so an
+			// undecodable log is left untouched instead.
+			if decodeErr := decodeJSONStringWithNumber(payload, &entries); decodeErr != nil {
+				common.Warn("discard agent tool trace merge for an undecodable log",
+					zap.String("key", key), zap.Error(decodeErr))
+				return
+			}
 		}
 	}
 	if entries == nil {
