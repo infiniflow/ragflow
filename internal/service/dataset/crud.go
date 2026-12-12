@@ -915,6 +915,32 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 	return data, total, common.CodeSuccess, nil
 }
 
+// AttachParsingStatus adds the document parsing status counts (unstart_count,
+// running_count, cancel_count, done_count, fail_count) to the top level of
+// each listed dataset record.
+func (d *DatasetService) AttachParsingStatus(ctx context.Context, datasets []map[string]interface{}) (common.ErrorCode, error) {
+	kbIDs := make([]string, 0, len(datasets))
+	for _, item := range datasets {
+		if id, ok := item["id"].(string); ok && id != "" {
+			kbIDs = append(kbIDs, id)
+		}
+	}
+	if len(kbIDs) == 0 {
+		return common.CodeSuccess, nil
+	}
+	statuses, err := d.documentDAO.GetParsingStatusByKBIDs(ctx, dao.DB, kbIDs)
+	if err != nil {
+		return common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
+	}
+	for _, item := range datasets {
+		id, _ := item["id"].(string)
+		for field, count := range statuses[id] {
+			item[field] = count
+		}
+	}
+	return common.CodeSuccess, nil
+}
+
 // ListDatasetFilters restricts owner choices to datasets the caller may read.
 func (d *DatasetService) ListDatasetFilters(ctx context.Context) (map[string]interface{}, common.ErrorCode, error) {
 	owners := make([]*entity.DatasetOwnerFilter, 0)
