@@ -135,8 +135,8 @@ func TestInitConsumer_AdoptsEphemeralConsumerKeepingItsWork(t *testing.T) {
 	if cfg.InactiveThreshold < 24*time.Hour {
 		t.Errorf("InactiveThreshold = %s, want it pushed beyond any downtime", cfg.InactiveThreshold)
 	}
-	// The requested delivery limit now applies, so the worker's last-delivery
-	// branch is the one the broker stops at.
+	// The requested delivery limit now applies, so the lane stops handing out
+	// a poison message at the limit this build asks for.
 	if cfg.MaxDeliver != common.TaskMaxDeliver {
 		t.Errorf("MaxDeliver = %d, want %d", cfg.MaxDeliver, common.TaskMaxDeliver)
 	}
@@ -246,8 +246,8 @@ func TestNatsMessageHandle_NumDelivered(t *testing.T) {
 // The limit a handle reports must come from the consumer that delivered the
 // message, not from the configuration the engine asked for: when the broker
 // refuses an update, the lane keeps a consumer with another limit, and a
-// worker waiting for a delivery the broker never makes leaves its task
-// RUNNING.
+// reader of the requested value would be wrong about every message it
+// delivers.
 func TestNatsMessageHandleMaxDeliverComesFromItsConsumer(t *testing.T) {
 	queue := newTaskQueue(t)
 	const otherLimit = 4

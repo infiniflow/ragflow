@@ -397,9 +397,9 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 			return nil, fmt.Errorf("failed to create consumer %s: %w", spec.consumerName, err)
 		}
 		// The consumer stands as it is, with whatever MaxDeliver it was
-		// created with. The worker reads its limit from the consumer that
-		// delivers the message, so it still knows which delivery is the last
-		// one.
+		// created with. A message handle reports that consumer's own limit
+		// rather than the one asked for here, so the two cannot drift apart
+		// unnoticed.
 		common.Warn(fmt.Sprintf("NATS consumer %s kept as it is: %v", spec.consumerName, err))
 		consumer, err = stream.Consumer(ctx, spec.consumerName)
 		if err != nil {
@@ -731,9 +731,7 @@ type NatsMessageHandle struct {
 	// maxDeliver is the delivery limit of the consumer this message came
 	// from, or 0 when the caller has no consumer to read it from. It is read
 	// per message rather than from the requested configuration, because an
-	// update the server refuses leaves a consumer with a different limit, and
-	// a worker that waited for a delivery the broker never makes would leave
-	// its task RUNNING.
+	// update the server refuses leaves a consumer with a different limit.
 	maxDeliver uint64
 }
 

@@ -65,9 +65,10 @@ const (
 	// pull endpoint accepts.
 	MaxManualPullMessages = 100
 	// TaskMaxDeliver is how many times the broker delivers a task message
-	// before it stops. The ingestor fails a task on its last delivery, so a
-	// message that crashes the worker every time cannot leave its task
-	// RUNNING forever.
+	// before it stops. It is the limit the durable task consumers are
+	// configured with; a message handle reports the limit of the consumer
+	// that actually delivered it, which can differ when the broker refuses
+	// an update.
 	TaskMaxDeliver = 16
 	// TaskAckWait is how long the broker waits for a worker's acknowledgement,
 	// or for the heartbeat that renews it, before it treats the delivery as
@@ -112,10 +113,8 @@ type TaskHandle interface {
 
 	// MaxDeliver returns the delivery limit of the consumer this message came
 	// from, or 0 when there is none to read. It comes from that consumer
-	// rather than from the configuration the broker was asked for: an update
-	// the broker refuses leaves a consumer with a different limit, and a
-	// worker that waited for a delivery the broker never makes would leave
-	// its task RUNNING.
+	// rather than from the configuration the broker was asked for, because an
+	// update the broker refuses leaves a consumer with a different limit.
 	MaxDeliver() uint64
 }
 

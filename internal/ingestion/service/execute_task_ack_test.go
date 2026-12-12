@@ -26,8 +26,6 @@ import (
 // that the heartbeat must be stopped and waited on before settling.
 type fakeTaskHandle struct {
 	msg        common.TaskMessage
-	delivered  uint64
-	maxDeliver uint64
 	acks       atomic.Int64
 	nacks      atomic.Int64
 	inProgress atomic.Int64
@@ -40,13 +38,8 @@ type fakeTaskHandle struct {
 func (f *fakeTaskHandle) GetMessage() common.TaskMessage { return f.msg }
 func (f *fakeTaskHandle) Subject() string                { return "" }
 
-func (f *fakeTaskHandle) NumDelivered() uint64 { return f.delivered }
-func (f *fakeTaskHandle) MaxDeliver() uint64 {
-	if f.maxDeliver == 0 {
-		return common.TaskMaxDeliver
-	}
-	return f.maxDeliver
-}
+func (f *fakeTaskHandle) NumDelivered() uint64 { return 1 }
+func (f *fakeTaskHandle) MaxDeliver() uint64   { return common.TaskMaxDeliver }
 
 func (f *fakeTaskHandle) Ack() error {
 	f.mu.Lock()
