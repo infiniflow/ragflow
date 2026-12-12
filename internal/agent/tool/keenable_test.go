@@ -17,11 +17,14 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/cloudwego/eino/schema"
 )
 
 // TestKeenable_KeylessPath verifies that when no api_key is supplied the
@@ -547,6 +550,130 @@ func TestKeenable_BuildByNameRejectsInvalidCanvasParams(t *testing.T) {
 	for _, params := range invalid {
 		if _, err := BuildByName("keenable", params); err == nil {
 			t.Fatalf("BuildByName(%#v) succeeded, want validation error", params)
+		}
+	}
+}
+
+// keenableCapturedBody runs one search against a fake server and returns the
+// raw request body, so the tests below can compare it byte for byte.
+func keenableCapturedBody(t *testing.T, args string) string {
+	t.Helper()
+	var raw string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := new(strings.Builder)
+		buf := make([]byte, 4096)
+		for {
+			n, err := r.Body.Read(buf)
+			b.Write(buf[:n])
+			if err != nil {
+				break
+			}
+		}
+		raw = b.String()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+	helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
+	tool := NewKeenableToolWithEnvBaseURL(helper, func() string { return "https://" + srv.URL[len("http://"):] })
+	if _, err := tool.InvokableRun(t.Context(), args); err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	return raw
+}
+
+// TestKeenable_ObjectiveForwardedOnlyWhenGiven verifies the request body is
+// unchanged when the model sends no (or a blank) objective, and carries the
+// trimmed, length-capped objective otherwise.
+func TestKeenable_ObjectiveForwardedOnlyWhenGiven(t *testing.T) {
+	t.Parallel()
+
+	const want = `{"query":"ragflow","mode":"pro"}`
+	if got := keenableCapturedBody(t, `{"query":"ragflow"}`); got != want {
+		t.Errorf("body without objective = %s, want %s", got, want)
+	}
+	if got := keenableCapturedBody(t, `{"query":"ragflow","objective":"  \n "}`); got != want {
+		t.Errorf("body with blank objective = %s, want %s", got, want)
+	}
+
+	var body map[string]any
+	got := keenableCapturedBody(t, `{"query":"ragflow","objective":"  Find the 2026 filing deadline for Queensland sole traders.  "}`)
+	if err := json.Unmarshal([]byte(got), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if body["objective"] != "Find the 2026 filing deadline for Queensland sole traders." {
+		t.Errorf("body.objective = %v, want trimmed text", body["objective"])
+	}
+	if body["query"] != "ragflow" || body["mode"] != "pro" {
+		t.Errorf("query/mode changed: %v", body)
+	}
+
+	long, _ := json.Marshal(map[string]string{"query": "q", "objective": strings.Repeat("é", 1500)})
+	if err := json.Unmarshal([]byte(keenableCapturedBody(t, string(long))), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if n := len([]rune(body["objective"].(string))); n != keenableMaxObjectiveRunes {
+		t.Errorf("objective length = %d runes, want %d", n, keenableMaxObjectiveRunes)
+	}
+}
+
+// keenableSchemaJSON renders the JSON schema the model is shown for a tool.
+func keenableSchemaJSON(t *testing.T, info *schema.ToolInfo) []byte {
+	t.Helper()
+	js, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatalf("ToJSONSchema: %v", err)
+	}
+	b, err := json.Marshal(js)
+	if err != nil {
+		t.Fatalf("marshal schema: %v", err)
+	}
+	return b
+}
+
+// TestKeenable_InfoOffersObjective checks the model sees the optional
+// objective argument on the Keenable tool, and that it is not required.
+func TestKeenable_InfoOffersObjective(t *testing.T) {
+	t.Parallel()
+
+	info, err := NewKeenableTool().Info(t.Context())
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	paramsJSON := keenableSchemaJSON(t, info)
+	if !strings.Contains(string(paramsJSON), `"objective"`) {
+		t.Fatalf("Info ParamsOneOf lacks objective: %s", paramsJSON)
+	}
+	if strings.Contains(string(paramsJSON), `"required":["objective`) || strings.Contains(string(paramsJSON), `"objective"]`) {
+		t.Errorf("objective must stay optional: %s", paramsJSON)
+	}
+	if !strings.Contains(string(paramsJSON), "Write 2-3 natural sentences") {
+		t.Errorf("objective description missing: %s", paramsJSON)
+	}
+}
+
+// TestKeenable_ObjectiveStaysOffOtherSearchTools guards the scope of the
+// objective argument: no other search tool offers it to the model.
+func TestKeenable_ObjectiveStaysOffOtherSearchTools(t *testing.T) {
+	t.Parallel()
+
+	others := map[string]interface {
+		Info(context.Context) (*schema.ToolInfo, error)
+	}{
+		"tavily":     NewTavilyTool(),
+		"duckduckgo": NewDuckDuckGoTool(),
+		"searxng":    NewSearXNGTool(),
+		"google":     NewGoogleTool(),
+		"wikipedia":  NewWikipediaTool(),
+	}
+	for name, tl := range others {
+		info, err := tl.Info(t.Context())
+		if err != nil {
+			t.Fatalf("%s Info: %v", name, err)
+		}
+		paramsJSON := keenableSchemaJSON(t, info)
+		if strings.Contains(string(paramsJSON), "objective") || strings.Contains(info.Desc, "objective") {
+			t.Errorf("%s tool unexpectedly mentions objective: %s", name, paramsJSON)
 		}
 	}
 }

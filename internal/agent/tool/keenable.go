@@ -45,10 +45,11 @@ const keenableToolDescription = `Keenable is a web search API built for AI agent
 // deeper) or "realtime" (requires a server-configured key). top_n caps
 // how many results we keep from the upstream `results` array.
 type keenableParams struct {
-	Query string `json:"query" doc:"Search keywords to execute with Keenable. The most important words/terms (and synonyms) from the original request." required:"true"`
-	Site  string `json:"site,omitempty" doc:"Optional. Restrict results to a single domain, e.g. 'techcrunch.com'. Defaults to '' (no filter)."`
-	Mode  string `json:"mode" schema:"-"`
-	TopN  int    `json:"top_n" schema:"-"`
+	Query     string `json:"query" doc:"Search keywords to execute with Keenable. The most important words/terms (and synonyms) from the original request." required:"true"`
+	Site      string `json:"site,omitempty" doc:"Optional. Restrict results to a single domain, e.g. 'techcrunch.com'. Defaults to '' (no filter)."`
+	Objective string `json:"objective,omitempty" doc:"Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters."`
+	Mode      string `json:"mode" schema:"-"`
+	TopN      int    `json:"top_n" schema:"-"`
 }
 
 // keenableRequestBody is the JSON body POSTed to the Keenable search
@@ -58,7 +59,13 @@ type keenableRequestBody struct {
 	Query string `json:"query"`
 	Mode  string `json:"mode"`
 	Site  string `json:"site,omitempty"`
+	// Objective is sent only when the model supplied a non-blank one.
+	Objective string `json:"objective,omitempty"`
 }
+
+// keenableMaxObjectiveRunes is the longest objective the Keenable API accepts;
+// longer text is cut rather than rejected.
+const keenableMaxObjectiveRunes = 1000
 
 // keenableResponse preserves complete upstream result objects because Python
 // exposes them unchanged through the Canvas json output.
@@ -246,6 +253,12 @@ func (k *KeenableTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 	}
 	if site := strings.TrimSpace(p.Site); site != "" {
 		body.Site = site
+	}
+	if objective := strings.TrimSpace(p.Objective); objective != "" {
+		if r := []rune(objective); len(r) > keenableMaxObjectiveRunes {
+			objective = strings.TrimSpace(string(r[:keenableMaxObjectiveRunes]))
+		}
+		body.Objective = objective
 	}
 
 	bodyJSON, _ := json.Marshal(body)
