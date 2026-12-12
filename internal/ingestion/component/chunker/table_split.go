@@ -21,6 +21,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/tableutil"
 )
 
@@ -102,18 +103,22 @@ func splitLargeTable(td *entity.TableData, maxTokens int, countTokens func(strin
 		}
 		spanThrough[i] = maxEnd
 	}
-	// safeCut moves a desired cut at j right to the end of the span group it
-	// would otherwise split. Span-group integrity wins over the budget, the
-	// same way single-row integrity already does.
+	// safeCut advances a desired cut at j until no rowspan crosses the boundary,
+	// keeping overlapping/staggered span groups together. Span-group integrity
+	// wins over the budget, the same way single-row integrity already does.
 	safeCut := func(j int) int {
-		if j <= 0 || j >= len(dataRows) {
+		if j <= 0 {
 			return j
 		}
-		if end := spanThrough[j-1]; end >= j {
-			if end+1 > len(dataRows) {
-				return len(dataRows)
+		for j < len(dataRows) {
+			end := spanThrough[j-1]
+			if end < j {
+				break
 			}
-			return end + 1
+			j = end + 1
+		}
+		if j > len(dataRows) {
+			return len(dataRows)
 		}
 		return j
 	}
@@ -219,6 +224,63 @@ func partDataRows(dataRows [][]entity.TableCell, start, end, headerRows int) [][
 			}
 		}
 		out = append(out, row)
+	}
+	return out
+}
+
+// splitDocumentTables applies splitLargeTable to structured table units in
+// document chunking paths (DOCX/DOC) so oversized tables respect
+// ChunkTokenSize instead of emitting a single unsearchable mega-chunk.
+// Units without structured TableData or when maxTokens <= 0 pass through
+// unchanged.
+func splitDocumentTables(units []schema.ChunkDoc, maxTokens int, docID string) []schema.ChunkDoc {
+	if maxTokens <= 0 || len(units) == 0 {
+		return units
+	}
+	out := make([]schema.ChunkDoc, 0, len(units))
+	for _, unit := range units {
+		if itemDocType(unit) == "table" && tableDataOf(unit) != nil {
+			out = append(out, splitDocumentTable(unit, maxTokens, docID)...)
+			continue
+		}
+		out = append(out, unit)
+	}
+	return out
+}
+
+// splitDocumentTable splits one structured document table into row-granular,
+// header-repeating sub-tables when its data rows exceed maxTokens. When split,
+// ContextAbove stays on the first part and ContextBelow stays on the last so
+// neighboring text is not duplicated across every sub-table chunk.
+func splitDocumentTable(unit schema.ChunkDoc, maxTokens int, docID string) []schema.ChunkDoc {
+	td := tableDataOf(unit)
+	if td == nil {
+		return []schema.ChunkDoc{unit}
+	}
+	parts, ranges, _ := splitLargeTable(td, maxTokens, tokenizeStr, docID)
+	if ranges == nil {
+		out := cloneChunkDoc(unit)
+		if out.Text == "" {
+			out.Text = tableutil.RenderTableHTML(td)
+		}
+		out.TableData = nil
+		return []schema.ChunkDoc{out}
+	}
+	out := make([]schema.ChunkDoc, 0, len(parts))
+	last := len(parts) - 1
+	for i, part := range parts {
+		piece := cloneChunkDoc(unit)
+		piece.ID = ""
+		delete(piece.Extra, "id")
+		piece.Text = tableutil.RenderTableHTML(&part)
+		piece.TableData = nil
+		if i > 0 {
+			piece.ContextAbove = ""
+		}
+		if i < last {
+			piece.ContextBelow = ""
+		}
+		out = append(out, piece)
 	}
 	return out
 }
