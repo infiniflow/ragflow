@@ -157,6 +157,7 @@ const svgIcons = [
   LLMFactory.UncensoredLabs,
   LLMFactory.Lunomi,
   LLMFactory.RuAPI,
+  LLMFactory.Vuto,
   LLMFactory.Infer,
   LLMFactory.AtmoRouter,
 ];
