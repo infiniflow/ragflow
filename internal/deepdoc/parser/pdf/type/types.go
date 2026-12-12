@@ -55,5 +55,6 @@ var (
 	CollectFigures      = doctype.CollectFigures
 	DefaultParserConfig = doctype.DefaultParserConfig
 	IsCJK               = doctype.IsCJK
+	HasCJK              = doctype.HasCJK
 	GarbageLayoutTypes  = doctype.GarbageLayoutTypes
 )

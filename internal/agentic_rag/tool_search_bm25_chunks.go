@@ -30,6 +30,7 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/utility/cjk"
 )
 
 const searchBm25ChunksToolName = "search_bm25_chunks"
@@ -208,14 +209,10 @@ func bm25TermTokens(queries []string) []string {
 	return terms
 }
 
-func hasCJK(s string) bool {
-	for _, r := range s {
-		if r >= 0x4E00 && r <= 0x9FFF {
-			return true
-		}
-	}
-	return false
-}
+// hasCJK reports whether s contains a CJK rune (Han, Hangul, Hiragana or
+// Katakana). In these scripts a single character is often a whole word
+// (法, 법, ね), so such terms are kept even below the two-rune minimum.
+var hasCJK = cjk.HasCJK
 
 // snippetHitsFor renders pre-computed match_snippets for a located chunk set,
 // centred on the whole span of term hits (earliest start − N .. latest end + N,

@@ -11,14 +11,7 @@ import (
 
 // hasCJK reports whether s contains a CJK rune. CJK scripts do not separate
 // words with spaces, so geometric gaps between their glyphs must not become one.
-func hasCJK(s string) bool {
-	for _, r := range s {
-		if pdf.IsCJK(r) {
-			return true
-		}
-	}
-	return false
-}
+var hasCJK = pdf.HasCJK
 
 // CharsToBoxes converts raw characters to initial text boxes by grouping
 // characters into lines based on vertical overlap.
