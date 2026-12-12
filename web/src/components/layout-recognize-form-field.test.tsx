@@ -33,6 +33,16 @@ jest.mock('./model-tree-select', () => ({
     allAddedModels: [
       { model_id: 'mineru-uuid', provider_name: 'MinerU' },
       { model_id: 'minerunet-uuid', provider_name: 'MinerU.Net' },
+      {
+        model_id: 'mistral-ocr-uuid',
+        provider_name: 'Mistral',
+        model_type: ['ocr'],
+      },
+      {
+        model_id: 'mistral-chat-uuid',
+        provider_name: 'Mistral',
+        model_type: ['chat'],
+      },
       { model_id: 'other-uuid', provider_name: 'Other' },
     ],
     isFetched: true,
@@ -359,6 +369,49 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       parse_method: 'mineru',
       layout_recognizer: 'mineru-uuid',
     });
+  });
+
+  it('writes a Mistral OCR model node as engine token plus instance selector', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('mistral-ocr-uuid');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'mistral',
+      layout_recognizer: 'mistral-ocr-uuid',
+    });
+  });
+
+  it('keeps a Mistral chat model as a VLM selector, not the OCR engine', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('mistral-chat-uuid');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'mistral-chat-uuid',
+      layout_recognizer: '',
+    });
+  });
+
+  it('derives the selected Mistral node from a stored layout instance', () => {
+    render(
+      <Fixture
+        method="mistral"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="mistral-ocr-uuid"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('mistral-ocr-uuid');
   });
 });
 

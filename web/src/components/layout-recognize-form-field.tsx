@@ -99,6 +99,23 @@ function isMinerUProviderName(provider: string): boolean {
   );
 }
 
+function isMistralOCRProvider(provider: string): boolean {
+  return ['Mistral', 'Mistral OCR'].some(
+    (factory) => factory.toLowerCase() === provider.toLowerCase(),
+  );
+}
+
+/** A Mistral OCR model uses the dedicated engine, unlike Mistral chat models. */
+function isMistralOCRModel(
+  model?: { provider_name?: string; model_type?: string[] },
+): boolean {
+  return (
+    !!model &&
+    isMistralOCRProvider(model.provider_name ?? '') &&
+    (model.model_type ?? []).some((type) => type.toLowerCase() === 'ocr')
+  );
+}
+
 export function LayoutRecognizeFormField({
   name = 'parser_config.layout_recognize',
   horizontal = true,
@@ -270,29 +287,39 @@ export function LayoutRecognizeFormField({
                   const nodeID = nodeIDForInstance(watchedLayoutRecognizer);
                   return nodeID || watchedLayoutRecognizer;
                 })()
-              : field.value;
+              : layoutRecognizerField &&
+                  typeof field.value === 'string' &&
+                  ['mistral', 'mistral ocr', 'mistral_ocr', 'mistral-ocr'].includes(
+                    field.value.toLowerCase(),
+                  ) &&
+                  typeof watchedLayoutRecognizer === 'string' &&
+                  watchedLayoutRecognizer.trim() !== ''
+                ? watchedLayoutRecognizer
+                : field.value;
         const handleChange = (value: string) => {
           if (
             instanceField === '__instance_unused__' ||
             allAddedModels.find((model) => model.model_id === value)
               ?.provider_name !== deepDocProviderName
           ) {
-            // Under the unified contract a MinerU model node selects the
-            // engine via parse_method and the concrete instance via
-            // layout_recognizer, instead of putting the model id in
+            // Under the unified contract a MinerU or Mistral OCR model node
+            // selects the engine via parse_method and the concrete instance
+            // via layout_recognizer, instead of putting the model id in
             // parse_method.
-            const selectedProvider = allAddedModels.find(
+            const selectedModel = allAddedModels.find(
               (model) => model.model_id === value,
-            )?.provider_name;
-            if (
-              layoutRecognizerField &&
-              isMinerUProviderName(
-                selectedProvider ??
-                  parseModelValue(value)?.model_provider ??
-                  '',
-              )
-            ) {
-              form.setValue(name, 'mineru', {
+            );
+            const selectedProvider =
+              selectedModel?.provider_name ??
+              parseModelValue(value)?.model_provider ??
+              '';
+            const engine = isMinerUProviderName(selectedProvider)
+              ? 'mineru'
+              : isMistralOCRModel(selectedModel)
+                ? 'mistral'
+                : '';
+            if (layoutRecognizerField && engine) {
+              form.setValue(name, engine, {
                 shouldDirty: true,
                 shouldValidate: true,
               });
