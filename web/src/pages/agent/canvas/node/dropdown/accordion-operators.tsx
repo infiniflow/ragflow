@@ -99,6 +99,7 @@ export function AccordionOperators({
     Operator.Search1APISearch,
     Operator.Search1APICrawl,
     Operator.SearchApiSearch,
+    Operator.OctenSearch,
     Operator.SpecStreamSearch,
     Operator.SpecStreamExtract,
     Operator.AnySearchSearch,

@@ -137,6 +137,11 @@ func ResolveTemplateForDisplay(s string, state *CanvasState) string {
 // strings pass through unchanged, while lists, maps, numbers, and booleans
 // use JSON syntax. In particular, a []string{"user: 1"} reference must render
 // as ["user: 1"], not Go's fmt representation [user: 1].
+// FormatDisplayValue renders a variable value the way display templates do.
+func FormatDisplayValue(value any) string {
+	return stringifyDisplayValue(value)
+}
+
 func stringifyDisplayValue(value any) string {
 	if text, ok := value.(string); ok {
 		return text
