@@ -1897,3 +1897,32 @@ func TestCreateProviderInstanceUsesActiveTenantProvider(t *testing.T) {
 		t.Fatalf("created instance provider_id = %q, want provider-2", created.ProviderID)
 	}
 }
+
+func TestSelectedModelInheritsCatalogFeaturesUnlessOverridden(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	seedModelProviderServiceScope(t, db)
+	if err := db.Model(&entity.TenantModelProvider{}).Where("id = ?", "provider-1").Update("provider_name", "Gnani AI").Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	svc := NewModelProviderService()
+	for _, tc := range []struct {
+		name         string
+		extra        map[string]interface{}
+		wantThinking bool
+	}{{"selected", nil, true}, {"override", map[string]interface{}{"thinking": false}, false}} {
+		selection := []CreateInstanceModelInfo{{ModelName: "evon-v3.5", ModelTypes: []string{"chat"}, Extra: tc.extra}}
+		if _, err := svc.CreateProviderInstance(ctx, "Gnani AI", tc.name, "test-key", "", "default", selection); err != nil {
+			t.Fatal(err)
+		}
+		models, err := svc.ListInstanceModels(ctx, "Gnani AI", tc.name)
+		if err != nil || len(models) != 1 {
+			t.Fatalf("instance %s: got %d models, err = %v", tc.name, len(models), err)
+		}
+		extra := models[0]["extra"].(map[string]interface{})
+		if extra["thinking"] != tc.wantThinking || extra["is_tools"] != true {
+			t.Errorf("instance %s: unexpected model features %v", tc.name, extra)
+		}
+	}
+}
