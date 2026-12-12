@@ -20,6 +20,7 @@ import exaLogo from '@/assets/exa.png';
 import firecrawlLogo from '@/assets/firecrawl.png';
 import keirolabsLogo from '@/assets/keirolabs.png';
 import linkupLogo from '@/assets/linkup.png';
+import octenLogo from '@/assets/svg/octen.svg';
 import parallelLogo from '@/assets/svg/parallel.svg';
 import perplexityLogo from '@/assets/svg/perplexity.svg';
 import queritLogo from '@/assets/querit.png';
@@ -74,6 +75,11 @@ const webSearchProviderCatalog = [
     name: 'Linkup',
     logo: linkupLogo,
     value: WebSearchProvider.Linkup,
+  },
+  {
+    name: 'Octen',
+    logo: octenLogo,
+    value: WebSearchProvider.Octen,
   },
   {
     name: 'Parallel',
@@ -183,6 +189,12 @@ const providerKeyConfig = {
     tip: 'linkupApiKeyTip',
     placeholder: 'linkupApiKeyMessage',
     helpUrl: 'https://app.linkup.so',
+  },
+  [WebSearchProvider.Octen]: {
+    name: 'prompt_config.octen_api_key',
+    tip: 'octenApiKeyTip',
+    placeholder: 'octenApiKeyMessage',
+    helpUrl: 'https://octen.ai/platform/api-keys',
   },
   [WebSearchProvider.Parallel]: {
     name: 'prompt_config.parallel_api_key',
