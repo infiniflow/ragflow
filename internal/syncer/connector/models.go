@@ -30,6 +30,21 @@ import (
 // restarts the current task window instead of silently guessing a new offset.
 var ErrSyncResumeInvalid = errors.New("sync resume checkpoint is no longer valid")
 
+// ErrDocumentSkipped marks a per-document fetch failure the runner must not
+// treat as a task failure, so one unreadable file cannot block the whole task.
+// The document is counted as skipped and the run's completion watermark is
+// held behind it, so the next sync's listing window selects it again until a
+// fetch succeeds.
+var ErrDocumentSkipped = errors.New("document fetch skipped")
+
+// ErrDocumentIneligible marks a document a source can never deliver as it
+// currently stands: a zero-byte body, or a body above the hard download cap.
+// Retrying it changes nothing until the file itself changes, and a change
+// brings a new modified time, so the normal listing window picks it up again.
+// The runner therefore counts it as skipped without holding the watermark
+// behind it, which would otherwise keep every later file in every poll.
+var ErrDocumentIneligible = errors.New("document permanently ineligible")
+
 // SourceDocument is the normalized document emitted by datasource connectors.
 type SourceDocument struct {
 	SourceID           string
@@ -47,6 +62,14 @@ type SourceDocument struct {
 type FetchReference struct {
 	Key      string
 	SizeHint int64
+}
+
+// BatchBound optionally bounds how many batches of one sync session may be in
+// flight at once. SyncRunner drains a completed batch before submitting the
+// next one once a session reports a bound, so one source cannot fill the shared
+// worker pool and queue while its own downloads are throttled.
+type BatchBound interface {
+	MaxOutstandingBatches() int
 }
 
 // SyncCheckpoint is a connector-owned resume point.

@@ -31,6 +31,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ragflow/internal/common"
@@ -41,11 +42,30 @@ const (
 	defaultWebDAVSizeThreshold = 20 * 1024 * 1024
 	webdavRequestTimeout       = 60 * time.Second
 	maxWebDAVResponseSize      = 32 * 1024 * 1024
+	webdavMtimeTolerance       = 24 * time.Hour
 	webdavPropfindBody         = `<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><allprop/></propfind>`
+	// webdavMaxConcurrentDownloads bounds the GETs one sync session sends to
+	// one server. The runner fetches from up to 400 workers across tasks, so
+	// without a per-session bound an initial sync of a large tree can burst
+	// hundreds of requests at a server that previously served serial
+	// downloads; a throttling or timing-out server then looks like a set of
+	// unchanged files. The default matches the batch size, so the batches
+	// still run in parallel while one server never sees more than this many.
+	webdavMaxConcurrentDownloads = 2
+	// webdavMaxOutstandingBatches bounds the batches one session keeps in the
+	// shared queue. With the download bound above, a catch-up of a large tree
+	// would otherwise submit batches until the queue backpressures, leaving
+	// hundreds of documents queued behind two running GETs and delaying other
+	// sources' jobs.
+	webdavMaxOutstandingBatches = 4
 )
 
 var (
-	webdavTextExtensions = map[string]struct{}{
+	// errWebDAVResponseTooLarge separates a body over the hard download cap
+	// from a transport or status failure: the former cannot be fixed by
+	// retrying, the latter can.
+	errWebDAVResponseTooLarge = errors.New("webdav response exceeds the download cap")
+	webdavTextExtensions      = map[string]struct{}{
 		".txt": {}, ".md": {}, ".mdx": {}, ".conf": {}, ".log": {}, ".json": {},
 		".csv": {}, ".tsv": {}, ".xml": {}, ".yml": {}, ".yaml": {}, ".sql": {},
 	}
@@ -66,6 +86,7 @@ type WebDAVConnector struct {
 	username      string
 	password      string
 	sizeThreshold int64
+	syncSizeLimit int64
 	client        *webdavClient
 	listFiles     func(ctx context.Context, target string) ([]webdavFile, error)
 	downloadFile  func(ctx context.Context, fileURL string) ([]byte, error)
@@ -90,6 +111,7 @@ func NewWebDAVConnector(config map[string]any) (*WebDAVConnector, error) {
 		username:      username,
 		password:      password,
 		sizeThreshold: webDAVSizeThreshold(),
+		syncSizeLimit: webDAVSyncSizeLimit(),
 		client: &webdavClient{
 			baseURL:    baseURL,
 			httpClient: httpClient,
@@ -188,9 +210,19 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 	if err != nil {
 		return nil, err
 	}
-	start := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	// A WebDAV server's Last-Modified clock can lag ours, typically from a
+	// timezone misconfiguration. The previous cycle's end is the lower bound,
+	// so a skewed mtime sits permanently below the watermark and the file is
+	// skipped on every poll. Widen the bound by a day so such files are
+	// selected again; the metadata fingerprint lets SyncRunner drop the ones
+	// that did not change without downloading them.
+	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	start := epoch
 	if request.WindowStart != nil {
-		start = *request.WindowStart
+		start = request.WindowStart.Add(-webdavMtimeTolerance)
+		if start.Before(epoch) {
+			start = epoch
+		}
 	}
 	end := request.WindowEnd
 	if end.IsZero() {
@@ -203,21 +235,17 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 		if !file.hasModified {
 			file.modified = end
 		}
-		if !start.Before(file.modified) || file.modified.After(end) {
+		if file.modified.Before(start) || file.modified.After(end) {
 			continue
 		}
-		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.sizeThreshold {
+		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.syncSizeLimit {
 			continue
 		}
-		blob, err := c.downloadFile(ctx, file.url)
-		if err != nil || len(blob) == 0 {
-			continue
-		}
-		documents = append(documents, c.buildDocument(file, blob, nameCounts))
+		documents = append(documents, c.buildDocument(file, nameCounts))
 	}
 	sort.Slice(documents, func(i, j int) bool { return documents[i].SourceID < documents[j].SourceID })
 
-	session := &webdavSyncSession{documents: documents, batchSize: c.batchSize}
+	session := &webdavSyncSession{documents: documents, batchSize: c.batchSize, download: c.downloadFile}
 	if err := session.applyResume(request.Resume); err != nil {
 		return nil, err
 	}
@@ -241,16 +269,31 @@ func (c *WebDAVConnector) OpenPrune(ctx context.Context, request PruneRequest) (
 	return &webdavPruneSession{documents: documents, batchSize: c.batchSize}, nil
 }
 
-func (c *WebDAVConnector) buildDocument(file webdavFile, blob []byte, nameCounts map[string]int) SourceDocument {
+func (c *WebDAVConnector) buildDocument(file webdavFile, nameCounts map[string]int) SourceDocument {
 	return SourceDocument{
 		SourceID:           c.sourceID(file.url),
 		SemanticIdentifier: webdavSemanticIdentifier(file, c.remotePath, nameCounts),
 		Extension:          webdavExtension(file.url),
-		Blob:               blob,
+		FetchRef:           &FetchReference{Key: file.url, SizeHint: file.size},
 		UpdatedAt:          file.modified,
 		SizeBytes:          file.size,
-		Fingerprint:        contentFingerprint(blob),
+		Fingerprint:        webdavFingerprint(file),
 	}
+}
+
+// webdavFingerprint identifies one revision from the PROPFIND metadata, which
+// is already in hand. SyncRunner compares it with the stored value before it
+// fetches a body, so an unchanged file costs no download. Servers that omit
+// Last-Modified get an empty fingerprint and are fetched on every poll, because
+// nothing in the listing can tell their revisions apart.
+func webdavFingerprint(file webdavFile) string {
+	if !file.hasModified {
+		return ""
+	}
+	return stableFingerprint(map[string]any{
+		"size":     file.size,
+		"modified": file.modified.UTC().Format(time.RFC3339Nano),
+	})
 }
 
 func (c *WebDAVConnector) sourceID(fileURL string) string {
@@ -277,6 +320,16 @@ type webdavSyncSession struct {
 	documents []SourceDocument
 	batchSize int
 	index     int
+	download  func(ctx context.Context, fileURL string) ([]byte, error)
+	slotsOnce sync.Once
+	slots     chan struct{}
+}
+
+// downloadSlot returns the session's per-server GET semaphore, creating it on
+// first use so a session built directly in a test is bounded too.
+func (s *webdavSyncSession) downloadSlot() chan struct{} {
+	s.slotsOnce.Do(func() { s.slots = make(chan struct{}, webdavMaxConcurrentDownloads) })
+	return s.slots
 }
 
 // NextBatch returns the next WebDAV document batch.
@@ -297,6 +350,45 @@ func (s *webdavSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 // Close closes the WebDAV sync session.
 func (s *webdavSyncSession) Close() error {
 	return nil
+}
+
+// MaxOutstandingBatches bounds how many WebDAV batches may wait in the shared
+// queue. Each batch holds at most batchSize documents and at most
+// webdavMaxConcurrentDownloads GETs run at once, so a large catch-up from one
+// server cannot occupy the shared workers and delay an unrelated source.
+func (s *webdavSyncSession) MaxOutstandingBatches() int {
+	return webdavMaxOutstandingBatches
+}
+
+// Fetch downloads a selected WebDAV file. SyncRunner calls it only for a
+// document whose fingerprint differs from the stored one. A download failure
+// is a per-document skip, not a task failure: before fetching became lazy this
+// file was dropped from the listing and the run still completed, and one
+// unreadable file must not fail every later retry of the task.
+//
+// A body this connector can never deliver, empty or above the download cap, is
+// reported as ineligible instead: retrying it until the file changes only holds
+// the watermark back and re-lists every later file on every poll.
+func (s *webdavSyncSession) Fetch(ctx context.Context, ref FetchReference) ([]byte, error) {
+	slots := s.downloadSlot()
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-slots }()
+
+	blob, err := s.download(ctx, ref.Key)
+	if err != nil {
+		if errors.Is(err, errWebDAVResponseTooLarge) {
+			return nil, fmt.Errorf("%w: %s: %v", ErrDocumentIneligible, ref.Key, err)
+		}
+		return nil, fmt.Errorf("%w: %s: %v", ErrDocumentSkipped, ref.Key, err)
+	}
+	if len(blob) == 0 {
+		return nil, fmt.Errorf("%w: %s returned an empty body", ErrDocumentIneligible, ref.Key)
+	}
+	return blob, nil
 }
 
 // applyResume advances past the last committed WebDAV document when retrying a task.
@@ -461,7 +553,7 @@ func (c *webdavClient) download(ctx context.Context, fileURL string) ([]byte, er
 		return nil, err
 	}
 	if len(blob) > maxWebDAVResponseSize {
-		return nil, fmt.Errorf("webdav response exceeds maximum size of %d bytes", maxWebDAVResponseSize)
+		return nil, fmt.Errorf("%w: webdav response exceeds maximum size of %d bytes", errWebDAVResponseTooLarge, maxWebDAVResponseSize)
 	}
 	return blob, nil
 }
@@ -652,10 +744,21 @@ func normalizeWebDAVPath(remotePath string) string {
 	return remotePath
 }
 
-// webDAVSizeThreshold returns the configured blob size threshold.
+// webDAVSizeThreshold returns the configured blob size threshold. Prune uses it
+// verbatim: the retain set decides which stored documents survive, so a file the
+// connector cannot download must still be reported as present. Dropping it here
+// would let DeleteStale remove a document whose source still exists.
 func webDAVSizeThreshold() int64 {
 	if n := common.GetEnvInt("BLOB_STORAGE_SIZE_THRESHOLD", 0); n > 0 {
 		return int64(n)
 	}
-	return defaultWebDAVSizeThreshold
+	return int64(defaultWebDAVSizeThreshold)
+}
+
+// webDAVSyncSizeLimit bounds the sync listing by both the configured threshold
+// and the hard download cap. A threshold above that cap would list files this
+// connector can never deliver, and each poll would then transfer the cap plus
+// one byte before rejecting them.
+func webDAVSyncSizeLimit() int64 {
+	return min(webDAVSizeThreshold(), maxWebDAVResponseSize)
 }
