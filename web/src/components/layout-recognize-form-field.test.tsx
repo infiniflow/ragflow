@@ -33,6 +33,11 @@ jest.mock('./model-tree-select', () => ({
     allAddedModels: [
       { model_id: 'mineru-uuid', provider_name: 'MinerU' },
       { model_id: 'minerunet-uuid', provider_name: 'MinerU.Net' },
+      {
+        model_id: 'somark-uuid',
+        provider_name: 'SoMark',
+        instance_id: 'somark-instance',
+      },
       { model_id: 'other-uuid', provider_name: 'Other' },
     ],
     isFetched: true,
@@ -273,6 +278,15 @@ const deepDocModels = [
     instance_name: 'mineru-instance',
     model_type: ['ocr'],
   },
+  {
+    model_id: 'somark-uuid',
+    name: 'somark',
+    provider_name: 'SoMark',
+    provider_id: 'somark-provider',
+    instance_id: 'somark-instance',
+    instance_name: 'somark-instance',
+    model_type: ['ocr'],
+  },
 ];
 
 const deepDocTree = [
@@ -308,6 +322,17 @@ const deepDocTree = [
       },
     ],
   },
+  {
+    id: 'SoMark',
+    title: 'SoMark',
+    children: [
+      {
+        id: 'SoMark||somark-provider||somark-instance',
+        title: 'somark-instance',
+        children: [{ id: 'somark-uuid', title: 'somark' }],
+      },
+    ],
+  },
 ];
 
 function mockDeepDocModels() {
@@ -330,6 +355,7 @@ function mockDeepDocModelsWithoutBuiltin() {
       ),
     },
     deepDocTree[1],
+    deepDocTree[2],
   ];
   (useModelTree as jest.Mock).mockReturnValue({
     treeData: tree,
@@ -359,6 +385,33 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       parse_method: 'mineru',
       layout_recognizer: 'mineru-uuid',
     });
+  });
+
+  it('writes a SoMark model node as engine token plus instance selector', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('somark-uuid');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'somark',
+      layout_recognizer: 'somark-uuid',
+    });
+  });
+
+  it('restores the selected SoMark node from a stored instance_id', () => {
+    render(
+      <Fixture
+        method="somark"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="somark-instance"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('somark-uuid');
   });
 });
 

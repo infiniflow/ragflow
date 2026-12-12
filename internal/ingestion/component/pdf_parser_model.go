@@ -170,7 +170,7 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 	if result.File == nil {
 		result.File = make(map[string]any)
 	}
-	result.File["parse_method"] = selector
+	result.File["parse_method"] = engine
 	return result, true, nil
 }
 

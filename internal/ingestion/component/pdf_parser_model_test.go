@@ -583,6 +583,24 @@ func TestTenantPDFParserSelectorPrecedence(t *testing.T) {
 	}
 }
 
+// TestTenantPDFParserResultReportsEngineToken keeps the unified contract in the
+// parsed file metadata: parse_method names the engine, while
+// layout_recognizer carries the selected instance.
+func TestTenantPDFParserResultReportsEngineToken(t *testing.T) {
+	db, ref, requests := tenantPDFParserFixture(t, "SoMark")
+	res, handled, err := maybeDispatchTenantPDFParser(t.Context(), db, "sample.pdf", []byte("pdf"),
+		"tenant-1", schema.ParserSetup{"parse_method": "somark", "layout_recognizer": ref})
+	if !handled || err != nil {
+		t.Fatalf("explicit SoMark engine not dispatched: handled=%v err=%v", handled, err)
+	}
+	if got := res.File["parse_method"]; got != "somark" {
+		t.Fatalf("result parse_method = %v, want the engine token somark", got)
+	}
+	if len(requests) == 0 {
+		t.Fatal("selected SoMark instance never received a parser request")
+	}
+}
+
 // TestTenantPDFParserExplicitOptions keeps non-secret overrides while ignoring
 // pipeline endpoint/key values in favor of the explicitly selected instance.
 func TestTenantPDFParserExplicitOptions(t *testing.T) {

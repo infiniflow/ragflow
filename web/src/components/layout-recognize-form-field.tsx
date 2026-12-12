@@ -60,16 +60,21 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
 const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
+const soMarkProviderNames = ['SoMark'];
 
 /**
  * Collapses the model layer for providers whose instances each carry a single
- * model (DeepDoc, MinerU), so selecting an instance is enough and the tree
- * shows the operator-defined instance name instead of a generic model name.
- * Instances with more than one model keep their model leaves: hiding the model
- * layer there would make two models on one instance indistinguishable.
+ * model (DeepDoc, MinerU, SoMark), so selecting an instance is enough and the
+ * tree shows the operator-defined instance name instead of a generic model
+ * name. Instances with more than one model keep their model leaves: hiding the
+ * model layer there would make two models on one instance indistinguishable.
  */
 function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
-  const collapsedProviders = [deepDocProviderName, ...minerUProviderNames];
+  const collapsedProviders = [
+    deepDocProviderName,
+    ...minerUProviderNames,
+    ...soMarkProviderNames,
+  ];
   return nodes.map((node) => {
     if (!collapsedProviders.includes(node.id) || !node.children?.length) {
       return node;
@@ -97,6 +102,23 @@ function isMinerUProviderName(provider: string): boolean {
   return [LLMFactory.MinerU, LLMFactory.MinerUNet].some(
     (factory) => factory.toLowerCase() === provider.toLowerCase(),
   );
+}
+
+function isSoMarkProviderName(provider: string): boolean {
+  return soMarkProviderNames.some(
+    (factory) => factory.toLowerCase() === provider.toLowerCase(),
+  );
+}
+
+/**
+ * Returns the engine token a provider's model node must write to
+ * parse_method under the unified contract, or '' when the provider is not a
+ * parser engine with an instance selector.
+ */
+function parserEngineForProvider(provider: string): string {
+  if (isMinerUProviderName(provider)) return 'mineru';
+  if (isSoMarkProviderName(provider)) return 'somark';
+  return '';
 }
 
 export function LayoutRecognizeFormField({
@@ -243,7 +265,8 @@ export function LayoutRecognizeFormField({
             allAddedModels.find(
               (model) =>
                 (model.provider_name === deepDocProviderName ||
-                  minerUProviderNames.includes(model.provider_name)) &&
+                  minerUProviderNames.includes(model.provider_name) ||
+                  soMarkProviderNames.includes(model.provider_name)) &&
                 model.instance_id === instanceID,
             )?.model_id ?? ''
           );
@@ -260,7 +283,7 @@ export function LayoutRecognizeFormField({
                   : ParseDocumentType.DeepDOC.toLowerCase()
             : layoutRecognizerField &&
                 typeof field.value === 'string' &&
-                field.value.toLowerCase() === 'mineru' &&
+                ['mineru', 'somark'].includes(field.value.toLowerCase()) &&
                 typeof watchedLayoutRecognizer === 'string' &&
                 watchedLayoutRecognizer.trim() !== ''
               ? (() => {
@@ -277,22 +300,18 @@ export function LayoutRecognizeFormField({
             allAddedModels.find((model) => model.model_id === value)
               ?.provider_name !== deepDocProviderName
           ) {
-            // Under the unified contract a MinerU model node selects the
-            // engine via parse_method and the concrete instance via
-            // layout_recognizer, instead of putting the model id in
+            // Under the unified contract a MinerU or SoMark model node
+            // selects the engine via parse_method and the concrete instance
+            // via layout_recognizer, instead of putting the model id in
             // parse_method.
-            const selectedProvider = allAddedModels.find(
-              (model) => model.model_id === value,
-            )?.provider_name;
-            if (
-              layoutRecognizerField &&
-              isMinerUProviderName(
-                selectedProvider ??
-                  parseModelValue(value)?.model_provider ??
-                  '',
-              )
-            ) {
-              form.setValue(name, 'mineru', {
+            const selectedProvider =
+              allAddedModels.find((model) => model.model_id === value)
+                ?.provider_name ??
+              parseModelValue(value)?.model_provider ??
+              '';
+            const engine = parserEngineForProvider(selectedProvider);
+            if (layoutRecognizerField && engine) {
+              form.setValue(name, engine, {
                 shouldDirty: true,
                 shouldValidate: true,
               });
