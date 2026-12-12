@@ -48,6 +48,11 @@ export interface DSL {
   globals: Record<string, any>;
   variables: Record<string, GlobalVariableType>;
   retrieval: IReference[];
+  canvas_background?: {
+    mode: 'default' | 'color' | 'image';
+    color?: string;
+    image?: string;
+  };
 }
 
 export interface IOperator {

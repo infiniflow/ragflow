@@ -1,3 +1,8 @@
+import {
+  canvasBackgroundFromDsl,
+  LegacyCanvasBackgroundGlobalKey,
+} from '@/components/canvas/canvas-background';
+
 // DSL bridge — single wire shape for the agent canvas.
 //
 // The RAGFlow agent DSL has exactly one canonical wire shape, used
@@ -136,6 +141,23 @@ export const importDsl = (
     components = seed.components as DSLComponents;
   }
 
+  const globals = {
+    ...((rawParsed.globals as Record<string, unknown> | undefined) ??
+      (seed.globals as Record<string, unknown>) ??
+      {}),
+  };
+  const hasBackground =
+    (rawParsed != null &&
+      typeof rawParsed === 'object' &&
+      'canvas_background' in rawParsed &&
+      (rawParsed as { canvas_background?: unknown }).canvas_background !=
+        null) ||
+    globals[LegacyCanvasBackgroundGlobalKey] != null;
+  const canvasBackground = hasBackground
+    ? canvasBackgroundFromDsl(rawParsed)
+    : undefined;
+  if (hasBackground) delete globals[LegacyCanvasBackgroundGlobalKey];
+
   return {
     ...seed,
     graph,
@@ -144,7 +166,8 @@ export const importDsl = (
     history: rawParsed.history ?? seed.history,
     path: rawParsed.path ?? seed.path,
     variables: rawParsed.variables ?? seed.variables,
-    globals: rawParsed.globals ?? seed.globals,
+    globals,
+    ...(canvasBackground ? { canvas_background: canvasBackground } : {}),
   } as unknown as DSL;
 };
 

@@ -451,4 +451,49 @@ describe('dsl-bridge round-trip stability', () => {
       nodes.find((node: any) => node.id === 'Iteration:IterateList')?.type,
     ).toBe('iterationNode');
   });
+
+  it('keeps a validated canvas background and drops the legacy global', () => {
+    const imported = bridge.importDsl(
+      {
+        graph: {
+          nodes: [
+            {
+              id: 'note-1',
+              position: { x: 1, y: 2 },
+              data: { label: 'Note', form: {} },
+            },
+          ],
+          edges: [],
+        },
+        globals: {
+          'sys.query': '',
+          'sys.canvas_background': { mode: 'color', color: '#111827' },
+        },
+        canvas_background: { mode: 'color', color: '#0f2744' },
+      },
+      true,
+    ) as any;
+    expect(imported.canvas_background).toEqual({
+      mode: 'color',
+      color: '#0f2744',
+    });
+    expect(imported.globals['sys.canvas_background']).toBeUndefined();
+    expect(imported.globals['sys.query']).toBe('');
+    expect(imported.graph.nodes[0].position).toEqual({ x: 1, y: 2 });
+
+    const legacy = bridge.importDsl(
+      {
+        graph: { nodes: [], edges: [] },
+        globals: {
+          'sys.canvas_background': { mode: 'color', color: '#112233' },
+        },
+      },
+      true,
+    ) as any;
+    expect(legacy.canvas_background).toEqual({
+      mode: 'color',
+      color: '#112233',
+    });
+    expect(legacy.globals['sys.canvas_background']).toBeUndefined();
+  });
 });

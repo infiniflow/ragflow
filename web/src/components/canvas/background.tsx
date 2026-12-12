@@ -14,9 +14,8 @@
  *  limitations under the License.
  */
 
-const CanvasBackgroundStyle = {
-  backgroundColor: 'rgb(var(--bg-canvas))',
-};
+import { CSSProperties } from 'react';
+import { CanvasBackgroundSetting } from './canvas-background';
 
 const CanvasDotsStyle = {
   backgroundImage:
@@ -25,19 +24,41 @@ const CanvasDotsStyle = {
   filter: 'blur(1px)',
 };
 
-export function AgentBackground() {
+export function AgentBackground({
+  setting,
+}: {
+  setting?: CanvasBackgroundSetting | null;
+}) {
+  const mode = setting?.mode ?? 'default';
+  const solid =
+    mode === 'color' && setting?.color
+      ? setting.color
+      : 'rgb(var(--bg-canvas))';
+  const image = mode === 'image' ? setting?.image : undefined;
+  const surfaceStyle: CSSProperties = image
+    ? {
+        backgroundColor: setting?.color || 'rgb(var(--bg-canvas))',
+        backgroundImage: `url("${image}")`,
+        backgroundPosition: 'center',
+        backgroundRepeat: 'no-repeat',
+        backgroundSize: 'cover',
+      }
+    : { backgroundColor: solid };
+
   return (
     <>
       <div
         aria-hidden
         className="react-flow__background absolute inset-0 rounded-lg"
-        style={CanvasBackgroundStyle}
+        style={surfaceStyle}
       />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 z-0 rounded-lg"
-        style={CanvasDotsStyle}
-      />
+      {mode === 'default' ? (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-0 rounded-lg"
+          style={CanvasDotsStyle}
+        />
+      ) : null}
     </>
   );
 }

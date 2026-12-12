@@ -1,4 +1,8 @@
 import { AgentBackground } from '@/components/canvas/background';
+import {
+  canvasBackgroundFromDsl,
+  noteCanvasDraftRestored,
+} from '@/components/canvas/canvas-background';
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import Spotlight from '@/components/spotlight';
@@ -28,6 +32,7 @@ import {
   useUpdateVersion,
 } from '@/hooks/use-agent-request';
 import { useAgentVersionPermissions } from '@/ee/pages/agent/use-agent-version-permissions';
+import { enqueueDraftSave } from '../hooks/use-save-graph';
 import { cn } from '@/lib/utils';
 import { formatDate } from '@/utils/date';
 import { ConnectionMode, ReactFlow, ReactFlowProvider } from '@xyflow/react';
@@ -207,9 +212,13 @@ export default function AgentVersionHistory() {
       });
       if (ok && selectedId === pending.versionId) setSelectedId('');
     } else if (pending.kind === 'restore') {
-      const ok = await applyVersion({
-        canvasId,
-        versionId: pending.versionId,
+      const ok = await enqueueDraftSave(async () => {
+        const applied = await applyVersion({
+          canvasId,
+          versionId: pending.versionId,
+        });
+        if (applied) noteCanvasDraftRestored(canvasId);
+        return applied;
       });
       if (ok) {
         navigateToAgent(
@@ -236,6 +245,8 @@ export default function AgentVersionHistory() {
       setSelectedId(data[0].id);
     }
   }, [data, selectedId]);
+
+  const previewBackground = canvasBackgroundFromDsl(agent?.dsl);
 
   return (
     <DropdownProvider>
@@ -412,8 +423,16 @@ export default function AgentVersionHistory() {
                         nodesConnectable={false}
                         elementsSelectable={false}
                       >
-                        <AgentBackground></AgentBackground>
-                        <Spotlight className="z-0" opcity={0.7} coverage={70} />
+                        <AgentBackground
+                          setting={previewBackground}
+                        ></AgentBackground>
+                        {previewBackground.mode === 'default' ? (
+                          <Spotlight
+                            className="z-0"
+                            opcity={0.7}
+                            coverage={70}
+                          />
+                        ) : null}
                       </ReactFlow>
                     </CanvasSnapshotContext.Provider>
                   </ReactFlowProvider>

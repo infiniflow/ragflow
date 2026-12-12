@@ -281,3 +281,51 @@ func TestResetForCanvas_NilAndEmptyDSL(t *testing.T) {
 		t.Errorf("globals key injected: %v", got["globals"])
 	}
 }
+
+func TestResetForCanvas_PreservesCanvasBackground(t *testing.T) {
+	background := map[string]any{"mode": "color", "color": "#112233"}
+	in := map[string]any{
+		"graph": map[string]any{"nodes": []any{map[string]any{"id": "begin"}}},
+		"globals": map[string]any{
+			"sys.query":             "hello",
+			"sys.canvas_background": background,
+		},
+		"canvas_background": background,
+	}
+	got := ResetForCanvas(in)
+	if !reflect.DeepEqual(got["canvas_background"], background) {
+		t.Fatalf("canvas_background = %v", got["canvas_background"])
+	}
+	globals := got["globals"].(map[string]any)
+	if globals["sys.query"] != "" {
+		t.Fatalf("sys.query = %v", globals["sys.query"])
+	}
+	if !reflect.DeepEqual(globals["sys.canvas_background"], map[string]any{}) {
+		t.Fatalf("legacy sys background = %v", globals["sys.canvas_background"])
+	}
+	if !reflect.DeepEqual(got["graph"], in["graph"]) {
+		t.Fatalf("graph = %v", got["graph"])
+	}
+}
+
+func TestResetForCanvas_PromotesLegacyCanvasBackground(t *testing.T) {
+	background := map[string]any{"mode": "image", "image": "data:image/jpeg;base64,aaaa"}
+	in := map[string]any{
+		"globals": map[string]any{
+			"sys.canvas_background": background,
+		},
+	}
+	got := ResetForCanvas(in)
+	if !reflect.DeepEqual(got["canvas_background"], background) {
+		t.Fatalf("promoted background = %v", got["canvas_background"])
+	}
+	globals := got["globals"].(map[string]any)
+	if !reflect.DeepEqual(globals["sys.canvas_background"], map[string]any{}) {
+		t.Fatalf("legacy sys background = %v", globals["sys.canvas_background"])
+	}
+	background["mode"] = "color"
+	promoted := got["canvas_background"].(map[string]any)
+	if promoted["mode"] != "image" {
+		t.Fatal("promoted background aliases the input map")
+	}
+}

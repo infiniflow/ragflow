@@ -125,6 +125,10 @@ func ResetForCanvas(dsl map[string]any) map[string]any {
 	// Stash the (deep-copied) globals back into out so the
 	// returned DSL reflects every change the reset loop makes.
 	out["globals"] = globals
+	// Presentation metadata lives beside the graph, not in sys.*,
+	// so a run reset cannot clear a saved canvas background. Drafts
+	// that still store it under the old sys key are lifted first.
+	keepCanvasBackground(out, globals)
 
 	// Reset in place on the snapshot. Go map iteration order is
 	// non-deterministic, so collect the sys./env. keys first and
@@ -162,6 +166,20 @@ func ResetForCanvas(dsl map[string]any) map[string]any {
 	}
 
 	return out
+}
+
+const canvasBackgroundField = "canvas_background"
+const legacyCanvasBackgroundKey = "sys.canvas_background"
+
+func keepCanvasBackground(out map[string]any, globals map[string]any) {
+	if _, exists := out[canvasBackgroundField]; exists {
+		return
+	}
+	legacy, ok := globals[legacyCanvasBackgroundKey].(map[string]any)
+	if !ok || legacy == nil {
+		return
+	}
+	out[canvasBackgroundField] = common.DeepCopyMap(legacy)
 }
 
 // zeroByType returns the type-appropriate "empty" value for v,
