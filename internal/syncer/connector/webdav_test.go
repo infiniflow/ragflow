@@ -669,8 +669,10 @@ func TestWebDAVConnectorOpenSyncIncludesSizedFileWithoutLastModified(t *testing.
 
 // TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap verifies a size
 // threshold above the hard download cap cannot list a file this connector can
-// never deliver. Otherwise every poll transfers the cap plus one byte before
-// rejecting the body, and the rejection pins the watermark.
+// never deliver, while the same file stays in the prune retain set. Otherwise
+// every poll transfers the cap plus one byte before rejecting the body, and the
+// rejection pins the watermark; and pruning deletes a document whose source is
+// still listed.
 func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
 	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", fmt.Sprintf("%d", maxWebDAVResponseSize+1))
 	content := strings.Repeat("x", maxWebDAVResponseSize+1)
@@ -680,8 +682,11 @@ func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
 		"/notes/large.txt": {content: content, size: int64(len(content)), hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"},
 	})
 	connector := webDAVTestConnector(t, server.URL, false, 10)
-	if connector.sizeThreshold != maxWebDAVResponseSize {
-		t.Fatalf("size threshold = %d, want %d", connector.sizeThreshold, maxWebDAVResponseSize)
+	if connector.syncSizeLimit != maxWebDAVResponseSize {
+		t.Fatalf("sync size limit = %d, want %d", connector.syncSizeLimit, maxWebDAVResponseSize)
+	}
+	if connector.sizeThreshold != maxWebDAVResponseSize+1 {
+		t.Fatalf("prune threshold = %d, want the configured %d", connector.sizeThreshold, maxWebDAVResponseSize+1)
 	}
 
 	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")})
@@ -694,6 +699,19 @@ func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
 	}
 	if len(*getRequests) != 0 {
 		t.Fatalf("download requests = %d, want 0", len(*getRequests))
+	}
+
+	pruneSession, err := connector.OpenPrune(t.Context(), PruneRequest{})
+	if err != nil {
+		t.Fatalf("OpenPrune failed: %v", err)
+	}
+	defer pruneSession.Close()
+	pruneBatch, err := pruneSession.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("prune NextBatch failed: %v", err)
+	}
+	if len(pruneBatch.Documents) != 1 {
+		t.Fatalf("prune documents = %d, want 1 (the listed file must be retained)", len(pruneBatch.Documents))
 	}
 }
 

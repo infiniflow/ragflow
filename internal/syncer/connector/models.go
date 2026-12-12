@@ -64,6 +64,14 @@ type FetchReference struct {
 	SizeHint int64
 }
 
+// BatchBound optionally bounds how many batches of one sync session may be in
+// flight at once. SyncRunner drains a completed batch before submitting the
+// next one once a session reports a bound, so one source cannot fill the shared
+// worker pool and queue while its own downloads are throttled.
+type BatchBound interface {
+	MaxOutstandingBatches() int
+}
+
 // SyncCheckpoint is a connector-owned resume point.
 type SyncCheckpoint struct {
 	Cursor    string     `json:"cursor,omitempty"`

@@ -173,6 +173,9 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		}
 
 		// a batch, a syncJob
+		if pendingBatches, err = r.applyBatchBound(ctx, taskContext.Task.ID, session, pendingBatches, &checkpointState, &stats, &fetchSkipped); err != nil {
+			return "", err
+		}
 		pending, err := r.submitBatch(ctx, taskContext, sourceType, session, batch)
 		if err != nil {
 			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "batch", "[ERROR] Could not queue file batch")
@@ -295,6 +298,29 @@ func (r *SyncRunner) collectResults(ctx context.Context, taskID string, pendingB
 		return firstErr
 	}
 	return nil
+}
+
+// sessionBatchBound reports how many of a session's batches may be in flight at
+// once, or 0 when the session declares no bound.
+func sessionBatchBound(session syncerconnector.SyncSession) int {
+	if bounded, ok := session.(syncerconnector.BatchBound); ok {
+		return bounded.MaxOutstandingBatches()
+	}
+	return 0
+}
+
+// applyBatchBound drains the oldest pending batches until fewer than the
+// session's bound remain, so the next submission cannot push the source past
+// it. Draining head-first keeps the checkpoint commit order unchanged.
+func (r *SyncRunner) applyBatchBound(ctx context.Context, taskID string, session syncerconnector.SyncSession, pendingBatches []pendingBatchResult, checkpointState *syncerconnector.SyncCheckpointState, stats *service.SyncStats, fetchSkipped *[]syncerconnector.SourceDocument) ([]pendingBatchResult, error) {
+	bound := sessionBatchBound(session)
+	for bound > 0 && len(pendingBatches) >= bound {
+		if err := r.collectResults(ctx, taskID, pendingBatches[:1], checkpointState, stats, fetchSkipped); err != nil {
+			return pendingBatches, err
+		}
+		pendingBatches = append(pendingBatches[:0], pendingBatches[1:]...)
+	}
+	return pendingBatches, nil
 }
 
 // pendingBatchResult pairs one submitted batch's result channel with the
