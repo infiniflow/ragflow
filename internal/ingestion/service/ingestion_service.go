@@ -29,6 +29,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	infinityengine "ragflow/internal/engine/infinity"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion"
 	"ragflow/internal/ingestion/knowledge_compile"
@@ -38,7 +39,6 @@ import (
 	"ragflow/internal/permission"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/service/datasetversion"
-	documentpkg "ragflow/internal/service/document"
 	"ragflow/internal/service/ingestprogress"
 
 	"github.com/cenkalti/backoff/v5"
@@ -729,6 +729,18 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	switch task.Status {
 	case common.COMPLETED, common.STOPPED, common.FAILED:
 		common.Info(fmt.Sprintf("task %s is already %s", taskMessage.TaskID, task.Status))
+		// The delivery that wrote this status may have died before closing the
+		// run row (its worker stopped while the database refused the write,
+		// which is why the message came back). Every later attempt stops here,
+		// so this is the last chance to close that row: an open row would
+		// otherwise keep the run listed as running forever. Both writes are
+		// idempotent - a settled run costs one no-op update and no second
+		// terminal event - so repeating them on a healthy run changes nothing.
+		if !e.recordTerminalPipelineLog(taskRootCtx, task, ledgerStatusOfSettledTask(task.Status),
+			fmt.Sprintf("Task was already %s when the delivery was redelivered.", task.Status)) {
+			e.nackHandle(hb, handle, taskMessage.TaskID)
+			return
+		}
 		e.ackHandle(hb, handle, taskMessage.TaskID)
 		return
 	case common.RUNNING:
@@ -737,8 +749,13 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 			var identityErr *servicepkg.InvalidRunIdentityError
 			if errors.As(validateErr, &identityErr) {
 				common.Error(fmt.Sprintf("task %s has permanent run identity error: %s", task.ID, identityErr.Reason), validateErr)
-				if e.markFailed(taskRootCtx, task.ID, fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason)) {
-					e.recordTerminalPipelineLog(taskRootCtx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason))
+				reason := fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason)
+				if written, changed := e.markFailed(taskRootCtx, task.ID, task.RunID(), reason); written {
+					if changed {
+						// A concurrent settle (STOPPED/COMPLETED/FAILED) already
+						// logged its own terminal outcome; do not overwrite it.
+						e.recordTerminalPipelineLog(taskRootCtx, task, string(entity.TaskStatusFail), reason)
+					}
 					e.ackHandle(hb, handle, taskMessage.TaskID)
 				} else {
 					e.nackHandle(hb, handle, taskMessage.TaskID)
@@ -1032,30 +1049,79 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 		perTaskCancel()
 	}
 
-	e.settleMessage(ctx, taskCtx, hb, func(ctx context.Context) bool {
+	e.settleMessage(ctx, taskCtx, hb, func(ctx context.Context) taskOutcome {
 		return e.runTask(ctx, task)
 	})
 }
 
+// stopOutcome is what a stop attempt achieved. The three "nothing written"
+// answers are not interchangeable: two of them settle the delivery, and only
+// stopWritten means this caller may record a cancellation for its run.
+type stopOutcome int
+
+const (
+	// stopNotWritten means the write failed and nothing was settled: retry.
+	stopNotWritten stopOutcome = iota
+	// stopWritten means this caller moved the task to STOPPED, so it owns the
+	// run's cancellation entry.
+	stopWritten
+	// stopAlreadyTerminal means the task had already reached a terminal state.
+	// Nothing was written and nothing is owed: settle the delivery, but leave
+	// the run's recorded outcome alone.
+	stopAlreadyTerminal
+	// stopRebound means the fence rejected the write because the task now
+	// belongs to a replacement run. Settle the delivery and leave that run
+	// alone.
+	stopRebound
+)
+
+// settled reports whether the delivery can be acknowledged without a retry.
+func (o stopOutcome) settled() bool { return o != stopNotWritten }
+
 // markStopped transitions the task to STOPPED (terminal). It first calls
-// RequestStop to handle RUNNING → STOPPING, then MarkStopped for the final
-// STOPPING → STOPPED transition.
+// RequestStopForRun to handle RUNNING → STOPPING, then MarkStopped for the
+// final STOPPING → STOPPED transition.
 // The caller's context is detached before touching the DB: markStopped runs
 // on failure/cancel/shutdown paths whose context is typically already
 // cancelled, and a contaminated context would make the terminal write fail
 // exactly when it matters most.
-func (e *Ingestor) markStopped(ctx context.Context, taskID string) bool {
+// The outcome separates "this caller stopped the run" from "the run was
+// already settled": only the former may write a cancellation entry, otherwise a
+// stale worker would overwrite an outcome that already happened.
+func (e *Ingestor) markStopped(ctx context.Context, taskID, runID string) stopOutcome {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if _, err := e.ingestionTaskSvc.RequestStop(ctx, taskID); err != nil {
+	// The task may have been reopened for a replacement run since this worker
+	// claimed it. The stop is fenced to runID inside the database write rather
+	// than by a read here: a read would only move the window, leaving
+	// RequestStopForRun free to move a replacement run to STOPPING — the
+	// cancel signal its worker polls — before the fenced MarkStopped could
+	// report the change.
+	if _, err := e.ingestionTaskSvc.RequestStopForRun(ctx, taskID, runID); err != nil {
+		var bindingErr *servicepkg.RunBindingChangedError
+		if errors.As(err, &bindingErr) {
+			common.Info(fmt.Sprintf("Task %s was rebound to run %s; leaving the replacement run alone", taskID, bindingErr.ActualRun))
+			return stopRebound
+		}
 		common.Error(fmt.Sprintf("markStopped: RequestStop task %s: %v", taskID, err), err)
-		return false
+		return stopNotWritten
 	}
-	if err := e.ingestionTaskSvc.MarkStopped(ctx, taskID); err != nil {
+	changed, err := e.ingestionTaskSvc.MarkStopped(ctx, taskID, runID)
+	if err != nil {
+		var bindingErr *servicepkg.RunBindingChangedError
+		if errors.As(err, &bindingErr) {
+			// The replacement run's stop is not this worker's to write.
+			common.Info(fmt.Sprintf("Task %s was rebound to run %s; leaving the replacement run alone", taskID, bindingErr.ActualRun))
+			return stopRebound
+		}
 		common.Error(fmt.Sprintf("markStopped: MarkStopped task %s: %v", taskID, err), err)
-		return false
+		return stopNotWritten
 	}
-	return true
+	if !changed {
+		common.Info(fmt.Sprintf("Task %s was already terminal; the stop wrote nothing", taskID))
+		return stopAlreadyTerminal
+	}
+	return stopWritten
 }
 
 // markFailed persists FAILED status for the task and reports whether the
@@ -1063,37 +1129,245 @@ func (e *Ingestor) markStopped(ctx context.Context, taskID string) bool {
 // The caller's context is detached before touching the DB (see markStopped):
 // failure paths usually carry an already-cancelled context, and losing the
 // FAILED write would turn a settled task into a redelivery loop.
-func (e *Ingestor) markFailed(ctx context.Context, taskID, reason string, causes ...error) bool {
+func (e *Ingestor) markFailed(ctx context.Context, taskID, runID, reason string, causes ...error) (written, changed bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if uErr := e.ingestionTaskSvc.MarkFailed(ctx, taskID, reason, causes...); uErr != nil {
+	transitioned, uErr := e.ingestionTaskSvc.MarkFailed(ctx, taskID, runID, reason, causes...)
+	if uErr != nil {
+		var bindingErr *servicepkg.RunBindingChangedError
+		if errors.As(uErr, &bindingErr) {
+			// A re-parse reopened the task for a replacement run. The run this
+			// worker executed is already terminal, so there is nothing left to
+			// write and nothing to retry; settling the message is the whole
+			// remaining job.
+			common.Info(fmt.Sprintf("Task %s was rebound to run %s; leaving the replacement run alone", taskID, bindingErr.ActualRun))
+			return true, false
+		}
 		common.Error(fmt.Sprintf("Failed to set task %s to FAILED", taskID), uErr)
-		return false
+		return false, false
 	}
-	return true
+	// written=true even on the idempotent no-op: the task is terminal, so a
+	// retry cannot improve on it. changed distinguishes that no-op from a
+	// FAILED write performed here, and only the latter earns a failure log.
+	return true, transitioned
+}
+
+// markFailedOrStopped persists FAILED, or STOPPED when a concurrent stop moved
+// the task to STOPPING first. MarkFailed only accepts RUNNING, so without this a
+// stop that lands after the run failed would keep the terminal-write retry loop
+// running until shutdown and leave the task in STOPPING. It reports whether a
+// terminal status is now persisted, whether this call wrote FAILED, and whether
+// it settled the task STOPPED — the two flags tell the caller which terminal
+// entry the run ledger still needs. The service returns (false, nil) when
+// another worker already settled the task, and that no-op must not surface as a
+// failure here.
+//
+// owned answers a different question: which terminal status the task carries
+// for this delivery's run, when nothing was written by this call. It is
+// non-empty when an earlier attempt of this same retry loop already wrote the
+// terminal row (the commit landed but its response was lost), which is exactly
+// the case where the document gauge and the run ledger still have to be closed.
+// The value is what that confirmed status is, so the caller can settle the run
+// with the status that actually landed instead of guessing. A rebound run, a
+// deleted task and a run completed by someone else report "".
+func (e *Ingestor) markFailedOrStopped(ctx context.Context, taskID, runID, reason string) (settled, failed, stopped bool, owned string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	changed, err := e.ingestionTaskSvc.MarkFailed(ctx, taskID, runID, reason)
+	if err != nil {
+		// A task deleted mid-retry has nothing left to settle. handleAndExecute
+		// Acks a missing task, so report it settled; retrying would only renew
+		// the delivery until the worker stops.
+		if errors.Is(err, common.ErrTaskNotFound) {
+			return true, false, false, ""
+		}
+		// A re-parse reopened the task for a replacement run while this write
+		// was being retried. The failed run is already terminal (that is what
+		// allowed the re-parse), so the message is settled and the replacement
+		// run must not be touched.
+		var bindingErr *servicepkg.RunBindingChangedError
+		if errors.As(err, &bindingErr) {
+			common.Info(fmt.Sprintf("Task %s was rebound to run %s; leaving the replacement run alone", taskID, bindingErr.ActualRun))
+			return true, false, false, ""
+		}
+		if !isTerminalTransitionError(err) {
+			common.Error(fmt.Sprintf("Failed to set task %s to FAILED", taskID), err)
+			return false, false, false, ""
+		}
+		// The status moved on between the read and the CAS. Re-read it: STOPPING
+		// must settle STOPPED, and an already-terminal task needs no write.
+		task, getErr := e.ingestionTaskSvc.GetTask(ctx, taskID)
+		if getErr != nil {
+			if errors.Is(getErr, common.ErrTaskNotFound) {
+				return true, false, false, ""
+			}
+			common.Error(fmt.Sprintf("Failed to re-read task %s after a rejected FAILED transition", taskID), getErr)
+			return false, false, false, ""
+		}
+		if task.Status == common.STOPPING {
+			switch e.markStopped(ctx, taskID, runID) {
+			case stopRebound:
+				// Settled, but not by this caller: the run's cancellation entry
+				// belongs to whoever actually stopped it, and the document now
+				// belongs to the replacement run.
+				return true, false, false, ""
+			case stopAlreadyTerminal:
+				// The task is still bound to this run and is STOPPED, so the
+				// gauge is this run's to clear even though the entry was written
+				// elsewhere.
+				return true, false, false, common.STOPPED
+			case stopWritten:
+				return true, false, true, common.STOPPED
+			default:
+				return false, false, false, ""
+			}
+		}
+		switch task.Status {
+		case common.FAILED, common.STOPPED:
+			// An earlier attempt of this retry loop wrote the terminal row and
+			// lost the response; the status is this run's, so the gauge and the
+			// run ledger must still be closed, with the status that landed.
+			// A status carried by another run's binding is that run's outcome:
+			// this run's entry was already written when it went terminal.
+			if task.RunID() != runID {
+				common.Info(fmt.Sprintf("Task %s now carries run %s; leaving its outcome alone", taskID, task.RunID()))
+				return true, false, false, ""
+			}
+			return true, false, false, task.Status
+		case common.COMPLETED:
+			// Someone completed the run; the success path owns the gauge.
+			return true, false, false, ""
+		default:
+			// RUNNING again means another transition raced us; retry.
+			return false, false, false, ""
+		}
+	}
+	if changed {
+		return true, true, false, common.FAILED
+	}
+	// MarkFailed answered its idempotent no-op: the task was already terminal
+	// before this call, and that branch runs before the binding check. Whether
+	// the gauge is ours to clear therefore depends on the status and the
+	// binding the task actually carries - FAILED or STOPPED of this run is the
+	// lost-response retry (the row landed, the response did not), which is the
+	// case this reset exists for.
+	status, resolved := e.gaugeOwnedStatus(ctx, taskID, runID)
+	if !resolved {
+		// An unreadable binding is not a confirmed nonmatch: the caller Acks
+		// once this reports settled, so answering "not ours" here would settle
+		// the message with the gauge still active and no later delivery to
+		// clear it. Reporting unsettled keeps the retry loop going, which
+		// renews the delivery between attempts.
+		return false, false, false, ""
+	}
+	return true, false, false, status
+}
+
+// gaugeOwnedStatus reports which terminal status the task now carries for
+// runID, so closing the document's gauge and the run ledger is the right
+// follow-up. A task rebound to a replacement run, a run completed successfully,
+// a deleted task and a status that is still active all answer "": in those
+// cases the gauge is either the replacement run's live value or the success
+// path's own result.
+//
+// A failed read is NOT a confirmed nonmatch: the caller Acks once this returns,
+// and answering "" for a database error would settle the message with the gauge
+// still active and no later delivery to clear it. The read is therefore retried
+// on error, and an unreadable binding is reported as unresolved so the caller
+// keeps the delivery instead of settling it.
+func (e *Ingestor) gaugeOwnedStatus(ctx context.Context, taskID, runID string) (string, bool) {
+	var task *entity.IngestionTask
+	for attempt := 0; ; attempt++ {
+		read, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
+		if err == nil {
+			task = read
+			break
+		}
+		if errors.Is(err, common.ErrTaskNotFound) {
+			return "", true
+		}
+		if attempt >= len(gaugeOwnershipRetryDelays) {
+			common.Error(fmt.Sprintf("Failed to read task %s to confirm which run settled it", taskID), err)
+			return "", false
+		}
+		common.Warn(fmt.Sprintf("retry reading task %s to confirm which run settled it: %v", taskID, err))
+		select {
+		case <-ctx.Done():
+			return "", false
+		case <-time.After(gaugeOwnershipRetryDelays[attempt]):
+		}
+	}
+	if task == nil {
+		return "", true
+	}
+	if runID != "" && task.RunID() != runID {
+		return "", true
+	}
+	if task.Status == common.FAILED || task.Status == common.STOPPED {
+		return task.Status, true
+	}
+	return "", true
+}
+
+// gaugeOwnershipRetryDelays paces the retries of the ownership read above. The
+// read runs once the terminal write is already confirmed, so the retries only
+// cover a transient database error.
+var gaugeOwnershipRetryDelays = []time.Duration{100 * time.Millisecond, 300 * time.Millisecond}
+
+// taskOutcome is what runTask reports to settleMessage. A transient error
+// means the work did not finish but can succeed later, so the message must be
+// redelivered instead of Acked; the task stays RUNNING until then.
+type taskOutcome struct {
+	terminal     bool
+	transientErr error
+}
+
+// transientRedeliveryDelays mirrors the ingestion consumer BackOff. A bare Nak
+// is redelivered immediately (the consumer BackOff does not apply to it), so a
+// paused retry has to pass the delay explicitly.
+var transientRedeliveryDelays = []time.Duration{
+	5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second,
+}
+
+func transientRedeliveryDelay(delivered uint64) time.Duration {
+	idx := 0
+	if delivered > 1 {
+		idx = int(delivered - 1)
+	}
+	if idx >= len(transientRedeliveryDelays) {
+		idx = len(transientRedeliveryDelays) - 1
+	}
+	return transientRedeliveryDelays[idx]
 }
 
 // runTask executes the task's business logic — document pipeline and
-// completion — behind the heartbeat. It returns whether the task reached a
-// durably-persisted terminal status.
-func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool {
+// completion — behind the heartbeat. It reports whether the task reached a
+// durably-persisted terminal status, or a transient failure that warrants a
+// redelivery.
+func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) taskOutcome {
+	// Read the claim stamp before the pipeline runs: it still belongs to this
+	// run here, and the terminal resets below fence on it.
+	claimAt := e.documentRunClaim(ctx, task.DocumentID)
 	select {
 	case <-ctx.Done():
 		if e.ctx.Err() != nil || e.dispatchCtx.Err() != nil {
 			common.Info(fmt.Sprintf("Task %s aborted due to ingestor shutdown, leaving for redelivery", task.ID))
-			return false
+			return taskOutcome{}
 		}
 		common.Info(fmt.Sprintf("Task %s cancelled", task.ID))
-		e.markTerminalProgress(task)
+		e.markTerminalProgress(task, claimAt)
 		// The cancel branch runs with an already-cancelled context. Detach it
 		// without dropping per-task identity (e.g. the observed subject), so
 		// terminal events keep their routing metadata.
 		detachedCtx := context.WithoutCancel(ctx)
-		stopped := e.markStopped(detachedCtx, task.ID)
-		if stopped {
+		outcome := e.markStopped(detachedCtx, task.ID, task.RunID())
+		if outcome == stopWritten {
 			e.recordTerminalPipelineLog(detachedCtx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 		}
-		return stopped
+		// A rejected or already-settled stop still settles the message: another
+		// worker owns the task now, and redelivering this one would only repeat
+		// the same answer.
+		return taskOutcome{terminal: outcome.settled()}
 	default:
 	}
 
@@ -1102,64 +1376,207 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 		if errors.Is(err, context.Canceled) {
 			if e.ctx.Err() != nil || e.dispatchCtx.Err() != nil {
 				common.Info(fmt.Sprintf("Task %s pipeline interrupted by ingestor shutdown, leaving for redelivery", task.ID))
-				return false
+				return taskOutcome{}
 			}
 			common.Info(fmt.Sprintf("Task %s cancelled during pipeline", task.ID))
-			e.markTerminalProgress(task)
-			stopped := e.markStopped(ctx, task.ID)
-			if stopped {
+			e.markTerminalProgress(task, claimAt)
+			outcome := e.markStopped(ctx, task.ID, task.RunID())
+			if outcome == stopWritten {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 				e.markProgressTerminal(ctx, task, string(entity.TaskStatusCancel))
 			}
-			return stopped
+			return taskOutcome{terminal: outcome.settled()}
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			common.Info(fmt.Sprintf("Task %s timed out during pipeline", task.ID))
-			e.markTerminalProgress(task)
-			ok := e.markFailed(ctx, task.ID, "Task timed out.", err)
-			if ok {
+			e.markTerminalProgress(task, claimAt)
+			written, changed := e.markFailed(ctx, task.ID, task.RunID(), "Task timed out.", err)
+			if changed {
 				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), "Task timed out.")
 				e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
 			}
-			return ok
+			return taskOutcome{terminal: written}
+		}
+		// Infinity answers 2007/2008 until its log replay completes, a window
+		// that lasts minutes. Marking FAILED would Ack the message and kill a
+		// task a later delivery would complete, so leave it RUNNING and let
+		// settleMessage pace the redelivery.
+		if infinityengine.IsTransientUnavailable(err) {
+			common.Info(fmt.Sprintf("Task %s left for redelivery: document engine is still starting: %v", task.ID, err))
+			return taskOutcome{transientErr: err}
 		}
 		common.Error(fmt.Sprintf("Task %s failed", task.ID), err)
-		ok := e.markFailed(ctx, task.ID, fmt.Sprintf("Task failed: %v", err), err)
-		if ok {
-			e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task failed: %v", err), err)
+		reason := fmt.Sprintf("Task failed: %v", err)
+		written, changed := e.markFailed(ctx, task.ID, task.RunID(), reason, err)
+		if changed {
+			e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), reason, err)
 			e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
 		}
-		return ok
+		return taskOutcome{terminal: written}
 	}
 
-	settled, err := e.completeTask(ctx, task.ID)
+	completion, err := e.completeTask(ctx, task)
 	if err != nil {
 		common.Error(fmt.Sprintf("Task %s update status failed", task.ID), err)
-		return false
+		return taskOutcome{}
 	}
 	// completeTask may settle a concurrently stopped task to STOPPED instead of
 	// COMPLETED. Both the run row and the progress snapshot must carry the
-	// status that was actually persisted, not an unconditional DONE.
-	e.recordTerminalPipelineLog(ctx, task, string(settled), "Task completed.")
-	e.markProgressTerminal(ctx, task, string(settled))
+	// status that was actually persisted, not an unconditional DONE. The ledger
+	// entry is only this run's to write when this delivery settled it: a stop
+	// that another worker wrote, or a run already terminal before this attempt,
+	// keeps its own recorded outcome.
+	//
+	// The snapshot is different. A COMPLETED write that landed and lost its
+	// response leaves the retry with nothing to write, yet the snapshot for the
+	// same run still shows an active phase - and the message is Acked right
+	// after, so no later attempt can finalize it. completion.snapshot reports
+	// that case; the write is idempotent, so repeating it is safe.
+	if completion.owned {
+		e.recordTerminalPipelineLog(ctx, task, string(completion.status), "Task completed.")
+	}
+	// A run completed by an earlier attempt whose ledger row never closed gets
+	// that row closed now, with the duration measured from this run's claim:
+	// the executor's DONE write is the one that would have carried it.
+	if completion.closeRunLog {
+		e.recordTerminalPipelineLogAt(ctx, task, string(completion.status), "Task completed.", terminalDuration(claimAt))
+	}
+	if completion.owned || completion.snapshot {
+		e.markProgressTerminal(ctx, task, string(completion.status))
+	}
 	e.publishPendingCompileEvent(ctx, task)
 
 	common.Info(fmt.Sprintf("Task %s completed", task.ID))
-	return true
+	return taskOutcome{terminal: true}
+}
+
+// documentRunClaim reads the claim stamp the current run wrote on the document
+// row. Callers take it while the delivery still owns the run (before the
+// pipeline runs, or before the terminal write is attempted), because the value
+// fences the terminal reset later: a retry rebinds the document by stamping
+// process_begin_at again, so a reset that carries the old stamp cannot land on
+// the replacement run. Returns nil when the document carries no stamp. A nil
+// stamp is only the whole fence when the caller has no run binding to offer:
+// with a run ID the binding already proves ownership, so the reset then needs
+// no timestamp predicate, while without one it applies only to a row that
+// still carries no stamp.
+func (e *Ingestor) documentRunClaim(ctx context.Context, docID string) *time.Time {
+	if docID == "" || e == nil || e.deps == nil || e.deps.DB == nil {
+		return nil
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	doc, err := dao.NewDocumentDAO().GetByID(readCtx, e.deps.DB, docID)
+	if err != nil {
+		common.Warn(fmt.Sprintf("read run claim for document %s: %v", docID, err))
+		return nil
+	}
+	if doc == nil {
+		return nil
+	}
+	return doc.ProcessBeginAt
 }
 
 // markTerminalProgress preserves the numeric document state used by existing
 // status projections without rewriting the legacy progress_msg column. The
 // human-readable explanation is written as a run-scoped terminal event.
-func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask) {
-	if task == nil || task.DocumentID == "" {
-		return
+//
+// claimAt is the stamp the settling run wrote on the document, read while the
+// delivery still owned the run. It only refines the fence: the reset is keyed on
+// the task still naming this run, so a document rebound to a replacement run
+// keeps that run's gauge even when the stamp could not be read (a failed read
+// must not disable the reset, or the gauge would stay active for a task that is
+// already terminal and Acked).
+func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask, claimAt *time.Time) bool {
+	if task == nil || task.DocumentID == "" || e.deps == nil || e.deps.DB == nil {
+		return true
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
 	defer cancel()
-	if err := documentpkg.NewDocumentService().UpdateRunState(ctx, task.DocumentID, -1); err != nil {
+	// Only a stamp read while the delivery still owned the run yields a
+	// measured duration. Without it the elapsed time is unknown, and writing
+	// zero would erase a duration an earlier progress flush already stored.
+	duration := terminalDuration(claimAt)
+	changed, err := dao.NewDocumentDAO().ResetRunProgress(ctx, e.deps.DB, task.DocumentID, dao.RunProgressFence{
+		TaskID:  task.ID,
+		RunID:   task.RunID(),
+		ClaimAt: claimAt,
+	}, duration)
+	if err != nil {
 		common.Warn(fmt.Sprintf("mark terminal progress for document %s: %v", task.DocumentID, err))
+		return false
 	}
+	if changed == 0 {
+		common.Info(fmt.Sprintf("document %s no longer carries the claim of task %s; leaving its progress alone", task.DocumentID, task.ID))
+	}
+	return true
+}
+
+// ledgerStatusOfSettledTask maps a task that is already terminal to the run
+// record status the delivery that settled it would have written. The task
+// status is the coarse lifecycle state; the run record distinguishes a cancel
+// from a failure.
+func ledgerStatusOfSettledTask(status string) string {
+	switch status {
+	case common.COMPLETED:
+		return string(entity.TaskStatusDone)
+	case common.STOPPED:
+		return string(entity.TaskStatusCancel)
+	default:
+		return string(entity.TaskStatusFail)
+	}
+}
+
+// terminalDuration converts a claim stamp read while the delivery still owned
+// the run into the run's measured duration. Nil means the elapsed time is
+// unknown, and writing zero would erase a value an earlier progress flush
+// already stored.
+func terminalDuration(claimAt *time.Time) *float64 {
+	if claimAt == nil {
+		return nil
+	}
+	elapsed := time.Since(*claimAt).Seconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	return &elapsed
+}
+
+// resetRunGauge clears the gauge before the message is settled. The delivery
+// limit leaves no later attempt, so giving up after a fixed number of tries
+// would leave the document showing an active gauge for a terminal task with
+// nothing left to clear it. The reset therefore keeps retrying while this
+// worker owns the message and renews the in-flight deadline between attempts,
+// the same contract the FAILED write above follows. Only a worker that is
+// shutting down stops early, and that is logged: no later delivery can finish
+// the reset, because a terminal task is ack-skipped on redelivery.
+func (e *Ingestor) resetRunGauge(ctx context.Context, handle common.TaskHandle, task *entity.IngestionTask, claimAt *time.Time) {
+	if !retryTerminalWrite(ctx, handle, func() bool { return e.markTerminalProgress(task, claimAt) }, gaugeResetRetryDelays) {
+		common.Error(fmt.Sprintf("document %s keeps an active gauge: the terminal reset never landed", task.DocumentID), nil)
+	}
+}
+
+// gaugeResetRetryDelays paces the retries of the terminal gauge reset. The
+// window is short on purpose: it runs while the message is being settled.
+var gaugeResetRetryDelays = []time.Duration{250 * time.Millisecond, time.Second}
+
+// completionOutcome is what a completion attempt persisted and what is still
+// owed to the run. status is the run status the task ended with, empty when
+// this delivery has nothing left to settle; owned reports that this delivery
+// wrote the run's terminal ledger entry; snapshot reports that the progress
+// snapshot for the claimed run still has to be finalized to status.
+// completionOutcome reports what a completion attempt wrote and what it still
+// has to finalize.
+type completionOutcome struct {
+	status   entity.TaskStatus
+	owned    bool
+	snapshot bool
+	// closeRunLog marks a run whose status was already COMPLETED by an earlier
+	// attempt but whose ledger row may still be open: the executor's DONE write
+	// is best-effort, so a failed one leaves the row open while the status
+	// write still lands. Closing it is a CAS on the open status, so it is
+	// idempotent and never adds a second entry when the executor did write.
+	closeRunLog bool
 }
 
 // completeTask persists the task's terminal status after a successful pipeline.
@@ -1167,30 +1584,58 @@ func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask) {
 // terminal transition failure - the task is no longer RUNNING because a
 // concurrent stop (or another worker) moved it - is NOT retried: the pipeline
 // already did the work, so completeOrSettle settles the task to its actual
-// terminal state and the caller Acks instead of redelivering.
-func (e *Ingestor) completeTask(ctx context.Context, taskID string) (entity.TaskStatus, error) {
-	var settled entity.TaskStatus
+// terminal state and the caller Acks instead of redelivering. owned reports
+// whether this delivery wrote that state for its own run, which is what earns
+// the run ledger entry; snapshot reports that the run's progress snapshot still
+// has to be finalized, which also covers a write that landed and lost its
+// response.
+func (e *Ingestor) completeTask(ctx context.Context, task *entity.IngestionTask) (completionOutcome, error) {
+	var completion completionOutcome
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		var retryErr error
-		settled, retryErr = e.completeOrSettle(ctx, taskID)
+		completion, retryErr = e.completeOrSettle(ctx, task)
 		return struct{}{}, retryErr
 	}, backoff.WithMaxTries(3))
-	return settled, err
+	return completion, err
 }
 
 // completeOrSettle marks the task COMPLETED, or - if the transition is
 // terminally invalid because the task is no longer RUNNING - settles it to its
 // actual terminal state. It returns the run status corresponding to the state
-// that was persisted once the task is terminal; it returns an empty status and
-// a non-terminal (transient) error only for retry-worthy DB failures.
-func (e *Ingestor) completeOrSettle(ctx context.Context, taskID string) (entity.TaskStatus, error) {
-	if err := e.ingestionTaskSvc.MarkCompleted(ctx, taskID); err != nil {
-		if isTerminalTransitionError(err) {
-			return e.settleToTerminal(ctx, taskID)
+// that was persisted once the task is terminal, and what is still owed to the
+// run; it returns an empty status and a non-terminal (transient) error only for
+// retry-worthy DB failures.
+func (e *Ingestor) completeOrSettle(ctx context.Context, task *entity.IngestionTask) (completionOutcome, error) {
+	performed, err := e.ingestionTaskSvc.MarkCompleted(ctx, task.ID, task.RunID())
+	if err != nil {
+		if isRunBindingChanged(err) {
+			// A re-parse bound the task to a replacement run. This delivery's
+			// own run is already terminal, so nothing is left to write, and the
+			// replacement run's status is not ours to settle: reporting it
+			// would answer for a run this worker never executed.
+			return completionOutcome{}, nil
 		}
-		return "", err
+		if isTerminalTransitionError(err) {
+			return e.settleToTerminal(ctx, task)
+		}
+		return completionOutcome{}, err
 	}
-	return entity.TaskStatusDone, nil
+	if !performed {
+		// The task was already terminal when this call read it, so another
+		// worker (or a concurrent stop) recorded that run's outcome. A nil error
+		// alone does not make it ours: settle to the state that exists and let
+		// owned stay false, or the run would get a second terminal entry for an
+		// outcome this delivery never wrote.
+		return e.settleToTerminal(ctx, task)
+	}
+	return completionOutcome{status: entity.TaskStatusDone, owned: true, snapshot: true}, nil
+}
+
+// isRunBindingChanged reports whether err says the task moved on to a run other
+// than the one this delivery executed.
+func isRunBindingChanged(err error) bool {
+	var bindingErr *servicepkg.RunBindingChangedError
+	return errors.As(err, &bindingErr)
 }
 
 // isTerminalTransitionError reports whether err is a state-machine transition
@@ -1205,28 +1650,54 @@ func isTerminalTransitionError(err error) bool {
 
 // settleToTerminal finalizes a task whose MarkCompleted failed because it was
 // no longer RUNNING. STOPPING is moved to STOPPED via markStopped;
-// already-terminal states (COMPLETED/STOPPED/FAILED) need no action. An
-// unexpected status returns an error so the caller nacks and redelivery
-// settles it.
-func (e *Ingestor) settleToTerminal(ctx context.Context, taskID string) (entity.TaskStatus, error) {
+// already-terminal states (COMPLETED/STOPPED/FAILED) need no further status
+// write. An unexpected status returns an error so the caller nacks and
+// redelivery settles it. The claimed task is carried through so markStopped can
+// fence its writes to the run this worker executed.
+//
+// owned is true only when the STOPPING write landed here. The other outcomes
+// mean another worker already recorded that run's terminal state, and a run
+// that is already terminal keeps the entry it was given: writing CANCEL over it
+// would replace a recorded outcome this delivery does not own.
+func (e *Ingestor) settleToTerminal(ctx context.Context, claimed *entity.IngestionTask) (completionOutcome, error) {
+	taskID := claimed.ID
 	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
 	if err != nil {
-		return "", err
+		return completionOutcome{}, err
+	}
+	// A row that now points at another run settled this delivery's own run
+	// already: the replacement run owns the task and its own delivery, so its
+	// status must not be read as this delivery's terminal outcome. Reporting
+	// RUNNING here would send the caller back to MarkCompleted, which - without
+	// the run fence - would settle the replacement run. An empty claimed run id
+	// means this delivery has no binding to compare, so the status is read as
+	// before.
+	if claimed.RunID() != "" && task.RunID() != claimed.RunID() {
+		return completionOutcome{}, nil
 	}
 	switch task.Status {
 	case common.STOPPING:
-		if !e.markStopped(ctx, taskID) {
-			return "", fmt.Errorf("task %s: settle to STOPPED failed", taskID)
+		outcome := e.markStopped(ctx, taskID, claimed.RunID())
+		if outcome == stopNotWritten {
+			return completionOutcome{}, fmt.Errorf("task %s: settle to STOPPED failed", taskID)
 		}
-		return entity.TaskStatusCancel, nil
+		return completionOutcome{status: entity.TaskStatusCancel, owned: outcome == stopWritten, snapshot: outcome == stopWritten}, nil
 	case common.COMPLETED:
-		return entity.TaskStatusDone, nil
+		// This run is COMPLETED, and only a worker of this run can have written
+		// that: either an earlier attempt of this delivery committed the write
+		// and lost its response, or a duplicate delivery of the same message
+		// landed first. Both leave the snapshot to finalize for this run, and
+		// neither earns a second ledger entry - the executor already wrote the
+		// DONE entry when the pipeline finished. That write is best-effort
+		// though, so the row is closed again here: the write is a CAS on the
+		// open status, which leaves an entry the executor did write untouched.
+		return completionOutcome{status: entity.TaskStatusDone, snapshot: true, closeRunLog: true}, nil
 	case common.STOPPED:
-		return entity.TaskStatusCancel, nil
+		return completionOutcome{status: entity.TaskStatusCancel}, nil
 	case common.FAILED:
-		return entity.TaskStatusFail, nil
+		return completionOutcome{status: entity.TaskStatusFail}, nil
 	default:
-		return "", fmt.Errorf("task %s in unexpected status %s after transition failure", taskID, task.Status)
+		return completionOutcome{}, fmt.Errorf("task %s in unexpected status %s after transition failure", taskID, task.Status)
 	}
 }
 
@@ -1237,9 +1708,9 @@ func (e *Ingestor) settleToTerminal(ctx context.Context, taskID string) (entity.
 // Settlement queries the DB for the task's actual status: a terminal state
 // (COMPLETED/STOPPED/FAILED) means Ack; anything else means Nack. The body's
 // return value is advisory only — DB truth is authoritative (BP1).
-func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskContext, hb *Heartbeat, body func(context.Context) bool) (terminal bool) {
+func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskContext, hb *Heartbeat, body func(context.Context) taskOutcome) (terminal bool) {
+	outcome := taskOutcome{}
 	defer func() {
-		hb.Stop() // stop heartbeat (and wait) before ack/nack
 		if r := recover(); r != nil {
 			// Recover the panic so the worker process survives. Mark the
 			// task FAILED so a redelivery does not re-run a poison message
@@ -1260,6 +1731,9 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 			if task != nil {
 				taskID = task.ID
 			}
+			// A nil task yields an empty run id, which keeps the status-only
+			// write: there is no binding to fence against.
+			runID := task.RunID()
 			func() {
 				defer func() {
 					if r2 := recover(); r2 != nil {
@@ -1271,14 +1745,21 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 				if panicErr, ok := r.(error); ok {
 					cause = panicErr
 				}
-				e.markFailed(ctx, taskID, fmt.Sprintf("Task panicked: %v", r), cause)
-				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r), cause)
+				if _, changed := e.markFailed(ctx, taskID, runID, fmt.Sprintf("Task panicked: %v", r), cause); changed {
+					// A concurrent settle already logged its own terminal
+					// outcome; do not overwrite it with a FAILED entry.
+					e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r), cause)
+				}
 			}()
 			terminal = false
 		}
 		if e.leaseAbandoned(hb) {
 			// Lease abandoned at shutdown: Nack explicitly so the broker
 			// redelivers promptly (BackOff) instead of idling until AckWait.
+			// The heartbeat is joined first for the same reason the ordinary
+			// settlement joins it: a renewal still in flight would otherwise
+			// race the Nack and could extend a lease this worker is giving up.
+			hb.Stop()
 			if taskCtx.Handle != nil {
 				if err := taskCtx.Handle.Nack(); err != nil {
 					common.Error(fmt.Sprintf("nack task %s after lease abandonment", taskCtx.IngestionTask.ID), err)
@@ -1288,24 +1769,249 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 		}
 		// Settlement authority is the DB, not the in-memory bool (BP1).
 		// Fall back to the in-memory bool only when the DB is unavailable.
-		if dbTerminal, ok := e.safeGetTerminal(ctx, taskCtx.IngestionTask.ID); ok {
+		if dbTerminal, ok := e.safeGetTerminal(ctx, taskCtx.IngestionTask.ID, taskCtx.IngestionTask.RunID()); ok {
 			terminal = dbTerminal
+		}
+		if !terminal && outcome.transientErr != nil {
+			if e.deferTransientTask(ctx, taskCtx, hb, outcome.transientErr) {
+				return
+			}
+			terminal = true
+		}
+		hb.Stop() // stop heartbeat (and wait) before ack/nack
+		// Ownership can change after the check at the top of this block: the
+		// retry wait plus the detached final write may outlive the shutdown
+		// deadline, and that is what marks the lease abandoned. Acking a
+		// delivery the broker has already taken back would drop it, so the
+		// check is repeated at the settlement point itself. A write that
+		// succeeded while the lease is still owned still Acks.
+		if taskCtx.Handle != nil && e.leaseAbandoned(hb) {
+			if err := taskCtx.Handle.Nack(); err != nil {
+				common.Error(fmt.Sprintf("nack task %s after lease abandonment", taskCtx.IngestionTask.ID), err)
+			}
+			return
 		}
 		e.ackOrNack(taskCtx, terminal)
 	}()
-	terminal = body(taskCtx.Ctx)
+	outcome = body(taskCtx.Ctx)
+	terminal = outcome.terminal
 	return
+}
+
+// deferTransientTask settles a task whose run failed for a transient reason.
+// It asks the broker for a paced redelivery: a bare Nak is redelivered
+// immediately, so the delay is passed explicitly. Once the delivery budget is
+// spent the broker will not deliver the message again, and a RUNNING row would
+// be a dead end, so the task is marked FAILED instead. Returns true when the
+// message was settled here (Nack sent), false when the task reached a terminal
+// status and the caller should Ack. The heartbeat keeps renewing the delivery
+// while a terminal write is retried, and is stopped just before this function
+// settles the message, so no InProgress races the Ack/Nack.
+func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.TaskContext, hb *Heartbeat, cause error) bool {
+	if taskCtx == nil || taskCtx.IngestionTask == nil {
+		return false
+	}
+	task := taskCtx.IngestionTask
+	// The task is still non-terminal here, so the document still carries this
+	// run's claim; reading it now is what makes the reset below fenceable.
+	claimAt := e.documentRunClaim(ctx, task.DocumentID)
+	var delivered, limit uint64
+	if counter, ok := taskCtx.Handle.(interface {
+		RedeliveryBudget() (uint64, uint64, bool)
+	}); ok {
+		if d, l, known := counter.RedeliveryBudget(); known {
+			delivered, limit = d, l
+		}
+	}
+	if limit > 0 && delivered >= limit {
+		reason := fmt.Sprintf("Task failed: document engine stayed unavailable: %v", cause)
+		common.Error(fmt.Sprintf("Task %s exhausted its redelivery budget", task.ID), cause)
+		// This is the last chance to move the task out of RUNNING: once the
+		// broker stops delivering, no later attempt exists. The write is
+		// therefore retried for as long as the worker lives, renewing the
+		// delivery's in-flight deadline, so a database that recovers later
+		// still settles the task instead of stranding it.
+		settled, failed, stopped, owned := false, false, false, ""
+		written := retryTerminalWrite(ctx, taskCtx.Handle, func() bool {
+			settled, failed, stopped, owned = e.markFailedOrStopped(ctx, task.ID, task.RunID(), reason)
+			return settled
+		}, terminalWriteRetryDelays)
+		if written {
+			// Close the run and the snapshot for whichever status this run
+			// actually settled with: the one written here, or - when an earlier
+			// attempt committed the row and lost its response - the confirmed
+			// status `owned` reports. Skipping that reconciliation would let the
+			// message be Acked while the run log still shows RUNNING and the
+			// progress snapshot still shows an active phase. Both writes are
+			// idempotent, so repeating them on the retry loop is safe.
+			//
+			// A rebound or already-completed run answers "" here: another worker
+			// owns its ledger and snapshot, and writing a failure entry into it
+			// would overwrite the outcome that actually landed.
+			settledStatus, settledMessage := "", ""
+			switch {
+			case failed:
+				settledStatus, settledMessage = string(entity.TaskStatusFail), reason
+			case stopped:
+				// A concurrent stop settled the task here, so this worker owns
+				// the run's terminal write; runTask's cancel path records the
+				// same entry.
+				settledStatus, settledMessage = string(entity.TaskStatusCancel), "Task stopped by user."
+			case owned == common.FAILED:
+				settledStatus, settledMessage = string(entity.TaskStatusFail), reason
+			case owned == common.STOPPED:
+				settledStatus, settledMessage = string(entity.TaskStatusCancel), "Task stopped by user."
+			}
+			if settledStatus != "" {
+				// The task row is already terminal, and the delivery scan skips
+				// bookkeeping for a terminal task, so this is the only chance to
+				// close the run row: a ledger write that fails here would leave
+				// it open forever while the message is Acked. The retry reuses
+				// the same loop as the FAILED write above and renews the lease,
+				// so a database that recovers a moment later still records the
+				// outcome. Both writes behind it are idempotent - a closed row
+				// and an existing terminal event are accepted as done.
+				//
+				// The duration comes from the claim stamp read above, not from
+				// the document: this branch can settle a run that never flushed
+				// progress, and the row would then record zero for a run that
+				// ran for minutes.
+				ledgerDone := retryTerminalWrite(ctx, taskCtx.Handle, func() bool {
+					return e.recordTerminalPipelineLogAt(ctx, task, settledStatus, settledMessage, terminalDuration(claimAt))
+				}, terminalWriteRetryDelays)
+				if !ledgerDone {
+					// The worker is stopping with the database still refusing
+					// writes. Acking now would drop the only pending record of
+					// this outcome, so keep the message in the stream: a later
+					// delivery is what closes the run row.
+					hb.Stop()
+					common.Error(fmt.Sprintf("Task %s settled as %s but its run record did not land; leaving the message unsettled", task.ID, settledStatus), cause)
+					e.nackTask(taskCtx, task.ID)
+					return true
+				}
+				// The snapshot store rejects a terminal write whose attempt
+				// token does not match the one the run opened, and that token
+				// lives on taskCtx.Ctx - not on the root context this
+				// settlement runs under. Passing the root context would leave
+				// the snapshot at RUNNING for a task that is already terminal.
+				e.markProgressTerminal(taskCtx.Ctx, task, settledStatus)
+			}
+			// The document's progress gauge lives on the document row, not on
+			// the task, and the ordinary terminal paths reset it to -1 before
+			// settling. This branch reaches a terminal status without passing
+			// through them, so without the reset the document keeps the value
+			// its run last wrote (0, set when the run was claimed) and shows an
+			// active gauge for a FAILED or STOPPED task. The reset stays inside
+			// this branch: a write that did not land must leave the message
+			// unacked and the task retryable, gauge included.
+			//
+			// Only a settlement that belongs to this run resets the gauge. A
+			// rebound run settles without a terminal write, and its document
+			// already belongs to the replacement run, whose gauge must survive.
+			// The reset is retried because this caller Acks next and no later
+			// delivery exists to finish it.
+			if settledStatus != "" {
+				e.resetRunGauge(ctx, taskCtx.Handle, task, claimAt)
+			}
+			// The lease is released only after the bookkeeping above. Those
+			// writes reach the database (run ledger, snapshot, gauge reset) and
+			// can block for as long as a struggling database keeps them
+			// waiting; releasing the lease first would let the broker's AckWait
+			// expire mid-settlement and hand the message to another worker while
+			// this one is still writing. Stop still runs before the caller
+			// Acks, so no InProgress races the settlement.
+			hb.Stop()
+			return false
+		}
+		hb.Stop() // no InProgress may race the nack below
+		// The worker is stopping and the FAILED write still did not land. Keep
+		// the message in the stream rather than Acking it away.
+		common.Error(fmt.Sprintf("Task %s stays RUNNING: FAILED write failed", task.ID), cause)
+		e.nackTask(taskCtx, task.ID)
+		return true
+	}
+	delay := transientRedeliveryDelay(delivered)
+	hb.Stop() // no InProgress may race the nack below
+	if nacker, ok := taskCtx.Handle.(interface{ NackWithDelay(time.Duration) error }); ok {
+		if err := nacker.NackWithDelay(delay); err == nil {
+			return true
+		} else {
+			common.Warn(fmt.Sprintf("task %s: delayed nack failed, falling back to a plain nack: %v", task.ID, err))
+		}
+	}
+	e.nackTask(taskCtx, task.ID)
+	return true
+}
+
+// terminalWriteRetryDelays paces the FAILED write that is only attempted on the
+// last delivery. The last entry repeats once the schedule is exhausted.
+var terminalWriteRetryDelays = []time.Duration{250 * time.Millisecond, time.Second, 2 * time.Second, 15 * time.Second, 60 * time.Second}
+
+// retryTerminalWrite keeps writing until it reports success or ctx is done.
+// The delivery limit leaves no later delivery, so giving up after a few
+// attempts would strand the task in RUNNING; between attempts it renews the
+// in-flight deadline through InProgress so the broker keeps the message with
+// this worker while the database is unavailable. The final attempt runs after
+// cancellation because the write deliberately ignores it, letting a stopping
+// worker settle the task instead of leaving it RUNNING.
+func retryTerminalWrite(ctx context.Context, handle common.TaskHandle, write func() bool, delays []time.Duration) bool {
+	if write() {
+		return true
+	}
+	for attempt := 0; ; attempt++ {
+		delay := time.Duration(0)
+		if len(delays) > 0 {
+			delay = delays[len(delays)-1]
+			if attempt < len(delays)-1 {
+				delay = delays[attempt]
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return write()
+		case <-time.After(delay):
+		}
+		if handle != nil {
+			if err := handle.InProgress(); err != nil {
+				common.Warn(fmt.Sprintf("renew delivery while retrying the terminal write: %v", err))
+			}
+		}
+		if write() {
+			return true
+		}
+	}
+}
+
+// nackTask settles the message for redelivery. A nil handle (standalone/test
+// path) is a no-op.
+func (e *Ingestor) nackTask(taskCtx *taskpkg.TaskContext, taskID string) {
+	if taskCtx == nil || taskCtx.Handle == nil {
+		return
+	}
+	if err := taskCtx.Handle.Nack(); err != nil {
+		common.Error(fmt.Sprintf("nack task %s", taskID), err)
+	}
 }
 
 // safeGetTerminal queries the DB for the task's actual status and returns
 // whether it is terminal (COMPLETED/STOPPED/FAILED). A recover guards
 // against nil-DB panics in test environments — in that case (false, false)
 // is returned so the caller falls back to the in-memory bool.
-func (e *Ingestor) safeGetTerminal(ctx context.Context, taskID string) (terminal bool, ok bool) {
+// safeGetTerminal reports whether the task reached a terminal state, and
+// whether the read succeeded. The read is bound to claimedRun: once the row
+// points at another run, this delivery has nothing left to settle, because the
+// replacement run owns the task and its own delivery. Reporting that run's
+// status would answer for a run this delivery never executed - a replacement
+// run that is still CREATED or RUNNING would Nack a message the caller already
+// answered, returning it to the stream to run the same document again.
+func (e *Ingestor) safeGetTerminal(ctx context.Context, taskID, claimedRun string) (terminal bool, ok bool) {
 	defer func() { recover() }()
 	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
 	if err != nil {
 		return false, false
+	}
+	if task.RunID() != claimedRun {
+		return true, true
 	}
 	return task.Status == common.COMPLETED ||
 		task.Status == common.STOPPED ||
@@ -1617,23 +2323,44 @@ func (e *Ingestor) publishPendingCompileEvent(ctx context.Context, task *entity.
 	}
 }
 
-func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, causes ...error) {
+func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, causes ...error) bool {
+	return e.recordTerminalPipelineLogAt(ctx, ingestionTask, status, message, nil, causes...)
+}
+
+// recordTerminalPipelineLogAt is recordTerminalPipelineLog with the run's
+// measured duration. The log row otherwise copies the document's current
+// process_duration, which a run that never flushed progress leaves at zero -
+// and once the run is terminal the progress API reads the row's value, so the
+// row has to carry the duration the terminal reset is about to write to the
+// document. A nil duration keeps the document's value.
+//
+// It reports whether the run record is settled: false only when a database
+// error left the write undone, so the caller can retry while it still holds
+// the delivery. A run row that is gone or already closed counts as settled -
+// repeating the write cannot change either outcome.
+func (e *Ingestor) recordTerminalPipelineLogAt(ctx context.Context, ingestionTask *entity.IngestionTask, status, message string, duration *float64, causes ...error) bool {
 	if ingestionTask == nil || status == "" {
-		return
+		return true
 	}
 	ctx = context.WithoutCancel(ctx)
 	if ingestionTask.PipelineLogID == nil || *ingestionTask.PipelineLogID == "" {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: missing run identity", ingestionTask.ID))
-		return
+		return true
 	}
 	run, err := dao.NewPipelineOperationLogDAO().GetByID(ctx, e.deps.DB, *ingestionTask.PipelineLogID)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// The run row was dropped with a superseded task; there is nothing
+			// left to close and no retry can create it.
+			common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: run %s is gone", ingestionTask.ID, *ingestionTask.PipelineLogID))
+			return true
+		}
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: load run %s: %v", ingestionTask.ID, *ingestionTask.PipelineLogID, err))
-		return
+		return false
 	}
 	if run.DocumentID != ingestionTask.DocumentID || run.KbID != ingestionTask.DatasetID {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s: run %s belongs to document %s/dataset %s, expected %s/%s", ingestionTask.ID, run.ID, run.DocumentID, run.KbID, ingestionTask.DocumentID, ingestionTask.DatasetID))
-		return
+		return true
 	}
 	// Keep the run's own binding: the document may have been re-bound since.
 	pipelineID := ""
@@ -1651,14 +2378,17 @@ func (e *Ingestor) recordTerminalPipelineLog(ctx context.Context, ingestionTask 
 		PipelineVersionID: versionID,
 		Status:            status,
 		PipelineLogID:     *ingestionTask.PipelineLogID,
+		TerminalDuration:  duration,
 	}
 	if err := taskpkg.RecordPipelineLog(ctx, e.deps.DB, input); err != nil {
 		common.Warn(fmt.Sprintf("record terminal pipeline log for task %s document %s: %v", ingestionTask.ID, ingestionTask.DocumentID, err))
-		return
+		return false
 	}
 	if err := e.ingestionTaskSvc.RecordTerminal(ctx, *ingestionTask.PipelineLogID, ingestionTask.ID, message, causes...); err != nil {
 		common.Warn(fmt.Sprintf("record terminal event for task %s document %s: %v", ingestionTask.ID, ingestionTask.DocumentID, err))
+		return false
 	}
+	return true
 }
 
 // Stop first stops worker registration and the dispatcher's Pull, then cancels

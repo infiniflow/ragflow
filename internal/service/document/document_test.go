@@ -5739,7 +5739,7 @@ func TestIngest_CancelRunningTask_LifecycleToStopped(t *testing.T) {
 	}
 
 	// 3. Worker settlement: transitions STOPPING -> STOPPED
-	if err = svc.ingestionTaskSvc.MarkStopped(ctx, "task-1"); err != nil {
+	if _, err = svc.ingestionTaskSvc.MarkStopped(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkStopped failed: %v", err)
 	}
 

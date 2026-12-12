@@ -119,6 +119,34 @@ func (e *TaskStatusConflictError) Error() string {
 	return fmt.Sprintf("task %s status conflict: expected %s -> %s, actual current %s", e.TaskID, e.ExpectedFrom, e.AttemptedTo, e.ActualCurrent)
 }
 
+// RunBindingChangedError reports that the task no longer points at the run the
+// caller executed: a re-parse reopened it for a replacement run. The caller
+// must leave the task alone. Its own run is already terminal, so nothing is
+// left to write, and the replacement run's status is not the caller's to set.
+type RunBindingChangedError struct {
+	TaskID      string
+	ExpectedRun string
+	ActualRun   string
+}
+
+func (e *RunBindingChangedError) Error() string {
+	return fmt.Sprintf("task %s is bound to run %q, not %q", e.TaskID, e.ActualRun, e.ExpectedRun)
+}
+
+// runBindingChanged reports whether task still belongs to runID. An empty
+// runID means the caller has no binding to check. A task without a binding is
+// treated as a different run: a caller that names one has already proved the
+// task was bound.
+func runBindingChanged(task *entity.IngestionTask, runID string) error {
+	if runID == "" {
+		return nil
+	}
+	if actual := task.RunID(); actual != runID {
+		return &RunBindingChangedError{TaskID: task.ID, ExpectedRun: runID, ActualRun: actual}
+	}
+	return nil
+}
+
 // tierResolver resolves the ingestion queue tier for a tenant. It is an
 // injected seam so tests can drive paid/free/error outcomes without a live
 // billing service. A nil field falls back to defaultTierResolver, whose
@@ -476,20 +504,50 @@ func (s *IngestionTaskService) RequestStop(ctx context.Context, taskID string) (
 	if err != nil {
 		return nil, err
 	}
-	return s.stopActiveTask(ctx, task, nil)
+	return s.stopActiveTask(ctx, task, nil, "")
+}
+
+// RequestStopForRun stops a task only while it still belongs to runID. A worker
+// that is settling its own run must use this instead of RequestStop: the plain
+// path re-reads the task and then transitions it, so a re-parse that rebinds the
+// task between those two steps would have its replacement run stopped by the
+// previous run's worker. Here the binding rides in the same UPDATE that performs
+// the transition, so the rebind either lands before it (zero rows, the caller
+// learns the task moved on) or after it (the caller already owned the stop).
+// An empty runID behaves like RequestStop for callers without a binding.
+func (s *IngestionTaskService) RequestStopForRun(ctx context.Context, taskID, runID string) (*entity.IngestionTask, error) {
+	task, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	// No binding check here on purpose. The read above only picks the branch
+	// to take; the binding is enforced by the CAS inside that branch, which
+	// reports a rebind as RunBindingChangedError. A check against this read
+	// would reject only rebinds that landed before it, leaving the window it
+	// appears to close open, and would make the rebind test unable to reach
+	// the CAS it is meant to exercise.
+	return s.stopActiveTask(ctx, task, nil, runID)
 }
 
 // stopActiveTask performs the state transition for a task already loaded and known
 // to be in a stoppable state. It centralizes the CREATED/SCHEDULED -> STOPPED and
-// RUNNING -> STOPPING logic so RequestStop (unconditional) and RequestStopScoped
-// (scope-checked) share one implementation and cannot drift apart. A nil allowed
-// set means no scope restriction; otherwise a redirect to RUNNING is permitted
-// only when RUNNING is in the caller's scope.
-func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.IngestionTask, allowed []string) (*entity.IngestionTask, error) {
+// RUNNING -> STOPPING logic so RequestStop (unconditional), RequestStopScoped
+// (scope-checked) and RequestStopForRun (run-fenced) share one implementation and
+// cannot drift apart. A nil allowed set means no scope restriction; otherwise a
+// redirect to RUNNING is permitted only when RUNNING is in the caller's scope. A
+// non-empty runID fences every write below to that run.
+func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.IngestionTask, allowed []string, runID string) (*entity.IngestionTask, error) {
 	switch stopTargetStatus(task.Status) {
 	case common.STOPPED:
-		stopped, err := s.transitionToWithRun(ctx, dao.DB, task, []string{common.CREATED, common.SCHEDULED}, common.STOPPED, "")
+		stopped, err := s.transitionFromRun(ctx, task.ID, []string{common.CREATED, common.SCHEDULED}, runID, common.STOPPED)
 		if err != nil {
+			// A rebind is not a status drift: the replacement run's queued state
+			// is not this caller's to stop, so it must not fall through to the
+			// running-stop redirect below.
+			var bindingErr *RunBindingChangedError
+			if errors.As(err, &bindingErr) {
+				return nil, err
+			}
 			// The CAS can lose a race with the worker promoting the task to
 			// RUNNING between the caller's read and this transition. The
 			// conflict error already re-read the live status; when it is
@@ -501,7 +559,7 @@ func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.
 			var conflict *TaskStatusConflictError
 			if errors.As(err, &conflict) && conflict.ActualCurrent == common.RUNNING &&
 				(allowed == nil || statusInSet(common.RUNNING, allowed)) {
-				return s.stopRunningTask(ctx, task.ID)
+				return s.stopRunningTask(ctx, task.ID, runID)
 			}
 			return nil, err
 		}
@@ -511,8 +569,15 @@ func (s *IngestionTaskService) stopActiveTask(ctx context.Context, task *entity.
 		s.finishQueuedTaskStop(ctx, stopped)
 		return stopped, nil
 	case common.STOPPING:
-		return s.stopRunningTask(ctx, task.ID)
+		return s.stopRunningTask(ctx, task.ID, runID)
 	default:
+		// Nothing to write, but the snapshot still has to belong to the caller's
+		// run: a terminal task left behind by a replacement run would otherwise
+		// be reported as this caller's successful stop, and the caller would
+		// write that other run's outcome into its own ledger.
+		if err := runBindingChanged(task, runID); err != nil {
+			return nil, err
+		}
 		return task, nil
 	}
 }
@@ -529,73 +594,27 @@ func stopTargetStatus(status string) string {
 	}
 }
 
-// transitionToWithRun applies the shared status CAS, optionally bound to one run.
-func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm.DB, task *entity.IngestionTask, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
-	if task == nil {
-		return nil, errors.New("cannot transition a nil ingestion task")
-	}
-	var transitioned *entity.IngestionTask
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "sqlite" {
-			// SQLite ignores FOR UPDATE; acquire its writer lock before reading.
-			if err := tx.Exec("UPDATE ingestion_task SET id = id WHERE id = ?", task.ID).Error; err != nil {
-				return err
-			}
-		}
-		current, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, tx, task.ID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return common.ErrTaskNotFound
-		}
-		if err != nil {
-			return err
-		}
-		transitioned, err = s.transitionLockedTask(ctx, tx, current, fromStatuses, to, pipelineLogID)
-		return err
-	})
-	return transitioned, err
-}
-
-// transitionLockedTask requires the caller to hold the task row lock.
-func (s *IngestionTaskService) transitionLockedTask(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask, fromStatuses []string, to, pipelineLogID string) (*entity.IngestionTask, error) {
-	for _, from := range fromStatuses {
-		if err := validateTransition(from, to); err != nil {
-			return nil, &InvalidTaskTransitionError{TaskID: task.ID, From: from, To: to}
-		}
-	}
-	query := tx
-	if pipelineLogID != "" {
-		query = query.Where("pipeline_log_id = ?", pipelineLogID)
-	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, query, task.ID, fromStatuses, to)
-	if err != nil {
-		return nil, err
-	}
-	current, err := s.ingestionTaskDAO.GetByID(ctx, tx, task.ID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, common.ErrTaskNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !updated {
-		return nil, &TaskStatusConflictError{TaskID: task.ID, ExpectedFrom: strings.Join(fromStatuses, "/"), AttemptedTo: to, ActualCurrent: current.Status}
-	}
-	return current, nil
-}
-
 func (s *IngestionTaskService) finishQueuedTaskStop(ctx context.Context, task *entity.IngestionTask) {
 	s.advanceOpenLog(ctx, task, logFromUnstartOrScheduled, string(entity.TaskStatusCancel))
 	s.recordRunTerminal(ctx, task, "Task stopped by user.")
 	s.emitLifecycleEvent(ctx, task, common.STOPPED, "Task stopped by user.")
 }
 
-// stopRunningTask moves an already-running task to STOPPING, the single
-// cancel signal the worker polls. It serves both the direct RUNNING branch
-// and the redirect taken when a queued-stop CAS loses the race to the
-// worker's RUNNING transition.
-func (s *IngestionTaskService) stopRunningTask(ctx context.Context, taskID string) (*entity.IngestionTask, error) {
-	task, err := s.transition(ctx, taskID, common.STOPPING)
+// stopRunningTask moves an already-running task to STOPPING, the single cancel
+// signal the worker polls. It serves both the direct RUNNING branch and the
+// redirect taken when a queued-stop CAS loses the race to the worker's RUNNING
+// transition. A non-empty runID fences the transition, so a stop that lost the
+// binding never raises the replacement run's cancel signal.
+func (s *IngestionTaskService) stopRunningTask(ctx context.Context, taskID, runID string) (*entity.IngestionTask, error) {
+	task, err := s.transitionRun(ctx, taskID, runID, common.STOPPING)
 	if err != nil {
+		// A caller that named a run has already lost the task: report that
+		// instead of pretending the stop succeeded, so it can leave the
+		// replacement run alone.
+		var bindingErr *RunBindingChangedError
+		if errors.As(err, &bindingErr) {
+			return nil, err
+		}
 		// A task that reached a terminal state between the decision and the
 		// STOPPING CAS has already satisfied the stop request. Report the live
 		// terminal task as a no-op success rather than a status conflict.
@@ -612,6 +631,13 @@ func (s *IngestionTaskService) stopRunningTask(ctx context.Context, taskID strin
 			live, getErr := s.GetTask(ctx, taskID)
 			if getErr != nil {
 				return nil, getErr
+			}
+			// The terminal task found here is the same no-op the branch above
+			// reports, so it carries the same requirement: it must still belong
+			// to the caller's run, otherwise the caller would read another
+			// run's outcome as its own stop.
+			if bindErr := runBindingChanged(live, runID); bindErr != nil {
+				return nil, bindErr
 			}
 			return live, nil
 		}
@@ -636,7 +662,7 @@ func (s *IngestionTaskService) RequestStopScoped(ctx context.Context, taskID str
 	if !statusInSet(task.Status, allowed) {
 		return task, ErrTaskNotInScope
 	}
-	return s.stopActiveTask(ctx, task, allowed)
+	return s.stopActiveTask(ctx, task, allowed, "")
 }
 
 // statusInSet reports whether status equals one of the members of set.
@@ -718,68 +744,106 @@ func (s *IngestionTaskService) PrepareDocumentTaskForCleanup(ctx context.Context
 	}
 }
 
-func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID string) error {
+// MarkCompleted transitions a task to COMPLETED and emits a lifecycle event. It
+// reports whether this call performed the transition: a task another worker (or
+// a concurrent stop) already settled returns (false, nil). The distinction is
+// the same one MarkFailed draws and callers need it for the same reason — a nil
+// error says the task is terminal, not that this delivery is the one that made
+// it terminal, and only the latter earns the run ledger and progress entries.
+//
+// runID is the run binding the caller executed. The transition is fenced on it,
+// like MarkFailed and MarkStopped: a re-parse that rebinds the task to a
+// replacement run between the read above and the write below makes the update
+// match no row, and the write must then be reported as RunBindingChangedError
+// rather than retried against the new binding. Without the fence a completion
+// retry would mark the replacement run COMPLETED while its pipeline is still
+// running, and its later failure would be swallowed as an idempotent no-op. An
+// empty runID means the caller has no binding to fence against and keeps the
+// status-only CAS.
+func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID, runID string) (bool, error) {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if task.Status == common.COMPLETED || task.Status == common.STOPPED || task.Status == common.FAILED {
-		return nil // already terminal, idempotent — mirrors MarkStopped
+		return false, nil // already terminal, idempotent — mirrors MarkStopped
 	}
-	updated, err := s.transition(ctx, taskID, common.COMPLETED)
+	if err = runBindingChanged(task, runID); err != nil {
+		return false, err
+	}
+	updated, err := s.transitionRun(ctx, taskID, runID, common.COMPLETED)
 	if err != nil {
-		return err
+		return false, err
 	}
 	s.emitLifecycleEvent(ctx, updated, common.COMPLETED, "")
-	return nil
+	return true, nil
 }
 
 // MarkFailed transitions a task to FAILED and emits a lifecycle event carrying
-// the terminal reason. This is the public entry point used by the ingestor,
-// which has the failure reason (timeout/panic/run-identity error) available at
-// the call site. Causes preserve structured classification independently of
-// the event's ErrorInfo text.
-func (s *IngestionTaskService) MarkFailed(ctx context.Context, taskID, reason string, causes ...error) error {
-	return s.markFailed(ctx, taskID, reason, causes...)
+// the terminal reason. It reports whether this call performed the transition:
+// a task another worker already settled (any terminal status) returns
+// (false, nil), so callers neither retry nor record a failure log for a
+// no-op. This is the public entry point used by the ingestor, which has the
+// failure reason (timeout/panic/run-identity error) and its own run binding
+// available at the call site; passing both here is what populates the event's
+// ErrorInfo and keeps the write inside the run that failed. Causes preserve
+// structured classification independently of the event's ErrorInfo text.
+//
+// runID is the run binding the caller executed; an empty runID means the
+// caller has no binding to fence against and keeps the status-only CAS.
+func (s *IngestionTaskService) MarkFailed(ctx context.Context, taskID, runID, reason string, causes ...error) (bool, error) {
+	return s.markFailed(ctx, taskID, runID, reason, causes...)
 }
 
-// markFailed transitions a task to FAILED and emits a lifecycle event carrying
-// the terminal reason. The public MarkFailed forwards the reason supplied by
-// the ingestor (timeout/panic/run-identity error); internal paths such as
-// settlePublishFailure pass an explicit reason too.
-func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, reason string, causes ...error) error {
+func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, runID, reason string, causes ...error) (bool, error) {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if task.Status == common.FAILED || task.Status == common.COMPLETED || task.Status == common.STOPPED {
-		return nil // already terminal, idempotent — mirrors MarkStopped
+		return false, nil // already terminal, idempotent — mirrors MarkStopped
 	}
-	updated, err := s.transition(ctx, taskID, common.FAILED)
+	if err := runBindingChanged(task, runID); err != nil {
+		return false, err
+	}
+	updated, err := s.transitionRun(ctx, taskID, runID, common.FAILED)
 	if err != nil {
-		return err
+		return false, err
 	}
 	s.emitLifecycleEvent(ctx, updated, common.FAILED, reason, causes...)
-	return nil
+	return true, nil
 }
 
 // MarkStopped transitions the task from STOPPING to STOPPED (terminal).
 // Idempotent: returns nil if the task is already in a terminal state
-// (STOPPED, COMPLETED, or FAILED).
-func (s *IngestionTaskService) MarkStopped(ctx context.Context, taskID string) error {
+// (STOPPED, COMPLETED, or FAILED). runID fences the write the same way
+// MarkFailed does.
+func (s *IngestionTaskService) MarkStopped(ctx context.Context, taskID, runID string) (bool, error) {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if task.Status == common.STOPPED || task.Status == common.COMPLETED || task.Status == common.FAILED {
-		return nil
+	// The binding is checked before the terminal no-op: a terminal task may
+	// belong to a replacement run, and answering "already terminal, wrote
+	// nothing" would let the caller count that run's outcome as this run's own
+	// stop. The caller only writes the cancellation entry when this run was the
+	// one stopped, so a rebind has to surface as RunBindingChangedError here.
+	if err := runBindingChanged(task, runID); err != nil {
+		return false, err
 	}
-	updated, err := s.transition(ctx, taskID, common.STOPPED)
+	// An already-terminal task needs no write, and saying so is not the same as
+	// writing STOPPED: the caller uses that answer to decide whether it owns
+	// the run's cancellation entry, and a run that already reached its own
+	// outcome must not receive one.
+	if common.IsTerminalTaskStatus(task.Status) {
+		return false, nil
+	}
+	updated, err := s.transitionRun(ctx, taskID, runID, common.STOPPED)
 	if err != nil {
-		return err
+		return false, err
 	}
 	s.emitLifecycleEvent(ctx, updated, common.STOPPED, "")
-	return nil
+	return true, nil
 }
 
 func (s *IngestionTaskService) Remove(ctx context.Context, taskID string, userID *string) (*dao.TaskInfo, error) {
@@ -957,26 +1021,187 @@ func (s *IngestionTaskService) newTaskStatusConflictError(ctx context.Context, t
 }
 
 func (s *IngestionTaskService) transitionFrom(ctx context.Context, taskID string, fromStatuses []string, to string) (*entity.IngestionTask, error) {
-	task, err := s.GetTask(ctx, taskID)
-	if err != nil {
-		return nil, err
+	return s.transitionFromRun(ctx, taskID, fromStatuses, "", to)
+}
+
+// unboundTransitionAttempts bounds how often an unfenced transition re-reads
+// the task after a re-parse swapped its run out from under the snapshot. Each
+// attempt costs one read and one write; three is enough for a retry loop that
+// can only be driven by concurrent re-parses of the same task.
+const unboundTransitionAttempts = 3
+
+// transitionFromRun is transitionFrom with an optional run-binding guard. The
+// binding check rides in the same UPDATE as the status check, so a rebind
+// between the caller's read and this write leaves the row untouched and is
+// reported as a binding change rather than as a status conflict.
+//
+// The returned snapshot always names the run this call moved. A caller that
+// passes runID gets exactly that run or an error. A caller without a binding
+// (a user-initiated stop, a worker claim) does not care which run it acts on,
+// but it still has to act on one: the side effects that consume the snapshot
+// write into that run's ledger. So the write is fenced on the binding the
+// snapshot was read with and retried when a re-parse swaps it out; stopping
+// whatever the task currently is, and then naming that same run, is what the
+// caller asked for.
+func (s *IngestionTaskService) transitionFromRun(ctx context.Context, taskID string, fromStatuses []string, runID, to string) (*entity.IngestionTask, error) {
+	for _, from := range fromStatuses {
+		if err := validateTransition(from, to); err != nil {
+			var transitionErr *InvalidTaskTransitionError
+			if errors.As(err, &transitionErr) {
+				return nil, &InvalidTaskTransitionError{TaskID: taskID, From: transitionErr.From, To: transitionErr.To}
+			}
+			return nil, err
+		}
 	}
-	return s.transitionToWithRun(ctx, dao.DB, task, fromStatuses, to, "")
+	expected := strings.Join(fromStatuses, "/")
+	attempts := 1
+	if runID == "" {
+		attempts = unboundTransitionAttempts
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
+		task, err := s.GetTask(ctx, taskID)
+		if err != nil {
+			return nil, err
+		}
+		fence := task.PipelineLogID
+		if runID != "" {
+			fence = &runID
+		}
+		updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrentAndBinding(ctx, dao.DB, taskID, fromStatuses, fence, to)
+		if err != nil {
+			return nil, err
+		}
+		if !updated {
+			if runID != "" {
+				if current, getErr := s.GetTask(ctx, taskID); getErr == nil {
+					if bindingErr := runBindingChanged(current, runID); bindingErr != nil {
+						return nil, bindingErr
+					}
+				}
+				return nil, s.newTaskStatusConflictError(ctx, taskID, expected, to)
+			}
+			// Unfenced caller: a zero-row write means the row moved under the
+			// snapshot. A status change is the caller's answer (retry or
+			// settle by status); a binding change alone is not, so re-read and
+			// act on the run that is there now.
+			current, getErr := s.GetTask(ctx, taskID)
+			if getErr != nil {
+				return nil, getErr
+			}
+			if !statusInSet(current.Status, fromStatuses) {
+				return nil, &TaskStatusConflictError{
+					TaskID:        taskID,
+					ExpectedFrom:  expected,
+					AttemptedTo:   to,
+					ActualCurrent: current.Status,
+				}
+			}
+			continue
+		}
+		// Return the snapshot taken before the CAS, carrying the status the CAS
+		// wrote. Re-reading by ID here would return whatever the task points at
+		// once the write is done: a re-parse can bind a replacement run in
+		// between, and the side effects that consume this snapshot (ledger
+		// advance, terminal entry, lifecycle event) would then be recorded
+		// against the replacement run.
+		task.Status = to
+		return task, nil
+	}
+	return nil, s.newTaskStatusConflictError(ctx, taskID, expected, to)
 }
 
 func (s *IngestionTaskService) transition(ctx context.Context, taskID string, to string) (*entity.IngestionTask, error) {
-	task, err := s.GetTask(ctx, taskID)
-	if err != nil {
-		return nil, err
+	return s.transitionRun(ctx, taskID, "", to)
+}
+
+// transitionRun is transition with an optional run-binding guard. The binding
+// check is part of the CAS, not a prior read, so a re-parse that swaps the
+// binding between the read above and the write below cannot be settled by the
+// previous run. A zero-row update is then attributed to whichever condition
+// actually failed, so the caller can tell "the status moved on" (retry or
+// settle by status) from "the run is gone" (leave the task alone).
+func (s *IngestionTaskService) transitionRun(ctx context.Context, taskID, runID, to string) (*entity.IngestionTask, error) {
+	attempts := 1
+	if runID == "" {
+		attempts = unboundTransitionAttempts
 	}
-	if err = validateTransition(task.Status, to); err != nil {
-		var transitionErr *InvalidTaskTransitionError
-		if errors.As(err, &transitionErr) {
-			return task, &InvalidTaskTransitionError{TaskID: taskID, From: transitionErr.From, To: transitionErr.To}
+	var task *entity.IngestionTask
+	for attempt := 0; attempt < attempts; attempt++ {
+		loaded, err := s.GetTask(ctx, taskID)
+		if err != nil {
+			return nil, err
 		}
-		return task, err
+		task = loaded
+		if err = validateTransition(task.Status, to); err != nil {
+			var transitionErr *InvalidTaskTransitionError
+			if errors.As(err, &transitionErr) {
+				return task, &InvalidTaskTransitionError{TaskID: taskID, From: transitionErr.From, To: transitionErr.To}
+			}
+			return task, err
+		}
+		// Fence on the binding the snapshot was read with, not only on the
+		// status: a re-parse that rebinds the task between the read above and
+		// this write would otherwise have its replacement run transitioned by
+		// a caller that never named it, while the returned snapshot still names
+		// the old run.
+		fence := task.PipelineLogID
+		if runID != "" {
+			fence = &runID
+		}
+		updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrentAndBinding(ctx, dao.DB, taskID, []string{task.Status}, fence, to)
+		if err != nil {
+			return nil, err
+		}
+		if !updated {
+			if runID != "" {
+				if current, getErr := s.GetTask(ctx, taskID); getErr == nil {
+					if bindingErr := runBindingChanged(current, runID); bindingErr != nil {
+						return nil, bindingErr
+					}
+				}
+				return nil, s.newTaskStatusConflictError(ctx, taskID, task.Status, to)
+			}
+			// Unfenced caller: a zero-row write means the row moved under the
+			// snapshot. A status change is the caller's answer; a binding change
+			// alone is not, so re-read and act on the run that is there now.
+			current, getErr := s.GetTask(ctx, taskID)
+			if getErr != nil {
+				return nil, getErr
+			}
+			if !statusInSet(current.Status, []string{task.Status}) {
+				return nil, &TaskStatusConflictError{
+					TaskID:        taskID,
+					ExpectedFrom:  task.Status,
+					AttemptedTo:   to,
+					ActualCurrent: current.Status,
+				}
+			}
+			continue
+		}
+		// The CAS also refreshed the row's update timestamps, and the stop API
+		// returns them to its caller. Re-read them only while the row still
+		// points at the binding this write moved: a re-parse that bound a
+		// replacement run in between would hand back that run's row.
+		if refreshed, getErr := s.GetTask(ctx, taskID); getErr == nil && bindingStillIs(refreshed, fence) {
+			refreshed.Status = to
+			return refreshed, nil
+		}
+		task.Status = to
+		return task, nil
 	}
-	return s.transitionToWithRun(ctx, dao.DB, task, []string{task.Status}, to, "")
+	return nil, s.newTaskStatusConflictError(ctx, taskID, task.Status, to)
+}
+
+// bindingStillIs reports whether the task still points at the given binding. A
+// nil binding means "still unbound".
+func bindingStillIs(task *entity.IngestionTask, binding *string) bool {
+	if task == nil {
+		return false
+	}
+	if binding == nil {
+		return task.PipelineLogID == nil
+	}
+	return task.PipelineLogID != nil && *task.PipelineLogID == *binding
 }
 
 func (s *IngestionTaskService) CreateAndEnqueue(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
@@ -1240,8 +1465,15 @@ func (s *IngestionTaskService) settlePublishFailure(ctx context.Context, task *e
 	if task == nil {
 		return
 	}
-	if err := s.markFailed(ctx, task.ID, "Task publish failed."); err != nil {
+	changed, err := s.markFailed(ctx, task.ID, task.RunID(), "Task publish failed.")
+	if err != nil {
 		common.Error(fmt.Sprintf("mark task %s failed after publish failure", task.ID), err)
+		return
+	}
+	if !changed {
+		// Another worker already settled the task (STOPPED/COMPLETED/FAILED);
+		// writing a FAILED terminal entry into the still-open run log would
+		// overwrite that status with one this worker never observed.
 		return
 	}
 	task.Status = common.FAILED

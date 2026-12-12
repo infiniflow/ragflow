@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -86,6 +87,57 @@ func (dao *DocumentDAO) Update(ctx context.Context, db *gorm.DB, document *entit
 // UpdateByID updates document by ID with the given fields
 func (dao *DocumentDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	return db.WithContext(ctx).Model(&entity.Document{}).Where("id = ?", id).Updates(updates).Error
+}
+
+// RunProgressFence identifies the run allowed to clear a document's gauge.
+//
+// RunID is the ownership proof: the reset only lands while the task row still
+// names that run, so a re-parse that rebinds the task (and stamps the document
+// for the replacement run) makes the update match nothing. ClaimAt narrows the
+// same decision to the claim this run stamped; it is optional because reading it
+// can fail, and a failed read must not silently disable the reset.
+type RunProgressFence struct {
+	TaskID  string
+	RunID   string
+	ClaimAt *time.Time
+}
+
+// ResetRunProgress clears the live progress gauge of a run that has just become
+// terminal. The update is fenced on the run that owns the task row: a retry
+// rebinds both the task and the document to a replacement run, so checking the
+// binding inside the same UPDATE is what keeps this reset from wiping the
+// replacement run's gauge. The claim stamp is a second, narrower fence - two
+// runs can share a stamp when the column keeps only second precision - and is
+// therefore not required on its own. Returns the number of rows changed; zero
+// means the document no longer belongs to that run (or is gone), which the
+// caller reports instead of treating as an error.
+//
+// duration is optional for the same reason ClaimAt is: a caller that could not
+// read the claim stamp has no measurement to store, and must not overwrite the
+// duration an earlier progress flush wrote with a zero it did not observe. A
+// nil duration leaves the column untouched; the gauge is cleared either way.
+func (dao *DocumentDAO) ResetRunProgress(ctx context.Context, db *gorm.DB, id string, fence RunProgressFence, duration *float64) (int64, error) {
+	query := db.WithContext(ctx).Model(&entity.Document{}).Where("id = ?", id)
+	if fence.RunID != "" && fence.TaskID != "" {
+		query = query.Where(
+			"EXISTS (SELECT 1 FROM ingestion_task WHERE id = ? AND pipeline_log_id = ?)",
+			fence.TaskID, fence.RunID)
+	}
+	switch {
+	case fence.ClaimAt != nil:
+		query = query.Where("process_begin_at = ?", *fence.ClaimAt)
+	case fence.RunID == "":
+		// Without a run binding the stamp is the only fence available. A run
+		// that never stamped a claim time cannot own a stamp, so the reset then
+		// applies only while the row still carries none.
+		query = query.Where("process_begin_at IS NULL")
+	}
+	updates := map[string]interface{}{"progress": float64(-1)}
+	if duration != nil {
+		updates["process_duration"] = *duration
+	}
+	result := query.Updates(updates)
+	return result.RowsAffected, result.Error
 }
 
 // IncrementCounts atomically increments chunk_num, token_num, and process_duration for a document

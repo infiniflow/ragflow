@@ -607,7 +607,7 @@ func TestIngestionTaskServiceMarkCompletedRejectsNonRunningTask(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(ctx, "task-1"); err == nil {
+	if _, err := svc.MarkCompleted(ctx, "task-1", ""); err == nil {
 		t.Fatal("expected MarkCompleted to reject non-running task")
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
@@ -629,7 +629,7 @@ func TestIngestionTaskServiceMarkCompletedUpdatesTaskStatus(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(ctx, "task-1"); err != nil {
+	if _, err := svc.MarkCompleted(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkCompleted failed: %v", err)
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
@@ -638,6 +638,37 @@ func TestIngestionTaskServiceMarkCompletedUpdatesTaskStatus(t *testing.T) {
 	}
 	if task.Status != common.COMPLETED {
 		t.Fatalf("status = %q, want %q", task.Status, common.COMPLETED)
+	}
+}
+
+// A task rebound to a replacement run must not be completed by the previous
+// delivery: its pipeline has not run yet, and a COMPLETED row would swallow the
+// replacement run's later failure as an idempotent no-op.
+func TestIngestionTaskServiceMarkCompletedRefusesAReplacementRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").
+		Updates(map[string]any{"status": common.RUNNING, "pipeline_log_id": "run-replacement"}).Error; err != nil {
+		t.Fatalf("bind the replacement run: %v", err)
+	}
+	ctx := t.Context()
+
+	svc := NewIngestionTaskService()
+	performed, err := svc.MarkCompleted(ctx, "task-1", "run-own")
+	var bindingErr *RunBindingChangedError
+	if !errors.As(err, &bindingErr) {
+		t.Fatalf("expected RunBindingChangedError, got %v (performed = %v)", err, performed)
+	}
+	if performed {
+		t.Fatal("a refused write must not be reported as a performed transition")
+	}
+	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != common.RUNNING {
+		t.Fatalf("status = %q, want the replacement run left %q", task.Status, common.RUNNING)
 	}
 }
 
@@ -651,8 +682,12 @@ func TestIngestionTaskServiceMarkFailedUpdatesTaskStatus(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkFailed(ctx, "task-1", ""); err != nil {
+	changed, err := svc.MarkFailed(ctx, "task-1", "", "")
+	if err != nil {
 		t.Fatalf("MarkFailed failed: %v", err)
+	}
+	if !changed {
+		t.Fatal("MarkFailed on a RUNNING task should report a transition")
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
 	if err != nil {
@@ -690,7 +725,7 @@ func TestIngestionTaskServiceMarkCompletedReturnsTaskIDInTransitionError(t *test
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	err := svc.MarkCompleted(ctx, "task-1")
+	_, err := svc.MarkCompleted(ctx, "task-1", "")
 	var transitionErr *InvalidTaskTransitionError
 	if !errors.As(err, &transitionErr) {
 		t.Fatalf("expected InvalidTaskTransitionError, got %T", err)
@@ -1806,13 +1841,17 @@ func TestIngestionTaskServiceMarkStoppedTransitionsStoppingTask(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkStopped(ctx, "task-1"); err != nil {
+	changed, err := svc.MarkStopped(ctx, "task-1", "")
+	if err != nil {
 		t.Fatalf("MarkStopped failed: %v", err)
 	}
+	if !changed {
+		t.Fatal("MarkStopped reported no write for a STOPPING task")
+	}
 
-	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
-	if err != nil {
-		t.Fatalf("load task: %v", err)
+	task, getErr := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
+	if getErr != nil {
+		t.Fatalf("load task: %v", getErr)
 	}
 	if task.Status != common.STOPPED {
 		t.Fatalf("task status = %s, want STOPPED", task.Status)
@@ -1830,8 +1869,15 @@ func TestIngestionTaskServiceMarkStoppedIdempotentOnAlreadyStopped(t *testing.T)
 
 	svc := NewIngestionTaskService()
 	ctx := t.Context()
-	if err := svc.MarkStopped(ctx, "task-1"); err != nil {
+	// The task is already terminal, so the call writes nothing: reporting a
+	// write here would let a stale worker record a cancellation for a run whose
+	// outcome is already settled.
+	changed, err := svc.MarkStopped(ctx, "task-1", "")
+	if err != nil {
 		t.Fatalf("MarkStopped on already STOPPED task should be idempotent, got: %v", err)
+	}
+	if changed {
+		t.Fatal("MarkStopped claimed a write on an already STOPPED task")
 	}
 }
 
@@ -1885,8 +1931,12 @@ func TestIngestionTaskServiceMarkFailedIdempotentOnAlreadyTerminal(t *testing.T)
 
 	svc := NewIngestionTaskService()
 	ctx := t.Context()
-	if err := svc.MarkFailed(ctx, "task-1", ""); err != nil {
+	changed, err := svc.MarkFailed(ctx, "task-1", "", "")
+	if err != nil {
 		t.Fatalf("MarkFailed on already COMPLETED task should be idempotent, got: %v", err)
+	}
+	if changed {
+		t.Fatal("MarkFailed on an already-terminal task must not report a transition")
 	}
 }
 
@@ -1901,8 +1951,10 @@ func TestIngestionTaskServiceMarkCompletedIdempotentOnAlreadyTerminal(t *testing
 
 	ctx := t.Context()
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(ctx, "task-1"); err != nil {
+	if performed, err := svc.MarkCompleted(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkCompleted on already FAILED task should be idempotent, got: %v", err)
+	} else if performed {
+		t.Fatal("MarkCompleted on an already FAILED task reported a transition it did not make")
 	}
 }
 
@@ -2195,6 +2247,73 @@ func TestIngestionTaskServiceRetryAllocatesNextRunCount(t *testing.T) {
 	}
 	if secondLog.RunCount == nil || *secondLog.RunCount != 2 {
 		t.Fatalf("second run_count = %v, want 2", secondLog.RunCount)
+	}
+}
+
+// A task another worker already settled must not get a FAILED run entry from
+// settlePublishFailure: markFailed is an idempotent no-op then, and writing
+// the terminal log would overwrite that status with one this worker never
+// observed. Assert both ledger surfaces stay untouched: the operation_status
+// row and the terminal event count.
+func TestIngestionTaskServiceSettlePublishFailureSkipsAlreadyTerminalTask(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+
+	svc := NewIngestionTaskService()
+	svc.taskPublisher = &recordingTaskPublisher{}
+	task, err := svc.CreateAndEnqueue(t.Context(), &entity.IngestionTask{
+		DocumentID: "doc-1", UserID: "user-1", DatasetID: "kb-1", Status: common.CREATED,
+	})
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	if task.PipelineLogID == nil {
+		t.Fatal("run has no pipeline log id")
+	}
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", task.ID).
+		Update("status", common.STOPPED).Error; err != nil {
+		t.Fatalf("set status STOPPED: %v", err)
+	}
+	var before entity.PipelineOperationLog
+	if err := db.First(&before, "id = ?", *task.PipelineLogID).Error; err != nil {
+		t.Fatalf("load run before settle: %v", err)
+	}
+	var beforeTerminalEvents int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", *task.PipelineLogID, dao.EventTypeTerminal).
+		Count(&beforeTerminalEvents).Error; err != nil {
+		t.Fatalf("count terminal events before settle: %v", err)
+	}
+
+	svc.settlePublishFailure(t.Context(), task)
+
+	var updated entity.IngestionTask
+	if err := db.First(&updated, "id = ?", task.ID).Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if updated.Status != common.STOPPED {
+		t.Fatalf("task status = %s, want the pre-existing STOPPED", updated.Status)
+	}
+	var run entity.PipelineOperationLog
+	if err := db.First(&run, "id = ?", *task.PipelineLogID).Error; err != nil {
+		t.Fatalf("load pipeline log: %v", err)
+	}
+	if run.OperationStatus != before.OperationStatus {
+		t.Fatalf("operation_status = %s, want the pre-existing %s", run.OperationStatus, before.OperationStatus)
+	}
+	if run.ProcessDuration != 0 {
+		t.Fatalf("process_duration = %v, want 0 (no terminal log write)", run.ProcessDuration)
+	}
+	var afterTerminalEvents int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", *task.PipelineLogID, dao.EventTypeTerminal).
+		Count(&afterTerminalEvents).Error; err != nil {
+		t.Fatalf("count terminal events after settle: %v", err)
+	}
+	if afterTerminalEvents != beforeTerminalEvents {
+		t.Fatalf("terminal events = %d, want %d (no terminal event write)", afterTerminalEvents, beforeTerminalEvents)
 	}
 }
 
@@ -2616,8 +2735,12 @@ func TestIngestionTaskServiceMarkFailedCarriesReason(t *testing.T) {
 	svc := NewIngestionTaskService()
 	svc.SetEventEmitter(emitter)
 	const reason = "boom: nil deref"
-	if err := svc.MarkFailed(ctx, "task-1", reason); err != nil {
+	changed, err := svc.MarkFailed(ctx, "task-1", "", reason)
+	if err != nil {
 		t.Fatalf("MarkFailed failed: %v", err)
+	}
+	if !changed {
+		t.Fatal("MarkFailed on a RUNNING task should report a transition")
 	}
 	// The emit is fire-and-forget: it runs on a detached goroutine, so wait for
 	// it to actually land before asserting on the recorded log.
@@ -2809,7 +2932,7 @@ func TestStopActiveTaskRedirectsQueuedStopToRunning(t *testing.T) {
 	svc := NewIngestionTaskService()
 	ctx := t.Context()
 	stale := &entity.IngestionTask{ID: "task-1", Status: common.SCHEDULED}
-	got, err := svc.stopActiveTask(ctx, stale, nil)
+	got, err := svc.stopActiveTask(ctx, stale, nil, "")
 	if err != nil {
 		t.Fatalf("stopActiveTask should redirect on status drift, got: %v", err)
 	}
@@ -2840,7 +2963,7 @@ func TestStopActiveTaskDoesNotRedirectTerminalStatus(t *testing.T) {
 			svc := NewIngestionTaskService()
 			ctx := t.Context()
 			stale := &entity.IngestionTask{ID: "task-1", Status: common.SCHEDULED}
-			_, err := svc.stopActiveTask(ctx, stale, nil)
+			_, err := svc.stopActiveTask(ctx, stale, nil, "")
 			var conflict *TaskStatusConflictError
 			if !errors.As(err, &conflict) {
 				t.Fatalf("err = %v, want TaskStatusConflictError", err)
@@ -2907,11 +3030,377 @@ func TestStopRunningTaskTreatsTerminalAsIdempotent(t *testing.T) {
 	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.COMPLETED)
 
 	svc := NewIngestionTaskService()
-	got, err := svc.stopRunningTask(t.Context(), "task-1")
+	got, err := svc.stopRunningTask(t.Context(), "task-1", "")
 	if err != nil {
 		t.Fatalf("terminal task should be an idempotent stop, got: %v", err)
 	}
 	if got == nil || got.Status != common.COMPLETED {
 		t.Fatalf("expected live COMPLETED task, got %+v", got)
+	}
+}
+
+// insertBoundIngestionTask inserts a task that already belongs to a run, so the
+// stop paths can be exercised against a real binding.
+func insertBoundIngestionTask(t *testing.T, id, status, runID string) {
+	t.Helper()
+	run := runID
+	task := &entity.IngestionTask{
+		ID:            id,
+		UserID:        "user-1",
+		DocumentID:    "doc-1",
+		DatasetID:     "kb-1",
+		Status:        status,
+		PipelineLogID: &run,
+	}
+	if err := dao.DB.Create(task).Error; err != nil {
+		t.Fatalf("insert bound ingestion task: %v", err)
+	}
+}
+
+// A worker that is settling its own run must not stop the run that replaced it.
+// The caller reads the task while it still points at run A, a re-parse rebinds
+// it to run B, and only then does the stop write run: the binding must be part
+// of that write, otherwise RequestStop would move B to STOPPING and raise its
+// cancel flag even though the fenced terminal write later rejects run A.
+func TestRequestStopForRunLeavesAReplacementRunAlone(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.RUNNING, "run-a")
+
+	svc := NewIngestionTaskService()
+	ctx := t.Context()
+
+	// The read the caller performed before the rebind still saw run A.
+	before, err := svc.GetTask(ctx, "task-1")
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if before.RunID() != "run-a" {
+		t.Fatalf("run binding = %q, want run-a", before.RunID())
+	}
+
+	// A replacement run takes the task over between that read and the stop.
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").
+		Update("pipeline_log_id", "run-b").Error; err != nil {
+		t.Fatalf("rebind task to the replacement run: %v", err)
+	}
+
+	_, err = svc.RequestStopForRun(ctx, "task-1", "run-a")
+	var bindingErr *RunBindingChangedError
+	if !errors.As(err, &bindingErr) {
+		t.Fatalf("err = %v, want RunBindingChangedError", err)
+	}
+	if bindingErr.ActualRun != "run-b" {
+		t.Fatalf("reported run = %q, want run-b", bindingErr.ActualRun)
+	}
+
+	live, err := svc.GetTask(ctx, "task-1")
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if live.Status != common.RUNNING {
+		t.Fatalf("replacement run status = %q, want %q", live.Status, common.RUNNING)
+	}
+	if live.RunID() != "run-b" {
+		t.Fatalf("run binding = %q, want run-b", live.RunID())
+	}
+}
+
+// The snapshot a stop returns feeds side effects that name a run (ledger
+// advance, terminal entry, lifecycle event). It must therefore describe the run
+// the CAS stopped, not whatever the task points at once the write is done: a
+// re-parse can rebind the task in that window, and a reload by id would then
+// record the stop against the replacement run.
+func TestTransitionFromRunReturnsTheRunItsCASStopped(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.CREATED, "run-a")
+
+	// Rebind the task once, right after the stop's fenced UPDATE commits. A
+	// callback is the only way to hit this window deterministically; the guard
+	// keeps the rebind itself from re-entering it.
+	rebound := false
+	var rebindErr error
+	var rebindRows int64
+	if err := db.Callback().Update().After("gorm:update").Register("test:rebind_after_stop", func(tx *gorm.DB) {
+		if rebound || tx.Statement.Table != "ingestion_task" {
+			return
+		}
+		rebound = true
+		result := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.IngestionTask{}).
+			Where("id = ?", "task-1").
+			Updates(map[string]any{"status": common.CREATED, "pipeline_log_id": "run-b"})
+		rebindErr, rebindRows = result.Error, result.RowsAffected
+	}); err != nil {
+		t.Fatalf("register rebind callback: %v", err)
+	}
+	defer func() {
+		_ = db.Callback().Update().Remove("test:rebind_after_stop")
+	}()
+
+	svc := NewIngestionTaskService()
+	stopped, err := svc.RequestStopForRun(t.Context(), "task-1", "run-a")
+	if err != nil {
+		t.Fatalf("RequestStopForRun: %v", err)
+	}
+	if !rebound {
+		t.Fatal("the rebind never ran: the test did not reach the window")
+	}
+	// Without these checks a failed rebind leaves the row at STOPPED/run-a, and
+	// an implementation that reloads the live row would pass the assertions
+	// below for the wrong reason.
+	if rebindErr != nil || rebindRows != 1 {
+		t.Fatalf("injected rebind = %d rows, err %v; want the live row rebound", rebindRows, rebindErr)
+	}
+	live, err := svc.GetTask(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if live.Status != common.CREATED || live.RunID() != "run-b" {
+		t.Fatalf("live task = %q/%q, want the replacement run CREATED/run-b", live.Status, live.RunID())
+	}
+	if stopped.Status != common.STOPPED {
+		t.Fatalf("snapshot status = %q, want %q", stopped.Status, common.STOPPED)
+	}
+	if stopped.RunID() != "run-a" {
+		t.Fatalf("snapshot run = %q, want the stopped run-a", stopped.RunID())
+	}
+}
+
+// An unfenced stop (a user cancel, which does not name a run) has to act on
+// one run anyway: the ledger advance and terminal entry it writes afterwards
+// name the snapshot's run. Fencing that write on the snapshot's own binding and
+// retrying keeps the two in step - the stop lands on whichever run the task
+// holds once the re-parse is done, and the snapshot names that same run instead
+// of the one that was there when the caller looked.
+func TestRequestStopStopsTheRunItReturnsWhenTheBindingChangesUnderIt(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.CREATED, "run-a")
+	// Both runs own a queued ledger row, so the stop's side effects have a
+	// target on each side: the run the CAS moved must be closed, and the run
+	// it did not move must stay queued. The run number is unique per document,
+	// so the replacement run takes the next one.
+	for i, runID := range []string{"run-a", "run-b"} {
+		runCount := i + 1
+		if err := db.Create(&entity.PipelineOperationLog{
+			ID:              runID,
+			DocumentID:      "doc-1",
+			TenantID:        "tenant-1",
+			KbID:            "kb-1",
+			ParserID:        "naive",
+			TaskType:        string(entity.PipelineTaskTypeParse),
+			OperationStatus: string(entity.TaskStatusUnstart),
+			RunCount:        &runCount,
+		}).Error; err != nil {
+			t.Fatalf("seed pipeline log %s: %v", runID, err)
+		}
+	}
+
+	// A re-parse rebinds the task while the stop's UPDATE is in flight. The
+	// write is therefore attempted against a binding the row no longer holds.
+	rebound := false
+	if err := db.Callback().Update().Before("gorm:update").Register("test:rebind_before_stop", func(tx *gorm.DB) {
+		if rebound || tx.Statement.Table != "ingestion_task" {
+			return
+		}
+		rebound = true
+		tx.Session(&gorm.Session{NewDB: true}).Model(&entity.IngestionTask{}).
+			Where("id = ?", "task-1").
+			Update("pipeline_log_id", "run-b")
+	}); err != nil {
+		t.Fatalf("register rebind callback: %v", err)
+	}
+	defer func() {
+		_ = db.Callback().Update().Remove("test:rebind_before_stop")
+	}()
+
+	svc := NewIngestionTaskService()
+	stopped, err := svc.RequestStop(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("RequestStop: %v", err)
+	}
+	if !rebound {
+		t.Fatal("the rebind never ran: the test did not reach the window")
+	}
+	if stopped.Status != common.STOPPED {
+		t.Fatalf("snapshot status = %q, want %q", stopped.Status, common.STOPPED)
+	}
+	if stopped.RunID() != "run-b" {
+		t.Fatalf("snapshot run = %q, want the run the stop actually moved (run-b)", stopped.RunID())
+	}
+	live, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, "task-1")
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if live.Status != common.STOPPED || live.RunID() != "run-b" {
+		t.Fatalf("live task = %s/%s, want %s/run-b", live.Status, live.RunID(), common.STOPPED)
+	}
+
+	// The side effects must follow the run the CAS moved, not the run the
+	// caller read: closing run-a's ledger or recording run-a's terminal event
+	// would settle a run that is still queued, and leave run-b's ledger open
+	// with no terminal entry - the exact pair a user sees on the detail page.
+	var movedRun entity.PipelineOperationLog
+	if err := db.First(&movedRun, "id = ?", "run-b").Error; err != nil {
+		t.Fatalf("load run-b: %v", err)
+	}
+	if movedRun.OperationStatus != string(entity.TaskStatusCancel) {
+		t.Fatalf("stopped run-b ledger = %q, want %q", movedRun.OperationStatus, entity.TaskStatusCancel)
+	}
+	var untouchedRun entity.PipelineOperationLog
+	if err := db.First(&untouchedRun, "id = ?", "run-a").Error; err != nil {
+		t.Fatalf("load run-a: %v", err)
+	}
+	if untouchedRun.OperationStatus != string(entity.TaskStatusUnstart) {
+		t.Fatalf("untouched run-a ledger = %q, want %q", untouchedRun.OperationStatus, entity.TaskStatusUnstart)
+	}
+	var terminalForMoved entity.IngestionTaskLog
+	if err := db.Where("pipeline_log_id = ? AND event_type = ?", "run-b", dao.EventTypeTerminal).
+		First(&terminalForMoved).Error; err != nil {
+		t.Fatalf("terminal event missing for the stopped run run-b: %v", err)
+	}
+	var terminalForUntouched int64
+	if err := db.Model(&entity.IngestionTaskLog{}).
+		Where("pipeline_log_id = ? AND event_type = ?", "run-a", dao.EventTypeTerminal).
+		Count(&terminalForUntouched).Error; err != nil {
+		t.Fatalf("count run-a terminal events: %v", err)
+	}
+	if terminalForUntouched != 0 {
+		t.Fatalf("run-a has %d terminal events, want 0: the stop did not move that run", terminalForUntouched)
+	}
+}
+
+// The same window on the fenced path: the caller names run A, a re-parse
+// rebinds the task to run B before the write lands, and the fence must leave B
+// untouched rather than stopping whatever the row now holds.
+func TestRequestStopForRunRejectsARebindThatLandsBeforeItsWrite(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.RUNNING, "run-a")
+
+	rebound := false
+	if err := db.Callback().Update().Before("gorm:update").Register("test:rebind_before_fenced_stop", func(tx *gorm.DB) {
+		if rebound || tx.Statement.Table != "ingestion_task" {
+			return
+		}
+		rebound = true
+		tx.Session(&gorm.Session{NewDB: true}).Model(&entity.IngestionTask{}).
+			Where("id = ?", "task-1").
+			Update("pipeline_log_id", "run-b")
+	}); err != nil {
+		t.Fatalf("register rebind callback: %v", err)
+	}
+	defer func() {
+		_ = db.Callback().Update().Remove("test:rebind_before_fenced_stop")
+	}()
+
+	svc := NewIngestionTaskService()
+	_, err := svc.RequestStopForRun(t.Context(), "task-1", "run-a")
+	var bindingErr *RunBindingChangedError
+	if !errors.As(err, &bindingErr) {
+		t.Fatalf("err = %v, want RunBindingChangedError", err)
+	}
+	if !rebound {
+		t.Fatal("the rebind never ran: the test did not reach the window")
+	}
+	live, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, "task-1")
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if live.Status != common.RUNNING || live.RunID() != "run-b" {
+		t.Fatalf("replacement run = %s/%s, want %s/run-b", live.Status, live.RunID(), common.RUNNING)
+	}
+}
+
+// The fence must not block the run that does own the task: the normal
+// RUNNING -> STOPPING stop still happens, binding intact.
+func TestRequestStopForRunStopsItsOwnRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.RUNNING, "run-a")
+
+	svc := NewIngestionTaskService()
+	got, err := svc.RequestStopForRun(t.Context(), "task-1", "run-a")
+	if err != nil {
+		t.Fatalf("RequestStopForRun: %v", err)
+	}
+	if got.Status != common.STOPPING {
+		t.Fatalf("status = %q, want %q", got.Status, common.STOPPING)
+	}
+	if got.RunID() != "run-a" {
+		t.Fatalf("run binding = %q, want run-a", got.RunID())
+	}
+}
+
+// The queued branch carries the same fence: a task still bound to the caller's
+// run is stopped as before, so the guard does not narrow the normal path.
+func TestRequestStopForRunStopsItsOwnQueuedRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.CREATED, "run-a")
+
+	svc := NewIngestionTaskService()
+	got, err := svc.RequestStopForRun(t.Context(), "task-1", "run-a")
+	if err != nil {
+		t.Fatalf("RequestStopForRun: %v", err)
+	}
+	if got.Status != common.STOPPED {
+		t.Fatalf("status = %q, want %q", got.Status, common.STOPPED)
+	}
+}
+
+// A terminal task left behind by a replacement run is a no-write stop either
+// way, so the binding is the only thing that can tell the caller the task moved
+// on. Reporting that snapshot as a successful stop would let the previous
+// worker settle its own ledger with the replacement run's outcome.
+func TestRequestStopForRunRejectsATerminalReplacementRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.COMPLETED, "run-b")
+
+	svc := NewIngestionTaskService()
+	got, err := svc.RequestStopForRun(t.Context(), "task-1", "run-a")
+	var bindingErr *RunBindingChangedError
+	if !errors.As(err, &bindingErr) {
+		t.Fatalf("RequestStopForRun of a terminal replacement run = (%v, %v), want RunBindingChangedError", got, err)
+	}
+	if bindingErr.ActualRun != "run-b" {
+		t.Fatalf("reported run = %q, want run-b", bindingErr.ActualRun)
+	}
+}
+
+// MarkStopped answers "was this run stopped by me", and a terminal task that
+// belongs to another run answers "no" for the wrong reason: the caller would
+// read it as its own run being already settled.
+func TestMarkStoppedRejectsATerminalReplacementRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	insertBoundIngestionTask(t, "task-1", common.COMPLETED, "run-b")
+
+	svc := NewIngestionTaskService()
+	changed, err := svc.MarkStopped(t.Context(), "task-1", "run-a")
+	var bindingErr *RunBindingChangedError
+	if !errors.As(err, &bindingErr) {
+		t.Fatalf("MarkStopped of a terminal replacement run = (%v, %v), want RunBindingChangedError", changed, err)
+	}
+	if changed {
+		t.Fatalf("MarkStopped reported a write for a run it does not own")
 	}
 }

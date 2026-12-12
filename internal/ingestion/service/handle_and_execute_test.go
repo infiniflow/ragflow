@@ -386,6 +386,68 @@ func TestHandleAndExecute_AlreadyTerminalTaskAcks(t *testing.T) {
 	}
 }
 
+// TestHandleAndExecute_AlreadyTerminalTaskClosesItsOpenRunRecord verifies that a
+// delivery which finds the task terminal still closes a run row left open by the
+// delivery that wrote the status (its worker stopped while the database refused
+// the write). No later attempt would close it, so this one has to - and repeating
+// the delivery must not add a second terminal event.
+func TestHandleAndExecute_AlreadyTerminalTaskClosesItsOpenRunRecord(t *testing.T) {
+	cases := []struct {
+		taskStatus string
+		runStatus  string
+	}{
+		{common.FAILED, string(entity.TaskStatusFail)},
+		{common.STOPPED, string(entity.TaskStatusCancel)},
+		{common.COMPLETED, string(entity.TaskStatusDone)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.taskStatus, func(t *testing.T) {
+			db := testutil.SetupTestDB(t)
+			cleanup := testutil.ReplaceDBForTest(t, db)
+			defer cleanup()
+
+			_, _, _, taskID := testutil.SeedTestData(t, db)
+			if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+				Update("status", tc.taskStatus).Error; err != nil {
+				t.Fatalf("set status %s: %v", tc.taskStatus, err)
+			}
+			runID := "run-" + taskID
+
+			ingestor := newUnitIngestor("test-settle-"+tc.taskStatus, 1)
+			handle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
+			ingestor.handleAndExecute(nil, handle)
+
+			if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+				t.Fatalf("expected 1 Ack/0 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+			}
+			var run entity.PipelineOperationLog
+			if err := db.First(&run, "id = ?", runID).Error; err != nil {
+				t.Fatalf("reload run %s: %v", runID, err)
+			}
+			if run.OperationStatus != tc.runStatus {
+				t.Fatalf("run status = %q, want %q", run.OperationStatus, tc.runStatus)
+			}
+
+			// A redelivery of the same terminal task must not write a second
+			// terminal event for the run it just settled.
+			second := &fakeTaskHandle{msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
+			ingestor.handleAndExecute(nil, second)
+			if second.acks.Load() != 1 {
+				t.Fatalf("redelivery expected 1 Ack, got %d", second.acks.Load())
+			}
+			var terminalCount int64
+			if err := db.Model(&entity.IngestionTaskLog{}).
+				Where("pipeline_log_id = ? AND event_type = ?", runID, dao.EventTypeTerminal).
+				Count(&terminalCount).Error; err != nil {
+				t.Fatalf("count terminal events: %v", err)
+			}
+			if terminalCount != 1 {
+				t.Fatalf("terminal events = %d, want 1", terminalCount)
+			}
+		})
+	}
+}
+
 // TestHandleAndExecute_StoppingTaskConvergedAndAcks verifies that a task in STOPPING
 // status is transitioned to STOPPED by StartRunning and then Acked.
 func TestHandleAndExecute_StoppingTaskConvergedAndAcks(t *testing.T) {
