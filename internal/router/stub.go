@@ -23,14 +23,16 @@ import "github.com/gin-gonic/gin"
 // SetupEERouter adds no enterprise middleware in the community edition.
 func SetupEERouter(engine *gin.Engine) {}
 
-// RegisterEENoAuthRouter keeps the unauthenticated enterprise endpoints
-// registered so clients see "not implemented" instead of "not found".
+// RegisterEENoAuthRouter registers the unauthenticated SSO login routes of the
+// community edition.
+func RegisterEENoAuthRouter(_ *gin.Engine, apiNoAuth *gin.RouterGroup, r *Router) {
+	apiNoAuth.GET("/auth/login/channels", r.userHandler.GetLoginChannels)
+	apiNoAuth.GET("/auth/login/:channel", r.userHandler.OAuthLogin)
+	apiNoAuth.GET("/auth/oauth/:channel/callback", r.userHandler.OAuthChannelCallback)
+}
+
 // RegisterEEProtectedRouter registers no authenticated enterprise routes in
 // the community edition.
-// RegisterEENoAuthRouter registers no enterprise auth routes in the community
-// edition.
-func RegisterEENoAuthRouter(_ *gin.Engine, _ *gin.RouterGroup, _ *Router) {}
-
 func RegisterEEProtectedRouter(_ *gin.RouterGroup, _ *Router) {}
 
 // RegisterEEAuthRouter registers no enterprise auth routes in the community

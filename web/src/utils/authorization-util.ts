@@ -113,6 +113,30 @@ export const getAuthorization = () => {
 
 export default storage;
 
+const SsoLoginParam = 'sso_login';
+const SsoAuthCookie = 'ragflow_auth';
+
+/** After an SSO callback redirect (`?sso_login=1`), stores the access token the server set in the auth cookie and removes the marker from the URL. */
+export function storeAuthorizationFromSsoLogin() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has(SsoLoginParam)) {
+    return;
+  }
+  url.searchParams.delete(SsoLoginParam);
+  window.history.replaceState(
+    window.history.state,
+    '',
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+  const auth = document.cookie
+    .split('; ')
+    .find((cookie) => cookie.startsWith(`${SsoAuthCookie}=`))
+    ?.slice(SsoAuthCookie.length + 1);
+  if (auth) {
+    storage.setAuthorization(decodeURIComponent(auth));
+  }
+}
+
 // Will not jump to the login page
 export function redirectToLogin() {
   // const env = import.meta.env;
