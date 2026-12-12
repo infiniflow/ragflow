@@ -242,13 +242,27 @@ func TestDeleteDatasetAbortsWhenStoppingTasksFails(t *testing.T) {
 // before the caller's transaction commits.
 type countingDeleteEngine struct {
 	fakeChatDocEngine
+	engineType   string
 	chunkCalls   int
+	chunkCond    map[string]interface{}
+	dropCalls    int
 	metadataCall int
 }
 
-func (e *countingDeleteEngine) DeleteChunks(_ context.Context, _ map[string]interface{}, _, _ string) (int64, error) {
+func (e *countingDeleteEngine) GetType() string {
+	if e.engineType != "" {
+		return e.engineType
+	}
+	return "fake"
+}
+func (e *countingDeleteEngine) DeleteChunks(_ context.Context, cond map[string]interface{}, _, _ string) (int64, error) {
 	e.chunkCalls++
+	e.chunkCond = cond
 	return 0, nil
+}
+func (e *countingDeleteEngine) DropChunkStore(_ context.Context, _, _ string) error {
+	e.dropCalls++
+	return nil
 }
 func (e *countingDeleteEngine) DeleteMetadata(_ context.Context, _ map[string]interface{}, _ string) (int64, error) {
 	e.metadataCall++
@@ -485,5 +499,37 @@ func TestCleanupDatasetExternalDetachesFromRequestContext(t *testing.T) {
 	}
 	if eng.liveChunkCalls == 0 || eng.liveMetaCalls == 0 {
 		t.Fatalf("cleanup skipped engine deletes on a canceled context: liveChunkCalls=%d liveMetaCalls=%d", eng.liveChunkCalls, eng.liveMetaCalls)
+	}
+}
+
+// TestDeleteDatasetsWithoutDocumentsDropsInfinityTable pins the empty-dataset
+// path: deleting a dataset whose last document was already removed must
+// still drop its Infinity chunk table and metadata, scoped by kb_id.
+func TestDeleteDatasetsWithoutDocumentsDropsInfinityTable(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ensureDatasetTestMembership(t, "tenant-1", "tenant-1", "owner")
+	kbID := "11111111111111111111111111111111"
+	insertDatasetUpdateKB(t, kbID, "tenant-1", "Dataset")
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(storage.NewMemoryStorage())
+	t.Cleanup(func() { factory.SetStorage(previous) })
+
+	eng := &countingDeleteEngine{engineType: "infinity"}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := svc.DeleteDatasets(ctx, []string{kbID}, false); err != nil || code != common.CodeSuccess {
+		t.Fatalf("delete datasets: code=%v err=%v", code, err)
+	}
+	if eng.dropCalls != 1 {
+		t.Fatalf("chunk table drops = %d, want 1", eng.dropCalls)
+	}
+	if eng.chunkCalls != 0 {
+		t.Fatalf("chunk row deletes = %d, want 0 for Infinity", eng.chunkCalls)
+	}
+	if eng.metadataCall != 1 {
+		t.Fatalf("metadata deletes = %d, want 1", eng.metadataCall)
 	}
 }
