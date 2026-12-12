@@ -33,6 +33,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
@@ -121,6 +126,7 @@ func newSSRFHTTPClient() *http.Client {
 
 	var rt http.RoundTripper = t
 	rt = &strictSSRFTransport{base: rt}
+	rt = newProviderTracingTransport(rt)
 	rt = NewProviderLoggingTransport(rt)
 	return &http.Client{Transport: rt}
 }
@@ -161,6 +167,7 @@ func buildSchemeSafeHTTPClient(responseHeaderTimeout time.Duration) *http.Client
 
 	var rt http.RoundTripper = t
 	rt = &schemeSafeTransport{base: rt}
+	rt = newProviderTracingTransport(rt)
 	rt = NewProviderLoggingTransport(rt)
 	return &http.Client{Transport: rt}
 }
@@ -172,6 +179,80 @@ const (
 	providerStreamLogThreshold = 5 * time.Second
 	providerCallLogThreshold   = 30 * time.Second
 )
+
+// newProviderTracingTransport returns a transport that propagates the W3C
+// traceparent header and records a client span for each outbound provider call.
+// It records only method, host, and status — never url.full — to avoid leaking
+// API keys that some providers pass as query parameters.
+// When no TracerProvider is initialized the global provider is a no-op.
+func newProviderTracingTransport(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return &providerTracingTransport{base: base}
+}
+
+type providerTracingTransport struct{ base http.RoundTripper }
+
+func (t *providerTracingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	tracer := otel.Tracer("ragflow/internal/common")
+	prop := otel.GetTextMapPropagator()
+
+	spanName := req.Method + " " + req.URL.Host
+	ctx, span := tracer.Start(req.Context(), spanName,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(
+			attribute.String("http.request.method", req.Method),
+			attribute.String("server.address", req.URL.Host),
+		),
+	)
+
+	// Clone the request so we don't mutate the caller's headers.
+	outReq := req.Clone(ctx)
+	prop.Inject(ctx, propagation.HeaderCarrier(outReq.Header))
+
+	resp, err := t.base.RoundTrip(outReq)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		span.End()
+		return nil, err
+	}
+
+	span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
+	if resp.StatusCode >= 400 {
+		span.SetStatus(codes.Error, http.StatusText(resp.StatusCode))
+	}
+
+	// Wrap the body so the span closes when the caller finishes reading.
+	resp.Body = &tracingBody{ReadCloser: resp.Body, span: span}
+	return resp, nil
+}
+
+// tracingBody closes the span once the response body is fully consumed.
+type tracingBody struct {
+	io.ReadCloser
+	span    trace.Span
+	endOnce sync.Once
+}
+
+func (b *tracingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		if err != io.EOF {
+			b.span.RecordError(err)
+			b.span.SetStatus(codes.Error, err.Error())
+		}
+		b.endOnce.Do(func() { b.span.End() })
+	}
+	return n, err
+}
+
+func (b *tracingBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.endOnce.Do(func() { b.span.End() })
+	return err
+}
 
 // NewProviderLoggingTransport wraps base with provider timing and LLM_DEBUG payload logging.
 // A nil base uses http.DefaultTransport.
