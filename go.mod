@@ -333,6 +333,6 @@ require (
 	modernc.org/sqlite v1.57.0 // indirect
 )
 
-replace github.com/infiniflow/infinity-go-sdk => github.com/yuzhichang/infinity/go v0.0.0-20261210151049-d7698a863f97
+replace github.com/infiniflow/infinity-go-sdk => github.com/infiniflow/infinity/go v0.0.0-20261212003242-d24c93833646
 
 replace github.com/AkmalOt/gomsg => github.com/infiniflow/gomsg v0.0.0-20260407083308-985c3a1a76b7

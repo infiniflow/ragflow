@@ -1,10 +1,12 @@
 [general]
-version                  = "0.7.6-dev3"
+version                  = "0.7.6-dev4"
 time_zone                = "utc+8"
 
 [network]
 server_address           = "0.0.0.0"
 postgres_port            = 5432
+# Keep the PostgreSQL listener read-only unless single-statement writes are needed.
+postgres_autocommit_writes = false
 http_port                = 23820
 client_port              = 23817
 connection_pool_size     = 128

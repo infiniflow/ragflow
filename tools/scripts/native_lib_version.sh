@@ -71,7 +71,7 @@ pcre2_static_version() {
 
 # Release used by native Go builds unless RAGFLOW_INFINITY_VERSION is set.
 infinity_release_tag() {
-    printf '%s\n' 'v0.7.6-dev3'
+    printf '%s\n' 'v0.7.6-dev4'
 }
 
 # Give cgo immutable archive paths that change when any linked PDFium archive
