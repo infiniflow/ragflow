@@ -35,8 +35,8 @@ import (
 )
 
 // Providers, endpoints and clients are listed alphabetically by provider id
-// (anysearch, brave, exa, firecrawl, keirolabs, linkup, parallel, perplexity, querit,
-// search1api, searchapi, serply, specstream, tavily, youcom) so a new provider has exactly
+// (anysearch, brave, exa, firecrawl, keirolabs, linkup, olostep, parallel, perplexity,
+// querit, search1api, searchapi, serply, specstream, tavily, youcom) so a new provider has exactly
 // one obvious place in each list.
 // Tavily's endpoint lives with its retrieval code in chat_pipeline.go, which is
 // why it has no entry here.
@@ -47,6 +47,7 @@ const (
 	webSearchProviderFirecrawl  = "firecrawl"
 	webSearchProviderKeirolabs  = "keirolabs"
 	webSearchProviderLinkup     = "linkup"
+	webSearchProviderOlostep    = "olostep"
 	webSearchProviderParallel   = "parallel"
 	webSearchProviderPerplexity = "perplexity"
 	webSearchProviderQuerit     = "querit"
@@ -64,6 +65,7 @@ const (
 	firecrawlWebSearchEndpoint  = "https://api.firecrawl.dev/v2/search"
 	keirolabsWebSearchEndpoint  = "https://api.keirolabs.cloud/api/v2/search/lite"
 	linkupWebSearchEndpoint     = "https://api.linkup.so/v1/search"
+	olostepWebSearchEndpoint    = "https://api.olostep.com/v1/searches"
 	parallelWebSearchEndpoint   = "https://api.parallel.ai/v1/search"
 	perplexityWebSearchEndpoint = "https://api.perplexity.ai/search"
 	queritWebSearchEndpoint     = "https://api.querit.ai/v1/search"
@@ -96,6 +98,7 @@ var (
 	firecrawlWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	keirolabsWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	linkupWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
+	olostepWebSearchHTTPClient    = &http.Client{Timeout: 30 * time.Second}
 	parallelWebSearchHTTPClient   = &http.Client{Timeout: 30 * time.Second}
 	perplexityWebSearchHTTPClient = &http.Client{Timeout: 30 * time.Second}
 	queritWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
@@ -158,6 +161,8 @@ func resolveWebSearchProvider(promptConfig map[string]interface{}) *webSearchPro
 		apiKeyField = "keirolabs_api_key"
 	case webSearchProviderLinkup:
 		apiKeyField = "linkup_api_key"
+	case webSearchProviderOlostep:
+		apiKeyField = "olostep_api_key"
 	case webSearchProviderParallel:
 		apiKeyField = "parallel_api_key"
 	case webSearchProviderPerplexity:
@@ -272,6 +277,14 @@ func retrieveWebSearchWithTavily(
 			ctx,
 			linkupWebSearchHTTPClient,
 			linkupWebSearchEndpoint,
+			provider.APIKey,
+			question,
+		)
+	case webSearchProviderOlostep:
+		return retrieveOlostepWebSearch(
+			ctx,
+			olostepWebSearchHTTPClient,
+			olostepWebSearchEndpoint,
 			provider.APIKey,
 			question,
 		)
@@ -919,6 +932,84 @@ func retrieveLinkupWebSearch(
 		})
 	}
 	return webSearchPayload("linkup", hits), nil
+}
+
+// --- Olostep ----------------------------------------------------------------
+
+type olostepWebSearchLink struct {
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
+func retrieveOlostepWebSearch(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error) {
+	requestBody, err := json.Marshal(map[string]interface{}{
+		"query": query,
+		"limit": webSearchResultCount,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("olostep: marshal request: %w", err)
+	}
+
+	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, map[string]string{
+		"Accept":        "application/json",
+		"Content-Type":  "application/json",
+		"Authorization": "Bearer " + apiKey,
+	}, bytes.NewReader(requestBody))
+	if err != nil {
+		return nil, fmt.Errorf("olostep: %w", err)
+	}
+	links, err := decodeOlostepWebSearchResults(responseBody)
+	if err != nil {
+		return nil, err
+	}
+
+	hits := make([]webSearchHit, 0, len(links))
+	for _, link := range links {
+		hits = append(hits, webSearchHit{
+			Title:   link.Title,
+			URL:     link.URL,
+			Content: link.Description,
+		})
+	}
+	return webSearchPayload("olostep", hits), nil
+}
+
+// decodeOlostepWebSearchResults reads result.links. A missing or null result or
+// links is a search with no hits; a container of the wrong type is an error.
+func decodeOlostepWebSearchResults(responseBody []byte) ([]olostepWebSearchLink, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(responseBody, &envelope); err != nil {
+		return nil, fmt.Errorf("olostep: decode response: %w", err)
+	}
+	if envelope == nil {
+		return nil, fmt.Errorf("olostep: response must be an object")
+	}
+
+	resultValue, exists := envelope["result"]
+	if !exists || strings.TrimSpace(string(resultValue)) == "null" {
+		return []olostepWebSearchLink{}, nil
+	}
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(resultValue, &result); err != nil {
+		return nil, fmt.Errorf("olostep: response field result must be an object: %w", err)
+	}
+
+	linksValue, exists := result["links"]
+	if !exists || strings.TrimSpace(string(linksValue)) == "null" {
+		return []olostepWebSearchLink{}, nil
+	}
+	var links []olostepWebSearchLink
+	if err := json.Unmarshal(linksValue, &links); err != nil {
+		return nil, fmt.Errorf("olostep: response field result.links must be an array: %w", err)
+	}
+	return links, nil
 }
 
 // --- Parallel ---------------------------------------------------------------
