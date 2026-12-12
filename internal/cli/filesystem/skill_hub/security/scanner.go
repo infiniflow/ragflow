@@ -534,13 +534,23 @@ func appendHeredocBody(content string, pos, number int, term heredocTerm, lines 
 		// An unquoted delimiter has its `\`-newline pairs removed before the
 		// shell compares it, so the terminator may be split over two lines.
 		// Only an odd trailing backslash run is such a continuation; an even run
-		// ends the line.
-		for !term.quoted && matchEOL && hasOddTrailingBackslash(match) {
-			match = match[:len(match)-1]
-			continued, after, afterEOL := readPhysicalLine(content, nextPos)
-			match += continued
-			nextPos, matchEOL = after, afterEOL
-			used++
+		// ends the line. The pieces are joined in one buffer: appending them to
+		// the growing match with `+=` would copy the whole prefix on every
+		// further line, which is quadratic on a long benign body.
+		if !term.quoted && matchEOL && hasOddTrailingBackslash(match) {
+			var joined strings.Builder
+			joined.WriteString(match[:len(match)-1])
+			for {
+				continued, after, afterEOL := readPhysicalLine(content, nextPos)
+				nextPos, matchEOL = after, afterEOL
+				used++
+				if !matchEOL || !hasOddTrailingBackslash(continued) {
+					joined.WriteString(continued)
+					break
+				}
+				joined.WriteString(continued[:len(continued)-1])
+			}
+			match = joined.String()
 		}
 		if term.stripTabs {
 			match = strings.TrimLeft(match, "\t")
@@ -600,6 +610,11 @@ type heredocExpansion struct {
 	// folds records where each following body line starts in buf, so a command
 	// found on a later line is reported on the line it was written on.
 	folds []lineFold
+	// The body of a substitution is command text for the shell that expands
+	// it, so quotes and comments inside it follow shell rules. A comment there
+	// ends at the body line, and the text it hides never runs.
+	inSingle, inDouble bool
+	wordStart          bool
 }
 
 // feed consumes one physical body line and returns the substitutions that
@@ -631,6 +646,39 @@ func (h *heredocExpansion) feed(line string, number, next int) []logicalLine {
 			i++
 			continue
 		}
+		// Quotes inside the substitution group their text, and a `#` at a word
+		// start opens a comment the shell never runs. Copying that comment
+		// verbatim would let an inert example reach the substitution scan,
+		// which runs before the physical-line mask that discards comments.
+		// Blanking it keeps every offset and fold intact.
+		switch {
+		case h.inSingle:
+			if line[i] == '\'' {
+				h.inSingle = false
+			}
+			h.buf = append(h.buf, line[i])
+			continue
+		case h.inDouble:
+			if line[i] == '"' {
+				h.inDouble = false
+			}
+			h.buf = append(h.buf, line[i])
+			continue
+		case line[i] == '\'':
+			h.inSingle = true
+			h.wordStart = false
+			h.buf = append(h.buf, line[i])
+			continue
+		case line[i] == '"':
+			h.inDouble = true
+			h.wordStart = false
+			h.buf = append(h.buf, line[i])
+			continue
+		case line[i] == '#' && h.wordStart:
+			h.buf = append(h.buf, strings.Repeat(" ", len(line)-i)...)
+			i = len(line)
+			continue
+		}
 		if h.paren {
 			switch line[i] {
 			case '(':
@@ -643,6 +691,7 @@ func (h *heredocExpansion) feed(line string, number, next int) []logicalLine {
 				}
 			}
 			h.buf = append(h.buf, line[i])
+			h.noteWordBreak(line[i])
 			continue
 		}
 		if line[i] == '`' {
@@ -650,9 +699,11 @@ func (h *heredocExpansion) feed(line string, number, next int) []logicalLine {
 			continue
 		}
 		h.buf = append(h.buf, line[i])
+		h.noteWordBreak(line[i])
 	}
 	if h.active {
 		h.buf = append(h.buf, ';')
+		h.wordStart = true
 		// The substitution stays open, so the next body line continues this
 		// same logical line. The separator occupies the byte before the fold,
 		// which is where the next line's first command starts. `next` is the
@@ -660,6 +711,17 @@ func (h *heredocExpansion) feed(line string, number, next int) []logicalLine {
 		h.folds = append(h.folds, lineFold{offset: len(h.buf), number: next})
 	}
 	return out
+}
+
+// noteWordBreak tracks whether the next byte starts a word, which is where the
+// shell lets a `#` open a comment.
+func (h *heredocExpansion) noteWordBreak(c byte) {
+	switch c {
+	case ' ', '\t', '\r', ';', '&', '|', '(', ')':
+		h.wordStart = true
+	default:
+		h.wordStart = false
+	}
 }
 
 // flush returns the text still open when the body ends. An unterminated
@@ -676,6 +738,7 @@ func (h *heredocExpansion) open(paren bool, depth, number int) {
 	h.active, h.paren, h.depth, h.start = true, paren, depth, number
 	h.buf = h.buf[:0]
 	h.folds = nil
+	h.inSingle, h.inDouble, h.wordStart = false, false, true
 }
 
 func (h *heredocExpansion) close() logicalLine {
@@ -872,7 +935,7 @@ func scanBacktickBodies(line string, depth int) (quotedRmHit, bool) {
 // body restarts, so the body is scanned as a command of its own. The walk below
 // reads the whole double-quoted span as data, so it never reaches the body.
 // Single quotes and an escaped opener are literal text and are skipped.
-func scanDoubleQuotedSubstitutions(line string, depth int) (quotedRmHit, bool) {
+func scanDoubleQuotedSubstitutions(line string, closes []int32, depth int) (quotedRmHit, bool) {
 	inDouble, inSingle := false, false
 	for i := 0; i < len(line); i++ {
 		c := line[i]
@@ -907,7 +970,7 @@ func scanDoubleQuotedSubstitutions(line string, depth int) (quotedRmHit, bool) {
 		var ok bool
 		switch {
 		case c == '$' && i+1 < len(line) && line[i+1] == '(':
-			close, ok = matchingParen(line, i+1)
+			close, ok = matchingParen(line, i+1, closes)
 			bodyStart = i + 2
 		case c == '`':
 			close, ok = matchingBacktick(line, i)
@@ -957,9 +1020,15 @@ func isEscapedAt(line string, pos int) bool {
 }
 
 func scanQuotedRmExpansionDepth(line string, depth int) (quotedRmHit, bool) {
+	// Every candidate below would rescan the rest of the line when it has no
+	// closer, so the closers are counted once for the whole line.
+	var closes []int32
+	if strings.IndexByte(line, '(') >= 0 {
+		closes = closeParenCounts(line)
+	}
 	// A substitution inside a double-quoted word runs like any other, but the
 	// walk below reads that span as data. Scan those bodies first.
-	if hit, found := scanDoubleQuotedSubstitutions(line, depth); found {
+	if hit, found := scanDoubleQuotedSubstitutions(line, closes, depth); found {
 		return hit, true
 	}
 	// A backtick substitution is a command context of its own, exactly like
@@ -995,7 +1064,7 @@ func scanQuotedRmExpansionDepth(line string, depth int) (quotedRmHit, bool) {
 			// command of its own, then keep the outer command whole so operands
 			// written after it still belong to the rm.
 			if line[i] == '(' && isSubstitutionOpener(line, i) && substitutionFollowsRedirection(line, start, i) {
-				if close, ok := matchingParen(line, i); ok {
+				if close, ok := matchingParen(line, i, closes); ok {
 					// Every level rescans its own slice, so nesting is bounded
 					// like the env -S rescan: a hostile line cannot grow the
 					// stack or the scan time without limit. At the bound the
@@ -1011,11 +1080,12 @@ func scanQuotedRmExpansionDepth(line string, depth int) (quotedRmHit, bool) {
 					continue
 				}
 			}
-			if line[i] == '&' {
-				// A descriptor duplication (`2>&1`) or a `&>file` redirect is
-				// part of the command, not a boundary: ending the segment there
-				// would drop the operands written after it.
-				if end, ok := redirectionAmpersand(line, i); ok {
+			if line[i] == '&' || line[i] == '|' {
+				// A descriptor duplication (`2>&1`), a `&>file` redirect or a
+				// `>|file` clobber is part of the command, not a boundary:
+				// ending the segment there would drop the operands written
+				// after it.
+				if end, ok := redirectionControlAt(line, i); ok {
 					i = end - 1
 					continue
 				}
@@ -1096,11 +1166,17 @@ func scanQuotedRmExpansionDepth(line string, depth int) (quotedRmHit, bool) {
 // outer command; the nested command is scanned on its own.
 func maskSubstitutionBodies(line string, start, end int) string {
 	var masked []byte
+	// An opener with no closer would make every later candidate rescan the
+	// rest of the line, so the closers are counted once on first use.
+	var closes []int32
 	for i := start; i < end; i++ {
 		if line[i] != '(' || !isSubstitutionOpener(line, i) {
 			continue
 		}
-		close, ok := matchingParen(line, i)
+		if closes == nil {
+			closes = closeParenCounts(line)
+		}
+		close, ok := matchingParen(line, i, closes)
 		if !ok || close >= end {
 			continue
 		}
@@ -1135,23 +1211,28 @@ type parenFrame struct {
 	attached     bool
 }
 
-// redirectionAmpersand reports whether the `&` at pos belongs to a
+// redirectionControlAt reports whether the control byte at pos belongs to a
 // redirection instead of separating commands, and where that redirection ends.
 // `2>&1` duplicates a descriptor and `&>file` redirects both streams; in both
-// the `&` is syntax of one redirection word.
-func redirectionAmpersand(line string, pos int) (int, bool) {
-	if pos > 0 && line[pos-1] == '>' {
-		end := pos + 1
-		for end < len(line) && (line[end] >= '0' && line[end] <= '9' || line[end] == '-') {
-			end++
+// the `&` is syntax of one redirection word, and `>|file` clobbers through a
+// `|` that is not a pipe. The test is local because every operator form puts
+// the control byte next to its `<` or `>`: `[n]<&`, `[n]>&` before the `&`,
+// `&>`, `&>>` after it, and `>|` after the `>`. A descriptor written after a
+// blank (`2>& 1`) is read by the operand scan as the operator's target, so the
+// segment must not end at the control byte either way.
+func redirectionControlAt(line string, pos int) (int, bool) {
+	switch line[pos] {
+	case '&':
+		if pos > 0 && (line[pos-1] == '>' || line[pos-1] == '<') {
+			return pos + 1, true
 		}
-		if end > pos+1 {
-			return end, true
+		if pos+1 < len(line) && line[pos+1] == '>' {
+			return pos + 2, true
 		}
-		return 0, false
-	}
-	if pos+1 < len(line) && line[pos+1] == '>' {
-		return pos + 2, true
+	case '|':
+		if pos > 0 && line[pos-1] == '>' {
+			return pos + 1, true
+		}
 	}
 	return 0, false
 }
@@ -1246,11 +1327,11 @@ func scanCommandSegment(line string, start, end int, chain prefixChain, inCase, 
 // exactly "rm" or a path whose basename is "rm" (`/bin/rm`, `bin/rm`, `./rm`)
 // and the command word ends at a blank. A longer basename (`transform`,
 // `/usr/bin/tr.rm`) names a different program.
+//
+// The shell removes quotes and escapes at the command position before it looks
+// the program up, so `"rm"`, `'rm'` and `\rm` run rm just as `rm` does.
 func rmExecutable(line string, word shellWordSpan) (int, bool) {
-	switch {
-	case word.text == "rm":
-	case strings.HasSuffix(word.text, "/rm"):
-	default:
+	if !isRmArgvWord(unquoteShellWord(word.text)) {
 		return 0, false
 	}
 	if word.end < len(line) && line[word.end] != ' ' && line[word.end] != '\t' {
@@ -1259,41 +1340,67 @@ func rmExecutable(line string, word shellWordSpan) (int, bool) {
 	return word.end, true
 }
 
-// isRedirection reports whether word is a redirection operator (`>`, `>>`,
-// `2>`, `<&`, `&>`): an optional file descriptor followed by `<` and `>` only.
-// The word after the operator is its target, not an operand of the command.
-func isRedirection(word string) bool {
+// redirectionPrefix reports how many bytes of word the shell reads as a
+// redirection operator, and whether that operator already carries its target:
+// a descriptor duplication (`2>&1`, `>&-`) names the descriptor it points at,
+// so no separate word follows. The forms are `[n]<`, `[n]>`, `<<`, `<<<`,
+// `<<-`, `<>`, `>|`, `[n]<&`, `[n]>&`, `&>` and `&>>`.
+func redirectionPrefix(word string) (end int, carriesTarget, ok bool) {
 	i := 0
 	for i < len(word) && word[i] >= '0' && word[i] <= '9' {
 		i++
 	}
-	if i == len(word) {
-		return false
+	if i >= len(word) {
+		return 0, false, false
 	}
-	for ; i < len(word); i++ {
-		if word[i] != '<' && word[i] != '>' && word[i] != '&' {
-			return false
+	switch word[i] {
+	case '&':
+		// `&>` and `&>>` are whole operators; a descriptor cannot precede one.
+		if i > 0 || i+1 >= len(word) || word[i+1] != '>' {
+			return 0, false, false
 		}
+		i += 2
+		if i < len(word) && word[i] == '>' {
+			i++
+		}
+		return i, false, true
+	case '<', '>':
+	default:
+		return 0, false, false
 	}
-	return true
+	c := word[i]
+	i++
+	switch {
+	case i < len(word) && word[i] == c:
+		// `>>`, `<<`, `<<<` and `<<-`.
+		i++
+		if c == '<' && i < len(word) && word[i] == '<' {
+			i++
+		}
+		if c == '<' && i < len(word) && word[i] == '-' {
+			i++
+		}
+	case i < len(word) && word[i] == '&':
+		// A duplication keeps a descriptor or `-` in the same word; a blank
+		// or a filename after `>&` is its own word.
+		i++
+		if i < len(word) && (word[i] == '-' || word[i] >= '0' && word[i] <= '9') {
+			i++
+			return i, true, true
+		}
+	case i < len(word) && c == '>' && (word[i] == '|' || word[i] == '<'):
+		i++
+	}
+	return i, false, true
 }
 
-// redirectionWithTarget reports whether word starts with a redirection
-// operator that carries its target in the same word (`>"log"`, `>out`). The
-// shell does not require a blank between the operator and its target, so such
-// a word is neither an operator alone nor an operand of the command.
-func redirectionWithTarget(word string) bool {
-	i := 0
-	for i < len(word) && word[i] >= '0' && word[i] <= '9' {
-		i++
-	}
-	op := i
-	for ; i < len(word); i++ {
-		if word[i] != '<' && word[i] != '>' && word[i] != '&' {
-			break
-		}
-	}
-	return i > op && i < len(word)
+// isRedirection reports whether word is only a redirection operator (`>`, `>>`,
+// `2>`, `<&`, `&>`, `>|`): the word after it is its target, not an operand of
+// the command. A duplication that names its descriptor (`2>&1`) has no separate
+// target word and is not reported here.
+func isRedirection(word string) bool {
+	end, carries, ok := redirectionPrefix(word)
+	return ok && !carries && end == len(word)
 }
 
 // quotedRmOperand returns the first recursive operand after the executable rm
@@ -1309,13 +1416,12 @@ func quotedRmOperand(line, scan string, base, after, end int) (quotedRmHit, bool
 			target = false
 			continue
 		}
-		if isRedirection(word) {
-			target = true
-			continue
-		}
-		if redirectionWithTarget(word) {
-			// The target is written in the same word, so there is no separate
-			// word to skip and the word itself is not an operand.
+		if end, carries, ok := redirectionPrefix(word); ok {
+			if !carries && end == len(word) {
+				target = true
+			}
+			// Otherwise the target is written in the same word, so there is no
+			// separate word to skip and the word itself is not an operand.
 			continue
 		}
 		if !endOfOptions && word == "--" {
@@ -1421,9 +1527,24 @@ func (c *prefixChain) takeWrapperWord(word string) bool {
 			// name up instead of executing it; `command -p` still runs it.
 			c.lookup = true
 		}
+		if c.wrapper == "sudo" && sudoListsPermissions(word) {
+			// `sudo -l rm -rf dir` asks whether rm may run; nothing runs.
+			c.lookup = true
+		}
 		return true
 	}
 	return true
+}
+
+// sudoListsPermissions reports whether option puts sudo in the mode that lists
+// the commands the user may run instead of running one (`sudo -l`, `-ll`,
+// `--list`). The short forms combine with other flags (`-nl`), so the whole
+// group is checked.
+func sudoListsPermissions(option string) bool {
+	if strings.HasPrefix(option, "--") {
+		return option == "--list"
+	}
+	return strings.ContainsRune(option[1:], 'l')
 }
 
 // takeSplitString reports the command line env would run for word. env -S and
@@ -1532,9 +1653,16 @@ func quotedRmArgvOperands(words []cmdWord) (string, bool) {
 			}
 			continue
 		}
-		if !word.literal && isRedirection(word.text) && i+1 < len(words) {
-			i++ // the redirection target is not an operand
-			continue
+		// A redirection written in the shell line is not an operand, and
+		// neither is the word its target occupies. The split string cannot
+		// hold one: env passes its words through as arguments.
+		if !word.literal {
+			if end, carries, ok := redirectionPrefix(word.text); ok {
+				if !carries && end == len(word.text) && i+1 < len(words) {
+					i++ // the target is the next word
+				}
+				continue
+			}
 		}
 		operands = append(operands, word)
 	}
@@ -1882,9 +2010,27 @@ func substitutionFollowsRedirection(line string, start, pos int) bool {
 	return last != "" && isRedirection(last)
 }
 
+// closeParenCounts returns, for every offset of line, how many `)` bytes the
+// line still holds from there. A scan that has opened more levels than closers
+// remain cannot close, so it stops instead of reading to the end. Building the
+// counts once keeps a line full of openers with no closer linear: rescanning
+// the rest of the line for every candidate would be quadratic on bundle text.
+func closeParenCounts(line string) []int32 {
+	counts := make([]int32, len(line)+1)
+	var n int32
+	for i := len(line) - 1; i >= 0; i-- {
+		if line[i] == ')' {
+			n++
+		}
+		counts[i] = n
+	}
+	return counts
+}
+
 // matchingParen returns the offset of the `)` that closes the `(` at pos,
-// skipping quoted and escaped characters.
-func matchingParen(line string, pos int) (int, bool) {
+// skipping quoted and escaped characters. closes comes from closeParenCounts
+// for the same line; a nil index only drops the early exit.
+func matchingParen(line string, pos int, closes []int32) (int, bool) {
 	depth, escaped := 0, false
 	inSingle, inDouble := false, false
 	for i := pos; i < len(line); i++ {
@@ -1913,6 +2059,10 @@ func matchingParen(line string, pos int) (int, bool) {
 				inDouble = true
 			case '(':
 				depth++
+				if closes != nil && depth > int(closes[i+1]) {
+					// More levels are open than there are closers left.
+					return 0, false
+				}
 			case ')':
 				depth--
 				if depth == 0 {
