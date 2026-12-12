@@ -424,6 +424,11 @@ func IsPDFParseMethod(raw string) bool {
 	return HasParseMethod(utility.FileTypePDF, raw)
 }
 
+// IsPlainTextPDFMethod recognizes the plain-text spellings saved by PDF forms.
+func IsPlainTextPDFMethod(raw string) bool {
+	return normalizePDFParseMethod(raw) == "plain_text"
+}
+
 func normalizePDFParseMethod(raw string) string {
 	method := strings.ToLower(strings.TrimSpace(raw))
 	switch {

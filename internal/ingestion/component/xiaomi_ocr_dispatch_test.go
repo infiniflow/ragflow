@@ -8,15 +8,18 @@ package component
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/utility"
 
 	"gorm.io/gorm"
@@ -96,6 +99,22 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 			if !heading || !formula || !table || tableCount != 1 || res.File["page_count"] != 3 {
 				t.Fatalf("unexpected result: %+v, %v", res.JSON, res.File)
 			}
+			docs, _, err := schema.ChunkDocsFromDocItem(res.JSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chunks := schema.ChunkDocsToMaps(docs)
+			if len(chunks) != len(res.JSON) {
+				t.Fatalf("got %d chunks for %d parser items", len(chunks), len(res.JSON))
+			}
+			if _, err := indexdoc.ProcessChunksForPipeline(chunks, "doc", "fixture.pdf", time.Unix(1, 0)); err != nil {
+				t.Fatal(err)
+			}
+			for _, chunk := range chunks {
+				if pages, _ := chunk["page_num_int"].([]int); len(pages) != 1 || pages[0] != 2 {
+					t.Errorf("indexed pages = %v, want [2] for %v", pages, chunk)
+				}
+			}
 		})
 	}
 	t.Run("DeepDoc engine takes precedence", func(t *testing.T) {
@@ -111,35 +130,47 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 }
 
 func TestXiaomiOCRPDFPreservesSeparateTables(t *testing.T) {
-	db, composite, _ := tenantPDFParserFixture(t, "XiaomiOCR")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"<fcel>A\n\nBetween tables.\n\n<fcel>B<nl>"}}]}`))
-	}))
-	defer server.Close()
-	setXiaomiOCRFixtureEndpoint(t, db, server.URL)
+	for _, tc := range []struct {
+		name, markdown string
+		wantItems      int
+	}{
+		{"adjacent", "<fcel>A\n\n<fcel>B<nl>", 2},
+		{"with paragraph", "<fcel>A\n\nBetween tables.\n\n<fcel>B<nl>", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, composite, _ := tenantPDFParserFixture(t, "XiaomiOCR")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, tc.markdown)
+			}))
+			defer server.Close()
+			setXiaomiOCRFixtureEndpoint(t, db, server.URL)
 
-	setups := map[string]schema.ParserSetup{
-		"pdf": {"parse_method": "xiaomiocr", "layout_recognizer": composite},
-	}
-	inputs := map[string]any{"tenant_id": "tenant-1"}
-	res, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(1), inputs, setups)
-	if err != nil || !handled || res.Err != nil {
-		t.Fatalf("handled=%v, err=%v, result=%v", handled, err, res.Err)
-	}
-	if len(res.JSON) != 3 {
-		t.Fatalf("want two tables with a paragraph between them, got %+v", res.JSON)
-	}
-	if text := res.JSON[1].ToMap()["text"]; text != "Between tables." {
-		t.Fatalf("paragraph = %q, want %q", text, "Between tables.")
-	}
-	for index, want := range map[int]string{0: "A", 2: "B"} {
-		fields := res.JSON[index].ToMap()
-		table, ok := fields["table"].(*entity.TableData)
-		if !ok || table == nil || table.Page != 1 || len(table.Grid) != 1 ||
-			len(table.Grid[0]) != 1 || table.Grid[0][0].Text != want {
-			t.Errorf("item %d = %+v, want one cell containing %q on page 1", index, fields, want)
-		}
+			setups := map[string]schema.ParserSetup{
+				"pdf": {"parse_method": "xiaomiocr", "layout_recognizer": composite},
+			}
+			inputs := map[string]any{"tenant_id": "tenant-1"}
+			res, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(1), inputs, setups)
+			if err != nil || !handled || res.Err != nil {
+				t.Fatalf("handled=%v, err=%v, result=%v", handled, err, res.Err)
+			}
+			if len(res.JSON) != tc.wantItems {
+				t.Fatalf("want %d items, got %+v", tc.wantItems, res.JSON)
+			}
+			if tc.wantItems == 3 {
+				if text := res.JSON[1].ToMap()["text"]; text != "Between tables." {
+					t.Fatalf("paragraph = %q, want %q", text, "Between tables.")
+				}
+			}
+			for index, want := range map[int]string{0: "A", tc.wantItems - 1: "B"} {
+				fields := res.JSON[index].ToMap()
+				table, ok := fields["table"].(*entity.TableData)
+				if !ok || table == nil || table.Page != 1 || len(table.Grid) != 1 ||
+					len(table.Grid[0]) != 1 || table.Grid[0][0].Text != want {
+					t.Errorf("item %d = %+v, want one cell containing %q on page 1", index, fields, want)
+				}
+			}
+		})
 	}
 }
 

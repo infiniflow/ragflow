@@ -53,7 +53,7 @@ func xiaomiOCRPDF(ctx context.Context, content []byte, options *OCRConfig, recog
 		}
 		texts = append(texts, text)
 		// The model gives reading order for the page, without region coordinates.
-		pages = append(pages, OCRPage{Index: i, Blocks: []OCRBlock{{Text: text}}})
+		pages = append(pages, OCRPage{Index: i, KeepPagePosition: true, Blocks: []OCRBlock{{Text: text}}})
 	}
 	markdown := strings.Join(texts, "\n\n")
 	return &OCRFileResponse{Text: &markdown, Pages: pages}, nil

@@ -48,6 +48,16 @@ func TestXiaomiOCRTableBoundaries(t *testing.T) {
 			"\n<table><tr><td>A</td></tr></table>\n\nAfter\n" + fence,
 		},
 		{
+			"adjacent tables without a final row tag on the first",
+			"<fcel>A\n\n<fcel>B<nl>",
+			"\n<table><tr><td>A</td></tr></table>\n\n\n\n<table><tr><td>B</td></tr></table>\n",
+		},
+		{
+			"wrapped cell before a blank line in a two-column row",
+			"<fcel>A<fcel>B<nl><fcel>first\nsecond\n\n<fcel>C<nl>",
+			"\n<table><tr><td>A</td><td>B</td></tr><tr><td>first<br>second</td><td>C</td></tr></table>\n",
+		},
+		{
 			"separate tables around a paragraph",
 			"<fcel>A\n\nBetween tables.\n\n<fcel>B<nl>",
 			"\n<table><tr><td>A</td></tr></table>\n\n\nBetween tables.\n\n\n<table><tr><td>B</td></tr></table>\n",

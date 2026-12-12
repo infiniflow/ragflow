@@ -151,19 +151,23 @@ func maybeDispatchPDFVision(
 			return result, true, err
 		}
 	}
-	if result, handled, err := maybeDispatchTenantPDFParser(ctx, db, filename, binary, tenantID, setup); handled {
-		if err != nil {
-			return result, true, err
-		}
-		result = normalize(result)
-		return result, true, result.Err
-	}
-	result, handled, err := dispatchPDFBackend(ctx, db, filename, binary, tenantID, setup)
+	result, handled, err := dispatchSinglePDF(ctx, db, filename, binary, tenantID, setup)
 	if err != nil || !handled {
 		return result, handled, err
 	}
 	result = normalize(result)
 	return result, true, result.Err
+}
+
+// dispatchSinglePDF applies the same model selection to whole PDFs and chapters.
+func dispatchSinglePDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
+	if result, handled, err := maybeDispatchTenantPDFParser(ctx, db, filename, binary, tenantID, setup); handled {
+		if errors.Is(err, errStalePDFLayout) {
+			return parser.ParseResult{}, false, nil
+		}
+		return result, true, err
+	}
+	return dispatchPDFBackend(ctx, db, filename, binary, tenantID, setup)
 }
 
 // dispatchPDFBackend checks whether the configured parser setup matches a dedicated
