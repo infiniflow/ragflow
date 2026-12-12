@@ -17,6 +17,7 @@
 package infinity
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -145,8 +146,7 @@ func (t *MetaFilterTranslator) translateNotEmpty(key string) string {
 func (t *MetaFilterTranslator) translateEqual(key string, value interface{}, flt map[string]interface{}) string {
 	coerced := coerceScalar(value, flt)
 	if s, ok := coerced.(string); ok {
-		escaped := escapeSQLString(s)
-		return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped)
+		return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', %s)", key, jsonStringSQLLiteral(s))
 	}
 	return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', %v)", key, coerced)
 }
@@ -154,8 +154,7 @@ func (t *MetaFilterTranslator) translateEqual(key string, value interface{}, flt
 func (t *MetaFilterTranslator) translateNotEqual(key string, value interface{}, flt map[string]interface{}) string {
 	coerced := coerceScalar(value, flt)
 	if s, ok := coerced.(string); ok {
-		escaped := escapeSQLString(s)
-		return fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped)
+		return fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', %s)", key, jsonStringSQLLiteral(s))
 	}
 	return fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', %v)", key, coerced)
 }
@@ -179,8 +178,7 @@ func (t *MetaFilterTranslator) translateIn(key string, value interface{}, flt ma
 		if num, ok := coerceToFloat(coerced); ok {
 			numParts = append(numParts, fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', %v)", key, num))
 		} else if s, ok := coerced.(string); ok {
-			escaped := escapeSQLString(s)
-			stringParts = append(stringParts, fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped))
+			stringParts = append(stringParts, fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', %s)", key, jsonStringSQLLiteral(s)))
 		}
 	}
 
@@ -204,8 +202,7 @@ func (t *MetaFilterTranslator) translateNotIn(key string, value interface{}, flt
 		if num, ok := coerceToFloat(coerced); ok {
 			numParts = append(numParts, fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', %v)", key, num))
 		} else if s, ok := coerced.(string); ok {
-			escaped := escapeSQLString(s)
-			stringParts = append(stringParts, fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped))
+			stringParts = append(stringParts, fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', %s)", key, jsonStringSQLLiteral(s)))
 		}
 	}
 
@@ -236,14 +233,12 @@ func (t *MetaFilterTranslator) translateContains(key string, value interface{}, 
 	if num, ok := coerceToFloat(coerced); ok {
 		return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', %v)", key, num), nil
 	}
-	escaped := escapeSQLString(fmt.Sprintf("%v", value))
-	return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped), nil
+	return fmt.Sprintf("JSON_CONTAINS(meta_fields, '$.%s', %s)", key, jsonStringSQLLiteral(fmt.Sprintf("%v", value))), nil
 }
 
 func (t *MetaFilterTranslator) translateNotContains(key string, value interface{}, flt map[string]interface{}) string {
 	text := coerceString(value, flt)
-	escaped := escapeSQLString(text)
-	return fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', '\"%s\"')", key, escaped)
+	return fmt.Sprintf("NOT JSON_CONTAINS(meta_fields, '$.%s', %s)", key, jsonStringSQLLiteral(text))
 }
 
 func (t *MetaFilterTranslator) translateStartWith(key string, value interface{}, flt map[string]interface{}) string {
@@ -446,6 +441,22 @@ func csvOrList(value interface{}, flt map[string]interface{}) []interface{} {
 	return result
 }
 
+// jsonStringSQLLiteral preserves a JSON string through the Infinity SDK SQL
+// parser. Its string-constant parser unescapes backslash-quoted quotes, but
+// leaves doubled SQL apostrophes intact. JSON Unicode escapes keep quotes and
+// backslashes out of that intermediate syntax while preserving the JSON value.
+// Parentheses are escaped as well: the SDK counts them when grouping a
+// filter, even inside string constants, so an unmatched one (for example
+// `O'Reilly (draft`) would break the enclosing `kb_id IN (...) AND (...)`.
+func jsonStringSQLLiteral(value string) string {
+	encoded, _ := json.Marshal(value) // Marshaling a string cannot fail.
+	payload := string(encoded[1 : len(encoded)-1])
+	payload = strings.NewReplacer(
+		`\\`, `\u005c`, `\"`, `\u0022`, "'", `\u0027`, "(", `\u0028`, ")", `\u0029`,
+	).Replace(payload)
+	return `'"` + payload + `"'`
+}
+
 // escapeSQLString escapes SQL string
 func escapeSQLString(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
@@ -519,7 +530,17 @@ func parseJSONArray(s string) []interface{} {
 			continue
 		}
 		if len(p) >= 2 {
-			if (p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'') {
+			if p[0] == '"' && p[len(p)-1] == '"' {
+				// Decode JSON escapes (e.g. `\"`, `\\`, `\u00e9`) so the member
+				// reaches the literal encoder as its real value rather than
+				// with the escapes from the array text still attached.
+				var decoded string
+				if err := json.Unmarshal([]byte(p), &decoded); err == nil {
+					p = decoded
+				} else {
+					p = p[1 : len(p)-1]
+				}
+			} else if p[0] == '\'' && p[len(p)-1] == '\'' {
 				p = p[1 : len(p)-1]
 			}
 		}
