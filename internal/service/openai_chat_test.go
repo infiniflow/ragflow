@@ -874,3 +874,70 @@ func TestStreamChatCompletionSSE_ChunkJSONShape(t *testing.T) {
 		t.Errorf("delta.content: got %v, want x", delta["content"])
 	}
 }
+
+// runOpenAIChatCompletion drives OpenAIChatCompletions for chat-1 owned by
+// user-1 and returns the decoded non-streaming JSON response.
+func runOpenAIChatCompletion(t *testing.T, body string) map[string]interface{} {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/openai/chat-1/chat/completions",
+		strings.NewReader(body)).WithContext(serviceTestContext(t, "user-1", "user-1"))
+	NewOpenAIChatService().OpenAIChatCompletions(c, "chat-1", []byte(body))
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response %q: %v", w.Body.String(), err)
+	}
+	delete(resp, "created")
+	return resp
+}
+
+// TestOpenAIChatCompletions_BlankModelUsesChatModel pins the documented
+// contract that `model` is optional: an omitted, null, empty or
+// whitespace-only model runs on the chat assistant's configured model and
+// produces the same response as the "model" placeholder. The test database
+// has no model tables, so the pipeline answers with its model lookup error;
+// the request-level model routing is what is compared.
+func TestOpenAIChatCompletions_BlankModelUsesChatModel(t *testing.T) {
+	db := setupChatListTestDB(t)
+	createChatListTestChat(t, db, "chat-1", "user-1", "openai_blank_model")
+
+	placeholder := runOpenAIChatCompletion(t, `{"model":"model","messages":[{"role":"user","content":"hi"}]}`)
+	if _, rejected := placeholder["code"]; rejected || placeholder["model"] != "model-a" {
+		t.Fatalf("placeholder response = %#v, want a completion on model-a", placeholder)
+	}
+
+	for name, body := range map[string]string{
+		"omitted":    `{"messages":[{"role":"user","content":"hi"}]}`,
+		"null":       `{"model":null,"messages":[{"role":"user","content":"hi"}]}`,
+		"empty":      `{"model":"","messages":[{"role":"user","content":"hi"}]}`,
+		"whitespace": `{"model":"   ","messages":[{"role":"user","content":"hi"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := runOpenAIChatCompletion(t, body)
+			if !reflect.DeepEqual(got, placeholder) {
+				t.Fatalf("response = %#v, want the placeholder response %#v", got, placeholder)
+			}
+		})
+	}
+}
+
+// TestOpenAIChatCompletions_UnknownModelStillRejected keeps explicit model
+// names that do not resolve failing with the existing argument error.
+func TestOpenAIChatCompletions_UnknownModelStillRejected(t *testing.T) {
+	db := setupChatListTestDB(t)
+	createChatListTestChat(t, db, "chat-1", "user-1", "openai_unknown_model")
+
+	for _, model := range []string{"nope@x@y", " model "} {
+		raw, _ := json.Marshal(model)
+		got := runOpenAIChatCompletion(t, `{"model":`+string(raw)+`,"messages":[{"role":"user","content":"hi"}]}`)
+		want := map[string]interface{}{
+			"code":    float64(101),
+			"message": "`llm_id` " + model + " doesn't exist",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("model %q: response = %#v, want %#v", model, got, want)
+		}
+	}
+}

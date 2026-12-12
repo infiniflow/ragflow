@@ -253,6 +253,11 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 		common.RespondError(c, code, permissionErr.Error())
 		return
 	}
+	// An omitted or blank model selects the chat assistant's configured
+	// model, exactly like the "model" placeholder.
+	if strings.TrimSpace(req.Model) == "" {
+		req.Model = "model"
+	}
 	resolvedModel := req.Model
 	if req.Model == "model" {
 		resolvedModel = dialog.LLMID
