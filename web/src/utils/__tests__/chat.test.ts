@@ -61,11 +61,11 @@ describe('mergeAnswerChunk', () => {
 
 describe('preprocessLaTeX', () => {
   it('converts block \\[ \\] to $$ $$', () => {
-    expect(preprocessLaTeX('\\[ x + y \\]')).toBe('$$x + y$$');
+    expect(preprocessLaTeX('\\[ x + y \\]')).toBe('$$ x + y $$');
   });
 
   it('converts inline \\( \\) to $ $', () => {
-    expect(preprocessLaTeX('\\( a \\)')).toBe('$a$');
+    expect(preprocessLaTeX('\\( a \\)')).toBe('$ a $');
   });
 
   it('does not cut block math at \\right] (Closes #13134)', () => {
@@ -89,13 +89,11 @@ describe('preprocessLaTeX', () => {
   it('handles multiple block equations', () => {
     const content = 'First \\[ a \\] then \\[ b \\right] c \\]';
     const result = preprocessLaTeX(content);
-    expect(result).toBe('First $$a$$ then $$ b \\right] c $$');
+    expect(result).toBe('First $$ a $$ then $$ b \\right] c $$');
   });
 
   it('handles double-escaped inline LaTeX', () => {
-    expect(preprocessLaTeX('\\\\(\\\\Delta = b^2\\\\)')).toBe(
-      '$\\Delta = b^2$',
-    );
+    expect(preprocessLaTeX('\\\\(\\Delta = b^2\\\\)')).toBe('$\\Delta = b^2$');
   });
 
   it('handles double-escaped block LaTeX', () => {
@@ -112,6 +110,22 @@ describe('preprocessLaTeX', () => {
 
   it('passes through already correct single-escaped delimiters unchanged', () => {
     expect(preprocessLaTeX('\\(x = 1\\)')).toBe('$x = 1$');
+  });
+
+  it('converts formulas ending in variables or command letters', () => {
+    expect(preprocessLaTeX('\\(x\\)')).toBe('$x$');
+    expect(preprocessLaTeX('\\(a + b\\)')).toBe('$a + b$');
+    expect(preprocessLaTeX('\\[y = mx + b\\]')).toBe('$$y = mx + b$$');
+    expect(preprocessLaTeX('\\[\\alpha\\]')).toBe('$$\\alpha$$');
+    expect(preprocessLaTeX('Given \\(x\\) and \\(y\\), \\[a + b\\]')).toBe(
+      'Given $x$ and $y$, $$a + b$$',
+    );
+  });
+
+  it('preserves double-backslash row breaks inside matrices', () => {
+    expect(
+      preprocessLaTeX('\\[\\begin{bmatrix} a \\\\ b \\end{bmatrix}\\]'),
+    ).toBe('$$\\begin{bmatrix} a \\\\ b \\end{bmatrix}$$');
   });
 });
 
