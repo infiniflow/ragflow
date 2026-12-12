@@ -8,16 +8,27 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"go.uber.org/zap"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 )
+
+const chatChannelFailureReply = "Sorry, I couldn't process your message right now."
+
+type retryableChatChannelError struct {
+	err error
+}
+
+func (e *retryableChatChannelError) Error() string   { return e.err.Error() }
+func (e *retryableChatChannelError) Unwrap() error   { return e.err }
+func (e *retryableChatChannelError) Retryable() bool { return true }
 
 // ChatChannelRESTClient executes channel turns through the authenticated API.
 type ChatChannelRESTClient struct {
@@ -31,7 +42,7 @@ func NewChatChannelRESTClient(baseURL string) *ChatChannelRESTClient {
 	}}
 }
 
-func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg ChatChannelIncomingMessage, onDelta func(string)) (answer string, err error) {
+func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg ChatChannelIncomingMessage, onDelta func(string), notifyThinking ...func() error) (answer string, err error) {
 	if strings.TrimSpace(msg.Text) == "" {
 		return "", nil
 	}
@@ -40,7 +51,7 @@ func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg C
 		return "", nil
 	}
 	if err != nil {
-		return "", err
+		return "", &retryableChatChannelError{err: err}
 	}
 	if channel.Status != 1 || (channel.ChatID == nil && channel.AgentID == nil) {
 		return "", nil
@@ -50,14 +61,15 @@ func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg C
 		return "This channel cannot respond because no RAGFlow API key is configured. Ask your workspace administrator to create one.", nil
 	}
 	if err != nil {
-		return "", err
+		return "", &retryableChatChannelError{err: err}
 	}
 	body := map[string]any{"question": msg.Text, "stream": true, "quote": false, "channel_context": map[string]string{"channel_id": channel.ID, "chat_id": msg.ChatID}}
 	agent := channel.AgentID != nil
+	thinkingNotified := false
 	defer func() {
-		if !agent && err != nil {
+		if err != nil && (!agent || thinkingNotified) {
 			common.Error("chat channel completion failed", err, zap.String("channel_id", channel.ID))
-			answer, err = "Sorry, I couldn't process your message right now.", nil
+			answer, err = chatChannelFailureReply, nil
 		}
 	}()
 	path := "/api/v1/chat/completions"
@@ -69,17 +81,18 @@ func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg C
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return "", err
+		return "", &retryableChatChannelError{err: err}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
 	if err != nil {
-		return "", err
+		return "", &retryableChatChannelError{err: err}
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	thinkingNotified = notifyThinkingMessage(notifyThinking)
 	response, err := c.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("channel completion API is unavailable: %w", err)
@@ -102,6 +115,21 @@ func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg C
 		return "", fmt.Errorf("channel completion API rejected the request (code %d)", failure.Code)
 	}
 	return consumeChatChannelRESTStream(response.Body, agent, onDelta)
+}
+
+// notifyThinkingMessage posts the interim "thinking" message when the channel
+// supplied one.
+func notifyThinkingMessage(notifiers []func() error) bool {
+	for _, notify := range notifiers {
+		if notify == nil {
+			continue
+		}
+		if err := notify(); err != nil {
+			common.Warn("chat channel thinking placeholder failed", zap.Error(err))
+		}
+		return true
+	}
+	return false
 }
 
 func consumeChatChannelRESTStream(reader io.Reader, agent bool, onDelta func(string)) (string, error) {
