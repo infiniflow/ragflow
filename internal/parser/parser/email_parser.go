@@ -36,6 +36,7 @@ import (
 
 	"github.com/AkmalOt/gomsg"
 	"go.uber.org/zap"
+	"golang.org/x/net/html"
 	htmlcharset "golang.org/x/net/html/charset"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
@@ -91,6 +92,7 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 	ext := strings.ToLower(filepath.Ext(filename))
 
 	var content map[string]any
+	var bodyItems []map[string]any
 	if ext == ".msg" {
 		var (
 			msg map[string]any
@@ -120,6 +122,38 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 		if err != nil {
 			return ParseResult{Err: fmt.Errorf("email: .eml: %w", err)}
 		}
+		// An HTML-only email must supply searchable body items too, while a
+		// plain/HTML alternative is indexed once.
+		text, _ := content["text"].(string)
+		htmlBody, _ := content["text_html"].(string)
+		if strings.TrimSpace(text) == "" && strings.TrimSpace(htmlBody) != "" {
+			// MIME decoding has already converted the body to UTF-8.
+			doc, err := html.Parse(strings.NewReader(htmlBody))
+			if err != nil {
+				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", err)}
+			}
+			var body []map[string]any
+			walkHTMLBlocksWithState(doc, &body, &htmlWalkState{ctx: ctx, skipImages: true})
+			if err := ctx.Err(); err != nil {
+				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", err)}
+			}
+			var parts []string
+			for _, item := range MapsToItems(body) {
+				switch item := item.(type) {
+				case TextItem:
+					if len(bodyItems) == 0 {
+						parts = append(parts, item.Text)
+					} else {
+						bodyItems = append(bodyItems, item.ToMap())
+					}
+				case TableItem:
+					bodyItems = append(bodyItems, item.ToMap())
+				}
+			}
+			// Keep leading prose on the email item; retain tables and following
+			// blocks in source order for the chunker's structured-table path.
+			content["text"] = strings.Join(parts, "\n")
+		}
 	}
 
 	// Re-parse attachments into the same searchable document. Malformed
@@ -136,6 +170,7 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 
 	content["doc_type_kwd"] = "text"
 	items := []map[string]any{content}
+	items = append(items, bodyItems...)
 	if headerText := searchableEmailHeaders(content); headerText != "" {
 		items = append(items, NewTextJSONItem(headerText).ToMap())
 	}
@@ -724,7 +759,7 @@ func recoverParse(fn func() ParseResult) (res ParseResult, panicked bool) {
 }
 
 // rechunkEmailAttachments re-parses each email attachment by its file
-// extension and folds the extracted text back into the same document so
+// extension and folds the extracted content back into the same document so
 // attachment content becomes retrievable. This mirrors the user-oriented
 // behaviour of Python's legacy rag/app/email.py, which re-chunks every
 // attachment via naive_chunk and merges the resulting chunks into the same
@@ -748,8 +783,8 @@ func recoverParse(fn func() ParseResult) (res ParseResult, panicked bool) {
 // without failing the whole email. License denial is propagated so a parent
 // operation cannot silently succeed after a denied attachment parse.
 //
-// The function returns structured JSON items (one per non-empty text
-// segment), each carrying only "text" and "doc_type_kwd".
+// The function returns non-empty text items and, for nested emails, structured
+// table items in source order, without the attachment's document metadata.
 //
 // Re-chunking stops at one level of nesting: a nested email is parsed (so its
 // body becomes retrievable) but its own attachments are not re-chunked, to
@@ -841,22 +876,16 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 			continue
 		}
 
-		var texts []string
-		if len(res.JSON) > 0 {
-			for _, it := range res.JSON {
-				if t, ok := it.ToMap()["text"].(string); ok {
-					if t = strings.TrimSpace(t); t != "" {
-						texts = append(texts, t)
-					}
+		for _, it := range res.JSON {
+			if table, ok := it.(TableItem); ok && ft == utility.FileTypeEMAIL {
+				extra = append(extra, table.ToMap())
+				continue
+			}
+			if t, ok := it.ToMap()["text"].(string); ok {
+				if t = strings.TrimSpace(t); t != "" {
+					extra = append(extra, NewTextJSONItem(t).ToMap())
 				}
 			}
-		}
-
-		for _, t := range texts {
-			extra = append(extra, map[string]any{
-				"text":         t,
-				"doc_type_kwd": "text",
-			})
 		}
 	}
 	return extra, nil
