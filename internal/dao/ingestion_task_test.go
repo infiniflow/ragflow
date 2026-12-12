@@ -18,11 +18,13 @@ package dao
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"gorm.io/gorm"
 )
 
@@ -603,5 +605,40 @@ func TestIngestionTaskDAOGetByDocumentID_ReturnsTask(t *testing.T) {
 	}
 	if got == nil || got.ID != "task-1" {
 		t.Fatalf("doc-1 task = %+v, want task-1", got)
+	}
+}
+
+// TestIngestionTaskDAODeleteReportsCommitFailure covers the window between the
+// DELETE succeeding inside the transaction and the deferred commit. Return
+// values are evaluated before deferred calls run, so a commit failure used to
+// be reported as a successful delete while the database rolled the row back.
+// Callers then act on that success — DeleteTask purges task state and
+// rollbackCreatedTask treats the rollback as done — leaving the row and its
+// state inconsistent.
+func TestIngestionTaskDAODeleteReportsCommitFailure(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+
+	const taskID = "task-commit-fails"
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT \\* FROM `ingestion_task` WHERE id = \\?").
+		WithArgs(taskID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "status"}).
+			AddRow(taskID, "user-1", common.SCHEDULED))
+	mock.ExpectExec("DELETE FROM `ingestion_task`").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit().WillReturnError(errors.New("commit failed"))
+
+	info, err := NewIngestionTaskDAO().Delete(t.Context(), db, taskID, nil)
+	if err == nil {
+		t.Fatalf("Delete returned (%+v, nil) although the commit failed: the row survives but the caller is told it was deleted", info)
+	}
+	if info != nil {
+		t.Errorf("info = %+v, want nil when the commit fails", info)
+	}
+	if !strings.Contains(err.Error(), "commit failed") {
+		t.Errorf("err = %v, want it to surface the commit error", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
 	}
 }
