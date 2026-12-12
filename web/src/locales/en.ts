@@ -4457,6 +4457,10 @@ Important structured information may include: names, dates, locations, events, k
       exitBulkManage: 'Exit bulk manage',
       selected: 'Selected',
       noServerSelected: 'Please select at least one MCP server',
+      preset: 'Preset',
+      presetPlaceholder: 'Select a preset (optional)',
+      presetTokenTip: 'Enter your API key in Authorization Token.',
+      getApiKey: 'Get an API key',
     },
     search: {
       searchApps: 'Search apps',
