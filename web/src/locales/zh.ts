@@ -1890,6 +1890,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       notConnected: '未关联助手或智能体',
       chatChannelAssistant: '聊天助手',
       chatChannelAgent: '智能体',
+      chatChannelChatTab: '聊天',
       chatChannelDesc: {
         clickclack: '连接 ClickClack 机器人',
         discord: '连接 Discord 机器人',
