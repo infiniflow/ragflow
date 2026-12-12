@@ -149,6 +149,9 @@ func maskShellComments(line string) string {
 	var masked []byte
 	inComment := false
 	var quote byte
+	// atWordStart reports whether the previous byte ended a word. It follows the
+	// lexer, not the raw byte, so an escaped blank does not start a new word.
+	atWordStart := true
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		if inComment {
@@ -173,16 +176,20 @@ func maskShellComments(line string) string {
 			if i+1 < len(line) {
 				i++
 			}
+			atWordStart = false
 		case '\'', '"':
 			quote = c
+			atWordStart = false
 		case '#':
-			if i == 0 || isShellWordBreak(line[i-1]) {
+			if atWordStart {
 				inComment = true
 				if masked == nil {
 					masked = []byte(line)
 				}
 				masked[i] = ' '
 			}
+		default:
+			atWordStart = isShellWordBreak(c)
 		}
 	}
 	if masked == nil {
