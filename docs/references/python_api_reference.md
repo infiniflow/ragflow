@@ -962,13 +962,15 @@ The ID of the chunk to retrieve. Defaults to `""`.
 
 #### Examples
 
+Use the IDs of an existing dataset and a parsed document in that dataset.
+
 ```python
 from ragflow_sdk import RAGFlow
 
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
-dataset = rag_object.list_datasets(id="123")[0]
-docs = dataset.list_documents(keywords="test", page=1, page_size=12)
-for chunk in docs[0].list_chunks(keywords="rag", page=1, page_size=12):
+dataset = rag_object.list_datasets(id="<YOUR_DATASET_ID>")[0]
+document = dataset.list_documents(id="<YOUR_DOCUMENT_ID>")[0]
+for chunk in document.list_chunks(keywords="rag", page=1, page_size=12):
     print(chunk)
 ```
 
