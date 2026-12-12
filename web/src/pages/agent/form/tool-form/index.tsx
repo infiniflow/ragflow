@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import useGraphStore from '../../store';
+import { toolFormComponentName } from '../../utils/octen-tool-name';
 import { ToolFormConfigMap } from './constant';
 import MCPForm from './mcp-form';
 
@@ -11,7 +12,11 @@ function ToolForm() {
   const tool = getAgentToolById(clickedToolId);
 
   const ToolForm =
-    ToolFormConfigMap[tool?.component_name as keyof typeof ToolFormConfigMap] ??
+    ToolFormConfigMap[
+      toolFormComponentName(
+        tool?.component_name,
+      ) as keyof typeof ToolFormConfigMap
+    ] ??
     MCPForm ??
     EmptyContent;
 

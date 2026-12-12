@@ -26,11 +26,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	einotool "github.com/cloudwego/eino/components/tool"
+	"gorm.io/gorm"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/runtime"
@@ -238,6 +241,13 @@ func TestToolBackedComponentRegisteredFactories(t *testing.T) {
 			inputKey:  "query",
 		},
 		{
+			name:      "OctenSearch",
+			toolName:  "OctenSearch",
+			params:    map[string]any{"api_key": "stored-key", "time_range": "week", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
 			name:      "PerplexitySearch",
 			toolName:  "PerplexitySearch",
 			params:    map[string]any{"api_key": "stored-key", "search_type": "fast", "search_recency_filter": "week", "search_domain_filter": "ragflow.io, docs.perplexity.ai", "country": "us", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
@@ -369,7 +379,7 @@ func TestToolBackedComponentWenCaiInvoke(t *testing.T) {
 }
 
 func TestToolBackedComponentRegisteredBuildWorkflow(t *testing.T) {
-	for _, componentName := range []string{"AnySearchExtract", "AnySearchSearch", "ArXiv", "BGPT", "Datacircle", "DuckDuckGo", "Email", "Google", "GoogleScholar", "KeenableSearch", "PerplexitySearch", "PubMed", "QueritContents", "QueritSearch", "Search1APICrawl", "Search1APISearch", "SearchApiSearch", "SearXNG", "SofyaSearch", "SpecStreamExtract", "SpecStreamSearch", "WenCai", "TavilyExtract", "TavilySearch", "Wikipedia", "YahooFinance", "YouComSearch"} {
+	for _, componentName := range []string{"AnySearchExtract", "AnySearchSearch", "ArXiv", "BGPT", "Datacircle", "DuckDuckGo", "Email", "Google", "GoogleScholar", "KeenableSearch", "OctenSearch", "PerplexitySearch", "PubMed", "QueritContents", "QueritSearch", "Search1APICrawl", "Search1APISearch", "SearchApiSearch", "SearXNG", "SofyaSearch", "SpecStreamExtract", "SpecStreamSearch", "WenCai", "TavilyExtract", "TavilySearch", "Wikipedia", "YahooFinance", "YouComSearch"} {
 		t.Run(componentName, func(t *testing.T) {
 			c := &canvas.Canvas{
 				Components: map[string]canvas.CanvasComponent{
@@ -1096,5 +1106,214 @@ func TestToolBackedComponentYahooFinanceIntegration(t *testing.T) {
 	}
 	if serverCalls != 2 {
 		t.Fatalf("server calls = %d, want 2", serverCalls)
+	}
+}
+
+type octenTestUpstream struct{}
+
+func (octenTestUpstream) Invoke(_ context.Context, _ *gorm.DB, _ map[string]any) (map[string]any, error) {
+	return map[string]any{"content": "retrieved chunks"}, nil
+}
+
+// runOctenWorkflow compiles and invokes c against a stub Octen API and returns
+// the queries that reached it, sorted because Iteration items run in parallel.
+func runOctenWorkflow(t *testing.T, c *canvas.Canvas, inputs map[string]any) []string {
+	t.Helper()
+	var mu sync.Mutex
+	var searched []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var sent struct {
+			Query string `json:"query"`
+		}
+		body, _ := io.ReadAll(request.Body)
+		_ = json.Unmarshal(body, &sent)
+		mu.Lock()
+		searched = append(searched, sent.Query)
+		mu.Unlock()
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"code":0,"msg":"success","data":{"results":[{"title":"RAGFlow","url":"https://ragflow.io","highlight":"RAG engine"}]}}`))
+	}))
+	t.Cleanup(server.Close)
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	helper := agenttool.NewHTTPHelper().WithClient(&http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		cloned := request.Clone(request.Context())
+		cloned.URL.Scheme = target.Scheme
+		cloned.URL.Host = target.Host
+		return http.DefaultTransport.RoundTrip(cloned)
+	})})
+	factory := func(name string, params map[string]any) (runtime.Component, error) {
+		switch name {
+		case "OctenSearch":
+			octen, err := agenttool.NewOctenToolWith(helper, params)
+			if err != nil {
+				return nil, err
+			}
+			return &ToolBackedComponent{name: name, tool: octen, spec: octen.ComponentSpec()}, nil
+		case "TestUpstream":
+			return octenTestUpstream{}, nil
+		}
+		return New(name, params)
+	}
+
+	state := runtime.NewCanvasState("run-octen-canvas", "task-octen-canvas")
+	ctx := runtime.WithState(canvas.WithComponentFactory(t.Context(), factory), state)
+	compiled, err := canvas.Compile(ctx, c)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	if _, err = compiled.Workflow.Invoke(ctx, inputs); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	sort.Strings(searched)
+	return append([]string(nil), searched...)
+}
+
+func octenSearchComponent(query string, upstream string) canvas.CanvasComponent {
+	return canvas.CanvasComponent{
+		Obj: canvas.CanvasComponentObj{ComponentName: "OctenSearch", Params: map[string]any{
+			"api_key": "key",
+			"query":   query,
+			"outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}},
+		}},
+		Upstream: []string{upstream},
+	}
+}
+
+// runOctenCanvas runs Begin -> [upstream] -> OctenSearch with the given Query
+// selection and returns the queries that reached the Octen API.
+func runOctenCanvas(t *testing.T, query string, withUpstream bool, inputs map[string]any) []string {
+	t.Helper()
+	beginDownstream, octenUpstream := "search_0", "begin"
+	components := map[string]canvas.CanvasComponent{}
+	path := []string{"begin"}
+	if withUpstream {
+		beginDownstream, octenUpstream = "upstream_0", "upstream_0"
+		components["upstream_0"] = canvas.CanvasComponent{
+			Obj:        canvas.CanvasComponentObj{ComponentName: "TestUpstream", Params: map[string]any{}},
+			Upstream:   []string{"begin"},
+			Downstream: []string{"search_0"},
+		}
+		path = append(path, "upstream_0")
+	}
+	components["begin"] = canvas.CanvasComponent{
+		Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+		Downstream: []string{beginDownstream},
+	}
+	components["search_0"] = octenSearchComponent(query, octenUpstream)
+	return runOctenWorkflow(t, &canvas.Canvas{Components: components, Path: append(path, "search_0")}, inputs)
+}
+
+// octenCodeSandbox stands in for the CodeExec sandbox and returns value.
+type octenCodeSandbox struct{ value string }
+
+func (s octenCodeSandbox) ExecuteCode(context.Context, agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
+	return &agenttool.SandboxResponse{StructuredResult: map[string]any{"present": true, "value": s.value}}, nil
+}
+
+func useOctenCodeSandbox(t *testing.T, value string) {
+	prev := agenttool.GetSandboxClient()
+	agenttool.SetSandboxClient(octenCodeSandbox{value: value})
+	t.Cleanup(func() { agenttool.SetSandboxClient(prev) })
+}
+
+func octenCodeExecComponent(output string, upstream string, downstream string) canvas.CanvasComponent {
+	return canvas.CanvasComponent{
+		Obj: canvas.CanvasComponentObj{ComponentName: "CodeExec", Params: map[string]any{
+			"lang":    "python",
+			"script":  "def main():\n    return 'code output'\n",
+			"outputs": map[string]any{output: map[string]any{"type": "String"}},
+		}},
+		Upstream:   []string{upstream},
+		Downstream: []string{downstream},
+	}
+}
+
+// Inside an Iteration, a CodeExec output named item must not replace the
+// iteration value selected in Query. Not parallel: swaps the sandbox client.
+func TestToolBackedComponentOctenSearchesIterationItemOverUpstreamOutput(t *testing.T) {
+	useOctenCodeSandbox(t, "code output")
+	c := &canvas.Canvas{
+		Components: map[string]canvas.CanvasComponent{
+			"begin": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+				Downstream: []string{"split_0"},
+			},
+			"split_0": {
+				Obj: canvas.CanvasComponentObj{ComponentName: "StringTransform", Params: map[string]any{
+					"method": "split", "split_ref": "sys.query", "delimiters": []any{","},
+				}},
+				Upstream:   []string{"begin"},
+				Downstream: []string{"iteration_0"},
+			},
+			"iteration_0": {
+				Obj: canvas.CanvasComponentObj{ComponentName: "Parallel", Params: map[string]any{
+					"items_ref": "split_0@result",
+					"outputs":   map[string]any{"found": map[string]any{"ref": "search_0@formalized_content"}},
+				}},
+				Upstream: []string{"split_0"},
+			},
+			"iteration_start": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "IterationItem", Params: map[string]any{}},
+				Upstream:   []string{"iteration_0"},
+				Downstream: []string{"code_0"},
+			},
+			"code_0":   octenCodeExecComponent("item", "iteration_start", "search_0"),
+			"search_0": octenSearchComponent("item", "code_0"),
+		},
+		NodeParents: map[string]string{"iteration_start": "iteration_0", "code_0": "iteration_0", "search_0": "iteration_0"},
+	}
+	got := runOctenWorkflow(t, c, map[string]any{"query": "alpha,beta"})
+	if want := []string{"alpha", "beta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("searched %q, want the iteration items %q", got, want)
+	}
+}
+
+// CodeExec output names may contain spaces; the saved reference must still
+// resolve. Not parallel: swaps the sandbox client.
+func TestToolBackedComponentOctenSearchesOutputNameWithSpaces(t *testing.T) {
+	useOctenCodeSandbox(t, "code output")
+	c := &canvas.Canvas{
+		Components: map[string]canvas.CanvasComponent{
+			"begin": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+				Downstream: []string{"CodeExec:Tidy"},
+			},
+			"CodeExec:Tidy": octenCodeExecComponent("search terms", "begin", "search_0"),
+			"search_0":      octenSearchComponent("CodeExec:Tidy@search terms", "CodeExec:Tidy"),
+		},
+		Path: []string{"begin", "CodeExec:Tidy", "search_0"},
+	}
+	got := runOctenWorkflow(t, c, map[string]any{"query": "incoming question"})
+	if want := []string{"code output"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("searched %q, want %q", got, want)
+	}
+}
+
+// The incoming query and the selected variable differ, so the test shows which
+// one reaches Octen.
+func TestToolBackedComponentOctenSearchesSelectedQuery(t *testing.T) {
+	inputs := map[string]any{"query": "incoming question", "terms": "selected terms"}
+	cases := []struct {
+		name         string
+		query        string
+		withUpstream bool
+		want         []string
+	}{
+		{"Begin input selected", "begin@terms", false, []string{"selected terms"}},
+		{"sys.query behind an upstream without a query output", "sys.query", true, []string{"incoming question"}},
+		{"Begin input behind an upstream", "begin@terms", true, []string{"selected terms"}},
+		{"unset variable sends no request", "begin@missing", false, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runOctenCanvas(t, tc.query, tc.withUpstream, inputs); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("searched %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

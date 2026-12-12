@@ -1,6 +1,7 @@
 import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
+import { isOctenOperator } from './octen-tool-name';
 
 const apiKeyOperators = [
   Operator.TavilySearch,
@@ -91,6 +92,7 @@ function isNodeLabelApiKeyOperator(value: unknown) {
     isQueritOperator(value) ||
     isSearch1APIOperator(value) ||
     isSearchApiOperator(value) ||
+    isOctenOperator(value) ||
     isSpecStreamOperator(value) ||
     isAnySearchOperator(value) ||
     isPerplexityOperator(value) ||
@@ -134,6 +136,7 @@ export function clearSensitiveFields<T>(obj: T): T {
         isAnySearchOperator(embeddedToolName(value)) ||
         isPerplexityOperator(embeddedToolName(value)) ||
         isSearchApiOperator(embeddedToolName(value)) ||
+        isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
       get(value, 'params.api_key')
     ) {

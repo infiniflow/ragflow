@@ -68,6 +68,8 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "Datacircle", wantToolName: "datacircle"},
 		{name: "GoogleScholar", wantToolName: "google_scholar_search"},
 		{name: "KeenableSearch", wantToolName: "keenable_search"},
+		{name: "OctenSearch", wantToolName: "octen_search"},
+		{name: "octen_search", wantToolName: "octen_search"},
 		{name: "PerplexitySearch", wantToolName: "perplexity_search"},
 		{name: "QueritContents", wantToolName: "querit_contents"},
 		{name: "QueritSearch", wantToolName: "querit_search"},
@@ -290,12 +292,47 @@ func TestBuildByName_SearchAPIReadsCanvasParams(t *testing.T) {
 	}
 }
 
+func TestBuildByName_OctenReadsCanvasParams(t *testing.T) {
+	tools, err := BuildAll([]string{"OctenSearch"}, map[string]map[string]any{
+		"octensearch": {
+			"api_key":    "stored-key",
+			"time_range": " Week ",
+			"top_n":      float64(8),
+			"outputs":    map[string]any{"json": map[string]any{}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	octenTool, ok := tools[0].(*OctenTool)
+	if !ok {
+		t.Fatalf("tools[0] = %T, want *OctenTool", tools[0])
+	}
+	want := octenDefaults{TimeRange: "week", TopN: 8}
+	if octenTool.apiKey != "stored-key" || octenTool.defaults != want {
+		t.Fatalf("defaults = %#v, apiKey = %q", octenTool.defaults, octenTool.apiKey)
+	}
+
+	for _, params := range []map[string]any{
+		{"api_key": 1},
+		{"time_range": "decade"},
+		{"time_range": 7},
+		{"top_n": float64(0)},
+		{"top_n": float64(21)},
+		{"top_n": "5"},
+	} {
+		if _, err := BuildByName("octen", params); err == nil {
+			t.Errorf("BuildByName(octen, %v) succeeded, want an error", params)
+		}
+	}
+}
+
 func TestBuildAll_AllRegisteredTools(t *testing.T) {
 	// Every key in registry.
 	names := []string{
 		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
 		"duckduckgo", "email", "exesql", "execute_sql", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "perplexity", "pubmed", "qweather",
+		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
 		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
@@ -388,7 +425,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 	names := []string{
 		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
 		"duckduckgo", "email", "execute_sql", "exesql", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "perplexity", "pubmed", "qweather",
+		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
 		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",

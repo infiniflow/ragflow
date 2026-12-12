@@ -60,6 +60,7 @@ var registry = map[string]Factory{
 	"google_scholar_search":      buildGoogleScholarTool,
 	"jin10":                      noConfig("jin10", func() einotool.BaseTool { return NewJin10Tool() }),
 	"keenable":                   buildKeenableTool,
+	"octen":                      buildOctenTool,
 	"perplexity":                 buildPerplexityTool,
 	"pubmed":                     buildPubMedTool,
 	"qweather":                   buildQWeatherTool,
@@ -98,6 +99,8 @@ var canvasToolNames = map[string]string{
 	"codeexec":          "code_exec",
 	"googlescholar":     "google_scholar",
 	"keenablesearch":    "keenable",
+	"octensearch":       "octen",
+	"octen_search":      "octen",
 	"perplexitysearch":  "perplexity",
 	"queritcontents":    "querit_contents",
 	"queritsearch":      "querit_search",
@@ -1005,6 +1008,45 @@ func buildSearchAPITool(params map[string]any) (einotool.BaseTool, error) {
 		defaults.TopN = topN
 	}
 	return newSearchAPITool(nil, apiKey, defaults), nil
+}
+
+func buildOctenTool(params map[string]any) (einotool.BaseTool, error) {
+	return NewOctenToolWith(nil, params)
+}
+
+func parseOctenParams(params map[string]any) (string, octenDefaults, error) {
+	defaults := octenDefaults{}
+	apiKey := ""
+	if value, ok := params["api_key"]; ok {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return "", defaults, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "octen")
+		}
+	}
+	if value, ok := params["query"]; ok && value != nil {
+		query, valid := value.(string)
+		if !valid {
+			return "", defaults, fmt.Errorf("agent tool: tool %q requires string node-level param query", "octen")
+		}
+		defaults.Query = query
+	}
+	if value, ok := params["time_range"]; ok {
+		timeRange, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(timeRange))
+		if !valid || (normalized != "" && !slices.Contains(octenTimeRanges, normalized)) {
+			return "", defaults, fmt.Errorf("agent tool: tool %q requires time_range to be any, day, week, month, year, or blank for the default", "octen")
+		}
+		defaults.TimeRange = normalized
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := strictInt(value)
+		if !valid || topN <= 0 || topN > octenMaxResults {
+			return "", defaults, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "octen", octenMaxResults)
+		}
+		defaults.TopN = topN
+	}
+	return apiKey, defaults, nil
 }
 
 func buildDatacircleTool(params map[string]any) (einotool.BaseTool, error) {
