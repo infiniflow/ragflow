@@ -110,14 +110,18 @@ func newSSRFHTTPClient() *http.Client {
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 		t = dt.Clone()
 	} else {
-		t = &http.Transport{Proxy: http.ProxyFromEnvironment}
+		t = &http.Transport{}
+
 	}
+	t.Proxy = nil
 	t.MaxIdleConns = 100
 	t.MaxIdleConnsPerHost = 10
 	t.IdleConnTimeout = 90 * time.Second
 	t.DisableCompression = false
 	t.ResponseHeaderTimeout = llmHTTPResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
 	t.TLSHandshakeTimeout = 30 * time.Second
+
+	t.DialContext = newPinnedDialContext(t.DialContext)
 
 	var rt http.RoundTripper = t
 	rt = &strictSSRFTransport{base: rt}
@@ -472,15 +476,20 @@ func (t *schemeSafeTransport) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 // strictSSRFTransport wraps an http.RoundTripper so every outgoing request is
-// validated by the SSRF guard (scheme + host + globally routable IP unless
-// ALLOW_ANY_HOST is enabled).
-// This is the default for cloud-hosted model drivers and blocks private hosts,
-// loopback, link-local, and cloud metadata endpoints unless explicitly enabled.
+// validated by the SSRF guard unless ALLOW_ANY_HOST is enabled.
+// Validated hostnames are pinned so the dial does not resolve them again.
 type strictSSRFTransport struct{ base http.RoundTripper }
 
 func (t *strictSSRFTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if _, _, err := AssertURLSafe(req.URL.String()); err != nil {
+	hostname, resolvedIPs, err := AssertURLSafeAddresses(req.URL.String())
+	if err != nil {
 		return nil, err
+	}
+	if len(resolvedIPs) > 0 {
+		// The validated addresses travel with this request only, so the dialer can
+		// reach them without resolving the hostname again and the client holds no
+		// hostname table between requests.
+		req = req.WithContext(withPinnedAddresses(req.Context(), hostname, resolvedIPs))
 	}
 	return t.base.RoundTrip(req)
 }
@@ -525,54 +534,80 @@ var AssertURLSafe = func(rawURL string) (hostname, resolvedIP string, err error)
 	return assertURLSafe(rawURL, LookupHost)
 }
 
+// AssertURLSafeAddresses validates every resolved address and returns the whole
+// list, mirroring AssertURLSafeAddressesWithContext without a context.
+var AssertURLSafeAddresses = func(rawURL string) (hostname string, addresses []string, err error) {
+	return assertURLSafeAddresses(rawURL, LookupHost)
+}
+
 // AssertURLSafeWithContext validates every resolved address while allowing
 // cancellation and deadlines to interrupt DNS resolution.
 var AssertURLSafeWithContext = func(ctx context.Context, rawURL string) (hostname, resolvedIP string, err error) {
-	return assertURLSafe(rawURL, func(host string) ([]string, error) {
+	hostname, addresses, err := AssertURLSafeAddressesWithContext(ctx, rawURL)
+	if err != nil {
+		return "", "", err
+	}
+	return hostname, addresses[0], nil
+}
+
+// AssertURLSafeAddressesWithContext validates every resolved address and
+// returns all of them in resolution order. Callers that pin the result (the
+// strict transport) use the whole list so a failed connection can fall back to
+// the next validated address instead of re-resolving the hostname.
+var AssertURLSafeAddressesWithContext = func(ctx context.Context, rawURL string) (hostname string, addresses []string, err error) {
+	return assertURLSafeAddresses(rawURL, func(host string) ([]string, error) {
 		return net.DefaultResolver.LookupHost(ctx, host)
 	})
 }
 
 func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostname, resolvedIP string, err error) {
+	hostname, addresses, err := assertURLSafeAddresses(rawURL, lookup)
+	if err != nil {
+		return "", "", err
+	}
+	return hostname, addresses[0], nil
+}
+
+// assertURLSafeAddresses is the shared validator: it returns the hostname and
+// every address that passed the public-routability check, in resolution order.
+func assertURLSafeAddresses(rawURL string, lookup func(string) ([]string, error)) (hostname string, validated []string, err error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return "", "", fmt.Errorf("invalid url")
+		return "", nil, fmt.Errorf("invalid url")
 	}
 
 	scheme := strings.ToLower(parsed.Scheme)
 	if !slices.Contains(AllowedURLSchemes, scheme) {
 		sorted := append([]string(nil), AllowedURLSchemes...)
 		sort.Strings(sorted)
-		return "", "", fmt.Errorf("disallowed URL scheme: '%s'. Only %v are allowed", scheme, sorted)
+		return "", nil, fmt.Errorf("disallowed URL scheme: '%s'. Only %v are allowed", scheme, sorted)
 	}
 
 	hostname = parsed.Hostname()
 	if hostname == "" {
-		return "", "", fmt.Errorf("URL is missing a host")
+		return "", nil, fmt.Errorf("URL is missing a host")
 	}
 
 	allowAny := allowAnyHost()
 	addresses, err := lookup(hostname)
 	if err != nil {
-		return "", "", fmt.Errorf("could not resolve hostname '%s': %w", hostname, err)
+		return "", nil, fmt.Errorf("could not resolve hostname '%s': %w", hostname, err)
 	}
 	if len(addresses) == 0 {
-		return "", "", fmt.Errorf("hostname '%s' resolved to no addresses", hostname)
+		return "", nil, fmt.Errorf("hostname '%s' resolved to no addresses", hostname)
 	}
 
 	for _, addr := range addresses {
 		ip := net.ParseIP(addr)
 		if ip == nil {
-			return "", "", fmt.Errorf("could not parse resolved address '%s' for hostname '%s'", addr, hostname)
+			return "", nil, fmt.Errorf("could not parse resolved address '%s' for hostname '%s'", addr, hostname)
 		}
 		if !allowAny && !IsGlobalIP(effectiveIP(ip)) {
-			return "", "", fmt.Errorf("URL resolves to a non-public address (%s), which is not allowed", ip.String())
+			return "", nil, fmt.Errorf("URL resolves to a non-public address (%s), which is not allowed", ip.String())
 		}
-		if resolvedIP == "" {
-			resolvedIP = ip.String()
-		}
+		validated = append(validated, ip.String())
 	}
-	return hostname, resolvedIP, nil
+	return hostname, validated, nil
 }
 
 // AssertHostSafe validates a bare host (a hostname or a literal IP, with no
