@@ -116,6 +116,111 @@ func TestVolcEngineListModelsRequiresModelsSuffix(t *testing.T) {
 	}
 }
 
+func TestVolcengineThinkingMapping(t *testing.T) {
+	for _, tc := range []struct {
+		effort              string
+		wantType            string
+		wantReasoningEffort string
+	}{
+		{"none", "disabled", ""},
+		{"minimal", "disabled", ""},
+		{"low", "enabled", "low"},
+		{"medium", "enabled", "medium"},
+		{"auto", "auto", ""},
+		{"default", "enabled", "medium"},
+		{"high", "enabled", "high"},
+		{"xhigh", "enabled", "xhigh"},
+		{"max", "enabled", "max"},
+		{"custom-effort", "enabled", "custom-effort"},
+	} {
+		gotType, gotEffort := volcengineThinking(tc.effort)
+		if gotType != tc.wantType || gotEffort != tc.wantReasoningEffort {
+			t.Errorf("volcengineThinking(%q)=(%q,%q), want (%q,%q)", tc.effort, gotType, gotEffort, tc.wantType, tc.wantReasoningEffort)
+		}
+	}
+}
+
+// TestVolcEngineChatAutoThinkingOmitsReasoningEffort verifies the "auto"
+// effort maps onto Ark's thinking.type "auto" (model decides per
+// request) and omits reasoning_effort, which Ark only accepts when the
+// type is "enabled" (volcengine.com/docs/82379/1298454).
+func TestVolcEngineChatAutoThinkingOmitsReasoningEffort(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	srv := newVolcEngineServer(t, func(t *testing.T, r *http.Request, w http.ResponseWriter) {
+		var body map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		thinking, ok := body["thinking"].(map[string]interface{})
+		if !ok || thinking["type"] != "auto" {
+			t.Errorf("thinking=%#v, want {type: auto}", body["thinking"])
+		}
+		if _, present := body["reasoning_effort"]; present {
+			t.Errorf("reasoning_effort=%v, want omitted with thinking.type auto", body["reasoning_effort"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`)
+	})
+	defer srv.Close()
+
+	apiKey := "test-key"
+	thinking := true
+	effort := "auto"
+	config := &ChatConfig{Thinking: &thinking, Effort: &effort}
+	driver := newVolcEngineForTest(srv.URL)
+	if _, err := driver.ChatWithMessages(
+		ctx,
+		"doubao-seed-1-6-250615",
+		[]Message{{Role: "user", Content: "hello"}},
+		&APIConfig{ApiKey: &apiKey},
+		config,
+		nil,
+	); err != nil {
+		t.Fatalf("ChatWithMessages: %v", err)
+	}
+}
+
+// TestVolcEngineChatMaxEffortOnBothPaths verifies the non-streaming path
+// handles the "max" effort like the streaming path instead of falling
+// into the arbitrary-effort passthrough.
+func TestVolcEngineChatMaxEffortOnBothPaths(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	srv := newVolcEngineServer(t, func(t *testing.T, r *http.Request, w http.ResponseWriter) {
+		var body map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		thinking, ok := body["thinking"].(map[string]interface{})
+		if !ok || thinking["type"] != "enabled" {
+			t.Errorf("thinking=%#v, want {type: enabled}", body["thinking"])
+		}
+		if body["reasoning_effort"] != "max" {
+			t.Errorf("reasoning_effort=%v, want max", body["reasoning_effort"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`)
+	})
+	defer srv.Close()
+
+	apiKey := "test-key"
+	thinking := true
+	effort := "max"
+	config := &ChatConfig{Thinking: &thinking, Effort: &effort}
+	driver := newVolcEngineForTest(srv.URL)
+	if _, err := driver.ChatWithMessages(
+		ctx,
+		"doubao-seed-2-0-pro-260215",
+		[]Message{{Role: "user", Content: "hello"}},
+		&APIConfig{ApiKey: &apiKey},
+		config,
+		nil,
+	); err != nil {
+		t.Fatalf("ChatWithMessages: %v", err)
+	}
+}
+
 func TestVolcEngineChatStreamSupportsMaxEffortAndUsage(t *testing.T) {
 	withSSRFBypass(t)
 	ctx := t.Context()

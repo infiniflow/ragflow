@@ -103,47 +103,24 @@ func (v *VolcEngine) ChatWithMessages(ctx context.Context, modelName string, mes
 	// Build request body
 	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
 
-	if chatModelConfig != nil {
-		if chatModelConfig.Thinking != nil {
-			if *chatModelConfig.Thinking {
-				var thinkingFlag string
-				effort := "medium"
-				if chatModelConfig.Effort != nil {
-					effort = *chatModelConfig.Effort
-				}
-				switch effort {
-				case "none", "minimal":
-					thinkingFlag = "disabled"
-					reqBody["reasoning_effort"] = "minimal"
-				case "low":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "low"
-				case "medium":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "medium"
-				case "auto", "default":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "medium"
-				case "high":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "high"
-				case "xhigh":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "xhigh"
-				default:
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = effort
-				}
-				reqBody["thinking"] = map[string]interface{}{
-					"type": thinkingFlag,
-				}
-			} else {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
+	if chatModelConfig != nil && chatModelConfig.Thinking != nil {
+		if *chatModelConfig.Thinking {
+			effort := "medium"
+			if chatModelConfig.Effort != nil {
+				effort = *chatModelConfig.Effort
+			}
+			thinkingType, reasoningEffort := volcengineThinking(effort)
+			reqBody["thinking"] = map[string]interface{}{
+				"type": thinkingType,
+			}
+			if reasoningEffort != "" {
+				reqBody["reasoning_effort"] = reasoningEffort
+			}
+		} else {
+			reqBody["thinking"] = map[string]interface{}{
+				"type": "disabled",
 			}
 		}
-
 	}
 
 	effectiveConfig := v.effectiveAPIConfig(apiConfig)
@@ -174,63 +151,62 @@ func (v *VolcEngine) ChatStreamlyWithSender(ctx context.Context, modelName strin
 	reqBody := buildRequestBody(modelConfig, modelName, messages, true)
 	reqBody["stream_options"] = map[string]interface{}{"include_usage": true}
 
-	if modelConfig != nil {
-		// TODO VolcEngine has `auto` mode
-		if modelConfig.Thinking != nil {
-			if *modelConfig.Thinking {
-				var thinkingFlag string
-				effort := "medium"
-				if modelConfig.Effort != nil {
-					effort = *modelConfig.Effort
-				}
-				switch effort {
-				case "none", "minimal":
-					thinkingFlag = "disabled"
-					reqBody["reasoning_effort"] = "minimal"
-					break
-				case "low":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "low"
-					break
-				case "medium":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "medium"
-					break
-				case "auto", "default":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "medium"
-					break
-				case "high":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "high"
-					break
-				case "xhigh":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "xhigh"
-					break
-				case "max":
-					thinkingFlag = "enabled"
-					reqBody["reasoning_effort"] = "max"
-					break
-				default:
-					return fmt.Errorf("invalid effort level")
-				}
-				reqBody["thinking"] = map[string]interface{}{
-					"type": thinkingFlag,
-				}
-			} else {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
+	if modelConfig != nil && modelConfig.Thinking != nil {
+		if *modelConfig.Thinking {
+			effort := "medium"
+			if modelConfig.Effort != nil {
+				effort = *modelConfig.Effort
+			}
+			thinkingType, reasoningEffort := volcengineThinking(effort)
+			reqBody["thinking"] = map[string]interface{}{
+				"type": thinkingType,
+			}
+			if reasoningEffort != "" {
+				reqBody["reasoning_effort"] = reasoningEffort
+			}
+		} else {
+			reqBody["thinking"] = map[string]interface{}{
+				"type": "disabled",
 			}
 		}
-
 	}
 
 	effectiveConfig := v.effectiveAPIConfig(apiConfig)
 	return v.baseModel.doStreamRequest(ctx, url, effectiveConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
 		return HandleStreamingResponse(body, modelUsage, modelConfig, OpenAIParserConfig, sender)
 	})
+}
+
+// volcengineThinking maps an effort level onto Ark's thinking parameter,
+// shared by the streaming and non-streaming chat paths so they cannot
+// drift. Ark supports thinking.type enabled / disabled / auto, and
+// accepts reasoning_effort only when the type is "enabled" — "auto"
+// means the model decides per request, so no effort accompanies it
+// (https://www.volcengine.com/docs/82379/1298454). The returned
+// reasoningEffort is empty when the request must omit the field.
+// Unrecognized effort levels keep the historical passthrough so a
+// provider-side effort name still reaches Ark.
+func volcengineThinking(effort string) (thinkingType, reasoningEffort string) {
+	switch effort {
+	case "none", "minimal":
+		return "disabled", ""
+	case "low":
+		return "enabled", "low"
+	case "medium":
+		return "enabled", "medium"
+	case "auto":
+		return "auto", ""
+	case "default":
+		return "enabled", "medium"
+	case "high":
+		return "enabled", "high"
+	case "xhigh":
+		return "enabled", "xhigh"
+	case "max":
+		return "enabled", "max"
+	default:
+		return "enabled", effort
+	}
 }
 
 type volcengineEmbeddingResponse struct {
