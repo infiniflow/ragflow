@@ -323,8 +323,9 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
 
 	// Apply cross_languages on the question (translate question)
-	if len(req.CrossLanguages) > 0 {
-		translated, err := service.CrossLanguages(ctx, tenantIDs[0], "", req.Question, req.CrossLanguages)
+	crossLanguages := service.ResolveSearchCrossLanguages(req.CrossLanguages, searchConfig)
+	if len(crossLanguages) > 0 {
+		translated, err := service.CrossLanguages(ctx, tenantIDs[0], "", req.Question, crossLanguages)
 		if err != nil {
 			common.Warn("Failed to translate question", zap.Error(err))
 		} else {
@@ -350,7 +351,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		common.Info("Modified question after transformations",
 			zap.String("originalQuestion", req.Question),
 			zap.String("modifiedQuestion", modifiedQuestion),
-			zap.Strings("crossLanguages", req.CrossLanguages),
+			zap.Strings("crossLanguages", crossLanguages),
 			zap.Bool("keywordExtraction", req.Keyword != nil && *req.Keyword))
 	}
 
