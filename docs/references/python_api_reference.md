@@ -932,28 +932,28 @@ chunk = doc.add_chunk(content="description of image", image_base64=img_b64)
 ### List chunks
 
 ```python
-Document.list_chunks(keywords: str = None, page: int = 1, page_size: int = 30, id : str = None) -> list[Chunk]
+Document.list_chunks(page: int = 1, page_size: int = 30, keywords: str = "", id: str = "") -> list[Chunk]
 ```
 
 Lists chunks in the current document.
 
 #### Parameters
 
-##### keywords: `string`
-
-The keywords used to match chunk content. Defaults to `None`
-
 ##### page: `int`
 
-Specifies the page on which the chunks will be displayed. Defaults to `1`.
+The page number, starting at `1`. Defaults to `1`.
 
 ##### page_size: `int`
 
 The maximum number of chunks on each page. Defaults to `30`.
 
+##### keywords: `string`
+
+The keywords used to match chunk content. Defaults to `""`.
+
 ##### id: `string`
 
-The ID of the chunk to retrieve. Default: `None`
+The ID of the chunk to retrieve. Defaults to `""`.
 
 #### Returns
 
@@ -966,10 +966,9 @@ The ID of the chunk to retrieve. Default: `None`
 from ragflow_sdk import RAGFlow
 
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
-dataset = rag_object.list_datasets("123")
-dataset = dataset[0]
+dataset = rag_object.list_datasets(id="123")[0]
 docs = dataset.list_documents(keywords="test", page=1, page_size=12)
-for chunk in docs[0].list_chunks(keywords="rag", page=0, page_size=12):
+for chunk in docs[0].list_chunks(keywords="rag", page=1, page_size=12):
     print(chunk)
 ```
 
