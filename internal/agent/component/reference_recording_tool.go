@@ -214,7 +214,7 @@ func wrapReferenceRecordingTools(tools []einotool.BaseTool) []einotool.BaseTool 
 	wrapped := make([]einotool.BaseTool, len(tools))
 	copy(wrapped, tools)
 	for i, t := range tools {
-		builder, buildsReferences := t.(agenttool.ReferenceBuilder)
+		builder, buildsReferences := unwrapAgentTool(t).(agenttool.ReferenceBuilder)
 		invokable, isInvokable := t.(einotool.InvokableTool)
 		if buildsReferences && isInvokable {
 			wrapped[i] = &referenceRecordingTool{InvokableTool: invokable, builder: builder}
