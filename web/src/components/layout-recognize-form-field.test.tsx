@@ -33,6 +33,8 @@ jest.mock('./model-tree-select', () => ({
     allAddedModels: [
       { model_id: 'mineru-uuid', provider_name: 'MinerU' },
       { model_id: 'minerunet-uuid', provider_name: 'MinerU.Net' },
+      { model_id: 'paddleocr-uuid', provider_name: 'PaddleOCR' },
+      { model_id: 'paddleocr-local-uuid', provider_name: 'PaddleOCR.local' },
       { model_id: 'other-uuid', provider_name: 'Other' },
     ],
     isFetched: true,
@@ -359,6 +361,36 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       parse_method: 'mineru',
       layout_recognizer: 'mineru-uuid',
     });
+  });
+
+  it.each(['paddleocr-uuid', 'paddleocr-local-uuid'])(
+    'writes a PaddleOCR model node %s as engine token plus instance selector',
+    async (modelId) => {
+      render(
+        <Fixture
+          method="deepdoc"
+          layoutRecognizerField="setups.0.layout_recognizer"
+        />,
+      );
+      await act(async () => {
+        await mockTreeProps.current.onChange!(modelId);
+      });
+      expect(values().setups[0]).toMatchObject({
+        parse_method: 'paddleocr',
+        layout_recognizer: modelId,
+      });
+    },
+  );
+
+  it('restores the selected PaddleOCR node from layout_recognizer', () => {
+    render(
+      <Fixture
+        method="paddleocr"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="paddleocr-local-uuid"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('paddleocr-local-uuid');
   });
 });
 
