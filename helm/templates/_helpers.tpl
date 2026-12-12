@@ -12,7 +12,8 @@
 
 {{- define "ragflow.componentName" -}}
 {{- $name := include "ragflow.name" .root -}}
-{{- $max := int (sub 60 (len .component)) -}}
+{{- /* Reserve 11 of 63 label characters for the StatefulSet revision suffix and one for the component separator. */ -}}
+{{- $max := int (sub 51 (len .component)) -}}
 {{- if gt (len $name) $max -}}
 {{- $name = printf "%s-%s" ($name | trunc (int (sub $max 9)) | trimSuffix "-") ($name | sha256sum | trunc 8) -}}
 {{- end -}}
