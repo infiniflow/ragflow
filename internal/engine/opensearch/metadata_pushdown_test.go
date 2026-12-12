@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -30,6 +31,23 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/testutil"
 )
+
+// metaMapping is the shape the doc-metadata index reports. Each clause follows
+// the field it reads, because OpenSearch picks a field's parser from the
+// mapping, so the push-down reads the mapping before it builds a query.
+const metaMapping = `{"%s":{"mappings":{"properties":{"meta_fields":{"properties":{` +
+	`"author":{"type":"text","fields":{"keyword":{"type":"keyword","ignore_above":256}}},` +
+	`"date":{"type":"date"},` +
+	`"work_experience_years":{"type":"double"}}}}}}}`
+
+func serveMetaMapping(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/_mapping") {
+		return false
+	}
+	index := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/_mapping")
+	fmt.Fprintf(w, metaMapping, index)
+	return true
+}
 
 func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
@@ -69,6 +87,9 @@ func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 					}
 					return
 				}
+				if serveMetaMapping(w, r) {
+					return
+				}
 				searches.Add(1)
 				if r.URL.Path != "/ragflow_doc_meta_a,ragflow_doc_meta_b/_search" {
 					t.Errorf("search path = %s, want both tenant indices once", r.URL.Path)
@@ -92,5 +113,93 @@ func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 				t.Fatal("searched despite incomplete tenant scope")
 			}
 		})
+	}
+}
+
+// TestMetadataPushdownDeclinesWithoutTheMapping pins the same rule as on the
+// Elasticsearch side: without the mapping, a clause is a guess, and a guess
+// either loses the request or silently loses documents. The in-memory fallback
+// is capped but right.
+func TestMetadataPushdownDeclinesWithoutTheMapping(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var searches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping") {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":{"reason":"mapping unavailable"}}`)
+			return
+		}
+		searches.Add(1)
+		fmt.Fprint(w, `{"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "date", "op": "=", "value": "2026-04-23"}}
+	if got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and"); got != nil {
+		t.Fatalf("doc IDs = %v, want the fallback", got)
+	}
+	if n := searches.Load(); n != 0 {
+		t.Fatalf("searched %d times without the mapping", n)
+	}
+}
+
+// TestMetadataPushdownKeepsAnOrdinaryFilterWithoutTheMapping pins the other
+// half of the same rule: a filter whose translation does not depend on the
+// field's type neither waits for the mapping nor loses the push-down when the
+// mapping cannot be read.
+func TestMetadataPushdownKeepsAnOrdinaryFilterWithoutTheMapping(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var mappings, searches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping") {
+			mappings.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":{"reason":"mapping unavailable"}}`)
+			return
+		}
+		searches.Add(1)
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a",`+
+			`"matched_queries":["c0"],"_source":{"id":"doc-a","meta_fields":{"date":"2026-04-23"}}}]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "author", "op": "=", "value": "Alice"}}
+	got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and")
+	if len(got) != 1 || got[0] != "doc-a" {
+		t.Fatalf("doc IDs = %v, want the push-down's own answer", got)
+	}
+	if n := searches.Load(); n != 1 {
+		t.Fatalf("searched %d times, want once", n)
+	}
+	if n := mappings.Load(); n != 0 {
+		t.Fatalf("read the mapping %d times for a filter that does not depend on it", n)
 	}
 }

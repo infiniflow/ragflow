@@ -18,6 +18,7 @@ package metafilter
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -81,6 +82,13 @@ func (e *UnsupportedMetaFilterError) Error() string {
 type TranslatedFilter struct {
 	Must    []map[string]interface{}
 	MustNot []map[string]interface{}
+
+	// name is how the index reports that this branch matched a hit, set when
+	// the plan is built. storedDate is the stored value this branch's verdict
+	// has to be checked against, set only for a date range pinned to an
+	// instant: see stored_date.go.
+	name       string
+	storedDate *storedDateCheck
 }
 
 // ToClauses converts to ES clauses
@@ -122,9 +130,22 @@ func (p *MetaFilterPushdownPlan) ToQuery(kbIDs []string) map[string]interface{} 
 		}
 	}
 
+	// The branches are named only when a verdict has to be checked against a
+	// stored value: naming them always would change every push-down query for
+	// the sake of the one case that reads the hits back.
+	named := p.needsStoredDates()
 	var flatClauses []map[string]interface{}
 	for _, t := range p.translated {
 		clauses := t.ToClauses()
+		if named && len(clauses) > 0 {
+			// One bool per branch, whatever the clause inside is: `_name` sits
+			// in a different place in every query type, and a branch the index
+			// cannot name is a branch whose verdict cannot be corrected.
+			clauses = []map[string]interface{}{{"bool": map[string]interface{}{
+				"_name":  t.name,
+				"filter": clauses,
+			}}}
+		}
 		flatClauses = append(flatClauses, clauses...)
 	}
 
@@ -156,15 +177,28 @@ func (p *MetaFilterPushdownPlan) ToQuery(kbIDs []string) map[string]interface{} 
 // MetaFilterTranslator translates filter clauses to ES DSL
 type MetaFilterTranslator struct {
 	prefix string
+	kinds  FieldKindResolver
 }
 
 // NewMetaFilterTranslator creates a new translator
-func NewMetaFilterTranslator() *MetaFilterTranslator {
-	return &MetaFilterTranslator{prefix: metaFieldsPrefix}
+func NewMetaFilterTranslator(options ...TranslatorOption) *MetaFilterTranslator {
+	t := &MetaFilterTranslator{prefix: metaFieldsPrefix}
+	for _, option := range options {
+		option(t)
+	}
+	return t
 }
 
 func (t *MetaFilterTranslator) fieldName(key string) string {
 	return t.prefix + "." + key
+}
+
+// kindOf is how the index mapped a field, unknown when nobody told us.
+func (t *MetaFilterTranslator) kindOf(fieldPath string) FieldKind {
+	if t.kinds == nil {
+		return FieldKindUnknown
+	}
+	return t.kinds(fieldPath)
 }
 
 // Translate translates a single filter dict into ES bool clauses
@@ -195,6 +229,25 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 	}
 
 	fieldPath := t.fieldName(key)
+	kind := t.kindOf(fieldPath)
+	if exactMatchOps[op] && conditionHoldsACalendarDay(flt, op) {
+		switch {
+		case kind == FieldKindUnknown:
+			// Any clause we could build here looks definitive and is a guess:
+			// on `.keyword` a date-typed field matches nothing, on the field
+			// itself a numeric one fails the whole request, and a field two
+			// indices type differently answers for one of them and silently
+			// drops the other's documents.
+			return nil, decline("field %s holds a calendar day but its type is unknown", fieldPath)
+		case kind == FieldKindDate && negatedOps[op]:
+			// A date field indexes an instant, so a stored 2026-04-23T00:00:00
+			// is the same point as the day and is excluded with it - while the
+			// in-memory filter, which compares a day only against a stored
+			// day, keeps that document. Excluding too much cannot be repaired
+			// after the search: the document never reaches us.
+			return nil, decline("%s on a date field %s cannot exclude a day without excluding that day's midnight", op, fieldPath)
+		}
+	}
 
 	switch op {
 	case "empty":
@@ -202,15 +255,15 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 	case "not empty":
 		return t.translateNotEmpty(fieldPath), nil
 	case "=":
-		return t.translateEqual(fieldPath, value, flt), nil
+		return t.translateEqual(fieldPath, value, flt, kind), nil
 	case "≠":
-		return t.translateNotEqual(fieldPath, value, flt), nil
+		return t.translateNotEqual(fieldPath, value, flt, kind), nil
 	case ">", "<", "≥", "≤":
 		return t.translateRange(fieldPath, op, value, flt), nil
 	case "in":
-		return t.translateIn(fieldPath, value, flt), nil
+		return t.translateIn(fieldPath, value, flt, kind), nil
 	case "not in":
-		return t.translateNotIn(fieldPath, value, flt), nil
+		return t.translateNotIn(fieldPath, value, flt, kind), nil
 	case "contains":
 		return t.translateContains(fieldPath, value, flt), nil
 	case "not contains":
@@ -249,18 +302,22 @@ func (t *MetaFilterTranslator) translateNotEmpty(fieldPath string) *TranslatedFi
 	}
 }
 
-func (t *MetaFilterTranslator) translateEqual(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
+func (t *MetaFilterTranslator) translateEqual(fieldPath string, value interface{}, flt map[string]interface{}, kind FieldKind) *TranslatedFilter {
 	coerced := coerceScalar(value, flt)
-	return &TranslatedFilter{
-		Must: []map[string]interface{}{termOrMatch(fieldPath, coerced)},
+	translated := &TranslatedFilter{
+		Must: []map[string]interface{}{termOrMatch(fieldPath, coerced, kind)},
 	}
+	if day, pinned := pointRangeDay(coerced, kind); pinned {
+		translated.storedDate = &storedDateCheck{fieldPath: fieldPath, days: []string{day}}
+	}
+	return translated
 }
 
-func (t *MetaFilterTranslator) translateNotEqual(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
+func (t *MetaFilterTranslator) translateNotEqual(fieldPath string, value interface{}, flt map[string]interface{}, kind FieldKind) *TranslatedFilter {
 	coerced := coerceScalar(value, flt)
 	return &TranslatedFilter{
 		Must:    []map[string]interface{}{{"exists": map[string]interface{}{"field": fieldPath}}},
-		MustNot: []map[string]interface{}{termOrMatch(fieldPath, coerced)},
+		MustNot: []map[string]interface{}{termOrMatch(fieldPath, coerced, kind)},
 	}
 }
 
@@ -275,18 +332,28 @@ func (t *MetaFilterTranslator) translateRange(fieldPath string, op string, value
 	}
 }
 
-func (t *MetaFilterTranslator) translateIn(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
+func (t *MetaFilterTranslator) translateIn(fieldPath string, value interface{}, flt map[string]interface{}, kind FieldKind) *TranslatedFilter {
 	members := csvOrList(value, flt)
-	return &TranslatedFilter{
-		Must: []map[string]interface{}{termsStringOrNumeric(fieldPath, members)},
+	translated := &TranslatedFilter{
+		Must: []map[string]interface{}{termsStringOrNumeric(fieldPath, members, kind)},
 	}
+	var days []string
+	for _, member := range members {
+		if day, pinned := pointRangeDay(member, kind); pinned {
+			days = append(days, day)
+		}
+	}
+	if len(days) > 0 {
+		translated.storedDate = &storedDateCheck{fieldPath: fieldPath, days: days}
+	}
+	return translated
 }
 
-func (t *MetaFilterTranslator) translateNotIn(fieldPath string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
+func (t *MetaFilterTranslator) translateNotIn(fieldPath string, value interface{}, flt map[string]interface{}, kind FieldKind) *TranslatedFilter {
 	members := csvOrList(value, flt)
 	return &TranslatedFilter{
 		Must:    []map[string]interface{}{{"exists": map[string]interface{}{"field": fieldPath}}},
-		MustNot: []map[string]interface{}{termsStringOrNumeric(fieldPath, members)},
+		MustNot: []map[string]interface{}{termsStringOrNumeric(fieldPath, members, kind)},
 	}
 }
 
@@ -322,29 +389,27 @@ func (t *MetaFilterTranslator) translateEndWith(fieldPath string, value interfac
 	}
 }
 
-// BuildMetaFilterQuery translates filters and renders ES query body
-func BuildMetaFilterQuery(filters []map[string]interface{}, logic string, kbIDs []string) (map[string]interface{}, error) {
-	plan, err := planPushdown(filters, logic)
-	if err != nil {
-		return nil, err
-	}
-	return plan.ToQuery(kbIDs), nil
-}
-
-// PlanPushdown translates every filter and builds a composed plan
-func planPushdown(filters []map[string]interface{}, logic string) (*MetaFilterPushdownPlan, error) {
+// PlanPushdown translates every filter and builds a composed plan. The plan
+// renders the query, names the fields the search has to return and reads the
+// hits back, so a caller cannot render one and read the other.
+func PlanPushdown(filters []map[string]interface{}, logic string, options ...TranslatorOption) (*MetaFilterPushdownPlan, error) {
 	if logic != "and" && logic != "or" {
 		return nil, fmt.Errorf("unsupported logic %q", logic)
 	}
 
-	translator := NewMetaFilterTranslator()
+	translator := NewMetaFilterTranslator(options...)
 	plan := &MetaFilterPushdownPlan{Logic: logic}
 	for _, flt := range filters {
 		translated, err := translator.Translate(flt)
 		if err != nil {
-			common.Warn("plan_pushdown failed", zap.String("error", err.Error()))
+			// A decline is a decision, not a failure: the caller logs it and
+			// falls back.
+			if !errors.Is(err, ErrPushdownDeclined) {
+				common.Warn("plan_pushdown failed", zap.String("error", err.Error()))
+			}
 			return nil, err
 		}
+		translated.name = branchName(len(plan.translated))
 		plan.translated = append(plan.translated, translated)
 	}
 	return plan, nil
@@ -371,41 +436,49 @@ func IsPushdownSupported(filters []map[string]interface{}) bool {
 // ExtractDocIDs extracts doc IDs from ES search response
 func ExtractDocIDs(esResponse map[string]interface{}) []string {
 	var docIDs []string
-
-	hitsRoot, ok := esResponse["hits"].(map[string]interface{})
-	if !ok {
-		return docIDs
-	}
-
-	rawHits, ok := hitsRoot["hits"].([]interface{})
-	if !ok {
-		return docIDs
-	}
-
-	for _, hit := range rawHits {
-		hitMap, ok := hit.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		docID := ""
-		if id, ok := hitMap["_id"].(string); ok {
-			docID = id
-		} else {
-			source, _ := hitMap["_source"].(map[string]interface{})
-			if source != nil {
-				if id, ok := source["id"].(string); ok {
-					docID = id
-				} else if docID, ok = source["doc_id"].(string); ok {
-					// already set
-				}
-			}
-		}
-		if docID != "" {
+	for _, hit := range searchHits(esResponse) {
+		if docID := docIDOfHit(hit); docID != "" {
 			docIDs = append(docIDs, docID)
 		}
 	}
-
 	return docIDs
+}
+
+// searchHits is the hit list of a search response, empty when the response has
+// none.
+func searchHits(response map[string]interface{}) []map[string]interface{} {
+	hitsRoot, ok := response["hits"].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	rawHits, ok := hitsRoot["hits"].([]interface{})
+	if !ok {
+		return nil
+	}
+	hits := make([]map[string]interface{}, 0, len(rawHits))
+	for _, hit := range rawHits {
+		if hitMap, ok := hit.(map[string]interface{}); ok {
+			hits = append(hits, hitMap)
+		}
+	}
+	return hits
+}
+
+// docIDOfHit is the document id of one hit: the index's own id, or the id the
+// document stores, which is what a search that returns only `_source` has.
+func docIDOfHit(hit map[string]interface{}) string {
+	if id, ok := hit["_id"].(string); ok {
+		return id
+	}
+	source, _ := hit["_source"].(map[string]interface{})
+	if source == nil {
+		return ""
+	}
+	if id, ok := source["id"].(string); ok {
+		return id
+	}
+	id, _ := source["doc_id"].(string)
+	return id
 }
 
 // coerceScalar mirrors ast.literal_eval then str.lower() flow
@@ -523,25 +596,28 @@ func keywordPath(fieldPath string) string {
 	return fieldPath + ".keyword"
 }
 
-// termOrMatch creates exact-match clause
-func termOrMatch(fieldPath string, value interface{}) map[string]interface{} {
-	if s, ok := value.(string); ok {
+// termOrMatch matches a value exactly, on the sub-field that can parse it.
+//
+// A string normally goes to `.keyword`, case-insensitively. A date-typed field
+// has no `.keyword` sub-field, so a day is compared on the field itself, where
+// it has to be rendered as an instant: see dateEquals. Every other kind keeps
+// the `.keyword` clause, which matches nothing on a numeric or date field and
+// so leaves the condition unsatisfied instead of leaving the request rejected.
+func termOrMatch(fieldPath string, value interface{}, kind FieldKind) map[string]interface{} {
+	s, ok := value.(string)
+	if !ok {
 		return map[string]interface{}{
-			"term": map[string]interface{}{
-				keywordPath(fieldPath): map[string]interface{}{
-					"value":            s,
-					"case_insensitive": true,
-				},
-			},
+			"term": map[string]interface{}{fieldPath: value},
 		}
 	}
-	return map[string]interface{}{
-		"term": map[string]interface{}{fieldPath: value},
+	if day, pinned := pointRangeDay(s, kind); pinned {
+		return dateEquals(fieldPath, day)
 	}
+	return keywordTerm(fieldPath, s)
 }
 
-// termsStringOrNumeric creates terms query for in/not in
-func termsStringOrNumeric(fieldPath string, members []interface{}) map[string]interface{} {
+// termsStringOrNumeric matches any of the members.
+func termsStringOrNumeric(fieldPath string, members []interface{}, kind FieldKind) map[string]interface{} {
 	allNumeric := true
 	for _, m := range members {
 		if _, ok := m.(string); ok {
@@ -558,7 +634,7 @@ func termsStringOrNumeric(fieldPath string, members []interface{}) map[string]in
 
 	var shouldClauses []map[string]interface{}
 	for _, m := range members {
-		shouldClauses = append(shouldClauses, termOrMatch(fieldPath, m))
+		shouldClauses = append(shouldClauses, termOrMatch(fieldPath, m, kind))
 	}
 
 	return map[string]interface{}{
