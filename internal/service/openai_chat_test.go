@@ -30,6 +30,53 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
+func TestChatRepetitionPenalty(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		saved   any
+		request string
+		want    *float64
+	}{
+		{name: "omitted", request: `{}`},
+		{name: "saved value", saved: json.Number("1.15"), request: `{}`, want: new(1.15)},
+		{name: "request override", saved: 1.15, request: `{"repetition_penalty":1.3}`, want: new(1.3)},
+		{name: "neutral value", saved: 1.15, request: `{"repetition_penalty":1}`, want: new(1.0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialog := &entity.Chat{LLMSetting: entity.JSONMap{}}
+			if tc.saved != nil {
+				dialog.LLMSetting["repetition_penalty"] = tc.saved
+			}
+			if err := validateChatLLMSetting(dialog.LLMSetting); err != nil {
+				t.Fatal(err)
+			}
+			var req OpenAIChatRequest
+			if err := json.Unmarshal([]byte(tc.request), &req); err != nil {
+				t.Fatal(err)
+			}
+			requestConfig := extractGenerationConfig(&req)
+			assertPenalty := func(cfg *float64) {
+				t.Helper()
+				if tc.want == nil {
+					if cfg != nil {
+						t.Errorf("repetition_penalty = %v, want omitted", *cfg)
+					}
+				} else if cfg == nil || *cfg != *tc.want {
+					t.Errorf("repetition_penalty = %v, want %v", cfg, *tc.want)
+				}
+			}
+			assertPenalty(BuildChatConfig(dialog, requestConfig).RepetitionPenalty)
+			(&OpenAIChatService{}).MergeGenerationConfig(dialog, requestConfig)
+			assertPenalty(BuildChatConfig(dialog, nil).RepetitionPenalty)
+		})
+	}
+	for _, value := range []any{0, -1.2, "1.2", nil, json.Number("1e400")} {
+		if err := validateChatLLMSetting(map[string]any{"repetition_penalty": value}); err == nil {
+			t.Errorf("invalid repetition_penalty (%T) %v accepted", value, value)
+		}
+	}
+}
+
 // TestOpenAI_FilterMessagesDropsSystemAndLeadingAssistant pins down the
 // Python openai_api.py:301-307 behavior: drop all system messages, then
 // drop leading assistant messages until the first user/system message.

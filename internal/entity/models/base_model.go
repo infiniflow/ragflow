@@ -632,6 +632,7 @@ func buildRequestBody(cfg *ChatConfig, modelName string, messages []Message, str
 		setOpt(reqBody, "top_p", cfg.TopP)
 		setOpt(reqBody, "presence_penalty", cfg.PresencePenalty)
 		setOpt(reqBody, "frequency_penalty", cfg.FrequencyPenalty)
+		setOpt(reqBody, "repetition_penalty", cfg.RepetitionPenalty)
 		setOpt(reqBody, "max_tokens", cfg.MaxTokens)
 		setOpt(reqBody, "stop", cfg.Stop)
 		if cfg.JSONMode != nil && *cfg.JSONMode {

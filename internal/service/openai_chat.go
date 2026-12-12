@@ -132,11 +132,12 @@ type OpenAIChatRequest struct {
 	ExtraBody interface{}              `json:"extra_body,omitempty"`
 	Reasoning interface{}              `json:"reasoning,omitempty"`
 
-	Temperature      *float64 `json:"temperature,omitempty"`
-	TopP             *float64 `json:"top_p,omitempty"`
-	FrequencyPenalty *float64 `json:"frequency_penalty,omitempty"`
-	PresencePenalty  *float64 `json:"presence_penalty,omitempty"`
-	MaxTokens        *int     `json:"max_tokens,omitempty"`
+	Temperature       *float64 `json:"temperature,omitempty"`
+	TopP              *float64 `json:"top_p,omitempty"`
+	FrequencyPenalty  *float64 `json:"frequency_penalty,omitempty"`
+	RepetitionPenalty *float64 `json:"repetition_penalty,omitempty"`
+	PresencePenalty   *float64 `json:"presence_penalty,omitempty"`
+	MaxTokens         *int     `json:"max_tokens,omitempty"`
 }
 
 func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string, bodyBytes []byte) {
@@ -169,6 +170,11 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 	}
 	if req.MaxTokens != nil && *req.MaxTokens <= 0 {
 		s.writeArgError(c, "`max_tokens` must be greater than 0.")
+		return
+	}
+
+	if req.RepetitionPenalty != nil && *req.RepetitionPenalty <= 0 {
+		s.writeArgError(c, "`repetition_penalty` must be greater than 0.")
 		return
 	}
 
@@ -627,6 +633,9 @@ func extractGenerationConfig(req *OpenAIChatRequest) map[string]interface{} {
 	}
 	if req.FrequencyPenalty != nil {
 		cfg["frequency_penalty"] = *req.FrequencyPenalty
+	}
+	if req.RepetitionPenalty != nil {
+		cfg["repetition_penalty"] = *req.RepetitionPenalty
 	}
 	if req.PresencePenalty != nil {
 		cfg["presence_penalty"] = *req.PresencePenalty

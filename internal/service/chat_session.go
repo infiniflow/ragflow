@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 
 	"ragflow/internal/common"
@@ -1247,6 +1248,14 @@ func (s *ChatSessionService) ChatCompletions(
 		hasKey, err := s.checkTenantLLMAPIKey(ctx, dialog.TenantID, llmID)
 		if err != nil || !hasKey {
 			return fail(common.NewCodedError(common.CodeDataError, fmt.Sprintf("Cannot use specified model %s.", llmID)))
+		}
+		if llmID == dialog.LLMID {
+			if saved, ok := dialog.LLMSetting["repetition_penalty"]; ok {
+				if _, supplied := genConfig["repetition_penalty"]; !supplied {
+					genConfig = maps.Clone(genConfig)
+					genConfig["repetition_penalty"] = saved
+				}
+			}
 		}
 		dialog.LLMID = llmID
 		dialog.LLMSetting = genConfig
