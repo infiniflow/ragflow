@@ -48,25 +48,27 @@ type SyncTaskBroker interface {
 
 // Scheduler discovers due work and enqueues task IDs for workers.
 type Scheduler struct {
-	queue   chan<- TaskEnvelope
-	taskDAO *dao.SyncTaskDAO
-	broker  SyncTaskBroker
-	timerMu sync.Mutex
-	timers  map[string]*time.Timer
+	queue     chan<- TaskEnvelope
+	taskDAO   *dao.SyncTaskDAO
+	broker    SyncTaskBroker
+	timerMu   sync.Mutex
+	timers    map[string]*time.Timer
+	deadlines map[string]time.Time
 }
 
 // NewScheduler creates a global scheduler for datasource sync tasks.
 func NewScheduler(queue chan<- TaskEnvelope, taskDAO *dao.SyncTaskDAO) *Scheduler {
-	return &Scheduler{queue: queue, taskDAO: taskDAO, timers: map[string]*time.Timer{}}
+	return &Scheduler{queue: queue, taskDAO: taskDAO, timers: map[string]*time.Timer{}, deadlines: map[string]time.Time{}}
 }
 
 // NewNATSScheduler creates a JetStream-driven scheduler with DB reconciliation.
 func NewNATSScheduler(queue chan<- TaskEnvelope, taskDAO *dao.SyncTaskDAO, broker SyncTaskBroker) *Scheduler {
 	return &Scheduler{
-		queue:   queue,
-		taskDAO: taskDAO,
-		broker:  broker,
-		timers:  map[string]*time.Timer{},
+		queue:     queue,
+		taskDAO:   taskDAO,
+		broker:    broker,
+		timers:    map[string]*time.Timer{},
+		deadlines: map[string]time.Time{},
 	}
 }
 
@@ -173,12 +175,36 @@ func (s *Scheduler) ScheduleTaskAfter(ctx context.Context, taskID string, delay 
 		return nil
 	}
 	if delay <= 0 {
-		return s.publish(ctx, taskID, false)
+		if err := s.publish(ctx, taskID, false); err != nil {
+			return err
+		}
+		// The task is published now; a previously armed timer would only
+		// publish it a second time.
+		s.clearTimer(taskID)
+		return nil
 	}
 	s.timerMu.Lock()
 	defer s.timerMu.Unlock()
+	now := time.Now()
+	deadline := now.Add(delay)
+	if existing, ok := s.deadlines[taskID]; ok && existing.After(now) && existing.Before(deadline) {
+		// An earlier wake-up is already armed (for example a restored task's
+		// three-second retry). Discovery must not push it out to the connector
+		// refresh interval.
+		return nil
+	}
 	s.scheduleTimerLocked(ctx, taskID, delay)
 	return nil
+}
+
+func (s *Scheduler) clearTimer(taskID string) {
+	s.timerMu.Lock()
+	defer s.timerMu.Unlock()
+	if timer := s.timers[taskID]; timer != nil {
+		timer.Stop()
+		delete(s.timers, taskID)
+	}
+	delete(s.deadlines, taskID)
 }
 
 // scheduleTimerLocked replaces a timer while holding timerMu.
@@ -191,6 +217,7 @@ func (s *Scheduler) scheduleTimerLocked(ctx context.Context, taskID string, dela
 		s.handleTimerWakeup(ctx, taskID, &timer)
 	})
 	s.timers[taskID] = timer
+	s.deadlines[taskID] = time.Now().Add(delay)
 }
 
 // handleTimerWakeup is also exercised directly by callback-path unit tests.
@@ -223,6 +250,7 @@ func (s *Scheduler) retireTimer(taskID string, timer **time.Timer) {
 	defer s.timerMu.Unlock()
 	if s.timers[taskID] == *timer {
 		delete(s.timers, taskID)
+		delete(s.deadlines, taskID)
 	}
 }
 
@@ -253,6 +281,7 @@ func (s *Scheduler) stopTimers() {
 	for taskID, timer := range s.timers {
 		timer.Stop()
 		delete(s.timers, taskID)
+		delete(s.deadlines, taskID)
 	}
 }
 

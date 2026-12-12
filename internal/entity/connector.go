@@ -167,6 +167,8 @@ type SyncLogs struct {
 	// never consume another class's budget. ErrorCount keeps the total
 	// failure count for diagnostics.
 	RetryCount         int64         `gorm:"column:retry_count;default:0" json:"retry_count"`
+	ClaimToken         string        `gorm:"column:claim_token;size:64;not null;default:''" json:"claim_token"`
+	ClaimExpiresAt     *time.Time    `gorm:"column:claim_expires_at;default:null" json:"claim_expires_at"`
 	FullExceptionTrace *string       `gorm:"column:full_exception_trace;type:longtext" json:"full_exception_trace,omitempty"`
 	TimeStarted        *time.Time    `gorm:"column:time_started;index" json:"time_started,omitempty"`
 	PollRangeStart     *FlexibleTime `gorm:"column:poll_range_start;type:varchar(255);index" json:"poll_range_start,omitempty"`
