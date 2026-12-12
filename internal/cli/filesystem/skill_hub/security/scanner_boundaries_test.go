@@ -417,3 +417,16 @@ func TestScanSkillLeavesASudoPermissionQueryInert(t *testing.T) {
 		})
 	}
 }
+
+// A backslash-escaped byte starts a word, so the `#` that follows it is text
+// and the rest of the line still runs. Blanking from that `#` would hide the
+// deletion written after it.
+func TestScanSkillKeepsTheCommandAfterAnEscapedWordByte(t *testing.T) {
+	content := "#!/bin/sh\ncat <<EOF\n$(\\a#b; rm -rf \"a; $T\")\nEOF\n"
+	result := NewScanner().ScanSkill("skill", "github", "community", map[string][]byte{
+		"install.sh": []byte(content),
+	})
+	if !hasPattern(result.Findings, "rm_quoted_expansion") {
+		t.Fatalf("the deletion after the escaped byte was swallowed: %v", result.Findings)
+	}
+}

@@ -644,6 +644,10 @@ func (h *heredocExpansion) feed(line string, number, next int) []logicalLine {
 			// byte from the delimiter search. Inside single quotes a backslash
 			// is literal, so it escapes nothing there.
 			h.buf = append(h.buf, line[i], line[i+1])
+			// `\a#b` is one word, so the `#` is text rather than a comment
+			// opener; leaving the word start set would blank the rest of the
+			// line, closer included.
+			h.wordStart = false
 			i++
 			continue
 		}
