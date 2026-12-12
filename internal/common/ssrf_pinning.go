@@ -158,6 +158,21 @@ func dialValidatedAddresses(ctx context.Context, inner func(context.Context, str
 
 	started := make([]bool, len(addresses))
 	inFlight := [2]int{}
+	// queuedInFamily counts the addresses at or after index that share its family.
+	// Each family runs its own serial queue, so only the addresses behind this one
+	// in that same queue can consume the budget after it: counting the other
+	// family's addresses too would give a lone preferred-family address a slice it
+	// never needed to share.
+	queuedInFamily := func(index int) int {
+		fam := familyIndex(addresses[index])
+		queued := 0
+		for i := index; i < len(addresses); i++ {
+			if familyIndex(addresses[i]) == fam {
+				queued++
+			}
+		}
+		return queued
+	}
 	start := func(index int) {
 		started[index] = true
 		inFlight[familyIndex(addresses[index])]++
@@ -166,7 +181,7 @@ func dialValidatedAddresses(ctx context.Context, inner func(context.Context, str
 		// stalled address gives up its turn and frees its family's slot for the
 		// next validated address instead of holding the whole budget. The slice is
 		// derived from dialCtx, so it can never extend past the shared deadline.
-		attemptCtx, cancelAttempt := context.WithTimeout(dialCtx, time.Until(deadline)/time.Duration(len(addresses)-index))
+		attemptCtx, cancelAttempt := context.WithTimeout(dialCtx, time.Until(deadline)/time.Duration(queuedInFamily(index)))
 		go func() {
 			defer cancelAttempt()
 			conn, err := inner(attemptCtx, network, net.JoinHostPort(address, port))

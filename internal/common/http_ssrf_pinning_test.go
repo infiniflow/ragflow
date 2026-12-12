@@ -668,3 +668,82 @@ func TestStrictSSRFClientKeepsThePreferredFamilyInsideTheGracePeriod(t *testing.
 		t.Fatalf("the alternate family was dialed %d times although the preferred family answered inside the grace period", got)
 	}
 }
+
+// TestStrictSSRFClientGivesThePreferredFamilyItsOwnBudget covers the case where
+// the two families do not share a queue: one preferred-family address followed
+// by several alternate-family addresses that fail at once. The preferred
+// address only shares its slice with addresses behind it in its own family, so
+// it may use the remaining budget even though the other family's addresses were
+// still queued when it started.
+func TestStrictSSRFClientGivesThePreferredFamilyItsOwnBudget(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "1")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	port := strconv.Itoa(srv.Listener.Addr().(*net.TCPAddr).Port)
+
+	const host = "slow-preferred.example"
+	stubLookupHost(t, func(h string, _ int64) ([]string, error) {
+		if h != host {
+			return nil, &net.DNSError{Err: "no such host", Name: h}
+		}
+		return []string{"127.0.0.1", "2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4"}, nil
+	})
+
+	// The request budget is 4s, so the preferred address is allowed 800ms by a
+	// slice shared with all five addresses and the whole 4s by a slice shared only
+	// with its own family. slowDial sits between the two.
+	const requestBudget = 4 * time.Second
+	const slowDial = 1200 * time.Millisecond
+
+	var mu sync.Mutex
+	var alternateStarts int
+	innerDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.HasPrefix(addr, "[2001:db8::") {
+			mu.Lock()
+			alternateStarts++
+			mu.Unlock()
+			return nil, errors.New("network is unreachable")
+		}
+		select {
+		case <-time.After(slowDial):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+
+	originalTransport := http.DefaultTransport
+	baseTransport := originalTransport.(*http.Transport).Clone()
+	baseTransport.DialContext = innerDial
+	http.DefaultTransport = baseTransport
+	defer func() {
+		http.DefaultTransport = originalTransport
+		baseTransport.CloseIdleConnections()
+	}()
+
+	client := newSSRFHTTPClient()
+	ctx, cancel := context.WithTimeout(context.Background(), requestBudget)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+port+"/", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request failed although the preferred-family address answered within the request budget: %v", err)
+	}
+	defer resp.Body.Close()
+	if body, _ := io.ReadAll(resp.Body); string(body) != "ok" {
+		t.Fatalf("body = %q, want ok", body)
+	}
+
+	mu.Lock()
+	gotAlternates := alternateStarts
+	mu.Unlock()
+	if gotAlternates != 4 {
+		t.Fatalf("started %d alternate-family attempts, want 4: every validated address should get its turn", gotAlternates)
+	}
+}
