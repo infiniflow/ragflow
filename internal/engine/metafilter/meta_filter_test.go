@@ -237,3 +237,29 @@ func TestTranslateMembershipStringEscapes(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractDocIDsDistinguishesEmptyFromUnusable(t *testing.T) {
+	empty := map[string]interface{}{
+		"hits": map[string]interface{}{
+			"total": map[string]interface{}{"value": float64(0)},
+			"hits":  []interface{}{},
+		},
+	}
+	got := ExtractDocIDs(empty)
+	if got == nil {
+		t.Fatal("well-formed zero-hit response = nil, want non-nil empty slice")
+	}
+	if len(got) != 0 {
+		t.Fatalf("well-formed zero-hit response = %v, want empty slice", got)
+	}
+
+	for name, resp := range map[string]map[string]interface{}{
+		"missing hits":          {},
+		"missing hits array":    {"hits": map[string]interface{}{}},
+		"hits array wrong type": {"hits": map[string]interface{}{"hits": "nope"}},
+	} {
+		if got := ExtractDocIDs(resp); got != nil {
+			t.Errorf("%s: ExtractDocIDs = %v, want nil for an unusable response", name, got)
+		}
+	}
+}
