@@ -258,12 +258,12 @@ func TestOIDCRejectsUnverifiedEmail(t *testing.T) {
 }
 
 // TestOIDCTrustEmailVerifiedAllowsUnverified: when the provider is marked
-// trust_email_verified, a login is accepted even without the email_verified claim.
+// trust_email_verified, a login is accepted when email_verified is false.
 func TestOIDCTrustEmailVerifiedAllowsUnverified(t *testing.T) {
 	svc, m := newOIDCLoopFixture(t)
 	server.GetConfig().GetOAuthConfig().Providers["oidc"].TrustEmailVerified = true
 	m.idTokClaim = jwt.MapClaims{"sub": "s-trust", "preferred_username": "tuser", "email": "tuser@example.com"}
-	m.userinfo = map[string]any{"email": "tuser@example.com"} // no email_verified
+	m.userinfo = map[string]any{"email": "tuser@example.com", "email_verified": false}
 	res, _, err := svc.OAuthCallback(context.Background(), "oidc", "c", "s", "s", nil)
 	if err != nil {
 		t.Fatalf("trusted provider should accept unverified email: %v", err)

@@ -49,8 +49,8 @@ type OAuthProvider struct {
 	RedirectURI string
 
 	// TrustEmailVerified marks this IdP as institutionally trusted for the email
-	// address it returns, so a login is accepted even when the provider omits the
-	// `email_verified` claim. Leave false for public/multi-tenant IdPs so logins
+	// address it returns, so a login is accepted when the provider omits the
+	// `email_verified` claim or sets it to false. Leave false for public/multi-tenant IdPs so logins
 	// require email_verified=true (account-takeover guard). Set true only for a
 	// controlled IdP you operate.
 	TrustEmailVerified bool
