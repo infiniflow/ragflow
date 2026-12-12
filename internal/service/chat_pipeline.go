@@ -1499,12 +1499,7 @@ func (s *ChatPipelineService) AsyncChat(
 					for _, d := range deltas {
 						if d.Kind == ThinkDeltaText && d.Value != "" {
 							fullAnswer += d.Value
-							if !send(AsyncChatResult{
-								Answer:    d.Value,
-								Reference: map[string]interface{}{},
-								CreatedAt: float64(time.Now().Unix()),
-								Final:     false,
-							}) {
+							if !send(thinkStreamResult(d)) {
 								return ctx.Err()
 							}
 						}
@@ -1515,12 +1510,7 @@ func (s *ChatPipelineService) AsyncChat(
 						for _, d := range FlushRemaining(thinkState) {
 							if d.Kind == ThinkDeltaText && d.Value != "" {
 								fullAnswer += d.Value
-								if !send(AsyncChatResult{
-									Answer:    d.Value,
-									Reference: map[string]interface{}{},
-									CreatedAt: float64(time.Now().Unix()),
-									Final:     false,
-								}) {
+								if !send(thinkStreamResult(d)) {
 									return ctx.Err()
 								}
 							}
@@ -1540,12 +1530,7 @@ func (s *ChatPipelineService) AsyncChat(
 					deltas := BufferAnswerDelta(thinkState, *answer, 16)
 					for _, d := range deltas {
 						if d.Kind == ThinkDeltaText && d.Value != "" {
-							if !send(AsyncChatResult{
-								Answer:    d.Value,
-								Reference: map[string]interface{}{},
-								CreatedAt: float64(time.Now().Unix()),
-								Final:     false,
-							}) {
+							if !send(thinkStreamResult(d)) {
 								return ctx.Err()
 							}
 						}
@@ -1611,12 +1596,7 @@ func (s *ChatPipelineService) AsyncChat(
 						return
 					}
 				} else if d.Kind == ThinkDeltaText && d.Value != "" {
-					if !send(AsyncChatResult{
-						Answer:    d.Value,
-						Reference: map[string]interface{}{},
-						CreatedAt: float64(time.Now().Unix()),
-						Final:     false,
-					}) {
+					if !send(thinkStreamResult(d)) {
 						return
 					}
 				}
@@ -1650,7 +1630,7 @@ func (s *ChatPipelineService) AsyncChat(
 		} else {
 			// Non-streaming: get the answer synchronously, with gp- group
 			// failover (flip + re-resolve + retry once on invocation error).
-			var answer string
+			var answer, reasoning string
 			err := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
 				func(context.Context) (*modelModule.ChatModel, error) { return chatDriver, nil },
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
@@ -1670,8 +1650,16 @@ func (s *ChatPipelineService) AsyncChat(
 					if callErr != nil {
 						return callErr
 					}
-					if resp != nil && resp.Answer != nil {
-						answer = *resp.Answer
+					if resp != nil {
+						// Drivers that separate the think block report it here and
+						// leave Answer clean, so the field has to travel with the
+						// result or the OpenAI encoder cannot fill reasoning_content.
+						if resp.Answer != nil {
+							answer = *resp.Answer
+						}
+						if resp.ReasonContent != nil {
+							reasoning = *resp.ReasonContent
+						}
 					}
 					return nil
 				},
@@ -1699,6 +1687,7 @@ func (s *ChatPipelineService) AsyncChat(
 			// Synthesize TTS for the full answer (non-stream, one-shot).
 			final := s.decorateAnswer(ctx, answer, kbinfos, prompt, questions, usedTokenCount, timer, embModel, chat.VectorSimilarityWeight, quote, ttsModel, langfuseTraceID, llmModelConfig, chat.TenantID, kbTenantIDStrings(kbs), len(knowledges) > 0)
 			final.Final = true
+			final.Reasoning = reasoning
 			sendResult(final)
 		}
 		common.Info("AsyncChat completed", zap.String("chat_id", chat.ID))
@@ -1941,13 +1930,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 					for _, d := range deltas {
 						if d.Kind == ThinkDeltaText && d.Value != "" {
 							fullAnswer += d.Value
-							if !sendResult(AsyncChatResult{
-								Answer:      d.Value,
-								Reference:   map[string]interface{}{},
-								AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
-								CreatedAt:   float64(time.Now().Unix()),
-								Final:       false,
-							}) {
+							if !sendResult(s.thinkStreamTTSResult(ctx, ttsModel, d)) {
 								return ctx.Err()
 							}
 						}
@@ -1958,13 +1941,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 						for _, d := range FlushRemaining(thinkState) {
 							if d.Kind == ThinkDeltaText && d.Value != "" {
 								fullAnswer += d.Value
-								if !sendResult(AsyncChatResult{
-									Answer:      d.Value,
-									Reference:   map[string]interface{}{},
-									AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
-									CreatedAt:   float64(time.Now().Unix()),
-									Final:       false,
-								}) {
+								if !sendResult(s.thinkStreamTTSResult(ctx, ttsModel, d)) {
 									return ctx.Err()
 								}
 							}
@@ -1984,13 +1961,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 					deltas := BufferAnswerDelta(thinkState, *answer, 16)
 					for _, d := range deltas {
 						if d.Kind == ThinkDeltaText && d.Value != "" {
-							if !sendResult(AsyncChatResult{
-								Answer:      d.Value,
-								Reference:   map[string]interface{}{},
-								AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
-								CreatedAt:   float64(time.Now().Unix()),
-								Final:       false,
-							}) {
+							if !sendResult(s.thinkStreamTTSResult(ctx, ttsModel, d)) {
 								return ctx.Err()
 							}
 						}
@@ -2044,13 +2015,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 						return
 					}
 				} else if d.Kind == ThinkDeltaText && d.Value != "" {
-					if !sendResult(AsyncChatResult{
-						Answer:      d.Value,
-						Reference:   map[string]interface{}{},
-						AudioBinary: s.synthesizeTTS(ctx, ttsModel, d.Value),
-						CreatedAt:   float64(time.Now().Unix()),
-						Final:       false,
-					}) {
+					if !sendResult(s.thinkStreamTTSResult(ctx, ttsModel, d)) {
 						return
 					}
 				}
@@ -2070,10 +2035,10 @@ func (s *ChatPipelineService) AsyncChatSolo(
 					return
 				}
 			}
+			// A reasoning-only stream has no visible answer. fullAnswer is not a
+			// fallback: it also collected the text already sent on the reasoning
+			// channel, so using it here would copy reasoning into the answer.
 			finalAnswer := ExtractVisibleAnswer(thinkState.fullText)
-			if finalAnswer == "" {
-				finalAnswer = fullAnswer
-			}
 			sendResult(AsyncChatResult{
 				Answer:      finalAnswer,
 				Reference:   map[string]interface{}{},
@@ -2111,8 +2076,12 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				return
 			}
 			answer := ""
+			reasoning := ""
 			if resp != nil && resp.Answer != nil {
 				answer = *resp.Answer
+			}
+			if resp != nil && resp.ReasonContent != nil {
+				reasoning = *resp.ReasonContent
 			}
 			// Debug log matching Python's dialog_service.py:335-336.
 			userContent := "[content not available]"
@@ -2126,6 +2095,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			// Raw answer with full TTS, no decorate_answer. Caller handles decoration.
 			sendResult(AsyncChatResult{
 				Answer:      answer,
+				Reasoning:   reasoning,
 				Reference:   map[string]interface{}{},
 				AudioBinary: s.synthesizeTTS(ctx, ttsModel, answer),
 				CreatedAt:   float64(time.Now().Unix()),
@@ -2915,6 +2885,31 @@ func (s *ChatPipelineService) synthesizeTTS(ctx context.Context, ttsModel *model
 		return nil
 	}
 	return ttsResp.Audio
+}
+
+// thinkStreamResult routes one think-state delta to the channel its section
+// belongs to. Thinking text travels on Reasoning so the OpenAI-compatible
+// encoder can fill delta.reasoning_content; the native protocol folds both
+// fields back into the answer between the think markers.
+func thinkStreamResult(d ThinkDelta) AsyncChatResult {
+	result := AsyncChatResult{
+		Reference: map[string]interface{}{},
+		CreatedAt: float64(time.Now().Unix()),
+	}
+	if d.Reasoning {
+		result.Reasoning = d.Value
+	} else {
+		result.Answer = d.Value
+	}
+	return result
+}
+
+// thinkStreamTTSResult adds the per-delta speech clip for the answer side.
+// Reasoning text is not spoken, matching the tool path.
+func (s *ChatPipelineService) thinkStreamTTSResult(ctx context.Context, ttsModel *modelModule.TTSModel, d ThinkDelta) AsyncChatResult {
+	result := thinkStreamResult(d)
+	result.AudioBinary = s.synthesizeTTS(ctx, ttsModel, result.Answer)
+	return result
 }
 
 // truncateForLog returns at most n characters of s, appending an
