@@ -43,16 +43,29 @@ func isMinerUProvider(provider string) bool {
 }
 
 // isScopeExternalOCRProvider reports whether a provider segment is an OCR
-// engine other than deepdoc/mineru whose selector is routed by the legacy
-// dispatch path (and must not be hijacked by the unified deepdoc guard).
+// engine other than deepdoc/mineru/monkey whose selector is routed by the
+// legacy dispatch path (and must not be hijacked by the unified deepdoc guard).
 func isScopeExternalOCRProvider(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "nace", "minicpm-ocr", "paddleocr", "paddleocr.local",
 		"somark", "opendataloader", "unlimited-ocr", "unlimited-ocr-2",
-		"mistral ocr", "monkeyocr", "monkeyocrv2":
+		"mistral ocr":
 		return true
 	}
 	return false
+}
+
+// monkeyOCREngine returns the canonical engine token for a MonkeyOCR provider
+// segment. MonkeyOCR and MonkeyOCRv2 are distinct engines selected through the
+// same unified parse_method/layout_recognizer contract as MinerU.
+func monkeyOCREngine(provider string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "monkeyocr":
+		return "monkeyocr", true
+	case "monkeyocrv2":
+		return "monkeyocrv2", true
+	}
+	return "", false
 }
 
 // compositeProvider returns the provider segment of a composite selector, or
@@ -86,6 +99,12 @@ func normalizePDFSetup(setup map[string]any) bool {
 				setup["layout_recognizer"] = method
 			}
 			changed = true
+		} else if engine, ok := monkeyOCREngine(provider); ok {
+			setup["parse_method"] = engine
+			if layout == "" {
+				setup["layout_recognizer"] = method
+			}
+			changed = true
 		}
 	}
 
@@ -95,10 +114,14 @@ func normalizePDFSetup(setup map[string]any) bool {
 	method = strings.TrimSpace(method)
 	layout = strings.TrimSpace(layout)
 
-	// Rule 2: a MinerU engine token left in layout_recognizer moves to
+	// Rule 2: an engine token left in layout_recognizer moves to
 	// parse_method, and layout is cleared.
 	if isMinerUProvider(layout) {
 		setup["parse_method"] = "mineru"
+		setup["layout_recognizer"] = ""
+		changed = true
+	} else if engine, ok := monkeyOCREngine(layout); ok {
+		setup["parse_method"] = engine
 		setup["layout_recognizer"] = ""
 		changed = true
 	} else if provider := compositeProvider(layout); provider != "" {
@@ -106,7 +129,12 @@ func normalizePDFSetup(setup map[string]any) bool {
 		// MinerU selectors must make the engine explicit; pseudo-deepdoc
 		// placeholders in front of scope-external OCR selectors are cleared so
 		// the strict unified guard does not hijack them.
-		if isMinerUProvider(provider) && method == "" {
+		if engine, ok := monkeyOCREngine(provider); ok {
+			if method == "" || strings.EqualFold(method, "deepdoc") {
+				setup["parse_method"] = engine
+				changed = true
+			}
+		} else if isMinerUProvider(provider) && method == "" {
 			setup["parse_method"] = "mineru"
 			changed = true
 		} else if isMinerUProvider(provider) && strings.EqualFold(method, "deepdoc") {

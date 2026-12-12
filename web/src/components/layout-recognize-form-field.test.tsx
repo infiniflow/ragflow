@@ -360,6 +360,35 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       layout_recognizer: 'mineru-uuid',
     });
   });
+
+  it.each([
+    ['MonkeyOCR', 'monkeyocr-uuid', 'monkeyocr'],
+    ['MonkeyOCRv2', 'monkeyocrv2-uuid', 'monkeyocrv2'],
+  ])(
+    'writes a %s model node as engine token plus instance selector',
+    async (provider, nodeId, engine) => {
+      (useModelTree as jest.Mock).mockReturnValue({
+        treeData: [],
+        models: [],
+        allAddedModels: [{ model_id: nodeId, provider_name: provider }],
+        isFetched: true,
+        isError: false,
+      });
+      render(
+        <Fixture
+          method="deepdoc"
+          layoutRecognizerField="setups.0.layout_recognizer"
+        />,
+      );
+      await act(async () => {
+        await mockTreeProps.current.onChange!(nodeId);
+      });
+      expect(values().setups[0]).toMatchObject({
+        parse_method: engine,
+        layout_recognizer: nodeId,
+      });
+    },
+  );
 });
 
 describe('DeepDoc instance selection scoped to the PDF parser', () => {
