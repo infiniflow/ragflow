@@ -172,6 +172,7 @@ The following providers are **aggregators** — they host models from multiple u
 | Aggregator | Notes |
 |---|---|
 | **302ai** | Hosts OpenAI, Anthropic, Google, etc. |
+| **airub** | OpenAI-compatible API gateway available from Russia: one key for GPT, Claude, Gemini and Grok models |
 | **Alibaba Cloud (Bailian)** | Hosts Qwen and third-party models |
 | **Aliyun** | Chinese cloud platform |
 | **AstraFlow** | Multi-provider aggregator |
