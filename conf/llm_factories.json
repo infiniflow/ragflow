@@ -5711,6 +5711,14 @@
             "llm": []
         },
         {
+            "name": "Brocoding",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://brocod.ing/v1"
+        },
+        {
             "name": "Anthropic",
             "logo": "",
             "tags": "LLM",
