@@ -52,7 +52,8 @@ type OAuthProvider struct {
 	// address it returns, so a login is accepted when the provider omits the
 	// `email_verified` claim or sets it to false. Leave false for public/multi-tenant IdPs so logins
 	// require email_verified=true (account-takeover guard). Set true only for a
-	// controlled IdP you operate.
+	// controlled IdP that assigns or verifies every email address, at signup and
+	// on every change.
 	TrustEmailVerified bool
 
 	// Claim mappings (optional). Each is an ordered precedence list of claim

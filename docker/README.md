@@ -264,7 +264,7 @@ port in `service_conf.yaml.template` directly.
     - `authorization_url`, `token_url`, `userinfo_url`: Plain OAuth2 only. Explicit provider endpoints.
     - `scope`: Space-separated scopes. Defaults to `openid email profile`.
     - `redirect_uri`: Required. Must match the callback URI registered with the identity provider: `https://your-app.com/api/v1/auth/oauth/<channel>/callback`.
-    - `trust_email_verified`: Optional, default `false`. A login is accepted only when the provider marks the email as verified (`email_verified`). Set `true` only for an identity provider you control whose users cannot change their own email; logins are then accepted when `email_verified` is missing or `false`.
+    - `trust_email_verified`: Optional, default `false`. A login is accepted only when the provider marks the email as verified (`email_verified`). Set `true` only for an identity provider you control that assigns or verifies every email address, at signup and on every change, so users can neither choose nor change it freely; logins are then accepted when `email_verified` is missing or `false`.
     - `username_claims`, `email_claims`, `nickname_claims`, `avatar_claims`: Optional ordered claim lists; the first non-empty claim wins. Defaults: `["username", "preferred_username", "sub"]`, `["email"]`, `["nickname", "name"]`, `["avatar_url", "picture"]`.
 
   A first SSO login provisions the account, independent of `REGISTER_ENABLED`. An existing account is matched by email.
