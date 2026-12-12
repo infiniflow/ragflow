@@ -32,7 +32,7 @@ class Document(Base):
         self.name = ""
         self.thumbnail = None
         self.dataset_id = None
-        self.chunk_method = "naive"
+        self.chunk_method = res_dict.get("parser_id", "naive")
         self.parser_config = {"pages": [[1, 1000000]]}
         self.source_type = "local"
         self.type = ""
@@ -62,7 +62,9 @@ class Document(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
 
-        self._update_from_dict(self.rag, res.get("data", {}))
+        data = res.get("data", {})
+        self.chunk_method = data.get("parser_id", self.chunk_method)
+        self._update_from_dict(self.rag, data)
         return self
 
     def download(self):

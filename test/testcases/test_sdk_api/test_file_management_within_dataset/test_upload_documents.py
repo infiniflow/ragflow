@@ -31,8 +31,8 @@ def _create_text_file(path: Path) -> Path:
 @pytest.mark.integration
 class TestDocumentsUpload:
     @pytest.mark.p1
-    def test_valid_single_upload(self, add_dataset_func, tmp_path):
-        dataset = add_dataset_func
+    def test_valid_single_upload(self, dataset_factory, tmp_path):
+        dataset = dataset_factory(parse_type=1, parser_id="book")
         fp = _create_text_file(tmp_path / "ragflow_test.txt")
         with fp.open("rb") as f:
             blob = f.read()
@@ -42,6 +42,7 @@ class TestDocumentsUpload:
         document = documents[0]
         assert document.dataset_id == dataset.id, str(document)
         assert document.name == fp.name, str(document)
+        assert document.chunk_method == "book", str(document)
         assert [item.id for item in dataset.list_documents(id=document.id)] == [document.id]
 
     @pytest.mark.p1
