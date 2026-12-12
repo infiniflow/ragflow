@@ -103,9 +103,12 @@ func TestNormalizeMineruParserConfig_ClearsPseudoDeepdoc(t *testing.T) {
 	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
 		t.Fatal(err)
 	}
-	pdf := runNormalizeAndGetPDF(t, db, `{"Parser:test":{"pdf":{"parse_method":"deepdoc","layout_recognizer":"MiniCPM-OCR-1.0@default@MiniCPM-OCR"}}}`)
-	if got := pdf["parse_method"]; got != "MiniCPM-OCR-1.0@default@MiniCPM-OCR" {
+	pdf := runNormalizeAndGetPDF(t, db, `{"Parser:test":{"pdf":{"parse_method":"deepdoc","layout_recognizer":"ndi-parse-low@default@Nace"}}}`)
+	if got := pdf["parse_method"]; got != "ndi-parse-low@default@Nace" {
 		t.Errorf("parse_method = %v, want the selector moved out of layout", got)
+	}
+	if got := pdf["layout_recognizer"]; got != "" && got != nil {
+		t.Errorf("layout_recognizer = %v, want cleared", got)
 	}
 }
 
@@ -179,7 +182,7 @@ func TestNormalizeMineruParserConfig_InstanceIDSurvivesSelectorRelocation(t *tes
 	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
 		t.Fatal(err)
 	}
-	pdf := runNormalizeAndGetPDF(t, db, `{"Parser:test":{"pdf":{"parse_method":"deepdoc","layout_recognizer":"MiniCPM-OCR-1.0@default@MiniCPM-OCR","deepdoc_instance_id":"inst-1"}}}`)
+	pdf := runNormalizeAndGetPDF(t, db, `{"Parser:test":{"pdf":{"parse_method":"deepdoc","layout_recognizer":"ndi-parse-low@default@Nace","deepdoc_instance_id":"inst-1"}}}`)
 	if _, exists := pdf["deepdoc_instance_id"]; exists {
 		t.Error("deepdoc_instance_id still present")
 	}

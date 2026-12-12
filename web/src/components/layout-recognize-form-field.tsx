@@ -60,16 +60,21 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
 const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
+const miniCPMOCRProviderNames: string[] = [LLMFactory.MiniCPMOCR];
 
 /**
  * Collapses the model layer for providers whose instances each carry a single
- * model (DeepDoc, MinerU), so selecting an instance is enough and the tree
- * shows the operator-defined instance name instead of a generic model name.
- * Instances with more than one model keep their model leaves: hiding the model
- * layer there would make two models on one instance indistinguishable.
+ * model (DeepDoc, MinerU, MiniCPM-OCR), so selecting an instance is enough and
+ * the tree shows the operator-defined instance name instead of a generic model
+ * name. Instances with more than one model keep their model leaves: hiding the
+ * model layer there would make two models on one instance indistinguishable.
  */
 function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
-  const collapsedProviders = [deepDocProviderName, ...minerUProviderNames];
+  const collapsedProviders = [
+    deepDocProviderName,
+    ...minerUProviderNames,
+    ...miniCPMOCRProviderNames,
+  ];
   return nodes.map((node) => {
     if (!collapsedProviders.includes(node.id) || !node.children?.length) {
       return node;
@@ -97,6 +102,21 @@ function isMinerUProviderName(provider: string): boolean {
   return [LLMFactory.MinerU, LLMFactory.MinerUNet].some(
     (factory) => factory.toLowerCase() === provider.toLowerCase(),
   );
+}
+
+function isMiniCPMOCRProviderName(provider: string): boolean {
+  return miniCPMOCRProviderNames.some(
+    (factory) => factory.toLowerCase() === provider.toLowerCase(),
+  );
+}
+
+// The unified PDF contract names the engine in parse_method and keeps the
+// selected model instance in layout_recognizer. DeepDoc is handled separately
+// because its instance field has a different legacy shape.
+function unifiedEngineForProvider(provider: string): string | undefined {
+  if (isMinerUProviderName(provider)) return 'mineru';
+  if (isMiniCPMOCRProviderName(provider)) return 'minicpm-ocr';
+  return undefined;
 }
 
 export function LayoutRecognizeFormField({
@@ -243,7 +263,8 @@ export function LayoutRecognizeFormField({
             allAddedModels.find(
               (model) =>
                 (model.provider_name === deepDocProviderName ||
-                  minerUProviderNames.includes(model.provider_name)) &&
+                  minerUProviderNames.includes(model.provider_name) ||
+                  miniCPMOCRProviderNames.includes(model.provider_name)) &&
                 model.instance_id === instanceID,
             )?.model_id ?? ''
           );
@@ -260,7 +281,8 @@ export function LayoutRecognizeFormField({
                   : ParseDocumentType.DeepDOC.toLowerCase()
             : layoutRecognizerField &&
                 typeof field.value === 'string' &&
-                field.value.toLowerCase() === 'mineru' &&
+                (field.value.toLowerCase() === 'mineru' ||
+                  field.value.toLowerCase() === 'minicpm-ocr') &&
                 typeof watchedLayoutRecognizer === 'string' &&
                 watchedLayoutRecognizer.trim() !== ''
               ? (() => {
@@ -277,22 +299,18 @@ export function LayoutRecognizeFormField({
             allAddedModels.find((model) => model.model_id === value)
               ?.provider_name !== deepDocProviderName
           ) {
-            // Under the unified contract a MinerU model node selects the
-            // engine via parse_method and the concrete instance via
+            // Under the unified contract a MinerU or MiniCPM-OCR model node
+            // selects the engine via parse_method and the concrete instance via
             // layout_recognizer, instead of putting the model id in
             // parse_method.
             const selectedProvider = allAddedModels.find(
               (model) => model.model_id === value,
             )?.provider_name;
-            if (
-              layoutRecognizerField &&
-              isMinerUProviderName(
-                selectedProvider ??
-                  parseModelValue(value)?.model_provider ??
-                  '',
-              )
-            ) {
-              form.setValue(name, 'mineru', {
+            const unifiedEngine = unifiedEngineForProvider(
+              selectedProvider ?? parseModelValue(value)?.model_provider ?? '',
+            );
+            if (layoutRecognizerField && unifiedEngine) {
+              form.setValue(name, unifiedEngine, {
                 shouldDirty: true,
                 shouldValidate: true,
               });

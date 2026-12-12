@@ -42,12 +42,24 @@ func isMinerUProvider(provider string) bool {
 	return false
 }
 
+// isMiniCPMOCRProvider reports whether a selector segment names the
+// MiniCPM-OCR engine or provider. MiniCPM-OCR is a first-class unified engine:
+// parse_method carries the engine token and layout_recognizer keeps the
+// instance selector.
+func isMiniCPMOCRProvider(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "minicpm-ocr", "minicpm_ocr", "minicpm ocr":
+		return true
+	}
+	return false
+}
+
 // isScopeExternalOCRProvider reports whether a provider segment is an OCR
 // engine other than deepdoc/mineru whose selector is routed by the legacy
 // dispatch path (and must not be hijacked by the unified deepdoc guard).
 func isScopeExternalOCRProvider(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "nace", "minicpm-ocr", "paddleocr", "paddleocr.local",
+	case "nace", "paddleocr", "paddleocr.local",
 		"somark", "opendataloader", "unlimited-ocr", "unlimited-ocr-2",
 		"mistral ocr", "monkeyocr", "monkeyocrv2":
 		return true
@@ -86,6 +98,12 @@ func normalizePDFSetup(setup map[string]any) bool {
 				setup["layout_recognizer"] = method
 			}
 			changed = true
+		} else if isMiniCPMOCRProvider(provider) {
+			setup["parse_method"] = "minicpm-ocr"
+			if layout == "" {
+				setup["layout_recognizer"] = method
+			}
+			changed = true
 		}
 	}
 
@@ -95,17 +113,28 @@ func normalizePDFSetup(setup map[string]any) bool {
 	method = strings.TrimSpace(method)
 	layout = strings.TrimSpace(layout)
 
-	// Rule 2: a MinerU engine token left in layout_recognizer moves to
+	// Canonicalize a bare MiniCPM-OCR engine token left in parse_method.
+	if isMiniCPMOCRProvider(method) && method != "minicpm-ocr" {
+		setup["parse_method"] = "minicpm-ocr"
+		method = "minicpm-ocr"
+		changed = true
+	}
+
+	// Rule 2: an engine token left in layout_recognizer moves to
 	// parse_method, and layout is cleared.
 	if isMinerUProvider(layout) {
 		setup["parse_method"] = "mineru"
 		setup["layout_recognizer"] = ""
 		changed = true
+	} else if isMiniCPMOCRProvider(layout) {
+		setup["parse_method"] = "minicpm-ocr"
+		setup["layout_recognizer"] = ""
+		changed = true
 	} else if provider := compositeProvider(layout); provider != "" {
 		// Rule 3: a composite selector in layout_recognizer names an instance.
-		// MinerU selectors must make the engine explicit; pseudo-deepdoc
-		// placeholders in front of scope-external OCR selectors are cleared so
-		// the strict unified guard does not hijack them.
+		// MinerU and MiniCPM-OCR selectors must make the engine explicit;
+		// pseudo-deepdoc placeholders in front of scope-external OCR selectors
+		// are cleared so the strict unified guard does not hijack them.
 		if isMinerUProvider(provider) && method == "" {
 			setup["parse_method"] = "mineru"
 			changed = true
@@ -115,6 +144,13 @@ func normalizePDFSetup(setup map[string]any) bool {
 			// scope-external engines, otherwise the strict guard hijacks it.
 			setup["parse_method"] = layout
 			setup["layout_recognizer"] = ""
+			changed = true
+		} else if isMiniCPMOCRProvider(provider) &&
+			(method == "" || strings.EqualFold(method, "deepdoc")) {
+			// Like MinerU but under the unified contract: the selector stays in
+			// layout_recognizer as the instance, and parse_method names the
+			// engine.
+			setup["parse_method"] = "minicpm-ocr"
 			changed = true
 		} else if isScopeExternalOCRProvider(provider) && strings.EqualFold(method, "deepdoc") {
 			// A pseudo-deepdoc placeholder in front of a scope-external OCR

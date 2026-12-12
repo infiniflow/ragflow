@@ -389,9 +389,10 @@ func TestNormalizePDFParseMethod_PlainTextSpellings(t *testing.T) {
 func TestIsPDFParseMethod(t *testing.T) {
 	named := []string{
 		"deepdoc", "plain_text", "plaintext", "plain text", "mineru",
+		"minicpm-ocr", "minicpm_ocr",
 		"monkeyocr", "monkeyocrv2", "docling", "opendataloader", "tcadp parser",
 		"paddleocr", "somark",
-		"DeepDoc", "PLAIN_TEXT", "MinerU", "DocLing",
+		"DeepDoc", "PLAIN_TEXT", "MinerU", "MiniCPM-OCR", "DocLing",
 		"OpenDataLoader", "TCADP Parser", "PaddleOCR", "SoMark",
 		"Plain Text", "PlainText", "PLAIN TEXT",
 	}
@@ -438,7 +439,7 @@ func TestIsPDFParseMethodLayoutSuffixes(t *testing.T) {
 // dispatcher-handled OCR methods remain recognized by the selector vocabulary.
 func TestPDFParseMethodTablesAgree(t *testing.T) {
 	const unsetSentinel = ""
-	dispatcherHandled := map[string]bool{"monkeyocr": true, "monkeyocrv2": true, "paddleocr": true, "unlimited_ocr": true}
+	dispatcherHandled := map[string]bool{"minicpm-ocr": true, "monkeyocr": true, "monkeyocrv2": true, "paddleocr": true, "unlimited_ocr": true}
 	reachable := make(map[string]bool, len(pdfParseMethodSpellings))
 	for spelling, canonical := range pdfParseMethodSpellings {
 		if canonical == unsetSentinel {
