@@ -199,10 +199,6 @@ func extractContentAndChoices(result map[string]any) (*string, *string, []map[st
 		// Return an empty-string pointer so callers can rely on a non-nil Answer.
 		empty := ""
 		content = &empty
-	} else if rc, ok := messageMap["reasoning_content"].(string); ok && rc != "" {
-		// content may be nil when the response only carries reasoning_content.
-		empty := ""
-		content = &empty
 	}
 
 	var reasonContent *string
@@ -217,7 +213,13 @@ func extractContentAndChoices(result map[string]any) (*string, *string, []map[st
 		// "reasoning" field instead of "reasoning_content".
 		reason := rc
 		reasonContent = &reason
-	} else {
+	}
+	if reasonContent != nil && content == nil {
+		// Reasoning can exhaust the output budget before an answer is produced.
+		empty := ""
+		content = &empty
+	}
+	if reasonContent == nil {
 		// Always return a non-nil pointer so callers can rely on it.
 		empty := ""
 		reasonContent = &empty

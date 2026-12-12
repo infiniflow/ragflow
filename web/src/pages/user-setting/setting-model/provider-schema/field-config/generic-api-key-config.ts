@@ -89,6 +89,7 @@ export const GenericApiKeyConfig: ProviderConfig = {
       instance_name: values.instance_name,
       api_key: apiKey,
       base_url: values.base_url || '',
+      ...(values.model_info?.length ? { model_info: values.model_info } : {}),
     };
   },
 };

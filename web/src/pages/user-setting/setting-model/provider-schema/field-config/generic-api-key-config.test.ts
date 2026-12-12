@@ -21,3 +21,13 @@ describe('GenericApiKeyConfig base_url placeholder', () => {
     expect(placeholder(factory)).toBe(expected);
   });
 });
+
+it('submits the selected models for a Gnani instance', () => {
+  const selected = [{ model_name: 'evon-v3.5', model_type: ['chat'] }];
+  expect(
+    GenericApiKeyConfig.submitTransform?.({ model_info: selected }),
+  ).toHaveProperty('model_info', selected);
+  expect(GenericApiKeyConfig.submitTransform?.({})).not.toHaveProperty(
+    'model_info',
+  );
+});

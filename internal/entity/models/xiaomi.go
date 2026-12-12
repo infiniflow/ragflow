@@ -461,7 +461,7 @@ func (x *XiaomiModel) AudioSpeechWithSender(ctx context.Context, modelName *stri
 			return err
 		}
 		if len(audio.Audio) > 0 {
-			chunk := base64.StdEncoding.EncodeToString(audio.Audio)
+			chunk := string(audio.Audio)
 			return sender(&chunk, nil)
 		}
 		return nil
@@ -577,11 +577,12 @@ func readXiaomiTTSStream(body io.Reader, sender func(*string, *string) error) er
 		if len(chunk.Choices) == 0 || chunk.Choices[0].Delta.Audio == nil || chunk.Choices[0].Delta.Audio.Data == "" {
 			return nil
 		}
-		audioData := chunk.Choices[0].Delta.Audio.Data
-		if err := sender(&audioData, nil); err != nil {
-			return err
+		audio, err := decodeXiaomiAudioData(chunk.Choices[0].Delta.Audio.Data)
+		if err != nil {
+			return fmt.Errorf("failed to decode Xiaomi TTS audio: %w", err)
 		}
-		return nil
+		data := string(audio)
+		return sender(&data, nil)
 	}); err != nil {
 		return fmt.Errorf("error reading Xiaomi TTS stream: %w", err)
 	}

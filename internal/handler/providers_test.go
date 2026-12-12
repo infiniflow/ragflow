@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -482,5 +484,34 @@ func TestProviderHandlerAlterModelUpdatesStatus(t *testing.T) {
 	}
 	if got.Status != "inactive" {
 		t.Fatalf("status = %q, want inactive", got.Status)
+	}
+}
+
+func TestAudioSpeechStreamPreservesBinaryChunks(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Includes a newline and a byte that is invalid UTF-8.
+		_, _ = w.Write([]byte("data: {\"audio\":\"Cv8=\",\"is_final\":false}\n\ndata: {\"is_final\":true}\n\n"))
+	}))
+	defer server.Close()
+	db := setupProviderHandlerTestDB(t)
+	useProviderHandlerTestDB(t, db)
+	seedProviderHandlerModel(t, db)
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.TenantModelProvider{}).Where("id = ?", "provider-1").Update("provider_name", "Gnani AI").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-1").Update("extra", fmt.Sprintf(`{"base_url":%q}`, server.URL)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-1").Updates(map[string]any{"model_name": "timbre-v3.0", "model_type": int(entity.ModelTypeTTS)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	c, w := newProviderHandlerRequest(t, map[string]any{"model_id": "model-1", "text": "hello", "stream": true})
+	NewProviderHandler(nil, service.NewModelProviderService(), service.NewModelCallService()).AudioSpeech(c)
+	if !strings.Contains(w.Body.String(), "data:[MESSAGE]Cv8=\n") || !strings.Contains(w.Body.String(), "data:[DONE]\n") {
+		t.Fatalf("unexpected SSE payload %q", w.Body.String())
 	}
 }

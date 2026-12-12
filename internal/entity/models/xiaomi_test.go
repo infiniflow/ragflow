@@ -520,3 +520,28 @@ func TestXiaomiCheckConnectionUsesListModels(t *testing.T) {
 		t.Error("CheckConnection: expected an error for a rejected key")
 	}
 }
+
+func TestXiaomiAudioSpeechWithSenderReturnsRawAudio(t *testing.T) {
+	withSSRFBypass(t)
+	for _, tc := range []struct{ contentType, body string }{
+		{"application/json", `{"choices":[{"message":{"audio":{"data":"/wA="}}}]}`},
+		{"text/event-stream", "data: " + `{"choices":[{"delta":{"audio":{"data":"/wA="}}}]}` + "\n\ndata: [DONE]\n\n"},
+	} {
+		t.Run(tc.contentType, func(t *testing.T) {
+			s := newXiaomiServer(t, "/v1/chat/completions", func(t *testing.T, r *http.Request, body map[string]interface{}, w http.ResponseWriter) {
+				w.Header().Set("Content-Type", tc.contentType)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			defer s.Close()
+			key, model, text := "test-key", "mimo-v2-tts", "hello"
+			var got strings.Builder
+			err := newXiaomiForTest(s.URL).AudioSpeechWithSender(t.Context(), &model, &text, &APIConfig{ApiKey: &key}, nil, nil, func(s, _ *string) error {
+				got.WriteString(*s)
+				return nil
+			})
+			if err != nil || got.String() != "\xff\x00" {
+				t.Fatalf("audio = %x, err = %v", got.String(), err)
+			}
+		})
+	}
+}

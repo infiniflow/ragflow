@@ -3592,6 +3592,14 @@
             "url": "https://api.straitly.ai/v1"
         },
         {
+            "name": "Gnani AI",
+            "logo": "",
+            "tags": "LLM,SPEECH2TEXT,TTS",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.vachana.ai"
+        },
+        {
             "name": "Sarvam",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",
