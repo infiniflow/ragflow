@@ -58,6 +58,9 @@ func (m *EmbeddingModel) Embed(ctx context.Context, req EmbedRequest, embeddingC
 	if len(req.Texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
+	if req.Query {
+		req.Texts = queryTexts(m.ModelName, req.Texts)
+	}
 	batchSize := m.ResolveBatchSize()
 	if len(req.Texts) <= batchSize {
 		return m.embedBatch(ctx, req, embeddingConfig, usage)
