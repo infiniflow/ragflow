@@ -171,3 +171,19 @@ func TestScanSkillReportsTheHereDocumentLineOfTheOperand(t *testing.T) {
 		t.Fatalf("rm_quoted_expansion line = %d, want 4: %v", got, scanContent(content))
 	}
 }
+
+// A body line that is itself `\`-continued spans several physical lines, so the
+// next body line does not start one line below the folded one. The operand must
+// still be reported on the line it was written on.
+func TestScanSkillReportsTheOperandLineAfterAFoldedHeredocLine(t *testing.T) {
+	content := "#!/bin/sh\ncat <<EOF\n$(\nprintf ok \\\nignored\nrm -rf \"a; $T\"\n)\nEOF\n"
+	got := 0
+	for _, finding := range scanContent(content) {
+		if finding.PatternID == "rm_quoted_expansion" {
+			got = finding.Line
+		}
+	}
+	if got != 6 {
+		t.Fatalf("rm_quoted_expansion line = %d, want 6: %v", got, scanContent(content))
+	}
+}

@@ -556,7 +556,12 @@ func appendHeredocBody(content string, pos, number int, term heredocTerm, lines 
 			return pos, number
 		}
 		if !term.quoted {
-			*lines = append(*lines, expansion.feed(match, number)...)
+			// The body line may itself be folded from several physical lines
+			// by a trailing backslash, so the next call starts `used` lines
+			// below this one, not one. Pass that number instead of letting
+			// feed predict it, otherwise a command written after the
+			// continuation is reported on the last folded line.
+			*lines = append(*lines, expansion.feed(match, number, number+used)...)
 		}
 		*lines = append(*lines, logicalLine{number: number, text: text, data: true})
 		pos = nextPos
@@ -601,7 +606,7 @@ type heredocExpansion struct {
 // closed on it. A newline inside an open substitution separates two commands,
 // so it becomes `;` — the same boundary a folded command line uses — which
 // keeps the inner commands visible to the rule scanner.
-func (h *heredocExpansion) feed(line string, number int) []logicalLine {
+func (h *heredocExpansion) feed(line string, number, next int) []logicalLine {
 	var out []logicalLine
 	for i := 0; i < len(line); i++ {
 		if !h.active {
@@ -650,8 +655,9 @@ func (h *heredocExpansion) feed(line string, number int) []logicalLine {
 		h.buf = append(h.buf, ';')
 		// The substitution stays open, so the next body line continues this
 		// same logical line. The separator occupies the byte before the fold,
-		// which is where the next line's first command starts.
-		h.folds = append(h.folds, lineFold{offset: len(h.buf), number: number + 1})
+		// which is where the next line's first command starts. `next` is the
+		// physical line the caller will pass with that text.
+		h.folds = append(h.folds, lineFold{offset: len(h.buf), number: next})
 	}
 	return out
 }
