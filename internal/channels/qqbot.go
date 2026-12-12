@@ -43,8 +43,11 @@ const (
 	defaultQQBotBaseURL  = "https://api.sgroup.qq.com"
 	defaultQQBotTokenURL = "https://bots.qq.com/app/getAppAccessToken"
 	qqBotRequestTimeout  = 60 * time.Second
+	qqBotMaxRetryDelay   = time.Minute
 	qqBotIntents         = (1 << 30) | (1 << 12) | (1 << 25) | (1 << 26)
 )
+
+var errQQBotGatewayReconnect = errors.New("gateway requested reconnect")
 
 type qqBotAccount struct {
 	AccountID    string
@@ -199,11 +202,13 @@ func (c *qqBotChannel) Send(ctx context.Context, msg core.OutgoingMessage) error
 	return c.requestJSON(ctx, token, http.MethodPost, path, body, true, false, nil)
 }
 
+// run maintains the QQ gateway connection and reconnects when it closes.
 func (c *qqBotChannel) run(ctx context.Context) {
 	c.mu.Lock()
 	c.retryAttempts = 0
 	c.mu.Unlock()
 	for ctx.Err() == nil {
+		// 1. Fetch credentials and the gateway URL to open or resume a session.
 		token, err := c.getAccessToken(ctx)
 		if err == nil {
 			var gatewayURL string
@@ -215,11 +220,13 @@ func (c *qqBotChannel) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		c.mu.Lock()
-		c.retryAttempts++
-		delay := channelRetryDelay(c.retryAttempts)
-		c.mu.Unlock()
-		if err != nil {
+
+		// 2. Wait according to the disconnect reason, unless the channel stops.
+		delay := c.gatewayRetryDelay(err)
+		switch {
+		case errors.Is(err, errQQBotGatewayReconnect):
+			common.Info("qqbot: reconnecting at gateway request", zap.String("account_id", c.account.AccountID), zap.Duration("retry_delay", delay))
+		case err != nil:
 			common.Error("qqbot: gateway loop error", err, zap.String("account_id", c.account.AccountID), zap.Duration("retry_delay", delay))
 		}
 		if !waitForContext(ctx, delay) {
@@ -228,6 +235,21 @@ func (c *qqBotChannel) run(ctx context.Context) {
 	}
 }
 
+// gatewayRetryDelay returns the delay before the next QQ gateway connection.
+func (c *qqBotChannel) gatewayRetryDelay(err error) time.Duration {
+	// 1. Use a short delay for a gateway request and keep the failure count.
+	if errors.Is(err, errQQBotGatewayReconnect) {
+		return initialChannelRetryDelay
+	}
+
+	// 2. Count connection failures and cap the QQ retry delay at one minute.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retryAttempts++
+	return min(channelRetryDelay(c.retryAttempts), qqBotMaxRetryDelay)
+}
+
+// runGatewaySession keeps one QQ WebSocket session open until it ends.
 func (c *qqBotChannel) runGatewaySession(ctx context.Context, gatewayURL string, token string) error {
 	conn, _, err := dialSafeChannelWebSocket(ctx, gatewayURL, nil, qqBotRequestTimeout, channelURLPolicy{
 		hostSuffixes: []string{"qq.com"},
@@ -284,7 +306,7 @@ func (c *qqBotChannel) runGatewaySession(ctx context.Context, gatewayURL string,
 		case 11:
 			continue
 		case 7:
-			return errors.New("gateway requested reconnect")
+			return errQQBotGatewayReconnect
 		case 9:
 			var canResume bool
 			_ = json.Unmarshal(payload.Data, &canResume)
