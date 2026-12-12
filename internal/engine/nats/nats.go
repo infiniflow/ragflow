@@ -285,7 +285,14 @@ func (n *NatsEngine) ListMessages(messageType string, pending bool) ([]map[strin
 			msg, err = stream.GetMsg(ctx, seq)
 			if err != nil {
 				if errors.Is(err, jetstream.ErrMsgNotFound) {
-					break
+					// The tier streams use WorkQueuePolicy, so an acked
+					// message is removed individually and leaves a hole
+					// between FirstSeq and LastSeq. A hole means "this one
+					// was consumed", not "the listing ends here"; stopping
+					// would truncate the result and hide every later
+					// message from the caller.
+					seq++
+					continue
 				}
 				return nil, fmt.Errorf("failed to get message at seq %d: %w", seq, err)
 			}
