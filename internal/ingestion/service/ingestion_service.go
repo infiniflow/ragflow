@@ -129,9 +129,10 @@ type Ingestor struct {
 	kcEmbedding      string
 	kcConcurrency    int32 // number of parallel dataset-level compile workers
 
-	compileWg         sync.WaitGroup
-	memoryReconcileWg sync.WaitGroup
-	taskReconcileWg   sync.WaitGroup
+	compileWg               sync.WaitGroup
+	memoryReconcileWg       sync.WaitGroup
+	taskReconcileWg         sync.WaitGroup
+	stopFinalizationRetryWg sync.WaitGroup
 
 	// runDocumentTask dispatches to the migrated task handler path.
 	// Tests may override this to verify branch routing without invoking
@@ -264,6 +265,7 @@ const consumeErrorBackoff = 1 * time.Second
 const (
 	defaultMemoryTaskReconcileInterval  = 10 * time.Second
 	defaultMemoryTaskReconcileBatchSize = 100
+	stopFinalizationRetryInterval       = 10 * time.Second
 )
 
 const (
@@ -313,12 +315,13 @@ func (e *Ingestor) start() error {
 		}
 	}
 
-	// Start the task workers, memory reconciler, and dataset compile consumer as
-	// owned goroutines joined by Stop. Start follows
+	// Start the task workers, retry and reconciliation loops, and dataset compile
+	// consumer as owned goroutines joined by Stop. Start follows
 	// the standard lifecycle contract: it returns immediately after kicking
 	// these off rather than blocking on the consume loop itself.
 	e.startWorkerPool()
 	e.startWorkerScaling()
+	e.startStopFinalizationRetries()
 	e.startMemoryTaskReconciler()
 	e.startTaskReconciler()
 	e.startEvaluationTaskReconciler()
@@ -330,6 +333,26 @@ func (e *Ingestor) start() error {
 	go e.consumeLoop()
 
 	return nil
+}
+
+func (e *Ingestor) startStopFinalizationRetries() {
+	if e.deps.DB == nil {
+		return
+	}
+	e.stopFinalizationRetryWg.Add(1)
+	go func() {
+		defer e.stopFinalizationRetryWg.Done()
+		ticker := time.NewTicker(stopFinalizationRetryInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-e.ctx.Done():
+				return
+			case <-ticker.C:
+				e.ingestionTaskSvc.RetryStopFinalizations(e.ctx)
+			}
+		}
+	}()
 }
 
 // startMemoryTaskReconciler starts the owned loop that recovers durable memory
@@ -1678,6 +1701,7 @@ func (e *Ingestor) Stop(ctx context.Context) {
 		e.compileWg.Wait()
 		e.memoryReconcileWg.Wait()
 		e.taskReconcileWg.Wait()
+		e.stopFinalizationRetryWg.Wait()
 		close(waitDone)
 	}()
 
