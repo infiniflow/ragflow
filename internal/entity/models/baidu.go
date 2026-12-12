@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"ragflow/internal/common"
 	"strings"
 )
@@ -50,6 +51,71 @@ func (b *BaiduModel) Name() string {
 	return "BaiduYiyan"
 }
 
+// Legacy ERNIE / Qianfan chat APIs take the system prompt through a dedicated
+// top-level `system` field, and older ERNIE versions reject a "system" role
+// inside messages. Mirror the Python BaiduYiyanChat driver there: leading
+// system messages become the system prompt, and system roles are removed from
+// the message list wherever they appear. The v2 API is OpenAI-compatible and
+// takes the system prompt as an ordinary message, so it is left untouched.
+func splitBaiduSystemMessages(messages []Message) (string, []Message) {
+	rest := make([]Message, 0, len(messages))
+	systemParts := make([]string, 0, 1)
+	sawSystem := false
+	for _, msg := range messages {
+		if isBaiduSystemRole(msg) {
+			sawSystem = true
+			// Only a leading system run feeds the top-level prompt; a system
+			// role later in the conversation has no ERNIE equivalent.
+			if len(rest) == 0 {
+				if content, ok := msg.Content.(string); ok && strings.TrimSpace(content) != "" {
+					systemParts = append(systemParts, content)
+				}
+			}
+			continue
+		}
+		rest = append(rest, msg)
+	}
+	if !sawSystem {
+		return "", messages
+	}
+	return strings.Join(systemParts, "\n\n"), rest
+}
+
+func isBaiduSystemRole(msg Message) bool {
+	return strings.EqualFold(strings.TrimSpace(msg.Role), "system")
+}
+
+// baiduTakesSystemInMessages reports whether the resolved endpoint is the
+// OpenAI-compatible v2 API, where a "system" role inside messages is the
+// documented form and a top-level `system` field is not part of the schema.
+func baiduTakesSystemInMessages(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	for _, part := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+		if part == "v2" {
+			return true
+		}
+	}
+	return false
+}
+
+func buildBaiduChatBody(endpoint string, cfg *ChatConfig, modelName string, messages []Message, stream bool) (map[string]interface{}, error) {
+	if baiduTakesSystemInMessages(endpoint) {
+		return buildRequestBody(cfg, modelName, messages, stream), nil
+	}
+	system, chatMessages := splitBaiduSystemMessages(messages)
+	if len(chatMessages) == 0 {
+		return nil, fmt.Errorf("baidu: no user/assistant messages after extracting system prompt")
+	}
+	reqBody := buildRequestBody(cfg, modelName, chatMessages, stream)
+	if system != "" {
+		reqBody["system"] = system
+	}
+	return reqBody, nil
+}
+
 func (b *BaiduModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := b.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
@@ -63,8 +129,10 @@ func (b *BaiduModel) ChatWithMessages(ctx context.Context, modelName string, mes
 		return nil, err
 	}
 
-	// Build request body
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
+	reqBody, err := buildBaiduChatBody(url, chatModelConfig, modelName, messages, false)
+	if err != nil {
+		return nil, err
+	}
 
 	if chatModelConfig != nil {
 
@@ -133,7 +201,10 @@ func (b *BaiduModel) ChatStreamlyWithSender(ctx context.Context, modelName strin
 	}
 
 	// Build request body with streaming enabled
-	reqBody := buildRequestBody(modelConfig, modelName, messages, true)
+	reqBody, err := buildBaiduChatBody(url, modelConfig, modelName, messages, true)
+	if err != nil {
+		return err
+	}
 	reqBody["stream_options"] = map[string]interface{}{
 		"include_usage": true,
 	}
