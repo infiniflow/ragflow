@@ -586,7 +586,9 @@ func TestStrictSSRFClientBoundsConcurrentDialsDuringASustainedStall(t *testing.T
 	}()
 
 	client := newSSRFHTTPClient()
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	// Each stalled attempt keeps at least strictMinimumDialTime, so three stalled
+	// addresses need three such slices before the fourth address gets its turn.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*strictMinimumDialTime)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+port+"/", nil)
 	if err != nil {
@@ -745,5 +747,82 @@ func TestStrictSSRFClientGivesThePreferredFamilyItsOwnBudget(t *testing.T) {
 	mu.Unlock()
 	if gotAlternates != 4 {
 		t.Fatalf("started %d alternate-family attempts, want 4: every validated address should get its turn", gotAlternates)
+	}
+}
+
+// TestStrictSSRFClientKeepsTheMinimumDialTimeForAViableAddress covers the other
+// side of the allocation: with a short request deadline spread over several
+// same-family addresses, the first address still gets the standard dialer's
+// minimum slice, so an address that answers inside that minimum is not
+// cancelled by the division. OpenDataLoader's parse timeout reaches the strict
+// client as a request deadline, so this is the production shape.
+func TestStrictSSRFClientKeepsTheMinimumDialTimeForAViableAddress(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "1")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	port := strconv.Itoa(srv.Listener.Addr().(*net.TCPAddr).Port)
+
+	const host = "slow-viable.example"
+	stubLookupHost(t, func(h string, _ int64) ([]string, error) {
+		if h != host {
+			return nil, &net.DNSError{Err: "no such host", Name: h}
+		}
+		return []string{"127.0.0.1", "127.0.0.2", "127.0.0.3", "127.0.0.4"}, nil
+	})
+
+	// The request budget is 4s, so an even division gives the first address 1s
+	// and cancels it before it answers; the minimum gives it 2s.
+	const slowDial = 1200 * time.Millisecond
+
+	var mu sync.Mutex
+	var refused int
+	innerDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if !strings.HasPrefix(addr, "127.0.0.1:") {
+			mu.Lock()
+			refused++
+			mu.Unlock()
+			return nil, errors.New("connection refused")
+		}
+		select {
+		case <-time.After(slowDial):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+
+	originalTransport := http.DefaultTransport
+	baseTransport := originalTransport.(*http.Transport).Clone()
+	baseTransport.DialContext = innerDial
+	http.DefaultTransport = baseTransport
+	defer func() {
+		http.DefaultTransport = originalTransport
+		baseTransport.CloseIdleConnections()
+	}()
+
+	client := newSSRFHTTPClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+port+"/", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request failed although the first address answers inside the minimum dial time: %v", err)
+	}
+	defer resp.Body.Close()
+	if body, _ := io.ReadAll(resp.Body); string(body) != "ok" {
+		t.Fatalf("body = %q, want ok", body)
+	}
+
+	mu.Lock()
+	gotRefused := refused
+	mu.Unlock()
+	if gotRefused != 0 {
+		t.Fatalf("dialed %d further addresses; the first one answers, so no other address should be tried", gotRefused)
 	}
 }

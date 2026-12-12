@@ -123,7 +123,32 @@ const (
 	// next validated address is started, matching the standard dialer's
 	// dual-stack fallback delay.
 	strictFallbackDelay = 300 * time.Millisecond
+	// strictMinimumDialTime is the least dial time one attempt is given while the
+	// shared budget can still afford it, matching the standard dialer's
+	// partialDeadline minimum. Without it a short request deadline split across a
+	// long address list cancels an address that would have answered.
+	strictMinimumDialTime = 2 * time.Second
 )
+
+// partialDialDeadline mirrors the standard dialer's per-attempt allocation: an
+// equal share of what is left of the shared budget, raised to
+// strictMinimumDialTime while the budget can still afford it, and never past the
+// shared deadline.
+func partialDialDeadline(now, deadline time.Time, queued int) time.Time {
+	if queued < 1 {
+		queued = 1
+	}
+	remaining := deadline.Sub(now)
+	slice := remaining / time.Duration(queued)
+	if slice < strictMinimumDialTime {
+		if remaining < strictMinimumDialTime {
+			slice = remaining
+		} else {
+			slice = strictMinimumDialTime
+		}
+	}
+	return now.Add(slice)
+}
 
 // dialValidatedAddresses connects to the first validated address that answers,
 // spending one connection budget across all of them. The next address starts as
@@ -181,7 +206,7 @@ func dialValidatedAddresses(ctx context.Context, inner func(context.Context, str
 		// stalled address gives up its turn and frees its family's slot for the
 		// next validated address instead of holding the whole budget. The slice is
 		// derived from dialCtx, so it can never extend past the shared deadline.
-		attemptCtx, cancelAttempt := context.WithTimeout(dialCtx, time.Until(deadline)/time.Duration(queuedInFamily(index)))
+		attemptCtx, cancelAttempt := context.WithDeadline(dialCtx, partialDialDeadline(time.Now(), deadline, queuedInFamily(index)))
 		go func() {
 			defer cancelAttempt()
 			conn, err := inner(attemptCtx, network, net.JoinHostPort(address, port))
