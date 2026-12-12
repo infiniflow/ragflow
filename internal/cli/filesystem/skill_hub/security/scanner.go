@@ -1220,18 +1220,20 @@ type parenFrame struct {
 // the control byte next to its `<` or `>`: `[n]<&`, `[n]>&` before the `&`,
 // `&>`, `&>>` after it, and `>|` after the `>`. A descriptor written after a
 // blank (`2>& 1`) is read by the operand scan as the operator's target, so the
-// segment must not end at the control byte either way.
+// segment must not end at the control byte either way. The `<` or `>` in front
+// of the control byte must be syntax: `\>|` is a literal argument followed by a
+// real pipe, so the pipe still separates two commands.
 func redirectionControlAt(line string, pos int) (int, bool) {
 	switch line[pos] {
 	case '&':
-		if pos > 0 && (line[pos-1] == '>' || line[pos-1] == '<') {
+		if pos > 0 && (line[pos-1] == '>' || line[pos-1] == '<') && !isEscapedAt(line, pos-1) {
 			return pos + 1, true
 		}
 		if pos+1 < len(line) && line[pos+1] == '>' {
 			return pos + 2, true
 		}
 	case '|':
-		if pos > 0 && line[pos-1] == '>' {
+		if pos > 0 && line[pos-1] == '>' && !isEscapedAt(line, pos-1) {
 			return pos + 1, true
 		}
 	}
@@ -1389,7 +1391,9 @@ func redirectionPrefix(word string) (end int, carriesTarget, ok bool) {
 			i++
 			return i, true, true
 		}
-	case i < len(word) && c == '>' && (word[i] == '|' || word[i] == '<'):
+	case i < len(word) && (c == '>' && (word[i] == '|' || word[i] == '<') || c == '<' && word[i] == '>'):
+		// `>|`, `><` and `<>`: the operator keeps both bytes, so its target is
+		// never read as an operand.
 		i++
 	}
 	return i, false, true
@@ -1539,13 +1543,22 @@ func (c *prefixChain) takeWrapperWord(word string) bool {
 
 // sudoListsPermissions reports whether option puts sudo in the mode that lists
 // the commands the user may run instead of running one (`sudo -l`, `-ll`,
-// `--list`). The short forms combine with other flags (`-nl`), so the whole
-// group is checked.
+// `--list`). The short forms combine with other flags (`-nl`), so the group is
+// walked left to right; a value-taking option ends the group because the rest
+// of the word is its value (`-plog` is `-p log`, not `--list`).
 func sudoListsPermissions(option string) bool {
 	if strings.HasPrefix(option, "--") {
 		return option == "--list"
 	}
-	return strings.ContainsRune(option[1:], 'l')
+	for i := 1; i < len(option); i++ {
+		if option[i] == 'l' {
+			return true
+		}
+		if takesValue("sudo", option[i:i+1]) {
+			return false
+		}
+	}
+	return false
 }
 
 // takeSplitString reports the command line env would run for word. env -S and

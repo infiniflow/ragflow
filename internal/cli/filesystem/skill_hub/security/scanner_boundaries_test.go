@@ -202,6 +202,8 @@ func TestScanSkillKeepsOperandsAfterEveryDescriptorForm(t *testing.T) {
 		`rm -rf >| "log; $T" "a; $T"`,
 		`rm -rf >|"log; $T" "a; $T"`,
 		`rm -rf &> "log; $T" "a; $T"`,
+		`rm -rf <> "log; $T" "a; $T"`,
+		`rm -rf 0<> "log; $T" "a; $T"`,
 		`rm -rf 2>&1 "a; $T"`,
 	} {
 		t.Run(line, func(t *testing.T) {
@@ -352,5 +354,66 @@ func TestScanSkillBoundsUnclosedSubstitutionLookup(t *testing.T) {
 	elapsed := time.Since(started)
 	if elapsed > 150*time.Millisecond {
 		t.Fatalf("scanning 16000 unclosed substitutions took %s; the closer lookup is rescanned per candidate", elapsed)
+	}
+}
+
+// A backslash makes the `>` of `>|` literal, so the `|` still starts a pipeline
+// and the command after it runs. Treating the pair as a clobber would leave the
+// whole line as one segment and read rm as an argument to echo.
+func TestScanSkillSplitsAPipelineAfterAnEscapedClobber(t *testing.T) {
+	for _, line := range []string{
+		`echo hi \>| rm -rf "a; $T"`,
+		`echo hi \>| "rm" -rf "a; $T"`,
+	} {
+		t.Run(line, func(t *testing.T) {
+			var operands []string
+			for _, finding := range scanLine(line) {
+				if finding.PatternID == "rm_quoted_expansion" {
+					operands = append(operands, finding.Match)
+				}
+			}
+			if len(operands) != 1 || operands[0] != `"a; $T"` {
+				t.Fatalf("%q reported operands %v, want only %q", line, operands, `"a; $T"`)
+			}
+		})
+	}
+}
+
+// A value-taking sudo option owns the rest of its word, so the `l` in `-plog`
+// and `-ulonguser` is not `--list` and the command behind the wrapper still
+// runs. Reading it as a lookup mode would consume the executable uninspected.
+func TestScanSkillKeepsTheExecutableAfterAnAttachedSudoValue(t *testing.T) {
+	for _, line := range []string{
+		`sudo -ulonguser rm -rf "a; $T"`,
+		`sudo -plog rm -rf "a; $T"`,
+	} {
+		t.Run(line, func(t *testing.T) {
+			var operands []string
+			for _, finding := range scanLine(line) {
+				if finding.PatternID == "rm_quoted_expansion" {
+					operands = append(operands, finding.Match)
+				}
+			}
+			if len(operands) != 1 || operands[0] != `"a; $T"` {
+				t.Fatalf("%q reported operands %v, want only %q", line, operands, `"a; $T"`)
+			}
+		})
+	}
+}
+
+// `-l`, `-ll`, `-nl` and `--list` ask sudo what the user may run, so nothing
+// runs and the operand is not a deletion target.
+func TestScanSkillLeavesASudoPermissionQueryInert(t *testing.T) {
+	for _, line := range []string{
+		`sudo -l rm -rf "a; $T"`,
+		`sudo -ll rm -rf "a; $T"`,
+		`sudo -nl rm -rf "a; $T"`,
+		`sudo --list rm -rf "a; $T"`,
+	} {
+		t.Run(line, func(t *testing.T) {
+			if findings := scanLine(line); hasPattern(findings, "rm_quoted_expansion") {
+				t.Fatalf("%q reported a deletion target: %v", line, findings)
+			}
+		})
 	}
 }
