@@ -145,6 +145,7 @@ export enum LLMFactory {
   Lunomi = 'Lunomi',
   RuAPI = 'RuAPI',
   Infer = 'Infer',
+  InferenceNet = 'Inference.net',
 }
 
 // Please lowercase the file name
@@ -270,6 +271,7 @@ export const IconMap = {
   [LLMFactory.Lunomi]: 'lunomi',
   [LLMFactory.RuAPI]: 'ruapi',
   [LLMFactory.Infer]: 'infer',
+  [LLMFactory.InferenceNet]: 'inferencenet',
 };
 
 /**
@@ -345,6 +347,7 @@ export const APIMapUrl = {
   [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
   [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
   [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
+  [LLMFactory.InferenceNet]: 'https://inference.net/dashboard/api-keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',
