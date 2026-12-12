@@ -126,6 +126,12 @@ func (s *MetadataService) SearchMetadata(ctx context.Context, kbID, tenantID str
 	if err != nil {
 		return nil, fmt.Errorf("search failed: %w", err)
 	}
+	// An engine that answers nothing holds nothing: the callers read "no record"
+	// as "no values", and a nil result would turn that into a panic on the way to
+	// the caller's pre-image.
+	if searchResult == nil {
+		return &SearchMetadataResponse{}, nil
+	}
 
 	return &SearchMetadataResponse{
 		MetadataRecords: searchResult.MetadataRecords,

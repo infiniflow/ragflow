@@ -31,11 +31,11 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type pdfParserRequest struct {
@@ -88,7 +88,7 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	}))
 	t.Cleanup(decoy.Close)
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +125,40 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	return db, provider + "-model@b@" + provider, requests
 }
 
+func TestPDFPlainTextIgnoresXiaomiOCRLayoutReference(t *testing.T) {
+	db, composite, _ := tenantPDFParserFixture(t, "XiaomiOCR")
+	assertPlainText := func(t *testing.T, method, ref string) {
+		t.Helper()
+		setups := map[string]schema.ParserSetup{
+			"pdf": {"parse_method": method, "layout_recognizer": ref},
+		}
+		inputs := map[string]any{"tenant_id": "tenant-1"}
+		_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
+		if handled || err != nil {
+			t.Fatalf("%s must bypass external OCR: handled=%v, err=%v", method, handled, err)
+		}
+	}
+	t.Run("composite", func(t *testing.T) { assertPlainText(t, "plain_text", composite) })
+	t.Run("active model ID", func(t *testing.T) { assertPlainText(t, "plain_text", "model-b") })
+	t.Run("inactive model ID", func(t *testing.T) {
+		if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error; err != nil {
+			t.Fatal(err)
+		}
+		assertPlainText(t, "plain_text", "model-b")
+	})
+	t.Run("deleted instance", func(t *testing.T) {
+		if err := db.Where("instance_id = ?", "instance-b").Delete(&entity.TenantModel{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Where("id = ?", "instance-b").Delete(&entity.TenantModelInstance{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{"plain_text", "plaintext", "Plain Text"} {
+			assertPlainText(t, method, "model-b")
+		}
+	})
+}
+
 // TestTenantPDFParserModelSelection prevents UUID and composite references from
 // being ignored, substituted with another instance or sent to generic VLM chat.
 func TestTenantPDFParserModelSelection(t *testing.T) {
@@ -142,7 +176,7 @@ func TestTenantPDFParserModelSelection(t *testing.T) {
 					if form == "id" {
 						ref = "model-b"
 					}
-					setup := schema.ParserSetup{"parse_method": "deepdoc", field: ref}
+					setup := schema.ParserSetup{"parse_method": strings.ToLower(provider), field: ref}
 					before, _ := json.Marshal(setup)
 					res, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF,
 						"sample.pdf", []byte("%PDF local protocol fixture"), map[string]any{"tenant_id": "tenant-1"},
@@ -257,7 +291,7 @@ func TestTenantPDFParserMissingModelIDIsHandled(t *testing.T) {
 		for _, field := range []string{"parse_method", "layout_recognizer"} {
 			t.Run(provider+"/"+field, func(t *testing.T) {
 				db, _, requests := tenantPDFParserFixture(t, provider)
-				setup := schema.ParserSetup{"parse_method": "deepdoc", field: missingModelID}
+				setup := schema.ParserSetup{"parse_method": strings.ToLower(provider), field: missingModelID}
 				before, err := json.Marshal(setup)
 				if err != nil {
 					t.Fatal(err)
@@ -294,8 +328,7 @@ func TestTenantPDFParserMissingModelIDInvokeDoesNotFallback(t *testing.T) {
 		field  string
 		method string
 	}{
-		{"parse_method", "deepdoc"},
-		{"layout_recognizer", "deepdoc"},
+		{"parse_method", ""},
 		{"layout_recognizer", "somark"},
 		{"layout_recognizer", "opendataloader"},
 	} {

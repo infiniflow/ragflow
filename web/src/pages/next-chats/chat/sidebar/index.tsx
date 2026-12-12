@@ -23,7 +23,7 @@ import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar
 import { Routes } from '@/routes';
 import {
   LucideActivity,
-  LucideCopyX,
+  LucideLayoutList,
   LucideListChecks,
   LucideLoader2,
   LucidePlus,
@@ -365,7 +365,7 @@ export function ChatSidebar({
                     : 'chat-detail-session-selection-enable'
                 }
               >
-                {selectionMode ? <LucideListChecks /> : <LucideCopyX />}
+                {selectionMode ? <LucideListChecks /> : <LucideLayoutList />}
               </Button>
             )}
           </div>

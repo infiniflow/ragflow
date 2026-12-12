@@ -77,13 +77,15 @@ describe('parser FormSchema', () => {
     }
   });
 
-  it('keeps the explicit image OCR model through schema save/readback', () => {
+  it('keeps the explicit image engine and model through schema save/readback', () => {
     const values = {
       setups: [
         {
           fileFormat: FileType.Image,
           ocr_enabled: true,
-          ocr_model_id: 'model-b',
+          parse_method: 'paddleocr',
+          layout_recognizer: 'model-b',
+          image_vision_model_id: '',
         },
       ],
     };
@@ -92,11 +94,26 @@ describe('parser FormSchema', () => {
     ).toEqual(values);
   });
 
-  it('rejects non-string image OCR model IDs', () => {
+  it('rejects non-string image layout/model references', () => {
     expect(
       FormSchema.safeParse({
         setups: [
-          { fileFormat: FileType.Image, ocr_enabled: true, ocr_model_id: 123 },
+          {
+            fileFormat: FileType.Image,
+            ocr_enabled: true,
+            layout_recognizer: 123,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      FormSchema.safeParse({
+        setups: [
+          {
+            fileFormat: FileType.Image,
+            ocr_enabled: false,
+            image_vision_model_id: 123,
+          },
         ],
       }).success,
     ).toBe(false);

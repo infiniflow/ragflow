@@ -27,6 +27,7 @@ import (
 
 	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
+	"ragflow/internal/testutil"
 
 	"github.com/lib/pq"
 	"gorm.io/gorm"
@@ -75,6 +76,7 @@ func vastbaseIntegrationConfig(t *testing.T) config.VastbaseMetaConfig {
 func openVastbaseIntegrationDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(newVastbaseDialector(vastbaseIntegrationConfig(t)), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -112,9 +114,14 @@ func TestVastbaseMetaAutoMigrateAllModels(t *testing.T) {
 // read back without ON CONFLICT being involved.
 func TestVastbaseMetaTenantLLMAutoIncrementRoundtrip(t *testing.T) {
 	db := openVastbaseIntegrationDB(t)
+	// tenant_llm is no longer part of autoMigrateModels, so create the legacy
+	// table explicitly to keep this INSERT ... RETURNING probe meaningful.
+	if err := autoMigrateSafely(t.Context(), db, &legacyTenantLLMSchema{}); err != nil {
+		t.Fatalf("autoMigrate tenant_llm: %v", err)
+	}
 	modelType := "chat"
 	llmName := "integration-model"
-	row := &entity.TenantLLM{
+	row := &legacyTenantLLMSchema{
 		TenantID:   "integration-tenant",
 		LLMFactory: "openai-api-compatible",
 		ModelType:  &modelType,
@@ -128,9 +135,9 @@ func TestVastbaseMetaTenantLLMAutoIncrementRoundtrip(t *testing.T) {
 	if row.ID == 0 {
 		t.Fatal("auto-increment id was not read back via RETURNING")
 	}
-	defer db.Delete(&entity.TenantLLM{}, row.ID)
+	defer db.Delete(&legacyTenantLLMSchema{}, row.ID)
 
-	var stored entity.TenantLLM
+	var stored legacyTenantLLMSchema
 	if err := db.Where("tenant_id = ? AND llm_factory = ? AND llm_name = ?",
 		row.TenantID, row.LLMFactory, llmName).First(&stored).Error; err != nil {
 		t.Fatalf("read back tenant_llm: %v", err)
@@ -252,6 +259,12 @@ func TestVastbaseMetaManualMigrationsConverge(t *testing.T) {
 			t.Fatalf("autoMigrate %T: %v", model, err)
 		}
 	}
+	// The guarded migrations above must still run for installations that
+	// already have the historical table, now that AutoMigrate no longer
+	// registers it.
+	if err := autoMigrateSafely(ctx, db, &legacyTenantLLMSchema{}); err != nil {
+		t.Fatalf("autoMigrate tenant_llm: %v", err)
+	}
 	if err := RunMigrations(ctx, db); err != nil {
 		t.Fatalf("migrations over populated schema: %v", err)
 	}
@@ -306,7 +319,7 @@ func TestVastbaseMetaManualMigrationsConverge(t *testing.T) {
 	// And the tenant_llm uniqueness must actually reject a duplicate row.
 	modelType := "chat"
 	llmName := "converge-model"
-	seed := &entity.TenantLLM{
+	seed := &legacyTenantLLMSchema{
 		TenantID:   "integration-converge",
 		LLMFactory: "openai-api-compatible",
 		ModelType:  &modelType,

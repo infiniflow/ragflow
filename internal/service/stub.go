@@ -337,6 +337,10 @@ func resolveTenantInviteRoleEE(*gorm.DB, string) (tenantInviteRole, bool, error)
 	return tenantInviteRole{}, false, nil
 }
 
+func tenantEmailInviteAutoJoinEE(context.Context, *gorm.DB) (bool, bool, error) {
+	return false, false, nil
+}
+
 // checkTenantInviteEnabledEE leaves tenant invitation permission unrestricted
 // in Community Edition, which does not configure Tenant system-role gates.
 func (*TenantService) checkTenantInviteEnabledEE(context.Context, *gorm.DB, string) (common.ErrorCode, bool, error) {

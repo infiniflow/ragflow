@@ -19,12 +19,8 @@
 package rag_analyzer
 
 /*
-#cgo CXXFLAGS: -std=c++20 -I${SRCDIR}/..
-#cgo linux LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.a -lstdc++ -lm -lpthread -lpcre2-8
-// macOS links the static pcre2 the CMake build stages next to the tokenizer
-// archive: cgo cannot search library paths, and naming a Homebrew prefix here
-// breaks every host whose Homebrew lives elsewhere.
-#cgo darwin LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.a -lstdc++ -lm -lpthread ${SRCDIR}/cpp/cmake-build-release/libpcre2-8.a
+#cgo linux LDFLAGS: -lstdc++ -lm -lpthread -ldl
+#cgo darwin LDFLAGS: -lc++ -lm -lpthread
 // Windows links the import library of the tokenizer DLL: Go assembles the PE
 // image itself, so a statically linked C++ archive never gets MinGW's CRT
 // startup and faults once the analyzer allocates its dictionary. The DLL runs
@@ -34,7 +30,11 @@ package rag_analyzer
 #cgo windows LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.dll.a
 
 #include <stdlib.h>
+#ifdef _WIN32
 #include "cpp/rag_analyzer_c_api.h"
+#else
+#include <rag_analyzer_c_api.h>
+#endif
 */
 import "C"
 import (

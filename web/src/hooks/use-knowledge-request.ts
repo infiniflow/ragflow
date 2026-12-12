@@ -49,6 +49,7 @@ import kbService, {
   getArtifactGraph,
   getArtifactPage,
   getArtifactsStructure,
+  getCompilationPresence,
   getKbDetail,
   getKnowledgeGraph,
   listArtifactTopics,
@@ -107,6 +108,7 @@ export const enum KnowledgeApiAction {
   ClearWiki = 'clearWiki',
   FetchDatasetStructure = 'fetchDatasetStructure',
   DeleteDatasetStructure = 'deleteDatasetStructure',
+  FetchCompilationPresence = 'fetchCompilationPresence',
   FetchArtifactAlteration = 'fetchArtifactAlteration',
   RunArtifactIndex = 'runArtifactIndex',
   CheckKbEmbedding = 'checkKbEmbedding',
@@ -747,6 +749,11 @@ export function useFetchArtifactGraph(
   return { data, loading };
 }
 
+export const CompilationPresenceKeys = {
+  dataset: (datasetId: string) =>
+    [KnowledgeApiAction.FetchCompilationPresence, datasetId] as const,
+};
+
 export const DatasetStructureKeys = {
   all: (datasetId: string) =>
     [KnowledgeApiAction.FetchDatasetStructure, datasetId] as const,
@@ -790,6 +797,24 @@ export function useFetchDatasetStructureGraph(kind: string, keywords?: string) {
     });
 
   return { data, loading };
+}
+
+// useCompilationPresence reports which artifacts views hold readable compiled
+// data. The view-mode dots are purely informative, so a failed probe leaves the
+// map empty instead of surfacing an error.
+export function useCompilationPresence(): Record<string, boolean> {
+  const knowledgeBaseId = useKnowledgeBaseId();
+  const { data } = useQuery<Record<string, boolean>>({
+    queryKey: CompilationPresenceKeys.dataset(knowledgeBaseId),
+    enabled: !!knowledgeBaseId,
+    gcTime: 0,
+    retry: false,
+    queryFn: async () => {
+      const { data } = await getCompilationPresence(knowledgeBaseId);
+      return (data?.data as Record<string, boolean> | undefined) ?? {};
+    },
+  });
+  return data ?? {};
 }
 
 export function useFetchKnowledgeMetadata(kbIds: string[] = []) {
@@ -949,6 +974,9 @@ export const useClearWiki = () => {
         });
         queryClient.invalidateQueries({
           queryKey: artifactGraphKeys.graph(knowledgeBaseId),
+        });
+        queryClient.invalidateQueries({
+          queryKey: CompilationPresenceKeys.dataset(knowledgeBaseId),
         });
       }
       return data;

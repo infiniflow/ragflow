@@ -25,6 +25,7 @@ import (
 	"ragflow/internal/dao"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	"ragflow/internal/testutil"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 
@@ -230,7 +231,7 @@ func TestAgenticSearchForwardsTheApplicationDB(t *testing.T) {
 	SetRetrievalService(service)
 	t.Cleanup(func() { SetRetrievalService(previous) })
 
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

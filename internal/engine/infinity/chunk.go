@@ -3223,8 +3223,7 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 
 		if memIndex && k == "session_id_contains" {
 			if text, ok := v.(string); ok {
-				pattern := strings.NewReplacer("'", `\x27`, `"`, `\x22`).Replace(regexp.QuoteMeta(text))
-				cond = append(cond, infinity.RegexFilter("session_id", pattern))
+				cond = append(cond, infinity.RegexFilter("session_id", regexp.QuoteMeta(text)))
 			}
 			continue
 		}
@@ -3236,7 +3235,7 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 				if prefix == "" {
 					continue
 				}
-				pattern := "^" + strings.NewReplacer("'", `\x27`, `"`, `\x22`).Replace(regexp.QuoteMeta(prefix))
+				pattern := "^" + regexp.QuoteMeta(prefix)
 				prefixConditions = append(prefixConditions, infinity.RegexFilter("id", pattern))
 			}
 			if len(prefixConditions) > 0 {
