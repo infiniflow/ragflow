@@ -278,3 +278,58 @@ def test_scan_rejects_a_batch_with_failed_shards():
         _scan(conn)
     assert "partial" in str(excinfo.value).lower()
     assert fake.clear_calls == ["scroll-1"]
+
+
+_KEYWORD_ID = {"full_name": "id", "mapping": {"id": {"type": "keyword"}}}
+_TEXT_ID = {"full_name": "id", "mapping": {"id": {"type": "text", "fields": {"keyword": {"type": "keyword"}}}}}
+_UNSORTABLE_ID = {"full_name": "id", "mapping": {"id": {"type": "text"}}}
+
+
+def _conn_with_search(field_mapping):
+    conn = _connection({"ragflow_kb": {"mappings": {"id": field_mapping}}})
+    captured = {"body": None}
+
+    def search(index=None, body=None, **_kwargs):
+        captured["body"] = body
+        return {"timed_out": False, "hits": {"hits": [{"_id": "1", "_source": {"id": "1"}}]}}
+
+    conn.os.search.side_effect = search
+    return conn, captured
+
+
+def _search_page(conn):
+    from common.doc_store.doc_store_base import OrderByExpr
+
+    return conn.search(["*"], [], {}, [], OrderByExpr().asc("id"), 0, 10, "ragflow_kb", ["kb-1"])
+
+
+@pytest.mark.parametrize("mapping, expected_field", [(_KEYWORD_ID, "id"), (_TEXT_ID, "id.keyword")])
+def test_search_sorts_on_the_sortable_id_form(mapping, expected_field):
+    """``order_by.asc("id")`` must resolve the sortable form from the mapping."""
+    conn, captured = _conn_with_search(mapping)
+
+    _search_page(conn)
+
+    sorts = captured["body"]["sort"]
+    assert sorts[0][expected_field]["order"] == "asc"
+    assert conn.os.indices.get_field_mapping.call_args.kwargs["fields"] == "id"
+
+
+def test_search_drops_an_unsortable_id_sort():
+    """A text-only ``id`` cannot be sorted on; the id sort is dropped."""
+    conn, captured = _conn_with_search(_UNSORTABLE_ID)
+
+    _search_page(conn)
+
+    assert "sort" not in captured["body"] or captured["body"]["sort"] == []
+
+
+def test_search_falls_back_to_a_plain_id_sort_when_the_mapping_lookup_fails():
+    """A mapping-read failure keeps the plain ``id`` sort instead of erroring."""
+    conn, captured = _conn_with_search(_KEYWORD_ID)
+    conn.os.indices.get_field_mapping.side_effect = Exception("denied")
+
+    _search_page(conn)
+
+    sorts = captured["body"]["sort"]
+    assert sorts[0]["id"]["order"] == "asc"

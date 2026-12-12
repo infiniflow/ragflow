@@ -338,6 +338,35 @@ class OSConnection(DocStoreConnection):
             **kwargs,
         )
 
+    def _id_sort_field(self, index_names: list[str]) -> tuple[str | None, bool]:
+        # Indices created before ``id`` matched the keyword template map it as
+        # text with an ``id.keyword`` sub-field; sorting on the text field fails.
+        #
+        # Returns ``(field, resolved)``. ``resolved`` is False when the lookup
+        # itself failed: the caller then falls back to the previous behaviour (a
+        # plain sort on ``id``) rather than failing the search, because a
+        # transient error or a cluster that denies the mapping-read privilege
+        # must not turn an ordinary id-ordered search into an error.
+        try:
+            res = self.os.indices.get_field_mapping(fields="id", index=index_names, ignore_unavailable=True, allow_no_indices=True)
+        except Exception as e:
+            logger.warning(f"OSConnection._id_sort_field {index_names!s}: mapping lookup failed, using `id`: {e}")
+            return "id", False
+        sort_fields = set()
+        for index_mapping in res.values():
+            id_mapping = index_mapping.get("mappings", {}).get("id", {}).get("mapping", {}).get("id")
+            if not id_mapping:
+                continue
+            if id_mapping.get("type") == "keyword":
+                sort_fields.add("id")
+            elif id_mapping.get("fields", {}).get("keyword", {}).get("type") == "keyword":
+                sort_fields.add("id.keyword")
+            else:
+                return None, True
+        if len(sort_fields) > 1:
+            return None, True
+        return (sort_fields.pop() if sort_fields else "id"), True
+
     def _condition_bool_query(self, condition: dict, knowledgebase_ids: list[str]):
         """Build the structural ``bool`` query shared by search() and scan()."""
         bqry = Q("bool", must=[])
