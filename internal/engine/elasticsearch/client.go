@@ -24,9 +24,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
+	"strings"
 	"time"
 
 	"github.com/elastic/go-elasticsearch/v8"
@@ -39,13 +41,24 @@ type Engine struct {
 	config *config.ElasticsearchConfig
 }
 
-// NewEngine creates an Elasticsearch engine
-func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engine, error) {
-	// Create ES client
-	client, err := elasticsearch.NewClient(elasticsearch.Config{
-		Addresses: []string{esConfig.Hosts},
-		Username:  esConfig.Username,
-		Password:  esConfig.Password,
+// stripAddressUserinfo removes embedded URL userinfo (user:pass@) so
+// elastic-transport-go does not override API key authentication with Basic auth.
+func stripAddressUserinfo(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User == nil {
+		return raw
+	}
+	parsed.User = nil
+	return parsed.String()
+}
+
+// buildClientConfig constructs the go-elasticsearch client configuration.
+// When APIKey is non-empty after trimming whitespace, API key authentication
+// takes precedence and Basic authentication credentials (including any URL
+// userinfo in Hosts) are omitted.
+func buildClientConfig(esConfig config.ElasticsearchConfig) elasticsearch.Config {
+	address := esConfig.Hosts
+	cfg := elasticsearch.Config{
 		Transport: &http.Transport{
 			MaxIdleConns:          1000,
 			MaxIdleConnsPerHost:   300,
@@ -55,7 +68,24 @@ func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engin
 			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 			ForceAttemptHTTP2:     true,
 		},
-	})
+	}
+
+	if apiKey := strings.TrimSpace(esConfig.APIKey); apiKey != "" {
+		address = stripAddressUserinfo(address)
+		cfg.APIKey = apiKey
+	} else {
+		cfg.Username = esConfig.Username
+		cfg.Password = esConfig.Password
+	}
+	cfg.Addresses = []string{address}
+
+	return cfg
+}
+
+// NewEngine creates an Elasticsearch engine
+func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engine, error) {
+	// Create ES client
+	client, err := elasticsearch.NewClient(buildClientConfig(esConfig))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Elasticsearch client: %w", err)
 	}

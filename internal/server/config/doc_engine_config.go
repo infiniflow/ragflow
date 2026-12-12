@@ -73,6 +73,7 @@ type ElasticsearchConfig struct {
 	Hosts    string `mapstructure:"hosts"`
 	Username string `mapstructure:"username"`
 	Password string `mapstructure:"password"`
+	APIKey   string `mapstructure:"api_key"`
 }
 
 // InfinityConfig Infinity configuration
@@ -355,25 +356,24 @@ func (c *Config) parseElasticsearchConfig(v *viper.Viper) {
 	c.docEngine.ES.Hosts = "http://localhost:1200"
 	c.docEngine.ES.Username = "elastic"
 	c.docEngine.ES.Password = "infini_rag_flow"
+	c.docEngine.ES.APIKey = ""
 
-	if !v.IsSet("es") {
-		return
+	// Fully qualified parent keys, not v.Sub("es"): Sub drops the root
+	// AutomaticEnv (env prefix/replacer), and IsSet("es") cannot see
+	// child environment variables, so an env-only deployment
+	// (RAGFLOW_ES_HOSTS, RAGFLOW_ES_API_KEY, ... with no YAML section)
+	// would silently keep every default.
+	if v.IsSet("es.hosts") {
+		c.docEngine.ES.Hosts = v.GetString("es.hosts")
 	}
-	sub := v.Sub("es")
-	if sub == nil {
-		return
+	if v.IsSet("es.username") {
+		c.docEngine.ES.Username = v.GetString("es.username")
 	}
-
-	if sub.IsSet("hosts") {
-		c.docEngine.ES.Hosts = sub.GetString("hosts")
+	if v.IsSet("es.password") {
+		c.docEngine.ES.Password = v.GetString("es.password")
 	}
-
-	if sub.IsSet("username") {
-		c.docEngine.ES.Username = sub.GetString("username")
-	}
-
-	if sub.IsSet("password") {
-		c.docEngine.ES.Password = sub.GetString("password")
+	if v.IsSet("es.api_key") {
+		c.docEngine.ES.APIKey = strings.TrimSpace(v.GetString("es.api_key"))
 	}
 }
 
@@ -382,11 +382,13 @@ func (c *Config) GetElasticsearchConfig() ElasticsearchConfig {
 }
 
 func (e ElasticsearchConfig) ExportConfigs() map[string]interface{} {
-	var esConfigs map[string]interface{}
-	esConfigs = make(map[string]interface{})
+	esConfigs := make(map[string]interface{})
 	esConfigs["hosts"] = e.Hosts
 	esConfigs["username"] = e.Username
 	esConfigs["password"] = e.Password
+	if apiKey := strings.TrimSpace(e.APIKey); apiKey != "" {
+		esConfigs["api_key"] = apiKey
+	}
 	return esConfigs
 }
 
