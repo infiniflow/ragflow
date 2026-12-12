@@ -638,7 +638,7 @@ func TestDocumentListParserConfigsByKBIDs(t *testing.T) {
 	ctx := t.Context()
 
 	// Empty kbIDs returns nil, nil
-	res, err := dao.ListParserConfigsByKBIDs(ctx, db, nil)
+	res, err := dao.ListParserConfigsByKBIDs(ctx, db, nil, nil)
 	if err != nil || res != nil {
 		t.Fatalf("expected nil, nil for empty kbIDs, got res=%v, err=%v", res, err)
 	}
@@ -690,7 +690,9 @@ func TestDocumentListParserConfigsByKBIDs(t *testing.T) {
 		},
 	})
 
-	res, err = dao.ListParserConfigsByKBIDs(ctx, db, []string{"kb-1", "kb-2"})
+	res, err = dao.ListParserConfigsByKBIDs(ctx, db, []string{"kb-1", "kb-2"}, []string{
+		"doc-no-tag", "doc-empty-config", "doc-with-tag-1", "doc-with-tag-1-dup", "doc-with-tag-2", "doc-with-tag-kb2",
+	})
 	if err != nil {
 		t.Fatalf("ListParserConfigsByKBIDs failed: %v", err)
 	}

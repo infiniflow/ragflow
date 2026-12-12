@@ -530,7 +530,7 @@ func (dao *DocumentDAO) GetAllDocIDsByKBIDs(ctx context.Context, db *gorm.DB, kb
 	return result, nil
 }
 
-// ListParserConfigsByKBIDs returns each dataset's distinct document
+// ListParserConfigsByKBIDs returns each readable document's distinct
 // parser_config that declares a tag source file, keyed by dataset ID.
 //
 // Because parser_config is a LONGTEXT column and also carries per-document
@@ -539,9 +539,9 @@ func (dao *DocumentDAO) GetAllDocIDsByKBIDs(ctx context.Context, db *gorm.DB, kb
 // by `parser_config LIKE '%tag_file_id%'` drops the vast majority of
 // documents that carry no tag configuration before distinct deduplication,
 // avoiding OOM and slow queries on large datasets.
-func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.DB, kbIDs []string) (map[string][]entity.JSONMap, error) {
-	if len(kbIDs) == 0 {
-		return nil, nil
+func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.DB, kbIDs, documentIDs []string) (map[string][]entity.JSONMap, error) {
+	if len(kbIDs) == 0 || len(documentIDs) == 0 {
+		return map[string][]entity.JSONMap{}, nil
 	}
 	var rows []struct {
 		KbID         string         `gorm:"column:kb_id"`
@@ -549,7 +549,7 @@ func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.D
 	}
 	query := db.WithContext(ctx).Table("document").
 		Distinct("kb_id", "parser_config").
-		Where("kb_id IN ?", kbIDs)
+		Where("kb_id IN ? AND id IN ?", kbIDs, documentIDs)
 	if db.Dialector.Name() == "sqlite" {
 		query = query.Where("CAST(parser_config AS TEXT) LIKE '%tag_file_id%'")
 	} else {
