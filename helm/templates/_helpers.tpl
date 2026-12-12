@@ -1,5 +1,9 @@
 {{- define "ragflow.name" -}}
-{{- if contains "ragflow" .Release.Name -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]*$" .Release.Name) -}}
+{{- /* Helm allows dots and leading digits. Hash the original to distinguish normalized names. */ -}}
+{{- $label := .Release.Name | replace "." "-" | trunc 46 | trimSuffix "-" -}}
+{{- printf "ragflow-%s-%s" $label (.Release.Name | sha256sum | trunc 8) -}}
+{{- else if contains "ragflow" .Release.Name -}}
 {{- .Release.Name -}}
 {{- else -}}
 {{- printf "%s-ragflow" .Release.Name -}}
