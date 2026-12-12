@@ -343,10 +343,21 @@ func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.Can
 		var mask []bool
 		prev := 0
 		for _, loc := range runtime.VarRefPattern.FindAllStringSubmatchIndex(script, -1) {
-			value, err := state.GetVar(script[loc[2]:loc[3]])
-			if err != nil || value == nil {
+			ref := script[loc[2]:loc[3]]
+			value, err := state.GetVar(ref)
+			if err != nil {
 				resolved = false
 				break
+			}
+			if value == nil {
+				// An unset {item} or {index} (no iteration running) is
+				// plain text and stays as written.
+				if ref == "item" || ref == "index" {
+					continue
+				}
+				// A ref with no value renders as "" and does not stop the
+				// other refs from resolving.
+				value = ""
 			}
 			literal := script[prev:loc[0]]
 			merged.WriteString(literal)
