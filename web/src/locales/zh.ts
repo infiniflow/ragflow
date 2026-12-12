@@ -1292,6 +1292,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       anysearchApiKeyTip:
         '可选。AnySearch 无需密钥即可使用；填写密钥可使用账户额度。服务限额仍然适用。',
       anysearchApiKeyMessage: '可选 - 留空则使用匿名搜索',
+      automApiKeyTip:
+        '选择 Autom 后，将使用 Autom 的 Google 网络搜索结果补充知识库检索。',
+      automApiKeyMessage: '请输入你的 Autom API Key',
       braveApiKeyTip:
         '选择 Brave Search 后，将使用其搜索结果补充知识库检索。Brave 的所有端点都需要 Key。',
       braveApiKeyMessage: '请输入你的 Brave Search API Key',
