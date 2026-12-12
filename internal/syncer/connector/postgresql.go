@@ -172,9 +172,9 @@ func (c *PostgreSQLConnector) OpenPrune(ctx context.Context, request PruneReques
 	if err != nil {
 		return nil, err
 	}
-	queries := make([]string, 0, len(bases))
+	queries := make([]rdbmsQuery, 0, len(bases))
 	for _, base := range bases {
-		queries = append(queries, c.buildSlimQuery(base.sql))
+		queries = append(queries, rdbmsQuery{name: base.name, sql: c.buildSlimQuery(base.sql)})
 	}
 	return &postgresPruneSession{connector: c, db: db, queries: queries, batchSize: c.batchSize}, nil
 }
@@ -446,21 +446,25 @@ func (c *PostgreSQLConnector) buildContent(row map[string]any, columns []string)
 	return strings.Join(parts, "\n\n")
 }
 
-// buildDocumentID derives the stable document id, matching the Python format
-// "postgresql:<database>:<id value>" with an MD5 content fallback.
-func (c *PostgreSQLConnector) buildDocumentID(row map[string]any, orderedColumns []string) string {
+// buildDocumentID namespaces automatic table scans by table. Custom queries
+// use the configured id column (or content hash) within the database namespace.
+func (c *PostgreSQLConnector) buildDocumentID(table string, row map[string]any, orderedColumns []string) string {
+	prefix := "postgresql:" + c.database + ":"
+	if table != "" {
+		prefix = "postgresql-table:" + c.database + ":" + url.QueryEscape(table) + ":"
+	}
 	if c.idColumn != "" {
 		if value, ok := row[c.idColumn]; ok && value != nil {
-			return fmt.Sprintf("postgresql:%s:%s", c.database, fmt.Sprint(value))
+			return prefix + fmt.Sprint(value)
 		}
 	}
 	content := c.buildContent(row, c.contentColumnsForRow(row, orderedColumns))
 	sum := md5.Sum([]byte(content))
-	return fmt.Sprintf("postgresql:%s:%s", c.database, hex.EncodeToString(sum[:]))
+	return prefix + hex.EncodeToString(sum[:])
 }
 
 // rowToSourceDocument converts a database row into the syncer model.
-func (c *PostgreSQLConnector) rowToSourceDocument(row map[string]any, orderedColumns []string) (SourceDocument, bool) {
+func (c *PostgreSQLConnector) rowToSourceDocument(table string, row map[string]any, orderedColumns []string) (SourceDocument, bool) {
 	contentColumns := c.contentColumnsForRow(row, orderedColumns)
 	content := c.buildContent(row, contentColumns)
 
@@ -492,7 +496,7 @@ func (c *PostgreSQLConnector) rowToSourceDocument(row map[string]any, orderedCol
 		}
 	}
 
-	sourceID := c.buildDocumentID(row, orderedColumns)
+	sourceID := c.buildDocumentID(table, row, orderedColumns)
 	blob := []byte(content)
 	return SourceDocument{
 		SourceID:           sourceID,
@@ -626,7 +630,7 @@ func (s *postgresSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) 
 			// Skip rows that fail to convert (mirrors Python).
 			continue
 		}
-		if doc, ok := s.connector.rowToSourceDocument(row, columns); ok {
+		if doc, ok := s.connector.rowToSourceDocument(s.queryNames[s.queryIndex-1], row, columns); ok {
 			if !s.includeResumed(doc) {
 				continue
 			}
@@ -686,8 +690,8 @@ func (s *postgresSyncSession) closeRows() {
 }
 
 // applyResume positions the session after the last committed batch. The
-// cursor's query and ordering column must still exist, otherwise the runner
-// restarts the task window.
+// cursor's query, ordering column, and table namespace must still match,
+// otherwise the runner restarts the task window before reading rows.
 func (s *postgresSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	if checkpoint == nil {
 		return nil
@@ -708,6 +712,9 @@ func (s *postgresSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	}
 	if idx < 0 {
 		return fmt.Errorf("PostgreSQL sync resume query %q no longer exists: %w", cursor.Query, ErrSyncResumeInvalid)
+	}
+	if cursor.Query != "" && !strings.HasPrefix(cursor.SourceID, "postgresql-table:"+s.connector.database+":"+url.QueryEscape(cursor.Query)+":") {
+		return fmt.Errorf("PostgreSQL sync resume anchor %q does not match table %q: %w", cursor.SourceID, cursor.Query, ErrSyncResumeInvalid)
 	}
 	s.queryIndex = idx
 	s.resume = &cursor
@@ -771,7 +778,7 @@ func isPostgresUnknownColumn(err error) bool {
 type postgresPruneSession struct {
 	connector  *PostgreSQLConnector
 	db         rdbmsSessionDB
-	queries    []string
+	queries    []rdbmsQuery
 	queryIndex int
 	rows       *sql.Rows
 	batchSize  int
@@ -804,7 +811,7 @@ func (s *postgresPruneSession) NextBatch(ctx context.Context) (PruneBatch, error
 		if err != nil {
 			continue
 		}
-		documents = append(documents, SlimDocument{SourceID: s.connector.buildDocumentID(row, columns)})
+		documents = append(documents, SlimDocument{SourceID: s.connector.buildDocumentID(s.queries[s.queryIndex-1].name, row, columns)})
 	}
 	return PruneBatch{Documents: documents}, nil
 }
@@ -817,7 +824,7 @@ func (s *postgresPruneSession) Close() error {
 
 // openNextQuery runs the next slim query.
 func (s *postgresPruneSession) openNextQuery(ctx context.Context) error {
-	query := s.queries[s.queryIndex]
+	query := s.queries[s.queryIndex].sql
 	s.queryIndex++
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
