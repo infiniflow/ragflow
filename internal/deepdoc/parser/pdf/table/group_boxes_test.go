@@ -209,6 +209,38 @@ func TestGroupBoxesByRC_ColspanMissing(t *testing.T) {
 	_ = rows
 }
 
+func TestGroupBoxesByRC_WrappedCellSpacing(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		lines    []string
+		want     string
+		lineStep float64
+	}{
+		{"wrapped Han and numeric unit", []string{"偏差批次记录批次", "标准流量参数需在9", "小时内完成确认。"}, "偏差批次记录批次标准流量参数需在9小时内完成确认。", 12},
+		{"English words", []string{"process", "control"}, "process control", 12},
+		{"Korean words", []string{"처리", "시간"}, "처리 시간", 12},
+		{"space in the source", []string{"批次 ", "记录"}, "批次 记录", 12},
+		{"small vertical overlap", []string{"批次", "标准"}, "批次标准", 9},
+		{"half-height overlap", []string{"批次", "标准"}, "批次 标准", 5},
+		{"punctuation before wrap", []string{"批次，", "记录"}, "批次，记录", 12},
+		{"punctuation after wrap", []string{"批次", "（记录）"}, "批次（记录）", 12},
+		{"space after punctuation in source", []string{"批次， ", "记录"}, "批次， 记录", 12},
+		{"distinct boxes on one line", []string{"批次", "记录"}, "批次 记录", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var boxes []pdf.TextBox
+			for i, text := range tc.lines {
+				top := tc.lineStep * float64(i)
+				boxes = append(boxes, pdf.TextBox{HasTableAnnotations: true, R: 0, C: 0, X0: 10, X1: 90, Top: top, Bottom: top + 10, Text: text})
+			}
+			rows := GroupBoxesByRC(boxes)
+			if len(rows) != 1 || len(rows[0]) != 1 || rows[0][0].Text != tc.want {
+				t.Fatalf("cell text = %v, want %q", rowTexts(rows), tc.want)
+			}
+		})
+	}
+}
+
 func TestAssignRows_RChanges(t *testing.T) {
 	// 6 boxes with 6 different R values → 6 rows.
 	boxes := []pdf.TextBox{
