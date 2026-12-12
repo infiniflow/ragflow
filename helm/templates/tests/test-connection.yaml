@@ -2,9 +2,12 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: {{ include "ragflow.componentName" (dict "root" . "component" "test") }}
+  labels:
+    {{- include "ragflow.selectorLabels" (dict "root" . "component" "test") | nindent 4 }}
   annotations:
     "helm.sh/hook": test
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    # Helm reads the completed Pod's logs after the hook finishes.
+    "helm.sh/hook-delete-policy": before-hook-creation
 spec:
   automountServiceAccountToken: false
   enableServiceLinks: false
