@@ -216,8 +216,7 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	// only, so its target level and section boundaries do not depend on
 	// the carried headings. Each emitted group is prefixed with the carried
 	// headings that still govern it: those of a lower level than every
-	// heading of the run up to the group's first record. A heading inside
-	// a group that closes one of them splits the group there.
+	// heading of the run up to the group's first record.
 	//
 	// recordGroups and groupPrefixes stay aligned: groupPrefixes[i] is the
 	// leading segment (up to and including the last title, each line + "\n")
@@ -231,50 +230,42 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	var carried []lineRecord
 	var carriedLevels []int
 
-	// appendGroup appends the group made of prefix followed by the run
-	// records at idxs. lead is how many of those run records belong to
-	// the group's leading segment, after the prefix.
-	appendGroup := func(prefix []lineRecord, idxs []int, lead int) {
-		grp := make([]lineRecord, 0, len(prefix)+len(idxs))
-		grp = append(grp, prefix...)
-		for _, idx := range idxs {
-			grp = append(grp, textRun[idx])
-		}
-		var chain strings.Builder
-		for _, rec := range grp[:len(prefix)+min(lead, len(idxs))] {
-			chain.WriteString(removeTag(rec.text))
-			chain.WriteByte('\n')
-		}
-		recordGroups = append(recordGroups, grp)
-		groupPrefixes = append(groupPrefixes, chain.String())
-	}
-
-	// emit appends the groups for one path, prefixed with the carried
-	// headings that are open below minLevel. titles is how many of the
-	// path records belong to the leading segment. A heading inside the
-	// path that closes part of that context starts a new group, which
-	// carries only the context still open above it and leads with that
-	// heading.
+	// emit appends the group made of the carried headings that are open
+	// below minLevel, followed by the run records at path. titles is how
+	// many of the path records belong to the group's leading segment.
+	// A carried heading that a heading inside the group closes stays in
+	// the group text but leaves the leading segment, so cap pieces past
+	// the closing heading do not repeat it.
 	emit := func(path []int, titles int, minLevel int) {
 		n := 0
 		for n < len(carriedLevels) && carriedLevels[n] < minLevel {
 			n++
 		}
-		start := 0
-		for k, idx := range path {
-			lvl := textLevels[idx]
-			if lvl <= 0 || lvl >= bodyLevel || n == 0 || carriedLevels[n-1] < lvl {
-				continue
+		closing := bodyLevel
+		for _, idx := range path {
+			if lvl := textLevels[idx]; lvl > 0 && lvl < closing {
+				closing = lvl
 			}
-			if k > start {
-				appendGroup(carried[:n], path[start:k], titles)
-			}
-			for n > 0 && carriedLevels[n-1] >= lvl {
-				n--
-			}
-			start, titles = k, 1
 		}
-		appendGroup(carried[:n], path[start:], titles)
+		lead := 0
+		for lead < n && carriedLevels[lead] < closing {
+			lead++
+		}
+		if lead < n {
+			titles = 0
+		}
+		grp := make([]lineRecord, 0, n+len(path))
+		grp = append(grp, carried[:n]...)
+		for _, idx := range path {
+			grp = append(grp, textRun[idx])
+		}
+		var chain strings.Builder
+		for _, rec := range grp[:lead+titles] {
+			chain.WriteString(removeTag(rec.text))
+			chain.WriteByte('\n')
+		}
+		recordGroups = append(recordGroups, grp)
+		groupPrefixes = append(groupPrefixes, chain.String())
 	}
 
 	flush := func() {

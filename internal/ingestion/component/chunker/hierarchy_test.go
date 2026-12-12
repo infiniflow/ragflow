@@ -744,10 +744,10 @@ func TestHierarchyTitleChunker_HeadingPathSurvivesMedia(t *testing.T) {
 			},
 		},
 		{
-			// ## Goals sits in the run's root group at depth 1 and closes
-			// the carried Background: the group splits there, so Goals
-			// keeps only the Chapter context.
-			name:           "heading closing a carried heading splits the group",
+			// At depth 1, ## Goals is body of the run's root group, as it
+			// would be without the image: it closes the carried Background
+			// but does not split the group.
+			name:           "heading closing a carried heading keeps the group",
 			hierarchy:      1,
 			includeHeading: true,
 			items: []map[string]any{
@@ -764,8 +764,7 @@ func TestHierarchyTitleChunker_HeadingPathSurvivesMedia(t *testing.T) {
 			want: []string{
 				"# Chapter\n## Background\nintro\n",
 				"figure",
-				"# Chapter\n## Background\ncontinuation\n",
-				"# Chapter\n## Goals\ngoals body\n",
+				"# Chapter\n## Background\ncontinuation\n## Goals\ngoals body\n",
 				"# Next chapter\nnext body\n",
 			},
 		},
