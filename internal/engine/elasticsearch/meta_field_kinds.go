@@ -29,9 +29,10 @@ import (
 
 // metaFieldKindResolver reports how the metadata indices typed the fields a
 // filter reads, so that each clause can be built for its field instead of for
-// its operand.
-func (e *Engine) metaFieldKindResolver(ctx context.Context, indexNames []string) (metafilter.FieldKindResolver, error) {
-	return e.metaFieldKinds.Resolver(ctx, indexNames, e.indexMapping)
+// its operand. decisive names the fields whose type decides the query: one of
+// those read as absent from a cached mapping is read again before it counts.
+func (e *Engine) metaFieldKindResolver(ctx context.Context, indexNames []string, decisive []string) (metafilter.FieldKindResolver, error) {
+	return e.metaFieldKinds.Resolver(ctx, indexNames, e.indexMapping, decisive)
 }
 
 // indexMapping reads one index's mapping.

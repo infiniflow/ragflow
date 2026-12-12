@@ -155,3 +155,49 @@ func TestMetadataPushdownDeclinesWithoutTheMapping(t *testing.T) {
 		t.Fatalf("searched %d times without the mapping", n)
 	}
 }
+
+// TestMetadataPushdownKeepsAnOrdinaryFilterWithoutTheMapping pins the other
+// half of the same rule: a filter whose translation does not depend on the
+// field's type neither waits for the mapping nor loses the push-down when the
+// mapping cannot be read.
+func TestMetadataPushdownKeepsAnOrdinaryFilterWithoutTheMapping(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var mappings, searches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping") {
+			mappings.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":{"reason":"mapping unavailable"}}`)
+			return
+		}
+		searches.Add(1)
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a","_source":{"id":"doc-a"}}]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "author", "op": "=", "value": "Alice"}}
+	got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and")
+	if len(got) != 1 || got[0] != "doc-a" {
+		t.Fatalf("doc IDs = %v, want the push-down's own answer", got)
+	}
+	if n := searches.Load(); n != 1 {
+		t.Fatalf("searched %d times, want once", n)
+	}
+	if n := mappings.Load(); n != 0 {
+		t.Fatalf("read the mapping %d times for a filter that does not depend on it", n)
+	}
+}

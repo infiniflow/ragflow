@@ -50,53 +50,87 @@ type metaFieldKindsEntry struct {
 
 // Resolver reports the kind of every field across indexNames.
 //
-// A field two indices type differently is unknown, because one query serves
-// them all and a clause can only be right for one of them. An error means no
-// resolver: the caller is expected to decline the push-down rather than query
-// on a guess, since a clause the mapping refuses loses the whole request and a
-// clause that silently matches nothing loses the documents.
-func (k *MetaFieldKinds) Resolver(ctx context.Context, indexNames []string, fetch MappingFetcher) (metafilter.FieldKindResolver, error) {
-	merged := make(map[string]metafilter.FieldKind)
-	for i, indexName := range indexNames {
-		kinds, err := k.kindsFor(ctx, indexName, fetch)
+// A field two indices type differently is unknown: one query serves them all
+// and a clause can only be right for one. A field no index maps at all is
+// absent, which is an answer rather than an absence of one - no document holds
+// a value for it. The two are not interchangeable: a clause for an unknown
+// field is a guess the caller must decline, while a clause for an absent field
+// correctly matches nothing.
+//
+// verifyAbsent names the fields whose answer decides the query. One of those
+// coming back absent from a cached mapping is read again before it is
+// believed, because dynamic mapping adds a field when its first value is
+// written and the cache would otherwise call a field that has just appeared
+// absent for as long as its entry lives.
+//
+// An error means no resolver. The caller then builds with none, and the
+// conditions whose answer depends on a type decline on their own.
+func (k *MetaFieldKinds) Resolver(ctx context.Context, indexNames []string, fetch MappingFetcher, verifyAbsent []string) (metafilter.FieldKindResolver, error) {
+	merged, fromCache, err := k.mergedKinds(ctx, indexNames, fetch, false)
+	if err != nil {
+		return nil, err
+	}
+	if fromCache && anyAbsent(merged, verifyAbsent) {
+		merged, _, err = k.mergedKinds(ctx, indexNames, fetch, true)
 		if err != nil {
 			return nil, err
 		}
-		for path, kind := range kinds {
-			if i == 0 {
-				merged[path] = kind
-				continue
-			}
-			if seen, ok := merged[path]; !ok || seen != kind {
-				merged[path] = metafilter.FieldKindUnknown
-			}
-		}
-		if i > 0 {
-			// A field the later index does not have at all is as unusable as
-			// one it types differently.
-			for path := range merged {
-				if _, ok := kinds[path]; !ok {
-					merged[path] = metafilter.FieldKindUnknown
-				}
-			}
-		}
 	}
 	return func(fieldPath string) metafilter.FieldKind {
-		return merged[fieldPath]
+		if kind, ok := merged[fieldPath]; ok {
+			return kind
+		}
+		return metafilter.FieldKindAbsent
 	}, nil
 }
 
-func (k *MetaFieldKinds) kindsFor(ctx context.Context, indexName string, fetch MappingFetcher) (map[string]metafilter.FieldKind, error) {
-	k.mu.Lock()
-	entry, cached := k.entries[indexName]
-	k.mu.Unlock()
-	if cached && time.Since(entry.read) < metaFieldKindsTTL {
-		return entry.kinds, nil
+// anyAbsent reports whether any of the paths is missing from the mapping.
+func anyAbsent(merged map[string]metafilter.FieldKind, paths []string) bool {
+	for _, path := range paths {
+		if _, ok := merged[path]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// mergedKinds reads every index and keeps, per field, the one type they agree
+// on. A field some indices do not have is not a disagreement: a clause on a
+// field an index does not map simply matches nothing there. It also reports
+// whether any index was served from the cache.
+func (k *MetaFieldKinds) mergedKinds(ctx context.Context, indexNames []string, fetch MappingFetcher, force bool) (map[string]metafilter.FieldKind, bool, error) {
+	merged := make(map[string]metafilter.FieldKind)
+	servedFromCache := false
+	for _, indexName := range indexNames {
+		kinds, cached, err := k.kindsFor(ctx, indexName, fetch, force)
+		if err != nil {
+			return nil, false, err
+		}
+		servedFromCache = servedFromCache || cached
+		for path, kind := range kinds {
+			if seen, ok := merged[path]; ok && seen != kind {
+				merged[path] = metafilter.FieldKindUnknown
+				continue
+			}
+			merged[path] = kind
+		}
+	}
+	return merged, servedFromCache, nil
+}
+
+func (k *MetaFieldKinds) kindsFor(ctx context.Context, indexName string, fetch MappingFetcher, force bool) (map[string]metafilter.FieldKind, bool, error) {
+	if !force {
+		k.mu.Lock()
+		entry, cached := k.entries[indexName]
+		k.mu.Unlock()
+		if cached && time.Since(entry.read) < metaFieldKindsTTL {
+			return entry.kinds, true, nil
+		}
 	}
 
 	response, err := fetch(ctx, indexName)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	kinds := ParseFieldKinds(response)
 
@@ -106,7 +140,7 @@ func (k *MetaFieldKinds) kindsFor(ctx context.Context, indexName string, fetch M
 	}
 	k.entries[indexName] = metaFieldKindsEntry{kinds: kinds, read: time.Now()}
 	k.mu.Unlock()
-	return kinds, nil
+	return kinds, false, nil
 }
 
 // ParseFieldKinds reads the field kinds out of a _mapping response, keyed by

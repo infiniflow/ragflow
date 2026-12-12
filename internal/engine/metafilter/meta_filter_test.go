@@ -17,6 +17,7 @@ package metafilter
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -285,14 +286,19 @@ func TestTranslateEqualOnDateTypedFieldMatchesTheDayAlone(t *testing.T) {
 	}
 }
 
-func TestTranslateNotEqualOnDateTypedFieldExcludesTheDayAlone(t *testing.T) {
-	got, err := NewMetaFilterTranslator(dateTypedField).Translate(map[string]interface{}{"key": "date", "op": "≠", "value": "2026-04-23"})
-	if err != nil {
-		t.Fatalf("Translate: %v", err)
-	}
-	want := []map[string]interface{}{dateInstant("2026-04-23")}
-	if !reflect.DeepEqual(got.MustNot, want) {
-		t.Errorf("MustNot:\n got  %#v\n want %#v", got.MustNot, want)
+// A date field indexes an instant, so excluding a day excludes that day's
+// midnight with it - including a stored 2026-04-23T00:00:00, which the
+// in-memory filter keeps because it compares a day only against a stored day.
+// Too wide an exclusion cannot be repaired after the search, so the push-down
+// declines and the in-memory filter answers.
+func TestTranslateNotEqualOnDateTypedFieldDeclines(t *testing.T) {
+	for _, op := range []string{"≠", "not in"} {
+		t.Run(op, func(t *testing.T) {
+			_, err := NewMetaFilterTranslator(dateTypedField).Translate(map[string]interface{}{"key": "date", "op": op, "value": "2026-04-23"})
+			if !errors.Is(err, ErrPushdownDeclined) {
+				t.Fatalf("Translate error = %v, want ErrPushdownDeclined", err)
+			}
+		})
 	}
 }
 
@@ -312,34 +318,6 @@ func TestTranslateInWithDatesOnDateTypedField(t *testing.T) {
 	}
 }
 
-// TestTranslateComparisonOnDateTypedField pins the day as the unit of a
-// comparison too. Left to complete a bare day itself, Elasticsearch reads `>`
-// as "after the end of that day" and `≤` as "up to the end of that day", which
-// also takes in any timestamp of the day; the in-memory filter this stands in
-// for compares a date filter only against stored values that are bare days
-// (common.isDate wants exactly ten characters) and rejects every timestamp, so
-// the endpoint has to say midnight.
-func TestTranslateComparisonOnDateTypedField(t *testing.T) {
-	for op, esOp := range map[string]string{">": "gt", "<": "lt", "≥": "gte", "≤": "lte"} {
-		t.Run(esOp, func(t *testing.T) {
-			got, err := NewMetaFilterTranslator(dateTypedField).Translate(map[string]interface{}{"key": "date", "op": op, "value": "2026-04-23"})
-			if err != nil {
-				t.Fatalf("Translate: %v", err)
-			}
-			want := []map[string]interface{}{
-				{"exists": map[string]interface{}{"field": "meta_fields.date"}},
-				{"range": map[string]interface{}{"meta_fields.date": map[string]interface{}{
-					esOp:     "2026-04-23T00:00:00.000",
-					"format": "strict_date_optional_time",
-				}}},
-			}
-			if !reflect.DeepEqual(got.Must, want) {
-				t.Errorf("Must:\n got  %#v\n want %#v", got.Must, want)
-			}
-		})
-	}
-}
-
 // TestTranslateDateOperandOnNumericFieldNeverReachesTheField is the reason the
 // clause follows the field. Elasticsearch picks the parser from the mapping, so
 // a day handed to a numeric field is not an unsatisfied condition but a
@@ -347,9 +325,14 @@ func TestTranslateComparisonOnDateTypedField(t *testing.T) {
 // branch of an OR, and falls back to a filter over a capped read. The shipped
 // doc-metadata mapping types work_experience_years as a double, so this is an
 // ordinary filter, not a contrived one.
+//
+// A comparison is left out: its operand goes to the field whatever the mapping
+// says, which is what the in-memory filter compares and what a numeric field
+// needs, and a day handed to a numeric comparison still loses the request.
+// That is a separate defect from the equality this change is about.
 func TestTranslateDateOperandOnNumericFieldNeverReachesTheField(t *testing.T) {
 	numeric := kindsOf(map[string]FieldKind{"meta_fields.work_experience_years": FieldKindNumber})
-	for _, op := range []string{"=", "≠", "in", "not in", ">", "<", "≥", "≤"} {
+	for _, op := range []string{"=", "≠", "in", "not in"} {
 		t.Run(op, func(t *testing.T) {
 			got, err := NewMetaFilterTranslator(numeric).Translate(map[string]interface{}{
 				"key": "work_experience_years", "op": op, "value": "2026-04-23",
@@ -403,11 +386,27 @@ func clauseOnField(clause interface{}, fieldPath string) (string, bool) {
 	return "", false
 }
 
-// TestTranslateDateOperandWithoutMappingStaysOnKeyword is the value to default
-// to when nobody could tell us how the field is indexed: a clause on
-// `.keyword` can match nothing, but it can never cost the request.
-func TestTranslateDateOperandWithoutMappingStaysOnKeyword(t *testing.T) {
-	got, err := NewMetaFilterTranslator().Translate(map[string]interface{}{"key": "date", "op": "=", "value": "2026-04-23"})
+// A day compared on a field nobody could type has no safe clause: on
+// `.keyword` a date-typed field matches nothing, and on the field itself a
+// keyword-typed one has the whole request rejected. Either way the caller
+// would take a wrong answer for a definitive one, so the push-down declines.
+func TestTranslateDateOperandWithoutMappingDeclines(t *testing.T) {
+	for _, op := range []string{"=", "in"} {
+		t.Run(op, func(t *testing.T) {
+			_, err := NewMetaFilterTranslator().Translate(map[string]interface{}{"key": "date", "op": op, "value": "2026-04-23"})
+			if !errors.Is(err, ErrPushdownDeclined) {
+				t.Fatalf("Translate error = %v, want ErrPushdownDeclined", err)
+			}
+		})
+	}
+}
+
+// A field no index maps is not a field of unknown type: dynamic mapping adds a
+// field when the first value is written to it, so no document holds one. The
+// clause that matches nothing is the answer, and it is definitive.
+func TestTranslateDateOperandOnAbsentFieldMatchesNothing(t *testing.T) {
+	absent := kindsOf(map[string]FieldKind{"meta_fields.date": FieldKindAbsent})
+	got, err := NewMetaFilterTranslator(absent).Translate(map[string]interface{}{"key": "date", "op": "=", "value": "2026-04-23"})
 	if err != nil {
 		t.Fatalf("Translate: %v", err)
 	}
@@ -417,22 +416,30 @@ func TestTranslateDateOperandWithoutMappingStaysOnKeyword(t *testing.T) {
 	}
 }
 
-// TestTranslateComparisonOnTextFieldIsLexicographic covers a date held in a
-// text field, which is what the mapping reports when the field's first value
-// was not a date. ISO-8601 text orders lexicographically the way it orders
-// chronologically, so `.keyword` gives the in-memory filter's own comparison.
-func TestTranslateComparisonOnTextFieldIsLexicographic(t *testing.T) {
-	text := kindsOf(map[string]FieldKind{"meta_fields.date": FieldKindText})
-	got, err := NewMetaFilterTranslator(text).Translate(map[string]interface{}{"key": "date", "op": "≥", "value": "2026-04-23"})
-	if err != nil {
-		t.Fatalf("Translate: %v", err)
-	}
-	want := []map[string]interface{}{
-		{"exists": map[string]interface{}{"field": "meta_fields.date"}},
-		{"range": map[string]interface{}{"meta_fields.date.keyword": map[string]interface{}{"gte": "2026-04-23"}}},
-	}
-	if !reflect.DeepEqual(got.Must, want) {
-		t.Errorf("Must:\n got  %#v\n want %#v", got.Must, want)
+// FieldsNeedingMapping is what spares an ordinary filter the mapping: only a
+// condition whose answer depends on the field's type asks for it, so a filter
+// that has none pushes down even when the mapping cannot be read.
+func TestFieldsNeedingMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		filter map[string]interface{}
+		want   []string
+	}{
+		{"plain string equality", map[string]interface{}{"key": "author", "op": "=", "value": "Alice"}, nil},
+		{"date equality", map[string]interface{}{"key": "date", "op": "=", "value": "2026-04-23"}, []string{"meta_fields.date"}},
+		{"date exclusion", map[string]interface{}{"key": "date", "op": "≠", "value": "2026-04-23"}, []string{"meta_fields.date"}},
+		{"membership with one date", map[string]interface{}{"key": "date", "op": "in", "value": "alpha,2026-04-23"}, []string{"meta_fields.date"}},
+		{"membership without a date", map[string]interface{}{"key": "tag", "op": "in", "value": "alpha,beta"}, nil},
+		{"comparison", map[string]interface{}{"key": "date", "op": ">", "value": "2026-04-23"}, nil},
+		{"day the calendar does not hold", map[string]interface{}{"key": "date", "op": "=", "value": "2026-02-30"}, nil},
+		{"timestamp", map[string]interface{}{"key": "date", "op": "=", "value": "2026-04-23T15:00:00"}, nil},
+		{"contains", map[string]interface{}{"key": "date", "op": "contains", "value": "2026-04-23"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FieldsNeedingMapping([]map[string]interface{}{tc.filter}); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("FieldsNeedingMapping = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

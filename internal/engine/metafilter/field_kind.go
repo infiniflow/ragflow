@@ -16,22 +16,35 @@
 
 package metafilter
 
-import "time"
+import (
+	"errors"
+	"fmt"
+	"time"
+)
 
 // FieldKind is how the metadata index mapped one field. The clause for a
 // condition follows the field, not the operand: Elasticsearch picks the parser
-// from the mapping, so an operand the mapping cannot parse is not a failed
-// condition but a failed request - the whole push-down query is rejected and
-// the caller falls back to a filter over a capped read.
+// from the mapping, so the same operand means different things on different
+// fields, and getting it wrong does not fail that one condition. A day sent to
+// a numeric field fails the whole request (`all shards failed`, which costs the
+// other branch of an OR too); a day sent to a `.keyword` sub-field of a date
+// field matches nothing at all; and a day sent as an instant to a field another
+// index types as text is compared as text there, so that index contributes no
+// hits and nobody is told.
 type FieldKind int
 
 const (
-	// FieldKindUnknown is a field the mapping does not answer for, or one two
-	// tenant indices type differently. Clauses stay on the `.keyword`
-	// sub-field, which accepts any string: a field that is really a date then
-	// matches nothing, and that is the value worth defaulting to, because the
-	// alternative loses the whole query.
+	// FieldKindUnknown is a field nobody could type: the mapping was not read,
+	// or two indices of the query type it differently and one query serves
+	// them all. Clauses stay on the `.keyword` sub-field, which accepts any
+	// string, so an ordinary filter still pushes down; a condition whose
+	// answer depends on the type declines instead - see FieldsNeedingMapping.
 	FieldKindUnknown FieldKind = iota
+	// FieldKindAbsent is a field no index in the query maps at all. Dynamic
+	// mapping adds a field when the first value is written to it, so no
+	// document holds a value for this one: a clause that matches nothing is
+	// not a guess but the answer.
+	FieldKindAbsent
 	// FieldKindDate is `date` or `date_nanos`.
 	FieldKindDate
 	// FieldKindNumber is any of the numeric types.
@@ -43,6 +56,71 @@ const (
 // FieldKindResolver reports how one field, by its full path, is indexed.
 // FieldKindUnknown is the answer when the mapping is silent.
 type FieldKindResolver func(fieldPath string) FieldKind
+
+// ErrPushdownDeclined says the push-down cannot answer this filter, not that
+// the filter is wrong. The caller falls back to the in-memory filter, which
+// reads the stored values and so needs neither the mapping nor a day/instant
+// distinction. Declining costs a capped read; answering wrongly costs the
+// documents, and the caller takes any non-nil result as definitive.
+var ErrPushdownDeclined = errors.New("metafilter: push-down declined")
+
+// decline builds an ErrPushdownDeclined carrying why, for the log.
+func decline(format string, args ...interface{}) error {
+	return fmt.Errorf("%w: "+format, append([]interface{}{ErrPushdownDeclined}, args...)...)
+}
+
+// exactMatchOps are the operators that compare a value for equality. They are
+// the operators whose clause has to follow the mapping: a day handed to a
+// date-typed field is an instant, while the same day on a `.keyword` sub-field
+// is text, and the two select different documents.
+var exactMatchOps = map[string]bool{"=": true, "≠": true, "in": true, "not in": true}
+
+// negatedOps exclude what they match, so a clause that is too wide removes
+// documents the filter keeps.
+var negatedOps = map[string]bool{"≠": true, "not in": true}
+
+// FieldsNeedingMapping lists the field paths whose mapping decides the answer:
+// a condition comparing a calendar day for equality or membership. Every other
+// condition is translated the same way whatever the mapping says, so a caller
+// that gets an empty list can push down without reading the mapping at all -
+// and must, since requiring it would make an ordinary filter fall back to a
+// capped read whenever the mapping cannot be read.
+func FieldsNeedingMapping(filters []map[string]interface{}) []string {
+	var paths []string
+	seen := make(map[string]bool)
+	for _, flt := range filters {
+		op, _ := flt["op"].(string)
+		if !exactMatchOps[op] {
+			continue
+		}
+		key, _ := flt["key"].(string)
+		if key == "" || !conditionHoldsACalendarDay(flt, op) {
+			continue
+		}
+		path := metaFieldsPrefix + "." + key
+		if !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// conditionHoldsACalendarDay reports whether any operand of the condition is a
+// day the calendar holds, read the same way the translator reads it.
+func conditionHoldsACalendarDay(flt map[string]interface{}, op string) bool {
+	value := flt["value"]
+	if op == "in" || op == "not in" {
+		for _, member := range csvOrList(value, flt) {
+			if s, ok := member.(string); ok && isCalendarDay(s) {
+				return true
+			}
+		}
+		return false
+	}
+	s, ok := coerceScalar(value, flt).(string)
+	return ok && isCalendarDay(s)
+}
 
 // KindForIndexedType translates a mapping's field type. Types with no clause of
 // their own - booleans, ip, geo, objects - stay unknown, so they keep the
@@ -109,18 +187,6 @@ func dateEquals(fieldPath string, day string) map[string]interface{} {
 			fieldPath: map[string]interface{}{
 				"gte":    bound,
 				"lte":    bound,
-				"format": dateQueryFormat,
-			},
-		},
-	}
-}
-
-// dateCompare compares against one day on a date-typed field.
-func dateCompare(fieldPath string, esOp string, day string) map[string]interface{} {
-	return map[string]interface{}{
-		"range": map[string]interface{}{
-			fieldPath: map[string]interface{}{
-				esOp:     dateBound(day),
 				"format": dateQueryFormat,
 			},
 		},

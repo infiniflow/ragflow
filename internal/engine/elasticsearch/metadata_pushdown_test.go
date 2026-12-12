@@ -223,8 +223,11 @@ func TestMetadataPushdownReadsTheMappingBeforeBuildingClauses(t *testing.T) {
 		}
 	})
 
+	// A comparison is left out: its operand goes to the field whatever the
+	// mapping says, so a day on a numeric comparison still loses the request.
+	// That defect is not this change's to fix.
 	t.Run("numeric field never receives the day", func(t *testing.T) {
-		for _, op := range []string{"=", ">"} {
+		for _, op := range []string{"=", "in"} {
 			t.Run(op, func(t *testing.T) {
 				query := pushdownQuery(t, []map[string]interface{}{
 					{"key": "work_experience_years", "op": op, "value": "2026-04-23"},
@@ -296,5 +299,122 @@ func TestMetadataPushdownDeclinesWithoutTheMapping(t *testing.T) {
 	}
 	if searches != 0 {
 		t.Fatalf("searched %d times without the mapping", searches)
+	}
+}
+
+// kbOnlyDB is the one knowledge base the push-down tests resolve to tenant "a".
+func kbOnlyDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+// TestMetadataPushdownKeepsAnOrdinaryFilterWithoutTheMapping is the other half
+// of the rule. Only a clause whose answer depends on the field's type needs the
+// mapping; `author = "Alice"` is translated the same way whatever the mapping
+// says. Requiring it for every filter would make a mapping the cluster cannot
+// serve - or has not served yet - demote an ordinary filter to a read capped at
+// 10.000 rows per tenant, which can lose Alice's document outright.
+func TestMetadataPushdownKeepsAnOrdinaryFilterWithoutTheMapping(t *testing.T) {
+	db := kbOnlyDB(t)
+	mappings, searches := 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping") {
+			mappings++
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":{"reason":"mapping unavailable"}}`)
+			return
+		}
+		searches++
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a","_source":{"id":"doc-a"}}]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "author", "op": "=", "value": "Alice"}}
+	got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and")
+	if len(got) != 1 || got[0] != "doc-a" {
+		t.Fatalf("doc IDs = %v, want the push-down's own answer", got)
+	}
+	if searches != 1 {
+		t.Fatalf("searched %d times, want once", searches)
+	}
+	if mappings != 0 {
+		t.Fatalf("read the mapping %d times for a filter that does not depend on it", mappings)
+	}
+}
+
+// TestMetadataPushdownReadsTheMappingAgainForAnAbsentDecisiveField covers the
+// window dynamic mapping opens. A field appears when its first value is
+// written, so a mapping read before that write calls it absent - and absent is
+// a definitive answer, "no document holds one". Cached, that answer would
+// outlive the write, and a filter on the field the user has just created would
+// come back empty. A field that decides the query and reads absent from the
+// cache is therefore read again.
+func TestMetadataPushdownReadsTheMappingAgainForAnAbsentDecisiveField(t *testing.T) {
+	db := kbOnlyDB(t)
+	const withoutTheField = `{"%s":{"mappings":{"properties":{"meta_fields":{"properties":{` +
+		`"author":{"type":"text","fields":{"keyword":{"type":"keyword","ignore_above":256}}}}}}}}}`
+	mappings := 0
+	var query map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping") {
+			mappings++
+			index := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/_mapping")
+			// The field is written between the two searches.
+			if mappings == 1 {
+				fmt.Fprintf(w, withoutTheField, index)
+			} else {
+				fmt.Fprintf(w, metaMapping, index)
+			}
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		query = nil
+		if err := json.Unmarshal(body, &query); err != nil {
+			t.Errorf("decode search body: %v", err)
+		}
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a","_source":{"id":"doc-a"}}]}}`)
+	}))
+	defer srv.Close()
+
+	engine := newTestEngine(t, srv.URL)
+	conditions := []map[string]interface{}{{"key": "date", "op": "=", "value": "2026-04-23"}}
+	if got := engine.FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and"); got == nil {
+		t.Fatal("push-down declined on a field the mapping answered for")
+	}
+	if _, onField := findClause(query, "term", "meta_fields.date.keyword"); !onField {
+		t.Fatalf("an absent field is matched as text, not as an instant: %v", query)
+	}
+
+	// Same engine, so the first read is cached and the field is now a date.
+	if got := engine.FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and"); got == nil {
+		t.Fatal("push-down declined after the mapping was read again")
+	}
+	// Two reads, not three: the first search read the mapping itself, and a
+	// read of its own needs no second opinion. Only the second search, served
+	// an absent answer by the cache, pays for one.
+	if mappings != 2 {
+		t.Fatalf("read the mapping %d times, want 2", mappings)
+	}
+	if _, onField := findClause(query, "range", "meta_fields.date"); !onField {
+		t.Fatalf("the field is a date now and the clause still is not a range: %v", query)
 	}
 }

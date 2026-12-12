@@ -68,7 +68,10 @@ func TestParseFieldKindsReadsTheTypesItCanUse(t *testing.T) {
 
 // TestResolverUnknownWhenTenantIndicesDisagree: one query serves every tenant
 // index in scope, so a field they type differently has no clause that is right
-// for all of them, and neither has a field only some of them have.
+// for all of them. A field only some of them map is not a disagreement - a
+// clause on a field an index does not map matches nothing there, which is what
+// having no value for it means - and a field none of them map is absent, which
+// is an answer: no document holds one.
 func TestResolverUnknownWhenTenantIndicesDisagree(t *testing.T) {
 	mappings := map[string]map[string]interface{}{
 		"a": mappingOf(t, "a", `{"date":{"type":"date"},"shared":{"type":"keyword"}}`),
@@ -79,7 +82,7 @@ func TestResolverUnknownWhenTenantIndicesDisagree(t *testing.T) {
 	}
 
 	kinds := &MetaFieldKinds{}
-	resolve, err := kinds.Resolver(context.Background(), []string{"a", "b"}, fetch)
+	resolve, err := kinds.Resolver(context.Background(), []string{"a", "b"}, fetch, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +92,11 @@ func TestResolverUnknownWhenTenantIndicesDisagree(t *testing.T) {
 	if got := resolve("meta_fields.shared"); got != metafilter.FieldKindText {
 		t.Errorf("agreed field = %v, want text", got)
 	}
-	if got := resolve("meta_fields.extra"); got != metafilter.FieldKindUnknown {
-		t.Errorf("field only one index has = %v, want unknown", got)
+	if got := resolve("meta_fields.extra"); got != metafilter.FieldKindDate {
+		t.Errorf("field only one index has = %v, want date", got)
 	}
-	if got := resolve("meta_fields.absent"); got != metafilter.FieldKindUnknown {
-		t.Errorf("field nobody has = %v, want unknown", got)
+	if got := resolve("meta_fields.absent"); got != metafilter.FieldKindAbsent {
+		t.Errorf("field nobody has = %v, want absent", got)
 	}
 }
 
@@ -108,7 +111,7 @@ func TestResolverReadsEachIndexOnce(t *testing.T) {
 
 	kinds := &MetaFieldKinds{}
 	for range 3 {
-		resolve, err := kinds.Resolver(context.Background(), []string{"a"}, fetch)
+		resolve, err := kinds.Resolver(context.Background(), []string{"a"}, fetch, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +136,7 @@ func TestResolverFailsWhenAMappingIsUnreadable(t *testing.T) {
 	}
 
 	kinds := &MetaFieldKinds{}
-	resolve, err := kinds.Resolver(context.Background(), []string{"a", "b"}, fetch)
+	resolve, err := kinds.Resolver(context.Background(), []string{"a", "b"}, fetch, nil)
 	if err == nil {
 		t.Fatal("expected the unreadable mapping to be reported")
 	}

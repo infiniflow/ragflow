@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -790,21 +791,29 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		indexNames = append(indexNames, indexName)
 	}
 
-	// Each clause follows the field it reads, so the mapping has to be known
-	// before the query is built: a clause the mapping refuses does not fail its
-	// own condition, it has the whole request rejected. Without the mapping the
-	// push-down declines and the caller filters in memory, which is slower and
-	// capped but right.
-	fieldKinds, err := e.metaFieldKindResolver(ctx, indexNames)
-	if err != nil {
-		common.Warn("FilterDocIdsByMetaPushdown: failed to read the metadata mapping", zap.Strings("indices", indexNames), zap.Error(err))
-		return nil
+	// A clause whose answer depends on how the field is typed - a day compared
+	// for equality, which is an instant on a date field and text on a keyword
+	// one - is built from the mapping. Every other clause is built the same way
+	// whatever the mapping says, so an ordinary filter never pays for the
+	// mapping and never loses the push-down when it cannot be read.
+	var options []metafilter.TranslatorOption
+	if decisive := metafilter.FieldsNeedingMapping(conditions); len(decisive) > 0 {
+		fieldKinds, err := e.metaFieldKindResolver(ctx, indexNames, decisive)
+		if err != nil {
+			common.Warn("FilterDocIdsByMetaPushdown: failed to read the metadata mapping", zap.Strings("indices", indexNames), zap.Error(err))
+		} else {
+			options = append(options, metafilter.WithFieldKinds(fieldKinds))
+		}
 	}
 
 	// Build the filter query using the full meta_filter logic
-	queryBody, err := metafilter.BuildMetaFilterQuery(conditions, logic, kbIDs, metafilter.WithFieldKinds(fieldKinds))
+	queryBody, err := metafilter.BuildMetaFilterQuery(conditions, logic, kbIDs, options...)
 	if err != nil {
-		common.Debug("FilterDocIdsByMetaPushdown: build query failed", zap.String("error", err.Error()))
+		if errors.Is(err, metafilter.ErrPushdownDeclined) {
+			common.Debug("FilterDocIdsByMetaPushdown: declined", zap.Error(err))
+		} else {
+			common.Debug("FilterDocIdsByMetaPushdown: build query failed", zap.String("error", err.Error()))
+		}
 		return nil
 	}
 

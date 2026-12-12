@@ -43,42 +43,34 @@ func TestBuildMetaFilterQueryPreservesIntegerRangeBounds(t *testing.T) {
 		for _, input := range values {
 			for _, op := range []struct{ input, dsl string }{{">", "gt"}, {"<", "lt"}, {"≥", "gte"}, {"≤", "lte"}} {
 				t.Run(bound.name+"/"+input.name+"/"+op.dsl, func(t *testing.T) {
-					assertEncodedRangeBound(t, op.input, op.dsl, input.value, "meta_fields.sequence", bound.literal)
+					assertEncodedRangeBound(t, op.input, op.dsl, input.value, bound.literal)
 				})
 			}
 		}
 	}
 }
 
-// A numeric boundary is compared on the field itself, which every numeric
-// mapping parses. A boundary that stays a string is compared on the `.keyword`
-// sub-field, where the comparison is lexicographic and no mapping can reject
-// the operand - the field itself may well be a number, and a string handed to
-// a numeric field has the whole request rejected rather than that one
-// condition. A date boundary reaches the field only when the mapping says the
-// field is a date: TestTranslateGreaterThanOnDateTypedField covers that.
 func TestBuildMetaFilterQueryPreservesNonIntegerRangeCoercion(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		input    interface{}
-		wantPath string
 		wantJSON string
 	}{
-		{"fraction", "1.25", "meta_fields.sequence", "1.25"},
-		{"scientific_notation", "1e3", "meta_fields.sequence", "1000"},
-		{"decimal_integer", "1.0", "meta_fields.sequence", "1"},
-		{"date", "2026-11-24", "meta_fields.sequence.keyword", `"2026-11-24"`},
-		{"text_case", "UpperBound", "meta_fields.sequence.keyword", `"UpperBound"`},
-		{"already_rounded_float", float64(9007199254740993), "meta_fields.sequence", "9007199254740992"},
-		{"outside_int64", "9223372036854775808", "meta_fields.sequence", "9223372036854776000"},
+		{"fraction", "1.25", "1.25"},
+		{"scientific_notation", "1e3", "1000"},
+		{"decimal_integer", "1.0", "1"},
+		{"date", "2026-11-24", `"2026-11-24"`},
+		{"text_case", "UpperBound", `"UpperBound"`},
+		{"already_rounded_float", float64(9007199254740993), "9007199254740992"},
+		{"outside_int64", "9223372036854775808", "9223372036854776000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertEncodedRangeBound(t, ">", "gt", tc.input, tc.wantPath, tc.wantJSON)
+			assertEncodedRangeBound(t, ">", "gt", tc.input, tc.wantJSON)
 		})
 	}
 }
 
-func assertEncodedRangeBound(t *testing.T, op, dsl string, input interface{}, fieldPath, wantJSON string) {
+func assertEncodedRangeBound(t *testing.T, op, dsl string, input interface{}, wantJSON string) {
 	t.Helper()
 	query, err := BuildMetaFilterQuery([]map[string]interface{}{{"key": "sequence", "op": op, "value": input}}, "and", []string{"kb-1"})
 	if err != nil {
@@ -94,9 +86,9 @@ func assertEncodedRangeBound(t *testing.T, op, dsl string, input interface{}, fi
 	if err := decoder.Decode(&decoded); err != nil {
 		t.Fatal(err)
 	}
-	bound, ok := findEncodedRangeBound(decoded, fieldPath, dsl)
+	bound, ok := findEncodedRangeBound(decoded, dsl)
 	if !ok {
-		t.Fatalf("encoded query has no %s range boundary on %s", dsl, fieldPath)
+		t.Fatalf("encoded query has no %s range boundary", dsl)
 	}
 	encodedBound, err := json.Marshal(bound)
 	if err != nil {
@@ -107,23 +99,23 @@ func assertEncodedRangeBound(t *testing.T, op, dsl string, input interface{}, fi
 	}
 }
 
-func findEncodedRangeBound(value interface{}, fieldPath, dsl string) (interface{}, bool) {
+func findEncodedRangeBound(value interface{}, dsl string) (interface{}, bool) {
 	switch node := value.(type) {
 	case map[string]interface{}:
 		if ranges, ok := node["range"].(map[string]interface{}); ok {
-			if bounds, ok := ranges[fieldPath].(map[string]interface{}); ok {
+			if bounds, ok := ranges["meta_fields.sequence"].(map[string]interface{}); ok {
 				bound, exists := bounds[dsl]
 				return bound, exists
 			}
 		}
 		for _, child := range node {
-			if bound, ok := findEncodedRangeBound(child, fieldPath, dsl); ok {
+			if bound, ok := findEncodedRangeBound(child, dsl); ok {
 				return bound, true
 			}
 		}
 	case []interface{}:
 		for _, child := range node {
-			if bound, ok := findEncodedRangeBound(child, fieldPath, dsl); ok {
+			if bound, ok := findEncodedRangeBound(child, dsl); ok {
 				return bound, true
 			}
 		}

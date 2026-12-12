@@ -209,6 +209,24 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 
 	fieldPath := t.fieldName(key)
 	kind := t.kindOf(fieldPath)
+	if exactMatchOps[op] && conditionHoldsACalendarDay(flt, op) {
+		switch {
+		case kind == FieldKindUnknown:
+			// Any clause we could build here looks definitive and is a guess:
+			// on `.keyword` a date-typed field matches nothing, on the field
+			// itself a numeric one fails the whole request, and a field two
+			// indices type differently answers for one of them and silently
+			// drops the other's documents.
+			return nil, decline("field %s holds a calendar day but its type is unknown", fieldPath)
+		case kind == FieldKindDate && negatedOps[op]:
+			// A date field indexes an instant, so a stored 2026-04-23T00:00:00
+			// is the same point as the day and is excluded with it - while the
+			// in-memory filter, which compares a day only against a stored
+			// day, keeps that document. Excluding too much cannot be repaired
+			// after the search: the document never reaches us.
+			return nil, decline("%s on a date field %s cannot exclude a day without excluding that day's midnight", op, fieldPath)
+		}
+	}
 
 	switch op {
 	case "empty":
@@ -220,7 +238,7 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 	case "≠":
 		return t.translateNotEqual(fieldPath, value, flt, kind), nil
 	case ">", "<", "≥", "≤":
-		return t.translateRange(fieldPath, op, value, flt, kind), nil
+		return t.translateRange(fieldPath, op, value, flt), nil
 	case "in":
 		return t.translateIn(fieldPath, value, flt, kind), nil
 	case "not in":
@@ -278,12 +296,13 @@ func (t *MetaFilterTranslator) translateNotEqual(fieldPath string, value interfa
 	}
 }
 
-func (t *MetaFilterTranslator) translateRange(fieldPath string, op string, value interface{}, flt map[string]interface{}, kind FieldKind) *TranslatedFilter {
+func (t *MetaFilterTranslator) translateRange(fieldPath string, op string, value interface{}, flt map[string]interface{}) *TranslatedFilter {
 	coerced := coerceRangeValue(value, flt)
+	sqlOp := rangeOps[op]
 	return &TranslatedFilter{
 		Must: []map[string]interface{}{
 			{"exists": map[string]interface{}{"field": fieldPath}},
-			rangeBound(fieldPath, rangeOps[op], coerced, kind),
+			{"range": map[string]interface{}{fieldPath: map[string]interface{}{sqlOp: coerced}}},
 		},
 	}
 }
@@ -554,29 +573,6 @@ func termOrMatch(fieldPath string, value interface{}, kind FieldKind) map[string
 		return dateEquals(fieldPath, s)
 	}
 	return keywordTerm(fieldPath, s)
-}
-
-// rangeBound compares a field against one endpoint.
-//
-// A numeric operand goes to the field itself, which every numeric mapping
-// parses and a date mapping reads as epoch milliseconds. A string operand goes
-// to the field only when the field is a date and the string is a day, with the
-// query's own date format; otherwise it goes to `.keyword`, where the
-// comparison is lexicographic - which for ISO-8601 text is chronological, and
-// is what the in-memory filter does - and where no mapping can reject it.
-func rangeBound(fieldPath string, esOp string, value interface{}, kind FieldKind) map[string]interface{} {
-	s, ok := value.(string)
-	if !ok {
-		return map[string]interface{}{
-			"range": map[string]interface{}{fieldPath: map[string]interface{}{esOp: value}},
-		}
-	}
-	if kind == FieldKindDate && isCalendarDay(s) {
-		return dateCompare(fieldPath, esOp, s)
-	}
-	return map[string]interface{}{
-		"range": map[string]interface{}{keywordPath(fieldPath): map[string]interface{}{esOp: s}},
-	}
 }
 
 // termsStringOrNumeric matches any of the members.
