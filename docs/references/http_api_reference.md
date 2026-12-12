@@ -1040,6 +1040,24 @@ Failure:
 
 ---
 
+### List suggested dataset questions
+
+`GET /api/v1/datasets/{dataset_id}/suggested_questions`
+
+Returns starter questions stored on searchable chunks of the dataset. The request requires permission to use the dataset. Configure automatic question extraction and parse your documents, or add questions to individual chunks.
+
+- `limit` (optional): Maximum number of unique questions to return. Accepts integers from 1 to 20. Defaults to 5.
+
+The endpoint reads a bounded sample of matching chunks. A dataset with no indexed questions returns an empty `data` array.
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": ["How do I reset my password?", "Where can I see my account history?"]
+}
+```
+
 ## FILE MANAGEMENT WITHIN DATASET
 
 ---

@@ -3258,6 +3258,9 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 		// A NULL cell yields NULL here, so writers store the column default
 		// instead (see shapeMemoryMessageRow).
 		if k == "exists" {
+			if !memIndex && v == "question_kwd" {
+				v = "questions"
+			}
 			cond = append(cond, fmt.Sprintf("%v!=''", v))
 			continue
 		}

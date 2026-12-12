@@ -210,3 +210,10 @@ func TestChunkIDPrefixFilterUsesRegex(t *testing.T) {
 		}
 	}
 }
+
+func TestChunkQuestionExistsFilterUsesStoredColumn(t *testing.T) {
+	condition := equivalentConditionToStr(map[string]interface{}{"exists": "question_kwd"}, nil)
+	if condition != "questions!=''" {
+		t.Fatalf("question existence condition = %q; want questions!=''", condition)
+	}
+}
