@@ -931,6 +931,30 @@ func TestRetrievalAggregatesDocumentsByID(t *testing.T) {
 	}
 }
 
+func TestAggregateDocumentsBreaksCountTiesByRank(t *testing.T) {
+	result := &RetrievalSearchResult{
+		IDs: []string{"a", "b1", "c", "b2", "d"},
+		Field: map[string]map[string]interface{}{
+			"a":  {"doc_id": "doc-a", "docnm_kwd": "report.pdf"},
+			"b1": {"doc_id": "doc-b", "docnm_kwd": "notes.pdf"},
+			"c":  {"doc_id": "doc-c", "docnm_kwd": "report.pdf"},
+			"b2": {"doc_id": "doc-b", "docnm_kwd": "notes.pdf"},
+			"d":  {"doc_id": "doc-d", "docnm_kwd": "guide.pdf"},
+		},
+	}
+	// The best hit belongs to c, ahead of a despite their identical names.
+	got := aggregateDocuments(result, []int{2, 1, 0, 3, 4})
+	want := []map[string]interface{}{
+		{"doc_id": "doc-b", "doc_name": "notes.pdf", "count": 2},
+		{"doc_id": "doc-c", "doc_name": "report.pdf", "count": 1},
+		{"doc_id": "doc-a", "doc_name": "report.pdf", "count": 1},
+		{"doc_id": "doc-d", "doc_name": "guide.pdf", "count": 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("doc_aggs=%v, want %v", got, want)
+	}
+}
+
 func TestAggregateDocumentsWithoutIDsByName(t *testing.T) {
 	result := &RetrievalSearchResult{
 		IDs: []string{"chunk-1", "chunk-2", "chunk-3", "chunk-4"},
