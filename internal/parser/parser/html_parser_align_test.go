@@ -473,6 +473,33 @@ SELECT * FROM t
 	}
 }
 
+func TestHTMLParser_PreservesNestedPreBlock(t *testing.T) {
+	const code = "    step()\n  done()\n"
+	for _, tc := range []struct {
+		name, html string
+		want       []string
+	}{
+		{"wrapped code alone", "<div><pre><code>" + code + "</code></pre></div>", []string{code}},
+		{"between prose", "<article>Run <code>this</code>:<pre><code>" + code + "</code></pre>Next.</article>", []string{"Run this:", code, "Next."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := NewHTMLParser().ParseWithResult(t.Context(), "guide.html", []byte(tc.html))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			items := ItemsToMaps(result.JSON)
+			if len(items) != len(tc.want) {
+				t.Fatalf("got %v, want %d text items", items, len(tc.want))
+			}
+			for i, want := range tc.want {
+				if items[i]["text"] != want || (want == code && items[i]["layout"] != "code") {
+					t.Errorf("item %d = %#v, want %q", i, items[i], want)
+				}
+			}
+		})
+	}
+}
+
 // TestHTMLParser_AlignmentGolden verifies Go's ParseWithResult output is
 // content-equivalent to Python's RAGFlowHtmlParser on the shared sample, using
 // the shared concatenation-normalization alignment tool (align_test.go).
