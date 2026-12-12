@@ -87,6 +87,13 @@ type ChatResponse struct {
 	ReasonContent *string                  `json:"reason_content"`
 	ToolCalls     []map[string]interface{} `json:"tool_calls,omitempty"`
 	Usage         *TokenUsage              `json:"usage,omitempty"`
+	// FinishReason is the provider's normalized stop reason for this
+	// response, in OpenAI vocabulary: "stop", "length", "tool_calls",
+	// "content_filter". nil means the driver could not determine it —
+	// consumers must treat nil as unknown, not as a successful stop.
+	// "length" marks a reply cut off at max_tokens, which callers can
+	// use to avoid persisting a truncated answer as if it were complete.
+	FinishReason *string `json:"finish_reason,omitempty"`
 }
 
 // TokenUsage holds token usage split for one LLM call. Consumed by
@@ -360,6 +367,13 @@ type ChatConfig struct {
 	// non-nil) after the stream completes; callers read it the same
 	// way they read ToolCallsResult.
 	UsageResult *TokenUsage `json:"-"`
+	// FinishReasonResult receives the normalized stop reason of a
+	// completed stream, following the same out-param pattern as
+	// UsageResult: the driver writes it (if non-nil) after the stream
+	// finishes; an empty string means the provider never reported one.
+	// The streaming path has no ChatResponse to carry the value, so
+	// this is how the tool loop and chat pipeline observe truncation.
+	FinishReasonResult *string `json:"-"`
 }
 
 type APIConfig struct {
