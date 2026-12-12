@@ -1,6 +1,7 @@
 package table
 
 import (
+	"image"
 	"math"
 	"regexp"
 	"slices"
@@ -165,11 +166,12 @@ func cleanTableGrid(rows [][]pdf.TSRCell) [][]pdf.TSRCell {
 	return CleanupOrphanRows(rows)
 }
 
-// RenderedCellPositions maps occupied grid slots to the cells emitted by
+// RenderedCellPositions maps occupied grid slots to the rectangles emitted by
 // the HTML renderer. Carry unique slot numbers through the same cleanup,
 // span folding and normalization on a copy. Equal values in different
 // cells must remain distinguishable even when CalSpans deduplicates text.
-func RenderedCellPositions(grid [][]pdf.TSRCell) map[[2]int][2]int {
+// X is the column, Y the row, and the upper bounds are exclusive.
+func RenderedCellPositions(grid [][]pdf.TSRCell) map[[2]int]image.Rectangle {
 	rows := make([][]pdf.TSRCell, len(grid))
 	var sources [][2]int
 	for r, row := range grid {
@@ -184,7 +186,7 @@ func RenderedCellPositions(grid [][]pdf.TSRCell) map[[2]int][2]int {
 	rows = cleanTableGrid(rows)
 	spans, covered := CalSpans(rows)
 	data := ToTableData(rows, "", nil, spans, covered)
-	positions := make(map[[2]int][2]int, len(sources))
+	positions := make(map[[2]int]image.Rectangle, len(sources))
 	for r, row := range data.Grid {
 		for c, cell := range row {
 			for _, token := range strings.Fields(cell.Text) {
@@ -195,7 +197,7 @@ func RenderedCellPositions(grid [][]pdf.TSRCell) map[[2]int][2]int {
 				if _, duplicate := positions[sources[i]]; duplicate {
 					return nil
 				}
-				positions[sources[i]] = [2]int{r, c}
+				positions[sources[i]] = image.Rect(c, r, c+max(1, cell.ColSpan), r+max(1, cell.RowSpan))
 			}
 		}
 	}

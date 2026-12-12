@@ -101,6 +101,7 @@ func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
 }
 
 func (p *Parser) extractPageTables(ctx context.Context, pageImg image.Image, boxes []pdf.TextBox, pg int, docAnalyzer pdf.DocAnalyzer, tb pdf.TableBuilder, scale float64, matches []tbl.TableMatch) []pdf.TableItem {
+	matches = distinctTableMatches(matches)
 	extractMatch := func(ctx context.Context, index int, match tbl.TableMatch) pageTableCrop {
 		// Replay uses the original DLA match index for every crop of that match.
 		ctx = context.WithValue(ctx, tableIdxCtxKey, index)
@@ -124,21 +125,38 @@ func (p *Parser) extractPageTables(ctx context.Context, pageImg image.Image, box
 		}
 		return extractMatch(partCtx, index, part)
 	}
+	// Keep original matches intact for recognition and replay. Only publish
+	// a trim once both resulting grids account for their share of the parent.
+	active := slices.Clone(matches)
+	rejected := make(map[int]bool)
 	for _, trim := range tbl.FindTailTrims(matches, boxes, scale) {
-		if !extractOriginal(trim.LowerIndex).usable(boxes) {
+		parent := extractOriginal(trim.UpperIndex)
+		lower := extractOriginal(trim.LowerIndex)
+		if !lower.preservesFields(parent, boxes) {
+			// A wider lower crop may win the subsequent overlap ranking
+			// by box count. It must not replace the fields it just lost.
+			rejected[trim.LowerIndex] = parent.usable(boxes)
 			continue
 		}
-		originalUpper := extractOriginal(trim.UpperIndex)
 		upper := extractPart(trim.UpperIndex, trim.TrimmedUpper)
-		if upper.preservesFields(originalUpper, boxes) {
-			matches[trim.UpperIndex] = trim.TrimmedUpper
+		if upper.preservesFields(parent, boxes) {
+			active[trim.UpperIndex] = trim.TrimmedUpper
 			extracted[trim.UpperIndex] = upper
+		} else if parent.usable(boxes) {
+			rejected[trim.LowerIndex] = true
+		}
+	}
+
+	// A failed trim's lower candidate cannot be reused as a split owner.
+	for i, reject := range rejected {
+		if reject {
+			active[i] = tbl.TableMatch{}
 		}
 	}
 
 	var crops []pageTableCrop
 	trySplit := func(index int, parent pageTableCrop, parts []tbl.TableMatch) bool {
-		owners, ok := findSplitPartOwners(index, parts, matches)
+		owners, ok := findSplitPartOwners(index, parts, active)
 		if !ok {
 			return false
 		}
@@ -158,7 +176,10 @@ func (p *Parser) extractPageTables(ctx context.Context, pageImg image.Image, box
 		crops = append(crops, newCrops...)
 		return true
 	}
-	for i, match := range matches {
+	for i, match := range active {
+		if match.Region.X1 <= match.Region.X0 {
+			continue
+		}
 		crop := extractOriginal(i)
 		if parts := tbl.SplitTableMatch(match, crop.TableItem, boxes); len(parts) > 0 && trySplit(i, crop, parts) {
 			continue
@@ -169,8 +190,29 @@ func (p *Parser) extractPageTables(ctx context.Context, pageImg image.Image, box
 	}
 	selected := selectPageTableCrops(crops, boxes, pageImg, tb)
 	items := make([]pdf.TableItem, 0, len(selected))
-	for _, crop := range selected {
+	for i, crop := range selected {
 		item := crop.TableItem
+		if len(crop.byBox) > 0 {
+			// Use the same input boundary as assembly. Contained fragments
+			// and duplicate OCR boxes are represented by their retained copy.
+			top := firstTableCellTop(item.Cells)
+			var rendered map[int]cropCell
+			for _, idx := range crop.match.BoxIdx {
+				if boxes[idx].LayoutType == pdf.LayoutTypeTitle {
+					rendered = crop.rendered().byBox
+					break
+				}
+			}
+			for k, idx := range crop.match.BoxIdx {
+				item.Positions[k].TableOwner = i + 1
+				box := &boxes[idx]
+				_, renderedTitle := rendered[idx]
+				if box.LayoutType == pdf.LayoutTypeTable && box.Bottom*scale-item.CropOffY >= top ||
+					box.LayoutType == pdf.LayoutTypeTitle && renderedTitle {
+					box.TableOwner = i + 1
+				}
+			}
+		}
 		bands := crop.annotationCells
 		if bands == nil {
 			bands = item.Cells
@@ -179,6 +221,22 @@ func (p *Parser) extractPageTables(ctx context.Context, pageImg image.Image, box
 		items = append(items, item)
 	}
 	return items
+}
+
+// Mask identical detections without renumbering later TSR matches in replay.
+func distinctTableMatches(matches []tbl.TableMatch) []tbl.TableMatch {
+	result := slices.Clone(matches)
+	seen := make(map[[4]float64][]int)
+	for i, match := range matches {
+		r := match.Region
+		key := [4]float64{r.X0, r.Y0, r.X1, r.Y1}
+		if slices.ContainsFunc(seen[key], func(j int) bool { return slices.Equal(matches[j].BoxIdx, match.BoxIdx) }) {
+			result[i] = tbl.TableMatch{}
+			continue
+		}
+		seen[key] = append(seen[key], i)
+	}
+	return result
 }
 
 // findSplitPartOwners identifies standalone detections that can supply a

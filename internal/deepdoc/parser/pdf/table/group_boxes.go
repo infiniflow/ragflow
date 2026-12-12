@@ -58,7 +58,8 @@ func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) ([][]pdf.TSRCell,
 	cells := make([]*pdf.TSRCell, len(boxes))
 	for i, b := range boxes {
 		row := rowOf[i]
-		if col, ok := cCompressed[row][b.C]; ok {
+		if col, ok := gridColumn(cCompressed[row], b.C, len(grid[row])); ok &&
+			(strings.TrimSpace(b.Text) != "" || b.H > 0 || b.SP > 0) {
 			cells[order[i]] = &grid[row][col]
 		}
 	}
@@ -380,14 +381,19 @@ func compressColIndices(boxes []pdf.TextBox, rowOf []int, compressed int) (map[i
 	return cCompressed, maxCol
 }
 
+// A missing C follows the grid's existing first-column fallback.
+func gridColumn(ranks map[int]int, c, width int) (int, bool) {
+	col := ranks[c]
+	return col, col >= 0 && col < width
+}
+
 // buildGrid builds the final cell grid from the collected and compressed data.
 func buildGrid(cmap map[int]map[int]*rb, cCompressed map[int]map[int]int, maxCol, compressed int) [][]pdf.TSRCell {
 	rows := make([][]pdf.TSRCell, compressed+1)
 	for ri := 0; ri <= compressed; ri++ {
 		rows[ri] = make([]pdf.TSRCell, maxCol+1)
 		for ci, v := range cmap[ri] {
-			cci := cCompressed[ri][ci]
-			if cci <= maxCol {
+			if cci, ok := gridColumn(cCompressed[ri], ci, len(rows[ri])); ok {
 				if rows[ri][cci].Text == "" {
 					rows[ri][cci].Text = v.txt
 					rows[ri][cci].X0 = v.x0

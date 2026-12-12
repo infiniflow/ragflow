@@ -392,3 +392,24 @@ func TestBuildGrid(t *testing.T) {
 		t.Errorf("row 1 wrong: %q %q", rows[1][0].Text, rows[1][1].Text)
 	}
 }
+
+func TestUnrankedTableSourceUsesRenderedCell(t *testing.T) {
+	boxes := []pdf.TextBox{
+		{X0: 10, X1: 20, Top: 4, Bottom: 14, R: 0, C: -1, Text: "unranked"},
+		{X0: 30, X1: 40, Top: 4, Bottom: 14, R: 0, C: 0, Text: "ranked", HasTableAnnotations: true},
+	}
+	grid, assigned := GroupCropBoxesByRC(boxes, nil)
+	if len(grid) != 1 || len(grid[0]) != 1 || !strings.Contains(grid[0][0].Text, "unranked") ||
+		!strings.Contains(grid[0][0].Text, "ranked") {
+		t.Fatalf("expected both source texts in the allocated cell: %v", grid)
+	}
+	for _, cell := range assigned {
+		if cell != &grid[0][0] {
+			t.Fatal("a source rendered in column zero did not link to that cell")
+		}
+	}
+	grid, assigned = GroupCropBoxesByRC([]pdf.TextBox{{R: 0, C: -1, Text: "no column", HasTableAnnotations: true}}, nil)
+	if len(grid[0]) != 0 || assigned[0] != nil {
+		t.Fatal("source received a link despite no allocated column")
+	}
+}
