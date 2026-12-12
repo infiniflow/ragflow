@@ -712,8 +712,11 @@ func kbPrompt(kbinfos map[string]interface{}, maxTokens int, hashID bool) []stri
 		return nil
 	}
 
-	// Extract content strings.
-	var knowledges []string
+	// Keep the non-empty chunks, in order, while they fit in 97% of the token
+	// budget; the chunk that would cross it is left out.
+	var kept []map[string]interface{}
+	var texts []string
+	usedTokens := 0
 	for _, m := range chunksRaw {
 		text := getMapString(m, "content")
 		if text == "" {
@@ -722,31 +725,21 @@ func kbPrompt(kbinfos map[string]interface{}, maxTokens int, hashID bool) []stri
 		if text == "" {
 			continue
 		}
-		knowledges = append(knowledges, text)
-	}
-
-	if len(knowledges) == 0 {
-		return nil
-	}
-
-	// Truncate at 97% token budget.
-	usedTokens := 0
-	chunksNum := 0
-	for i, c := range knowledges {
-		usedTokens += tokenizer.NumTokensFromString(c)
-		chunksNum++
-		if usedTokens > int(float64(maxTokens)*0.97) {
-			knowledges = knowledges[:i]
+		tokens := tokenizer.NumTokensFromString(text)
+		if usedTokens+tokens > int(float64(maxTokens)*0.97) {
 			common.Warn("kb_prompt: truncating chunks",
-				zap.Int("kept", len(knowledges)),
+				zap.Int("kept", len(kept)),
 				zap.Int("total", len(chunksRaw)))
 			break
 		}
+		usedTokens += tokens
+		kept = append(kept, m)
+		texts = append(texts, text)
 	}
 
 	// Format each chunk.
-	knowledges = nil // reuse
-	for i, m := range chunksRaw[:chunksNum] {
+	var knowledges []string
+	for i, m := range kept {
 
 		id := i
 		if hashID {
@@ -771,12 +764,7 @@ func kbPrompt(kbinfos map[string]interface{}, maxTokens int, hashID bool) []stri
 			}
 		}
 
-		cnt += "\n└── Content:\n"
-		text := getMapString(m, "content")
-		if text == "" {
-			text = getMapString(m, "content_with_weight")
-		}
-		cnt += text
+		cnt += "\n└── Content:\n" + texts[i]
 		knowledges = append(knowledges, cnt)
 	}
 
