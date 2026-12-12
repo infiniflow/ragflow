@@ -639,9 +639,10 @@ func (h *heredocExpansion) feed(line string, number, next int) []logicalLine {
 			}
 			continue
 		}
-		if line[i] == '\\' && i+1 < len(line) {
+		if line[i] == '\\' && i+1 < len(line) && !h.inSingle {
 			// The escape belongs to the substitution text and hides the next
-			// byte from the delimiter search.
+			// byte from the delimiter search. Inside single quotes a backslash
+			// is literal, so it escapes nothing there.
 			h.buf = append(h.buf, line[i], line[i+1])
 			i++
 			continue
