@@ -628,11 +628,16 @@ func TestTitleCap_HierarchyPipeline_PostMediaPiecesKeepBodyPages(t *testing.T) {
 }
 
 // TestTitleCap_HierarchyPipeline_ClosedCarriedHeadingNotRepeated pins that a
-// carried heading closed inside the group is not re-attached to the group's
-// cap pieces: ## C closes the carried ## B, so only # A is repeated.
+// carried heading governs the cap pieces up to the heading that closes it and
+// none after: ## C closes the carried ## B, so the intro pieces lead with
+// # A and ## B, and the pieces of ## C's body lead with # A and ## C only.
 func TestTitleCap_HierarchyPipeline_ClosedCarriedHeadingNotRepeated(t *testing.T) {
 	charTokenizer()
 	defer restoreTokenizer()
+	intro := make([]string, 8)
+	for i := range intro {
+		intro[i] = fmt.Sprintf("I%02d。", i)
+	}
 	body := strings.Join(joinSentences(12), "")
 	p := newTitleParam(t, "hierarchy", 20, [][]string{{`^# `, `^## `}})
 	inputs := map[string]any{
@@ -643,7 +648,7 @@ func TestTitleCap_HierarchyPipeline_ClosedCarriedHeadingNotRepeated(t *testing.T
 			{Text: "## B", DocType: "text"},
 			{Text: "b body", DocType: "text"},
 			{Text: "figure", DocType: "image", ImgID: "fig"},
-			{Text: "intro", DocType: "text"},
+			{Text: strings.Join(intro, ""), DocType: "text"},
 			{Text: "## C", DocType: "text"},
 			{Text: body, DocType: "text"},
 			{Text: "# D", DocType: "text"},
@@ -655,19 +660,24 @@ func TestTitleCap_HierarchyPipeline_ClosedCarriedHeadingNotRepeated(t *testing.T
 		t.Fatalf("invokeHierarchy: %v", err)
 	}
 	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
-	pieces := 0
+	introPieces, bodyPieces := 0, 0
 	for i, ck := range chunks {
 		text := toString(ck["text"])
-		if !strings.Contains(text, "S") || strings.Contains(text, "intro") {
-			continue
-		}
-		pieces++
-		if !strings.HasPrefix(text, "# A\n") || strings.Contains(text, "## B") {
-			t.Errorf("piece %d = %q, want the # A prefix without the closed ## B", i, text)
+		switch {
+		case strings.Contains(text, "I0"):
+			introPieces++
+			if !strings.HasPrefix(text, "# A\n## B\n") || strings.Contains(text, "## C") {
+				t.Errorf("intro piece %d = %q, want the # A / ## B prefix", i, text)
+			}
+		case strings.Contains(text, "S0") || strings.Contains(text, "S1"):
+			bodyPieces++
+			if !strings.HasPrefix(text, "# A\n## C\n") || strings.Contains(text, "## B") {
+				t.Errorf("body piece %d = %q, want the # A / ## C prefix without the closed ## B", i, text)
+			}
 		}
 	}
-	if pieces == 0 {
-		t.Fatal("expected cap pieces after the first one of the post-media group")
+	if introPieces <= 1 || bodyPieces <= 1 {
+		t.Fatalf("expected both sections to split into several pieces, got intro=%d body=%d", introPieces, bodyPieces)
 	}
 }
 
