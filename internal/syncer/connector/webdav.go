@@ -52,6 +52,12 @@ const (
 	// unchanged files. The default matches the batch size, so the batches
 	// still run in parallel while one server never sees more than this many.
 	webdavMaxConcurrentDownloads = 2
+	// webdavMaxOutstandingBatches bounds the batches one session keeps in the
+	// shared queue. With the download bound above, a catch-up of a large tree
+	// would otherwise submit batches until the queue backpressures, leaving
+	// hundreds of documents queued behind two running GETs and delaying other
+	// sources' jobs.
+	webdavMaxOutstandingBatches = 4
 )
 
 var (
@@ -80,6 +86,7 @@ type WebDAVConnector struct {
 	username      string
 	password      string
 	sizeThreshold int64
+	syncSizeLimit int64
 	client        *webdavClient
 	listFiles     func(ctx context.Context, target string) ([]webdavFile, error)
 	downloadFile  func(ctx context.Context, fileURL string) ([]byte, error)
@@ -104,6 +111,7 @@ func NewWebDAVConnector(config map[string]any) (*WebDAVConnector, error) {
 		username:      username,
 		password:      password,
 		sizeThreshold: webDAVSizeThreshold(),
+		syncSizeLimit: webDAVSyncSizeLimit(),
 		client: &webdavClient{
 			baseURL:    baseURL,
 			httpClient: httpClient,
@@ -230,7 +238,7 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 		if file.modified.Before(start) || file.modified.After(end) {
 			continue
 		}
-		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.sizeThreshold {
+		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.syncSizeLimit {
 			continue
 		}
 		documents = append(documents, c.buildDocument(file, nameCounts))
@@ -342,6 +350,14 @@ func (s *webdavSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 // Close closes the WebDAV sync session.
 func (s *webdavSyncSession) Close() error {
 	return nil
+}
+
+// MaxOutstandingBatches bounds how many WebDAV batches may wait in the shared
+// queue. Each batch holds at most batchSize documents and at most
+// webdavMaxConcurrentDownloads GETs run at once, so a large catch-up from one
+// server cannot occupy the shared workers and delay an unrelated source.
+func (s *webdavSyncSession) MaxOutstandingBatches() int {
+	return webdavMaxOutstandingBatches
 }
 
 // Fetch downloads a selected WebDAV file. SyncRunner calls it only for a
@@ -728,17 +744,21 @@ func normalizeWebDAVPath(remotePath string) string {
 	return remotePath
 }
 
-// webDAVSizeThreshold returns the configured blob size threshold, capped at the
-// hard download cap. A threshold above that cap would list files this connector
-// can never deliver, and each poll would then transfer the cap plus one byte
-// before rejecting them.
+// webDAVSizeThreshold returns the configured blob size threshold. Prune uses it
+// verbatim: the retain set decides which stored documents survive, so a file the
+// connector cannot download must still be reported as present. Dropping it here
+// would let DeleteStale remove a document whose source still exists.
 func webDAVSizeThreshold() int64 {
-	threshold := int64(defaultWebDAVSizeThreshold)
 	if n := common.GetEnvInt("BLOB_STORAGE_SIZE_THRESHOLD", 0); n > 0 {
-		threshold = int64(n)
+		return int64(n)
 	}
-	if threshold > maxWebDAVResponseSize {
-		return maxWebDAVResponseSize
-	}
-	return threshold
+	return int64(defaultWebDAVSizeThreshold)
+}
+
+// webDAVSyncSizeLimit bounds the sync listing by both the configured threshold
+// and the hard download cap. A threshold above that cap would list files this
+// connector can never deliver, and each poll would then transfer the cap plus
+// one byte before rejecting them.
+func webDAVSyncSizeLimit() int64 {
+	return min(webDAVSizeThreshold(), maxWebDAVResponseSize)
 }
