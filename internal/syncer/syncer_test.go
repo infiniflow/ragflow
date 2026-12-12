@@ -2125,6 +2125,48 @@ func TestFetchSkippedDocumentIsRelistedByNextSync(t *testing.T) {
 	}
 }
 
+// TestIneligibleDocumentDoesNotHoldTheWatermark verifies a document the source
+// can never deliver, such as a zero-byte file, is counted as skipped without
+// holding the completion watermark behind it. Holding it would start every
+// later poll a day before that file's modified time and re-check the whole
+// later history for as long as the file stays empty.
+func TestIneligibleDocumentDoesNotHoldTheWatermark(t *testing.T) {
+	staleAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	connector := &connectormock.Connector{
+		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
+			{SourceID: "source-empty", FetchRef: &syncerconnector.FetchReference{Key: "empty"}, UpdatedAt: staleAt},
+			{SourceID: "source-good", Blob: []byte("x"), UpdatedAt: time.Now()},
+		}}},
+		FetchErrs: map[string]error{"empty": fmt.Errorf("%w: empty returned an empty body", syncerconnector.ErrDocumentIneligible)},
+	}
+	sink := &fakeSink{}
+	coordinator := newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{})
+	taskContext, _ := taskDAO.GetTaskContext(t.Context(), "task-1")
+	outcome, err := coordinator.Execute(t.Context(), taskContext, testLockLease())
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if sink.callCount() != 1 {
+		t.Fatalf("sink calls = %d, want 1 (only the readable document)", sink.callCount())
+	}
+
+	var nextTask entity.SyncLogs
+	if err := db.First(&nextTask, "id = ?", outcome.NextTaskID).Error; err != nil {
+		t.Fatalf("load next task: %v", err)
+	}
+	if nextTask.PollRangeStart == nil {
+		t.Fatalf("next task has no window start")
+	}
+	if !nextTask.PollRangeStart.Time().After(staleAt) {
+		t.Fatalf("watermark held behind an ineligible document: start = %v, want > %v", nextTask.PollRangeStart, staleAt)
+	}
+}
+
 // TestFetchSkipHoldsCheckpointBeforeSkippedBatch verifies the persisted
 // checkpoint anchor stops at the last batch before a fetch skip. The run-wide
 // skip ledger lives only in memory, so an anchor saved past a skipped document

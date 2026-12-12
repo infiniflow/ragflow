@@ -29,7 +29,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type webdavTestFile struct {
@@ -664,13 +667,48 @@ func TestWebDAVConnectorOpenSyncIncludesSizedFileWithoutLastModified(t *testing.
 	}
 }
 
-func TestWebDAVConnectorFetchRejectsOversizedResponse(t *testing.T) {
+// TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap verifies a size
+// threshold above the hard download cap cannot list a file this connector can
+// never deliver. Otherwise every poll transfers the cap plus one byte before
+// rejecting the body, and the rejection pins the watermark.
+func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
 	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", fmt.Sprintf("%d", maxWebDAVResponseSize+1))
 	content := strings.Repeat("x", maxWebDAVResponseSize+1)
 	server, _, getRequests := newWebDAVTestServer(t, map[string]webdavTestFile{
 		"/":                {isDir: true},
 		"/notes/":          {isDir: true},
 		"/notes/large.txt": {content: content, size: int64(len(content)), hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"},
+	})
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+	if connector.sizeThreshold != maxWebDAVResponseSize {
+		t.Fatalf("size threshold = %d, want %d", connector.sizeThreshold, maxWebDAVResponseSize)
+	}
+
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	defer session.Close()
+	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
+		t.Fatalf("NextBatch = %v, want io.EOF (the oversized file must not be listed)", err)
+	}
+	if len(*getRequests) != 0 {
+		t.Fatalf("download requests = %d, want 0", len(*getRequests))
+	}
+}
+
+// TestWebDAVConnectorFetchReportsAnOversizedBodyAsIneligible verifies a body
+// above the download cap is reported as permanently ineligible, so the runner
+// does not hold the watermark behind a file it can never store. The listing
+// declares a small size, which is how a server that reports a stale size
+// reaches this path at all.
+func TestWebDAVConnectorFetchReportsAnOversizedBodyAsIneligible(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", fmt.Sprintf("%d", maxWebDAVResponseSize))
+	content := strings.Repeat("x", maxWebDAVResponseSize+1)
+	server, _, getRequests := newWebDAVTestServer(t, map[string]webdavTestFile{
+		"/":                {isDir: true},
+		"/notes/":          {isDir: true},
+		"/notes/large.txt": {content: content, size: 16, hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"},
 	})
 	connector := webDAVTestConnector(t, server.URL, false, 10)
 
@@ -686,8 +724,12 @@ func TestWebDAVConnectorFetchRejectsOversizedResponse(t *testing.T) {
 	if len(batch.Documents) != 1 {
 		t.Fatalf("batch len = %d, want 1: %+v", len(batch.Documents), batch.Documents)
 	}
-	if _, err := session.(Fetcher).Fetch(context.Background(), *batch.Documents[0].FetchRef); err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
-		t.Fatalf("fetch oversized = %v, want size error", err)
+	_, err = session.(Fetcher).Fetch(context.Background(), *batch.Documents[0].FetchRef)
+	if !errors.Is(err, ErrDocumentIneligible) {
+		t.Fatalf("fetch oversized = %v, want ErrDocumentIneligible", err)
+	}
+	if !strings.Contains(err.Error(), "exceeds maximum size") {
+		t.Fatalf("fetch error dropped the size cause: %v", err)
 	}
 	if len(*getRequests) != 1 {
 		t.Fatalf("download requests = %d, want 1", len(*getRequests))
@@ -894,9 +936,11 @@ func TestWebDAVConnectorOpenSyncRejectsExternalHref(t *testing.T) {
 	}
 }
 
-// TestWebDAVSessionFetchSkipsUnreadableFile verifies a failed or empty
-// download is a per-document skip rather than a task failure, matching the
-// pre-lazy behaviour that dropped the file and completed the run.
+// TestWebDAVSessionFetchSkipsUnreadableFile verifies a failed download is a
+// per-document skip rather than a task failure, matching the pre-lazy
+// behaviour that dropped the file and completed the run. An empty body is a
+// different case: it is reported as permanently ineligible so it cannot hold
+// the watermark.
 func TestWebDAVSessionFetchSkipsUnreadableFile(t *testing.T) {
 	session := &webdavSyncSession{download: func(context.Context, string) ([]byte, error) {
 		return nil, fmt.Errorf("404 not found")
@@ -905,6 +949,9 @@ func TestWebDAVSessionFetchSkipsUnreadableFile(t *testing.T) {
 	if !errors.Is(err, ErrDocumentSkipped) {
 		t.Fatalf("fetch error = %v, want ErrDocumentSkipped", err)
 	}
+	if errors.Is(err, ErrDocumentIneligible) {
+		t.Fatalf("a status failure must stay retryable, got %v", err)
+	}
 	if !strings.Contains(err.Error(), "404 not found") {
 		t.Fatalf("fetch error dropped the download cause: %v", err)
 	}
@@ -912,7 +959,58 @@ func TestWebDAVSessionFetchSkipsUnreadableFile(t *testing.T) {
 	empty := &webdavSyncSession{download: func(context.Context, string) ([]byte, error) {
 		return nil, nil
 	}}
-	if _, err := empty.Fetch(t.Context(), FetchReference{Key: "https://dav.example/empty.txt"}); !errors.Is(err, ErrDocumentSkipped) {
-		t.Fatalf("empty body error = %v, want ErrDocumentSkipped", err)
+	if _, err := empty.Fetch(t.Context(), FetchReference{Key: "https://dav.example/empty.txt"}); !errors.Is(err, ErrDocumentIneligible) {
+		t.Fatalf("empty body error = %v, want ErrDocumentIneligible", err)
+	}
+}
+
+// TestWebDAVSessionBoundsConcurrentDownloads verifies one session never sends
+// more simultaneous GETs than the per-server bound, so a catch-up sync cannot
+// burst a server that previously served serial downloads.
+func TestWebDAVSessionBoundsConcurrentDownloads(t *testing.T) {
+	var inFlight, peak atomic.Int64
+	release := make(chan struct{})
+	session := &webdavSyncSession{download: func(ctx context.Context, _ string) ([]byte, error) {
+		now := inFlight.Add(1)
+		for {
+			observed := peak.Load()
+			if now <= observed || peak.CompareAndSwap(observed, now) {
+				break
+			}
+		}
+		<-release
+		inFlight.Add(-1)
+		return []byte("body"), nil
+	}}
+
+	const fetches = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, fetches)
+	for i := 0; i < fetches; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := session.Fetch(t.Context(), FetchReference{Key: "https://dav.example/a.txt"})
+			errs <- err
+		}()
+	}
+	// Let every goroutine reach the semaphore, then release them all.
+	time.Sleep(100 * time.Millisecond)
+	if got := inFlight.Load(); got > webdavMaxConcurrentDownloads {
+		t.Fatalf("concurrent downloads = %d, want <= %d", got, webdavMaxConcurrentDownloads)
+	}
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("fetch failed: %v", err)
+		}
+	}
+	if got := peak.Load(); got > webdavMaxConcurrentDownloads {
+		t.Fatalf("peak concurrent downloads = %d, want <= %d", got, webdavMaxConcurrentDownloads)
+	}
+	if peak.Load() == 0 {
+		t.Fatalf("no download was observed")
 	}
 }

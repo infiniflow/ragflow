@@ -537,6 +537,13 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 			return service.DocumentUpsertResult{}, fmt.Errorf("connector session cannot fetch %s", sourceDocument.FetchRef.Key)
 		}
 		blob, err := fetcher.Fetch(ctx, *sourceDocument.FetchRef)
+		if errors.Is(err, syncerconnector.ErrDocumentIneligible) {
+			// Nothing about this file can change until the file itself does,
+			// and a change carries a new modified time into the next listing
+			// window. Holding the watermark behind it would instead re-list
+			// every later file on every poll.
+			return service.DocumentUpsertResult{DocID: resolved.DocID, Action: service.DocumentActionSkipped}, nil
+		}
 		if errors.Is(err, syncerconnector.ErrDocumentSkipped) {
 			// FetchSkipped keeps this run's watermark behind the document so a
 			// later sync still lists it; see oldestFetchSkip.

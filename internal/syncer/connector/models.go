@@ -37,6 +37,14 @@ var ErrSyncResumeInvalid = errors.New("sync resume checkpoint is no longer valid
 // fetch succeeds.
 var ErrDocumentSkipped = errors.New("document fetch skipped")
 
+// ErrDocumentIneligible marks a document a source can never deliver as it
+// currently stands: a zero-byte body, or a body above the hard download cap.
+// Retrying it changes nothing until the file itself changes, and a change
+// brings a new modified time, so the normal listing window picks it up again.
+// The runner therefore counts it as skipped without holding the watermark
+// behind it, which would otherwise keep every later file in every poll.
+var ErrDocumentIneligible = errors.New("document permanently ineligible")
+
 // SourceDocument is the normalized document emitted by datasource connectors.
 type SourceDocument struct {
 	SourceID           string
