@@ -23,16 +23,19 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	natsengine "ragflow/internal/engine/nats"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
+	servicepkg "ragflow/internal/service"
 
 	"github.com/nats-io/nats-server/v2/server"
 )
@@ -84,6 +87,131 @@ func removeStoreDir(t *testing.T, dir string) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Errorf("remove JetStream store dir %s: %v", dir, err)
+}
+
+type recordingSettlementHandle struct {
+	common.TaskHandle
+	ackCalls  int
+	nackCalls int
+	ackErr    error
+}
+
+func (h *recordingSettlementHandle) Ack() error {
+	h.ackCalls++
+	h.ackErr = h.TaskHandle.Ack()
+	return h.ackErr
+}
+
+func (h *recordingSettlementHandle) Nack() error {
+	h.nackCalls++
+	return h.TaskHandle.Nack()
+}
+
+func TestIntegration_IngestionDeliveryLimit(t *testing.T) {
+	host, port := setupRealNatsCluster(t)
+	queue := natsengine.NewNatsEngine(host, port)
+	if err := queue.Init(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = queue.Close() })
+	if err := queue.InitConsumer(common.TaskSubject); err != nil {
+		t.Fatal(err)
+	}
+	publisher := servicepkg.NewMessageQueueTaskPublisherWithEngine(queue)
+	for _, tc := range []struct {
+		name     string
+		delivery int
+		status   string
+		want     string
+		wantRuns int
+	}{
+		{name: "penultimate delivery retries", delivery: 15, status: common.RUNNING, want: common.COMPLETED, wantRuns: 1},
+		{name: "last delivery settles interrupted task", delivery: 16, status: common.RUNNING, want: common.FAILED},
+		{name: "last delivery preserves completed task", delivery: 16, status: common.COMPLETED, want: common.COMPLETED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.SetupTestDB(t)
+			t.Cleanup(testutil.ReplaceDBForTest(t, db))
+			_, _, docID, taskID := testutil.SeedTestData(t, db)
+			if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).Update("status", tc.status).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			if err := publisher.PublishTaskMessage(common.DefaultTierSubject(), common.TaskMessage{
+				TaskID: taskID, TaskType: common.TaskTypeIngestionTask,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ingestor := newUnitIngestor("test-delivery-limit", 1)
+			t.Cleanup(ingestor.cancel)
+			runs := 0
+			ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+				runs++
+				if tc.want == common.FAILED {
+					// Another interruption leaves RUNNING without committing a terminal state.
+					ingestor.cancel()
+					return context.Canceled
+				}
+				return nil
+			}
+			var lastHandle *recordingSettlementHandle
+			for delivery := 1; delivery <= tc.delivery; delivery++ {
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				handle, err := queue.PullMessageForTier(ctx, common.TierDefault)
+				cancel()
+				if err != nil || handle == nil {
+					t.Fatalf("pull delivery %d: handle=%v err=%v", delivery, handle, err)
+				}
+				if delivery == tc.delivery {
+					lastHandle = &recordingSettlementHandle{TaskHandle: handle}
+					ingestor.handleAndExecute(nil, lastHandle)
+					break
+				}
+				// Use Nack to advance the real delivery counter without waiting for AckWait.
+				if err := handle.Nack(); err != nil {
+					t.Fatalf("nack delivery %d: %v", delivery, err)
+				}
+			}
+
+			var task entity.IngestionTask
+			if err := db.First(&task, "id = ?", taskID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if task.Status != tc.want {
+				t.Fatalf("after delivery %d, ingestion task status = %q, want %q", tc.delivery, task.Status, tc.want)
+			}
+			if runs != tc.wantRuns {
+				t.Errorf("pipeline runs = %d, want %d", runs, tc.wantRuns)
+			}
+			if lastHandle.ackCalls != 1 || lastHandle.nackCalls != 0 || lastHandle.ackErr != nil {
+				t.Errorf("want one successful Ack and no Nack, got Ack=%d Nack=%d Ack error=%v",
+					lastHandle.ackCalls, lastHandle.nackCalls, lastHandle.ackErr)
+			}
+			if tc.want == common.FAILED {
+				var doc entity.Document
+				if err := db.First(&doc, "id = ?", docID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if doc.Progress != -1 {
+					t.Errorf("document progress = %v, want -1", doc.Progress)
+				}
+				var run entity.PipelineOperationLog
+				if err := db.First(&run, "id = ?", *task.PipelineLogID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if run.OperationStatus != string(entity.TaskStatusFail) {
+					t.Errorf("pipeline run status = %q, want FAIL", run.OperationStatus)
+				}
+				var terminal entity.IngestionTaskLog
+				if err := db.Where("pipeline_log_id = ? AND event_type = ?", run.ID, dao.EventTypeTerminal).First(&terminal).Error; err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(terminal.Message, "delivery limit") {
+					t.Errorf("terminal message lacks delivery limit reason: %q", terminal.Message)
+				}
+			}
+		})
+	}
 }
 
 // TestIntegration_MultiInstanceSharedConsumerNoOverExecution verifies TaskRP.md §6.2:

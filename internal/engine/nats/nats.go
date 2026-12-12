@@ -608,8 +608,12 @@ func (n *NatsEngine) fetchOnce(ctx context.Context, consumer jetstream.Consumer,
 		return nil, err
 	}
 	resultMessages := make([]common.TaskHandle, 0, messageCount)
+	var maxDeliver int
+	if info := consumer.CachedInfo(); info != nil {
+		maxDeliver = info.Config.MaxDeliver
+	}
 	for message := range messages.Messages() {
-		resultMessages = append(resultMessages, NewNatsMessageHandle(message))
+		resultMessages = append(resultMessages, &NatsMessageHandle{message: message, maxDeliver: maxDeliver})
 	}
 	if batchErr := messages.Error(); batchErr != nil {
 		if errors.Is(batchErr, context.Canceled) {
@@ -681,7 +685,8 @@ func (n *NatsEngine) CheckStatus() string {
 }
 
 type NatsMessageHandle struct {
-	message jetstream.Msg
+	message    jetstream.Msg
+	maxDeliver int
 }
 
 func NewNatsMessageHandle(message jetstream.Msg) *NatsMessageHandle {
@@ -697,6 +702,11 @@ func (m *NatsMessageHandle) GetMessage() common.TaskMessage {
 	var taskMessage common.TaskMessage
 	if err := json.Unmarshal(m.message.Data(), &taskMessage); err != nil {
 		common.Error("failed to unmarshal message", err)
+	}
+	if m.maxDeliver > 1 {
+		if metadata, err := m.message.Metadata(); err == nil {
+			taskMessage.LastDelivery = metadata.NumDelivered >= uint64(m.maxDeliver)
+		}
 	}
 	return taskMessage
 }
