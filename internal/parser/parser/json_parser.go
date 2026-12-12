@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -131,7 +130,10 @@ func parseJSONContent(text string, file map[string]any) []map[string]any {
 			}
 			return items
 		}
-		return singleObjectItems(obj)
+		// The map above is decoded from the same valid object, so this decode
+		// cannot fail; it keeps the members in the order the file wrote them.
+		value, _ := decodeOrderedJSON([]byte(trimmed))
+		return []map[string]any{jsonValueItem(value)}
 	}
 
 	// 3. Fallback: treat as text.
@@ -157,13 +159,15 @@ func isJSONL(text string) bool {
 	return false
 }
 
-// parseJSONArray unmarshals a JSON array and emits one item per element.
+// parseJSONArray decodes a JSON array and emits one item per element.
 func parseJSONArray(text string) []map[string]any {
-	var arr []any
-	if err := unmarshalJSON([]byte(text), &arr); err != nil {
+	value, err := decodeOrderedJSON([]byte(text))
+	if err != nil {
 		// Fallback: emit as plain text.
 		return []map[string]any{{"text": text, "doc_type_kwd": "text"}}
 	}
+	// The text starts with '[', so a decoded value is an array.
+	arr, _ := value.([]any)
 	if len(arr) == 0 {
 		return nil
 	}
@@ -184,33 +188,22 @@ func parseSingleJSONObjectValue(text string) (map[string]any, bool) {
 	return obj, true
 }
 
-// singleObjectItems renders a decoded object into the single text item.
-func singleObjectItems(obj map[string]any) []map[string]any {
-	b, err := marshalJSON(obj)
-	if err != nil {
-		return []map[string]any{{"text": fmt.Sprintf("%v", obj), "doc_type_kwd": "text"}}
-	}
-	return []map[string]any{{"text": string(b), "doc_type_kwd": "text"}}
-}
-
 // parseJSONStream reads JSON values separated only by whitespace, whatever
 // their line breaks, and emits one item per value. It returns nil when the
-// text is not such a stream.
+// text is not such a stream. text is trimmed, so input left after a value
+// starts another value, and a value cut off by the end of the text is an error.
 func parseJSONStream(text string) []map[string]any {
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.UseNumber()
 	var items []map[string]any
-	for {
-		var val any
-		err := decoder.Decode(&val)
-		if err == io.EOF {
-			return items
-		}
+	for decoder.InputOffset() < int64(len(text)) {
+		val, err := decodeJSONValue(decoder)
 		if err != nil {
 			return nil
 		}
 		items = append(items, jsonValueItem(val))
 	}
+	return items
 }
 
 // jsonValueItem renders one decoded JSON value as a text item: a string as
@@ -235,27 +228,12 @@ func parseJSONLines(text string) []map[string]any {
 		if line == "" {
 			continue
 		}
-		// Each line should be a JSON object.
-		var obj map[string]any
-		if err := unmarshalJSON([]byte(line), &obj); err != nil {
-			// Also try as a string or other standalone value.
-			var val any
-			if err2 := unmarshalJSON([]byte(line), &val); err2 != nil {
-				// Unparseable line — skip, matching Python behaviour.
-				continue
-			} else {
-				items = append(items, jsonValueItem(val))
-			}
-			continue
-		}
-		b, err := marshalJSON(obj)
+		val, err := decodeOrderedJSON([]byte(line))
 		if err != nil {
+			// Unparseable line — skip, matching Python behaviour.
 			continue
 		}
-		items = append(items, map[string]any{
-			"text":         string(b),
-			"doc_type_kwd": "text",
-		})
+		items = append(items, jsonValueItem(val))
 	}
 	return items
 }
@@ -327,15 +305,133 @@ func unmarshalJSON(data []byte, v any) error {
 	return nil
 }
 
-// marshalJSON is json.Marshal without HTML escaping. json.Marshal writes
-// <, > and & as \u003c, \u003e and \u0026, which is meant for embedding in
-// HTML and garbles the text a chunk is searched and read as.
-func marshalJSON(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(v); err != nil {
+// jsonObject is a decoded JSON object that keeps its members in the order the
+// file wrote them. Decoded into a Go map, an object is re-encoded sorted by
+// key, so a record's "answer" came before its "question".
+type jsonObject []jsonMember
+
+type jsonMember struct {
+	key   string
+	value any
+}
+
+// decodeOrderedJSON decodes one JSON value, keeping object member order and
+// each number as written. Data after the value is an error.
+func decodeOrderedJSON(data []byte) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	value, err := decodeJSONValue(decoder)
+	if err != nil {
 		return nil, err
 	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+	if len(bytes.TrimSpace(data[decoder.InputOffset():])) > 0 {
+		return nil, errors.New("json: data after the top-level value")
+	}
+	return value, nil
+}
+
+// decodeJSONValue reads the next value from decoder, which must have UseNumber
+// set: an object as a jsonObject, an array as []any, a scalar as decoded by
+// encoding/json. A repeated key keeps its first position and its last value,
+// as a Python dict does.
+func decodeJSONValue(decoder *json.Decoder) (any, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch token {
+	case json.Delim('{'):
+		object := jsonObject{}
+		positions := make(map[string]int)
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, _ := keyToken.(string)
+			value, err := decodeJSONValue(decoder)
+			if err != nil {
+				return nil, err
+			}
+			if i, ok := positions[key]; ok {
+				object[i].value = value
+				continue
+			}
+			positions[key] = len(object)
+			object = append(object, jsonMember{key: key, value: value})
+		}
+		// The closing '}'.
+		if _, err := decoder.Token(); err != nil {
+			return nil, err
+		}
+		return object, nil
+	case json.Delim('['):
+		array := []any{}
+		for decoder.More() {
+			value, err := decodeJSONValue(decoder)
+			if err != nil {
+				return nil, err
+			}
+			array = append(array, value)
+		}
+		// The closing ']'.
+		if _, err := decoder.Token(); err != nil {
+			return nil, err
+		}
+		return array, nil
+	default:
+		return token, nil
+	}
+}
+
+// marshalJSON encodes a decoded value without HTML escaping, writing object
+// members in their decoded order. json.Marshal writes <, > and & as \u003c,
+// \u003e and \u0026, which is meant for embedding in HTML and garbles the
+// text a chunk is searched and read as.
+func marshalJSON(v any) ([]byte, error) {
+	var out, scalar bytes.Buffer
+	encoder := json.NewEncoder(&scalar)
+	encoder.SetEscapeHTML(false)
+	var write func(any) error
+	write = func(v any) error {
+		switch v := v.(type) {
+		case jsonObject:
+			out.WriteByte('{')
+			for i, member := range v {
+				if i > 0 {
+					out.WriteByte(',')
+				}
+				if err := write(member.key); err != nil {
+					return err
+				}
+				out.WriteByte(':')
+				if err := write(member.value); err != nil {
+					return err
+				}
+			}
+			out.WriteByte('}')
+		case []any:
+			out.WriteByte('[')
+			for i, element := range v {
+				if i > 0 {
+					out.WriteByte(',')
+				}
+				if err := write(element); err != nil {
+					return err
+				}
+			}
+			out.WriteByte(']')
+		default:
+			scalar.Reset()
+			if err := encoder.Encode(v); err != nil {
+				return err
+			}
+			out.Write(bytes.TrimSuffix(scalar.Bytes(), []byte("\n")))
+		}
+		return nil
+	}
+	if err := write(v); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
