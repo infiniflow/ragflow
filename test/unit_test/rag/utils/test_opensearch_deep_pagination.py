@@ -151,221 +151,130 @@ def _stubbed_imports():
             sys.modules[name] = module
 
 
-def _fake_search(queries: list):
-    """Serve a sorted universe and reject pages that exceed the window."""
+_TOTAL_DOCS = 20000
+_BATCH = 1000
 
-    def search(index=None, body=None, **_kwargs):
-        queries.append(copy.deepcopy(body))
-        from_ = body.get("from", 0)
-        size = body.get("size", 10)
-        if from_ + size > _WINDOW:
-            raise opensearchpy.exceptions.RequestError(
-                400,
-                "search_phase_execution_exception",
-                f"Result window is too large, from + size must be less than or equal to: [{_WINDOW}] but was [{from_ + size}]. See the scroll api for a more efficient way to request large data sets.",
-            )
-        cursor = body.get("search_after")
-        start = int(cursor[0]) + 1 if cursor else from_
-        ids = [] if size == 0 else [f"{i:06d}" for i in range(start, min(start + size, _TOTAL_DOCS))]
-        hits = [{"_id": i, "_source": {"id": i}, "sort": [i]} for i in ids]
-        return {
+
+class _FakeScroll:
+    """Serve ``total`` hits through scroll pages, with optional failures."""
+
+    def __init__(self, total=_TOTAL_DOCS, source_id=True, timeout_page=None, failed_shard_page=None):
+        self.total = total
+        self.source_id = source_id
+        self.timeout_page = timeout_page
+        self.failed_shard_page = failed_shard_page
+        self.pages_served = 0
+        self.search_calls = 0
+        self.scroll_calls = 0
+        self.clear_calls = []
+        self.batch_sizes = []
+        self.last_query = None
+
+    def _hits(self, offset, size):
+        out = []
+        for i in range(offset, min(offset + size, self.total)):
+            hit = {"_id": f"doc-{i:06d}"}
+            hit["_source"] = {"id": f"doc-{i:06d}"} if self.source_id else {"meta_fields": {}}
+            out.append(hit)
+        return out
+
+    def _response(self, offset, size):
+        self.pages_served += 1
+        page = self.pages_served
+        res = {
+            "_scroll_id": "scroll-1",
+            "_shards": {"total": 1, "successful": 1, "failed": 0},
             "timed_out": False,
-            "hits": {"total": {"value": _TOTAL_DOCS, "relation": "eq"}, "hits": hits},
+            "hits": {"hits": self._hits(offset, size)},
         }
+        if page == self.timeout_page:
+            res["timed_out"] = True
+        if page == self.failed_shard_page:
+            res["_shards"] = {"total": 2, "successful": 1, "failed": 1}
+        return res
 
-    return search
+    def search(self, index=None, body=None, **_kwargs):
+        self.search_calls += 1
+        self.last_query = copy.deepcopy(body)
+        size = int((body or {}).get("size", 0))
+        self.batch_sizes.append(size)
+        return self._response(0, size)
 
+    def scroll(self, scroll_id=None, scroll=None, **_kwargs):
+        self.scroll_calls += 1
+        size = self.batch_sizes[-1] if self.batch_sizes else 0
+        return self._response(self.pages_served * size, size)
 
-def _deep_conn(queries: list, mapping: dict = _KEYWORD_ID):
-    conn = _connection({"ragflow_kb": {"mappings": {"id": mapping}}})
-    conn.os.search.side_effect = _fake_search(queries)
-    return conn
-
-
-def _search(conn, offset: int, limit: int, order_by=None):
-    from common.doc_store.doc_store_base import OrderByExpr
-
-    return conn.search(
-        ["*"],
-        [],
-        {},
-        [],
-        order_by if order_by is not None else OrderByExpr().asc("id"),
-        offset,
-        limit,
-        "ragflow_kb",
-        ["kb-1"],
-    )
+    def clear_scroll(self, scroll_id=None, **_kwargs):
+        self.clear_calls.append(scroll_id)
+        return {"succeeded": True}
 
 
-def test_deep_page_is_served_through_search_after():
-    """The 11th metadata page must not send ``from=10000, size=1000``."""
-    queries = []
-    conn = _deep_conn(queries)
-
-    res = _search(conn, 10000, 1000)
-
-    assert [h["_id"] for h in res["hits"]["hits"]][:2] == ["010000", "010001"]
-    assert len(res["hits"]["hits"]) == 1000
-    assert all("from" not in q for q in queries), "the deep page still asked for from=%s" % [q.get("from") for q in queries]
+def _scan(conn):
+    return list(conn.scan(condition={"kb_id": ["kb-1"]}, index_names="meta_idx", knowledgebase_ids=["kb-1"]))
 
 
-def test_window_edge_still_uses_from():
-    """A page that fits inside the window must keep the cheap ``from`` request."""
-    queries = []
-    conn = _deep_conn(queries)
-
-    _search(conn, 9000, 1000)
-
-    assert queries[0].get("from") == 9000
-    assert "search_after" not in queries[0]
-
-
-@pytest.mark.parametrize(
-    "mapping, expected_field",
-    [
-        (_KEYWORD_ID, "id"),
-        (_TEXT_ID, "id.keyword"),
-        ({}, "id"),
-    ],
-)
-def test_id_sort_follows_index_mapping(mapping, expected_field):
-    """New indices map ``id`` as keyword, legacy ones only ``id.keyword``."""
-    queries = []
-    conn = _deep_conn(queries, mapping=mapping)
-
-    _search(conn, 0, 10)
-
-    assert list(queries[0]["sort"][0]) == [expected_field]
-
-
-def test_unsortable_id_drops_the_sort_and_keeps_the_window_error():
-    """Mirror of the ES negative case.
-
-    ``search_after`` needs a stable cursor. When the index has no sortable
-    ``id`` the sort cannot be kept, the deep page has to fall back to ``from``,
-    and the window rejection must surface rather than be silently swallowed
-    into an empty result.
-    """
-    queries = []
-    conn = _deep_conn(queries, mapping=_UNSORTABLE_ID)
-
-    with pytest.raises(opensearchpy.exceptions.RequestError):
-        _search(conn, 10000, 1000)
-
-    assert queries[-1].get("from") == 10000
-
-
-def test_mapping_lookup_failure_falls_back_to_a_plain_id_sort():
-    """A failed mapping read must not turn an id-ordered search into an error.
-
-    Before the deep-pagination change an ``id`` sort sent a plain sort and made
-    no extra request. The lookup added here runs outside the retry block, so a
-    transient error or a cluster that denies the mapping-read privilege would
-    otherwise fail every id-ordered search.
-    """
-    queries = []
+def test_scan_reads_every_row_once_across_pages():
+    """20,000 rows are read through one cursor, one batch per request."""
     conn = _connection({})
-    conn.os.indices.get_field_mapping.side_effect = RuntimeError("security_exception: no mapping read")
-    conn.os.search.side_effect = _fake_search(queries)
+    fake = _FakeScroll()
+    conn.os = fake
 
-    _search(conn, 0, 10)
+    batches = _scan(conn)
 
-    assert list(queries[0]["sort"][0]) == ["id"]
-
-
-def test_deep_page_requires_a_unique_sort():
-    """``search_after`` needs a total order; a page sort does not provide one.
-
-    Sorting by ``page_num_int`` leaves ties, and with ties on the cursor value
-    the walk either skips documents that share it at a batch boundary or sees
-    ``next_search_after == search_after`` and stops early - a short page with no
-    error, which is worse than the 400 this change set out to remove. Such a
-    page therefore stays on ``from`` and keeps failing loudly, and the id
-    tiebreaker is *not* appended: that would silently change which documents a
-    deep page contains for every caller sorting on a position field.
-    """
-    from common.doc_store.doc_store_base import OrderByExpr
-
-    queries = []
-    conn = _deep_conn(queries)
-
-    with pytest.raises(opensearchpy.exceptions.RequestError):
-        _search(conn, 10000, 1000, order_by=OrderByExpr().asc("page_num_int"))
-
-    body = queries[-1]
-    assert body.get("from") == 10000
-    assert "search_after" not in body
-    assert [s for s in (body.get("sort") or []) if isinstance(s, dict) and "id" in s] == []
+    ids = [hit["_id"] for batch in batches for hit in batch]
+    assert len(ids) == _TOTAL_DOCS
+    assert len(set(ids)) == _TOTAL_DOCS, "a row was returned twice or skipped"
+    assert fake.search_calls == 1, "the scan must not restart per page"
+    assert fake.scroll_calls == _TOTAL_DOCS // _BATCH, "each follow-up page needs one scroll call"
+    assert fake.clear_calls == ["scroll-1"], "the cursor must be cleared at the end"
+    assert fake.batch_sizes == [_BATCH]
 
 
-def test_deep_page_does_not_duplicate_an_existing_id_sort():
-    """An id sort already provides the total order; do not append it twice."""
-    queries = []
-    conn = _deep_conn(queries)
+def test_scan_returns_rows_without_a_source_id():
+    """Legacy rows keyed only by ``_id`` are ordinary rows to a scroll."""
+    conn = _connection({})
+    fake = _FakeScroll(source_id=False)
+    conn.os = fake
 
-    _search(conn, 10000, 1000)
+    batches = _scan(conn)
 
-    sorts = queries[0].get("sort") or []
-    id_entries = [s for s in sorts if isinstance(s, dict) and "id" in s]
-    assert len(id_entries) == 1, f"expected exactly one id sort, got: {sorts}"
-
-
-def _timeout_batch(body: dict) -> dict:
-    """A timed-out response: only part of the requested rows came back."""
-    cursor = body.get("search_after")
-    start = int(cursor[0]) + 1 if cursor else int(body.get("from", 0) or 0)
-    size = int(body.get("size", 0) or 0)
-    partial = max(1, size // 4) if size > 0 else 0
-    ids = [f"{i:06d}" for i in range(start, min(start + partial, _TOTAL_DOCS))]
-    hits = [{"_id": i, "_source": {"id": i}, "sort": [i]} for i in ids]
-    return {
-        "timed_out": True,
-        "hits": {"total": {"value": _TOTAL_DOCS, "relation": "eq"}, "hits": hits},
-    }
+    ids = [hit["_id"] for batch in batches for hit in batch]
+    assert len(ids) == _TOTAL_DOCS
+    assert len(set(ids)) == _TOTAL_DOCS
 
 
-def _timeout_when(queries: list, should_timeout):
-    """Serve the normal fake universe, but let the numbered calls time out."""
-    ok = _fake_search(queries)
-    calls = {"n": 0}
+def test_scan_query_keeps_the_kb_filter():
+    """The scan must apply the same structural filter as a page search."""
+    conn = _connection({})
+    fake = _FakeScroll(total=10)
+    conn.os = fake
 
-    def search(index=None, body=None, **_kwargs):
-        calls["n"] += 1
-        if should_timeout(calls["n"]):
-            return _timeout_batch(body or {})
-        return ok(index=index, body=body, **_kwargs)
+    _scan(conn)
 
-    return search
+    filters = fake.last_query["query"]["bool"]["filter"]
+    assert {"terms": {"kb_id": ["kb-1"]}} in filters
 
 
-def test_timed_out_later_batch_fails_instead_of_truncating():
-    """A timeout after the first batch must fail the page, not shorten it.
-
-    The first response supplies the template (and its ``timed_out`` flag);
-    later responses supply the returned hits. If a later batch times out and
-    its partial rows are consumed, the skip walk ends before the requested
-    offset and the caller reads the short (here empty) page as the end of the
-    data set, silently dropping matching documents.
-    """
-    queries = []
-    conn = _deep_conn(queries)
-    conn.os.search.side_effect = _timeout_when(queries, lambda n: n % 2 == 0)
+def test_scan_rejects_a_timed_out_later_batch():
+    """A timed-out batch must fail the scan, not be returned as complete."""
+    conn = _connection({})
+    fake = _FakeScroll(timeout_page=3)
+    conn.os = fake
 
     with pytest.raises(Exception) as excinfo:
-        _search(conn, 11000, 1000)
+        _scan(conn)
     assert "timeout" in str(excinfo.value).lower()
+    assert fake.clear_calls == ["scroll-1"], "a failed scan must still clear the cursor"
 
 
-def test_transient_later_batch_timeout_retries_the_whole_page():
-    """One timed-out batch must be retried, and the retry returns the page."""
-    queries = []
-    conn = _deep_conn(queries)
-    conn.os.search.side_effect = _timeout_when(queries, lambda n: n == 2)
+def test_scan_rejects_a_batch_with_failed_shards():
+    """Partial shard results must not advance the scan."""
+    conn = _connection({})
+    fake = _FakeScroll(failed_shard_page=2)
+    conn.os = fake
 
-    res = _search(conn, 11000, 1000)
-
-    ids = [h["_id"] for h in res["hits"]["hits"]]
-    assert len(ids) == 1000, f"retry returned a partial page of {len(ids)} rows"
-    assert ids[0] == "011000"
-    assert ids[-1] == "011999"
+    with pytest.raises(Exception) as excinfo:
+        _scan(conn)
+    assert "partial" in str(excinfo.value).lower()
+    assert fake.clear_calls == ["scroll-1"]
