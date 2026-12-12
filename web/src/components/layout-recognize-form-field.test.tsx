@@ -33,6 +33,11 @@ jest.mock('./model-tree-select', () => ({
     allAddedModels: [
       { model_id: 'mineru-uuid', provider_name: 'MinerU' },
       { model_id: 'minerunet-uuid', provider_name: 'MinerU.Net' },
+      {
+        model_id: 'unlimited-uuid',
+        provider_name: 'Unlimited-OCR-2',
+        instance_id: 'unlimited-instance',
+      },
       { model_id: 'other-uuid', provider_name: 'Other' },
     ],
     isFetched: true,
@@ -273,6 +278,15 @@ const deepDocModels = [
     instance_name: 'mineru-instance',
     model_type: ['ocr'],
   },
+  {
+    model_id: 'unlimited-uuid',
+    name: 'unlimited_ocr',
+    provider_name: 'Unlimited-OCR-2',
+    provider_id: 'u',
+    instance_id: 'unlimited-instance',
+    instance_name: 'unlimited-instance',
+    model_type: ['ocr'],
+  },
 ];
 
 const deepDocTree = [
@@ -358,6 +372,22 @@ describe('Unified parse_method / layout_recognizer contract', () => {
     expect(values().setups[0]).toMatchObject({
       parse_method: 'mineru',
       layout_recognizer: 'mineru-uuid',
+    });
+  });
+
+  it('writes an UnlimitedOCR model node as engine token plus instance selector', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    await act(async () => {
+      await mockTreeProps.current.onChange!('unlimited-uuid');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'unlimited-ocr-2',
+      layout_recognizer: 'unlimited-uuid',
     });
   });
 });
@@ -529,6 +559,17 @@ describe('DeepDoc instance selection scoped to the PDF parser', () => {
       />,
     );
     expect(mockTreeProps.current.value).toBe('mineru-uuid');
+  });
+
+  it('derives the selected UnlimitedOCR node from a stored instance_id', () => {
+    render(
+      <Fixture
+        method="unlimited-ocr-2"
+        layoutRecognizerField="setups.0.layout_recognizer"
+        layoutRecognizer="unlimited-instance"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('unlimited-uuid');
   });
 
   it('puts the DeepDoc tree before other parser options', () => {

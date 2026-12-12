@@ -209,8 +209,13 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 	if strings.TrimSpace(unlimitedOCRSelector) == "" {
 		unlimitedOCRSelector = method
 	}
+	// Probe the instance selector even when the engine token already matched:
+	// under the unified contract parse_method names the engine and
+	// layout_recognizer names the concrete instance, so a bare model UUID in
+	// layout must be retained instead of silently falling back to the tenant's
+	// first Unlimited-OCR-2 model.
 	isUnlimitedOCRByUUID := false
-	if !isUnlimitedOCRMatch && tenantID != "" && strings.TrimSpace(unlimitedOCRSelector) != "" &&
+	if tenantID != "" && strings.TrimSpace(unlimitedOCRSelector) != "" &&
 		!parser.IsPDFParseMethod(unlimitedOCRSelector) {
 		isUnlimitedOCRByUUID = isUnlimitedOCRLayoutModelID(ctx, db, tenantID, unlimitedOCRSelector)
 	}

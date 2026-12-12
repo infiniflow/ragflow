@@ -60,16 +60,27 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
 const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
+const unlimitedOCRProviderNames = [
+  LLMFactory.UnlimitedOCR,
+  'Unlimited-OCR',
+  'unlimited_ocr',
+];
+const unlimitedOCREngineToken = 'unlimited-ocr-2';
 
 /**
  * Collapses the model layer for providers whose instances each carry a single
- * model (DeepDoc, MinerU), so selecting an instance is enough and the tree
- * shows the operator-defined instance name instead of a generic model name.
+ * model (DeepDoc, MinerU, UnlimitedOCR), so selecting an instance is enough and
+ * the tree shows the operator-defined instance name instead of a generic model
+ * name.
  * Instances with more than one model keep their model leaves: hiding the model
  * layer there would make two models on one instance indistinguishable.
  */
 function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
-  const collapsedProviders = [deepDocProviderName, ...minerUProviderNames];
+  const collapsedProviders = [
+    deepDocProviderName,
+    ...minerUProviderNames,
+    ...unlimitedOCRProviderNames,
+  ];
   return nodes.map((node) => {
     if (!collapsedProviders.includes(node.id) || !node.children?.length) {
       return node;
@@ -96,6 +107,20 @@ function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
 function isMinerUProviderName(provider: string): boolean {
   return [LLMFactory.MinerU, LLMFactory.MinerUNet].some(
     (factory) => factory.toLowerCase() === provider.toLowerCase(),
+  );
+}
+
+/** UnlimitedOCR engine tokens that carry their instance in layout_recognizer. */
+function isUnlimitedOCREngineToken(value: string): boolean {
+  return ['unlimited-ocr-2', 'unlimited-ocr', 'unlimited_ocr'].includes(
+    value.toLowerCase(),
+  );
+}
+
+function isUnlimitedOCRProviderName(provider: string): boolean {
+  const normalized = provider.toLowerCase().replaceAll('_', '-');
+  return unlimitedOCRProviderNames.some(
+    (factory) => factory.toLowerCase().replaceAll('_', '-') === normalized,
   );
 }
 
@@ -243,7 +268,8 @@ export function LayoutRecognizeFormField({
             allAddedModels.find(
               (model) =>
                 (model.provider_name === deepDocProviderName ||
-                  minerUProviderNames.includes(model.provider_name)) &&
+                  minerUProviderNames.includes(model.provider_name) ||
+                  isUnlimitedOCRProviderName(model.provider_name)) &&
                 model.instance_id === instanceID,
             )?.model_id ?? ''
           );
@@ -260,7 +286,8 @@ export function LayoutRecognizeFormField({
                   : ParseDocumentType.DeepDOC.toLowerCase()
             : layoutRecognizerField &&
                 typeof field.value === 'string' &&
-                field.value.toLowerCase() === 'mineru' &&
+                (field.value.toLowerCase() === 'mineru' ||
+                  isUnlimitedOCREngineToken(field.value)) &&
                 typeof watchedLayoutRecognizer === 'string' &&
                 watchedLayoutRecognizer.trim() !== ''
               ? (() => {
@@ -277,22 +304,35 @@ export function LayoutRecognizeFormField({
             allAddedModels.find((model) => model.model_id === value)
               ?.provider_name !== deepDocProviderName
           ) {
-            // Under the unified contract a MinerU model node selects the
-            // engine via parse_method and the concrete instance via
-            // layout_recognizer, instead of putting the model id in
+            // Under the unified contract a MinerU or UnlimitedOCR model node
+            // selects the engine via parse_method and the concrete instance
+            // via layout_recognizer, instead of putting the model id in
             // parse_method.
-            const selectedProvider = allAddedModels.find(
-              (model) => model.model_id === value,
-            )?.provider_name;
+            const selectedProvider =
+              allAddedModels.find((model) => model.model_id === value)
+                ?.provider_name ??
+              parseModelValue(value)?.model_provider ??
+              '';
             if (
               layoutRecognizerField &&
-              isMinerUProviderName(
-                selectedProvider ??
-                  parseModelValue(value)?.model_provider ??
-                  '',
-              )
+              isMinerUProviderName(selectedProvider)
             ) {
               form.setValue(name, 'mineru', {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+              form.setValue(layoutRecognizerField, value, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+            } else if (
+              layoutRecognizerField &&
+              isUnlimitedOCRProviderName(selectedProvider)
+            ) {
+              // UnlimitedOCR follows the same unified contract as MinerU: the
+              // engine token is stored in parse_method and the selected
+              // instance in layout_recognizer.
+              form.setValue(name, unlimitedOCREngineToken, {
                 shouldDirty: true,
                 shouldValidate: true,
               });
