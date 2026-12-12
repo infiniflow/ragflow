@@ -156,6 +156,8 @@ RAGFlow.create_dataset(
     permission: str = "me",
     parser_config: Optional[DataSet.ParserConfig] = None,
     language: Optional[str] = None,
+    *,
+    pipeline_version_id: str | None = None,
 ) -> DataSet
 ```
 
@@ -191,6 +193,10 @@ Must be omitted when `parse_type` is `2`.
 
 The ingestion pipeline ID. Required when `parse_type` is `2`; must be omitted when `parse_type` is `1`.
 
+##### pipeline_version_id: `string | None`
+
+The saved version of the selected ingestion pipeline. Pass its ID when `parse_type` is `2`. Omit it for builtin parsers.
+
 ##### embedding_model: `string | None`
 
 The embedding model to use for the dataset. Defaults to `None`.
@@ -217,6 +223,8 @@ RAGFlow 1.0 stores parser settings per ingestion-pipeline component. Use compone
 - Success: A `dataset` object. Its `parser_id`, `pipeline_id`, and derived `parse_type` reflect the selected parser mode.
 - Failure: `Exception`
 
+The returned `DataSet` and entries from `list_datasets()` expose the pinned `pipeline_version_id`. When `pipeline_version_outdated` is `True`, a newer pipeline version is available. The dataset keeps using its pinned version.
+
 #### Examples
 
 ```python
@@ -229,6 +237,7 @@ dataset = rag_object.create_dataset(
     name="kb_pipeline",
     parse_type=2,
     pipeline_id="<PIPELINE_ID>",
+    pipeline_version_id="<PIPELINE_VERSION_ID>",
 )
 ```
 
@@ -395,12 +404,14 @@ A dictionary representing the attributes to update, with the following keys:
   The builtin parser ID. Required when `parse_type` is `1`.
 - `"pipeline_id"`: (*Body parameter*), `string`
   The ingestion pipeline ID. Required when `parse_type` is `2`.
+- `"pipeline_version_id"`: (*Body parameter*), `string`
+  Supply the saved version ID when selecting a pipeline for the first time or switching to another pipeline. Omit it to keep the current version of the same pipeline.
 
 `DataSet.update` does not support `chunk_method`; use `parse_type` together with `parser_id` or `pipeline_id`.
 
 #### Returns
 
-- Success: No value is returned.
+- Success: The updated `DataSet` object. Switching to a builtin parser resets `pipeline_version_id` to `None` and `pipeline_version_outdated` to `False`.
 - Failure: `Exception`
 
 #### Examples

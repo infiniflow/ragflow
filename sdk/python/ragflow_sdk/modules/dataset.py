@@ -36,6 +36,8 @@ class DataSet(Base):
         self.chunk_count = 0
         self.parser_id = ""
         self.pipeline_id = None
+        self.pipeline_version_id = None
+        self.pipeline_version_outdated = False
         self.language = None
         self.parser_config = None
         self.pagerank = 0
@@ -58,9 +60,10 @@ class DataSet(Base):
             raise Exception(res["message"])
 
         data = res.get("data", {})
-        # BuiltIn datasets omit pipeline_id from the response; clear the previous
-        # mode before merging so a Pipeline -> BuiltIn update cannot leave stale state.
-        self.pipeline_id = data.get("pipeline_id") or None
+        # PUT returns the full dataset but omits the pipeline IDs for builtin parsers.
+        self.pipeline_id = None
+        self.pipeline_version_id = None
+        self.pipeline_version_outdated = False
         self._update_from_dict(self.rag, data)
         return self
 
