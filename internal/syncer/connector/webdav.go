@@ -209,15 +209,18 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.sizeThreshold {
 			continue
 		}
-		blob, err := c.downloadFile(ctx, file.url)
-		if err != nil || len(blob) == 0 {
-			continue
-		}
-		documents = append(documents, c.buildDocument(file, blob, nameCounts))
+		// Downloads stay lazy: the runner fetches the body through the
+		// session's Fetcher and retries transient failures per document.
+		documents = append(documents, c.buildDocument(file, nameCounts))
 	}
 	sort.Slice(documents, func(i, j int) bool { return documents[i].SourceID < documents[j].SourceID })
 
-	session := &webdavSyncSession{documents: documents, batchSize: c.batchSize}
+	session := &webdavSyncSession{
+		connector:  c,
+		documents:  documents,
+		batchSize:  c.batchSize,
+		fetchSlots: make(chan struct{}, webDAVConcurrentFetchLimit()),
+	}
 	if err := session.applyResume(request.Resume); err != nil {
 		return nil, err
 	}
@@ -241,16 +244,36 @@ func (c *WebDAVConnector) OpenPrune(ctx context.Context, request PruneRequest) (
 	return &webdavPruneSession{documents: documents, batchSize: c.batchSize}, nil
 }
 
-func (c *WebDAVConnector) buildDocument(file webdavFile, blob []byte, nameCounts map[string]int) SourceDocument {
+func (c *WebDAVConnector) buildDocument(file webdavFile, nameCounts map[string]int) SourceDocument {
 	return SourceDocument{
 		SourceID:           c.sourceID(file.url),
 		SemanticIdentifier: webdavSemanticIdentifier(file, c.remotePath, nameCounts),
 		Extension:          webdavExtension(file.url),
-		Blob:               blob,
+		FetchRef:           &FetchReference{Key: file.url, SizeHint: file.size},
 		UpdatedAt:          file.modified,
 		SizeBytes:          file.size,
-		Fingerprint:        contentFingerprint(blob),
 	}
+}
+
+// Fetch downloads a WebDAV file referenced by a previous sync batch.
+func (c *WebDAVConnector) Fetch(ctx context.Context, ref FetchReference) ([]byte, error) {
+	if ref.Key == "" {
+		return nil, fmt.Errorf("WebDAV fetch reference is incomplete")
+	}
+	if _, err := resolveWebDAVURL(c.baseURL, ref.Key); err != nil {
+		return nil, err
+	}
+	if ref.SizeHint > c.sizeThreshold {
+		return nil, fmt.Errorf("WebDAV file %s exceeds size threshold of %d bytes", ref.Key, c.sizeThreshold)
+	}
+	blob, err := c.downloadFile(ctx, ref.Key)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(blob)) > c.sizeThreshold {
+		return nil, fmt.Errorf("WebDAV file %s exceeds size threshold of %d bytes", ref.Key, c.sizeThreshold)
+	}
+	return blob, nil
 }
 
 func (c *WebDAVConnector) sourceID(fileURL string) string {
@@ -274,9 +297,11 @@ func (c *WebDAVConnector) isAcceptedExtension(file webdavFile) bool {
 }
 
 type webdavSyncSession struct {
-	documents []SourceDocument
-	batchSize int
-	index     int
+	connector  *WebDAVConnector
+	documents  []SourceDocument
+	batchSize  int
+	index      int
+	fetchSlots chan struct{}
 }
 
 // NextBatch returns the next WebDAV document batch.
@@ -292,6 +317,21 @@ func (s *webdavSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	batch := SyncBatch{Documents: batchDocuments, Checkpoint: webdavSyncCheckpoint(batchDocuments[len(batchDocuments)-1])}
 	s.index = end
 	return batch, nil
+}
+
+// Fetch downloads a delayed WebDAV document body, bounded by the session's
+// concurrent GET limit so one source never floods the server.
+func (s *webdavSyncSession) Fetch(ctx context.Context, ref FetchReference) ([]byte, error) {
+	if s.fetchSlots == nil {
+		return s.connector.Fetch(ctx, ref)
+	}
+	select {
+	case s.fetchSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-s.fetchSlots }()
+	return s.connector.Fetch(ctx, ref)
 }
 
 // Close closes the WebDAV sync session.
@@ -519,6 +559,12 @@ func (e *webdavStatusError) Error() string {
 	return fmt.Sprintf("webdav request failed with status %d for %s", e.status, e.url)
 }
 
+// Temporary reports whether the failure is worth retrying: rate limiting and
+// server-side errors are usually transient.
+func (e *webdavStatusError) Temporary() bool {
+	return e.status == http.StatusTooManyRequests || e.status >= http.StatusInternalServerError
+}
+
 type webdavMultistatus struct {
 	Responses []webdavResponse `xml:"response"`
 }
@@ -658,4 +704,18 @@ func webDAVSizeThreshold() int64 {
 		return int64(n)
 	}
 	return defaultWebDAVSizeThreshold
+}
+
+// defaultWebDAVConcurrentFetchLimit bounds the GETs one sync session keeps in
+// flight. Sync hands batches to the shared executor, so without a bound a
+// single catch-up run could open hundreds of connections to one server that
+// the serial OpenSync download never produced.
+const defaultWebDAVConcurrentFetchLimit = 4
+
+// webDAVConcurrentFetchLimit returns the configured per-session GET limit.
+func webDAVConcurrentFetchLimit() int {
+	if n := common.GetEnvInt("WEBDAV_CONCURRENT_FETCH_LIMIT", 0); n > 0 {
+		return n
+	}
+	return defaultWebDAVConcurrentFetchLimit
 }
