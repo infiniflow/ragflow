@@ -212,6 +212,10 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 	if p.toolInvocations != nil {
 		tools = wrapToolInvocationRecording(tools, p.toolInvocations)
 	}
+	// Convert non-fatal tool errors (MCP isError, transport errors, timeouts)
+	// to LLM-visible result messages so the ReAct loop continues instead of
+	// aborting the whole run. Restores v0.27.x Python runtime behavior.
+	tools = wrapToolErrorsAsResults(tools)
 	input := buildAgentInputMessages(ctx, p)
 	// Eino's MaxStep counts graph nodes, not model calls. One ReAct round
 	// consists of a model decision, a tool node, and the following model
