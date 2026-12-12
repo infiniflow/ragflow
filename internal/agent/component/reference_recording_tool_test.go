@@ -177,6 +177,31 @@ func TestToolInvocationRecordingToolRedactsStructuredResult(t *testing.T) {
 	}
 }
 
+// Retrieval ids and timestamps exceed float64's exact integer range (2^53).
+// Arguments and results are decoded and re-encoded for the trace log, so the
+// recorded literal must survive that round trip unchanged.
+func TestToolInvocationRecordingToolKeepsLargeIntegersExact(t *testing.T) {
+	const id = "9007199254740993"
+	recorder := &toolInvocationRecorder{}
+	inner := &referenceRecordingFakeTool{out: `{"document_id":` + id + `}`}
+	tool := &toolInvocationRecordingTool{InvokableTool: inner, name: "fake_search", recorder: recorder}
+	if _, err := tool.InvokableRun(t.Context(), `{"retrieval_id":`+id+`}`); err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	entry := recorder.snapshot()[0]
+	encodedArgs, err := json.Marshal(entry["arguments"])
+	if err != nil {
+		t.Fatalf("marshal recorded arguments: %v", err)
+	}
+	if !strings.Contains(string(encodedArgs), id) {
+		t.Errorf("recorded arguments = %s, want the exact id %s", encodedArgs, id)
+	}
+	got, _ := entry["result"].(string)
+	if !strings.Contains(got, id) {
+		t.Errorf("recorded result = %s, want the exact id %s", got, id)
+	}
+}
+
 func TestRedactToolLogTextCredentials(t *testing.T) {
 	for _, input := range []string{
 		`Authorization: Basic hidden-credential`,
