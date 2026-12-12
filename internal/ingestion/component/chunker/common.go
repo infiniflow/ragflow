@@ -331,6 +331,7 @@ func chunkOutputs(chunks []schema.ChunkDoc) map[string]any {
 		clearStructuralLayout(&ck)
 		wire[i] = ck.ToMap()
 		delete(wire[i], entity.DOCXCellContextKey)
+		delete(wire[i], entity.SlideVisionContextKey)
 	}
 	return map[string]any{
 		"chunks": wire,

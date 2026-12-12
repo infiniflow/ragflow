@@ -1407,3 +1407,69 @@ func TestDOCXVisionUsesCellContextWithinWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
+	makeInvoker := func(ans string) (*[]modelModule.Message, func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error)) {
+		var captured []modelModule.Message
+		return &captured, func(_ context.Context, _ modelModule.ModelDriver, _ string, messages []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+			captured = append(captured, messages...)
+			a := ans
+			return &modelModule.ChatResponse{Answer: &a}, nil
+		}
+	}
+
+	// Case 1: VLM returns incremental description; prompt must carry slide context.
+	captured, inv := makeInvoker("Architecture shows Gateway routing to Kafka.")
+	swapVisionGlobals(t, fakeResolver, inv, fakePrompt)
+	items := parser.MapsToItems([]map[string]any{{
+		"doc_type_kwd":               "image",
+		"text":                       "",
+		"image":                      visionTestPNGBase64(t),
+		"slide_number":               1,
+		entity.SlideVisionContextKey: "Order Pipeline\nPeak 50k TPS",
+	}})
+	res, modified, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: items},
+		map[string]any{"tenant_id": "t1", "lang": "Chinese"},
+		visionSettings{}, progress.Window{},
+	)
+	if err != nil || !modified || len(*captured) != 1 {
+		t.Fatalf("modified=%v calls=%d err=%v", modified, len(*captured), err)
+	}
+	prompt := (*captured)[0].Content.([]interface{})[0].(map[string]any)["text"].(string)
+	if !strings.Contains(prompt, "Order Pipeline") || !strings.Contains(prompt, "DO NOT REPEAT") {
+		t.Errorf("slide vision prompt missing context or dedup rule: %q", prompt)
+	}
+	if got := res.JSON[0].ToMap()["text"]; got != "Architecture shows Gateway routing to Kafka." {
+		t.Errorf("enhanced text = %q, want incremental VLM description", got)
+	}
+
+	// Case 2: VLM returns NONE for decorative graphic -> no text appended and no failure warning.
+	_, noopInv := makeInvoker("NONE.")
+	swapVisionGlobals(t, fakeResolver, noopInv, fakePrompt)
+	res2, modified2, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: items},
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{},
+	)
+	if err != nil {
+		t.Fatalf("NONE answer should not error: %v", err)
+	}
+	if modified2 {
+		t.Fatalf("NONE answer should not modify item")
+	}
+	if len(res2.Warnings) != 0 {
+		t.Fatalf("NONE answer should not emit failure warning: %v", res2.Warnings)
+	}
+	if got := res2.JSON[0].ToMap()["text"]; got != "" {
+		t.Errorf("NONE answer text = %q, want empty", got)
+	}
+	if got := res2.JSON[0].ToMap()["image"]; got != nil && got != "" {
+		t.Errorf("NONE answer must strip decorative image payload, got %#v", got)
+	}
+	if got := res2.JSON[0].ToMap()["media_ref"]; got != nil {
+		t.Errorf("NONE answer must strip decorative media_ref, got %#v", got)
+	}
+}

@@ -18,7 +18,9 @@ package chunker
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -128,26 +130,28 @@ func TestPageChunkerPreservesSlideTableItems(t *testing.T) {
 	chunks := slideChunksOf(t, map[string]any{"name": "deck.pptx", "output_format": "json", "json": []map[string]any{
 		{"text": "Before", "doc_type_kwd": "text", "slide_number": 1},
 		{"doc_type_kwd": "table", "slide_number": 1, "source_table_id": "table-1", "table": table},
-		{"doc_type_kwd": "image", "slide_number": 1, "parent_table_id": "table-1", "image": "one"},
+		{"doc_type_kwd": "image", "slide_number": 1, "parent_table_id": "table-1", "image": "one", "text": "diagram caption"},
 		{"doc_type_kwd": "table", "slide_number": 1, "source_table_id": "table-2", "table": table},
 		{"doc_type_kwd": "image", "slide_number": 1, "parent_table_id": "table-2", "image": "two"},
 		{"text": "After", "doc_type_kwd": "text", "slide_number": 1},
 	}})
-	if len(chunks) != 6 {
-		t.Fatalf("expected ordered text, tables and images: %#v", chunks)
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 merged chunk for slide 1, got %d: %#v", len(chunks), chunks)
 	}
-	if chunks[0]["text"] != "Before" || chunks[5]["text"] != "After" {
-		t.Fatalf("text order lost: %#v", chunks)
-	}
-	for _, index := range []int{1, 3} {
-		if chunks[index]["doc_type_kwd"] != "table" || chunks[index]["table"] == nil || chunks[index+1]["parent_table_id"] != chunks[index]["source_table_id"] {
-			t.Fatalf("table structure or image association lost: %#v", chunks)
+	text, _ := chunks[0]["text"].(string)
+	for _, want := range []string{"Before", "<th>cell</th>", "diagram caption", "After"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("merged slide text missing %q: %q", want, text)
 		}
 	}
-	for _, chunk := range chunks {
-		if got := fmt.Sprint(chunk["slide_number"]); got != "1" {
-			t.Fatalf("slide_number lost: %#v", chunk)
-		}
+	if chunks[0]["image"] != "one" {
+		t.Fatalf("primary slide visual lost: %#v", chunks[0])
+	}
+	if got := fmt.Sprint(chunks[0]["page_number"]); got != "1" {
+		t.Fatalf("page_number = %v, want 1", got)
+	}
+	if _, leaked := chunks[0]["slide_number"]; leaked {
+		t.Fatalf("redundant slide_number should not be emitted after merge: %#v", chunks[0])
 	}
 }
 
@@ -166,13 +170,112 @@ func TestPageChunkerPreservesTypedSlideTableItems(t *testing.T) {
 	chunks := slideChunksOf(t, map[string]any{
 		"name": "deck.pptx", "output_format": "json", "json": parser.MapsToItems(maps),
 	})
-	if len(chunks) != len(maps) {
-		t.Fatalf("chunks = %d, want %d: %#v", len(chunks), len(maps), chunks)
+	if len(chunks) != 1 {
+		t.Fatalf("chunks = %d, want 1 merged slide chunk: %#v", len(chunks), chunks)
 	}
-	for _, chunk := range chunks {
-		if got := fmt.Sprint(chunk["slide_number"]); got != "1" {
-			t.Fatalf("slide_number lost through typed DocItem input: %#v", chunk)
+	text, _ := chunks[0]["text"].(string)
+	if !strings.Contains(text, "Before") || !strings.Contains(text, "<th>cell</th>") {
+		t.Fatalf("merged typed slide text missing content: %q", text)
+	}
+	if got := fmt.Sprint(chunks[0]["page_number"]); got != "1" {
+		t.Fatalf("page_number = %v, want 1", got)
+	}
+}
+
+func TestPageChunker_MergesMultipleSlidesAndSplitsOversizedSlide(t *testing.T) {
+	longPara1 := strings.Repeat("alpha ", 22)
+	longPara2 := strings.Repeat("beta ", 22)
+	items := []schema.ChunkDoc{
+		{Text: "Slide 1 Title", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{Text: "Slide 1 Point", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{Text: "", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}}, // blank slide skipped
+		{Text: "Big Slide Title", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`3`)}},
+		{Text: longPara1, DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`3`)}},
+		{Text: longPara2, DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`3`)}},
+	}
+	chunks := mergeSlideItems(items, 30)
+	if len(chunks) < 3 {
+		t.Fatalf("expected slide 1 (1 chunk) + split slide 3 (>=2 chunks), got %d: %#v", len(chunks), chunks)
+	}
+	if chunks[0].PageNumber == nil || *chunks[0].PageNumber != 1 || chunks[0].Text != "Slide 1 Title\nSlide 1 Point" {
+		t.Fatalf("slide 1 chunk unexpected: %#v", chunks[0])
+	}
+	for i := 1; i < len(chunks); i++ {
+		if chunks[i].PageNumber == nil || *chunks[i].PageNumber != 3 {
+			t.Fatalf("sub-chunk %d page_number = %v, want 3", i, chunks[i].PageNumber)
 		}
+		if !strings.HasPrefix(chunks[i].Text, "Big Slide Title") {
+			t.Fatalf("sub-chunk %d missing slide heading prefix: %q", i, chunks[i].Text)
+		}
+		if tokenizeStr(chunks[i].Text) > 30 {
+			t.Errorf("sub-chunk %d exceeded token budget 30: got %d tokens (%q)", i, tokenizeStr(chunks[i].Text), chunks[i].Text)
+		}
+	}
+}
+
+func TestPageChunker_IdenticalTextSlidesGetDistinctChunkIDs(t *testing.T) {
+	inner, err := NewPageChunker(nil)
+	if err != nil {
+		t.Fatalf("NewPageChunker: %v", err)
+	}
+	comp := &imageUploadDecorator{inner: inner}
+
+	inputs := map[string]any{
+		"name":          "deck.pptx",
+		"doc_id":        "doc-ppt-same-title",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "Architecture", "doc_type_kwd": "text", "slide_number": 1},
+			{"text": "", "doc_type_kwd": "image", "slide_number": 1, "image": "img-slide-1"},
+			{"text": "Architecture", "doc_type_kwd": "text", "slide_number": 2},
+			{"text": "", "doc_type_kwd": "image", "slide_number": 2, "image": "img-slide-2"},
+		},
+	}
+	out, err := comp.Invoke(context.Background(), nil, inputs)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
+	if !ok || len(chunks) != 2 {
+		t.Fatalf("expected 2 slide chunks, got %#v", out["chunks"])
+	}
+	if chunks[0]["id"] == "" || chunks[1]["id"] == "" {
+		t.Fatalf("expected non-empty chunk IDs: %#v", chunks)
+	}
+	if chunks[0]["id"] == chunks[1]["id"] {
+		t.Fatalf("identical-text slides collided on chunk id %q", chunks[0]["id"])
+	}
+}
+
+func TestPageChunker_SplitsOversizedSingleLineAndTableWithinBudget(t *testing.T) {
+	const budget = 80
+	longSingleLine := strings.Repeat("tokenword ", 100)
+	grid := [][]entity.TableCell{{{Text: "Key"}, {Text: "Value"}}}
+	for i := 0; i < 12; i++ {
+		grid = append(grid, []entity.TableCell{{Text: fmt.Sprintf("row_%d", i)}, {Text: fmt.Sprintf("val_%d", i)}})
+	}
+	td := &entity.TableData{Grid: grid, HeaderRows: 1}
+
+	items := []schema.ChunkDoc{
+		{Text: "Slide Heading", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{Text: longSingleLine, DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{DocType: "table", TableData: td, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+	}
+	chunks := mergeSlideItems(items, budget)
+	if len(chunks) < 4 {
+		t.Fatalf("expected oversized single-line text + table to split into >=4 chunks, got %d", len(chunks))
+	}
+	tableChunks := 0
+	for i, ck := range chunks {
+		if tokenizeStr(ck.Text) > budget {
+			t.Errorf("chunk %d exceeded budget %d: got %d tokens", i, budget, tokenizeStr(ck.Text))
+		}
+		if strings.Contains(ck.Text, "<th>Key</th>") {
+			tableChunks++
+		}
+	}
+	if tableChunks < 2 {
+		t.Errorf("expected oversized table to split across >=2 chunks repeating header, got %d", tableChunks)
 	}
 }
 
@@ -190,5 +293,201 @@ func TestPageChunker_PrefersChunksOverJSON(t *testing.T) {
 	}
 	if text, _ := chunks[0]["text"].(string); text != "CURRENT" {
 		t.Fatalf("chunk text = %q, want CURRENT (chunks must win over json)", text)
+	}
+}
+
+func TestPageChunker_SkipsUnrenderableMetafileMediaRefs(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Slide 1", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "valid-png", MIME: "image/png", Size: 20_000}, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "broken-emf", MIME: "image/x-emf", Size: 200_000}, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{Text: "Slide 2", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
+		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "only-emf", MIME: "image/x-emf", Size: 150_000}, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
+	}
+	chunks := mergeSlideItems(items, defaultMaxSlideChunkTokens)
+	if len(chunks) != 2 {
+		t.Fatalf("chunks = %d, want 2", len(chunks))
+	}
+	if chunks[0].MediaRef == nil || chunks[0].MediaRef.SHA256 != "valid-png" {
+		t.Fatalf("slide 1 media_ref = %+v, want valid-png (larger unrenderable EMF must not shadow PNG)", chunks[0].MediaRef)
+	}
+	if chunks[1].MediaRef != nil {
+		t.Fatalf("slide 2 media_ref = %+v, want nil (unrenderable EMF must not emit broken img_id)", chunks[1].MediaRef)
+	}
+}
+
+func TestPageChunker_InvokeSplitsOversizedSlideTable(t *testing.T) {
+	grid := [][]entity.TableCell{{{Text: "Metric"}, {Text: "Description"}}}
+	longCell := strings.Repeat("quarterly revenue projection ", 8)
+	for i := 0; i < 120; i++ {
+		grid = append(grid, []entity.TableCell{
+			{Text: fmt.Sprintf("KPI_%03d", i)},
+			{Text: fmt.Sprintf("Row %03d: %s", i, longCell)},
+		})
+	}
+	td := &entity.TableData{Grid: grid, HeaderRows: 1}
+
+	// Drive through Invoke so decodeChunkerFromUpstream + materializeTableText
+	// run exactly as in production. Also include a second table item carrying
+	// genuine extra text alongside TableData to verify neither is dropped.
+	smallTD := &entity.TableData{
+		Grid: [][]entity.TableCell{
+			{{Text: "ColA"}, {Text: "ColB"}},
+			{{Text: "v1"}, {Text: "v2"}},
+		},
+		HeaderRows: 1,
+	}
+	chunks := slideChunksOf(t, map[string]any{
+		"name":          "deck.pptx",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "Financial Overview", "doc_type_kwd": "text", "slide_number": 1},
+			{"doc_type_kwd": "table", "slide_number": 1, "table": td},
+			{"text": "Footnote before table", "doc_type_kwd": "table", "slide_number": 2, "table": smallTD},
+		},
+	})
+
+	slide1TableChunks := 0
+	var slide2Text string
+	for i, ck := range chunks {
+		text, _ := ck["text"].(string)
+		page := fmt.Sprint(ck["page_number"])
+		switch page {
+		case "1":
+			if tok := tokenizeStr(text); tok > defaultMaxSlideChunkTokens {
+				t.Errorf("slide 1 chunk %d exceeded %d tokens: got %d", i, defaultMaxSlideChunkTokens, tok)
+			}
+			if strings.Contains(text, "<table>") {
+				slide1TableChunks++
+				if !strings.Contains(text, "<th>Metric</th><th>Description</th>") {
+					t.Errorf("slide 1 table chunk %d missing repeated header row: %q", i, text)
+				}
+				if !strings.Contains(text, "</table>") {
+					t.Errorf("slide 1 table chunk %d missing closing </table> wrapper: %q", i, text)
+				}
+			}
+		case "2":
+			slide2Text = text
+		default:
+			t.Errorf("unexpected page_number %q on chunk %d", page, i)
+		}
+	}
+	if slide1TableChunks < 2 {
+		t.Fatalf("expected oversized slide 1 table to split across >=2 HTML table chunks through Invoke, got %d (total chunks=%d)", slide1TableChunks, len(chunks))
+	}
+	if !strings.Contains(slide2Text, "Footnote before table") || !strings.Contains(slide2Text, "<th>ColA</th><th>ColB</th>") {
+		t.Fatalf("slide 2 must keep genuine extra text alongside TableData: %q", slide2Text)
+	}
+}
+
+func TestPageChunker_FirstUnitReservesHeadingBudget(t *testing.T) {
+	// Single text item containing heading + 2048 words (the exact shape
+	// buildPPTXJSONSections emits for a text-only slide).
+	body := strings.TrimSpace(strings.Repeat("hello ", defaultMaxSlideChunkTokens))
+	items := []schema.ChunkDoc{{
+		Text:    "Title\n" + body,
+		DocType: "text",
+		Extra:   map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)},
+	}}
+	chunks := mergeSlideItems(items, defaultMaxSlideChunkTokens)
+	if len(chunks) < 2 {
+		t.Fatalf("expected >=2 chunks for Title + 2048 words, got %d", len(chunks))
+	}
+	for i, ck := range chunks {
+		if !strings.HasPrefix(ck.Text, "Title\n") {
+			t.Errorf("chunk %d missing heading prefix: %q", i, ck.Text[:min(40, len(ck.Text))])
+		}
+		if tok := tokenizeStr(ck.Text); tok > defaultMaxSlideChunkTokens {
+			t.Errorf("chunk %d exceeded %d tokens: got %d", i, defaultMaxSlideChunkTokens, tok)
+		}
+	}
+}
+
+func TestPageChunker_ImageOnlySlidesAndLiteralSuffixChunkIDsNeverCollide(t *testing.T) {
+	inner, err := NewPageChunker(nil)
+	if err != nil {
+		t.Fatalf("NewPageChunker: %v", err)
+	}
+	comp := &imageUploadDecorator{inner: inner}
+
+	sharedRef := &entity.MediaRef{
+		Format: "pptx",
+		Kind:   entity.MediaKindKV,
+		Scope:  "scope-1",
+		SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		MIME:   "image/png",
+		Size:   100_000,
+	}
+
+	// Case 1: Two textless image-only slides reusing the same MediaRef must get distinct IDs.
+	out, err := comp.Invoke(context.Background(), nil, map[string]any{
+		"name":          "deck.pptx",
+		"doc_id":        "doc-image-only",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "", "doc_type_kwd": "image", "slide_number": 1, "media_ref": sharedRef},
+			{"text": "", "doc_type_kwd": "image", "slide_number": 2, "media_ref": sharedRef},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Invoke image-only: %v", err)
+	}
+	imgChunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
+	if !ok || len(imgChunks) != 2 {
+		t.Fatalf("expected 2 image-only slide chunks, got %#v", out["chunks"])
+	}
+	if imgChunks[0]["id"] == "" || imgChunks[1]["id"] == "" || imgChunks[0]["id"] == imgChunks[1]["id"] {
+		t.Fatalf("image-only slides collided on chunk id: %v vs %v", imgChunks[0]["id"], imgChunks[1]["id"])
+	}
+
+	// Case 2: Page-scoped literal text ["A", "A:1", "A"] on the same page must get 3 distinct IDs.
+	out2, err := comp.Invoke(context.Background(), nil, map[string]any{
+		"name":          "deck.pptx",
+		"doc_id":        "doc-literal-suffix",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "A", "doc_type_kwd": "text", "page_number": 1},
+			{"text": "A:1", "doc_type_kwd": "text", "page_number": 1},
+			{"text": "A", "doc_type_kwd": "text", "page_number": 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Invoke literal-suffix: %v", err)
+	}
+	litChunks, ok := schema.ChunkCarrierToMaps(out2["chunks"])
+	if !ok || len(litChunks) != 3 {
+		t.Fatalf("expected 3 chunks, got %#v", out2["chunks"])
+	}
+	ids := map[any]bool{}
+	for _, ck := range litChunks {
+		if ck["id"] == "" {
+			t.Fatalf("empty id in %#v", ck)
+		}
+		if ids[ck["id"]] {
+			t.Fatalf("chunk ID collision across [A, A:1, A]: %#v", litChunks)
+		}
+		ids[ck["id"]] = true
+	}
+}
+
+func TestPageChunker_MediaRefClearsInlineImageAndSkipsEmptyDecorativeSlide(t *testing.T) {
+	realRef := &entity.MediaRef{SHA256: "real-diagram", MIME: "image/png", Size: 40_000}
+	items := []schema.ChunkDoc{
+		// Slide 1: inline image arrives before MediaRef -> MediaRef must win AND clear inlineImage.
+		{Text: "Architecture", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{DocType: "image", Image: "inline-stale", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{DocType: "image", MediaRef: realRef, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		// Slide 2: image item whose decorative media was stripped by VLM (NONE) and has no text -> skipped.
+		{DocType: "image", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
+	}
+	chunks := mergeSlideItems(items, defaultMaxSlideChunkTokens)
+	if len(chunks) != 1 {
+		t.Fatalf("chunks = %d, want 1 (slide 2 stripped decorative-only skipped)", len(chunks))
+	}
+	if chunks[0].MediaRef == nil || chunks[0].MediaRef.SHA256 != "real-diagram" {
+		t.Fatalf("slide 1 media_ref = %+v, want real-diagram", chunks[0].MediaRef)
+	}
+	if chunks[0].Image != "" {
+		t.Fatalf("slide 1 inline image = %q, want empty when MediaRef wins", chunks[0].Image)
 	}
 }
