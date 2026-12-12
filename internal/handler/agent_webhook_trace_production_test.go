@@ -1,0 +1,187 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package handler
+
+// Who a trace run belongs to, and how much of it is kept (doc/372 §9.3).
+//
+// An Immediately-mode webhook answers before the canvas runs, so for a
+// production caller the trace is the only record of what happened. Three
+// properties make that record trustworthy:
+//
+//   - production runs are written at all (they used to be dropped, which made
+//     the panel's "nothing recorded" look like "nothing ran");
+//   - each run says whether it was a test, so "the operator pressed Test" is
+//     never confused with "a customer's system called us";
+//   - the store is bounded, so a busy webhook cannot grow one Redis value
+//     without limit.
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"ragflow/internal/agent/canvas"
+
+	"github.com/alicebob/miniredis/v2"
+	goredis "github.com/redis/go-redis/v9"
+)
+
+// TestDetachedProductionRunIsTraced pins the change: no isTest gate, and the
+// run carries is_test=false.
+func TestDetachedProductionRunIsTraced(t *testing.T) {
+	for _, testRun := range []bool{false, true} {
+		t.Run("test="+strconv.FormatBool(testRun), func(t *testing.T) {
+			path := "/api/v1/agents/c1/webhook"
+			if testRun {
+				path = "/api/v1/agents/c1/webhook/test"
+			}
+			cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
+				"execution_mode": "Immediately",
+				"response":       map[string]any{"status": 200},
+			})
+			loader := &fakeCanvasLoader{
+				canvas:     cv,
+				events:     []canvas.RunEvent{{Type: "message", Data: `{"content":"done"}`}},
+				runStarted: make(chan string, 1),
+			}
+			h := newWebhookTestAgentHandler(loader)
+			var mu sync.Mutex
+			var events []canvas.RunEvent
+			var flags []bool
+			done := make(chan struct{})
+			h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, isTest bool, ev canvas.RunEvent) {
+				mu.Lock()
+				events = append(events, ev)
+				flags = append(flags, isTest)
+				if ev.Type == "finished" {
+					mu.Unlock()
+					select {
+					case <-done:
+					default:
+						close(done)
+					}
+					return
+				}
+				mu.Unlock()
+			}
+			c, w := webhookCtx("POST", path, `{}`, "application/json")
+
+			h.Webhook(c)
+			if w.Code != 200 {
+				t.Fatalf("status = %d, want the Immediately answer; body=%s", w.Code, w.Body.String())
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				mu.Lock()
+				defer mu.Unlock()
+				t.Fatalf("no finished event was traced; got %+v", events)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(events) < 2 || events[len(events)-1].Type != "finished" {
+				t.Fatalf("traced events = %+v, want message…finished", events)
+			}
+			for index, flag := range flags {
+				if flag != testRun {
+					t.Fatalf("event %d is_test = %t, want %t — the reader cannot tell who called",
+						index, flag, testRun)
+				}
+			}
+		})
+	}
+}
+
+// TestAppendWebhookTraceKeepsTheNewestRuns pins the retention bound: the store
+// never grows past the cap and it is the oldest runs that go.
+func TestAppendWebhookTraceKeepsTheNewestRuns(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis.Run: %v", err)
+	}
+	t.Cleanup(mr.Close)
+	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	ctx := t.Context()
+	base := time.Unix(1_700_000_000, 0)
+	total := webhookTraceMaxRuns + 5
+	for index := range total {
+		start := base.Add(time.Duration(index) * time.Second)
+		if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
+			Type: "message",
+		}); err != nil {
+			t.Fatalf("append run %d: %v", index, err)
+		}
+	}
+
+	raw, err := rdb.Get(ctx, "webhook-trace-c1-logs").Result()
+	if err != nil {
+		t.Fatalf("read trace: %v", err)
+	}
+	var store webhookTraceStore
+	if err = json.Unmarshal([]byte(raw), &store); err != nil {
+		t.Fatalf("decode trace: %v", err)
+	}
+	if len(store.Webhooks) != webhookTraceMaxRuns {
+		t.Fatalf("runs = %d, want the cap %d", len(store.Webhooks), webhookTraceMaxRuns)
+	}
+	// The five oldest runs must be the ones that went.
+	for index := 0; index < 5; index++ {
+		key := strconv.FormatFloat(float64(base.Add(time.Duration(index)*time.Second).UnixNano())/1e9, 'f', -1, 64)
+		if _, kept := store.Webhooks[key]; kept {
+			t.Fatalf("run %d survived eviction", index)
+		}
+	}
+	newest := strconv.FormatFloat(float64(base.Add(time.Duration(total-1)*time.Second).UnixNano())/1e9, 'f', -1, 64)
+	if _, kept := store.Webhooks[newest]; !kept {
+		t.Fatal("the newest run was evicted instead of the oldest")
+	}
+}
+
+// TestWebhookTracePollReportsWhoTriggeredIt pins the field the panel needs to
+// distinguish a test click from a customer call.
+func TestWebhookTracePollReportsWhoTriggeredIt(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	startKey := strconv.FormatFloat(float64(start.UnixNano())/1e9, 'f', -1, 64)
+	for _, isTest := range []bool{true, false} {
+		raw, err := json.Marshal(webhookTraceStore{Webhooks: map[string]webhookTraceRun{
+			startKey: {StartTS: float64(start.UnixNano()) / 1e9, IsTest: isTest},
+		}})
+		if err != nil {
+			t.Fatalf("marshal store: %v", err)
+		}
+		discovery, err := pollWebhookTrace(string(raw), float64(start.Unix()-1), "")
+		if err != nil || discovery.WebhookID == nil {
+			t.Fatalf("discovery = %+v, err = %v", discovery, err)
+		}
+		if discovery.IsTest != isTest {
+			t.Fatalf("discovery is_test = %t, want %t", discovery.IsTest, isTest)
+		}
+		poll, err := pollWebhookTrace(string(raw), float64(start.Unix()-1), *discovery.WebhookID)
+		if err != nil {
+			t.Fatalf("poll: %v", err)
+		}
+		if poll.IsTest != isTest {
+			t.Fatalf("poll is_test = %t, want %t", poll.IsTest, isTest)
+		}
+	}
+}

@@ -90,9 +90,11 @@ type AgentHandler struct {
 	redisGet func(ctx context.Context, key string) (string, error)
 	// redisStore writes ordinary agent tool traces and EE preview logs.
 	redisStore agentLogStore
-	// webhookTraceAppender records webhook test-run events. Production uses
+	// webhookTraceAppender records webhook trace events. Production uses
 	// appendWebhookTrace; tests inject a recorder without mutating global Redis.
-	webhookTraceAppender func(context.Context, string, time.Time, canvas.RunEvent)
+	// The bool is `isTest`: Immediately-mode runs are traced for production
+	// callers too, and the reader shows which one it is looking at.
+	webhookTraceAppender func(context.Context, string, time.Time, bool, canvas.RunEvent)
 }
 
 // NewAgentHandler create agent handler
@@ -1617,7 +1619,7 @@ func (h *AgentHandler) GetAgentWebhookLogs(c *gin.Context) {
 
 	sinceTS, hasSinceTS := parseWebhookSinceTS(c.Query("since_ts"))
 	if !hasSinceTS {
-		common.RespondSuccess(c, newWebhookTracePoll(nil, float64(time.Now().UnixNano())/1e9, false), "success")
+		common.RespondSuccess(c, newWebhookTracePoll(nil, float64(time.Now().UnixNano())/1e9, false, false), "success")
 		return
 	}
 	if h.redisGet == nil {

@@ -2664,9 +2664,17 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		// previously-paused branch would be silently dropped (the
 		// "second input doesn't resume" symptom reported for
 		// categorize / iteration / code / wait_input etc.).
-		wfInput := agentWorkflowInput(userInput)
+		wfInput := workflowInputFromRoot(root)
 		if isResume && resumeID != "" {
-			wfInput = map[string]any{"query": ""}
+			// A resume carries the paused node's payload, not a fresh sys.query
+			// (see the comment above). Keep the webhook payload anyway: a webhook
+			// run cannot resume today, and this second call site must not become
+			// the next place the payload is dropped.
+			resumed := map[string]any{"query": ""}
+			if payload, ok := wfInput["webhook_payload"]; ok {
+				resumed["webhook_payload"] = payload
+			}
+			wfInput = resumed
 		}
 		runStartedAt := time.Now()
 		workflowOutput, invokeErr := cc.Workflow.Invoke(ctx2, wfInput, invokeOpts...)
@@ -3100,6 +3108,30 @@ func agentRunQuery(userInput any) any {
 		return values["query"]
 	}
 	return userInput
+}
+
+// workflowInputFromRoot builds the map the workflow is invoked with, attaching
+// the webhook payload when this run has one.
+//
+// RunAgentWithWebhook puts the payload in the runner root
+// (root["webhook_payload"]) and the Begin component reads it from its *inputs*
+// (begin.go: `inputs["webhook_payload"]`). Those are two different maps: the
+// root is the runner's state, the inputs are what `Workflow.Invoke` is handed.
+// Writing the payload into the root alone left every webhook canvas resolving
+// `begin@body.*` to nothing — the run succeeded and the message said "Can't find
+// variable" (doc/370 root cause A). That is why the payload has to be joined here,
+// at the one place the input map is built.
+//
+// Mirrors python: api/apps/restful_apis/agent_api.py:2125, where the payload and
+// the input are the same dict (`canvas.run(..., webhook_payload=clean_request)`).
+func workflowInputFromRoot(root map[string]any) map[string]any {
+	inputs := agentWorkflowInput(root["user_input"])
+	// agentWorkflowInput always returns a fresh map (it clones the caller's
+	// user_input), so writing here cannot leak back into the caller.
+	if payload, ok := root["webhook_payload"].(map[string]any); ok && payload != nil {
+		inputs["webhook_payload"] = payload
+	}
+	return inputs
 }
 
 func agentWorkflowInput(userInput any) map[string]any {

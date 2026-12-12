@@ -144,14 +144,14 @@ func TestAppendWebhookTracePersistsReadableEvents(t *testing.T) {
 
 	ctx := t.Context()
 	start := time.Unix(1_700_000_000, 0)
-	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, canvas.RunEvent{
+	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
 		Type:      "message",
 		Data:      `{"content":"hello"}`,
 		SessionID: "task-1",
 	}); err != nil {
 		t.Fatalf("append message trace: %v", err)
 	}
-	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, canvas.RunEvent{
+	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
 		Type: "finished",
 		Data: `{"success":true}`,
 	}); err != nil {
@@ -193,7 +193,9 @@ func TestAppendWebhookTracePreservesConcurrentRuns(t *testing.T) {
 	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 
-	const runCount = 32
+	// Below the retention cap on purpose: this test is about overlapping writers,
+	// not about eviction (see TestAppendWebhookTraceKeepsTheNewestRuns).
+	const runCount = 12
 	ctx := t.Context()
 	errorsByRun := make(chan error, runCount)
 	var wg sync.WaitGroup
@@ -202,7 +204,7 @@ func TestAppendWebhookTracePreservesConcurrentRuns(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			start := time.Unix(1_700_000_000, int64(index)*int64(time.Millisecond))
-			errorsByRun <- appendWebhookTraceWithClient(ctx, rdb, "c1", start, canvas.RunEvent{
+			errorsByRun <- appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
 				Type:      "message",
 				SessionID: "task-" + strconv.Itoa(index),
 			})
@@ -257,7 +259,7 @@ func TestAppendWebhookTraceOrdersConcurrentEvents(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errorsByEvent <- appendWebhookTraceWithClient(ctx, rdb, "c1", start, canvas.RunEvent{
+			errorsByEvent <- appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
 				Type:      "message",
 				SessionID: "task-" + strconv.Itoa(index),
 			})

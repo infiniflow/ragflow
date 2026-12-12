@@ -83,12 +83,15 @@ func (b *BeginComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[str
 	query, _ := inputs["query"].(string)
 	state.SetSys("query", query)
 
-	// Webhook payload injection. The webhook HTTP handler sets
-	// root["webhook_payload"] (see service/agent.go RunAgentWithWebhook)
-	// which BuildWorkflow forwards into inputs. Surfacing it on
-	// state.Sys lets downstream components read sys.webhook_payload the
-	// same way they read sys.query / sys.user_id. The chat path never
-	// sets this key, so existing tests stay green.
+	// Webhook payload injection. The webhook HTTP handler puts the request in
+	// root["webhook_payload"] (service/agent.go RunAgentWithWebhook) and
+	// workflowInputFromRoot joins it into the workflow input, which is what
+	// arrives here as inputs["webhook_payload"]. Do not look for it in the
+	// runner root: root is the runner's state, inputs are this component's view
+	// (doc/370 root cause A was exactly that confusion). Surfacing it on
+	// state.Sys lets downstream components read sys.webhook_payload the same way
+	// they read sys.query / sys.user_id. The chat path never sets this key, so
+	// existing tests stay green.
 	if payload, ok := inputs["webhook_payload"].(map[string]any); ok && len(payload) > 0 {
 		state.SetSys("webhook_payload", payload)
 	}
@@ -129,6 +132,15 @@ func (b *BeginComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[str
 			if fields, ok := payload[section].(map[string]any); ok {
 				out[section] = maps.Clone(fields)
 			}
+		}
+		// `request` is the whole parsed request — query, headers, body and the
+		// media type — not the schema-filtered view above. Python exposes it for
+		// workflows that need a field the schema does not declare
+		// (api/apps/canvas.py:509-510), and webhook canvases imported from
+		// RAGFlow reference `begin@request.*`, so without it those references
+		// resolve to nothing.
+		if request, ok := payload["input"].(map[string]any); ok {
+			out["request"] = maps.Clone(request)
 		}
 	}
 	return out, nil
