@@ -2246,7 +2246,7 @@ memory_object.update({"name": "New_name"})
 RAGFlow.list_memory(
     page: int = 1,
     page_size: int = 50,
-    tenant_id: str | list[str] = None,
+    tenant_id: str | list[str] | None = None,
     memory_type: str | list[str] = None,
     storage_type: str = None,
     keywords: str = None) -> dict
@@ -2266,7 +2266,8 @@ The number of memories on each page. Defaults to `50`.
 
 ##### tenant_id: `string` or `list[str]`, *Optional*
 
-The owner's ID, supports search multiple IDs.
+Filter by one or more memory owner IDs. The SDK sends this argument as `owner_ids` in the HTTP request.
+Use `memory.user_id` for the owner, or `memory.tenant_id` if the record has no user ID.
 
 ##### memory_type: `string` or `list[str]`, *Optional*
 
