@@ -247,6 +247,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewMorseModel(baseURL, urlSuffix), nil
 	case "scaleway":
 		return NewScalewayModel(baseURL, urlSuffix), nil
+	case "atlara":
+		return NewAtlaraModel(baseURL, urlSuffix), nil
 	case "teamorouter":
 		return NewTeamoRouterModel(baseURL, urlSuffix), nil
 	case "straitly":
