@@ -154,6 +154,10 @@ deepdoc:
   name: 'deepdoc'
   host: 'localhost'
   port: 9388
+  # Weight directory for the standalone deepdoc inference server (--deepdoc).
+  # Equivalently set via the env form RAGFLOW_DEEPDOC_MODEL_DIR. No default:
+  # the server fails fast at startup when unset or missing required weights.
+  # model_dir: /ragflow/models
 user_default_llm:
   default_models:
     embedding_model:

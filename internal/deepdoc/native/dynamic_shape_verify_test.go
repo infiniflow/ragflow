@@ -35,7 +35,7 @@ func TestDynamicShapeSameSession(t *testing.T) {
 	if err := InitORT(); err != nil {
 		t.Fatalf("InitORT: %v", err)
 	}
-	modelDir := os.Getenv("EE_MODEL_DIR")
+	modelDir := os.Getenv("RAGFLOW_DEEPDOC_MODEL_DIR")
 	if modelDir == "" {
 		modelDir = os.Getenv("MODEL_DIR")
 	}

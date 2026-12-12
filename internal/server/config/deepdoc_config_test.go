@@ -307,3 +307,53 @@ func TestParseDeepDocConfigDefaultInferenceURL(t *testing.T) {
 		}
 	})
 }
+
+// TestParseDeepDocConfigModelDir pins that deepdoc.model_dir is parsed as a
+// shared config key. Viper's AutomaticEnv (prefix RAGFLOW, "." -> "_") makes
+// RAGFLOW_DEEPDOC_MODEL_DIR the canonical env form, which overrides YAML.
+func TestParseDeepDocConfigModelDir(t *testing.T) {
+	newViper := func() *viper.Viper {
+		v := viper.New()
+		v.SetEnvPrefix("RAGFLOW")
+		v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+		v.AutomaticEnv()
+		return v
+	}
+
+	t.Run("from yaml", func(t *testing.T) {
+		v := newViper()
+		v.MergeConfigMap(map[string]any{"deepdoc": map[string]any{"model_dir": "/models/yaml"}})
+		c := &Config{}
+		if err := c.ParseDeepDocConfig(v); err != nil {
+			t.Fatalf("ParseDeepDocConfig: %v", err)
+		}
+		if got := c.GetDeepDocServerConfig().ModelDir; got != "/models/yaml" {
+			t.Errorf("model dir = %q, want /models/yaml", got)
+		}
+	})
+
+	t.Run("env overrides yaml", func(t *testing.T) {
+		t.Setenv("RAGFLOW_DEEPDOC_MODEL_DIR", "/models/env")
+		v := newViper()
+		v.MergeConfigMap(map[string]any{"deepdoc": map[string]any{"model_dir": "/models/yaml"}})
+		c := &Config{}
+		if err := c.ParseDeepDocConfig(v); err != nil {
+			t.Fatalf("ParseDeepDocConfig: %v", err)
+		}
+		if got := c.GetDeepDocServerConfig().ModelDir; got != "/models/env" {
+			t.Errorf("model dir = %q, want /models/env (env must win over YAML)", got)
+		}
+	})
+
+	t.Run("blank is unconfigured", func(t *testing.T) {
+		v := newViper()
+		v.MergeConfigMap(map[string]any{"deepdoc": map[string]any{"model_dir": "  "}})
+		c := &Config{}
+		if err := c.ParseDeepDocConfig(v); err != nil {
+			t.Fatalf("ParseDeepDocConfig: %v", err)
+		}
+		if got := c.GetDeepDocServerConfig().ModelDir; got != "" {
+			t.Errorf("model dir = %q, want empty for blank YAML", got)
+		}
+	})
+}
