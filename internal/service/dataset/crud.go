@@ -639,11 +639,75 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 		if err := deleteDatasetChunkRuntimeTxEE(ctx, tx, kb.ID); err != nil {
 			return fmt.Errorf("delete dataset content history for %s: %w", kb.ID, err)
 		}
+		// A dataset that disappears must not leave a source binding behind: the
+		// orphan binding would block re-using the same folder (it looks like an
+		// overlap) and keep scheduling scans for a dataset that is gone.
+		if err := deleteDatasetConnectorBindingsTx(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset source bindings for %s: %w", kb.ID, err)
+		}
 		return nil
 	}); err != nil {
 		return plan, err
 	}
 	return plan, nil
+}
+
+// deleteDatasetConnectorBindingsTx removes the dataset's source bindings and
+// any local folder source that was theirs alone. Cloud connectors are kept even
+// when unbound: they are user-configured accounts, not per-dataset resources.
+func deleteDatasetConnectorBindingsTx(ctx context.Context, tx *gorm.DB, kbID string) error {
+	var bindings []entity.Connector2Kb
+	if err := tx.WithContext(ctx).Where("kb_id = ?", kbID).Find(&bindings).Error; err != nil {
+		return err
+	}
+	if len(bindings) == 0 {
+		return nil
+	}
+	connectorIDs := make([]string, 0, len(bindings))
+	for _, binding := range bindings {
+		connectorIDs = append(connectorIDs, binding.ConnectorID)
+	}
+	if err := tx.WithContext(ctx).Where("kb_id = ?", kbID).Delete(&entity.Connector2Kb{}).Error; err != nil {
+		return err
+	}
+	for _, connectorID := range connectorIDs {
+		var remaining int64
+		if err := tx.WithContext(ctx).Model(&entity.Connector2Kb{}).
+			Where("connector_id = ?", connectorID).Count(&remaining).Error; err != nil {
+			return err
+		}
+		if remaining > 0 {
+			continue
+		}
+		var connector entity.Connector
+		if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
+			return err
+		}
+		if connector.Source != "filesystem" {
+			continue
+		}
+		// The mirrored file rows and the queue entries belong to the source, not
+		// to the dataset: with the last binding gone they would be orphans that
+		// the next File page listing cannot place (their parent folder is being
+		// deleted) and that keep a task pointed at a dataset that no longer
+		// exists.
+		sourceType := "filesystem/" + connectorID
+		if err := tx.WithContext(ctx).Unscoped().
+			Where("source_type = ?", sourceType).Delete(&entity.File{}).Error; err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).
+			Where("connector_id = ?", connectorID).Delete(&entity.SyncLogs{}).Error; err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).Where("id = ?", connectorID).Delete(&entity.Connector{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CleanupDatasetExternal removes the non-transactional resources of a deleted

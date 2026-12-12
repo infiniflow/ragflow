@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>桌面版 · 本地文件夹零拷贝来源 · UI 交互稿</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --line: #e6e8ec;
+    --line-strong: #d4d8df;
+    --text: #1b1f24;
+    --muted: #6b7480;
+    --faint: #9aa3af;
+    --brand: #0b6bcb;
+    --brand-soft: #eaf2fd;
+    --ok: #17864b;
+    --ok-soft: #e8f6ee;
+    --warn: #b26a00;
+    --warn-soft: #fdf3e2;
+    --danger: #c0392b;
+    --danger-soft: #fdecea;
+    --radius: 10px;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 8px 24px rgba(16, 24, 40, .06);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { max-width: 1240px; margin: 0 auto; padding: 20px 24px 56px; }
+
+  /* ── 稿头 ─────────────────────────────────────────── */
+  .doc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
+  .doc-head h1 { font-size: 17px; margin: 0 0 4px; letter-spacing: .2px; }
+  .doc-head p { margin: 0; color: var(--muted); font-size: 12px; }
+  .screens { display: flex; gap: 6px; flex-wrap: wrap; }
+  .screens button {
+    border: 1px solid var(--line-strong); background: #fff; color: var(--muted);
+    padding: 6px 12px; border-radius: 999px; font-size: 12px; cursor: pointer;
+  }
+  .screens button[aria-selected="true"] { background: var(--brand); border-color: var(--brand); color: #fff; }
+
+  /* ── 应用外壳 ─────────────────────────────────────── */
+  .shell {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: var(--shadow); overflow: hidden; display: grid;
+    grid-template-columns: 208px 1fr; min-height: 640px;
+  }
+  .sidebar { background: #fbfbfc; border-right: 1px solid var(--line); padding: 12px 10px; }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 4px 8px 14px; font-weight: 600; }
+  .brand .dot { width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg, #0b6bcb, #46a1f5); }
+  .nav-group { margin-bottom: 14px; }
+  .nav-group > span { display: block; font-size: 11px; color: var(--faint); padding: 6px 8px 4px; letter-spacing: .4px; }
+  .nav a {
+    display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px;
+    color: #3b434d; text-decoration: none; font-size: 12.5px;
+  }
+  .nav a.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+  .nav a .ic { width: 15px; height: 15px; opacity: .75; }
+  .sidebar .hint { margin: 10px 8px 0; padding: 8px 10px; border-radius: 8px; background: #fff; border: 1px dashed var(--line-strong); color: var(--faint); font-size: 11px; }
+
+  .main { padding: 16px 20px; position: relative; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+  .crumb { color: var(--muted); font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
+  .crumb b { color: var(--text); font-weight: 600; }
+  .btn {
+    border: 1px solid var(--line-strong); background: #fff; color: var(--text);
+    padding: 6px 12px; border-radius: 8px; font-size: 12.5px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:hover { border-color: #c3c9d2; }
+  .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+  .btn.small { padding: 3px 9px; font-size: 12px; }
+  .btn[disabled] { opacity: .55; cursor: not-allowed; }
+
+  .card { border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
+  .card + .card { margin-top: 12px; }
+  .card-head { padding: 12px 14px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card-head h3 { margin: 0; font-size: 13px; }
+  .card-body { padding: 14px; }
+
+  /* 来源条 */
+  .source-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: linear-gradient(#fff, #fcfcfd); }
+  .source-bar .path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11px; border: 1px solid transparent; white-space: nowrap; }
+  .tag.gray { background: #f2f4f7; color: #4b5563; }
+  .tag.blue { background: var(--brand-soft); color: var(--brand); }
+  .tag.green { background: var(--ok-soft); color: var(--ok); }
+  .tag.amber { background: var(--warn-soft); color: var(--warn); }
+  .tag.red { background: var(--danger-soft); color: var(--danger); }
+  .spacer { flex: 1; }
+
+  /* 表格 */
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 11.5px; color: var(--faint); font-weight: 500; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  td { padding: 9px 10px; border-bottom: 1px solid #f1f2f5; font-size: 12.5px; vertical-align: middle; }
+  tr:last-child td { border-bottom: 0; }
+  tr.sel td { background: #f8fbff; }
+  .file-ic { width: 16px; height: 16px; vertical-align: -3px; margin-right: 8px; opacity: .8; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--muted); }
+
+  /* 树 */
+  .tree { padding: 4px 0; }
+  .tree-row { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 7px; cursor: default; }
+  .tree-row:hover { background: #f6f8fb; }
+  .tree-row.selected { background: var(--brand-soft); }
+  .tree-row .chev { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; color: var(--faint); }
+  .tree-row .chev.spacer-ic { cursor: default; opacity: 0; }
+  .tree-row .name { flex: 0 1 auto; }
+  .tree-row .tail { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .indent { display: inline-block; width: 16px; }
+  .badge { display: inline-flex; align-items: center; padding: 0 7px; height: 18px; border-radius: 999px; background: #eef1f6; color: #48505c; font-size: 11px; }
+  .badge + .badge { margin-left: 4px; }
+  .lock { width: 13px; height: 13px; opacity: .45; }
+
+  /* 说明注释 */
+  .note { margin-top: 12px; padding: 10px 12px; border: 1px dashed #c9d3e0; border-radius: var(--radius); background: #f8fafd; color: #55606e; font-size: 12px; }
+  .note b { color: #2b3542; }
+  .note ul { margin: 6px 0 0; padding-left: 18px; }
+  .note li { margin: 2px 0; }
+
+  /* banner */
+  .banner { display: none; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: var(--radius); margin-bottom: 12px; font-size: 12.5px; }
+  .banner.show { display: flex; }
+  .banner.warn { background: var(--warn-soft); color: #6b4100; border: 1px solid #f2d29b; }
+  .banner.err { background: var(--danger-soft); color: #7d2419; border: 1px solid #f3c1bb; }
+  .banner.info { background: var(--brand-soft); color: #114d8a; border: 1px solid #c6ddf7; }
+  .banner .b-ic { margin-top: 1px; }
+
+  /* 进度 */
+  .progress { height: 4px; background: #eceff4; border-radius: 999px; overflow: hidden; }
+  .progress > i { display: block; height: 100%; width: 0%; background: var(--brand); transition: width .4s ease; }
+  .scanning { display: none; }
+  .scanning.show { display: block; }
+
+  /* 抽屉 */
+  .drawer-mask { position: absolute; inset: 0; background: rgba(16, 24, 40, .18); display: none; border-radius: 0; }
+  .drawer-mask.show { display: block; }
+  .drawer {
+    position: absolute; top: 0; right: 0; bottom: 0; width: 372px; background: #fff;
+    border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(16,24,40,.08);
+    transform: translateX(100%); transition: transform .22s ease; display: flex; flex-direction: column;
+  }
+  .drawer.show { transform: translateX(0); }
+  .drawer-head { padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; }
+  .drawer-body { padding: 14px 16px; overflow: auto; flex: 1; }
+  .drawer-foot { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; }
+  .field { margin-bottom: 14px; }
+  .field > label { display: block; font-size: 11.5px; color: var(--faint); margin-bottom: 5px; }
+  .field .val { font-size: 12.5px; }
+  .checkline { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
+  .checkline span.t { flex: 1; }
+  .radios { display: flex; gap: 14px; flex-wrap: wrap; }
+  .radios label { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; }
+  .danger-zone { border: 1px solid #f3c1bb; background: #fffafa; border-radius: 8px; padding: 10px 12px; }
+  .danger-zone h4 { margin: 0 0 4px; font-size: 12px; color: var(--danger); }
+  .danger-zone p { margin: 0 0 8px; color: #8a5c55; font-size: 12px; }
+
+  /* 弹窗 */
+  .modal-mask { position: absolute; inset: 0; background: rgba(16,24,40,.28); display: none; align-items: center; justify-content: center; }
+  .modal-mask.show { display: flex; }
+  .modal { width: 520px; background: #fff; border-radius: 14px; box-shadow: 0 24px 60px rgba(16,24,40,.22); overflow: hidden; }
+  .modal-head { padding: 16px 18px 6px; }
+  .modal-head h2 { margin: 0; font-size: 15px; }
+  .modal-head p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+  .modal-body { padding: 10px 18px 4px; }
+  .modal-foot { padding: 12px 18px 16px; display: flex; gap: 8px; justify-content: flex-end; }
+  .input, .select {
+    width: 100%; border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 10px;
+    font-size: 12.5px; background: #fff; color: var(--text); outline: none;
+  }
+  .input:focus, .select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(11,107,203,.12); }
+  details.adv { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+  details.adv summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+  details.adv .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  .src-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .src-opt { border: 1px solid var(--line-strong); border-radius: 10px; padding: 11px 12px; cursor: pointer; background: #fff; }
+  .src-opt.active { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 3px rgba(11,107,203,.1); }
+  .src-opt b { display: block; font-size: 12.5px; margin-bottom: 2px; }
+  .src-opt span { color: var(--muted); font-size: 11.5px; }
+  .picker { display: none; margin-top: 10px; }
+  .picker.show { display: block; }
+  .picked { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: #fafbfc; border-radius: 8px; padding: 8px 10px; }
+  .promise { margin-top: 12px; padding: 9px 11px; border-radius: 8px; background: var(--ok-soft); color: #145c33; font-size: 12px; display: flex; gap: 8px; }
+
+  .view { display: none; }
+  .view.show { display: block; }
+
+  .status-switch { display: flex; gap: 6px; align-items: center; }
+  .status-switch span { color: var(--faint); font-size: 11.5px; }
+  .status-switch button.on { background: var(--brand-soft); border-color: #bcd8f7; color: var(--brand); }
+
+  .kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; font-size: 12.5px; }
+  .kv dt { color: var(--faint); }
+  .kv dd { margin: 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 11.5px; }
+  code { background: #f2f4f7; padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="doc-head">
+    <div>
+      <h1>桌面版 · 本地文件夹零拷贝来源 · UI 交互稿</h1>
+      <p>四个关键界面：新建数据集 / 数据集来源条 / 文件页镜像树 / 来源设置。顶部切换界面，右侧可切换运行状态。</p>
+    </div>
+    <div class="screens" role="tablist">
+      <button role="tab" data-view="create" aria-selected="true">① 数据集列表</button>
+      <button role="tab" data-view="dataset" aria-selected="false">② 数据集详情</button>
+      <button role="tab" data-view="files" aria-selected="false">③ 文件页</button>
+      <button role="tab" data-view="settings" aria-selected="false">④ 来源设置</button>
+    </div>
+  </div>
+
+  <div class="shell">
+    <!-- 侧边栏 -->
+    <aside class="sidebar">
+      <div class="brand"><span class="dot"></span> RAGFlow 桌面版</div>
+      <div class="nav-group">
+        <span>工作区</span>
+        <nav class="nav">
+          <a href="#" data-nav="datasets" class="active">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
+            数据集
+          </a>
+          <a href="#" data-nav="files">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            文件
+          </a>
+          <a href="#">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            搜索
+          </a>
+          <a href="#">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            对话
+          </a>
+        </nav>
+      </div>
+      <div class="nav-group">
+        <span>设置</span>
+        <nav class="nav">
+          <a href="#"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.3 8L4.2 8a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4.1V4a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 20.9 11H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>偏好设置</a>
+        </nav>
+      </div>
+      <div class="hint">数据源列表与 server 版一致：Confluence、S3、WebDAV… 全部可用。只有「本地文件夹」多一条限制——解析进程必须拥有该磁盘，因此由能力位控制是否出现。</div>
+    </aside>
+
+    <!-- 主区 -->
+    <main class="main">
+
+      <!-- ① 新建数据集 -->
+      <section class="view show" id="view-create">
+        <div class="topbar">
+          <div class="crumb">数据集 <span>/</span> <b>全部</b></div>
+          <div><button class="btn primary" id="open-create">+ 新建数据集</button></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>数据集</h3><span class="small muted">3 个</span></div>
+          <table>
+            <thead><tr><th style="width:28%">名称</th><th style="width:16%">来源</th><th style="width:12%">文档</th><th style="width:18%">上次核对</th><th>状态</th></tr></thead>
+            <tbody>
+              <tr><td>产品手册</td><td><span class="tag gray">本地上传</span></td><td>126</td><td class="muted">—</td><td><span class="tag green">就绪</span></td></tr>
+              <tr><td>团队笔记</td><td><span class="tag blue">本地文件夹 · 引用</span></td><td>1 842</td><td class="muted">2 分钟前</td><td><span class="tag green">就绪</span></td></tr>
+              <tr><td>合同归档</td><td><span class="tag blue">本地文件夹 · 引用</span></td><td>318</td><td class="muted">昨天 18:20</td><td><span class="tag amber">源不可达</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="note">
+          <b>创建时指定本地文件系统（桌面版特有）：</b>创建对话框保持原样，只多一个「本地文件系统」选项，选中后才出现目录选择器与三个次要项。
+          server 版没有这个选项，创建后上传文件的行为完全不变；桌面版创建完也能继续上传，两类文档在同一个 dataset 里并存（见 ②）。
+        </div>
+
+        <!-- 新建弹窗 -->
+        <div class="modal-mask show" id="create-modal">
+          <div class="modal" role="dialog" aria-label="新建数据集">
+            <div class="modal-head">
+              <h2>新建数据集</h2>
+              <p>默认创建空数据集，创建后上传文件。桌面版可在此直接指定一个本地文件夹。</p>
+            </div>
+            <div class="modal-body">
+              <div class="field">
+                <label>名称</label>
+                <input class="input" value="团队笔记" />
+              </div>
+              <div class="field">
+                <label>嵌入模型</label>
+                <select class="select"><option>BAAI/bge-large-zh-v1.5</option><option>BAAI/bge-m3</option></select>
+              </div>
+              <div class="field">
+                <label>解析器</label>
+                <select class="select"><option>General（默认）</option><option>Paper</option><option>使用流水线…</option></select>
+              </div>
+
+              <div class="field">
+                <label>数据来源</label>
+                <div class="src-choice">
+                  <div class="src-opt" data-src="standard">
+                    <b>标准</b><span>创建后上传文件，与 server 版一致</span>
+                  </div>
+                  <div class="src-opt active" data-src="fs">
+                    <b>本地文件系统</b><span>原处索引，不复制 · 桌面版特有</span>
+                  </div>
+                </div>
+                <div class="picker show" id="src-extra">
+                  <div class="picked">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b6bcb" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                    <span class="path" id="picked-path">未选择</span>
+                    <span class="spacer"></span>
+                    <button class="btn small" id="pick">选择文件夹…</button>
+                  </div>
+                  <div class="small muted" style="margin-top:6px">macOS 会弹出系统授权面板；Linux / Windows 使用系统文件对话框。</div>
+                  <div class="grid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
+                    <div class="field" style="margin:0"><label>导入模式</label>
+                      <select class="select"><option>引用（不复制）</option><option>复制到应用目录</option></select>
+                    </div>
+                    <div class="field" style="margin:0"><label>核对频率</label>
+                      <select class="select"><option>每 15 分钟</option><option>每 1 小时</option><option>仅手动</option></select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <details class="adv">
+                <summary>高级设置</summary>
+                <div class="grid">
+                  <div class="field" style="margin:0"><label>分块方法</label>
+                    <select class="select"><option>Naive（默认）</option><option>Q&amp;A</option></select>
+                  </div>
+                  <div class="field" style="margin:0"><label>忽略规则</label>
+                    <input class="input mono" value=".git, node_modules, *.tmp" /></div>
+                </div>
+              </details>
+
+              <div class="promise">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#17864b" stroke-width="2" style="margin-top:2px"><path d="M20 6 9 17l-5-5"/></svg>
+                指定本地文件夹时：文件留在原处，不会复制；删除数据集或文档不会删除你的文件。之后仍可上传文件，两者并存。
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button class="btn" id="cancel-create">取消</button>
+              <button class="btn primary" id="confirm-create">创建</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ② 数据集详情 -->
+      <section class="view" id="view-dataset">
+        <div class="topbar">
+          <div class="crumb">数据集 <span>/</span> <b>团队笔记</b></div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="btn" id="open-drawer-2">来源设置</button>
+            <button class="btn primary">+ 上传文件</button>
+          </div>
+        </div>
+
+        <div class="source-bar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b6bcb" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span class="path">~/Documents/notes</span>
+          <span class="tag blue">引用模式 · 不复制</span>
+          <span class="tag gray">上次核对 2 分钟前</span>
+          <span class="tag gray">1 对 1 绑定</span>
+          <span class="spacer"></span>
+          <button class="btn small">立即核对</button>
+          <button class="btn small">在访达中显示</button>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <div class="card-head">
+            <h3>文档 <span class="small muted" style="font-weight:400">1 842 篇 · 其中 6 篇待重新解析</span></h3>
+            <div style="display:flex;gap:6px"><input class="input" style="width:180px" placeholder="搜索文件名" /></div>
+          </div>
+          <table>
+            <thead><tr>
+              <th style="width:34%">名称</th><th style="width:16%">来源</th><th style="width:22%">所在目录</th>
+              <th style="width:12%">大小</th><th>状态</th>
+            </tr></thead>
+            <tbody>
+              <tr><td><svg class="file-ic" viewBox="0 0 24 24" fill="none" stroke="#8a94a6" stroke-width="1.8"><path d="M14 3v5h5"/><path d="M6 3h8l5 5v13H6z"/></svg>季度复盘.pdf</td>
+                <td><span class="tag blue">本地文件</span></td><td class="mono">2024/Q4</td><td>2.4 MB</td><td><span class="tag green">已解析</span></td></tr>
+              <tr><td><svg class="file-ic" viewBox="0 0 24 24" fill="none" stroke="#8a94a6" stroke-width="1.8"><path d="M14 3v5h5"/><path d="M6 3h8l5 5v13H6z"/></svg>会议纪要.md</td>
+                <td><span class="tag blue">本地文件</span></td><td class="mono">2024/Q4</td><td>18 KB</td><td><span class="tag amber">待重新解析</span></td></tr>
+              <tr><td><svg class="file-ic" viewBox="0 0 24 24" fill="none" stroke="#8a94a6" stroke-width="1.8"><path d="M14 3v5h5"/><path d="M6 3h8l5 5v13H6z"/></svg>todo.md</td>
+                <td><span class="tag blue">本地文件</span></td><td class="mono">（根目录）</td><td>3 KB</td><td><span class="tag green">已解析</span></td></tr>
+              <tr><td><svg class="file-ic" viewBox="0 0 24 24" fill="none" stroke="#8a94a6" stroke-width="1.8"><path d="M14 3v5h5"/><path d="M6 3h8l5 5v13H6z"/></svg>产品白皮书.pdf</td>
+                <td><span class="tag gray">本地上传</span></td><td class="mono">—</td><td>6.1 MB</td><td><span class="tag green">已解析</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="note">
+          <b>信息层级：</b>来源条只出现一次（在文档列表上方），承载「路径 / 模式 / 上次核对 / 绑定数 / 动作」。
+          文档表新增「来源」与「所在目录」两列，让平铺列表也能看出层级，不必跳转到文件页。
+          <ul>
+            <li>「引用模式 · 不复制」是常驻标签，用户永远知道磁盘上没有多一份。</li>
+            <li>「1 对 1 绑定」表明该 dataset 与文件夹的对应关系；桌面版不支持同一目录挂到第二个 dataset。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ③ 文件页 -->
+      <section class="view" id="view-files">
+        <div class="topbar">
+          <div class="crumb">
+            <b>文件</b> <span>/</span> .knowledgebase <span>/</span> 团队笔记
+          </div>
+          <div class="status-switch">
+            <span>模拟状态</span>
+            <button class="btn small on" data-state="ok">正常</button>
+            <button class="btn small" data-state="scan">核对中</button>
+            <button class="btn small" data-state="bad">源不可达</button>
+            <button class="btn small" data-state="swap">磁盘已更换</button>
+          </div>
+        </div>
+
+        <div class="banner info" id="banner-scan">
+          <svg class="b-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+          <div style="flex:1">
+            <div>正在核对本地文件：已检查 1 620 / 1 842，新增 3，改名 2，待重新解析 6。</div>
+            <div class="progress" style="margin-top:6px"><i id="scan-bar" style="width:12%"></i></div>
+          </div>
+        </div>
+
+        <div class="banner err" id="banner-bad">
+          <svg class="b-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg>
+          <div style="flex:1">
+            <div><b>源不可达：</b>~/Documents/notes 当前无法访问（外置磁盘未挂载或权限已变更）。</div>
+            <div class="small" style="margin-top:2px">索引保持原样，不会删除任何文档。磁盘恢复后会自动补一次核对。</div>
+          </div>
+          <button class="btn small">重新检查</button>
+        </div>
+
+        <div class="banner warn" id="banner-swap">
+          <svg class="b-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M5 8l7-5 7 5M5 16l7 5 7-5"/></svg>
+          <div style="flex:1">
+            <div><b>磁盘已更换：</b>该路径上的卷与索引建立时不是同一块磁盘。</div>
+            <div class="small" style="margin-top:2px">索引不会被静默指向新磁盘。确认后才会重建，重建会重新解析全部文件。</div>
+          </div>
+          <button class="btn small">确认并重建索引</button>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <div class="card-head">
+            <h3>团队笔记 <span class="small muted" style="font-weight:400">· 来自 ~/Documents/notes</span></h3>
+            <div class="small muted">镜像子树 · 只读</div>
+          </div>
+          <div class="tree" id="tree">
+            <!-- rows injected by JS -->
+          </div>
+        </div>
+
+        <div class="note">
+          <b>交互规则：</b>
+          <ul>
+            <li>镜像子树长在既有 dataset 文件夹下（<code>.knowledgebase/团队笔记</code>），不新增顶层节点、不新增页面，沿用原来的导航。</li>
+            <li>目录改名后不重新解析：扫描只更新路径与父目录，解析状态列不变。</li>
+            <li>镜像节点只读：不提供重命名 / 移动 / 删除；动作只有「在访达中显示」「立即核对」「移除索引」。</li>
+            <li>之后上传的文档出现在同一 dataset 文件夹的<b>根</b>上，与镜像子树并列，因此两类来源一眼可辨。</li>
+            <li>文件行的知识库徽章来自「文件 ↔ 文档」映射；本设计是 1 对 1 绑定，所以徽章恒为一个。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ④ 来源设置 -->
+      <section class="view" id="view-settings">
+        <div class="topbar">
+          <div class="crumb">文件 <span>/</span> 本地文件夹 <span>/</span> <b>notes · 来源设置</b></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>来源</h3><div style="display:flex;gap:6px"><button class="btn small">立即核对</button><button class="btn small">在访达中显示</button></div></div>
+          <div class="card-body">
+            <dl class="kv" style="margin:0">
+              <dt>位置</dt><dd class="mono">~/Documents/notes</dd>
+              <dt>模式</dt><dd>引用（不复制）</dd>
+              <dt>核对</dt><dd>应用启动时 + 每 15 分钟 + 文件变动后 3 秒</dd>
+              <dt>上次核对</dt><dd>2 分钟前 · 1 842 个文件 · 新增 3 / 改名 2 / 修改 6</dd>
+              <dt>稳定身份</dt><dd>支持（inode）· 改名不会触发重新解析</dd>
+            </dl>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>归属数据集</h3><span class="tag gray">1 对 1</span></div>
+          <div class="card-body">
+            <div class="checkline"><span class="t">团队笔记 <span class="small muted">· 引用模式 · 自动解析</span></span><span class="tag green">已索引 1 842</span></div>
+            <div class="small muted" style="margin-top:6px">桌面版一个文件夹只属于一个数据集。需要把子目录单独放进另一个数据集时，另建一个数据集并指向该子目录。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>索引范围</h3></div>
+          <div class="card-body">
+            <div class="field"><label>子目录</label><div class="val">包含全部子目录</div></div>
+            <div class="field"><label>忽略规则</label><div class="val mono">.git, node_modules, *.tmp, .DS_Store</div></div>
+            <div class="field" style="margin:0"><label>单文件上限</label><div class="val">32 MB（超出会跳过并在任务日志中提示）</div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>危险操作</h3></div>
+          <div class="card-body">
+            <div class="danger-zone">
+              <h4>移除索引</h4>
+              <p>删除所有数据集中的索引与文件树镜像，不会删除磁盘上的文件。</p>
+              <button class="btn small">移除索引</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="note">
+          <b>绑定语义：</b>桌面版是 1 对 1——一个文件夹只属于一个数据集，绑定在创建时确定。需要把子目录单独放进另一个数据集时，另建一个数据集并指向该子目录；
+          系统会拒绝互相重叠的两个目录路径，避免同一物理文件出现在两套索引里。
+        </div>
+      </section>
+
+      <!-- 抽屉 -->
+      <div class="drawer-mask" id="drawer-mask"></div>
+      <div class="drawer" id="drawer">
+        <div class="drawer-head"><b>来源设置</b><button class="btn small ghost" id="close-drawer">关闭</button></div>
+        <div class="drawer-body">
+          <div class="field"><label>位置</label><div class="val mono small">~/Documents/notes</div></div>
+          <div class="field"><label>导入模式</label>
+            <div class="radios">
+              <label><input type="radio" name="im" checked /> 引用（不复制）</label>
+              <label><input type="radio" name="im" /> 复制到应用目录</label>
+            </div>
+            <div class="small muted" style="margin-top:6px">切换为复制会为每个文件写一份副本，之后即使源被移动也不受影响。</div>
+          </div>
+          <div class="field"><label>归属数据集</label>
+            <div class="checkline"><span class="t">团队笔记</span><span class="tag gray">1 对 1</span></div>
+            <div class="small muted">桌面版一个文件夹只属于一个数据集；需要拆分时，另建数据集并指向子目录。</div>
+          </div>
+          <div class="field"><label>核对策略</label>
+            <select class="select"><option>启动时 + 每 15 分钟 + 文件变动</option><option>启动时 + 每 1 小时</option><option>仅手动</option></select>
+          </div>
+        </div>
+        <div class="drawer-foot"><button class="btn" id="drawer-cancel">取消</button><button class="btn primary">保存</button></div>
+      </div>
+    </main>
+  </div>
+
+  <div class="note" style="margin-top:14px">
+    <b>未在此稿中展开的界面：</b>首次授权引导（macOS 沙盒/全盘访问）、「源不可达」时的文档列表降级态、批量把文件手动链接到另一个数据集（既有能力，本次只补 locator 传递）。
+  </div>
+</div>
+
+<script>
+(function () {
+  /* ── 视图切换 ─────────────────────────────── */
+  const tabs = [...document.querySelectorAll('.screens button')];
+  const views = {
+    create: document.getElementById('view-create'),
+    dataset: document.getElementById('view-dataset'),
+    files: document.getElementById('view-files'),
+    settings: document.getElementById('view-settings'),
+  };
+  const navToView = { datasets: 'create', files: 'files' };
+  tabs.forEach(btn => btn.addEventListener('click', () => {
+    tabs.forEach(b => b.setAttribute('aria-selected', String(b === btn)));
+    Object.entries(views).forEach(([k, el]) => el.classList.toggle('show', k === btn.dataset.view));
+    closeDrawer();
+  }));
+  document.querySelectorAll('[data-nav]').forEach(a => {
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      const view = navToView[a.dataset.nav];
+      const tab = tabs.find(t => t.dataset.view === view);
+      if (tab) tab.click();
+      document.querySelectorAll('[data-nav]').forEach(x => x.classList.toggle('active', x === a));
+    });
+  });
+
+  /* ── 新建弹窗 ─────────────────────────────── */
+  const modal = document.getElementById('create-modal');
+  const srcPanel = document.getElementById('src-extra');
+  document.getElementById('open-create').addEventListener('click', () => modal.classList.add('show'));
+  document.getElementById('cancel-create').addEventListener('click', () => modal.classList.remove('show'));
+  document.getElementById('confirm-create').addEventListener('click', () => {
+    modal.classList.remove('show');
+    tabs.find(t => t.dataset.view === 'dataset').click();
+  });
+  document.querySelectorAll('.src-opt').forEach(opt => opt.addEventListener('click', () => {
+    document.querySelectorAll('.src-opt').forEach(o => o.classList.toggle('active', o === opt));
+    srcPanel.classList.toggle('show', opt.dataset.src === 'fs');
+  }));
+  document.getElementById('pick').addEventListener('click', () => {
+    document.getElementById('picked-path').textContent = '~/Documents/notes';
+  });
+
+  /* ── 文件树 ───────────────────────────────── */
+  const treeData = [
+    { id: 'n1', name: '2024', type: 'folder', depth: 0, kids: [
+      { id: 'n11', name: 'Q3', type: 'folder', depth: 1, kids: [
+        { id: 'n111', name: '旧版草稿.pdf', type: 'file', depth: 2, hit: '—' },
+      ]},
+      { id: 'n12', name: 'Q4', type: 'folder', depth: 1, kids: [
+        { id: 'n121', name: '季度复盘.pdf', type: 'file', depth: 2, hit: '2.4 MB' },
+        { id: 'n122', name: '会议纪要.md', type: 'file', depth: 2, hit: '18 KB', stale: true },
+      ]},
+    ]},
+    { id: 'n2', name: 'archive', type: 'folder', depth: 0, kids: [
+      { id: 'n21', name: '2023 归档.pdf', type: 'file', depth: 1, hit: '11 MB' },
+    ]},
+    { id: 'n3', name: 'todo.md', type: 'file', depth: 0, hit: '3 KB' },
+    { id: 'n4', name: 'readme.md', type: 'file', depth: 0, hit: '2 KB' },
+  ];
+  const expanded = new Set(['n1', 'n12']);
+
+  const svgChevron = (open) => open
+    ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>'
+    : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 6 6 6-6 6"/></svg>';
+  const svgFolder = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#c99429" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  const svgFile = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#8a94a6" stroke-width="1.8"><path d="M14 3v5h5"/><path d="M6 3h8l5 5v13H6z"/></svg>';
+  const svgLock = '<svg class="lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+
+  function renderTree(container, nodes) {
+    container.innerHTML = '';
+    const walk = (list) => {
+      list.forEach(node => {
+        const row = document.createElement('div');
+        row.className = 'tree-row';
+        row.style.paddingLeft = (10 + node.depth * 18) + 'px';
+        const isFolder = node.type === 'folder';
+        const open = expanded.has(node.id);
+        const chev = isFolder
+          ? `<span class="chev" data-toggle="${node.id}">${svgChevron(open)}</span>`
+          : `<span class="chev spacer-ic"></span>`;
+        const badges = node.type === 'file'
+          ? '<span class="badge">团队笔记</span><span class="badge">研发知识库</span>'
+          : '';
+        const state = node.stale ? '<span class="tag amber">待重新解析</span>' : '';
+        const size = node.hit ? `<span class="small muted">${node.hit}</span>` : '';
+        row.innerHTML = `${chev}${isFolder ? svgFolder : svgFile}<span class="name">${node.name}</span>
+          <span class="tail">${badges}${state}${size}${svgLock}</span>`;
+        container.appendChild(row);
+        if (isFolder && open && node.kids) walk(node.kids);
+      });
+    };
+    walk(nodes);
+    container.querySelectorAll('[data-toggle]').forEach(el => el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = el.dataset.toggle;
+      expanded.has(id) ? expanded.delete(id) : expanded.add(id);
+      renderTree(container, nodes);
+    }));
+    container.querySelectorAll('.tree-row').forEach(row => row.addEventListener('click', () => {
+      container.querySelectorAll('.tree-row').forEach(r => r.classList.remove('selected'));
+      row.classList.add('selected');
+    }));
+  }
+  renderTree(document.getElementById('tree'), treeData);
+
+  /* ── 状态模拟 ─────────────────────────────── */
+  const bannerScan = document.getElementById('banner-scan');
+  const bannerBad = document.getElementById('banner-bad');
+  const bannerSwap = document.getElementById('banner-swap');
+  const bar = document.getElementById('scan-bar');
+  let scanTimer = null;
+
+  function setState(state) {
+    document.querySelectorAll('[data-state]').forEach(b => b.classList.toggle('on', b.dataset.state === state));
+    bannerScan.classList.toggle('show', state === 'scan');
+    bannerBad.classList.toggle('show', state === 'bad');
+    bannerSwap.classList.toggle('show', state === 'swap');
+    const tree = document.getElementById('tree');
+    tree.style.opacity = state === 'bad' || state === 'swap' ? '0.55' : '1';
+    tree.style.pointerEvents = state === 'bad' || state === 'swap' ? 'none' : 'auto';
+    if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+    if (state === 'scan') {
+      let p = 12;
+      scanTimer = setInterval(() => {
+        p = Math.min(100, p + 7);
+        bar.style.width = p + '%';
+        if (p >= 100) { clearInterval(scanTimer); scanTimer = null; }
+      }, 420);
+    } else {
+      bar.style.width = '12%';
+    }
+  }
+  document.querySelectorAll('[data-state]').forEach(b => b.addEventListener('click', () => setState(b.dataset.state)));
+  setState('ok');
+
+  /* ── 抽屉 ─────────────────────────────────── */
+  const drawer = document.getElementById('drawer');
+  const mask = document.getElementById('drawer-mask');
+  function openDrawer() { drawer.classList.add('show'); mask.classList.add('show'); }
+  function closeDrawer() { drawer.classList.remove('show'); mask.classList.remove('show'); }
+  document.getElementById('open-drawer-2').addEventListener('click', openDrawer);
+  document.getElementById('close-drawer').addEventListener('click', closeDrawer);
+  document.getElementById('drawer-cancel').addEventListener('click', closeDrawer);
+  mask.addEventListener('click', closeDrawer);
+})();
+</script>
+</body>
+</html>

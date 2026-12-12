@@ -286,7 +286,13 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 				Suffix:            suffix,
 				Size:              file.Size,
 			}
-			if file.Location != nil {
+			// A mirrored file has no object key: the document must carry the
+			// same source address, or it would be created unreadable.
+			if file.SourceLocator != nil && *file.SourceLocator != "" {
+				locator := *file.SourceLocator
+				doc.SourceLocator = &locator
+				doc.SourceType = file.SourceType
+			} else if file.Location != nil {
 				doc.Location = file.Location
 			}
 

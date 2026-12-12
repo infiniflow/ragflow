@@ -168,6 +168,10 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// Backend runtime language detection. The front end calls this once
 		// to choose between Go and Python code paths.
 		apiNoAuth.GET("/language", r.systemHandler.Language)
+		// Build capabilities: the desktop build offers the local folder source,
+		// the deployed build does not. One bundle reads this and shows or hides
+		// the option, so the front end has no build of its own.
+		apiNoAuth.GET("/capabilities", handler.Capabilities)
 
 		// searchbots
 		apiNoAuth.GET("/searchbots/detail", r.searchBotHandler.SearchBotDetail)
@@ -367,6 +371,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.DELETE("/:dataset_id/skills/:skill_kwd", r.datasetArtifactHandler.DeleteSkill)
 
 				datasets.POST("", r.datasetsHandler.CreateDataset)
+				registerLocalSourceRoutes(v1, datasets)
 				datasets.DELETE("", r.datasetsHandler.DeleteDatasets)
 				datasets.POST("/search", r.datasetsHandler.SearchDatasets)
 				datasets.POST("/:dataset_id/search", r.datasetsHandler.SearchDataset)
@@ -387,6 +392,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 				// Dataset documents
 				datasets.GET("/:dataset_id/documents", r.documentHandler.ListDocuments)
+				datasets.GET("/:dataset_id/documents/directories", r.documentHandler.ListDatasetDirectories)
 				datasets.POST("/:dataset_id/documents", r.documentHandler.UploadDocuments)
 				datasets.GET("/:dataset_id/documents/:document_id", r.documentHandler.DownloadDocument)
 				datasets.PATCH("/:dataset_id/documents/:document_id", r.documentHandler.UpdateDatasetDocument)

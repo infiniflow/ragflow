@@ -131,6 +131,11 @@ func (s *Scheduler) publishStartupTasks(ctx context.Context) error {
 		return err
 	}
 
+	// Desktop builds catch up on changes that happened while the process was
+	// not running, and keep a watcher for the ones that happen now. The server
+	// build registers nothing here.
+	startLocalSourceWatcher(ctx, s.taskDAO)
+
 	var cursor *dao.ScheduledSyncTaskCursor
 	for {
 		tasks, err := s.taskDAO.ListScheduledTasks(ctx, scheduledTaskStartupPageSize, cursor)

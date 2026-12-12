@@ -64,7 +64,7 @@ func newPDFEngineFromUpstream(ctx context.Context, db *gorm.DB, up schema.Chunke
 		var ref *component.DocumentStorageRef
 		ref, err = component.ResolveDocumentStorage(ctx, db, up.DocID)
 		if err == nil && ref != nil {
-			data, err = component.FetchBinary(ctx, ref.Bucket, ref.Path)
+			data, err = component.FetchRef(ctx, ref)
 		}
 	default:
 		return nil, nil

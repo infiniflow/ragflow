@@ -38,6 +38,16 @@ type Connector struct {
 	TimeoutSecs   int64           `gorm:"column:timeout_secs;default:3600" json:"timeout_secs"`
 	IndexingStart *time.Time      `gorm:"column:indexing_start;index" json:"indexing_start,omitempty"`
 	Status        string          `gorm:"column:status;size:16;not null;default:schedule;index" json:"status"`
+	// RootIdentity is the identity of the volume a filesystem source lives on
+	// (fsid on unix). It detects "the same path now points at a different
+	// disk", which must not silently re-point an existing index. Empty for
+	// every other source.
+	RootIdentity string `gorm:"column:root_identity;size:128;not null;default:''" json:"root_identity,omitempty"`
+	// SourceState is the last observed availability of the source's bytes:
+	// empty (unknown/ok), "unreachable" (root missing or unreadable) or
+	// "replaced" (a different volume is mounted at the same path). It is
+	// informational: scans keep failing loudly instead of deleting rows.
+	SourceState string `gorm:"column:source_state;size:16;not null;default:''" json:"source_state,omitempty"`
 	BaseModel
 }
 
@@ -127,12 +137,27 @@ func formatConnectorTime(value *time.Time) *string {
 	return &formatted
 }
 
+// Import modes a connector binding can choose.
+const (
+	// ImportModeCopy stores a copy of every source document in object storage.
+	// It is the default so existing bindings keep today's behaviour.
+	ImportModeCopy = "copy"
+	// ImportModeReference keeps the bytes at the source and indexes them in
+	// place. Only sources that can be read back at parse time support it.
+	ImportModeReference = "reference"
+)
+
 // Connector2Kb connector to knowledge base mapping model
 type Connector2Kb struct {
 	ID          string `gorm:"column:id;primaryKey;size:32" json:"id"`
 	ConnectorID string `gorm:"column:connector_id;size:32;not null;index" json:"connector_id"`
 	KbID        string `gorm:"column:kb_id;size:32;not null;index" json:"kb_id"`
 	AutoParse   string `gorm:"column:auto_parse;size:1;not null;default:1" json:"auto_parse"`
+	// ImportMode decides what a bound dataset does with the source bytes:
+	// ImportModeCopy stores a copy (today's behaviour, and the default so every
+	// existing row keeps it), ImportModeReference keeps the bytes at the source
+	// and indexes them in place.
+	ImportMode string `gorm:"column:import_mode;size:16;not null;default:copy" json:"import_mode,omitempty"`
 	BaseModel
 }
 

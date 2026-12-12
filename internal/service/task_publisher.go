@@ -48,3 +48,31 @@ func (p *MessageQueueTaskPublisher) PublishTaskMessage(subject string, msg commo
 	}
 	return msgQueueEngine.PublishTask(subject, payload)
 }
+
+// SyncerTaskPublisher is the message-queue capability the syncer subscribes to.
+type SyncerTaskPublisher interface {
+	PublishSyncerTask(taskID string) error
+}
+
+// PublishSyncerTasks queues the sync tasks a binding change created. A task row
+// alone only gets picked up at the next process start, so every path that
+// creates one has to publish it here — without this a newly bound dataset waits
+// for a restart before anything is scanned.
+func PublishSyncerTasks(taskIDs []string) {
+	if len(taskIDs) == 0 {
+		return
+	}
+	publisher, ok := engine.GetMessageQueueEngine().(SyncerTaskPublisher)
+	if !ok {
+		common.Warn("syncer task publisher is not configured")
+		return
+	}
+	for _, taskID := range taskIDs {
+		if taskID == "" {
+			continue
+		}
+		if err := publisher.PublishSyncerTask(taskID); err != nil {
+			common.Warn("syncer task publish failed: " + taskID + ": " + err.Error())
+		}
+	}
+}

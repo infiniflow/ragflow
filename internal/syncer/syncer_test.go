@@ -110,15 +110,15 @@ func (s fakeStore) ListFingerprintsBySourceType(ctx context.Context, kbID, sourc
 	return s.fingerprints, nil
 }
 
-// GetFingerprintsByIDs returns configured fingerprints for requested IDs.
-func (s fakeStore) GetFingerprintsByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]string, error) {
-	result := make(map[string]string, len(ids))
+// GetSyncStatesByIDs returns configured fingerprints for requested IDs.
+func (s fakeStore) GetSyncStatesByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]service.SyncState, error) {
+	result := make(map[string]service.SyncState, len(ids))
 	if s.fingerprints == nil {
 		return result, nil
 	}
 	for _, id := range ids {
 		if fingerprint, ok := s.fingerprints[id]; ok {
-			result[id] = fingerprint
+			result[id] = service.SyncState{Fingerprint: fingerprint}
 		}
 	}
 	return result, nil

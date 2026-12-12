@@ -206,6 +206,7 @@ func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTa
 		WindowStart:   checkpointState.WindowStart,
 		WindowEnd:     checkpointState.WindowEnd,
 		Resume:        checkpointState.Checkpoint,
+		ImportMode:    taskContext.Connector2Kb.ImportMode,
 	})
 	if err != nil {
 		if errors.Is(err, syncerconnector.ErrSyncResumeInvalid) && checkpointState.RestartCount < r.config.MaxAnchorRestartCount {
@@ -446,7 +447,16 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 		return service.DocumentUpsertResult{}, err
 	}
 	docID = resolved.DocID
-	if sourceDocument.Fingerprint != "" && resolved.StoredFingerprint == sourceDocument.Fingerprint {
+	// The stored fingerprint is the cheap source revision when the document has
+	// one (zero-copy sources), and the content hash otherwise, which is exactly
+	// what every source compared before revision tracking existed. The address
+	// is part of the comparison so a rename at the same revision becomes a
+	// move, not a re-parse.
+	stored := resolved.StoredRevision
+	if stored == "" {
+		stored = resolved.StoredFingerprint
+	}
+	if sourceDocument.Fingerprint != "" && stored == sourceDocument.Fingerprint && resolved.StoredLocator == sourceDocument.Locator {
 		return service.DocumentUpsertResult{DocID: resolved.DocID, Action: service.DocumentActionSkipped}, nil
 	}
 
@@ -472,5 +482,6 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 		NewID:          resolved.NewID,
 		SourceDocument: sourceDocument,
 		AutoParse:      taskContext.Connector2Kb.AutoParse != "0",
+		ImportMode:     taskContext.Connector2Kb.ImportMode,
 	})
 }

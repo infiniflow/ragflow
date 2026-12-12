@@ -9,6 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -24,37 +25,14 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func (s *DocumentService) GetDocumentStorageAddress(ctx context.Context, doc *entity.Document) (string, string, error) {
+// ResolveDocumentBlob maps a document to the place its bytes live: an object
+// in RAGFlow's storage, or a locator at a zero-copy source. Callers read the
+// bytes with blobs.Fetch, which handles both kinds.
+func (s *DocumentService) ResolveDocumentBlob(ctx context.Context, doc *entity.Document) (blobs.Ref, error) {
 	if doc == nil {
-		return "", "", fmt.Errorf("document is nil")
+		return blobs.Ref{}, fmt.Errorf("document is nil")
 	}
-
-	file2DocumentDAO := dao.NewFile2DocumentDAO()
-	fileDAO := dao.NewFileDAO()
-
-	mappings, err := file2DocumentDAO.GetByDocumentID(ctx, dao.DB, doc.ID)
-	if err != nil {
-		return "", "", err
-	}
-
-	if len(mappings) > 0 && mappings[0].FileID != nil {
-		file, err := fileDAO.GetByID(ctx, dao.DB, *mappings[0].FileID)
-		if err != nil {
-			return "", "", err
-		}
-
-		if file.SourceType == "" || entity.FileSource(file.SourceType) == entity.FileSourceLocal {
-			if file.Location == nil || *file.Location == "" {
-				return "", "", fmt.Errorf("file location is empty")
-			}
-			return file.ParentID, *file.Location, nil
-		}
-	}
-
-	if doc.Location == nil || *doc.Location == "" {
-		return "", "", fmt.Errorf("document location is empty")
-	}
-	return doc.KbID, *doc.Location, nil
+	return blobs.Resolve(ctx, dao.DB, doc)
 }
 
 func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID string) (*DownloadDocumentResp, error) {
@@ -71,17 +49,12 @@ func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID
 	if doc == nil || doc.KbID != datasetID {
 		return nil, ErrDocumentNotFound
 	}
-	bucket, name, err := s.GetDocumentStorageAddress(ctx, doc)
+	ref, err := s.ResolveDocumentBlob(ctx, doc)
 	if err != nil {
 		return nil, err
 	}
 
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return nil, fmt.Errorf("storage not initialized")
-	}
-
-	data, err := storageImpl.Get(ctx, bucket, name)
+	data, err := blobs.Fetch(ctx, ref)
 	if err != nil {
 		return nil, err
 	}

@@ -81,26 +81,30 @@ type UpdateDocumentRequest struct {
 
 // DocumentResponse document response
 type DocumentResponse struct {
-	ID                      string                      `json:"id"`
-	Name                    *string                     `json:"name,omitempty"`
-	KbID                    string                      `json:"kb_id"`
-	ParserID                string                      `json:"parser_id"`
-	PipelineID              *string                     `json:"pipeline_id,omitempty"`
-	PipelineVersionID       *string                     `json:"pipeline_version_id,omitempty"`
-	PipelineVersionOutdated bool                        `json:"pipeline_version_outdated"`
-	Type                    string                      `json:"type"`
-	SourceType              string                      `json:"source_type"`
-	CreatedBy               string                      `json:"created_by"`
-	Location                *string                     `json:"location,omitempty"`
-	Size                    int64                       `json:"size"`
-	TokenNum                int64                       `json:"token_num"`
-	ChunkNum                int64                       `json:"chunk_num"`
-	Progress                float64                     `json:"progress"`
-	ProgressMsg             *string                     `json:"progress_msg,omitempty"`
-	LatestIngestionEvent    *service.IngestionEventItem `json:"latest_ingestion_event,omitempty"`
-	ProcessBeginAt          *time.Time                  `json:"process_begin_at,omitempty"`
-	ProcessDuration         float64                     `json:"process_duration"`
-	Suffix                  string                      `json:"suffix"`
+	ID                      string  `json:"id"`
+	Name                    *string `json:"name,omitempty"`
+	KbID                    string  `json:"kb_id"`
+	ParserID                string  `json:"parser_id"`
+	PipelineID              *string `json:"pipeline_id,omitempty"`
+	PipelineVersionID       *string `json:"pipeline_version_id,omitempty"`
+	PipelineVersionOutdated bool    `json:"pipeline_version_outdated"`
+	Type                    string  `json:"type"`
+	SourceType              string  `json:"source_type"`
+	CreatedBy               string  `json:"created_by"`
+	Location                *string `json:"location,omitempty"`
+	// SourceLocator is the document's path inside a zero-copy source. The
+	// dataset list shows its directory part so a flat list still reveals the
+	// folder structure the source has.
+	SourceLocator        *string                     `json:"source_locator,omitempty"`
+	Size                 int64                       `json:"size"`
+	TokenNum             int64                       `json:"token_num"`
+	ChunkNum             int64                       `json:"chunk_num"`
+	Progress             float64                     `json:"progress"`
+	ProgressMsg          *string                     `json:"progress_msg,omitempty"`
+	LatestIngestionEvent *service.IngestionEventItem `json:"latest_ingestion_event,omitempty"`
+	ProcessBeginAt       *time.Time                  `json:"process_begin_at,omitempty"`
+	ProcessDuration      float64                     `json:"process_duration"`
+	Suffix               string                      `json:"suffix"`
 	// RestoredVersion is the dataset version the content was replayed from, null
 	// for content a parse produced. Read with ChunkNum it says whether the
 	// restore brought chunks back.

@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"slices"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -104,6 +105,9 @@ func (dao *ConnectorDAO) ListByDatasetIDTx(ctx context.Context, db *gorm.DB, dat
 type DatasetConnectorLink struct {
 	ID        string
 	AutoParse string
+	// ImportMode is "" (copy), or entity.ImportModeReference for a zero-copy
+	// binding. Empty keeps every existing binding on the copy path.
+	ImportMode string
 }
 
 // LinkDatasetConnectors syncs connector2kb rows for a dataset.
@@ -151,19 +155,28 @@ func (dao *ConnectorDAO) LinkDatasetConnectorsTx(ctx context.Context, tx *gorm.D
 		}
 
 		if _, ok := oldConnectorIDs[connector.ID]; ok {
+			updates := map[string]any{"auto_parse": autoParse}
+			if strings.TrimSpace(connector.ImportMode) != "" {
+				updates["import_mode"] = strings.TrimSpace(connector.ImportMode)
+			}
 			if err := tx.WithContext(ctx).Model(&entity.Connector2Kb{}).
 				Where("connector_id = ? AND kb_id = ?", connector.ID, kbID).
-				Update("auto_parse", autoParse).Error; err != nil {
+				Updates(updates).Error; err != nil {
 				return nil, err
 			}
 			continue
 		}
 
+		importMode := strings.TrimSpace(connector.ImportMode)
+		if importMode == "" {
+			importMode = entity.ImportModeCopy
+		}
 		if err := tx.WithContext(ctx).Create(&entity.Connector2Kb{
 			ID:          common.GenerateUUID(),
 			ConnectorID: connector.ID,
 			KbID:        kbID,
 			AutoParse:   autoParse,
+			ImportMode:  importMode,
 		}).Error; err != nil {
 			return nil, err
 		}

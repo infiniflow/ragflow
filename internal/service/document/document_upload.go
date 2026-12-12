@@ -392,6 +392,11 @@ func (s *DocumentService) addFileFromKB(ctx context.Context, doc *entity.Documen
 // transaction, so an upload that records its version can commit the document, its
 // file row and that version together.
 func (s *DocumentService) addFileFromKBTx(ctx context.Context, tx *gorm.DB, doc *entity.Document, kbFolderID, tenantID, ownerUserID string) error {
+	// A mirrored document belongs in the folder tree that mirrors its source
+	// path; the flat dataset folder is for documents RAGFlow holds a copy of.
+	if doc.SourceLocator != nil && *doc.SourceLocator != "" {
+		return dao.NewFileDAO().AddMirroredFileTx(ctx, tx, doc, kbFolderID, tenantID, ownerUserID)
+	}
 	if existing, err := s.file2DocumentDAO.GetByDocumentID(ctx, tx, doc.ID); err == nil && len(existing) > 0 {
 		for _, mapping := range existing {
 			if mapping.FileID == nil {
