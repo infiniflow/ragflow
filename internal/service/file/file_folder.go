@@ -4,8 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"time"
+	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -13,7 +12,6 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
-	"strings"
 
 	"gorm.io/gorm"
 )
@@ -707,28 +705,21 @@ func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName
 	return nil
 }
 
-// uniqueStorageLocation returns an object name free in the destination bucket.
-// The conflict-free path is unchanged: one probe and the original name. Once
-// the name is taken, a unique token replaces the old name_, name__, ... walk,
-// so K occupied names no longer cost K+1 sequential storage calls. A fresh,
-// unpredictable suffix also narrows the check-then-move window in which another
-// writer could claim the probed name. A token collision falls back to the
-// original deterministic naming so correctness never depends on the clock.
-func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, name string) string {
-	if !store.ObjExist(ctx, bucket, name) {
+// Keep a free display name when it fits. Put generated keys under the file ID
+// so concurrent moves can truncate identical stems without sharing an object.
+func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, fileID, name string) string {
+	const limit = utility.StorageKeyMaxBytes
+	if len(name) <= limit && !store.ObjExist(ctx, bucket, name) {
 		return name
 	}
-	candidate := name + "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	// The location column is capped; an over-long candidate would let the
-	// storage move succeed while the DB update fails, orphaning the file.
-	if len(candidate) <= common.NameLimit255 && !store.ObjExist(ctx, bucket, candidate) {
-		return candidate
+
+	prefix := fileID + "/"
+	for attempt := 0; ; attempt++ {
+		key := prefix + utility.StorageObjectName(name, attempt, limit-len(prefix))
+		if !store.ObjExist(ctx, bucket, key) {
+			return key
+		}
 	}
-	candidate = name + "_"
-	for store.ObjExist(ctx, bucket, candidate) {
-		candidate += "_"
-	}
-	return candidate
 }
 
 // moveEntryRecursive recursively moves a file or folder entry
@@ -790,7 +781,7 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 		}
 
 		// Calculate new location
-		newLocation := uniqueStorageLocation(ctx, storageImpl, destFolder.ID, effectiveName)
+		newLocation := uniqueStorageLocation(ctx, storageImpl, destFolder.ID, sourceFile.ID, effectiveName)
 
 		// Perform storage move (copy + delete)
 		if sourceFile.Location == nil || *sourceFile.Location == "" {
