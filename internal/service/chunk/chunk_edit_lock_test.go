@@ -17,6 +17,8 @@
 package chunk
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,10 +33,13 @@ func TestChunkEditLockSerializesSameKey(t *testing.T) {
 	var active, maxActive atomic.Int32
 	var wg sync.WaitGroup
 	acquire := func(key string) {
-		lock := acquireChunkEditLock(key)
+		lock, err := acquireChunkEditLock(context.Background(), key)
+		if err != nil {
+			t.Errorf("acquire %s: %v", key, err)
+			return
+		}
 		defer releaseChunkEditLock(key)
-		lock.mu.Lock()
-		defer lock.mu.Unlock()
+		defer lock.unlock()
 		n := active.Add(1)
 		for {
 			m := maxActive.Load()
@@ -64,4 +69,31 @@ func TestChunkEditLockSerializesSameKey(t *testing.T) {
 	if got := maxActive.Load(); got < 2 {
 		t.Fatalf("different-key max concurrency = %d, want >= 2", got)
 	}
+}
+
+// TestChunkEditLockGivesUpWhenTheRequestDoes covers why the lock is held through a
+// channel: an edit holds it across DSL loading, an engine write and an LLM call, so
+// a waiter whose client has gone must stop waiting instead of queueing behind that.
+func TestChunkEditLockGivesUpWhenTheRequestDoes(t *testing.T) {
+	holder, err := acquireChunkEditLock(context.Background(), "chunk-held")
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, waitErr := acquireChunkEditLock(ctx, "chunk-held"); !errors.Is(waitErr, context.DeadlineExceeded) {
+		t.Fatalf("waiter error = %v, want the request's deadline", waitErr)
+	}
+
+	holder.unlock()
+	releaseChunkEditLock("chunk-held")
+
+	// The abandoned wait gave its reference back, so the chunk is free again.
+	again, err := acquireChunkEditLock(context.Background(), "chunk-held")
+	if err != nil {
+		t.Fatalf("acquire after the holder released: %v", err)
+	}
+	again.unlock()
+	releaseChunkEditLock("chunk-held")
 }

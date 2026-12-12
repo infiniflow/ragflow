@@ -97,7 +97,6 @@ export const initialParserValues = {
     {
       fileFormat: FileType.PDF,
       parse_method: ParseDocumentType.DeepDOC,
-      deepdoc_instance_id: '',
       remove_header_footer: false,
       pages: [{ from: 1, to: 100000 }],
     },
@@ -108,7 +107,9 @@ export const initialParserValues = {
     {
       fileFormat: FileType.Image,
       ocr_enabled: true,
-      deepdoc_instance_id: '',
+      parse_method: 'deepdoc',
+      layout_recognizer: '',
+      image_vision_model_id: '',
     },
     {
       fileFormat: FileType.Email,
@@ -195,6 +196,7 @@ export const initialTableChunkerValues = {
     chunks: { type: 'Array<Object>', value: [] },
   },
   rows_per_chunk: 1,
+  include_header: true,
 };
 
 export enum Hierarchy {

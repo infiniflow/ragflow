@@ -490,74 +490,9 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		filteredChunks = append(filteredChunks, resultChunk)
 	}
 
-	// Build document aggregation, aggregates document-level statistics across all valid chunks
-	// This is useful for showing users which documents are most relevant to their query.
-	var docAggs []map[string]interface{}
+	docAggs := []map[string]interface{}{}
 	if req.Aggs != nil && *req.Aggs {
-		docAggsMap := make(map[string]struct {
-			docID string
-			count int
-		})
-		// First-seen order over the relevance-sorted hits, so a count tie
-		// keeps the better-ranked document first.
-		var docNames []string
-		for _, i := range validIdx {
-			if i < 0 || i >= len(searchResult.IDs) {
-				continue
-			}
-			chunkID := searchResult.IDs[i]
-			chunk, exists := searchResult.Field[chunkID]
-			if !exists {
-				continue
-			}
-			docName := ""
-			docID := ""
-			if v, ok := chunk["docnm_kwd"].(string); ok {
-				docName = v
-			}
-			if v, ok := chunk["doc_id"].(string); ok {
-				docID = v
-			}
-			if kbID, _ := chunk["kb_id"].(string); docID != "" && docID == kbID {
-				continue
-			}
-			if entry, exists := docAggsMap[docName]; exists {
-				entry.count++
-				docAggsMap[docName] = entry
-			} else {
-				docNames = append(docNames, docName)
-				docAggsMap[docName] = struct {
-					docID string
-					count int
-				}{docID: docID, count: 1}
-			}
-		}
-
-		// Sort by count descending
-		type docAggEntry struct {
-			docName string
-			docID   string
-			count   int
-		}
-		docAggsList := make([]docAggEntry, 0, len(docAggsMap))
-		for _, docName := range docNames {
-			entry := docAggsMap[docName]
-			docAggsList = append(docAggsList, docAggEntry{docName: docName, docID: entry.docID, count: entry.count})
-		}
-		sort.SliceStable(docAggsList, func(i, j int) bool {
-			return docAggsList[i].count > docAggsList[j].count
-		})
-
-		docAggs = make([]map[string]interface{}, 0, len(docAggsList))
-		for _, entry := range docAggsList {
-			docAggs = append(docAggs, map[string]interface{}{
-				"doc_name": entry.docName,
-				"doc_id":   entry.docID,
-				"count":    entry.count,
-			})
-		}
-	} else {
-		docAggs = []map[string]interface{}{}
+		docAggs = aggregateDocuments(searchResult, validIdx)
 	}
 
 	return &RetrievalResult{
@@ -566,6 +501,68 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		DocAggs:         docAggs,
 		Total:           total,
 	}, nil
+}
+
+// aggregateDocuments groups all matching chunks independently of pagination.
+func aggregateDocuments(searchResult *RetrievalSearchResult, validIdx []int) []map[string]interface{} {
+	type docAggKey struct {
+		docID   string
+		docName string
+	}
+	type docAggEntry struct {
+		docName string
+		docID   string
+		count   int
+	}
+	positions := make(map[docAggKey]int)
+	var docAggsList []docAggEntry
+	for _, i := range validIdx {
+		if i < 0 || i >= len(searchResult.IDs) {
+			continue
+		}
+		chunkID := searchResult.IDs[i]
+		chunk, exists := searchResult.Field[chunkID]
+		if !exists {
+			continue
+		}
+		docName := ""
+		docID := ""
+		if v, ok := chunk["docnm_kwd"].(string); ok {
+			docName = v
+		}
+		if v, ok := chunk["doc_id"].(string); ok {
+			docID = v
+		}
+		if kbID, _ := chunk["kb_id"].(string); docID != "" && docID == kbID {
+			continue
+		}
+		key := docAggKey{docID: docID}
+		if docID == "" {
+			// Preserve name-based grouping for chunks without a document ID.
+			key.docName = docName
+		}
+		if pos, exists := positions[key]; exists {
+			docAggsList[pos].count++
+			continue
+		}
+		positions[key] = len(docAggsList)
+		docAggsList = append(docAggsList, docAggEntry{docName: docName, docID: docID, count: 1})
+	}
+
+	// validIdx is ranked by relevance. Keep the first hit's rank on count ties.
+	sort.SliceStable(docAggsList, func(i, j int) bool {
+		return docAggsList[i].count > docAggsList[j].count
+	})
+
+	docAggs := make([]map[string]interface{}, 0, len(docAggsList))
+	for _, entry := range docAggsList {
+		docAggs = append(docAggs, map[string]interface{}{
+			"doc_name": entry.docName,
+			"doc_id":   entry.docID,
+			"count":    entry.count,
+		})
+	}
+	return docAggs
 }
 
 // scoreSearchResult computes the per-chunk term, vector, and fused

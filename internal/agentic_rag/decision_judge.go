@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/agentic_rag/decisionhead"
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 	"ragflow/internal/utility"
 )
 
@@ -102,6 +103,16 @@ type decisionBackend struct {
 	maxChars  int
 	driver    models.ModelDriver
 	apiConfig *models.APIConfig
+	// Model attribution, filled when the backend is resolved from a configured
+	// model. The env backend has no provider/instance record and leaves these
+	// empty; call identity is resolved per request in usageForCall instead.
+	providerName string
+	instanceID   string
+	// memberID is the concrete tenant_model row this backend was built from
+	// when the configured reference is a gp- group. The failover loop uses it
+	// to retire exactly the member that failed; empty for a plain model ID or
+	// the env backend, both of which never flip.
+	memberID string
 	// breaker switches the gate off when the endpoint stops answering: past a
 	// few consecutive failures the verdicts are all "keep" anyway, so the only
 	// thing still being paid for is the timeout, per passage.
@@ -173,6 +184,33 @@ func newDecisionBackend(url, key, model string) *decisionBackend {
 	}
 }
 
+// usageForCall builds the attribution for one judge call. Identity is per-call:
+// the env backend is shared by every tenant, so it must come from the request
+// context rather than from the backend instance. The decision scope published by
+// the agent is authoritative; the permission identity is the fallback for runs
+// that never published a scope.
+func (b *decisionBackend) usageForCall(ctx context.Context) *common.ModelUsage {
+	scope := decisionScopeFrom(ctx)
+	userID := scope.userID
+	if userID == "" {
+		userID = permission.UserIDFromContext(ctx)
+	}
+	tenantID := scope.tenantID
+	if tenantID == "" {
+		tenantID = permission.TenantIDFromContext(ctx)
+	}
+	return &common.ModelUsage{
+		UserID:       userID,
+		TenantID:     tenantID,
+		ProviderName: b.providerName,
+		InstanceID:   b.instanceID,
+		APIKey:       b.key,
+		ModelName:    b.model,
+		Type:         "decision",
+		StartAt:      time.Now(),
+	}
+}
+
 // available reports whether the filter can judge at all.
 func (b *decisionBackend) available() bool { return b != nil }
 
@@ -215,12 +253,29 @@ func (b *decisionBackend) splitWhole(text string, _ int) ([]string, string) {
 // a segment the model never ruled on must be kept, or a filter outage silently
 // deletes evidence.
 func (b *decisionBackend) judge(ctx context.Context, question string, segments []string) []decisionhead.Verdict {
+	out, _ := b.judgeBatches(ctx, question, segments, false)
+	return out
+}
+
+// judgeWithError is the failover-aware form of judge. It returns the same
+// keep-every-passage verdicts, but surfaces the first batch error so the group
+// failover can retire the member that produced it. On a later attempt the
+// verdicts are rebuilt from scratch, so a failed member's partial verdicts can
+// never leak into the result.
+func (b *decisionBackend) judgeWithError(ctx context.Context, question string, segments []string) ([]decisionhead.Verdict, error) {
+	return b.judgeBatches(ctx, question, segments, true)
+}
+
+// judgeBatches asks the endpoint about each segment in batches. returnOnError
+// selects the two callers' contracts: the plain judge degrades to keeping every
+// passage, while the failover form stops at the first failure and reports it.
+func (b *decisionBackend) judgeBatches(ctx context.Context, question string, segments []string, returnOnError bool) ([]decisionhead.Verdict, error) {
 	out := make([]decisionhead.Verdict, len(segments))
 	for i, segment := range segments {
 		out[i] = decisionhead.Verdict{Segment: segment, Useful: true}
 	}
 	if b == nil || strings.TrimSpace(question) == "" {
-		return out
+		return out, nil
 	}
 	intent := intentFrom(ctx)
 	// Passages are judged in batches: the endpoint takes several questions in
@@ -230,7 +285,7 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 	size := b.batchSize(intent)
 	for start := 0; start < len(out); start += size {
 		if ctx.Err() != nil {
-			break
+			return out, ctx.Err()
 		}
 		end := start + size
 		if end > len(out) {
@@ -257,6 +312,9 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 			common.InfoCtx(ctx, "agentic_rag: decision judge failed, passages kept",
 				zap.Int("passages", len(texts)),
 				zap.String("error", err.Error()))
+			if returnOnError {
+				return out, err
+			}
 			continue
 		}
 		b.breaker.success(ctx)
@@ -282,7 +340,7 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 			out[i].Useful = res.probs[k] >= b.minProb
 		}
 	}
-	return out
+	return out, nil
 }
 
 // batchSize is how many passages go into one request.
@@ -391,7 +449,7 @@ func (b *decisionBackend) askBatch(ctx context.Context, question, intent string,
 	defer cancel()
 	parsed, err := b.driver.Decide(ctx, &b.model, &models.DecideRequest{
 		State: map[string]string{"passage": ""}, Questions: questions,
-	}, b.apiConfig, nil)
+	}, b.apiConfig, b.usageForCall(ctx))
 	if err != nil {
 		return res, err
 	}

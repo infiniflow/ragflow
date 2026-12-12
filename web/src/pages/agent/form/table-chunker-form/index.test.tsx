@@ -10,8 +10,32 @@ jest.mock('../../hooks/use-watch-form-change', () => ({
   useWatchFormChange: () => {},
 }));
 
+const OriginalResizeObserver = Object.getOwnPropertyDescriptor(
+  globalThis,
+  'ResizeObserver',
+);
+
+beforeAll(() => {
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    configurable: true,
+    value: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+});
+
+afterAll(() => {
+  if (OriginalResizeObserver) {
+    Object.defineProperty(globalThis, 'ResizeObserver', OriginalResizeObserver);
+  } else {
+    Reflect.deleteProperty(globalThis, 'ResizeObserver');
+  }
+});
+
 describe('TableChunkerForm', () => {
-  it('defaults rows_per_chunk to 1 for legacy nodes with only outputs', () => {
+  it('defaults rows_per_chunk to 1 and include_header to true for legacy nodes with only outputs', () => {
     const onValuesChange = jest.fn();
     const legacyNode = {
       id: 'TableChunker:FastFoxesJump',
@@ -36,19 +60,24 @@ describe('TableChunkerForm', () => {
 
     const input = screen.getByRole('spinbutton') as HTMLInputElement;
     expect(input.value).toBe('1');
+    const toggle = screen.getByRole('switch', {
+      name: 'flow.tableChunkerIncludeHeader',
+    });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
     expect(container.querySelector('style')).toBeNull();
     expect(onValuesChange).toHaveBeenCalledWith(
-      expect.objectContaining({ rows_per_chunk: 1 }),
+      expect.objectContaining({ rows_per_chunk: 1, include_header: true }),
     );
   });
 
-  it('emits numeric rows_per_chunk when edited', () => {
+  it('emits numeric rows_per_chunk and boolean include_header when edited', () => {
     const onValuesChange = jest.fn();
     const node = {
       id: 'TableChunker:FastFoxesJump',
       data: {
         form: {
           rows_per_chunk: 5,
+          include_header: true,
         },
       },
     };
@@ -69,6 +98,15 @@ describe('TableChunkerForm', () => {
     fireEvent.change(input, { target: { value: '10' } });
     expect(onValuesChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ rows_per_chunk: 10 }),
+    );
+
+    const toggle = screen.getByRole('switch', {
+      name: 'flow.tableChunkerIncludeHeader',
+    });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(onValuesChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ include_header: false }),
     );
   });
 });

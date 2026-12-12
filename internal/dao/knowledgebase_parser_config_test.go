@@ -23,6 +23,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // legacyParserConfig is a dataset parser config as written by a release that
@@ -32,7 +33,7 @@ const legacyParserConfig = `{"llm_id":"Qwen/Qwen3-8B@qq@SILICONFLOW","raptor":{"
 func setupKnowledgebaseParserConfigDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -157,7 +158,7 @@ func TestMigrateKnowledgebaseParserConfigToleratesMalformedPayload(t *testing.T)
 }
 
 func TestMigrateKnowledgebaseParserConfigWithoutTable(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

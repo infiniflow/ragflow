@@ -32,6 +32,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // Test bridges keep migration internals out of the production API.
@@ -480,7 +481,7 @@ const python027IngestionConfig = `{"auto_keywords":8,"layout_recognize":"plain t
 
 func openIngestionMigrationDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

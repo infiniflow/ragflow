@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"ragflow/internal/service"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -133,7 +132,13 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	if permission.UserIDFromContext(ctx) == "" {
 		return permission.ErrUnauthenticated
 	}
-	if err := requireDocumentParserFeature(ctx, doc); err != nil {
+	if doc != nil {
+		if err := service.CheckDocumentWrite(ctx, doc.ID, doc.KbID, permission.OperationRun, ""); err != nil {
+			_, permissionErr := permissionresponse.Normalize(err)
+			return permissionErr
+		}
+	}
+	if err := RequireDocumentParserFeature(ctx, doc); err != nil {
 		return err
 	}
 	if err := service.CheckDatasetReembedding(ctx, dao.DB, kb.ID); err != nil {
@@ -155,6 +160,16 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	}
 
 	if opts.RerunWithDelete {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if opts.ContinueOnRequestCancel {
+			// The engine can delete chunks before acknowledging the operation.
+			// Keep cleanup and enqueue running if the HTTP client disconnects.
+			rerunCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			ctx = rerunCtx
+		}
 		if err := s.clearDocumentParseResults(ctx, doc, kb.TenantID, taskTerminalMessageSuperseded); err != nil {
 			return err
 		}
@@ -353,12 +368,13 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 	if err := s.cleanupDocumentTask(ctx, doc.ID, terminalMessage); err != nil {
 		return err
 	}
-	if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
-		return err
-	}
-	cleanupPreviewArtifacts(ctx, doc)
 
 	if s.docEngine == nil {
+		// No engine, no rows to remove: the counters are the whole record.
+		if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
+			return err
+		}
+		cleanupPreviewArtifacts(ctx, doc)
 		return nil
 	}
 
@@ -368,6 +384,10 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 		return err
 	}
 	if !exists {
+		if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
+			return err
+		}
+		cleanupPreviewArtifacts(ctx, doc)
 		return nil
 	}
 	variants, taskTypes, err := s.documentKnowledgeCompileTypes(ctx, tenantID, doc.KbID, doc.ID)
@@ -383,6 +403,15 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 	if err = s.deleteSourceChunks(ctx, tenantID, doc.KbID, doc.ID); err != nil {
 		return err
 	}
+	// The counters are cleared only once the rows are gone. Clearing them first -
+	// the old order - turned a failed removal into a document that reports zero
+	// chunks while the engine still answers with them, and nothing repaired that:
+	// the counts the reparse was about to reset had already been thrown away, so
+	// the state looked finished to every later reader.
+	if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
+		return err
+	}
+	cleanupPreviewArtifacts(ctx, doc)
 	if len(variants) == 0 {
 		common.Warn(fmt.Sprintf("skip document cleanup event for %s: existing knowledge products have no routing metadata", doc.ID))
 		return nil
@@ -874,27 +903,4 @@ func firstStringField(m map[string]interface{}, keys ...string) string {
 		}
 	}
 	return ""
-}
-
-func (s *DocumentService) updateDocumentStatusOnly(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, status int) error {
-	statusStr := strconv.Itoa(status)
-	if doc.Status != nil && *doc.Status == statusStr {
-		return nil
-	}
-
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]interface{}{"status": statusStr}); err != nil {
-		return fmt.Errorf("database error (Document update): %w", err)
-	}
-
-	if s.docEngine != nil {
-		if err := s.updateDocumentChunkAvailability(ctx, kb.TenantID, doc.KbID, doc.ID, status); err != nil {
-			return err
-		}
-	}
-	// A status transition changes document availability, not its parsed
-	// content. The status event handles dataset-level retraction/re-enable;
-	// scheduling a delayed Wiki recompilation here creates duplicate events
-	// and a visible 20-second oscillation.
-	s.publishKnowledgeCompileStatusChange(ctx, kb.TenantID, doc.KbID, doc.ID, status)
-	return nil
 }

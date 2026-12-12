@@ -3,6 +3,7 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from '@/components/ui/resizable';
+import { useCompilationPresence } from '@/hooks/use-knowledge-request';
 import { ReactNode } from 'react';
 
 import { ViewMode } from './constants';
@@ -32,6 +33,8 @@ export function CompilationViewLayout({
   defaultLeftSize = 33,
   showRightPanel = true,
 }: CompilationViewLayoutProps) {
+  const presence = useCompilationPresence();
+
   return (
     <ResizablePanelGroup
       direction="horizontal"
@@ -48,6 +51,7 @@ export function CompilationViewLayout({
           open={artifactsOpen}
           onOpenChange={onArtifactsOpenChange}
           onViewModeChange={onViewModeChange}
+          presence={presence}
         />
         {navigation && <div className="flex-1 min-h-0">{navigation}</div>}
       </ResizablePanel>

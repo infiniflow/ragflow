@@ -111,6 +111,9 @@ func CheckDocumentManage(ctx context.Context, documentID, datasetID string, data
 	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDocument, ID: documentID}, documentOperation)
 }
 
+// CheckDatasetRole is a no-op in the community edition, which has no role-based feature restrictions.
+func CheckDatasetRole(context.Context, permission.Action) error { return nil }
+
 // configExtras is empty in the community edition.
 type configExtras struct{}
 
@@ -332,6 +335,10 @@ func recordTenantPermissionChangeEE(ctx context.Context, tx *gorm.DB, tenantID, 
 // resolveTenantInviteRoleEE leaves invite roles to the community default.
 func resolveTenantInviteRoleEE(*gorm.DB, string) (tenantInviteRole, bool, error) {
 	return tenantInviteRole{}, false, nil
+}
+
+func tenantEmailInviteAutoJoinEE(context.Context, *gorm.DB) (bool, bool, error) {
+	return false, false, nil
 }
 
 // checkTenantInviteEnabledEE leaves tenant invitation permission unrestricted

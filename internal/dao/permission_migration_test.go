@@ -24,11 +24,12 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // TestMigratePermissions verifies legacy permission fields are migrated once.
 func TestMigratePermissions(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
@@ -183,7 +184,7 @@ func TestMigratePermissions(t *testing.T) {
 }
 
 func TestMigrateUserTenantDuplicates(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
@@ -254,7 +255,7 @@ func TestMigrateUserTenantDuplicates(t *testing.T) {
 }
 
 func TestMigrateLegacyTenantInvitationStatuses(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}

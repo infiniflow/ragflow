@@ -17,6 +17,7 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -807,7 +808,7 @@ func TestRetrievalReturnsRegexHighlightWithoutFallbackOrCleanup(t *testing.T) {
 }
 
 func TestRetrievalPreservesDatasetCompilationChunks(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -866,6 +867,117 @@ func TestRetrievalPreservesDatasetCompilationChunks(t *testing.T) {
 				t.Fatalf("doc_aggs=%v, want doc-1 with count 1", result.DocAggs)
 			}
 		})
+	}
+}
+
+func TestRetrievalAggregatesDocumentsByID(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if err := db.AutoMigrate(&entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	docs := []entity.Document{
+		{ID: "doc-1", KbID: "kb-1", ParserConfig: entity.JSONMap{}},
+		{ID: "doc-2", KbID: "kb-1", ParserConfig: entity.JSONMap{}},
+		{ID: "doc-3", KbID: "kb-2", ParserConfig: entity.JSONMap{}},
+	}
+	if err := db.Create(&docs).Error; err != nil {
+		t.Fatal(err)
+	}
+	oldDB, oldQueryBuilder := dao.DB, globalQueryBuilder
+	dao.DB, globalQueryBuilder = db, NewQueryBuilder()
+	defer func() { dao.DB, globalQueryBuilder = oldDB, oldQueryBuilder }()
+
+	var rows []map[string]interface{}
+	for i, docID := range []string{"doc-1", "doc-2", "doc-3", "doc-1", "doc-3", "doc-1"} {
+		kbID := "kb-1"
+		if docID == "doc-3" {
+			kbID = "kb-2"
+		}
+		rows = append(rows, map[string]interface{}{
+			"id": fmt.Sprintf("chunk-%d", i), "doc_id": docID, "kb_id": kbID,
+			"docnm_kwd": "report.pdf", "content_ltks": "alpha", "_score": 0.9,
+		})
+	}
+	// Display names may vary, but chunks still belong to the same document.
+	rows[3]["docnm_kwd"] = "renamed.pdf"
+	eng := &projectedRetrievalEngine{retrievalCountEngine: retrievalCountEngine{rows: rows}}
+	result, err := NewRetrievalService(eng, &dao.DocumentDAO{}).Retrieval(t.Context(), &RetrievalRequest{
+		Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"kb-1", "kb-2"}, Page: 1, PageSize: 1,
+		VectorSimilarityWeight: new(1.0), SimilarityThreshold: new(0.0), Aggs: new(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Chunks) != 1 || result.Total != int64(len(rows)) {
+		t.Fatalf("chunks=%d total=%d, want one paginated chunk and total %d", len(result.Chunks), result.Total, len(rows))
+	}
+	want := []map[string]interface{}{
+		{"doc_id": "doc-1", "doc_name": "report.pdf", "count": 3},
+		{"doc_id": "doc-3", "doc_name": "report.pdf", "count": 2},
+		{"doc_id": "doc-2", "doc_name": "report.pdf", "count": 1},
+	}
+	if !slices.EqualFunc(result.DocAggs, want, func(got, want map[string]interface{}) bool {
+		return maps.Equal(got, want)
+	}) {
+		t.Fatalf("doc_aggs=%v, want separate documents ordered by chunk count: %v", result.DocAggs, want)
+	}
+}
+
+func TestAggregateDocumentsBreaksCountTiesByRank(t *testing.T) {
+	result := &RetrievalSearchResult{
+		IDs: []string{"a", "b1", "c", "b2", "d"},
+		Field: map[string]map[string]interface{}{
+			"a":  {"doc_id": "doc-a", "docnm_kwd": "report.pdf"},
+			"b1": {"doc_id": "doc-b", "docnm_kwd": "notes.pdf"},
+			"c":  {"doc_id": "doc-c", "docnm_kwd": "report.pdf"},
+			"b2": {"doc_id": "doc-b", "docnm_kwd": "notes.pdf"},
+			"d":  {"doc_id": "doc-d", "docnm_kwd": "guide.pdf"},
+		},
+	}
+	// The best hit belongs to c, ahead of a despite their identical names.
+	got := aggregateDocuments(result, []int{2, 1, 0, 3, 4})
+	want := []map[string]interface{}{
+		{"doc_id": "doc-b", "doc_name": "notes.pdf", "count": 2},
+		{"doc_id": "doc-c", "doc_name": "report.pdf", "count": 1},
+		{"doc_id": "doc-a", "doc_name": "report.pdf", "count": 1},
+		{"doc_id": "doc-d", "doc_name": "guide.pdf", "count": 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("doc_aggs=%v, want %v", got, want)
+	}
+}
+
+func TestAggregateDocumentsWithoutIDsByName(t *testing.T) {
+	result := &RetrievalSearchResult{
+		IDs: []string{"chunk-1", "chunk-2", "chunk-3", "chunk-4"},
+		Field: map[string]map[string]interface{}{
+			"chunk-1": {"docnm_kwd": "first.pdf"},
+			"chunk-2": {"docnm_kwd": "second.pdf"},
+			"chunk-3": {"doc_id": "", "docnm_kwd": "first.pdf"},
+			"chunk-4": {"doc_id": "doc-1", "docnm_kwd": "first.pdf"},
+		},
+	}
+	// Retrieval prunes missing IDs upstream. Exercise the aggregation fallback directly.
+	aggs := aggregateDocuments(result, []int{0, 1, 2, 3})
+	if len(aggs) != 3 || !maps.Equal(aggs[0], map[string]interface{}{"doc_id": "", "doc_name": "first.pdf", "count": 2}) {
+		t.Fatalf("doc_aggs=%v, want three distinct groups with first.pdf (no ID) first", aggs)
+	}
+	want := map[string]string{"doc-1": "first.pdf", "": "second.pdf"}
+	for _, agg := range aggs[1:] {
+		id, _ := agg["doc_id"].(string)
+		name, ok := want[id]
+		if !ok || agg["doc_name"] != name || agg["count"] != 1 {
+			t.Fatalf("doc_aggs=%v, want separate one-chunk groups for second.pdf and doc-1", aggs)
+		}
+		delete(want, id)
 	}
 }
 
@@ -1662,7 +1774,7 @@ func TestSearchDefaultsDenseFallbackOn(t *testing.T) {
 // rebuilds the result. PruneDeletedChunks returns the caller's struct untouched
 // when there is nothing to prune, so only the rebuild branch can drop a field.
 func TestPruneDeletedChunksPreservesIndexNames(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1705,7 +1817,7 @@ func TestPruneDeletedChunksPreservesIndexNames(t *testing.T) {
 // replaces the filter-only fallback: chunks that exist but are not relevant
 // yield nothing, rather than a whole document of 0.0 rows (infinity#3523).
 func TestRetrievalReturnsNothingWhenDocumentScopeHasNoRelevantContent(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1774,49 +1886,4 @@ func (e *unscoredDocScopeEngine) Search(_ context.Context, req *types.SearchRequ
 		rows = append(rows, maps.Clone(row))
 	}
 	return &types.SearchResult{Chunks: rows, Total: int64(len(rows))}, nil
-}
-
-// TestRetrievalDocAggsBreaksCountTiesByRelevance pins the doc_aggs order for
-// documents with the same hit count: the one whose best chunk ranked higher
-// comes first, and the order is the same on every call instead of following
-// Go map iteration.
-func TestRetrievalDocAggsBreaksCountTiesByRelevance(t *testing.T) {
-	newRetrievalTestDB(t, "doc-a", "doc-b", "doc-c", "doc-d")
-	oldQueryBuilder := globalQueryBuilder
-	globalQueryBuilder = NewQueryBuilder()
-	defer func() { globalQueryBuilder = oldQueryBuilder }()
-
-	// doc-b has two hits, the other three have one each. Relevance order of
-	// the single-hit documents is doc-c, doc-a, doc-d.
-	docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
-		{"id": "c1", "doc_id": "doc-c", "docnm_kwd": "c.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.9},
-		{"id": "b1", "doc_id": "doc-b", "docnm_kwd": "b.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.8},
-		{"id": "a1", "doc_id": "doc-a", "docnm_kwd": "a.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.7},
-		{"id": "b2", "doc_id": "doc-b", "docnm_kwd": "b.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.6},
-		{"id": "d1", "doc_id": "doc-d", "docnm_kwd": "d.pdf", "kb_id": "kb-1", "content_ltks": "alpha", "_score": 0.5},
-	}}
-	want := []string{"b.pdf", "c.pdf", "a.pdf", "d.pdf"}
-
-	for run := 0; run < 50; run++ {
-		result, err := NewRetrievalService(docEngine, &dao.DocumentDAO{}).Retrieval(t.Context(), &RetrievalRequest{
-			Question:               "alpha",
-			TenantIDs:              []string{"tenant-1"},
-			KbIDs:                  []string{"kb-1"},
-			Page:                   1,
-			PageSize:               10,
-			SimilarityThreshold:    new(0.0),
-			VectorSimilarityWeight: new(1.0),
-			Aggs:                   new(true),
-		})
-		if err != nil {
-			t.Fatalf("Retrieval failed: %v", err)
-		}
-		got := make([]string, 0, len(result.DocAggs))
-		for _, agg := range result.DocAggs {
-			got = append(got, agg["doc_name"].(string))
-		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("run %d: doc_aggs order = %v, want %v (count desc, ties by best-ranked chunk)", run, got, want)
-		}
-	}
 }

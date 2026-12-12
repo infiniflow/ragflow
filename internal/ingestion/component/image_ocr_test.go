@@ -30,7 +30,6 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
@@ -38,6 +37,7 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 )
 
@@ -136,7 +136,7 @@ func imageOCRFixture(t *testing.T, provider string, fail bool) (*gorm.DB, *image
 		http.Error(w, "wrong instance", http.StatusBadRequest)
 	}))
 	t.Cleanup(decoy.Close)
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,8 @@ func TestImageOCRSelectedTenantModel(t *testing.T) {
 			db, requests := imageOCRFixture(t, provider, false)
 			data := picturePNG(t)
 			setups := imageSwitchSetups(t, true)
-			setups["image"]["ocr_model_id"] = "model-b"
+			setups["image"]["parse_method"] = "paddleocr"
+			setups["image"]["layout_recognizer"] = "model-b"
 			res, handled, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
 				"invoice.png", data, map[string]any{"tenant_id": "tenant-1"}, setups, false, visionSettings{})
 			if err != nil || !handled {
@@ -237,7 +238,8 @@ func TestImageOCRReleasesMediaAdmissionBeforeRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			setups := imageSwitchSetups(t, true)
-			setups["image"]["ocr_model_id"] = "model-b"
+			setups["image"]["parse_method"] = "paddleocr"
+			setups["image"]["layout_recognizer"] = "model-b"
 			result, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
 				"invoice.png", picturePNG(t), map[string]any{"tenant_id": "tenant-1"}, setups, false, visionSettings{})
 			if err != nil || len(result.JSON) != 1 {
@@ -274,7 +276,8 @@ func TestImageOCRFailureRetainsAttachment(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			db, requests := imageOCRFixture(t, provider, true)
 			setups := imageSwitchSetups(t, true)
-			setups["image"]["ocr_model_id"] = "model-b"
+			setups["image"]["parse_method"] = "paddleocr"
+			setups["image"]["layout_recognizer"] = "model-b"
 			res, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
 				"invoice.png", picturePNG(t), map[string]any{"tenant_id": "tenant-1"}, setups, false, visionSettings{})
 			if err != nil {
@@ -320,7 +323,8 @@ func TestImageOCRInvalidSelectionNeverFallsBack(t *testing.T) {
 				}
 			}
 			setups := imageSwitchSetups(t, true)
-			setups["image"]["ocr_model_id"] = tc.ref
+			setups["image"]["parse_method"] = "paddleocr"
+			setups["image"]["layout_recognizer"] = tc.ref
 			res, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
 				"invoice.png", picturePNG(t), map[string]any{"tenant_id": tc.tenant}, setups, false, visionSettings{})
 			if err != nil {
@@ -350,7 +354,8 @@ func TestImageOCRSelectionRespectsSwitchAndSVG(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setups := imageSwitchSetups(t, tc.ocr)
-			setups["image"]["ocr_model_id"] = "model-b"
+			setups["image"]["parse_method"] = "paddleocr"
+			setups["image"]["layout_recognizer"] = "model-b"
 			res, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
 				tc.filename, tc.data, map[string]any{"tenant_id": "tenant-1"}, setups, false, visionSettings{})
 			if err != nil || len(res.JSON) != 1 {

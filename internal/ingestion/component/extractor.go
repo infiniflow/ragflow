@@ -479,17 +479,19 @@ type extractorResolvedTarget struct {
 	apiKey, baseURL string
 }
 
-// extractorModelCache memoizes per-run chat-model resolution. Within a single
-// ExtractorComponent.Invoke the llm_id is constant, so the chat target
-// (driver/model/apiKey/baseURL) and the context length are resolved once and
-// reused across every chunk / LLM call, avoiding thousands of redundant DAO
-// reads per document. It is scoped to one run via context (never package
-// global) so concurrent documents cannot leak state across tenants, and it is
-// concurrency-safe because the extractor pool runs chunk jobs in parallel.
+// extractorModelCache memoizes per-run chat-model resolution (and the metadata
+// warnings already reported). Within one ExtractorComponent.Invoke the llm_id is
+// constant, so the chat target and the context length are resolved once instead
+// of once per chunk / LLM call. It lives in the run's context (never a package
+// global), so concurrent documents cannot leak state across tenants.
 type extractorModelCache struct {
 	mu      sync.Mutex
 	targets map[string]extractorResolvedTarget
 	ctxLens map[string]int
+
+	// warned de-duplicates the metadata defects this run reported, keyed by
+	// model, key and reason, so a document logs each defect once.
+	warned map[string]struct{}
 
 	// resolveTarget / resolveCtxLen are the underlying resolvers, wired to the
 	// uncached implementations by newExtractorModelCache. Tests may replace
@@ -502,9 +504,29 @@ func newExtractorModelCache() *extractorModelCache {
 	return &extractorModelCache{
 		targets:       make(map[string]extractorResolvedTarget),
 		ctxLens:       make(map[string]int),
+		warned:        make(map[string]struct{}),
 		resolveTarget: resolveExtractorChatTargetUncached,
 		resolveCtxLen: extractorContextLengthUncached,
 	}
+}
+
+// firstWarn reports whether topic has not been reported yet in this run, and
+// marks it reported. A nil cache always reports, so a caller without one never
+// loses the log.
+func (m *extractorModelCache) firstWarn(topic string) bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, seen := m.warned[topic]; seen {
+		return false
+	}
+	if m.warned == nil {
+		m.warned = make(map[string]struct{})
+	}
+	m.warned[topic] = struct{}{}
+	return true
 }
 
 // target returns the resolved chat target for llmID, computing and caching it
@@ -1278,12 +1300,19 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 			// Non-JSON or empty response — nothing to extract, not an error.
 			return nil
 		}
-		parsed = filterMetadataToDeclaredKeys(parsed, c.Param.Metadata.Metadata)
+		parsed = filterMetadataToDeclaredKeys(ctx, modelID, parsed, c.Param.Metadata.Metadata)
 		if len(parsed) == 0 {
 			// Every key fell outside the declared field set — nothing to keep.
 			return nil
 		}
 		setMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, parsed)
+	}
+	// The declared type is part of the field contract, so what the model returned
+	// is brought to it before the merge: one field name must not store a string
+	// in one document and a list in the next.
+	parsed = coerceMetadataToDeclaredTypes(ctx, modelID, parsed, c.Param.Metadata.Metadata)
+	if len(parsed) == 0 {
+		return nil
 	}
 	// Merge into the chunk metadata map, preserving existing keys.
 	var meta map[string]any
@@ -1305,15 +1334,11 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 	return nil
 }
 
-// filterMetadataToDeclaredKeys drops every key that is not part of the
-// declared metadata field set.
-//
-// The rendered schema carries additionalProperties:false, but that is only a
-// hint to the model: a model that renames, pluralizes or invents a field still
-// returns a parseable object, and such a key would otherwise widen the
-// dataset's metadata schema through mergeChunkMetadata. The declared set is
-// therefore enforced here, in code.
-func filterMetadataToDeclaredKeys(parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
+// filterMetadataToDeclaredKeys drops every key outside the declared field set.
+// additionalProperties:false in the schema is only a hint to the model, and a
+// key it invents would otherwise widen the dataset's metadata schema, so the set
+// is enforced here.
+func filterMetadataToDeclaredKeys(ctx context.Context, modelID string, parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
 	allowed := make(map[string]struct{}, len(fields))
 	for _, f := range fields {
 		allowed[f.Key] = struct{}{}
@@ -1321,15 +1346,80 @@ func filterMetadataToDeclaredKeys(parsed map[string]any, fields []common.Metadat
 	kept := make(map[string]any, len(parsed))
 	for k, v := range parsed {
 		if _, ok := allowed[k]; !ok {
-			common.Debug("extractor stage",
-				zap.String("component", componentNameExtractor),
-				zap.String("dropped_metadata_key", k),
-			)
+			warnDroppedMetadataKey(ctx, modelID, metadataDropUndeclaredKey, k, "")
 			continue
 		}
 		kept[k] = v
 	}
 	return kept
+}
+
+// coerceMetadataToDeclaredTypes normalizes the values a model returned to the
+// declared types: a list handed to a scalar field is folded rather than dropped,
+// and a value the type cannot represent is dropped, since keeping it would give
+// the field a second shape across documents. Keys without a supported declared
+// type pass through.
+func coerceMetadataToDeclaredTypes(ctx context.Context, modelID string, parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
+	if len(parsed) == 0 || len(fields) == 0 {
+		return parsed
+	}
+	declared := make(map[string]string, len(fields))
+	for _, field := range fields {
+		fieldType := strings.ToLower(strings.TrimSpace(field.Type))
+		if common.IsMetadataValueType(fieldType) {
+			declared[field.Key] = fieldType
+		}
+	}
+	if len(declared) == 0 {
+		return parsed
+	}
+
+	out := make(map[string]any, len(parsed))
+	for key, value := range parsed {
+		fieldType, ok := declared[key]
+		if !ok {
+			out[key] = value
+			continue
+		}
+		coerced, ok := common.CollapseMetadataListToScalar(value, fieldType)
+		if !ok {
+			warnDroppedMetadataKey(ctx, modelID, metadataDropUnrepresentable, key, fieldType)
+			continue
+		}
+		out[key] = coerced
+	}
+	return out
+}
+
+// Reasons a metadata key the model returned is not stored.
+const (
+	// metadataDropUndeclaredKey: the key is not part of the declared field set.
+	metadataDropUndeclaredKey = "undeclared_key"
+	// metadataDropUnrepresentable: the value cannot be represented as the
+	// declared type.
+	metadataDropUnrepresentable = "unrepresentable_value"
+)
+
+// warnDroppedMetadataKey reports a metadata key the extraction did not keep. The
+// report is de-duplicated per run, so a document logs each defect once instead
+// of once per chunk.
+func warnDroppedMetadataKey(ctx context.Context, modelID, reason, key, declaredType string) {
+	topic := modelID + "\x00" + key + "\x00" + reason
+	if !extractorModelCacheFromCtx(ctx).firstWarn(topic) {
+		return
+	}
+	fields := []zap.Field{
+		zap.String("component", componentNameExtractor),
+		zap.String("dropped_metadata_key", key),
+		zap.String("reason", reason),
+	}
+	if modelID != "" {
+		fields = append(fields, zap.String("model_id", modelID))
+	}
+	if declaredType != "" {
+		fields = append(fields, zap.String("declared_type", declaredType))
+	}
+	common.Warn("extractor stage", fields...)
 }
 
 // extractorChunkText resolves the body an extraction is run against.

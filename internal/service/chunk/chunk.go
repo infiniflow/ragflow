@@ -34,10 +34,13 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/license"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
 	"ragflow/internal/service/chunkversion"
+	"ragflow/internal/service/datasetversion"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -872,6 +875,14 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 	if len(notFound) > 0 {
 		return nil, common.CodeDataError, fmt.Errorf("documents not found: %v", notFound)
 	}
+	for _, docID := range docIDs {
+		if err := document.RequireDocumentParserFeature(ctx, docByID[docID]); err != nil {
+			if errors.Is(err, license.ErrFeatureDisabled) {
+				return nil, common.CodeForbidden, err
+			}
+			return nil, common.CodeServerError, err
+		}
+	}
 
 	// Batch pre-check: refuse the whole request if any document's ingestion
 	// task is non-terminal (RUNNING/STOPPING), so we never partially clean.
@@ -889,7 +900,13 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 
 	for _, docID := range docIDs {
 		doc := docByID[docID]
-		if err = startParse(ctx, doc, kb, document.StartParseOptions{RerunWithDelete: true}); err != nil {
+		if err = startParse(ctx, doc, kb, document.StartParseOptions{
+			RerunWithDelete:         true,
+			ContinueOnRequestCancel: true,
+		}); err != nil {
+			if errors.Is(err, license.ErrFeatureDisabled) {
+				return nil, common.CodeForbidden, err
+			}
 			return nil, common.CodeServerError, err
 		}
 		successCount++
@@ -959,7 +976,13 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 		if queryBuilder == nil {
 			queryBuilder = nlp.NewQueryBuilder()
 		}
-		if matchText, _ := queryBuilder.Question(keywords, "", 0.3, datasetLanguageOf(kb)); matchText != nil {
+		minMatch := 0.3
+		if engine.Type(s.docEngine) == engine.EngineInfinity {
+			// Infinity counts synonyms and field expansions as separate clauses.
+			// A keyword in any searchable field is enough to list the chunk.
+			minMatch = 0
+		}
+		if matchText, _ := queryBuilder.Question(keywords, "", minMatch, datasetLanguageOf(kb)); matchText != nil {
 			matchExprs = append(matchExprs, matchText)
 		}
 	}
@@ -1287,10 +1310,33 @@ func (s *ChunkService) SwitchChunks(ctx context.Context, datasetID, documentID s
 	// version back and puts back the rows already flipped, so neither half can
 	// describe a state the other never reached.
 	historyVersion := int64(0)
+	// The engine writes below move one chunk at a time, and the transaction that
+	// records their version comes last: a process that dies in between would leave a
+	// prefix switched with nothing in the history saying so. The notes written here
+	// are what the sweep retries from (see BeginChunkAvailabilityIntents). A switch
+	// an earlier process left unfinished is settled first, so this one builds on a
+	// store that agrees with the history.
+	document.SweepChunkAvailabilityIntents(ctx, s.docEngine, documentID)
+	projections := make([]document.ChunkProjection, 0, len(targets))
+	for _, target := range targets {
+		if !moved[target.chunkID] || target.existing == nil {
+			continue
+		}
+		projections = append(projections, document.ChunkProjection{
+			ChunkID: target.chunkID,
+			Before:  strconv.Itoa(chunkSnapshotAvailability(target.existing)),
+			After:   strconv.Itoa(availableInt),
+		})
+	}
+	intents, err := document.BeginChunkAvailabilityIntents(ctx, datasetID, targetTenantID, documentID, projections)
+	if err != nil {
+		return fmt.Errorf("the chunk switch could not be recorded: %w", err)
+	}
 	var finish func(error) error
 	finish, historyVersion, err = s.beginChunkSwitchEE(ctx, datasetID, documentID, targets, moved, availableInt, switchAction,
-		chunkSnapshotMeta(kb, datasetLanguageOf(kb)))
+		chunkSnapshotMeta(kb, datasetLanguageOf(kb)), intents)
 	if err != nil {
+		document.DiscardProjectionIntents(ctx, intents)
 		return err
 	}
 
@@ -1306,7 +1352,7 @@ func (s *ChunkService) SwitchChunks(ctx context.Context, datasetID, documentID s
 			if finish != nil {
 				_ = finish(err)
 			}
-			s.revertChunkSwitches(ctx, indexName, datasetID, documentID, applied)
+			s.settleChunkSwitchFailure(ctx, indexName, datasetID, documentID, applied, intents)
 			return err
 		}
 		if moved[target.chunkID] && target.existing != nil {
@@ -1315,30 +1361,55 @@ func (s *ChunkService) SwitchChunks(ctx context.Context, datasetID, documentID s
 	}
 	if finish != nil {
 		if commitErr := finish(nil); commitErr != nil {
-			s.revertChunkSwitches(ctx, indexName, datasetID, documentID, applied)
+			s.settleChunkSwitchFailure(ctx, indexName, datasetID, documentID, applied, intents)
 			return fmt.Errorf("chunk switch was applied but its version was not recorded: %w", commitErr)
 		}
+	} else {
+		document.DiscardProjectionIntents(ctx, intents)
 	}
 	s.markWikiDirty(ctx, targetTenantID, datasetID, documentID, chunkIDs, historyVersion)
 	return nil
+}
+
+// settleChunkSwitchFailure reverts the chunks a toggle already flipped and then
+// drops its notes, because there is nothing left to repair. A revert that could not
+// finish keeps them: the sweep retries the rollback from the values they record,
+// which is the only copy of them once the history row is gone.
+func (s *ChunkService) settleChunkSwitchFailure(ctx context.Context, indexName, datasetID, documentID string, applied []chunkSwitchTarget, intents []string) {
+	if err := s.revertChunkSwitches(ctx, indexName, datasetID, documentID, applied); err != nil {
+		return
+	}
+	document.DiscardProjectionIntents(ctx, intents)
+}
+
+// chunkSwitchIntentsHook drops the notes of a toggle that records no version of its
+// own: a successful toggle leaves nothing to repair, and a failed one keeps them so
+// the sweep retries whatever the caller's revert could not finish.
+func chunkSwitchIntentsHook(ctx context.Context, intents []string) func(error) error {
+	return func(fail error) error {
+		if fail == nil {
+			document.DiscardProjectionIntents(context.WithoutCancel(ctx), intents)
+		}
+		return nil
+	}
 }
 
 // revertChunkSwitches puts back the chunks a toggle had already flipped when the
 // version could not be committed. The engine write is not part of the version
 // transaction, so rolling the version back is not enough: without this the rows
 // would stay in the new state with no history naming the change, and a restore
-// could not reach them. A failed revert is logged: the caller still gets the
-// error that made the toggle fail, and the removed version already tells the
-// timeline nothing was recorded.
-func (s *ChunkService) revertChunkSwitches(ctx context.Context, indexName, datasetID, documentID string, applied []chunkSwitchTarget) {
+// could not reach them. The error is returned rather than swallowed: a revert that
+// did not finish is what keeps the toggle's notes alive for the sweep.
+func (s *ChunkService) revertChunkSwitches(ctx context.Context, indexName, datasetID, documentID string, applied []chunkSwitchTarget) error {
 	if len(applied) == 0 {
-		return
+		return nil
 	}
 	// The revert runs after the write that failed, which may itself have been
 	// cancelled: it has to finish what it started, so the request's cancellation
 	// is detached and only the revert's own deadline applies.
 	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	var failures []error
 	for _, target := range applied {
 		if err := s.docEngine.UpdateChunks(revertCtx, map[string]interface{}{
 			"id":     target.chunkID,
@@ -1351,8 +1422,10 @@ func (s *ChunkService) revertChunkSwitches(ctx context.Context, indexName, datas
 				zap.String("dataset_id", datasetID),
 				zap.String("chunk_id", target.chunkID),
 				zap.Error(err))
+			failures = append(failures, err)
 		}
 	}
+	return errors.Join(failures...)
 }
 
 func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunkRequest) error {
@@ -1367,10 +1440,12 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// Serialize concurrent edits to the same chunk: derivation includes DSL
 	// loading and LLM calls, so two overlapping writes could otherwise finish
 	// out of order and let the earlier one overwrite the later.
-	lock := acquireChunkEditLock(req.ChunkID)
+	lock, lockErr := acquireChunkEditLock(ctx, req.ChunkID)
+	if lockErr != nil {
+		return lockErr
+	}
 	defer releaseChunkEditLock(req.ChunkID)
-	lock.mu.Lock()
-	defer lock.mu.Unlock()
+	defer lock.unlock()
 
 	// Verify document belongs to dataset
 	docDAO := dao.NewDocumentDAO()
@@ -1393,6 +1468,11 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	}
 	targetTenantID := kb.TenantID
 	language := datasetLanguageOf(kb)
+
+	// A write that died between its history and the engine left a note: apply it
+	// before the row is read, or this edit snapshots the content the note was about
+	// to put back and records it as the state the store holds.
+	document.SweepChunkWriteIntents(ctx, s.docEngine, req.DocumentID)
 
 	// Fetch existing chunk first
 	indexName := fmt.Sprintf("ragflow_%s", targetTenantID)
@@ -1556,14 +1636,16 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	}
 
 	// An edit carrying expected_version CASes the chunk's history version: the
-	// edition that keeps history locks the latest row, rejects a stale base
-	// version before the chunk is touched and holds its transaction open until
-	// the index write below has landed. Editions without history answer with
+	// edition that keeps history locks the latest row, rejects a stale base version
+	// before the chunk is touched, and commits the new version, its body and the
+	// note of the engine write before the content is written. A refused content
+	// write takes them back; a process that dies in between leaves the note, and
+	// the sweep applies the recorded body. Editions without history answer with
 	// no-op and keep recording after the write.
-	finish, editVersionInt, err := s.beginChunkEditEE(ctx, req.DatasetID, req.DocumentID, req.ChunkID, req.ExpectedVersion, existing, d,
+	finish, editVersionInt, err := s.beginChunkEditEE(ctx, req.DatasetID, kb.TenantID, req.DocumentID, req.ChunkID, req.ExpectedVersion, existing, d,
 		chunkSnapshotMeta(kb, language))
 	if err != nil {
-		return err
+		return chunkHistoryWriteError(ctx, "edit", req.DatasetID, req.DocumentID, req.ChunkID, err)
 	}
 	err = s.docEngine.UpdateChunks(ctx, condition, d, indexName, req.DatasetID)
 	if err != nil {
@@ -1573,14 +1655,10 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 		return fmt.Errorf("failed to update chunk: %w", err)
 	}
 	if finish != nil {
-		// The version and its body were written inside the transaction the CAS
-		// opened, and the content write above has landed: a failed commit is the
-		// one window left, where the chunk changed and its history did not. It is
-		// reported rather than logged, because the caller is the only one that can
-		// tell the user the content was saved without a version.
-		if commitErr := finish(nil); commitErr != nil {
-			return fmt.Errorf("chunk %s was updated but its version was not recorded: %w", req.ChunkID, commitErr)
-		}
+		// The version committed before the content write, so this hook has no
+		// commit left to make; it drops the note the history came with, which is
+		// what keeps the landed content from being applied a second time.
+		_ = finish(nil)
 	} else if chunkEditMovesDataset(existing, d) {
 		// No chunk history on this deployment - the store cannot hold a version
 		// body - so nothing above recorded the edit. The dataset keeps its own
@@ -1685,51 +1763,119 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		return 0, nil
 	}
 
-	deletedCount, err := s.docEngine.DeleteChunks(ctx, condition, indexName, doc.KbID)
+	// A removal an earlier process left unfinished is settled first, so this one
+	// builds on a timeline that agrees with the store - and so the note it is about
+	// to write supersedes nothing it has not already finished.
+	document.SweepChunkDeleteIntents(ctx, s.docEngine, req.DocID)
+
+	// The number is taken before the rows go: the version and the tombstones are
+	// written afterwards, and they have to carry the number the removal belongs to
+	// rather than whatever the head happens to be by then. It also lets the note
+	// below name the version a sweep must record if this process dies.
+	version, err := datasetversion.ReserveVersion(ctx, dao.DB, doc.KbID)
 	if err != nil {
-		return 0, fmt.Errorf("failed to delete chunks: %w", err)
+		return 0, fmt.Errorf("failed to reserve the version of the chunk removal: %w", err)
+	}
+	scope, scopeErr := document.EncodeChunkDeleteScope(req.ChunkIDs)
+	if scopeErr != nil {
+		releaseChunkDeleteVersion(ctx, doc.KbID, version)
+		return 0, scopeErr
+	}
+	// The note goes in before the first engine write, because that is the point
+	// from which the store can be ahead of the history.
+	intents, err := document.BeginChunkDeleteIntents(ctx, doc.KbID, targetTenantID, req.DocID, scope, version)
+	if err != nil {
+		// Nothing has left the metadata database yet, so the number goes back and
+		// the removal is refused before it touches the engine.
+		releaseChunkDeleteVersion(ctx, doc.KbID, version)
+		return 0, fmt.Errorf("the chunk removal could not be recorded: %w", err)
 	}
 
-	if deletedCount > 0 {
-		if err = s.decrementChunkStats(req.DocID, doc.KbID, 0, deletedCount, 0); err != nil {
-			return deletedCount, fmt.Errorf("failed to update chunk stats: %w", err)
-		}
-		// The chunk history is kept: a dataset content version recorded before
-		// this delete can put the chunk back from it. The removed-document cleanup
-		// drops it when the owner deletes the removal row.
-		//
-		// The change set names the chunks that went away. Clearing a whole
-		// document's chunks is one entry: the ids are in the engine, already gone
-		// by the time the tombstones are written.
-		changes := chunkVersionChanges(entity.DatasetVersionChangeActionDelete, req.DocID, req.ChunkIDs)
+	deletedCount, err := s.docEngine.DeleteChunks(ctx, condition, indexName, doc.KbID)
+	if err != nil {
+		// The engine may have removed part of the scope before refusing, so the note
+		// stays: the sweep finishes the removal the caller asked for instead of
+		// leaving rows the history still believes in.
+		return 0, fmt.Errorf("failed to delete chunks: %w", err)
+	}
+	if deletedCount == 0 {
+		// Nothing was there to remove: the number is given back and the note
+		// dropped, because a version describing no change would put an entry in the
+		// timeline for something that never happened.
+		releaseChunkDeleteVersion(ctx, doc.KbID, version)
+		document.DiscardProjectionIntents(ctx, intents)
+		return 0, nil
+	}
+
+	if err = s.decrementChunkStats(req.DocID, doc.KbID, 0, deletedCount, 0); err != nil {
+		// The note stays for the same reason: the rows are gone and the version that
+		// says so is not written yet.
+		return deletedCount, fmt.Errorf("failed to update chunk stats: %w", err)
+	}
+	// The chunk history is kept: a dataset content version recorded before
+	// this delete can put the chunk back from it. The removed-document cleanup
+	// drops it when the owner deletes the removal row.
+	//
+	// The change set names the chunks that went away. Clearing a whole
+	// document's chunks is one entry: the ids are in the engine, already gone
+	// by the time the tombstones are written.
+	changes := document.ChunkDeleteChanges(req.DocID, documentName(doc), req.ChunkIDs, req.DeleteAll)
+	// The version lands on the number reserved above, so the tombstones carry it:
+	// they are anchored at the version the removal was recorded under.
+	historyVersion, err := chunkHistoryVersionAt(ctx, req.DatasetID, version, changes)
+	if err != nil {
+		return deletedCount, err
+	}
+	// The removal is recorded as a tombstone so a replay knows the chunk did
+	// not exist after this point; without it the last content version would
+	// resurrect it. The tombstone names the user who removed it, so the chunk
+	// history reads "deleted by <user>" instead of crediting the system for an
+	// action someone took.
+	tombstonesRecorded := true
+	if historyVersion > 0 {
+		deletedBy := permission.UserIDFromContext(ctx)
+		var tombstoneErr error
 		if req.DeleteAll {
-			changes = []entity.DatasetVersionChange{
-				documentVersionChange(entity.DatasetVersionChangeActionDelete, doc.ID, documentName(doc)),
-			}
+			tombstoneErr = chunkversion.AppendDocumentTombstones(ctx, dao.DB, req.DatasetID, req.DocID, historyVersion, deletedBy)
+		} else {
+			tombstoneErr = chunkversion.AppendTombstones(ctx, dao.DB, req.DatasetID, req.DocID, historyVersion, req.ChunkIDs, deletedBy)
 		}
-		// The version is taken first so the tombstones carry its number: they are
-		// anchored at the version the removal was recorded under.
-		historyVersion, err := chunkHistoryVersion(ctx, req.DatasetID, changes)
-		if err != nil {
-			return deletedCount, err
+		if tombstoneErr != nil {
+			// The version naming the removal is already written and the chunks are
+			// already gone, so the removal is not failed over this. The note is kept
+			// instead: the sweep re-reads the store and writes the tombstones the
+			// removal owes (see finishChunkDeleteIntent), which is the only place
+			// left that can. Dropping it here would leave a version whose change set
+			// says "deleted" over history rows that still say "present" - a replay of
+			// that version would rebuild the chunks it deleted.
+			tombstonesRecorded = false
+			common.Warn("Chunk delete: failed to record the removal tombstones; keeping the note for the sweep",
+				zap.String("dataset_id", req.DatasetID),
+				zap.String("document_id", req.DocID),
+				zap.Int64("dataset_version", historyVersion),
+				zap.Error(tombstoneErr))
 		}
-		// The removal is recorded as a tombstone so a replay knows the chunk did
-		// not exist after this point; without it the last content version would
-		// resurrect it. The tombstone names the user who removed it, so the chunk
-		// history reads "deleted by <user>" instead of crediting the system for an
-		// action someone took.
-		if historyVersion > 0 {
-			deletedBy := permission.UserIDFromContext(ctx)
-			if req.DeleteAll {
-				chunkversion.AppendDocumentTombstones(ctx, dao.DB, req.DatasetID, req.DocID, historyVersion, deletedBy)
-			} else {
-				chunkversion.AppendTombstones(ctx, dao.DB, req.DatasetID, req.DocID, historyVersion, req.ChunkIDs, deletedBy)
-			}
-		}
-		s.markWikiDirty(ctx, targetTenantID, doc.KbID, req.DocID, req.ChunkIDs, historyVersion)
+	}
+	s.markWikiDirty(ctx, targetTenantID, doc.KbID, req.DocID, req.ChunkIDs, historyVersion)
+	// The note is dropped only once the version that describes the removal exists
+	// and its tombstones landed - a removal the timeline cannot name, or one whose
+	// deletions the history does not carry, is what the sweep is for.
+	if tombstonesRecorded {
+		document.DiscardProjectionIntents(ctx, intents)
 	}
 
 	return deletedCount, nil
+}
+
+// releaseChunkDeleteVersion gives back a number a removal reserved but recorded
+// nothing under. A failure is logged rather than returned: the number is then a gap
+// in the history, which nothing selects as an anchor, and failing the request over
+// it would report an error for a removal that did not happen.
+func releaseChunkDeleteVersion(ctx context.Context, datasetID string, version int64) {
+	if err := datasetversion.ReleaseContentVersionAtVersion(ctx, datasetID, version, entity.DatasetVersionKindChunkDelete); err != nil {
+		common.Warn("Chunk delete: failed to give back the reserved dataset version",
+			zap.String("dataset_id", datasetID), zap.Int64("version", version), zap.Error(err))
+	}
 }
 
 // nextSourceChunkOrder returns the chunk_order_int a newly added source chunk
@@ -1993,10 +2139,12 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 
 	chunkID := common.ChunkID(req.DocumentID, req.Content)
 	// Serialize concurrent writes to the same chunk (see UpdateChunk).
-	lock := acquireChunkEditLock(chunkID)
+	lock, lockErr := acquireChunkEditLock(ctx, chunkID)
+	if lockErr != nil {
+		return nil, lockErr
+	}
 	defer releaseChunkEditLock(chunkID)
-	lock.mu.Lock()
-	defer lock.mu.Unlock()
+	defer lock.unlock()
 	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
 	language := datasetLanguageOf(kb)
 	questionKwd := filterTrimmedStrings(req.Questions)
@@ -2080,16 +2228,21 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 
 	ctx, cancel := context.WithTimeout(ctx, 600*time.Second)
 	defer cancel()
-	// The baseline is anchored at the dataset version the add produces, so both
-	// are written before the insert and commit only after it lands. A restore
+	// A write that died between its history and the engine left a note; apply it
+	// first, so the insert below lands on a store that agrees with the timeline.
+	document.SweepChunkWriteIntents(ctx, s.docEngine, req.DocumentID)
+	// The baseline is anchored at the dataset version the add produces, so both -
+	// and the note of the engine write - commit before the insert lands. A restore
 	// replays the chunk history and only knows the chunks its timeline has, so a
 	// chunk without a baseline row would be missing from every restored version
-	// that held it - and an insert the engine refused must not leave that version
-	// behind either.
-	finish, historyVersion, err := s.beginChunkAddEE(ctx, req.DatasetID, req.DocumentID, chunkID, chunkData,
+	// that held it, and a version written only after the insert would leave a chunk
+	// no timeline mentions. The order is the other half of that: an insert the
+	// engine refused takes the version and its note back, and a process that dies
+	// in between leaves the note for the sweep to apply the body from.
+	finish, historyVersion, err := s.beginChunkAddEE(ctx, req.DatasetID, kb.TenantID, req.DocumentID, chunkID, chunkData,
 		chunkSnapshotMeta(kb, datasetLanguageOf(kb)))
 	if err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("record the chunk version: %v", err)}
+		return nil, chunkHistoryWriteError(ctx, "add", req.DatasetID, req.DocumentID, chunkID, err)
 	}
 	if _, err = insertChunksForBackground(s.docEngine, ctx, []map[string]interface{}{chunkData}, indexName, req.DatasetID, datasetLanguageOf(kb)); err != nil {
 		if finish != nil {
@@ -2097,11 +2250,11 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		}
 		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("insert chunk: %v", err)}
 	}
+	// The version committed before the insert, so this hook has no commit left to
+	// make; it drops the note the history came with, which is what keeps a landed
+	// write from being applied a second time by a sweep.
 	if finish != nil {
-		if commitErr := finish(nil); commitErr != nil {
-			return nil, addChunkError{code: common.CodeServerError,
-				message: fmt.Sprintf("chunk %s was added but its version was not recorded: %v", chunkID, commitErr)}
-		}
+		_ = finish(nil)
 	}
 
 	tokenNum := int64(s.numTokens(req.Content))
@@ -2189,6 +2342,33 @@ func (e addChunkError) Unwrap() error {
 
 func (e addChunkError) Code() common.ErrorCode {
 	return e.code
+}
+
+// chunkHistoryWriteError reports a chunk write its version history stopped.
+//
+// The history commits before the content, so a failure here means the engine was
+// never called and nothing changed: the call can simply be retried. The message
+// says that outright, because the same failure status also covers a refused
+// engine write, and the two send a reader to opposite systems - the metadata
+// database against the document engine.
+//
+// A cause that carries its own code is not that failure and is returned as it is:
+// a stale expected_version is a 409 the caller must read against its own page, and
+// a negative one is a 400. Both are refused before the history is touched, so
+// calling either a history write failure would misname the answer and put an
+// error in the log every time two users save the same chunk.
+func chunkHistoryWriteError(ctx context.Context, action, datasetID, documentID, chunkID string, cause error) error {
+	var coded interface{ Code() common.ErrorCode }
+	if errors.As(cause, &coded) {
+		return cause
+	}
+	common.ErrorCtx(ctx, "Chunk "+action+": failed to record the version history, the content was not written",
+		cause,
+		zap.String("dataset_id", datasetID),
+		zap.String("document_id", documentID),
+		zap.String("chunk_id", chunkID))
+	return fmt.Errorf("chunk %s rejected: the version history write failed, so nothing was written to the content store and the document engine was never called: %w",
+		action, cause)
 }
 
 func validateTagFeatures(raw interface{}) (map[string]float64, error) {
@@ -2557,20 +2737,39 @@ func datasetLanguageOf(kb *entity.Knowledgebase) string {
 // chunkImageLocks: entries are removed when no writer holds them.
 var chunkEditLocks = struct {
 	sync.Mutex
-	locks map[string]*chunkImageLock
-}{locks: make(map[string]*chunkImageLock)}
+	locks map[string]*chunkEditLock
+}{locks: make(map[string]*chunkEditLock)}
 
-func acquireChunkEditLock(key string) *chunkImageLock {
+// chunkEditLock is held through a channel so a waiter can stop waiting: an edit
+// holds it across DSL loading, engine writes and an LLM call, and a request whose
+// client is gone must not keep a connection open behind one of those.
+type chunkEditLock struct {
+	refs int
+	sem  chan struct{}
+}
+
+// acquireChunkEditLock registers this writer and waits for the chunk. The caller
+// releases in a defer, including when the wait itself fails.
+func acquireChunkEditLock(ctx context.Context, key string) (*chunkEditLock, error) {
 	chunkEditLocks.Lock()
-	defer chunkEditLocks.Unlock()
 	lock := chunkEditLocks.locks[key]
 	if lock == nil {
-		lock = &chunkImageLock{}
+		lock = &chunkEditLock{sem: make(chan struct{}, 1)}
 		chunkEditLocks.locks[key] = lock
 	}
 	lock.refs++
-	return lock
+	chunkEditLocks.Unlock()
+
+	select {
+	case lock.sem <- struct{}{}:
+		return lock, nil
+	case <-ctx.Done():
+		releaseChunkEditLock(key)
+		return nil, fmt.Errorf("chunk %s: waiting for an edit already in flight: %w", key, ctx.Err())
+	}
 }
+
+func (l *chunkEditLock) unlock() { <-l.sem }
 
 func releaseChunkEditLock(key string) {
 	chunkEditLocks.Lock()
