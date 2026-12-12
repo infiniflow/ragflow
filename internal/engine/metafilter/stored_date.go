@@ -1,0 +1,192 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package metafilter
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// A date field indexes an instant, not a day: a bare 2026-04-23 and a stored
+// 2026-04-23T00:00:00 are the same point, so a range pinned to midnight
+// selects both, while the in-memory filter this push-down stands in for
+// compares a day only against a stored day and keeps only the first. No query
+// can tell them apart - the stored value's own shape is in `_source` and
+// nowhere else - so the range selects candidates and the stored value decides.
+//
+// The correction is to one branch's verdict, not to the filter: Elasticsearch
+// names every branch and reports which ones matched each hit, so a candidate
+// another branch admitted is never dropped, and the logic that combines the
+// branches stays in one place - the index.
+
+// storedDateCheck is what a candidate's stored value must be for the branch
+// that selected it to really match.
+type storedDateCheck struct {
+	fieldPath string
+	days      []string
+}
+
+// satisfiedBy reads the stored value and compares it the way the in-memory
+// filter does: a day equals a day. A value that is not a string, or a
+// timestamp, or a day the condition does not name, leaves the branch
+// unsatisfied.
+func (c storedDateCheck) satisfiedBy(source map[string]interface{}) bool {
+	stored, ok := nestedValue(source, c.fieldPath)
+	if !ok {
+		return false
+	}
+	text, ok := stored.(string)
+	if !ok {
+		return false
+	}
+	for _, day := range c.days {
+		if text == day {
+			return true
+		}
+	}
+	return false
+}
+
+// pointRangeDay reports the day a clause will pin to an instant, which is the
+// one case a stored value has to be read back for. termOrMatch asks the same
+// question, so the clause and its check cannot drift apart.
+func pointRangeDay(value interface{}, kind FieldKind) (string, bool) {
+	s, ok := value.(string)
+	return s, ok && kind == FieldKindDate && isCalendarDay(s)
+}
+
+// errUnnamedHit declines a push-down whose hits do not say which branch
+// admitted them. Reading that silence as "no branch did" would drop documents
+// the filter selected, so the whole result is handed back to the in-memory
+// filter instead.
+var errUnnamedHit = errors.New("metafilter: a hit came back with no matched branch")
+
+// branchName is the name a branch is known by in the query and in the hits.
+func branchName(index int) string {
+	return fmt.Sprintf("c%d", index)
+}
+
+// needsStoredDates reports whether any branch's verdict has to be checked
+// against a stored value. Nothing else in the query changes when it is false.
+func (p *MetaFilterPushdownPlan) needsStoredDates() bool {
+	for _, t := range p.translated {
+		if t.storedDate != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// SourceFields are the document fields the search has to return: the id the
+// caller needs, plus every field whose stored value decides a branch.
+func (p *MetaFilterPushdownPlan) SourceFields() []string {
+	fields := []string{"id"}
+	seen := make(map[string]bool)
+	for _, t := range p.translated {
+		if t.storedDate == nil || seen[t.storedDate.fieldPath] {
+			continue
+		}
+		seen[t.storedDate.fieldPath] = true
+		fields = append(fields, t.storedDate.fieldPath)
+	}
+	return fields
+}
+
+// VerifiedDocIDs reads the hits and drops the candidates whose only matching
+// branches are date ranges their stored value does not really satisfy. With
+// nothing to check it is ExtractDocIDs, and the query it read was the same one
+// as before.
+//
+// An error means the hits could not be judged; the caller declines the
+// push-down rather than return a pruned result it cannot vouch for.
+func (p *MetaFilterPushdownPlan) VerifiedDocIDs(response map[string]interface{}) ([]string, error) {
+	if !p.needsStoredDates() {
+		return ExtractDocIDs(response), nil
+	}
+
+	var docIDs []string
+	for _, hit := range searchHits(response) {
+		docID := docIDOfHit(hit)
+		if docID == "" {
+			continue
+		}
+		matched := matchedBranches(hit)
+		if len(matched) == 0 {
+			return nil, errUnnamedHit
+		}
+		source, _ := hit["_source"].(map[string]interface{})
+
+		// A branch really matched when the index says it did and, for a date
+		// range pinned to an instant, the stored value is the day the
+		// condition names. Under "and" every branch has to; under "or" one is
+		// enough, which is what keeps a candidate another branch admitted.
+		keep := p.Logic == "and"
+		for _, t := range p.translated {
+			if t.name == "" {
+				continue
+			}
+			satisfied := matched[t.name] && (t.storedDate == nil || t.storedDate.satisfiedBy(source))
+			if p.Logic == "and" && !satisfied {
+				keep = false
+				break
+			}
+			if p.Logic != "and" && satisfied {
+				keep = true
+			}
+		}
+		if keep {
+			docIDs = append(docIDs, docID)
+		}
+	}
+	return docIDs, nil
+}
+
+// matchedBranches is the set of branches the index says admitted this hit.
+func matchedBranches(hit map[string]interface{}) map[string]bool {
+	raw, ok := hit["matched_queries"].([]interface{})
+	if !ok {
+		return nil
+	}
+	matched := make(map[string]bool, len(raw))
+	for _, name := range raw {
+		if text, ok := name.(string); ok {
+			matched[text] = true
+		}
+	}
+	return matched
+}
+
+// nestedValue reads a dotted path out of a `_source` document.
+func nestedValue(source map[string]interface{}, path string) (interface{}, bool) {
+	node := source
+	parts := strings.Split(path, ".")
+	for i, part := range parts {
+		if node == nil {
+			return nil, false
+		}
+		value, ok := node[part]
+		if !ok {
+			return nil, false
+		}
+		if i == len(parts)-1 {
+			return value, true
+		}
+		node, _ = value.(map[string]interface{})
+	}
+	return nil, false
+}

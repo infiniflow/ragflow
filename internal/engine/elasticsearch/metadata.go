@@ -807,7 +807,7 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 	}
 
 	// Build the filter query using the full meta_filter logic
-	queryBody, err := metafilter.BuildMetaFilterQuery(conditions, logic, kbIDs, options...)
+	plan, err := metafilter.PlanPushdown(conditions, logic, options...)
 	if err != nil {
 		if errors.Is(err, metafilter.ErrPushdownDeclined) {
 			common.Debug("FilterDocIdsByMetaPushdown: declined", zap.Error(err))
@@ -821,12 +821,13 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 	// exact (ES otherwise caps the tracked total at 10,000 with relation=gte,
 	// which would let overflow slip through undetected).
 	requestBody := make(map[string]interface{})
-	for k, v := range queryBody {
+	for k, v := range plan.ToQuery(kbIDs) {
 		requestBody[k] = v
 	}
 	requestBody["size"] = metaPushdownMaxSize
 	requestBody["track_total_hits"] = true
-	requestBody["_source"] = []string{"id"}
+	// The id, plus any field whose stored value a branch's verdict depends on.
+	requestBody["_source"] = plan.SourceFields()
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(requestBody); err != nil {
@@ -887,7 +888,20 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		return nil
 	}
 
-	return docIDs
+	// The cap is judged above on the index's own total, before anything is
+	// dropped here: a truncated result does not become definitive because we
+	// pruned it.
+	verified, err := plan.VerifiedDocIDs(result)
+	if err != nil {
+		common.Warn("FilterDocIdsByMetaPushdown: the hits could not be judged, falling back to in-memory",
+			zap.Strings("kbIDs", kbIDs), zap.Error(err))
+		return nil
+	}
+	// A result the verification empties returns nil, the same as a search that
+	// matched nothing, so the caller filters in memory. Making it an empty
+	// slice here would be a definitive "no documents" built on a convention
+	// the push-down does not use for zero hits either (issue #23514).
+	return verified
 }
 
 // docMetaTypedFieldsBody pins numeric metadata fields on indices that predate

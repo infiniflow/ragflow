@@ -182,7 +182,11 @@ func pushdownQuery(t *testing.T, conditions []map[string]interface{}, logic stri
 		// One hit, because a push-down that matches nothing returns nil, which
 		// the caller reads as "not viable" - so an empty answer here could not
 		// tell a query that ran from one that never left.
-		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a"}]}}`)
+		// A real cluster names the branches that matched a hit and returns the
+		// fields `_source` asked for; measured identical on Elasticsearch
+		// 8.11 and OpenSearch 2.19, and the push-down declines without them.
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a",`+
+			`"matched_queries":["c0"],"_source":{"id":"doc-a","meta_fields":{"date":"2026-04-23"}}}]}}`)
 	}))
 	defer srv.Close()
 
@@ -340,7 +344,8 @@ func TestMetadataPushdownKeepsAnOrdinaryFilterWithoutTheMapping(t *testing.T) {
 			return
 		}
 		searches++
-		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a","_source":{"id":"doc-a"}}]}}`)
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a",`+
+			`"matched_queries":["c0"],"_source":{"id":"doc-a","meta_fields":{"date":"2026-04-23"}}}]}}`)
 	}))
 	defer srv.Close()
 
@@ -391,7 +396,8 @@ func TestMetadataPushdownReadsTheMappingAgainForAnAbsentDecisiveField(t *testing
 		if err := json.Unmarshal(body, &query); err != nil {
 			t.Errorf("decode search body: %v", err)
 		}
-		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a","_source":{"id":"doc-a"}}]}}`)
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a",`+
+			`"matched_queries":["c0"],"_source":{"id":"doc-a","meta_fields":{"date":"2026-04-23"}}}]}}`)
 	}))
 	defer srv.Close()
 
@@ -416,5 +422,43 @@ func TestMetadataPushdownReadsTheMappingAgainForAnAbsentDecisiveField(t *testing
 	}
 	if _, onField := findClause(query, "range", "meta_fields.date"); !onField {
 		t.Fatalf("the field is a date now and the clause still is not a range: %v", query)
+	}
+}
+
+// TestMetadataPushdownJudgesTheCapBeforeVerifying pins the order of the two
+// guards. The cap is about the search: if the index matched more documents than
+// one page can carry, the answer is a strict subset of the truth and the caller
+// must filter in memory instead. Verification only drops candidates from the
+// page we did get, so a truncated result cannot be made definitive by pruning
+// it below the cap.
+func TestMetadataPushdownJudgesTheCapBeforeVerifying(t *testing.T) {
+	db := kbOnlyDB(t)
+	// The page is full and the index reports no usable total, which is the
+	// case where completeness cannot be proven.
+	var hits strings.Builder
+	for i := 0; i < metaPushdownMaxSize; i++ {
+		if i > 0 {
+			hits.WriteString(",")
+		}
+		// All but one are timestamps verification would drop, which would take
+		// the page below the cap if it ran first.
+		stored := "2026-04-23T00:00:00"
+		if i == 0 {
+			stored = "2026-04-23"
+		}
+		fmt.Fprintf(&hits, `{"_id":"doc-%d","matched_queries":["c0"],"_source":{"id":"doc-%d","meta_fields":{"date":%q}}}`, i, i, stored)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		if r.Method == http.MethodHead || serveMetaMapping(w, r) {
+			return
+		}
+		fmt.Fprint(w, `{"hits":{"hits":[`+hits.String()+`]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "date", "op": "=", "value": "2026-04-23"}}
+	if got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and"); got != nil {
+		t.Fatalf("doc IDs = %d ids, want the fallback: the page was full and the total unknown", len(got))
 	}
 }

@@ -122,7 +122,7 @@ func TestBuildMetaFilterQuery_NonFiniteFloatStringsStayStrings(t *testing.T) {
 	for _, tc := range nonFinite {
 		for _, op := range []string{"=", "≠"} {
 			t.Run(op+"_"+tc.input, func(t *testing.T) {
-				q, err := BuildMetaFilterQuery(
+				q, err := buildMetaFilterQuery(
 					[]map[string]interface{}{{"key": "engine", "op": op, "value": tc.input}},
 					"and",
 					[]string{"kb-1"},
@@ -141,7 +141,7 @@ func TestBuildMetaFilterQuery_NonFiniteFloatStringsStayStrings(t *testing.T) {
 
 		for _, op := range []string{">", "<", "≥", "≤"} {
 			t.Run(op+"_"+tc.input, func(t *testing.T) {
-				q, err := BuildMetaFilterQuery(
+				q, err := buildMetaFilterQuery(
 					[]map[string]interface{}{{"key": "score", "op": op, "value": tc.input}},
 					"and",
 					[]string{"kb-1"},
@@ -169,7 +169,7 @@ func TestBuildMetaFilterQuery_NonFiniteFloatStringsStayStrings(t *testing.T) {
 		t.Errorf("coerceRangeValue(\"1.25\") = %#v (%T), want float64(1.25)", got, got)
 	}
 
-	q, err := BuildMetaFilterQuery(
+	q, err := buildMetaFilterQuery(
 		[]map[string]interface{}{{"key": "engine", "op": "=", "value": "Infinity"}},
 		"and",
 		[]string{"kb-1"},
@@ -475,4 +475,15 @@ func TestTranslateEqualOnImpossibleDateKeepsKeywordTerm(t *testing.T) {
 			}
 		})
 	}
+}
+
+// buildMetaFilterQuery renders a plan's query the way a caller does, for the
+// tests that only look at the query body. The push-down itself keeps the plan,
+// because the same plan has to read the hits back.
+func buildMetaFilterQuery(filters []map[string]interface{}, logic string, kbIDs []string, options ...TranslatorOption) (map[string]interface{}, error) {
+	plan, err := PlanPushdown(filters, logic, options...)
+	if err != nil {
+		return nil, err
+	}
+	return plan.ToQuery(kbIDs), nil
 }

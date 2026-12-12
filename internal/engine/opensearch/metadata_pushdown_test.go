@@ -185,7 +185,8 @@ func TestMetadataPushdownKeepsAnOrdinaryFilterWithoutTheMapping(t *testing.T) {
 			return
 		}
 		searches.Add(1)
-		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a","_source":{"id":"doc-a"}}]}}`)
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-a",`+
+			`"matched_queries":["c0"],"_source":{"id":"doc-a","meta_fields":{"date":"2026-04-23"}}}]}}`)
 	}))
 	defer srv.Close()
 

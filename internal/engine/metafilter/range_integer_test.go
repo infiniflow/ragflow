@@ -72,7 +72,7 @@ func TestBuildMetaFilterQueryPreservesNonIntegerRangeCoercion(t *testing.T) {
 
 func assertEncodedRangeBound(t *testing.T, op, dsl string, input interface{}, wantJSON string) {
 	t.Helper()
-	query, err := BuildMetaFilterQuery([]map[string]interface{}{{"key": "sequence", "op": op, "value": input}}, "and", []string{"kb-1"})
+	query, err := buildMetaFilterQuery([]map[string]interface{}{{"key": "sequence", "op": op, "value": input}}, "and", []string{"kb-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
