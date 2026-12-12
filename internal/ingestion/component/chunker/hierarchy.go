@@ -233,10 +233,26 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	// emit appends the group made of the carried headings that are open
 	// below minLevel, followed by the run records at path. titles is how
 	// many of the path records belong to the group's leading segment.
+	// A carried heading that a heading inside the group closes stays in
+	// the group text but leaves the leading segment, so cap pieces past
+	// the closing heading do not repeat it.
 	emit := func(path []int, titles int, minLevel int) {
 		n := 0
 		for n < len(carriedLevels) && carriedLevels[n] < minLevel {
 			n++
+		}
+		closing := bodyLevel
+		for _, idx := range path {
+			if lvl := textLevels[idx]; lvl > 0 && lvl < closing {
+				closing = lvl
+			}
+		}
+		lead := 0
+		for lead < n && carriedLevels[lead] < closing {
+			lead++
+		}
+		if lead < n {
+			titles = 0
 		}
 		grp := make([]lineRecord, 0, n+len(path))
 		grp = append(grp, carried[:n]...)
@@ -244,7 +260,7 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 			grp = append(grp, textRun[idx])
 		}
 		var chain strings.Builder
-		for _, rec := range grp[:n+titles] {
+		for _, rec := range grp[:lead+titles] {
 			chain.WriteString(removeTag(rec.text))
 			chain.WriteByte('\n')
 		}

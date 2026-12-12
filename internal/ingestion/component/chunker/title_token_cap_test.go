@@ -627,6 +627,50 @@ func TestTitleCap_HierarchyPipeline_PostMediaPiecesKeepBodyPages(t *testing.T) {
 	}
 }
 
+// TestTitleCap_HierarchyPipeline_ClosedCarriedHeadingNotRepeated pins that a
+// carried heading closed inside the group is not re-attached to the group's
+// cap pieces: ## C closes the carried ## B, so only # A is repeated.
+func TestTitleCap_HierarchyPipeline_ClosedCarriedHeadingNotRepeated(t *testing.T) {
+	charTokenizer()
+	defer restoreTokenizer()
+	body := strings.Join(joinSentences(12), "")
+	p := newTitleParam(t, "hierarchy", 20, [][]string{{`^# `, `^## `}})
+	inputs := map[string]any{
+		"name":          "t.pdf",
+		"output_format": "chunks",
+		"chunks": []schema.ChunkDoc{
+			{Text: "# A", DocType: "text"},
+			{Text: "## B", DocType: "text"},
+			{Text: "b body", DocType: "text"},
+			{Text: "figure", DocType: "image", ImgID: "fig"},
+			{Text: "intro", DocType: "text"},
+			{Text: "## C", DocType: "text"},
+			{Text: body, DocType: "text"},
+			{Text: "# D", DocType: "text"},
+			{Text: "d body", DocType: "text"},
+		},
+	}
+	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
+	if err != nil {
+		t.Fatalf("invokeHierarchy: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
+	pieces := 0
+	for i, ck := range chunks {
+		text := toString(ck["text"])
+		if !strings.Contains(text, "S") || strings.Contains(text, "intro") {
+			continue
+		}
+		pieces++
+		if !strings.HasPrefix(text, "# A\n") || strings.Contains(text, "## B") {
+			t.Errorf("piece %d = %q, want the # A prefix without the closed ## B", i, text)
+		}
+	}
+	if pieces == 0 {
+		t.Fatal("expected cap pieces after the first one of the post-media group")
+	}
+}
+
 // TestTitleCap_HierarchyPipeline_SubChunksKeepHeadingChain pins the fix for
 // the bug where the cap split stripped the parent headings: every piece of a
 // re-split hierarchy chunk must re-prepend the ancestor heading chain, not
