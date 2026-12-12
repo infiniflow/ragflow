@@ -833,7 +833,8 @@ func citationGroundingHasSubstantiveText(s string) bool {
 // applyCitationGrounding is the post-stream citation grounding
 // call. It reads the chunks recorded in state.Retrieval["chunks"]
 // (populated by the Retrieval tool), renders
-// prompts.CitationPlusPrompt, and makes a second LLM call asking
+// prompts.CitationPlusPromptWithInstructions (preserving p.SystemPrompt
+// when non-empty), and makes a second LLM call asking
 // the model to insert [ID:N] tags into the assistant's final
 // content.
 //
@@ -852,7 +853,7 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	if strings.TrimSpace(content) == "" {
 		return content, nil
 	}
-	systemPrompt, ids := prompts.CitationPlusPrompt(chunks)
+	systemPrompt, ids := prompts.CitationPlusPromptWithInstructions(chunks, p.SystemPrompt)
 	inv := getDefaultChatInvoker()
 	req := ChatInvokeRequest{
 		Driver:    p.Driver,

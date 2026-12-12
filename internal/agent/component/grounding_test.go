@@ -505,6 +505,52 @@ func TestGrounding_MarkersWithTextStillApplied(t *testing.T) {
 	}
 }
 
+// TestGrounding_PreservesAgentSystemPrompt verifies that the post-stream
+// citation-grounding call preserves the Agent's resolved SystemPrompt inside
+// <original_instructions> and instructs keeping original language/formatting.
+func TestGrounding_PreservesAgentSystemPrompt(t *testing.T) {
+	inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{
+		responses: []string{"請保持繁體中文回答 [ID:0] ![img](https://example.com/a.png)"},
+	}}
+	prev := getDefaultChatInvoker()
+	SetDefaultChatInvoker(inv)
+	defer SetDefaultChatInvoker(prev)
+
+	withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
+		return &schema.Message{Role: schema.Assistant, Content: "請保持繁體中文回答 ![img](https://example.com/a.png)"}, nil
+	})
+
+	state := canvas.NewCanvasState("r-sys", "t-sys")
+	state.SetRetrievalChunks([]map[string]any{
+		{"id": "0", "content": "English technical documentation."},
+	})
+	ctx := runtime.WithState(t.Context(), state)
+
+	sysPrompt := "Always answer in Traditional Chinese and preserve Markdown image links."
+	c := NewAgentComponent(AgentParam{
+		ModelID:      "stub",
+		SystemPrompt: sysPrompt,
+		Cite:         true,
+	})
+	out, err := c.Invoke(ctx, nil, map[string]any{"user_prompt": "q"})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got := out["grounding_status"]; got != "applied" {
+		t.Fatalf("grounding_status=%v, want applied", got)
+	}
+	if len(inv.lastReq.Messages) != 2 || inv.lastReq.Messages[0].Role != schema.System {
+		t.Fatalf("unexpected grounding request messages: %+v", inv.lastReq.Messages)
+	}
+	sysMsg := inv.lastReq.Messages[0].Content
+	if !strings.Contains(sysMsg, "<original_instructions>\n"+sysPrompt+"\n</original_instructions>") {
+		t.Errorf("grounding system prompt missing agent system prompt: %q", sysMsg)
+	}
+	if !strings.Contains(sysMsg, "original language") {
+		t.Errorf("grounding system prompt missing preservation instruction: %q", sysMsg)
+	}
+}
+
 type errInvoker struct {
 	err error
 }
