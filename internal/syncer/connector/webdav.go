@@ -31,6 +31,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ragflow/internal/common"
@@ -43,10 +44,22 @@ const (
 	maxWebDAVResponseSize      = 32 * 1024 * 1024
 	webdavMtimeTolerance       = 24 * time.Hour
 	webdavPropfindBody         = `<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><allprop/></propfind>`
+	// webdavMaxConcurrentDownloads bounds the GETs one sync session sends to
+	// one server. The runner fetches from up to 400 workers across tasks, so
+	// without a per-session bound an initial sync of a large tree can burst
+	// hundreds of requests at a server that previously served serial
+	// downloads; a throttling or timing-out server then looks like a set of
+	// unchanged files. The default matches the batch size, so the batches
+	// still run in parallel while one server never sees more than this many.
+	webdavMaxConcurrentDownloads = 2
 )
 
 var (
-	webdavTextExtensions = map[string]struct{}{
+	// errWebDAVResponseTooLarge separates a body over the hard download cap
+	// from a transport or status failure: the former cannot be fixed by
+	// retrying, the latter can.
+	errWebDAVResponseTooLarge = errors.New("webdav response exceeds the download cap")
+	webdavTextExtensions      = map[string]struct{}{
 		".txt": {}, ".md": {}, ".mdx": {}, ".conf": {}, ".log": {}, ".json": {},
 		".csv": {}, ".tsv": {}, ".xml": {}, ".yml": {}, ".yaml": {}, ".sql": {},
 	}
@@ -300,6 +313,15 @@ type webdavSyncSession struct {
 	batchSize int
 	index     int
 	download  func(ctx context.Context, fileURL string) ([]byte, error)
+	slotsOnce sync.Once
+	slots     chan struct{}
+}
+
+// downloadSlot returns the session's per-server GET semaphore, creating it on
+// first use so a session built directly in a test is bounded too.
+func (s *webdavSyncSession) downloadSlot() chan struct{} {
+	s.slotsOnce.Do(func() { s.slots = make(chan struct{}, webdavMaxConcurrentDownloads) })
+	return s.slots
 }
 
 // NextBatch returns the next WebDAV document batch.
@@ -327,13 +349,28 @@ func (s *webdavSyncSession) Close() error {
 // is a per-document skip, not a task failure: before fetching became lazy this
 // file was dropped from the listing and the run still completed, and one
 // unreadable file must not fail every later retry of the task.
+//
+// A body this connector can never deliver, empty or above the download cap, is
+// reported as ineligible instead: retrying it until the file changes only holds
+// the watermark back and re-lists every later file on every poll.
 func (s *webdavSyncSession) Fetch(ctx context.Context, ref FetchReference) ([]byte, error) {
+	slots := s.downloadSlot()
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-slots }()
+
 	blob, err := s.download(ctx, ref.Key)
 	if err != nil {
+		if errors.Is(err, errWebDAVResponseTooLarge) {
+			return nil, fmt.Errorf("%w: %s: %v", ErrDocumentIneligible, ref.Key, err)
+		}
 		return nil, fmt.Errorf("%w: %s: %v", ErrDocumentSkipped, ref.Key, err)
 	}
 	if len(blob) == 0 {
-		return nil, fmt.Errorf("%w: %s returned an empty body", ErrDocumentSkipped, ref.Key)
+		return nil, fmt.Errorf("%w: %s returned an empty body", ErrDocumentIneligible, ref.Key)
 	}
 	return blob, nil
 }
@@ -500,7 +537,7 @@ func (c *webdavClient) download(ctx context.Context, fileURL string) ([]byte, er
 		return nil, err
 	}
 	if len(blob) > maxWebDAVResponseSize {
-		return nil, fmt.Errorf("webdav response exceeds maximum size of %d bytes", maxWebDAVResponseSize)
+		return nil, fmt.Errorf("%w: webdav response exceeds maximum size of %d bytes", errWebDAVResponseTooLarge, maxWebDAVResponseSize)
 	}
 	return blob, nil
 }
@@ -691,10 +728,17 @@ func normalizeWebDAVPath(remotePath string) string {
 	return remotePath
 }
 
-// webDAVSizeThreshold returns the configured blob size threshold.
+// webDAVSizeThreshold returns the configured blob size threshold, capped at the
+// hard download cap. A threshold above that cap would list files this connector
+// can never deliver, and each poll would then transfer the cap plus one byte
+// before rejecting them.
 func webDAVSizeThreshold() int64 {
+	threshold := int64(defaultWebDAVSizeThreshold)
 	if n := common.GetEnvInt("BLOB_STORAGE_SIZE_THRESHOLD", 0); n > 0 {
-		return int64(n)
+		threshold = int64(n)
 	}
-	return defaultWebDAVSizeThreshold
+	if threshold > maxWebDAVResponseSize {
+		return maxWebDAVResponseSize
+	}
+	return threshold
 }
