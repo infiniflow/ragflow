@@ -276,22 +276,30 @@ func buildWikiDocumentContribution(documentID string, products []kccommon.Produc
 func diffWikiDocumentContribution(previous, current wikiDocumentContribution) (map[string]struct{}, map[string]struct{}) {
 	previousByKey := make(map[string]wikiContributionPage, len(previous.Pages))
 	for _, page := range previous.Pages {
-		previousByKey[page.Key] = page
+		previousByKey[wikiContributionIdentity(page)] = page
 	}
 	currentByKey := make(map[string]wikiContributionPage, len(current.Pages))
 	for _, page := range current.Pages {
-		currentByKey[page.Key] = page
+		currentByKey[wikiContributionIdentity(page)] = page
 	}
 	affectedKeys := make(map[string]struct{})
 	affectedSlugs := make(map[string]struct{})
 	for key, page := range currentByKey {
 		old, exists := previousByKey[key]
-		if exists && old.Signature == page.Signature {
+		// An unchanged page is a no-op only when it was also persisted under the
+		// identity it is compared by. A record stored before the storage slug
+		// gained its type prefix still carries the bare-slug key, so its row is
+		// keyed differently from the page the next merge writes: skipping it would
+		// leave the old row in place forever, and a read for the normalized slug
+		// would keep answering "page not found". Marking the normalized key as
+		// affected re-merges the page, which writes the replacement and then
+		// supersedes the legacy row.
+		if exists && old.Signature == page.Signature && old.Key == key {
 			continue
 		}
 		affectedKeys[key] = struct{}{}
-		if page.Slug != "" {
-			affectedSlugs[page.Slug] = struct{}{}
+		if slug := kccommon.WikiPageStorageSlug(page.PageType, page.Slug); slug != "" {
+			affectedSlugs[slug] = struct{}{}
 		}
 	}
 	for key, page := range previousByKey {
@@ -299,11 +307,27 @@ func diffWikiDocumentContribution(previous, current wikiDocumentContribution) (m
 			continue
 		}
 		affectedKeys[key] = struct{}{}
-		if page.Slug != "" {
-			affectedSlugs[page.Slug] = struct{}{}
+		if slug := kccommon.WikiPageStorageSlug(page.PageType, page.Slug); slug != "" {
+			affectedSlugs[slug] = struct{}{}
 		}
 	}
 	return affectedKeys, affectedSlugs
+}
+
+// wikiContributionIdentity returns the key a stored contribution page is
+// compared under. The identity is rebuilt from the recorded page type and slug
+// when both are present, so a page persisted under the old bare-slug key still
+// matches the same page after the storage slug gained its type prefix. Records
+// that predate the recorded fields keep their stored key: without a page type
+// there is nothing to rebuild from, and inventing one could hide a real removal.
+func wikiContributionIdentity(page wikiContributionPage) string {
+	if strings.TrimSpace(page.PageType) == "" {
+		return page.Key
+	}
+	if key := wikiPageIdentityKey(page.PageType, page.Slug); key != "" {
+		return key
+	}
+	return page.Key
 }
 
 func wikiContributionSignature(product kccommon.Product) string {

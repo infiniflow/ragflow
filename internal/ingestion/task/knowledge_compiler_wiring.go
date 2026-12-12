@@ -453,7 +453,7 @@ func replaceDirtyWikiProducts(ctx context.Context, request knowledge_compile.Wik
 }
 
 func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compile.WikiDirtyRequest, rows []map[string]any, affectedSlugs, removedSlugs []string, activeStates []kc.WikiMapActiveState, fullReplace bool) error {
-	var plannedSlugs map[string]struct{}
+	var plannedSlugs wikiPlannedSlugs
 	if !fullReplace {
 		var err error
 		plannedSlugs, err = dirtyWikiPlannedSlugs(request, activeStates)
@@ -471,6 +471,7 @@ func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compi
 		KbIDs:      []string{request.DatasetID},
 		Limit:      10000,
 		SelectFields: []string{"id", "compile_kwd", "type_kwd", "slug_kwd", "parent_kwd",
+			"page_type_kwd", "entity_type_kwd",
 			"content_with_weight", "title_kwd", "summary_with_weight", "topic_kwd",
 			"entity_names_kwd", "outlinks_kwd", "related_kb_pages_kwd",
 			"source_chunk_ids", "source_doc_ids"},
@@ -552,7 +553,7 @@ func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compi
 		removed[slug] = struct{}{}
 	}
 	for _, slug := range append(append([]string(nil), affectedSlugs...), removedSlugs...) {
-		_, stillPlanned := plannedSlugs[slug]
+		stillPlanned := plannedSlugs.planned(slug)
 		_, wasRemoved := removed[slug]
 		_, regenerated := newPageSlugs[slug]
 		if !fullReplace && wasRemoved && stillPlanned && !regenerated {
@@ -575,7 +576,7 @@ func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compi
 			}
 			currentPageIDs[anyString(row["id"])] = struct{}{}
 			slug := anyString(row["slug_kwd"])
-			_, stillPlanned := plannedSlugs[slug]
+			_, stillPlanned := plannedSlugs.storage[wikiRowStorageIdentity(row)]
 			if _, ok := affected[slug]; ok || !stillPlanned {
 				affectedPageIDs[anyString(row["id"])] = struct{}{}
 			}
@@ -644,52 +645,113 @@ func clearWikiActiveStates(ctx context.Context, docEngine engine.DocEngine, requ
 	return nil
 }
 
+// wikiPlannedSlugs holds the planned pages in the two key spaces a dirty
+// compile compares against, because a plan slug and a stored row are not the
+// same string:
+//
+//   - plan keys the affected/removed lists the compiler reports, which carry the
+//     slug as planned (bare, or already prefixed by the planner).
+//   - storage keys the "<page_type>/<slug>" identity mergedChunkMap writes into
+//     slug_kwd, which prefixes a slug whose leading segment is a foreign page
+//     type ("entity/other-template" on a concept page).
+//
+// Collapsing them into one set made cleanup either delete a live page or keep a
+// removed one, depending on which form the plan happened to use.
+type wikiPlannedSlugs struct {
+	plan    map[string]struct{}
+	storage map[string]struct{}
+}
+
+func (p wikiPlannedSlugs) planned(slug string) bool {
+	if _, ok := p.plan[slug]; ok {
+		return true
+	}
+	_, ok := p.storage[slug]
+	return ok
+}
+
 // The snapshots carry complete plans, including pages omitted by incremental
 // REFINE. Compare their union with stored products after a template changes its
 // cache namespace; the new namespace has no prior plan to report removed slugs.
-func dirtyWikiPlannedSlugs(request knowledge_compile.WikiDirtyRequest, states []kc.WikiMapActiveState) (map[string]struct{}, error) {
+func dirtyWikiPlannedSlugs(request knowledge_compile.WikiDirtyRequest, states []kc.WikiMapActiveState) (wikiPlannedSlugs, error) {
 	if len(states) == 0 {
-		return nil, fmt.Errorf("Wiki dirty compile: complete active plans are required")
+		return wikiPlannedSlugs{}, fmt.Errorf("Wiki dirty compile: complete active plans are required")
 	}
-	slugs := make(map[string]struct{})
+	planned := wikiPlannedSlugs{
+		plan:    make(map[string]struct{}),
+		storage: make(map[string]struct{}),
+	}
 	for _, state := range states {
 		if state.Key == "" || state.TenantID != request.TenantID || state.DatasetID != request.DatasetID || state.DocumentID != request.DocumentID {
-			return nil, fmt.Errorf("Wiki dirty compile: active plan has invalid scope")
+			return wikiPlannedSlugs{}, fmt.Errorf("Wiki dirty compile: active plan has invalid scope")
 		}
 		var snapshot struct {
 			Plan json.RawMessage `json:"plan"`
 		}
 		if err := json.Unmarshal(state.Payload, &snapshot); err != nil {
-			return nil, fmt.Errorf("Wiki dirty compile: decode active plan: %w", err)
+			return wikiPlannedSlugs{}, fmt.Errorf("Wiki dirty compile: decode active plan: %w", err)
 		}
 		if len(snapshot.Plan) == 0 {
-			return nil, fmt.Errorf("Wiki dirty compile: active snapshot is missing its complete plan")
+			return wikiPlannedSlugs{}, fmt.Errorf("Wiki dirty compile: active snapshot is missing its complete plan")
 		}
 		var pages []struct {
 			Slug     string `json:"slug"`
 			PageType string `json:"page_type"`
 		}
 		if err := json.Unmarshal(snapshot.Plan, &pages); err != nil {
-			return nil, fmt.Errorf("Wiki dirty compile: decode planned pages: %w", err)
+			return wikiPlannedSlugs{}, fmt.Errorf("Wiki dirty compile: decode planned pages: %w", err)
 		}
 		for _, page := range pages {
 			if strings.TrimSpace(page.Slug) == "" {
-				return nil, fmt.Errorf("Wiki dirty compile: planned page has no slug")
+				return wikiPlannedSlugs{}, fmt.Errorf("Wiki dirty compile: planned page has no slug")
 			}
-			// Match the chunk writer's full <page_type>/<slug> identity. Plans
-			// already normalize an omitted page type to concept.
-			slug := page.Slug
-			if !strings.Contains(slug, "/") {
-				pageType := strings.TrimSpace(page.PageType)
-				if pageType == "" {
-					pageType = "concept"
-				}
-				slug = pageType + "/" + slug
+			slug := strings.TrimSpace(page.Slug)
+			planned.plan[slug] = struct{}{}
+			// Storage identity follows the writer's rule, not a prefix guess. A
+			// recorded page type always decides the namespace, so a slug carrying a
+			// foreign prefix ("entity/other-template" on a concept page) maps to the
+			// identity the writer stored. Without a recorded type the slug is taken
+			// as stored when it already carries a path, and an omitted type falls
+			// back to concept, which is what plans normalize it to.
+			pageType := strings.TrimSpace(page.PageType)
+			switch {
+			case pageType != "":
+				planned.storage[kc.WikiPageStorageSlug(pageType, slug)] = struct{}{}
+			case strings.Contains(slug, "/"):
+				planned.storage[slug] = struct{}{}
+			default:
+				planned.storage[kc.WikiPageStorageSlug("concept", slug)] = struct{}{}
 			}
-			slugs[slug] = struct{}{}
 		}
 	}
-	return slugs, nil
+	return planned, nil
+}
+
+// wikiRowStorageIdentity rebuilds the storage identity of a stored wiki page
+// row. slug_kwd holds "<page_type>/<slug>" for rows written by the current
+// writer, but a row written before that prefix rule keeps a foreign prefix
+// ("entity/other-template" on a concept page). The recorded page type decides
+// the namespace, so both forms normalize to one identity and a legacy row is
+// not mistaken for the same-slug page of another type.
+//
+// The stored slug is passed to WikiPageStorageSlug as it is: that function is
+// already idempotent for a slug that carries its own type prefix, and stripping
+// the prefix first would make a doubled one ("concept/concept/alpha") collapse
+// to a different identity than the plan key it has to match, so a page the
+// compile never touched would be reported as removed.
+func wikiRowStorageIdentity(row map[string]any) string {
+	slug := anyString(row["slug_kwd"])
+	if slug == "" {
+		return ""
+	}
+	pageType := strings.TrimSpace(anyString(row["page_type_kwd"]))
+	if pageType == "" {
+		pageType = strings.TrimSpace(anyString(row["entity_type_kwd"]))
+	}
+	if pageType == "" {
+		return slug
+	}
+	return kc.WikiPageStorageSlug(pageType, slug)
 }
 
 func putWikiActiveStates(ctx context.Context, docEngine engine.DocEngine, states []kc.WikiMapActiveState) error {

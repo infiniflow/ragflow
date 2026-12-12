@@ -163,6 +163,23 @@ func dirtyWikiReconcilePage(id, slug string) map[string]any {
 func dirtyWikiReconcileSection(id, parent string) map[string]any {
 	return map[string]any{"id": id, "parent_kwd": parent, "type_kwd": "wiki_section", "compile_kwd": "wiki", "doc_id": "document", "kb_id": "dataset", "available_int": 0}
 }
+func dirtyWikiReconcileTypedPage(id, slug, pageType string) map[string]any {
+	row := dirtyWikiReconcilePage(id, slug)
+	row["entity_type_kwd"] = pageType
+	return row
+}
+func dirtyWikiReconcileTypedState(t *testing.T, key, pageType string, slugs ...string) kc.WikiMapActiveState {
+	t.Helper()
+	plan := make([]map[string]string, 0, len(slugs))
+	for _, slug := range slugs {
+		plan = append(plan, map[string]string{"slug": slug, "page_type": pageType})
+	}
+	payload, err := json.Marshal(map[string]any{"plan": plan, "chunks": map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kc.WikiMapActiveState{Key: key, TenantID: "tenant", DatasetID: "dataset", DocumentID: "document", Payload: payload}
+}
 func dirtyWikiReconcileState(t *testing.T, key string, slugs ...string) kc.WikiMapActiveState {
 	t.Helper()
 	plan := make([]map[string]string, 0, len(slugs))
@@ -412,6 +429,81 @@ func TestDirtyWikiSharedSlugRemainsInOtherTemplate(t *testing.T) {
 	}
 	if publisher.calls != 1 {
 		t.Fatalf("pending dirty completion calls = %d, want 1", publisher.calls)
+	}
+}
+
+// A page whose plan slug carries a foreign page-type prefix is stored under its
+// own namespace ("concept/entity/other-template"). A partial compile that omits
+// it must keep the row and its sections: the plan still lists the page, only the
+// stored identity differs from the plan slug.
+func TestDirtyWikiKeepsAPlannedPageStoredUnderItsNormalizedIdentity(t *testing.T) {
+	eng, publisher, request := dirtyWikiReconcileSetup(t)
+	eng.rows["other"] = dirtyWikiReconcileTypedPage("other", "concept/entity/other-template", "concept")
+	eng.rows["section"] = dirtyWikiReconcileSection("section", "other")
+	states := []kc.WikiMapActiveState{dirtyWikiReconcileTypedState(t, "retained-in-second", "concept", "entity/other-template")}
+	if err := replaceDirtyWikiProducts(t.Context(), request, nil, nil, nil, states, false); err != nil {
+		t.Fatal(err)
+	}
+	if eng.rows["other"] == nil || eng.rows["section"] == nil {
+		t.Fatal("a planned page stored under its normalized identity was deleted")
+	}
+	if publisher.calls != 1 {
+		t.Fatalf("pending dirty completion calls = %d, want 1", publisher.calls)
+	}
+}
+
+// A plan slug that already carries its own page type ("concept/concept/alpha")
+// is stored verbatim, and the row's identity has to come out the same. Stripping
+// the type prefix off the stored slug before normalizing would collapse it to
+// "concept/alpha" and report the untouched page as removed.
+func TestDirtyWikiKeepsAPlannedPageWhoseSlugRepeatsItsTypePrefix(t *testing.T) {
+	eng, publisher, request := dirtyWikiReconcileSetup(t)
+	eng.rows["alpha"] = dirtyWikiReconcileTypedPage("alpha", "concept/concept/alpha", "concept")
+	eng.rows["section"] = dirtyWikiReconcileSection("section", "alpha")
+	states := []kc.WikiMapActiveState{dirtyWikiReconcileTypedState(t, "retained-in-second", "concept", "concept/concept/alpha")}
+	if err := replaceDirtyWikiProducts(t.Context(), request, nil, nil, nil, states, false); err != nil {
+		t.Fatal(err)
+	}
+	if eng.rows["alpha"] == nil || eng.rows["section"] == nil {
+		t.Fatal("a planned page whose slug repeats its type prefix was deleted")
+	}
+	if publisher.calls != 1 {
+		t.Fatalf("pending dirty completion calls = %d, want 1", publisher.calls)
+	}
+}
+
+// The same page can still be stored in the pre-normalization form, where the
+// foreign prefix stayed in the slug. The recorded page type normalizes it to the
+// same identity, so that row survives too.
+func TestDirtyWikiKeepsALegacyRowOfAPlannedPage(t *testing.T) {
+	eng, _, request := dirtyWikiReconcileSetup(t)
+	eng.rows["other"] = dirtyWikiReconcileTypedPage("other", "entity/other-template", "concept")
+	eng.rows["section"] = dirtyWikiReconcileSection("section", "other")
+	states := []kc.WikiMapActiveState{dirtyWikiReconcileTypedState(t, "retained-in-second", "concept", "entity/other-template")}
+	if err := replaceDirtyWikiProducts(t.Context(), request, nil, nil, nil, states, false); err != nil {
+		t.Fatal(err)
+	}
+	if eng.rows["other"] == nil || eng.rows["section"] == nil {
+		t.Fatal("a planned page stored in its legacy form was deleted")
+	}
+}
+
+// Normalizing the stored identity must not merge two different pages: the entity
+// page whose slug equals the concept page's legacy form is not planned here, so
+// it is still removed.
+func TestDirtyWikiRemovesAnotherPageThatSharesTheSlug(t *testing.T) {
+	eng, _, request := dirtyWikiReconcileSetup(t)
+	eng.rows["concept"] = dirtyWikiReconcileTypedPage("concept", "concept/entity/other-template", "concept")
+	eng.rows["entity"] = dirtyWikiReconcileTypedPage("entity", "entity/other-template", "entity")
+	states := []kc.WikiMapActiveState{dirtyWikiReconcileTypedState(t, "retained-in-second", "concept", "entity/other-template")}
+	if err := replaceDirtyWikiProducts(t.Context(), request, nil, nil, nil, states, false); err != nil {
+		t.Fatal(err)
+	}
+	if eng.rows["concept"] == nil {
+		t.Fatal("the planned concept page was deleted")
+	}
+	if eng.rows["entity"] != nil {
+		t.Fatal("an unplanned entity page sharing the slug was kept")
 	}
 }
 

@@ -44,12 +44,17 @@ func TestDiffWikiDocumentContributionIncludesChangedAndRemovedPages(t *testing.T
 		wikiContributionTestProduct("cao-cao", "new content", "chunk-3"),
 	})
 	keys, slugs := diffWikiDocumentContribution(previous, current)
-	for _, key := range []string{"entity\x00cao-cao", "entity\x00liu-bei"} {
+	// The merge key carries the storage form of the slug ("<page_type>/<slug>"),
+	// the same identity mergedChunkMap writes into slug_kwd.
+	for _, key := range []string{"entity\x00entity/cao-cao", "entity\x00entity/liu-bei"} {
 		if _, ok := keys[key]; !ok {
 			t.Fatalf("affected key %q missing from %v", key, keys)
 		}
 	}
-	for _, slug := range []string{"cao-cao", "liu-bei"} {
+	// The slug request must use the same "<page_type>/<slug>" form the writer
+	// stores in slug_kwd, or the reader misses the stored row of a page whose
+	// contribution carries a bare slug.
+	for _, slug := range []string{"entity/cao-cao", "entity/liu-bei"} {
 		if _, ok := slugs[slug]; !ok {
 			t.Fatalf("affected slug %q missing from %v", slug, slugs)
 		}
@@ -62,7 +67,7 @@ func TestDiffWikiDocumentContributionTreatsDisabledDocumentAsRetraction(t *testi
 	})
 	current := wikiDocumentContribution{DocumentID: "doc-1"}
 	keys, _ := diffWikiDocumentContribution(previous, current)
-	if _, ok := keys["entity\x00cao-cao"]; !ok {
+	if _, ok := keys["entity\x00entity/cao-cao"]; !ok {
 		t.Fatalf("disabled document did not retract its page: %v", keys)
 	}
 }
@@ -121,5 +126,57 @@ func TestProcessBatchSkipsUnchangedWikiOnlyEvent(t *testing.T) {
 	}
 	if factoryCalled {
 		t.Fatal("unchanged Wiki-only event initialized the dataset merge path")
+	}
+}
+
+func TestDiffWikiDocumentContributionMigratesALegacyBareSlugKey(t *testing.T) {
+	current := buildWikiDocumentContribution("doc-1", []kccommon.Product{wikiContributionTestProduct("cao-cao", "same content", "chunk-1")})
+	legacy := wikiDocumentContribution{DocumentID: "doc-1", Pages: []wikiContributionPage{{
+		Key:       "entity\x00cao-cao",
+		Slug:      "cao-cao",
+		PageType:  "entity",
+		Signature: current.Pages[0].Signature,
+	}}}
+	keys, slugs := diffWikiDocumentContribution(legacy, current)
+	// The stored row still answers to the bare-slug key while the next merge
+	// writes "entity/cao-cao": the page has to be re-merged, so the normalized
+	// key is affected work. The legacy key is not reported as vanished — its page
+	// still exists, it only needs to be re-keyed.
+	if _, ok := keys["entity\x00entity/cao-cao"]; !ok || len(keys) != 1 {
+		t.Fatalf("a legacy bare-slug key did not schedule its own migration: keys=%v", keys)
+	}
+	if _, ok := keys["entity\x00cao-cao"]; ok {
+		t.Fatalf("the legacy key was reported as vanished: keys=%v", keys)
+	}
+	if _, ok := slugs["entity/cao-cao"]; !ok || len(slugs) != 1 {
+		t.Fatalf("a legacy bare-slug key did not carry its storage slug: slugs=%v", slugs)
+	}
+}
+
+func TestDiffWikiDocumentContributionKeepsAnUnchangedCurrentKeyQuiet(t *testing.T) {
+	// The migration above must not fire for a page already persisted under its
+	// normalized identity: re-merging every unchanged page would rewrite the whole
+	// dataset on each event.
+	product := wikiContributionTestProduct("cao-cao", "same content", "chunk-1")
+	previous := buildWikiDocumentContribution("doc-1", []kccommon.Product{product})
+	current := buildWikiDocumentContribution("doc-1", []kccommon.Product{product})
+	keys, slugs := diffWikiDocumentContribution(previous, current)
+	if len(keys) != 0 || len(slugs) != 0 {
+		t.Fatalf("an up-to-date key produced diff: keys=%v slugs=%v", keys, slugs)
+	}
+}
+
+func TestDiffWikiDocumentContributionKeepsAnUnreadableLegacyKey(t *testing.T) {
+	// Without a recorded page type the identity cannot be rebuilt, so the stored
+	// key stays authoritative: hiding a real removal would leave the page in the
+	// index after its contribution disappeared.
+	previous := wikiDocumentContribution{DocumentID: "doc-1", Pages: []wikiContributionPage{{
+		Key:       "entity\x00removed",
+		Slug:      "removed",
+		Signature: "old",
+	}}}
+	keys, _ := diffWikiDocumentContribution(previous, wikiDocumentContribution{DocumentID: "doc-1"})
+	if _, ok := keys["entity\x00removed"]; !ok || len(keys) != 1 {
+		t.Fatalf("a removal recorded under an unrebuilt key was not reported: keys=%v", keys)
 	}
 }

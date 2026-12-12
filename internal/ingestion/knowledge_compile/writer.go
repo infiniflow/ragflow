@@ -1040,13 +1040,7 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 	// (page_type + "/" + slug) matches directly.
 	pageType := kccommon.MetaString(p.Meta, "page_type")
 	if slug := kccommon.MetaString(p.Meta, "slug"); slug != "" {
-		// Normalize to the full "<page_type>/<slug>" form ( writer
-		// contract). Idempotent: slugs that already carry the prefix are kept.
-		fullSlug := slug
-		if pageType != "" && !strings.Contains(slug, "/") {
-			fullSlug = pageType + "/" + slug
-		}
-		m["slug_kwd"] = fullSlug
+		m["slug_kwd"] = kccommon.WikiPageStorageSlug(pageType, slug)
 	}
 	if v := kccommon.MetaString(p.Meta, "title"); v != "" {
 		m["title_kwd"] = v
@@ -1254,6 +1248,9 @@ func (w engineWriter) artifactRowAfterUpdate(ctx context.Context, baseName, kb, 
 // canonicalKey derives a stable cluster key for a merged product.
 func canonicalKey(p kccommon.Product) string {
 	if slug, ok := p.Meta["slug"].(string); ok && slug != "" {
+		if p.Variant == kccommon.VariantWiki && kccommon.MetaString(p.Meta, "kind") == "page" {
+			return kccommon.WikiPageStorageSlug(kccommon.MetaString(p.Meta, "page_type"), slug)
+		}
 		return slug
 	}
 	if p.Meta["name"] != nil {
