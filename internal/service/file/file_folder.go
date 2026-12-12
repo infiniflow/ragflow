@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -714,6 +715,12 @@ func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName
 // unpredictable suffix also narrows the check-then-move window in which another
 // writer could claim the probed name. A token collision falls back to the
 // original deterministic naming so correctness never depends on the clock.
+//
+// When the name is at or near the location column byte limit, the base is
+// truncated so that a suffix-bearing candidate never exceeds the limit.
+// Without this guard, a 255-byte name with a collision would produce a
+// 256-byte key: the storage move succeeds but the DB update rejects the
+// over-long location, orphaning the file.
 func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, name string) string {
 	if !store.ObjExist(ctx, bucket, name) {
 		return name
@@ -724,9 +731,47 @@ func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, n
 	if len(candidate) <= common.NameLimit255 && !store.ObjExist(ctx, bucket, candidate) {
 		return candidate
 	}
-	candidate = name + "_"
-	for store.ObjExist(ctx, bucket, candidate) {
-		candidate += "_"
+	// Deterministic fallback. Truncate the base name in bytes (respecting
+	// UTF-8 boundaries) so that a suffix-bearing candidate never exceeds the
+	// location column byte limit.
+	base := name
+	// Ensure base + at least one underscore fits within the byte limit.
+	for len(base) >= common.NameLimit255 {
+		_, size := utf8.DecodeLastRuneInString(base)
+		if size == 0 {
+			break
+		}
+		base = base[:len(base)-size]
+	}
+	candidate = base + "_"
+	// Cache ObjExist results so shortening the base does not re-probe keys
+	// that were already checked. Without this cache, a name that shortens
+	// multiple times restarts probing from the new length, making the loop
+	// quadratic in the number of distinct keys.
+	occupied := make(map[string]bool)
+	probe := func(key string) bool {
+		if v, ok := occupied[key]; ok {
+			return v
+		}
+		v := store.ObjExist(ctx, bucket, key)
+		occupied[key] = v
+		return v
+	}
+	for probe(candidate) {
+		if len(candidate)+1 > common.NameLimit255 {
+			// No room for another underscore; shorten the base name.
+			_, size := utf8.DecodeLastRuneInString(base)
+			if size == 0 {
+				// Exhausted deterministic naming. Fall back to a unique
+				// timestamp-based suffix to avoid overwriting an existing key.
+				candidate = base + "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+				break
+			}
+			base = base[:len(base)-size]
+			candidate = base + "_"
+		} else {
+			candidate += "_"
+		}
 	}
 	return candidate
 }
