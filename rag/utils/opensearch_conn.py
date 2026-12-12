@@ -34,6 +34,22 @@ from common.float_utils import format_minimum_should_match_percent
 
 ATTEMPT_TIME = 2
 
+# Deep reads walk the whole matching set with one scroll cursor instead of
+# ``search_after``: the metadata loaders read every row, a scroll needs no
+# sort, and rows whose ``_source`` carries no ``id`` therefore stay ordinary
+# rows instead of ties a sorted walk could skip.
+SCAN_BATCH_SIZE = 1000
+SCAN_KEEP_ALIVE = "1m"
+
+
+class OpenSearchTimeout(Exception):
+    """A batch stopped early; its rows are not the whole batch."""
+
+
+class OpenSearchPartialResults(Exception):
+    """One or more shards failed; the response is missing their rows."""
+
+
 _PAGERANK_FEA_ADJUST_SCRIPT = """
 double cur = 0.0;
 if (ctx._source.containsKey(params.pf)) {
@@ -312,30 +328,47 @@ class OSConnection(DocStoreConnection):
     CRUD operations
     """
 
-    def search(
-        self,
-        select_fields: list[str],
-        highlight_fields: list[str],
-        condition: dict,
-        match_expressions: list[MatchExpr],
-        order_by: OrderByExpr,
-        offset: int,
-        limit: int,
-        index_names: str | list[str],
-        knowledgebase_ids: list[str],
-        agg_fields: list[str] = [],
-        rank_feature: dict | None = None,
-    ):
-        """
-        Refers to https://github.com/opensearch-project/opensearch-py/blob/main/guides/dsl.md
-        """
-        use_knn = False
-        use_text = False
-        if isinstance(index_names, str):
-            index_names = index_names.split(",")
-        assert isinstance(index_names, list) and len(index_names) > 0
-        assert "_id" not in condition
+    def _os_search_once(self, index_names: list[str], query: dict, track_total_hits: bool = True, **kwargs):
+        return self.os.search(
+            index=index_names,
+            body=query,
+            timeout=600,
+            track_total_hits=track_total_hits,
+            _source=True,
+            **kwargs,
+        )
 
+    def _id_sort_field(self, index_names: list[str]) -> tuple[str | None, bool]:
+        # Indices created before ``id`` matched the keyword template map it as
+        # text with an ``id.keyword`` sub-field; sorting on the text field fails.
+        #
+        # Returns ``(field, resolved)``. ``resolved`` is False when the lookup
+        # itself failed: the caller then falls back to the previous behaviour (a
+        # plain sort on ``id``) rather than failing the search, because a
+        # transient error or a cluster that denies the mapping-read privilege
+        # must not turn an ordinary id-ordered search into an error.
+        try:
+            res = self.os.indices.get_field_mapping(fields="id", index=index_names, ignore_unavailable=True, allow_no_indices=True)
+        except Exception as e:
+            logger.warning(f"OSConnection._id_sort_field {index_names!s}: mapping lookup failed, using `id`: {e}")
+            return "id", False
+        sort_fields = set()
+        for index_mapping in res.values():
+            id_mapping = index_mapping.get("mappings", {}).get("id", {}).get("mapping", {}).get("id")
+            if not id_mapping:
+                continue
+            if id_mapping.get("type") == "keyword":
+                sort_fields.add("id")
+            elif id_mapping.get("fields", {}).get("keyword", {}).get("type") == "keyword":
+                sort_fields.add("id.keyword")
+            else:
+                return None, True
+        if len(sort_fields) > 1:
+            return None, True
+        return (sort_fields.pop() if sort_fields else "id"), True
+
+    def _condition_bool_query(self, condition: dict, knowledgebase_ids: list[str]):
+        """Build the structural ``bool`` query shared by search() and scan()."""
         bqry = Q("bool", must=[])
         condition["kb_id"] = knowledgebase_ids
         for k, v in condition.items():
@@ -367,6 +400,89 @@ class OSConnection(DocStoreConnection):
                 bqry.filter.append(Q("term", **{k: v}))
             else:
                 raise Exception(f"Condition `{str(k)}={str(v)}` value type is {str(type(v))}, expected to be int, str or list.")
+        return bqry
+
+    def _reject_incomplete_batch(self, res):
+        """Reject a response whose rows cannot be treated as the whole batch.
+
+        ``timed_out`` means the query stopped early; a non-zero
+        ``_shards.failed`` means some shards never contributed their hits.
+        OpenSearch returns partial results in both cases by default, so
+        consuming such a batch silently skips every document that lives on a
+        failed shard or beyond the timeout.
+        """
+        if str(res.get("timed_out", "")).lower() == "true":
+            raise OpenSearchTimeout("OpenSearch Timeout.")
+        failed = int((res.get("_shards") or {}).get("failed", 0) or 0)
+        if failed > 0:
+            raise OpenSearchPartialResults(f"OpenSearch partial results: {failed} shard(s) failed.")
+
+    def scan(
+        self,
+        condition: dict,
+        index_names: str | list[str],
+        knowledgebase_ids: list[str],
+        batch_size: int = SCAN_BATCH_SIZE,
+    ):
+        """Yield batches of every document matching ``condition`` through one cursor.
+
+        The metadata loaders read the whole matching set, so they need neither
+        a sort nor a deep ``from``: a scroll cursor starts at the first batch
+        and advances through the result set. Scroll does not sort, so rows
+        whose ``_source`` carries no ``id`` (written before #15473 moved the
+        identifier into ``_id``) are ordinary rows instead of ties that a
+        ``search_after`` walk could skip. Every response is validated before
+        its hits are yielded, and the cursor is cleared on completion and on
+        failure.
+        """
+        if isinstance(index_names, str):
+            index_names = index_names.split(",")
+        query = {"query": self._condition_bool_query(condition, knowledgebase_ids).to_dict(), "size": batch_size}
+        scroll_id = None
+        try:
+            res = self._os_search_once(index_names, query, track_total_hits=False, scroll=SCAN_KEEP_ALIVE)
+            while True:
+                self._reject_incomplete_batch(res)
+                scroll_id = res.get("_scroll_id") or scroll_id
+                hits = res.get("hits", {}).get("hits", [])
+                if not hits:
+                    return
+                yield hits
+                if not scroll_id:
+                    return
+                res = self.os.scroll(scroll_id=scroll_id, scroll=SCAN_KEEP_ALIVE)
+        finally:
+            if scroll_id:
+                try:
+                    self.os.clear_scroll(scroll_id=scroll_id)
+                except Exception as e:
+                    logger.warning(f"OSConnection.scan failed to clear scroll {scroll_id}: {e}")
+
+    def search(
+        self,
+        select_fields: list[str],
+        highlight_fields: list[str],
+        condition: dict,
+        match_expressions: list[MatchExpr],
+        order_by: OrderByExpr,
+        offset: int,
+        limit: int,
+        index_names: str | list[str],
+        knowledgebase_ids: list[str],
+        agg_fields: list[str] = [],
+        rank_feature: dict | None = None,
+    ):
+        """
+        Refers to https://github.com/opensearch-project/opensearch-py/blob/main/guides/dsl.md
+        """
+        use_knn = False
+        use_text = False
+        if isinstance(index_names, str):
+            index_names = index_names.split(",")
+        assert isinstance(index_names, list) and len(index_names) > 0
+        assert "_id" not in condition
+
+        bqry = self._condition_bool_query(condition, knowledgebase_ids)
 
         s = Search()
         vector_similarity_weight = 0.5
@@ -425,14 +541,23 @@ class OSConnection(DocStoreConnection):
         for field in highlight_fields:
             s = s.highlight(field, force_source=True, no_match_size=30, require_field_match=False)
 
+        orders = list()
         if order_by:
-            orders = list()
             for field, order in order_by.fields:
                 order = "asc" if order == 0 else "desc"
                 if field in ["page_num_int", "top_int"]:
                     order_info = {"order": order, "unmapped_type": "float", "mode": "avg", "numeric_type": "double"}
                 elif field.endswith("_int") or field.endswith("_flt"):
                     order_info = {"order": order, "unmapped_type": "float"}
+                elif field == "id":
+                    # Indices created before ``id`` matched the keyword template
+                    # map it as text with an ``id.keyword`` sub-field; a sort on
+                    # the text field fails, so resolve the sortable form.
+                    field, _ = self._id_sort_field(index_names)
+                    if field is None:
+                        logger.warning(f"OSConnection.search {index_names!s}: no sortable id field, dropping the id sort")
+                        continue
+                    order_info = {"order": order, "unmapped_type": "keyword"}
                 else:
                     order_info = {"order": order, "unmapped_type": "text"}
                 orders.append({field: order_info})
@@ -465,15 +590,7 @@ class OSConnection(DocStoreConnection):
 
         for i in range(ATTEMPT_TIME):
             try:
-                res = self.os.search(
-                    index=index_names,
-                    body=q,
-                    timeout=600,
-                    # search_type="dfs_query_then_fetch",
-                    track_total_hits=True,
-                    _source=True,
-                    **search_kwargs,
-                )
+                res = self._os_search_once(index_names, q, track_total_hits=True, **search_kwargs)
                 if str(res.get("timed_out", "")).lower() == "true":
                     raise Exception("OpenSearch Timeout.")
                 logger.debug(f"OSConnection.search {str(index_names)} res: " + str(res))

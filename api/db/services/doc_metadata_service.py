@@ -32,6 +32,9 @@ from common.doc_store.doc_store_base import OrderByExpr
 from common.metadata_utils import dedupe_list
 
 
+logger = logging.getLogger(__name__)
+
+
 METADATA_ID_BATCH_SIZE = 10000
 
 
@@ -229,6 +232,26 @@ class DocMetadataService:
                 logging.error(f"Failed to create metadata index {index_name}")
                 return []
             logging.debug(f"Successfully created metadata index {index_name}")
+
+        # Add sort by id for ES to enable search_after on large data
+
+        scan = getattr(settings.docStoreConn, "scan", None)
+        if callable(scan):
+            # One scroll cursor for the whole read: no sort, so rows whose
+            # ``_source`` has no ``id`` are read like any other row, and the
+            # call count follows the number of pages rather than the offset.
+            all_results = []
+            for hits in scan(
+                condition=condition,
+                index_names=index_name,
+                knowledgebase_ids=[kb_id],
+            ):
+                for hit in hits:
+                    doc = hit.get("_source", {})
+                    doc["id"] = hit.get("_id", "")
+                    all_results.append(doc)
+            logger.debug(f"[_search_metadata] Retrieved {len(all_results)} total results for kb_id: {kb_id}")
+            return all_results
 
         # Add sort by id for ES to enable search_after on large data
         order_by = OrderByExpr()
@@ -797,40 +820,55 @@ class DocMetadataService:
             index_name = cls._get_doc_meta_index_name(tenant_id)
 
             condition = {"kb_id": kb_ids}
-            order_by = OrderByExpr()
-            if not settings.DOC_ENGINE_INFINITY:
-                order_by.asc("id")
+            condition = {"kb_id": kb_ids}
 
-            # Paginate to support datasets with more than 10,000 documents.
-            page_size = 1000
-            offset = 0
             all_results = []
-            while True:
-                batch = settings.docStoreConn.search(
-                    select_fields=["*"],
-                    highlight_fields=[],
+            scan = getattr(settings.docStoreConn, "scan", None)
+            if callable(scan):
+                # One scroll cursor for the whole read. The connector pages the
+                # matching set without a sort, so rows whose ``_source`` has no
+                # ``id`` (written before #15473 moved the identifier into
+                # ``_id``) are not skipped at a batch boundary, and the number
+                # of backend calls grows with pages instead of with the offset.
+                for hits in scan(
                     condition=condition,
-                    match_expressions=[],
-                    order_by=order_by,
-                    offset=offset,
-                    limit=page_size,
                     index_names=index_name,
                     knowledgebase_ids=kb_ids,
-                )
-                batch_docs = list(cls._iter_search_results(batch))
-                if not batch_docs:
-                    break
-                all_results.extend(batch_docs)
-                logging.debug(
-                    "[get_flatted_meta_by_kbs] offset=%d batch=%d total=%d kb_ids=%s",
-                    offset,
-                    len(batch_docs),
-                    len(all_results),
-                    kb_ids,
-                )
-                if len(batch_docs) < page_size:
-                    break
-                offset += page_size
+                ):
+                    all_results.extend(cls._iter_search_results({"hits": {"hits": hits}}))
+            else:
+                # Engines without a cursor: page with from/size as before.
+                order_by = OrderByExpr()
+                if not settings.DOC_ENGINE_INFINITY:
+                    order_by.asc("id")
+                page_size = 1000
+                offset = 0
+                while True:
+                    batch = settings.docStoreConn.search(
+                        select_fields=["*"],
+                        highlight_fields=[],
+                        condition=condition,
+                        match_expressions=[],
+                        order_by=order_by,
+                        offset=offset,
+                        limit=page_size,
+                        index_names=index_name,
+                        knowledgebase_ids=kb_ids,
+                    )
+                    batch_docs = list(cls._iter_search_results(batch))
+                    if not batch_docs:
+                        break
+                    all_results.extend(batch_docs)
+                    logging.debug(
+                        "[get_flatted_meta_by_kbs] offset=%d batch=%d total=%d kb_ids=%s",
+                        offset,
+                        len(batch_docs),
+                        len(all_results),
+                        kb_ids,
+                    )
+                    if len(batch_docs) < page_size:
+                        break
+                    offset += page_size
 
             # Aggregate metadata over all retrieved results
             meta = {}
