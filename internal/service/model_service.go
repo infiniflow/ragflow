@@ -916,7 +916,8 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 func (m *ModelProviderService) addModelsToNewInstance(ctx context.Context, db *gorm.DB, provider *entity.TenantModelProvider, instance *entity.TenantModelInstance, modelInfo []CreateInstanceModelInfo) error {
 	if len(modelInfo) > 0 {
 		for _, model := range modelInfo {
-			if err := m.addModelToInstance(ctx, db, provider, instance, model); err != nil {
+			catalog, _ := dao.GetModelProviderManager().GetModelByName(provider.ProviderName, model.ModelName)
+			if err := m.addModelToInstance(ctx, db, provider, instance, model, catalog); err != nil {
 				return err
 			}
 		}
@@ -928,13 +929,6 @@ func (m *ModelProviderService) addModelsToNewInstance(ctx context.Context, db *g
 		return nil
 	}
 	for _, llm := range factoryProvider.Models {
-		extraMap := make(map[string]interface{})
-		if llm.Tools != nil {
-			extraMap["is_tools"] = llm.Tools.Support
-		}
-		if llm.Thinking != nil {
-			extraMap["thinking"] = llm.Thinking.DefaultValue
-		}
 		contextLength := 0
 		if llm.ContextLength != nil {
 			contextLength = *llm.ContextLength
@@ -945,8 +939,7 @@ func (m *ModelProviderService) addModelsToNewInstance(ctx context.Context, db *g
 			ModelName:  llm.Name,
 			ModelTypes: llm.ModelTypes,
 			MaxTokens:  contextLength,
-			Extra:      extraMap,
-		}); err != nil {
+		}, llm); err != nil {
 			return err
 		}
 	}
@@ -996,7 +989,7 @@ func (m *ModelProviderService) CreateNameOnlyProviderInstance(ctx context.Contex
 }
 
 // addModelToInstance creates a single model under the given provider instance.
-func (m *ModelProviderService) addModelToInstance(ctx context.Context, db *gorm.DB, provider *entity.TenantModelProvider, instance *entity.TenantModelInstance, model CreateInstanceModelInfo) error {
+func (m *ModelProviderService) addModelToInstance(ctx context.Context, db *gorm.DB, provider *entity.TenantModelProvider, instance *entity.TenantModelInstance, model CreateInstanceModelInfo, catalog *modelModule.Model) error {
 	// Check for duplicate model.
 	_, err := m.modelDAO.GetModelByProviderIDAndInstanceIDAndModelName(ctx, db, provider.ID, instance.ID, model.ModelName)
 	if err == nil {
@@ -1016,10 +1009,16 @@ func (m *ModelProviderService) addModelToInstance(ctx context.Context, db *gorm.
 	extraFields := map[string]interface{}{
 		"max_tokens": model.MaxTokens,
 	}
-	if model.Extra != nil {
-		for k, v := range model.Extra {
-			extraFields[k] = v
+	if catalog != nil {
+		if catalog.Tools != nil {
+			extraFields["is_tools"] = catalog.Tools.Support
 		}
+		if catalog.Thinking != nil {
+			extraFields["thinking"] = catalog.Thinking.DefaultValue
+		}
+	}
+	for k, v := range model.Extra {
+		extraFields[k] = v
 	}
 	if err = m.createModelRecord(ctx, db, provider.ID, instance.ID, model.ModelName, combinedType, "active", extraFields); err != nil {
 		return fmt.Errorf("fail to create model '%s': %w", model.ModelName, err)
@@ -2615,7 +2614,8 @@ func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, provid
 				}
 			} else {
 				// Add new model.
-				if err = m.addModelToInstance(ctx, dao.DB, provider, instance, mdl); err != nil {
+				catalog, _ := dao.GetModelProviderManager().GetModelByName(provider.ProviderName, mdl.ModelName)
+				if err = m.addModelToInstance(ctx, dao.DB, provider, instance, mdl, catalog); err != nil {
 					return common.CodeServerError, err
 				}
 			}

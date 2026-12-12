@@ -207,6 +207,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Replicate** | Open-source model hosting |
 | **RuAPI** | OpenAI-compatible API gateway |
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |
+| **Gnani AI** | [Evon v3.5](https://docs.gnani.ai/api/LLM/overview.md) chat, streaming and function calling. Get an API key from the [Gnani dashboard](https://app.gnani.ai/voice). [Prisma](https://docs.gnani.ai/api/STT/speech-to-text.md) transcribes recordings. Set `asr_config.params.language_code` to override the v3.0 auto-detection or v2.5 English default. Recordings over the 30-second REST limit use batch transcription (10 MiB maximum direct upload). |
 | **Sarvam** | India-first OpenAI-compatible API: Sarvam 105B plus open-weight GLM, Gemma, DeepSeek and Qwen models on `/v2` |
 | **Scaleway** | European cloud provider: serverless, OpenAI-compatible inference for open-weight models (Llama, Mistral, Qwen, DeepSeek, etc.), optionally scoped to a Scaleway Project |
 | **SiliconFlow** | Chinese aggregator |
