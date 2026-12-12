@@ -15,6 +15,8 @@
 package schema
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -129,5 +131,48 @@ func TestChunkCarrierToMaps(t *testing.T) {
 	// A scalar / unrelated value is not a chunk carrier.
 	if _, ok5 := ChunkCarrierToMaps(42); ok5 {
 		t.Fatal("scalar value should be ok=false")
+	}
+}
+
+func TestDecodeChunkInputsMatchesWireAndOwnsMutableFields(t *testing.T) {
+	source := ChunkDoc{
+		Text:      "正文 <&>\n",
+		ID:        "id",
+		Questions: []string{"one"},
+		Positions: json.RawMessage("[[1,2]]"),
+		Extra:     map[string]json.RawMessage{"custom": json.RawMessage(`"old"`)},
+	}
+	for _, payload := range []map[string]any{
+		{"chunks": []ChunkDoc{source}, "name": "file"},
+		{"chunks": []map[string]any{source.ToMap()}, "json": []map[string]any{{"text": "fallback"}}},
+		{"CHUNKS": []any{map[string]any{"text": "other"}}, "chunks": []map[string]any{{"text": "canonical"}}},
+		{"chunks": []any{map[string]any{"text": "old carrier"}, nil}},
+		{"json": []map[string]any{{"Text": "alias", "text": "canonical"}}},
+		{"chunks": []map[string]any{{"text": string([]byte{0xff}), "future": []any{1, "x"}}, nil}},
+		{"json": []ChunkDoc{}, "chunks": []map[string]any(nil)},
+		{"chunks": []map[string]any{}, "json": []map[string]any(nil)},
+		{"chunks": []map[string]any(nil), "json": []map[string]any{}},
+		{"chunks": []any{42}},
+		{"chunks": []map[string]any{{"media_ref": map[string]any{"bad": "ref"}}}},
+	} {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want, got TokenizerFromUpstream
+		wantErr := json.Unmarshal(raw, &want)
+		gotErr := got.DecodeInputs(payload)
+		if (gotErr == nil) != (wantErr == nil) || (gotErr == nil && !reflect.DeepEqual(want, got)) {
+			t.Fatalf("payload %s: got %#v, %v; want %#v, %v", raw, got, gotErr, want, wantErr)
+		}
+		if len(got.Chunks) > 0 && len(got.Chunks[0].Questions) > 0 {
+			got.Chunks[0].Questions[0] = "changed"
+			got.Chunks[0].Extra["custom"][1] = 'X'
+			got.Chunks[0].Positions[2] = '9'
+		}
+		after, err := json.Marshal(payload)
+		if err != nil || string(after) != string(raw) {
+			t.Fatalf("changed upstream: %s -> %s (%v)", raw, after, err)
+		}
 	}
 }

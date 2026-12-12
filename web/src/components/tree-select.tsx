@@ -178,15 +178,17 @@ function TreeSelectDropdown({
     <>
       {dropdownHeader}
       {showSearch && (
-        <div className="flex items-center border-b px-3 py-2">
-          <Search className="h-4 w-4 mr-2 flex-shrink-0 text-text-disabled" />
-          <input
-            type="text"
-            className="flex-1 bg-transparent text-sm outline-none placeholder:text-text-disabled"
-            placeholder={t('common.search')}
-            value={searchTerm}
-            onChange={onSearchTermChange}
-          />
+        <div className="px-3 pt-2 pb-1">
+          <div className="flex h-9 items-center gap-2 rounded-md border border-border-button bg-bg-input px-3">
+            <Search className="h-4 w-4 flex-shrink-0 text-text-secondary" />
+            <input
+              type="text"
+              className="flex-1 bg-transparent text-sm outline-none placeholder:text-text-secondary"
+              placeholder={t('common.search')}
+              value={searchTerm}
+              onChange={onSearchTermChange}
+            />
+          </div>
         </div>
       )}
       <div className="max-h-60 overflow-auto p-1" onWheel={handleWheel}>
@@ -467,3 +469,11 @@ export const TreeSelect = forwardRef<HTMLButtonElement, TreeSelectProps>(
     );
   },
 );
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * The dropdown search field is restyled as a rounded pill (border + bg-input,
+ * magnifier and placeholder in the secondary color) to match the model-pop
+ * design. This is an OSS-synced file; preserve the change when merging from
+ * upstream.
+ */

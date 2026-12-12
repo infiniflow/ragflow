@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -38,6 +39,7 @@ func setupSearchbotDetailHandlerDB(t *testing.T) {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {

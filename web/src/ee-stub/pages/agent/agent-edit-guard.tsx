@@ -1,7 +1,7 @@
 import { ReactNode } from 'react';
 
 type AgentEditGuardProps = {
-  operatorPermission: number;
+  canEdit: boolean;
   children: ReactNode;
 };
 

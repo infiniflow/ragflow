@@ -27,6 +27,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 )
@@ -119,7 +120,7 @@ func resolveDecisionBackend(ctx context.Context) *decisionBackend {
 		return entry.backend
 	}
 
-	backend := buildDecisionBackendFromModel(ctx, scope, modelID)
+	backend := buildDecisionBackendFromResolvedModel(ctx, scope, modelID, "")
 	if backend == nil {
 		// An explicit selection must not send evidence to another provider.
 		// Leave failures uncached so a repaired configuration takes effect.
@@ -145,7 +146,6 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 		var chat entity.Chat
 		if err := dao.DB.Where("id = ?", scope.chatID).First(&chat).Error; err == nil {
 			if id := resolvedDecisionID(chat.TenantDecisionID, chat.DecisionID); id != "" {
-				warnDecisionGroupRef(ctx, id)
 				return id
 			}
 		}
@@ -161,25 +161,11 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 		}
 		if err == nil && membership != nil {
 			if id := resolvedDecisionID(membership.TenantDecisionID, membership.DecisionID); id != "" {
-				warnDecisionGroupRef(ctx, id)
 				return id
 			}
 		}
 	}
 	return ""
-}
-
-// warnDecisionGroupRef surfaces a configuration gap: the decision backend
-// does not participate in model groups — it looks the id up as a single
-// tenant_model row and has no group failover — so a gp- reference can never
-// resolve to a member and the judge uses its local fallback.
-// The warning makes that visible instead of silently swallowing the
-// misconfiguration.
-func warnDecisionGroupRef(ctx context.Context, id string) {
-	if _, isGroup := common.ParseGroupModelRef(id); isGroup {
-		common.WarnCtx(ctx, "decision: a gp- model-group reference is configured, but the decision backend does not support model groups or their failover; it will use the local fallback",
-			zap.String("decision_ref", id))
-	}
 }
 
 // resolvedDecisionID prefers the resolved tenant_model row id over the value the
@@ -210,8 +196,27 @@ func resolvedDecisionID(rowID, requested *string) string {
 // the wrong type, or belongs to another tenant — all of which mean "this
 // configuration is not usable", not "the judge is down".
 func buildDecisionBackendFromModel(ctx context.Context, scope decisionScope, modelID string) *decisionBackend {
+	return buildDecisionBackendFromResolvedModel(ctx, scope, modelID, "")
+}
+
+// buildDecisionBackendFromResolvedModel is the group-aware core. memberID is the
+// concrete tenant_model row the backend came from when modelID is a gp- group
+// reference; the failover loop uses it to retire exactly that member. A plain
+// model ID leaves it empty, which keeps failover a no-op for non-group mounts.
+func buildDecisionBackendFromResolvedModel(ctx context.Context, scope decisionScope, modelID, memberID string) *decisionBackend {
 	if dao.DB == nil {
 		return nil
+	}
+
+	if groupID, ok := common.ParseGroupModelRef(modelID); ok {
+		picked, err := transaction.PickModelFromGroup(ctx, dao.DB, groupID, entity.ModelTypeDecision)
+		if err != nil || picked == nil {
+			common.WarnCtx(ctx, "agentic_rag: decision model group has no active member",
+				zap.String("group_id", groupID), zap.Error(err))
+			return nil
+		}
+		modelID = picked.ID
+		memberID = picked.ID
 	}
 
 	var model entity.TenantModel
@@ -265,6 +270,7 @@ func buildDecisionBackendFromModel(ctx context.Context, scope decisionScope, mod
 	backend.driver = driver
 	backend.providerName = provider.ProviderName
 	backend.instanceID = instance.ID
+	backend.memberID = memberID
 	backend.apiConfig.Region = new(extra["region"])
 	backend.apiConfig.BaseURL = new(baseURL)
 	common.InfoCtx(ctx, "agentic_rag: decision model resolved from configuration",

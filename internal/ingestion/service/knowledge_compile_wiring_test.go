@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/engine"
+	"ragflow/internal/testutil"
 )
 
 // stubEngine embeds engine.DocEngine so it satisfies the interface at compile
@@ -45,7 +46,7 @@ func TestNewKnowledgeCompileConsumerWiresStorage(t *testing.T) {
 	// Provide the deps the production path threads through WithStorage and
 	// assert they propagate verbatim to the consumer (not just the flag).
 	eng := stubEngine{}
-	db, err := gorm.Open(sqlite.Open("file:test-kc-wiring?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:test-kc-wiring?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

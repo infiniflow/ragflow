@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
 )
@@ -1402,7 +1403,7 @@ func TestExtractorComponent_CallRaw_CustomContextOverride(t *testing.T) {
 
 func openExtractorContextTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

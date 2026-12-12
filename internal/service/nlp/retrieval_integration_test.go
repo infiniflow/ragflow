@@ -25,6 +25,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/server/config"
+	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
 
 	"github.com/glebarez/sqlite"
@@ -208,7 +209,7 @@ func newRetrievalIntegrationFixture(t *testing.T, backend string, lexicalBoost .
 	}
 	modelName := info.ModelID
 	model := models.NewEmbeddingModel(models.NewBuiltinModel(baseURL, modelName), &modelName, &models.APIConfig{}, 512)
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "documents.db")), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "documents.db")), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

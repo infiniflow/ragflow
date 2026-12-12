@@ -38,7 +38,7 @@ func TestMergeTablesAcrossPages_TopTablesOnConsecutivePagesNotMerged(t *testing.
 	pageH := map[int]float64{10: 842, 11: 842}
 	medianH := map[int]float64{10: 10, 11: 10}
 
-	merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, medianH, pageH)
+	merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, medianH, pageH, nil)
 	if len(merged) != 2 {
 		t.Fatalf("top-of-page tables on consecutive pages: expected 2 SEPARATE tables (no over-merge), got %d (Table 5 dropped)", len(merged))
 	}

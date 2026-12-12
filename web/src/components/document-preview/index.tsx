@@ -129,7 +129,6 @@ const DocumentPreview = function ({
       {['xlsx', 'xls'].indexOf(fileType) > -1 && (
         <section className="h-full">
           <ExcelCsvPreviewer
-            fileType={fileType}
             className={className}
             url={url}
             positions={positions}
