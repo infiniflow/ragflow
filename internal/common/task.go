@@ -16,6 +16,8 @@
 
 package common
 
+import "time"
+
 // Tier identifies the ingestion lane an ingestion task is published to. The
 // open-source build uses a single default lane; the enterprise build defines
 // its own lane set in a build-tagged file so the OSS tree carries no other
@@ -62,6 +64,16 @@ const (
 	// MaxManualPullMessages is the largest task batch the administrative queue
 	// pull endpoint accepts.
 	MaxManualPullMessages = 100
+	// TaskMaxDeliver is how many times the broker delivers a task message
+	// before it stops. It is the limit the durable task consumers are
+	// configured with; a message handle reports the limit of the consumer
+	// that actually delivered it, which can differ when the broker refuses
+	// an update.
+	TaskMaxDeliver = 16
+	// TaskAckWait is how long the broker waits for a worker's acknowledgement,
+	// or for the heartbeat that renews it, before it treats the delivery as
+	// lapsed and hands the message out again.
+	TaskAckWait = 60 * time.Second
 
 	TaskTypeIngestionTask = "ingestion_task"
 	TaskTypeIngestionTest = "ingestion_test"
@@ -94,6 +106,16 @@ type TaskHandle interface {
 	// signalling the broker that the worker is still processing. Call
 	// periodically during long tasks to avoid in-flight redelivery.
 	InProgress() error
+
+	// NumDelivered returns how many times the broker has delivered this
+	// message, this delivery included (1 on the first), or 0 when unknown.
+	NumDelivered() uint64
+
+	// MaxDeliver returns the delivery limit of the consumer this message came
+	// from, or 0 when there is none to read. It comes from that consumer
+	// rather than from the configuration the broker was asked for, because an
+	// update the broker refuses leaves a consumer with a different limit.
+	MaxDeliver() uint64
 }
 
 // RawMessage is a broker message carrying opaque bytes (used by the dataset-level

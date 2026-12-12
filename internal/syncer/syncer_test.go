@@ -139,6 +139,8 @@ type fakeTaskHandle struct {
 }
 
 func (h *fakeTaskHandle) GetMessage() common.TaskMessage { return h.msg }
+func (h *fakeTaskHandle) NumDelivered() uint64           { return 1 }
+func (h *fakeTaskHandle) MaxDeliver() uint64             { return 16 }
 func (h *fakeTaskHandle) Subject() string                { return "" }
 func (h *fakeTaskHandle) Ack() error {
 	h.mu.Lock()
