@@ -410,6 +410,7 @@ var pdfParseMethodSpellings = map[string]string{
 	"tcadp parser":    "tcadp",
 	"paddleocr":       "paddleocr",
 	"somark":          "somark",
+	"xiaomiocr":       "xiaomiocr",
 }
 
 // IsPDFParseMethod reports whether raw names a PDF parse method rather than
@@ -421,6 +422,11 @@ func IsPDFParseMethod(raw string) bool {
 		return true
 	}
 	return HasParseMethod(utility.FileTypePDF, raw)
+}
+
+// IsPlainTextPDFMethod recognizes the plain-text spellings saved by PDF forms.
+func IsPlainTextPDFMethod(raw string) bool {
+	return normalizePDFParseMethod(raw) == "plain_text"
 }
 
 func normalizePDFParseMethod(raw string) string {
