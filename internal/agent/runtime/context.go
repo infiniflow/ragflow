@@ -181,6 +181,20 @@ func WithState(ctx context.Context, s *CanvasState) context.Context {
 	return context.WithValue(ctx, stateCtxKey{}, s)
 }
 
+type componentDebugCtxKey struct{}
+
+// WithComponentDebug marks a single-component debug run, where the submitted
+// form values stand in for upstream outputs.
+func WithComponentDebug(ctx context.Context) context.Context {
+	return context.WithValue(ctx, componentDebugCtxKey{}, true)
+}
+
+// IsComponentDebug reports whether ctx belongs to a single-component debug run.
+func IsComponentDebug(ctx context.Context) bool {
+	debug, _ := ctx.Value(componentDebugCtxKey{}).(bool)
+	return debug
+}
+
 // WithAgentMessageEmitter attaches the Agent message stream callback used by
 // components that can surface thinking before their node_finished event.
 func WithAgentMessageEmitter(ctx context.Context, emit AgentMessageEmitter, finalize ...func() bool) context.Context {

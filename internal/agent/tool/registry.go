@@ -100,6 +100,7 @@ var canvasToolNames = map[string]string{
 	"googlescholar":     "google_scholar",
 	"keenablesearch":    "keenable",
 	"octensearch":       "octen",
+	"octen_search":      "octen",
 	"perplexitysearch":  "perplexity",
 	"queritcontents":    "querit_contents",
 	"queritsearch":      "querit_search",

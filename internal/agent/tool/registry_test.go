@@ -69,6 +69,7 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "GoogleScholar", wantToolName: "google_scholar_search"},
 		{name: "KeenableSearch", wantToolName: "keenable_search"},
 		{name: "OctenSearch", wantToolName: "octen_search"},
+		{name: "octen_search", wantToolName: "octen_search"},
 		{name: "PerplexitySearch", wantToolName: "perplexity_search"},
 		{name: "QueritContents", wantToolName: "querit_contents"},
 		{name: "QueritSearch", wantToolName: "querit_search"},

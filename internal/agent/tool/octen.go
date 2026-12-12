@@ -25,6 +25,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -142,18 +143,24 @@ func (o *OctenTool) ResolveComponentInputs(ctx context.Context, inputs map[strin
 	if ref == "" {
 		return inputs, nil
 	}
-	// Single-component debug submits the selected variable under its own name.
-	query, ok := inputs[ref].(string)
+	// Debug submits the Query form field ("query" when the DSL stores its own
+	// form); in a run, an upstream output must not shadow the selected variable.
+	query, ok := "", false
+	if runtime.IsComponentDebug(ctx) {
+		for _, key := range []string{o.queryFormKey(), "query"} {
+			if submitted := inputs[key]; submitted != nil {
+				query, ok = runtime.FormatDisplayValue(submitted), true
+				break
+			}
+		}
+	}
 	if !ok {
 		state, err := runtime.GetStateFromContext(ctx)
 		if err != nil || state == nil {
 			return inputs, nil
 		}
-		if isOctenVariableRef(ref) {
-			ref = "{" + ref + "}"
-		}
-		// Unset variables render as "", which skips the request.
-		query = runtime.ResolveTemplateForDisplay(ref, state)
+		// Unset variables resolve to "", which skips the request.
+		query = resolveOctenQuery(ref, state)
 	}
 	resolved := make(map[string]any, len(inputs)+1)
 	for key, value := range inputs {
@@ -163,12 +170,35 @@ func (o *OctenTool) ResolveComponentInputs(ctx context.Context, inputs map[strin
 	return resolved, nil
 }
 
+func resolveOctenQuery(ref string, state *runtime.CanvasState) string {
+	if !isOctenVariableRef(ref) {
+		return runtime.ResolveTemplateForDisplay(ref, state)
+	}
+	value, err := state.GetVar(ref)
+	if err != nil || value == nil {
+		return ""
+	}
+	return runtime.FormatDisplayValue(value)
+}
+
+// octenComponentIDPattern is the component-id grammar of runtime.VarRefPattern,
+// plus the hyphens the editor allows in node-id suffixes.
+var octenComponentIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_:-]+$`)
+
 // isOctenVariableRef reports whether the whole value is one Canvas variable
-// reference, such as sys.query or begin@terms, rather than literal text.
+// reference. Output names may contain spaces (CodeExec allows them), so this
+// follows CanvasState.GetVar rather than the template pattern.
 func isOctenVariableRef(ref string) bool {
-	braced := "{" + ref + "}"
-	match := runtime.VarRefPattern.FindString(braced)
-	return match == braced
+	if ref == "item" || ref == "index" {
+		return true
+	}
+	for _, prefix := range []string{"sys.", "env."} {
+		if strings.HasPrefix(ref, prefix) {
+			return len(ref) > len(prefix) && !strings.ContainsAny(ref, " \t\n@")
+		}
+	}
+	cpnID, output, found := strings.Cut(ref, "@")
+	return found && octenComponentIDPattern.MatchString(cpnID) && strings.TrimSpace(output) != ""
 }
 
 // Info returns the tool's metadata for the chat model.
@@ -362,8 +392,8 @@ func (o *OctenTool) ComponentSpec() ComponentSpec {
 	}
 }
 
-// queryFormKey names the debug input after the selected variable, so the
-// debug handler seeds it into Canvas state the way it does for Agent prompts.
+// queryFormKey names the debug input after the selected variable, which is
+// the key ResolveComponentInputs reads in a debug run.
 func (o *OctenTool) queryFormKey() string {
 	if ref := strings.TrimSpace(o.defaults.Query); isOctenVariableRef(ref) {
 		return ref

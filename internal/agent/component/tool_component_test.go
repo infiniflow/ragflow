@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1114,9 +1115,9 @@ func (octenTestUpstream) Invoke(_ context.Context, _ *gorm.DB, _ map[string]any)
 	return map[string]any{"content": "retrieved chunks"}, nil
 }
 
-// runOctenCanvas runs Begin -> [upstream] -> OctenSearch with the given Query
-// selection and returns the queries that reached the Octen API.
-func runOctenCanvas(t *testing.T, query string, withUpstream bool, inputs map[string]any) []string {
+// runOctenWorkflow compiles and invokes c against a stub Octen API and returns
+// the queries that reached it, sorted because Iteration items run in parallel.
+func runOctenWorkflow(t *testing.T, c *canvas.Canvas, inputs map[string]any) []string {
 	t.Helper()
 	var mu sync.Mutex
 	var searched []string
@@ -1157,32 +1158,6 @@ func runOctenCanvas(t *testing.T, query string, withUpstream bool, inputs map[st
 		return New(name, params)
 	}
 
-	beginDownstream, octenUpstream := "search_0", "begin_0"
-	components := map[string]canvas.CanvasComponent{}
-	path := []string{"begin_0"}
-	if withUpstream {
-		beginDownstream, octenUpstream = "upstream_0", "upstream_0"
-		components["upstream_0"] = canvas.CanvasComponent{
-			Obj:        canvas.CanvasComponentObj{ComponentName: "TestUpstream", Params: map[string]any{}},
-			Upstream:   []string{"begin_0"},
-			Downstream: []string{"search_0"},
-		}
-		path = append(path, "upstream_0")
-	}
-	components["begin_0"] = canvas.CanvasComponent{
-		Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
-		Downstream: []string{beginDownstream},
-	}
-	components["search_0"] = canvas.CanvasComponent{
-		Obj: canvas.CanvasComponentObj{ComponentName: "OctenSearch", Params: map[string]any{
-			"api_key": "key",
-			"query":   query,
-			"outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}},
-		}},
-		Upstream: []string{octenUpstream},
-	}
-	c := &canvas.Canvas{Components: components, Path: append(path, "search_0")}
-
 	state := runtime.NewCanvasState("run-octen-canvas", "task-octen-canvas")
 	ctx := runtime.WithState(canvas.WithComponentFactory(t.Context(), factory), state)
 	compiled, err := canvas.Compile(ctx, c)
@@ -1194,7 +1169,129 @@ func runOctenCanvas(t *testing.T, query string, withUpstream bool, inputs map[st
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	sort.Strings(searched)
 	return append([]string(nil), searched...)
+}
+
+func octenSearchComponent(query string, upstream string) canvas.CanvasComponent {
+	return canvas.CanvasComponent{
+		Obj: canvas.CanvasComponentObj{ComponentName: "OctenSearch", Params: map[string]any{
+			"api_key": "key",
+			"query":   query,
+			"outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}},
+		}},
+		Upstream: []string{upstream},
+	}
+}
+
+// runOctenCanvas runs Begin -> [upstream] -> OctenSearch with the given Query
+// selection and returns the queries that reached the Octen API.
+func runOctenCanvas(t *testing.T, query string, withUpstream bool, inputs map[string]any) []string {
+	t.Helper()
+	beginDownstream, octenUpstream := "search_0", "begin"
+	components := map[string]canvas.CanvasComponent{}
+	path := []string{"begin"}
+	if withUpstream {
+		beginDownstream, octenUpstream = "upstream_0", "upstream_0"
+		components["upstream_0"] = canvas.CanvasComponent{
+			Obj:        canvas.CanvasComponentObj{ComponentName: "TestUpstream", Params: map[string]any{}},
+			Upstream:   []string{"begin"},
+			Downstream: []string{"search_0"},
+		}
+		path = append(path, "upstream_0")
+	}
+	components["begin"] = canvas.CanvasComponent{
+		Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+		Downstream: []string{beginDownstream},
+	}
+	components["search_0"] = octenSearchComponent(query, octenUpstream)
+	return runOctenWorkflow(t, &canvas.Canvas{Components: components, Path: append(path, "search_0")}, inputs)
+}
+
+// octenCodeSandbox stands in for the CodeExec sandbox and returns value.
+type octenCodeSandbox struct{ value string }
+
+func (s octenCodeSandbox) ExecuteCode(context.Context, agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
+	return &agenttool.SandboxResponse{StructuredResult: map[string]any{"present": true, "value": s.value}}, nil
+}
+
+func useOctenCodeSandbox(t *testing.T, value string) {
+	prev := agenttool.GetSandboxClient()
+	agenttool.SetSandboxClient(octenCodeSandbox{value: value})
+	t.Cleanup(func() { agenttool.SetSandboxClient(prev) })
+}
+
+func octenCodeExecComponent(output string, upstream string, downstream string) canvas.CanvasComponent {
+	return canvas.CanvasComponent{
+		Obj: canvas.CanvasComponentObj{ComponentName: "CodeExec", Params: map[string]any{
+			"lang":    "python",
+			"script":  "def main():\n    return 'code output'\n",
+			"outputs": map[string]any{output: map[string]any{"type": "String"}},
+		}},
+		Upstream:   []string{upstream},
+		Downstream: []string{downstream},
+	}
+}
+
+// Inside an Iteration, a CodeExec output named item must not replace the
+// iteration value selected in Query. Not parallel: swaps the sandbox client.
+func TestToolBackedComponentOctenSearchesIterationItemOverUpstreamOutput(t *testing.T) {
+	useOctenCodeSandbox(t, "code output")
+	c := &canvas.Canvas{
+		Components: map[string]canvas.CanvasComponent{
+			"begin": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+				Downstream: []string{"split_0"},
+			},
+			"split_0": {
+				Obj: canvas.CanvasComponentObj{ComponentName: "StringTransform", Params: map[string]any{
+					"method": "split", "split_ref": "sys.query", "delimiters": []any{","},
+				}},
+				Upstream:   []string{"begin"},
+				Downstream: []string{"iteration_0"},
+			},
+			"iteration_0": {
+				Obj: canvas.CanvasComponentObj{ComponentName: "Parallel", Params: map[string]any{
+					"items_ref": "split_0@result",
+					"outputs":   map[string]any{"found": map[string]any{"ref": "search_0@formalized_content"}},
+				}},
+				Upstream: []string{"split_0"},
+			},
+			"iteration_start": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "IterationItem", Params: map[string]any{}},
+				Upstream:   []string{"iteration_0"},
+				Downstream: []string{"code_0"},
+			},
+			"code_0":   octenCodeExecComponent("item", "iteration_start", "search_0"),
+			"search_0": octenSearchComponent("item", "code_0"),
+		},
+		NodeParents: map[string]string{"iteration_start": "iteration_0", "code_0": "iteration_0", "search_0": "iteration_0"},
+	}
+	got := runOctenWorkflow(t, c, map[string]any{"query": "alpha,beta"})
+	if want := []string{"alpha", "beta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("searched %q, want the iteration items %q", got, want)
+	}
+}
+
+// CodeExec output names may contain spaces; the saved reference must still
+// resolve. Not parallel: swaps the sandbox client.
+func TestToolBackedComponentOctenSearchesOutputNameWithSpaces(t *testing.T) {
+	useOctenCodeSandbox(t, "code output")
+	c := &canvas.Canvas{
+		Components: map[string]canvas.CanvasComponent{
+			"begin": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+				Downstream: []string{"CodeExec:Tidy"},
+			},
+			"CodeExec:Tidy": octenCodeExecComponent("search terms", "begin", "search_0"),
+			"search_0":      octenSearchComponent("CodeExec:Tidy@search terms", "CodeExec:Tidy"),
+		},
+		Path: []string{"begin", "CodeExec:Tidy", "search_0"},
+	}
+	got := runOctenWorkflow(t, c, map[string]any{"query": "incoming question"})
+	if want := []string{"code output"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("searched %q, want %q", got, want)
+	}
 }
 
 // The incoming query and the selected variable differ, so the test shows which
@@ -1207,10 +1304,10 @@ func TestToolBackedComponentOctenSearchesSelectedQuery(t *testing.T) {
 		withUpstream bool
 		want         []string
 	}{
-		{"Begin input selected", "begin_0@terms", false, []string{"selected terms"}},
+		{"Begin input selected", "begin@terms", false, []string{"selected terms"}},
 		{"sys.query behind an upstream without a query output", "sys.query", true, []string{"incoming question"}},
-		{"Begin input behind an upstream", "begin_0@terms", true, []string{"selected terms"}},
-		{"unset variable sends no request", "begin_0@missing", false, nil},
+		{"Begin input behind an upstream", "begin@terms", true, []string{"selected terms"}},
+		{"unset variable sends no request", "begin@missing", false, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

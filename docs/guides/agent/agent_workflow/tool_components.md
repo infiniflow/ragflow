@@ -375,7 +375,7 @@ Octen searches the live web through the [Octen Web Search API](https://docs.octe
 
 | Field | Type | Required | Default Value | Description |
 | --- | --- | --- | --- | --- |
-| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query` or a Begin input. Only used by a standalone node. Queries longer than 500 characters are truncated. |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 500 characters are truncated. |
 | api_key | string | Yes | Empty | Octen API key. |
 | time_range | string | No | any | Limit results to a recent time window: `day`, `week`, `month`, `year`, or `any`. The Agent can override the node value. |
 | top_n | integer | No | 5 | Default number of results, from 1 to 20. The model can override it with max_results, clamped to 1 to 20. |

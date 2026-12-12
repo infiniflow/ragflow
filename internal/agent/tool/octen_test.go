@@ -549,28 +549,43 @@ func TestOcten_ResolveComponentInputs(t *testing.T) {
 	t.Parallel()
 	state := runtime.NewCanvasState("run-octen", "task-octen")
 	state.SetSys("query", "user question")
-	state.SetVar("begin_0", "terms", "selected terms")
-	state.SetVar("begin_0", "year", 2026)
+	state.SetVar("begin", "terms", "selected terms")
+	state.SetVar("begin", "year", 2026)
 	state.SetGlobal("__item__", "loop term")
+	state.SetVar("CodeExec:Tidy", "search terms", "spaced output")
+	state.SetVar("CodeExec:Tidy", "terms {draft}", "braced output")
+	state.SetVar("CodeExec:clean-terms", "search terms", "hyphenated id output")
+	state.SetVar("File", "content", "file output")
+	state.SetVar("begin", "tags", []any{"AT&T", "<b>"})
 
 	cases := []struct {
 		name, ref, want string
 	}{
 		{"system variable", "sys.query", "user question"},
-		{"component output", "begin_0@terms", "selected terms"},
-		{"braced template", "{begin_0@terms} news", "selected terms news"},
-		{"non-string value", "begin_0@year", "2026"},
+		{"component output", "begin@terms", "selected terms"},
+		{"braced template", "{begin@terms} news", "selected terms news"},
+		{"non-string value", "begin@year", "2026"},
+		{"structured value", "begin@tags", `["AT&T","<b>"]`},
 		{"iteration item", "item", "loop term"},
-		{"unset variable", "begin_0@missing", ""},
-		{"unset variable in a template", "{begin_0@missing} news", " news"},
+		{"output name with spaces", "CodeExec:Tidy@search terms", "spaced output"},
+		{"output name with braces", "CodeExec:Tidy@terms {draft}", "braced output"},
+		{"component id with a hyphen", "CodeExec:clean-terms@search terms", "hyphenated id output"},
+		{"unset variable", "begin@missing", ""},
+		{"unset variable in a template", "{begin@missing} news", " news"},
 		{"literal text", "release notes", "release notes"},
 		{"literal text with @", "news about @octen", "news about @octen"},
+		{"literal text with an email address", "first.last@example.com outage", "first.last@example.com outage"},
+		{"component id without a colon", "File@content", "file output"},
+		// Known trade-off: text shaped like cpn@output reads as a selector.
+		{"email-like text reads as a selector", "support@example.com outage", ""},
+		{"email address with a sys. prefix", "sys.admin@example.com", "sys.admin@example.com"},
 		{"literal text with a sys prefix", "sys.query examples", "sys.query examples"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tool := newOctenTool(nil, "key", octenDefaults{Query: tc.ref})
-			inputs := map[string]any{"query": "incoming", "other": "kept"}
+			// An upstream output named like the selection must not shadow it.
+			inputs := map[string]any{"query": "incoming", "other": "kept", tc.ref: "upstream output"}
 			got, err := tool.ResolveComponentInputs(runtime.WithState(t.Context(), state), inputs)
 			if err != nil {
 				t.Fatalf("ResolveComponentInputs: %v", err)
@@ -588,20 +603,44 @@ func TestOcten_ResolveComponentInputs(t *testing.T) {
 // Single-component debug submits the selected variable under its own name.
 func TestOcten_ResolveComponentInputsUsesDebugInput(t *testing.T) {
 	t.Parallel()
-	state := runtime.NewCanvasState("debug", "debug-task")
-	tool := newOctenTool(nil, "key", octenDefaults{Query: "env.topic"})
-	got, err := tool.ResolveComponentInputs(runtime.WithState(t.Context(), state), map[string]any{"env.topic": "typed in debug"})
-	if err != nil {
-		t.Fatalf("ResolveComponentInputs: %v", err)
+	cases := []struct {
+		ref  string
+		sent any
+		want string
+	}{
+		{"env.topic", "typed in debug", "typed in debug"},
+		{"item", "typed in debug", "typed in debug"},
+		{"CodeExec:Tidy@search terms", "typed in debug", "typed in debug"},
+		{"env.tags", []any{"AT&T", "rust"}, `["AT&T","rust"]`},
 	}
-	if got["query"] != "typed in debug" {
-		t.Fatalf("inputs = %#v, want the debug value", got)
+	// A literal Query renders the debug field as "query".
+	literal := newOctenTool(nil, "key", octenDefaults{Query: "release notes"})
+	ctx := runtime.WithComponentDebug(runtime.WithState(t.Context(), runtime.NewCanvasState("debug", "debug-task")))
+	if got, _ := literal.ResolveComponentInputs(ctx, map[string]any{"query": "typed in debug"}); got["query"] != "typed in debug" {
+		t.Fatalf("literal Query: inputs = %#v, want the debug value", got)
+	}
+	// A DSL-stored debug form may expose "query" even for a selected variable.
+	selected := newOctenTool(nil, "key", octenDefaults{Query: "env.topic"})
+	if got, _ := selected.ResolveComponentInputs(ctx, map[string]any{"query": "stored form"}); got["query"] != "stored form" {
+		t.Fatalf("stored debug form: inputs = %#v, want the debug value", got)
+	}
+	for _, tc := range cases {
+		state := runtime.NewCanvasState("debug", "debug-task")
+		ctx := runtime.WithComponentDebug(runtime.WithState(t.Context(), state))
+		tool := newOctenTool(nil, "key", octenDefaults{Query: tc.ref})
+		got, err := tool.ResolveComponentInputs(ctx, map[string]any{tc.ref: tc.sent})
+		if err != nil {
+			t.Fatalf("%s: ResolveComponentInputs: %v", tc.ref, err)
+		}
+		if got["query"] != tc.want {
+			t.Fatalf("%s: inputs = %#v, want query %q", tc.ref, got, tc.want)
+		}
 	}
 }
 
 func TestOcten_DebugFormNamesSelectedVariable(t *testing.T) {
 	t.Parallel()
-	for ref, want := range map[string]string{"": "query", "sys.query": "sys.query", "begin_0@terms": "begin_0@terms", "release notes": "query"} {
+	for ref, want := range map[string]string{"": "query", "sys.query": "sys.query", "begin@terms": "begin@terms", "CodeExec:Tidy@search terms": "CodeExec:Tidy@search terms", "release notes": "query"} {
 		form := newOctenTool(nil, "key", octenDefaults{Query: ref}).ComponentSpec().InputForm
 		if _, ok := form[want]; !ok {
 			t.Errorf("Query %q: InputForm = %#v, want key %q", ref, form, want)
@@ -629,14 +668,14 @@ func TestOcten_ResolveComponentInputsKeepsInputsWithoutSelection(t *testing.T) {
 func TestOcten_AgentCallKeepsModelQuery(t *testing.T) {
 	t.Parallel()
 	helper, requests, _ := octenTestServer(t, http.StatusOK, octenEmptyResponse)
-	built, err := buildOctenTool(map[string]any{"api_key": "key", "query": "begin_0@terms"})
+	built, err := buildOctenTool(map[string]any{"api_key": "key", "query": "begin@terms"})
 	if err != nil {
 		t.Fatalf("buildOctenTool: %v", err)
 	}
 	tool := built.(*OctenTool)
 	tool.helper = helper
 	state := runtime.NewCanvasState("run-octen", "task-octen")
-	state.SetVar("begin_0", "terms", "selected terms")
+	state.SetVar("begin", "terms", "selected terms")
 	if _, err := tool.InvokableRun(runtime.WithState(t.Context(), state), `{"query":"model query"}`); err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
@@ -657,11 +696,11 @@ func TestOcten_BuildRejectsNonStringQuery(t *testing.T) {
 	if _, err := buildOctenTool(map[string]any{"query": nil}); err != nil {
 		t.Fatalf("a null query must not block the tool: %v", err)
 	}
-	built, err := buildOctenTool(map[string]any{"query": "begin_0@terms"})
+	built, err := buildOctenTool(map[string]any{"query": "begin@terms"})
 	if err != nil {
 		t.Fatalf("buildOctenTool: %v", err)
 	}
-	if got := built.(*OctenTool).defaults.Query; got != "begin_0@terms" {
+	if got := built.(*OctenTool).defaults.Query; got != "begin@terms" {
 		t.Fatalf("saved query = %q", got)
 	}
 }
