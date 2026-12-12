@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "ragflow.componentName" (dict "root" . "component" "test") }}
+  labels:
+    {{- include "ragflow.selectorLabels" (dict "root" . "component" "test") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": test
+    # Helm reads the completed Pod's logs after the hook finishes.
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: smoke-test
+      image: {{ include "ragflow.image" . | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: ["/bin/bash", "-ec"]
+      args:
+        - |
+          page="$(curl --fail --silent --show-error --max-time 30 "$1/")"
+          grep -qi '<html' <<< "$page"
+          curl --fail --silent --show-error --max-time 30 "$1/api/v1/system/healthz"
+        - smoke-test
+        - {{ printf "http://%s:%v" (include "ragflow.name" .) .Values.service.port | quote }}
