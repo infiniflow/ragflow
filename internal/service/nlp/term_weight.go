@@ -184,11 +184,16 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 		// Check stop words
 		if stpwd {
 			if _, isStop := d.stopWords[tk]; isStop {
+				// The index keeps stop words, so a dropped one must not glue
+				// its neighbours: the empty marker makes TokenMerge split the
+				// merge run here, and the final filter removes the marker.
+				res = append(res, "")
 				continue
 			}
 		}
 		// Check single digit (unless num is true)
 		if rePretokenDigit.MatchString(tk) && !num {
+			res = append(res, "")
 			continue
 		}
 		// Only the first character is checked: a token starting with punctuation
