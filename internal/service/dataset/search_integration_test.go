@@ -1,5 +1,19 @@
 //go:build integration
 
+// These tests drive the real retrieval path, so they need a live Elasticsearch
+// in ES_HOST and a live text-embeddings-inference in TEI_BASE_URL serving
+// BAAI/bge-small-en-v1.5 - the fixture refuses any other model, because the
+// stored vectors are its own.
+//
+//	bash build.sh --test ./internal/service/dataset/ -tags integration -run Integration -v
+//
+// One trap worth knowing: above its 90% high watermark Elasticsearch assigns no
+// shard, so creating an index blocks until the client's response-header timeout
+// and the retry then reports that the index already exists - a failure that
+// reads like a bug in this code. `_cluster/allocation/explain` names the
+// disk_threshold decider. Free space, or on a throwaway cluster set
+// cluster.routing.allocation.disk.threshold_enabled to false.
+
 package dataset
 
 import (
@@ -164,6 +178,7 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 		t.Fatal(err)
 	}
 	owner := fmt.Sprintf("search_%d", time.Now().UnixNano())
+	validStatus := string(entity.StatusValid)
 	if err := db.Create(&entity.Tenant{ID: owner, ParserIDs: "general"}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +194,11 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 			t.Errorf("close Elasticsearch: %v", err)
 		}
 	})
-	f := &searchIntegrationFixture{ctx: ctx, owner: owner, service: &DatasetService{kbDAO: dao.NewKnowledgebaseDAO(), documentDAO: dao.NewDocumentDAO(), searchService: service.NewSearchService(), docEngine: de}}
+	// The enricher is built on this test's own engine. The production one
+	// resolves the doc engine globally, and nothing here sets that, so it would
+	// quietly attach nothing - and a test that reads absent metadata as proof
+	// would pass for the wrong reason.
+	f := &searchIntegrationFixture{ctx: ctx, owner: owner, service: &DatasetService{kbDAO: dao.NewKnowledgebaseDAO(), documentDAO: dao.NewDocumentDAO(), searchService: service.NewSearchService(), docEngine: de, metadataEnricher: service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), de)}}
 	// Different model records resolve to the same base. The ordinary Builtin
 	// reference still goes through ModelFactory to the real TEI driver.
 	if err := db.Create(&entity.TenantModelProvider{ID: "provider", ProviderName: "Builtin", UserID: owner, TenantID: owner}).Error; err != nil {
@@ -194,7 +213,7 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 			t.Fatal(err)
 		}
 		kb := fmt.Sprintf("kb-%c", 'a'+i)
-		if err := db.Create(&entity.Knowledgebase{ID: kb, Name: kb, TenantID: owner, CreatedBy: owner, Permission: "me", EmbdID: info.ModelID + "@Builtin", TenantEmbdID: &id, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		if err := db.Create(&entity.Knowledgebase{ID: kb, Name: kb, TenantID: owner, UserID: owner, CreatedBy: owner, Permission: "me", EmbdID: info.ModelID + "@Builtin", TenantEmbdID: &id, ParserConfig: entity.JSONMap{}, Status: &validStatus}).Error; err != nil {
 			t.Fatal(err)
 		}
 		grantDatasetTestResource(t, owner, "kb", kb, owner, "owner")
@@ -229,7 +248,7 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 		if len(embeddings[i].Embedding) != 384 {
 			t.Fatal("expected 384-dimensional BGE embeddings")
 		}
-		if err := db.Create(&entity.Document{ID: row.id, KbID: row.kb, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		if err := db.Create(&entity.Document{ID: row.id, KbID: row.kb, CreatedBy: owner, ParserConfig: entity.JSONMap{}, Status: &validStatus}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := de.CreateChunkStore(ctx, index, row.kb, 384, "naive", "English"); err != nil {
@@ -270,6 +289,103 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 		}
 	}
 	return f
+}
+
+// TestSearchDatasetsDocumentMetadataScopeIntegration pins that the document
+// metadata selection is read from the request alone. An app that saved
+// reference_metadata.include before the setting was removed from the Search page
+// must not add document_metadata to the ordinary page response, which the page
+// can neither switch off nor display; an explicit request still gets the keys it
+// asked for.
+func TestSearchDatasetsDocumentMetadataScopeIntegration(t *testing.T) {
+	f := newSearchIntegrationFixture(t)
+	searches := service.NewSearchService()
+	created, err := searches.CreateSearch(f.ctx, "metadata_scope", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Written straight onto the row: this is an app carrying a key the current
+	// Search settings no longer produce.
+	if err := dao.DB.Model(&entity.Search{}).Where("id = ?", created.SearchID).
+		Update("search_config", entity.JSONMap{"reference_metadata": map[string]interface{}{"include": true}}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.service.docEngine.CreateMetadataStore(f.ctx, f.owner); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		if err := f.service.docEngine.DropMetadataStore(cleanupCtx, f.owner); err != nil {
+			t.Errorf("drop metadata store: %v", err)
+		}
+	})
+	if _, err := f.service.docEngine.InsertMetadata(f.ctx, []map[string]interface{}{
+		{"kb_id": "kb-a", "id": "high-a", "doc_id": "high-a", "meta_fields": map[string]interface{}{"author": "Jane Doe", "year": "2024"}},
+	}, f.owner); err != nil {
+		t.Fatal(err)
+	}
+	waitForSearchIntegrationMetadata(t, f, "high-a")
+
+	savedOnly := f.request(0.7, 0)
+	savedOnly.SearchID = &created.SearchID
+	result := f.search(t, savedOnly)
+	if searchIntegrationChunk(t, result, "high-a") == nil {
+		t.Fatal("fixture must return the document that has metadata, or the absence below proves nothing")
+	}
+	for _, chunk := range result.Chunks {
+		if _, ok := chunk["document_metadata"]; ok {
+			t.Fatalf("a saved reference_metadata must not attach document_metadata: %v", chunk)
+		}
+	}
+
+	explicit := f.request(0.7, 0)
+	explicit.SearchID = &created.SearchID
+	explicit.IncludeMetadata = new(true)
+	explicit.MetadataFields = []string{"author"}
+	chunk := searchIntegrationChunk(t, f.search(t, explicit), "high-a")
+	if chunk == nil {
+		t.Fatal("explicit selection lost the document that has metadata")
+	}
+	metadata, ok := chunk["document_metadata"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("explicit selection returned no document_metadata: %v", chunk)
+	}
+	if !reflect.DeepEqual(metadata, map[string]interface{}{"author": "Jane Doe"}) {
+		t.Fatalf("document_metadata = %v, want only the selected author key", metadata)
+	}
+}
+
+// waitForSearchIntegrationMetadata blocks until the metadata index serves the
+// document, which a search reads only after a refresh.
+func waitForSearchIntegrationMetadata(t *testing.T, f *searchIntegrationFixture, docID string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		result, err := f.service.docEngine.SearchMetadata(f.ctx, &types.SearchMetadataRequest{
+			TenantID: f.owner,
+			Limit:    1,
+			Filter:   map[string]interface{}{"kb_id": []string{"kb-a"}, "id": []string{docID}},
+		})
+		if err == nil && len(result.MetadataRecords) == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("metadata visibility timeout for %s: err=%v", docID, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func searchIntegrationChunk(t *testing.T, result *service.SearchDatasetsResponse, id string) map[string]interface{} {
+	t.Helper()
+	for _, chunk := range result.Chunks {
+		if chunk["id"] == id {
+			return chunk
+		}
+	}
+	return nil
 }
 
 func (f *searchIntegrationFixture) request(weight, threshold float64) *service.SearchDatasetsRequest {

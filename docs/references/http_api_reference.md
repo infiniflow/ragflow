@@ -2557,6 +2557,9 @@ Retrieves chunks from specified datasets.
   - `"use_kg"`: `boolean`
   - `"include_knowledge_compilation"`: `boolean`
   - `"knowledge_compilation_scope"`: `string`
+  - `"include_metadata"`: `boolean`
+  - `"metadata_fields"`: `list[string]`
+  - `"reference_metadata"`: `object`
 
 ##### Request example
 
@@ -2658,8 +2661,18 @@ curl --request POST \
       - `"≥"`
       - `"≤"`
     - `"value"`: `string` - The value to compare.
+- `"include_metadata"`: `boolean`
+  Whether to attach a `document_metadata` object to each returned chunk. Defaults to `false`, and a `search_id` does not change it: the selection is read from the request alone. Takes precedence over `"reference_metadata.include"`.
+- `"metadata_fields"`: `list[string]`
+  The metadata keys to keep in `document_metadata`. Omit it or use an empty list to keep every key. Takes precedence over `"reference_metadata.fields"`.
+- `"reference_metadata"`: `object`
+  The nested form of the two parameters above:
+  - `"include"`: `boolean` - Whether to attach `document_metadata`.
+  - `"fields"`: `list[string]` - The metadata keys to keep. Omit it or use an empty list to keep every key.
 
 #### Response
+
+When document metadata is requested, each chunk whose document has metadata, restricted to the requested keys, carries a `document_metadata` object, for example `"document_metadata": {"author": "Jane Doe", "year": 2024}`. Other chunks have no `document_metadata` key.
 
 Success:
 
