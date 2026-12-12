@@ -1085,9 +1085,9 @@ Retrieves chunks from specified datasets.
 
 #### Parameters
 
-##### question: `string`
+##### question: `string`, *Required*
 
-The user query or query keywords. Defaults to `""`. When an empty string is provided, the API returns an empty retrieval result.
+Pass a non-blank query or keywords. The SDK defaults to `""`, so omitting `question` or passing only whitespace causes the API to return `question is required`.
 
 ##### dataset_ids: `list[str]`, *Required*
 
@@ -1143,20 +1143,19 @@ filter condition for `meta_fields`.
 
 #### Examples
 
+Use the IDs of a dataset and a parsed document in that dataset. Choose a question relevant to the document.
+
 ```python
 from ragflow_sdk import RAGFlow
 
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
-dataset = rag_object.list_datasets(name="ragflow")
-dataset = dataset[0]
-name = 'ragflow_test.txt'
-path = './test_data/ragflow_test.txt'
-documents =[{"display_name":"test_retrieve_chunks.txt","blob":open(path, "rb").read()}]
-docs = dataset.upload_documents(documents)
-doc = docs[0]
-doc.add_chunk(content="This is a chunk addition test")
-for c in rag_object.retrieve(dataset_ids=[dataset.id],document_ids=[doc.id]):
-  print(c)
+chunks = rag_object.retrieve(
+    dataset_ids=["<DATASET_ID>"],
+    document_ids=["<DOCUMENT_ID>"],
+    question="How does RAGFlow split documents into chunks?",
+)
+for chunk in chunks:
+    print(chunk.content)
 ```
 
 ---
