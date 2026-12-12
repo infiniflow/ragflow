@@ -50,6 +50,36 @@ func refinePipeline() *wikiPipeline {
 	}
 }
 
+func TestRunRefine_EmptyPlanFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		plan           bool
+		configuredOnly bool
+		wantPages      int
+	}{
+		{"unrestricted entity pages", false, false, 1},
+		{"topic plan", true, false, 1},
+		{"entity option on a topic template", true, true, 1},
+		{"restricted entity pages", false, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := refinePipeline()
+			p.param.Plan = &tc.plan
+			p.param.TemplateConfig = map[string]any{"configured_entity_pages_only": tc.configuredOnly}
+			pages, err := p.runRefine()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pages) != tc.wantPages {
+				t.Fatalf("got %d pages, want %d", len(pages), tc.wantPages)
+			}
+			if len(pages) > 0 && pages[0].Title != "Alpha" {
+				t.Errorf("fallback page title = %q, want Alpha", pages[0].Title)
+			}
+		})
+	}
+}
+
 func TestRunRefine_ParallelPagesKeepPlanOrder(t *testing.T) {
 	previous := batchSubmitter
 	defer SetBatchSubmitter(previous)
