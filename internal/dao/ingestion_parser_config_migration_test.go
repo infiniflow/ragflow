@@ -174,6 +174,20 @@ func TestMigrateParserChunkerTokenizerConfig(t *testing.T) {
 	}
 }
 
+// TestMigrateParserChunkerTokenizerConfigOpenDataLoaderUnifiedContract keeps a
+// legacy OpenDataLoader model selector on the unified PDF contract: the engine
+// token goes to parse_method and the selected model stays in layout_recognizer.
+func TestMigrateParserChunkerTokenizerConfigOpenDataLoaderUnifiedContract(t *testing.T) {
+	config := decodeIngestionConfig(t, `{"layout_recognize":"OpenDataLoader-model@instance@OpenDataLoader"}`)
+	if _, err := MigrateParserChunkerTokenizerConfigForTest(config, "general", nil, "knowledgebase", "row-1"); err != nil {
+		t.Fatalf("OpenDataLoader selector was rejected: %v", err)
+	}
+	want := decodeIngestionConfig(t, `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"opendataloader","layout_recognizer":"OpenDataLoader-model@instance@OpenDataLoader"}}}`)
+	if got := decodeIngestionConfig(t, encodeIngestionConfig(t, config)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %s; want %s", encodeIngestionConfig(t, config), encodeIngestionConfig(t, want))
+	}
+}
+
 // TestMigrateParserChunkerTokenizerConfigRejectsMalformedValues keeps invalid
 // values for supported PDF settings from modifying the source configuration.
 func TestMigrateParserChunkerTokenizerConfigRejectsMalformedValues(t *testing.T) {
@@ -181,7 +195,6 @@ func TestMigrateParserChunkerTokenizerConfigRejectsMalformedValues(t *testing.T)
 		`{"layout_recognize":"MagicOCR"}`,
 		`{"layout_recognize":"foo@mistral ocr"}`,
 		`{"layout_recognize":"model@instance@somark"}`,
-		`{"layout_recognize":"model@instance@opendataloader"}`,
 		`{"pages":"1-5"}`,
 		`{"pages":[[0,5]]}`,
 		`{"pages":[[5,1]]}`,

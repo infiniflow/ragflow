@@ -627,11 +627,16 @@ func convertIngestionLayoutRecognize(raw any, config map[string]any, target buil
 				if !models.IsMistralOCRModelReference(trimmed) {
 					return fmt.Errorf("layout_recognize %q is not a Mistral OCR model reference", trimmed)
 				}
-			case "somark", "opendataloader":
-				// These OCR selectors cannot be resolved by the Go ingestion
-				// dispatcher. Preserve them by stopping rather than sending them to
+			case "somark":
+				// This OCR selector cannot be resolved by the Go ingestion
+				// dispatcher. Preserve it by stopping rather than sending it to
 				// generic VLM chat.
 				return fmt.Errorf("layout_recognize %q has no supported Go model-reference dispatch", trimmed)
+			case "opendataloader":
+				// OpenDataLoader follows the unified contract: parse_method
+				// names the engine, and layout_recognizer keeps the selected
+				// instance.
+				writes.setSetup(target.parserNode, "pdf", "parse_method", "opendataloader")
 			}
 			// Keep supported OCR and VLM model references whole.
 			writes.setSetup(target.parserNode, "pdf", "layout_recognizer", trimmed)
