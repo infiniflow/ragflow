@@ -5,8 +5,11 @@ package pdf
 import (
 	"context"
 	"image"
+	"math"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 
 	"ragflow/internal/deepdoc/parser/pdf/table"
 	"ragflow/internal/deepdoc/parser/pdf/tool"
@@ -140,6 +143,36 @@ type PythonIntermediateTableBuilder struct {
 	analyzer *PythonIntermediateDocAnalyzer
 }
 
+type replayTextKey struct{}
+
+type replayCropText struct {
+	boxes        []pdf.TextBox
+	parent, part []int
+	scale        float64
+}
+
+func (b *PythonIntermediateTableBuilder) withCropText(ctx context.Context, boxes []pdf.TextBox, parent, part []int, scale float64) context.Context {
+	return context.WithValue(ctx, replayTextKey{}, replayCropText{boxes, parent, part, scale})
+}
+
+// A crossing row can be clipped only through whitespace. Both the replay
+// rectangle and the page boxes are compared in page-local image pixels.
+func (text replayCropText) rowOwner(row pdf.TSRCell, part pdf.DLARegion) (belongs, certain bool) {
+	for _, idx := range text.parent {
+		box := text.boxes[idx]
+		top, bottom := box.Top*text.scale, box.Bottom*text.scale
+		if bottom <= row.Y0 || top >= row.Y1 || box.X1*text.scale <= row.X0 || box.X0*text.scale >= row.X1 || strings.TrimSpace(box.Text) == "" {
+			continue
+		}
+		_, mine := slices.BinarySearch(text.part, idx)
+		if (certain && mine != belongs) || (mine && (top < part.Y0 || bottom > part.Y1)) || (!mine && top < part.Y1 && bottom > part.Y0) {
+			return false, false
+		}
+		belongs, certain = mine, true
+	}
+	return belongs, certain
+}
+
 // DetectCells returns the Python TSR components for the (page, table_index)
 // carried in ctx, mapped from PDF-point space into Go's crop-image space
 // using the crop origin stamped by processOneTable.
@@ -156,6 +189,7 @@ func (b *PythonIntermediateTableBuilder) DetectCells(ctx context.Context, _ imag
 	ti, _ := ctx.Value(tableIdxCtxKey).(int)
 	cropOffX, _ := ctx.Value(cropOffXKey).(float64)
 	cropOffY, _ := ctx.Value(cropOffYKey).(float64)
+	part, cropped := ctx.Value(tablePartRegionCtxKey).(pdf.DLARegion)
 
 	cells, err := tool.LoadPythonTSR(filepath.Join(b.analyzer.tsrDir, b.analyzer.name+".json"))
 	if err != nil {
@@ -193,7 +227,24 @@ func (b *PythonIntermediateTableBuilder) DetectCells(ctx context.Context, _ imag
 		if c.Page != pg || c.TableIndex != wantIdx {
 			continue
 		}
-		out = append(out, c.ToTSRCell(cropOffX, cropOffY, cumOffsetPx))
+		cell := c.ToTSRCell(cropOffX, cropOffY, cumOffsetPx)
+		if cropped && (cell.Y0+cropOffY < part.Y0 || cell.Y1+cropOffY > part.Y1) {
+			row := table.CellAddOffset(cell, cropOffX, cropOffY)
+			if !strings.HasSuffix(row.Label, "table row") || row.Y1 <= part.Y0 || row.Y0 >= part.Y1 {
+				continue
+			}
+			text, _ := ctx.Value(replayTextKey{}).(replayCropText)
+			belongs, certain := text.rowOwner(row, part)
+			if !certain {
+				return nil, nil
+			}
+			if !belongs {
+				continue
+			}
+			cell.Y0 = math.Max(row.Y0, part.Y0) - cropOffY
+			cell.Y1 = math.Min(row.Y1, part.Y1) - cropOffY
+		}
+		out = append(out, cell)
 	}
 	return out, nil
 }

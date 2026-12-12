@@ -145,6 +145,23 @@ func TestProcessOneTable_AutoRotateNormalizesCellBounds(t *testing.T) {
 	}
 }
 
+func TestCropBoxOwnership(t *testing.T) {
+	grid := [][]pdf.TSRCell{{{Text: "A"}, {Text: "B"}}}
+	left, right := &grid[0][0], &grid[0][1]
+	if got := locateCropBoxes(grid, []int{8, 3}, []*pdf.TSRCell{right, left}); !reflect.DeepEqual(got, map[int]cropCell{3: {0, 0}, 8: {0, 1}}) {
+		t.Fatalf("wrong source cells: %v", got)
+	}
+	if locateCropBoxes(grid, []int{8, 8}, []*pdf.TSRCell{right, left}) != nil {
+		t.Fatal("duplicate source accepted")
+	}
+	if locateCropBoxes(grid, []int{8, 3}, []*pdf.TSRCell{right, nil}) != nil {
+		t.Fatal("missing assignment accepted")
+	}
+	if locateCropBoxes(grid[:0], []int{8, 3}, []*pdf.TSRCell{right, left}) != nil {
+		t.Fatal("removed row accepted")
+	}
+}
+
 // TestProcessOneTable_CropOffUsesFixedMargin locks the parity contract that
 // the TSR crop offset is a fixed margin (TSRRegionMarginPx = 10pt * DlaScale =
 // 30px), not a proportional percentage of the region. processOneTable computes
@@ -288,7 +305,7 @@ func TestProcessOneTable_HandlesTextFragments(t *testing.T) {
 			}}
 			match := tbl.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 150, Y1: 120}, BoxIdx: []int{0, 1}}
 			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 180, 150)), boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
-			tbl.ConstructTable(item.Cells, nil, "", &item)
+			tbl.ConstructTable(item.Cells, nil, "", &item.TableItem)
 			if !reflect.DeepEqual(item.Rows, tc.want) {
 				t.Fatalf("rows = %v, want %v", item.Rows, tc.want)
 			}
@@ -308,11 +325,12 @@ func TestDedupTableBoxes_IdenticalBBoxKeepsContent(t *testing.T) {
 		{X0: 100, X1: 300, Top: 100, Bottom: 120, Text: "Revenue", IsOCR: true},
 		{X0: 100, X1: 300, Top: 100, Bottom: 120, Text: "Revenue", IsOCR: true},
 	}
-	got := dedupTableBoxes(boxes)
+	got := dedupTableBoxes(boxes, []int{0, 1})
 	if len(got) == 0 {
 		t.Fatal("identical bbox+text boxes were BOTH dropped — content loss; at least one copy must survive")
 	}
-	for _, b := range got {
+	for _, idx := range got {
+		b := boxes[idx]
 		if strings.TrimSpace(b.Text) != "Revenue" {
 			t.Errorf("surviving box text = %q, want %q", b.Text, "Revenue")
 		}
@@ -348,8 +366,8 @@ func TestDedupTableBoxes_TableFragments(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var texts []string
-			for _, b := range dedupTableBoxes(tc.boxes) {
-				texts = append(texts, b.Text)
+			for _, idx := range dedupTableBoxes(tc.boxes, []int{0, 1}) {
+				texts = append(texts, tc.boxes[idx].Text)
 			}
 			if got := strings.Join(texts, "|"); got != tc.want {
 				t.Fatalf("text = %q, want %q", got, tc.want)
@@ -371,7 +389,7 @@ func TestProcessOneTable_PreservesAdjacentRows(t *testing.T) {
 		{X0: 0, X1: 300, Y0: 84, Y1: 126},
 	}}
 	item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 300, 150)), boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
-	tbl.ConstructTable(item.Cells, nil, "", &item)
+	tbl.ConstructTable(item.Cells, nil, "", &item.TableItem)
 	if want := [][]string{{"功能"}, {"输入"}, {"输出"}}; !reflect.DeepEqual(item.Rows, want) {
 		t.Fatalf("rows = %v, want %v", item.Rows, want)
 	}
@@ -407,7 +425,7 @@ func TestProcessOneTable_PreservesOverlappingRows(t *testing.T) {
 			}}
 			match := tbl.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 150, Y1: 60}, BoxIdx: []int{0, 1}}
 			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 180, 90)), tc.boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
-			tbl.ConstructTable(item.Cells, nil, "", &item)
+			tbl.ConstructTable(item.Cells, nil, "", &item.TableItem)
 			if !reflect.DeepEqual(item.Rows, tc.want) {
 				t.Fatalf("rows = %v, want %v", item.Rows, tc.want)
 			}
@@ -437,7 +455,7 @@ func TestProcessOneTable_DeduplicatesSameCellOCR(t *testing.T) {
 			}}
 			match := tbl.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 300, Y1: 120}, BoxIdx: []int{0, 1, 2}}
 			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 330, 150)), boxes, 0, doc, tbl.NewDeepDocTableBuilder(doc), match, pdf.DlaScale)
-			tbl.ConstructTable(item.Cells, nil, "", &item)
+			tbl.ConstructTable(item.Cells, nil, "", &item.TableItem)
 			if !reflect.DeepEqual(item.Rows, tc.want) {
 				t.Fatalf("rows = %v, want %v", item.Rows, tc.want)
 			}
