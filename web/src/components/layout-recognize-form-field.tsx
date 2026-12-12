@@ -60,6 +60,11 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
 const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
+const naceProviderNames: string[] = [LLMFactory.Nace];
+
+// Engines whose parse_method is an engine token and whose selected instance
+// lives in layout_recognizer.
+const instanceSelectorEngineTokens = ['mineru', 'nace'];
 
 /**
  * Collapses the model layer for providers whose instances each carry a single
@@ -95,6 +100,12 @@ function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
 /** Selects a parser model and scopes provider-specific options to its form path. */
 function isMinerUProviderName(provider: string): boolean {
   return [LLMFactory.MinerU, LLMFactory.MinerUNet].some(
+    (factory) => factory.toLowerCase() === provider.toLowerCase(),
+  );
+}
+
+function isNaceProviderName(provider: string): boolean {
+  return naceProviderNames.some(
     (factory) => factory.toLowerCase() === provider.toLowerCase(),
   );
 }
@@ -243,7 +254,8 @@ export function LayoutRecognizeFormField({
             allAddedModels.find(
               (model) =>
                 (model.provider_name === deepDocProviderName ||
-                  minerUProviderNames.includes(model.provider_name)) &&
+                  minerUProviderNames.includes(model.provider_name) ||
+                  naceProviderNames.includes(model.provider_name)) &&
                 model.instance_id === instanceID,
             )?.model_id ?? ''
           );
@@ -260,7 +272,9 @@ export function LayoutRecognizeFormField({
                   : ParseDocumentType.DeepDOC.toLowerCase()
             : layoutRecognizerField &&
                 typeof field.value === 'string' &&
-                field.value.toLowerCase() === 'mineru' &&
+                instanceSelectorEngineTokens.includes(
+                  field.value.toLowerCase(),
+                ) &&
                 typeof watchedLayoutRecognizer === 'string' &&
                 watchedLayoutRecognizer.trim() !== ''
               ? (() => {
@@ -277,22 +291,22 @@ export function LayoutRecognizeFormField({
             allAddedModels.find((model) => model.model_id === value)
               ?.provider_name !== deepDocProviderName
           ) {
-            // Under the unified contract a MinerU model node selects the
-            // engine via parse_method and the concrete instance via
+            // Under the unified contract an instance-backed engine model node
+            // selects the engine via parse_method and the concrete instance via
             // layout_recognizer, instead of putting the model id in
             // parse_method.
             const selectedProvider = allAddedModels.find(
               (model) => model.model_id === value,
             )?.provider_name;
-            if (
-              layoutRecognizerField &&
-              isMinerUProviderName(
-                selectedProvider ??
-                  parseModelValue(value)?.model_provider ??
-                  '',
-              )
-            ) {
-              form.setValue(name, 'mineru', {
+            const selectedProviderName =
+              selectedProvider ?? parseModelValue(value)?.model_provider ?? '';
+            const selectedEngine = isNaceProviderName(selectedProviderName)
+              ? 'nace'
+              : isMinerUProviderName(selectedProviderName)
+                ? 'mineru'
+                : '';
+            if (layoutRecognizerField && selectedEngine) {
+              form.setValue(name, selectedEngine, {
                 shouldDirty: true,
                 shouldValidate: true,
               });

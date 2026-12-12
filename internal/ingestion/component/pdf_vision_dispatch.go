@@ -266,6 +266,45 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 		return res, true, nil
 	}
 
+	// Nace dispatch: parse_method "nace" names the engine, a layout_recognizer
+	// names the instance, and a legacy selector in either field still routes.
+	// A bare tenant model UUID is resolved to a Nace OCR model before it is
+	// passed to the driver so a foreign UUID cannot reach Nace.
+	isNaceMatch := methodLower == "nace" ||
+		selectorNamesParser(methodLower, false, parserPrefix("nace")) ||
+		selectorNamesParser(layoutLower, true, parserPrefix("nace"))
+	naceSelector := layout
+	if strings.TrimSpace(naceSelector) == "" && methodLower != "nace" {
+		naceSelector = method
+	}
+	isNaceByUUID := false
+	if !isNaceMatch && tenantID != "" && strings.TrimSpace(naceSelector) != "" &&
+		!parser.IsPDFParseMethod(naceSelector) {
+		isNaceByUUID = isNaceOCRModelSelector(ctx, db, tenantID, naceSelector)
+	}
+	if isNaceMatch || isNaceByUUID {
+		common.Info("pdf vision dispatch: Nace branch matched",
+			zap.String("parse_method", method),
+			zap.String("layout_recognizer", layout),
+			zap.String("tenant_id", tenantID))
+		if tenantID == "" {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: Nace requires tenant_id")
+		}
+		dispatchModelID := strings.TrimSpace(naceSelector)
+		if strings.EqualFold(dispatchModelID, "nace") {
+			dispatchModelID = ""
+		}
+		pages, err := utility.NormalizePDFPages(setup["pages"])
+		if err != nil {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: Nace pages: %w", err)
+		}
+		res, err := dispatchNaceOCRPDF(ctx, db, filename, binary, tenantID, dispatchModelID, pages)
+		if err != nil {
+			return parser.ParseResult{}, true, err
+		}
+		return res, true, nil
+	}
+
 	// MonkeyOCR dispatch: parse_method "monkeyocr", a layout_recognizer or
 	// parse_method naming MonkeyOCR (including model@instance@provider), or a
 	// bare tenant model UUID that resolves to a MonkeyOCR OCR model.
@@ -380,19 +419,6 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 	// below, so its selector goes to its own parser instead.
 	if isMiniCPMOCRModelSelector(ctx, db, tenantID, modelID) {
 		res, err := dispatchMiniCPMOCRPDF(ctx, db, filename, binary, tenantID, modelID)
-		if err != nil {
-			return parser.ParseResult{}, true, err
-		}
-		return res, true, nil
-	}
-	// A Nace NDI model is OCR-only as well. NDI parses only the configured
-	// pages, so they are passed on.
-	if isNaceOCRModelSelector(ctx, db, tenantID, modelID) {
-		pages, err := utility.NormalizePDFPages(setup["pages"])
-		if err != nil {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: Nace pages: %w", err)
-		}
-		res, err := dispatchNaceOCRPDF(ctx, db, filename, binary, tenantID, modelID, pages)
 		if err != nil {
 			return parser.ParseResult{}, true, err
 		}
@@ -2051,8 +2077,23 @@ func defaultIsNaceOCRModelSelector(ctx context.Context, db *gorm.DB, tenantID, s
 
 // dispatchNaceOCRPDF parses the selected pages of the PDF (all pages when
 // pages is empty) with the selected Nace NDI model and projects its page
-// blocks onto the PDF pages.
+// blocks onto the PDF pages. An empty selector uses the tenant's Nace OCR
+// model, matching the other engine-token branches.
 func dispatchNaceOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector string, pages [][]int) (parser.ParseResult, error) {
+	selector = strings.TrimSpace(selector)
+	if selector == "" {
+		if tenantID == "" {
+			return parser.ParseResult{}, fmt.Errorf("parser: Nace requires tenant_id")
+		}
+		if db == nil {
+			return parser.ParseResult{}, fmt.Errorf("parser: Nace model resolution requires a database")
+		}
+		_, _, modelID, _, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "Nace")
+		if err != nil {
+			return parser.ParseResult{}, fmt.Errorf("parser: Nace model: %w", err)
+		}
+		selector = modelID
+	}
 	return dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, selector, "Nace", "nace", &modelModule.OCRConfig{Pages: pages})
 }
 
