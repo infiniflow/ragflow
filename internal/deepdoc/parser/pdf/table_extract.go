@@ -101,79 +101,81 @@ func (p *Parser) enrichOnePageWithDeepDoc(ctx context.Context,
 }
 
 func (p *Parser) extractPageTables(ctx context.Context, pageImg image.Image, boxes []pdf.TextBox, pg int, docAnalyzer pdf.DocAnalyzer, tb pdf.TableBuilder, scale float64, matches []tbl.TableMatch) []pdf.TableItem {
-	extractMatch := func(ctx context.Context, index int, match tbl.TableMatch) pdf.TableItem {
+	extractMatch := func(ctx context.Context, index int, match tbl.TableMatch) pageTableCrop {
 		// Replay uses the original DLA match index for every crop of that match.
 		ctx = context.WithValue(ctx, tableIdxCtxKey, index)
 		return p.processOneTable(ctx, pageImg, boxes, pg, docAnalyzer, tb, match, scale)
 	}
-	extracted := make(map[int]pdf.TableItem, len(matches))
-	extractOriginal := func(index int) pdf.TableItem {
-		item, ok := extracted[index]
+	extracted := make(map[int]pageTableCrop, len(matches))
+	extractOriginal := func(index int) pageTableCrop {
+		crop, ok := extracted[index]
 		if !ok {
-			item = extractMatch(ctx, index, matches[index])
-			extracted[index] = item
+			crop = extractMatch(ctx, index, matches[index])
+			extracted[index] = crop
 		}
-		return item
+		return crop
 	}
-	extractPart := func(index int, part tbl.TableMatch) pdf.TableItem {
+	extractPart := func(index int, part tbl.TableMatch) pageTableCrop {
 		partCtx := context.WithValue(ctx, tablePartRegionCtxKey, part.Region)
+		if replay, ok := tb.(interface {
+			withCropText(context.Context, []pdf.TextBox, []int, []int, float64) context.Context
+		}); ok {
+			partCtx = replay.withCropText(partCtx, boxes, matches[index].BoxIdx, part.BoxIdx, scale)
+		}
 		return extractMatch(partCtx, index, part)
 	}
 	for _, trim := range tbl.FindTailTrims(matches, boxes, scale) {
-		if !canUseTableCrop(extractOriginal(trim.LowerIndex), matches[trim.LowerIndex], boxes) {
+		if !extractOriginal(trim.LowerIndex).usable(boxes) {
 			continue
 		}
 		originalUpper := extractOriginal(trim.UpperIndex)
 		upper := extractPart(trim.UpperIndex, trim.TrimmedUpper)
-		if canUseTableCrop(upper, trim.TrimmedUpper, boxes) &&
-			preservesTableColumnStructure(originalUpper, upper) {
+		if upper.preservesFields(originalUpper, boxes) {
 			matches[trim.UpperIndex] = trim.TrimmedUpper
 			extracted[trim.UpperIndex] = upper
 		}
 	}
 
 	var crops []pageTableCrop
-	appendItem := func(match tbl.TableMatch, item pdf.TableItem) {
-		if len(item.Cells) > 0 || len(item.Positions) > 0 {
-			crops = append(crops, pageTableCrop{match: match, item: item})
-		}
-	}
-	trySplit := func(index int, parts []tbl.TableMatch) bool {
+	trySplit := func(index int, parent pageTableCrop, parts []tbl.TableMatch) bool {
 		owners, ok := findSplitPartOwners(index, parts, matches)
 		if !ok {
 			return false
 		}
-		splitItems := make([]pdf.TableItem, len(parts))
+		var newCrops []pageTableCrop
 		for i, part := range parts {
+			var child pageTableCrop
 			if owner := owners[i]; owner >= 0 {
-				if !canUseTableCrop(extractOriginal(owner), matches[owner], boxes) {
-					return false
-				}
-				continue
+				child = extractOriginal(owner)
+			} else {
+				child = extractPart(index, part)
+				newCrops = append(newCrops, child)
 			}
-			splitItems[i] = extractPart(index, part)
-			if !canUseTableCrop(splitItems[i], part, boxes) {
+			if !child.preservesFields(parent, boxes) {
 				return false
 			}
 		}
-		for i, part := range parts {
-			if owners[i] < 0 {
-				appendItem(part, splitItems[i])
-			}
-		}
+		crops = append(crops, newCrops...)
 		return true
 	}
 	for i, match := range matches {
-		item := extractOriginal(i)
-		if parts := tbl.SplitTableMatch(match, item, boxes); len(parts) == 0 || !trySplit(i, parts) {
-			appendItem(match, item)
+		crop := extractOriginal(i)
+		if parts := tbl.SplitTableMatch(match, crop.TableItem, boxes); len(parts) > 0 && trySplit(i, crop, parts) {
+			continue
+		}
+		if len(crop.Cells) > 0 || len(crop.Positions) > 0 {
+			crops = append(crops, crop)
 		}
 	}
-	selected := selectPageTableCrops(crops, boxes)
+	selected := selectPageTableCrops(crops, boxes, pageImg, tb)
 	items := make([]pdf.TableItem, 0, len(selected))
 	for _, crop := range selected {
-		item := crop.item
-		tbl.WriteTableAnnotations(boxes, crop.match.BoxIdx, item.Cells, scale, item.CropOffX, item.CropOffY, tb)
+		item := crop.TableItem
+		bands := crop.annotationCells
+		if bands == nil {
+			bands = item.Cells
+		}
+		tbl.WriteTableAnnotations(boxes, crop.match.BoxIdx, bands, scale, item.CropOffX, item.CropOffY, tb)
 		items = append(items, item)
 	}
 	return items
@@ -219,13 +221,12 @@ func findSplitPartOwners(parent int, parts, matches []tbl.TableMatch) ([]int, bo
 
 // processOneTable crops and assembles a page-local table. The caller writes
 // annotations back after choosing the original table or both split parts.
-func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes []pdf.TextBox, pageNum int, docAnalyzer pdf.DocAnalyzer, tb pdf.TableBuilder, tm tbl.TableMatch, scale float64) pdf.TableItem {
+func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes []pdf.TextBox, pageNum int, docAnalyzer pdf.DocAnalyzer, tb pdf.TableBuilder, tm tbl.TableMatch, scale float64) pageTableCrop {
 	cropped, cropErr := util.CropImageRegion(pageImg, tm.Region)
 	if cropErr != nil {
-		return pdf.TableItem{}
+		return pageTableCrop{match: tm}
 	}
-	cropOffX := math.Max(0, tm.Region.X0-util.TSRRegionMarginPx)
-	cropOffY := math.Max(0, tm.Region.Y0-util.TSRRegionMarginPx)
+	cropOffX, cropOffY := tableCropOrigin(tm.Region)
 	autoRotate := p.Config.AutoRotateTables != nil && *p.Config.AutoRotateTables
 	bestAngle := 0
 	origW, origH := cropped.Bounds().Dx(), cropped.Bounds().Dy()
@@ -243,30 +244,45 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 	cells, tsrErr := p.inferTSR(tsrCtx, tb, tsrImg)
 	if tsrErr != nil {
 		reportPageInferenceFailure(tsrCtx, "TSR failed", pageNum, tsrErr)
+		cells = nil
 	}
-	var boxInCrop []pdf.TextBox
-	if tsrErr == nil && len(cells) > 0 {
-		if bestAngle != 0 {
-			for i := range cells {
-				cells[i].X0, cells[i].Y0, cells[i].X1, cells[i].Y1 = util.MapRotatedRectToOriginal(
-					cells[i].X0, cells[i].Y0, cells[i].X1, cells[i].Y1, bestAngle, origW, origH)
-			}
+	if bestAngle != 0 {
+		for i := range cells {
+			cells[i].X0, cells[i].Y0, cells[i].X1, cells[i].Y1 = util.MapRotatedRectToOriginal(
+				cells[i].X0, cells[i].Y0, cells[i].X1, cells[i].Y1, bestAngle, origW, origH)
 		}
+		cropped = nil // Rotated text has a different reading direction.
+	}
+	return assembleTableCrop(cropped, boxes, pageNum, tb, tm, scale, cells)
+}
+
+func tableCropOrigin(region pdf.DLARegion) (float64, float64) {
+	return math.Max(0, region.X0-util.TSRRegionMarginPx), math.Max(0, region.Y0-util.TSRRegionMarginPx)
+}
+
+// Assemble detected bands with the page's source boxes in crop space.
+func assembleTableCrop(cropped image.Image, boxes []pdf.TextBox, pageNum int, tb pdf.TableBuilder, tm tbl.TableMatch, scale float64, cells []pdf.TSRCell) pageTableCrop {
+	cropOffX, cropOffY := tableCropOrigin(tm.Region)
+	var boxInCrop []pdf.TextBox
+	var source []int
+	var assigned []*pdf.TSRCell
+	if len(cells) > 0 {
 		firstCellTop := firstTableCellTop(cells)
 		// Preserve each text box until its cell has been assigned. Paragraph
 		// merging here would join adjacent table rows before their R/C labels
 		// exist. GroupBoxesByRC joins text within the assigned cell below.
-		tableBoxes := make([]pdf.TextBox, 0, len(tm.BoxIdx))
+		source = make([]int, 0, len(tm.BoxIdx))
 		for _, idx := range tm.BoxIdx {
 			b := boxes[idx]
 			if b.Bottom*scale-cropOffY < firstCellTop {
 				continue
 			}
-			tableBoxes = append(tableBoxes, b)
+			source = append(source, idx)
 		}
-		tableBoxes = dedupTableBoxes(tableBoxes)
-		boxInCrop = make([]pdf.TextBox, 0, len(tableBoxes))
-		for _, b := range tableBoxes {
+		source = dedupTableBoxes(boxes, source)
+		boxInCrop = make([]pdf.TextBox, 0, len(source))
+		for _, idx := range source {
+			b := boxes[idx]
 			cropBox := tbl.BoxToCropSpace(b, scale, cropOffX, cropOffY)
 			cropBox.IsOCR = b.IsOCR
 			boxInCrop = append(boxInCrop, cropBox)
@@ -300,17 +316,13 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 			// not the span-extended grid rows, so a rowspan header does not
 			// pull the next physical row into its origin row.
 			tbl.AnnotateBoxesWithGridAndRows(boxInCrop, annotGrid, tbl.AnnotationRowBands(cells))
-			boxInCrop = dedupSameCellOCRBoxes(boxInCrop)
+			boxInCrop, source = dedupSameCellOCRBoxes(boxInCrop, source)
 			// Rebuild the grid from the derived per-char R/C, exactly like
 			// Python's construct_table groups boxes by their R/C labels —
 			// rows are produced only for R values that carry boxes. Fall back
 			// to the cross-product grid when no box carries annotations.
-			if bestAngle != 0 {
-				cropped = nil // Rotated text has a different reading direction.
-			}
-			if rcGrid := tbl.GroupCropBoxesByRC(boxInCrop, cropped); len(rcGrid) > 0 {
-				grid = rcGrid
-			} else {
+			grid, assigned = tbl.GroupCropBoxesByRC(boxInCrop, cropped)
+			if len(grid) == 0 {
 				grid = annotGrid
 			}
 		}
@@ -339,7 +351,7 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 	// assembled item. The DeepDoc builder is a no-op, so OSS keeps its current
 	// behavior unchanged.
 	tb.AttachSpanInfo(&item)
-	return item
+	return pageTableCrop{TableItem: item, match: tm, byBox: locateCropBoxes(item.Grid, source, assigned)}
 }
 
 func firstTableCellTop(cells []pdf.TSRCell) float64 {
@@ -355,84 +367,34 @@ func firstTableCellTop(cells []pdf.TSRCell) float64 {
 	return top
 }
 
-// canUseTableCrop rejects empty grids and crops that would drop leading text.
-func canUseTableCrop(item pdf.TableItem, match tbl.TableMatch, boxes []pdf.TextBox) bool {
-	if len(item.Grid) == 0 || len(item.Cells) == 0 {
-		return false
-	}
-	top := firstTableCellTop(item.Cells)
-	for _, idx := range match.BoxIdx {
-		box := boxes[idx]
-		if box.Bottom*item.Scale-item.CropOffY < top && strings.TrimSpace(box.Text) != "" {
-			return false
-		}
-	}
-	return true
-}
-
-// preservesTableColumnStructure rejects a crop when TSR has merged columns
-// that were separate in the original table match. Overlap-tail trimming runs
-// TSR a second time on a shorter image. The shorter crop can change the cell
-// grouping even though it still produces a non-empty grid, which would make
-// values belong to the wrong sample or field.
-func preservesTableColumnStructure(original, cropped pdf.TableItem) bool {
-	originalColumns := widestPopulatedRow(original.Grid)
-	croppedColumns := widestPopulatedRow(cropped.Grid)
-	if originalColumns < 2 || croppedColumns == 0 {
-		return true
-	}
-	return croppedColumns >= originalColumns
-}
-
-func widestPopulatedRow(grid [][]pdf.TSRCell) int {
-	widest := 0
-	for _, row := range grid {
-		populated := 0
-		for _, cell := range row {
-			if strings.TrimSpace(cell.Text) != "" {
-				populated++
-			}
-		}
-		if populated > widest {
-			widest = populated
-		}
-	}
-	return widest
-}
-
 // dedupTableBoxes drops fully contained text fragments. Partial overlaps are
 // preserved because the boxes may belong to different cells.
-func dedupTableBoxes(boxes []pdf.TextBox) []pdf.TextBox {
-	keep := make([]bool, len(boxes))
-	for i := range boxes {
-		keep[i] = strings.TrimSpace(boxes[i].Text) != ""
+func dedupTableBoxes(boxes []pdf.TextBox, source []int) []int {
+	keep := make([]bool, len(source))
+	for i, idx := range source {
+		keep[i] = strings.TrimSpace(boxes[idx].Text) != ""
 	}
-	for i := 0; i < len(boxes); i++ {
+	for i, idx := range source {
 		if !keep[i] {
 			continue
 		}
-		at := strings.TrimSpace(boxes[i].Text)
-		for j := 0; j < len(boxes); j++ {
+		outer := boxes[idx]
+		text := strings.TrimSpace(outer.Text)
+		for j, other := range source {
 			if i == j || !keep[j] {
 				continue
 			}
-			bt := strings.TrimSpace(boxes[j].Text)
-			if bt == "" || !strings.Contains(at, bt) {
-				continue
-			}
-			outer, inner := boxes[i], boxes[j]
-			if inner.X0 < outer.X0 || inner.X1 > outer.X1 {
-				continue
-			}
-			if inner.Top >= outer.Top && inner.Bottom <= outer.Bottom {
+			inner := boxes[other]
+			if inner.X0 >= outer.X0 && inner.X1 <= outer.X1 && inner.Top >= outer.Top && inner.Bottom <= outer.Bottom &&
+				strings.Contains(text, strings.TrimSpace(inner.Text)) {
 				keep[j] = false
 			}
 		}
 	}
-	out := make([]pdf.TextBox, 0, len(boxes))
-	for i := range boxes {
+	out := source[:0]
+	for i, idx := range source {
 		if keep[i] {
-			out = append(out, boxes[i])
+			out = append(out, idx)
 		}
 	}
 	return out
@@ -440,9 +402,9 @@ func dedupTableBoxes(boxes []pdf.TextBox) []pdf.TextBox {
 
 // dedupSameCellOCRBoxes removes overlapping copies of the same OCR text after
 // cell assignment, comparing original boxes rather than accumulated cell text.
-func dedupSameCellOCRBoxes(boxes []pdf.TextBox) []pdf.TextBox {
+func dedupSameCellOCRBoxes(boxes []pdf.TextBox, source []int) ([]pdf.TextBox, []int) {
 	out := boxes[:0]
-	for _, b := range boxes {
+	for i, b := range boxes {
 		duplicate := false
 		if b.IsOCR && b.RBott > b.RTop {
 			for _, kept := range out {
@@ -461,10 +423,11 @@ func dedupSameCellOCRBoxes(boxes []pdf.TextBox) []pdf.TextBox {
 			}
 		}
 		if !duplicate {
+			source[len(out)] = source[i]
 			out = append(out, b)
 		}
 	}
-	return out
+	return out, source[:len(out)]
 }
 
 // leadingHeaderRows counts the leading consecutive rows flagged as headers.

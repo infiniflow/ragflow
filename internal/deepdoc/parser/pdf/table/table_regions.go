@@ -26,65 +26,71 @@ func FindTailTrims(matches []TableMatch, boxes []pdf.TextBox, scale float64) []T
 		}
 	}
 
-	type pair struct{ upper, lower int }
-	var candidates []pair
+	var candidates []TailTrim
 	participation := make([]int, len(matches))
 	for i, upper := range matches {
 		for j, lower := range matches {
 			if !isOverlappingTableTail(upper.Region, lower.Region) {
 				continue
 			}
-			candidates = append(candidates, pair{i, j})
+			trimmed, ok := trimTableTail(upper, lower, boxes, owners, scale)
+			if !ok {
+				continue
+			}
+			candidates = append(candidates, TailTrim{UpperIndex: i, LowerIndex: j, TrimmedUpper: trimmed})
 			participation[i]++
 			participation[j]++
 		}
 	}
-	var trims []TailTrim
+	trims := candidates[:0]
 	for _, candidate := range candidates {
-		if participation[candidate.upper] != 1 || participation[candidate.lower] != 1 {
-			continue
-		}
-		upper, lower := matches[candidate.upper], matches[candidate.lower]
-		trimmed := upper.Region
-		trimmed.Y1 = lower.Region.Y0
-		kept := make([]int, 0, len(upper.BoxIdx))
-		shared := 0
-		for _, idx := range upper.BoxIdx {
-			box := boxes[idx]
-			inUpper := regionOverlapsBox(trimmed, box, scale)
-			inLower := regionOverlapsBox(lower.Region, box, scale)
-			if inUpper == inLower || crossesTableCut(box, trimmed.Y1, scale) {
-				break
-			}
-			if inUpper && owners[idx] == 1 {
-				kept = append(kept, idx)
-			} else if inLower && owners[idx] == 2 {
-				shared++
-			} else {
-				break
-			}
-		}
-		if len(kept) == 0 || shared == 0 || len(kept)+shared != len(upper.BoxIdx) {
-			continue
-		}
-		// Lower-only boxes must also be exclusive to this pair.
-		sharedLower := 0
-		for _, idx := range lower.BoxIdx {
-			if owners[idx] == 2 && regionOverlapsBox(upper.Region, boxes[idx], scale) {
-				sharedLower++
-			} else if owners[idx] != 1 || crossesTableCut(boxes[idx], trimmed.Y1, scale) {
-				sharedLower = 0
-				break
-			}
-		}
-		if sharedLower == shared {
-			trims = append(trims, TailTrim{
-				UpperIndex: candidate.upper, LowerIndex: candidate.lower,
-				TrimmedUpper: TableMatch{Region: trimmed, BoxIdx: kept},
-			})
+		if participation[candidate.UpperIndex] == 1 && participation[candidate.LowerIndex] == 1 {
+			trims = append(trims, candidate)
 		}
 	}
 	return trims
+}
+
+// A geometric neighbour competes for a cut only if it owns the entire
+// shared tail and the cut leaves every other box with exactly one owner.
+func trimTableTail(upper, lower TableMatch, boxes []pdf.TextBox, owners []int, scale float64) (TableMatch, bool) {
+	trimmed := TableMatch{Region: upper.Region}
+	trimmed.Region.Y1 = lower.Region.Y0
+	lowerBoxes := make(map[int]bool, len(lower.BoxIdx))
+	for _, idx := range lower.BoxIdx {
+		if crossesTableCut(boxes[idx], trimmed.Region.Y1, scale) {
+			return TableMatch{}, false
+		}
+		lowerBoxes[idx] = true
+	}
+	shared := 0
+	for _, idx := range upper.BoxIdx {
+		box := boxes[idx]
+		if crossesTableCut(box, trimmed.Region.Y1, scale) {
+			return TableMatch{}, false
+		}
+		if lowerBoxes[idx] {
+			if owners[idx] != 2 || regionOverlapsBox(trimmed.Region, box, scale) {
+				return TableMatch{}, false
+			}
+			shared++
+			delete(lowerBoxes, idx)
+		} else {
+			if owners[idx] != 1 || !regionOverlapsBox(trimmed.Region, box, scale) {
+				return TableMatch{}, false
+			}
+			trimmed.BoxIdx = append(trimmed.BoxIdx, idx)
+		}
+	}
+	if shared == 0 || len(trimmed.BoxIdx) == 0 {
+		return TableMatch{}, false
+	}
+	for idx := range lowerBoxes {
+		if owners[idx] != 1 {
+			return TableMatch{}, false
+		}
+	}
+	return trimmed, true
 }
 
 func isOverlappingTableTail(upper, lower pdf.DLARegion) bool {

@@ -44,6 +44,67 @@ func TestFindTailTrimsKeepsOneOwner(t *testing.T) {
 	}
 }
 
+func TestFindTailTrimsCountsOnlyValidPairs(t *testing.T) {
+	regions := []pdf.DLARegion{
+		{X0: 0, X1: 100, Y0: 100, Y1: 700, Label: pdf.LayoutTypeTable},
+		{X0: 0, X1: 100, Y0: 400, Y1: 700, Label: pdf.LayoutTypeTable},
+		{X0: 20, X1: 120, Y0: 400, Y1: 700, Label: pdf.LayoutTypeTable},
+	}
+	boxes := []pdf.TextBox{
+		{X0: 3, X1: 10, Top: 150, Bottom: 170, Text: "upper"},
+		{X0: 3, X1: 10, Top: 430, Bottom: 450, Text: "lower"},
+		{X0: 105, X1: 115, Top: 470, Bottom: 490, Text: "independent"},
+	}
+	for _, tc := range []struct {
+		name    string
+		regions []pdf.DLARegion
+	}{
+		{name: "original pair", regions: regions[:2]},
+		{name: "unrelated geometric candidate", regions: regions},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			matches := MatchTableRegions(boxes, tc.regions, 1)
+			if len(matches) != len(tc.regions) ||
+				!slices.Equal(matches[0].BoxIdx, []int{0, 1}) ||
+				!slices.Equal(matches[1].BoxIdx, []int{1}) {
+				t.Fatalf("unexpected original matches: %+v", matches)
+			}
+			if len(matches) == 3 && (!isOverlappingTableTail(matches[0].Region, matches[2].Region) ||
+				!slices.Equal(matches[2].BoxIdx, []int{2})) {
+				t.Fatalf("third region must compete by geometry alone: %+v", matches[2])
+			}
+			trims := FindTailTrims(matches, boxes, 1)
+			if len(trims) != 1 || trims[0].UpperIndex != 0 || trims[0].LowerIndex != 1 ||
+				!slices.Equal(trims[0].TrimmedUpper.BoxIdx, []int{0}) ||
+				trims[0].TrimmedUpper.Region.Y1 != regions[1].Y0 {
+				t.Fatalf("want only the trim giving box 0 to the upper region and box 1 to the lower region, got %+v", trims)
+			}
+		})
+	}
+	t.Run("competing lower regions", func(t *testing.T) {
+		competitor := regions[1]
+		competitor.Y0 = 410
+		for _, lower := range []pdf.DLARegion{regions[1], competitor} {
+			pair := MatchTableRegions(boxes, []pdf.DLARegion{regions[0], lower}, 1)
+			if trims := FindTailTrims(pair, boxes, 1); len(trims) != 1 {
+				t.Fatalf("lower region must be valid in isolation, got %+v", trims)
+			}
+		}
+		matches := MatchTableRegions(boxes, []pdf.DLARegion{regions[0], regions[1], competitor}, 1)
+		if trims := FindTailTrims(matches, boxes, 1); len(trims) != 0 {
+			t.Fatalf("both lower regions claim the same text, got %+v", trims)
+		}
+	})
+	t.Run("cut crosses text", func(t *testing.T) {
+		boxes := slices.Clone(boxes)
+		boxes[1].Top, boxes[1].Bottom = 395, 410
+		matches := MatchTableRegions(boxes, regions[:2], 1)
+		if trims := FindTailTrims(matches, boxes, 1); len(trims) != 0 {
+			t.Fatalf("cut through box 1 must be rejected, got %+v", trims)
+		}
+	})
+}
+
 func TestSplitTableMatchUsesGapBetweenOutlines(t *testing.T) {
 	region := pdf.DLARegion{X0: 40, X1: 440, Y0: 100, Y1: 700, Label: pdf.LayoutTypeTable}
 	item := pdf.TableItem{
