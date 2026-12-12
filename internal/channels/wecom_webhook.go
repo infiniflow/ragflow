@@ -350,9 +350,15 @@ func (s *wecomWebhookServer) handleRequest(w http.ResponseWriter, r *http.Reques
 				runCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), weComHandlerTimeout)
 				defer cancel()
 				if err := channel.handleTextMessage(runCtx, chatID, senderID, messageID, content, "p2p", raw); err != nil {
-					// The bridge failed before producing a final reply, so keep the
-					// message retryable instead of dropping a later delivery.
-					weComForgetMessage(accountID, messageID)
+					if isRetryableChannelMessageError(err) {
+						// The bridge failed before execution could have side effects,
+						// so allow a later delivery to run it again.
+						weComForgetMessage(accountID, messageID)
+					} else {
+						// The turn may already be stored or have produced side
+						// effects. Keep the reservation to avoid executing it twice.
+						weComMarkMessageProcessed(accountID, messageID)
+					}
 					return
 				}
 				weComMarkMessageProcessed(accountID, messageID)
@@ -360,6 +366,11 @@ func (s *wecomWebhookServer) handleRequest(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func isRetryableChannelMessageError(err error) bool {
+	var retryable interface{ Retryable() bool }
+	return errors.As(err, &retryable) && retryable.Retryable()
 }
 
 // WeCom retries unacknowledged callbacks, so recently handled message ids are

@@ -967,7 +967,7 @@ func TestWeComWebhookAcknowledgesBeforeHandlerFinishesAndDeduplicatesRetry(t *te
 	}
 }
 
-func TestWeComWebhookRetriesAfterHandlerFailure(t *testing.T) {
+func TestWeComWebhookRetriesAfterPreExecutionFailure(t *testing.T) {
 	resetWeComDedupeForTest(t)
 	channel, aesKey := newWeComWebhookTestChannel(t, "account-retry")
 	server := &wecomWebhookServer{channels: map[string]*wecomChannel{"account-retry": channel}}
@@ -978,7 +978,7 @@ func TestWeComWebhookRetriesAfterHandlerFailure(t *testing.T) {
 		call := calls.Add(1)
 		called <- call
 		if call == 1 {
-			return errors.New("temporary failure")
+			return retryableWeComTestError{}
 		}
 		return nil
 	})
@@ -1020,6 +1020,53 @@ func TestWeComWebhookRetriesAfterHandlerFailure(t *testing.T) {
 	}
 	if !waitForWeComWorkSlots(t, 0) {
 		t.Fatal("successful retry did not release its callback work slot")
+	}
+}
+
+func TestWeComWebhookKeepsCompletedTurnDeduplicatedAfterHandlerFailure(t *testing.T) {
+	resetWeComDedupeForTest(t)
+	channel, aesKey := newWeComWebhookTestChannel(t, "account-completed")
+	server := &wecomWebhookServer{channels: map[string]*wecomChannel{"account-completed": channel}}
+
+	var calls atomic.Int32
+	called := make(chan struct{}, 2)
+	channel.SetMessageHandler(func(_ context.Context, _ core.IncomingMessage) error {
+		calls.Add(1)
+		called <- struct{}{}
+		return errors.New("final reply delivery failed")
+	})
+
+	const messageID = "message-completed"
+	const dedupeKey = "account-completed:" + messageID
+	response := httptest.NewRecorder()
+	server.handleRequest(response, newWeComTextWebhookRequest(t, aesKey, "account-completed", messageID, "hello"))
+	if response.Code != http.StatusOK {
+		t.Fatalf("first callback status = %d, want 200", response.Code)
+	}
+	select {
+	case <-called:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for the handler")
+	}
+	if !waitForWeComDedupeState(t, dedupeKey, false, true) {
+		t.Fatal("completed turn must stay deduplicated after its final delivery fails")
+	}
+	if !waitForWeComWorkSlots(t, 0) {
+		t.Fatal("completed turn did not release its callback work slot")
+	}
+
+	response = httptest.NewRecorder()
+	server.handleRequest(response, newWeComTextWebhookRequest(t, aesKey, "account-completed", messageID, "hello"))
+	if response.Code != http.StatusOK {
+		t.Fatalf("duplicate callback status = %d, want 200", response.Code)
+	}
+	select {
+	case <-called:
+		t.Fatal("duplicate callback reran a completed turn")
+	default:
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("handler calls = %d, want 1", calls.Load())
 	}
 }
 
@@ -1065,6 +1112,11 @@ func TestWeComWebhookRequestsRetryWhenHandlerCapacityIsExhausted(t *testing.T) {
 		t.Fatal("saturated callback must not record the message id")
 	}
 }
+
+type retryableWeComTestError struct{}
+
+func (retryableWeComTestError) Error() string   { return "retryable failure" }
+func (retryableWeComTestError) Retryable() bool { return true }
 
 func newWeComWebhookTestChannel(t *testing.T, accountID string) (*wecomChannel, []byte) {
 	t.Helper()

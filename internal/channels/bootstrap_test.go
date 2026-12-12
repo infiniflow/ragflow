@@ -18,6 +18,7 @@ package channels
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -235,9 +236,28 @@ func TestThinkingNotifierOnlySendsForWeCom(t *testing.T) {
 	}
 }
 
+func TestSendChannelAnswerRetriesWeComFinalDelivery(t *testing.T) {
+	ch := &recordingChannel{
+		channelID:  "wecom",
+		sendErrors: []error{errors.New("temporary failure"), errors.New("another failure")},
+	}
+	msg := core.OutgoingMessage{ChatID: "user-1", Text: "answer", ReplyToMessageID: "message-1"}
+	if err := sendChannelAnswer(t.Context(), ch, msg); err != nil {
+		t.Fatalf("sendChannelAnswer() error = %v", err)
+	}
+	if ch.sendCalls != weComFinalSendAttempts {
+		t.Fatalf("send calls = %d, want %d", ch.sendCalls, weComFinalSendAttempts)
+	}
+	if len(ch.sent) != 1 || ch.sent[0] != msg {
+		t.Fatalf("sent messages = %+v", ch.sent)
+	}
+}
+
 type recordingChannel struct {
-	channelID string
-	sent      []core.OutgoingMessage
+	channelID  string
+	sendErrors []error
+	sendCalls  int
+	sent       []core.OutgoingMessage
 }
 
 func (c *recordingChannel) ChannelID() string                     { return c.channelID }
@@ -246,6 +266,10 @@ func (c *recordingChannel) SetMessageHandler(core.MessageHandler) {}
 func (c *recordingChannel) Start(context.Context) error           { return nil }
 func (c *recordingChannel) Stop(context.Context) error            { return nil }
 func (c *recordingChannel) Send(_ context.Context, msg core.OutgoingMessage) error {
+	c.sendCalls++
+	if len(c.sendErrors) >= c.sendCalls {
+		return c.sendErrors[c.sendCalls-1]
+	}
 	c.sent = append(c.sent, msg)
 	return nil
 }

@@ -33,9 +33,11 @@ import (
 )
 
 const (
-	reconcileInterval       = 10 * time.Second
-	channelFinalSendTimeout = 30 * time.Second
-	channelShutdownTimeout  = 30 * time.Second
+	reconcileInterval          = 10 * time.Second
+	channelFinalSendTimeout    = 30 * time.Second
+	channelShutdownTimeout     = 30 * time.Second
+	weComFinalSendAttempts     = 3
+	weComFinalSendRetryInitial = 100 * time.Millisecond
 )
 
 type runningChannel struct {
@@ -368,7 +370,7 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelFinalSendTimeout)
 		defer cancel()
 		outgoing.Text = answer
-		return ch.Send(sendCtx, outgoing)
+		return sendChannelAnswer(sendCtx, ch, outgoing)
 	})
 	if err = ch.Start(ctx); err != nil {
 		return err
@@ -397,6 +399,32 @@ func thinkingNotifier(ctx context.Context, ch core.Channel, msg core.IncomingMes
 			ReplyToMessageID: msg.MessageID,
 		})
 	}
+}
+
+// sendChannelAnswer retries WeCom's final delivery without rerunning the
+// completed Chat or Agent turn. Other channels keep their existing one-shot
+// delivery behavior.
+func sendChannelAnswer(ctx context.Context, ch core.Channel, msg core.OutgoingMessage) error {
+	if ch.ChannelID() != "wecom" {
+		return ch.Send(ctx, msg)
+	}
+	delay := weComFinalSendRetryInitial
+	var err error
+	attempts := 0
+	for attempt := 1; attempt <= weComFinalSendAttempts; attempt++ {
+		attempts = attempt
+		if err = ch.Send(ctx, msg); err == nil {
+			return nil
+		}
+		if attempt == weComFinalSendAttempts {
+			break
+		}
+		if !waitForContext(ctx, delay) {
+			break
+		}
+		delay *= 2
+	}
+	return fmt.Errorf("deliver WeCom answer after %d attempts: %w", attempts, err)
 }
 
 // buildChannel constructs the platform-specific channel implementation for one chat_channel row.

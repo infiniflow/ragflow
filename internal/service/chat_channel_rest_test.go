@@ -149,6 +149,57 @@ func TestChatChannelRESTClientRunsThinkingNotifierBeforeCompletion(t *testing.T)
 	}
 }
 
+func TestChatChannelRESTClientAgentFailureSendsFallbackAfterThinking(t *testing.T) {
+	for _, event := range []string{"error", "cancelled"} {
+		t.Run(event, func(t *testing.T) {
+			db := setupChatChannelServiceTestDB(t)
+			if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
+				t.Fatal(err)
+			}
+			serviceTestContext(t, "owner", "owner")
+			if err := db.Create(&entity.User{ID: "owner", Email: "owner@example.com", AccessToken: new("owner-access")}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&entity.APIToken{TenantID: "owner", UserID: new("owner"), Token: "owner-key"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&entity.UserCanvas{ID: "agent", UserID: "owner"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			createServiceTestChannel(t, db, &entity.ChatChannel{
+				Config:   entity.JSONMap{},
+				ID:       "channel",
+				TenantID: "owner",
+				AgentID:  new("agent"),
+				Status:   1,
+			})
+
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: {\"event\":%q,\"data\":{\"message\":\"failed\"}}\n\n", event)
+			}))
+			defer api.Close()
+
+			notified := false
+			answer, err := NewChatChannelRESTClient(api.URL).HandleIncomingMessage(
+				t.Context(),
+				ChatChannelIncomingMessage{AccountID: "channel", ChatID: "external", Text: "hello"},
+				nil,
+				func() error {
+					notified = true
+					return nil
+				},
+			)
+			if err != nil || answer != chatChannelFailureReply {
+				t.Fatalf("answer=%q error=%v", answer, err)
+			}
+			if !notified {
+				t.Fatal("thinking placeholder was not attempted")
+			}
+		})
+	}
+}
+
 func TestChatChannelRESTPreservesFinalAndUserInput(t *testing.T) {
 	tests := []struct {
 		name       string
