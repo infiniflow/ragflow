@@ -115,6 +115,8 @@ kvrocks:
   username: '${KVROCKS_USERNAME:-}'
   password: '${REDIS_PASSWORD:-infini_rag_flow}'
   host: '${KVROCKS_HOST:-kvrocks}:6379'
+  tls: '${KVROCKS_TLS:-}'
+  tls_ca_file: '${KVROCKS_TLS_CA_FILE:-}'
 nats:
   host: ${NATS_HOST:-0.0.0.0}
   port: 4222
