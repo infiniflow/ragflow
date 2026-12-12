@@ -166,6 +166,8 @@ def test_create_dataset_pipeline_payload():
             "name": "kb",
             "parser_id": "",
             "pipeline_id": "0123456789abcdef0123456789abcdef",
+            "pipeline_version_id": "v1",
+            "pipeline_version_outdated": True,
         }
     )
 
@@ -173,6 +175,7 @@ def test_create_dataset_pipeline_payload():
         name="kb",
         parse_type=2,
         pipeline_id="0123456789abcdef0123456789abcdef",
+        pipeline_version_id="v1",
         permission="team",
     )
 
@@ -181,8 +184,11 @@ def test_create_dataset_pipeline_payload():
         "parse_type": 2,
         "permission": "team",
         "pipeline_id": "0123456789abcdef0123456789abcdef",
+        "pipeline_version_id": "v1",
     }
     assert dataset.pipeline_id == "0123456789abcdef0123456789abcdef"
+    assert dataset.pipeline_version_id == "v1"
+    assert dataset.pipeline_version_outdated is True
     assert dataset.parse_type == 2
 
 
@@ -220,9 +226,30 @@ def test_dataset_response_keeps_parser_fields():
 
     assert dataset.parser_id == "general"
     assert dataset.pipeline_id == "p1"
+    assert dataset.pipeline_version_id is None
+    assert dataset.pipeline_version_outdated is False
     assert dataset.language == "English"
     assert dataset.parse_type == 2
     assert not hasattr(dataset, "chunk_method")
+
+
+def test_list_and_update_dataset_pipeline_version(monkeypatch):
+    data = {"id": "ds-1", "pipeline_id": "p1", "pipeline_version_id": "v1", "pipeline_version_outdated": True}
+    rag = RecordingRAGFlow(update_data={**data, "name": "renamed"})
+    monkeypatch.setattr(rag, "get", lambda *args, **kwargs: FakeResponse({"code": 0, "data": [data]}))
+
+    dataset = rag.list_datasets(ids=["ds-1"])[0]
+    assert dataset.pipeline_version_id == "v1"
+    assert dataset.pipeline_version_outdated is True
+
+    dataset.update({"name": "renamed"})
+    assert rag.calls == [("PUT", "/datasets/ds-1", {"name": "renamed"})]
+    assert dataset.pipeline_version_id == "v1"
+
+    rag.update_data = {**data, "pipeline_version_id": "v2", "pipeline_version_outdated": False}
+    dataset.update({"pipeline_version_id": "v2"})
+    assert dataset.pipeline_version_id == "v2"
+    assert dataset.pipeline_version_outdated is False
 
 
 def test_update_sends_parser_selection_and_refreshes_mode():
@@ -234,6 +261,8 @@ def test_update_sends_parser_selection_and_refreshes_mode():
             "name": "kb",
             "parser_id": "general",
             "pipeline_id": "p1",
+            "pipeline_version_id": "v1",
+            "pipeline_version_outdated": True,
         },
     )
 
@@ -242,6 +271,8 @@ def test_update_sends_parser_selection_and_refreshes_mode():
     assert rag.calls == [("PUT", "/datasets/ds-1", {"parse_type": 1, "parser_id": "table"})]
     assert dataset.parser_id == "table"
     assert dataset.pipeline_id is None
+    assert dataset.pipeline_version_id is None
+    assert dataset.pipeline_version_outdated is False
     assert dataset.parse_type == 1
 
 
