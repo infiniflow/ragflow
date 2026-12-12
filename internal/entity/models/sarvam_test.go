@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"ragflow/internal/common"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -104,7 +105,9 @@ func TestSarvamV2Endpoint(t *testing.T) {
 
 func TestSarvamChatSendsAPIKey(t *testing.T) {
 	withSSRFBypass(t)
+	var userAgent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userAgent = r.Header.Get("User-Agent")
 		if r.URL.Path != "/chat/completions" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
@@ -144,11 +147,68 @@ func TestSarvamChatSendsAPIKey(t *testing.T) {
 		t.Errorf("Answer=%q", *resp.Answer)
 	}
 	assertModelUsage(t, usage, 3, 5, 8)
+	if !strings.HasPrefix(userAgent, "ragflow/") || !strings.Contains(userAgent, " Go/") {
+		t.Errorf("User-Agent=%q, want ragflow/<version> Go/<go-version>", userAgent)
+	}
+}
+
+func TestSarvamUserAgentFormat(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "https://api.sarvam.ai/v2/chat/completions", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+
+	applySarvamUserAgent(req)
+
+	want := "ragflow/" + common.GetRAGFlowVersion() + " Go/" + strings.TrimPrefix(runtime.Version(), "go")
+	if got := req.Header.Get("User-Agent"); got != want {
+		t.Errorf("User-Agent=%q, want %q", got, want)
+	}
+}
+
+func TestSarvamUserAgentPreservesCallerValue(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "https://api.sarvam.ai/v2/chat/completions", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("User-Agent", "caller-app/1.0")
+
+	applySarvamUserAgent(req)
+
+	if got := req.Header.Get("User-Agent"); got != "caller-app/1.0" {
+		t.Errorf("User-Agent=%q, want the caller value preserved", got)
+	}
+}
+
+func TestSarvamUserAgentPreservesExplicitlyEmptyValue(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "https://api.sarvam.ai/v2/chat/completions", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("User-Agent", "")
+
+	applySarvamUserAgent(req)
+
+	if got, ok := req.Header["User-Agent"]; !ok || len(got) != 1 || got[0] != "" {
+		t.Errorf("User-Agent=%q (present=%v), want the explicitly empty value preserved", got, ok)
+	}
+}
+
+func TestSarvamUserAgentNilHeader(t *testing.T) {
+	req := &http.Request{Method: http.MethodPost}
+
+	applySarvamUserAgent(req)
+
+	if got := req.Header.Get("User-Agent"); !strings.HasPrefix(got, "ragflow/") {
+		t.Errorf("User-Agent=%q, want ragflow/<version> Go/<go-version>", got)
+	}
 }
 
 func TestSarvamListModelsAndCheckConnection(t *testing.T) {
 	withSSRFBypass(t)
+	var userAgent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userAgent = r.Header.Get("User-Agent")
 		if r.Method != http.MethodGet || r.URL.Path != "/models" {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
 		}
@@ -199,5 +259,8 @@ func TestSarvamListModelsAndCheckConnection(t *testing.T) {
 	}
 	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
+	}
+	if !strings.HasPrefix(userAgent, "ragflow/") || !strings.Contains(userAgent, " Go/") {
+		t.Errorf("User-Agent=%q, want ragflow/<version> Go/<go-version>", userAgent)
 	}
 }
