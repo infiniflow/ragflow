@@ -152,6 +152,7 @@ func (o *SplitOperator) splitSentences(text string) []ChunkData {
 				if content != "" {
 					chunks = append(chunks, ChunkData{
 						Content: content,
+						Size:    utf8.RuneCountInString(content),
 						Index:   len(chunks),
 						Metadata: map[string]interface{}{
 							"language": DetectLanguage(content),
@@ -174,6 +175,7 @@ func (o *SplitOperator) splitSentences(text string) []ChunkData {
 		if content != "" {
 			chunks = append(chunks, ChunkData{
 				Content: content,
+				Size:    utf8.RuneCountInString(content),
 				Index:   len(chunks),
 				Metadata: map[string]interface{}{
 					"language": DetectLanguage(content),
@@ -209,6 +211,7 @@ func (o *SplitOperator) splitByChar(text string) []ChunkData {
 	for i := 0; i < n; i++ {
 		chunks = append(chunks, ChunkData{
 			Content:  string(runes[i]),
+			Size:     1,
 			Index:    i,
 			Metadata: map[string]interface{}{"language": languageFromCounts(cjkSuffix[i], letterSuffix[i])},
 		})
@@ -274,6 +277,7 @@ func (o *SplitOperator) splitByParagraph(text string) []ChunkData {
 		}
 		chunks = append(chunks, ChunkData{
 			Content: trimmed,
+			Size:    utf8.RuneCountInString(trimmed),
 			// Index is the chunk's position in the output, the same as for
 			// the other strategies. Using the paragraph's position in the
 			// split left gaps wherever a blank line was skipped (a two-chunk
