@@ -18,18 +18,20 @@ package sandbox
 
 import (
 	"context"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	tenkisdk "github.com/LuxorLabs/tenki-sdk-go/sandbox"
+	luxorsdk "go.luxor.ai/sandbox"
 )
 
-func TestTenkiProvider_ProviderTypeAndLanguages(t *testing.T) {
+func TestLuxorProvider_ProviderTypeAndLanguages(t *testing.T) {
 	t.Parallel()
-	p := newTenkiProviderFromEnv()
-	if p.ProviderType() != ProviderTenki {
-		t.Errorf("ProviderType = %q, want %q", p.ProviderType(), ProviderTenki)
+	p := newLuxorProviderFromEnv()
+	if p.ProviderType() != ProviderLuxor {
+		t.Errorf("ProviderType = %q, want %q", p.ProviderType(), ProviderLuxor)
 	}
 	langs := p.SupportedLanguages()
 	want := map[string]bool{"python": true, "javascript": true}
@@ -47,30 +49,30 @@ func TestTenkiProvider_ProviderTypeAndLanguages(t *testing.T) {
 	}
 }
 
-// TestTenkiProvider_Defaults exercises the env-var defaults. We clear
-// TENKI_* so the test is independent of the host environment. Cannot
+// TestLuxorProvider_Defaults exercises the env-var defaults. We clear
+// LUXOR_* so the test is independent of the host environment. Cannot
 // use t.Parallel with t.Setenv.
-func TestTenkiProvider_Defaults(t *testing.T) {
-	for _, k := range []string{"TENKI_IMAGE", "TENKI_TIMEOUT", "TENKI_ALLOW_OUTBOUND"} {
+func TestLuxorProvider_Defaults(t *testing.T) {
+	for _, k := range []string{"LUXOR_IMAGE", "LUXOR_TIMEOUT", "LUXOR_ALLOW_OUTBOUND"} {
 		t.Setenv(k, "")
 	}
-	p := newTenkiProviderFromEnv()
+	p := newLuxorProviderFromEnv()
 	if p.image != "" {
 		t.Errorf("image = %q, want empty (SDK default image)", p.image)
 	}
-	if p.timeout != tenkiDefaultTimeout || p.maxLifetime != tenkiDefaultMaxLifetime {
-		t.Errorf("timeouts = execution:%v lifetime:%v, want execution:%v lifetime:%v", p.timeout, p.maxLifetime, tenkiDefaultTimeout, tenkiDefaultMaxLifetime)
+	if p.timeout != luxorDefaultTimeout || p.maxLifetime != luxorDefaultMaxLifetime {
+		t.Errorf("timeouts = execution:%v lifetime:%v, want execution:%v lifetime:%v", p.timeout, p.maxLifetime, luxorDefaultTimeout, luxorDefaultMaxLifetime)
 	}
 	if p.allowOutbound {
 		t.Errorf("allowOutbound = true, want false by default (network is opt-in)")
 	}
 }
 
-func TestTenkiProvider_EnvOverride(t *testing.T) {
-	t.Setenv("TENKI_IMAGE", "custom-image")
-	t.Setenv("TENKI_TIMEOUT", "120")
-	t.Setenv("TENKI_ALLOW_OUTBOUND", "true")
-	p := newTenkiProviderFromEnv()
+func TestLuxorProvider_EnvOverride(t *testing.T) {
+	t.Setenv("LUXOR_IMAGE", "custom-image")
+	t.Setenv("LUXOR_TIMEOUT", "120")
+	t.Setenv("LUXOR_ALLOW_OUTBOUND", "true")
+	p := newLuxorProviderFromEnv()
 	if p.image != "custom-image" {
 		t.Errorf("image = %q, want %q", p.image, "custom-image")
 	}
@@ -78,12 +80,12 @@ func TestTenkiProvider_EnvOverride(t *testing.T) {
 		t.Errorf("timeout = %v, want 120s", p.timeout)
 	}
 	if !p.allowOutbound {
-		t.Errorf("allowOutbound = false, want true when TENKI_ALLOW_OUTBOUND=true")
+		t.Errorf("allowOutbound = false, want true when LUXOR_ALLOW_OUTBOUND=true")
 	}
 }
 
-func TestTenkiProvider_ConfigUsesCanonicalKeysAndLimits(t *testing.T) {
-	p := newTenkiProviderFromConfig(map[string]any{
+func TestLuxorProvider_ConfigUsesCanonicalKeysAndLimits(t *testing.T) {
+	p := newLuxorProviderFromConfig(map[string]any{
 		"api_key":            "tk_test",
 		"base_url":           "https://example.test",
 		"timeout":            "45",
@@ -105,42 +107,42 @@ func TestTenkiProvider_ConfigUsesCanonicalKeysAndLimits(t *testing.T) {
 		p.maxOutputBytes != 2048 || p.maxArtifacts != 3 || p.maxArtifactBytes != 4096 {
 		t.Fatalf("resource limits were not loaded: %+v", p)
 	}
-	if legacy := newTenkiProviderFromConfig(map[string]any{"API_KEY": "legacy", "TIMEOUT": 7}); legacy.apiKey != "" || legacy.timeout != tenkiDefaultTimeout {
+	if legacy := newLuxorProviderFromConfig(map[string]any{"API_KEY": "legacy", "TIMEOUT": 7}); legacy.apiKey != "" || legacy.timeout != luxorDefaultTimeout {
 		t.Fatalf("uppercase compatibility keys must not be accepted: %+v", legacy)
 	}
 }
 
-func TestTenkiProvider_OutputCapCountsRawBytes(t *testing.T) {
-	if err := validateTenkiOutputSize("é", "x", 2); err == nil {
+func TestLuxorProvider_OutputCapCountsRawBytes(t *testing.T) {
+	if err := validateLuxorOutputSize("é", "x", 2); err == nil {
 		t.Fatal("expected UTF-8 output to be rejected by byte cap")
 	}
-	if err := validateTenkiOutputSize("ok", "x", 3); err != nil {
+	if err := validateLuxorOutputSize("ok", "x", 3); err != nil {
 		t.Fatalf("unexpected output-cap error: %v", err)
 	}
 }
 
-// TestTenkiProvider_Initialize_MissingCreds verifies the provider
-// refuses to initialize when TENKI_API_KEY is unset.
-func TestTenkiProvider_Initialize_MissingCreds(t *testing.T) {
-	t.Setenv("TENKI_API_KEY", "")
-	p := newTenkiProviderFromEnv()
+// TestLuxorProvider_Initialize_MissingCreds verifies the provider
+// refuses to initialize when LUXOR_API_KEY is unset.
+func TestLuxorProvider_Initialize_MissingCreds(t *testing.T) {
+	t.Setenv("LUXOR_API_KEY", "")
+	p := newLuxorProviderFromEnv()
 	err := p.Initialize(context.Background())
 	if err == nil {
 		t.Fatalf("Initialize with no creds: got nil error, want one")
 	}
-	if !strings.Contains(err.Error(), "TENKI_API_KEY") {
-		t.Errorf("err = %v, want to mention TENKI_API_KEY", err)
+	if !strings.Contains(err.Error(), "LUXOR_API_KEY") {
+		t.Errorf("err = %v, want to mention LUXOR_API_KEY", err)
 	}
 }
 
-// TestTenkiProvider_AllOps_BeforeInit verifies the "not initialized"
+// TestLuxorProvider_AllOps_BeforeInit verifies the "not initialized"
 // guard is in place for every operational method.
-func TestTenkiProvider_AllOps_BeforeInit(t *testing.T) {
+func TestLuxorProvider_AllOps_BeforeInit(t *testing.T) {
 	t.Parallel()
-	p := newTenkiProviderFromEnv()
+	p := newLuxorProviderFromEnv()
 	// Do NOT call Initialize.
 
-	inst := &SandboxInstance{InstanceID: "x", Provider: ProviderTenki}
+	inst := &SandboxInstance{InstanceID: "x", Provider: ProviderLuxor}
 	if _, err := p.CreateInstance(t.Context(), "python"); err == nil {
 		t.Errorf("CreateInstance before init: got nil error, want one")
 	}
@@ -155,9 +157,9 @@ func TestTenkiProvider_AllOps_BeforeInit(t *testing.T) {
 	}
 }
 
-func TestTenkiProvider_ExecuteCode_RejectsBadInputs(t *testing.T) {
+func TestLuxorProvider_ExecuteCode_RejectsBadInputs(t *testing.T) {
 	t.Parallel()
-	p := newTenkiProviderFromEnv()
+	p := newLuxorProviderFromEnv()
 	// Force "initialized" without building the SDK client so we can
 	// test the input-validation paths without a network call.
 	p.initialized = true
@@ -226,18 +228,18 @@ func TestTenkiProvider_ExecuteCode_RejectsBadInputs(t *testing.T) {
 	}
 }
 
-func TestTenkiProvider_CreateInstance_UnsupportedLanguage(t *testing.T) {
+func TestLuxorProvider_CreateInstance_UnsupportedLanguage(t *testing.T) {
 	t.Parallel()
-	p := newTenkiProviderFromEnv()
+	p := newLuxorProviderFromEnv()
 	p.initialized = true
 	if _, err := p.CreateInstance(t.Context(), "ruby"); err == nil {
 		t.Errorf("CreateInstance(ruby): got nil error, want one")
 	}
 }
 
-func TestTenkiProvider_DestroyInstance_EmptyID(t *testing.T) {
+func TestLuxorProvider_DestroyInstance_EmptyID(t *testing.T) {
 	t.Parallel()
-	p := newTenkiProviderFromEnv()
+	p := newLuxorProviderFromEnv()
 	p.initialized = true
 	if err := p.DestroyInstance(t.Context(), &SandboxInstance{InstanceID: ""}); err == nil {
 		t.Errorf("DestroyInstance(empty id): got nil error, want one")
@@ -247,20 +249,20 @@ func TestTenkiProvider_DestroyInstance_EmptyID(t *testing.T) {
 	}
 }
 
-// TestTenkiProvider_BuildTenkiExecutionResult unit-tests the
+// TestLuxorProvider_BuildLuxorExecutionResult unit-tests the
 // result-mapping helper, including the marker-extraction path, using
 // a hand-built SDK Result (no network).
-func TestTenkiProvider_BuildTenkiExecutionResult(t *testing.T) {
+func TestLuxorProvider_BuildLuxorExecutionResult(t *testing.T) {
 	t.Parallel()
-	r := &tenkisdk.Result{
+	r := &luxorsdk.Result{
 		Stdout:   []byte("hello\n"),
 		Stderr:   []byte(""),
 		ExitCode: 0,
-		Status:   tenkisdk.CommandStatusSucceeded,
+		Status:   luxorsdk.CommandStatusSucceeded,
 	}
-	res := buildTenkiExecutionResult(r, "python", time.Now())
+	res := buildLuxorExecutionResult(r, "python", time.Now())
 	if res == nil {
-		t.Fatalf("buildTenkiExecutionResult returned nil")
+		t.Fatalf("buildLuxorExecutionResult returned nil")
 	}
 	if res.ExitCode != 0 {
 		t.Errorf("ExitCode = %d, want 0", res.ExitCode)
@@ -273,20 +275,113 @@ func TestTenkiProvider_BuildTenkiExecutionResult(t *testing.T) {
 	}
 }
 
-// TestTenkiProvider_ProviderType_StaysDistinct ensures the tenki
+func TestLuxorProvider_BuildLuxorExecutionResult_Status(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		status   luxorsdk.CommandStatus
+		exitCode int32
+		wantCode int
+	}{
+		{"success", luxorsdk.CommandStatusSucceeded, 0, 0},
+		{"failure", luxorsdk.CommandStatusFailed, 7, 7},
+		{"timeout with zero exit", luxorsdk.CommandStatusTimedOut, 0, 124},
+		{"timeout with nonzero exit", luxorsdk.CommandStatusTimedOut, 137, 124},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &luxorsdk.Result{
+				Stdout: []byte("partial output\n"), Stderr: []byte("partial error\n"),
+				ExitCode: tc.exitCode, Status: tc.status,
+			}
+			result := buildLuxorExecutionResult(r, "python", time.Now())
+			if result.ExitCode != tc.wantCode {
+				t.Errorf("ExitCode = %d, want %d", result.ExitCode, tc.wantCode)
+			}
+			if result.Stdout != string(r.Stdout) || result.Stderr != string(r.Stderr) {
+				t.Errorf("partial output changed: stdout=%q stderr=%q", result.Stdout, result.Stderr)
+			}
+			for _, key := range []string{"luxor_status", "tenki_status"} {
+				if result.Metadata[key] != string(tc.status) {
+					t.Errorf("%s = %v, want %s", key, result.Metadata[key], tc.status)
+				}
+			}
+		})
+	}
+}
+
+// TestLuxorProvider_ProviderType_StaysDistinct ensures the Luxor
 // provider does not collide on the wire with the other providers.
-func TestTenkiProvider_ProviderType_StaysDistinct(t *testing.T) {
+func TestLuxorProvider_ProviderType_StaysDistinct(t *testing.T) {
 	t.Parallel()
 	seen := map[ProviderType]bool{}
 	for _, p := range []SandboxProvider{
 		newSelfManagedProviderFromEnv(),
 		newAliyunProviderFromEnv(),
 		newE2BProviderFromEnv(),
-		newTenkiProviderFromEnv(),
+		newLuxorProviderFromEnv(),
 	} {
 		if seen[p.ProviderType()] {
 			t.Errorf("provider type %q seen twice", p.ProviderType())
 		}
 		seen[p.ProviderType()] = true
 	}
+}
+
+func TestLuxorProvider_EnvironmentPrecedence(t *testing.T) {
+	for _, field := range []struct{ key, suffix string }{
+		{"api_key", "API_KEY"}, {"base_url", "API_URL"}, {"image", "IMAGE"},
+		{"timeout", "TIMEOUT"}, {"allow_outbound", "ALLOW_OUTBOUND"},
+	} {
+		t.Run(field.key, func(t *testing.T) {
+			current, previous := "LUXOR_"+field.suffix, "TENKI_"+field.suffix
+			t.Setenv(current, "")
+			t.Setenv(previous, "previous")
+			if err := os.Unsetenv(current); err != nil {
+				t.Fatal(err)
+			}
+			if got := luxorConfigFromEnv()[field.key]; got != "previous" {
+				t.Fatalf("fallback = %v", got)
+			}
+			t.Setenv(current, "current")
+			if got := luxorConfigFromEnv()[field.key]; got != "current" {
+				t.Fatalf("preferred value = %v", got)
+			}
+			t.Setenv(current, "")
+			if got := luxorConfigFromEnv()[field.key]; got != "" {
+				t.Fatalf("explicit empty value = %v", got)
+			}
+		})
+	}
+}
+
+func TestLuxorProvider_StoredConfigAndDisplayName(t *testing.T) {
+	cfg := map[string]any{"api_key": "lx_test", "timeout": 45, "max_lifetime": 3600, "max_output_bytes": 1024, "max_artifact_bytes": 1024}
+	if err := ValidateConfig("tenki", cfg); err != nil {
+		t.Fatal(err)
+	}
+	p, err := buildProviderFromConfig(ProviderType("tenki"), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	luxor, ok := p.(*LuxorProvider)
+	if !ok || luxor.ProviderType() != ProviderType("tenki") || luxor.apiKey != "lx_test" || luxor.timeout != 45*time.Second {
+		t.Fatalf("stored config did not select Luxor: %#v", p)
+	}
+	envProvider, err := buildProvider(ProviderType("tenki"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.TypeOf(envProvider) != reflect.TypeOf(p) {
+		t.Fatalf("environment provider = %T", envProvider)
+	}
+	for _, provider := range ListProviders() {
+		if provider["id"] == "tenki" {
+			if provider["name"] != "Luxor" {
+				t.Fatalf("display name = %v", provider["name"])
+			}
+			return
+		}
+	}
+	t.Fatal("stored provider ID missing from catalog")
 }
