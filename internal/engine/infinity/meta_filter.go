@@ -445,10 +445,15 @@ func csvOrList(value interface{}, flt map[string]interface{}) []interface{} {
 // parser. Its string-constant parser unescapes backslash-quoted quotes, but
 // leaves doubled SQL apostrophes intact. JSON Unicode escapes keep quotes and
 // backslashes out of that intermediate syntax while preserving the JSON value.
+// Parentheses are escaped as well: the SDK counts them when grouping a
+// filter, even inside string constants, so an unmatched one (for example
+// `O'Reilly (draft`) would break the enclosing `kb_id IN (...) AND (...)`.
 func jsonStringSQLLiteral(value string) string {
 	encoded, _ := json.Marshal(value) // Marshaling a string cannot fail.
 	payload := string(encoded[1 : len(encoded)-1])
-	payload = strings.NewReplacer(`\\`, `\u005c`, `\"`, `\u0022`, "'", `\u0027`).Replace(payload)
+	payload = strings.NewReplacer(
+		`\\`, `\u005c`, `\"`, `\u0022`, "'", `\u0027`, "(", `\u0028`, ")", `\u0029`,
+	).Replace(payload)
 	return `'"` + payload + `"'`
 }
 
@@ -525,7 +530,17 @@ func parseJSONArray(s string) []interface{} {
 			continue
 		}
 		if len(p) >= 2 {
-			if (p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'') {
+			if p[0] == '"' && p[len(p)-1] == '"' {
+				// Decode JSON escapes (e.g. `\"`, `\\`, `\u00e9`) so the member
+				// reaches the literal encoder as its real value rather than
+				// with the escapes from the array text still attached.
+				var decoded string
+				if err := json.Unmarshal([]byte(p), &decoded); err == nil {
+					p = decoded
+				} else {
+					p = p[1 : len(p)-1]
+				}
+			} else if p[0] == '\'' && p[len(p)-1] == '\'' {
 				p = p[1 : len(p)-1]
 			}
 		}

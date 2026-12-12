@@ -143,3 +143,103 @@ func TestMetadataStringPredicatesCompose(t *testing.T) {
 		}
 	}
 }
+
+// jsonContainsStrings walks a parsed filter and returns the decoded string
+// operand of every JSON_CONTAINS call, plus whether a `kb_id IN` was found.
+func jsonContainsStrings(t *testing.T, sql string) (got []string, hasKBFilter bool) {
+	t.Helper()
+	expr, err := infinity.ParseFilter(sql)
+	if err != nil {
+		t.Fatalf("SDK cannot parse %q: %v", sql, err)
+	}
+	// The node type lives in the SDK's internal Thrift package; infer it.
+	stack := singleton(expr)
+	for len(stack) > 0 {
+		node := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if in := node.Type.InExpr; in != nil {
+			if col := in.LeftOperand.Type.ColumnExpr; col != nil && slices.Equal(col.ColumnName, []string{"kb_id"}) && len(in.Arguments) > 0 {
+				hasKBFilter = true
+			}
+			continue
+		}
+		fn := node.Type.FunctionExpr
+		if fn == nil {
+			continue
+		}
+		if !strings.EqualFold(fn.FunctionName, "json_contains") {
+			stack = append(stack, fn.Arguments...)
+			continue
+		}
+		if len(fn.Arguments) != 3 || fn.Arguments[2].Type.ConstantExpr == nil || fn.Arguments[2].Type.ConstantExpr.StrValue == nil {
+			t.Fatalf("bad JSON_CONTAINS in %q", sql)
+		}
+		var value string
+		if err := json.Unmarshal([]byte(*fn.Arguments[2].Type.ConstantExpr.StrValue), &value); err != nil {
+			t.Fatalf("bad JSON in %q: %v", sql, err)
+		}
+		got = append(got, value)
+	}
+	return got, hasKBFilter
+}
+
+// TestMetadataMembershipDecodesJSONArrayText checks that JSON escapes in
+// array text are decoded once, so native lists and JSON-array text send the
+// same value to Infinity.
+func TestMetadataMembershipDecodesJSONArrayText(t *testing.T) {
+	inputs := map[string]interface{}{
+		"json text":   `["a\"b", "c\\d", "\u00e9", "x, (y"]`,
+		"native list": []interface{}{`a"b`, `c\d`, "é", "x, (y"},
+	}
+	want := []string{`a"b`, `c\d`, "é", "x, (y"}
+	slices.Sort(want)
+	for _, op := range []string{"in", "not in"} {
+		for name, input := range inputs {
+			t.Run(op+"/"+name, func(t *testing.T) {
+				sql, err := NewMetaFilterTranslator().Translate(map[string]interface{}{"op": op, "key": "label", "value": input})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, _ := jsonContainsStrings(t, sql)
+				slices.Sort(got)
+				if !slices.Equal(got, want) {
+					t.Fatalf("SDK sent %q, want %q (SQL %q)", got, want, sql)
+				}
+			})
+		}
+	}
+}
+
+// TestTenantMetadataFilterKeepsUnbalancedParentheses checks the complete
+// filter passed to Table.Filter: an unmatched parenthesis in a metadata value
+// must not swallow the metadata predicate or empty the dataset condition.
+func TestTenantMetadataFilterKeepsUnbalancedParentheses(t *testing.T) {
+	for _, value := range []string{`O'Reilly (draft`, `draft)`, `((`, `a) OR (b`} {
+		for _, op := range []string{"=", "≠", "contains", "not contains", "in", "not in"} {
+			t.Run(op+"/"+value, func(t *testing.T) {
+				var input interface{} = value
+				if op == "in" || op == "not in" {
+					input = []interface{}{value}
+				}
+				where, err := BuildInfinityFilter([]map[string]interface{}{{"key": "author", "op": op, "value": input}}, "and")
+				if err != nil {
+					t.Fatal(err)
+				}
+				full := buildTenantMetadataFilter([]string{"kb1", "kb2"}, where)
+				got, hasKBFilter := jsonContainsStrings(t, full)
+				if !hasKBFilter {
+					t.Fatalf("dataset condition lost in %q", full)
+				}
+				want := value
+				if op == "in" || op == "not in" {
+					want = strings.ToLower(value)
+				}
+				if !slices.Equal(got, []string{want}) {
+					t.Fatalf("SDK sent %q, want [%q] (filter %q)", got, want, full)
+				}
+			})
+		}
+	}
+}
+
+func singleton[T any](v T) []T { return []T{v} }

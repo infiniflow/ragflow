@@ -788,9 +788,9 @@ func collectMetadataDocIDs(groups []dao.TenantKBIDs, query func(dao.TenantKBIDs)
 	return common.Deduplicate(docIDs)
 }
 
-func (e *Engine) filterDocIDsByMetaInTenant(ctx context.Context, tenantID string, kbIDs []string, whereClause string) []string {
-	tableName := buildMetadataTableName(tenantID)
-
+// buildTenantMetadataFilter scopes a translated metadata predicate to the
+// given datasets. It is the complete filter passed to Table.Filter.
+func buildTenantMetadataFilter(kbIDs []string, whereClause string) string {
 	// Add KB filter using IN clause. Escape any single quotes in the IDs
 	// defensively — KB IDs are normally UUIDs, but malformed input must
 	// not be able to break out of the literal and alter the query.
@@ -803,7 +803,13 @@ func (e *Engine) filterDocIDsByMetaInTenant(ctx context.Context, tenantID string
 	// doesn't get re-grouped by an internal OR. Without the parens,
 	// `kbFilter AND a OR b` parses as `(kbFilter AND a) OR b`, which can
 	// match rows in other KBs.
-	whereClause = kbFilter + " AND (" + whereClause + ")"
+	return kbFilter + " AND (" + whereClause + ")"
+}
+
+func (e *Engine) filterDocIDsByMetaInTenant(ctx context.Context, tenantID string, kbIDs []string, whereClause string) []string {
+	tableName := buildMetadataTableName(tenantID)
+
+	whereClause = buildTenantMetadataFilter(kbIDs, whereClause)
 
 	// Use Infinity connection to execute query
 	infinityDB, release, err := e.client.checkoutDatabase(ctx, "metadata.go")
