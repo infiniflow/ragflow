@@ -1252,33 +1252,102 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 
 	// Fetch parent chunks and aggregate
 	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
-	vectorSize := 1024
-	for key, childList := range momChunks {
-		momID := key.momID
+	// Fetch parent chunks once per knowledge base. A knowledge base scopes the
+	// index, so one terms query over all of its parent ids replaces the
+	// per-parent round trip: the previous loop issued one Search per parent,
+	// turning a single retrieval into as many document-engine RTTs as the
+	// result window happened to contain parent chunks. Rows are keyed by the
+	// same (mom_id, doc_id, kb_id) identity used to group children, so a legacy
+	// id shared across documents still cannot cross a document boundary.
+	parentsByKey := make(map[parentKey]map[string]interface{}, len(momChunks))
+	idsByKB := make(map[string][]string, len(momChunks))
+	for key := range momChunks {
+		idsByKB[key.kbID] = append(idsByKB[key.kbID], key.momID)
+	}
+	// Cap each batch so the request body and the engine's result window stay
+	// bounded when a knowledge base contributes a very large parent set.
+	const parentBatchSize = 1000
+	for kbID, momIDs := range idsByKB {
+		for start := 0; start < len(momIDs); start += parentBatchSize {
+			end := min(start+parentBatchSize, len(momIDs))
+			batch := momIDs[start:end]
+			parentResult, err := docEngine.Search(ctx, &types.SearchRequest{
+				IndexNames:         indexNames,
+				KbIDs:              []string{kbID},
+				Limit:              len(batch),
+				IncludeUnavailable: true,
+				Filter: map[string]interface{}{
+					"id": batch,
+				},
+			})
+			if err != nil {
+				common.Warn("Failed to get parent chunks", zap.String("kbID", kbID), zap.Int("momIDs", len(batch)), zap.Error(err))
+				continue
+			}
+			if parentResult == nil {
+				continue
+			}
+			for _, chunk := range parentResult.Chunks {
+				parentID, _ := chunk["id"].(string)
+				if parentID == "" {
+					parentID, _ = chunk["_id"].(string)
+				}
+				parentDocID, _ := chunk["doc_id"].(string)
+				parentsByKey[parentKey{momID: parentID, docID: parentDocID, kbID: kbID}] = chunk
+			}
+		}
+	}
+
+	// A batch can return duplicate IDs from different documents. Those rows
+	// may consume the result limit before the requested document's parent is
+	// returned, so retry only keys that were not resolved by the batch.
+	for key := range momChunks {
+		if _, ok := parentsByKey[key]; ok {
+			continue
+		}
 		parentResult, err := docEngine.Search(ctx, &types.SearchRequest{
 			IndexNames:         indexNames,
 			KbIDs:              []string{key.kbID},
 			Limit:              1,
 			IncludeUnavailable: true,
 			Filter: map[string]interface{}{
-				"id":     momID,
+				"id":     key.momID,
 				"doc_id": key.docID,
 			},
 		})
 		if err != nil {
-			common.Warn("Failed to get parent chunk", zap.String("momID", momID), zap.Error(err))
+			common.Warn("Failed to retry parent chunk lookup", zap.String("momID", key.momID), zap.String("docID", key.docID), zap.Error(err))
+			continue
+		}
+		if parentResult == nil {
+			continue
+		}
+		for _, chunk := range parentResult.Chunks {
+			parentID, _ := chunk["id"].(string)
+			if parentID == "" {
+				parentID, _ = chunk["_id"].(string)
+			}
+			parentDocID, _ := chunk["doc_id"].(string)
+			if parentID == key.momID && parentDocID == key.docID {
+				parentsByKey[key] = chunk
+				break
+			}
+		}
+	}
+
+	vectorSize := 1024
+	for key, childList := range momChunks {
+		momID := key.momID
+		parentMap, ok := parentsByKey[key]
+		if !ok {
+			// Parent missing (deleted, filtered, or out of the child's document
+			// scope) — keep the child chunks so a partial parent-child write never
+			// loses a relevant hit.
 			for _, child := range childList {
 				remainingChunks = append(remainingChunks, child.chunk)
 			}
 			continue
 		}
-		if parentResult == nil || len(parentResult.Chunks) == 0 {
-			for _, child := range childList {
-				remainingChunks = append(remainingChunks, child.chunk)
-			}
-			continue
-		}
-		parentMap := parentResult.Chunks[0]
 
 		// Calculate average similarity
 		simBuf := make([]float64, 0, len(childList))
@@ -1380,15 +1449,11 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	}
 
 	// Sort by similarity descending
-	for i := 0; i < len(remainingChunks); i++ {
-		for j := i + 1; j < len(remainingChunks); j++ {
-			simI, _ := remainingChunks[i]["similarity"].(float64)
-			simJ, _ := remainingChunks[j]["similarity"].(float64)
-			if simJ > simI {
-				remainingChunks[i], remainingChunks[j] = remainingChunks[j], remainingChunks[i]
-			}
-		}
-	}
+	sort.Slice(remainingChunks, func(i, j int) bool {
+		simI, _ := remainingChunks[i]["similarity"].(float64)
+		simJ, _ := remainingChunks[j]["similarity"].(float64)
+		return simI > simJ
+	})
 
 	common.Info("RetrievalByChildren finished", zap.Int("momChunks", len(momChunks)), zap.Int("resultChunks", len(remainingChunks)))
 	return remainingChunks
