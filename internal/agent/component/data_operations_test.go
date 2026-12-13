@@ -237,6 +237,35 @@ func TestDataOperations_FilterValues(t *testing.T) {
 	}
 }
 
+// TestDataOperations_FilterValuesLargeNumbers: a whole-number value stored as
+// float64 must compare equal to the same number given literally or through a
+// {{...}} reference, on both sides of the rule.
+func TestDataOperations_FilterValuesLargeNumbers(t *testing.T) {
+	for _, value := range []string{"1234567", "{{begin_0@order_id}}"} {
+		c, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{"cpn_0@items"},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "id", "operator": "=", "value": value}},
+		})
+		state := canvas.NewCanvasState("run-5n", "task-5n")
+		state.Outputs["begin_0"] = map[string]any{"order_id": float64(1234567)}
+		state.Outputs["cpn_0"] = map[string]any{"items": []any{
+			map[string]any{"id": float64(1234567)},
+			map[string]any{"id": float64(7654321)},
+		}}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("value %q: Invoke: %v", value, err)
+		}
+		got, _ := out["result"].([]any)
+		if len(got) != 1 {
+			t.Errorf("value %q: expected 1 kept dict, got %d: %v", value, len(got), got)
+		}
+	}
+}
+
 // TestDataOperations_AppendOrUpdate: applies updates and resolves
 // {{ref}} placeholders against state.
 func TestDataOperations_AppendOrUpdate(t *testing.T) {

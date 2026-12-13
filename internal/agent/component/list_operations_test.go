@@ -454,6 +454,32 @@ func TestListOperations_FilterEqBool(t *testing.T) {
 	}
 }
 
+// TestListOperations_FilterEqLargeNumber: JSON numbers decode as float64, and
+// a filter value typed as "1234567" must match the number 1234567. %v renders
+// it as 1.234567e+06.
+func TestListOperations_FilterEqLargeNumber(t *testing.T) {
+	c, err := NewListOperationsComponent(map[string]any{
+		"query":      "cpn_0@xs",
+		"operations": "filter",
+		"filter":     map[string]any{"operator": "=", "value": "1234567"},
+	})
+	if err != nil {
+		t.Fatalf("NewListOperationsComponent: %v", err)
+	}
+	state := canvas.NewCanvasState("run-fnum", "task-fnum")
+	state.Outputs["cpn_0"] = map[string]any{"xs": []any{float64(1234567), float64(7654321), "1234567", 2.5}}
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	got, _ := out["result"].([]any)
+	if len(got) != 2 {
+		t.Errorf("expected 2 matches (1234567 and \"1234567\"), got %d: %v", len(got), got)
+	}
+}
+
 // TestListOperations_UnknownOp_ReturnsError pins Change #1: the
 // defensive default: branch in Invoke() must surface an explicit
 // error for any operation name that bypasses the allowlist. We

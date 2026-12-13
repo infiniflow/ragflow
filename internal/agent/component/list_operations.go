@@ -550,15 +550,22 @@ func dedupKey(v any) string {
 // Bools are rendered as "True" / "False" (Python's str() output) so
 // filter `=` comparisons match the Python DSL  Mirrors
 // agent/component/list_operations.py:151-153.
+//
+// Floats are rendered the way template references render them
+// (runtime.FormatDisplayValue): JSON numbers decode as float64, and %v
+// would print 1234567 as 1.234567e+06, which matches neither a typed
+// filter value nor one resolved from a {{...}} reference.
 func normValue(v any) string {
-	if v == nil {
+	switch x := v.(type) {
+	case nil:
 		return ""
-	}
-	if b, ok := v.(bool); ok {
-		if b {
+	case bool:
+		if x {
 			return "True"
 		}
 		return "False"
+	case float64, float32:
+		return runtime.FormatDisplayValue(x)
 	}
 	return fmt.Sprintf("%v", v)
 }

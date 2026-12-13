@@ -363,3 +363,36 @@ func TestExtractRefs_ColonBearing(t *testing.T) {
 		t.Fatalf("ExtractRefs colon-bearing: got %v want %v", got, want)
 	}
 }
+
+// TestResolveTemplate_RendersNonStringValuesAsJSON pins how non-string values
+// are written into a template. Prompts and SQL are built with ResolveTemplate,
+// so a dict output must arrive as JSON (not Go's map[k:v]) and a JSON number
+// decoded as float64 must keep its plain digits (not 1.234567e+06).
+func TestResolveTemplate_RendersNonStringValuesAsJSON(t *testing.T) {
+	s := NewCanvasState("run-1", "task-1")
+	s.SetVar("begin_0", "order_id", float64(1234567))
+	s.SetVar("begin_0", "ratio", 0.25)
+	s.SetVar("begin_0", "ok", true)
+	s.SetVar("code_0", "result", map[string]any{"name": "Ada Lovelace", "count": float64(2)})
+	s.SetVar("code_0", "tags", []any{"user: 1", "b&c"})
+
+	cases := []struct {
+		template string
+		want     string
+	}{
+		{"SELECT * FROM orders WHERE id = '{{begin_0@order_id}}'", "SELECT * FROM orders WHERE id = '1234567'"},
+		{"r={{begin_0@ratio}} ok={{begin_0@ok}}", "r=0.25 ok=true"},
+		{"Data: {{code_0@result}}", `Data: {"count":2,"name":"Ada Lovelace"}`},
+		{"Tags: {{code_0@tags}}", `Tags: ["user: 1","b&c"]`},
+		{"Name: {{code_0@result.name}}", "Name: Ada Lovelace"},
+	}
+	for _, c := range cases {
+		got, err := ResolveTemplate(c.template, s)
+		if err != nil {
+			t.Fatalf("%q: unexpected error: %v", c.template, err)
+		}
+		if got != c.want {
+			t.Errorf("%q: got %q want %q", c.template, got, c.want)
+		}
+	}
+}
