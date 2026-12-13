@@ -448,6 +448,64 @@ func TestHandleAndExecute_AlreadyTerminalTaskClosesItsOpenRunRecord(t *testing.T
 	}
 }
 
+// TestHandleAndExecute_AlreadyTerminalTaskClearsTheDocumentGauge verifies that
+// the delivery which finds the task terminal also clears the document gauge the
+// settling delivery may have left active: it can die between writing the status
+// and resetting the gauge, and every later attempt stops at the terminal branch.
+// The duration an earlier progress flush stored must survive the reset.
+func TestHandleAndExecute_AlreadyTerminalTaskClearsTheDocumentGauge(t *testing.T) {
+	for _, taskStatus := range []string{common.FAILED, common.STOPPED, common.COMPLETED} {
+		t.Run(taskStatus, func(t *testing.T) {
+			db := testutil.SetupTestDB(t)
+			cleanup := testutil.ReplaceDBForTest(t, db)
+			defer cleanup()
+
+			_, _, docID, taskID := testutil.SeedTestData(t, db)
+			if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+				Update("status", taskStatus).Error; err != nil {
+				t.Fatalf("set status %s: %v", taskStatus, err)
+			}
+			if err := db.Model(&entity.Document{}).Where("id = ?", docID).
+				Updates(map[string]any{"progress": 0.45, "process_duration": 12.5}).Error; err != nil {
+				t.Fatalf("seed an active gauge: %v", err)
+			}
+
+			ingestor := newUnitIngestor("test-gauge-"+taskStatus, 1)
+			handle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
+			ingestor.handleAndExecute(nil, handle)
+			if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+				t.Fatalf("expected 1 Ack/0 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+			}
+
+			var doc entity.Document
+			if err := db.Where("id = ?", docID).First(&doc).Error; err != nil {
+				t.Fatalf("reload document: %v", err)
+			}
+			if doc.Progress != -1 {
+				t.Fatalf("document progress = %v, want -1 (gauge cleared)", doc.Progress)
+			}
+			if doc.ProcessDuration != 12.5 {
+				t.Fatalf("document duration = %v, want the stored 12.5", doc.ProcessDuration)
+			}
+
+			// A redelivery of the same terminal task must leave the cleared
+			// gauge and the measured duration exactly as they are.
+			second := &fakeTaskHandle{msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
+			ingestor.handleAndExecute(nil, second)
+			if second.acks.Load() != 1 {
+				t.Fatalf("redelivery expected 1 Ack, got %d", second.acks.Load())
+			}
+			var again entity.Document
+			if err := db.Where("id = ?", docID).First(&again).Error; err != nil {
+				t.Fatalf("reload document after redelivery: %v", err)
+			}
+			if again.Progress != -1 || again.ProcessDuration != 12.5 {
+				t.Fatalf("redelivery changed the document: progress=%v duration=%v", again.Progress, again.ProcessDuration)
+			}
+		})
+	}
+}
+
 // TestHandleAndExecute_StoppingTaskConvergedAndAcks verifies that a task in STOPPING
 // status is transitioned to STOPPED by StartRunning and then Acked.
 func TestHandleAndExecute_StoppingTaskConvergedAndAcks(t *testing.T) {

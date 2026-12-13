@@ -741,6 +741,10 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 			e.nackHandle(hb, handle, taskMessage.TaskID)
 			return
 		}
+		// The delivery that wrote this status may also have died before it
+		// cleared the document gauge, and every later attempt stops here, so
+		// this is the last chance to clear it.
+		e.retryGaugeReset(taskRootCtx, handle, task, func() bool { return e.settleGaugeOfSettledTask(task) })
 		e.ackHandle(hb, handle, taskMessage.TaskID)
 		return
 	case common.RUNNING:
@@ -1551,9 +1555,38 @@ func terminalDuration(claimAt *time.Time) *float64 {
 // shutting down stops early, and that is logged: no later delivery can finish
 // the reset, because a terminal task is ack-skipped on redelivery.
 func (e *Ingestor) resetRunGauge(ctx context.Context, handle common.TaskHandle, task *entity.IngestionTask, claimAt *time.Time) {
-	if !retryTerminalWrite(ctx, handle, func() bool { return e.markTerminalProgress(task, claimAt) }, gaugeResetRetryDelays) {
+	e.retryGaugeReset(ctx, handle, task, func() bool { return e.markTerminalProgress(task, claimAt) })
+}
+
+// retryGaugeReset holds the message until the gauge reset lands, so a caller
+// that has no later attempt left does not Ack over a failed write.
+func (e *Ingestor) retryGaugeReset(ctx context.Context, handle common.TaskHandle, task *entity.IngestionTask, write func() bool) {
+	if !retryTerminalWrite(ctx, handle, write, gaugeResetRetryDelays) {
 		common.Error(fmt.Sprintf("document %s keeps an active gauge: the terminal reset never landed", task.DocumentID), nil)
 	}
+}
+
+// settleGaugeOfSettledTask clears the gauge a run left active when the delivery
+// that wrote the terminal task status died before the reset. No claim stamp and
+// no owning attempt survive on this path, so the fence is the task row still
+// naming this run: a document rebound to a replacement run changes no row, and
+// neither does one whose gauge an earlier attempt already cleared. Both are
+// success here, because this branch runs on every redelivery of a task that is
+// already terminal.
+func (e *Ingestor) settleGaugeOfSettledTask(task *entity.IngestionTask) bool {
+	if task == nil || task.DocumentID == "" || e.deps == nil || e.deps.DB == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), 5*time.Second)
+	defer cancel()
+	if _, err := dao.NewDocumentDAO().ResetRunProgress(ctx, e.deps.DB, task.DocumentID, dao.RunProgressFence{
+		TaskID: task.ID,
+		RunID:  task.RunID(),
+	}, nil); err != nil {
+		common.Warn(fmt.Sprintf("clear the gauge of document %s for task %s: %v", task.DocumentID, task.ID, err))
+		return false
+	}
+	return true
 }
 
 // gaugeResetRetryDelays paces the retries of the terminal gauge reset. The
