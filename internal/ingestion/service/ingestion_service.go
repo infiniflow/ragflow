@@ -745,6 +745,9 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		// cleared the document gauge, and every later attempt stops here, so
 		// this is the last chance to clear it.
 		e.retryGaugeReset(taskRootCtx, handle, task, func() bool { return e.settleGaugeOfSettledTask(task) })
+		// Same reasoning for the progress snapshot: a run left RUNNING keeps
+		// the document listed as executing until the key expires.
+		e.settleProgressOfSettledTask(taskRootCtx, task, ledgerStatusOfSettledTask(task.Status))
 		e.ackHandle(hb, handle, taskMessage.TaskID)
 		return
 	case common.RUNNING:

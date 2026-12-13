@@ -267,6 +267,41 @@ func TestMarkTerminalCreatesSnapshotWhenAbsent(t *testing.T) {
 	}
 }
 
+func TestMarkSettledFinishesASnapshotAnEarlierAttemptLeftRunning(t *testing.T) {
+	kv := newFakeKV()
+	s := newTestStore(kv)
+	ctx := testCtx()
+
+	s.UpdateAttempt(ctx, "run1", "doc1", "ds1", testAttemptID, "Parser", "page:parse", 3, 10)
+
+	// The redelivery that finds the run settled carries no attempt token, so
+	// the fenced write is refused - the reason this path needs its own entry
+	// point. Run identity is what it owns the write by.
+	if s.MarkTerminal(context.Background(), "run1", "doc1", "ds1", "FAILED") {
+		t.Fatal("MarkTerminal without the owning attempt must be rejected")
+	}
+	if snap := loadSnapshot(t, kv, "run1"); snap.Status != StatusRunning {
+		t.Fatalf("status after the refused write = %q, want RUNNING", snap.Status)
+	}
+
+	if !s.MarkSettled(context.Background(), "run1", "doc1", "ds1", "FAILED") {
+		t.Fatal("MarkSettled failed for a settled run")
+	}
+	snap := loadSnapshot(t, kv, "run1")
+	if snap.Status != StatusFailed {
+		t.Fatalf("status = %q, want FAILED", snap.Status)
+	}
+	// The first settlement still wins, and the dead attempt's positions stay.
+	s.MarkSettled(context.Background(), "run1", "doc1", "ds1", "COMPLETED")
+	snap = loadSnapshot(t, kv, "run1")
+	if snap.Status != StatusFailed {
+		t.Fatalf("status = %q, want FAILED (terminal is one-shot)", snap.Status)
+	}
+	if got := findStage(snap, "Parser").Units["page:parse"]; got.Current != 3 || got.Total != 10 {
+		t.Fatalf("position = %+v, want {3 10}", got)
+	}
+}
+
 func TestUpdateCreatesSnapshotOnFirstWrite(t *testing.T) {
 	// The KV client reports a missing key as ("", nil). A first progress
 	// callback must still create and persist a fresh snapshot.
