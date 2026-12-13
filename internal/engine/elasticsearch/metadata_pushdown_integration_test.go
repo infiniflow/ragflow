@@ -39,9 +39,9 @@ func TestMetadataPushdownOnDateFieldsIntegration(t *testing.T) {
 		t.Skipf("no Elasticsearch to talk to: %v", err)
 	}
 
-	const dateTenant, textTenant = "t-pd-date", "t-pd-text"
+	const dateTenant, textTenant, listTenant = "t-pd-date", "t-pd-text", "t-pd-list"
 	db := pushdownIntegrationDB(t)
-	for _, tenant := range []string{dateTenant, textTenant} {
+	for _, tenant := range []string{dateTenant, textTenant, listTenant} {
 		if err := engine.DropMetadataStore(t.Context(), tenant); err != nil {
 			t.Fatalf("DropMetadataStore(%s): %v", tenant, err)
 		}
@@ -74,6 +74,14 @@ func TestMetadataPushdownOnDateFieldsIntegration(t *testing.T) {
 	seed(textTenant, "kb-text",
 		map[string]interface{}{"id": "doc-text-first", "meta": map[string]interface{}{"date": "unknown", "author": "Luo"}},
 		map[string]interface{}{"id": "doc-text-day", "meta": map[string]interface{}{"date": "2026-04-23", "author": "Luo"}},
+	)
+	// A metadata field can hold a list, and the first value written here is
+	// one: this index types `date` from an array of ISO days. Its own tenant,
+	// so the assertions above keep reading one document each.
+	seed(listTenant, "kb-list",
+		map[string]interface{}{"id": "doc-list-day", "meta": map[string]interface{}{"date": []interface{}{"2026-06-01", "2026-04-23"}, "author": "Bruno"}},
+		map[string]interface{}{"id": "doc-list-other", "meta": map[string]interface{}{"date": []interface{}{"2026-06-02", "2026-06-03"}, "author": "Bruno"}},
+		map[string]interface{}{"id": "doc-list-midnight", "meta": map[string]interface{}{"date": []interface{}{"2026-04-23T00:00:00"}, "author": "Bruno"}},
 	)
 
 	pushdown := func(kbIDs []string, conditions []map[string]interface{}, logic string) []string {
@@ -136,6 +144,31 @@ func TestMetadataPushdownOnDateFieldsIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("a day inside a list is the day", func(t *testing.T) {
+		// Three things at once, and all three are measurements: an array of
+		// ISO days makes the field a date property (a text one would send the
+		// clause to `.keyword`, which matches nothing on this index and would
+		// leave this empty), the pinned range selects the document, and the
+		// stored array is read member by member the way the in-memory filter
+		// reads it.
+		got := pushdown([]string{"kb-list"}, equals, "and")
+		if !reflect.DeepEqual(got, []string{"doc-list-day"}) {
+			t.Errorf("doc IDs = %v, want [doc-list-day]", got)
+		}
+	})
+
+	t.Run("a membership names the instant it also selects", func(t *testing.T) {
+		// The day's range selects the stored midnight as well, and the
+		// membership names it: the in-memory filter keeps that document for
+		// that member, so the branch is satisfied and it stays.
+		got := pushdown([]string{"kb-list"}, []map[string]interface{}{
+			{"key": "date", "op": "in", "value": "2026-04-23,2026-04-23T00:00:00"},
+		}, "and")
+		if !reflect.DeepEqual(got, []string{"doc-list-day", "doc-list-midnight"}) {
+			t.Errorf("doc IDs = %v, want the day and the midnight the membership names", got)
+		}
+	})
+
 	t.Run("a field no index holds matches nothing", func(t *testing.T) {
 		// The clause is built and the search runs - the field is absent, not
 		// of an unknown type - and it matches nothing. Zero hits are returned
@@ -173,6 +206,7 @@ func pushdownIntegrationDB(t *testing.T) *gorm.DB {
 	for _, kb := range []*entity.Knowledgebase{
 		{ID: "kb-date", TenantID: "t-pd-date", Status: &status},
 		{ID: "kb-text", TenantID: "t-pd-text", Status: &status},
+		{ID: "kb-list", TenantID: "t-pd-list", Status: &status},
 	} {
 		if err := db.Create(kb).Error; err != nil {
 			t.Fatal(err)

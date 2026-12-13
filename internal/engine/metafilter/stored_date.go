@@ -19,6 +19,7 @@ package metafilter
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -35,31 +36,76 @@ import (
 // branches stays in one place - the index.
 
 // storedDateCheck is what a candidate's stored value must be for the branch
-// that selected it to really match.
+// that selected it to really match: one of the values the condition named,
+// compared as text.
 type storedDateCheck struct {
 	fieldPath string
-	days      []string
+	values    []string
 }
 
 // satisfiedBy reads the stored value and compares it the way the in-memory
-// filter does: a day equals a day. A value that is not a string, or a
-// timestamp, or a day the condition does not name, leaves the branch
-// unsatisfied.
+// filter does: text against text, and a document whose field holds a list
+// counts under each of that list's own members - GetFlattedMetaByKBs records
+// one map key per member - so one member is enough.
+//
+// Only "=" and "in" install a check. A negated operator on a date field is
+// declined before a clause is built, because it cannot exclude a day without
+// excluding that day's midnight, so "satisfied" here always means that one
+// member matches. A negation that ever installed one would have to invert the
+// rule - no member may match - and compare case-insensitively, the way the
+// in-memory filter's own negations do.
 func (c storedDateCheck) satisfiedBy(source map[string]interface{}) bool {
 	stored, ok := nestedValue(source, c.fieldPath)
 	if !ok {
 		return false
 	}
-	text, ok := stored.(string)
-	if !ok {
-		return false
-	}
-	for _, day := range c.days {
-		if text == day {
-			return true
+	for _, text := range comparableTexts(stored) {
+		for _, named := range c.values {
+			if text == named {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// comparableTexts is the set of texts a value is compared as, on either side
+// of the comparison, spelled the way GetFlattedMetaByKBs spells them when it
+// builds the in-memory filter's keys: a list contributes each of its own
+// members, an empty string contributes nothing, and a shape that flattener
+// drops - an object, a list inside a list, a boolean, a null - contributes
+// nothing here either. A document it drops matches nothing in memory, so
+// dropping it here is the same answer and not a guess.
+func comparableTexts(value interface{}) []string {
+	if list, ok := value.([]interface{}); ok {
+		texts := make([]string, 0, len(list))
+		for _, item := range list {
+			// Not comparableTexts: the in-memory filter reads a list's own
+			// members and stops, so a list inside a list is a shape it
+			// ignores, and it stays ignored here.
+			if text, ok := scalarText(item); ok {
+				texts = append(texts, text)
+			}
+		}
+		return texts
+	}
+	if text, ok := scalarText(value); ok {
+		return []string{text}
+	}
+	return nil
+}
+
+// scalarText is how the in-memory filter spells one value it can compare.
+func scalarText(value interface{}) (string, bool) {
+	switch v := value.(type) {
+	case string:
+		return v, v != ""
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	case int:
+		return strconv.Itoa(v), true
+	}
+	return "", false
 }
 
 // pointRangeDay reports the day a clause will pin to an instant, which is the
@@ -132,9 +178,10 @@ func (p *MetaFilterPushdownPlan) VerifiedDocIDs(response map[string]interface{})
 		source, _ := hit["_source"].(map[string]interface{})
 
 		// A branch really matched when the index says it did and, for a date
-		// range pinned to an instant, the stored value is the day the
-		// condition names. Under "and" every branch has to; under "or" one is
-		// enough, which is what keeps a candidate another branch admitted.
+		// range pinned to an instant, the stored value is one of the values
+		// the condition names. Under "and" every branch has to; under "or"
+		// one is enough, which is what keeps a candidate another branch
+		// admitted.
 		keep := p.Logic == "and"
 		for _, t := range p.translated {
 			if t.name == "" {

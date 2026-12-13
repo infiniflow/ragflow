@@ -205,3 +205,64 @@ func TestSourceFieldsNamesEveryDecisiveField(t *testing.T) {
 		}
 	}
 }
+
+// A metadata field can hold a list, and the index types it from the values
+// inside: a field whose members are all ISO days is a date field, so the
+// pinned range selects the document and the stored value comes back as a JSON
+// array. The in-memory filter flattens that array and compares each member, so
+// a day inside it satisfies the condition and the document stays.
+func TestVerifiedDocIDsKeepsADayInsideAList(t *testing.T) {
+	plan := planFor(t, "and", dateEqualsCondition)
+	got := verified(t, plan, hitsOf(t,
+		hit("doc-list", []string{"c0"}, []interface{}{"2026-04-23", "2026-05-01"}),
+		hit("doc-day", []string{"c0"}, "2026-04-23"),
+	))
+	if len(got) != 2 {
+		t.Fatalf("doc IDs = %v, want the list and the scalar: a list member is a value like any other", got)
+	}
+}
+
+// Flattening a list is not the same as admitting one: a list none of whose
+// members is the day fails the condition exactly as a wrong scalar does.
+func TestVerifiedDocIDsDropsAListWithoutTheDay(t *testing.T) {
+	plan := planFor(t, "and", dateEqualsCondition)
+	got := verified(t, plan, hitsOf(t,
+		hit("doc-other-days", []string{"c0"}, []interface{}{"2026-04-24", "2026-05-01"}),
+		hit("doc-midnight-in-a-list", []string{"c0"}, []interface{}{"2026-04-23T00:00:00", 42}),
+		hit("doc-empty-list", []string{"c0"}, []interface{}{}),
+	))
+	if len(got) != 0 {
+		t.Fatalf("doc IDs = %v, want none: no member of any of those lists is the day", got)
+	}
+}
+
+// A shape the in-memory filter cannot read contributes nothing to either side.
+// Reading an object as a match would return a document that filter drops.
+func TestVerifiedDocIDsDropsAStoredShapeTheFilterCannotRead(t *testing.T) {
+	plan := planFor(t, "and", dateEqualsCondition)
+	got := verified(t, plan, hitsOf(t,
+		hit("doc-object", []string{"c0"}, map[string]interface{}{"inner": "2026-04-23"}),
+		hit("doc-nested-list", []string{"c0"}, []interface{}{[]interface{}{"2026-04-23"}}),
+	))
+	if len(got) != 0 {
+		t.Fatalf("doc IDs = %v, want none: neither shape is a value the in-memory filter compares", got)
+	}
+}
+
+// Membership names every one of its members, not only the ones that pin a
+// range. A document storing this day's midnight is selected by the day's range
+// and named by the timestamp member, and the in-memory filter keeps it for
+// that member, so the branch is satisfied.
+func TestVerifiedDocIDsKeepsAMemberThatIsNotADay(t *testing.T) {
+	plan := planFor(t, "and", map[string]interface{}{
+		"key": "date", "op": "in", "value": []interface{}{"2026-04-23", "2026-04-23T00:00:00"},
+	})
+	got := verified(t, plan, hitsOf(t,
+		hit("doc-midnight", []string{"c0"}, "2026-04-23T00:00:00"),
+		hit("doc-day", []string{"c0"}, "2026-04-23"),
+		hit("doc-afternoon", []string{"c0"}, "2026-04-23T15:00:00"),
+	))
+	if len(got) != 2 {
+		t.Fatalf("doc IDs = %v, want the day and the midnight the membership names, not the afternoon", got)
+	}
+}

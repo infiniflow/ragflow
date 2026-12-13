@@ -307,8 +307,8 @@ func (t *MetaFilterTranslator) translateEqual(fieldPath string, value interface{
 	translated := &TranslatedFilter{
 		Must: []map[string]interface{}{termOrMatch(fieldPath, coerced, kind)},
 	}
-	if day, pinned := pointRangeDay(coerced, kind); pinned {
-		translated.storedDate = &storedDateCheck{fieldPath: fieldPath, days: []string{day}}
+	if _, pinned := pointRangeDay(coerced, kind); pinned {
+		translated.storedDate = &storedDateCheck{fieldPath: fieldPath, values: comparableTexts(coerced)}
 	}
 	return translated
 }
@@ -337,14 +337,20 @@ func (t *MetaFilterTranslator) translateIn(fieldPath string, value interface{}, 
 	translated := &TranslatedFilter{
 		Must: []map[string]interface{}{termsStringOrNumeric(fieldPath, members, kind)},
 	}
-	var days []string
-	for _, member := range members {
-		if day, pinned := pointRangeDay(member, kind); pinned {
-			days = append(days, day)
+	// A member pinned to an instant is what makes the clause select more than
+	// the condition asks for, but every member is a value that satisfies it:
+	// a document storing this day's midnight is selected by the day's range
+	// and named by the membership, and the in-memory filter keeps it.
+	var pinned bool
+	var values []string
+	for _, member := range namedMembers(value) {
+		if _, isDay := pointRangeDay(member, kind); isDay {
+			pinned = true
 		}
+		values = append(values, comparableTexts(member)...)
 	}
-	if len(days) > 0 {
-		translated.storedDate = &storedDateCheck{fieldPath: fieldPath, days: days}
+	if pinned {
+		translated.storedDate = &storedDateCheck{fieldPath: fieldPath, values: values}
 	}
 	return translated
 }
@@ -542,6 +548,30 @@ func coerceString(value interface{}, flt map[string]interface{}) string {
 
 // csvOrList handles in/not in values
 func csvOrList(value interface{}, flt map[string]interface{}) []interface{} {
+	members := namedMembers(value)
+	if len(members) == 0 {
+		return nil
+	}
+
+	// Normalize strings to lowercase
+	result := make([]interface{}, len(members))
+	for i, m := range members {
+		if s, ok := m.(string); ok {
+			result[i] = strings.ToLower(s)
+		} else {
+			result[i] = m
+		}
+	}
+
+	return result
+}
+
+// namedMembers are a membership's members as the condition spelled them, read
+// from a list, a JSON array or a comma-separated string. csvOrList lowercases
+// what it returns, for terms that are matched case-insensitively anyway; a
+// stored value is compared against the spelling instead, because the
+// in-memory filter's membership test is case-sensitive.
+func namedMembers(value interface{}) []interface{} {
 	if value == nil {
 		return nil
 	}
@@ -566,7 +596,7 @@ func csvOrList(value interface{}, flt map[string]interface{}) []interface{} {
 			for p := range parts {
 				trimmed := strings.TrimSpace(p)
 				if trimmed != "" {
-					members = append(members, strings.ToLower(trimmed))
+					members = append(members, trimmed)
 				}
 			}
 		}
@@ -574,21 +604,17 @@ func csvOrList(value interface{}, flt map[string]interface{}) []interface{} {
 		members = []interface{}{v}
 	}
 
-	if len(members) == 0 {
-		return nil
-	}
-
-	// Normalize strings to lowercase
-	result := make([]interface{}, len(members))
+	// A new slice: the list may be the caller's own filter value, which this
+	// must not rewrite.
+	spelled := make([]interface{}, len(members))
 	for i, m := range members {
 		if s, ok := m.(string); ok {
-			result[i] = strings.ToLower(strings.TrimSpace(s))
-		} else {
-			result[i] = m
+			spelled[i] = strings.TrimSpace(s)
+			continue
 		}
+		spelled[i] = m
 	}
-
-	return result
+	return spelled
 }
 
 // keywordPath returns .keyword sub-field path
