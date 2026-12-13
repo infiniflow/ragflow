@@ -23,6 +23,16 @@ type syncLogFetchRetrySetRow struct {
 
 func (syncLogFetchRetrySetRow) TableName() string { return "sync_logs" }
 
+// syncLogFetchRetrySetRowSQLite is the same column for SQLite, which refuses to
+// add a NOT NULL column to a table that already holds rows unless the statement
+// carries a default. MySQL rejects a literal default on TEXT (Error 1101), so
+// the two dialects cannot share one shape.
+type syncLogFetchRetrySetRowSQLite struct {
+	FetchRetrySet string `gorm:"column:fetch_retry_set;type:longtext;not null;default:''"`
+}
+
+func (syncLogFetchRetrySetRowSQLite) TableName() string { return "sync_logs" }
+
 // addSyncLogFetchRetrySet adds the retry set column an already initialized
 // database needs before task scheduling writes it.
 //
@@ -31,7 +41,10 @@ func (syncLogFetchRetrySetRow) TableName() string { return "sync_logs" }
 // lands here again, where the existing column is left alone.
 func addSyncLogFetchRetrySet(ctx context.Context, db *gorm.DB) error {
 	migrator := db.WithContext(ctx).Migrator()
-	model := &syncLogFetchRetrySetRow{}
+	model := any(&syncLogFetchRetrySetRow{})
+	if db.Dialector.Name() == "sqlite" {
+		model = &syncLogFetchRetrySetRowSQLite{}
+	}
 	if migrator.HasColumn(model, "FetchRetrySet") {
 		return nil
 	}

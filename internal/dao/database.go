@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -1094,12 +1095,40 @@ func migrateSQLiteStore(ctx context.Context, db *gorm.DB, models []interface{}) 
 			if migrator.HasColumn(m, field.DBName) {
 				continue
 			}
-			if err := migrator.AddColumn(m, field.DBName); err != nil {
+			if err := addSQLiteColumn(db, stmt, m, field); err != nil {
 				return fmt.Errorf("failed to add %T.%s: %w", m, field.DBName, err)
 			}
 		}
 	}
 	return nil
+}
+
+// addSQLiteColumn adds one missing column. SQLite refuses to add a NOT NULL
+// column to a table that already holds rows unless the statement carries a
+// default, and it cannot add the constraint afterwards. Such a column therefore
+// gets its type's zero value as the default, which is what MySQL fills existing
+// rows with; a column that declares its own default is added by GORM as usual.
+func addSQLiteColumn(db *gorm.DB, stmt *gorm.Statement, model interface{}, field *schema.Field) error {
+	if !field.NotNull || field.HasDefaultValue {
+		return db.Migrator().AddColumn(model, field.DBName)
+	}
+	ddl := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s NOT NULL DEFAULT %s",
+		stmt.Quote(stmt.Table), stmt.Quote(field.DBName), field.DataType, sqliteZeroValue(field))
+	return db.Exec(ddl).Error
+}
+
+// sqliteZeroValue renders the SQL literal an existing row takes for a newly
+// added NOT NULL column, matching the Go zero value the readers expect.
+func sqliteZeroValue(field *schema.Field) string {
+	switch field.FieldType.Kind() {
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return "0"
+	default:
+		return "''"
+	}
 }
 
 func autoMigrateSafely(ctx context.Context, db *gorm.DB, model interface{}) error {

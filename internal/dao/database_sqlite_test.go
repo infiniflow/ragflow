@@ -74,3 +74,35 @@ func TestMigrateSQLiteStoreAddsMissingColumns(t *testing.T) {
 		t.Fatal("create_date column was not added")
 	}
 }
+
+// A populated desktop file has to accept the NOT NULL columns the model gained
+// after it was created. SQLite refuses to add such a column unless the
+// statement carries a default, so the added column takes its type's zero value
+// instead of failing the whole upgrade.
+func TestMigrateSQLiteStoreAddsNotNullColumnsToAPopulatedFile(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	ctx := context.Background()
+
+	if err := db.Exec(`CREATE TABLE user (id text primary key)`).Error; err != nil {
+		t.Fatalf("seed table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO user (id) VALUES ('u1')`).Error; err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := migrateSQLiteStore(ctx, db, []interface{}{&entity.User{}}); err != nil {
+		t.Fatalf("migrate a populated file: %v", err)
+	}
+
+	var nickname, email string
+	if err := db.Raw(`SELECT nickname, email FROM user WHERE id = 'u1'`).Row().Scan(&nickname, &email); err != nil {
+		t.Fatalf("read the added columns: %v", err)
+	}
+	if nickname != "" || email != "" {
+		t.Fatalf("added NOT NULL columns = (%q, %q), want the empty string", nickname, email)
+	}
+	// The column keeps the constraint the model declares; only the default was
+	// added to make the ALTER legal on SQLite.
+	if err := db.Exec(`INSERT INTO user (id, nickname) VALUES ('u2', NULL)`).Error; err == nil {
+		t.Fatal("nickname still accepts NULL")
+	}
+}
