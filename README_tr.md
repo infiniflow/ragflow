@@ -20,19 +20,19 @@
 
 <p align="center">
     <a href="https://x.com" target="_blank">
-        <img src="https://shields.io" alt="X(Twitter)'da takip et">
+        <img src="https://img.shields.io/badge/Follow-@infiniflowai-black?logo=x" alt="X(Twitter)'da takip et">
     </a>
     <a href="https://ragflow.io" target="_blank">
         <img alt="Çevrimiçi Demo" src="https://shields.io">
     </a>
     <a href="https://docker.com" target="_blank">
-        <img src="https://shields.io" alt="RAGFlow Docker image downloads">
+        <img src="https://img.shields.io/docker/pulls/infiniflow/ragflow?logo=docker&color=2496ED" alt="RAGFlow Docker image downloads">
     </a>
     <a href="https://github.com">
         <img src="https://shields.io" alt="Son Sürüm">
     </a>
     <a href="https://github.com">
-        <img height="21" src="https://shields.io" alt="lisans">
+        <img height="21" src="https://img.shields.io/badge/Lisans-Apache--2.0-blue" alt="lisans">
     </a>
 </p>
 
