@@ -703,8 +703,6 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return nil, err
 	}
 
-	// Build document aggregation, aggregates document-level statistics across all valid chunks
-	// This is useful for showing users which documents are most relevant to their query.
 	docAggs := []map[string]interface{}{}
 	if req.Aggs != nil && *req.Aggs {
 		docAggs = aggregateDocuments(searchResult, validIdx)
