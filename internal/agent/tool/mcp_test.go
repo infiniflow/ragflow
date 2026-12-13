@@ -17,6 +17,7 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -28,6 +29,12 @@ import (
 	"time"
 
 	mcpclient "ragflow/internal/mcp/client"
+
+	"github.com/cloudwego/eino/components/model"
+	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/flow/agent/react"
+	"github.com/cloudwego/eino/schema"
 )
 
 // TestMCPToolAdapter_InfoReturnsMCPDescriptor: the eino ToolInfo
@@ -394,8 +401,108 @@ func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 	}
 }
 
+// TestMCPToolAdapter_IsErrorAllowsReActContinuation drives the
+// adapter through eino's ReAct agent: an isError tool result must
+// reach the model on the next turn instead of aborting the run.
+func TestMCPToolAdapter_IsErrorAllowsReActContinuation(t *testing.T) {
+	ctx := t.Context()
+	defer mcpLoopbackOverride(t)()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(body, &req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{}}`))
+		case "tools/call":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"floor does not exist"}],"isError":true}}`))
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer srv.Close()
+
+	a := NewMCPToolAdapterFull(mcpclient.Tool{Name: "search"}, srv.URL, nil, 2*time.Second, srv.Client())
+	mdl := &mcpErrorReActModel{}
+	agent, err := react.NewAgent(ctx, &react.AgentConfig{
+		ToolCallingModel: mdl,
+		ToolsConfig: compose.ToolsNodeConfig{
+			Tools: []einotool.BaseTool{a},
+		},
+		MaxStep: 3,
+	})
+	if err != nil {
+		t.Fatalf("react.NewAgent: %v", err)
+	}
+	stream, err := agent.Stream(ctx, []*schema.Message{schema.UserMessage("find the bathroom floor")})
+	if err != nil {
+		t.Fatalf("agent.Stream: %v", err)
+	}
+	defer stream.Close()
+	var content string
+	for {
+		msg, recvErr := stream.Recv()
+		if recvErr == io.EOF {
+			break
+		}
+		if recvErr != nil {
+			t.Fatalf("isError tool result aborted the ReAct loop: %v", recvErr)
+		}
+		if msg != nil {
+			content += msg.Content
+		}
+	}
+	if content != "corrected" {
+		t.Errorf("final content=%q, want corrected", content)
+	}
+	if !mdl.sawToolError {
+		t.Error("model did not receive the MCP execution error as a tool result")
+	}
+}
+
+type mcpErrorReActModel struct {
+	turn         int
+	sawToolError bool
+}
+
+func (m *mcpErrorReActModel) WithTools(_ []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *mcpErrorReActModel) Generate(_ context.Context, _ []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	return &schema.Message{Role: schema.Assistant, Content: "corrected"}, nil
+}
+
+func (m *mcpErrorReActModel) Stream(_ context.Context, msgs []*schema.Message, _ ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	m.turn++
+	if m.turn == 1 {
+		return schema.StreamReaderFromArray([]*schema.Message{{
+			Role: schema.Assistant,
+			ToolCalls: []schema.ToolCall{{
+				ID:   "call-1",
+				Type: "function",
+				Function: schema.FunctionCall{
+					Name:      "search",
+					Arguments: `{}`,
+				},
+			}},
+		}}), nil
+	}
+	for _, msg := range msgs {
+		if msg.Role == schema.Tool && strings.Contains(msg.Content, "floor does not exist") {
+			m.sawToolError = true
+		}
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{{Role: schema.Assistant, Content: "corrected"}}), nil
+}
+
 // TestMCPToolAdapter_InvokableRunIsError: a tools/call response
-// with isError=true surfaces as a Go error.
+// with isError=true is returned to the model as a normal tool
+// result so the ReAct loop can self-correct. Only transport and
+// protocol failures remain Go errors.
 func TestMCPToolAdapter_InvokableRunIsError(t *testing.T) {
 	ctx := t.Context()
 	defer mcpLoopbackOverride(t)()
@@ -418,12 +525,14 @@ func TestMCPToolAdapter_InvokableRunIsError(t *testing.T) {
 	defer srv.Close()
 
 	a := NewMCPToolAdapterFull(mcpclient.Tool{Name: "echo"}, srv.URL, nil, 2*time.Second, srv.Client())
-	_, err := a.InvokableRun(ctx, `{}`)
-	if err == nil {
-		t.Fatalf("expected error for isError response")
+	out, err := a.InvokableRun(ctx, `{}`)
+	if err != nil {
+		t.Fatalf("tool execution error must not abort the agent loop: %v", err)
 	}
-	if !strings.Contains(err.Error(), "isError") {
-		t.Errorf("error should mention isError, got %v", err)
+	for _, want := range []string{"echo", "isError", "bad input"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("result %q should mention %q", out, want)
+		}
 	}
 }
 
