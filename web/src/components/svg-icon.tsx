@@ -113,6 +113,7 @@ const svgIcons = [
   LLMFactory.AstraflowCN,
   LLMFactory.FuturMix,
   LLMFactory.Xiaomi,
+  LLMFactory.XiaomiOCR,
   LLMFactory.YouDao,
   LLMFactory.BAAI,
   LLMFactory.NomicAI,
@@ -158,6 +159,7 @@ const svgIcons = [
   LLMFactory.Lunomi,
   LLMFactory.RuAPI,
   LLMFactory.Infer,
+  LLMFactory.AtmoRouter,
 ];
 
 export const LlmIcon = ({

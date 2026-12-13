@@ -32,10 +32,11 @@ import (
 	"ragflow/internal/channels/core"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func TestStartIsolatesMalformedChannelAndKeepsReconciling(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestStartIsolatesMalformedChannelAndKeepsReconciling(t *testing.T) {
 }
 
 func TestStartReturnsDatabaseFailure(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +295,7 @@ func TestWhatsAppRetireChatWorkerRequiresCurrentEmptyWorker(t *testing.T) {
 }
 
 func TestRuntimeStopWaitsForAdapterCleanup(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

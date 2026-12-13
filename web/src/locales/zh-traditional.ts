@@ -847,6 +847,8 @@ export default {
       bitbucketDescription: '連接 Bitbucket，同步 PR 內容。',
       zendeskDescription: '連接 Zendesk，同步工單、文章及其他內容。',
       maydayDescription: '連接 Mayday 知識庫，同步客戶服務文章和合集。',
+      taskadeDescription:
+        '連接 Taskade，將專案及其任務和任務備註同步為 Markdown 文件。',
       bitbucketTopWorkspaceTip:
         '要索引的 Bitbucket 工作區（例如：https://bitbucket.org/atlassian/workspace 中的 "atlassian"）',
       bitbucketWorkspaceTip: '此連接器將索引工作區下的所有倉庫。',

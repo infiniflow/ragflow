@@ -251,12 +251,13 @@ type ScopeQuery struct {
 	TenantID string
 	// OwnerUserID optionally intersects visibility with the resource owner's
 	// permissions. Policies may ignore it when owner-aware sharing is unsupported.
-	OwnerUserID string
-	Kind        ResourceKind
-	Parent      ResourceRef
-	Operation   Operation
-	Entry       *ResourceRef
-	EntryOp     Operation
+	OwnerUserID      string
+	Kind             ResourceKind
+	Parent           ResourceRef
+	Operation        Operation
+	Entry            *ResourceRef
+	EntryOp          Operation
+	PermissionFilter int32
 }
 
 // Source loads normalized permission facts. GetResources must return the
@@ -292,6 +293,14 @@ type accessResolverPolicy interface {
 
 type resourceOwnerGranter interface {
 	GrantResourceOwner(context.Context, ResourceRef) error
+}
+
+// documentManagementPolicy reports which of a set of documents the caller
+// cannot manage. Grants are stored per document and never cascade from the
+// dataset: a document with no grant row is invisible to the caller, not
+// inherited, so it counts as unmanaged here.
+type documentManagementPolicy interface {
+	UnmanageableDocuments(context.Context, []string) ([]string, error)
 }
 
 // Checker exposes edition-independent permission methods.
@@ -353,6 +362,22 @@ func (c *Checker) CheckResourcePermission(ctx context.Context, resource Resource
 		return ErrSourceUnavailable
 	}
 	return c.policy.CheckResourcePermission(ctx, resource, required)
+}
+
+// UnmanageableDocuments returns, out of documentIDs, the documents the
+// authenticated identity cannot manage: no grant row, or a row below manage. The
+// caller names the set it is about to act on, so the answer follows the action
+// rather than the dataset's whole document set. Policies without per-document
+// grants report none, because a dataset grant is the whole story there.
+func (c *Checker) UnmanageableDocuments(ctx context.Context, documentIDs []string) ([]string, error) {
+	if c == nil || c.policy == nil {
+		return nil, ErrSourceUnavailable
+	}
+	manager, ok := c.policy.(documentManagementPolicy)
+	if !ok {
+		return nil, nil
+	}
+	return manager.UnmanageableDocuments(ctx, documentIDs)
 }
 
 // CheckDependencies checks entry access and both the caller's and the entry

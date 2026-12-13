@@ -171,6 +171,9 @@ func (h *ChunkHandler) Parse(c *gin.Context) {
 	common.SetOperationResource(c, "document_ids", req.DocumentIDs)
 	ctx := c.Request.Context()
 	data, code, err := h.chunkService.Parse(ctx, datasetId, &req)
+	if respondFeatureDisabled(c, err) {
+		return
+	}
 	if code != common.CodeSuccess {
 		common.RespondError(c, code, err.Error())
 		return

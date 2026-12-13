@@ -450,6 +450,24 @@ Click **Test connection** to check the completed settings, then **Confirm** to c
 
 ![Asana](https://raw.githubusercontent.com/infiniflow/ragflow-docs/2ee87008723d56cb6ebf0e9c92f6ef2ad1a45254/images/Asana.jpg)
 
+## Taskade
+
+The Taskade data source connects to the [Taskade REST API](https://www.taskade.com/api/documentation/v1) and synchronizes projects to a RAGFlow Dataset. Each project is stored as one Markdown document: the project title, its tasks as a nested list with completed tasks marked `[x]`, and the note of each task under that task. Each document carries the metadata `project_id`, `workspace_id`, `workspace_name`, `folder_id`, `folder_name`, `completed` (`"true"` or `"false"`), and `url`.
+
+The Taskade API has no filter for recently changed projects, so every sync reads every project in the selected workspaces. RAGFlow skips the projects whose content did not change. The connector reads only. Every Taskade connection on a server shares one request pace of one request every 2 seconds, to stay within the Taskade rate limit, and a rate-limited request holds all of them back for the time in `Retry-After`.
+
+**Requirements**: A Taskade personal access token. Create it in Taskade under **Settings > API**. The token reads what its owner can read.
+
+**Configuration parameters**:
+
+- **Name**: Enter a name for the connection.
+- **Personal access token**: Enter the Taskade token. It starts with `tskdp_`.
+- **Workspace IDs**: Optional. Comma-separated Taskade workspace IDs. Leave blank to sync every workspace the token can read.
+- **Include task notes**: On by default. Reads the note of every task. This needs one API request for each task, about 2 seconds each, so a large workspace syncs more slowly. A sync must finish within **Timeout Secs** of the data source: raise it above about 2 seconds per task for a large workspace, or turn this off to sync task text only.
+- **Sync deleted files**: Enable to remove projects that were deleted in Taskade, or that the token can no longer read, from the Dataset. The cleanup is skipped when the selected workspaces list no project.
+
+Click **Test connection** to check the completed settings, then **Confirm** to create the connection.
+
 ## Gmail
 
 The Gmail data source is used to synchronize Gmail email content to a RAGFlow Dataset. After configuration, customer service emails, business correspondence, and historical communication records can be queried and reused.
@@ -683,13 +701,14 @@ The RSS data source is used to subscribe public websites, blogs, announcements, 
 
 The Sitemap data source is used to synchronize the web pages listed in a public `sitemap.xml` to a RAGFlow Dataset. It is the simplest way to index a documentation site, a corporate website, or a blog without writing a crawler: the site itself declares which pages exist and when they were last modified.
 
-**Requirements**: Provide a public sitemap and web pages accessible over HTTP or HTTPS from the RAGFlow server. Private and loopback addresses are not supported. Both sitemap files and sitemap indexes are supported; see the [sitemap protocol](https://www.sitemaps.org/protocol.html).
+**Requirements**: Provide a public sitemap and web pages accessible over HTTP or HTTPS from the RAGFlow server. Private and loopback addresses are not supported. Sitemap files, sitemap indexes, and gzip-compressed `.xml.gz` sitemaps are supported; see the [sitemap protocol](https://www.sitemaps.org/protocol.html).
 
 **Configuration parameters**:
 
 - **Name**: Customize the name in RAGFlow to identify this Sitemap connection.
 - **Sitemap URL**: The URL of the `sitemap.xml` or sitemap index to crawl, for example `https://example.com/sitemap.xml`.
 - **URL filter (regex)**: Optionally limit synchronization to matching URLs, for example, `^https://example\.com/docs/`. The connection test fails if no URL matches.
+- **URL exclude filter (regex)**: Optionally skip matching URLs, for example, `/(tags|archive|changelog)/`. It is applied after the URL filter, and also to PDF links discovered inside pages.
 - **Follow PDF links**: When enabled, PDF files linked from the crawled HTML pages are indexed as well. Each PDF is indexed once even when several pages link to it.
 - **Restrict PDFs to sitemap domain**: When enabled (default), only PDF links hosted on the same domain as the sitemap are followed.
 - **User-Agent**: The `User-Agent` header sent with every request. Leave empty to use `RAGFlow-SitemapConnector/1.0`. Set it when the target site filters unknown crawlers.

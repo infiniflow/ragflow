@@ -52,6 +52,16 @@ func (dao *ChatDAO) ListByQueryScope(ctx context.Context, db *gorm.DB, scope per
 	return dao.listByScope(ctx, db, scope.Apply, ownerIDs, page, pageSize, terms, keywords, id, name)
 }
 
+func (dao *ChatDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.ChatOwnerFilter, error) {
+	owners := make([]*entity.ChatOwnerFilter, 0)
+	err := query.WithContext(ctx).Model(&entity.Chat{}).
+		Select("dialog.user_id as id, owner.nickname as label, COUNT(*) as count").
+		Joins("LEFT JOIN user AS owner ON dialog.user_id = owner.id").
+		Group("dialog.user_id, owner.nickname").
+		Scan(&owners).Error
+	return owners, err
+}
+
 func (dao *ChatDAO) listByScope(ctx context.Context, db *gorm.DB, applyScope func(*gorm.DB) *gorm.DB, ownerIDs []string, page, pageSize int, terms []OrderTerm, keywords, id, name string) ([]*entity.ChatListItem, int64, error) {
 
 	var chats []*entity.ChatListItem

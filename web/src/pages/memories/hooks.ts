@@ -2,6 +2,8 @@
 
 import { FilterCollection } from '@/components/list-filter-bar/interface';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
+import { buildPermissionFilterCollection } from '@/ee/utils/permission-filter';
 import message from '@/components/ui/message';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useSetModalState } from '@/hooks/common-hooks';
@@ -93,6 +95,7 @@ export const useFetchMemoryList = () => {
     page: pagination.current,
     memory_type: memoryType.length > 0 ? memoryType.join(',') : undefined,
     storage_type: storageType.length === 1 ? storageType[0] : undefined,
+    ...getPermissionListParams(filterValue),
   };
 
   if (Array.isArray(owner) && owner.length > 0) {
@@ -366,6 +369,7 @@ export function useSelectFilters(filterData: MemoryFiltersResponse) {
         list: filterData.filter.owner,
         label: t('common.owner'),
       },
+      ...buildPermissionFilterCollection(filterData.filter, t),
       {
         field: 'memoryType',
         list: filterData.filter.memory_type,

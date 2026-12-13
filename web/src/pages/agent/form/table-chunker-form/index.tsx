@@ -2,6 +2,7 @@ import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/u
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { Form } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { TFunction } from 'i18next';
 import { KeyboardEventHandler, memo, useCallback, useMemo } from 'react';
@@ -32,6 +33,7 @@ export function buildTableChunkerFormSchema(t: TFunction) {
       .int(message)
       .min(1, message)
       .max(MaxRowsPerChunk, message),
+    include_header: z.boolean().optional(),
   });
 }
 
@@ -53,6 +55,8 @@ const TableChunkerForm = ({
     ...defaultValues,
     rows_per_chunk:
       defaultValues?.rows_per_chunk ?? initialTableChunkerValues.rows_per_chunk,
+    include_header:
+      defaultValues?.include_header ?? initialTableChunkerValues.include_header,
   };
 
   const form = useForm<TableChunkerFormSchemaType>({
@@ -73,6 +77,8 @@ const TableChunkerForm = ({
     },
     [],
   );
+
+  const includeHeaderLabel = t('flow.tableChunkerIncludeHeader');
 
   return (
     <Form {...form}>
@@ -96,6 +102,22 @@ const TableChunkerForm = ({
               </span>
             }
           />
+        </RAGFlowFormItem>
+        <RAGFlowFormItem
+          name="include_header"
+          label={includeHeaderLabel}
+          tooltip={t('flow.tableChunkerIncludeHeaderDescription')}
+          horizontal
+          labelClassName="w-full"
+          valueClassName="w-8"
+        >
+          {(field) => (
+            <Switch
+              aria-label={includeHeaderLabel}
+              checked={field.value !== false}
+              onCheckedChange={field.onChange}
+            />
+          )}
         </RAGFlowFormItem>
       </FormWrapper>
       {!hideOutputs && (

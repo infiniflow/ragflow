@@ -127,7 +127,7 @@ func BenchmarkConversationHistoryOperations(b *testing.B) {
 						}
 						continue
 					}
-					if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, conversation.UserID, nil, update); err != nil {
+					if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, nil, update); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -139,11 +139,11 @@ func BenchmarkConversationHistoryOperations(b *testing.B) {
 					messageID, remaining := "new-question", size+b.N-1
 					if answer {
 						messageID, remaining = pendingID, size-1
-						if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, conversation.UserID, nil, ConversationHistoryUpdate{FeedbackMessageID: pendingID, Feedback: map[string]interface{}{"thumb_up": true, "feedback": nil}}); err != nil {
+						if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, nil, ConversationHistoryUpdate{FeedbackMessageID: pendingID, Feedback: map[string]interface{}{"thumb_up": true, "feedback": nil}}); err != nil {
 							b.Fatal(err)
 						}
 					}
-					if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, conversation.UserID, nil, ConversationHistoryUpdate{DeleteMessageID: messageID}); err != nil {
+					if err := store.UpdateHistory(b.Context(), db, conversation.ID, conversation.DialogID, nil, ConversationHistoryUpdate{DeleteMessageID: messageID}); err != nil {
 						b.Fatal(err)
 					}
 					var messageCount, referenceCount int64

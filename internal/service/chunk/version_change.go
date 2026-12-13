@@ -45,21 +45,6 @@ func chunkVersionChanges(action, docID string, chunkIDs []string) []entity.Datas
 	return changes
 }
 
-// documentVersionChange describes a document-level change recorded from a chunk
-// path: a parse rewrites a whole document's chunk set, and clearing a document's
-// chunks is one change, not one per chunk.
-//
-// Unlike a chunk entry, it carries the document name: a deleted document has no
-// row left to read it from, so the name has to travel with the entry.
-func documentVersionChange(action, docID, name string) entity.DatasetVersionChange {
-	return entity.DatasetVersionChange{
-		Entity: entity.DatasetVersionChangeEntityDocument,
-		Action: action,
-		DocID:  docID,
-		Name:   name,
-	}
-}
-
 // documentName reads a document's display name for a change entry.
 func documentName(doc *entity.Document) string {
 	if doc == nil || doc.Name == nil {

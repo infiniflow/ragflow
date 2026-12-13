@@ -1,5 +1,8 @@
 kind: mind_map
 display_name: Mind map - Radial concept hierarchy
+description: >-
+  Extracts the central topic, major branches, and supporting ideas from
+  document content. Produces a radial hierarchy of related concepts.
 config:
   kind: mind_map
   rechunk_rules: |

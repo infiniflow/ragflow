@@ -156,9 +156,12 @@ func dropAbandonedModelGroupTables(ctx context.Context, db *gorm.DB) error {
 // current width and only issues DDL when the column is narrower than the
 // target.
 //
-// On MySQL, widening a VARCHAR column changes its length prefix and can
-// rebuild the table. Run it through the standalone --migrate action during a
-// maintenance window.
+// On MySQL with utf8mb4, widening pipeline_title from varchar(32) to
+// varchar(255) crosses the 1-byte/2-byte length-prefix boundary and requires
+// ALGORITHM=COPY. tenant.name stays inside the 2-byte-prefix range (varchar(100)
+// to varchar(128)) and uses ALGORITHM=INPLACE, which may still rebuild the
+// table in place. Both are full-table-copy level, so run them through the
+// standalone --migrate action during a maintenance window.
 func migrateColumnWidths(ctx context.Context, db *gorm.DB) error {
 	specs := []struct {
 		model  any
@@ -912,12 +915,7 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 	}
 	specs = append(specs, tenantModelIDColumnSpecs()...)
 
-	for _, spec := range specs {
-		if err := applyColumnSpec(ctx, db, spec); err != nil {
-			return err
-		}
-	}
-	return nil
+	return applyColumnSpecs(ctx, db, specs)
 }
 
 // tenantModelIDLength is the width of a tenant_model row id. The model-reference
@@ -1388,23 +1386,97 @@ type columnSpec struct {
 	strict bool
 }
 
-// applyColumnSpec aligns a column with its expected definition, issuing DDL only
-// when the stored definition differs so that a steady-state startup runs no
-// ALTER at all.
+// applyColumnSpec aligns a single column with its expected definition.
 func applyColumnSpec(ctx context.Context, db *gorm.DB, spec columnSpec) error {
-	if !db.WithContext(ctx).Migrator().HasTable(spec.table) {
+	return applyColumnSpecs(ctx, db, []columnSpec{spec})
+}
+
+type pendingColumnSpec struct {
+	spec        columnSpec
+	currentType string
+	nullable    bool
+}
+
+// applyColumnSpecs aligns consecutive specs on the same table with one ALTER.
+// Each separate ALTER rebuilds the table on MySQL, so a group of columns that
+// all need the same kind of change must be issued together. Specs that are
+// already converged are left out of the statement, and a failed non-strict
+// batch falls back to the original per-column attempts so one bad column cannot
+// suppress the others.
+func applyColumnSpecs(ctx context.Context, db *gorm.DB, specs []columnSpec) error {
+	for start := 0; start < len(specs); {
+		end := start + 1
+		for end < len(specs) && specs[end].table == specs[start].table {
+			end++
+		}
+		if err := applyColumnSpecGroup(ctx, db, specs[start:end]); err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
+}
+
+func applyColumnSpecGroup(ctx context.Context, db *gorm.DB, group []columnSpec) error {
+	if len(group) == 0 {
+		return nil
+	}
+	table := group[0].table
+	if !db.WithContext(ctx).Migrator().HasTable(table) {
 		return nil
 	}
 
-	currentType, nullable, exists, err := columnDefinition(ctx, db, spec.table, spec.column)
-	if err != nil {
-		return err
+	pending := make([]pendingColumnSpec, 0, len(group))
+	for _, spec := range group {
+		currentType, nullable, exists, err := columnDefinition(ctx, db, table, spec.column)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		// Older Go migrations widened these credentials. Narrowing them is not
+		// needed by readers and can truncate a key before the model backfill.
+		if table == "tenant_llm" && spec.column == "api_key" && nullable &&
+			normalizeColumnType(currentType) == "longtext" {
+			continue
+		}
+		if normalizeColumnType(currentType) == normalizeColumnType(spec.columnType) && nullable == spec.nullable {
+			continue
+		}
+		common.Info("Modifying column type",
+			zap.String("table", table),
+			zap.String("column", spec.column),
+			zap.String("from", currentType),
+			zap.String("to", spec.columnType))
+		pending = append(pending, pendingColumnSpec{spec: spec, currentType: currentType, nullable: nullable})
 	}
-	if !exists {
+	if len(pending) == 0 {
 		return nil
 	}
-	// Older Go migrations widened these credentials. Narrowing them is not
-	// needed by readers and can truncate a key before the model backfill.
+
+	clauses := make([]string, 0, len(pending))
+	for _, item := range pending {
+		clauses = append(clauses, fmt.Sprintf("MODIFY COLUMN %s %s", item.spec.column, item.spec.definition))
+	}
+	if err := db.WithContext(ctx).Exec("ALTER TABLE " + table + " " + strings.Join(clauses, ", ")).Error; err == nil {
+		for _, item := range pending {
+			discardOrphanedColumnValues(ctx, db, item.spec)
+		}
+		return nil
+	}
+
+	for _, item := range pending {
+		if err := applyColumnSpecSingle(ctx, db, item.spec, item.currentType, item.nullable); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyColumnSpecSingle performs the original one-column ALTER. It is only used
+// as the fallback after a batched ALTER fails.
+func applyColumnSpecSingle(ctx context.Context, db *gorm.DB, spec columnSpec, currentType string, nullable bool) error {
 	if spec.table == "tenant_llm" && spec.column == "api_key" && nullable &&
 		normalizeColumnType(currentType) == "longtext" {
 		return nil
@@ -1412,13 +1484,7 @@ func applyColumnSpec(ctx context.Context, db *gorm.DB, spec columnSpec) error {
 	if normalizeColumnType(currentType) == normalizeColumnType(spec.columnType) && nullable == spec.nullable {
 		return nil
 	}
-
-	common.Info("Modifying column type",
-		zap.String("table", spec.table),
-		zap.String("column", spec.column),
-		zap.String("from", currentType),
-		zap.String("to", spec.columnType))
-	if err = db.WithContext(ctx).Exec(
+	if err := db.WithContext(ctx).Exec(
 		fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", spec.table, spec.column, spec.definition),
 	).Error; err != nil {
 		common.Warn("Failed to modify column",

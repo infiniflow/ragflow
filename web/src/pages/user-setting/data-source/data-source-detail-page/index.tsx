@@ -28,7 +28,7 @@ import { Input } from '@/components/ui/input';
 import { RunningStatus, RunningStatusOld } from '@/constants/knowledge';
 import { shouldDisableEeDataSourceField } from '@/ee/pages/user-setting/data-source/ee-extensions';
 import { isEqual } from 'lodash';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, RefreshCcw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FieldValues } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
@@ -85,6 +85,7 @@ const SourceDetailPage = () => {
             <Input
               {...fieldProps}
               type={FormFieldType.Number}
+              placeholder="e.g. 60"
               suffix={
                 <span className="px-2 text-text-secondary italic">
                   {t('setting.minutes')}
@@ -99,10 +100,12 @@ const SourceDetailPage = () => {
         name: 'refresh_freq',
         type: FormFieldType.Number,
         required: false,
+        placeholder: 'e.g. 60',
         render: (fieldProps: FormFieldConfig) => (
           <Input
             {...fieldProps}
             type={FormFieldType.Number}
+            placeholder="e.g. 60"
             suffix={
               <span className="px-2 text-text-secondary italic">
                 {t('setting.minutes')}
@@ -116,12 +119,14 @@ const SourceDetailPage = () => {
         name: 'timeout_secs',
         type: FormFieldType.Number,
         required: false,
+        placeholder: 'e.g. 3600',
         render: (fieldProps: FormFieldConfig) => (
           <div className="flex items-center gap-1 w-full relative">
             <div className="flex-1">
               <Input
                 {...fieldProps}
                 type={FormFieldType.Number}
+                placeholder="e.g. 3600"
                 suffix={
                   <span className="px-2 text-text-secondary italic">
                     {t('setting.seconds')}
@@ -271,14 +276,17 @@ const SourceDetailPage = () => {
                   defaultValues={defaultValues}
                 />
               </div>
-              <div className="flex shrink-0 justify-end gap-2">
+              <div className="flex shrink-0 justify-between gap-2">
                 <Button
                   type="button"
                   variant="outline"
                   onClick={handleTest}
                   disabled={testLoading}
-                  loading={testLoading}
                 >
+                  <RefreshCcw
+                    size={14}
+                    className={testLoading ? 'animate-spin-reverse' : ''}
+                  />
                   {t('setting.dataSourceTestConnection')}
                 </Button>
                 <Button

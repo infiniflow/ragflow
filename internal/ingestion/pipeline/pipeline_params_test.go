@@ -1109,7 +1109,7 @@ var operatorFormParamKeys = map[string][]string{
 		"chunk_token_size", "overlapped_percent", "delimiters", "children_delimiters",
 		"enable_children", "table_context_size", "image_context_size",
 	},
-	"TableChunker": {"rows_per_chunk"},
+	"TableChunker": {"rows_per_chunk", "include_header"},
 	"Tokenizer":    {"search_method", "filename_embd_weight", "fields"},
 	"Extractor":    {"llm_id", "keywords", "questions", "tags", "summary", "metadata"},
 }

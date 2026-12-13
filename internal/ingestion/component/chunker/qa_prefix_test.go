@@ -96,3 +96,34 @@ func TestQAPrefixFollowsDatasetLanguage(t *testing.T) {
 		}
 	}
 }
+
+// TestQAStripPrefixKeepsLeadingWords pins that an English label is only a label
+// when a colon or tab follows it. Ordinary text that merely starts with the same
+// word ("A dog ...", "User accounts ...", "Answer is ...") is content, and
+// stripping it rewrote the indexed question or answer.
+func TestQAStripPrefixKeepsLeadingWords(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"A dog is a mammal.", "A dog is a mammal."},
+		{"A RAG engine.", "A RAG engine."},
+		{"a tale of two cities", "a tale of two cities"},
+		{"Answer is 42.", "Answer is 42."},
+		{"User accounts need admin rights.", "User accounts need admin rights."},
+		{"Assistant managers approve refunds.", "Assistant managers approve refunds."},
+		{"Q factor of a resonator", "Q factor of a resonator"},
+		{"Question marks end questions.", "Question marks end questions."},
+		// Real labels still go, with the separator in any of its forms.
+		{"A: a dog", "a dog"},
+		{"A : a dog", "a dog"},
+		{"Answer:\tforty-two", "forty-two"},
+		{"Q\tWhat is RAG?", "What is RAG?"},
+		{"user: hi", "hi"},
+		{"Question：什么是RAG？", "什么是RAG？"},
+		// Chinese labels keep the space separator they always accepted.
+		{"问题 什么是RAG？", "什么是RAG？"},
+	}
+	for _, tc := range cases {
+		if got := rmQAPrefix(tc.in); got != tc.want {
+			t.Errorf("rmQAPrefix(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

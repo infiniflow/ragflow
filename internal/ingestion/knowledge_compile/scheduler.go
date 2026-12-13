@@ -583,10 +583,11 @@ func (s *mysqlScheduler) CancelInflight(ctx context.Context, datasetID, token st
 			}
 			return err
 		}
-		// No live lease (idle or already drained) → nothing to cancel.
-		now := time.Now()
-		liveLease := row.ClaimOwner != "" && row.ClaimExpiresAt != nil && row.ClaimExpiresAt.After(now)
-		if !liveLease {
+		// A token identifies a claim even after its lease lapsed: the worker
+		// may still be running and could pass the write-lock token check. Clear
+		// it whenever one is set, not only while the lease is live, so a stale
+		// worker cannot repopulate the store after the rebuild clears it.
+		if row.ClaimToken == "" {
 			return nil
 		}
 		if _, err := requeueInflight(tx, datasetID); err != nil {

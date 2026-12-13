@@ -29,7 +29,7 @@ func TestDatasetServiceListDatasetsFiltersByIDs(t *testing.T) {
 	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 	data, total, code, err := testDatasetListService(t).ListDatasets(ctx,
 		"", "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}},
-		"", nil, "", "", []string{"kb-1"},
+		"", nil, "", "", []string{"kb-1"}, 0,
 	)
 	if err != nil {
 		t.Fatalf("ListDatasets failed: %v", err)
@@ -70,7 +70,7 @@ func TestDatasetServiceListDatasetsIDsAccessibleViaTeamTenant(t *testing.T) {
 	ctx := withDatasetTestContext(t.Context(), "user-1", "owner-1")
 	data, total, code, err := testDatasetListService(t).ListDatasets(ctx,
 		"", "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}},
-		"", nil, "", "", []string{"kb-team"},
+		"", nil, "", "", []string{"kb-team"}, 0,
 	)
 	if err != nil {
 		t.Fatalf("ListDatasets failed: %v", err)
@@ -99,7 +99,7 @@ func TestDatasetServiceListDatasetsAndFiltersUseAuthorizedScope(t *testing.T) {
 	ctx := withDatasetTestContext(t.Context(), "user-1", "owner-1")
 	data, total, code, err := testDatasetListService(t).ListDatasets(ctx,
 		"", "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}},
-		"", []string{"owner-1"}, "", "", nil,
+		"", []string{"owner-1"}, "", "", nil, 0,
 	)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListDatasets = (%#v, %d, %v), want success", data, code, err)
@@ -137,7 +137,7 @@ func TestDatasetServiceListDatasetsForAccessUserUsesCallerOwnerIntersection(t *t
 
 	service := testDatasetListService(t)
 	data, total, code, err := service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", "owner-1"), "", "", 1, 30,
-		[]dao.OrderTerm{{Column: "create_time", Desc: true}}, "", nil, "owner-1", "", nil)
+		[]dao.OrderTerm{{Column: "create_time", Desc: true}}, "", nil, "owner-1", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListDatasets(access user) = (%#v, %d, %v), want success", data, code, err)
 	}
@@ -147,7 +147,7 @@ func TestDatasetServiceListDatasetsForAccessUserUsesCallerOwnerIntersection(t *t
 
 	data, total, code, err = service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", "owner-1"), "", "", 1, 30,
 		[]dao.OrderTerm{{Column: "create_time", Desc: true}}, "", nil, "owner-1", "",
-		[]string{"kb-caller-only", "kb-shared", "kb-owner-only"})
+		[]string{"kb-caller-only", "kb-shared", "kb-owner-only"}, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListDatasets(access user, ids) = (%#v, %d, %v), want success", data, code, err)
 	}
@@ -179,7 +179,7 @@ func TestDatasetServiceListDatasetsPaginatesInsidePermissionScope(t *testing.T) 
 
 	service := testDatasetListService(t)
 	terms := []dao.OrderTerm{{Column: "name"}}
-	pageOne, total, code, err := service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", "owner-1"), "", "", 1, 1, terms, "", nil, "", "", nil)
+	pageOne, total, code, err := service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", "owner-1"), "", "", 1, 1, terms, "", nil, "", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListDatasets(page 1) = (%#v, %d, %v), want success", pageOne, code, err)
 	}
@@ -187,7 +187,7 @@ func TestDatasetServiceListDatasetsPaginatesInsidePermissionScope(t *testing.T) 
 		t.Fatalf("page 1 = %#v (total=%d), want kb-own and two accessible datasets", pageOne, total)
 	}
 
-	pageTwo, secondTotal, code, err := service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", "owner-1"), "", "", 2, 1, terms, "", nil, "", "", nil)
+	pageTwo, secondTotal, code, err := service.ListDatasets(withDatasetTestContext(t.Context(), "user-1", "owner-1"), "", "", 2, 1, terms, "", nil, "", "", nil, 0)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("ListDatasets(page 2) = (%#v, %d, %v), want success", pageTwo, code, err)
 	}
@@ -236,7 +236,7 @@ func TestDatasetServiceListDatasetsRejectsIDAndIDsTogether(t *testing.T) {
 	ctx := withDatasetTestContext(t.Context(), "user-1", "tenant-1")
 	_, _, code, err := testDatasetListService(t).ListDatasets(ctx,
 		"kb-1", "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}},
-		"", nil, "", "", []string{"kb-1"},
+		"", nil, "", "", []string{"kb-1"}, 0,
 	)
 	if err == nil {
 		t.Fatal("expected id/ids conflict error")
@@ -259,7 +259,7 @@ func TestDatasetServiceListDatasetsFiltersInaccessibleIDs(t *testing.T) {
 	ctx := withDatasetTestContext(t.Context(), "user-1", "user-1")
 	data, total, code, err := testDatasetListService(t).ListDatasets(ctx,
 		"", "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}},
-		"", nil, "", "", []string{"kb-valid", "kb-private", "kb-missing"},
+		"", nil, "", "", []string{"kb-valid", "kb-private", "kb-missing"}, 0,
 	)
 	if err != nil {
 		t.Fatalf("ListDatasets failed: %v", err)
@@ -280,7 +280,7 @@ func TestDatasetServiceListDatasetsReturnsEmptyForAllInaccessibleIDs(t *testing.
 	ctx := withDatasetTestContext(t.Context(), "user-1", "user-1")
 	data, total, code, err := testDatasetListService(t).ListDatasets(ctx,
 		"", "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}},
-		"", nil, "", "", []string{"kb-private", "kb-missing"},
+		"", nil, "", "", []string{"kb-private", "kb-missing"}, 0,
 	)
 	if err != nil {
 		t.Fatalf("ListDatasets failed: %v", err)

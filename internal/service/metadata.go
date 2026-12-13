@@ -41,13 +41,17 @@ type DocMetaMap map[string]map[string]interface{}
 type MetadataService struct {
 	kbDAO     *dao.KnowledgebaseDAO
 	docEngine engine.DocEngine
+	// metadataFieldDAO reads the recorded field types of hand-added keys, so a
+	// field's type does not have to be re-inferred from its values.
+	metadataFieldDAO *dao.DatasetMetadataFieldDAO
 }
 
 // NewMetadataService creates a new metadata service
 func NewMetadataService() *MetadataService {
 	return &MetadataService{
-		kbDAO:     dao.NewKnowledgebaseDAO(),
-		docEngine: engine.Get(),
+		kbDAO:            dao.NewKnowledgebaseDAO(),
+		docEngine:        engine.Get(),
+		metadataFieldDAO: dao.NewDatasetMetadataFieldDAO(),
 	}
 }
 
@@ -121,6 +125,12 @@ func (s *MetadataService) SearchMetadata(ctx context.Context, kbID, tenantID str
 	searchResult, err := s.docEngine.SearchMetadata(ctx, searchReq)
 	if err != nil {
 		return nil, fmt.Errorf("search failed: %w", err)
+	}
+	// An engine that answers nothing holds nothing: the callers read "no record"
+	// as "no values", and a nil result would turn that into a panic on the way to
+	// the caller's pre-image.
+	if searchResult == nil {
+		return &SearchMetadataResponse{}, nil
 	}
 
 	return &SearchMetadataResponse{

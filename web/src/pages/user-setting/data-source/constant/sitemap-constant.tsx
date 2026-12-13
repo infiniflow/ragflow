@@ -35,11 +35,21 @@ export const sitemapConstant = (t: TFunction) => [
     tooltip: t('setting.sitemapUrlFilterTip'),
   },
   {
+    label: t('setting.dataSourceFieldUrlExcludeFilter'),
+    name: 'config.url_exclude_filter',
+    type: FormFieldType.Text,
+    required: false,
+    placeholder: '/(tags|archive|changelog)/',
+    tooltip: t('setting.sitemapUrlExcludeFilterTip'),
+  },
+  {
     label: t('setting.dataSourceFieldFollowPdfLinks'),
     name: 'config.follow_pdf_links',
     type: FormFieldType.Switch,
     required: false,
     defaultValue: false,
+    horizontal: true,
+    valueClassName: 'items-end',
     tooltip: t('setting.sitemapFollowPdfLinksTip'),
   },
   {
@@ -48,6 +58,8 @@ export const sitemapConstant = (t: TFunction) => [
     type: FormFieldType.Switch,
     required: false,
     defaultValue: true,
+    horizontal: true,
+    valueClassName: 'items-end',
     shouldRender: (formValues: any) =>
       formValues?.config?.follow_pdf_links === true,
     tooltip: t('setting.sitemapRestrictPdfToDomainTip'),

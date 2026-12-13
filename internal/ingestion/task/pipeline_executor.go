@@ -188,9 +188,10 @@ func insertFinalChunksForIngestion(eng engine.DocEngine, db *gorm.DB, language s
 // It is reserved once per run and shared by every batch: a parse writes its
 // chunks batch by batch, and a reservation per batch would spend a number each
 // time, pushing the dataset's version far past the few history rows it actually
-// gains. The version that closes the run is recorded on this same number (see
-// docStateUpdater.apply), so one parse advances the dataset by one version and
-// the history has no gap.
+// gains. The version row itself is written only when the run closes and succeeds
+// (see docStateUpdater.apply), on this same number: a parse that fails leaves no
+// version behind, and the baselines it did write are rows no version names, which
+// a replay ignores (see chunkversion.LatestRowsAt).
 //
 // Batches may be written concurrently, so the number is taken under a lock: two
 // batches must not reserve twice.
@@ -275,6 +276,8 @@ func NewPipelineExecutor(
 	if deps == nil {
 		return nil, fmt.Errorf("pipeline executor: nil dependency bundle")
 	}
+	// The anchor only carries the number, never the row: a parse writes its version
+	// when it closes and succeeds, so a failed run leaves no version behind.
 	anchor := &parseBaselineAnchor{}
 	svc := &PipelineExecutor{
 		taskCtx:       taskCtx,
@@ -675,8 +678,14 @@ func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunk
 			defer historyCancel()
 			// No actor: the chunks are cancelled by a failed index write, not by a
 			// user's removal.
-			chunkversion.AppendTombstones(
-				historyCtx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, datasetVersion, ids, "")
+			if err := chunkversion.AppendTombstones(
+				historyCtx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, datasetVersion, ids, ""); err != nil {
+				common.Warn("Ingestion: failed to record the chunks a failed index write cancelled",
+					zap.String("dataset_id", s.taskCtx.Doc.KbID),
+					zap.String("document_id", s.taskCtx.Doc.ID),
+					zap.Int64("dataset_version", datasetVersion),
+					zap.Error(err))
+			}
 		}
 	}
 	return nil
@@ -994,7 +1003,13 @@ func (s *PipelineExecutor) reconcileDocumentCompiledProducts(ctx context.Context
 		// one. Without it the previous baseline would keep describing products the
 		// parse just dropped, and a restore would resurrect them.
 		if version := s.historyAnchor.Version(); version > 0 {
-			chunkversion.AppendTombstones(ctx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, version, staleIDs[start:end], "")
+			if err := chunkversion.AppendTombstones(ctx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, version, staleIDs[start:end], ""); err != nil {
+				common.Warn("Ingestion: failed to record the stale compiled rows a parse dropped",
+					zap.String("dataset_id", s.taskCtx.Doc.KbID),
+					zap.String("document_id", s.taskCtx.Doc.ID),
+					zap.Int64("dataset_version", version),
+					zap.Error(err))
+			}
 		}
 	}
 	return nil

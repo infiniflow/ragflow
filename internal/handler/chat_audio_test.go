@@ -17,6 +17,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 )
 
 // The chat TTS response may carry model/driver context but never the provider's
@@ -31,7 +32,7 @@ func TestChatAudioSpeechFailureOmitsProviderError(t *testing.T) {
 
 	t.Setenv(common.EnvAllowAnyHost, "true")
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

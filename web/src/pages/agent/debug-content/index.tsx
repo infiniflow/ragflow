@@ -117,17 +117,17 @@ const DebugContent = ({
 
     const BeginQueryTypeMap = {
       [BeginQueryType.Line]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           <Input />
         </RAGFlowFormItem>
       ),
       [BeginQueryType.Paragraph]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           <Textarea rows={1} />
         </RAGFlowFormItem>
       ),
       [BeginQueryType.Options]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           <SelectWithSearch
             allowClear
             options={
@@ -140,7 +140,7 @@ const DebugContent = ({
         </RAGFlowFormItem>
       ),
       [BeginQueryType.File]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           {(field) => (
             <FileUploadDirectUpload
               value={field.value}
@@ -150,13 +150,13 @@ const DebugContent = ({
         </RAGFlowFormItem>
       ),
       [BeginQueryType.Integer]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           <Input type="number" />
         </RAGFlowFormItem>
       ),
       [BeginQueryType.Boolean]: <SwitchFormField name={idx} label={label} />,
       [BeginQueryType.Object]: (
-        <RAGFlowFormItem name={idx} label={label}>
+        <RAGFlowFormItem name={idx} label={label} required={!q.optional}>
           {(field) => (
             <JsonEditor
               value={field.value ?? {}}

@@ -1,5 +1,6 @@
 import { useTestDbConnect } from '@/hooks/use-agent-request';
 import { useCallback } from 'react';
+import { useParams } from 'react-router';
 import { z } from 'zod';
 
 // The backend only checks for a positive integer, so an unbounded value lets a
@@ -42,12 +43,13 @@ export const FormSchema = z
 
 export function useSubmitForm() {
   const { testDbConnect, loading } = useTestDbConnect();
+  const { id } = useParams();
 
   const onSubmit = useCallback(
     async (data: z.infer<typeof FormSchema>) => {
-      testDbConnect(data);
+      testDbConnect({ ...data, canvas_id: id });
     },
-    [testDbConnect],
+    [id, testDbConnect],
   );
 
   return { loading, onSubmit };

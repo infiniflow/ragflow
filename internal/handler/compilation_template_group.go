@@ -55,6 +55,9 @@ func NewCompilationTemplateGroupHandler(svc *service.CompilationTemplateGroupSer
 //	@Success 200 {object} map[string]interface{}
 //	@Router /v1/compilation-template-groups [get]
 func (h *CompilationTemplateGroupHandler) List(c *gin.Context) {
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
@@ -99,9 +102,16 @@ func (h *CompilationTemplateGroupHandler) List(c *gin.Context) {
 //	@Success 200 {object} map[string]interface{}
 //	@Router /v1/compilation-template-groups/{group_id} [get]
 func (h *CompilationTemplateGroupHandler) Get(c *gin.Context) {
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 	id := c.Param("group_id")
 	group, err := h.compilationTemplateGroupService.GetSaved(c.Request.Context(), id)
 	if err != nil {
+		if errors.Is(err, permission.ErrPermissionDenied) {
+			common.RespondError(c, common.CodeForbidden, "Permission denied")
+			return
+		}
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}
@@ -123,6 +133,9 @@ func (h *CompilationTemplateGroupHandler) Get(c *gin.Context) {
 func (h *CompilationTemplateGroupHandler) Save(c *gin.Context) {
 	common.StartOperationLog(c, "create_compilation_template_group")
 	defer common.FinishOperationLog(c)
+	if !requireRoleAction(c, "agent", permission.ActionWrite) {
+		return
+	}
 
 	var req service.GroupRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -154,6 +167,9 @@ func (h *CompilationTemplateGroupHandler) Save(c *gin.Context) {
 func (h *CompilationTemplateGroupHandler) Update(c *gin.Context) {
 	common.StartOperationLog(c, "update_compilation_template_group")
 	defer common.FinishOperationLog(c)
+	if !requireRoleAction(c, "agent", permission.ActionWrite) {
+		return
+	}
 
 	id := c.Param("group_id")
 	common.SetOperationResource(c, "compilation_template_group_id", id)
@@ -204,6 +220,9 @@ func (h *CompilationTemplateGroupHandler) Update(c *gin.Context) {
 func (h *CompilationTemplateGroupHandler) Delete(c *gin.Context) {
 	common.StartOperationLog(c, "delete_compilation_template_group")
 	defer common.FinishOperationLog(c)
+	if !requireRoleAction(c, "agent", permission.ActionWrite) {
+		return
+	}
 
 	id := c.Param("group_id")
 	common.SetOperationResource(c, "compilation_template_group_id", id)

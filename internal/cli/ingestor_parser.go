@@ -35,19 +35,7 @@ func (p *Parser) parseIngestorLoginUser() (*Command, error) {
 		return nil, err
 	}
 	cmd.Params["email"] = email
-
 	p.nextToken()
-	// Optional: PASSWORD 'password'
-	if p.curToken.Type == TokenPassword {
-		p.nextToken()
-		var password string
-		password, err = p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		cmd.Params["password"] = password
-		p.nextToken()
-	}
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -178,17 +166,17 @@ func (p *Parser) parseIngestorShowCurrent() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW ADMIN SERVER
+// SHOW ADMIN CLIENT
 func (p *Parser) parseIngestorShowAdmin() (*Command, error) {
 	p.nextToken() // consume ADMIN
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("ingestor_show_admin_server")
+		cmd = NewCommand("ingestor_show_admin_client")
 	default:
-		return nil, fmt.Errorf("expected SERVER after ADMIN")
+		return nil, fmt.Errorf("expected CLIENT after ADMIN")
 	}
 
 	// Semicolon is optional
@@ -212,7 +200,7 @@ func (p *Parser) parseIngestorShowAPI() (*Command, error) {
 		if err != nil {
 			return nil, fmt.Errorf("expected API server name: %w", err)
 		}
-		cmd.Params["api_server_name"] = serverName
+		cmd.Params["api_client_name"] = serverName
 		p.nextToken()
 
 	default:
@@ -241,7 +229,7 @@ func (p *Parser) parseIngestorShowIngestor() (*Command, error) {
 		if err != nil {
 			return nil, fmt.Errorf("expected Ingestor server name: %w", err)
 		}
-		cmd.Params["ingestor_server_name"] = serverName
+		cmd.Params["ingestor_client_name"] = serverName
 		p.nextToken()
 
 	default:
@@ -270,7 +258,7 @@ func (p *Parser) parseIngestorShowSyncer() (*Command, error) {
 		if err != nil {
 			return nil, fmt.Errorf("expected Syncer server name: %w", err)
 		}
-		cmd.Params["syncer_server_name"] = serverName
+		cmd.Params["syncer_client_name"] = serverName
 		p.nextToken()
 
 	default:
