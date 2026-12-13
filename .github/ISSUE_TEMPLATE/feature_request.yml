@@ -29,7 +29,6 @@ body:
     attributes:
       label: What do you do today instead?
       description: The workaround you use now, or what you cannot do at all. This separates a real gap from a setting or an existing feature that is hard to find.
-      render: Markdown
     validations:
       required: true
   - type: textarea

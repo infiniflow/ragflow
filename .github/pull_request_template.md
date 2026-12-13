@@ -44,7 +44,7 @@ $ <command>
 ### Checklist
 
 - [ ] I described the current behavior, not only my change
-- [ ] The evidence above was produced on this PR's head, not on an earlier commit
+- [ ] The before-change output names the base commit or the reverted state it came from, and the after-change output and the regression test come from this PR's head
 - [ ] I ran the narrowest tests for the touched packages (`bash build.sh --test ./path/...`, or the matching `npm run lint` / `type-check` / `test` for `web/`)
 - [ ] This PR is not stacked on another PR
 - [ ] I updated the docs, or the database change log, where this change requires it
