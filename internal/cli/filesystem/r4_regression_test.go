@@ -220,3 +220,104 @@ func TestEngineRootListingPropagatesFilesError(t *testing.T) {
 		t.Fatal("root listing must not report success when the files provider fails")
 	}
 }
+
+type fixedRowsClient struct {
+	rows  []map[string]interface{}
+	fail  func(page int) bool
+	calls []string
+}
+
+func (f *fixedRowsClient) Request(method, path, authKind string, headers map[string]string, body map[string]interface{}) (*HTTPResponse, error) {
+	f.calls = append(f.calls, path)
+	if path == "/files" {
+		return &HTTPResponse{StatusCode: 200, Body: []byte(`{"code":0,"data":{"total":0,"files":[],"parent_folder":{"id":"root-1"}}}`)}, nil
+	}
+	u, _ := url.Parse(path)
+	page, _ := strconv.Atoi(u.Query().Get("page"))
+	pageSize, _ := strconv.Atoi(u.Query().Get("page_size"))
+	if f.fail != nil && f.fail(page) {
+		return &HTTPResponse{StatusCode: 503, Body: []byte(`{"message":"unavailable"}`)}, nil
+	}
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start > len(f.rows) {
+		start = len(f.rows)
+	}
+	if end > len(f.rows) {
+		end = len(f.rows)
+	}
+	out, _ := json.Marshal(map[string]interface{}{
+		"code": 0,
+		"data": map[string]interface{}{"total": len(f.rows), "files": f.rows[start:end]},
+	})
+	return &HTTPResponse{StatusCode: 200, Body: out}, nil
+}
+
+func (f *fixedRowsClient) UploadMultipart(path, contentType string, body io.Reader) error { return nil }
+
+func nodeNames(nodes []*Node) []string {
+	names := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		names = append(names, node.Name)
+	}
+	return names
+}
+
+func TestListFilesAppliesWindowToVisibleEntries(t *testing.T) {
+	client := &fixedRowsClient{rows: []map[string]interface{}{
+		{"id": "hidden", "name": ".knowledgebase", "type": "folder"},
+		{"id": "a", "name": "A", "type": "file"},
+		{"id": "b", "name": "B", "type": "file"},
+	}}
+	p := NewFileProvider(client)
+
+	windowed, err := p.listFilesByParentID(stdctx.Background(), "root-1", "", &ListOptions{Limit: 1, Offset: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := nodeNames(windowed.Nodes); len(got) != 1 || got[0] != "B" {
+		t.Fatalf("offset 1 limit 1 over the visible listing = %v, want B", got)
+	}
+
+	all, err := p.listFilesByParentID(stdctx.Background(), "root-1", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := nodeNames(all.Nodes); len(got) != 2 {
+		t.Fatalf("visible listing = %v, want A and B", got)
+	}
+	if all.Total != 2 {
+		t.Fatalf("visible total = %d, want 2", all.Total)
+	}
+}
+
+func TestListFilesTreatsNon2xxPageAsFailure(t *testing.T) {
+	rows := make([]map[string]interface{}, 250)
+	for i := range rows {
+		rows[i] = map[string]interface{}{"id": fmt.Sprintf("id-%d", i), "name": fmt.Sprintf("file-%d.txt", i), "type": "file"}
+	}
+	client := &fixedRowsClient{rows: rows, fail: func(page int) bool { return page == 2 }}
+	p := NewFileProvider(client)
+	if _, err := p.listFilesByParentID(stdctx.Background(), "root-1", "", nil); err == nil {
+		t.Fatal("a 503 page must not become a partial successful listing")
+	}
+}
+
+func TestGetFolderIDByNameStopsAtTheFirstMatch(t *testing.T) {
+	rows := make([]map[string]interface{}, 250)
+	for i := range rows {
+		rows[i] = map[string]interface{}{"id": fmt.Sprintf("id-%d", i), "name": fmt.Sprintf("file-%d.txt", i), "type": "file"}
+	}
+	rows[5] = map[string]interface{}{"id": "early-folder", "name": "early", "type": "folder"}
+	client := &fixedRowsClient{rows: rows, fail: func(page int) bool { return page == 2 }}
+	p := NewFileProvider(client)
+	id, err := p.getFolderIDByName(stdctx.Background(), "early")
+	if err != nil || id != "early-folder" {
+		t.Fatalf("lookup that page one can answer: %q, %v", id, err)
+	}
+	for _, call := range client.calls {
+		if strings.Contains(call, "page=2") {
+			t.Fatalf("lookup requested a page it did not need: %v", client.calls)
+		}
+	}
+}
