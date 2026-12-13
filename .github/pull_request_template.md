@@ -21,11 +21,11 @@
 
 ### Evidence this PR achieves its goal
 
-<!-- Reviewers verify statically and do not run your change. The proof has to be here: paste the commands you ran on this exact head and their output. -->
+<!-- Reviewers verify statically and do not run your change. The proof has to be here: the command for each result, the failure recorded before the change, and the result on this PR's head. -->
 
 **Before the change (failure reproduced)**
 ```
-$ <command>
+$ <command, on the base commit or on the change reverted locally>
 <output showing the current wrong behavior>
 ```
 
