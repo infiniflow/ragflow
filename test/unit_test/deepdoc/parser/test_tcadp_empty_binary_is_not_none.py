@@ -14,9 +14,7 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-TCADP = (
-    Path(__file__).resolve().parents[4] / "deepdoc" / "parser" / "tcadp_parser.py"
-)
+TCADP = Path(__file__).resolve().parents[4] / "deepdoc" / "parser" / "tcadp_parser.py"
 SOURCE = TCADP.read_text()
 TREE = ast.parse(SOURCE)
 
@@ -103,4 +101,3 @@ def test_parse_pdf_rejects_empty_upload_without_opening_display_name(monkeypatch
     outlines.assert_called_once_with(b"")
     assert parser.outlines == []
     sdk_call.assert_not_called()
-
