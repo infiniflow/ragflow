@@ -32,7 +32,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 type webdavTestFile struct {
@@ -602,6 +601,10 @@ func TestWebDAVSyncSessionBoundsConcurrentFetches(t *testing.T) {
 		files["/docs/"+name+".txt"] = webdavTestFile{content: name, size: 1, hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"}
 	}
 	var inFlight, peak int64
+	// Handlers park until the test has seen both GETs, so the overlap is
+	// guaranteed rather than hoped for by sleeping.
+	arrived := make(chan struct{}, 16)
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, _, ok := r.BasicAuth(); !ok {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -631,7 +634,11 @@ func TestWebDAVSyncSessionBoundsConcurrentFetches(t *testing.T) {
 					break
 				}
 			}
-			time.Sleep(30 * time.Millisecond)
+			select {
+			case arrived <- struct{}{}:
+			default:
+			}
+			<-release
 			atomic.AddInt64(&inFlight, -1)
 			_, _ = io.WriteString(w, "body")
 		default:
@@ -668,6 +675,12 @@ func TestWebDAVSyncSessionBoundsConcurrentFetches(t *testing.T) {
 			}
 		}(*document.FetchRef)
 	}
+	<-arrived
+	<-arrived
+	if got := atomic.LoadInt64(&peak); got != 2 {
+		t.Fatalf("peak concurrent GETs before release = %d, want exactly the session limit of 2", got)
+	}
+	close(release)
 	wg.Wait()
 
 	if got := atomic.LoadInt64(&peak); got > 2 {
