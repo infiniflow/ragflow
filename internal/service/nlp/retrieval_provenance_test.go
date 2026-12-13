@@ -94,7 +94,7 @@ func TestFilterUnreadableProvenanceKeepsAnEmptyListNotAMissingKey(t *testing.T) 
 	}
 }
 
-func TestFilterUnreadableProvenanceSkipsCheckedCallersAndAnonymousPaths(t *testing.T) {
+func TestFilterUnreadableProvenanceSkipsAnonymousAndUnscopedPaths(t *testing.T) {
 	previous := readableProvenanceIDs
 	readableProvenanceIDs = func(context.Context, []string, []string) ([]string, error) {
 		t.Fatal("the filter must not query when it has no reason to")
@@ -105,10 +105,6 @@ func TestFilterUnreadableProvenanceSkipsCheckedCallersAndAnonymousPaths(t *testi
 	chunks := func() []map[string]interface{} {
 		return []map[string]interface{}{{"chunk_id": "c1", "source_doc_ids": []string{"doc-a"}}}
 	}
-	checked := &RetrievalRequest{KbIDs: []string{"kb-1"}, DocumentPermissionsChecked: true}
-	if err := filterUnreadableProvenance(withProvenanceUser(t.Context()), checked, chunks()); err != nil {
-		t.Fatalf("checked caller: %v", err)
-	}
 	anonymous := &RetrievalRequest{KbIDs: []string{"kb-1"}}
 	if err := filterUnreadableProvenance(t.Context(), anonymous, chunks()); err != nil {
 		t.Fatalf("anonymous path: %v", err)
@@ -118,6 +114,35 @@ func TestFilterUnreadableProvenanceSkipsCheckedCallersAndAnonymousPaths(t *testi
 	unscoped := &RetrievalRequest{}
 	if err := filterUnreadableProvenance(withProvenanceUser(t.Context()), unscoped, chunks()); err != nil {
 		t.Fatalf("unscoped path: %v", err)
+	}
+}
+
+// TestFilterUnreadableProvenanceRunsForCheckedDocumentScope pins the gate every
+// dataset-product path reaches: it resolves the caller's readable document IDs,
+// appends dataset IDs to DocIDs and sets DocumentPermissionsChecked, so a filter
+// that honoured the flag would never run where products are returned.
+func TestFilterUnreadableProvenanceRunsForCheckedDocumentScope(t *testing.T) {
+	stubReadableProvenance(t, func(candidates []string) []string {
+		var readable []string
+		for _, id := range candidates {
+			if id != "doc-secret" {
+				readable = append(readable, id)
+			}
+		}
+		return readable
+	})
+
+	chunks := []map[string]interface{}{
+		{"chunk_id": "product", "source_doc_ids": []string{"doc-a", "doc-secret"}},
+		{"chunk_id": "page", "content_with_weight": "an ordinary chunk carries no provenance"},
+	}
+	req := &RetrievalRequest{KbIDs: []string{"kb-1"}, DocIDs: []string{"doc-a", "kb-1"}, DocumentPermissionsChecked: true}
+	if err := filterUnreadableProvenance(withProvenanceUser(t.Context()), req, chunks); err != nil {
+		t.Fatalf("filter returned %v", err)
+	}
+
+	if got, want := chunks[0]["source_doc_ids"], []string{"doc-a"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("product provenance = %#v, want %#v", got, want)
 	}
 }
 

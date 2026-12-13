@@ -54,12 +54,22 @@ func provenanceIDs(value interface{}) (ids []string, ok bool) {
 // unreadable and never emits source_doc_ids), so retrieval must not become the
 // endpoint that names them.
 //
-// The gate is deliberately the same one the document filter uses - checked
-// permissions, no authenticated user, no dataset scope (a caller searching by
-// document IDs alone is filtered by its own resolver). Anything narrower would
-// filter a page the document filter itself left alone.
+// The gate is deliberately the same one the document filter uses: no
+// authenticated user, no dataset scope (a caller searching by document IDs
+// alone is filtered by its own resolver). Anything narrower would filter a page
+// the document filter itself left alone.
+//
+// DocumentPermissionsChecked is deliberately *not* part of that gate. The flag
+// says the caller already resolved which document IDs it may search - true of
+// every path that feeds dataset products into DocIDs (dataset search,
+// chunk retrieval test, the Dify retrieval handler). It says nothing about the
+// documents behind a product: those were admitted by dataset ID and never went
+// through the caller's document resolver, which is the whole reason this filter
+// exists. Honouring the flag here would make it a no-op on exactly the paths
+// that leak, so a page only skips the check when it carries no provenance at
+// all - no lookup, no scope question.
 func filterUnreadableProvenance(ctx context.Context, req *RetrievalRequest, chunks []map[string]interface{}) error {
-	if req == nil || req.DocumentPermissionsChecked || permission.UserIDFromContext(ctx) == "" {
+	if req == nil || permission.UserIDFromContext(ctx) == "" {
 		return nil
 	}
 	if len(req.KbIDs) == 0 {
