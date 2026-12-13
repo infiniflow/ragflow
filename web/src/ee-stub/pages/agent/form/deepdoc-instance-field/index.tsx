@@ -20,7 +20,9 @@ import type { CommonProps } from '@/pages/agent/form/parser-form/interface';
  * No DeepDoc inference-instance control is rendered by this module.
  * Parser forms mount the same slot in every build; the default is empty.
  */
-export const DeepDocInstanceFormField = (props: CommonProps) => {
+export const DeepDocInstanceFormField = (
+  props: CommonProps & { fieldName?: string },
+) => {
   void props;
   return null;
 };

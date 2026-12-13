@@ -222,6 +222,7 @@ const (
 	TokenWarn
 	TokenError
 	TokenFatal
+	TokenResync
 	TokenPanic
 	TokenBy
 	TokenDate

@@ -1227,7 +1227,12 @@ func (s *ConnectorService) RebuildConnector(ctx context.Context, connectorID, kb
 		return false, common.CodeServerError, err
 	}
 
-	s.deleteConnectorDocumentChunks(ctx, connector.TenantID, kbID, documents)
+	if err := s.deleteConnectorDocumentChunks(ctx, connector.TenantID, kbID, documents); err != nil {
+		// Nothing is deleted in the database yet, so aborting keeps every row with
+		// its chunks. Rows without chunks are recoverable by retrying the rebuild;
+		// chunks without rows are not recoverable at all.
+		return false, common.CodeServerError, err
+	}
 
 	taskIDs, oldSyncTaskIDs, err := s.connectorDAO.RebuildConnector(ctx, dao.DB, connector, kbID, documents)
 	if err != nil {
@@ -1373,16 +1378,27 @@ func deleteSyncCheckpoints(ctx context.Context, taskIDs []string) error {
 	return nil
 }
 
-func (s *ConnectorService) deleteConnectorDocumentChunks(ctx context.Context, tenantID, kbID string, documents []*entity.Document) {
-	docEngine := engine.Get()
+// getDocEngine resolves the engine a rebuild cleans its rows from; a variable so a
+// test can drive the failure path without one.
+var getDocEngine = engine.Get
+
+// deleteConnectorDocumentChunks removes the engine rows of the documents a rebuild
+// is about to drop. It runs before the rows are deleted, because a chunk outlives
+// the row that named it: search filters on the dataset, never on whether the
+// document is still there, and once the row is gone nothing remembers the removal.
+func (s *ConnectorService) deleteConnectorDocumentChunks(ctx context.Context, tenantID, kbID string, documents []*entity.Document) error {
+	docEngine := getDocEngine()
 	if docEngine == nil {
-		return
+		return nil
 	}
 
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
 	for _, document := range documents {
-		_, _ = docEngine.DeleteChunks(ctx, map[string]interface{}{"doc_id": document.ID}, indexName, kbID)
+		if _, err := docEngine.DeleteChunks(ctx, map[string]interface{}{"doc_id": document.ID}, indexName, kbID); err != nil {
+			return fmt.Errorf("delete the chunks of document %s: %w", document.ID, err)
+		}
 	}
+	return nil
 }
 
 func (s *ConnectorService) ListLog(ctx context.Context, connectorID string, page, pageSize int) ([]*entity.ConnectorSyncLog, int64, common.ErrorCode, error) {

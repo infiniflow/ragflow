@@ -230,7 +230,8 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	var pagerankUpdate *datasetPagerankUpdate
 	// pagerankRetry is the same target for a request that repeats the stored
 	// PageRank, kept so a retry of an earlier failed save can repeat the
-	// propagation the value change no longer schedules.
+	// propagation the value change no longer schedules. The community build
+	// records no debt, so this path is how it recognises such a retry.
 	var pagerankRetry *datasetPagerankUpdate
 	var chunkStoreEmbdID string
 	// pendingEmbdID is the model of an empty dataset's switch, committed only
@@ -486,20 +487,37 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			}
 		}
 		if pagerankRequested {
-			target := &datasetPagerankUpdate{
-				value:     requestedPagerank,
-				index:     fmt.Sprintf("ragflow_%s", lockedKB.TenantID),
-				datasetID: lockedKB.ID,
-			}
-			if requestedPagerank != lockedKB.Pagerank {
+			changed := requestedPagerank != lockedKB.Pagerank
+			// A retry of the same value is not a change, but it still has to
+			// refresh the chunks when an earlier attempt left its debt open: the
+			// row already holds the value, so nothing else would ever repair it.
+			retry := !changed && pagerankIntentPending(ctx, tx, lockedKB.ID)
+			if changed || retry {
 				if !d.docEngine.SupportsPageRank() {
 					txCode = common.CodeDataError
 					return errors.New("'pagerank' can only be set when doc_engine is elasticsearch")
 				}
-				pagerankUpdate = target
-				updates["pagerank"] = requestedPagerank
+				pagerankUpdate = &datasetPagerankUpdate{
+					value:     requestedPagerank,
+					index:     fmt.Sprintf("ragflow_%s", lockedKB.TenantID),
+					datasetID: lockedKB.ID,
+				}
+				if changed {
+					updates["pagerank"] = requestedPagerank
+				}
+				// The debt is opened in this transaction, so a row that promises a
+				// weight the chunks may not carry is never left without a record
+				// of it.
+				if intentErr := beginPagerankIntent(ctx, tx, lockedKB.ID, lockedKB.TenantID, requestedPagerank); intentErr != nil {
+					txCode = common.CodeServerError
+					return intentErr
+				}
 			} else if d.docEngine.SupportsPageRank() {
-				pagerankRetry = target
+				pagerankRetry = &datasetPagerankUpdate{
+					value:     requestedPagerank,
+					index:     fmt.Sprintf("ragflow_%s", lockedKB.TenantID),
+					datasetID: lockedKB.ID,
+				}
 			}
 		}
 		if parserIDProvided && parserID != lockedKB.ParserID {
@@ -712,7 +730,17 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	// repeat the write.
 	if pagerankUpdate != nil {
 		if err = d.updateDatasetPagerankChunks(ctx, *pagerankUpdate); err != nil {
+			// The debt written in the transaction stays open: the next request for
+			// this dataset, or the startup sweep, refreshes the chunks from the row.
 			return nil, common.CodeServerError, err
+		}
+		recordPagerankIntent(ctx, pagerankUpdate.datasetID)
+	} else if datasetEngineIntentsEnabled && pagerankIntentPending(ctx, dao.DB, datasetID) {
+		// A change of another field on this dataset: repair the debt an earlier
+		// change left, without waiting for a restart.
+		if _, sweepErr := sweepDatasetEngineIntents(ctx, d, datasetID, time.Now().UnixMilli(), 10); sweepErr != nil {
+			common.Warn("dataset update: failed to repair a pending engine debt",
+				zap.String("dataset_id", datasetID), zap.Error(sweepErr))
 		}
 	}
 	var recoveredTaskIDs []string

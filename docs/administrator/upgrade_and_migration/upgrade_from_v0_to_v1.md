@@ -39,7 +39,7 @@ After the final upgrade, complete [Verify the upgraded deployment](#5-verify-the
 
 ## 1. Upgrade within v0.x releases
 
-Treat each arrow in the route as a separate upgrade. You **must start and verify every target release in the route**. Changing the image tag repeatedly, or copying volumes without starting the intermediate release, does not execute that release's database and data migrations.
+Treat each arrow in the route as a separate upgrade. You **must start and verify every target release in the route**. Changing image tags or copying volumes alone does not run the migrations included in those releases.
 
 ### 1.1. Stop writers and create a checkpoint
 
@@ -87,7 +87,7 @@ From the `SERVICE` column, copy the RAGFlow application service name. Replace `<
 docker compose -p docker -f docker/docker-compose.yml logs -f "<service-name>"
 ```
 
-Keep one application replica running and do not resume data-writing tasks until the migration logs show no errors or unresolved warnings.
+Keep one application replica running and wait for the logs to confirm that migration has completed successfully. Review migration warnings and resolve any reported problems before resuming data-writing tasks.
 
 ### 1.4. Verify the checkpoint
 
@@ -118,6 +118,8 @@ This checkpoint is required. Start `v0.25.6`, complete the standard verification
 ### 2.3. v0.26.4
 
 Keep `--init-model-provider-tables` enabled on the first start. After startup, check the migration logs and verify the providers, credentials, models, and tenant default models in the UI. Test each model type used by the deployment before continuing.
+
+This option converts existing model configuration to the new format. Skipping it can leave existing models unavailable after the upgrade.
 
 ### 2.4. v0.27.2
 
@@ -189,6 +191,8 @@ docker compose -p docker -f docker/docker-compose.yml logs -f ragflow-cpu
 
 Keep the logs open until the migration finishes and RAGFlow starts. Press `Ctrl+C` to exit the log view without stopping the containers.
 
+Startup converts existing data for the Go backend. This can take time on large databases; a running container does not mean migration has finished. Do not interrupt it.
+
 Check the container state and the HTTP health endpoint:
 
 ```bash
@@ -201,6 +205,8 @@ The health check command uses the default web port `80`. If `SVR_WEB_HTTP_PORT` 
 If the logs report a migration error, stop the v1 deployment and preserve the logs. Do not retry against the partially migrated data. Restore the complete `v0.27.2` recovery point, resolve the cause in a separate test environment, and retry the upgrade only from the restored recovery point.
 
 The migration is irreversible. Never start `v0.27.2` against a database that has been partially or fully migrated by `v1.0.0-rc1`.
+
+A failed migration may already have changed the database. Switching back to the old image does not undo those changes.
 
 ## 4. Upgrade from v1.0.0-rc1 to a later v1.x release
 

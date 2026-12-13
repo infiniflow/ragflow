@@ -749,3 +749,26 @@ func TestParseTTSOptionsAfterParam(t *testing.T) {
 		})
 	}
 }
+
+// TestParseResyncDataset pins the statement shape RESYNC DATASET '<name>' so a
+// future lexer change cannot silently turn the verb into an identifier.
+func TestParseResyncDataset(t *testing.T) {
+	for _, input := range []string{"RESYNC DATASET 'my dataset';", "RESYNC DATASET 'my dataset'"} {
+		t.Run(input, func(t *testing.T) {
+			cmd, err := NewParser(input).Parse(APIMode)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", input, err)
+			}
+			if cmd.Type != "api_resync_dataset" {
+				t.Fatalf("Type = %q, want api_resync_dataset", cmd.Type)
+			}
+			if got := cmd.Params["dataset_name"]; got != "my dataset" {
+				t.Fatalf("dataset_name = %#v, want \"my dataset\"", got)
+			}
+		})
+	}
+
+	if _, err := NewParser("RESYNC 'my dataset';").Parse(APIMode); err == nil {
+		t.Fatal("expected an error when DATASET is missing")
+	}
+}

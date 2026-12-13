@@ -2,7 +2,7 @@ import { PageFrame } from '@/components/page-frame';
 import { SettingsFormContainer } from '@/components/settings-form-container';
 import { ButtonLoading } from '@/components/ui/button';
 import { useFetchAgent, useSaveAgent } from '@/hooks/use-agent-request';
-import { hasManagePermissionPermission } from '@/ee/utils/permission-util';
+import { useCanManageAgent } from '@/ee/pages/agent/can-edit-agent';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -15,15 +15,18 @@ export default function AgentSetting() {
   const { t } = useTranslation();
   const { saveAgent, loading } = useSaveAgent();
   const { data: agent } = useFetchAgent();
-  const readOnly = !hasManagePermissionPermission(
+  const canManage = useCanManageAgent(
     agent.operator_permission ?? 0,
+    agent.tenant_id,
   );
+  const readOnly = !canManage;
 
   const submit = useCallback(
     async (values: SettingFormSchemaType) => {
+      if (!canManage) return;
       await saveAgent(values);
     },
-    [saveAgent],
+    [canManage, saveAgent],
   );
 
   return (

@@ -34,6 +34,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // tenantModelIDWidth is the width every tenant model-id column converges on.
@@ -69,7 +70,7 @@ func TestKnowledgeCompileQueuesHaveNoPrimaryKey(t *testing.T) {
 // hex model ids.
 func setupOrphanColumnTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -82,6 +83,44 @@ func setupOrphanColumnTestDB(t *testing.T) *gorm.DB {
 // TestTenantModelIDColumnSpecsMirrorsBackfillFields guards the shared inventory:
 // the type repair and the backfill must cover exactly the same columns, and the
 // order must be stable so consecutive startups log identically.
+// TestApplyColumnSpecsBatchesAdjacentTableColumns pins the one-ALTER-per-table
+// behavior. Each MODIFY on MySQL rebuilds the table, so two tenant columns that
+// both need widening must share a single ALTER instead of triggering two table
+// copies.
+func TestApplyColumnSpecsBatchesAdjacentTableColumns(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	specs := []columnSpec{
+		{table: "tenant", column: "tenant_llm_id", columnType: "varchar(35)", definition: "varchar(35)", nullable: true},
+		{table: "tenant", column: "tenant_embd_id", columnType: "varchar(35)", definition: "varchar(35)", nullable: true},
+	}
+
+	expectSchemaLookups(mock, "tenant", "tenant_llm_id", "int", "NO")
+	mock.ExpectQuery(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable`).
+		WithArgs("tenant", "tenant_embd_id").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "is_nullable"}).AddRow("int", "NO"))
+	mock.ExpectExec(`ALTER TABLE tenant MODIFY COLUMN tenant_llm_id varchar\(35\), MODIFY COLUMN tenant_embd_id varchar\(35\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	if err := applyColumnSpecs(context.Background(), db, specs); err != nil {
+		t.Fatalf("applyColumnSpecs on narrow columns: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+
+	// Converged shape: no ALTER at all.
+	expectSchemaLookups(mock, "tenant", "tenant_llm_id", "varchar(35)", "YES")
+	mock.ExpectQuery(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable`).
+		WithArgs("tenant", "tenant_embd_id").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "is_nullable"}).AddRow("varchar(35)", "YES"))
+	if err := applyColumnSpecs(context.Background(), db, specs); err != nil {
+		t.Fatalf("applyColumnSpecs on converged columns: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("the converged columns must trigger no further DDL: %v", err)
+	}
+}
+
 func TestTenantModelIDColumnSpecsMirrorsBackfillFields(t *testing.T) {
 	want := 0
 	for _, fields := range tenantModelIDFields {
@@ -181,7 +220,7 @@ func TestModifyColumnTypesSkipsVastbase(t *testing.T) {
 		t.Fatalf("sqlmock: %v", err)
 	}
 	defer mockDB.Close()
-	db, err := gorm.Open(vastbaseDialector{Dialector: &postgres.Dialector{Config: &postgres.Config{Conn: mockDB}}}, &gorm.Config{})
+	db, err := gorm.Open(vastbaseDialector{Dialector: &postgres.Dialector{Config: &postgres.Config{Conn: mockDB}}}, &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

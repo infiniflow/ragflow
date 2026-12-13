@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // setupConversationHistoryMigrationDB builds a schema that mirrors a database
@@ -33,6 +34,7 @@ func setupConversationHistoryMigrationDB(t *testing.T, legacyColumns bool) *gorm
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
