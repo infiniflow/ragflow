@@ -21,11 +21,11 @@
 
 ### Evidence this PR achieves its goal
 
-<!-- Reviewers verify statically and do not run your change. The proof has to be here: the command for each result, the failure recorded before the change, and the result on this PR's head. -->
+<!-- Reviewers verify statically and do not run your change. For every result below, give the command and the state it ran on: the base commit or a locally reverted change for the failure, this PR head for the fix. -->
 
 **Before the change (failure reproduced)**
 ```
-$ <command, on the base commit or on the change reverted locally>
+$ <command>
 <output showing the current wrong behavior>
 ```
 
@@ -44,7 +44,7 @@ $ <command>
 ### Checklist
 
 - [ ] I described the current behavior, not only my change
-- [ ] The before-change output names the base commit or the reverted state it came from, and the after-change output and the regression test come from this PR's head
+- [ ] Every result in Evidence has the command and the state it ran on
 - [ ] I ran the narrowest tests for the touched packages (`bash build.sh --test ./path/...`, or the matching `npm run lint` / `type-check` / `test` for `web/`)
 - [ ] This PR is not stacked on another PR
 - [ ] I updated the docs, or the database change log, where this change requires it
