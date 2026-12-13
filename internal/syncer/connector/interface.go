@@ -37,6 +37,14 @@ type Fetcher interface {
 	Fetch(ctx context.Context, ref FetchReference) ([]byte, error)
 }
 
+// BatchLimiter lets a sync session cap how many of its batches are outstanding
+// in the shared executor, so one slow source cannot occupy the worker pool.
+type BatchLimiter interface {
+	// MaxOutstandingBatches returns the number of batches a session allows in
+	// flight at once. Zero means no session-specific limit.
+	MaxOutstandingBatches() int
+}
+
 // SettingValidator validates connector settings from an unsaved config.
 type SettingValidator interface {
 	ValidateConnectorSetting(ctx context.Context, request map[string]any) error

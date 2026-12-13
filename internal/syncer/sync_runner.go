@@ -114,7 +114,12 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not load existing file fingerprints")
 		return "", err
 	}
-	session, err := r.openSyncSession(ctx, taskContext, sourceType, fingerprints, &checkpointState, connector)
+	deferredSources, err := r.loadDeferredSources(ctx, taskContext)
+	if err != nil {
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not load deferred sync sources")
+		return "", err
+	}
+	session, err := r.openSyncSession(ctx, taskContext, sourceType, fingerprints, &checkpointState, connector, deferredSources)
 	if err != nil {
 		return "", err
 	}
@@ -129,7 +134,11 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "checkpoint", "Resuming from saved checkpoint")
 	}
 	stats := statsFromCheckpointState(checkpointState) // count `add`, `updated`, `skipped`
-	resultChans := make([]<-chan syncJobResult, 0)
+	batchLimit := 0
+	if limiter, ok := session.(syncerconnector.BatchLimiter); ok {
+		batchLimit = limiter.MaxOutstandingBatches()
+	}
+	batches := make([]batchJob, 0)
 
 	for {
 		// check if task has been canceled
@@ -146,7 +155,7 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 			if !errors.Is(nextErr, syncerconnector.ErrSyncResumeInvalid) || checkpointState.RestartCount >= r.config.MaxAnchorRestartCount {
 				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not read sync source batch")
 			}
-			if err = r.collectResults(ctx, taskContext.Task.ID, resultChans, &checkpointState, &stats); err != nil {
+			if err = r.collectResults(ctx, taskContext.Task.ID, batches, &checkpointState, &stats, &deferredSources); err != nil {
 				return "", err
 			}
 			if errors.Is(nextErr, syncerconnector.ErrSyncResumeInvalid) {
@@ -155,8 +164,8 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 				}
 				_ = session.Close()
 				session = nil
-				resultChans = nil
-				session, err = r.restartSyncSession(ctx, taskContext, sourceType, fingerprints, &checkpointState, connector)
+				batches = nil
+				session, err = r.restartSyncSession(ctx, taskContext, sourceType, fingerprints, &checkpointState, connector, deferredSources)
 				if err != nil {
 					return "", err
 				}
@@ -166,16 +175,26 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 			return "", nextErr
 		}
 
+		// Keep at most batchLimit batches outstanding for a session that asks
+		// for a bound, draining the oldest first so its worker is released
+		// before the next batch is queued.
+		if batchLimit > 0 && len(batches) >= batchLimit {
+			if err = r.collectResults(ctx, taskContext.Task.ID, batches[:1], &checkpointState, &stats, &deferredSources); err != nil {
+				return "", err
+			}
+			batches = batches[1:]
+		}
+
 		// a batch, a syncJob
-		resultChan, err := r.submitBatch(ctx, taskContext, sourceType, session, batch)
+		job, err := r.submitBatch(ctx, taskContext, sourceType, session, batch)
 		if err != nil {
 			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "batch", "[ERROR] Could not queue file batch")
 			return "", err
 		}
-		resultChans = append(resultChans, resultChan)
+		batches = append(batches, job)
 	}
 
-	if err = r.collectResults(ctx, taskContext.Task.ID, resultChans, &checkpointState, &stats); err != nil {
+	if err = r.collectResults(ctx, taskContext.Task.ID, batches, &checkpointState, &stats, &deferredSources); err != nil {
 		return "", err
 	}
 
@@ -187,6 +206,10 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not save sync completion")
 		return "", err
 	}
+	if err := r.saveDeferredSources(ctx, taskContext, deferredSources); err != nil {
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeSystem, "checkpoint", "[WARN] Could not save deferred sync sources")
+		common.Warn("save deferred sync sources failed", zap.Error(err))
+	}
 	if err = r.checkpoints.DeleteSyncCheckpoint(context.WithoutCancel(ctx), taskContext.Task.ID); err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeSystem, "checkpoint", "[WARN] Could not remove completed sync checkpoint")
 		common.Warn("delete sync checkpoint failed", zap.Error(err))
@@ -196,7 +219,7 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 	return nextTaskID, nil
 }
 
-func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, fingerprints map[string]string, checkpointState *syncerconnector.SyncCheckpointState, connector syncerconnector.Connector) (syncerconnector.SyncSession, error) {
+func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, fingerprints map[string]string, checkpointState *syncerconnector.SyncCheckpointState, connector syncerconnector.Connector, deferred []string) (syncerconnector.SyncSession, error) {
 	session, err := connector.OpenSync(ctx, syncerconnector.SyncRequest{
 		TaskID:        taskContext.Task.ID,
 		ConnectorID:   taskContext.Connector.ID,
@@ -207,6 +230,7 @@ func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTa
 		WindowStart:   checkpointState.WindowStart,
 		WindowEnd:     checkpointState.WindowEnd,
 		Resume:        checkpointState.Checkpoint,
+		Deferred:      deferred,
 	})
 	if err != nil {
 		if errors.Is(err, syncerconnector.ErrSyncResumeInvalid) && checkpointState.RestartCount < r.config.MaxAnchorRestartCount {
@@ -214,7 +238,7 @@ func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTa
 			if restartErr != nil {
 				return nil, restartErr
 			}
-			return r.openSyncSession(ctx, taskContext, sourceType, fingerprints, checkpointState, connector)
+			return r.openSyncSession(ctx, taskContext, sourceType, fingerprints, checkpointState, connector, deferred)
 		}
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not open sync source scan")
 		return nil, err
@@ -222,11 +246,11 @@ func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTa
 	return session, nil
 }
 
-func (r *SyncRunner) restartSyncSession(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, fingerprints map[string]string, checkpointState *syncerconnector.SyncCheckpointState, connector syncerconnector.Connector) (syncerconnector.SyncSession, error) {
+func (r *SyncRunner) restartSyncSession(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, fingerprints map[string]string, checkpointState *syncerconnector.SyncCheckpointState, connector syncerconnector.Connector, deferred []string) (syncerconnector.SyncSession, error) {
 	if err := r.resetCheckpointForRestart(ctx, taskContext.Task.ID, checkpointState); err != nil {
 		return nil, err
 	}
-	return r.openSyncSession(ctx, taskContext, sourceType, fingerprints, checkpointState, connector)
+	return r.openSyncSession(ctx, taskContext, sourceType, fingerprints, checkpointState, connector, deferred)
 }
 
 // resetCheckpointForRestart discards committed progress and restarts the same
@@ -244,16 +268,19 @@ func (r *SyncRunner) resetCheckpointForRestart(ctx context.Context, taskID strin
 	return r.checkpoints.SaveSyncCheckpoint(ctx, taskID, *checkpointState)
 }
 
-func (r *SyncRunner) collectResults(ctx context.Context, taskID string, resultChans []<-chan syncJobResult, checkpointState *syncerconnector.SyncCheckpointState, stats *service.SyncStats) error {
+func (r *SyncRunner) collectResults(ctx context.Context, taskID string, batches []batchJob, checkpointState *syncerconnector.SyncCheckpointState, stats *service.SyncStats, deferred *[]string) error {
 	var firstErr error
-	for _, resultChan := range resultChans {
+	for _, batch := range batches {
 		var jobResult syncJobResult
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case jobResult = <-resultChan:
+		case jobResult = <-batch.results:
 		}
 		stats.Add(jobResult.stats)
+		if batch.deferred != nil {
+			*deferred = append(*deferred, *batch.deferred...)
+		}
 		if jobResult.err != nil && firstErr == nil {
 			firstErr = jobResult.err
 		}
@@ -323,9 +350,13 @@ func applyStatsToCheckpointState(state *syncerconnector.SyncCheckpointState, sta
 }
 
 // submitBatch submits one source batch as one BatchJob.
-func (r *SyncRunner) submitBatch(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, session syncerconnector.SyncSession, batch syncerconnector.SyncBatch) (<-chan syncJobResult, error) {
+func (r *SyncRunner) submitBatch(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, session syncerconnector.SyncSession, batch syncerconnector.SyncBatch) (batchJob, error) {
+	var deferred []string
 	resultChan, err := r.queue.submit(ctx, func(jobCtx context.Context) (service.SyncStats, error) {
-		stats, err := r.processDocuments(jobCtx, taskContext, sourceType, session, batch.Documents)
+		stats, batchDeferred, err := r.processDocuments(jobCtx, taskContext, sourceType, session, batch.Documents)
+		// Read by collectResults only after the result channel hands over, so the
+		// write is ordered by that receive.
+		deferred = batchDeferred
 		message := fmt.Sprintf("Batch of %d files: %d added, %d updated, %d skipped", len(batch.Documents), stats.Added, stats.Updated, stats.Skipped)
 		if err != nil {
 			message = "[WARN] Batch encountered a processing error. " + message
@@ -339,9 +370,9 @@ func (r *SyncRunner) submitBatch(ctx context.Context, taskContext dao.SyncTaskCo
 		return stats, err
 	}, batch.Checkpoint)
 	if err != nil {
-		return nil, err
+		return batchJob{}, err
 	}
-	return resultChan, nil
+	return batchJob{results: resultChan, deferred: &deferred}, nil
 }
 
 // cloneSyncCheckpoint safe clone
@@ -361,23 +392,34 @@ func cloneSyncCheckpoint(checkpoint *syncerconnector.SyncCheckpoint) *syncerconn
 }
 
 // processDocuments
-func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, session syncerconnector.SyncSession, documents []syncerconnector.SourceDocument) (service.SyncStats, error) {
+func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, session syncerconnector.SyncSession, documents []syncerconnector.SourceDocument) (service.SyncStats, []string, error) {
 	stats := service.SyncStats{}
 
+	var deferred []string
 	var firstErr error
 	lastCancelCheck := time.Time{}
 	for _, sourceDocument := range documents {
 		if err := ctx.Err(); err != nil {
-			return stats, err
+			return stats, deferred, err
 		}
 		if lastCancelCheck.IsZero() || time.Since(lastCancelCheck) >= syncCancelCheckInterval {
 			if err := checkTaskCanceled(r.taskDAO, ctx, taskContext.Task.ID); err != nil {
-				return stats, err
+				return stats, deferred, err
 			}
 			lastCancelCheck = time.Now()
 		}
 		result, err := r.processDocumentWithRetry(ctx, taskContext, sourceType, session, sourceDocument)
 		if err != nil {
+			// A document whose body could not be fetched is deferred to a later
+			// poll instead of failing the run, so the schedule keeps advancing
+			// and healthy files still sync.
+			var fetchErr *fetchFailure
+			if errors.As(err, &fetchErr) {
+				stats.ErrorCount++
+				deferred = append(deferred, sourceDocument.SourceID)
+				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file", "[WARN] Deferred "+sourceDocument.SourceID+" to a later poll")
+				continue
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -386,7 +428,7 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 		stats.AddResult(result)
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file", "File "+result.DocID+" "+result.Action)
 	}
-	return stats, firstErr
+	return stats, deferred, firstErr
 }
 
 // processDocumentWithRetry retries transient item failures.
@@ -456,6 +498,53 @@ func retryableFetchError(err error) error {
 	return err
 }
 
+// fetchFailure marks a document whose body could not be fetched. It keeps the
+// underlying classification, so a transient failure still retries, and lets the
+// batch defer the document to a later poll instead of failing the task.
+type fetchFailure struct{ err error }
+
+func (f *fetchFailure) Error() string { return f.err.Error() }
+
+func (f *fetchFailure) Unwrap() error { return f.err }
+
+// batchJob is one queued batch: its result channel plus the deferred source IDs
+// the batch collected, read only after the channel hands over.
+type batchJob struct {
+	results  <-chan syncJobResult
+	deferred *[]string
+}
+
+// deferredSyncKey is the checkpoint-store key that keeps a connector's deferred
+// sources between polls. It is deliberately not the task ID: Run deletes the
+// task checkpoint when a poll completes and the deferred list has to outlive it.
+func deferredSyncKey(taskContext dao.SyncTaskContext) string {
+	return "deferred:" + taskContext.Connector.ID + ":" + taskContext.Knowledgebase.ID
+}
+
+// loadDeferredSources returns the source IDs a previous poll could not fetch.
+func (r *SyncRunner) loadDeferredSources(ctx context.Context, taskContext dao.SyncTaskContext) ([]string, error) {
+	state, err := r.checkpoints.LoadSyncCheckpoint(ctx, deferredSyncKey(taskContext))
+	if err != nil || state == nil {
+		return nil, err
+	}
+	return state.Deferred, nil
+}
+
+// saveDeferredSources replaces the stored list with the sources this poll could
+// not fetch, so a source that recovered is dropped and a new one is remembered.
+func (r *SyncRunner) saveDeferredSources(ctx context.Context, taskContext dao.SyncTaskContext, deferred []string) error {
+	key := deferredSyncKey(taskContext)
+	if len(deferred) == 0 {
+		return r.checkpoints.DeleteSyncCheckpoint(context.WithoutCancel(ctx), key)
+	}
+	return r.checkpoints.SaveSyncCheckpoint(context.WithoutCancel(ctx), key, syncerconnector.SyncCheckpointState{
+		Version:     1,
+		ConnectorID: taskContext.Connector.ID,
+		KBID:        taskContext.Knowledgebase.ID,
+		Deferred:    deferred,
+	})
+}
+
 // processDocument resolves IDs, skips unchanged fingerprints, fetches blobs, and upserts.
 func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, session syncerconnector.SyncSession, sourceDocument syncerconnector.SourceDocument) (_ service.DocumentUpsertResult, err error) {
 	stage := "resolve file identity"
@@ -487,7 +576,7 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 		}
 		blob, err := fetcher.Fetch(ctx, *sourceDocument.FetchRef)
 		if err != nil {
-			return service.DocumentUpsertResult{}, retryableFetchError(err)
+			return service.DocumentUpsertResult{}, &fetchFailure{err: retryableFetchError(err)}
 		}
 		sourceDocument.Blob = blob
 	}

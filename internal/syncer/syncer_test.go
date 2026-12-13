@@ -2016,3 +2016,61 @@ func TestTaskExecutionDeadlineCapsConnectorTimeout(t *testing.T) {
 func testLockLease() ConnectorLockLease {
 	return ConnectorLockLease{ExpiresAt: time.Now().Add(connectorLockTTL)}
 }
+
+// TestSyncWorkerDefersAFailedFetch verifies a document whose body cannot be
+// fetched does not fail the poll: the run completes, the healthy document
+// syncs, and the failed source is remembered so a later poll re-selects it
+// without waiting for a new modification time.
+func TestSyncWorkerDefersAFailedFetch(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error; err != nil {
+		t.Fatalf("set running: %v", err)
+	}
+
+	modified := time.Now().Add(-30 * time.Minute).UTC().Truncate(time.Second)
+	flaky := syncerconnector.SourceDocument{SourceID: "flaky", FetchRef: &syncerconnector.FetchReference{Key: "flaky"}, UpdatedAt: modified}
+	healthy := syncerconnector.SourceDocument{SourceID: "healthy", FetchRef: &syncerconnector.FetchReference{Key: "healthy"}, UpdatedAt: modified}
+	connector := &connectormock.Connector{
+		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{flaky, healthy}}},
+		FetchBlobs:  map[string][]byte{"flaky": []byte("flaky body"), "healthy": []byte("healthy body")},
+		FetchErr:    map[string]error{"flaky": errors.New("webdav request failed with status 503")},
+	}
+	sink := &fakeSink{}
+	store := newMemorySyncCheckpointStore()
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService,
+		newCoordinatorWithCheckpoints(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{}, store),
+		NewConnectorLock())
+
+	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1"})
+
+	var first entity.SyncLogs
+	if err := db.First(&first, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if first.Status != dao.SyncStatusDone {
+		t.Fatalf("poll status = %s, want done: a fetch failure must not fail the run", first.Status)
+	}
+	synced := map[string]bool{}
+	for _, call := range sink.calls {
+		synced[call.SourceDocument.SourceID] = true
+	}
+	if !synced["healthy"] || synced["flaky"] {
+		t.Fatalf("poll synced %v, want the healthy document only", synced)
+	}
+
+	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("task context: %v", err)
+	}
+	runner := NewSyncRunner(SyncRunnerConfig{ItemRetryCount: 1, ItemRetryBaseDelay: time.Millisecond}, taskDAO, taskService, sink, service.NewDocumentIDResolver(fakeStore{}), nil, store)
+	deferred, err := runner.loadDeferredSources(t.Context(), taskContext)
+	if err != nil {
+		t.Fatalf("load deferred sources: %v", err)
+	}
+	if len(deferred) != 1 || deferred[0] != "flaky" {
+		t.Fatalf("deferred sources = %v, want the failed document", deferred)
+	}
+}

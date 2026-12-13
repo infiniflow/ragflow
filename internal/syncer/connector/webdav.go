@@ -343,6 +343,16 @@ func (s *webdavSyncSession) Fetch(ctx context.Context, ref FetchReference) ([]by
 	return s.connector.Fetch(ctx, ref)
 }
 
+// webDAVMaxOutstandingBatches caps how many WebDAV batches wait in the shared
+// executor. Sync hands batches to that pool, so without a cap a catch-up run can
+// occupy every worker with work blocked on the same server.
+const webDAVMaxOutstandingBatches = 2
+
+// MaxOutstandingBatches reports the session's batch cap.
+func (s *webdavSyncSession) MaxOutstandingBatches() int {
+	return webDAVMaxOutstandingBatches
+}
+
 // Close closes the WebDAV sync session.
 func (s *webdavSyncSession) Close() error {
 	return nil
