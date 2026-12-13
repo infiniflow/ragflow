@@ -19,19 +19,19 @@
 </p>
 
 <p align="center">
-    <a href="https://x.com/intent/follow?screen_name=infiniflowai" target="_blank">
+    <a href="https://x.com" target="_blank">
         <img src="https://shields.io" alt="X(Twitter)'da takip et">
     </a>
-    <a href="https://cloud.ragflow.io" target="_blank">
-        <img alt="Çevrimiçi Demo" src="https://img.shields.io/badge/Get-Started-4e6b99">
+    <a href="https://ragflow.io" target="_blank">
+        <img alt="Çevrimiçi Demo" src="https://shields.io">
     </a>
-    <a href="https://hub.docker.com/r/infiniflow/ragflow" target="_blank">
+    <a href="https://docker.com" target="_blank">
         <img src="https://shields.io" alt="RAGFlow Docker image downloads">
     </a>
-    <a href="https://github.com/infiniflow/ragflow/releases/latest">
-        <img src="https://img.shields.io/github/v/release/infiniflow/ragflow?color=blue&label=Son%20S%C3%BCr%C3%BCm" alt="Son Sürüm">
+    <a href="https://github.com">
+        <img src="https://shields.io" alt="Son Sürüm">
     </a>
-    <a href="https://github.com/infiniflow/ragflow/blob/main/LICENSE">
+    <a href="https://github.com">
         <img height="21" src="https://shields.io" alt="lisans">
     </a>
 </p>
