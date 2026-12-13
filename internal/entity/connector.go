@@ -167,10 +167,13 @@ type SyncLogs struct {
 	// never consume another class's budget. ErrorCount keeps the total
 	// failure count for diagnostics.
 	RetryCount int64 `gorm:"column:retry_count;default:0" json:"retry_count"`
-	// FetchRetrySet is the JSON list of documents the previous run failed to
-	// fetch. It rides on the next scheduled task so the advance of the
-	// completion watermark and the retry obligation commit in one transaction.
-	FetchRetrySet      string        `gorm:"column:fetch_retry_set;type:longtext;not null;default:''" json:"-"`
+	// FetchRetrySet is the JSON list of documents the run failed to fetch. It
+	// rides on the next scheduled task so the advance of the completion
+	// watermark and the retry obligation commit in one transaction, and it is
+	// also recorded on the completing row so a replacement task created by a
+	// reschedule can restore it. TEXT has no DDL default (MySQL 8 rejects a
+	// literal default on TEXT, Error 1101); the writer always sets it.
+	FetchRetrySet      string        `gorm:"column:fetch_retry_set;type:longtext;not null" json:"-"`
 	FullExceptionTrace *string       `gorm:"column:full_exception_trace;type:longtext" json:"full_exception_trace,omitempty"`
 	TimeStarted        *time.Time    `gorm:"column:time_started;index" json:"time_started,omitempty"`
 	PollRangeStart     *FlexibleTime `gorm:"column:poll_range_start;type:varchar(255);index" json:"poll_range_start,omitempty"`

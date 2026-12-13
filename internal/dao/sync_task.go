@@ -487,6 +487,10 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 			"total_docs_indexed": totalDocs,
 			"error_msg":          errorMsg,
 			"error_count":        errorCount,
+			// The completing row keeps the retry set as well: a reschedule
+			// cancels the next scheduled row and builds a replacement from this
+			// row's watermark, so the obligation has to travel with it.
+			"fetch_retry_set": fetchRetrySet,
 		})
 		if result.Error != nil {
 			return result.Error
@@ -596,17 +600,6 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 
 // createScheduledTask creates the next Python-compatible scheduled task.
 func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, fetchRetrySet string, totalDocsIndexed int64) (string, error) {
-	var lockRow entity.Connector2Kb
-	query := tx.WithContext(ctx)
-	if tx.Dialector.Name() != "sqlite" {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
-	if err := query.
-		Where("connector_id = ? AND kb_id = ?", connectorID, kbID).
-		First(&lockRow).Error; err != nil {
-		return "", err
-	}
-
 	var existing entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, SyncStatusSchedule).
@@ -616,6 +609,19 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return "", err
 	}
 	if err == nil {
+		// Lock the reused row before the connector-to-KB mapping. ClaimTask
+		// takes that pair in this order, so locking the mapping first here
+		// would let a competing claim and this completion deadlock.
+		lockQuery := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			lockQuery = lockQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := lockQuery.Where("id = ?", existing.ID).First(&existing).Error; err != nil {
+			return "", err
+		}
+		if err := lockConnectorKbMapping(ctx, tx, connectorID, kbID); err != nil {
+			return "", err
+		}
 		// The scheduled row is reused, so it must carry this run's retry set:
 		// leaving the previous value would re-select documents that already
 		// succeeded, and dropping the update would lose the new failures.
@@ -625,6 +631,12 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 			return "", updateErr
 		}
 		return existing.ID, nil
+	}
+
+	// No scheduled row can be claimed yet, so the mapping lock alone serializes
+	// the create against a concurrent scheduler.
+	if err := lockConnectorKbMapping(ctx, tx, connectorID, kbID); err != nil {
+		return "", err
 	}
 
 	identities, err := loadSyncLogIdentities(ctx, tx, connectorID, []string{kbID})
@@ -657,6 +669,19 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		FetchRetrySet:    fetchRetrySet,
 		TotalDocsIndexed: totalDocsIndexed,
 	}, identities[kbID])
+}
+
+// lockConnectorKbMapping serializes task creation for one connector/KB pair by
+// holding the mapping row until the transaction ends.
+func lockConnectorKbMapping(ctx context.Context, tx *gorm.DB, connectorID, kbID string) error {
+	var lockRow entity.Connector2Kb
+	query := tx.WithContext(ctx)
+	if tx.Dialector.Name() != "sqlite" {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	return query.
+		Where("connector_id = ? AND kb_id = ?", connectorID, kbID).
+		First(&lockRow).Error
 }
 
 type syncLogIdentity struct {

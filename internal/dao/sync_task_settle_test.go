@@ -207,3 +207,46 @@ func TestCompletePruneTaskWithoutChainingKeepsPendingDiscoverable(t *testing.T) 
 		t.Fatalf("connector status = %s, want schedule while a sibling task is pending", connectorStatus)
 	}
 }
+
+// A reschedule cancels the pending task and rebuilds a replacement from the
+// last completed row, so that row has to keep the retry set as well.
+func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
+	db := setupSyncSettleTestDB(t)
+	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, false)
+	dao := NewSyncTaskDAO(db)
+	windowEnd := time.Now().Truncate(time.Second)
+	retrySet := `[{"source_id":"file-1","failures":1}]`
+	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, windowEnd, retrySet, 0, 0, 0, "")
+	if err != nil {
+		t.Fatalf("CompleteSyncTask: %v", err)
+	}
+
+	var done entity.SyncLogs
+	if err := db.Where("id = ?", "task-1").First(&done).Error; err != nil {
+		t.Fatalf("load completed task: %v", err)
+	}
+	if done.FetchRetrySet != retrySet {
+		t.Fatalf("completed row retry set = %q, want %q", done.FetchRetrySet, retrySet)
+	}
+
+	// The user reschedules: the pending row is cancelled and the scheduler
+	// builds a replacement from the completed row.
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", nextTaskID).Update("status", SyncStatusCancel).Error; err != nil {
+		t.Fatalf("cancel pending task: %v", err)
+	}
+	if _, err := NewConnectorDAO().ScheduleConnectorTasks(context.Background(), db, "conn-1"); err != nil {
+		t.Fatalf("ScheduleConnectorTasks: %v", err)
+	}
+
+	var replacement entity.SyncLogs
+	if err := db.Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", "conn-1", "kb-1", TaskTypeSync, SyncStatusSchedule).
+		Order("update_time DESC").First(&replacement).Error; err != nil {
+		t.Fatalf("load replacement task: %v", err)
+	}
+	if replacement.FetchRetrySet != retrySet {
+		t.Fatalf("replacement retry set = %q, want %q", replacement.FetchRetrySet, retrySet)
+	}
+	if replacement.PollRangeStart == nil || !replacement.PollRangeStart.Time().Equal(windowEnd) {
+		t.Fatalf("replacement watermark = %v, want %v", replacement.PollRangeStart, windowEnd)
+	}
+}
