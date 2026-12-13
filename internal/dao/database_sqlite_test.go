@@ -133,3 +133,32 @@ func TestMigrateSQLiteStoreAddsTheSyncLogRetrySet(t *testing.T) {
 		t.Fatalf("existing row retry set = %q, want the empty string", retrySet)
 	}
 }
+
+// An added column must keep the type the dialect would have created: SQLite
+// gives STRING NUMERIC affinity, so a nickname written as "00123" would come
+// back as 123 once the upgrade had added it with GORM's abstract type name.
+func TestMigrateSQLiteStoreKeepsAnAddedStringColumnText(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	ctx := context.Background()
+
+	if err := db.Exec(`CREATE TABLE user (id text primary key)`).Error; err != nil {
+		t.Fatalf("seed table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO user (id) VALUES ('u1')`).Error; err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := migrateSQLiteStore(ctx, db, []interface{}{&entity.User{}}); err != nil {
+		t.Fatalf("migrate a populated file: %v", err)
+	}
+
+	if err := db.Exec(`UPDATE user SET nickname = '00123' WHERE id = 'u1'`).Error; err != nil {
+		t.Fatalf("write the nickname: %v", err)
+	}
+	var nickname string
+	if err := db.Raw(`SELECT nickname FROM user WHERE id = 'u1'`).Row().Scan(&nickname); err != nil {
+		t.Fatalf("read the nickname: %v", err)
+	}
+	if nickname != "00123" {
+		t.Fatalf("nickname = %q, want the leading zeros preserved", nickname)
+	}
+}

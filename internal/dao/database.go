@@ -1108,12 +1108,17 @@ func migrateSQLiteStore(ctx context.Context, db *gorm.DB, models []interface{}) 
 // default, and it cannot add the constraint afterwards. Such a column therefore
 // gets its type's zero value as the default, which is what MySQL fills existing
 // rows with; a column that declares its own default is added by GORM as usual.
+//
+// The type has to come from the dialect: field.DataType is GORM's abstract name
+// ("string"), and SQLite gives STRING NUMERIC affinity, so a nickname such as
+// "00123" would be stored and read back as 123.
 func addSQLiteColumn(db *gorm.DB, stmt *gorm.Statement, model interface{}, field *schema.Field) error {
 	if !field.NotNull || field.HasDefaultValue {
 		return db.Migrator().AddColumn(model, field.DBName)
 	}
-	ddl := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s NOT NULL DEFAULT %s",
-		stmt.Quote(stmt.Table), stmt.Quote(field.DBName), field.DataType, sqliteZeroValue(field))
+	ddl := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s DEFAULT %s",
+		stmt.Quote(stmt.Table), stmt.Quote(field.DBName),
+		db.Migrator().FullDataTypeOf(field).SQL, sqliteZeroValue(field))
 	return db.Exec(ddl).Error
 }
 
