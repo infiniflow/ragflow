@@ -141,6 +141,30 @@ describe('decodeAngleBracketEntities', () => {
   it.each(['', 'no entities here'])('passes through %j unchanged', (input) => {
     expect(decodeAngleBracketEntities(input)).toBe(input);
   });
+
+  it('preserves < followed by a letter inside think blocks and prose', () => {
+    const think =
+      '<think>Check whether U<Ue holds first.</think>\n\nThe limit is 90 μm [ID:1].';
+    const thinkEscaped = unescapeAngleBrackets(
+      escapeUnmatchedAngleBrackets(think),
+    );
+    expect(thinkEscaped).toBe(
+      '<think>Check whether U&lt;Ue holds first.</think>\n\nThe limit is 90 μm [ID:1].',
+    );
+
+    const prose = 'When U<Ue and x>3, see <b>note</b> and <img src="a.png" alt="a > b">.';
+    const proseEscaped = unescapeAngleBrackets(
+      escapeUnmatchedAngleBrackets(prose),
+    );
+    expect(proseEscaped).toBe(
+      'When U&lt;Ue and x&gt;3, see <b>note</b> and <img src="a.png" alt="a > b">.',
+    );
+
+    const generics = 'List<Map<String, Object>> list';
+    expect(
+      unescapeAngleBrackets(escapeUnmatchedAngleBrackets(generics)),
+    ).toBe('List&lt;Map&lt;String, Object&gt;&gt; list');
+  });
 });
 
 describe('replaceThinkToSection', () => {
