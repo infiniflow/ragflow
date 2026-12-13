@@ -56,6 +56,28 @@ func TestPersistAgentToolInvocationsKeepsAnUndecodableLogIntact(t *testing.T) {
 	}
 }
 
+// TestPersistAgentToolInvocationsIgnoresTrailingData covers a log that decodes
+// completely and then carries extra data. The decoder reports that payload as
+// an error even though every entry arrived, so the same guard applies: a log
+// this process cannot account for is left for whoever wrote it.
+func TestPersistAgentToolInvocationsIgnoresTrailingData(t *testing.T) {
+	const stored = `[{"component_id":"first","trace":[{"tool_name":"kept"}]}] {"component_id":"second"}`
+	store := &recordingAgentLogStore{}
+	h := (&AgentHandler{}).
+		WithRedisGetter(func(ctx context.Context, key string) (string, error) { return stored, nil }).
+		WithRedisStore(store)
+
+	h.persistAgentToolInvocations(context.Background(), "canvas-1", canvas.RunEvent{
+		Type:      "node_finished",
+		MessageID: "message-1",
+		Data:      `{"component_id":"second","component_name":"Second","outputs":{"tool_invocations":[{"tool_name":"added"}]}}`,
+	})
+
+	if len(store.writes) != 0 {
+		t.Fatalf("log with trailing data was rewritten: %v", store.writes)
+	}
+}
+
 // TestPersistAgentToolInvocationsMergesIntoADecodableLog guards the path the
 // skip above must not break: a readable log still receives the new traces.
 func TestPersistAgentToolInvocationsMergesIntoADecodableLog(t *testing.T) {
