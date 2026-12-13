@@ -160,6 +160,9 @@ describe('decodeAngleBracketEntities', () => {
       'When U&lt;Ue and x&gt;3, see <b>note</b> and <img src="a.png" alt="a > b">.',
     );
 
+    const link = 'See <a href="/x">link</a> tail.';
+    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(link))).toBe(link);
+
     const generics = 'List<Map<String, Object>> list';
     expect(
       unescapeAngleBrackets(escapeUnmatchedAngleBrackets(generics)),
