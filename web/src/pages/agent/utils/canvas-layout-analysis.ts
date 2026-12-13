@@ -147,6 +147,12 @@ export function analyzeFlow(
         (byId.get(b.target)?.position.y ?? 0)
       );
     });
+  const hasDistinctOutputOrder = (id: string) => {
+    const ranks = byHandleOrder(id).map((edge) =>
+      handleRank(byId.get(id), edge.sourceHandle),
+    );
+    return new Set(ranks).size > 1;
+  };
 
   for (const switchId of switches) {
     outputOrder.set(
@@ -159,40 +165,21 @@ export function analyzeFlow(
     const outs = byHandleOrder(switchId);
     outs.forEach((edge, index) => {
       if (edge.target === switchId || branchOf.has(edge.target)) return;
-      const claimsSharedTarget = (other: string) => {
-        if ((depth.get(other) ?? 0) <= (depth.get(switchId) ?? 0)) {
-          return false;
-        }
-        const otherOuts = byHandleOrder(other);
-        const ownIndex = otherOuts.findIndex(
-          (candidate) => candidate.target === edge.target,
-        );
-        if (ownIndex < 0) return false;
-        const shared = incoming.get(edge.target) ?? [];
-        if (shared.length < 2) return false;
-        const fromThis = shared.some(
-          (pred) =>
-            pred.source === switchId && pred.sourceHandle === edge.sourceHandle,
-        );
-        const fromOther = shared.some(
-          (pred) =>
-            pred.source === other &&
-            pred.sourceHandle === otherOuts[ownIndex].sourceHandle,
-        );
-        return fromThis && fromOther;
-      };
-      const laterDeeper = switches.some(
-        (other) =>
-          other !== switchId &&
-          claimsSharedTarget(other) &&
-          !byHandleOrder(other).some(
-            (candidate) =>
-              candidate.target !== edge.target &&
-              candidate.target !== switchId &&
-              !branchOf.has(candidate.target),
-          ),
-      );
-      if (laterDeeper) return;
+      // A single-handle fan-out has no measured order of its own. A deeper
+      // switch that reaches the same card on a distinct output owns the lane.
+      if (!hasDistinctOutputOrder(switchId)) {
+        const deeperOwns = switches.some((other) => {
+          if (other === switchId) return false;
+          if ((depth.get(other) ?? 0) <= (depth.get(switchId) ?? 0)) {
+            return false;
+          }
+          if (!hasDistinctOutputOrder(other)) return false;
+          return byHandleOrder(other).some(
+            (candidate) => candidate.target === edge.target,
+          );
+        });
+        if (deeperOwns) return;
+      }
       branchOf.set(edge.target, { switchId, index });
       const queue = [edge.target];
       const seen = new Set<string>();

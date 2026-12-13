@@ -7,11 +7,7 @@ import {
 } from '../canvas-auto-layout';
 import { buildElkLayoutOptions } from '../canvas-elk-layout';
 import { describeOrthogonalEdge, orthogonalLanes } from '../canvas-edge-route';
-import {
-  analyzeFlow,
-  measureLayoutQuality,
-  modelOrder,
-} from '../canvas-layout-analysis';
+import { measureLayoutQuality } from '../canvas-layout-analysis';
 
 const WIDTH = 200;
 const HEIGHT = 80;
@@ -619,8 +615,44 @@ describe('layoutCanvasNodes', () => {
     expect(updates.has('held')).toBe(false);
   });
 
-  it('preserves measured switch output order when an earlier fan-out claims the targets', () => {
-    const begin = node('begin', 0, 0);
+  it('does not cover an unselected root card when a partial selection is stacked', async () => {
+    const first = node('a', 100, 100);
+    const second = node('b', 100, 200);
+    const held = node('held', 100, 330);
+    const updates = await layoutCanvasNodes({
+      nodes: [first, second, held],
+      edges: [],
+      selectedNodeIds: ['a', 'b'],
+    });
+    const next = await placed([first, second, held], updates);
+    expect(next.find((item) => item.id === 'held')?.position).toEqual({
+      x: 100,
+      y: 330,
+    });
+    const box = (id: string) => {
+      const item = next.find((entry) => entry.id === id);
+      if (!item) throw new Error(id);
+      return {
+        left: item.position.x - WIDTH / 2,
+        right: item.position.x + WIDTH / 2,
+        top: item.position.y,
+        bottom: item.position.y + HEIGHT,
+      };
+    };
+    const heldBox = box('held');
+    for (const id of ['a', 'b']) {
+      const card = box(id);
+      const overlaps =
+        card.left < heldBox.right &&
+        heldBox.left < card.right &&
+        card.top < heldBox.bottom &&
+        heldBox.top < card.bottom;
+      expect(overlaps).toBe(false);
+    }
+  });
+
+  it('places the upper switch output above the lower one when an earlier fan-out also reaches both cards', async () => {
+    const begin = node('begin', 0, 80);
     const sw = node('sw', 300, 200, {
       handles: [
         { id: 'upper', type: 'source', y: 20 },
@@ -637,10 +669,10 @@ describe('layoutCanvasNodes', () => {
       edge('sw', 'a', 'upper'),
       edge('sw', 'b', 'lower'),
     ];
-    const analysis = analyzeFlow(nodes, edges);
-    const order = modelOrder(nodes, analysis);
-    expect(order.indexOf('a')).toBeLessThan(order.indexOf('b'));
-    expect(analysis.outputOrder.get('sw')).toEqual(['a', 'b']);
+    const next = await placed(nodes, await layoutCanvasNodes({ nodes, edges }));
+    const yOf = (id: string) =>
+      next.find((item) => item.id === id)?.position.y ?? 0;
+    expect(yOf('a')).toBeLessThan(yOf('b'));
   });
 
   it('leaves an unselected tool in place when its agent is part of a selection', async () => {

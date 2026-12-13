@@ -1049,21 +1049,37 @@ export async function layoutCanvasNodes(input: {
     sizeForRoot,
     layout,
   );
-  for (const [id, box] of rootBoxes) {
-    const node = byId.get(id);
-    if (!node) continue;
-    const frame = frameSize.get(id);
-    const update: CanvasLayoutUpdate = {
-      ...positionFromBox(box),
-      ...(frame ? { width: frame.width, height: frame.height } : {}),
-    };
-    if (changed(node, update)) updates.set(id, update);
+  const stationaryRoot = nodes
+    .filter(
+      (node) =>
+        !node.parentId &&
+        !scope.has(node.id) &&
+        !isAutoLayoutNote(node) &&
+        !isPlaceholder(node),
+    )
+    .map((node) => boxFromPosition(node, nodeSize(node)));
+  const commitRoot = !hitsStationary(rootBoxes, stationaryRoot);
+  if (commitRoot) {
+    for (const [id, box] of rootBoxes) {
+      const node = byId.get(id);
+      if (!node) continue;
+      const frame = frameSize.get(id);
+      const update: CanvasLayoutUpdate = {
+        ...positionFromBox(box),
+        ...(frame ? { width: frame.width, height: frame.height } : {}),
+      };
+      if (changed(node, update)) updates.set(id, update);
+    }
   }
 
   const notes = nodes.filter(
     (node) => isAutoLayoutNote(node) && !node.parentId,
   );
-  for (const [id, update] of repositionNotes(notes, beforeRoot, rootBoxes)) {
+  for (const [id, update] of repositionNotes(
+    notes,
+    beforeRoot,
+    commitRoot ? rootBoxes : beforeRoot,
+  )) {
     const node = byId.get(id);
     if (node && changed(node, update)) updates.set(id, update);
   }
