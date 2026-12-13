@@ -2,7 +2,6 @@ package nlp
 
 import (
 	"context"
-	"strings"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/permission"
@@ -15,30 +14,14 @@ var readableProvenanceIDs = func(ctx context.Context, datasetIDs, candidateIDs [
 	return permission.ListReadableDocumentIDs(ctx, dao.DB, datasetIDs, candidateIDs)
 }
 
-// provenanceIDs normalises the three shapes the engine returns for
-// source_doc_ids ([]string, []interface{}, or a CSV/space separated string) into
-// one list. ok is false when the value is not a provenance field at all.
+// provenanceIDs normalises source_doc_ids without a second parser: the field is
+// read with firstStringSlice, the package's one answer for the three shapes the
+// engine returns ([]string, []interface{}, a CSV or JSON string). ok is false
+// when the value is not a provenance field at all.
 func provenanceIDs(value interface{}) (ids []string, ok bool) {
-	switch v := value.(type) {
-	case []string:
-		return v, true
-	case []interface{}:
-		ids = make([]string, 0, len(v))
-		for _, item := range v {
-			if id, isString := item.(string); isString {
-				ids = append(ids, id)
-			}
-		}
-		return ids, true
-	case string:
-		for _, id := range strings.FieldsFunc(v, func(r rune) bool {
-			return r == ',' || r == ' ' || r == '\t' || r == '\n'
-		}) {
-			if id = strings.TrimSpace(id); id != "" {
-				ids = append(ids, id)
-			}
-		}
-		return ids, true
+	switch value.(type) {
+	case []string, []interface{}, string:
+		return firstStringSlice(value), true
 	}
 	return nil, false
 }
