@@ -388,12 +388,11 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
         activeTags.push(tag);
       }
       closeCounts.set(tag.name, (closeCounts.get(tag.name) || 1) - 1);
-    } else if (
-      !tag.isSelfClosing &&
-      INLINE_PAIRED_TAGS.has(tag.name) &&
-      !tag.hasAttrs
-    ) {
-      if ((closeCounts.get(tag.name) || 0) > (openDepth.get(tag.name) || 0)) {
+    } else if (!tag.isSelfClosing && INLINE_PAIRED_TAGS.has(tag.name)) {
+      if (
+        tag.hasAttrs ||
+        (closeCounts.get(tag.name) || 0) > (openDepth.get(tag.name) || 0)
+      ) {
         openDepth.set(tag.name, (openDepth.get(tag.name) || 0) + 1);
         activeTags.push(tag);
       }
