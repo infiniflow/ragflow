@@ -62,6 +62,14 @@ var (
 	weComRequestSequence    atomic.Uint64
 )
 
+type retryableWeComSendError struct {
+	err error
+}
+
+func (e *retryableWeComSendError) Error() string   { return e.err.Error() }
+func (e *retryableWeComSendError) Unwrap() error   { return e.err }
+func (e *retryableWeComSendError) Retryable() bool { return true }
+
 type wecomAccount struct {
 	AccountID      string
 	ConnectionType string
@@ -96,6 +104,7 @@ type wecomChannel struct {
 	tokenExpiry time.Time
 
 	retryAttempts int
+	admission     func(context.Context) (context.Context, func(), error)
 }
 
 type wecomAPIResponse struct {
@@ -664,7 +673,7 @@ func (c *wecomChannel) sendApplicationMessage(ctx context.Context, msg core.Outg
 	}
 	accessToken, err := c.getAccessToken(ctx)
 	if err != nil {
-		return err
+		return &retryableWeComSendError{err: err}
 	}
 	endpoint, err := url.Parse(c.account.APIBaseURL + "/message/send")
 	if err != nil {
@@ -687,10 +696,27 @@ func (c *wecomChannel) sendApplicationMessage(ctx context.Context, msg core.Outg
 	if response.ErrCode != 0 {
 		if response.ErrCode == 40014 || response.ErrCode == 42001 {
 			c.clearAccessToken()
+			return &retryableWeComSendError{err: fmt.Errorf("WeCom message/send failed: errcode=%d errmsg=%s", response.ErrCode, response.ErrMsg)}
 		}
 		return fmt.Errorf("WeCom message/send failed: errcode=%d errmsg=%s", response.ErrCode, response.ErrMsg)
 	}
 	return nil
+}
+
+func (c *wecomChannel) setMessageAdmission(admit func(context.Context) (context.Context, func(), error)) {
+	c.mu.Lock()
+	c.admission = admit
+	c.mu.Unlock()
+}
+
+func (c *wecomChannel) admitMessage(ctx context.Context) (context.Context, func(), error) {
+	c.mu.Lock()
+	admit := c.admission
+	c.mu.Unlock()
+	if admit == nil {
+		return ctx, func() {}, nil
+	}
+	return admit(ctx)
 }
 
 func (c *wecomChannel) getAccessToken(ctx context.Context) (string, error) {

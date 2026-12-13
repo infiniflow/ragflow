@@ -314,8 +314,9 @@ func (s *wecomWebhookServer) handleRequest(w http.ResponseWriter, r *http.Reques
 		default:
 			// WeCom retries callbacks that are not acknowledged within a few
 			// seconds, while answering runs an LLM completion that takes far
-			// longer. Acknowledge immediately and answer in the background; the
-			// message id guard above keeps a retry from answering twice.
+			// longer. Admit the work to the runtime before acknowledging, then
+			// answer in the background; the message id guard above keeps a
+			// retry from answering twice.
 			chatID := message.FromUserName
 			senderID := message.FromUserName
 			messageID := message.MsgID
@@ -329,8 +330,17 @@ func (s *wecomWebhookServer) handleRequest(w http.ResponseWriter, r *http.Reques
 				"msg_id":         message.MsgID,
 				"xml":            string(plaintext),
 			}
+			runCtx, release, err := channel.admitMessage(r.Context())
+			if err != nil {
+				releaseWeComWork()
+				weComForgetMessage(accountID, messageID)
+				common.Warn("wecom: handler admission failed; requesting retry", zap.String("account_id", accountID), zap.String("message_id", messageID), zap.Error(err))
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			go func() {
 				defer releaseWeComWork()
+				defer release()
 				defer func() {
 					if recovered := recover(); recovered != nil {
 						common.Error(
@@ -340,14 +350,14 @@ func (s *wecomWebhookServer) handleRequest(w http.ResponseWriter, r *http.Reques
 							zap.String("message_id", messageID),
 							zap.Stack("stack"),
 						)
-						// A panic is a retryable failure: let a later delivery
-						// run the message instead of suppressing it.
-						weComForgetMessage(accountID, messageID)
+						// A panic may happen after the turn or reply has side
+						// effects, so retain the reservation instead of rerunning.
+						weComMarkMessageProcessed(accountID, messageID)
 					}
 				}()
 				// The request context is cancelled as soon as this handler
 				// returns, so the background reply must not inherit it.
-				runCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), weComHandlerTimeout)
+				runCtx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), weComHandlerTimeout)
 				defer cancel()
 				if err := channel.handleTextMessage(runCtx, chatID, senderID, messageID, content, "p2p", raw); err != nil {
 					if isRetryableChannelMessageError(err) {

@@ -18,7 +18,6 @@ package channels
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -239,7 +238,7 @@ func TestThinkingNotifierOnlySendsForWeCom(t *testing.T) {
 func TestSendChannelAnswerRetriesWeComFinalDelivery(t *testing.T) {
 	ch := &recordingChannel{
 		channelID:  "wecom",
-		sendErrors: []error{errors.New("temporary failure"), errors.New("another failure")},
+		sendErrors: []error{retryableChannelSendTestError{}, retryableChannelSendTestError{}},
 	}
 	msg := core.OutgoingMessage{ChatID: "user-1", Text: "answer", ReplyToMessageID: "message-1"}
 	if err := sendChannelAnswer(t.Context(), ch, msg); err != nil {
@@ -252,6 +251,11 @@ func TestSendChannelAnswerRetriesWeComFinalDelivery(t *testing.T) {
 		t.Fatalf("sent messages = %+v", ch.sent)
 	}
 }
+
+type retryableChannelSendTestError struct{}
+
+func (retryableChannelSendTestError) Error() string   { return "retryable send failure" }
+func (retryableChannelSendTestError) Retryable() bool { return true }
 
 type recordingChannel struct {
 	channelID  string

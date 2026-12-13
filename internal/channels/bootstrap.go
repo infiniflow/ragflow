@@ -51,6 +51,8 @@ type failedChannel struct {
 	nextRetryAt time.Time
 }
 
+type admittedChannelMessageKey struct{}
+
 type Runtime struct {
 	completionClient *service.ChatChannelRESTClient
 	mu               sync.Mutex
@@ -244,6 +246,24 @@ func (r *Runtime) clearStartFailure(accountID string) {
 	delete(r.failed, accountID)
 }
 
+// admitChannelMessage registers work before a webhook acknowledges the
+// callback, so shutdown cannot close admission after WeCom receives 200.
+func (r *Runtime) admitChannelMessage(ctx context.Context) (context.Context, func(), error) {
+	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		return ctx, nil, context.Canceled
+	}
+	r.messages.Add(1)
+	r.mu.Unlock()
+	return context.WithValue(ctx, admittedChannelMessageKey{}, true), r.messages.Done, nil
+}
+
+func isChannelMessageAdmitted(ctx context.Context) bool {
+	admitted, _ := ctx.Value(admittedChannelMessageKey{}).(bool)
+	return admitted
+}
+
 type desiredChannel struct {
 	channel     string
 	credential  map[string]any
@@ -291,16 +311,19 @@ func (r *Runtime) startChannel(ctx context.Context, accountID string, wanted des
 	if ch == nil {
 		return nil
 	}
+	if wecom, ok := ch.(*wecomChannel); ok {
+		wecom.setMessageAdmission(r.admitChannelMessage)
+	}
 
 	ch.SetMessageHandler(func(ctx context.Context, msg core.IncomingMessage) error {
-		r.mu.Lock()
-		if r.stopping {
-			r.mu.Unlock()
-			return context.Canceled
+		if !isChannelMessageAdmitted(ctx) {
+			admittedCtx, release, err := r.admitChannelMessage(ctx)
+			if err != nil {
+				return err
+			}
+			ctx = admittedCtx
+			defer release()
 		}
-		r.messages.Add(1)
-		r.mu.Unlock()
-		defer r.messages.Done()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -416,7 +439,7 @@ func sendChannelAnswer(ctx context.Context, ch core.Channel, msg core.OutgoingMe
 		if err = ch.Send(ctx, msg); err == nil {
 			return nil
 		}
-		if attempt == weComFinalSendAttempts {
+		if attempt == weComFinalSendAttempts || !isRetryableChannelMessageError(err) {
 			break
 		}
 		if !waitForContext(ctx, delay) {

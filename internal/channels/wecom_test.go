@@ -412,6 +412,94 @@ func TestWeComApplicationSendCachesAccessToken(t *testing.T) {
 	}
 }
 
+func TestSendChannelAnswerRetriesRejectedWeComToken(t *testing.T) {
+	var getTokenCalls atomic.Int32
+	var sendCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gettoken":
+			getTokenCalls.Add(1)
+			_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","access_token":"renewed-token","expires_in":7200}`))
+		case "/message/send":
+			if sendCalls.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"errcode":40014,"errmsg":"invalid token"}`))
+				return
+			}
+			if r.URL.Query().Get("access_token") != "renewed-token" {
+				t.Errorf("retry access_token = %q, want renewed token", r.URL.Query().Get("access_token"))
+			}
+			_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	allowChannelURLForTest(t, server.URL)
+
+	encodingAESKey, _ := testWeComAESKey()
+	channel, err := newWeComChannel(wecomAccount{
+		AccountID:      "account-1",
+		ConnectionType: "webhook",
+		CorpID:         "corp-id",
+		AgentID:        1000001,
+		Secret:         "secret",
+		Token:          "token",
+		AESKey:         encodingAESKey,
+		APIBaseURL:     server.URL,
+	})
+	if err != nil {
+		t.Fatalf("newWeComChannel() error = %v", err)
+	}
+	channel.accessToken = "expired-token"
+	channel.tokenExpiry = time.Now().Add(time.Hour)
+
+	if err := sendChannelAnswer(t.Context(), channel, core.OutgoingMessage{ChatID: "user-1", Text: "answer"}); err != nil {
+		t.Fatalf("sendChannelAnswer() error = %v", err)
+	}
+	if getTokenCalls.Load() != 1 || sendCalls.Load() != 2 {
+		t.Fatalf("gettoken calls = %d, send calls = %d, want 1 and 2", getTokenCalls.Load(), sendCalls.Load())
+	}
+}
+
+func TestSendChannelAnswerDoesNotRetryAmbiguousWeComSend(t *testing.T) {
+	var sendCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/message/send" {
+			http.NotFound(w, r)
+			return
+		}
+		sendCalls.Add(1)
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	allowChannelURLForTest(t, server.URL)
+
+	encodingAESKey, _ := testWeComAESKey()
+	channel, err := newWeComChannel(wecomAccount{
+		AccountID:      "account-1",
+		ConnectionType: "webhook",
+		CorpID:         "corp-id",
+		AgentID:        1000001,
+		Secret:         "secret",
+		Token:          "token",
+		AESKey:         encodingAESKey,
+		APIBaseURL:     server.URL,
+	})
+	if err != nil {
+		t.Fatalf("newWeComChannel() error = %v", err)
+	}
+	channel.accessToken = "access-token"
+	channel.tokenExpiry = time.Now().Add(time.Hour)
+
+	err = sendChannelAnswer(t.Context(), channel, core.OutgoingMessage{ChatID: "user-1", Text: "answer"})
+	if err == nil {
+		t.Fatal("sendChannelAnswer() succeeded after the response was lost")
+	}
+	if sendCalls.Load() != 1 {
+		t.Fatalf("send calls = %d, want 1 after an ambiguous response", sendCalls.Load())
+	}
+}
+
 func TestWeComWebSocketSubscribesHandlesAndSends(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	outgoing := make(chan map[string]any, 1)
@@ -853,7 +941,76 @@ func TestWeComSendStreamFinishesWhenCancelled(t *testing.T) {
 	}
 }
 
-func TestWeComWebhookRecoversPanickingHandlerAndAllowsRetry(t *testing.T) {
+func TestWeComWebhookWaitsForRuntimeAdmissionBeforeAcknowledging(t *testing.T) {
+	resetWeComDedupeForTest(t)
+	channel, aesKey := newWeComWebhookTestChannel(t, "account-admission")
+	server := &wecomWebhookServer{channels: map[string]*wecomChannel{"account-admission": channel}}
+	runtime := NewRuntime()
+
+	var handlerCalls atomic.Int32
+	channel.SetMessageHandler(func(context.Context, core.IncomingMessage) error {
+		handlerCalls.Add(1)
+		return nil
+	})
+	admissionStarted := make(chan struct{})
+	releaseAdmission := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseAdmission:
+		default:
+			close(releaseAdmission)
+		}
+	}()
+	channel.setMessageAdmission(func(ctx context.Context) (context.Context, func(), error) {
+		close(admissionStarted)
+		<-releaseAdmission
+		return runtime.admitChannelMessage(ctx)
+	})
+
+	const messageID = "message-admission"
+	codes := make(chan int, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		server.handleRequest(response, newWeComTextWebhookRequest(t, aesKey, "account-admission", messageID, "hello"))
+		codes <- response.Code
+	}()
+
+	select {
+	case <-admissionStarted:
+	case <-time.After(time.Second):
+		t.Fatal("callback did not reach runtime admission")
+	}
+	select {
+	case code := <-codes:
+		t.Fatalf("callback was acknowledged with status %d before admission completed", code)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	runtime.mu.Lock()
+	runtime.stopping = true
+	runtime.mu.Unlock()
+	close(releaseAdmission)
+
+	select {
+	case code := <-codes:
+		if code != http.StatusServiceUnavailable {
+			t.Fatalf("callback status after closed admission = %d, want 503", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("callback did not return after admission failed")
+	}
+	if handlerCalls.Load() != 0 {
+		t.Fatalf("handler calls = %d, want 0", handlerCalls.Load())
+	}
+	if inFlight, seen := weComDedupeState("account-admission:" + messageID); inFlight || seen {
+		t.Fatal("closed admission must clear the message reservation for retry")
+	}
+	if !waitForWeComWorkSlots(t, 0) {
+		t.Fatal("failed admission did not release the callback work slot")
+	}
+}
+
+func TestWeComWebhookRecoversPanickingHandlerAndKeepsReservation(t *testing.T) {
 	resetWeComDedupeForTest(t)
 	channel, aesKey := newWeComWebhookTestChannel(t, "account-panic")
 
@@ -878,8 +1035,8 @@ func TestWeComWebhookRecoversPanickingHandlerAndAllowsRetry(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for the panicking handler")
 	}
-	if !waitForWeComDedupeState(t, dedupeKey, false, false) {
-		t.Fatal("dedupe entry must be cleared after a handler panic")
+	if !waitForWeComDedupeState(t, dedupeKey, false, true) {
+		t.Fatal("dedupe entry must be retained after a handler panic")
 	}
 	if !waitForWeComWorkSlots(t, 0) {
 		t.Fatal("panic recovery must release the callback work slot")
