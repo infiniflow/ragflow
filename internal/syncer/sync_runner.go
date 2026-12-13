@@ -18,6 +18,7 @@ package syncer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/service"
 	syncerconnector "ragflow/internal/syncer/connector"
+	"sort"
 	"sync"
 	"time"
 
@@ -191,17 +193,31 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 	if err := checkTaskCanceled(r.taskDAO, ctx, taskContext.Task.ID); err != nil {
 		return "", err
 	}
-	// Hold the watermark behind failed fetches: the next task starts its
-	// listing window at poll_range_end minus the connector tolerance, so a
-	// watermark at or below the oldest failed document keeps it listed even
-	// after its own modified time has aged out. Documents that come back
-	// readable are fingerprint-skipped at zero cost; once none fail, the
-	// watermark resumes advancing with the clock.
+	// Hold the watermark behind failed fetches only when the connector cannot
+	// re-select them: the next task starts its listing window at poll_range_end
+	// minus the connector tolerance, so a watermark at or below the oldest
+	// failed document keeps it listed even after its own modified time has aged
+	// out. A connector that implements RetrySeedCapable instead carries the
+	// failures on the next task row and lets the watermark advance, so a
+	// permanently denied path costs one fetch per task rather than widening
+	// every later window.
 	completeEnd := checkpointState.WindowEnd
-	if oldest := oldestFetchSkip(fetchSkipped); oldest != nil {
-		completeEnd = *oldest
+	nextRetrySet := ""
+	if len(fetchSkipped) > 0 {
+		if seedsRetries(connector) {
+			previous, err := parseFetchRetrySet(taskContext.Task.FetchRetrySet)
+			if err != nil {
+				return "", err
+			}
+			nextRetrySet, err = encodeFetchRetrySet(nextFetchRetrySet(previous, fetchSkipped))
+			if err != nil {
+				return "", err
+			}
+		} else if oldest := oldestFetchSkip(fetchSkipped); oldest != nil {
+			completeEnd = *oldest
+		}
 	}
-	nextTaskID, err := r.taskService.CompleteSync(ctx, taskContext, completeEnd, stats)
+	nextTaskID, err := r.taskService.CompleteSync(ctx, taskContext, completeEnd, nextRetrySet, stats)
 	if err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not save sync completion")
 		return "", err
@@ -216,6 +232,10 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 }
 
 func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, fingerprints map[string]string, checkpointState *syncerconnector.SyncCheckpointState, connector syncerconnector.Connector) (syncerconnector.SyncSession, error) {
+	retrySources, err := parseFetchRetrySet(taskContext.Task.FetchRetrySet)
+	if err != nil {
+		return nil, err
+	}
 	session, err := connector.OpenSync(ctx, syncerconnector.SyncRequest{
 		TaskID:        taskContext.Task.ID,
 		ConnectorID:   taskContext.Connector.ID,
@@ -226,6 +246,7 @@ func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTa
 		WindowStart:   checkpointState.WindowStart,
 		WindowEnd:     checkpointState.WindowEnd,
 		Resume:        checkpointState.Checkpoint,
+		RetrySources:  retrySources,
 	})
 	if err != nil {
 		if errors.Is(err, syncerconnector.ErrSyncResumeInvalid) && checkpointState.RestartCount < r.config.MaxAnchorRestartCount {
@@ -370,6 +391,81 @@ func oldestFetchSkip(docs []syncerconnector.SourceDocument) *time.Time {
 		return nil
 	}
 	return &oldest
+}
+
+// maxFetchRetryAttempts bounds how many consecutive runs keep re-selecting a
+// document that fails to fetch. After the cap the entry is dropped: the
+// document returns to normal window semantics and is selected again when its
+// metadata changes, so a permanently denied path stops costing a fetch per task.
+const maxFetchRetryAttempts = 3
+
+// seedsRetries reports whether a connector re-selects documents listed in
+// SyncRequest.RetrySources regardless of the window.
+func seedsRetries(connector syncerconnector.Connector) bool {
+	seedable, ok := connector.(syncerconnector.RetrySeedCapable)
+	return ok && seedable.SeedsRetries()
+}
+
+// parseFetchRetrySet decodes the retry set stored on a task row. A malformed
+// value is an error rather than an empty set: starting empty would advance the
+// watermark past a document that still needs a retry.
+func parseFetchRetrySet(raw string) ([]syncerconnector.RetrySource, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var sources []syncerconnector.RetrySource
+	if err := json.Unmarshal([]byte(raw), &sources); err != nil {
+		return nil, fmt.Errorf("decode fetch retry set: %w", err)
+	}
+	return sources, nil
+}
+
+// encodeFetchRetrySet serializes a retry set for the next task row. An empty
+// set is stored as the empty string, which is how a cleared set round-trips.
+func encodeFetchRetrySet(sources []syncerconnector.RetrySource) (string, error) {
+	if len(sources) == 0 {
+		return "", nil
+	}
+	encoded, err := json.Marshal(sources)
+	if err != nil {
+		return "", fmt.Errorf("encode fetch retry set: %w", err)
+	}
+	return string(encoded), nil
+}
+
+// nextFetchRetrySet returns the set for the next task: exactly the documents
+// that failed this run, with the consecutive-failure count incremented. A
+// document that recovered, disappeared, or exhausted maxFetchRetryAttempts
+// drops out.
+func nextFetchRetrySet(previous []syncerconnector.RetrySource, failed []syncerconnector.SourceDocument) []syncerconnector.RetrySource {
+	counts := make(map[string]int, len(previous))
+	for _, source := range previous {
+		counts[source.SourceID] = source.Failures
+	}
+	next := make([]syncerconnector.RetrySource, 0, len(failed))
+	seen := make(map[string]struct{}, len(failed))
+	for _, doc := range failed {
+		if doc.SourceID == "" {
+			continue
+		}
+		if _, duplicate := seen[doc.SourceID]; duplicate {
+			continue
+		}
+		seen[doc.SourceID] = struct{}{}
+		failures := counts[doc.SourceID] + 1
+		if failures > maxFetchRetryAttempts {
+			continue
+		}
+		next = append(next, syncerconnector.RetrySource{
+			SourceID:    doc.SourceID,
+			UpdatedAt:   doc.UpdatedAt,
+			SizeBytes:   doc.SizeBytes,
+			Fingerprint: doc.Fingerprint,
+			Failures:    failures,
+		})
+	}
+	sort.Slice(next, func(i, j int) bool { return next[i].SourceID < next[j].SourceID })
+	return next
 }
 
 func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.SyncTaskContext, windowStart *time.Time, windowEnd time.Time) (syncerconnector.SyncCheckpointState, error) {

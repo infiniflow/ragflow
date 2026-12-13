@@ -415,6 +415,56 @@ func TestWebDAVConnectorOpenSyncFull(t *testing.T) {
 	}
 }
 
+// TestWebDAVConnectorOpenSyncSelectsRetrySourcesOutsideTheWindow verifies a
+// document the previous run failed to fetch is re-selected by source id even
+// after its modified time has left the window. Without the seed the file stays
+// below the lower bound forever, which is what lets the runner advance the
+// completion watermark instead of pinning it to the failure.
+func TestWebDAVConnectorOpenSyncSelectsRetrySourcesOutsideTheWindow(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
+	server, _, _ := newWebDAVTestServer(t, webDAVTestTree())
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+
+	start := mustTime(t, "2026-01-05T00:00:00Z")
+	request := SyncRequest{WindowStart: &start, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")}
+	session, err := connector.OpenSync(t.Context(), request)
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	_ = session.Close()
+	if len(batch.Documents) != 1 || batch.Documents[0].SemanticIdentifier != "gamma.pdf" {
+		t.Fatalf("unseeded batch = %+v, want only the in-window document", batch.Documents)
+	}
+
+	request.RetrySources = []RetrySource{{
+		SourceID:  connector.sourceID(server.URL + "/docs/alpha.txt"),
+		Failures:  1,
+		UpdatedAt: mustTime(t, "2026-01-02T00:00:00Z"),
+	}}
+	session, err = connector.OpenSync(t.Context(), request)
+	if err != nil {
+		t.Fatalf("OpenSync with retry sources failed: %v", err)
+	}
+	batch, err = session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	_ = session.Close()
+	want := []string{"docs / alpha.txt", "gamma.pdf"}
+	if len(batch.Documents) != len(want) {
+		t.Fatalf("seeded batch len = %d, want %d: %+v", len(batch.Documents), len(want), batch.Documents)
+	}
+	for i, identifier := range want {
+		if batch.Documents[i].SemanticIdentifier != identifier {
+			t.Fatalf("seeded document[%d] = %q, want %q", i, batch.Documents[i].SemanticIdentifier, identifier)
+		}
+	}
+}
+
 func TestWebDAVConnectorOpenSyncIncremental(t *testing.T) {
 	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
 	server, _, _ := newWebDAVTestServer(t, webDAVTestTree())

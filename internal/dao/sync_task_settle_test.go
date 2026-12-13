@@ -145,7 +145,7 @@ func TestCompleteSyncTaskReusedScheduleKeepsConnectorDiscoverable(t *testing.T) 
 		t.Fatalf("seed reused schedule task: %v", err)
 	}
 	dao := NewSyncTaskDAO(db)
-	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), 1, 1, 0, "")
+	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), "", 1, 1, 0, "")
 	if err != nil {
 		t.Fatalf("CompleteSyncTask: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestCompleteSyncTaskKeepsConnectorDiscoverableWithPendingSibling(t *testing
 	db := setupSyncSettleTestDB(t)
 	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, true)
 	dao := NewSyncTaskDAO(db)
-	if _, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), 1, 1, 0, ""); err != nil {
+	if _, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), "", 1, 1, 0, ""); err != nil {
 		t.Fatalf("CompleteSyncTask: %v", err)
 	}
 	_, connectorStatus := syncSettleStatuses(t, db, "task-1")

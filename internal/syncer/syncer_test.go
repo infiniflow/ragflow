@@ -2050,12 +2050,13 @@ func TestFetchSkippedDocumentDoesNotFailSync(t *testing.T) {
 	}
 }
 
-// TestFetchSkippedDocumentIsRelistedByNextSync verifies the completion
-// watermark is held behind a fetch-skipped document: the next task's listing
-// window starts at the failed document's modified time, so the source is
-// listed and retried instead of aging out of the window; once the fetch
-// succeeds the watermark resumes advancing with the clock.
-func TestFetchSkippedDocumentIsRelistedByNextSync(t *testing.T) {
+// TestFetchSkippedDocumentRidesOnTheNextTask verifies a connector that can
+// re-select failed documents lets the completion watermark advance to
+// WindowEnd while the failure rides on the next task row: the retry count
+// increments per run, the seed reaches OpenSync, and after
+// maxFetchRetryAttempts the entry is dropped so a permanently denied path
+// stops costing a fetch per task.
+func TestFetchSkippedDocumentRidesOnTheNextTask(t *testing.T) {
 	failedAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
@@ -2063,65 +2064,131 @@ func TestFetchSkippedDocumentIsRelistedByNextSync(t *testing.T) {
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{
+		SeedRetries: true,
 		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
 			{SourceID: "source-bad", FetchRef: &syncerconnector.FetchReference{Key: "bad"}, UpdatedAt: failedAt},
 			{SourceID: "source-good", Blob: []byte("x"), UpdatedAt: failedAt},
 		}}},
-		FetchErrs: map[string]error{"bad": fmt.Errorf("%w: 404 not found", syncerconnector.ErrDocumentSkipped)},
+		FetchErrs: map[string]error{"bad": fmt.Errorf("%w: 403 forbidden", syncerconnector.ErrDocumentSkipped)},
 	}
 	sink := &fakeSink{}
 	coordinator := newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{})
+
+	taskID := "task-1"
+	for run := 1; run <= maxFetchRetryAttempts+1; run++ {
+		if err := db.Model(&entity.SyncLogs{}).Where("id = ?", taskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
+			t.Fatalf("claim task %s: %v", taskID, err)
+		}
+		taskContext, err := taskDAO.GetTaskContext(t.Context(), taskID)
+		if err != nil {
+			t.Fatalf("load task context %s: %v", taskID, err)
+		}
+		requestsBefore := len(connector.SyncRequests)
+		outcome, err := coordinator.Execute(t.Context(), taskContext, testLockLease())
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		taskID = outcome.NextTaskID
+		if taskID == "" {
+			t.Fatalf("run %d scheduled no next task", run)
+		}
+		var next entity.SyncLogs
+		if err := db.First(&next, "id = ?", taskID).Error; err != nil {
+			t.Fatalf("load next task after run %d: %v", run, err)
+		}
+		// The watermark advances with the clock instead of being pinned to the
+		// failed document's modified time.
+		if next.PollRangeStart == nil || !next.PollRangeStart.Time().After(failedAt) {
+			t.Fatalf("run %d: next window start = %v, want after the failed mtime %v", run, next.PollRangeStart, failedAt)
+		}
+		retrySet, err := parseFetchRetrySet(next.FetchRetrySet)
+		if err != nil {
+			t.Fatalf("run %d: decode retry set: %v", run, err)
+		}
+		if run > maxFetchRetryAttempts {
+			if len(retrySet) != 0 {
+				t.Fatalf("run %d: retry set = %+v, want it dropped after %d failures", run, retrySet, maxFetchRetryAttempts)
+			}
+			continue
+		}
+		if len(retrySet) != 1 || retrySet[0].SourceID != "source-bad" {
+			t.Fatalf("run %d: retry set = %+v, want exactly source-bad", run, retrySet)
+		}
+		if retrySet[0].Failures != run {
+			t.Fatalf("run %d: failures = %d, want %d", run, retrySet[0].Failures, run)
+		}
+		// The seed must reach the connector, otherwise the advanced watermark
+		// leaves the document unselected. The request for this run carries the
+		// previous run's count.
+		request := connector.SyncRequests[requestsBefore]
+		if run == 1 {
+			if len(request.RetrySources) != 0 {
+				t.Fatalf("first run: OpenSync retry sources = %+v, want none", request.RetrySources)
+			}
+			continue
+		}
+		if len(request.RetrySources) != 1 || request.RetrySources[0].SourceID != "source-bad" {
+			t.Fatalf("run %d: OpenSync retry sources = %+v, want source-bad", run, request.RetrySources)
+		}
+		if request.RetrySources[0].Failures != run-1 {
+			t.Fatalf("run %d: seeded failures = %d, want %d", run, request.RetrySources[0].Failures, run-1)
+		}
+	}
+}
+
+// TestFetchRetrySetClearsAfterARecoveredFetch verifies the retry obligation
+// ends with the failure: a document that comes back readable leaves no entry
+// behind for the following task.
+func TestFetchRetrySetClearsAfterARecoveredFetch(t *testing.T) {
+	failedAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	connector := &connectormock.Connector{
+		SeedRetries: true,
+		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
+			{SourceID: "source-bad", FetchRef: &syncerconnector.FetchReference{Key: "bad"}, UpdatedAt: failedAt},
+		}}},
+		FetchErrs: map[string]error{"bad": fmt.Errorf("%w: 403 forbidden", syncerconnector.ErrDocumentSkipped)},
+	}
+	coordinator := newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), &fakeSink{}, nil, fakeStore{})
+
 	taskContext, _ := taskDAO.GetTaskContext(t.Context(), "task-1")
 	outcome, err := coordinator.Execute(t.Context(), taskContext, testLockLease())
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}
-	nextTaskID := outcome.NextTaskID
-
 	var retryTask entity.SyncLogs
-	if err := db.First(&retryTask, "id = ?", nextTaskID).Error; err != nil {
-		t.Fatalf("load next task: %v", err)
+	if err := db.First(&retryTask, "id = ?", outcome.NextTaskID).Error; err != nil {
+		t.Fatalf("load retry task: %v", err)
 	}
-	if retryTask.PollRangeStart == nil || !retryTask.PollRangeStart.Time().Equal(failedAt) {
-		t.Fatalf("next task window start = %v, want the failed document's mtime %v", retryTask.PollRangeStart, failedAt)
+	if retryTask.FetchRetrySet == "" {
+		t.Fatalf("first run left no retry set")
 	}
 
-	// The source becomes readable again and the next listing window includes
-	// it: the second sync must upsert it and let the watermark advance past
-	// the failed document's modified time.
 	delete(connector.FetchErrs, "bad")
 	connector.SyncBatches = []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
 		{SourceID: "source-bad", Blob: []byte("recovered"), UpdatedAt: failedAt},
 	}}}
-	retryContext, err := taskDAO.GetTaskContext(t.Context(), nextTaskID)
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", outcome.NextTaskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
+		t.Fatalf("claim retry task: %v", err)
+	}
+	retryContext, err := taskDAO.GetTaskContext(t.Context(), outcome.NextTaskID)
 	if err != nil {
 		t.Fatalf("load retry task context: %v", err)
-	}
-	// Mirror the scheduler: the claimed task runs in the running state.
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", nextTaskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
-		t.Fatalf("claim retry task: %v", err)
 	}
 	finalOutcome, err := coordinator.Execute(t.Context(), retryContext, testLockLease())
 	if err != nil {
 		t.Fatalf("execute retry: %v", err)
 	}
-	finalTaskID := finalOutcome.NextTaskID
-
-	sawBad := false
-	for _, call := range sink.calls {
-		if call.SourceDocument.SourceID == "source-bad" {
-			sawBad = true
-		}
-	}
-	if !sawBad {
-		t.Fatalf("retry sync never upserted source-bad; sink calls = %d", len(sink.calls))
-	}
 	var finalTask entity.SyncLogs
-	if err := db.First(&finalTask, "id = ?", finalTaskID).Error; err != nil {
+	if err := db.First(&finalTask, "id = ?", finalOutcome.NextTaskID).Error; err != nil {
 		t.Fatalf("load final task: %v", err)
 	}
-	if finalTask.PollRangeStart == nil || !finalTask.PollRangeStart.Time().After(failedAt) {
-		t.Fatalf("watermark did not resume advancing: got %v, want > %v", finalTask.PollRangeStart, failedAt)
+	if finalTask.FetchRetrySet != "" {
+		t.Fatalf("retry set survived a successful fetch: %s", finalTask.FetchRetrySet)
 	}
 }
 

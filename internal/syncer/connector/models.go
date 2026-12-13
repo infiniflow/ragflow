@@ -45,6 +45,28 @@ var ErrDocumentSkipped = errors.New("document fetch skipped")
 // behind it, which would otherwise keep every later file in every poll.
 var ErrDocumentIneligible = errors.New("document permanently ineligible")
 
+// RetrySource is one document the previous run could not fetch. The runner
+// carries it on the next task row so the connector can select the document
+// again even when its modified time has left the listing window.
+type RetrySource struct {
+	SourceID    string
+	UpdatedAt   time.Time
+	SizeBytes   int64
+	Fingerprint string
+	// Failures is the number of consecutive runs that failed to fetch the
+	// document, including the run that produced this entry.
+	Failures int
+}
+
+// RetrySeedCapable marks a connector whose sync session re-selects
+// SyncRequest.RetrySources regardless of the window. Only such a connector may
+// let the completion watermark advance past a failed fetch: for the others the
+// runner keeps holding the watermark behind the failure, because nothing else
+// would select the document again.
+type RetrySeedCapable interface {
+	SeedsRetries() bool
+}
+
 // SourceDocument is the normalized document emitted by datasource connectors.
 type SourceDocument struct {
 	SourceID           string
@@ -109,6 +131,10 @@ type SyncRequest struct {
 	WindowStart   *time.Time
 	WindowEnd     time.Time
 	Resume        *SyncCheckpoint
+	// RetrySources lists documents an earlier run failed to fetch. A connector
+	// that implements RetrySeedCapable selects them even when they fall
+	// outside the window.
+	RetrySources []RetrySource
 }
 
 // SyncBatch contains one serially processed batch.

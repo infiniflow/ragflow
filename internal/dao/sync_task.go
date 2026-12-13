@@ -473,8 +473,11 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 	return attempts, failed, err
 }
 
-// CompleteSyncTask marks SYNC done and creates the next schedule task.
-func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTaskContext, pollRangeEnd time.Time, newDocs, totalDocs, errorCount int64, errorMsg string) (string, error) {
+// CompleteSyncTask marks SYNC done and creates the next schedule task. The
+// fetch retry set rides on the next task row inside the same transaction, so a
+// crash can never advance the watermark past a failure without keeping its
+// retry obligation.
+func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTaskContext, pollRangeEnd time.Time, fetchRetrySet string, newDocs, totalDocs, errorCount int64, errorMsg string) (string, error) {
 	var nextTaskID string
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskContext.Task.ID, SyncStatusRunning).Updates(map[string]any{
@@ -496,7 +499,7 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 		}
 
 		var err error
-		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, taskContext.Task.TotalDocsIndexed+totalDocs)
+		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, fetchRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs)
 		return err
 	})
 	return nextTaskID, err
@@ -523,7 +526,7 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 			return nil
 		}
 		var err error
-		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, taskContext.Task.TotalDocsIndexed)
+		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", taskContext.Task.TotalDocsIndexed)
 		return err
 	})
 	return nextTaskID, err
@@ -592,7 +595,7 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 }
 
 // createScheduledTask creates the next Python-compatible scheduled task.
-func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, totalDocsIndexed int64) (string, error) {
+func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, fetchRetrySet string, totalDocsIndexed int64) (string, error) {
 	var lockRow entity.Connector2Kb
 	query := tx.WithContext(ctx)
 	if tx.Dialector.Name() != "sqlite" {
@@ -613,6 +616,14 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return "", err
 	}
 	if err == nil {
+		// The scheduled row is reused, so it must carry this run's retry set:
+		// leaving the previous value would re-select documents that already
+		// succeeded, and dropping the update would lose the new failures.
+		if updateErr := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+			Where("id = ?", existing.ID).
+			Update("fetch_retry_set", fetchRetrySet).Error; updateErr != nil {
+			return "", updateErr
+		}
 		return existing.ID, nil
 	}
 
@@ -643,6 +654,7 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		PollRangeStart:   entity.NewFlexibleTime(pollRangeStart),
 		TimeStarted:      &now,
 		ErrorMsg:         "",
+		FetchRetrySet:    fetchRetrySet,
 		TotalDocsIndexed: totalDocsIndexed,
 	}, identities[kbID])
 }

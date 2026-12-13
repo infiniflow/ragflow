@@ -39,8 +39,15 @@ type Connector struct {
 	SyncRequests                []syncerconnector.SyncRequest
 	OpenSyncResumeInvalidAt     int
 	OpenSyncResumeInvalidAlways bool
-	openCount                   int
+	// SeedRetries makes OpenSync report the retry-seed capability, so the
+	// runner keeps the completion watermark advancing and carries failed
+	// documents on the next task row instead of holding the watermark.
+	SeedRetries bool
+	openCount   int
 }
+
+// SeedsRetries reports the configured retry-seed capability.
+func (c *Connector) SeedsRetries() bool { return c.SeedRetries }
 
 // Validate returns the configured validation error.
 func (c *Connector) Validate(ctx context.Context) error {

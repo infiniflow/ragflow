@@ -230,12 +230,20 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 	}
 
 	nameCounts := webdavBasenameCounts(files)
+	// Documents the previous run could not fetch are selected regardless of the
+	// window: once the completion watermark advances past a lagging mtime, the
+	// listing alone would never select them again.
+	retrySources := make(map[string]struct{}, len(request.RetrySources))
+	for _, source := range request.RetrySources {
+		retrySources[source.SourceID] = struct{}{}
+	}
 	documents := make([]SourceDocument, 0, len(files))
 	for _, file := range files {
 		if !file.hasModified {
 			file.modified = end
 		}
-		if file.modified.Before(start) || file.modified.After(end) {
+		_, retry := retrySources[c.sourceID(file.url)]
+		if !retry && (file.modified.Before(start) || file.modified.After(end)) {
 			continue
 		}
 		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.syncSizeLimit {
@@ -251,6 +259,11 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 	}
 	return session, nil
 }
+
+// SeedsRetries reports that OpenSync re-selects SyncRequest.RetrySources even
+// when their modified time has left the window. A WebDAV listing is always the
+// full tree, so the previous run's failures can be re-selected by source id.
+func (c *WebDAVConnector) SeedsRetries() bool { return true }
 
 // OpenPrune opens one complete WebDAV prune snapshot session.
 func (c *WebDAVConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
