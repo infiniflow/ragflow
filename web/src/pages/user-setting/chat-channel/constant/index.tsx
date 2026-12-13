@@ -738,6 +738,18 @@ export const ChatChannelFormFields: Record<ChatChannelKey, FormFieldConfig[]> =
         shouldRender: (values: any) =>
           values?.config?.credential?.connection_type === 'websocket',
       },
+      {
+        label: 'RAG Mode',
+        name: 'config.reasoning',
+        type: FormFieldType.Select,
+        required: false,
+        defaultValue: '',
+        options: [
+          { label: 'Inherit assistant setting', value: '' },
+          { label: 'Naive', value: '0' },
+          { label: 'Agentic', value: '5' },
+        ],
+      },
     ],
     [ChatChannelKey.WHATSAPP]: [
       {
@@ -826,6 +838,7 @@ ChatChannelFormDefaultValues[
 ].config.credential.connection_type = 'webhook';
 ChatChannelFormDefaultValues[ChatChannelKey.WECOM].config.credential.stream =
   false;
+ChatChannelFormDefaultValues[ChatChannelKey.WECOM].config.reasoning = '';
 ChatChannelFormDefaultValues[ChatChannelKey.DINGTALK].config.credential.stream =
   false;
 ChatChannelFormDefaultValues[
