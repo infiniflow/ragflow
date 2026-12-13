@@ -106,3 +106,30 @@ func TestMigrateSQLiteStoreAddsNotNullColumnsToAPopulatedFile(t *testing.T) {
 		t.Fatal("nickname still accepts NULL")
 	}
 }
+
+// sync_logs gained fetch_retry_set after desktop files were already populated,
+// and the column is NOT NULL with no DDL default (MySQL rejects one on LONGTEXT).
+// The upgrade has to give existing rows the empty list the readers expect, so a
+// retry set is never read out of a NULL column.
+func TestMigrateSQLiteStoreAddsTheSyncLogRetrySet(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	ctx := context.Background()
+
+	if err := db.Exec(`CREATE TABLE sync_logs (id varchar(32) PRIMARY KEY)`).Error; err != nil {
+		t.Fatalf("seed table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO sync_logs (id) VALUES ('log-1')`).Error; err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := migrateSQLiteStore(ctx, db, []interface{}{&entity.SyncLogs{}}); err != nil {
+		t.Fatalf("migrate a populated file: %v", err)
+	}
+
+	var retrySet string
+	if err := db.Raw(`SELECT fetch_retry_set FROM sync_logs WHERE id = 'log-1'`).Row().Scan(&retrySet); err != nil {
+		t.Fatalf("read the added column: %v", err)
+	}
+	if retrySet != "" {
+		t.Fatalf("existing row retry set = %q, want the empty string", retrySet)
+	}
+}
