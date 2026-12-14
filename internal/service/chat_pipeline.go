@@ -3407,19 +3407,53 @@ func storedChunkVectorDim(chunks []map[string]any) int {
 // embeddingModelEmbedder adapts an EmbeddingModel to the Embedder interface.
 type embeddingModelEmbedder struct {
 	embModel *modelModule.EmbeddingModel
+	// factory/tenant let a group-mounted embedding model fail over when the
+	// citation encode fails; both are nil/empty for models built without them.
+	factory *ModelFactory
+	tenant  string
 }
 
 func (e *embeddingModelEmbedder) Encode(ctx context.Context, texts []string) ([][]float64, error) {
 	config := &modelModule.EmbeddingConfig{Dimension: 0}
+	var vecs [][]float64
 	// Embed inside the model's window: the caller supplies arbitrary text and the
 	// provider rejects an over-window input with 400/20015 instead of truncating it.
-	embeds, err := e.embModel.Embed(ctx, modelModule.EmbedRequest{Texts: texts}, config, nil)
+	embed := func(c context.Context, m *modelModule.EmbeddingModel) error {
+		embeds, err := m.Embed(c, modelModule.EmbedRequest{Texts: texts}, config, nil)
+		if err != nil {
+			return err
+		}
+		vecs = make([][]float64, len(embeds))
+		for i, v := range embeds {
+			vecs[i] = v.Embedding
+		}
+		return nil
+	}
+
+	// A group-mounted model carries its group id in Info; rebuild the gp-
+	// reference so InvokeWithGroupFailover can retire the member that failed
+	// and resolve the next one. A plain model (or no factory/tenant) keeps the
+	// original single-model contract.
+	ref := ""
+	if info := e.embModel.Info(); info != nil && info.GroupID != "" {
+		ref = common.GroupModelRefPrefix + info.GroupID
+	}
+	if ref == "" || e.factory == nil || e.tenant == "" {
+		if err := embed(ctx, e.embModel); err != nil {
+			return nil, err
+		}
+		return vecs, nil
+	}
+	mc := permission.WithTenantID(ctx, e.tenant)
+	err := dao.InvokeWithGroupFailover(ctx, dao.DB, e.tenant, entity.ModelTypeEmbedding, ref,
+		func(context.Context) (*modelModule.EmbeddingModel, error) {
+			return e.factory.NewEmbeddingModel(mc, ref)
+		}, nil,
+		embed,
+		func(m *modelModule.EmbeddingModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
-	}
-	vecs := make([][]float64, len(embeds))
-	for i, v := range embeds {
-		vecs[i] = v.Embedding
 	}
 	return vecs, nil
 }
@@ -3496,7 +3530,7 @@ func (s *ChatPipelineService) decorateAnswer(
 					// One short probe encode buys the q_{dim}_vec field name.
 					// Every citation-scored answer already pays for a full
 					// sentence encode, so this is not a new call class.
-					probe, perr := (&embeddingModelEmbedder{embModel: embModel}).Encode(ctx, []string{"x"})
+					probe, perr := (&embeddingModelEmbedder{embModel: embModel, factory: s.ModelFactory, tenant: tenantID}).Encode(ctx, []string{"x"})
 					if perr == nil && len(probe) > 0 {
 						dim = len(probe[0])
 					}
@@ -3522,7 +3556,7 @@ func (s *ChatPipelineService) decorateAnswer(
 					chunkVectors[i] = cv
 				}
 				if dim > 0 {
-					embedder := &embeddingModelEmbedder{embModel: embModel}
+					embedder := &embeddingModelEmbedder{embModel: embModel, factory: s.ModelFactory, tenant: tenantID}
 					if decorated, cited := InsertCitations(ctx, ans, NewSourcedChunks(chunksRaw), embedder, chunkVectors); len(cited) > 0 {
 						ans = decorated
 						citationIdx = make(map[int]struct{})
@@ -3959,7 +3993,7 @@ func (s *ChatPipelineService) useSQL(
 			zap.String("sql", sqlText))
 	} else {
 		var sqlErr error
-		sqlText, sqlErr = generateSQL(ctx, chatModel, sysPrompt, userPrompt)
+		sqlText, sqlErr = s.generateSQL(ctx, chatModel, sysPrompt, userPrompt, chat.TenantID)
 		if sqlErr != nil {
 			common.Warn("SQL retrieval: LLM generation failed", zap.Error(sqlErr))
 			return nil, nil
@@ -3985,8 +4019,8 @@ func (s *ChatPipelineService) useSQL(
 	if execErr != nil {
 		common.Debug("SQL retrieval: initial execution failed, attempting repair",
 			zap.String("sql", sqlText), zap.Error(execErr))
-		repaired, repairErr := repairSQLForExecutionError(
-			ctx, chatModel, sysPrompt, tableName, question, execErr.Error(), engineName, fieldMap,
+		repaired, repairErr := s.repairSQLForExecutionError(
+			ctx, chatModel, sysPrompt, tableName, question, execErr.Error(), engineName, chat.TenantID, fieldMap,
 		)
 		if repairErr != nil {
 			common.Warn("SQL retrieval: repair failed", zap.Error(repairErr))
@@ -4021,8 +4055,8 @@ func (s *ChatPipelineService) useSQL(
 		common.Debug("SQL retrieval: result missing source columns; attempting repair",
 			zap.String("sql", sqlText))
 		expectedCol := expectedDocNameColumn(engineName)
-		repaired, repairErr := repairSQLForMissingColumns(
-			ctx, chatModel, sysPrompt, tableName, question, sqlText, expectedCol, engineName, fieldMap,
+		repaired, repairErr := s.repairSQLForMissingColumns(
+			ctx, chatModel, sysPrompt, tableName, question, sqlText, expectedCol, engineName, chat.TenantID, fieldMap,
 		)
 		if repairErr == nil && repaired != "" {
 			// Re-apply the kb filter after the LLM-driven repair. The current
@@ -4489,12 +4523,12 @@ func addKBFilter(sqlText, engineName string, kbs []*entity.Knowledgebase) (strin
 // carry engine-specific instructions (json_extract_string for Infinity/
 // OceanBase, direct column access for ES/OS). Thin wrapper over
 // chatForSQL.
-func generateSQL(
+func (s *ChatPipelineService) generateSQL(
 	ctx context.Context,
 	chatModel *modelModule.ChatModel,
-	sysPrompt, userPrompt string,
+	sysPrompt, userPrompt, tenantID string,
 ) (string, error) {
-	return chatForSQL(ctx, chatModel, sysPrompt, userPrompt, "sql generation")
+	return s.chatForSQL(ctx, chatModel, sysPrompt, userPrompt, "sql generation", tenantID)
 }
 
 // buildSQLPrompts returns the (system, user) prompt pair for the
@@ -4699,10 +4733,15 @@ func buildExecutionErrorRepairPrompt(engineName, tableName, question, errMsg str
 // and both repair flows. Returns the cleaned (normalized) SQL or an
 // error. errPrefix is included in error messages to disambiguate
 // which flow failed ("sql generation", "sql repair", etc.).
-func chatForSQL(
+//
+// A group-mounted chat model carries its group id in Info; rebuild the gp-
+// reference so InvokeWithGroupFailover can retire the member that failed
+// and resolve the next one. Plain models (or a missing factory/tenant) keep
+// the original single-model contract.
+func (s *ChatPipelineService) chatForSQL(
 	ctx context.Context,
 	chatModel *modelModule.ChatModel,
-	sysPrompt, userPrompt, errPrefix string,
+	sysPrompt, userPrompt, errPrefix, tenantID string,
 ) (string, error) {
 	if chatModel == nil || chatModel.ModelDriver == nil {
 		return "", fmt.Errorf("nil chat model")
@@ -4718,46 +4757,72 @@ func chatForSQL(
 		modelModule.Message{Role: "system", Content: sysPrompt},
 		modelModule.Message{Role: "user", Content: userPrompt},
 	}
-	resp, err := chatModel.ChatWithMessages(ctx, msgs, cfg, nil)
+	call := func(c context.Context, m *modelModule.ChatModel) (string, error) {
+		resp, err := m.ChatWithMessages(c, msgs, cfg, nil)
+		if err != nil {
+			return "", err
+		}
+		if resp == nil || resp.Answer == nil {
+			return "", fmt.Errorf("%s: empty response", errPrefix)
+		}
+		cleaned := normalizeSQL(*resp.Answer)
+		if cleaned == "" {
+			return "", fmt.Errorf("%s: empty after normalize", errPrefix)
+		}
+		return cleaned, nil
+	}
+	ref := ""
+	if info := chatModel.Info(); info != nil && info.GroupID != "" {
+		ref = common.GroupModelRefPrefix + info.GroupID
+	}
+	if ref == "" || s == nil || s.ModelFactory == nil || tenantID == "" {
+		return call(ctx, chatModel)
+	}
+	mc := permission.WithTenantID(ctx, tenantID)
+	var out string
+	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeChat, ref,
+		func(context.Context) (*modelModule.ChatModel, error) {
+			return s.ModelFactory.NewChatModel(mc, ref)
+		}, nil,
+		func(c context.Context, m *modelModule.ChatModel) error {
+			var e error
+			out, e = call(c, m)
+			return e
+		},
+		func(m *modelModule.ChatModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return "", err
 	}
-	if resp == nil || resp.Answer == nil {
-		return "", fmt.Errorf("%s: empty response", errPrefix)
-	}
-	cleaned := normalizeSQL(*resp.Answer)
-	if cleaned == "" {
-		return "", fmt.Errorf("%s: empty after normalize", errPrefix)
-	}
-	return cleaned, nil
+	return out, nil
 }
 
 // repairSQLForExecutionError calls the LLM to fix SQL that the engine
 // refused to execute (syntax error, unknown column, etc.). Engine-
 // specific user prompt keeps the right syntax (json_extract_string
 // on Infinity, direct field access on ES).
-func repairSQLForExecutionError(
+func (s *ChatPipelineService) repairSQLForExecutionError(
 	ctx context.Context,
 	chatModel *modelModule.ChatModel,
-	sysPrompt, tableName, question, errMsg, engineName string,
+	sysPrompt, tableName, question, errMsg, engineName, tenantID string,
 	fieldMap map[string]interface{},
 ) (string, error) {
 	userPrompt := buildExecutionErrorRepairPrompt(engineName, tableName, question, errMsg, fieldMap)
-	return chatForSQL(ctx, chatModel, sysPrompt, userPrompt, "sql repair")
+	return s.chatForSQL(ctx, chatModel, sysPrompt, userPrompt, "sql repair", tenantID)
 }
 
 // repairSQLForMissingColumns calls the LLM to fix SQL whose result
 // set is missing the source-citation columns (doc_id, expectedCol).
 // expectedCol is "docnm" for Infinity or "docnm_kwd" for everything
 // else — see expectedDocNameColumn.
-func repairSQLForMissingColumns(
+func (s *ChatPipelineService) repairSQLForMissingColumns(
 	ctx context.Context,
 	chatModel *modelModule.ChatModel,
-	sysPrompt, tableName, question, prevSQL, expectedCol, engineName string,
+	sysPrompt, tableName, question, prevSQL, expectedCol, engineName, tenantID string,
 	fieldMap map[string]interface{},
 ) (string, error) {
 	userPrompt := buildMissingColumnsRepairPrompt(engineName, tableName, question, prevSQL, expectedCol, fieldMap)
-	return chatForSQL(ctx, chatModel, sysPrompt, userPrompt, "sql missing-columns repair")
+	return s.chatForSQL(ctx, chatModel, sysPrompt, userPrompt, "sql missing-columns repair", tenantID)
 }
 
 var (
