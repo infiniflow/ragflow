@@ -1,17 +1,15 @@
 import { createInstance } from 'i18next';
-import { applyPersianDocumentDirection } from './persian-direction';
+import { persianDirection } from './persian-direction';
 
-describe('Persian document direction', () => {
+describe('Persian direction', () => {
   test.each(['fa', 'fa-IR', 'fa-AF', 'FA-ir'])('recognizes %s', (lng) => {
-    applyPersianDocumentDirection(document.documentElement, lng);
-    expect(document.documentElement.dir).toBe('rtl');
+    expect(persianDirection(lng)).toBe('rtl');
   });
 
   test.each(['en', 'zh-Hans', 'ar', 'farsi', '', undefined])(
     'preserves existing LTR direction for %s',
     (lng) => {
-      applyPersianDocumentDirection(document.documentElement, lng);
-      expect(document.documentElement.dir).toBe('ltr');
+      expect(persianDirection(lng)).toBe('ltr');
     },
   );
 
@@ -26,26 +24,14 @@ describe('Persian document direction', () => {
     await instance.changeLanguage('fa');
     expect(instance.language).toBe('fa');
     expect(instance.resolvedLanguage).toBe('en');
-    applyPersianDocumentDirection(
-      document.documentElement,
-      instance.resolvedLanguage,
-    );
-    expect(document.documentElement.dir).toBe('ltr');
+    expect(persianDirection(instance.resolvedLanguage)).toBe('ltr');
 
     instance.addResourceBundle('fa', 'translation', { hello: 'سلام' });
     await instance.changeLanguage('fa');
     expect(instance.resolvedLanguage).toBe('fa');
-    applyPersianDocumentDirection(
-      document.documentElement,
-      instance.resolvedLanguage,
-    );
-    expect(document.documentElement.dir).toBe('rtl');
+    expect(persianDirection(instance.resolvedLanguage)).toBe('rtl');
 
     await instance.changeLanguage('en');
-    applyPersianDocumentDirection(
-      document.documentElement,
-      instance.resolvedLanguage,
-    );
-    expect(document.documentElement.dir).toBe('ltr');
+    expect(persianDirection(instance.resolvedLanguage)).toBe('ltr');
   });
 });

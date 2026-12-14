@@ -1,7 +1,4 @@
-/** Apply direction only after i18next has resolved the loaded language. */
-export function applyPersianDocumentDirection(
-  root: Pick<HTMLElement, 'dir'>,
-  resolvedLanguage?: string,
-): void {
-  root.dir = /^fa(?:-|$)/i.test(resolvedLanguage ?? '') ? 'rtl' : 'ltr';
+/** Keep non-Persian and unresolved languages on the existing LTR default. */
+export function persianDirection(resolvedLanguage?: string): 'rtl' | 'ltr' {
+  return /^fa(?:-|$)/i.test(resolvedLanguage ?? '') ? 'rtl' : 'ltr';
 }

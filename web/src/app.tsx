@@ -34,6 +34,7 @@ import { RouterProvider } from 'react-router';
 import StarModal from '@/ee/components/star-modal';
 import { routers } from '@/ee/merge-routes';
 import { ThemeProvider } from './components/theme-provider';
+import { PersianDirectionProvider } from './components/persian-direction-provider';
 import { TooltipProvider } from './components/ui/tooltip';
 import { ThemeEnum } from './constants/common';
 
@@ -116,8 +117,10 @@ RouterProviderWrapper.whyDidYouRender = false;
 
 export default function AppContainer() {
   return (
-    <RootProvider>
-      <RouterProviderWrapper router={routers} />
-    </RootProvider>
+    <PersianDirectionProvider>
+      <RootProvider>
+        <RouterProviderWrapper router={routers} />
+      </RootProvider>
+    </PersianDirectionProvider>
   );
 }
