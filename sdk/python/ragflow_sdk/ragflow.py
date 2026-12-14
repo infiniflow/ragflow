@@ -34,7 +34,7 @@ class RAGFlow:
         api_url: http://<host_address>/api/v1
         """
         self.user_key = api_key
-        self.api_url = f"{base_url}/api/{version}"
+        self.api_url = f"{base_url.rstrip('/')}/api/{version}"
         self.authorization_header = {"Authorization": "{} {}".format("Bearer", self.user_key)}
 
     def post(self, path, json=None, stream=False, files=None):

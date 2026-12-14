@@ -94,7 +94,9 @@ def test_list_chats_empty(sdk_client, wire):
     assert wire["calls"][0][2]["params"]["page_size"] == 0
 
 
-def test_get_chat_request_and_response(sdk_client, wire):
+@pytest.mark.parametrize("base_url", ["http://sdk.invalid", "http://sdk.invalid/", "http://sdk.invalid///"])
+def test_get_chat_request_and_response(base_url, wire):
+    sdk_client = RAGFlow("unit-token", base_url)
     wire["response"]["data"] = {"id": "chat-1", "name": "detail", "llm_id": "model", "llm_setting": {"max_tokens": 64}, "prompt_config": {"system": "sys"}}
     chat = sdk_client.get_chat("chat-1")
     assert wire["calls"][0][:2] == ("GET", "http://sdk.invalid/api/v1/chats/chat-1")
