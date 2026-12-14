@@ -156,23 +156,29 @@ func TestCSVParser_PreservesEveryDataRow(t *testing.T) {
 }
 
 func TestCSVParserKeepsVariableRowWidths(t *testing.T) {
-	p := NewCSVParser()
-	res := p.ParseWithResult(context.Background(), "mixed.csv", []byte("Question,Answer\nQ1,A1\nQ2,A2,extra\n"))
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult failed: %v", res.Err)
-	}
-	if len(res.JSON) != 1 {
-		t.Fatalf("items = %d, want one HTML table item", len(res.JSON))
-	}
-	text := tableItemHTML(t, res.JSON[0].ToMap())
-	if !strings.Contains(text, "<tr><td>Q1</td><td>A1</td></tr>") ||
-		!strings.Contains(text, "<tr><td>Q2</td><td>A2</td><td>extra</td></tr>") {
-		t.Fatalf("row widths not preserved in markup: %q", text)
-	}
-	positions := res.JSON[0].ToMap()["positions"].([][]float64)
-	// Per-row column ranges: Q1 row spans cols 1-2, Q2 row spans 1-3.
-	if len(positions) != 3 || positions[1][4] != 2 || positions[2][4] != 3 {
-		t.Fatalf("position matrix lost per-row widths: %v", positions)
+	for _, sep := range []string{",", ";", "\t", "|"} {
+		input := strings.ReplaceAll("Question,Answer\nQ1,A1\nQ2,A2,extra\ncontinued\nunanswered,\n,\nQ3,A3\n", ",", sep)
+		p := NewCSVParser()
+		res := p.ParseWithResult(context.Background(), "mixed.csv", []byte(input))
+		if res.Err != nil {
+			t.Fatalf("separator %q: ParseWithResult failed: %v", sep, res.Err)
+		}
+		if len(res.JSON) != 1 {
+			t.Fatalf("items = %d, want one HTML table item", len(res.JSON))
+		}
+		text := tableItemHTML(t, res.JSON[0].ToMap())
+		if !strings.Contains(text, "<tr><td>Q1</td><td>A1</td></tr>") ||
+			!strings.Contains(text, "<tr><td>Q2</td><td>A2</td><td>extra</td></tr>") ||
+			!strings.Contains(text, "<tr><td>continued</td></tr>") ||
+			!strings.Contains(text, "<tr><td>unanswered</td><td></td></tr>") {
+			t.Fatalf("separator %q: row widths not preserved in markup: %q", sep, text)
+		}
+		positions := res.JSON[0].ToMap()["positions"].([][]float64)
+		// The blank row contributes no tuple. Q3 keeps its source row number.
+		if len(positions) != 6 || positions[1][4] != 2 || positions[2][4] != 3 ||
+			positions[3][4] != 1 || positions[5][1] != 7 {
+			t.Fatalf("position matrix lost per-row widths: %v", positions)
+		}
 	}
 }
 
@@ -208,6 +214,18 @@ func TestDetectCSVDelimiter(t *testing.T) {
 		{"whitespace-only row", "Name;Region\n   \nWidget;EU\n", ';'},
 		{"whitespace-only lines before the header", strings.Repeat("  \n", csvSampleRows) + "Name;Region\nWidget;EU\n", ';'},
 		{"rows disagree under every separator", "Name,Note\nWidget\n", ','},
+		{"ragged semicolon", "A;B\n1;2\n3;4;5\n", ';'},
+		{"ragged tab with a quoted newline", "A\tB\n\"1\ncontinued\"\t2\nnote\n", '\t'},
+		{"ragged pipe with blanks", "\nA|B\n   \n1|2|3\n4|5\n", '|'},
+		{"one split row", "A;B\nnote\n", ','},
+		{"no majority", "A;B\n1;2\n3\n4\n", ','},
+		{"single-column heading", "Notes\nred; green\nblue; black\n", ','},
+		{"prose with repeated punctuation", "open; try again\ncancel\nsave; close the window\n", ','},
+		{"consistent padded fields", "Name; Region\nWidget; EU\nCable; US\n", ';'},
+		{"ambiguous ragged delimiters", "A;B|C\n1;2|3\nnote\n", ','},
+		{"consistent beats ragged", "A;B|C\n1;2|3\n4|5\n", '|'},
+		{"comma with quoted incidental semicolons", "A,\"B;C\"\n1,\"2;3\"\nnote\n", ','},
+		{"variable comma rows with semicolon lists", "A,B;C;D\n1,2,3;4;5\nnote\n", ','},
 	}
 	for _, tc := range cases {
 		if got := detectCSVDelimiter(tc.text); got != tc.want {
