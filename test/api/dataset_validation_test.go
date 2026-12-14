@@ -287,7 +287,7 @@ func TestDatasetEmbeddingUpdatePreservesExistingChunks(t *testing.T) {
 		t.Fatalf("embedding update changed document chunks: %v", chunks)
 	}
 	actual := object(t, chunks[0])
-	if actual["chunk_id"] != chunkID || actual["content_with_weight"] != content {
+	if actual["chunk_id"] != chunkID || actual["content"] != content {
 		t.Fatalf("embedding update corrupted existing chunk: %v", actual)
 	}
 }

@@ -43,7 +43,10 @@ const (
 	TokenInactive
 	TokenAdmin
 	TokenServer
+	TokenClient
+	TokenClients
 	TokenAPI
+	TokenAPIS
 	TokenAdd
 	TokenLive
 	TokenHealth
@@ -219,6 +222,7 @@ const (
 	TokenWarn
 	TokenError
 	TokenFatal
+	TokenResync
 	TokenPanic
 	TokenBy
 	TokenDate

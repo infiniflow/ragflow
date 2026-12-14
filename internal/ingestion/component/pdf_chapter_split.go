@@ -36,12 +36,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var pdfChapterDispatchSingle = func(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
-	if res, handled, err := maybeDispatchTenantPDFParser(ctx, db, filename, binary, tenantID, setup); handled {
-		return res, true, err
-	}
-	return dispatchPDFBackend(ctx, db, filename, binary, tenantID, setup)
-}
+var pdfChapterDispatchSingle = dispatchSinglePDF
 
 var errPDFChapterUnhandled = errors.New("parser: no backend handled pdf chapter")
 

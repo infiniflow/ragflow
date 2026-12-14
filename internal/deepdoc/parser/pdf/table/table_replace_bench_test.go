@@ -66,12 +66,3 @@ func BenchmarkBuildReplacementsAfterMergeBrute(b *testing.B) {
 		_ = referenceBuildReplacementsAfterMerge(boxes, tables, nil)
 	}
 }
-
-func BenchmarkMarkNoMergeTablesIndexed(b *testing.B) {
-	const pages, nBoxes, nTables, posPerTab = 200, 5000, 400, 3
-	boxes, tables := buildSyntheticDoc(pages, nBoxes, nTables, posPerTab, 1)
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		MarkNoMergeTables(boxes, tables)
-	}
-}

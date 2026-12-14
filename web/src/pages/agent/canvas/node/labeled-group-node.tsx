@@ -17,7 +17,7 @@ export function GroupNodeLabel({
     <div className="h-full w-full" {...props}>
       <div
         className={cn(
-          'text-card-foreground bg-secondary w-fit p-2 text-xs',
+          'text-text-primary bg-bg-card w-fit p-2 text-xs',
           className,
         )}
       >

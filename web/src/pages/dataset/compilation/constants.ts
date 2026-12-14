@@ -5,6 +5,7 @@ import {
   ViewModeIconMap as PrivateViewModeIconMap,
   ProcessingTypeViewModeMap as PrivateProcessingTypeViewModeMap,
   ViewModeGenerateTypeMap as PrivateViewModeGenerateTypeMap,
+  ViewModePresenceKindMap as PrivateViewModePresenceKindMap,
 } from '@/ee/pages/dataset/compilation/constants';
 import { GenerateType, ProcessingType } from '@/constants/knowledge';
 import {
@@ -85,3 +86,14 @@ export const ViewModeGenerateTypeMap: Record<GenerableViewMode, GenerateType> =
     [ViewMode.MindMap]: GenerateType.MindMap,
     ...PrivateViewModeGenerateTypeMap,
   };
+
+// ViewModePresenceKindMap names the compiled kind each view probes through
+// /datasets/:id/compilation/presence. Skills has no dot (the menu hides it) and
+// enterprise view modes contribute their own entry.
+export const ViewModePresenceKindMap: Partial<Record<ViewMode, string>> = {
+  [ViewMode.LlmWiki]: 'wiki',
+  [ViewMode.Tree]: 'tree',
+  [ViewMode.Graph]: 'graph',
+  [ViewMode.MindMap]: 'mindmap',
+  ...PrivateViewModePresenceKindMap,
+};

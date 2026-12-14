@@ -20,6 +20,8 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
@@ -430,7 +432,7 @@ func (c *ExtractorComponent) runLLMTags(ctx context.Context, db *gorm.DB, in ext
 	if len(chunks) == 0 {
 		return nil
 	}
-	driver, model, _, apiKey, baseURL, err := resolveExtractorChatTarget(ctx, db, in.llmID)
+	driver, model, memberID, apiKey, baseURL, err := resolveExtractorChatTarget(ctx, db, in.llmID)
 	if err != nil {
 		common.Warn("extractor tag: resolve model failed, skipping LLM tagging", zap.Error(err))
 	}
@@ -442,7 +444,7 @@ func (c *ExtractorComponent) runLLMTags(ctx context.Context, db *gorm.DB, in ext
 	futs := make([]utility.WorkerPoolFuture[extractorJob, struct{}], 0, len(chunks))
 	for _, chunk := range chunks {
 		f, err := extractorPool.Submit(ctx, func() error {
-			llmTagChunk(ctx, db, inv, chunk, indexed.allTags, examples, in.cache, in.llmID, in.modelID, driver, model, apiKey, baseURL, topN, indexed)
+			llmTagChunk(ctx, db, inv, chunk, indexed.allTags, examples, in.cache, in.llmID, in.modelID, memberID, driver, model, apiKey, baseURL, topN, indexed)
 			return nil
 		})
 		if err != nil {
@@ -527,8 +529,8 @@ func getChunkText(chunk map[string]any) string {
 		parts = append(parts, strings.TrimSpace(v))
 	}
 
-	// 2. Extract important keywords if present (supports []string, []any, string)
-	if kwdRaw, exists := chunk["important_kwd"]; exists && kwdRaw != nil {
+	// 2. Extract keywords if present (supports []string, []any)
+	if kwdRaw, exists := chunk["keywords"]; exists && kwdRaw != nil {
 		switch kwds := kwdRaw.(type) {
 		case []string:
 			for _, k := range kwds {
@@ -543,10 +545,6 @@ func getChunkText(chunk map[string]any) string {
 						parts = append(parts, s)
 					}
 				}
-			}
-		case string:
-			if k := strings.TrimSpace(kwds); k != "" {
-				parts = append(parts, k)
 			}
 		}
 	}
@@ -650,7 +648,7 @@ func llmTagChunk(
 	allTags map[string]float64,
 	examples []schema.TaggedChunk,
 	cache chunkcache.Store,
-	llmID, modelID, driver, model, apiKey, baseURL string,
+	llmID, modelID, memberID, driver, model, apiKey, baseURL string,
 	topN int,
 	idx *MemoryTagIndex,
 ) {
@@ -718,24 +716,52 @@ func llmTagChunk(
 
 	temperature := 0.5
 	var result OrderedTagWeights
-	timeoutErr := runtime.WithTimeout(ctx, taggerTimeout, func(timeoutCtx context.Context) error {
-		resp, err := inv.Chat(timeoutCtx, extractorChatRequest{
-			Driver:      driver,
-			ModelName:   model,
-			APIKey:      apiKey,
-			BaseURL:     baseURL,
-			Messages:    msgs,
-			Temperature: &temperature,
-		})
-		if err != nil {
-			common.Error("extractor tags: LLM call failed", err)
-			return nil
+	// The target was resolved once by runLLMTags and passed down; the first
+	// attempt reuses it. After a flip the re-resolver must go through the
+	// uncached resolver so the retired member is not served from the run cache,
+	// which would stall the cascade on the first failure.
+	resolveFirst := func(context.Context) (extractorChatTarget, error) {
+		return extractorChatTarget{driver: driver, modelName: model, memberID: memberID, apiKey: apiKey, baseURL: baseURL}, nil
+	}
+	resolveAfterFlip := func(c context.Context) (extractorChatTarget, error) {
+		if cache := extractorModelCacheFromCtx(c); cache != nil {
+			cache.invalidate(llmID)
 		}
-		result = parseTaggerResponse(resp.Content, topN)
-		return nil
-	})
-	if timeoutErr != nil {
-		common.Error("extractor tags: LLM timeout", timeoutErr)
+		d, m, mid, k, u, rerr := resolveExtractorChatTargetUncached(c, db, llmID)
+		return extractorChatTarget{driver: d, modelName: m, memberID: mid, apiKey: k, baseURL: u}, rerr
+	}
+	chatErr := dao.InvokeWithGroupFailover(ctx, db, extractorTenantIDFromCtx(ctx), entity.ModelTypeChat, llmID,
+		resolveFirst, resolveAfterFlip,
+		func(c context.Context, target extractorChatTarget) error {
+			var resp *extractorChatResponse
+			timeoutErr := runtime.WithTimeout(c, taggerTimeout, func(timeoutCtx context.Context) error {
+				r, e := inv.Chat(timeoutCtx, extractorChatRequest{
+					Driver:      target.driver,
+					ModelName:   target.modelName,
+					APIKey:      target.apiKey,
+					BaseURL:     target.baseURL,
+					Messages:    msgs,
+					Temperature: &temperature,
+				})
+				if e != nil {
+					return e
+				}
+				resp = r
+				return nil
+			})
+			if timeoutErr != nil {
+				return timeoutErr
+			}
+			if resp == nil {
+				return fmt.Errorf("extractor tags: nil response from invoker")
+			}
+			result = parseTaggerResponse(resp.Content, topN)
+			return nil
+		},
+		func(t extractorChatTarget) string { return t.memberID },
+		groupModelFailoverCanRetry)
+	if chatErr != nil {
+		common.Error("extractor tags: LLM call failed", chatErr)
 	}
 
 	if len(result) > 0 {
@@ -827,7 +853,7 @@ func jsonRepairExtract(raw string) map[string]any {
 // set, the few-shot examples and topN also participate: none of them is derived
 // from the chunk, so a change in any of them yields different tags. chunkText is
 // the exact text fed to the model (getChunkText folds in the chunk body and
-// important_kwd): it participates in the key so a change to the chunk's keywords
+// keywords): it participates in the key so a change to the chunk's keywords
 // — which changes the tagging prompt — busts the cache instead of serving stale
 // tags for up to the cache TTL.
 func taggerCacheKey(modelID, chunkID, chunkText string, allTags map[string]float64, examples []schema.TaggedChunk, topN int) string {

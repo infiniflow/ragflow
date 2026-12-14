@@ -184,8 +184,8 @@ func TestSarvamListModelsAndCheckConnection(t *testing.T) {
 		inferred bool
 	}{
 		"sarvam-105b":   {"chat", false},
-		"glm5.3-flash":  {"chat,vision", false},
-		"kimi-k3.1-pro": {"chat,vision", false},
+		"glm5.3-flash":  {"chat,vlm", false},
+		"kimi-k3.1-pro": {"chat,vlm", false},
 		"glm5.3":        {"chat", true}, // no declared type: inferred from the name
 	}
 	for _, m := range list {

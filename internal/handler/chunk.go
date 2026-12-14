@@ -131,6 +131,14 @@ func (h *ChunkHandler) Get(c *gin.Context) {
 		if respondPermissionErrorIf(c, err, false) {
 			return
 		}
+		// A chunk that is not visible to this route is a missing resource, not
+		// a server fault. Carry its application code (404) so callers can tell
+		// the difference; genuine uncoded failures stay a 500.
+		var coded service.ErrorCoder
+		if errors.As(err, &coded) {
+			common.RespondError(c, coded.Code(), err.Error())
+			return
+		}
 		common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
 		return
 	}
@@ -163,6 +171,9 @@ func (h *ChunkHandler) Parse(c *gin.Context) {
 	common.SetOperationResource(c, "document_ids", req.DocumentIDs)
 	ctx := c.Request.Context()
 	data, code, err := h.chunkService.Parse(ctx, datasetId, &req)
+	if respondFeatureDisabled(c, err) {
+		return
+	}
 	if code != common.CodeSuccess {
 		common.RespondError(c, code, err.Error())
 		return

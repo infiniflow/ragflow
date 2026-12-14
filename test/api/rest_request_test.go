@@ -257,7 +257,7 @@ func waitForRESTChunk(t *testing.T, path, content string) map[string]any {
 				if !ok {
 					continue
 				}
-				if body, _ := chunk["content_with_weight"].(string); body == content {
+				if body, _ := chunk["content"].(string); body == content {
 					if _, ok := chunk["id"]; !ok {
 						chunk["id"] = chunk["chunk_id"]
 					}

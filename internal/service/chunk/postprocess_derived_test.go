@@ -123,7 +123,7 @@ func TestDeriveFieldsFromDSL_PreservesExistingKeywords(t *testing.T) {
 		t.Fatalf("create canvas: %v", err)
 	}
 
-	var seenKeywords string
+	var seenKeywords []string
 	svc := &ChunkService{
 		loadPipelineDSLFunc: func(context.Context, bool, string, *string, *string) ([]byte, error) {
 			return json.Marshal(canvas.DSL)
@@ -132,7 +132,7 @@ func TestDeriveFieldsFromDSL_PreservesExistingKeywords(t *testing.T) {
 			return &recordingComponent{name: name, seen: &[]string{}, invoke: func(in map[string]any) (map[string]any, error) {
 				chunks := chunkMapsFromInputs(t, in)
 				if name == "Tokenizer" {
-					seenKeywords, _ = chunks[0]["keywords"].(string)
+					seenKeywords, _ = chunks[0]["keywords"].([]string)
 					chunks[0]["content_ltks"] = "TOK"
 					chunks[0]["q_3_vec"] = []float64{1, 2, 3}
 				}
@@ -158,7 +158,7 @@ func TestDeriveFieldsFromDSL_PreservesExistingKeywords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deriveFieldsFromDSL: %v", err)
 	}
-	if seenKeywords != "kept-keyword" {
-		t.Fatalf("tokenizer saw keywords %q, want 'kept-keyword'", seenKeywords)
+	if len(seenKeywords) != 1 || seenKeywords[0] != "kept-keyword" {
+		t.Fatalf("tokenizer saw keywords %q, want ['kept-keyword']", seenKeywords)
 	}
 }

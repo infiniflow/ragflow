@@ -278,6 +278,9 @@ func normalizeSkill(document map[string]interface{}, documentID string) (map[str
 // bools, JSON maps).
 func encodeUpdateValue(kind, columnName string, value interface{}) (interface{}, error) {
 	if vectorColumnPattern.MatchString(columnName) {
+		if value == nil {
+			return nil, nil
+		}
 		return encodeVector(value)
 	}
 	if kind == "memory" {

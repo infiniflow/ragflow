@@ -172,9 +172,16 @@ type qaPair struct {
 	SheetIndex   *int
 }
 
-// rmQAPrefixRe mirrors `[\t:： ]+` — one-or-more separator
-// chars, so "Q:: answer" is fully stripped
-var rmQAPrefixRe = regexp.MustCompile(`(?i)^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[\t:： ]+`)
+// rmQAPrefixRe matches a leading question/answer label and its separator run,
+// so "Q:: answer" is fully stripped.
+//
+// An English label is only a label when a colon or tab follows it (spaces may
+// surround that separator). These labels are ordinary words too: with a bare
+// space accepted as the separator, "A dog is a mammal." lost its article,
+// "Answer is 42." became "is 42." and "User accounts ..." became "accounts
+// ...", rewriting the question or answer that gets indexed. The Chinese labels
+// cannot be confused with leading text that way and keep accepting a space.
+var rmQAPrefixRe = regexp.MustCompile(`(?i)^(?:(?:问题|答案|回答|问|答)[\t:： ]+|(?:user|assistant|question|answer|q|a) *[\t:：][\t:： ]*)`)
 
 // rmQAPrefix mirrors rag/app/qa.py's rmPrefix: strip the cell first and only
 // then remove a leading question/answer label. The table path hands over cells

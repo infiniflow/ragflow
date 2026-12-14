@@ -158,6 +158,9 @@ func (s *AgentWebhookCredentialService) Revoke(ctx context.Context, canvasID str
 	if userID == "" {
 		return permission.ErrUnauthenticated
 	}
+	if err := permission.NewDatabaseChecker(s.db).CheckFeature(ctx, "agent", permission.ActionRead); err != nil {
+		return err
+	}
 	return dao.RevokeAgentWebhookCredential(ctx, s.db, canvasID, userID)
 }
 

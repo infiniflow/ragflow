@@ -22,6 +22,10 @@ import (
 	"context"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component/progress"
+	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
+	"ragflow/internal/utility"
 
 	"gorm.io/gorm"
 )
@@ -42,3 +46,20 @@ func publishPreviewFile(map[string]any, fileInputs)       {}
 func previewFileInputs(map[string]any) (fileInputs, bool) { return fileInputs{}, false }
 
 func embeddingEnabledForRun(kbID string) bool { return kbID != "" }
+
+func validateSpreadsheetExtensionSetup(schema.ParserSetup) error { return nil }
+
+func spreadsheetHeaderEnhancementEnabled(utility.FileType, map[string]schema.ParserSetup) bool {
+	return false
+}
+
+func maybeEnhanceSpreadsheetHeaders(
+	_ context.Context,
+	_ *gorm.DB,
+	dispatched parser.ParseResult,
+	_ map[string]any,
+	_ map[string]schema.ParserSetup,
+	_ progress.Window,
+) (parser.ParseResult, error) {
+	return dispatched, nil
+}

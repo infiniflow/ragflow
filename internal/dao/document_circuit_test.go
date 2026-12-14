@@ -22,6 +22,8 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"ragflow/internal/testutil"
 )
 
 // openDocumentCircuitTestDB returns a handle whose tables do not exist, so any
@@ -29,7 +31,7 @@ import (
 // empty result the caller could mistake for an open circuit.
 func openDocumentCircuitTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

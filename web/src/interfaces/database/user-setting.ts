@@ -79,6 +79,7 @@ export interface ITenantUser {
   is_authenticated: string;
   is_superuser: boolean;
   nickname: string;
+  last_login_time?: string;
   role: string;
   status: string;
   update_date: string;

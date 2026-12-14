@@ -227,6 +227,8 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenLS, TokenCat, TokenSearch:
 		// For context engine
 		return p.parseFileSystemCommands()
+	case TokenResync:
+		return p.parseAPIResyncDataset()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}
@@ -262,15 +264,15 @@ func (p *Parser) parseSyncerCommand() (*Command, error) {
 	case TokenLogout:
 		return p.parseSyncerLogout()
 	case TokenPing:
-		return p.parseSyncerPingServer()
+		return p.parseSyncerPing()
 	case TokenList:
-		return p.parseSyncerListCommands()
+		return p.parseSyncerList()
 	case TokenShow:
-		return p.parseSyncerShowCommands()
+		return p.parseSyncerShow()
 	case TokenSet:
-		return p.parseSyncerSetCommands()
+		return p.parseSyncerSet()
 	case TokenUse:
-		return p.parseSyncerUseCommands()
+		return p.parseSyncerUse()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}

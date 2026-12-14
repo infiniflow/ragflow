@@ -1386,8 +1386,13 @@ func canonicalWikiStagingValue(value any) string {
 }
 
 // recordWikiStagingVersions puts the regenerated staging rows on the dataset
-// timeline at the version of the edit that caused the regeneration, not at the
-// version current when the worker eventually runs.
+// timeline.
+//
+// Inside a compile batch they wait for the version the batch closes, together with
+// the dataset-level rows, the retractions and the compile pointer: a restore of
+// that version then finds the pages, the plan they came from and the rows beside
+// them. Outside a batch - a caller that writes pages without one - they take the
+// version of the edit, which is the only version they can name.
 func recordWikiStagingVersions(ctx context.Context, request knowledge_compile.WikiDirtyRequest, rows []map[string]any) error {
 	if kcWiringDeps.DB == nil || len(rows) == 0 {
 		return nil
@@ -1399,6 +1404,13 @@ func recordWikiStagingVersions(ctx context.Context, request knowledge_compile.Wi
 	if kb == nil {
 		return nil
 	}
+	language := ""
+	if kb.Language != nil {
+		language = *kb.Language
+	}
+	if knowledge_compile.RecordWikiStagingChanges(ctx, request.DatasetID, request.DocumentID, kb.EmbdID, language, rows) {
+		return nil
+	}
 	version := request.SourceVersion
 	if version <= 0 {
 		// A row written before the column existed: the dataset's current version
@@ -1408,19 +1420,20 @@ func recordWikiStagingVersions(ctx context.Context, request knowledge_compile.Wi
 	if version <= 0 {
 		return nil
 	}
-	language := ""
-	if kb.Language != nil {
-		language = *kb.Language
-	}
 	return chunkversion.AppendWikiStagingVersions(ctx, kcWiringDeps.DB, request.DatasetID, version,
 		chunkversion.SnapshotMeta{EmbeddingID: kb.EmbdID, Language: language}, rows)
 }
 
-// recordWikiStagingRemovals puts the retracted staging pages on the timeline at
-// the version of the edit that caused the regeneration, the same version their
-// rewritten siblings carry.
+// recordWikiStagingRemovals puts the retracted staging pages on the timeline.
+//
+// Inside a compile batch they wait for the version the batch closes, under the same
+// number as the pages it rewrote; outside one they take the version of the edit,
+// the same version their rewritten siblings carried before the batch owned this.
 func recordWikiStagingRemovals(ctx context.Context, request knowledge_compile.WikiDirtyRequest, ids []string) error {
 	if kcWiringDeps.DB == nil || len(ids) == 0 {
+		return nil
+	}
+	if knowledge_compile.RecordWikiStagingRemovals(ctx, request.DatasetID, request.DocumentID, ids) {
 		return nil
 	}
 	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, kcWiringDeps.DB, request.DatasetID)
@@ -1437,6 +1450,12 @@ func recordWikiStagingRemovals(ctx context.Context, request knowledge_compile.Wi
 	if version <= 0 {
 		return nil
 	}
-	chunkversion.AppendTombstones(ctx, kcWiringDeps.DB, request.DatasetID, request.DocumentID, version, ids, "")
+	if err := chunkversion.AppendTombstones(ctx, kcWiringDeps.DB, request.DatasetID, request.DocumentID, version, ids, ""); err != nil {
+		appcommon.Warn("Wiki dirty compile: failed to record the removed products",
+			zap.String("dataset_id", request.DatasetID),
+			zap.String("document_id", request.DocumentID),
+			zap.Int64("dataset_version", version),
+			zap.Error(err))
+	}
 	return nil
 }

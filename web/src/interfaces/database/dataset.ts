@@ -69,6 +69,10 @@ export type IDatasetFilter = {
     label: string;
     count: number;
   }>;
+  permission?: Array<{
+    id: string;
+    count: number;
+  }>;
 };
 
 interface Parserconfig {

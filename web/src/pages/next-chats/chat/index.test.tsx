@@ -4,6 +4,16 @@ import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
 import Chat from './index';
 
 const mockAddTemporaryConversation = jest.fn();
+jest.mock('@/ee/pages/next-chats/chat-session-access', () => ({
+  useChatSessionAccess: () => ({
+    canRead: true,
+    canAccessChatSettings: true,
+    canManageAll: true,
+    canCreateSession: true,
+    canDeleteOwnSession: true,
+    canManageAllSessions: true,
+  }),
+}));
 const mockRemoveTemporaryConversation = jest.fn();
 const mockHandleConversationCardClick = jest.fn();
 const mockSetConversationBoth = jest.fn();
@@ -156,7 +166,6 @@ describe('Chat layout navigation', () => {
 
     expect(screen.getByText('Chat app')).toBeInTheDocument();
     expect(screen.getByTestId('mock-single-chat-box')).toBeInTheDocument();
-    const embedButton = screen.getByTestId('chat-detail-embed-open');
     const contentFrame = screen.getByTestId('chat-detail-content-frame');
 
     const configurationButton = screen.getByRole('button', {
@@ -170,7 +179,9 @@ describe('Chat layout navigation', () => {
     expect(
       screen.queryByTestId('mock-single-chat-box'),
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId('chat-detail-embed-open')).toBe(embedButton);
+    expect(
+      screen.queryByTestId('chat-detail-embed-open'),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-content-frame')).toBe(contentFrame);
 
     fireEvent.click(screen.getByTestId('chat-detail-session-new'));
@@ -236,7 +247,6 @@ describe('Chat layout navigation', () => {
   it('replaces multiple models with settings without replacing the shared layout', () => {
     renderChat();
 
-    const embedButton = screen.getByTestId('chat-detail-embed-open');
     const contentFrame = screen.getByTestId('chat-detail-content-frame');
     fireEvent.click(screen.getByTestId('chat-detail-multimodel-toggle'));
     fireEvent.click(screen.getByTestId('chat-settings'));
@@ -245,7 +255,9 @@ describe('Chat layout navigation', () => {
       screen.queryByTestId('mock-single-chat-box'),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-settings')).toBeInTheDocument();
-    expect(screen.getByTestId('chat-detail-embed-open')).toBe(embedButton);
+    expect(
+      screen.queryByTestId('chat-detail-embed-open'),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-detail-content-frame')).toBe(contentFrame);
     expect(
       screen.queryByTestId('mock-multiple-chat-box'),

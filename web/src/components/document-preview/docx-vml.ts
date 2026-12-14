@@ -11,6 +11,8 @@ const PIC = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
 const REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const SVG = 'http://www.w3.org/2000/svg';
+const WPG = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
+const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
 
 function parseXml(content: string) {
   const doc = new DOMParser().parseFromString(content, 'application/xml');
@@ -303,5 +305,535 @@ export function normalizeDocxVml(pkg: OoxmlPackage): boolean {
     name: 'word/_rels/document.xml.rels',
     content: serializer.serializeToString(rels),
   });
+  return true;
+}
+
+// --- DrawingML preset geometry normalization ---
+//
+// @extend-ai/react-docx renders `wps:wsp` shapes itself, but its preset-geometry
+// table only covers `line`, `flowChartDelay` and `rtTriangle`; every other
+// preset (ellipse, connectors, round rectangles, diamonds, …) falls back to a
+// plain rectangle. Those shapes are common in Word diagrams, so a bare rect is
+// what a reader sees instead of the actual oval/connector.
+//
+// The renderer *does* understand explicit custom geometry: it reads an
+// `<a:path>` block and replays moveTo/lnTo/cubicBezTo/close commands, scaling
+// the `<a:path w h>` coordinate space onto the shape's pixel extent. So we
+// rewrite the unsupported `a:prstGeom` into an equivalent `a:custGeom` built in
+// a 100000×100000 unit box, leaving fill/stroke/rotation/text to the renderer.
+//
+// shortcut: covers the presets that show up in real documents; extend the table
+// when another preset gets a regression fixture.
+
+const SHAPE_UNIT = 100000;
+
+type ShapePoint = [number, number];
+type ShapeCommand = { op: 'M' | 'L'; x: number; y: number } | { op: 'Z' };
+
+// The renderer replays custom geometry one command at a time, and its lazy
+// multi-point match (cubicBezTo) stops at the first self-closing `<a:pt/>`,
+// dropping every curve segment after the first point. Lines survive intact, so
+// curves are flattened into short polylines instead of cubic commands.
+
+function polylineCommands(
+  points: ShapePoint[],
+  close: boolean,
+): ShapeCommand[] {
+  const commands = points.map<ShapeCommand>(([x, y], index) => ({
+    op: index === 0 ? 'M' : 'L',
+    x: Math.round(x),
+    y: Math.round(y),
+  }));
+  if (close) commands.push({ op: 'Z' });
+  return commands;
+}
+
+function sampleEllipse(steps: number): ShapePoint[] {
+  const center = SHAPE_UNIT / 2;
+  const radius = SHAPE_UNIT / 2;
+  return Array.from({ length: steps }, (_, index) => {
+    const angle = (index / steps) * Math.PI * 2;
+    return [
+      center + radius * Math.cos(angle),
+      center + radius * Math.sin(angle),
+    ] as ShapePoint;
+  });
+}
+
+// Points sampled along a cubic Bézier, excluding the start point.
+function sampleCubic(
+  from: ShapePoint,
+  control1: ShapePoint,
+  control2: ShapePoint,
+  to: ShapePoint,
+  steps: number,
+): ShapePoint[] {
+  return Array.from({ length: steps }, (_, index) => {
+    const t = (index + 1) / steps;
+    const u = 1 - t;
+    return [
+      u * u * u * from[0] +
+        3 * u * u * t * control1[0] +
+        3 * u * t * t * control2[0] +
+        t * t * t * to[0],
+      u * u * u * from[1] +
+        3 * u * u * t * control1[1] +
+        3 * u * t * t * control2[1] +
+        t * t * t * to[1],
+    ] as ShapePoint;
+  });
+}
+
+function ellipseCommands(): ShapeCommand[] {
+  return polylineCommands(sampleEllipse(72), true);
+}
+
+// Connectors are open strokes that run corner to corner inside the bounding box;
+// the renderer applies rotation/flip from the shape transform.
+function curvedConnectorCommands(): ShapeCommand[] {
+  const e = SHAPE_UNIT;
+  const m = e / 2;
+  const points: ShapePoint[] = [
+    [0, 0],
+    ...sampleCubic([0, 0], [e / 3, 0], [e / 3, m], [m, m], 24),
+    ...sampleCubic([m, m], [(e * 2) / 3, m], [(e * 2) / 3, e], [e, e], 24),
+  ];
+  return polylineCommands(points, false);
+}
+
+function straightConnectorCommands(): ShapeCommand[] {
+  return polylineCommands(
+    [
+      [0, 0],
+      [SHAPE_UNIT, SHAPE_UNIT],
+    ],
+    false,
+  );
+}
+
+function bentConnector2Commands(): ShapeCommand[] {
+  const e = SHAPE_UNIT;
+  return polylineCommands(
+    [
+      [0, 0],
+      [e, 0],
+      [e, e],
+    ],
+    false,
+  );
+}
+
+function bentConnector3Commands(): ShapeCommand[] {
+  const e = SHAPE_UNIT;
+  const m = e / 2;
+  return polylineCommands(
+    [
+      [0, 0],
+      [m, 0],
+      [m, e],
+      [e, e],
+    ],
+    false,
+  );
+}
+
+const PRESET_COMMANDS: Record<string, () => ShapeCommand[]> = {
+  ellipse: ellipseCommands,
+  triangle: () =>
+    polylineCommands(
+      [
+        [0, SHAPE_UNIT],
+        [SHAPE_UNIT, SHAPE_UNIT],
+        [SHAPE_UNIT / 2, 0],
+      ],
+      true,
+    ),
+  diamond: () =>
+    polylineCommands(
+      [
+        [SHAPE_UNIT / 2, 0],
+        [SHAPE_UNIT, SHAPE_UNIT / 2],
+        [SHAPE_UNIT / 2, SHAPE_UNIT],
+        [0, SHAPE_UNIT / 2],
+      ],
+      true,
+    ),
+  parallelogram: () =>
+    polylineCommands(
+      [
+        [25000, 0],
+        [SHAPE_UNIT, 0],
+        [75000, SHAPE_UNIT],
+        [0, SHAPE_UNIT],
+      ],
+      true,
+    ),
+  trapezoid: () =>
+    polylineCommands(
+      [
+        [25000, 0],
+        [75000, 0],
+        [SHAPE_UNIT, SHAPE_UNIT],
+        [0, SHAPE_UNIT],
+      ],
+      true,
+    ),
+  straightConnector1: straightConnectorCommands,
+  bentConnector2: bentConnector2Commands,
+  bentConnector3: bentConnector3Commands,
+  bentConnector4: bentConnector3Commands,
+  bentConnector5: bentConnector3Commands,
+  curvedConnector2: curvedConnectorCommands,
+  curvedConnector3: curvedConnectorCommands,
+  curvedConnector4: curvedConnectorCommands,
+  curvedConnector5: curvedConnectorCommands,
+};
+
+const CONNECTOR_PRESET = /^(?:straight|bent|curved)Connector\d+$/;
+
+function buildCustGeom(doc: Document, commands: ShapeCommand[]) {
+  const geom = element(doc, A, 'a:custGeom');
+  const pathList = element(doc, A, 'a:pathLst');
+  const path = element(doc, A, 'a:path', { w: SHAPE_UNIT, h: SHAPE_UNIT });
+  for (const command of commands) {
+    if (command.op === 'Z') {
+      path.append(element(doc, A, 'a:close'));
+      continue;
+    }
+    const point = element(doc, A, command.op === 'M' ? 'a:moveTo' : 'a:lnTo');
+    point.append(element(doc, A, 'a:pt', { x: command.x, y: command.y }));
+    path.append(point);
+  }
+  pathList.append(path);
+  geom.append(pathList);
+  return geom;
+}
+
+// --- DrawingML picture-filled shapes ---
+//
+// Word clips a picture into a shape with `<a:blipFill>` (e.g. a photo inside an
+// ellipse callout). The renderer neither draws `blipFill` nor honors
+// `a:fillRef idx="0"` ("no fill"): it resolves the fillRef's placeholder colour
+// (often white) as a solid fill, so such callouts become opaque white blobs that
+// hide the photo they are meant to show. We can't express a clipped picture
+// through the shape renderer, so we rasterise the fill ourselves: build an SVG
+// that embeds the related image clipped to the shape geometry (plus its outline)
+// and point the shape's graphic at that SVG as a normal picture.
+
+const EMU_PER_PX = 9525;
+const IMAGE_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  webp: 'image/webp',
+};
+
+function emuToPx(value: string | null | undefined) {
+  const emu = Number(value);
+  return Number.isFinite(emu) && emu > 0 ? Math.round(emu / EMU_PER_PX) : 0;
+}
+
+function bytesToBase64(bytes: Uint8Array) {
+  if (typeof btoa !== 'function') return undefined;
+  let binary = '';
+  const chunk = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+  }
+  return btoa(binary);
+}
+
+function fillClipMarkup(
+  preset: string | undefined,
+  width: number,
+  height: number,
+) {
+  if (preset === 'ellipse') {
+    return {
+      clip: `<ellipse cx="${width / 2}" cy="${height / 2}" rx="${width / 2}" ry="${height / 2}"/>`,
+      outline: (color: string, strokeWidth: number) =>
+        `<ellipse cx="${width / 2}" cy="${height / 2}" rx="${Math.max(0, width / 2 - strokeWidth / 2)}" ry="${Math.max(0, height / 2 - strokeWidth / 2)}" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`,
+    };
+  }
+  const radius =
+    preset === 'roundRect' ? Math.round(Math.min(width, height) * 0.16667) : 0;
+  return {
+    clip: `<rect x="0" y="0" width="${width}" height="${height}" rx="${radius}"/>`,
+    outline: (color: string, strokeWidth: number) =>
+      `<rect x="${strokeWidth / 2}" y="${strokeWidth / 2}" width="${Math.max(0, width - strokeWidth)}" height="${Math.max(0, height - strokeWidth)}" rx="${radius}" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`,
+  };
+}
+
+function shapeStroke(spPr: Element) {
+  const line = spPr.getElementsByTagNameNS('*', 'ln')[0];
+  if (!line || line.getElementsByTagNameNS('*', 'noFill').length)
+    return undefined;
+  const color = line
+    .getElementsByTagNameNS('*', 'srgbClr')[0]
+    ?.getAttribute('val');
+  const width = emuToPx(line.getAttribute('w'));
+  return {
+    color: color ? `#${color}` : '#000000',
+    width: Math.max(1, width || 1),
+  };
+}
+
+function buildFillSvg(
+  dataUri: string,
+  preset: string | undefined,
+  width: number,
+  height: number,
+  stroke: { color: string; width: number } | undefined,
+) {
+  const { clip, outline } = fillClipMarkup(preset, width, height);
+  const outlineMarkup = stroke ? outline(stroke.color, stroke.width) : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs><clipPath id="c">${clip}</clipPath></defs><image href="${dataUri}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="none" clip-path="url(#c)"/>${outlineMarkup}</svg>`;
+}
+
+function buildPictureGraphic(
+  doc: Document,
+  relationId: string,
+  cx: number,
+  cy: number,
+) {
+  const graphic = element(doc, A, 'a:graphic');
+  const graphicData = element(doc, A, 'a:graphicData', { uri: PIC });
+  const picture = element(doc, PIC, 'pic:pic');
+  const nvPicPr = element(doc, PIC, 'pic:nvPicPr');
+  nvPicPr.append(
+    element(doc, PIC, 'pic:cNvPr', { id: 0, name: 'PreviewFill' }),
+    element(doc, PIC, 'pic:cNvPicPr'),
+  );
+  const blipFill = element(doc, PIC, 'pic:blipFill');
+  const blip = element(doc, A, 'a:blip');
+  blip.setAttributeNS(R, 'r:embed', relationId);
+  const stretch = element(doc, A, 'a:stretch');
+  stretch.append(element(doc, A, 'a:fillRect'));
+  blipFill.append(blip, stretch);
+  const spPr = element(doc, PIC, 'pic:spPr');
+  const xfrm = element(doc, A, 'a:xfrm');
+  xfrm.append(
+    element(doc, A, 'a:off', { x: 0, y: 0 }),
+    element(doc, A, 'a:ext', { cx, cy }),
+  );
+  const prstGeom = element(doc, A, 'a:prstGeom', { prst: 'rect' });
+  prstGeom.append(element(doc, A, 'a:avLst'));
+  spPr.append(xfrm, prstGeom);
+  picture.append(nvPicPr, blipFill, spPr);
+  graphicData.append(picture);
+  graphic.append(graphicData);
+  return graphic;
+}
+
+function relationshipsOf(rels: Document) {
+  return rels.documentElement ? [...rels.documentElement.children] : [];
+}
+
+function partNameFromTarget(target: string) {
+  const trimmed = target.trim();
+  if (trimmed.startsWith('/')) return trimmed.slice(1);
+  if (trimmed.startsWith('word/')) return trimmed;
+  return `word/${trimmed}`;
+}
+
+/**
+ * Convert picture-filled shapes (`a:blipFill`): an oval callout that clips a
+ * photo is replaced by a picture whose media is an SVG rendering of that photo
+ * clipped to the shape, so the image previews instead of an opaque fill.
+ * Returns whether the document was changed.
+ */
+export function normalizeDocxPictureFills(pkg: OoxmlPackage): boolean {
+  if (typeof document === 'undefined') return false;
+  const part = pkg.parts.get('word/document.xml');
+  if (!part || !part.content.includes('blipFill')) return false;
+  const doc = parseXml(part.content);
+  if (!doc) return false;
+  const rels = parseXml(
+    pkg.parts.get('word/_rels/document.xml.rels')?.content ||
+      `<Relationships xmlns="${REL}"/>`,
+  );
+  const types = parseXml(
+    pkg.parts.get('[Content_Types].xml')?.content || `<Types xmlns="${CT}"/>`,
+  );
+  if (!rels || !types) return false;
+
+  let changed = false;
+  let index = 1;
+  // Match by local name: the `wps`/`a` prefixes and their bound URIs vary across
+  // producers, but the element names do not.
+  for (const wsp of [...doc.getElementsByTagNameNS('*', 'wsp')]) {
+    const spPr =
+      [...wsp.children].find((child) => child.localName === 'spPr') ??
+      wsp.getElementsByTagNameNS('*', 'spPr')[0];
+    const blipFill = spPr?.getElementsByTagNameNS('*', 'blipFill')[0];
+    const blip = blipFill?.getElementsByTagNameNS('*', 'blip')[0];
+    const relationId =
+      blip?.getAttributeNS(R, 'embed') || blip?.getAttributeNS(R, 'link');
+    if (!spPr || !relationId) continue;
+
+    // Skip shapes nested in a group: replacing their graphic would drop the
+    // group's other members.
+    let graphic: Element | null = wsp;
+    let grouped = false;
+    while (
+      graphic &&
+      !(graphic.namespaceURI === A && graphic.localName === 'graphic')
+    ) {
+      if (graphic.namespaceURI === WPG) grouped = true;
+      graphic = graphic.parentNode as Element | null;
+    }
+    if (!graphic || grouped) continue;
+
+    const relationship = relationshipsOf(rels).find(
+      (rel) => rel.getAttribute('Id') === relationId,
+    );
+    const target = relationship?.getAttribute('Target');
+    if (!target) continue;
+    const mediaName = partNameFromTarget(target);
+    let bytes = pkg.binaryAssets.get(mediaName);
+    if (!bytes) {
+      const basename = mediaName.split('/').pop();
+      const match = [...pkg.binaryAssets.keys()].find(
+        (key) => key.split('/').pop() === basename,
+      );
+      if (match) bytes = pkg.binaryAssets.get(match);
+    }
+    const mime = IMAGE_MIME[target.split('.').pop()?.toLowerCase() ?? ''];
+    if (!bytes || !mime) continue;
+    const base64 = bytesToBase64(bytes);
+    if (!base64) continue;
+
+    const ext = spPr
+      .getElementsByTagNameNS('*', 'xfrm')[0]
+      ?.getElementsByTagNameNS('*', 'ext')[0];
+    const cx = Number(ext?.getAttribute('cx')) || 0;
+    const cy = Number(ext?.getAttribute('cy')) || 0;
+    const width = emuToPx(String(cx)) || 1;
+    const height = emuToPx(String(cy)) || 1;
+    const preset = spPr
+      .getElementsByTagNameNS('*', 'prstGeom')[0]
+      ?.getAttribute('prst')
+      ?.trim();
+
+    const svg = new TextEncoder().encode(
+      buildFillSvg(
+        `data:${mime};base64,${base64}`,
+        preset,
+        width,
+        height,
+        shapeStroke(spPr),
+      ),
+    );
+    while (
+      pkg.binaryAssets.has(`word/media/preview-fill-${index}.svg`) ||
+      relationshipsOf(rels).some(
+        (rel) => rel.getAttribute('Id') === `previewFill${index}`,
+      )
+    ) {
+      index++;
+    }
+    const svgName = `preview-fill-${index}.svg`;
+    const svgId = `previewFill${index}`;
+    pkg.binaryAssets.set(`word/media/${svgName}`, svg);
+    rels.documentElement.append(
+      element(rels, REL, 'Relationship', {
+        Id: svgId,
+        Type: `${R}/image`,
+        Target: `media/${svgName}`,
+      }),
+    );
+    types.documentElement.append(
+      element(types, CT, 'Override', {
+        PartName: `/word/media/${svgName}`,
+        ContentType: 'image/svg+xml',
+      }),
+    );
+
+    graphic.replaceWith(buildPictureGraphic(doc, svgId, cx, cy));
+
+    // Drop the VML fallback of this AlternateContent so it doesn't additionally
+    // render the unclipped source photo behind the clipped picture.
+    let ancestor: Element | null = wsp.parentNode as Element | null;
+    while (ancestor && ancestor.namespaceURI !== MC) {
+      ancestor = ancestor.parentNode as Element | null;
+    }
+    if (ancestor?.localName === 'AlternateContent') {
+      for (const child of [...ancestor.children]) {
+        if (child.namespaceURI === MC && child.localName === 'Fallback') {
+          ancestor.removeChild(child);
+        }
+      }
+    }
+
+    changed = true;
+    index++;
+  }
+
+  if (!changed) return false;
+  const serializer = new XMLSerializer();
+  part.content = serializer.serializeToString(doc);
+  pkg.parts.set('word/_rels/document.xml.rels', {
+    name: 'word/_rels/document.xml.rels',
+    content: serializer.serializeToString(rels),
+  });
+  const typesPart = pkg.parts.get('[Content_Types].xml');
+  if (typesPart) {
+    typesPart.content = serializer.serializeToString(types);
+  } else {
+    pkg.parts.set('[Content_Types].xml', {
+      name: '[Content_Types].xml',
+      content: serializer.serializeToString(types),
+    });
+  }
+  return true;
+}
+
+/**
+ * Convert DrawingML preset shapes the renderer can't draw (ellipse, connectors,
+ * basic polygons) into equivalent custom geometry, so they no longer collapse to
+ * a plain rectangle. Returns whether the document was changed.
+ */
+export function normalizeDocxDrawingShapes(pkg: OoxmlPackage): boolean {
+  const part = pkg.parts.get('word/document.xml');
+  if (!part || !part.content.includes('prstGeom')) return false;
+  const doc = parseXml(part.content);
+  if (!doc) return false;
+
+  let changed = false;
+  // Snapshot before mutating: replacing nodes during a live NodeList walk would
+  // skip siblings.
+  for (const prstGeom of [...doc.getElementsByTagNameNS(A, 'prstGeom')]) {
+    const preset = prstGeom.getAttribute('prst')?.trim();
+    const build = preset ? PRESET_COMMANDS[preset] : undefined;
+    const spPr = prstGeom.parentNode as Element | null;
+    if (!build || !spPr) continue;
+
+    const custGeom = buildCustGeom(doc, build());
+    spPr.replaceChild(custGeom, prstGeom);
+
+    // An open connector stroke would otherwise be painted as a filled
+    // silhouette from an inherited fill, so force no fill and drop any fill that
+    // sits directly in the shape properties (the renderer's fillRef fallback
+    // reads from style, but a leading noFill wins over it).
+    if (CONNECTOR_PRESET.test(preset!)) {
+      for (const child of [...spPr.children]) {
+        if (
+          child.namespaceURI === A &&
+          ['solidFill', 'gradFill', 'pattFill', 'grpFill', 'noFill'].includes(
+            child.localName,
+          )
+        ) {
+          spPr.removeChild(child);
+        }
+      }
+      spPr.insertBefore(element(doc, A, 'a:noFill'), custGeom.nextSibling);
+    }
+    changed = true;
+  }
+
+  if (!changed) return false;
+  part.content = new XMLSerializer().serializeToString(doc);
   return true;
 }

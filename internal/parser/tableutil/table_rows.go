@@ -126,3 +126,27 @@ func ResolveRows(td *entity.TableData, mode RowMode) [][]string {
 	}
 	return out
 }
+
+// CloneHeaderBlock copies the leading headerRows rows of grid, preserving
+// header-internal ColSpan/RowSpan/Covered geometry while clamping any RowSpan
+// that extended past the header block into data rows.
+func CloneHeaderBlock(grid [][]entity.TableCell, headerRows int) [][]entity.TableCell {
+	if headerRows <= 0 || len(grid) == 0 {
+		return nil
+	}
+	if headerRows > len(grid) {
+		headerRows = len(grid)
+	}
+	cloned := make([][]entity.TableCell, headerRows)
+	for r := 0; r < headerRows; r++ {
+		row := make([]entity.TableCell, len(grid[r]))
+		copy(row, grid[r])
+		for c := range row {
+			if !row[c].Covered && row[c].RowSpan > headerRows-r {
+				row[c].RowSpan = headerRows - r
+			}
+		}
+		cloned[r] = row
+	}
+	return cloned
+}

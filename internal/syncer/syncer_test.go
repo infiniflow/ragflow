@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/service"
 	syncerconnector "ragflow/internal/syncer/connector"
 	connectormock "ragflow/internal/syncer/connector/mock"
+	"ragflow/internal/testutil"
 	"strings"
 	"sync"
 	"testing"
@@ -34,7 +35,6 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // fakeSink records document writes for coordinator tests.
@@ -236,7 +236,7 @@ func (d *fakeDeleter) DeleteDocument(ctx context.Context, docID string) error {
 // setupSyncerDB creates a SQLite test database.
 func setupSyncerDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -245,7 +245,7 @@ func setupSyncerDB(t *testing.T) *gorm.DB {
 		t.Fatalf("get sqlite connection: %v", err)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err = db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}, &entity.SyncLogs{}, &entity.Document{}); err != nil {
+	if err = db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}, &entity.SyncLogs{}, &entity.User{}, &entity.Document{}); err != nil {
 		t.Fatalf("migrate sqlite: %v", err)
 	}
 	orig := dao.DB

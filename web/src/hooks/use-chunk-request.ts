@@ -25,7 +25,7 @@ import kbService from '@/services/knowledge-service';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import isEqual from 'lodash/isEqual';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   useGetPaginationWithRouter,
@@ -83,16 +83,13 @@ export const useDeleteChunk = () => {
   return { data, loading, deleteChunk: mutateAsync };
 };
 
-export type CreateChunkAction = 'noop' | 'failed' | 'completed' | 'processing';
+export type CreateChunkAction = 'noop' | 'failed' | 'submitted';
 
 export interface CreateChunkResult {
   code: number;
   action: CreateChunkAction;
   chunkId?: string;
 }
-
-const CHUNK_POLL_INTERVAL = 500;
-const CHUNK_POLL_ATTEMPTS = 10;
 
 // The editable fields, expressed in the shape GET returns. Comparing this
 // projection keeps an edit from being submitted when the user changed nothing,
@@ -126,62 +123,9 @@ const isNoopEdit = (payload: any): boolean => {
   );
 };
 
-// Poll through the service directly: useFetchChunk is a React Query query whose
-// observer stays mounted while the editor is open, so reading it here would
-// keep returning the baseline and never observe the background write.
-const waitForChunkChange = async (
-  chunkId: string,
-  datasetId: string,
-  documentId: string,
-  isMounted: () => boolean,
-  baseline?: any,
-): Promise<boolean> => {
-  for (let attempt = 0; attempt < CHUNK_POLL_ATTEMPTS; attempt++) {
-    if (!isMounted()) {
-      return false;
-    }
-    await new Promise<void>((resolve) =>
-      setTimeout(resolve, CHUNK_POLL_INTERVAL),
-    );
-    if (!isMounted()) {
-      return false;
-    }
-    try {
-      const { data } = await kbService.getChunk({
-        kb_id: datasetId,
-        doc_id: documentId,
-        chunk_id: chunkId,
-      });
-      if (data?.code !== 0) {
-        continue;
-      }
-      const current = data.data;
-      if (!baseline) {
-        if (current && (current.id || current.chunk_id)) {
-          return true;
-        }
-      } else if (current && !isEqual(current, baseline)) {
-        return true;
-      }
-    } catch {
-      continue;
-    }
-  }
-  return false;
-};
-
 export const useCreateChunk = () => {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const { invalidateAfterEdit } = useChunkHistoryCache();
   const { knowledgeId } = useGetKnowledgeSearchParams();
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const {
     data,
@@ -197,8 +141,10 @@ export const useCreateChunk = () => {
       }
 
       const datasetId = payload.kb_id || knowledgeId;
-      const documentId = payload.doc_id || payload.document_id;
-      const { originalChunk, ...rest } = payload;
+      // originalChunk was the baseline for the removed poll; never forward it
+      // to the API, which only accepts editable fields.
+      const rest = { ...payload };
+      delete rest.originalChunk;
       const { data: resp } = await (
         isEdit ? kbService.setChunk : kbService.createChunk
       )({ ...rest, kb_id: datasetId });
@@ -213,29 +159,20 @@ export const useCreateChunk = () => {
       const chunkId = isEdit
         ? payload.chunk_id
         : (resp?.data?.chunk?.id ?? payload.id);
+      // The write is asynchronous and fire-and-forget: acknowledge it and let
+      // the user reload to see the result. Polling the chunk back would guess
+      // at when the background write became visible — the race that produced
+      // a "chunk not found" error toast for a just-added chunk.
+      if (payload.image_base64 && chunkId && datasetId) {
+        // An edited image replaces the stored one; its cached URL is now stale
+        // even though the write is still in flight.
+        evictDocumentImage(
+          `${datasetId}-${chunkId}`,
+          payload.doc_id || payload.document_id,
+        );
+      }
       message.info(t('chunk.processingTip'));
-      const changed = await waitForChunkChange(
-        chunkId,
-        datasetId,
-        documentId,
-        () => mountedRef.current,
-        isEdit ? originalChunk : undefined,
-      );
-      if (!mountedRef.current) {
-        return { code: resp.code, action: 'processing', chunkId };
-      }
-
-      queryClient.invalidateQueries({ queryKey: ['fetchChunkList'] });
-      if (changed) {
-        message.success(t('chunk.updated'));
-        if (payload.image_base64 && chunkId && datasetId) {
-          evictDocumentImage(`${datasetId}-${chunkId}`, documentId);
-        }
-        invalidateAfterEdit();
-        return { code: resp.code, action: 'completed', chunkId };
-      }
-      message.info(t('chunk.processingLater'));
-      return { code: resp.code, action: 'processing', chunkId };
+      return { code: resp.code, action: 'submitted', chunkId };
     },
   });
 

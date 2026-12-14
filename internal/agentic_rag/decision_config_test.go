@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/testutil"
 )
 
 func TestDecisionScopeRoundTrip(t *testing.T) {
@@ -100,7 +101,7 @@ func setupDecisionConfigDB(t *testing.T) {
 	}
 	// A unique name per test: a bare ":memory:" is shared across gorm.Open calls
 	// in this driver, so rows from one test would collide with the next.
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

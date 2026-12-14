@@ -70,7 +70,7 @@ func (dao *API4ConversationDAO) Create(ctx context.Context, db *gorm.DB, conv *e
 }
 
 // UpdateHistory locks the parent before writing only the addressed child rows.
-func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, sessionID, agentID, userID string, updates map[string]interface{}, history ConversationHistoryUpdate) error {
+func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, sessionID, agentID string, updates map[string]interface{}, history ConversationHistoryUpdate) error {
 	if updates == nil {
 		updates = make(map[string]interface{})
 	}
@@ -83,7 +83,7 @@ func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, 
 	now := time.Now().Local()
 	updates["update_time"], updates["update_date"] = now.UnixMilli(), now.Truncate(time.Second)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ? AND user_id = ?", sessionID, agentID, userID)
+		query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ?", sessionID, agentID)
 		var parent entity.API4Conversation
 		if err := query.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&parent).Error; err != nil {
 			return err

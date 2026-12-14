@@ -26,13 +26,21 @@ interface EditTagsProps {
   value?: string[];
   onChange?: (tags: string[]) => void;
   disabled?: boolean;
+  placeholder?: string;
   addButtonTestId?: string;
   inputTestId?: string;
 }
 
 const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
   function EditTag(
-    { value = [], onChange, disabled, addButtonTestId, inputTestId },
+    {
+      value = [],
+      onChange,
+      disabled,
+      placeholder,
+      addButtonTestId,
+      inputTestId,
+    },
     ref,
   ) {
     const [inputVisible, setInputVisible] = useState(false);
@@ -60,10 +68,15 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
 
     const handleInputConfirm = () => {
       if (inputValue && value) {
+        const seenTags = new Set(value);
         const newTags = inputValue
           .split(';')
           .map((tag) => tag.trim())
-          .filter((tag) => tag && !value.includes(tag));
+          .filter((tag) => {
+            if (!tag || seenTags.has(tag)) return false;
+            seenTags.add(tag);
+            return true;
+          });
         onChange?.([...value, ...newTags]);
       }
       setInputVisible(false);
@@ -112,6 +125,7 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
             type="text"
             className="h-8 bg-bg-card mb-1"
             value={inputValue}
+            placeholder={placeholder}
             onChange={handleInputChange}
             onBlur={handleInputConfirm}
             disabled={disabled}

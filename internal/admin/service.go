@@ -41,7 +41,6 @@ import (
 	"ragflow/internal/server"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/storage"
-	"ragflow/internal/utility"
 	"strings"
 	"time"
 
@@ -66,7 +65,6 @@ type Service struct {
 	chatSessionDAO       *dao.ChatSessionDAO
 	apiTokenDAO          *dao.APITokenDAO
 	api4ConvDAO          *dao.API4ConversationDAO
-	llmDAO               *dao.LLMDAO
 	ingestionTaskDAO     *dao.IngestionTaskDAO
 	ingestionTaskLogDao  *dao.IngestionTaskLogDAO
 	ingestionTaskSvc     *servicepkg.IngestionTaskService
@@ -96,7 +94,6 @@ func NewService() *Service {
 		chatSessionDAO:       dao.NewChatSessionDAO(),
 		apiTokenDAO:          dao.NewAPITokenDAO(),
 		api4ConvDAO:          dao.NewAPI4ConversationDAO(),
-		llmDAO:               dao.NewLLMDAO(),
 		ingestionTaskDAO:     dao.NewIngestionTaskDAO(),
 		ingestionTaskLogDao:  dao.NewIngestionTaskLogDAO(),
 		ingestionTaskSvc:     servicepkg.NewIngestionTaskService(),
@@ -214,8 +211,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 	}
 
 	// 2. Create tenant (tenant_id = user_id)
-	// tenant name = nickname + "'s Kingdom" (same as Python)
-	tenantName := utility.TruncateRunes(user.Nickname+"'s Kingdom", common.TenantNameLimit)
+	tenantName := user.Nickname
 
 	// Get default model IDs from config
 	cfg := server.GetConfig()
@@ -896,20 +892,6 @@ func (s *Service) getESClusterStats(ctx context.Context, serviceType string) map
 	}
 }
 
-// getInfinityStatus gets Infinity service status
-func (s *Service) getInfinityStatus(serviceType string) map[string]interface{} {
-	name := "infinity"
-	startTime := time.Now()
-	// TODO: Implement actual Infinity health check
-	return map[string]interface{}{
-		"type":    serviceType,
-		"name":    name,
-		"status":  "unknown",
-		"elapsed": fmt.Sprintf("%.1d", time.Since(startTime).Milliseconds()),
-		"message": "Infinity health check not implemented",
-	}
-}
-
 // checkTaskExecutorAlive checks if task executor is alive
 func (s *Service) checkTaskExecutorAlive(name string) (map[string]interface{}, error) {
 	// TODO: Implement actual task executor health check
@@ -1524,7 +1506,7 @@ func (s *Service) InitDefaultAdmin() error {
 func (s *Service) addTenantForAdmin(userID, nickname string) error {
 	status := "1"
 	role := "owner"
-	tenantName := utility.TruncateRunes(nickname+"'s Kingdom", common.TenantNameLimit)
+	tenantName := nickname
 
 	tenant := &entity.Tenant{
 		ID:   userID,

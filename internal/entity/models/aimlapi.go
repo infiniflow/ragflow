@@ -331,8 +331,8 @@ func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 		types := make([]string, 0, len(families)+1)
 		if slices.Contains(families, "chat") {
 			types = append(types, "chat")
-			if slices.Contains(models[i].ModelTypes, "vision") {
-				types = append(types, "vision")
+			if slices.Contains(canonicalModelTypeNames(models[i].ModelTypes), modelTypeVision) {
+				types = append(types, modelTypeVision)
 			}
 		}
 		for _, family := range []string{"embedding", "decision"} {

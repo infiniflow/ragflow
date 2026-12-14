@@ -231,6 +231,9 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 	if !filterSearchResponse(c, &result.Chunks, &result.DocAggs) {
 		return
 	}
+	for _, chunk := range result.Chunks {
+		delete(chunk, "vector")
+	}
 	common.RespondSuccess(c, result, "success")
 }
 
@@ -440,6 +443,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	finishCompletion := service.StartSearchCompletionLog(permission.WithTenantID(ctx, modelTenantID), req.SearchID, req.Question)
 	mindMap, err := runMindMap(ctx, mindMapRunConfig{
 		Question:      req.Question,
 		KbIDs:         filtered,
@@ -450,6 +454,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 		LLM:           h.modelFactory,
 		TenantSvc:     h.tenantSvc,
 	})
+	finishCompletion(mindMap, err)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, true) {
 			return
@@ -505,7 +510,7 @@ type ssePayload struct {
 	Data    interface{} `json:"data"`
 }
 
-// askSSEData is the inner data object for SSE events, matching Python bot_api.py.
+// askSSEData is the inner data object for SSE events.
 // The Reference field is always present (non-nil) so the frontend can safely
 // access .chunks or .reduce without a null guard.
 type askSSEData struct {
@@ -532,7 +537,7 @@ func sseAnswer(answer string, refs interface{}, final bool, message string) stri
 	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
-// sseError matches Python bot_api.py error format:
+// sseError emits the standard SSE error payload:
 //
 //	{"code": 500, "message": "...", "data": {"answer": "**ERROR**: ...", "reference": []}}
 func sseError(message string) string {
@@ -608,8 +613,8 @@ func toRetrievalServiceRequest(h *SearchBotRetrievalTestRequest) *service.Retrie
 	}
 }
 
-// applyRetrievalDefaults fills in default values for optional fields,
-// matching the Python bot_api.py retrieval_test endpoint.
+// applyRetrievalDefaults fills in default values for optional fields
+// on the retrieval_test endpoint.
 //
 // similarity_threshold, vector_similarity_weight and top_k are left nil:
 // ChunkService.RetrievalTest resolves them against the search app's saved

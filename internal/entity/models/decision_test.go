@@ -98,7 +98,7 @@ func TestDecisionQuestionsRejectInvalidInput(t *testing.T) {
 }
 
 func TestDecisionCapabilityKeepsChatAndVision(t *testing.T) {
-	for _, types := range [][]string{{"chat", "decision"}, {"chat", "vision", "decision"}} {
+	for _, types := range [][]string{{"chat", "decision"}, {"chat", "vlm", "decision"}} {
 		got := FillMissingModelTypes([]ListModelResponse{{Name: "gpt-6-luna", ModelTypes: types}})
 		if len(got) != 1 || !reflect.DeepEqual(got[0].ModelTypes, types) {
 			t.Fatalf("capabilities=%v, want %v", got, types)

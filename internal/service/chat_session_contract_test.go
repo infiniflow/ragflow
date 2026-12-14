@@ -34,6 +34,18 @@ func (c emptyChatSessionScopeChecker) CheckResource(context.Context, permission.
 	return c.checkErr
 }
 
+func (c emptyChatSessionScopeChecker) CheckFeature(context.Context, permission.Feature, permission.Action) error {
+	return c.checkErr
+}
+
+func (c emptyChatSessionScopeChecker) CheckTenant(context.Context, string, permission.TenantRequirement) error {
+	return c.checkErr
+}
+
+func (c emptyChatSessionScopeChecker) CheckResourcePermission(context.Context, permission.ResourceRef, int32) error {
+	return c.checkErr
+}
+
 func (emptyChatSessionScopeChecker) Scope(context.Context, permission.ScopeQuery) (permission.Scope, error) {
 	return permission.Scope{Mode: permission.ScopeNone}, nil
 }

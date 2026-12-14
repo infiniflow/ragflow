@@ -26,7 +26,6 @@ const MODEL_TYPE_ORDER = [
   'ocr',
   'decision',
   'scoring',
-  'doc_parse',
 ];
 
 const typeLabel = (type: string) =>
@@ -44,7 +43,9 @@ export function buildModelTypeOptions(providers: IAvailableProvider[]) {
   const counts: Record<string, number> = {};
   providers.forEach((provider) =>
     new Set(provider.model_types ?? []).forEach((type) => {
-      counts[type] = (counts[type] ?? 0) + 1;
+      if (type !== 'doc_parse') {
+        counts[type] = (counts[type] ?? 0) + 1;
+      }
     }),
   );
   const known = MODEL_TYPE_ORDER.filter((type) => counts[type] > 0);

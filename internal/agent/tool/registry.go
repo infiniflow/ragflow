@@ -60,6 +60,7 @@ var registry = map[string]Factory{
 	"google_scholar_search":      buildGoogleScholarTool,
 	"jin10":                      noConfig("jin10", func() einotool.BaseTool { return NewJin10Tool() }),
 	"keenable":                   buildKeenableTool,
+	"octen":                      buildOctenTool,
 	"perplexity":                 buildPerplexityTool,
 	"pubmed":                     buildPubMedTool,
 	"qweather":                   buildQWeatherTool,
@@ -71,6 +72,7 @@ var registry = map[string]Factory{
 	"search_my_dateset":          buildRetrievalTool,
 	"search1api":                 buildSearch1APITool,
 	"search1api_crawl":           buildSearch1APICrawlTool,
+	"searchapi":                  buildSearchAPITool,
 	"searxng":                    buildSearXNGTool,
 	"sofya":                      buildSofyaTool,
 	"specstream":                 buildSpecStreamTool,
@@ -97,11 +99,14 @@ var canvasToolNames = map[string]string{
 	"codeexec":          "code_exec",
 	"googlescholar":     "google_scholar",
 	"keenablesearch":    "keenable",
+	"octensearch":       "octen",
+	"octen_search":      "octen",
 	"perplexitysearch":  "perplexity",
 	"queritcontents":    "querit_contents",
 	"queritsearch":      "querit_search",
 	"search1apicrawl":   "search1api_crawl",
 	"search1apisearch":  "search1api",
+	"searchapisearch":   "searchapi",
 	"sofyasearch":       "sofya",
 	"specstreamextract": "specstream_extract",
 	"specstreamsearch":  "specstream",
@@ -742,10 +747,10 @@ func buildQueritTool(params map[string]any) (einotool.BaseTool, error) {
 	}
 	if value, exists := params["count"]; exists {
 		count, valid := strictInt(value)
-		if !valid || count < 1 {
-			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param count of at least 1", "querit_search")
+		if !valid || count < 1 || count > 100 {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param count within [1, 100]", "querit_search")
 		}
-		defaults.Count = count
+		defaults.Count = queritInt(count)
 	}
 	if value, exists := params["chunks_per_doc"]; exists {
 		chunksPerDoc, valid := strictInt(value)
@@ -961,6 +966,87 @@ func buildPerplexityTool(params map[string]any) (einotool.BaseTool, error) {
 		defaults.TopN = topN
 	}
 	return newPerplexityTool(nil, apiKey, defaults), nil
+}
+
+func buildSearchAPITool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := searchAPIDefaults{}
+	apiKey := ""
+	if value, ok := params["api_key"]; ok {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "searchapi")
+		}
+	}
+	if value, ok := params["time_period"]; ok {
+		timePeriod, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(timePeriod))
+		if !valid || (normalized != "" && !slices.Contains(searchAPITimePeriodValues, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires time_period to be any, last_hour, last_day, last_week, last_month, last_year, or blank for the default", "searchapi")
+		}
+		defaults.TimePeriod = normalized
+	}
+	if value, ok := params["country"]; ok {
+		country, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param country", "searchapi")
+		}
+		defaults.Country = strings.TrimSpace(country)
+	}
+	if value, ok := params["language"]; ok {
+		language, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param language", "searchapi")
+		}
+		defaults.Language = strings.TrimSpace(language)
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := strictInt(value)
+		if !valid || topN <= 0 || topN > searchAPIMaxResults {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "searchapi", searchAPIMaxResults)
+		}
+		defaults.TopN = topN
+	}
+	return newSearchAPITool(nil, apiKey, defaults), nil
+}
+
+func buildOctenTool(params map[string]any) (einotool.BaseTool, error) {
+	return NewOctenToolWith(nil, params)
+}
+
+func parseOctenParams(params map[string]any) (string, octenDefaults, error) {
+	defaults := octenDefaults{}
+	apiKey := ""
+	if value, ok := params["api_key"]; ok {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return "", defaults, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "octen")
+		}
+	}
+	if value, ok := params["query"]; ok && value != nil {
+		query, valid := value.(string)
+		if !valid {
+			return "", defaults, fmt.Errorf("agent tool: tool %q requires string node-level param query", "octen")
+		}
+		defaults.Query = query
+	}
+	if value, ok := params["time_range"]; ok {
+		timeRange, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(timeRange))
+		if !valid || (normalized != "" && !slices.Contains(octenTimeRanges, normalized)) {
+			return "", defaults, fmt.Errorf("agent tool: tool %q requires time_range to be any, day, week, month, year, or blank for the default", "octen")
+		}
+		defaults.TimeRange = normalized
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := strictInt(value)
+		if !valid || topN <= 0 || topN > octenMaxResults {
+			return "", defaults, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "octen", octenMaxResults)
+		}
+		defaults.TopN = topN
+	}
+	return apiKey, defaults, nil
 }
 
 func buildDatacircleTool(params map[string]any) (einotool.BaseTool, error) {

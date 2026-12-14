@@ -76,4 +76,28 @@ describe('useValidateConnection', () => {
       }),
     ).toBe(false);
   });
+
+  // An operator absent from RestrictedUpstreamMap (e.g. an enterprise-only
+  // operator) carries no upstream restrictions; the validator must not
+  // short-circuit to falsy and silently reject its outgoing connections.
+  it('allows a connection from an operator without upstream restrictions', () => {
+    useGraphStore.setState({
+      nodes: [
+        createNode('Sensitive:c', 'SensitiveWordFilter' as Operator),
+        createNode('Message:d', Operator.Message),
+        createNode('Begin:e', Operator.Begin),
+      ],
+      edges: [],
+    });
+    const { result } = renderValidator();
+
+    expect(
+      result.current({
+        source: 'Sensitive:c',
+        sourceHandle: NodeHandleId.Start,
+        target: 'Message:d',
+        targetHandle: NodeHandleId.End,
+      }),
+    ).toBe(true);
+  });
 });
