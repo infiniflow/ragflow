@@ -134,10 +134,15 @@ func doclingJSONPictureItem(document, node map[string]any, heights map[int]float
 func doclingJSONPictureDataURI(node map[string]any) string {
 	img, _ := node["image"].(map[string]any)
 	uri := strings.TrimSpace(stringValue(img["uri"]))
-	if strings.HasPrefix(strings.ToLower(uri), "data:image/") {
-		return uri
+	header, payload, ok := strings.Cut(uri, ",")
+	if !ok || strings.TrimSpace(payload) == "" {
+		return ""
 	}
-	return ""
+	header = strings.ToLower(header)
+	if !strings.HasPrefix(header, "data:image/") {
+		return ""
+	}
+	return header + "," + payload
 }
 
 // doclingJSONInlineGroup joins the text under an inline group, through any
@@ -172,17 +177,17 @@ func doclingJSONInlineGroup(document, group map[string]any, heights map[int]floa
 			if collection == "texts" {
 				if text := doclingText(child); text != "" {
 					parts = append(parts, text)
-				}
-				for _, prov := range doclingProvs(child) {
-					page, ok := doclingProvPage(prov)
-					if !ok || page > doclingMaxSourcePageCount {
-						continue
-					}
-					if firstPage == 0 {
-						firstPage = page
-					}
-					if position := doclingProvPosition(prov, heights); position != nil {
-						positions = append(positions, position)
+					for _, prov := range doclingProvs(child) {
+						page, ok := doclingProvPage(prov)
+						if !ok || page > doclingMaxSourcePageCount {
+							continue
+						}
+						if firstPage == 0 {
+							firstPage = page
+						}
+						if position := doclingProvPosition(prov, heights); position != nil {
+							positions = append(positions, position)
+						}
 					}
 				}
 			}

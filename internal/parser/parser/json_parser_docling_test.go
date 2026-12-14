@@ -239,7 +239,7 @@ func TestJSONParser_DoclingPreservesPictures(t *testing.T) {
 		"schema_name": "DoclingDocument",
 		"body": {"children": [
 			{"$ref": "#/texts/0"}, {"$ref": "#/pictures/0"}, {"$ref": "#/pictures/1"},
-			{"$ref": "#/pictures/2"}, {"$ref": "#/texts/3"}
+			{"$ref": "#/pictures/2"}, {"$ref": "#/pictures/3"}, {"$ref": "#/texts/3"}
 		]},
 		"texts": [
 			{"text": "Figure 1: Pipeline", "label": "caption"},
@@ -255,8 +255,9 @@ func TestJSONParser_DoclingPreservesPictures(t *testing.T) {
 				"children": [{"$ref": "#/texts/0"}, {"$ref": "#/texts/2"}],
 				"prov": [{"page_no": 1, "bbox": {"l": 10, "t": 90, "r": 60, "b": 40, "coord_origin": "BOTTOMLEFT"}}]
 			},
-			{"label": "picture", "image": {"uri": "data:image/png;base64,iVBORw0KGgo="}},
-			{"label": "picture", "image": {"uri": "figures/fig3.png"}}
+			{"label": "picture", "image": {"uri": "DATA:IMAGE/PNG;BASE64,iVBORw0KGgo="}},
+			{"label": "picture", "image": {"uri": "figures/fig3.png"}},
+			{"label": "picture", "image": {"uri": "data:image/png"}}
 		],
 		"pages": {"1": {"size": {"height": 100}}}
 	}`)
@@ -341,5 +342,40 @@ func TestJSONParser_DoclingInlineGroupsContentLayersAndOrig(t *testing.T) {
 	}
 	if items[2]["text"] != "Recovered from orig\n" {
 		t.Errorf("item[2] = %#v, want text recovered from orig", items[2])
+	}
+}
+
+func TestJSONParser_DoclingInlineGroupSkipsBlankFragmentProvenance(t *testing.T) {
+	data := []byte(`{
+		"schema_name": "DoclingDocument",
+		"body": {"children": [{"$ref": "#/groups/0"}]},
+		"groups": [
+			{"label": "inline", "children": [{"$ref": "#/texts/0"}]}
+		],
+		"texts": [
+			{
+				"text": "   ",
+				"label": "text",
+				"children": [{"$ref": "#/texts/1"}],
+				"prov": [{"page_no": 1, "bbox": {"l": 10, "t": 10, "r": 50, "b": 25, "coord_origin": "TOPLEFT"}}]
+			},
+			{
+				"text": "Body",
+				"label": "text",
+				"prov": [{"page_no": 2, "bbox": {"l": 20, "t": 30, "r": 80, "b": 45, "coord_origin": "TOPLEFT"}}]
+			}
+		]
+	}`)
+
+	res := NewJSONParser().ParseWithResult(t.Context(), "blank_inline.json", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	assertJSONTexts(t, res, "Body\n")
+	item := res.JSON[0].ToMap()
+	wantPos := [][]any{{2, 20.0, 80.0, 30.0, 45.0}}
+	if item["page_number"] != 2 || !reflect.DeepEqual(item["positions"], wantPos) ||
+		!reflect.DeepEqual(item["_pdf_positions"], wantPos) {
+		t.Fatalf("unexpected inline provenance: %#v", item)
 	}
 }
