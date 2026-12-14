@@ -354,12 +354,6 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 			channelRegistry.Register(name, ch.Copy())
 		}
 
-		// Apply input to channels
-		if err := e.applyInput(channelRegistry, input); err != nil {
-			errCh <- fmt.Errorf("failed to apply input: %w", err)
-			return
-		}
-
 		// Get thread ID for checkpointing
 		// threadID already resolved above (before deferred cleanup).
 
@@ -456,7 +450,8 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				}
 			}
 		}
-		// Apply input only when no checkpoint was loaded.
+		// Fresh start: seed channels from the caller's input. On resume the
+		// checkpoint restore above already populated them.
 		if !didLoadCheckpoint {
 			if err := e.applyInput(channelRegistry, input); err != nil {
 				errCh <- fmt.Errorf("failed to apply input: %w", err)
