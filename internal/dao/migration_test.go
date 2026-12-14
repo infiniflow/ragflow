@@ -340,3 +340,47 @@ func TestRenameLegacyProcessDurationPreservesValue(t *testing.T) {
 		t.Fatalf("migrated duration = %v, want 1.5", duration)
 	}
 }
+
+func TestRestoreLegacyUserRoleIDDefault(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("user", "role_id").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("int", nil))
+	mock.ExpectExec(`ALTER TABLE user ALTER COLUMN role_id SET DEFAULT 1`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := restoreLegacyUserRoleIDDefault(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreLegacyUserRoleIDDefaultSkipsConvergedAndFreshInstalls(t *testing.T) {
+	cases := []struct {
+		name string
+		rows *sqlmock.Rows
+	}{
+		{
+			name: "default already present",
+			rows: sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("int", "1"),
+		},
+		{
+			name: "column missing on fresh install",
+			rows: sqlmock.NewRows([]string{"column_type", "column_default"}),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := openMySQLSpecMock(t)
+			mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+				WithArgs("user", "role_id").WillReturnRows(tc.rows)
+			if err := restoreLegacyUserRoleIDDefault(t.Context(), db); err != nil {
+				t.Fatal(err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
