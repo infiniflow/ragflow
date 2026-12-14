@@ -18,7 +18,9 @@ package component
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -578,6 +580,134 @@ func TestListOperations_FilterEqDecimalFloat(t *testing.T) {
 		}
 		if got := out["result"]; !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("op %q: got %v, want %v", tc.op, got, tc.want)
+		}
+	}
+}
+
+// TestListOperations_FilterEqIntegralFloatIDs: an integer that arrives as an
+// exact float64 (2^53, 2^60) matches only its own digits. Its shortest
+// decimal 1.152921504606847e+18 is 24 more than 2^60 and must not match.
+func TestListOperations_FilterEqIntegralFloatIDs(t *testing.T) {
+	p53, p60 := float64(1<<53), float64(1<<60)
+	for _, tc := range []struct {
+		op, value string
+		want      []any
+	}{
+		{"=", "1152921504606846976", []any{p60}},
+		{"=", "1152921504606847000", []any{}},
+		{"=", "1.152921504606847e+18", []any{}},
+		{"≠", "1152921504606846976", []any{p53}},
+		{"≠", "1152921504606847000", []any{p53, p60}},
+		{"=", "9007199254740992", []any{p53}},
+		{"=", "9.007199254740992e+15", []any{p53}},
+	} {
+		c, err := NewListOperationsComponent(map[string]any{
+			"query":      "begin_0@ids",
+			"operations": "filter",
+			"filter":     map[string]any{"operator": tc.op, "value": tc.value},
+		})
+		if err != nil {
+			t.Fatalf("NewListOperationsComponent: %v", err)
+		}
+		state := canvas.NewCanvasState("run-fint", "task-fint")
+		state.Outputs["begin_0"] = map[string]any{"ids": []any{p53, p60}}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s %s: Invoke: %v", tc.op, tc.value, err)
+		}
+		if got := out["result"]; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %s: got %v, want %v", tc.op, tc.value, got, tc.want)
+		}
+	}
+}
+
+// TestListOperations_FilterEqHugeExponentTarget: a filter value with a huge
+// exponent is not expanded into a giant rational for every item. It matches
+// nothing, as text equality did before.
+func TestListOperations_FilterEqHugeExponentTarget(t *testing.T) {
+	items := make([]any, 200)
+	for i := range items {
+		items[i] = float64(i)
+	}
+	c, err := NewListOperationsComponent(map[string]any{
+		"query":      "cpn_0@xs",
+		"operations": "filter",
+		"filter":     map[string]any{"operator": "=", "value": "1e1000000"},
+	})
+	if err != nil {
+		t.Fatalf("NewListOperationsComponent: %v", err)
+	}
+	state := canvas.NewCanvasState("run-fhuge", "task-fhuge")
+	state.Outputs["cpn_0"] = map[string]any{"xs": items}
+	ctx := canvas.WithState(t.Context(), state)
+
+	var before, after goruntime.MemStats
+	goruntime.ReadMemStats(&before)
+	out, err := c.Invoke(ctx, nil, nil)
+	goruntime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got := out["result"]; !reflect.DeepEqual(got, []any{}) {
+		t.Errorf("got %v, want no matches", got)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 16<<20 {
+		t.Errorf("filter allocated %d bytes for a huge-exponent target", alloc)
+	}
+}
+
+// TestNumericFilterEquality_EdgeValues runs the filter equality used by
+// ListOperations and DataOperations over the number shapes from review:
+// fractional floats, integral floats beyond 2^53, json.Number IDs, exponent
+// spellings, huge exponents and non-numbers.
+func TestNumericFilterEquality_EdgeValues(t *testing.T) {
+	p53, p60, p70 := float64(1<<53), float64(1<<60), math.Ldexp(1, 70)
+	for _, tc := range []struct {
+		raw    any
+		target string
+		want   bool
+	}{
+		{0.1, "0.1", true},
+		{0.1, "0.10", true},
+		{0.1, "1e-1", true},
+		{0.1, "0.1000000000000000055511151231257827", false},
+		{0.2, "0.1", false},
+		{float32(0.1), "0.1", true},
+		{float64(1234567), "1234567", true},
+		{float64(1234567), "1.234567e+06", true},
+		{float64(1234567), "1234568", false},
+		{p53, "9007199254740992", true},
+		{p53, "9.007199254740992e+15", true},
+		{p53, "9007199254740993", false},
+		{p60, "1152921504606846976", true},
+		{p60, "1152921504606847000", false},
+		{p60, "1.152921504606847e+18", false},
+		{p70, "1180591620717411303424", true},
+		{p70, "1.1805916207174113e+21", false},
+		{json.Number("9007199254740993"), "9007199254740993", true},
+		{json.Number("9007199254740993"), "9007199254740992", false},
+		{json.Number("11099848653006015581"), "11099848653006015581", true},
+		{json.Number("11099848653006015581"), "11099848653006015580", false},
+		{json.Number("0.1"), "0.1", true},
+		{int64(1 << 60), "1152921504606846976", true},
+		{int64(1 << 60), "1152921504606846977", false},
+		{7, "7.0", true},
+		{float64(0), "-0", true},
+		{float64(5), "1e10000", false},
+		{float64(5), "1e-10000", false},
+		{json.Number("1e10000"), "1e10000", true},
+		{float64(5), "5 ", false},
+		{float64(5), "0x5", false},
+		{float64(5), "abc", false},
+		{"1234567", "1.234567e+06", false},
+		{"0.10", "0.1", false},
+		{true, "True", true},
+	} {
+		got := newFilterTarget(tc.target).equal(tc.raw)
+		if got != tc.want {
+			t.Errorf("%T(%v) = %q: got %v, want %v", tc.raw, tc.raw, tc.target, got, tc.want)
 		}
 	}
 }

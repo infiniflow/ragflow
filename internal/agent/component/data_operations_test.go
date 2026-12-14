@@ -18,6 +18,7 @@ package component
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"testing"
 
@@ -438,6 +439,54 @@ func TestDataOperations_FilterValuesDecimalFloat(t *testing.T) {
 		got, _ := out["result"].([]any)
 		if len(got) != 1 || got[0].(map[string]any)["name"] != tc.want {
 			t.Errorf("%s %s: kept %v, want name=%s", tc.op, tc.value, got, tc.want)
+		}
+	}
+}
+
+// TestDataOperations_FilterValuesIntegralFloatIDs: an integer field that
+// arrives as an exact float64 (2^60) matches only its own digits, given
+// literally or through a whole reference, and != keeps the other row.
+func TestDataOperations_FilterValuesIntegralFloatIDs(t *testing.T) {
+	for _, tc := range []struct {
+		op, value string
+		want      []string
+	}{
+		{"=", "1152921504606846976", []string{"p60"}},
+		{"=", "1152921504606847000", []string{}},
+		{"=", "{{begin_0@id}}", []string{"p60"}},
+		{"=", "{{begin_0@p70}}", []string{"p70"}},
+		{"≠", "1152921504606846976", []string{"p53", "p70"}},
+		{"!=", "1152921504606847000", []string{"p53", "p60", "p70"}},
+		{"=", "9007199254740992", []string{"p53"}},
+	} {
+		c, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{"begin_0@rows"},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "id", "operator": tc.op, "value": tc.value}},
+		})
+		state := canvas.NewCanvasState("run-5f", "task-5f")
+		state.Outputs["begin_0"] = map[string]any{
+			"id":  float64(1 << 60),
+			"p70": math.Ldexp(1, 70),
+			"rows": []any{
+				map[string]any{"name": "p53", "id": float64(1 << 53)},
+				map[string]any{"name": "p60", "id": float64(1 << 60)},
+				map[string]any{"name": "p70", "id": math.Ldexp(1, 70)},
+			},
+		}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s %s: Invoke: %v", tc.op, tc.value, err)
+		}
+		got, _ := out["result"].([]any)
+		names := make([]string, 0, len(got))
+		for _, row := range got {
+			names = append(names, row.(map[string]any)["name"].(string))
+		}
+		if !reflect.DeepEqual(names, tc.want) {
+			t.Errorf("%s %s: kept %v, want %v", tc.op, tc.value, names, tc.want)
 		}
 	}
 }

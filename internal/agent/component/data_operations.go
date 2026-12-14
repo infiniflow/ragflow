@@ -410,18 +410,18 @@ func (d *DataOperationsComponent) opCombine(items []map[string]any) map[string]a
 	return out
 }
 
-// opFilterValues keeps dicts where every rule matches.
+// opFilterValues keeps dicts where every rule matches. Rule values are
+// resolved and prepared once per call, not once per dict.
 func (d *DataOperationsComponent) opFilterValues(state *runtime.CanvasState, items []map[string]any) []any {
-	rules := d.param.FilterValues
+	rules := make([]filterRule, 0, len(d.param.FilterValues))
+	for _, rule := range d.param.FilterValues {
+		rules = append(rules, prepareFilterRule(state, rule))
+	}
 	out := make([]any, 0, len(items))
 	for _, obj := range items {
-		if len(rules) == 0 {
-			out = append(out, obj)
-			continue
-		}
 		all := true
 		for _, rule := range rules {
-			if !matchRule(state, obj, rule) {
+			if !rule.match(obj) {
 				all = false
 				break
 			}
@@ -433,40 +433,57 @@ func (d *DataOperationsComponent) opFilterValues(state *runtime.CanvasState, ite
 	return out
 }
 
-// matchRule evaluates one filter rule against obj. Mirrors the
-// Python match_rule helper.
-func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]any) bool {
+// filterRule is one filter_values rule with its value resolved.
+type filterRule struct {
+	key    string
+	op     string
+	target filterTarget
+}
+
+// prepareFilterRule resolves a rule's value against state. Mirrors the
+// value handling of the Python match_rule helper.
+func prepareFilterRule(state *runtime.CanvasState, rule map[string]any) filterRule {
 	key, _ := rule["key"].(string)
-	if _, ok := obj[key]; !ok {
-		return false
-	}
 	op := strings.ToLower(asString(rule["operator"]))
 	if op == "" {
 		op = "equals"
 	}
-	target := normValue(rule["value"])
-	// Try to resolve {{...}} in target via state. A whole reference is
-	// normalized like the row field, so an equal list or map matches;
-	// ResolveTemplate would render it as JSON text.
+	target := newFilterTarget(rule["value"])
+	// Try to resolve {{...}} in target via state. A whole reference keeps
+	// the referenced value, so an equal list or map normalizes like the row
+	// field and a number compares exactly; ResolveTemplate would render it
+	// as JSON text.
 	if s, ok := rule["value"].(string); ok && strings.Contains(s, "{{") {
 		if value, whole := runtime.ResolveWholeVar(s, state); whole {
-			target = normValue(value)
+			target = newFilterTarget(value)
 		} else if resolved, err := runtime.ResolveTemplate(s, state); err == nil {
-			target = resolved
+			target = newFilterTarget(resolved)
 		}
 	}
-	v := normValue(obj[key])
-	switch op {
+	return filterRule{key: key, op: op, target: target}
+}
+
+// match evaluates the rule against obj. Mirrors the Python match_rule
+// helper.
+func (r filterRule) match(obj map[string]any) bool {
+	raw, ok := obj[r.key]
+	if !ok {
+		return false
+	}
+	switch r.op {
 	case "=", "equals":
-		return equalNormValue(obj[key], v, target)
+		return r.target.equal(raw)
 	case "≠", "!=":
-		return !equalNormValue(obj[key], v, target)
+		return !r.target.equal(raw)
+	}
+	v := normValue(raw)
+	switch r.op {
 	case "contains":
-		return strings.Contains(v, target)
+		return strings.Contains(v, r.target.text)
 	case "start with":
-		return strings.HasPrefix(v, target)
+		return strings.HasPrefix(v, r.target.text)
 	case "end with":
-		return strings.HasSuffix(v, target)
+		return strings.HasSuffix(v, r.target.text)
 	}
 	return false
 }

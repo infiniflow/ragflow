@@ -37,6 +37,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"ragflow/internal/common"
 	"reflect"
@@ -457,9 +458,10 @@ func (l *ListOperationsComponent) opTail(items []any) []any {
 func (l *ListOperationsComponent) opFilter(items []any) []any {
 	op, _ := l.param.Filter["operator"].(string)
 	val, _ := l.param.Filter["value"].(string)
+	target := newFilterTarget(val)
 	out := make([]any, 0, len(items))
 	for _, item := range items {
-		if evalFilterValue(item, op, val) {
+		if evalFilterValue(item, op, target) {
 			out = append(out, item)
 		}
 	}
@@ -572,53 +574,113 @@ func normValue(v any) string {
 }
 
 // evalFilterValue evaluates a filter rule against item. = and ≠ compare a
-// numeric item numerically (see equalNormValue); the text operators use
+// numeric item numerically (see filterTarget.equal); the text operators use
 // normValue's formatting.
-func evalFilterValue(item any, op, target string) bool {
-	v := normValue(item)
+func evalFilterValue(item any, op string, target filterTarget) bool {
 	switch op {
 	case "=":
-		return equalNormValue(item, v, target)
+		return target.equal(item)
 	case "≠":
-		return !equalNormValue(item, v, target)
+		return !target.equal(item)
 	}
-	return evalFilter(v, op, target)
+	return evalFilter(normValue(item), op, target.text)
 }
 
-// equalNormValue reports whether raw, whose normValue is norm, equals the
-// configured filter value target. When raw is a number (native, float or
-// json.Number) and target is a JSON number, they compare as exact rationals
-// (see decimalRatio), so 1234567 matches "1234567" and "1.234567e+06" (how
-// %v used to print it), 0.1 matches "0.1", and adjacent large IDs such as
-// 9007199254740992 and 9007199254740993 stay distinct. Strings and other
-// values compare the normalized text.
-func equalNormValue(raw any, norm, target string) bool {
-	if _, isString := raw.(string); !isString {
-		if n := decimalRatio(raw); n != nil {
-			if t := decimalRatio(target); t != nil {
-				return n.Cmp(t) == 0
+// filterTarget is a configured filter value prepared once per filter call:
+// its normalized text, and its exact numeric value when it is a number.
+type filterTarget struct {
+	text  string
+	ratio *big.Rat
+}
+
+func newFilterTarget(v any) filterTarget {
+	return filterTarget{text: normValue(v), ratio: numberRatio(v)}
+}
+
+// equal reports whether raw equals the target. A numeric raw value (native,
+// float or json.Number) and a numeric target compare as exact rationals (see
+// numberRatio): 1234567 matches "1234567" and "1.234567e+06", 0.1 matches
+// "0.1", 2^60 as a float64 matches only "1152921504606846976", and adjacent
+// large IDs stay distinct. Strings and other values compare the normalized
+// text.
+func (t filterTarget) equal(raw any) bool {
+	if t.ratio != nil {
+		if _, isString := raw.(string); !isString {
+			if n := numberRatio(raw); n != nil {
+				return n.Cmp(t.ratio) == 0
 			}
 		}
 	}
-	return norm == target
+	return normValue(raw) == t.text
 }
 
-// decimalRatio returns v as an exact rational for comparisons, or nil when v
-// is not a number. Integers and json.Number keep their exact value, so large
-// IDs are never rounded. Strings count when they hold a JSON number. Floats
-// use their shortest decimal form (strconv 'g', -1), the text they print as:
-// float64(0.1) is 1/10 here, not its binary value, so it equals "0.1" and
-// json.Number("0.1").
-func decimalRatio(v any) *big.Rat {
+// maxNumberTextLen and maxNumberExponent bound the numeric text that
+// numberRatio turns into an exact rational. A value such as "1e1000000"
+// would otherwise expand to a million-digit integer; outside the bounds it
+// is treated as non-numeric, so filters fall back to text equality and
+// Switch to its float64 path, as before exact comparison existed.
+const (
+	maxNumberTextLen  = 400
+	maxNumberExponent = 400
+)
+
+// numberRatio returns v as an exact rational for comparisons, or nil when v
+// is not a number.
+//   - Integers and json.Number keep their exact value, so large IDs are never
+//     rounded.
+//   - Strings count when they hold a JSON number.
+//   - An integral float (for example 2^60 decoded from JSON) is that exact
+//     integer. Its shortest decimal, 1.152921504606847e+18, would be 24 more.
+//   - A fractional float uses its shortest decimal form (strconv 'g', -1),
+//     the text it prints as: float64(0.1) is 1/10 here, not its binary value,
+//     so it equals "0.1".
+func numberRatio(v any) *big.Rat {
 	switch x := v.(type) {
 	case string:
-		return runtime.ExactNumberRatio(json.Number(x))
+		return decimalTextRatio(x)
+	case json.Number:
+		return decimalTextRatio(x.String())
 	case float64:
-		return runtime.ExactNumberRatio(json.Number(strconv.FormatFloat(x, 'g', -1, 64)))
+		return floatRatio(x, 64)
 	case float32:
-		return runtime.ExactNumberRatio(json.Number(strconv.FormatFloat(float64(x), 'g', -1, 32)))
+		return floatRatio(float64(x), 32)
 	}
 	return runtime.ExactNumberRatio(v)
+}
+
+func floatRatio(f float64, bitSize int) *big.Rat {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil
+	}
+	if f == math.Trunc(f) {
+		return new(big.Rat).SetFloat64(f)
+	}
+	return decimalTextRatio(strconv.FormatFloat(f, 'g', -1, bitSize))
+}
+
+// decimalTextRatio parses s when it is a JSON number within the
+// maxNumberTextLen / maxNumberExponent bounds.
+func decimalTextRatio(s string) *big.Rat {
+	if s == "" || len(s) > maxNumberTextLen {
+		return nil
+	}
+	if c := s[0]; c != '-' && (c < '0' || c > '9') {
+		return nil
+	}
+	if !json.Valid([]byte(s)) {
+		return nil
+	}
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(s[i+1:])
+		if err != nil || exp > maxNumberExponent || exp < -maxNumberExponent {
+			return nil
+		}
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return nil
+	}
+	return r
 }
 
 // evalFilter evaluates a single filter rule.

@@ -419,16 +419,16 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 	case "!=":
 		return !equalFoldValues(lv, right), nil
 	case "contains":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
+		ls, rs := switchText(lv), fmt.Sprintf("%v", right)
 		return common.ContainsFold(ls, rs), nil
 	case "not contains":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
+		ls, rs := switchText(lv), fmt.Sprintf("%v", right)
 		return !common.ContainsFold(ls, rs), nil
 	case "start with":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
+		ls, rs := switchText(lv), fmt.Sprintf("%v", right)
 		return strings.HasPrefix(strings.ToLower(ls), strings.ToLower(rs)), nil
 	case "end with":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
+		ls, rs := switchText(lv), fmt.Sprintf("%v", right)
 		return strings.HasSuffix(strings.ToLower(ls), strings.ToLower(rs)), nil
 	case ">", "<", ">=", "<=":
 		// An operand that does not parse as a number makes the clause a
@@ -484,11 +484,12 @@ func leftValue(left string, state *runtime.CanvasState) any {
 	if !runtime.VarRefPattern.MatchString(left) {
 		return left
 	}
-	// A whole {{...}} reference to a list or map compares as the
-	// referenced value, so it formats the same way as an array-valued right
-	// operand. Scalars (strings, numbers, json.Number) and mixed text keep
-	// the rendered text, which numericize and exactNumber parse.
-	if v, ok := runtime.ResolveWholeVar(left, state); ok && isStructuredValue(v) {
+	// A whole {{...}} reference to a list, map or number compares as the
+	// referenced value: a list or map formats the same way as an
+	// array-valued right operand, and a number reaches exactNumber and
+	// numericize without being rounded by formatting. Strings, bools and
+	// mixed text keep the rendered text.
+	if v, ok := runtime.ResolveWholeVar(left, state); ok && (isStructuredValue(v) || isNumberValue(v)) {
 		return v
 	}
 	resolved, err := runtime.ResolveTemplate(left, state)
@@ -534,14 +535,16 @@ func equalFoldValues(a, b any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	as := fmt.Sprintf("%v", a)
-	bs := fmt.Sprintf("%v", b)
 	// Numeric strings should still numeric-compare (so "1" == 1 holds
 	// at the DSL level), but otherwise fall back to case-folded string
-	// compare.
-	if ae, be := exactNumber(as), exactNumber(bs); ae != nil && be != nil {
+	// compare. Exact comparison runs on the values before formatting: %v
+	// prints an integral float64 such as 2^60 as 1.152921504606847e+18,
+	// which is a different integer.
+	if ae, be := exactNumber(a), exactNumber(b); ae != nil && be != nil {
 		return ae.Cmp(be) == 0
 	}
+	as := fmt.Sprintf("%v", a)
+	bs := fmt.Sprintf("%v", b)
 	if an, ok := numericize(as); ok {
 		if bn, ok2 := numericize(bs); ok2 {
 			return an == bn
@@ -551,13 +554,33 @@ func equalFoldValues(a, b any) bool {
 }
 
 // exactNumber returns v as an exact rational when it is a native number,
-// a json.Number, or a string holding a JSON number (see decimalRatio).
-// Large integer IDs (for example QueritSearch's json.search_id) then compare
-// without float64 rounding, and a float compares as the decimal it prints
-// as, so float64(0.1) equals both the rendered "0.1" and a float 0.1. It
-// returns nil otherwise; callers fall back to numericize.
+// a json.Number, or a string holding a JSON number (see numberRatio).
+// Large integer IDs (for example QueritSearch's json.search_id, or a 2^60
+// threshold reloaded as float64) then compare without rounding, and a
+// fractional float compares as the decimal it prints as, so float64(0.1)
+// equals "0.1". It returns nil otherwise, including for huge exponents;
+// callers fall back to numericize.
 func exactNumber(v any) *big.Rat {
-	return decimalRatio(v)
+	return numberRatio(v)
+}
+
+// isNumberValue reports whether v is a native number or json.Number.
+func isNumberValue(v any) bool {
+	switch v.(type) {
+	case int, int32, int64, float32, float64, json.Number:
+		return true
+	}
+	return false
+}
+
+// switchText is the text of a left operand for the string operators. A
+// number referenced as a value is formatted the way templates render it
+// (1234567, not 1.234567e+06); everything else uses %v as before.
+func switchText(v any) string {
+	if isNumberValue(v) {
+		return runtime.FormatDisplayValue(v)
+	}
+	return fmt.Sprintf("%v", v)
 }
 
 // isStructuredValue reports whether v is a list or map.

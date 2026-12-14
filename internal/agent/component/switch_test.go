@@ -18,6 +18,7 @@ package component
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"ragflow/internal/agent/canvas"
@@ -1013,6 +1014,64 @@ func TestSwitch_FloatOperandsCompareAsDecimals(t *testing.T) {
 						"to": "match_route",
 						"clauses": []any{
 							map[string]any{"left": "{{begin_0@n}}", "op": tc.op, "right": tc.right},
+						},
+					},
+				},
+				"default": "fallback",
+			}
+			out, err := s.Invoke(ctx, nil, inputs)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
+				t.Errorf("_next: got %v, want [%q]", targets, tc.want)
+			}
+		})
+	}
+}
+
+// TestSwitch_IntegralFloatThreshold: an integer threshold stored as an exact
+// float64 (how the DSL reloads a numeric right operand) compares as that
+// integer, against a string reference and against a float reference, even
+// past 1e21 where JSON renders floats in exponent form.
+func TestSwitch_IntegralFloatThreshold(t *testing.T) {
+	p60, p70 := float64(1<<60), math.Ldexp(1, 70)
+	for _, tc := range []struct {
+		name  string
+		left  string
+		op    string
+		right any
+		want  string
+	}{
+		{"string id == float", "{{begin_0@id}}", "==", p60, "match_route"},
+		{"string id >= float", "{{begin_0@id}}", ">=", p60, "match_route"},
+		{"string id < float", "{{begin_0@id}}", "<", p60, "fallback"},
+		{"string id != float", "{{begin_0@id}}", "!=", p60, "fallback"},
+		{"string id == rounded text", "{{begin_0@id}}", "==", "1152921504606847000", "fallback"},
+		{"float ref == digits", "{{begin_0@p70}}", "==", "1180591620717411303424", "match_route"},
+		{"float ref >= float", "{{begin_0@p70}}", ">=", p70, "match_route"},
+		{"float ref < float", "{{begin_0@p70}}", "<", p70, "fallback"},
+		{"float ref contains digits", "{{begin_0@small}}", "contains", "234", "match_route"},
+		{"huge exponent >", "{{begin_0@id}}", ">", "1e10000", "fallback"},
+		{"huge exponent <", "{{begin_0@id}}", "<", "1e10000", "fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := NewSwitchComponent(nil)
+			state := canvas.NewCanvasState("run-int-threshold", "task-int-threshold")
+			state.Outputs["begin_0"] = map[string]any{
+				"id":    "1152921504606846976",
+				"p70":   p70,
+				"small": float64(1234567),
+			}
+			ctx := withStateForTest(t.Context(), state)
+
+			inputs := map[string]any{
+				"conditions": []any{
+					map[string]any{
+						"op": "and",
+						"to": "match_route",
+						"clauses": []any{
+							map[string]any{"left": tc.left, "op": tc.op, "right": tc.right},
 						},
 					},
 				},
