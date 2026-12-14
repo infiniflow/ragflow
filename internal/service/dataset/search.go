@@ -245,9 +245,13 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if method, _ := metadataFilter["method"].(string); method == "manual" && len(docIDs) == 0 {
 		// A bounded metadata selection can be intersected with the ACL in SQL,
 		// avoiding a full readable-document list before the intersection.
-		meta, metaErr := service.NewMetadataService().GetFlattedMetaByKBs(ctx, datasetIDs)
+		// The store is read lazily: the push-down normally answers this in one
+		// query, and a read failure keeps the old behaviour (the shortcut is
+		// skipped and the readable scope is resolved below instead).
+		candidates, metaErr := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter,
+			service.NewMetadataService().Loader(datasetIDs), question, nil, nil, datasetIDs)
 		if metaErr == nil {
-			manualCandidates = service.ApplyMetaDataFilter(ctx, metadataFilter, meta, question, nil, nil, datasetIDs)
+			manualCandidates = candidates
 			const maxMetadataACLCandidates = 1000
 			if len(manualCandidates) > 0 && len(manualCandidates) <= maxMetadataACLCandidates && manualCandidates[0] != service.NoMatchDocIDSentinel {
 				readableIDs, err := service.ListReadableDocumentIDs(ctx, datasetIDs, manualCandidates)
@@ -294,14 +298,20 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 	if !metadataApplied && len(metadataFilter) > 0 && manualCandidates == nil && len(docIDs) > 0 {
 		metadataSvc := service.NewMetadataService()
-		flattedMeta, err := metadataSvc.GetFlattedMetaByKBs(ctx, datasetIDs)
-		if err != nil {
-			common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
-			flattedMeta = make(common.MetaData)
+		// The store is read lazily. A read failure keeps the old behaviour: warn
+		// and filter over an empty view (no results) rather than searching
+		// unfiltered, which would return the documents the user excluded.
+		load := func(ctx context.Context) (common.MetaData, []string, error) {
+			flattedMeta, universe, err := metadataSvc.GetFlattedMetaByKBsWithDocIDs(ctx, datasetIDs)
+			if err != nil {
+				common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
+				return make(common.MetaData), nil, nil
+			}
+			return flattedMeta, universe, nil
 		}
 		// nil means the metadata filter produced no scope at all, so the
 		// request keeps the document scope it came with.
-		if filteredDocIDs := service.ApplyMetaDataFilter(ctx, metadataFilter, flattedMeta, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
+		if filteredDocIDs, _ := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter, load, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
 			docIDs = filteredDocIDs
 		}
 	}

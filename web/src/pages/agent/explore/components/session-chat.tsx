@@ -217,7 +217,7 @@ export function SessionChat({ session }: SessionChatProps) {
               </div>
             ) : (
               <VirtualMessageList
-                className="mx-auto w-full max-w-[780px]"
+                className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
                 items={derivedMessages}
                 virtualizer={virtualizer}
                 renderItem={(message, i) => {
@@ -283,7 +283,7 @@ export function SessionChat({ session }: SessionChatProps) {
               session of this canvas, so the input stays disabled while any
               session is streaming: a second concurrent stream would
               interleave its frames into the same answer list. */}
-          <div className="mx-auto w-full max-w-[780px]">
+          <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
             {!isEmbedSession && beginInputs.length > 0 && (
               <SessionParameterBar
                 beginInputs={beginInputs}
