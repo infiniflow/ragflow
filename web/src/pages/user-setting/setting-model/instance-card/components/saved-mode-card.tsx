@@ -23,7 +23,6 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
-import { LLMFactory } from '@/constants/llm';
 import { useTranslate } from '@/hooks/common-hooks';
 import { ListChevronsDownUp, ListChevronsUpDown, Trash2 } from 'lucide-react';
 import {
@@ -37,7 +36,6 @@ import { useTranslation } from 'react-i18next';
 import { ModelInstanceOwnerBadge } from '@/ee/components/model-instance-owner-badge';
 import { DRAFT_INSTANCE_SENTINEL, SavedModeCardProps } from '../interface';
 import { ModelsSection } from '../models-section';
-import VerifyButton from '../verify-button';
 import { InstanceSaveButton } from './instance-save-button';
 import { cn } from '@/lib/utils';
 
@@ -55,7 +53,6 @@ export function SavedModeCard({
   formFields,
   formDefaultValues,
   formRef,
-  handleVerify,
   handleDelete,
   handleSave,
   saving,
@@ -100,11 +97,6 @@ export function SavedModeCard({
       return () => cancelAnimationFrame(id);
     }
   }, [renaming]);
-
-  const startRename = () => {
-    setRenameValue(editedInstanceName);
-    setRenaming(true);
-  };
 
   const commitRename = () => {
     setRenaming(false);
