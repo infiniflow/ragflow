@@ -1123,6 +1123,7 @@ export default {
       keyword: 'Palavra-chave',
       note: 'Nota',
       autoArrange: 'Organizar automaticamente',
+      tidyUp: 'Organizar',
       edgeRoute: 'Forma da ligação',
       edgeRouteBezier: 'Curva',
       edgeRouteOrthogonal: 'Ortogonal',

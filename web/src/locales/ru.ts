@@ -2036,6 +2036,7 @@ export default {
       keyword: 'Ключевое слово',
       note: 'Примечание',
       autoArrange: 'Упорядочить',
+      tidyUp: 'Упорядочить',
       edgeRoute: 'Форма связи',
       edgeRouteBezier: 'Кривая',
       edgeRouteOrthogonal: 'Ортогонально',

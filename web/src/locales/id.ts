@@ -1260,6 +1260,7 @@ export default {
       keyword: 'Kata kunci',
       note: 'Catatan',
       autoArrange: 'Atur otomatis',
+      tidyUp: 'Rapikan',
       edgeRoute: 'Bentuk sambungan',
       edgeRouteBezier: 'Lengkung',
       edgeRouteOrthogonal: 'Ortogonal',

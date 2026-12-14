@@ -3014,6 +3014,7 @@ export default {
       keyword: 'キーワード',
       note: 'メモ',
       autoArrange: '自動整列',
+      tidyUp: '整列',
       edgeRoute: '接続の形',
       edgeRouteBezier: '曲線',
       edgeRouteOrthogonal: '直交',

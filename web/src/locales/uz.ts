@@ -3150,6 +3150,7 @@ export default {
       keyword: 'Kalit so‘z',
       note: 'Eslatma',
       autoArrange: 'Avtomatik joylashtirish',
+      tidyUp: 'Tartibga solish',
       edgeRoute: 'Aloqa shakli',
       edgeRouteBezier: 'Egri',
       edgeRouteOrthogonal: 'Ortogonal',

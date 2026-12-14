@@ -1317,6 +1317,7 @@ export default {
       keyword: '關鍵字',
       note: '註解',
       autoArrange: '自動整理',
+      tidyUp: '整理',
       edgeRoute: '連線樣式',
       edgeRouteBezier: '曲線',
       edgeRouteOrthogonal: '正交',

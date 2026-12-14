@@ -3595,6 +3595,7 @@ En uygun olduğu durumlar: Anlatı bütünlüğünün bitişik paragrafları bir
       keyword: 'Anahtar kelime',
       note: 'Not',
       autoArrange: 'Otomatik yerleştir',
+      tidyUp: 'Toparla',
       edgeRoute: 'Bağlantı şekli',
       edgeRouteBezier: 'Eğri',
       edgeRouteOrthogonal: 'Dik',

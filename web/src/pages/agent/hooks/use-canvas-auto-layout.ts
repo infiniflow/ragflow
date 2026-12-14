@@ -2,11 +2,7 @@ import { useStore, useStoreApi } from '@xyflow/react';
 import { useCallback, useEffect, useRef } from 'react';
 import { useParams } from 'react-router';
 import useGraphStore from '../store';
-import {
-  type CanvasLayoutNode,
-  layoutCanvasNodes,
-} from '../utils/canvas-auto-layout';
-import { useCanvasEdgeRoute } from '../utils/canvas-edge-route';
+import { autoLayout } from '../utils/canvas-tidy-layout';
 
 type GraphSnapshot = {
   nodes: Array<{
@@ -92,35 +88,19 @@ export function useCanvasAutoLayout(enabled = true): () => void {
           const state = useGraphStore.getState();
           const revision = canvasGraphRevision(state);
           const lookup = flowStore.getState().nodeLookup;
-          const updates = await layoutCanvasNodes({
-            nodes: state.nodes.map((node) => {
-              const bounds = lookup.get(node.id)?.internals?.handleBounds;
-              const handles = [
-                ...(bounds?.target ?? []).map((handle) => ({
-                  id: handle.id ?? 'end',
-                  type: 'target' as const,
-                  y: handle.y,
-                })),
-                ...(bounds?.source ?? []).map((handle) => ({
-                  id: handle.id ?? 'start',
-                  type: 'source' as const,
-                  y: handle.y,
-                })),
-              ];
-              return {
-                ...node,
-                handles: handles.length > 0 ? handles : undefined,
-              } as CanvasLayoutNode;
-            }),
-            edges: state.edges,
-            selectedNodeIds: state.selectedNodeIds,
-            layout: {
-              ...useCanvasEdgeRoute.getState().settings,
-              algorithm: 'elk',
-              direction: 'LR',
-              route: 'bezier',
+          const laidOut = autoLayout(
+            state.nodes,
+            state.edges,
+            (nodeId, handleId) => {
+              const sources =
+                lookup.get(nodeId)?.internals?.handleBounds?.source ?? [];
+              const wanted = handleId || 'start';
+              const handle =
+                sources.find((item) => (item.id ?? 'start') === wanted) ??
+                sources[0];
+              return handle?.y ?? 0;
             },
-          });
+          );
           if (generation.current !== token) return;
           const latest = useGraphStore.getState();
           if (
@@ -132,30 +112,12 @@ export function useCanvasAutoLayout(enabled = true): () => void {
             if (queued.current) continue;
             return;
           }
-          if (updates.size === 0) continue;
-          useGraphStore.getState().setNodes(
-            latest.nodes.map((node) => {
-              const update = updates.get(node.id);
-              if (!update) return node;
-              if (update.width === undefined || update.height === undefined) {
-                return {
-                  ...node,
-                  position: { x: update.x, y: update.y },
-                };
-              }
-              return {
-                ...node,
-                position: { x: update.x, y: update.y },
-                width: update.width,
-                height: update.height,
-                measured: {
-                  ...node.measured,
-                  width: update.width,
-                  height: update.height,
-                },
-              };
-            }),
-          );
+          const nextById = new Map(laidOut.map((node) => [node.id, node]));
+          useGraphStore
+            .getState()
+            .setNodes(
+              latest.nodes.map((node) => nextById.get(node.id) ?? node),
+            );
         } while (queued.current);
       } finally {
         busy.current = false;

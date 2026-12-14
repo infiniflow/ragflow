@@ -3408,6 +3408,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       keyword: '关键字',
       note: '注释',
       autoArrange: '自动整理',
+      tidyUp: '整理',
       edgeRoute: '连线样式',
       edgeRouteBezier: '曲线',
       edgeRouteOrthogonal: '正交',

@@ -2362,6 +2362,7 @@ Ideale per: documenti con contenuto fluente e contestualmente connesso — come 
       keyword: 'Parola chiave',
       note: 'Nota',
       autoArrange: 'Disponi automaticamente',
+      tidyUp: 'Riordina',
       edgeRoute: 'Forma del collegamento',
       edgeRouteBezier: 'Curva',
       edgeRouteOrthogonal: 'Ortogonale',

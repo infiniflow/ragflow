@@ -3780,6 +3780,7 @@ export default {
       keyword: '키워드',
       note: '메모',
       autoArrange: '자동 정렬',
+      tidyUp: '정리',
       edgeRoute: '연결 모양',
       edgeRouteBezier: '곡선',
       edgeRouteOrthogonal: '직교',

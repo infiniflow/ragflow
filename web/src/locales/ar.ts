@@ -1896,6 +1896,7 @@ export default {
       keyword: 'الكلمة الرئيسية',
       note: 'ملحوظة',
       autoArrange: 'ترتيب تلقائي',
+      tidyUp: 'ترتيب',
       edgeRoute: 'شكل الرابط',
       edgeRouteBezier: 'منحنى',
       edgeRouteOrthogonal: 'متعامد',

@@ -3851,6 +3851,7 @@ Best for: Documents with flowing, contextually connected content — such as boo
       keyword: 'Keyword',
       note: 'Note',
       autoArrange: 'Auto arrange',
+      tidyUp: 'Tidy up',
       edgeRoute: 'Edge style',
       edgeRouteBezier: 'Curve',
       edgeRouteOrthogonal: 'Orthogonal',

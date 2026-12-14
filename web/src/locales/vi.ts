@@ -1191,6 +1191,7 @@ export default {
       keyword: 'Từ khóa',
       note: 'Ghi chú',
       autoArrange: 'Tự động sắp xếp',
+      tidyUp: 'Sắp xếp',
       edgeRoute: 'Kiểu đường nối',
       edgeRouteBezier: 'Cong',
       edgeRouteOrthogonal: 'Vuông góc',

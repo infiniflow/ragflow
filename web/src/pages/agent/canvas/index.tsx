@@ -16,7 +16,7 @@ import {
   ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { NotebookPen, SlidersHorizontal } from 'lucide-react';
+import { AlignHorizontalSpaceAround, NotebookPen } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatSheet } from '../chat/chat-sheet';
@@ -43,8 +43,6 @@ import useGraphStore from '../store';
 import { useMoveNote } from '../hooks/use-move-note';
 import { usePlaceholderManager } from '../hooks/use-placeholder-manager';
 import { useDropdownManager } from './context';
-import { CanvasLayoutPanel } from './canvas-layout-panel';
-
 import { AgentBackground } from '@/components/canvas/background';
 import Spotlight from '@/components/spotlight';
 import { useNodeFocusRequest } from '../hooks/use-node-focus-request';
@@ -217,28 +215,6 @@ function AgentCanvas({
       !logSheetVisible &&
       !imgVisible,
   );
-  const [layoutOpen, setLayoutOpen] = useState(() => {
-    if (typeof window === 'undefined') return true;
-    try {
-      return window.localStorage.getItem('ragflow-canvas-layout-open') !== '0';
-    } catch {
-      return true;
-    }
-  });
-  const toggleLayoutPanel = () => {
-    setLayoutOpen((open) => {
-      const next = !open;
-      try {
-        window.localStorage.setItem(
-          'ragflow-canvas-layout-open',
-          next ? '1' : '0',
-        );
-      } catch {
-        // The button still toggles for this session.
-      }
-      return next;
-    });
-  };
 
   const { theme } = useTheme();
 
@@ -438,9 +414,6 @@ function AgentCanvas({
           >
             <AgentBackground></AgentBackground>
             <Spotlight className="z-0" opcity={0.7} coverage={70} />
-            {layoutOpen && !readOnly ? (
-              <CanvasLayoutPanel onArrange={arrangeNodes} />
-            ) : null}
             <Controls
               position={'bottom-center'}
               orientation="horizontal"
@@ -448,16 +421,14 @@ function AgentCanvas({
             >
               {!readOnly && (
                 <ControlButton
-                  onClick={toggleLayoutPanel}
-                  aria-label={t('flow.layoutPanel')}
-                  aria-pressed={layoutOpen}
-                  className={layoutOpen ? '!bg-bg-base-active' : undefined}
+                  onClick={arrangeNodes}
+                  aria-label={t('flow.tidyUp')}
                 >
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <SlidersHorizontal className="!fill-none" />
+                      <AlignHorizontalSpaceAround className="!fill-none" />
                     </TooltipTrigger>
-                    <TooltipContent>{t('flow.layoutPanel')}</TooltipContent>
+                    <TooltipContent>{t('flow.tidyUp')}</TooltipContent>
                   </Tooltip>
                 </ControlButton>
               )}
