@@ -1,10 +1,11 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -402,18 +403,61 @@ func TestVerifyProviderModelNamesUnverifiableTypes(t *testing.T) {
 	}
 }
 
-// OCR services decode the verification image before recognizing anything, so
-// an image that fails to decode fails verification of a working model.
-func TestMinimalPNGDecodes(t *testing.T) {
-	img, err := png.Decode(bytes.NewReader(minimalPNG()))
-	if err != nil {
-		t.Fatalf("decode verification image: %v", err)
-	}
-	if bounds := img.Bounds(); bounds.Dx() != 1 || bounds.Dy() != 1 {
-		t.Fatalf("verification image bounds = %v, want 1x1", bounds)
-	}
-	if r, g, b, _ := img.At(0, 0).RGBA(); r != 0xffff || g != 0xffff || b != 0xffff {
-		t.Fatalf("verification image pixel = %v, want white", img.At(0, 0))
+func TestVerifyProviderModelWithPaddleOCR(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+
+	const model = "PP-OCRv6"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/ocr/jobs":
+			if got := r.FormValue("model"); got != model {
+				t.Errorf("submitted model = %q, want %q", got, model)
+			}
+			file, header, err := r.FormFile("file")
+			if err != nil {
+				t.Errorf("read uploaded verification image: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer file.Close()
+			if header.Filename != "document.png" {
+				t.Errorf("uploaded filename = %q, want document.png", header.Filename)
+			}
+			img, err := png.Decode(file)
+			if err != nil {
+				t.Errorf("decode verification image: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			bounds := img.Bounds()
+			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+				for x := bounds.Min.X; x < bounds.Max.X; x++ {
+					if color.GrayModel.Convert(img.At(x, y)).(color.Gray).Y < 128 {
+						_, _ = fmt.Fprint(w, `{"data":{"jobId":"with-text"}}`)
+						return
+					}
+				}
+			}
+			_, _ = fmt.Fprint(w, `{"data":{"jobId":"blank"}}`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/ocr/jobs/"):
+			jobID := strings.TrimPrefix(r.URL.Path, "/api/v2/ocr/jobs/")
+			_, _ = fmt.Fprintf(w, `{"data":{"state":"done","resultUrl":{"jsonUrl":"http://%s/result/%s"}}}`, r.Host, jobID)
+		case r.Method == http.MethodGet && r.URL.Path == "/result/with-text":
+			_, _ = fmt.Fprintln(w, `{"result":{"ocrResults":[{"prunedResult":{"rec_texts":["test"]}}]}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/result/blank":
+			_, _ = fmt.Fprintln(w, `{"result":{"ocrResults":[{"prunedResult":{"rec_texts":[]}}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	apiKey := fmt.Sprintf(`{"paddleocr_api_url":%q,"paddleocr_access_token":"test-token"}`, server.URL+"/api")
+	driver := modelModule.NewPaddleOCRModel(nil, modelModule.URLSuffix{OCR: "v2/ocr/jobs"})
+	result, err := verifyProviderModel(t.Context(), driver, nil, &modelModule.APIConfig{ApiKey: &apiKey},
+		[]CheckConnectionModelInfo{{ModelName: model, ModelTypes: []string{"ocr"}}})
+	if err != nil || result[model] != entity.ModelVerifySuccess {
+		t.Fatalf("verification result = %v, error = %v, want success", result, err)
 	}
 }
 
