@@ -136,7 +136,7 @@ func (s *ModelFactory) pickGroupModel(_ context.Context, _, _ string, _ entity.M
 	return nil, fmt.Errorf("%w: model group references are not supported", errModelConfigUnavailable)
 }
 
-func applyRoleDefaultModelReferences(context.Context, *entity.UserTenant, map[entity.ModelType]string) error {
+func applyRoleDefaultModelReferences(*gorm.DB, *entity.UserTenant, map[entity.ModelType]string) error {
 	return nil
 }
 

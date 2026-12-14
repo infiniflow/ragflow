@@ -609,7 +609,7 @@ func engineCallContext(ctx context.Context) (context.Context, context.CancelFunc
 	if ctx.Err() == nil {
 		return context.WithCancel(ctx)
 	}
-	return context.WithCancel(context.WithoutCancel(ctx))
+	return recoveryContext(ctx)
 }
 
 // translateGrepChunks converts regexp-search result maps into RetrievalChunk.
