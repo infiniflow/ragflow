@@ -899,3 +899,47 @@ func TestDataOperations_FilterValuesJSONTextSpellings(t *testing.T) {
 		}
 	}
 }
+
+// TestDataOperations_FilterValuesSpellingsAbove1e21: chat inputs decoded the
+// way request binding decodes them keep the row whose ID is the same integer
+// beyond 1e21 in another spelling, directly and from JSON text, and do not
+// select the adjacent float64 2^70.
+func TestDataOperations_FilterValuesSpellingsAbove1e21(t *testing.T) {
+	const id = "1180591620717411300000"
+	for _, pair := range [][2]string{
+		{id, id + ".0"},
+		{id + ".0", id},
+		{id, "1.1805916207174113e+21"},
+		{"1.1805916207174113e+21", "118059162071741130e4"},
+	} {
+		row, wanted := pair[0], pair[1]
+		raw := `{"rows":[{"id":` + row + `},{"id":1180591620717411303424}],"wanted":` + wanted + `,"lookup":{"payload":"{\"id\":` + wanted + `}"}}`
+		var inputs map[string]any
+		if err := common.UnmarshalJSONPreservingLargeInts([]byte(raw), &inputs); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		state := canvas.NewCanvasState("run-5k", "task-5k")
+		state.Outputs["begin_0"] = inputs
+		ctx := canvas.WithState(t.Context(), state)
+		for _, ref := range []string{"{{begin_0@wanted}}", "{{begin_0@lookup.payload.id}}"} {
+			for _, tc := range []struct {
+				op   string
+				want any
+			}{{"=", json.Number(id)}, {"!=", json.Number("1180591620717411303424")}} {
+				c, _ := NewDataOperationsComponent(map[string]any{
+					"query":         []string{"begin_0@rows"},
+					"operations":    "filter_values",
+					"filter_values": []map[string]any{{"key": "id", "operator": tc.op, "value": ref}},
+				})
+				out, err := c.Invoke(ctx, nil, nil)
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				got, _ := out["result"].([]any)
+				if len(got) != 1 || got[0].(map[string]any)["id"] != tc.want {
+					t.Errorf("row %s wanted %s %s %s: kept %v, want id %v", row, wanted, ref, tc.op, got, tc.want)
+				}
+			}
+		}
+	}
+}

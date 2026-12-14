@@ -188,9 +188,11 @@ func (j JSONMap) Value() (driver.Value, error) {
 	if j == nil {
 		return nil, nil
 	}
-	// Whole floats between 2^53 and 1e21 are written with their exact
-	// digits (encoding/json would write 2^60 as 1152921504606847000), so
-	// runtime_state and other columns read back the value that was saved.
+	// Integers beyond 2^53 are written as exact plain digits, whether they
+	// are whole floats (encoding/json would write 2^60 as
+	// 1152921504606847000) or client spellings kept as json.Number
+	// (1.1805916207174113e+21), so runtime_state, a saved DSL and other
+	// columns read back the value that was saved.
 	return json.Marshal(common.ExactJSONNumbers(map[string]any(j)))
 }
 
@@ -218,13 +220,13 @@ func (j *JSONMap) Scan(value interface{}) error {
 	// Decode into fresh maps: Unmarshal into a reused non-nil map keeps
 	// stale keys from a previous Scan.
 	// Integers beyond 2^53 stay json.Number with their stored digits
-	// (common.UnmarshalJSONPreservingLargeInts); float64 would round them,
-	// e.g. a saved agent DSL threshold 1152921504606847000 would reload as
-	// 2^60. Exponent tokens from 1e21 up, which is how encoding/json writes
-	// a float64 such as 2^70, read back as that float64. Other numbers stay
-	// float64.
+	// (common.UnmarshalStoredJSONPreservingLargeInts); float64 would round
+	// them, e.g. a saved agent DSL threshold 1152921504606847000 would
+	// reload as 2^60. Exponent tokens from 1e21 up in rows written before
+	// Value wrote exact digits (2^70 as 1.1805916207174113e+21) read back as
+	// that float64. Other numbers stay float64.
 	var fresh JSONMap
-	if err := common.UnmarshalJSONPreservingLargeInts([]byte(raw), &fresh); err == nil {
+	if err := common.UnmarshalStoredJSONPreservingLargeInts([]byte(raw), &fresh); err == nil {
 		*j = fresh
 		return nil
 	}
@@ -233,7 +235,7 @@ func (j *JSONMap) Scan(value interface{}) error {
 		return json.Unmarshal([]byte(raw), j)
 	}
 	var unwrapped JSONMap
-	if err := common.UnmarshalJSONPreservingLargeInts([]byte(quoted), &unwrapped); err != nil {
+	if err := common.UnmarshalStoredJSONPreservingLargeInts([]byte(quoted), &unwrapped); err != nil {
 		return err
 	}
 	*j = unwrapped

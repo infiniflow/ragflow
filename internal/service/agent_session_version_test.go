@@ -161,7 +161,7 @@ func TestAgentSessionRestoresConversationVariables(t *testing.T) {
 // TestAgentSessionKeepsLargeNumbersAcrossTurns: a variable multiplied to
 // exactly 2^70 and a large integer ID assigned to a variable initialized to
 // zero come back unchanged on the next turn of a draft and of a pinned
-// session. The DSL is decoded from raw JSON, so the numbers have the types
+// session (2^70 is stored as its exact digits). The DSL is decoded from raw JSON, so the numbers have the types
 // a saved agent has.
 func TestAgentSessionKeepsLargeNumbersAcrossTurns(t *testing.T) {
 	db := setupServiceTestDB(t)
@@ -207,10 +207,10 @@ func TestAgentSessionKeepsLargeNumbersAcrossTurns(t *testing.T) {
 			run("34359738368:0")
 			saved := getAPIConversationForTest(t, db, session.ID)
 			globals, _ := saved.RuntimeState["globals"].(map[string]any)
-			if globals["env.n"] != float64(1<<70) || globals["env.id"] != json.Number("1152921504606847000") {
+			if globals["env.n"] != json.Number("1180591620717411303424") || globals["env.id"] != json.Number("1152921504606847000") {
 				t.Fatalf("saved variables = %#v (%T, %T)", globals, globals["env.n"], globals["env.id"])
 			}
-			run("1.1805916207174113e+21:1152921504606847000")
+			run("1180591620717411303424:1152921504606847000")
 		})
 	}
 }

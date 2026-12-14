@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"sort"
@@ -26,6 +27,7 @@ import (
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 )
 
@@ -1022,5 +1024,38 @@ func TestApplyMetaDataFilter_AutoAlwaysLoads(t *testing.T) {
 	}
 	if loader.calls != 1 {
 		t.Fatalf("store reads = %d, want 1", loader.calls)
+	}
+}
+
+// TestApplyMetaDataFilter_SavedLargeNumericThreshold: a manual filter saved on
+// a chat and reloaded from its JSON column keeps a numeric threshold beyond
+// 2^53 usable, in the in-memory filter and in the push-down conditions,
+// whatever spelling the client saved.
+func TestApplyMetaDataFilter_SavedLargeNumericThreshold(t *testing.T) {
+	metas := common.MetaData{
+		"created_ns": {"1700000000000000000": {"doc1"}, "2100000000000000000": {"doc2"}},
+	}
+	for _, token := range []string{"2000000000000000000", "2e18", "2000000000000000000.0", `"2000000000000000000"`} {
+		var saved entity.JSONMap
+		if err := saved.Scan(`{"method":"manual","manual":[{"key":"created_ns","op":"<","value":` + token + `}]}`); err != nil {
+			t.Fatalf("Scan %s: %v", token, err)
+		}
+		got := applyMetaDataFilterForTest(t, t.Context(), saved, metas, "", nil, []string{"doc1", "doc2"}, nil)
+		if !slices.Equal(got, []string{"doc1"}) {
+			t.Errorf("%s in memory: got %v, want [doc1]", token, got)
+		}
+
+		engine := &pushdownDocEngine{ids: []string{"doc1"}}
+		previous := metadataPushdownService
+		metadataPushdownService = func() *MetadataService { return NewMetadataServiceForTest(nil, engine) }
+		got = applyMetaDataFilterForTest(t, t.Context(), saved, metas, "", nil, []string{"doc1", "doc2"}, []string{"kb-1"})
+		metadataPushdownService = previous
+		if !slices.Equal(got, []string{"doc1"}) || engine.calls != 1 {
+			t.Errorf("%s push-down: got %v after %d engine calls, want [doc1] from the engine", token, got, engine.calls)
+			continue
+		}
+		if value := engine.gotConds[0]["value"]; fmt.Sprint(value) != "2000000000000000000" {
+			t.Errorf("%s push-down value = %#v, want 2000000000000000000", token, value)
+		}
 	}
 }

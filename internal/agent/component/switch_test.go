@@ -19,6 +19,7 @@ package component
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/canvas"
@@ -1034,8 +1035,8 @@ func TestSwitch_FloatOperandsCompareAsDecimals(t *testing.T) {
 
 // TestSwitch_IntegralFloatThreshold: an integer threshold stored as an exact
 // float64 (how the DSL reloads a numeric right operand) compares as that
-// integer, against a string reference and against a float reference, even
-// past 1e21 where JSON renders floats in exponent form.
+// integer, against a string reference and against a float reference, also
+// past 1e21.
 func TestSwitch_IntegralFloatThreshold(t *testing.T) {
 	p60, p70 := float64(1<<60), math.Ldexp(1, 70)
 	for _, tc := range []struct {
@@ -1296,6 +1297,61 @@ func TestSwitch_JSONTextIDAgainstSavedExponentThreshold(t *testing.T) {
 			if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
 				t.Errorf("%s via %s: _next %v, want [%q]", tc.token, left, targets, tc.want)
 			}
+		}
+	}
+}
+
+// TestSwitch_SavedThresholdAbove1e21: a numeric right operand saved as
+// 1.1805916207174113e+21 (the agent save path keeps the client token as
+// json.Number, JSONMap.Value writes it, Scan reloads it) equals a row ID
+// bound as 1180591620717411300000 and not the float64 2^70. A float64 2^70
+// variable stored the same way still equals 2^70.
+func TestSwitch_SavedThresholdAbove1e21(t *testing.T) {
+	var saved map[string]any
+	dec := json.NewDecoder(strings.NewReader(`{"right":1.1805916207174113e+21,"right_dec":1180591620717411300000.0}`))
+	dec.UseNumber()
+	if err := dec.Decode(&saved); err != nil {
+		t.Fatal(err)
+	}
+	saved["p70"] = math.Ldexp(1, 70)
+	raw, err := entity.JSONMap(saved).Value()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dsl entity.JSONMap
+	if err := dsl.Scan(raw); err != nil {
+		t.Fatal(err)
+	}
+	var inputs map[string]any
+	if err := common.UnmarshalJSONPreservingLargeInts([]byte(`{"rows":[{"id":1180591620717411300000.0}],"p70":1180591620717411303424}`), &inputs); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		left  string
+		right any
+		want  string
+	}{
+		{"{{begin_0@rows.0.id}}", dsl["right"], "match_route"},
+		{"{{begin_0@rows.0.id}}", dsl["right_dec"], "match_route"},
+		{"{{begin_0@p70}}", dsl["right"], "fallback"},
+		{"{{begin_0@p70}}", dsl["p70"], "match_route"},
+		{"{{begin_0@rows.0.id}}", dsl["p70"], "fallback"},
+	} {
+		s, _ := NewSwitchComponent(nil)
+		state := canvas.NewCanvasState("run-1e21", "task-1e21")
+		state.Outputs["begin_0"] = inputs
+		out, err := s.Invoke(withStateForTest(t.Context(), state), nil, map[string]any{
+			"conditions": []any{map[string]any{
+				"op": "and", "to": "match_route",
+				"clauses": []any{map[string]any{"left": tc.left, "op": "==", "right": tc.right}},
+			}},
+			"default": "fallback",
+		})
+		if err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
+			t.Errorf("%s == %#v: _next %v, want [%q]", tc.left, tc.right, targets, tc.want)
 		}
 	}
 }

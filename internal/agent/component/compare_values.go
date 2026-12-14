@@ -62,20 +62,21 @@ package component
 //
 // Precision boundaries
 //
-//   - JSON entering the runtime (chat request inputs, stored DSL and other
-//     JSON columns, session state, checkpoints, JSON text read back by path
+//   - JSON from clients (chat request inputs, JSON text read back by path
 //     or literal_eval) is decoded by common.UnmarshalJSONPreservingLargeInts:
-//     plain integer tokens beyond 2^53 stay json.Number; integer-valued
-//     decimal and exponent tokens (1.152921504606847e+18,
-//     1152921504606847000.0) between 2^53 and 1e21 become the same canonical
-//     digits, within a 400-character / |exponent| <= 400 bound; exponent
-//     tokens from 1e21 up read back as float64, since that is the form
-//     encoding/json writes for every float64 there (2^70 is
-//     1.1805916207174113e+21). Other numbers stay float64.
-//   - The writers (session state, CanvasState, loop and parallel snapshots,
-//     the template renderer) write whole floats between 2^53 and 1e21 with
-//     exact digits (common.ExactJSONNumbers), so a restored value is the live
-//     value.
+//     integers beyond 2^53 become json.Number with canonical digits in any
+//     spelling (1152921504606847000, 1.152921504606847e+18,
+//     1180591620717411300000.0), within a 400-character / |exponent| <= 400
+//     bound; other numbers stay float64.
+//   - The writers (JSON columns such as the DSL and session state,
+//     CanvasState, loop and parallel snapshots, the template renderer) write
+//     every integer beyond 2^53, whole float or json.Number, as exact plain
+//     digits (common.ExactJSONNumbers, runtime.FormatNumber).
+//   - Stored JSON (JSON columns, checkpoints) is decoded by
+//     common.UnmarshalStoredJSONPreservingLargeInts, the client rule except
+//     that a decimal or exponent token from 1e21 up reads back as float64:
+//     rows written before the exact writers hold 2^70 as
+//     1.1805916207174113e+21. So a restored value equals the live value.
 //   - A float64 beyond 2^53 is compared as its exact binary value; the digits
 //     a client sent for it are only known if they were kept as json.Number
 //     at the boundary.

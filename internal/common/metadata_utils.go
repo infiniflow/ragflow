@@ -17,6 +17,7 @@
 package common
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
@@ -284,6 +285,7 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 
 	fieldType := strings.ToLower(fieldTypes[condition.Key])
 	condition.FieldType = fieldType
+	condition.Value = plainMetaNumbers(condition.Value)
 
 	if metaEmptyOperators[condition.Operator] {
 		condition.Value = nil
@@ -403,10 +405,36 @@ func metaListValue(value interface{}) ([]interface{}, bool) {
 	}
 }
 
+// plainMetaNumbers turns json.Number values (and list members) into the
+// int64 or float64 the engines and in-memory comparisons expect. Stored JSON
+// columns keep integers beyond 2^53 as json.Number
+// (UnmarshalJSONPreservingLargeInts); an integer that fits int64 keeps its
+// exact value, anything else becomes float64 as encoding/json would decode
+// it.
+func plainMetaNumbers(value interface{}) interface{} {
+	switch v := value.(type) {
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n
+		}
+		if f, err := v.Float64(); err == nil {
+			return f
+		}
+		return v.String()
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i, item := range v {
+			out[i] = plainMetaNumbers(item)
+		}
+		return out
+	}
+	return value
+}
+
 func isMetaScalarValue(value interface{}) bool {
 	switch value.(type) {
 	case string, bool, int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64, float32, float64:
+		uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
 		return true
 	default:
 		return false
@@ -786,6 +814,8 @@ func toString(v interface{}) string {
 	switch s := v.(type) {
 	case string:
 		return s
+	case json.Number:
+		return s.String()
 	case float64:
 		return strconv.FormatFloat(s, 'f', -1, 64)
 	case float32:

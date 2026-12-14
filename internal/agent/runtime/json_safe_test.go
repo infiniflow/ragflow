@@ -58,7 +58,7 @@ func TestSafeJSONMarshal_ExactWholeFloats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SafeJSONMarshal: %v", err)
 	}
-	want := `{"list":[1152921504606846976,0.1,1234567],"p53":9007199254740992,"p60":1152921504606846976,"p70":1.1805916207174113e+21}`
+	want := `{"list":[1152921504606846976,0.1,1234567],"p53":9007199254740992,"p60":1152921504606846976,"p70":1180591620717411303424}`
 	if string(got) != want {
 		t.Errorf("got %s\nwant %s", got, want)
 	}

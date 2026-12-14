@@ -17,6 +17,7 @@
 package common
 
 import (
+	"encoding/json"
 	"reflect"
 	"sort"
 	"testing"
@@ -1111,5 +1112,38 @@ func TestMetadataConditionNeedsDocUniverse(t *testing.T) {
 	}
 	if MetadataConditionNeedsDocUniverse(nil) {
 		t.Fatal("nil metadata_condition must not need the document universe")
+	}
+}
+
+// TestMetaFilterJSONNumberValues: conditions holding json.Number (how a
+// stored chat filter keeps integers beyond 2^53) validate and compare like
+// the float64 and int values they spell.
+func TestMetaFilterJSONNumberValues(t *testing.T) {
+	metas := MetaData{"created_ns": {"1700000000000000000": {"doc1"}, "2100000000000000000": {"doc2"}}}
+	for _, tc := range []struct {
+		op    string
+		value any
+		want  []string
+	}{
+		{"<", json.Number("2000000000000000000"), []string{"doc1"}},
+		{"=", json.Number("1700000000000000000"), []string{"doc1"}},
+		{"in", []any{json.Number("2100000000000000000")}, []string{"doc2"}},
+		{"contains", json.Number("17"), []string{"doc1"}},
+	} {
+		conditions, err := NormalizeMetaConditions([]MetaCondition{{Key: "created_ns", Operator: tc.op, Value: tc.value}}, nil)
+		if err != nil {
+			t.Errorf("%s %v: %v", tc.op, tc.value, err)
+			continue
+		}
+		got := MetaFilter(metas, &MetaFilterInput{Conditions: conditions, Logic: "and"})
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %v: got %v, want %v", tc.op, tc.value, got, tc.want)
+		}
+		// The in-memory fallback also receives conditions that were not
+		// normalized first.
+		got = MetaFilter(metas, &MetaFilterInput{Conditions: []MetaCondition{{Key: "created_ns", Operator: tc.op, Value: tc.value}}, Logic: "and"})
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %v unnormalized: got %v, want %v", tc.op, tc.value, got, tc.want)
+		}
 	}
 }

@@ -63,16 +63,19 @@ func TestJSONMapScanPreservesLargeIntegers(t *testing.T) {
 }
 
 // TestJSONMapRoundTripKeepsNumbers: a JSONMap written by Value reads back
-// with the same numbers. runtime_state holds VariableAssigner results, so a
-// float64 equal to 2^70 (written 1.1805916207174113e+21) must come back as
-// that float64, and a whole float64 below 1e21 or an exact integer must come
-// back with its digits.
+// with the same numbers. runtime_state holds VariableAssigner results, so
+// whole floats beyond 2^53 (2^60, 2^70) come back as their exact digits, and
+// a saved DSL keeps a client's exponent spelling of an integer beyond 1e21
+// as that integer. A row written before exact digits, with 2^70 stored as
+// 1.1805916207174113e+21, still reads back as that float64.
 func TestJSONMapRoundTripKeepsNumbers(t *testing.T) {
 	in := JSONMap{"globals": map[string]any{
 		"env.n":     float64(1<<60) * 1024,
 		"env.big":   float64(1 << 60),
 		"env.id":    json.Number("1152921504606847000"),
 		"env.small": float64(34359738368),
+		"right":     json.Number("1.1805916207174113e+21"),
+		"right_dec": json.Number("1180591620717411300000.0"),
 	}}
 	raw, err := in.Value()
 	if err != nil {
@@ -84,13 +87,25 @@ func TestJSONMapRoundTripKeepsNumbers(t *testing.T) {
 	}
 	globals := out["globals"].(map[string]any)
 	for key, want := range map[string]any{
-		"env.n":     float64(1<<60) * 1024,
+		"env.n":     json.Number("1180591620717411303424"),
 		"env.big":   json.Number("1152921504606846976"),
+		"right":     json.Number("1180591620717411300000"),
+		"right_dec": json.Number("1180591620717411300000"),
 		"env.id":    json.Number("1152921504606847000"),
 		"env.small": float64(34359738368),
 	} {
 		if globals[key] != want {
 			t.Errorf("%s = %#v, want %#v (stored %s)", key, globals[key], want, raw)
 		}
+	}
+}
+
+func TestJSONMapScanReadsLegacyExponentFloats(t *testing.T) {
+	var j JSONMap
+	if err := j.Scan(`{"n":1.1805916207174113e+21,"id":1152921504606847000,"exp":1.152921504606847e+18}`); err != nil {
+		t.Fatal(err)
+	}
+	if j["n"] != float64(1<<60)*1024 || j["id"] != json.Number("1152921504606847000") || j["exp"] != json.Number("1152921504606847000") {
+		t.Errorf("legacy row = %#v", j)
 	}
 }

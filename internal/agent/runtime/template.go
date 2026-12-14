@@ -191,10 +191,11 @@ func stringifyDisplayValue(value any) string {
 
 // FormatNumber renders a scalar number the way templates insert it, and
 // reports false for anything else. Integers and json.Number keep their
-// digits. A finite whole float64 or float32 below 1e21 is written with its
-// exact digits: JSON's shortest round-trip form would write 2^60 as
-// 1152921504606847000, a different ID. Other floats use their JSON form
-// (0.1, 1e-07, 1.1805916207174113e+21).
+// digits. A finite whole float64 or float32 is written with its exact
+// digits: JSON's shortest round-trip form would write 2^60 as
+// 1152921504606847000, a different ID, and 2^70 as 1.1805916207174113e+21,
+// while the same value read back from stored JSON is the json.Number
+// 1180591620717411303424. Other floats use their JSON form (0.1, 1e-07).
 func FormatNumber(value any) (string, bool) {
 	switch x := value.(type) {
 	case json.Number:
@@ -228,13 +229,10 @@ func formatFloat(f float64, bitSize int) string {
 	return string(b)
 }
 
-// isExactDigitsFloat reports whether f is a finite whole number below 1e21,
-// the range where encoding/json writes plain digits. There it writes the
-// shortest round-trip digits, which for whole numbers above 2^53 name a
-// different integer (2^60 becomes 1152921504606847000). Above 1e21 it uses
-// exponent form, which parses back to the same float.
+// isExactDigitsFloat reports whether f is a finite whole number. Every
+// float64 is at most about 1.8e308, so the digits are bounded (309).
 func isExactDigitsFloat(f float64) bool {
-	return !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && math.Abs(f) < 1e21
+	return !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f)
 }
 
 // ExactJSONValue is exactNumbersForJSON for snapshot writers outside this
