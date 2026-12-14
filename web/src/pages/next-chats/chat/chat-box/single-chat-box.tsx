@@ -93,7 +93,7 @@ export function SingleChatBox({ conversation }: IProps) {
         className="p-5 flex-1 overflow-auto min-h-0 scrollbar-auto"
       >
         <VirtualMessageList
-          className="mx-auto w-full max-w-[780px]"
+          className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
           items={messages ?? []}
           virtualizer={virtualizer}
           renderItem={(message, i) => (
@@ -132,7 +132,7 @@ export function SingleChatBox({ conversation }: IProps) {
       </div>
 
       <div className="p-5 pt-0">
-        <div className="mx-auto w-full max-w-[780px]">
+        <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
           <NextMessageInput
             disabled={
               disabled || isReadOnlyConversation || !sessionAccess.canSend
