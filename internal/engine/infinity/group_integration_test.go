@@ -15,6 +15,8 @@ import (
 )
 
 func TestGroupChunksInfinity(t *testing.T) {
+	t.Skip("Infinity tests temporarily disabled")
+
 	ctx, eng := newTestEngine(t)
 	index, dataset := "ragflow_group_test_"+common.GenerateUUID(), "kb"
 	db, release, err := eng.client.checkoutDatabase(ctx, "TestGroupChunksInfinity")

@@ -51,6 +51,7 @@ export const ModelTypeMap: Record<string, string[]> = {
   asr_id: ['asr'],
   rerank_id: ['rerank'],
   tts_id: ['tts'],
+  ocr_id: ['ocr'],
 };
 
 /** The type/provider predicate shared by buildModelTree and useModelTree. */
