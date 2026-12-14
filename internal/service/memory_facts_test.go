@@ -536,6 +536,10 @@ func TestMemoryFactRowRejectsYearZeroAndFallsBackToInference(t *testing.T) {
 		t.Fatalf("valid_at = %q, want inferred yesterday", withRelative.ValidAt)
 	}
 
+	// A year-less placeholder is rejected as a date, and the row's own stated day
+	// then fills the window: the model wrote "July 16" into `when` while padding
+	// occurred_start with a zero year, so the stated-day reader anchors it to the
+	// turn's year (2024) rather than storing an invalid "0000" date.
 	withoutYear, ok := memoryFactRow(map[string]any{
 		"name":           "The user's birthday is on July 16",
 		"when":           "July 16",
@@ -547,9 +551,13 @@ func TestMemoryFactRowRejectsYearZeroAndFallsBackToInference(t *testing.T) {
 	if !ok {
 		t.Fatal("a year-less event fact was dropped")
 	}
-	if withoutYear.OccurredStart != "" || withoutYear.OccurredEnd != "" || withoutYear.ValidAt != "" {
-		t.Fatalf("year-less event kept invalid dates: start=%q end=%q valid_at=%q",
+	if withoutYear.OccurredStart != "2024-07-16 00:00:00" || withoutYear.OccurredEnd != "2024-07-16 00:00:00" ||
+		withoutYear.ValidAt != "2024-07-16 00:00:00" {
+		t.Fatalf("year-less event window = %q..%q (valid_at %q), want the stated day in the turn's year",
 			withoutYear.OccurredStart, withoutYear.OccurredEnd, withoutYear.ValidAt)
+	}
+	if withoutYear.Meta.TimeSource != memoryTimeSourceStated {
+		t.Fatalf("time_source = %q, want the stated-day reader", withoutYear.Meta.TimeSource)
 	}
 }
 

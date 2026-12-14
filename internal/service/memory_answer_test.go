@@ -265,9 +265,13 @@ func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 		"strictly applying every",
 		"Session identifier",
 		"direct totals, differences, or spans",
-		"dates in the text",
-		"resolve relative dates using Said",
-		"never treat Said itself as the event date",
+		// The contract reads dates out of the row's own text and keeps Occurred
+		// (when it happened) apart from Said (when it was said): the dating
+		// clause is pinned by those two halves.
+		"Occurred is when it happened",
+		"compute spans from Occurred or the text",
+		"relative dates via Said",
+		"Order by Said",
 		"lack of a stored total",
 		"chronological ordering lists",
 		"requested item count",
