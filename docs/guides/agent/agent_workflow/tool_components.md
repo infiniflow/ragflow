@@ -18,7 +18,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
@@ -566,6 +566,36 @@ A URL is checked before anything is sent to AnySearch. It must use `http` or `ht
 A page that cannot be read, such as a PDF or an unreachable address, is reported as an error that carries the AnySearch message and `request_id`. An invalid API key is reported as an error and is never retried without the key.
 
 Both the standalone component and Agent tool runs record the page as a retrieval reference for citation grounding.
+
+### TinyFish Search
+
+TinyFish Search searches the web, news, or research papers through the [TinyFish Search API](https://docs.tinyfish.ai/tinysearch/api/search) and returns ranked results with a title, URL, and snippet. News results also carry a publisher and date; research paper results carry authors, venue, year, and citation count. When it is added to an Agent as a tool, the node settings are defaults: the Agent can set the domain type and the number of results for each call. An API key is required and can be created at [agent.tinyfish.ai](https://agent.tinyfish.ai/api-keys).
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | Search keywords. |
+| api_key | string | Yes | Empty | TinyFish API key. |
+| domain_type | string | No | web | What to search: `web`, `news`, or `research_paper`. The Agent can override the node value. |
+| location | string | No | Empty | Country code for geo-targeted results, such as `US`, `GB`, or `DE`. Left empty, it follows `language`, or `US` if both are empty. |
+| language | string | No | Empty | Result language code, such as `en`, `fr`, or `de`. Left empty, it follows `location`, or `en` if both are empty. |
+| top_n | integer | No | 10 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | RAGFlow release |
+| API Key | `<your-tinyfish-api-key>` |
+| Domain type | news |
+| Location | US |
+| Language | en |
+| Top N | 10 |
+
+#### Output Result
+
+`json` contains the returned result objects, including `position`, `site_name`, `title`, `url`, `snippet` and, when present, `date`, `publisher`, `authors`, `venue`, `year`, `cited_by_count`, and `pdf_url`. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
 
 ### Wikipedia
 The Wikipedia component searches encyclopedia entries and extracts entry summaries. It is suitable for querying clear entities, concepts, and historical events. Query terms should be as close as possible to the entry title.

@@ -60,6 +60,16 @@ function isSearchApiOperator(value: unknown) {
   );
 }
 
+function isTinyFishOperator(value: unknown) {
+  if (typeof value !== 'string') {
+    return false;
+  }
+
+  return ['tinyfish', 'tinyfishsearch'].includes(
+    value.replace(/_/g, '').toLowerCase(),
+  );
+}
+
 function isSpecStreamOperator(value: unknown) {
   if (typeof value !== 'string') {
     return false;
@@ -92,6 +102,7 @@ function isNodeLabelApiKeyOperator(value: unknown) {
     isQueritOperator(value) ||
     isSearch1APIOperator(value) ||
     isSearchApiOperator(value) ||
+    isTinyFishOperator(value) ||
     isOctenOperator(value) ||
     isSpecStreamOperator(value) ||
     isAnySearchOperator(value) ||
@@ -135,6 +146,7 @@ export function clearSensitiveFields<T>(obj: T): T {
         isSearch1APIOperator(value.component_name) ||
         isAnySearchOperator(embeddedToolName(value)) ||
         isPerplexityOperator(embeddedToolName(value)) ||
+        isTinyFishOperator(embeddedToolName(value)) ||
         isSearchApiOperator(embeddedToolName(value)) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&

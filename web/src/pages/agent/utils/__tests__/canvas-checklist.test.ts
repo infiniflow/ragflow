@@ -873,6 +873,7 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SofyaSearch', 'SofyaSearch:s1'],
     ['Search1APISearch', 'Search1API:s2'],
     ['SearchApiSearch', 'SearchApiSearch:s5'],
+    ['TinyFishSearch', 'TinyFishSearch:s7'],
     ['OctenSearch', 'OctenSearch:s6'],
     [' octen ', 'OctenSearch:s7'],
     ['SpecStreamSearch', 'SpecStreamSearch:s3'],
@@ -899,6 +900,7 @@ describe('collectCanvasIssues: required tool API key', () => {
 
   it.each([
     ['SofyaSearch'],
+    ['TinyFishSearch'],
     ['Search1APISearch'],
     ['SearchApiSearch'],
     ['OctenSearch'],

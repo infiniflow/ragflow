@@ -79,6 +79,7 @@ var registry = map[string]Factory{
 	"specstream_extract":         buildSpecStreamExtractTool,
 	"tavily":                     buildTavilyTool,
 	"tavily_extract":             buildTavilyExtractTool,
+	"tinyfish":                   buildTinyFishSearchTool,
 	"tushare":                    buildTushareTool,
 	"wencai":                     buildWencaiTool,
 	"web_crawler":                noConfig("web_crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
@@ -112,6 +113,7 @@ var canvasToolNames = map[string]string{
 	"specstreamsearch":  "specstream",
 	"tavilyextract":     "tavily_extract",
 	"tavilysearch":      "tavily",
+	"tinyfishsearch":    "tinyfish",
 	"yahoofinance":      "yahoo_finance",
 	"youcomsearch":      "youcom",
 }
@@ -1047,6 +1049,48 @@ func parseOctenParams(params map[string]any) (string, octenDefaults, error) {
 		defaults.TopN = topN
 	}
 	return apiKey, defaults, nil
+}
+
+func buildTinyFishSearchTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := tinyFishSearchDefaults{}
+	apiKey := ""
+	if value, ok := params["api_key"]; ok {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "tinyfish")
+		}
+	}
+	if value, ok := params["domain_type"]; ok {
+		domainType, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(domainType))
+		if !valid || (normalized != "" && !slices.Contains(tinyFishSearchDomainTypeValues, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires domain_type to be web, news, research_paper, or blank for the default", "tinyfish")
+		}
+		defaults.DomainType = normalized
+	}
+	if value, ok := params["location"]; ok {
+		location, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param location", "tinyfish")
+		}
+		defaults.Location = strings.TrimSpace(location)
+	}
+	if value, ok := params["language"]; ok {
+		language, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param language", "tinyfish")
+		}
+		defaults.Language = strings.TrimSpace(language)
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := strictInt(value)
+		if !valid || topN <= 0 || topN > tinyFishSearchMaxResults {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "tinyfish", tinyFishSearchMaxResults)
+		}
+		defaults.TopN = topN
+	}
+	return newTinyFishSearchTool(nil, apiKey, defaults), nil
 }
 
 func buildDatacircleTool(params map[string]any) (einotool.BaseTool, error) {

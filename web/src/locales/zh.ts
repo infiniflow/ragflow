@@ -3044,6 +3044,21 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       search1APIServiceTip:
         '所选频道的默认搜索服务。作为智能体工具时，智能体可以在每次调用时改用该频道支持的其他服务。',
       search1APIApiKeyTip: '必填。请在 app.s1.dev 申请 API Key。',
+      tinyFishSearch: 'TinyFish',
+      tinyFishSearchDescription:
+        '使用 TinyFish Search API 搜索网页、新闻或学术论文。每条结果包含标题、URL 和摘要。需要配置 API Key。',
+      tinyFishDomainType: '搜索类型',
+      tinyFishDomainTypeTip:
+        '要搜索的内容类型。作为智能体工具时，智能体可在每次调用时选择。',
+      tinyFishDomainTypeWeb: '网页',
+      tinyFishDomainTypeNews: '新闻',
+      tinyFishDomainTypeResearchPaper: '学术论文',
+      tinyFishLocation: '地区',
+      tinyFishLocationTip:
+        '用于地区定向结果的国家代码，如 US、GB 或 DE。留空则跟随语言。',
+      tinyFishLanguage: '语言',
+      tinyFishLanguageTip: '结果语言代码，如 en、fr 或 de。留空则跟随地区。',
+      tinyFishApiKeyTip: '必填。请在 agent.tinyfish.ai 申请 API Key。',
       search1APICrawl: 'Search1API 网页读取',
       search1APICrawlDescription:
         '使用 Search1API 读取网页，返回页面标题和完整正文。需要配置 API Key。',

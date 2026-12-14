@@ -103,6 +103,7 @@ const ApiKeyRequiredOperators: string[] = [
   Operator.SofyaSearch,
   Operator.Search1APISearch,
   Operator.SearchApiSearch,
+  Operator.TinyFishSearch,
   Operator.SpecStreamSearch,
   Operator.SpecStreamExtract,
 ];
