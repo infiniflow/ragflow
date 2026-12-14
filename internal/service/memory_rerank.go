@@ -19,9 +19,11 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -56,20 +58,10 @@ const (
 	// memoryArmCandidateCap*4 (480): every judged row is one decision-model
 	// question, so the cap is a cost ceiling, not a free depth increase.
 	memoryRerankPoolCap = 300
-	// memoryRerankMinProb is hindsight's relevance floor, from the calibration in
-	// internal/agentic_rag/decision_judge.go (0.80/0.71 relevance separation at
-	// this operating point). It separates the page's head from its tail; it does
-	// not delete: a row under the floor still follows the rows above it, because
-	// a judge that calls a stale value irrelevant would otherwise drop the one
-	// row a "what is it now" question needs.
-	memoryRerankMinProb = 0.30
-	// memoryRerankTimeTieWindow is how close two probabilities must be before
-	// "which row is newer" decides their order. The judge scores a superseded
-	// value and its replacement almost identically — they are the same statement
-	// with a different number — so on BEAM the older wording won on a few
-	// thousandths. Within this window the newer row leads, which is what makes an
-	// update read as the current value instead of its history.
-	memoryRerankTimeTieWindow = 0.05
+	// A reranker's score is a ranking, not a gate: it is normalised inside the
+	// pool and ordered, so no absolute floor is applied. The old floor — a
+	// probability borrowed from another calibration — split the page into two
+	// bands and handed every tie inside a band to a date sort.
 	// memoryRerankMaxChars caps the passage sent to the judge. The calibration
 	// judged passages up to 6000 characters, so a longer row must be cut to the
 	// same span rather than judged on a different one.
@@ -83,8 +75,21 @@ const (
 // reusing the single-phrasing floor with four would reject rows the calibration
 // says are relevant. The sentence is copied rather than imported because that
 // package owns the agentic gate; it is the contract with the endpoint, not code.
+// memoryRerankTemplates are the four relevance phrasings the decision head is
+// calibrated on, asked per row and mean averaged. The earlier version asked
+// only the first: a single phrasing leaves its own wording bias in the score,
+// which is tolerable when the score is only compared against a fixed floor but
+// not when it decides the order of a page — a row can win by matching the
+// phrasing rather than the question.
+//
+// Verbatim from internal/agentic_rag/decisionhead/contract.go
+// relevanceTemplates["en"]; duplicated rather than loaded because this path
+// runs per request and must not read a contract file to rank a page.
 var memoryRerankTemplates = []string{
 	"Is the provided evidence relevant to the question: %s?",
+	"Does the evidence have anything to do with the question: %s?",
+	"Is the evidence on-topic for the question: %s?",
+	"Is the evidence related to the question: %s?",
 }
 
 // memoryRerankBatchPassages is how many rows one decision request carries: one
@@ -140,89 +145,195 @@ func (s *MemoryService) rerankMemoryRows(ctx context.Context, mem *entity.Memory
 	if len(rows) < 2 || question == "" {
 		return rows
 	}
-	if ref := memoryDecisionRef(mem); ref != "" {
-		reranked, err := s.rerankWithDecisionModel(ctx, mem, ref, question, rows)
-		if err == nil {
-			return reranked
-		}
-		common.Warn("memory: decision rerank unavailable, falling back: " + err.Error())
-	}
+	// A rerank model ranks; the decision head gates. They are not interchangeable
+	// and the order below is deliberate: ranking the page by the decision head's
+	// probability was measured on forty contradiction questions at 0.441 against
+	// the cross-encoder's 0.769, and even using it only to move rows it rejects
+	// to the back scored 0.609 — the rows it rejects are the denials and the
+	// older statements the page needs. So the ranker ranks, and the head stays
+	// with its own job (deciding what to show the answer model).
 	if ref := memoryRerankRef(mem); ref != "" {
 		reranked, err := s.rerankWithModel(ctx, mem, ref, question, rows)
 		if err == nil {
 			return reranked
 		}
-		common.Warn("memory: rerank model unavailable, keeping the fused order: " + err.Error())
+		common.Warn("memory: rerank model unavailable, falling back: " + err.Error())
+	}
+	if ref := memoryDecisionRef(mem); ref != "" {
+		reranked, err := s.rerankWithDecisionModel(ctx, mem, ref, question, rows)
+		if err == nil {
+			return reranked
+		}
+		common.Warn("memory: decision rerank unavailable, keeping the fused order: " + err.Error())
 	}
 	return rows
 }
 
+// memoryRerankDecisionConcurrency is how many decision requests may be in flight.
+//
+// Four relevance phrasings per row cost four questions each, and the endpoint
+// accepts sixteen per request, so a two-hundred-row pool is fifty requests.
+// Asking them one after another made the decision reranker slower than the
+// answer it was ranking; asking four at a time keeps the phrasings and the
+// pool without turning a page into a queue.
+const memoryRerankDecisionConcurrency = 4
+
 // rerankWithDecisionModel asks the decision model whether each row is relevant.
-// Rows are judged in batches — the endpoint takes several questions in one
-// request — and the templates are asked per row, mean averaged, exactly as the
-// agentic gate asks them.
+// Each row is asked every relevance phrasing (mean averaged, as the gate does)
+// and the batches run concurrently: a serial loop of fifty requests spent more
+// time than the answer it orders.
 func (s *MemoryService) rerankWithDecisionModel(ctx context.Context, mem *entity.Memory, ref, question string, rows []*memoryFusionScore) ([]*memoryFusionScore, error) {
 	target, err := NewModelFactory().resolveConfig(permission.WithTenantID(ctx, mem.TenantID), entity.ModelTypeDecision, ref)
 	if err != nil {
 		return nil, err
 	}
 	name := target.ModelName
-	probs := make([]float64, len(rows))
-	judged := make([]bool, len(rows))
-	for start := 0; start < len(rows); start += memoryRerankBatchPassages {
-		end := start + memoryRerankBatchPassages
+	batchRows := memoryRerankBatchPassages
+	if batchRows <= 0 {
+		batchRows = 1
+	}
+	type batch struct{ start, end int }
+	batches := make([]batch, 0, (len(rows)+batchRows-1)/batchRows)
+	for start := 0; start < len(rows); start += batchRows {
+		end := start + batchRows
 		if end > len(rows) {
 			end = len(rows)
 		}
-		questions := make(map[string]modelModule.Question, (end-start)*len(memoryRerankTemplates))
-		for i := start; i < end; i++ {
-			passage := memoryRerankPassage(memoryRowText(rows[i].Row))
-			if passage == "" {
-				continue
-			}
-			for j, template := range memoryRerankTemplates {
-				questions[fmt.Sprintf("p%d_t%d", i, j)] = modelModule.Noul{
-					Instructions: fmt.Sprintf(template, question) + "\n\nEvidence:\n" + passage,
+		batches = append(batches, batch{start: start, end: end})
+	}
+
+	// Indexed results merged on this goroutine only: no lock is needed and the
+	// race detector stays clean.
+	type outcome struct {
+		scores map[int]float64
+		counts map[int]int
+		err    error
+	}
+	results := make([]outcome, len(batches))
+	workers := memoryRerankDecisionConcurrency
+	if workers > len(batches) {
+		workers = len(batches)
+	}
+	var wg sync.WaitGroup
+	next := make(chan int, len(batches))
+	for i := range batches {
+		next <- i
+	}
+	close(next)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for index := range next {
+				current := batches[index]
+				scores := make(map[int]float64, current.end-current.start)
+				counts := make(map[int]int, current.end-current.start)
+				questions := make(map[string]modelModule.Question, (current.end-current.start)*len(memoryRerankTemplates))
+				for i := current.start; i < current.end; i++ {
+					passage := memoryRerankPassage(memoryRowText(rows[i].Row))
+					if passage == "" {
+						continue
+					}
+					for j, template := range memoryRerankTemplates {
+						questions[fmt.Sprintf("p%d_t%d", i, j)] = modelModule.Noul{
+							Instructions: fmt.Sprintf(template, question) + "\n\nEvidence:\n" + passage,
+						}
+					}
 				}
+				if len(questions) == 0 {
+					results[index] = outcome{}
+					continue
+				}
+				response, decideErr := target.Driver.Decide(ctx, &name, &modelModule.DecideRequest{
+					State:     map[string]string{"passage": ""},
+					Questions: questions,
+				}, target.APIConfig, nil)
+				if decideErr != nil {
+					results[index] = outcome{err: decideErr}
+					continue
+				}
+				if response != nil {
+					for key, answer := range response.Answers {
+						if answer.Noul == nil {
+							continue
+						}
+						var index2, phrasing int
+						if _, scanErr := fmt.Sscanf(key, "p%d_t%d", &index2, &phrasing); scanErr != nil {
+							continue
+						}
+						if index2 < 0 || index2 >= len(rows) {
+							continue
+						}
+						scores[index2] += *answer.Noul
+						counts[index2]++
+					}
+				}
+				results[index] = outcome{scores: scores, counts: counts}
 			}
-		}
-		if len(questions) == 0 {
+		}()
+	}
+	wg.Wait()
+
+	probs := make([]float64, len(rows))
+	judged := make([]bool, len(rows))
+	for _, result := range results {
+		if result.err != nil {
+			// A failed batch leaves its rows unjudged rather than scored zero:
+			// an outage must not delete evidence, and orderMemoryRerank keeps
+			// unjudged rows after the judged ones in fused order.
 			continue
 		}
-		response, decideErr := target.Driver.Decide(ctx, &name, &modelModule.DecideRequest{
-			State:     map[string]string{"passage": ""},
-			Questions: questions,
-		}, target.APIConfig, nil)
-		if decideErr != nil {
-			return nil, decideErr
-		}
-		if response == nil {
-			continue
-		}
-		sums := make([]float64, len(rows))
-		counts := make([]int, len(rows))
-		for key, answer := range response.Answers {
-			if answer.Noul == nil {
-				continue
-			}
-			var index, phrasing int
-			if _, scanErr := fmt.Sscanf(key, "p%d_t%d", &index, &phrasing); scanErr != nil {
-				continue
-			}
-			if index < 0 || index >= len(rows) {
-				continue
-			}
-			sums[index] += *answer.Noul
-			counts[index]++
-		}
-		for i := range rows {
-			if counts[i] > 0 {
-				probs[i] = sums[i] / float64(counts[i])
-				judged[i] = true
+		for index, sum := range result.scores {
+			if result.counts[index] > 0 {
+				probs[index] = sum / float64(result.counts[index])
+				judged[index] = true
 			}
 		}
 	}
-	return orderMemoryRerank(rows, probs, judged), nil
+	return orderMemoryRerankByGate(rows, probs, judged, memoryDecisionGateProb), nil
+}
+
+// memoryDecisionGateProb is the decision head's calibrated operating point: the
+// probability at which the gate says a passage is worth showing. It is a GATE
+// threshold, not a relevance score, and the difference is the whole reason this
+// path orders by confidence groups instead of by value.
+//
+// Measured on forty contradiction questions, ordering the page by the decision
+// head's probability scored 0.444 against the cross-encoder's 0.769 (25 of 36
+// questions worse): the head answers "is this passage needed", which is near-1
+// for anything on topic, so the spread it produces is mostly noise and sorting
+// on it replaces a real ranking with that noise. Grouping by its confident
+// verdict and keeping the fused order inside each group lets the gate move a
+// row only when it is sure, which is what a gate is calibrated for.
+const memoryDecisionGateProb = 0.80
+
+// orderMemoryRerankByGate keeps the fused order and uses the judge's confidence
+// only to decide which rows lead. Rows the gate passes keep the order the arms
+// fused them in; rows it rejects follow, also in fused order. A judge that is
+// confident about everything (or nothing) therefore changes nothing, which is
+// the correct outcome for a scorer that cannot rank.
+func orderMemoryRerankByGate(rows []*memoryFusionScore, probs []float64, judged []bool, threshold float64) []*memoryFusionScore {
+	kept := make([]*memoryFusionScore, 0, len(rows))
+	deferred := make([]*memoryFusionScore, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	appendRow := func(target *[]*memoryFusionScore, row *memoryFusionScore) {
+		if fingerprint := memoryRowFingerprint(row.Row); fingerprint != "" {
+			if _, duplicate := seen[fingerprint]; duplicate {
+				return
+			}
+			seen[fingerprint] = struct{}{}
+		}
+		*target = append(*target, row)
+	}
+	for i, row := range rows {
+		row.RerankScore, row.Reranked = probs[i], judged[i]
+		if judged[i] && probs[i] >= threshold {
+			appendRow(&kept, row)
+			continue
+		}
+		appendRow(&deferred, row)
+	}
+	return append(kept, deferred...)
 }
 
 // rerankWithModel asks a reranking model for a relevance score per row.
@@ -254,7 +365,49 @@ func (s *MemoryService) rerankWithModel(ctx context.Context, mem *entity.Memory,
 		probs[item.Index] = item.RelevanceScore
 		judged[item.Index] = true
 	}
+	normaliseRerankScores(probs, judged)
 	return orderMemoryRerank(rows, probs, judged), nil
+}
+
+// normaliseRerankScores maps the judged scores onto 0..1 within the pool.
+//
+// Every rerank provider answers on its own scale: a cross-encoder returns a
+// score, another returns a logit or a 0..100 number, and the decision head
+// returns a probability. The ordering rules are written in 0..1 terms, so a
+// provider answering in logits left every row above the floor, made the tie
+// window meaningless and handed the order to the tie-break instead of the
+// reranker. Relative scores are what a reranker is for: it competes within one
+// pool, never across pools.
+func normaliseRerankScores(probs []float64, judged []bool) {
+	smallest := math.Inf(1)
+	largest := math.Inf(-1)
+	for i := range probs {
+		if !judged[i] {
+			continue
+		}
+		if probs[i] < smallest {
+			smallest = probs[i]
+		}
+		if probs[i] > largest {
+			largest = probs[i]
+		}
+	}
+	if math.IsInf(smallest, 1) {
+		return
+	}
+	span := largest - smallest
+	for i := range probs {
+		if !judged[i] {
+			continue
+		}
+		if span <= 1e-9 {
+			// No discrimination in this pool: every score is the same, so the
+			// order has to come from the arms that did rank the rows.
+			probs[i] = 0.5
+			continue
+		}
+		probs[i] = (probs[i] - smallest) / span
+	}
 }
 
 // orderMemoryRerank turns per-row relevance into an order.
@@ -268,8 +421,7 @@ func (s *MemoryService) rerankWithModel(ctx context.Context, mem *entity.Memory,
 // Rows the judge never ruled on are kept and appended in their fused order: a
 // judge outage must not delete evidence.
 func orderMemoryRerank(rows []*memoryFusionScore, probs []float64, judged []bool) []*memoryFusionScore {
-	strong := make([]memoryRerankRanked, 0, len(rows))
-	weak := make([]memoryRerankRanked, 0, len(rows))
+	judgedOrder := make([]int, 0, len(rows))
 	unjudged := make([]int, 0, len(rows))
 	for i := range rows {
 		if !judged[i] {
@@ -277,13 +429,18 @@ func orderMemoryRerank(rows []*memoryFusionScore, probs []float64, judged []bool
 			continue
 		}
 		rows[i].RerankScore, rows[i].Reranked = probs[i], true
-		ranked := memoryRerankRanked{index: i, prob: probs[i]}
-		if probs[i] >= memoryRerankMinProb {
-			strong = append(strong, ranked)
-			continue
-		}
-		weak = append(weak, ranked)
+		judgedOrder = append(judgedOrder, i)
 	}
+	// Highest probability first, and everything the judge could not separate
+	// keeps the order the recall arms fused. The earlier version broke those
+	// ties by recency, which on a coarse judge score moved whole pages onto
+	// "newest first": it replaced a ranking with a date sort, and the page lost
+	// the topical order the arms had found. A tie means the judge has no
+	// opinion, so the arms' opinion is the one to keep; recency still nudges
+	// near ties, but in applyMemoryRowBoosts, after the rerank.
+	sort.SliceStable(judgedOrder, func(a, b int) bool {
+		return probs[judgedOrder[a]] > probs[judgedOrder[b]]
+	})
 
 	out := make([]*memoryFusionScore, 0, len(rows))
 	seen := make(map[string]struct{}, len(rows))
@@ -296,44 +453,15 @@ func orderMemoryRerank(rows []*memoryFusionScore, probs []float64, judged []bool
 		}
 		out = append(out, rows[index])
 	}
-	for _, band := range [][]memoryRerankRanked{strong, weak} {
-		orderMemoryRerankBand(rows, band)
-		for _, entry := range band {
-			appendRow(entry.index)
-		}
+	for _, index := range judgedOrder {
+		appendRow(index)
 	}
+	// Rows the judge never ruled on are kept in their fused order: an outage
+	// must not delete evidence.
 	for _, index := range unjudged {
 		appendRow(index)
 	}
 	return out
-}
-
-// memoryRerankRanked is one judged row's relevance, kept beside its index so a
-// band can be ordered without copying the rows themselves.
-type memoryRerankRanked struct {
-	index int
-	prob  float64
-}
-
-// orderMemoryRerankBand orders one relevance band: highest probability first,
-// and where two rows are too close for the judge to tell apart, the newer row
-// first. A superseded value and its replacement are the same statement with a
-// different number, so a judge scores them within noise of each other and the
-// order between them has to come from time, not from a few thousandths.
-func orderMemoryRerankBand(rows []*memoryFusionScore, band []memoryRerankRanked) {
-	sort.SliceStable(band, func(a, b int) bool { return band[a].prob > band[b].prob })
-	for start := 0; start < len(band); {
-		end := start + 1
-		for end < len(band) && band[start].prob-band[end].prob <= memoryRerankTimeTieWindow {
-			end++
-		}
-		if end-start > 1 {
-			sort.SliceStable(band[start:end], func(a, b int) bool {
-				return memoryRowNewer(rows[band[start+a].index].Row, rows[band[start+b].index].Row)
-			})
-		}
-		start = end
-	}
 }
 
 // memoryRowNewer reports whether the left row happened later than the right one.

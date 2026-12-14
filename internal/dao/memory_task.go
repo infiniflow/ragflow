@@ -63,6 +63,27 @@ func (d *MemoryTaskDAO) CreateWithTask(ctx context.Context, db *gorm.DB, task *e
 // FindActiveByMemory returns the active row of one kind for a memory, so a
 // caller can queue at most one consolidation pass. Extraction rows are never
 // reused: each conversation is its own task.
+// HasOtherActiveByMemory reports whether a memory still has a live task of this
+// kind besides the one named. The caller is usually that task (the extraction
+// deciding whether its store completed the row set), and without the exclusion
+// it counts itself as outstanding work and parks every pass forever.
+func (d *MemoryTaskDAO) HasOtherActiveByMemory(ctx context.Context, db *gorm.DB, memoryID, kind, excludeTaskID string) (bool, error) {
+	if db == nil {
+		return false, errors.New("memory task: nil database")
+	}
+	if memoryID == "" || kind == "" {
+		return false, errors.New("memory task: memory id and kind are required")
+	}
+	var count int64
+	err := db.WithContext(ctx).Model(&entity.MemoryTask{}).
+		Where("memory_id = ? AND kind = ? AND state IN ? AND task_id <> ?", memoryID, kind, activeMemoryTaskStates, excludeTaskID).
+		Count(&count).Error
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 func (d *MemoryTaskDAO) FindActiveByMemory(ctx context.Context, db *gorm.DB, memoryID, kind string) (*entity.MemoryTask, error) {
 	if db == nil {
 		return nil, errors.New("memory task: nil database")

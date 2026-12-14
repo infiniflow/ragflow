@@ -165,6 +165,33 @@ func (e *memoryArmError) Code() common.ErrorCode { return common.CodeArgumentErr
 // searchFactsWithArms is the four-arm recall path. It assumes the caller has
 // already normalised the scope (memory ids, message types, exclusions) and the
 // validity filter; it only adds the arms and the Go-side fusion.
+// memorySupersededLastOn reports whether the page should lead with the
+// statements that are still in force.
+func memorySupersededLastOn(params map[string]interface{}) bool {
+	return strings.EqualFold(memoryStringParam(params["superseded_last"]), "on")
+}
+
+// orderSupersededLast moves rows the memory closed behind the ones still in
+// force, keeping every other order intact.
+//
+// invalid_at is the memory's own verdict that a later statement replaced this
+// one: consolidation closes the old row when it folds in the new value. The
+// retriever ignores that verdict today, so a page can lead with a value the
+// conversation abandoned. A stable partition is enough to fix it and cannot
+// reorder rows the memory never closed.
+func orderSupersededLast(rows []*memoryFusionScore) []*memoryFusionScore {
+	current := make([]*memoryFusionScore, 0, len(rows))
+	superseded := make([]*memoryFusionScore, 0, len(rows))
+	for _, row := range rows {
+		if strings.TrimSpace(memoryStringParam(row.Row["invalid_at"])) != "" {
+			superseded = append(superseded, row)
+			continue
+		}
+		current = append(current, row)
+	}
+	return append(current, superseded...)
+}
+
 // memoryFusionDepth is how many fused rows survive truncation.
 //
 // It is deeper than the page on purpose: the pool is what the date balance can
@@ -311,6 +338,17 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	}
 	trace.fused("validity", candidates)
 	candidates = s.rerankMemoryRows(ctx, memories[0], question, candidates)
+	// A superseded statement and the one that replaced it compete for the same
+	// page slots on equal terms: the invalidated row often ranks higher because
+	// it matches the question's wording, and the answer then reports a value the
+	// conversation already moved past. On a point-value question the current
+	// statement has to lead, so rows the memory closed are pushed behind the
+	// rows still in force. The order inside each group is untouched, and the
+	// pass is opt-in because a contradiction question needs the closed row.
+	if memorySupersededLastOn(params) {
+		candidates = orderSupersededLast(candidates)
+		trace.fused("superseded_last", candidates)
+	}
 	// The boosts correct the probability a row already has: recency, a closed
 	// validity, and how many statements agree. They are small multipliers, so
 	// they reorder near-ties and never lift an unjudged row over a judged one.

@@ -37,6 +37,20 @@ const (
 	// MemoryConsolidationFailed means the last pass failed and will be retried
 	// by the durable memory task, not by this row.
 	MemoryConsolidationFailed MemoryConsolidationStatus = "failed"
+	// MemoryConsolidationWaiting means a pass was requested while extraction
+	// still had work queued for this memory. A pass started then would read a
+	// half-written row set, fold the rows it found and immediately be owed
+	// another one: on a memory waiting for its last extraction task that is not
+	// a slow pass but an endless one, re-queued every reconcile cycle, and it
+	// starves the extraction it is waiting for because both run on the same
+	// workers. A waiting row is therefore skipped by the reconciler and promoted
+	// to pending by the extraction that finishes the row set.
+	MemoryConsolidationWaiting MemoryConsolidationStatus = "waiting"
+	// MemoryConsolidationExhausted means the pass failed often enough that a
+	// timer no longer schedules it. Only new extraction (Promote) or an explicit
+	// retry moves it again; without this the row retries forever, which is how a
+	// single poisoned memory keeps a queue busy for hours.
+	MemoryConsolidationExhausted MemoryConsolidationStatus = "exhausted"
 )
 
 // MemoryConsolidation is the per-memory consolidation state. The durable task

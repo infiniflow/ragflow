@@ -1043,6 +1043,17 @@ func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[str
 			params[key] = quota
 		}
 	}
+	// superseded_last=on puts the statements the memory closed (invalid_at)
+	// behind the ones still in force, so a point-value question is answered
+	// from the current value rather than from a superseded row that ranked
+	// higher on wording alone.
+	if value := strings.ToLower(strings.TrimSpace(c.Query("superseded_last"))); value != "" {
+		if value != "on" && value != "off" {
+			common.RespondError(c, common.CodeArgumentError, "superseded_last must be on or off")
+			return nil, nil, false
+		}
+		params["superseded_last"] = value
+	}
 	if traceID := c.GetHeader(memoryFactTraceHeader); traceID != "" {
 		params["fact_trace_id"] = traceID
 	}

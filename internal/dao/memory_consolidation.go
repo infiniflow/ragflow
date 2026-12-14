@@ -243,8 +243,12 @@ func (d *MemoryConsolidationDAO) MarkConsolidated(ctx context.Context, db *gorm.
 			"owner_task_id":   "",
 			"consolidated_at": now,
 			"last_error":      "",
-			"update_time":     now.UnixMilli(),
-			"update_date":     now,
+			// A successful pass clears the failure budget. Without this the count
+			// only ever grows: a healthy memory that failed six times over a week
+			// would be retired as exhausted.
+			"attempt_count": 0,
+			"update_time":   now.UnixMilli(),
+			"update_date":   now,
 		}).Error
 }
 
@@ -259,6 +263,12 @@ func (d *MemoryConsolidationDAO) MarkPending(ctx context.Context, db *gorm.DB, m
 		Updates(map[string]any{
 			"status":        entity.MemoryConsolidationPending,
 			"owner_task_id": "",
+			// A pass that finished its batch did not fail, even when it left
+			// rows for the next one. Counting it would make a busy memory look
+			// poisoned: a conversation split into eight merge groups retires
+			// itself on the eighth pass. Only consecutive failures accumulate.
+			"attempt_count": 0,
+			"last_error":    "",
 			"update_time":   now.UnixMilli(),
 			"update_date":   now,
 		}).Error
@@ -279,6 +289,73 @@ func (d *MemoryConsolidationDAO) MarkFailed(ctx context.Context, db *gorm.DB, me
 			"update_time":   now.UnixMilli(),
 			"update_date":   now,
 		}).Error
+}
+
+// MarkWaiting parks a pass that cannot run yet because extraction still owns
+// part of the row set. The reconciler skips this status entirely; the last
+// extraction of the memory promotes the row back to pending.
+func (d *MemoryConsolidationDAO) MarkWaiting(ctx context.Context, db *gorm.DB, memoryID string, now time.Time) error {
+	if db == nil {
+		return errors.New("memory consolidation: nil database")
+	}
+	return db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
+		Where("memory_id = ? AND status IN ?", memoryID, []entity.MemoryConsolidationStatus{
+			entity.MemoryConsolidationPending,
+			entity.MemoryConsolidationFailed,
+			entity.MemoryConsolidationRunning,
+		}).
+		Updates(map[string]any{
+			"status":        entity.MemoryConsolidationWaiting,
+			"owner_task_id": "",
+			"update_time":   now.UnixMilli(),
+			"update_date":   now,
+		}).Error
+}
+
+// MarkExhausted retires a row that has failed too often to be worth a timer.
+// The error stays on the row so the reason is visible; a later extraction
+// promotes it again with a fresh budget.
+func (d *MemoryConsolidationDAO) MarkExhausted(ctx context.Context, db *gorm.DB, memoryID, lastError string, now time.Time) error {
+	if db == nil {
+		return errors.New("memory consolidation: nil database")
+	}
+	return db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
+		Where("memory_id = ?", memoryID).
+		Updates(map[string]any{
+			"status":        entity.MemoryConsolidationExhausted,
+			"owner_task_id": "",
+			"last_error":    lastError,
+			"update_time":   now.UnixMilli(),
+			"update_date":   now,
+		}).Error
+}
+
+// Promote moves a waiting or exhausted row back to pending with a fresh retry
+// budget. It is the extraction's signal that the row set just changed, so a
+// parked pass now has something new to fold.
+func (d *MemoryConsolidationDAO) Promote(ctx context.Context, db *gorm.DB, memoryID string, now time.Time) (bool, error) {
+	if db == nil {
+		return false, errors.New("memory consolidation: nil database")
+	}
+	result := db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
+		Where("memory_id = ? AND status IN ?", memoryID, []entity.MemoryConsolidationStatus{
+			entity.MemoryConsolidationWaiting,
+			entity.MemoryConsolidationExhausted,
+			entity.MemoryConsolidationPending,
+			entity.MemoryConsolidationFailed,
+		}).
+		Updates(map[string]any{
+			"status":        entity.MemoryConsolidationPending,
+			"owner_task_id": "",
+			"attempt_count": 0,
+			"last_error":    "",
+			"update_time":   now.UnixMilli(),
+			"update_date":   now,
+		})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected > 0, nil
 }
 
 func memoryConsolidationTimePtr(value time.Time) *time.Time { return &value }

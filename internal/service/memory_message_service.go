@@ -509,6 +509,42 @@ func (s *MemoryMessageService) ReconcileMemoryTasks(ctx context.Context, limit i
 // a lost wake-up is noticed within one reconcile cycle.
 const memoryConsolidationStaleAfter = 5 * time.Minute
 
+const (
+	// memoryConsolidationMaxAttempts is how many failed passes a row is worth
+	// before the timer stops scheduling it. The count is cleared by a success
+	// and by a promotion from extraction, so it measures one streak, not the
+	// memory's whole life.
+	memoryConsolidationMaxAttempts = 6
+	// memoryConsolidationRetryBase is the first retry delay after a failure; it
+	// doubles per attempt up to memoryConsolidationRetryMax. Without it a
+	// failing row is retried every reconcile cycle forever, which is how one
+	// poisoned memory kept a worker pool busy for hours.
+	memoryConsolidationRetryBase = 30 * time.Second
+	memoryConsolidationRetryMax  = 30 * time.Minute
+	// memoryConsolidationQueuePerPass bounds how many passes one reconcile
+	// cycle may queue, so a backlog drains steadily instead of in a burst that
+	// takes the whole worker pool away from extraction.
+	memoryConsolidationQueuePerPass = 4
+)
+
+// consolidationRetryDelay is the backoff before attempt+1.
+func consolidationRetryDelay(attempts int) time.Duration {
+	if attempts <= 0 {
+		return 0
+	}
+	delay := memoryConsolidationRetryBase
+	for i := 1; i < attempts; i++ {
+		delay *= 2
+		if delay >= memoryConsolidationRetryMax {
+			return memoryConsolidationRetryMax
+		}
+	}
+	if delay > memoryConsolidationRetryMax {
+		return memoryConsolidationRetryMax
+	}
+	return delay
+}
+
 // ReconcileMemoryConsolidations re-queues consolidation for memories whose state
 // row has been waiting: no extraction asked for a pass (or the ask was lost), and
 // no durable task is active. It is the counterpart of ReconcileMemoryTasks: that
@@ -547,6 +583,49 @@ func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context
 			// state below it is not stale, it is in progress.
 			continue
 		}
+		// Extraction is the producer and consolidation the consumer: a pass
+		// queued while another window is still being written reads a row set
+		// that is about to change, folds what it finds, and is owed another
+		// pass for as long as the extraction lasts. On a memory waiting for its
+		// last window that is not a slow pass but an endless one, and it takes
+		// the workers the extraction needs. Park it as waiting; the extraction
+		// that stores the last window promotes it.
+		extracting, err := s.memoryTaskDAO.HasOtherActiveByMemory(ctx, s.memories.db, state.MemoryID, entity.MemoryTaskKindExtract, "")
+		if err != nil {
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: look up extraction of %s: %w", state.MemoryID, err))
+			continue
+		}
+		if extracting {
+			if state.Status != entity.MemoryConsolidationWaiting {
+				if markErr := dao.NewMemoryConsolidationDAO().MarkWaiting(ctx, s.memories.db, state.MemoryID, now); markErr != nil {
+					reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: park consolidation of %s: %w", state.MemoryID, markErr))
+				}
+			}
+			continue
+		}
+		// A row that keeps failing is a bug or a broken memory, not a schedule
+		// the timer should keep honouring: retire it and leave the reason on it.
+		if state.AttemptCount >= memoryConsolidationMaxAttempts {
+			if markErr := dao.NewMemoryConsolidationDAO().MarkExhausted(ctx, s.memories.db, state.MemoryID,
+				fmt.Sprintf("retired after %d failed passes; last error: %s", state.AttemptCount, state.LastError), now); markErr != nil {
+				reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: retire consolidation of %s: %w", state.MemoryID, markErr))
+			} else {
+				common.Warn(fmt.Sprintf("memory: consolidation of %s retired after %d failed passes", state.MemoryID, state.AttemptCount))
+			}
+			continue
+		}
+		// Exponential backoff: the row's own update marks the last attempt.
+		if state.UpdateTime != nil {
+			// update_time is the row's write clock in millis, the same field
+			// ListStale ages the row by; update_date is not maintained by every
+			// writer, so it is not a reliable schedule.
+			if due := time.UnixMilli(*state.UpdateTime).Add(consolidationRetryDelay(state.AttemptCount)); now.Before(due) {
+				continue
+			}
+		}
+		if queued >= memoryConsolidationQueuePerPass {
+			break
+		}
 		// A running state with no task behind it is the crash footprint: its
 		// owner completed or vanished, so nothing will ever write idle back. It is
 		// recoverable exactly like a pending row, and the takeover in MarkRunning
@@ -579,6 +658,28 @@ func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context
 		common.Info(fmt.Sprintf("memory: reconciliation queued %d consolidation pass(es) out of %d stale state(s)", queued, len(stale)))
 	}
 	return reconcileErr
+}
+
+// requestConsolidationAfterExtraction decides whether this store finished the
+// row set, and either queues the pass (last window) or parks it (more windows
+// still extracting).
+func (s *MemoryMessageService) requestConsolidationAfterExtraction(ctx context.Context, mem *CreateMemoryResponse, task *entity.MemoryTask) {
+	if mem == nil || task == nil {
+		return
+	}
+	pending, err := s.memoryTaskDAO.HasOtherActiveByMemory(ctx, s.memories.db, task.MemoryID, entity.MemoryTaskKindExtract, task.TaskID)
+	if err != nil {
+		common.Warn(fmt.Sprintf("memory: look up remaining extraction for %s failed, queueing the pass: %v", task.MemoryID, err))
+		s.requestMemoryConsolidation(ctx, mem)
+		return
+	}
+	if pending {
+		if err := dao.NewMemoryConsolidationDAO().MarkWaiting(ctx, s.memories.db, task.MemoryID, memoryNow()); err != nil {
+			common.Warn(fmt.Sprintf("memory: park consolidation of %s failed: %v", task.MemoryID, err))
+		}
+		return
+	}
+	s.requestMemoryConsolidation(ctx, mem)
 }
 
 // generateRawMessageID returns the Redis auto-increment id used by the Python

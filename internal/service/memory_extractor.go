@@ -504,8 +504,15 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 				// Extraction stored rows; merge them into observations. The pass
 				// runs on its own durable task, so a failure here only delays
 				// consolidation and never fails the extraction that just stored.
+				//
+				// Whether it is safe to queue that pass now depends on the rest
+				// of the memory's extraction: a pass started while another
+				// window is still being written folds a row set that is about to
+				// change, finds more work, and is owed another pass for as long
+				// as the extraction lasts. The row is parked as waiting instead,
+				// and the extraction that stores the last window promotes it.
 				if cfgErr == nil {
-					s.requestMemoryConsolidation(ctx, mem)
+					s.requestConsolidationAfterExtraction(ctx, mem, task)
 				} else {
 					common.Warn(fmt.Sprintf("memory: skip consolidation request for %s: %v", task.MemoryID, cfgErr))
 				}

@@ -17,6 +17,7 @@
 package service
 
 import (
+	models "ragflow/internal/entity/models"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -55,18 +56,19 @@ func TestOrderMemoryRerankSortsByRelevanceAndKeepsLowRows(t *testing.T) {
 	}
 }
 
-// TestOrderMemoryRerankPrefersTheNewerOfTwoNearTies pins the update rule: two
-// statements the judge cannot tell apart are the same claim with different
-// values, so the newer one leads. A gap wider than the tie window still lets
-// relevance win.
-func TestOrderMemoryRerankPrefersTheNewerOfTwoNearTies(t *testing.T) {
+// TestOrderMemoryRerankKeepsTheFusedOrderOnATie pins the tie rule: when the
+// judge cannot separate two rows, the order the recall arms fused them in is
+// kept. Breaking the tie by recency moved whole pages onto "newest first",
+// which replaced a topical ranking with a date sort — recency still nudges near
+// ties, but in applyMemoryRowBoosts, after the rerank.
+func TestOrderMemoryRerankKeepsTheFusedOrderOnATie(t *testing.T) {
 	rows := []*memoryFusionScore{
 		{Row: map[string]interface{}{"content": "8 conditional probability problems", "valid_at": "2024-02-15 00:00:00"}},
 		{Row: map[string]interface{}{"content": "12 conditional probability problems", "valid_at": "2024-04-05 00:00:00"}},
 	}
 	ordered := orderMemoryRerank(rows, []float64{0.82, 0.80}, []bool{true, true})
-	if ordered[0].Row["content"] != "12 conditional probability problems" {
-		t.Fatalf("near tie kept the older value first: %v", ordered[0].Row["content"])
+	if ordered[0].Row["content"] != "8 conditional probability problems" {
+		t.Fatalf("a near tie dropped the fused order: %v", ordered[0].Row["content"])
 	}
 
 	clear := []*memoryFusionScore{
@@ -453,10 +455,10 @@ func TestPairMemoryConflictsOnlyTouchesThePage(t *testing.T) {
 	}
 }
 
-// TestOrderMemoryRerankBreaksSameDayTiesByMessageID covers day-granular dates:
-// two statements from one session share a date, and the later one is the later
-// message, so the id decides which is current.
-func TestOrderMemoryRerankBreaksSameDayTiesByMessageID(t *testing.T) {
+// TestOrderMemoryRerankKeepsTheFusedOrderOnASameDayTie covers day-granular
+// dates: two statements from one session share a date, and the reranker is not
+// the place that decides which is current — applyMemoryRowBoosts is.
+func TestOrderMemoryRerankKeepsTheFusedOrderOnASameDayTie(t *testing.T) {
 	rows := []*memoryFusionScore{
 		{Row: map[string]interface{}{
 			"message_id": memoryStringParam(int64(31598)),
@@ -471,8 +473,8 @@ func TestOrderMemoryRerankBreaksSameDayTiesByMessageID(t *testing.T) {
 	}
 	ordered := orderMemoryRerank(rows, []float64{0.80, 0.79}, []bool{true, true})
 
-	if ordered[0].Row["content"] != "15 classification problems completed" {
-		t.Fatalf("same-day tie kept %v first, want the later message", ordered[0].Row["content"])
+	if ordered[0].Row["content"] != "10 classification problems completed" {
+		t.Fatalf("same-day tie reordered the page: %v", ordered[0].Row["content"])
 	}
 }
 
@@ -529,5 +531,65 @@ func TestProjectMemoryRowInlinesEarlierStates(t *testing.T) {
 	want := "templates include register, login, dashboard and transactions (earlier: templates include register, login and dashboard / templates include register, login)"
 	if content != want {
 		t.Fatalf("content = %q, want %q", content, want)
+	}
+}
+
+// TestMemoryRerankTemplatesFitOneDecisionRequest pins the batch arithmetic: one
+// request may carry at most models.MaxDecisionQuestions questions, and each row
+// costs one question per phrasing. Growing the template set without shrinking
+// the batch would silently exceed the endpoint's limit.
+func TestMemoryRerankTemplatesFitOneDecisionRequest(t *testing.T) {
+	if len(memoryRerankTemplates) < 2 {
+		t.Fatalf("templates = %d, want the calibration's phrasings: a single "+
+			"phrasing lets its own wording decide the order", len(memoryRerankTemplates))
+	}
+	if perRequest := memoryRerankBatchPassages * len(memoryRerankTemplates); perRequest > models.MaxDecisionQuestions {
+		t.Fatalf("one request asks %d questions, over the endpoint's %d", perRequest, models.MaxDecisionQuestions)
+	}
+	if memoryRerankBatchPassages < 1 {
+		t.Fatalf("batch passages = %d, want at least one row per request", memoryRerankBatchPassages)
+	}
+}
+
+// TestOrderMemoryRerankByGateKeepsFusedOrderWithinGroups pins the decision
+// head's only defensible effect on a page: rows it is confident about lead,
+// rows it rejects follow, and the order inside each group stays the one the
+// recall arms produced. Sorting by its probability instead was measured at
+// 0.441 against the cross-encoder's 0.769 on forty questions; the head answers
+// "is this needed", which is near-one for anything on topic.
+func TestOrderMemoryRerankByGateKeepsFusedOrderWithinGroups(t *testing.T) {
+	rows := []*memoryFusionScore{
+		{Row: map[string]interface{}{"content": "fused-first, confident"}},
+		{Row: map[string]interface{}{"content": "fused-second, rejected"}},
+		{Row: map[string]interface{}{"content": "fused-third, confident"}},
+	}
+	ordered := orderMemoryRerankByGate(rows, []float64{0.95, 0.10, 0.90}, []bool{true, true, true}, 0.80)
+	got := []string{
+		ordered[0].Row["content"].(string),
+		ordered[1].Row["content"].(string),
+		ordered[2].Row["content"].(string),
+	}
+	want := []string{"fused-first, confident", "fused-third, confident", "fused-second, rejected"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestOrderMemoryRerankByGateChangesNothingWhenTheJudgeIsUndecided pins the
+// fail-open rule: a judge that scores everything the same must leave the fused
+// order untouched rather than reshuffle it on noise.
+func TestOrderMemoryRerankByGateChangesNothingWhenTheJudgeIsUndecided(t *testing.T) {
+	rows := []*memoryFusionScore{
+		{Row: map[string]interface{}{"content": "a"}},
+		{Row: map[string]interface{}{"content": "b"}},
+		{Row: map[string]interface{}{"content": "c"}},
+	}
+	ordered := orderMemoryRerankByGate(rows, []float64{0.5, 0.5, 0.5}, []bool{true, true, true}, 0.80)
+	for i, want := range []string{"a", "b", "c"} {
+		if ordered[i].Row["content"] != want {
+			t.Fatalf("row %d = %v, want %s", i, ordered[i].Row["content"], want)
+		}
 	}
 }
