@@ -37,12 +37,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"math/big"
 	"ragflow/internal/common"
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -587,14 +585,15 @@ func evalFilterValue(item any, op, target string) bool {
 }
 
 // equalNormValue reports whether raw, whose normValue is norm, equals the
-// configured filter value target. When raw is a number and target parses as
-// a finite number they compare numerically, so 1234567 matches "1234567"
-// and "1.234567e+06" (how %v used to print it). Everything else compares
-// the normalized text.
+// configured filter value target. When raw is a number (native, float or
+// json.Number) and target is a JSON number, they compare as exact rationals,
+// so 1234567 matches "1234567" and "1.234567e+06" (how %v used to print it)
+// while adjacent large IDs such as 9007199254740992 and 9007199254740993
+// stay distinct. Everything else compares the normalized text.
 func equalNormValue(raw any, norm, target string) bool {
-	if n, ok := toFloat64OK(raw); ok {
-		if t, err := strconv.ParseFloat(strings.TrimSpace(target), 64); err == nil && !math.IsInf(t, 0) && !math.IsNaN(t) {
-			return n == t
+	if n := runtime.ExactNumberRatio(raw); n != nil {
+		if t := runtime.ExactNumberRatio(json.Number(target)); t != nil {
+			return n.Cmp(t) == 0
 		}
 	}
 	return norm == target

@@ -17,6 +17,7 @@
 package component
 
 import (
+	"encoding/json"
 	"testing"
 
 	"ragflow/internal/agent/canvas"
@@ -903,6 +904,58 @@ func TestSwitch_WholeReferenceComparesValue(t *testing.T) {
 				"n":    float64(1234567),
 				"name": "Hello",
 			}
+			ctx := withStateForTest(t.Context(), state)
+
+			inputs := map[string]any{
+				"conditions": []any{
+					map[string]any{
+						"op": "and",
+						"to": "match_route",
+						"clauses": []any{
+							map[string]any{"left": tc.left, "op": tc.op, "right": tc.right},
+						},
+					},
+				},
+				"default": "fallback",
+			}
+			out, err := s.Invoke(ctx, nil, inputs)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
+				t.Errorf("_next: got %v, want [%q]", targets, tc.want)
+			}
+		})
+	}
+}
+
+// TestSwitch_PreservedNumberAndLiteralText: a json.Number reference (how
+// QueritSearch exposes json.search_id) works with the ordering operators and
+// compares exactly, and text around a reference stays part of the operand.
+func TestSwitch_PreservedNumberAndLiteralText(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		left  string
+		op    string
+		right any
+		want  string
+	}{
+		{"json number > 0", "{{search_0@json.search_id}}", ">", "0", "match_route"},
+		{"json number >= itself", "{{search_0@json.search_id}}", ">=", "11099848653006015581", "match_route"},
+		{"json number < next id", "{{search_0@json.search_id}}", "<", "11099848653006015582", "match_route"},
+		{"json number <= previous id", "{{search_0@json.search_id}}", "<=", "11099848653006015580", "fallback"},
+		{"json number == previous id", "{{search_0@json.search_id}}", "==", "11099848653006015580", "fallback"},
+		{"json number == itself", "{{search_0@json.search_id}}", "==", "11099848653006015581", "match_route"},
+		{"literal spaces ==", " {{begin_0@word}} ", "==", "cat", "fallback"},
+		{"literal spaces == spaced", " {{begin_0@word}} ", "==", " cat ", "match_route"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := NewSwitchComponent(nil)
+			state := canvas.NewCanvasState("run-json-number", "task-json-number")
+			state.Outputs["search_0"] = map[string]any{
+				"json": map[string]any{"search_id": json.Number("11099848653006015581")},
+			}
+			state.Outputs["begin_0"] = map[string]any{"word": "cat"}
 			ctx := withStateForTest(t.Context(), state)
 
 			inputs := map[string]any{

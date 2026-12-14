@@ -250,8 +250,8 @@ func TestFlattenMap_ShallowNesting(t *testing.T) {
 }
 
 // TestResolveWholeVar: only a string that is exactly one {{...}} reference
-// (surrounding whitespace allowed) yields the raw value; text around the
-// reference, plain text and unresolved references do not.
+// yields the raw value; text or spaces around the reference, plain text and
+// unresolved references do not. Spaces inside the braces are allowed.
 func TestResolveWholeVar(t *testing.T) {
 	state := NewCanvasState("r1", "t1")
 	state.SetVar("begin_0", "tags", []any{"a", "b"})
@@ -263,7 +263,8 @@ func TestResolveWholeVar(t *testing.T) {
 		wantOK bool
 	}{
 		{"{{begin_0@tags}}", []any{"a", "b"}, true},
-		{"  {{ begin_0@n }} ", float64(1234567), true},
+		{"{{ begin_0@n }}", float64(1234567), true},
+		{" {{begin_0@n}} ", nil, false},
 		{"tags: {{begin_0@tags}}", nil, false},
 		{"{{begin_0@tags}}{{begin_0@n}}", nil, false},
 		{"plain", nil, false},

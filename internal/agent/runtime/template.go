@@ -64,22 +64,22 @@ func ExtractRefs(s string) []string {
 	return common.Deduplicate(refs)
 }
 
-// ResolveWholeVar returns the raw state value when s, ignoring surrounding
-// whitespace, is exactly one {{...}} reference. ok is false when s is plain
-// text, mixes text and references, or the reference does not resolve to a
-// non-nil value. Comparison operators use it so a referenced list, map or
-// number is compared as a value; ResolveTemplate would turn it into JSON
+// ResolveWholeVar returns the raw state value when s is exactly one {{...}}
+// reference. ok is false when s is plain text, has any text around the
+// reference (spaces included, since they are part of the value), or the
+// reference does not resolve to a non-nil value. Spaces inside the braces are
+// matched by VarRefPattern. Comparison operators use it so a referenced list
+// or map is compared as a value; ResolveTemplate would turn it into JSON
 // text.
 func ResolveWholeVar(s string, state *CanvasState) (value any, ok bool) {
 	if state == nil {
 		return nil, false
 	}
-	trimmed := strings.TrimSpace(s)
-	loc := VarRefPattern.FindStringSubmatchIndex(trimmed)
-	if loc == nil || loc[0] != 0 || loc[1] != len(trimmed) {
+	loc := VarRefPattern.FindStringSubmatchIndex(s)
+	if loc == nil || loc[0] != 0 || loc[1] != len(s) {
 		return nil, false
 	}
-	v, err := state.GetVar(trimmed[loc[2]:loc[3]])
+	v, err := state.GetVar(s[loc[2]:loc[3]])
 	if err != nil || v == nil {
 		return nil, false
 	}

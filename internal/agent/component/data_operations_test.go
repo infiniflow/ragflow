@@ -17,6 +17,7 @@
 package component
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -329,6 +330,77 @@ func TestDataOperations_FilterValuesExponentNumber(t *testing.T) {
 		if row, _ := got[0].(map[string]any); row["name"] != tc.want {
 			t.Errorf("op %q: kept %v, want name=%s", tc.op, got[0], tc.want)
 		}
+	}
+}
+
+// TestDataOperations_FilterValuesAdjacentIDs: equality on a numeric field is
+// exact. 9007199254740993 rounds to 9007199254740992 as a float64, so a
+// float comparison would select the wrong row.
+func TestDataOperations_FilterValuesAdjacentIDs(t *testing.T) {
+	for _, tc := range []struct {
+		op    string
+		value string
+		want  []string
+	}{
+		{"=", "9007199254740993", []string{"json"}},
+		{"=", "9007199254740992", []string{"float"}},
+		{"=", "9.007199254740992e+15", []string{"float"}},
+		{"≠", "9007199254740993", []string{"float"}},
+		{"!=", "9007199254740992", []string{"json"}},
+	} {
+		c, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{"begin_0@rows"},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "id", "operator": tc.op, "value": tc.value}},
+		})
+		state := canvas.NewCanvasState("run-5i", "task-5i")
+		state.Outputs["begin_0"] = map[string]any{"rows": []any{
+			map[string]any{"name": "float", "id": float64(9007199254740992)},
+			map[string]any{"name": "json", "id": json.Number("9007199254740993")},
+		}}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s %s: Invoke: %v", tc.op, tc.value, err)
+		}
+		got, _ := out["result"].([]any)
+		names := make([]string, 0, len(got))
+		for _, row := range got {
+			names = append(names, row.(map[string]any)["name"].(string))
+		}
+		if !reflect.DeepEqual(names, tc.want) {
+			t.Errorf("%s %s: kept %v, want %v", tc.op, tc.value, names, tc.want)
+		}
+	}
+}
+
+// TestDataOperations_FilterValuesReferenceWithLiteralSpaces: text around a
+// {{...}} reference, including spaces, is part of the rule value.
+func TestDataOperations_FilterValuesReferenceWithLiteralSpaces(t *testing.T) {
+	c, _ := NewDataOperationsComponent(map[string]any{
+		"query":         []string{"begin_0@rows"},
+		"operations":    "filter_values",
+		"filter_values": []map[string]any{{"key": "text", "operator": "contains", "value": " {{begin_0@word}} "}},
+	})
+	state := canvas.NewCanvasState("run-5s", "task-5s")
+	state.Outputs["begin_0"] = map[string]any{
+		"word": "cat",
+		"rows": []any{
+			map[string]any{"text": "a cat sleeps"},
+			map[string]any{"text": "a category label"},
+		},
+	}
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	got, _ := out["result"].([]any)
+	want := []any{map[string]any{"text": "a cat sleeps"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("kept %v, want %v", got, want)
 	}
 }
 

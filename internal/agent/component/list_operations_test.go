@@ -513,6 +513,42 @@ func TestListOperations_FilterEqExponentNumber(t *testing.T) {
 	}
 }
 
+// TestListOperations_FilterEqAdjacentIDs: equality on numeric items is exact.
+// 9007199254740993 rounds to 9007199254740992 as a float64.
+func TestListOperations_FilterEqAdjacentIDs(t *testing.T) {
+	items := []any{float64(9007199254740992), json.Number("9007199254740993")}
+	for _, tc := range []struct {
+		op    string
+		value string
+		want  []any
+	}{
+		{"=", "9007199254740993", []any{json.Number("9007199254740993")}},
+		{"=", "9007199254740992", []any{float64(9007199254740992)}},
+		{"=", "9.007199254740992e+15", []any{float64(9007199254740992)}},
+		{"≠", "9007199254740993", []any{float64(9007199254740992)}},
+	} {
+		c, err := NewListOperationsComponent(map[string]any{
+			"query":      "begin_0@ids",
+			"operations": "filter",
+			"filter":     map[string]any{"operator": tc.op, "value": tc.value},
+		})
+		if err != nil {
+			t.Fatalf("NewListOperationsComponent: %v", err)
+		}
+		state := canvas.NewCanvasState("run-fids", "task-fids")
+		state.Outputs["begin_0"] = map[string]any{"ids": items}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s %s: Invoke: %v", tc.op, tc.value, err)
+		}
+		if got := out["result"]; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %s: got %v, want %v", tc.op, tc.value, got, tc.want)
+		}
+	}
+}
+
 // TestListOperations_UnknownOp_ReturnsError pins Change #1: the
 // defensive default: branch in Invoke() must surface an explicit
 // error for any operation name that bypasses the allowlist. We

@@ -34,8 +34,11 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -436,6 +439,19 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 		// the whole canvas run. Falling through to the next condition or
 		// the else targets matches how the string operators already
 		// tolerate unparseable operands.
+		if le, re := exactNumber(lv), exactNumber(right); le != nil && re != nil {
+			c := le.Cmp(re)
+			switch op {
+			case ">":
+				return c > 0, nil
+			case "<":
+				return c < 0, nil
+			case ">=":
+				return c >= 0, nil
+			default:
+				return c <= 0, nil
+			}
+		}
 		ln, lok := numericize(lv)
 		rn, rok := numericize(right)
 		if !lok || !rok {
@@ -468,11 +484,11 @@ func leftValue(left string, state *runtime.CanvasState) any {
 	if !runtime.VarRefPattern.MatchString(left) {
 		return left
 	}
-	// A whole {{...}} reference compares as the referenced value, so a
-	// list or map formats the same way as an array-valued right operand
-	// and numbers still go through numericize. Mixed text and references
-	// render as text.
-	if v, ok := runtime.ResolveWholeVar(left, state); ok {
+	// A whole {{...}} reference to a list or map compares as the
+	// referenced value, so it formats the same way as an array-valued right
+	// operand. Scalars (strings, numbers, json.Number) and mixed text keep
+	// the rendered text, which numericize and exactNumber parse.
+	if v, ok := runtime.ResolveWholeVar(left, state); ok && isStructuredValue(v) {
 		return v
 	}
 	resolved, err := runtime.ResolveTemplate(left, state)
@@ -523,12 +539,38 @@ func equalFoldValues(a, b any) bool {
 	// Numeric strings should still numeric-compare (so "1" == 1 holds
 	// at the DSL level), but otherwise fall back to case-folded string
 	// compare.
+	if ae, be := exactNumber(as), exactNumber(bs); ae != nil && be != nil {
+		return ae.Cmp(be) == 0
+	}
 	if an, ok := numericize(as); ok {
 		if bn, ok2 := numericize(bs); ok2 {
 			return an == bn
 		}
 	}
 	return strings.EqualFold(as, bs)
+}
+
+// exactNumber returns v as an exact rational when it is a native number,
+// a json.Number, or a string holding a JSON number. Large integer IDs (for
+// example QueritSearch's json.search_id) then compare without float64
+// rounding. It returns nil otherwise; callers fall back to numericize.
+func exactNumber(v any) *big.Rat {
+	if s, ok := v.(string); ok {
+		return runtime.ExactNumberRatio(json.Number(s))
+	}
+	return runtime.ExactNumberRatio(v)
+}
+
+// isStructuredValue reports whether v is a list or map.
+func isStructuredValue(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch reflect.TypeOf(v).Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+		return true
+	}
+	return false
 }
 
 // numericize attempts to convert v to float64. Returns ok=false if v
@@ -545,6 +587,12 @@ func numericize(v any) (float64, bool) {
 		n = x
 	case float32:
 		n = float64(x)
+	case json.Number:
+		f, err := strconv.ParseFloat(x.String(), 64)
+		if err != nil {
+			return 0, false
+		}
+		n = f
 	case string:
 		f, err := strconv.ParseFloat(x, 64)
 		if err != nil {
