@@ -173,14 +173,14 @@ func (dao *ConnectorDAO) LinkDatasetConnectorsTx(ctx context.Context, tx *gorm.D
 			return nil, err
 		}
 		identity := identities[kbID]
-		taskID, err := scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true, identity)
+		taskID, err := scheduleConnectorTask(ctx, tx, &fullConnector, kbID, connectorTaskTypeSync, true, identity)
 		if err != nil {
 			return nil, err
 		}
 		taskIDs = append(taskIDs, taskID)
 
 		if connectorConfigBool(fullConnector.Config, "sync_deleted_files") {
-			taskID, err = scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false, identity)
+			taskID, err = scheduleConnectorTask(ctx, tx, &fullConnector, kbID, connectorTaskTypePrune, false, identity)
 			if err != nil {
 				return nil, err
 			}
@@ -259,6 +259,17 @@ func (dao *ConnectorDAO) CancelRunningOrScheduledLogs(ctx context.Context, db *g
 
 // ScheduleConnectorTasks schedules sync and optional prune tasks for a connector.
 func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB, connectorID string) ([]string, error) {
+	return dao.scheduleConnectorTasks(ctx, db, connectorID, false)
+}
+
+// ScheduleConnectorTasksFromBeginning schedules the connector's sync tasks as
+// full scans, ignoring the waterline of earlier successful syncs. It is used
+// when an edit changed what the connector scans.
+func (dao *ConnectorDAO) ScheduleConnectorTasksFromBeginning(ctx context.Context, db *gorm.DB, connectorID string) ([]string, error) {
+	return dao.scheduleConnectorTasks(ctx, db, connectorID, true)
+}
+
+func (dao *ConnectorDAO) scheduleConnectorTasks(ctx context.Context, db *gorm.DB, connectorID string, fromBeginning bool) ([]string, error) {
 	taskIDs := []string{}
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var connector entity.Connector
@@ -282,7 +293,7 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB
 
 		for _, mapping := range mappings {
 			identity := identities[mapping.KbID]
-			taskID, err := scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypeSync, false, identity)
+			taskID, err := scheduleConnectorTask(ctx, tx, &connector, mapping.KbID, connectorTaskTypeSync, fromBeginning, identity)
 			if err != nil {
 				return err
 			}
@@ -290,7 +301,7 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB
 				taskIDs = append(taskIDs, taskID)
 			}
 			if connectorConfigBool(connector.Config, "sync_deleted_files") {
-				taskID, err = scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypePrune, false, identity)
+				taskID, err = scheduleConnectorTask(ctx, tx, &connector, mapping.KbID, connectorTaskTypePrune, false, identity)
 				if err != nil {
 					return err
 				}
@@ -509,7 +520,8 @@ func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, t
 	}, identity)
 }
 
-func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool, identity syncLogIdentity) (string, error) {
+func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.Connector, kbID, taskType string, reindex bool, identity syncLogIdentity) (string, error) {
+	connectorID := connector.ID
 	var scheduled entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, string(entity.TaskStatusSchedule)).
@@ -548,12 +560,26 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 				pollRangeEnd := latest.PollRangeEnd.Time()
 				pollRangeStart = &pollRangeEnd
 			}
+			if connector.Source == confluenceConnectorSource && !reindex {
+				// A full scan scheduled after the last successful sync (for
+				// example after the Confluence scope changed) may have been
+				// canceled or failed before it finished. Its scope is then
+				// still unscanned, so the older waterline must not be reused.
+				pending, err := unfinishedFullSyncAfter(ctx, tx, connectorID, kbID, &latest)
+				if err != nil {
+					return "", err
+				}
+				if pending {
+					reindex = true
+				}
+			}
 		}
 	}
 
 	fromBeginning := "0"
 	if reindex {
 		fromBeginning = "1"
+		pollRangeStart = nil
 	}
 	now := time.Now().Local()
 	taskID := common.GenerateToken()
@@ -681,4 +707,22 @@ func (dao *ConnectorDAO) listLogs(ctx context.Context, db *gorm.DB, applyScope f
 	}
 
 	return logs, total, nil
+}
+
+const confluenceConnectorSource = "confluence"
+
+// unfinishedFullSyncAfter reports whether a from-beginning sync task was created
+// after latestDone and ended without completing (canceled or failed).
+func unfinishedFullSyncAfter(ctx context.Context, tx *gorm.DB, connectorID, kbID string, latestDone *entity.SyncLogs) (bool, error) {
+	if latestDone.CreateTime == nil {
+		return false, nil
+	}
+	var count int64
+	err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND from_beginning = ? AND status IN ? AND create_time > ?",
+			connectorID, kbID, connectorTaskTypeSync, "1",
+			[]string{string(entity.TaskStatusCancel), string(entity.TaskStatusFail)},
+			*latestDone.CreateTime).
+		Count(&count).Error
+	return count > 0, err
 }
