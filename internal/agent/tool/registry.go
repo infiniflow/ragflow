@@ -1061,6 +1061,13 @@ func buildTinyFishSearchTool(params map[string]any) (einotool.BaseTool, error) {
 			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "tinyfish")
 		}
 	}
+	if value, ok := params["query"]; ok && value != nil {
+		query, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param query", "tinyfish")
+		}
+		defaults.Query = query
+	}
 	if value, ok := params["domain_type"]; ok {
 		domainType, valid := value.(string)
 		normalized := strings.ToLower(strings.TrimSpace(domainType))

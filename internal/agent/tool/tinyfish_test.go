@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"ragflow/internal/agent/runtime"
 )
 
 // tinyFishSearchTestServer records the last request and answers with the
@@ -365,5 +367,93 @@ func TestTinyFishSearch_NonJSONBodyBecomesEnvelope(t *testing.T) {
 	}
 	if env := decodeTinyFishSearchEnvelope(t, out); !strings.HasPrefix(env.Error, "tinyfish: decode response") {
 		t.Fatalf("_ERROR = %q, want a decode error", env.Error)
+	}
+}
+
+func TestTinyFishSearch_ResolveComponentInputs(t *testing.T) {
+	t.Parallel()
+	state := runtime.NewCanvasState("run-tinyfish", "task-tinyfish")
+	state.SetSys("query", "user question")
+	state.SetVar("begin", "terms", "selected terms")
+
+	cases := []struct {
+		name, ref, want string
+	}{
+		{"system variable", "sys.query", "user question"},
+		{"component output", "begin@terms", "selected terms"},
+		{"braced template", "{begin@terms} news", "selected terms news"},
+		{"unset variable", "begin@missing", ""},
+		{"literal text", "release notes", "release notes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := newTinyFishSearchTool(nil, "key", tinyFishSearchDefaults{Query: tc.ref})
+			// An upstream output named like the selection must not shadow it.
+			inputs := map[string]any{"query": "incoming", "other": "kept", tc.ref: "upstream output"}
+			got, err := tool.ResolveComponentInputs(runtime.WithState(t.Context(), state), inputs)
+			if err != nil {
+				t.Fatalf("ResolveComponentInputs: %v", err)
+			}
+			if got["query"] != tc.want || got["other"] != "kept" {
+				t.Fatalf("inputs = %#v, want query %q and other kept", got, tc.want)
+			}
+			if inputs["query"] != "incoming" {
+				t.Fatalf("caller inputs were mutated: %#v", inputs)
+			}
+		})
+	}
+}
+
+// Single-component debug submits the selected variable under its own name.
+func TestTinyFishSearch_ResolveComponentInputsUsesDebugInput(t *testing.T) {
+	t.Parallel()
+	ctx := runtime.WithComponentDebug(runtime.WithState(t.Context(), runtime.NewCanvasState("debug", "debug-task")))
+	selected := newTinyFishSearchTool(nil, "key", tinyFishSearchDefaults{Query: "env.topic"})
+	if got, _ := selected.ResolveComponentInputs(ctx, map[string]any{"env.topic": "typed in debug"}); got["query"] != "typed in debug" {
+		t.Fatalf("selected variable: inputs = %#v, want the debug value", got)
+	}
+	literal := newTinyFishSearchTool(nil, "key", tinyFishSearchDefaults{Query: "release notes"})
+	if got, _ := literal.ResolveComponentInputs(ctx, map[string]any{"query": "typed in debug"}); got["query"] != "typed in debug" {
+		t.Fatalf("literal Query: inputs = %#v, want the debug value", got)
+	}
+	for ref, want := range map[string]string{"": "query", "sys.query": "sys.query", "begin@terms": "begin@terms", "release notes": "query"} {
+		form := newTinyFishSearchTool(nil, "key", tinyFishSearchDefaults{Query: ref}).ComponentSpec().InputForm
+		if _, ok := form[want]; !ok {
+			t.Errorf("Query %q: InputForm = %#v, want key %q", ref, form, want)
+		}
+	}
+}
+
+func TestTinyFishSearch_ResolveComponentInputsKeepsInputsWithoutSelection(t *testing.T) {
+	t.Parallel()
+	inputs := map[string]any{"query": "incoming"}
+	unset := newTinyFishSearchTool(nil, "key", tinyFishSearchDefaults{})
+	if got, _ := unset.ResolveComponentInputs(runtime.WithState(t.Context(), runtime.NewCanvasState("r", "t")), inputs); got["query"] != "incoming" {
+		t.Fatalf("no selection: inputs = %#v", got)
+	}
+	selected := newTinyFishSearchTool(nil, "key", tinyFishSearchDefaults{Query: "sys.query"})
+	if got, _ := selected.ResolveComponentInputs(t.Context(), inputs); got["query"] != "incoming" {
+		t.Fatalf("no canvas state: inputs = %#v", got)
+	}
+}
+
+// An Agent tool call goes straight to InvokableRun, so the model's query wins
+// over the node's saved selection.
+func TestTinyFishSearch_AgentCallKeepsModelQuery(t *testing.T) {
+	t.Parallel()
+	helper, req, _ := tinyFishSearchTestServer(t, http.StatusOK, `{"results":[]}`)
+	built, err := BuildByName("tinyfish", map[string]any{"api_key": "key", "query": "begin@terms"})
+	if err != nil {
+		t.Fatalf("BuildByName: %v", err)
+	}
+	tool := built.(*TinyFishSearchTool)
+	tool.helper = helper
+	state := runtime.NewCanvasState("run-tinyfish", "task-tinyfish")
+	state.SetVar("begin", "terms", "selected terms")
+	if _, err := tool.InvokableRun(runtime.WithState(t.Context(), state), `{"query":"model query"}`); err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	if got := req.URL.Query().Get("query"); got != "model query" {
+		t.Fatalf("searched %q, want the model query", got)
 	}
 }

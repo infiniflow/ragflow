@@ -2,6 +2,7 @@ import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 import { isOctenOperator } from './octen-tool-name';
+import { isTinyFishOperator } from './tinyfish-tool-name';
 
 const apiKeyOperators = [
   Operator.TavilySearch,
@@ -56,16 +57,6 @@ function isSearchApiOperator(value: unknown) {
   }
 
   return ['searchapi', 'searchapisearch'].includes(
-    value.replace(/_/g, '').toLowerCase(),
-  );
-}
-
-function isTinyFishOperator(value: unknown) {
-  if (typeof value !== 'string') {
-    return false;
-  }
-
-  return ['tinyfish', 'tinyfishsearch'].includes(
     value.replace(/_/g, '').toLowerCase(),
   );
 }

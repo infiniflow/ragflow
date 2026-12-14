@@ -386,7 +386,13 @@ describe('clearSensitiveFields', () => {
     },
   );
 
-  it.each(['TinyFishSearch', 'tinyfishsearch', 'tinyfish', 'tinyfish_search'])(
+  it.each([
+    'TinyFishSearch',
+    'tinyfishsearch',
+    'tinyfish',
+    'tinyfish_search',
+    ' TinyFishSearch ',
+  ])(
     'clears a %s key from a canvas node and from a tool record',
     (operator) => {
       const dsl = {

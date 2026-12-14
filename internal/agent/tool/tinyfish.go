@@ -31,6 +31,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/utility"
 )
 
@@ -73,6 +74,9 @@ type tinyFishSearchDefaults struct {
 	Location   string
 	Language   string
 	TopN       int
+	// Query is the variable selected on a standalone Canvas node, such as
+	// sys.query or begin@terms. Agent tool calls ignore it.
+	Query string
 }
 
 // Keep result fields for the Canvas json output; InvokableRun limits the result count.
@@ -96,6 +100,7 @@ type TinyFishSearchTool struct {
 
 var _ ToolComponent = (*TinyFishSearchTool)(nil)
 var _ ReferenceBuilder = (*TinyFishSearchTool)(nil)
+var _ ComponentInputResolver = (*TinyFishSearchTool)(nil)
 
 // NewTinyFishSearchTool returns a TinyFishSearchTool with no API key and the
 // default HTTPHelper.
@@ -126,6 +131,51 @@ func newTinyFishSearchTool(h *HTTPHelper, apiKey string, defaults tinyFishSearch
 // Info returns the tool's metadata for the chat model.
 func (s *TinyFishSearchTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return BuildToolInfo(tinyFishSearchToolName, tinyFishSearchToolDescription, tinyFishSearchArgs{})
+}
+
+// ResolveComponentInputs replaces the incoming query with the node's selected
+// variable, so a standalone node searches what its Query setting names rather
+// than whatever query field the upstream node outputs. It resolves the
+// selection the same way as OctenTool.
+func (s *TinyFishSearchTool) ResolveComponentInputs(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	ref := strings.TrimSpace(s.defaults.Query)
+	if ref == "" {
+		return inputs, nil
+	}
+	// Debug submits the Query form field ("query" when the DSL stores its own
+	// form); in a run, an upstream output must not shadow the selected variable.
+	query, ok := "", false
+	if runtime.IsComponentDebug(ctx) {
+		for _, key := range []string{s.queryFormKey(), "query"} {
+			if submitted := inputs[key]; submitted != nil {
+				query, ok = runtime.FormatDisplayValue(submitted), true
+				break
+			}
+		}
+	}
+	if !ok {
+		state, err := runtime.GetStateFromContext(ctx)
+		if err != nil || state == nil {
+			return inputs, nil
+		}
+		// Unset variables resolve to "", which skips the request.
+		query = resolveOctenQuery(ref, state)
+	}
+	resolved := make(map[string]any, len(inputs)+1)
+	for key, value := range inputs {
+		resolved[key] = value
+	}
+	resolved["query"] = query
+	return resolved, nil
+}
+
+// queryFormKey names the debug input after the selected variable, which is
+// the key ResolveComponentInputs reads in a debug run.
+func (s *TinyFishSearchTool) queryFormKey() string {
+	if ref := strings.TrimSpace(s.defaults.Query); isOctenVariableRef(ref) {
+		return ref
+	}
+	return "query"
 }
 
 // InvokableRun performs the TinyFish search.
@@ -261,7 +311,7 @@ func (s *TinyFishSearchTool) ComponentSpec() ComponentSpec {
 			"json":               "Raw TinyFish Search result list.",
 		},
 		InputForm: map[string]any{
-			"query": map[string]any{"name": "Query", "type": "line"},
+			s.queryFormKey(): map[string]any{"name": "Query", "type": "line"},
 			"domain_type": map[string]any{
 				"name":    "Domain type",
 				"type":    "options",

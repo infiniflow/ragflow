@@ -336,6 +336,7 @@ func TestBuildByName_TinyFishSearchReadsCanvasParams(t *testing.T) {
 			"location":    " DE ",
 			"language":    "de",
 			"top_n":       float64(4),
+			"query":       "begin@terms",
 			"outputs":     map[string]any{"json": map[string]any{}},
 		},
 	})
@@ -346,13 +347,14 @@ func TestBuildByName_TinyFishSearchReadsCanvasParams(t *testing.T) {
 	if !ok {
 		t.Fatalf("tools[0] = %T, want *TinyFishSearchTool", tools[0])
 	}
-	want := tinyFishSearchDefaults{DomainType: "news", Location: "DE", Language: "de", TopN: 4}
+	want := tinyFishSearchDefaults{DomainType: "news", Location: "DE", Language: "de", TopN: 4, Query: "begin@terms"}
 	if tinyFishTool.apiKey != "stored-key" || tinyFishTool.defaults != want {
 		t.Fatalf("defaults = %#v, apiKey = %q", tinyFishTool.defaults, tinyFishTool.apiKey)
 	}
 
 	for _, params := range []map[string]any{
 		{"api_key": 1},
+		{"query": 5},
 		{"domain_type": "images"},
 		{"location": 1},
 		{"language": 1},

@@ -876,6 +876,7 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['TinyFishSearch', 'TinyFishSearch:s7'],
     ['OctenSearch', 'OctenSearch:s6'],
     [' octen ', 'OctenSearch:s7'],
+    [' tinyfish ', 'TinyFishSearch:s8'],
     ['SpecStreamSearch', 'SpecStreamSearch:s3'],
     ['SpecStreamExtract', 'SpecStreamExtract:s4'],
     ['PerplexitySearch', 'PerplexitySearch:p1'],
@@ -977,6 +978,42 @@ describe('collectCanvasIssues: required tool API key', () => {
           toolId: 'tool-4',
           nodeName: 'Agent:a1 / Octen',
           operatorLabel: componentName,
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    },
+  );
+
+  it.each([
+    ['TinyFishSearch'],
+    ['tinyfish'],
+    ['tinyfishsearch'],
+    [' tinyfish_search '],
+  ])(
+    'flags an agent-embedded %s tool without an API key on the Tool node',
+    (componentName) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [
+          {
+            component_name: componentName,
+            id: 'tool-5',
+            name: 'TinyFish',
+            params: { api_key: '', top_n: 5 },
+          },
+        ],
+      });
+
+      const issues = collect({
+        nodes: [agent, makeNode('Tool:t1', 'Tool')],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-5',
           type: CanvasIssueType.MissingRequired,
           messageKey: 'flow.apiKeyMissing',
         }),
