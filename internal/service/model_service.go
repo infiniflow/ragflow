@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -40,6 +39,10 @@ import (
 	"strings"
 
 	"go.uber.org/zap"
+	"golang.org/x/image/draw"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
 	"gorm.io/gorm"
 )
 
@@ -1782,24 +1785,14 @@ func verifyASRModel(ctx context.Context, driver modelModule.ModelDriver, modelNa
 	return nil
 }
 
-// verifyOCRModel mirrors Python OCRModel.check_available by sending a
-// minimal PNG (1×1 pixel white) through the OCR pipeline.  Most OCR
-// providers return an error or empty text for such a trivial image;
-// we accept any non-error response as a successful connectivity check.
 func verifyOCRModel(ctx context.Context, driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig) error {
 	if verifier, ok := driver.(interface {
 		VerifyOCRConnection(context.Context, *modelModule.APIConfig) error
 	}); ok {
 		return verifier.VerifyOCRConnection(ctx, apiConfig)
 	}
-	// Send a minimal 1×1 white PNG through the OCR pipeline to verify
-	// connectivity. Most OCRModel drivers only check server reachability
-	// rather than performing full document parsing.
 	_, err := driver.OCRFile(ctx, &modelName, minimalPNG(), nil, apiConfig, nil, nil)
-	if err != nil {
-		return err
-	}
-	return nil
+	return err
 }
 
 // decisionProbeQuestionID names the single question verification sends, whose
@@ -1840,13 +1833,29 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 	return nil
 }
 
-// minimalPNG returns a 1×1 white PNG for OCR verification. OCR services decode
-// it before recognizing anything, so it has to be a well-formed image.
+// minimalPNG renders a readable OCR probe because some drivers reject empty recognition results.
 func minimalPNG() []byte {
-	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
-	img.Set(0, 0, color.White)
+	const text = "test"
+	const padding = 5
+	const scale = 5
+	face := basicfont.Face7x13
+	width := font.MeasureString(face, text).Ceil() + 2*padding
+	height := face.Height + 2*padding
+	sample := image.NewGray(image.Rect(0, 0, width, height))
+	draw.Draw(sample, sample.Bounds(), image.White, image.Point{}, draw.Src)
+	drawer := font.Drawer{
+		Dst:  sample,
+		Src:  image.Black,
+		Face: face,
+		Dot:  fixed.P(padding, padding+face.Ascent),
+	}
+	drawer.DrawString(text)
+
+	img := image.NewGray(image.Rect(0, 0, width*scale, height*scale))
+	draw.NearestNeighbor.Scale(img, img.Bounds(), sample, sample.Bounds(), draw.Src, nil)
+
 	var buf bytes.Buffer
-	// Encoding an in-memory image into a bytes.Buffer cannot fail.
+	// Encoding this image into a bytes.Buffer cannot fail.
 	_ = png.Encode(&buf, img)
 	return buf.Bytes()
 }
