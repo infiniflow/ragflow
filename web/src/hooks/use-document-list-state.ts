@@ -36,12 +36,22 @@ export function useDocumentListState(datasetId: string) {
   const key = user ? `RAGFlowDocumentList:${user}:${datasetId}` : '';
   const [saved, setSaved] = useState(() => {
     const value = readState(key);
-    return { key, value, initialSearch: { value: value.searchString } };
+    return {
+      datasetId,
+      key,
+      value,
+      initialSearch: { value: value.searchString },
+    };
   });
   // Reset during render so the next dataset's first request uses its own state.
-  if (saved.key !== key) {
+  if (saved.datasetId !== datasetId || saved.key !== key) {
     const value = readState(key);
-    setSaved({ key, value, initialSearch: { value: value.searchString } });
+    setSaved({
+      datasetId,
+      key,
+      value,
+      initialSearch: { value: value.searchString },
+    });
   }
   const state = saved.value;
   useEffect(() => {

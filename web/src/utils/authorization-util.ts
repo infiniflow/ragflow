@@ -116,6 +116,7 @@ export default storage;
 
 const SsoLoginParam = 'sso_login';
 const SsoAuthCookie = 'ragflow_auth';
+const SsoIdentityTimeoutMs = 10_000;
 
 /**
  * After an SSO callback redirect (`?sso_login=1`), replaces the stored credentials
@@ -143,12 +144,15 @@ export async function storeAuthorizationFromSsoLogin() {
   const authorization = decodeURIComponent(auth);
   storage.removeAll();
   storage.setAuthorization(authorization);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), SsoIdentityTimeoutMs);
   try {
     const response = await fetch(api.userInfo, {
       headers: { [Authorization]: authorization },
+      signal: controller.signal,
     });
     const { code, data } = await response.json();
-    if (code === 0) {
+    if (code === 0 && storage.getAuthorization() === authorization) {
       localStorage.setItem(
         UserInfo,
         JSON.stringify({
@@ -160,6 +164,8 @@ export async function storeAuthorizationFromSsoLogin() {
     }
   } catch {
     // Without an identity, identity-scoped preferences stay disabled.
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

@@ -39,6 +39,7 @@ describe('storeAuthorizationFromSsoLogin', () => {
     });
     expect(fetchMock).toHaveBeenCalledWith('/api/v1/users/me', {
       headers: { [Authorization]: 'sso-token' },
+      signal: expect.any(AbortSignal),
     });
     expect(window.location.search).toBe('?keep=1');
   });
@@ -54,6 +55,42 @@ describe('storeAuthorizationFromSsoLogin', () => {
       .mockRejectedValue(new Error('offline')) as unknown as typeof fetch;
 
     await storeAuthorizationFromSsoLogin();
+
+    expect(localStorage.getItem(Authorization)).toBe('sso-token');
+    expect(localStorage.getItem(UserInfo)).toBeNull();
+  });
+
+  it('skips the identity when another login replaced the authorization meanwhile', async () => {
+    window.history.replaceState(null, '', '/?sso_login=1');
+    global.fetch = jest.fn().mockImplementation(async () => {
+      localStorage.setItem(Authorization, 'newer-token');
+      return {
+        json: async () => ({ code: 0, data: { email: 'sso@example.com' } }),
+      };
+    }) as unknown as typeof fetch;
+
+    await storeAuthorizationFromSsoLogin();
+
+    expect(localStorage.getItem(Authorization)).toBe('newer-token');
+    expect(localStorage.getItem(UserInfo)).toBeNull();
+  });
+
+  it('settles when the identity lookup stalls', async () => {
+    jest.useFakeTimers();
+    window.history.replaceState(null, '', '/?sso_login=1');
+    global.fetch = jest.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) =>
+          init.signal!.addEventListener('abort', () =>
+            reject(init.signal!.reason),
+          ),
+        ),
+    ) as unknown as typeof fetch;
+
+    const pending = storeAuthorizationFromSsoLogin();
+    jest.advanceTimersByTime(10_000);
+    await pending;
+    jest.useRealTimers();
 
     expect(localStorage.getItem(Authorization)).toBe('sso-token');
     expect(localStorage.getItem(UserInfo)).toBeNull();

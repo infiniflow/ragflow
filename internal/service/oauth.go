@@ -123,6 +123,8 @@ type cachedMetadata struct {
 type cachedJWKS struct {
 	set       *jose.JSONWebKeySet
 	fetchedAt time.Time
+	// attemptedAt is the start of the last fetch attempt, successful or not.
+	attemptedAt time.Time
 }
 
 var (
@@ -135,6 +137,10 @@ var (
 	// discoveryTTL keeps discovery/JWKS lookups cheap; a login burst for 100+
 	// users should not re-fetch the discovery document every time.
 	discoveryTTL = time.Hour
+
+	// jwksRefreshCooldown is the minimum interval between forced JWKS refresh
+	// attempts for one URI.
+	jwksRefreshCooldown = time.Minute
 )
 
 // Asymmetric signing algorithms safe to accept for OIDC ID tokens. Symmetric
@@ -195,17 +201,18 @@ func fetchOIDCMetadata(ctx context.Context, issuer string) (*oidcMetadata, error
 }
 
 // fetchJWKS returns the provider's JWKS, cached for discoveryTTL. When force is
-// true the cache is bypassed UNLESS it was refreshed within the last minute —
-// this lets verifyIDToken re-fetch once after a signing-key rotation (a new kid)
-// while rate-limiting refreshes so tokens carrying random/unknown kids cannot
-// trigger a fetch on every request.
+// true the cache is bypassed unless a fetch was attempted within
+// jwksRefreshCooldown, so tokens carrying unknown kids or bad signatures cannot
+// trigger a fetch on every request. A failed forced refresh keeps the cached set.
 func fetchJWKS(ctx context.Context, uri string, force bool) (*jose.JSONWebKeySet, error) {
 	jwksMu.Lock()
-	if e, ok := jwksCache[uri]; ok && time.Since(e.fetchedAt) < discoveryTTL &&
-		(!force || time.Since(e.fetchedAt) < time.Minute) {
-		s := e.set
-		jwksMu.Unlock()
-		return s, nil
+	if e, ok := jwksCache[uri]; ok && time.Since(e.fetchedAt) < discoveryTTL {
+		if !force || time.Since(e.attemptedAt) < jwksRefreshCooldown {
+			s := e.set
+			jwksMu.Unlock()
+			return s, nil
+		}
+		e.attemptedAt = time.Now()
 	}
 	jwksMu.Unlock()
 
@@ -219,7 +226,8 @@ func fetchJWKS(ctx context.Context, uri string, force bool) (*jose.JSONWebKeySet
 	}
 
 	jwksMu.Lock()
-	jwksCache[uri] = &cachedJWKS{set: &set, fetchedAt: time.Now()}
+	now := time.Now()
+	jwksCache[uri] = &cachedJWKS{set: &set, fetchedAt: now, attemptedAt: now}
 	jwksMu.Unlock()
 	return &set, nil
 }

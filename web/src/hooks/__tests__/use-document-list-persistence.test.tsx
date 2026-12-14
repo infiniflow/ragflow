@@ -426,3 +426,16 @@ it('does not persist or restore state without a known user', () => {
   expect(sessionStorage.length).toBe(1);
   expect(mountList().result.current.searchString).toBe('');
 });
+
+it('resets in-memory state when the dataset changes without a known user', () => {
+  localStorage.removeItem('userInfo');
+  const list = mountList();
+  search(list.result, 'design');
+  act(() => list.result.current.handleFilterSubmit(AppliedFilter));
+
+  mockDatasetId = 'dataset-b';
+  list.rerender();
+
+  expect(list.result.current.searchString).toBe('');
+  expect(list.result.current.filterValue).toEqual({});
+});

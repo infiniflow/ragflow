@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,7 +73,9 @@ type mockIdP struct {
 
 	authMethods []string // advertised token_endpoint_auth_methods_supported; nil omits the field
 	omitKID     bool     // mint id_tokens without a kid header
-	tokenAuth   string   // how the last /token call authenticated: "basic" or "post"
+	jwksFail    bool     // answer /jwks with 503
+	jwksHits    atomic.Int32
+	tokenAuth   string // how the last /token call authenticated: "basic" or "post"
 }
 
 // issuerValue is the issuer the IdP advertises in discovery AND stamps into the
@@ -107,6 +110,11 @@ func newMockIdP(t *testing.T) *mockIdP {
 		})
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		m.jwksHits.Add(1)
+		if m.jwksFail {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{
 			Key:       &m.signKey.PublicKey,
 			KeyID:     testKID,
@@ -563,9 +571,7 @@ func TestVerifyIDTokenKeyRotationWithWarmCache(t *testing.T) {
 				t.Fatal("expected rejection while the JWKS refresh is rate-limited")
 			}
 
-			jwksMu.Lock()
-			jwksCache[r.jwksURI].fetchedAt = time.Now().Add(-2 * time.Minute)
-			jwksMu.Unlock()
+			ageJWKSRefreshAttempt(r.jwksURI)
 
 			claims, err := verifyIDToken(context.Background(), r, token)
 			if err != nil {
@@ -576,4 +582,45 @@ func TestVerifyIDTokenKeyRotationWithWarmCache(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestVerifyIDTokenFailedJWKSRefreshIsRateLimited checks that a failed forced
+// JWKS refresh keeps the cached keys and blocks further refresh attempts until
+// the cooldown has passed.
+func TestVerifyIDTokenFailedJWKSRefreshIsRateLimited(t *testing.T) {
+	resetOIDCCaches(t)
+	m := newMockIdP(t)
+	r := m.resolved(t)
+	if _, err := verifyIDToken(context.Background(), r, m.mintIDToken(t, m.signKey, "RS256", nil)); err != nil {
+		t.Fatalf("warm-up verify: %v", err)
+	}
+	attacker, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	forged := m.mintIDToken(t, attacker, "RS256", nil)
+
+	m.jwksFail = true
+	ageJWKSRefreshAttempt(r.jwksURI)
+	hits := m.jwksHits.Load()
+	for range 3 {
+		if _, err := verifyIDToken(context.Background(), r, forged); err == nil {
+			t.Fatal("expected forged token to be rejected")
+		}
+	}
+	if got := m.jwksHits.Load() - hits; got != 1 {
+		t.Fatalf("JWKS requests after failed refresh = %d, want 1", got)
+	}
+
+	if _, err := verifyIDToken(context.Background(), r, m.mintIDToken(t, m.signKey, "RS256", nil)); err != nil {
+		t.Fatalf("cached key must still verify after a failed refresh: %v", err)
+	}
+}
+
+// ageJWKSRefreshAttempt moves the last JWKS fetch attempt for uri past the
+// refresh cooldown.
+func ageJWKSRefreshAttempt(uri string) {
+	jwksMu.Lock()
+	jwksCache[uri].attemptedAt = time.Now().Add(-2 * jwksRefreshCooldown)
+	jwksMu.Unlock()
 }
