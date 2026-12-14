@@ -73,7 +73,7 @@ func stubMetaKeyDescriptions(t *testing.T, descriptions map[string]string) *int 
 func genMetaFilterPromptFor(t *testing.T, metaData common.MetaData, constraints, descriptions map[string]string) string {
 	t.Helper()
 	chatModel, driver := newMetaFilterCaptureModel()
-	if _, err := GenMetaFilter(context.Background(), chatModel, metaData, "Daj mi dokumenty zo stavebného povolenia", constraints, descriptions); err != nil {
+	if _, err := GenMetaFilter(context.Background(), chatModel, metaData.ValueSpace(), "Daj mi dokumenty zo stavebného povolenia", constraints, descriptions); err != nil {
 		t.Fatalf("GenMetaFilter: %v", err)
 	}
 	if len(driver.prompts) != 1 || driver.prompts[0] == "" {
