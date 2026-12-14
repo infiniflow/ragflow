@@ -75,7 +75,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	args.DataDir = app.Flag("data-dir", "Data directory for the in-process backends (desktop build only)").String()
 	args.UI = app.Flag("ui", "Serve the bundled web UI on a loopback port (desktop build only)").Bool()
 	args.UIReadyFile = app.Flag("ui-ready-file", "Where to publish the UI URL for the window shell (desktop build only)").String()
-	registerDesktopSettingsFlag(app, args)
+	desktop.RegisterSettingsFlag(app, args)
 	args.DeepdocDevice = app.Flag("deepdoc-device", "DeepDoc inference device").String()
 	args.EnablePProf = app.Flag("profile", "Enable pprof profiling").Bool()
 	var logLevelSet, portSet bool
@@ -175,7 +175,7 @@ func printHelp(_ *bootstrap.ServerArgs) {
 	fmt.Fprintln(os.Stderr, "  --data-dir string  \tData directory for in-process backends (desktop build only)")
 	fmt.Fprintln(os.Stderr, "  --ui               \tServe the bundled web UI on a loopback port (desktop build only)")
 	fmt.Fprintln(os.Stderr, "  --ui-ready-file string\tPublish the UI URL to this file for the window shell")
-	printDesktopSettingsFlagHelp()
+	desktop.PrintSettingsFlagHelp()
 	fmt.Fprintln(os.Stderr, "  -v, --version      \tPrint version information and exit")
 	fmt.Fprintln(os.Stderr, "  --log-level string \tLog level: debug, info, warn, error (default: warn)")
 	fmt.Fprintln(os.Stderr, "  --port int         \tHTTP port: API by default, admin with --admin (1-65535)")

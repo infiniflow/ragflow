@@ -26,6 +26,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/alecthomas/kingpin/v2"
+
+	"ragflow/internal/server/bootstrap"
 )
 
 const (
@@ -185,4 +189,17 @@ func ValidateDataDir(path string) (string, error) {
 		return "", fmt.Errorf("%s is not writable: %w", clean, err)
 	}
 	return clean, nil
+}
+
+// RegisterSettingsFlag adds the desktop-only --settings-file flag. The server
+// build's stub adds nothing, so its --help and argv do not mention a file it
+// would never read.
+func RegisterSettingsFlag(app *kingpin.Application, args *bootstrap.ServerArgs) {
+	args.DesktopSettingsFile = app.Flag("settings-file",
+		"Desktop settings file naming the working directory (desktop build only)").String()
+}
+
+// PrintSettingsFlagHelp prints the matching --help line.
+func PrintSettingsFlagHelp() {
+	fmt.Fprintln(os.Stderr, "  --settings-file string\tDesktop settings file naming the working directory")
 }
