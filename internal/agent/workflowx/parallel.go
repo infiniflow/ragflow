@@ -419,7 +419,7 @@ func runParallelInvoke[I, O any](
 	// a future implementation changes the fan-out to short-circuit or
 	// cancel in-flight work at the first interrupt boundary.
 	if len(interruptErrs) > 0 {
-		inputsJSON, jErr := json.Marshal(effectiveItems)
+		inputsJSON, jErr := json.Marshal(runtime.ExactJSONValue(effectiveItems))
 		if jErr != nil {
 			return nil, fmt.Errorf("workflowx: marshal original inputs: %w", jErr)
 		}
@@ -553,7 +553,18 @@ func loadParallelSnapshot(ctx context.Context) (*ParallelInterruptState, bool, e
 // persistable form. Go's encoding/json natively encodes
 // map[int]any with integer keys as JSON object string keys, so
 // the round-trip preserves the type.
+//
+// Completed results keep the exact digits of whole floats above 2^53
+// (runtime.ExactJSONValue), so a replayed result is the same integer as the
+// uninterrupted one.
 func encodeParallelState(s ParallelInterruptState) ([]byte, error) {
+	if len(s.CompletedResults) > 0 {
+		exact := make(map[int]any, len(s.CompletedResults))
+		for i, v := range s.CompletedResults {
+			exact[i] = runtime.ExactJSONValue(v)
+		}
+		s.CompletedResults = exact
+	}
 	return json.Marshal(s)
 }
 

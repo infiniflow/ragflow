@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/canvas"
+	"ragflow/internal/entity"
 )
 
 // nextTargets extracts the _next field as a list of target cpn_ids.
@@ -1187,5 +1188,56 @@ func TestSwitch_AfterStateRoundTrip(t *testing.T) {
 				t.Errorf("%s %s %s %v: _next %v, want match_route", name, tc.left, tc.op, tc.right, targets)
 			}
 		}
+	}
+}
+
+// TestSwitch_StructuredOperandsAndSavedThreshold: lists compare by JSON
+// text, so different arrays do not match and a literal array matches the
+// JSON text append_or_update stores; an unquoted threshold beyond 2^53
+// reloaded from the saved DSL keeps its digits.
+func TestSwitch_StructuredOperandsAndSavedThreshold(t *testing.T) {
+	var dsl entity.JSONMap
+	if err := dsl.Scan(`{"right":1152921504606847000}`); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		left  string
+		op    string
+		right any
+		want  string
+	}{
+		{"different arrays ==", "{{begin_0@tags}}", "==", []any{"order 1234567"}, "fallback"},
+		{"different arrays !=", "{{begin_0@tags}}", "!=", []any{"order 1234567"}, "match_route"},
+		{"equal arrays ==", "{{begin_0@tags}}", "==", []any{"order", float64(1234567)}, "match_route"},
+		{"stored JSON text == literal array", "{{update_0@result.0.tags}}", "==", []any{"a", "b"}, "match_route"},
+		{"stored JSON text != literal array", "{{update_0@result.0.tags}}", "!=", []any{"a", "b"}, "fallback"},
+		{"saved threshold == string id", "{{begin_0@id}}", "==", dsl["right"], "match_route"},
+		{"saved threshold == 2^60 string", "{{begin_0@exact}}", "==", dsl["right"], "fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := NewSwitchComponent(nil)
+			state := canvas.NewCanvasState("run-structured", "task-structured")
+			state.Outputs["begin_0"] = map[string]any{
+				"tags":  []any{"order", float64(1234567)},
+				"id":    "1152921504606847000",
+				"exact": "1152921504606846976",
+			}
+			state.Outputs["update_0"] = map[string]any{"result": []any{map[string]any{"tags": `["a","b"]`}}}
+			inputs := map[string]any{
+				"conditions": []any{map[string]any{
+					"op": "and", "to": "match_route",
+					"clauses": []any{map[string]any{"left": tc.left, "op": tc.op, "right": tc.right}},
+				}},
+				"default": "fallback",
+			}
+			out, err := s.Invoke(withStateForTest(t.Context(), state), nil, inputs)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
+				t.Errorf("_next: got %v, want [%q]", targets, tc.want)
+			}
+		})
 	}
 }

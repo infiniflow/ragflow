@@ -79,9 +79,11 @@ func modelOperands() []modelOperand {
 		number("json 2^53", json.Number("9007199254740992"), "9007199254740992", "9007199254740992"),
 		{name: "true", value: true, field: "True", ref: "true", sw: "true", notNull: true},
 		{name: "false", value: false, field: "False", ref: "false", sw: "false", notNull: true},
-		{name: "list", value: []any{"a", "b"}, field: "[a b]", ref: `["a","b"]`, sw: "[a b]", isList: true, notNull: true},
+		{name: "list", value: []any{"a", "b"}, field: `["a","b"]`, ref: `["a","b"]`, sw: `["a","b"]`, isList: true, notNull: true},
+		{name: "list order 1234567", value: []any{"order", float64(1234567)}, field: `["order",1234567]`, ref: `["order",1234567]`, sw: `["order",1234567]`, isList: true, notNull: true},
+		{name: "list [order 1234567]", value: []any{"order 1234567"}, field: `["order 1234567"]`, ref: `["order 1234567"]`, sw: `["order 1234567"]`, isList: true, notNull: true},
 		{name: "list 2^60", value: []any{p60}, field: "[1152921504606846976]", ref: "[1152921504606846976]", sw: "[1152921504606846976]", isList: true, notNull: true},
-		{name: "map 2^60", value: map[string]any{"id": p60, "r": 0.1}, field: "map[id:1152921504606846976 r:0.1]", ref: `{"id":1152921504606846976,"r":0.1}`, sw: "map[id:1152921504606846976 r:0.1]", isList: true, notNull: true},
+		{name: "map 2^60", value: map[string]any{"id": p60, "r": 0.1}, field: `{"id":1152921504606846976,"r":0.1}`, ref: `{"id":1152921504606846976,"r":0.1}`, sw: `{"id":1152921504606846976,"r":0.1}`, isList: true, notNull: true},
 		str(`JSON list text`, `["a","b"]`, ""),
 		str(`JSON map text`, `{"id":1152921504606846976,"r":0.1}`, ""),
 		{name: "nil", value: nil},
@@ -133,8 +135,6 @@ func modelFilter(f modelOperand, op, targetText, targetNum string) bool {
 // given literally or as a whole reference, compared with field f.
 func filterTargetForms(t, f modelOperand, ref bool) (string, string) {
 	switch {
-	case ref && t.isList && f.isList:
-		return t.field, t.num
 	case ref:
 		return t.ref, t.num
 	case t.isStr:

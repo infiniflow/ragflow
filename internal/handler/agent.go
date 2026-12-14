@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -334,6 +335,23 @@ type agentDetailResponse struct {
 	*entity.UserCanvas
 	TenantID        string `json:"tenant_id"`
 	LastPublishTime *int64 `json:"last_publish_time,omitempty"`
+}
+
+// preserveLargeIntegerInputs re-decodes the named inputs of a chat request
+// so integer tokens beyond 2^53 keep their submitted digits as json.Number.
+// ShouldBindJSON decodes them into float64, where 1152921504606847000 and
+// 2^60 are the same value, and templates and comparisons then use the wrong
+// ID. Other numbers stay float64, as bound.
+func preserveLargeIntegerInputs(body []byte, req *agentChatCompletionsRequest) {
+	if len(req.Inputs) == 0 || len(bytes.TrimSpace(body)) == 0 {
+		return
+	}
+	var exact struct {
+		Inputs map[string]interface{} `json:"inputs"`
+	}
+	if err := common.UnmarshalJSONPreservingLargeInts(body, &exact); err == nil && exact.Inputs != nil {
+		req.Inputs = exact.Inputs
+	}
 }
 
 func decodeJSONWithNumber(body io.Reader, target any) error {
@@ -1109,10 +1127,17 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		return
 	}
 	var req agentChatCompletionsRequest
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
+		return
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())
 		return
 	}
+	preserveLargeIntegerInputs(body, &req)
 	common.SetOperationResource(c, "agent_id", req.AgentID)
 	common.SetOperationResource(c, "session_id", req.SessionID)
 	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)

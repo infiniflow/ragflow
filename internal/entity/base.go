@@ -23,6 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"ragflow/internal/common"
+
 	"gorm.io/gorm"
 )
 
@@ -212,8 +214,12 @@ func (j *JSONMap) Scan(value interface{}) error {
 	// string ("{...}"). Try parsing directly first, then unwrap one level.
 	// Decode into fresh maps: Unmarshal into a reused non-nil map keeps
 	// stale keys from a previous Scan.
+	// Integer tokens beyond 2^53 stay json.Number with their stored
+	// digits (common.UnmarshalJSONPreservingLargeInts); float64 would round
+	// them, e.g. a saved agent DSL threshold 1152921504606847000 would
+	// reload as 2^60. Other numbers stay float64.
 	var fresh JSONMap
-	if err := json.Unmarshal([]byte(raw), &fresh); err == nil {
+	if err := common.UnmarshalJSONPreservingLargeInts([]byte(raw), &fresh); err == nil {
 		*j = fresh
 		return nil
 	}
@@ -222,7 +228,7 @@ func (j *JSONMap) Scan(value interface{}) error {
 		return json.Unmarshal([]byte(raw), j)
 	}
 	var unwrapped JSONMap
-	if err := json.Unmarshal([]byte(quoted), &unwrapped); err != nil {
+	if err := common.UnmarshalJSONPreservingLargeInts([]byte(quoted), &unwrapped); err != nil {
 		return err
 	}
 	*j = unwrapped

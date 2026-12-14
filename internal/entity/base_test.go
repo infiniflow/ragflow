@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -31,5 +32,30 @@ func TestJSONMapScan(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestJSONMapScanPreservesLargeIntegers: a saved DSL keeps integer tokens
+// beyond 2^53 (the save handler decodes with UseNumber), so reloading must
+// not round 1152921504606847000 to 2^60. Other numbers stay float64.
+func TestJSONMapScanPreservesLargeIntegers(t *testing.T) {
+	for _, raw := range []string{
+		`{"right":1152921504606847000,"small":1.5,"n":7,"nested":[{"id":11099848653006015581}]}`,
+		`"{\"right\":1152921504606847000,\"small\":1.5,\"n\":7,\"nested\":[{\"id\":11099848653006015581}]}"`,
+	} {
+		var j JSONMap
+		if err := j.Scan(raw); err != nil {
+			t.Fatalf("Scan(%s): %v", raw, err)
+		}
+		if j["right"] != json.Number("1152921504606847000") {
+			t.Errorf("right = %#v", j["right"])
+		}
+		if j["small"] != 1.5 || j["n"] != float64(7) {
+			t.Errorf("small/n = %#v / %#v, want float64", j["small"], j["n"])
+		}
+		nested, _ := j["nested"].([]any)
+		if len(nested) != 1 || nested[0].(map[string]any)["id"] != json.Number("11099848653006015581") {
+			t.Errorf("nested = %#v", j["nested"])
+		}
 	}
 }

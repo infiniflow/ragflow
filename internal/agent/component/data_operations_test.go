@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/canvas"
+	"ragflow/internal/agent/runtime"
 )
 
 func TestDataOperations_GetInputForm(t *testing.T) {
@@ -620,6 +621,114 @@ func TestDataOperations_FilterAfterUpdateWithSameReference(t *testing.T) {
 		}
 		if got, _ := out["result"].([]any); len(got) != 1 || got[0].(map[string]any)["id"] != float64(2) {
 			t.Errorf("%s: original rows kept %v, want id 2", tc.name, got)
+		}
+	}
+}
+
+// TestDataOperations_StructuredEqualityKeepsArrayBoundaries: lists compare
+// by their JSON text, so ["order",1234567] does not equal
+// ["order 1234567"], and a literal array target matches a row whose field
+// append_or_update wrote from a reference to the same array.
+func TestDataOperations_StructuredEqualityKeepsArrayBoundaries(t *testing.T) {
+	run := func(t *testing.T, state *canvas.CanvasState, query string, op string, value any) []any {
+		t.Helper()
+		c, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{query},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "tags", "operator": op, "value": value}},
+		})
+		out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+		if err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		got, _ := out["result"].([]any)
+		return got
+	}
+	ids := func(rows []any) []any {
+		out := []any{}
+		for _, r := range rows {
+			out = append(out, r.(map[string]any)["id"])
+		}
+		return out
+	}
+
+	state := canvas.NewCanvasState("run-5a", "task-5a")
+	state.Outputs["begin_0"] = map[string]any{
+		"tags": []any{"order", float64(1234567)},
+		"rows": []any{
+			map[string]any{"id": "two", "tags": []any{"order", float64(1234567)}},
+			map[string]any{"id": "one", "tags": []any{"order 1234567"}},
+		},
+	}
+	if got := ids(run(t, state, "begin_0@rows", "=", "{{begin_0@tags}}")); !reflect.DeepEqual(got, []any{"two"}) {
+		t.Errorf("= reference: kept %v, want [two]", got)
+	}
+	if got := ids(run(t, state, "begin_0@rows", "!=", "{{begin_0@tags}}")); !reflect.DeepEqual(got, []any{"one"}) {
+		t.Errorf("!= reference: kept %v, want [one]", got)
+	}
+
+	state.Outputs["begin_0"]["tags"] = []any{"a", "b"}
+	state.Outputs["begin_0"]["rows"] = []any{map[string]any{"id": float64(1)}}
+	update, _ := NewDataOperationsComponent(map[string]any{
+		"query":      []string{"begin_0@rows"},
+		"operations": "append_or_update",
+		"updates":    []map[string]any{{"key": "tags", "value": "{{begin_0@tags}}"}},
+	})
+	updated, err := update.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+	if err != nil {
+		t.Fatalf("update Invoke: %v", err)
+	}
+	state.Outputs["update_0"] = updated
+	if got := ids(run(t, state, "update_0@result", "=", []any{"a", "b"})); !reflect.DeepEqual(got, []any{float64(1)}) {
+		t.Errorf("= literal array after update: kept %v, want [1]", got)
+	}
+	if got := ids(run(t, state, "update_0@result", "!=", []any{"a", "b"})); len(got) != 0 {
+		t.Errorf("!= literal array after update: kept %v, want none", got)
+	}
+}
+
+// TestDataOperations_UpdatedObjectReadBackByPath: an object written by
+// append_or_update and read back by path, directly or after literal_eval,
+// keeps a preserved json.Number ID.
+func TestDataOperations_UpdatedObjectReadBackByPath(t *testing.T) {
+	const searchID = "11099848653006015581"
+	state := canvas.NewCanvasState("run-5p", "task-5p")
+	state.Outputs["search_0"] = map[string]any{"json": map[string]any{"search_id": json.Number(searchID)}}
+	state.Outputs["begin_0"] = map[string]any{"rows": []any{map[string]any{}}}
+	ctx := canvas.WithState(t.Context(), state)
+
+	update, _ := NewDataOperationsComponent(map[string]any{
+		"query":      []string{"begin_0@rows"},
+		"operations": "append_or_update",
+		"updates":    []map[string]any{{"key": "payload", "value": "{{search_0@json}}"}},
+	})
+	updated, err := update.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("update Invoke: %v", err)
+	}
+	state.Outputs["update_0"] = updated
+
+	eval, _ := NewDataOperationsComponent(map[string]any{
+		"query":      []string{"update_0@result"},
+		"operations": "literal_eval",
+	})
+	evaluated, err := eval.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("literal_eval Invoke: %v", err)
+	}
+	state.Outputs["eval_0"] = evaluated
+
+	for _, tpl := range []string{
+		"{{search_0@json.search_id}}",
+		"{{update_0@result.0.payload.search_id}}",
+		"{{eval_0@result.0.payload.search_id}}",
+	} {
+		got, err := runtime.ResolveTemplate("id = '"+tpl+"'", state)
+		if err != nil {
+			t.Fatalf("%s: %v", tpl, err)
+		}
+		if want := "id = '" + searchID + "'"; got != want {
+			t.Errorf("%s: got %q, want %q", tpl, got, want)
 		}
 	}
 }

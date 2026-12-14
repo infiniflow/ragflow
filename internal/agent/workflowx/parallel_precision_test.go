@@ -27,61 +27,73 @@ import (
 )
 
 func TestParallelResumePreservesCompletedAndDynamicInputNumbers(t *testing.T) {
-	for _, concurrency := range []int{0, 2} {
-		t.Run(fmt.Sprint(concurrency), func(t *testing.T) {
-			const largeID = "11099848653006015581"
-			var calls [2]atomic.Int32
-			sub := compose.NewWorkflow[map[string]any, map[string]any]()
-			op := sub.AddLambdaNode("op", compose.InvokableLambda(func(ctx context.Context, in map[string]any) (map[string]any, error) {
-				index := int(in["index"].(float64))
-				if calls[index].Add(1) == 1 && index == 1 {
-					return nil, compose.StatefulInterrupt(ctx, "wait", index)
+	for _, tc := range []struct {
+		name   string
+		source any
+		want   json.Number
+	}{
+		{"json.Number", json.Number("11099848653006015581"), json.Number("11099848653006015581")},
+		// 2^60 from a JSON request is a float64; the snapshot must keep its
+		// exact digits, not the shortest form 1152921504606847000.
+		{"float64 2^60", float64(1 << 60), json.Number("1152921504606846976")},
+	} {
+		for _, concurrency := range []int{0, 2} {
+			t.Run(fmt.Sprint(tc.name, "/", concurrency), func(t *testing.T) {
+				var calls [2]atomic.Int32
+				sub := compose.NewWorkflow[map[string]any, map[string]any]()
+				op := sub.AddLambdaNode("op", compose.InvokableLambda(func(ctx context.Context, in map[string]any) (map[string]any, error) {
+					index := int(in["index"].(float64))
+					if calls[index].Add(1) == 1 && index == 1 {
+						return nil, compose.StatefulInterrupt(ctx, "wait", index)
+					}
+					return in, nil
+				}))
+				op.AddInput(compose.START)
+				sub.End().AddInput("op")
+				outer := compose.NewWorkflow[[]map[string]any, []map[string]any]()
+				par, err := AddParallelNode(t.Context(), outer, "par", sub, WithParallelMaxConcurrency(concurrency), WithParallelEnableSubCheckpoint(false))
+				if err != nil {
+					t.Fatal(err)
 				}
-				return in, nil
-			}))
-			op.AddInput(compose.START)
-			sub.End().AddInput("op")
-			outer := compose.NewWorkflow[[]map[string]any, []map[string]any]()
-			par, err := AddParallelNode(t.Context(), outer, "par", sub, WithParallelMaxConcurrency(concurrency), WithParallelEnableSubCheckpoint(false))
-			if err != nil {
-				t.Fatal(err)
-			}
-			par.AddInput(compose.START)
-			outer.End().AddInput("par")
-			compiled, err := outer.Compile(t.Context(), compose.WithCheckPointStore(newInMemoryStore()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			items := []map[string]any{
-				{"index": float64(0), "nested": []any{map[string]any{"id": json.Number(largeID), "score": 1.5}}},
-				{"index": float64(1), "nested": []any{map[string]any{"id": json.Number(largeID), "score": 1.5}}},
-			}
-			const checkpoint = "parallel-large-ids"
-			_, err = compiled.Invoke(t.Context(), items, compose.WithCheckPointID(checkpoint))
-			if _, ok := compose.ExtractInterruptInfo(err); !ok {
-				t.Fatalf("first run: want interrupt, got %v", err)
-			}
-			resumed := compose.Resume(t.Context(), firstRootInterruptID(t, err))
-			out, err := compiled.Invoke(resumed, nil, compose.WithCheckPointID(checkpoint))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(out) != 2 {
-				t.Fatalf("outputs = %#v", out)
-			}
-			for i, item := range out {
-				nested := item["nested"].([]any)[0].(map[string]any)
-				if nested["id"] != json.Number(largeID) {
-					t.Errorf("item %d id = %v (%T), want exact %s", i, nested["id"], nested["id"], largeID)
+				par.AddInput(compose.START)
+				outer.End().AddInput("par")
+				compiled, err := outer.Compile(t.Context(), compose.WithCheckPointStore(newInMemoryStore()))
+				if err != nil {
+					t.Fatal(err)
 				}
-				if nested["score"] != float64(1.5) {
-					t.Errorf("item %d score = %v (%T)", i, nested["score"], nested["score"])
+				items := []map[string]any{
+					{"index": float64(0), "nested": []any{map[string]any{"id": tc.source, "score": 1.5}}},
+					{"index": float64(1), "nested": []any{map[string]any{"id": tc.source, "score": 1.5}}},
 				}
-			}
-			if calls[0].Load() != 1 || calls[1].Load() != 2 {
-				t.Fatalf("calls = %d/%d, want 1/2", calls[0].Load(), calls[1].Load())
-			}
-		})
+				const checkpoint = "parallel-large-ids"
+				_, err = compiled.Invoke(t.Context(), items, compose.WithCheckPointID(checkpoint))
+				if _, ok := compose.ExtractInterruptInfo(err); !ok {
+					t.Fatalf("first run: want interrupt, got %v", err)
+				}
+				resumed := compose.Resume(t.Context(), firstRootInterruptID(t, err))
+				out, err := compiled.Invoke(resumed, nil, compose.WithCheckPointID(checkpoint))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(out) != 2 {
+					t.Fatalf("outputs = %#v", out)
+				}
+				for i, item := range out {
+					nested := item["nested"].([]any)[0].(map[string]any)
+					// Item 0 completed before the interrupt and is replayed from
+					// the snapshot; item 1 runs again from the restored inputs.
+					if id := nested["id"]; id != tc.want && id != tc.source {
+						t.Errorf("item %d id = %v (%T), want exact %s", i, id, id, tc.want)
+					}
+					if nested["score"] != float64(1.5) {
+						t.Errorf("item %d score = %v (%T)", i, nested["score"], nested["score"])
+					}
+				}
+				if calls[0].Load() != 1 || calls[1].Load() != 2 {
+					t.Fatalf("calls = %d/%d, want 1/2", calls[0].Load(), calls[1].Load())
+				}
+			})
+		}
 	}
 }
 

@@ -247,6 +247,13 @@ func exactFloatNumber(f float64, bitSize int) (json.Number, bool) {
 	return "", false
 }
 
+// ExactJSONValue is exactNumbersForJSON for snapshot writers outside this
+// package: encode its result with encoding/json and whole floats above 2^53
+// keep their exact digits.
+func ExactJSONValue(v any) any {
+	return exactNumbersForJSON(v)
+}
+
 // exactNumbersForJSON copies the maps and lists in v, replacing whole floats
 // that encoding/json would round with json.Number exact digits (see
 // exactFloatNumber), so a nested ID renders the same as the scalar. Values

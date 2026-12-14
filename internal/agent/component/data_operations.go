@@ -39,11 +39,11 @@ package component
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 
 	"gorm.io/gorm"
 )
@@ -369,8 +369,9 @@ func recursiveEval(v any) any {
 			return x
 		}
 		var parsed any
-		// Try JSON. If it fails, return the original string.
-		if err := json.Unmarshal([]byte(s), &parsed); err == nil {
+		// Try JSON. If it fails, return the original string. Large integer
+		// tokens keep their digits as json.Number.
+		if err := common.UnmarshalJSONPreservingLargeInts([]byte(s), &parsed); err == nil {
 			return parsed
 		}
 		return x

@@ -40,6 +40,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ragflow/internal/common"
+
 	"github.com/cloudwego/eino/compose"
 )
 
@@ -1124,9 +1126,11 @@ func step(cur any, key string) any {
 	case map[string]any:
 		return v[key]
 	case string:
-		// Strings can be JSON-encoded dicts/lists; try once.
+		// Strings can be JSON-encoded dicts/lists; try once. Large integer
+		// tokens keep their digits (a preserved ID written by
+		// append_or_update must read back unchanged).
 		var parsed any
-		if err := json.Unmarshal([]byte(v), &parsed); err == nil {
+		if err := common.UnmarshalJSONPreservingLargeInts([]byte(v), &parsed); err == nil {
 			return step(parsed, key)
 		}
 		return nil

@@ -2074,3 +2074,39 @@ func TestListAgentsPreservesImplicitMergedOrdering(t *testing.T) {
 		})
 	}
 }
+
+// TestAgentChatCompletions_PreservesLargeIntegerInputs: integer tokens beyond
+// 2^53 in named inputs reach the runner with their submitted digits
+// (json.Number); float64 cannot tell 1152921504606847000 from 2^60. Other
+// numbers stay float64.
+func TestAgentChatCompletions_PreservesLargeIntegerInputs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
+		strings.NewReader(`{"agent_id":"a1","query":"hello","inputs":{"order":{"id":1152921504606847000},"id":{"value":1152921504606846976},"small":1.5,"n":7}}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("user", &entity.User{ID: "u1"})
+	c.Set("user_id", "u1")
+
+	runner := &stubChatRunner{events: []canvas.RunEvent{{Type: "done", Data: ""}}}
+	(&AgentHandler{chatRunner: runner}).AgentChatCompletions(c)
+
+	values, ok := runner.userInput.(map[string]any)
+	if !ok {
+		t.Fatalf("userInput = %#v, want map", runner.userInput)
+	}
+	order, _ := values["order"].(map[string]any)
+	if got := order["id"]; got != json.Number("1152921504606847000") {
+		t.Errorf("order.id = %#v, want json.Number 1152921504606847000", got)
+	}
+	if got := values["id"]; got != json.Number("1152921504606846976") {
+		t.Errorf("id = %#v, want json.Number 1152921504606846976", got)
+	}
+	if got := values["small"]; got != 1.5 {
+		t.Errorf("small = %#v, want float64 1.5", got)
+	}
+	if got := values["n"]; got != float64(7) {
+		t.Errorf("n = %#v, want float64 7", got)
+	}
+}
