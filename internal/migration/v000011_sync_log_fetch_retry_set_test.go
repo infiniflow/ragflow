@@ -1,0 +1,73 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package migration
+
+import (
+	"testing"
+
+	"ragflow/internal/entity"
+)
+
+// TestMigrateAddsTheFetchRetrySetToAVersionedDatabase covers the upgrade path
+// the baseline cannot reach: a database that already recorded a version skips
+// the historical baseline, so only a numbered step can add the column. The
+// table is seeded before the migration, which is the shape a SQLite database
+// rejects when the new column is NOT NULL without a default.
+func TestMigrateAddsTheFetchRetrySetToAVersionedDatabase(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if err := db.AutoMigrate(&entity.DatabaseVersion{}); err != nil {
+		t.Fatal(err)
+	}
+	// The pre-change sync_logs table, without fetch_retry_set.
+	if err := db.Exec(`CREATE TABLE sync_logs (
+		id varchar(32) PRIMARY KEY,
+		connector_id varchar(32),
+		kb_id varchar(32),
+		status varchar(32)
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO sync_logs (id, connector_id, kb_id, status) VALUES ('log-1', 'conn-1', 'kb-1', 'DONE')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := recordVersion(db, 8, "Normalize the Xiaomi OCR parser config"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatalf("migrate a versioned database: %v", err)
+	}
+
+	var retrySet, status string
+	if err := db.Raw(`SELECT fetch_retry_set, status FROM sync_logs WHERE id = 'log-1'`).Row().Scan(&retrySet, &status); err != nil {
+		t.Fatalf("read the upgraded row: %v", err)
+	}
+	if retrySet != "" {
+		t.Fatalf("existing row retry set = %q, want the empty set", retrySet)
+	}
+	if status != "DONE" {
+		t.Fatalf("existing row status = %q, want DONE", status)
+	}
+	if latest, initialized, err := readVersion(t.Context(), db); latest != 11 || !initialized || err != nil {
+		t.Fatalf("migration version = %d, initialized = %t, err = %v", latest, initialized, err)
+	}
+	// A committed schema change can precede the recorded version, so the step
+	// must survive a rerun.
+	if err := addSyncLogFetchRetrySet(t.Context(), db); err != nil {
+		t.Fatalf("rerun the step: %v", err)
+	}
+}
