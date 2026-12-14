@@ -1209,7 +1209,10 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 			}
 			for _, record := range data {
 				if id, ok := record["id"].(string); ok && queuedIDs[id] {
-					record["ingestion_status"] = "RUNNING"
+					curStatus, _ := record["ingestion_status"].(string)
+					if curStatus == "" || curStatus == "UNSTART" {
+						record["ingestion_status"] = "RUNNING"
+					}
 				}
 			}
 		}
