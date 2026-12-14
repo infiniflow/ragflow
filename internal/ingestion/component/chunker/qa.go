@@ -469,6 +469,23 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 	}
 	pairs := make([]qaPair, 0, len(rows))
 	for i, cells := range rows {
+		if strictPairs {
+			// A one-cell record is padded to the table width with empty cells.
+			// Drop that trailing padding so a continuation record is still
+			// recognised as short instead of looking like a complete two-cell
+			// row. Rows with two or more values keep their source width, so the
+			// CSV strict-pair rule is unchanged for them.
+			nonEmpty, lastNonEmpty := 0, -1
+			for j, cell := range cells {
+				if strings.TrimSpace(cell) != "" {
+					nonEmpty++
+					lastNonEmpty = j
+				}
+			}
+			if nonEmpty == 1 {
+				cells = cells[:lastNonEmpty+1]
+			}
+		}
 		// requires exactly two fields for CSV pairs
 		if strictPairs && len(cells) != 2 {
 			if len(pairs) > 0 {

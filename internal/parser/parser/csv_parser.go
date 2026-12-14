@@ -181,7 +181,21 @@ func detectCSVDelimiter(text string) rune {
 	}
 	best, bestColumns := ',', 0
 	for _, delimiter := range csvDelimiters {
-		if columns := consistentColumnCount(sample, delimiter, truncated); columns > bestColumns {
+		if columns := consistentColumnCount(sample, delimiter, truncated, false); columns > bestColumns {
+			best, bestColumns = delimiter, columns
+		}
+	}
+	if bestColumns > 0 {
+		return best
+	}
+	// A record with a single cell can be a continuation line in a Q&A export:
+	// it sits between two records that hold the separator. Widths then disagree
+	// under the file's real separator and every delimiter reports zero columns,
+	// so the parser falls back to comma and emits the whole file as one column.
+	// Retry with those continuation rows treated as width-neutral, but only once
+	// a multi-cell row has established the record width.
+	for _, delimiter := range csvDelimiters {
+		if columns := consistentColumnCount(sample, delimiter, truncated, true); columns > bestColumns {
 			best, bestColumns = delimiter, columns
 		}
 	}
@@ -199,16 +213,33 @@ func detectCSVDelimiter(text string) rune {
 // ends in stops wherever the read did, between two fields or inside a quoted
 // one. That row is left out rather than counted as having fewer columns, also
 // when it is the last of the csvSampleRows rows sampled.
-func consistentColumnCount(sample string, delimiter rune, truncated bool) int {
+//
+// When skipContinuationRows is set, a one-cell row that follows a multi-cell row
+// is neutral: it neither establishes nor contradicts the record width. That is
+// the shape of a Q&A continuation line, which must not hide the file's real
+// separator. A one-cell row before the first multi-cell row still counts, so a
+// genuinely single-column header is not silently reinterpreted.
+func consistentColumnCount(sample string, delimiter rune, truncated bool, skipContinuationRows bool) int {
 	reader := newCSVReader(sample, delimiter)
-	var rows [][]string
+	type sampledRow struct {
+		width int
+		kept  bool
+	}
+	var rows []sampledRow
+	sawMultiCell := false
 	for len(rows) < csvSampleRows {
 		row, err := reader.Read()
 		if err != nil {
 			break
 		}
-		if !isBlankCSVRow(row) {
-			rows = append(rows, row)
+		if isBlankCSVRow(row) {
+			continue
+		}
+		width := len(row)
+		kept := !(skipContinuationRows && width == 1 && sawMultiCell)
+		rows = append(rows, sampledRow{width: width, kept: kept})
+		if width > 1 {
+			sawMultiCell = true
 		}
 	}
 	if truncated && len(rows) > 1 && reader.InputOffset() == int64(len(sample)) {
@@ -216,10 +247,13 @@ func consistentColumnCount(sample string, delimiter rune, truncated bool) int {
 	}
 	count := 0
 	for _, row := range rows {
-		if count != 0 && len(row) != count {
+		if !row.kept {
+			continue
+		}
+		if count != 0 && row.width != count {
 			return 0
 		}
-		count = len(row)
+		count = row.width
 	}
 	if count > 1 {
 		return count
