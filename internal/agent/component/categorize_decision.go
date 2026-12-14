@@ -105,7 +105,9 @@ func categorizeUsageForCall(ctx context.Context, modelID, provider string) *comm
 	userID := permission.UserIDFromContext(ctx)
 	tenantID := permission.TenantIDFromContext(ctx)
 	userEmail := ""
-	if userID != "" {
+	// dao.DB is nil in unit tests that build a component directly; email is
+	// best-effort attribution, so skip the lookup rather than panic.
+	if userID != "" && dao.DB != nil {
 		if user, err := dao.NewUserDAO().GetByID(ctx, dao.DB, userID); err == nil {
 			userEmail = user.Email
 		}

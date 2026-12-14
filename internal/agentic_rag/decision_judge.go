@@ -204,7 +204,10 @@ func (b *decisionBackend) usageForCall(ctx context.Context) *common.ModelUsage {
 	// usage template cannot supply the email. Resolve it best-effort from the
 	// caller identity so decision rows are attributable just like chat/embed.
 	userEmail := ""
-	if userID != "" {
+	// dao.DB is nil in unit tests that build a backend directly; the email is
+	// best-effort attribution, so skip the lookup rather than dereference a
+	// nil handle.
+	if userID != "" && dao.DB != nil {
 		if user, err := dao.NewUserDAO().GetByID(ctx, dao.DB, userID); err == nil {
 			userEmail = user.Email
 		}
