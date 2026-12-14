@@ -149,7 +149,7 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	filename := syncDocumentFilename(input.SourceDocument.SemanticIdentifier, input.SourceDocument.Extension, input.SourceDocument.SourceID)
 	filetype := utility.FilenameType(filename)
 	if filetype == utility.FileTypeOTHER {
-		return service.DocumentUpsertResult{}, fmt.Errorf("document type %q is not supported", filename)
+		return service.DocumentUpsertResult{}, fmt.Errorf("%w: %q", service.ErrUnsupportedDocumentType, filename)
 	}
 
 	// What this revision looks like on the source side.

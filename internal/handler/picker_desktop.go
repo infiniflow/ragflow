@@ -19,11 +19,15 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -96,32 +100,184 @@ func chooseFolder(ctx context.Context) (string, error) {
 			`if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`
 		return runPicker(ctx, "powershell", "-NoProfile", "-STA", "-Command", script)
 	default:
-		if path, err := runPicker(ctx, "zenity", "--file-selection", "--directory",
-			"--title=Choose a folder to index"); err == nil {
-			return path, nil
-		} else if !errors.Is(err, exec.ErrNotFound) {
-			return "", err
+		path, err := runPicker(ctx, "zenity", "--file-selection", "--directory",
+			"--title=Choose a folder to index")
+		if err == nil || errors.Is(err, errPickerCancelled) || !errors.Is(err, exec.ErrNotFound) {
+			return path, err
 		}
 		return runPicker(ctx, "kdialog", "--getexistingdirectory", ".")
 	}
 }
 
-// runPicker executes one dialog command. An empty result means the user
-// cancelled, which every platform reports the same way: exit code 1 and no
-// output (osascript prints "false" when cancelled, hence the check below).
+// runPicker executes one dialog command. Two outcomes look alike at the process
+// level and must not be confused:
+//
+//   - the user closed the dialog: exit status 1 and nothing on stderr, or the
+//     message osascript prints for a cancelled panel;
+//   - the tool never ran: no display, a GTK module pointing at the wrong
+//     library, no binary at all.
+//
+// Answering the second with the first is what leaves the button silent: the
+// endpoint reports "cancelled", so the page has neither a path nor an error to
+// show.
 func runPicker(ctx context.Context, name string, args ...string) (string, error) {
 	command := exec.CommandContext(ctx, name, args...)
+	command.Env = dialogEnv()
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
 	output, err := command.Output()
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if pickerCancelled(name, err, stderr.String()) {
 			return "", errPickerCancelled
 		}
-		return "", fmt.Errorf("open the folder dialog with %s: %w", name, err)
+		return "", pickerFailure(name, err, stderr.String())
 	}
 	path := strings.TrimSpace(string(output))
 	if path == "" || strings.EqualFold(path, "false") {
 		return "", errPickerCancelled
 	}
 	return path, nil
+}
+
+// pickerCancelled reports whether the failed run is the user closing the panel
+// on purpose rather than the dialog failing to start.
+func pickerCancelled(name string, err error, stderr string) bool {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		return false
+	}
+	message := strings.TrimSpace(stderr)
+	if message == "" {
+		return true
+	}
+	// osascript is the one tool that explains a cancel on stderr; -128 is the
+	// "user canceled" code every AppleScript command returns.
+	return name == "osascript" &&
+		(strings.Contains(message, "User canceled") || strings.Contains(message, "(-128)"))
+}
+
+// pickerFailure describes why the dialog never appeared, quoting the tool's own
+// first message line: the page shows this to the user, so the actionable part
+// must survive ("Failed to open display") instead of a generic failure.
+func pickerFailure(name string, err error, stderr string) error {
+	message := strings.TrimSpace(stderr)
+	if message == "" {
+		return fmt.Errorf("open the folder dialog with %s: %w", name, err)
+	}
+	if line, _, ok := strings.Cut(message, "\n"); ok {
+		message = strings.TrimSpace(line)
+	}
+	return fmt.Errorf("open the folder dialog with %s: %w: %s", name, err, message)
+}
+
+// dialogEnv is the environment handed to the platform dialog tool.
+//
+// On Linux the app ships as an AppImage, whose runner points LD_LIBRARY_PATH and
+// the GTK module variables into the bundle. The dialog is a system binary built
+// against the system GTK, so those pointers make it load the bundle's copy and
+// die before it draws — the dialog never appears and the click looks
+// unanswered. Only the variables that redirect library and module loading are
+// dropped; display, session bus and locale are inherited untouched.
+func dialogEnv() []string {
+	env := os.Environ()
+	if runtime.GOOS != "linux" {
+		return env
+	}
+	env = withSessionDisplay(env)
+	appDir := os.Getenv("APPDIR")
+	kept := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		if dialogEnvDropped[name] {
+			continue
+		}
+		switch name {
+		case "LD_LIBRARY_PATH":
+			paths := make([]string, 0, len(value))
+			for _, dir := range strings.Split(value, ":") {
+				if dir == "" || bundlePath(dir, appDir) {
+					continue
+				}
+				paths = append(paths, dir)
+			}
+			if len(paths) == 0 {
+				continue
+			}
+			entry = name + "=" + strings.Join(paths, ":")
+		case "LD_PRELOAD":
+			if bundlePath(value, appDir) {
+				continue
+			}
+		}
+		kept = append(kept, entry)
+	}
+	return kept
+}
+
+// withSessionDisplay fills in the display the desktop session owns when the
+// process was started outside it — over ssh, from a service, from another tty.
+// The dialog is a GUI client of its own: without a display it exits before it
+// draws while the rest of the app keeps working, so the click looks unanswered.
+// An explicitly named display is never overridden, and nothing is added when the
+// host has no session to attach to.
+func withSessionDisplay(env []string) []string {
+	if envValue(env, "DISPLAY") != "" || envValue(env, "WAYLAND_DISPLAY") != "" {
+		return env
+	}
+	runtimeDir := fmt.Sprintf("/run/user/%d", os.Getuid())
+	name, value := discoverDisplay(runtimeDir, "/tmp/.X11-unix")
+	if name == "" {
+		return env
+	}
+	if name == "WAYLAND_DISPLAY" {
+		env = append(env, "XDG_RUNTIME_DIR="+runtimeDir)
+	}
+	return append(env, name+"="+value)
+}
+
+// discoverDisplay names the display a session on this host owns: a Wayland
+// compositor socket when one exists, otherwise the first X socket.
+func discoverDisplay(runtimeDir, x11Dir string) (string, string) {
+	if sockets, _ := filepath.Glob(filepath.Join(runtimeDir, "wayland-*")); len(sockets) > 0 {
+		sort.Strings(sockets)
+		return "WAYLAND_DISPLAY", filepath.Base(sockets[0])
+	}
+	if sockets, _ := filepath.Glob(filepath.Join(x11Dir, "X*")); len(sockets) > 0 {
+		sort.Strings(sockets)
+		return "DISPLAY", ":" + strings.TrimPrefix(filepath.Base(sockets[0]), "X")
+	}
+	return "", ""
+}
+
+// envValue returns the value an environment slice carries for name.
+func envValue(env []string, name string) string {
+	prefix := name + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return strings.TrimPrefix(entry, prefix)
+		}
+	}
+	return ""
+}
+
+// dialogEnvDropped names the variables that point GTK and GIO at one tree's
+// libraries and modules.
+var dialogEnvDropped = map[string]bool{
+	"GTK_PATH":               true,
+	"GTK_MODULES":            true,
+	"GTK3_MODULES":           true,
+	"GTK_DATA_PREFIX":        true,
+	"GTK_EXE_PREFIX":         true,
+	"GIO_MODULE_DIR":         true,
+	"GIO_EXTRA_MODULES":      true,
+	"GDK_PIXBUF_MODULE_FILE": true,
+	"GDK_PIXBUF_MODULEDIR":   true,
+}
+
+// bundlePath reports whether a loader path points into the packaged app rather
+// than the system. APPDIR is empty when the app was started some other way, so
+// the AppImage mount point is the fallback.
+func bundlePath(path, appDir string) bool {
+	return (appDir != "" && strings.HasPrefix(path, appDir)) ||
+		strings.Contains(path, "/.mount_")
 }

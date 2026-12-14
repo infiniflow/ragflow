@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"strings"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/service"
@@ -378,6 +380,16 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 		}
 		result, err := r.processDocumentWithRetry(ctx, taskContext, sourceType, session, sourceDocument)
 		if err != nil {
+			// A file whose type the parser cannot read is skipped, never fatal.
+			// Failing the task here is what leaves a folder half-indexed: every
+			// retry stops at the same file, so the files after it are never
+			// added and later changes are never picked up.
+			if errors.Is(err, service.ErrUnsupportedDocumentType) {
+				stats.Skipped++
+				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file",
+					"[WARN] Skipped unsupported file "+sourceDocumentName(sourceDocument)+": "+err.Error())
+				continue
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -387,6 +399,16 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file", "File "+result.DocID+" "+result.Action)
 	}
 	return stats, firstErr
+}
+
+// sourceDocumentName names a source file in task events. The path inside the
+// source wins when there is one, so two files sharing a base name stay
+// distinguishable.
+func sourceDocumentName(document syncerconnector.SourceDocument) string {
+	if locator := strings.TrimSpace(document.Locator); locator != "" {
+		return locator
+	}
+	return document.SemanticIdentifier
 }
 
 // processDocumentWithRetry retries transient item failures.

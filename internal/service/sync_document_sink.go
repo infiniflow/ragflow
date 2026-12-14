@@ -32,6 +32,13 @@ const (
 	DocumentActionSkipped = "skipped"
 )
 
+// ErrUnsupportedDocumentType reports a source file whose type RAGFlow cannot
+// parse. It describes the file, not the sync: the source is skipped and the rest
+// of the tree is still indexed. Failing the task instead would leave the dataset
+// half-built and stop it from ever picking up later changes, because every retry
+// stops at the same file.
+var ErrUnsupportedDocumentType = errors.New("unsupported document type")
+
 // DocumentUpsertInput describes one normalized source document write.
 type DocumentUpsertInput struct {
 	TaskContext    SyncTaskContext

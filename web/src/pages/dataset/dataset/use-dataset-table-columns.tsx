@@ -156,7 +156,7 @@ export function useDatasetTableColumns({
       },
       {
         accessorKey: 'source_locator',
-        header: t('knowledgeDetails.sourceDirectory'),
+        header: t('sourceDirectory'),
         enableSorting: false,
         meta: { cellClassName: 'max-w-[16vw]' },
         cell: ({ row }) => {

@@ -22,6 +22,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
+	syncerconnector "ragflow/internal/syncer/connector"
 )
 
 const (
@@ -254,16 +256,17 @@ type localSourceRecord struct {
 	state string
 }
 
-// localSourceConnectors lists every enabled local source with its root.
+// localSourceConnectors lists every local source that still needs watching.
 func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 	var rows []entity.Connector
-	if err := dao.DB.WithContext(ctx).
-		Where("source = ? AND (status = ? OR status = ?)", "filesystem", "schedule", "SCHEDULE").
-		Find(&rows).Error; err != nil {
+	if err := dao.DB.WithContext(ctx).Where("source = ?", syncerconnector.SourceFilesystem).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	records := make([]localSourceRecord, 0, len(rows))
 	for _, row := range rows {
+		if !localSourceActive(row.Status) {
+			continue
+		}
 		config, err := common.DecryptConnectorCredentials(row.Config)
 		if err != nil {
 			continue
@@ -275,6 +278,21 @@ func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 		records = append(records, localSourceRecord{id: row.ID, root: root, state: row.SourceState})
 	}
 	return records, nil
+}
+
+// localSourceActive reports whether the source still needs watching.
+//
+// The scheduled state means "keep scanning" and is stored both as the numeric
+// task status and as the legacy word, so both are accepted. A failed scan counts
+// as active too: parking it is what turns one bad file into a permanently stale
+// dataset, because the parked row also drops out of the watch list and then
+// neither a filesystem change nor the periodic re-check can bring it back. A
+// local scan is a stat walk of the user's own disk, so retrying costs little.
+func localSourceActive(status string) bool {
+	status = strings.TrimSpace(status)
+	return status == string(entity.TaskStatusSchedule) ||
+		strings.EqualFold(status, "SCHEDULE") ||
+		status == string(entity.TaskStatusFail)
 }
 
 // setLocalSourceState records the observed availability for the UI.
