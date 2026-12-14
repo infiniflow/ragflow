@@ -59,8 +59,10 @@ func TestListFilesHonorsOffsetWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(client.requests) != 1 || !strings.Contains(client.requests[0], "page=2") {
-		t.Fatalf("offset window should request only page 2, requests: %v", client.requests)
+	// The window is computed over the visible rows, and the server counts hidden
+	// ones, so every page has to be read before the offset can be applied.
+	if len(client.requests) != 3 {
+		t.Fatalf("offset window should read all three pages, requests: %v", client.requests)
 	}
 	if len(res.Nodes) != 50 {
 		t.Fatalf("offset window returned %d nodes, want 50", len(res.Nodes))
@@ -80,8 +82,8 @@ func TestListFilesOffsetWindowCrossesPageBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(client.requests) != 2 || !strings.Contains(client.requests[0], "page=1") || !strings.Contains(client.requests[1], "page=2") {
-		t.Fatalf("expected pages 1 and 2, got %v", client.requests)
+	if len(client.requests) != 3 {
+		t.Fatalf("expected the whole listing to be read, got %v", client.requests)
 	}
 	if len(res.Nodes) != 30 {
 		t.Fatalf("got %d nodes, want 30", len(res.Nodes))
@@ -288,6 +290,57 @@ func TestListFilesAppliesWindowToVisibleEntries(t *testing.T) {
 	}
 	if all.Total != 2 {
 		t.Fatalf("visible total = %d, want 2", all.Total)
+	}
+}
+
+func TestListFilesWindowCountsHiddenRowsBeforeTheWindow(t *testing.T) {
+	// The hidden dataset folder sorts first, so the server counts it before every
+	// visible row: offset 100 on the raw rows would start at F99 and report 201.
+	rows := []map[string]interface{}{{"id": "hidden", "name": ".knowledgebase", "type": "folder"}}
+	for i := 0; i < 200; i++ {
+		rows = append(rows, map[string]interface{}{
+			"id": fmt.Sprintf("id-%d", i), "name": fmt.Sprintf("F%d", i), "type": "file",
+		})
+	}
+	client := &fixedRowsClient{rows: rows}
+	p := NewFileProvider(client)
+
+	res, err := p.listFilesByParentID(stdctx.Background(), "root-1", "", &ListOptions{Limit: 1, Offset: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := nodeNames(res.Nodes); len(got) != 1 || got[0] != "F100" {
+		t.Fatalf("offset 100 limit 1 = %v, want F100", got)
+	}
+	if res.Total != 200 {
+		t.Fatalf("visible total = %d, want 200", res.Total)
+	}
+}
+
+func TestListFilesReportsVisibleTotalWhenHiddenRowTrailsTheWindow(t *testing.T) {
+	// The opposite order: 100 visible rows followed by the hidden folder. A
+	// window of 100 must report exactly 100, so the CLI does not print "1 more".
+	rows := make([]map[string]interface{}, 0, 101)
+	for i := 0; i < 100; i++ {
+		rows = append(rows, map[string]interface{}{
+			"id": fmt.Sprintf("id-%d", i), "name": fmt.Sprintf("V%d", i), "type": "file",
+		})
+	}
+	rows = append(rows, map[string]interface{}{"id": "hidden", "name": ".knowledgebase", "type": "folder"})
+	client := &fixedRowsClient{rows: rows}
+	p := NewFileProvider(client)
+
+	res, err := p.listFilesByParentID(stdctx.Background(), "root-1", "", &ListOptions{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(res.Nodes) != 100 {
+		t.Fatalf("window returned %d nodes, want 100", len(res.Nodes))
+	}
+	if res.Total != 100 {
+		t.Fatalf("visible total = %d, want 100", res.Total)
 	}
 }
 
