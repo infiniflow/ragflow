@@ -1,26 +1,26 @@
-import message from '@/components/ui/message';
-import { ModelTypeMap } from '@/components/model-tree-select';
-import { useModelValidIds } from '@/hooks/use-llm-request';
-import { Operator } from '../constant';
-import { useFetchAgent, useSaveAgent } from '@/hooks/use-agent-request';
-import { useFetchCanvasPresence } from '@/ee/hooks/use-agent-presence';
-import { useCanEditAgent } from '@/ee/pages/agent/can-edit-agent';
+import message from "@/components/ui/message";
+import { ModelTypeMap } from "@/components/model-tree-select";
+import { useModelValidIds } from "@/hooks/use-llm-request";
+import { Operator } from "../constant";
+import { useFetchAgent, useSaveAgent } from "@/hooks/use-agent-request";
+import { useFetchCanvasPresence } from "@/ee/hooks/use-agent-presence";
+import { useCanEditAgent } from "@/ee/pages/agent/can-edit-agent";
 import {
   GlobalVariableType,
   RAGFlowNodeType,
-} from '@/interfaces/database/agent';
+} from "@/interfaces/database/agent";
 import {
   applyCanvasBackground,
   type CanvasBackgroundSetting,
-} from '@/components/canvas/canvas-background';
-import { formatDate } from '@/utils/date';
-import i18n from '@/locales/config';
-import { useDebounceEffect } from 'ahooks';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router';
-import useGraphStore from '../store';
-import { collectCanvasIssues } from '../utils/canvas-checklist';
-import { dslToGraph } from '../utils/dsl-bridge';
+} from "@/components/canvas/canvas-background";
+import { formatDate } from "@/utils/date";
+import i18n from "@/locales/config";
+import { useDebounceEffect } from "ahooks";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useParams } from "react-router";
+import useGraphStore from "../store";
+import { collectCanvasIssues } from "../utils/canvas-checklist";
+import { dslToGraph } from "../utils/dsl-bridge";
 import {
   beginDraftSave,
   endDraftSave,
@@ -30,11 +30,13 @@ import {
   graphBelongsToCanvas,
   isCanvasRestoring,
   noteDraftVariables,
+  noteInstalledGraph,
   overlayPendingWidgets,
+  readInstalledGraph,
   setGraphOwner,
   setRestoredDraftBase,
-} from './draft-session';
-import { useBuildDslData } from './use-build-dsl';
+} from "./draft-session";
+import { useBuildDslData } from "./use-build-dsl";
 
 function mergeVariableEdit<
   T extends {
@@ -83,7 +85,11 @@ export function enqueueCanvasDraft<T>(
 }
 
 function graphSignature(
-  nodes: Array<{ id: string; position: { x: number; y: number } }>,
+  nodes: Array<{
+    id: string;
+    position: { x: number; y: number };
+    data?: unknown;
+  }>,
   edges: Array<{
     source: string;
     target: string;
@@ -91,11 +97,16 @@ function graphSignature(
   }>,
 ) {
   const nodePart = nodes
-    .map((node) => `${node.id}:${node.position.x}:${node.position.y}`)
-    .join('|');
+    .map(
+      (node) =>
+        `${node.id}:${node.position.x}:${node.position.y}:${JSON.stringify(
+          "data" in node ? node.data : {},
+        )}`,
+    )
+    .join("|");
   const edgePart = edges
-    .map((edge) => `${edge.source}:${edge.target}:${edge.sourceHandle ?? ''}`)
-    .join('|');
+    .map((edge) => `${edge.source}:${edge.target}:${edge.sourceHandle ?? ""}`)
+    .join("|");
   return `${nodePart}#${edgePart}`;
 }
 
@@ -103,7 +114,7 @@ export const useSaveGraph = (
   showMessage: boolean = true,
   skipDetailRefresh: boolean = false,
 ) => {
-  const { data, refetch } = useFetchAgent();
+  const { data } = useFetchAgent();
   const { data: presence } = useFetchCanvasPresence();
   const canEdit = useCanEditAgent(
     presence.operator_permission ?? 0,
@@ -114,7 +125,6 @@ export const useSaveGraph = (
   const { buildDslData } = useBuildDslData();
   const detailRef = useRef(data);
   detailRef.current = data;
-  const installedGraph = useRef('');
 
   // Draft saving is independent of run-readiness checks.
   const saveGraph = useCallback(
@@ -135,7 +145,7 @@ export const useSaveGraph = (
         message.error(
           error instanceof Error && error.message
             ? error.message
-            : i18n.t('message.requestError'),
+            : i18n.t("message.requestError"),
         );
       };
       const extra: {
@@ -143,7 +153,7 @@ export const useSaveGraph = (
         autosave?: boolean;
         alias?: string;
       } = {};
-      if (release) extra.release = 'true';
+      if (release) extra.release = "true";
       // autosave refreshes the live draft and never mints a version.
       if (autosave) extra.autosave = true;
       if (alias) extra.alias = alias;
@@ -159,32 +169,34 @@ export const useSaveGraph = (
           });
           if (response?.code === 0 && getActiveAgentId() === id) {
             const graph = dslToGraph(payload);
-            const saved = graphSignature(graph.nodes, graph.edges);
             const store = useGraphStore.getState();
             const current = graphSignature(store.nodes, store.edges);
-            if (getGraphOwner() !== id || current === installedGraph.current) {
+            const known = readInstalledGraph(id);
+            if (getGraphOwner() !== id || current === known) {
               store.setNodes(graph.nodes);
               store.setEdges(graph.edges);
               setGraphOwner(id);
-              installedGraph.current = saved;
+            } else {
+              const present = new Set(store.nodes.map((node) => node.id));
+              const added = graph.nodes.filter((node) => !present.has(node.id));
+              if (added.length > 0) store.setNodes([...store.nodes, ...added]);
+              const edgeIds = new Set(store.edges.map((edge) => edge.id));
+              const addedEdges = graph.edges.filter(
+                (edge) => !edgeIds.has(edge.id),
+              );
+              if (addedEdges.length > 0) {
+                store.setEdges([...store.edges, ...addedEdges]);
+              }
             }
-          } else if (
-            getActiveAgentId() === id &&
-            getGraphOwner() !== id &&
-            useGraphStore.getState().nodes.length === 0
-          ) {
-            void refetch();
+            const latest = useGraphStore.getState();
+            noteInstalledGraph(
+              id,
+              graphSignature(latest.nodes, latest.edges),
+            );
           }
           return response;
         } catch (error) {
           report(error);
-          if (
-            getActiveAgentId() === id &&
-            getGraphOwner() !== id &&
-            useGraphStore.getState().nodes.length === 0
-          ) {
-            void refetch();
-          }
           return undefined;
         }
       };
@@ -201,7 +213,7 @@ export const useSaveGraph = (
           ...base,
           variables: dsl.variables,
           globals: {
-            ...(typeof base.globals === 'object' && base.globals
+            ...(typeof base.globals === "object" && base.globals
               ? base.globals
               : {}),
             ...(dsl.globals ?? {}),
@@ -254,13 +266,20 @@ export const useSaveGraph = (
       }
 
       try {
-        return persist(buildDslData(currentNodes, otherParam));
+        return persist(
+          buildDslData(
+            currentNodes,
+            otherParam?.globalVariables
+              ? { globalVariables: otherParam.globalVariables }
+              : undefined,
+          ),
+        );
       } catch (error) {
         report(error);
         return Promise.resolve(undefined);
       }
     },
-    [id, data.title, buildDslData, saveAgent, canEdit, refetch],
+    [id, data.title, buildDslData, saveAgent, canEdit],
   );
 
   return { saveGraph, loading, canEdit };
@@ -294,7 +313,7 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
             (issue) => issue.blocksRun,
           );
         } catch {
-          message.error(i18n.t('common.modelUnavailable'));
+          message.error(i18n.t("common.modelUnavailable"));
           return;
         }
       }

@@ -1,7 +1,8 @@
-import { useFetchAgent } from '@/hooks/use-agent-request';
-import { useEffect, useLayoutEffect } from 'react';
-import { useParams } from 'react-router';
-import { dslToGraph } from '../utils/dsl-bridge';
+import { useFetchAgent } from "@/hooks/use-agent-request";
+import { useEffect, useLayoutEffect } from "react";
+import { useParams } from "react-router";
+import useGraphStore from "../store";
+import { dslToGraph } from "../utils/dsl-bridge";
 import {
   clearDraftVariables,
   clearRestoredDraftBase,
@@ -10,11 +11,12 @@ import {
   hasUnsettledDraftSave,
   isDetailOlderThanConfirmed,
   observeCanvasDetail,
+  onDraftQueueIdle,
   setActiveAgentId,
   setGraphOwner,
   shouldSkipRetainedDetail,
-} from './draft-session';
-import { useSetGraphInfo } from './use-set-graph';
+} from "./draft-session";
+import { useSetGraphInfo } from "./use-set-graph";
 
 export const useFetchDataOnMount = () => {
   const { id } = useParams();
@@ -63,6 +65,16 @@ export const useFetchDataOnMount = () => {
   useEffect(() => {
     refetch();
   }, [refetch]);
+
+  useEffect(() => {
+    if (!id) return;
+    return onDraftQueueIdle(() => {
+      if (getActiveAgentId() !== id || hasUnsettledDraftSave(id)) return;
+      if (getGraphOwner() === id) return;
+      if (useGraphStore.getState().nodes.length > 0) return;
+      void refetch();
+    });
+  }, [id, refetch]);
 
   return { loading, flowDetail: data };
 };

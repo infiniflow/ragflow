@@ -118,12 +118,15 @@ export function useCanvasBackground() {
           const latest = useDraftCanvasBackground.getState();
           if (response?.code === 0) {
             noteConfirmedBackground(id, next);
-            if (latest.held[id] === attempt) {
-              const updateTime = response.data?.update_time;
-              if (typeof updateTime === "number") {
-                noteConfirmedDraft(id, updateTime);
-                latest.releaseHold(id);
-              }
+            const updateTime = response.data?.update_time;
+            if (typeof updateTime === "number") {
+              noteConfirmedDraft(id, updateTime);
+            }
+            if (
+              latest.held[id] === attempt &&
+              typeof updateTime === "number"
+            ) {
+              latest.releaseHold(id);
             }
           } else if (response?.code !== 0) {
             rollback();

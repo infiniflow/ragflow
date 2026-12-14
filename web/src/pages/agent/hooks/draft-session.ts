@@ -1,6 +1,6 @@
-import { CanvasBackgroundSetting } from '@/components/canvas/canvas-background';
+import { CanvasBackgroundSetting } from "@/components/canvas/canvas-background";
 
-export const WidgetSettingsGlobalKey = 'sys.widget_settings';
+export const WidgetSettingsGlobalKey = "sys.widget_settings";
 
 // undefined: ownership has not been tracked yet. null: the store was cleared.
 let graphOwnerId: string | null | undefined = undefined;
@@ -17,6 +17,7 @@ const restoredDetailHold = new Map<string, unknown>();
 const observedDetail = new Map<string, unknown>();
 const queueIdleListeners = new Set<() => void>();
 const pendingWidgets = new Map<string, unknown>();
+const installedGraphs = new Map<string, string>();
 const draftVariables = new Map<string, Record<string, unknown>>();
 
 export function observeCanvasDetail(canvasId: string, detail: unknown): void {
@@ -54,6 +55,7 @@ export function resetDraftSessionForTests(): void {
   queueIdleListeners.clear();
   pendingWidgets.clear();
   draftVariables.clear();
+  installedGraphs.clear();
 }
 
 export function setGraphOwner(canvasId: string | null): void {
@@ -117,6 +119,14 @@ export function clearDraftVariables(canvasId: string): void {
   draftVariables.delete(canvasId);
 }
 
+export function readInstalledGraph(canvasId: string): string {
+  return installedGraphs.get(canvasId) ?? "";
+}
+
+export function noteInstalledGraph(canvasId: string, signature: string): void {
+  installedGraphs.set(canvasId, signature);
+}
+
 export function readVariableBase(
   canvasId: string | undefined,
   cached: Record<string, unknown> | undefined,
@@ -125,7 +135,7 @@ export function readVariableBase(
     const drafted = draftVariables.get(canvasId);
     if (drafted) return drafted;
     const restored = restoredBase.get(canvasId)?.variables;
-    if (restored && typeof restored === 'object') {
+    if (restored && typeof restored === "object") {
       return restored as Record<string, unknown>;
     }
   }
@@ -221,7 +231,7 @@ export function isDetailOlderThanConfirmed(
   updateTime: unknown,
 ): boolean {
   const confirmed = confirmedUpdateTime.get(canvasId);
-  if (confirmed == null || typeof updateTime !== 'number') return false;
+  if (confirmed == null || typeof updateTime !== "number") return false;
   return updateTime < confirmed;
 }
 
