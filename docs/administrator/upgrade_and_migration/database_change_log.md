@@ -33,24 +33,26 @@ The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
 
-Migrations `000004` and `000006` rewrite stored `parser_config` in `knowledgebase`
-and `document`. `000004` normalizes the PDF family onto a `parse_method` engine
+Migrations `000004`, `000006` and `000008` rewrite stored `parser_config` in
+`knowledgebase` and `document`. `000004` normalizes the PDF family onto a `parse_method` engine
 token plus `layout_recognizer` instance. `000006` normalizes the image family
 onto the `ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`
 reference, and `image_vision_model_id` override; it consumes the retired
-`ocr_model_id` and `deepdoc_instance_id` keys. Both are idempotent. A row whose
-image setup has a wrong-typed legacy field is left untouched by `000006` and
-reports an explicit error at parser construction time. Apply both before
-starting services that read these configs.
+`ocr_model_id` and `deepdoc_instance_id` keys. `000008` moves XiaomiOCR
+composite selectors into `layout_recognizer` and sets `parse_method` to
+`xiaomiocr`, including setups with a DeepDoc placeholder. The steps are
+idempotent. A row whose image setup has a wrong-typed legacy field is left
+untouched by `000006` and reports an explicit error at parser construction
+time. Apply these migrations before starting services that read these configs.
 
-Migrations `000008` and `000009` add and backfill the columns a zero-copy source
+Migrations `000009` and `000010` add and backfill the columns a zero-copy source
 records its address in: `document.source_locator` / `source_revision` /
 `source_dir`, `file.source_identity` / `source_locator`,
 `connector.root_identity` / `source_state`, and `connector2kb.import_mode`.
 Every column is nullable or defaulted, so existing rows keep their meaning (a
-NULL locator is still "RAGFlow holds the copy"). `000008` only adds a column when
+NULL locator is still "RAGFlow holds the copy"). `000009` only adds a column when
 it is missing, so rerunning it after a partially applied upgrade is a no-op;
-`000009` derives `source_dir` from `source_locator` for rows written before the
+`000010` derives `source_dir` from `source_locator` for rows written before the
 column existed, which is what makes an upgraded store browsable by folder before
 the next sync. An existing store needs both: the SQLite path creates missing
 tables but never alters an existing one, so without them a server started against
@@ -121,6 +123,10 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000002` | Preserve identity snapshots in `sync_logs` and fill existing rows from surviving resources | Explicit migration runner |
 | `000004` | Normalize stored PDF `parser_config` setups (`parse_method` engine token + `layout_recognizer` instance) | Explicit migration runner |
 | `000006` | Normalize stored image `parser_config` setups (`ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`, `image_vision_model_id`) | Explicit migration runner |
+| `000007` | Record the source documents for dataset-version pages in Enterprise | Explicit migration runner (no-op in OSS) |
+| `000008` | Normalize stored XiaomiOCR PDF selections onto `parse_method` and `layout_recognizer` | Explicit migration runner |
+| `000009` | Add the zero-copy source columns on `document`, `file`, `connector` and `connector2kb` | Explicit migration runner |
+| `000010` | Backfill `document.source_dir` from `document.source_locator` for mirrored documents | Explicit migration runner |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
 
