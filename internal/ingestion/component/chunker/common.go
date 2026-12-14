@@ -236,13 +236,10 @@ func isMediaDocType(docType string) bool {
 	return false
 }
 
-// hasMediaPayload reports whether a chunk still carries retrievable media:
-// inline bytes, an uploaded reference, or a deferred media_ref that the
-// upload pass will materialize. A present but unusable reference counts:
-// dropping the item here would silently lose the image instead of letting
-// the materializer reject it.
+// A generated preview can illustrate a chunk once it has text, but does
+// not constitute a standalone attachment.
 func hasMediaPayload(ck schema.ChunkDoc) bool {
-	return ck.Image != "" || ck.ImgID != "" || ck.MediaRef != nil
+	return ck.Image != "" || ck.ImgID != "" || (ck.MediaRef != nil && !ck.MediaRef.Preview)
 }
 
 // itemTextOrFallback returns the item's preferred text, or "".
@@ -440,6 +437,12 @@ func mediaChunkIdentity(image, imgID string, ref *entity.MediaRef) string {
 		return mediaChunkIDPrefix + hex.EncodeToString(sum[:])
 	}
 	if ref.Valid() {
+		if ref.Preview {
+			return ""
+		}
+		if ref.InlineSHA256 != "" {
+			return mediaChunkIDPrefix + ref.InlineSHA256
+		}
 		return mediaChunkIDPrefix + "sha256:" + ref.SHA256
 	}
 	if imgID != "" {

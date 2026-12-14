@@ -16,6 +16,7 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 )
@@ -48,13 +49,24 @@ func TestPDFDispatchNormalizesBeforeOutputsAndEnhancement(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := component.Invoke(t.Context(), nil, map[string]any{"binary": []byte("pdf"), "file_type": "pdf", "name": "sample.pdf", "tenant_id": "tenant-1"})
+		cache := &materializeCache{}
+		ctx := media.WithCache(t.Context(), cache)
+		out, err := component.Invoke(ctx, nil, map[string]any{"binary": []byte("pdf"), "file_type": "pdf", "name": "sample.pdf", "tenant_id": "tenant-1"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var text string
+		var figures int
 		for _, item := range out["json"].([]parser.DocItem) {
-			value, _ := item.ToMap()["text"].(string)
+			m := item.ToMap()
+			if m["doc_type_kwd"] == "image" {
+				ref := entity.MediaRefFromAny(m["media_ref"])
+				if ref == nil || ref.Format != "pdf" || m["image"] != nil {
+					t.Fatalf("expected deferred PDF image, got %v", m)
+				}
+				figures++
+			}
+			value, _ := m["text"].(string)
 			text += value
 		}
 		if strings.Contains(text, "a diagram of a pipeline") != enabled {
@@ -64,8 +76,8 @@ func TestPDFDispatchNormalizesBeforeOutputsAndEnhancement(t *testing.T) {
 		if enabled {
 			want = 1
 		}
-		if len(invoker.images) != want {
-			t.Fatalf("enabled=%v model calls=%d, want %d", enabled, len(invoker.images), want)
+		if figures != 1 || cache.get != want || len(invoker.images) != want {
+			t.Fatalf("enabled=%v figures=%d cache reads=%d model calls=%d", enabled, figures, cache.get, len(invoker.images))
 		}
 	}
 }

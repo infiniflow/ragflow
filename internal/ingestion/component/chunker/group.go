@@ -359,6 +359,9 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 			if first.image != "" {
 				chunk["image"] = first.image
 			}
+			if omitted := first.parentMeta["media_omitted"]; omitted != nil {
+				chunk["media_omitted"] = omitted
+			}
 			if first.mediaRef != nil {
 				chunk["media_ref"] = first.mediaRef
 			}
@@ -392,7 +395,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		}
 		first := g[0]
 		if !plain && (first.docType == "image" || first.docType == "table") &&
-			chunkText == "" && first.image == "" && first.imgID == nil {
+			chunkText == "" && first.image == "" && first.imgID == nil && (first.mediaRef == nil || first.mediaRef.InlineSHA256 == "") {
 			if positions := mergePositionMatrix(first.pdfPositions, first.positions); positions != nil {
 				// Seed position-only media identity with coordinates so figures
 				// sharing a root heading stay distinct. The heading text is folded

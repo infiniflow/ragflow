@@ -17,6 +17,7 @@ package chunker
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -192,8 +193,6 @@ func TestTokenChunkerResolvesMediaRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// No doc_id: the TokenChunker would try to open a PDF engine from it, and
-	// the test supplies the media source directly.
 	chunks := runMediaRefChunker(t, comp, "deck.html", html, nil)
 	if images := uploadedMediaChunks(t, chunks); len(images) != 1 {
 		t.Fatalf("image chunks = %d, want 1", len(images))
@@ -429,5 +428,83 @@ func TestOneChunkerRejectsInvalidMediaRefRegardlessOfOrder(t *testing.T) {
 				t.Fatal("invalid media_ref was accepted")
 			}
 		})
+	}
+}
+
+func TestPDFMediaUploadParity(t *testing.T) {
+	cache := &chunkerMediaCache{}
+	ctx := medialib.WithCache(t.Context(), cache)
+	data, err := base64.StdEncoding.DecodeString(pngBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline, err := cache.Put(ctx, "pdf", "image/png", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := inline
+	preview.Preview = true
+	sum := sha256.Sum256([]byte(pngBase64))
+	inline.InlineSHA256 = hex.EncodeToString(sum[:])
+	previous := ChunkImageUploader
+	t.Cleanup(func() { ChunkImageUploader = previous })
+	uploads := 0
+	ChunkImageUploader = func(_ context.Context, kb, id string, _ []byte) (string, error) {
+		uploads++
+		return kb + "-" + id, nil
+	}
+	components := titleFamilyComponents(t)
+	for _, name := range []string{ComponentNameGeneralChunker, ComponentNameTokenChunker, ComponentNameOneChunker, ComponentNamePageChunker} {
+		comp, err := newChunkerByName(name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		components = append(components, titleFamilyCase{name, comp})
+	}
+	for _, tc := range components {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(text string, positioned bool, ref *entity.MediaRef, want int) any {
+				t.Helper()
+				item := map[string]any{"text": text, "doc_type_kwd": "image"}
+				if positioned {
+					item["_pdf_positions"] = [][]any{{1, 10, 100, 10, 100}}
+				}
+				if ref != nil {
+					item["media_ref"] = ref
+				} else {
+					item["image"] = pngBase64
+				}
+				uploads = 0
+				out, err := (&imageUploadDecorator{inner: tc.comp}).Invoke(ctx, nil, map[string]any{
+					"name": "fig.pdf", "kb_id": testKBID, "file_type": "pdf", "json": []map[string]any{item},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if uploads != want {
+					t.Fatalf("text=%q positioned=%t ref=%+v: uploads=%d, want %d", text, positioned, ref, uploads, want)
+				}
+				if want == 0 {
+					return nil
+				}
+				chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+				if len(chunks) != 1 || chunks[0]["media_ref"] != nil || chunks[0]["img_id"] == nil {
+					t.Fatalf("unexpected chunks: %v", chunks)
+				}
+				return chunks[0]["id"]
+			}
+			for _, positioned := range []bool{false, true} {
+				want := run("", positioned, nil, 1)
+				if got := run("", positioned, &inline, 1); got != want {
+					t.Fatalf("positioned=%t: id %v, want %v", positioned, got, want)
+				}
+			}
+			run("", true, &preview, 0)
+			run("caption", true, &preview, 1)
+		})
+	}
+	empty := schema.ChunkDoc{DocType: "image", MediaRef: &preview}
+	if _, _, ok := buildOneChunkFromItems([]schema.ChunkDoc{empty, empty}, nil, true); ok {
+		t.Error("empty regions produced a document chunk")
 	}
 }

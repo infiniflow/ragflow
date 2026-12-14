@@ -88,7 +88,8 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 		return emptyOutputs(), nil
 	}
 	chunks := []schema.ChunkDoc{out}
-	if isOneChunkPDFCandidate(upstream) && out.Image == "" && needsCrop(out) {
+	if isOneChunkPDFCandidate(upstream) && needsCrop(out) {
+		upstream.Chunks = chunks
 		engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
 		if engErr != nil {
 			common.Warn("OneChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
@@ -163,6 +164,9 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 			Sheet:        it.Sheet,
 			SheetIndex:   it.SheetIndex,
 		}
+		if omitted := it.Extra["media_omitted"]; omitted != nil {
+			out.Extra = map[string]json.RawMessage{"media_omitted": omitted}
+		}
 		return out, "", true
 	}
 
@@ -180,7 +184,7 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 		if img == "" && it.Image != "" {
 			img = it.Image
 		}
-		if mediaRef == nil && it.MediaRef != nil {
+		if mediaRef == nil && it.MediaRef != nil && !it.MediaRef.Preview {
 			mediaRef = it.MediaRef
 		}
 		if mergePositions {
