@@ -32,6 +32,10 @@ const restoredParseMarkerExists = "1 = 0"
 
 func mysqlColumnPolicyEE(table, column string) (kind, defaultValue string) { return "", "" }
 
+// legacyColumnDefaultsEE is empty in the community edition: the billing tables
+// it repairs do not exist here.
+func legacyColumnDefaultsEE() []legacyColumnDefault { return nil }
+
 // mysqlFollowStoredNullabilityEE is empty in the community edition; the
 // enterprise-only group tables it covers do not exist here.
 var mysqlFollowStoredNullabilityEE = map[string]bool{}
