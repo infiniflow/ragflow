@@ -484,7 +484,7 @@ func TestUploadLocalDocuments_RoutesFileTypesToDedicatedParsers(t *testing.T) {
 		makeTestFileHeader(t, "file", "talk.mp3", []byte("mp3-bytes")),
 		makeTestFileHeader(t, "file", "notes.txt", []byte("plain text")),
 	}
-	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil)
+	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -575,7 +575,7 @@ func TestUploadLocalDocuments_FallsBackWhenSelectionLacksFamily(t *testing.T) {
 	got, errs := svc.UploadLocalDocuments(ctx, presentationKB, []*multipart.FileHeader{
 		makeTestFileHeader(t, "file", "laws.txt", []byte("plain text")),
 		makeTestFileHeader(t, "file", "deck.pptx", []byte("pptx-bytes")),
-	}, "", nil)
+	}, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -604,7 +604,7 @@ func TestUploadLocalDocuments_FallsBackWhenSelectionLacksFamily(t *testing.T) {
 	got, errs = svc.UploadLocalDocuments(ctx, canvasKB, []*multipart.FileHeader{
 		makeTestFileHeader(t, "file", "report.pdf", []byte("%PDF-1.4")),
 		makeTestFileHeader(t, "file", "laws.txt", []byte("plain text")),
-	}, "", nil)
+	}, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -663,7 +663,7 @@ func TestUploadLocalDocuments_SwitchesVideoToPicture(t *testing.T) {
 		makeTestFileHeader(t, "file", "movie.mp4", []byte("mp4-bytes")),
 		makeTestFileHeader(t, "file", "legacy.rmvb", []byte("rmvb-bytes")),
 		makeTestFileHeader(t, "file", "notes.txt", []byte("plain text")),
-	}, "", nil)
+	}, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -715,7 +715,7 @@ func TestInsertSyncDocument_FallsBackWhenSelectionLacksFamily(t *testing.T) {
 		SourceDocument: syncerconnector.SourceDocument{Blob: []byte("plain text")},
 	}
 	svc := testDocumentService(t)
-	res, err := svc.insertSyncDocument(documentTestContext(t.Context()), input, "laws.txt", "", "txt", "", "tenant-1")
+	res, err := svc.insertSyncDocument(documentTestContext(t.Context()), input, "laws.txt", "", "txt", "", "tenant-1", nil)
 	if err != nil {
 		t.Fatalf("insertSyncDocument: %v", err)
 	}

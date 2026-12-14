@@ -165,6 +165,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewAI302Model(baseURL, urlSuffix), nil
 	case "mineru":
 		return NewMinerLocalUModel(baseURL, urlSuffix), nil
+	case "xiaomiocr":
+		return &xiaomiOCRModel{NewVllmModel(baseURL, urlSuffix)}, nil
 	case "monkeyocrv2":
 		return NewMonkeyOCRv2Model(baseURL, urlSuffix), nil
 	case "monkeyocr":
@@ -259,12 +261,16 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewLunomiModel(baseURL, urlSuffix), nil
 	case "ruapi":
 		return NewRuAPIModel(baseURL, urlSuffix), nil
+	case "vuto":
+		return NewVutoModel(baseURL, urlSuffix), nil
 	case "infer":
 		return NewInferModel(baseURL, urlSuffix), nil
 	case "atmorouter":
 		return NewAtmoRouterModel(baseURL, urlSuffix), nil
 	case "atlas cloud":
 		return NewAtlasCloudModel(baseURL, urlSuffix), nil
+	case "amd token lab":
+		return NewAMDTokenLabModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}

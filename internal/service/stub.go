@@ -136,7 +136,7 @@ func (s *ModelFactory) pickGroupModel(_ context.Context, _, _ string, _ entity.M
 	return nil, fmt.Errorf("%w: model group references are not supported", errModelConfigUnavailable)
 }
 
-func applyRoleDefaultModelReferences(context.Context, *entity.UserTenant, map[entity.ModelType]string) error {
+func applyRoleDefaultModelReferences(*gorm.DB, *entity.UserTenant, map[entity.ModelType]string) error {
 	return nil
 }
 
@@ -335,6 +335,10 @@ func recordTenantPermissionChangeEE(ctx context.Context, tx *gorm.DB, tenantID, 
 // resolveTenantInviteRoleEE leaves invite roles to the community default.
 func resolveTenantInviteRoleEE(*gorm.DB, string) (tenantInviteRole, bool, error) {
 	return tenantInviteRole{}, false, nil
+}
+
+func tenantEmailInviteAutoJoinEE(context.Context, *gorm.DB) (bool, bool, error) {
+	return false, false, nil
 }
 
 // checkTenantInviteEnabledEE leaves tenant invitation permission unrestricted

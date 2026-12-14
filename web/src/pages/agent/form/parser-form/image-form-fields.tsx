@@ -1,5 +1,9 @@
 import { MissingModelLabel } from '@/components/llm-select/llm-label';
-import { useModelTree } from '@/components/model-tree-select';
+import {
+  ModelTreeSelectFormField,
+  ModelTypeMap,
+  useModelTree,
+} from '@/components/model-tree-select';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { TreeSelect } from '@/components/tree-select';
 import message from '@/components/ui/message';
@@ -21,11 +25,11 @@ type ImageOcrSwitchProps = {
   onCheckedChange: (checked: boolean) => void;
 };
 
-// The two OCR engines are a UI grouping over the backend contract: DeepDoc is
-// an empty ocr_model_id, External is any enrolled PaddleOCR model ID.
+// The radio maps directly onto the backend engine token: DeepDoc and
+// PaddleOCR. The selected PaddleOCR model lives in layout_recognizer.
 const enum ImageOcrEngine {
   DeepDoc = 'deepdoc',
-  External = 'external',
+  External = 'paddleocr',
 }
 
 // Stable references: useModelTree keys its memoized tree on their identity.
@@ -116,6 +120,9 @@ function ImageOcrEngineFields({ prefix }: CommonProps) {
   const { t } = useTranslation();
   const resourceTenantId = useResourceTenantId();
   const groupId = useId();
+  // Untyped context: field names are built dynamically via the family prefix,
+  // which the generic FieldPath union cannot express.
+  const form = useFormContext();
   const {
     treeData: modelTree,
     models,
@@ -146,6 +153,9 @@ function ImageOcrEngineFields({ prefix }: CommonProps) {
   // restores it instead of silently landing on the first listed model.
   const [lastExternalModel, setLastExternalModel] = useState('');
 
+  const layoutField = buildFieldNameWithPrefix('layout_recognizer', prefix);
+  const selectedModel = form.watch(layoutField) as string | undefined;
+
   const description = isError ? (
     <span role="alert" className="text-state-error">
       {t('flow.imageOcrModelsError')}
@@ -156,25 +166,26 @@ function ImageOcrEngineFields({ prefix }: CommonProps) {
 
   return (
     <RAGFlowFormItem
-      name={buildFieldNameWithPrefix('ocr_model_id', prefix)}
+      name={buildFieldNameWithPrefix('parse_method', prefix)}
       label={t('flow.imageOcrParsingMethod')}
       tooltip={t('flow.imageOcrParsingMethodTip')}
       description={description}
     >
       {(field) => {
-        const engine = field.value
-          ? ImageOcrEngine.External
-          : ImageOcrEngine.DeepDoc;
+        const engine: ImageOcrEngine =
+          field.value === ImageOcrEngine.External
+            ? ImageOcrEngine.External
+            : ImageOcrEngine.DeepDoc;
         // External needs a model to point at: stay disabled until the list
         // arrives, and when it is empty or failed to load.
         const externalDisabled =
-          !field.value && (!isFetched || ocrModels.length === 0);
+          engine === ImageOcrEngine.DeepDoc &&
+          (!isFetched || ocrModels.length === 0);
         const handleEngineChange = (next: string) => {
           if (next === ImageOcrEngine.DeepDoc) {
-            if (field.value) {
-              setLastExternalModel(field.value);
-            }
-            field.onChange('');
+            if (selectedModel) setLastExternalModel(selectedModel);
+            form.setValue(layoutField, '', { shouldDirty: true });
+            field.onChange(ImageOcrEngine.DeepDoc);
             return;
           }
           const restored =
@@ -182,8 +193,9 @@ function ImageOcrEngineFields({ prefix }: CommonProps) {
               ? lastExternalModel
               : ocrModels[0]?.model_id;
           if (restored) {
-            field.onChange(restored);
+            form.setValue(layoutField, restored, { shouldDirty: true });
           }
+          field.onChange(ImageOcrEngine.External);
         };
         return (
           <div className="w-full space-y-2">
@@ -212,20 +224,27 @@ function ImageOcrEngineFields({ prefix }: CommonProps) {
               />
             </RadioGroup>
             {engine === ImageOcrEngine.External && (
-              <TreeSelect
-                data={modelTree}
-                value={field.value}
-                onChange={field.onChange}
-                placeholder={t('flow.imageOcrModelPlaceholder')}
-                loading={!isFetched}
-                renderMissingValue={renderMissingModel}
-                showSearch
-                defaultExpandAll
-                testId="image-ocr-model"
-              />
+              <RAGFlowFormItem name={layoutField}>
+                {(modelField) => (
+                  <TreeSelect
+                    data={modelTree}
+                    value={modelField.value ?? ''}
+                    onChange={modelField.onChange}
+                    placeholder={t('flow.imageOcrModelPlaceholder')}
+                    loading={!isFetched}
+                    renderMissingValue={renderMissingModel}
+                    showSearch
+                    defaultExpandAll
+                    testId="image-ocr-model"
+                  />
+                )}
+              </RAGFlowFormItem>
             )}
             {engine === ImageOcrEngine.DeepDoc && (
-              <DeepDocInstanceFormField prefix={prefix} />
+              <DeepDocInstanceFormField
+                prefix={prefix}
+                fieldName="layout_recognizer"
+              />
             )}
           </div>
         );
@@ -237,6 +256,7 @@ function ImageOcrEngineFields({ prefix }: CommonProps) {
 /** Keeps optional OCR selection separate from the global VLM enhancement. */
 export function ImageFormFields({ prefix }: CommonProps) {
   const { t } = useTranslation();
+  const resourceTenantId = useResourceTenantId();
   const ocrEnabled = useWatch({
     name: buildFieldNameWithPrefix('ocr_enabled', prefix),
   });
@@ -259,6 +279,16 @@ export function ImageFormFields({ prefix }: CommonProps) {
         )}
       </RAGFlowFormItem>
       {ocrEnabled && <ImageOcrEngineFields prefix={prefix} />}
+      {ocrEnabled === false && (
+        <ModelTreeSelectFormField
+          name={buildFieldNameWithPrefix('image_vision_model_id', prefix)}
+          label={t('flow.imageVisionModel')}
+          tooltip={t('flow.imageVisionModelTip')}
+          modelTypes={ModelTypeMap.img2txt_id}
+          allowClear
+          resourceTenantId={resourceTenantId}
+        />
+      )}
     </>
   );
 }

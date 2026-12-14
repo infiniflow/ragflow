@@ -91,6 +91,7 @@ export interface Variable {
 }
 
 export interface IDialog {
+  config_version?: string;
   create_date: string;
   create_time: number;
   description: string;
@@ -137,6 +138,7 @@ interface Manual {
 }
 
 export interface IConversation {
+  active_turn_id?: string;
   create_date: string;
   create_time: number;
   chat_id: string;
@@ -151,7 +153,89 @@ export interface IConversation {
   is_new: true;
 }
 
-export interface Message {
+export type TurnPhase =
+  | 'starting'
+  | 'running'
+  | 'waiting_input'
+  | 'stopping'
+  | 'recovering'
+  | 'completed'
+  | 'failed'
+  | 'interrupted'
+  | 'rejected';
+
+export interface TurnCapabilities {
+  interrupt: boolean;
+  steer: boolean;
+  ask_user: boolean;
+}
+
+export interface TurnQuestion {
+  id: string;
+  header: string;
+  question: string;
+  isOther: boolean;
+  isSecret?: boolean;
+  options?: { label: string; description: string }[];
+}
+
+export interface TurnInteraction {
+  kind: 'steer' | 'question' | 'question_resolved';
+  status: string;
+  summary?: string;
+  request_id?: string;
+  operation_id?: string;
+  questions?: TurnQuestion[];
+}
+
+export interface TurnBlock {
+  block_id: string;
+  attempt_id: string;
+  kind: 'answer' | 'reasoning' | 'tool' | 'interaction' | 'error' | 'truncated';
+  text?: string;
+  call_id?: string;
+  tool?: string;
+  stage?: string;
+  args?: string;
+  duration_ms?: number;
+  exit_code?: number;
+  summary?: string;
+  status?: string;
+  interaction?: TurnInteraction;
+  error_code?: string;
+  message?: string;
+  omitted_blocks?: number;
+  omitted_bytes?: number;
+}
+
+export interface TurnView {
+  version: 1;
+  turn_id: string;
+  phase: TurnPhase;
+  elapsed_ms?: number;
+  blocks: TurnBlock[];
+}
+
+export interface ChatTurn {
+  queue_enabled?: boolean;
+  turn_id?: string;
+  attempt_id?: string;
+  turn_view_version?: number;
+  turn_view?: TurnView;
+  has_turn_view?: boolean;
+  capabilities?: TurnCapabilities;
+  phase?: TurnPhase;
+  status?: string;
+  saved?: boolean;
+  released?: boolean;
+  creation?: 'created' | 'rejected' | 'deleted' | 'not_found' | 'unknown';
+  error_code?: string;
+  interaction?: TurnInteraction;
+  operations?: Record<string, string>;
+  incomplete?: boolean;
+}
+
+export interface Message extends ChatTurn {
   content: string;
   role: MessageType;
   doc_ids?: string[];
@@ -203,11 +287,12 @@ export interface IReferenceObject {
 /** One turn's token cost, reported by a final response or a history message. */
 export interface ITurnUsage {
   prompt_tokens: number;
+  cached_input_tokens?: number;
   completion_tokens: number;
   total_tokens: number;
 }
 
-export interface IAnswer {
+export interface IAnswer extends ChatTurn {
   answer: string;
   attachment?: IAttachment;
   downloads?: IDocumentDownloadInfo[];

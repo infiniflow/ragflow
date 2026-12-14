@@ -271,6 +271,8 @@ const apiEndpoints = {
   // Go scheduler compile-status contract.
   compilationStatus: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/compilation/status`,
+  compilationPresence: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/compilation/presence`,
   unbindPipelineTask: (datasetId: string, indexType: string, wipe?: boolean) =>
     `${restAPIv1}/datasets/${datasetId}/${indexType.toLowerCase()}${wipe === false ? '?wipe=false' : ''}`,
   getMetaData: (datasetId: string) =>
@@ -351,6 +353,8 @@ const apiEndpoints = {
   thumbup: (chatId: string, sessionId: string, msgId: string) =>
     `${restAPIv1}/chats/${chatId}/sessions/${sessionId}/messages/${msgId}/feedback`,
   completionUrl: `${restAPIv1}/chat/completions`,
+  chatTurns: (chatId: string, sessionId: string) =>
+    `${restAPIv1}/chats/${chatId}/sessions/${sessionId}/turns`,
   chatsTts: `${restAPIv1}/chat/audio/speech`,
   searchCompletion: (searchId: string) =>
     `${restAPIv1}/searches/${searchId}/completions`,
@@ -545,14 +549,6 @@ const apiEndpoints = {
     `${restAPIv1}/admin/users/${username}/permissions`,
 
   adminListResources: `${restAPIv1}/admin/roles/resources`,
-
-  adminListWhitelist: `${restAPIv1}/admin/whitelist`,
-  adminCreateWhitelistEntry: `${restAPIv1}/admin/whitelist/add`,
-  adminUpdateWhitelistEntry: (id: number) =>
-    `${restAPIv1}/admin/whitelist/${id}`,
-  adminDeleteWhitelistEntry: (email: string) =>
-    `${restAPIv1}/admin/whitelist/${email}`,
-  adminImportWhitelist: `${restAPIv1}/admin/whitelist/batch`,
 
   adminGetSystemVersion: `${restAPIv1}/admin/version`,
 

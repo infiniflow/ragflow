@@ -52,6 +52,8 @@ import { getExtension } from '@/utils/document-util';
 import { useMemoizedFn } from 'ahooks';
 import { ArrowLeft } from 'lucide-react';
 
+const EMPTY_POSITIONS: number[][] = [];
+
 function Chunk() {
   const [filterChunkIds, setFilterChunkIds] = useState<string[]>([]);
   const [selectedChunkIds, setSelectedChunkIds] = useState<string[]>([]);
@@ -248,9 +250,15 @@ function Chunk() {
   const { highlights, setWidthAndHeight } =
     useGetChunkHighlights(selectedChunkId);
   const selectedChunk = useGetSelectedChunk(selectedChunkId);
-  const positions = Array.isArray(selectedChunk?.positions)
-    ? selectedChunk.positions
-    : [];
+  // Stable identity while nothing is selected: a fresh [] per render would
+  // re-run every effect keyed on positions inside the preview.
+  const positions = useMemo(
+    () =>
+      Array.isArray(selectedChunk?.positions)
+        ? selectedChunk.positions
+        : EMPTY_POSITIONS,
+    [selectedChunk],
+  );
 
   // Two columns until the artifact tree opens a claims / evidence panel: the
   // middle column only exists while there is something to show in it.

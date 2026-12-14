@@ -80,6 +80,12 @@ type conversationHistoryRow struct {
 // ConversationHistoryUpdate changes only the addressed turn, never synchronizing
 // historical payloads. QuestionID places an answer in its question's reserved slot.
 type ConversationHistoryUpdate struct {
+	Turn     *entity.ChatTurn
+	TurnView string
+	// History receives the committed prefix inside the creation transaction.
+	History           *json.RawMessage
+	Replay            *map[string][]string
+	CheckConfig       func(*gorm.DB, *entity.Chat) error
 	Message           map[string]interface{}
 	QuestionID        string
 	DeleteMessageID   string
@@ -88,6 +94,17 @@ type ConversationHistoryUpdate struct {
 }
 
 func updateConversationHistory(ctx context.Context, db *gorm.DB, messageTable, conversationID string, update ConversationHistoryUpdate) error {
+	if update.Turn != nil {
+		if messageTable != conversationMessageTable || update.Turn.SessionID != conversationID {
+			return errors.New("turn does not belong to the session")
+		}
+		if update.QuestionID != "" {
+			return finishChatTurn(ctx, db, update)
+		}
+		if err := claimChatTurn(ctx, db, update); err != nil {
+			return err
+		}
+	}
 	if update.DeleteMessageID != "" {
 		var question entity.ConversationMessage
 		query := db.WithContext(ctx).Table(messageTable).Where("conversation_id = ? AND message_id = ?", conversationID, update.DeleteMessageID)
@@ -102,6 +119,11 @@ func updateConversationHistory(ctx context.Context, db *gorm.DB, messageTable, c
 		}
 		if err == nil {
 			positions = append(positions, answer.Position)
+		}
+		if messageTable == conversationMessageTable && db.Migrator().HasTable(&entity.ChatTurn{}) {
+			if err := deleteChatTurn(db, conversationID, question.Position); err != nil {
+				return err
+			}
 		}
 		return query.Where("position IN ?", positions).Delete(map[string]interface{}{}).Error
 	}
@@ -157,7 +179,9 @@ func updateConversationHistory(ctx context.Context, db *gorm.DB, messageTable, c
 		}
 	}
 	position := 0
-	if update.QuestionID != "" {
+	if update.Turn != nil {
+		position = update.Turn.Position
+	} else if update.QuestionID != "" {
 		var question entity.ConversationMessage
 		if err := db.WithContext(ctx).Table(messageTable).Select("position").Where("conversation_id = ? AND message_id = ? AND role = ?", conversationID, update.QuestionID, "user").Order("position DESC").Take(&question).Error; err != nil {
 			return err
@@ -363,7 +387,7 @@ func loadHistory(ctx context.Context, db *gorm.DB, table string, conversationIDs
 		return result, nil
 	}
 	query := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Table(table).Where("conversation_id IN ?", conversationIDs).Order("conversation_id, position")
-	var omitted []string
+	omitted := []string{"turn_view"}
 	for column, include := range map[string]bool{
 		"reference": options.IncludeReference, "prompt": options.IncludePrompt,
 		"usage": options.IncludeUsage, "elapsed_ms": options.IncludeElapsedMs,
@@ -403,6 +427,9 @@ func loadHistory(ctx context.Context, db *gorm.DB, table string, conversationIDs
 }
 
 func hydrateChatSessions(ctx context.Context, db *gorm.DB, sessions []*entity.ChatSession, options ConversationHistoryOptions) error {
+	if options.NoHistory {
+		return nil
+	}
 	ids := make([]string, 0, len(sessions))
 	for _, session := range sessions {
 		ids = append(ids, session.ID)

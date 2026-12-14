@@ -38,7 +38,7 @@ function resolveMinify(value: string | undefined): MinifyValue {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig(({ command, mode }) => {
+export default defineConfig(({ mode }) => {
   // Load env from .env file (also loads .env.local, .env.[mode], .env.[mode].local)
   const env = loadEnv(mode, process.cwd(), '');
 
@@ -85,15 +85,13 @@ export default defineConfig(({ command, mode }) => {
           },
         ],
       }),
-      // Its dev middleware rewrites iframe HTML requests to the SPA entry.
-      command === 'build' &&
-        createHtmlPlugin({
-          inject: {
-            data: {
-              title: appName,
-            },
+      createHtmlPlugin({
+        inject: {
+          data: {
+            title: appName,
           },
-        }),
+        },
+      }),
       inspectorServer(),
     ],
     resolve: {

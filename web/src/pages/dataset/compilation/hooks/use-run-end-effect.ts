@@ -1,4 +1,9 @@
 import { GenerateStatus } from '@/constants/knowledge';
+import {
+  CompilationPresenceKeys,
+  useKnowledgeBaseId,
+} from '@/hooks/use-knowledge-request';
+import { useQueryClient } from '@tanstack/react-query';
 import { useDebounceFn } from 'ahooks';
 import { useEffect, useRef } from 'react';
 
@@ -12,6 +17,8 @@ export function useRunEndEffect(
   onRunEnd: () => void = () => {},
 ) {
   const prevStatusRef = useRef(status);
+  const queryClient = useQueryClient();
+  const knowledgeBaseId = useKnowledgeBaseId();
   const { run: scheduleRunEnd } = useDebounceFn(onRunEnd, { wait: 2000 });
 
   useEffect(() => {
@@ -21,7 +28,10 @@ export function useRunEndEffect(
       prevStatus === GenerateStatus.Running &&
       status !== GenerateStatus.Running
     ) {
+      queryClient.invalidateQueries({
+        queryKey: CompilationPresenceKeys.dataset(knowledgeBaseId),
+      });
       scheduleRunEnd();
     }
-  }, [status, scheduleRunEnd]);
+  }, [status, scheduleRunEnd, queryClient, knowledgeBaseId]);
 }
