@@ -491,3 +491,93 @@ func TestPageChunker_MediaRefClearsInlineImageAndSkipsEmptyDecorativeSlide(t *te
 		t.Fatalf("slide 1 inline image = %q, want empty when MediaRef wins", chunks[0].Image)
 	}
 }
+
+func TestPageChunker_InvokeSplitsRowspanTableWithinBudget(t *testing.T) {
+	// Short header + 3 data rows of ~900 tokens each, with a rowspan=2
+	// spanning data rows 2-3. Row 1 fits alone (~900) and rows 2-3 fit together
+	// (~1,800), so budgeting complete span groups must cut after row 1 and keep
+	// every emitted chunk (including slide heading + repeated header) <= 2,048.
+	row1Text := strings.TrimSpace(strings.Repeat("alpha ", 880))
+	row2Text := strings.TrimSpace(strings.Repeat("beta ", 880))
+	row3Text := strings.TrimSpace(strings.Repeat("gamma ", 880))
+	td := &entity.TableData{
+		HeaderRows: 1,
+		Grid: [][]entity.TableCell{
+			{{Text: "Stage", RowSpan: 1, ColSpan: 1}, {Text: "Details", RowSpan: 1, ColSpan: 1}},
+			{{Text: "Stage 1", RowSpan: 1, ColSpan: 1}, {Text: row1Text, RowSpan: 1, ColSpan: 1}},
+			{{Text: "Stage 2-3", RowSpan: 2, ColSpan: 1}, {Text: row2Text, RowSpan: 1, ColSpan: 1}},
+			{{Covered: true, OriginRow: 2, OriginCol: 0}, {Text: row3Text, RowSpan: 1, ColSpan: 1}},
+		},
+	}
+
+	chunks := slideChunksOf(t, map[string]any{
+		"name":          "deck.pptx",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "Deployment Runbook", "doc_type_kwd": "text", "slide_number": 1},
+			{"doc_type_kwd": "table", "slide_number": 1, "table": td},
+		},
+	})
+	if len(chunks) != 2 {
+		t.Fatalf("expected 2 split chunks (cut after row 1), got %d", len(chunks))
+	}
+	for i, ck := range chunks {
+		text, _ := ck["text"].(string)
+		if got := fmt.Sprint(ck["page_number"]); got != "1" {
+			t.Errorf("chunk %d page_number = %q, want 1", i, got)
+		}
+		if !strings.HasPrefix(text, "Deployment Runbook\n") {
+			t.Errorf("chunk %d missing slide heading prefix: %q", i, text[:min(40, len(text))])
+		}
+		if !strings.Contains(text, "<th>Stage</th><th>Details</th>") || !strings.Contains(text, "</table>") {
+			t.Errorf("chunk %d missing valid table wrapper or repeated header", i)
+		}
+		if tok := tokenizeStr(text); tok > defaultMaxSlideChunkTokens {
+			t.Errorf("chunk %d exceeded %d tokens: got %d", i, defaultMaxSlideChunkTokens, tok)
+		}
+	}
+	text0, _ := chunks[0]["text"].(string)
+	text1, _ := chunks[1]["text"].(string)
+	if !strings.Contains(text0, "Stage 1") || strings.Contains(text0, "Stage 2-3") {
+		t.Errorf("chunk 0 should contain only row 1, got prefix %q", text0[:min(120, len(text0))])
+	}
+	if !strings.Contains(text1, `rowspan="2"`) || !strings.Contains(text1, "Stage 2-3") || !strings.Contains(text1, "beta") || !strings.Contains(text1, "gamma") {
+		t.Errorf("chunk 1 should keep spanned rows 2-3 intact with rowspan=2")
+	}
+}
+
+func TestPageChunker_InvokeRetainsReusedDiagramOnThreeTitledSlides(t *testing.T) {
+	sharedRef := &entity.MediaRef{
+		Format: "pptx",
+		Kind:   entity.MediaKindKV,
+		Scope:  "scope-reused",
+		SHA256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		MIME:   "image/png",
+		Size:   12_000,
+	}
+	chunks := slideChunksOf(t, map[string]any{
+		"name":          "deck.pptx",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "Step 1", "doc_type_kwd": "text", "slide_number": 1},
+			{"text": "Diagram details for Step 1", "doc_type_kwd": "image", "slide_number": 1, "media_ref": sharedRef},
+			{"text": "Step 2", "doc_type_kwd": "text", "slide_number": 2},
+			{"text": "Diagram details for Step 2", "doc_type_kwd": "image", "slide_number": 2, "media_ref": sharedRef},
+			{"text": "Step 3", "doc_type_kwd": "text", "slide_number": 3},
+			{"text": "Diagram details for Step 3", "doc_type_kwd": "image", "slide_number": 3, "media_ref": sharedRef},
+		},
+	})
+	if len(chunks) != 3 {
+		t.Fatalf("chunks = %d, want 3", len(chunks))
+	}
+	for i, ck := range chunks {
+		wantTitle := fmt.Sprintf("Step %d", i+1)
+		text, _ := ck["text"].(string)
+		if !strings.Contains(text, wantTitle) || !strings.Contains(text, "Diagram details for "+wantTitle) {
+			t.Errorf("slide %d chunk missing title or diagram description: %q", i+1, text)
+		}
+		if ref := entity.MediaRefFromAny(ck["media_ref"]); ref == nil || ref.SHA256 != sharedRef.SHA256 {
+			t.Errorf("slide %d chunk lost reused diagram media_ref: %#v", i+1, ck["media_ref"])
+		}
+	}
+}

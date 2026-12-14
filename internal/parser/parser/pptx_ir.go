@@ -17,47 +17,24 @@
 package parser
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"strings"
 
-	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/tableutil"
-
-	"go.uber.org/zap"
-)
-
-const (
-	repeatedSlideImageMinSlides = 3
-	// repeatedLogoMaxPixels bounds the raster area of repeated images filtered
-	// as decorative logos/badges, so substantive reused diagrams are retained.
-	repeatedLogoMaxPixels = 64_000
 )
 
 // buildPPTXJSONSections emits text runs, tables and images in slide order.
 // Every item retains its slide number; a blank slide emits an empty text item.
 // Container elements are traversed recursively so grouped tables remain structured.
-// Small decorative images repeated across >= 3 slides are filtered out, and
-// retained images carry the slide's native text context in SlideVisionContextKey
-// for incremental VLM enhancement.
+// Image bytes are stored in the run media cache and emitted as media_ref (reused
+// by digest in officeMediaSink), and image items carry the slide's native text
+// context in SlideVisionContextKey for incremental VLM enhancement.
 func buildPPTXJSONSections(irJSON string, sink *officeMediaSink) ([]map[string]any, error) {
 	var ir docxIRDocument
 	if err := json.Unmarshal([]byte(irJSON), &ir); err != nil {
 		return nil, fmt.Errorf("presentation ir-json decode: %w", err)
-	}
-	repeatedDigests := collectRepeatedIRImageDigests(ir.Sections)
-	if sink != nil && len(repeatedDigests) > 0 {
-		common.Debug("pptx parser: filtering repeated decorative images",
-			zap.Int("repeated_digests", len(repeatedDigests)))
-		prevSkip := sink.skipDigests
-		sink.skipDigests = repeatedDigests
-		defer func() { sink.skipDigests = prevSkip }()
 	}
 	items := make([]map[string]any, 0, len(ir.Sections))
 	for i, sec := range ir.Sections {
@@ -118,15 +95,6 @@ func buildPPTXJSONSections(irJSON string, sink *officeMediaSink) ([]map[string]a
 		}
 		emitElements(sec.Elements)
 		flushText()
-		if len(slideItems) == 0 && len(sec.Elements) > 0 && sink != nil && sink.err == nil && len(repeatedDigests) > 0 {
-			// Repeated-image filtering must never turn a visual-only slide into
-			// a blank slide; re-emit this slide without skipDigests so reused
-			// small diagrams on otherwise empty slides remain preserved.
-			sink.skipDigests = nil
-			emitElements(sec.Elements)
-			flushText()
-			sink.skipDigests = repeatedDigests
-		}
 		items = append(items, finalizeSlideItems(i+1, slideItems)...)
 	}
 	return items, nil
@@ -157,49 +125,6 @@ func finalizeSlideItems(slideNum int, slideItems []map[string]any) []map[string]
 		}
 	}
 	return slideItems
-}
-
-// collectRepeatedIRImageDigests finds small decorative images (logos/badges)
-// repeated across at least repeatedSlideImageMinSlides distinct slides. Images
-// whose raster dimensions exceed repeatedLogoMaxPixels or cannot be decoded
-// are retained so reused substantive diagrams are never dropped.
-func collectRepeatedIRImageDigests(sections []docxIRSection) map[string]bool {
-	if len(sections) < repeatedSlideImageMinSlides {
-		return nil
-	}
-	counts := make(map[string]int)
-	samples := make(map[string][]byte)
-	for _, sec := range sections {
-		seen := make(map[string]struct{})
-		forEachDOCXIRImage(sec.Elements, func(data []byte) bool {
-			if len(data) == 0 {
-				return true
-			}
-			digest := officeMediaSource(data)
-			seen[digest] = struct{}{}
-			if _, ok := samples[digest]; !ok {
-				samples[digest] = data
-			}
-			return true
-		})
-		for digest := range seen {
-			counts[digest]++
-		}
-	}
-	repeated := make(map[string]bool)
-	for digest, count := range counts {
-		if count < repeatedSlideImageMinSlides {
-			continue
-		}
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(samples[digest]))
-		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-			continue
-		}
-		if cfg.Width*cfg.Height <= repeatedLogoMaxPixels {
-			repeated[digest] = true
-		}
-	}
-	return repeated
 }
 
 // collectSlideItemsContext assembles a slide's native text and table text so

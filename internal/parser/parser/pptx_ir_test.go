@@ -328,117 +328,52 @@ func TestItemsFromPlainText(t *testing.T) {
 	}
 }
 
-func TestBuildPPTXJSONSections_RepeatedImageSizeThreshold(t *testing.T) {
-	// Small logo (1x1 px) repeated on 3 slides should be filtered.
-	smallLogo := officeTestPNG(t, 1)
-	// Large diagram (300x300 = 90,000 px > 64,000 px threshold) repeated on 3 slides must be retained.
-	largeImg := image.NewRGBA(image.Rect(0, 0, 300, 300))
-	var largeBuf bytes.Buffer
-	if err := png.Encode(&largeBuf, largeImg); err != nil {
+func TestBuildPPTXJSONSections_RetainsReusedDiagramAcrossTitledSlides(t *testing.T) {
+	// A 250x250 PNG process diagram reused across 3 titled slides must be
+	// preserved on every slide (cached once in officeMediaSink by digest) so
+	// VLM enhancement can inspect it rather than dropping it by size heuristic.
+	diagImg := image.NewRGBA(image.Rect(0, 0, 250, 250))
+	var diagBuf bytes.Buffer
+	if err := png.Encode(&diagBuf, diagImg); err != nil {
 		t.Fatal(err)
 	}
-	largeB64 := base64.StdEncoding.EncodeToString(largeBuf.Bytes())
-	smallB64 := base64.StdEncoding.EncodeToString(smallLogo)
+	diagB64 := base64.StdEncoding.EncodeToString(diagBuf.Bytes())
 
-	slideJSON := `{"elements":[` +
-		`{"type":"paragraph","content":[{"type":"text","text":"step"}]},` +
-		`{"type":"image","data":"` + smallB64 + `"},` +
-		`{"type":"image","data":"` + largeB64 + `"}` +
-		`]}`
-	irJSON := `{"sections":[` + slideJSON + `,` + slideJSON + `,` + slideJSON + `]}`
-
-	sink, _ := officeMediaTestSink(t, officeMediaFormatPPTX)
-	items, err := buildPPTXJSONSections(irJSON, sink)
-	if err != nil {
-		t.Fatalf("buildPPTXJSONSections: %v", err)
-	}
-	imageCount := 0
-	for _, it := range items {
-		if it["doc_type_kwd"] == "image" {
-			imageCount++
-		}
-	}
-	if imageCount != 3 {
-		t.Fatalf("image items = %d, want 3 (large reused diagram kept on all 3 slides, small logo filtered)", imageCount)
-	}
-}
-
-func TestBuildPPTXJSONSections_RepeatedSmallImageInNestedRunAndTableFiltered(t *testing.T) {
-	nestedLogo := officeTestPNG(t, 1)
-	tableLogo := officeTestPNG(t, 2)
-	uniqueImg := officeTestPNG(t, 3)
-
-	nestedB64 := base64.StdEncoding.EncodeToString(nestedLogo)
-	tableB64 := base64.StdEncoding.EncodeToString(tableLogo)
-	uniqueB64 := base64.StdEncoding.EncodeToString(uniqueImg)
-
-	makeSlide := func(extra string) string {
+	makeSlide := func(title string) string {
 		return `{"elements":[` +
-			`{"type":"paragraph","content":[{"type":"text","text":"nested","content":[{"type":"image","data":"` + nestedB64 + `"}]}]},` +
-			`{"type":"table","rows":[{"is_header":true,"cells":[{"content":[{"type":"paragraph","content":[{"type":"text","text":"H"}]},{"type":"image","data":"` + tableB64 + `"}]}]}]}` +
-			extra +
+			`{"type":"paragraph","content":[{"type":"text","text":"` + title + `"}]},` +
+			`{"type":"image","data":"` + diagB64 + `"}` +
 			`]}`
 	}
-	irJSON := `{"sections":[` +
-		makeSlide(`,{"type":"image","data":"`+uniqueB64+`"}`) + `,` +
-		makeSlide("") + `,` +
-		makeSlide("") +
-		`]}`
+	irJSON := `{"sections":[` + makeSlide("Step 1") + `,` + makeSlide("Step 2") + `,` + makeSlide("Step 3") + `]}`
 
 	sink, _ := officeMediaTestSink(t, officeMediaFormatPPTX)
 	items, err := buildPPTXJSONSections(irJSON, sink)
 	if err != nil {
 		t.Fatalf("buildPPTXJSONSections: %v", err)
 	}
-	imageCount := 0
+	wantTitles := []string{"Step 1", "Step 2", "Step 3"}
+	imgIdx := 0
+	var firstSHA string
 	for _, it := range items {
-		if it["doc_type_kwd"] == "image" {
-			imageCount++
+		if it["doc_type_kwd"] != "image" {
+			continue
 		}
-	}
-	if imageCount != 1 {
-		t.Fatalf("image items = %d, want 1 (only unique image kept; repeated nested-run and table logos filtered): %#v", imageCount, items)
-	}
-	if _, cached := sink.sink.Lookup(officeMediaSource(nestedLogo)); cached {
-		t.Errorf("filtered nested-run logo must not be cached in officeMediaSink")
-	}
-	if _, cached := sink.sink.Lookup(officeMediaSource(tableLogo)); cached {
-		t.Errorf("filtered table logo must not be cached in officeMediaSink")
-	}
-}
-
-func TestBuildPPTXJSONSections_RepeatedSmallImageRetainedOnImageOnlySlide(t *testing.T) {
-	smallDiagram := officeTestPNG(t, 4)
-	diagB64 := base64.StdEncoding.EncodeToString(smallDiagram)
-
-	imageOnlySlide := `{"elements":[{"type":"image","data":"` + diagB64 + `"}]}`
-	textPlusLogoSlide := `{"elements":[` +
-		`{"type":"paragraph","content":[{"type":"text","text":"Slide with text"}]},` +
-		`{"type":"image","data":"` + diagB64 + `"}` +
-		`]}`
-	// 3 image-only slides + 1 text+logo slide sharing the same small PNG:
-	// the text slide filters the repeated small image, while the 3 image-only
-	// slides retain it so filtering never turns visual-only slides blank.
-	irJSON := `{"sections":[` + imageOnlySlide + `,` + imageOnlySlide + `,` + imageOnlySlide + `,` + textPlusLogoSlide + `]}`
-
-	sink, _ := officeMediaTestSink(t, officeMediaFormatPPTX)
-	items, err := buildPPTXJSONSections(irJSON, sink)
-	if err != nil {
-		t.Fatalf("buildPPTXJSONSections: %v", err)
-	}
-	imageSlides := make(map[int]int)
-	for _, it := range items {
-		if it["doc_type_kwd"] == "image" {
-			slideNum, _ := it["slide_number"].(int)
-			imageSlides[slideNum]++
+		ref := entity.MediaRefFromAny(it["media_ref"])
+		if ref == nil || ref.SHA256 == "" {
+			t.Fatalf("slide %d missing media_ref: %#v", imgIdx+1, it)
 		}
-	}
-	for _, wantSlide := range []int{1, 2, 3} {
-		if imageSlides[wantSlide] != 1 {
-			t.Errorf("image-only slide %d image count = %d, want 1 (must not become blank)", wantSlide, imageSlides[wantSlide])
+		if firstSHA == "" {
+			firstSHA = ref.SHA256
+		} else if ref.SHA256 != firstSHA {
+			t.Errorf("slide %d sha256 = %q, want shared %q", imgIdx+1, ref.SHA256, firstSHA)
 		}
+		if got := it[entity.SlideVisionContextKey]; got != wantTitles[imgIdx] {
+			t.Errorf("slide %d context = %#v, want %q", imgIdx+1, got, wantTitles[imgIdx])
+		}
+		imgIdx++
 	}
-	if imageSlides[4] != 0 {
-		t.Errorf("text+logo slide 4 image count = %d, want 0 (repeated small logo filtered)", imageSlides[4])
+	if imgIdx != 3 {
+		t.Fatalf("image items = %d, want 3 (reused 250x250 diagram retained on all 3 titled slides)", imgIdx)
 	}
 }

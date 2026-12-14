@@ -27,6 +27,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1510,5 +1511,75 @@ func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
 	}
 	if got, _ := res4.JSON[0].ToMap()["image"].(string); got == "" {
 		t.Errorf("custom prompt must preserve image attachment")
+	}
+}
+
+func TestSlideVisionRepeatedDigestProbesDecorativeAndRetainsSubstantive(t *testing.T) {
+	sharedImg := visionTestPNGBase64(t)
+	makeThreeSlides := func() []parser.DocItem {
+		return parser.MapsToItems([]map[string]any{
+			{"doc_type_kwd": "text", "text": "Step 1", "slide_number": 1},
+			{"doc_type_kwd": "image", "text": "", "image": sharedImg, "slide_number": 1, entity.SlideVisionContextKey: "Step 1"},
+			{"doc_type_kwd": "text", "text": "Step 2", "slide_number": 2},
+			{"doc_type_kwd": "image", "text": "", "image": sharedImg, "slide_number": 2, entity.SlideVisionContextKey: "Step 2"},
+			{"doc_type_kwd": "text", "text": "Step 3", "slide_number": 3},
+			{"doc_type_kwd": "image", "text": "", "image": sharedImg, "slide_number": 3, entity.SlideVisionContextKey: "Step 3"},
+		})
+	}
+
+	// Case A: Substantive diagram reused across 3 titled slides -> all 3 reach VLM
+	// and retain both their description and visual attachment.
+	var callsA atomic.Int64
+	invA := func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+		callsA.Add(1)
+		ans := "Process diagram linking Step 1 -> Step 2 -> Step 3."
+		return &modelModule.ChatResponse{Answer: &ans}, nil
+	}
+	swapVisionGlobals(t, fakeResolver, invA, fakePrompt)
+	resA, modifiedA, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: makeThreeSlides()},
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{},
+	)
+	if err != nil || !modifiedA || callsA.Load() != 3 {
+		t.Fatalf("substantive reused diagram: modified=%v calls=%d err=%v (want 3 calls)", modifiedA, callsA.Load(), err)
+	}
+	for _, idx := range []int{1, 3, 5} {
+		m := resA.JSON[idx].ToMap()
+		if got, _ := m["text"].(string); !strings.Contains(got, "Process diagram") {
+			t.Errorf("slide item %d missing VLM description: %q", idx, got)
+		}
+		if got, _ := m["image"].(string); got == "" {
+			t.Errorf("slide item %d lost visual attachment", idx)
+		}
+	}
+
+	// Case B: Repeated master-slide logo classified DECORATIVE -> leader calls VLM once,
+	// followers short-circuit without extra VLM calls, and all 3 strip media.
+	var callsB atomic.Int64
+	invB := func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+		callsB.Add(1)
+		ans := "DECORATIVE"
+		return &modelModule.ChatResponse{Answer: &ans}, nil
+	}
+	swapVisionGlobals(t, fakeResolver, invB, fakePrompt)
+	resB, modifiedB, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: makeThreeSlides()},
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{},
+	)
+	if err != nil || modifiedB || len(resB.Warnings) != 0 || callsB.Load() != 1 {
+		t.Fatalf("decorative logo short-circuit: modified=%v calls=%d warnings=%v err=%v (want 1 call)", modifiedB, callsB.Load(), resB.Warnings, err)
+	}
+	for _, idx := range []int{1, 3, 5} {
+		m := resB.JSON[idx].ToMap()
+		if got, _ := m["text"].(string); got != "" {
+			t.Errorf("decorative item %d text = %q, want empty", idx, got)
+		}
+		if got := m["image"]; got != nil && got != "" {
+			t.Errorf("decorative item %d must strip image, got %#v", idx, got)
+		}
 	}
 }

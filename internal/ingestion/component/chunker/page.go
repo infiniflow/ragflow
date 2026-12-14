@@ -349,21 +349,96 @@ func splitOversizedSlideTable(td *entity.TableData, full string, budget int) []s
 		return []string{full}
 	}
 	headerRows := min(max(0, td.HeaderRows), len(td.Grid))
+	dataRows := td.Grid[headerRows:]
+	if len(dataRows) == 0 {
+		return []string{full}
+	}
+
+	// Partition data rows into minimal contiguous span groups so chained
+	// rowspans stay atomic and each complete span group is budgeted *before*
+	// being added to a slide batch (preventing a trailing span group from
+	// dragging an otherwise splittable batch over the budget).
+	type rowSpanGroup struct {
+		start  int
+		end    int
+		tokens int
+	}
+	headerGrid := td.Grid[:headerRows]
 	headerTokens := tokenizeStr(tableutil.RenderTableHTML(&entity.TableData{
-		Grid:       td.Grid[:headerRows],
+		Grid:       headerGrid,
 		HeaderRows: headerRows,
 		Caption:    td.Caption,
 	}))
+	emptyWrapper := tokenizeStr(tableutil.RenderTableHTML(&entity.TableData{Caption: td.Caption}))
 	dataBudget := max(1, budget-headerTokens)
-	parts, _, _ := splitLargeTable(td, dataBudget, tokenizeStr, "")
-	if len(parts) == 0 {
+
+	var groups []rowSpanGroup
+	for gStart := 0; gStart < len(dataRows); {
+		gEnd := gStart + 1
+		for r := gStart; r < gEnd; r++ {
+			for _, cell := range dataRows[r] {
+				if !cell.Covered && cell.RowSpan > 1 {
+					if reach := min(len(dataRows), r+cell.RowSpan); reach > gEnd {
+						gEnd = reach
+					}
+				}
+			}
+		}
+		groupTokens := tokenizeStr(tableutil.RenderTableHTML(&entity.TableData{
+			Grid:    dataRows[gStart:gEnd],
+			Caption: td.Caption,
+		})) - emptyWrapper
+		groups = append(groups, rowSpanGroup{start: gStart, end: gEnd, tokens: max(0, groupTokens)})
+		gStart = gEnd
+	}
+	if len(groups) <= 1 {
 		return []string{full}
 	}
-	out := make([]string, 0, len(parts))
-	for i := range parts {
-		if rendered := strings.TrimSpace(tableutil.RenderTableHTML(&parts[i])); rendered != "" {
+
+	renderSlice := func(start, end int) string {
+		part := entity.TableData{
+			Caption:    td.Caption,
+			HeaderRows: headerRows,
+			Grid: append(cloneHeaderGridForPart(headerGrid, dataRows, start, end, headerRows),
+				partDataRows(dataRows, start, end, headerRows)...),
+		}
+		return strings.TrimSpace(tableutil.RenderTableHTML(&part))
+	}
+
+	var out []string
+	batchStart := 0
+	batchEnd := 0
+	batchTokens := 0
+	flush := func() {
+		if batchEnd <= batchStart {
+			return
+		}
+		if rendered := renderSlice(batchStart, batchEnd); rendered != "" {
 			out = append(out, rendered)
 		}
+		batchStart = batchEnd
+		batchTokens = 0
+	}
+
+	for _, g := range groups {
+		if batchEnd > batchStart {
+			over := batchTokens+g.tokens > dataBudget
+			if !over && batchTokens+g.tokens > dataBudget-16 {
+				over = tokenizeStr(renderSlice(batchStart, g.end)) > budget
+			}
+			if over {
+				flush()
+			}
+		}
+		if batchEnd == batchStart {
+			batchStart = g.start
+		}
+		batchEnd = g.end
+		batchTokens += g.tokens
+	}
+	flush()
+	if len(out) == 0 {
+		return []string{full}
 	}
 	return out
 }
