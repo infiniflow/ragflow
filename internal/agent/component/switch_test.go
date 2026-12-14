@@ -1087,3 +1087,59 @@ func TestSwitch_IntegralFloatThreshold(t *testing.T) {
 		})
 	}
 }
+
+// TestSwitch_NumericTextOperatorsAndFloatFallback: the string operators
+// format both operands the same way, so a number reference and an unquoted
+// numeric right operand (reloaded as float64) with the same value agree.
+// Ordering keeps the float fallback on the rendered text for values the
+// exact path rejects ("01", "+0.1").
+func TestSwitch_NumericTextOperatorsAndFloatFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		left  string
+		op    string
+		right any
+		want  string
+	}{
+		{"contains same number", "{{begin_0@n}}", "contains", float64(1234567), "match_route"},
+		{"not contains same number", "{{begin_0@n}}", "not contains", float64(1234567), "fallback"},
+		{"start with same number", "{{begin_0@n}}", "start with", float64(1234567), "match_route"},
+		{"end with same number", "{{begin_0@n}}", "end with", float64(1234567), "match_route"},
+		{"contains 2^60", "{{begin_0@id}}", "contains", float64(1 << 60), "match_route"},
+		{"int32 < 01", "{{begin_0@zero}}", "<", "01", "match_route"},
+		{"float32 <= +0.1", "{{begin_0@f32}}", "<=", "+0.1", "match_route"},
+		{"float32 >= +0.1", "{{begin_0@f32}}", ">=", "+0.1", "match_route"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := NewSwitchComponent(nil)
+			state := canvas.NewCanvasState("run-num-text", "task-num-text")
+			state.Outputs["begin_0"] = map[string]any{
+				"n":    float64(1234567),
+				"id":   float64(1 << 60),
+				"zero": int32(0),
+				"f32":  float32(0.1),
+			}
+			ctx := withStateForTest(t.Context(), state)
+
+			inputs := map[string]any{
+				"conditions": []any{
+					map[string]any{
+						"op": "and",
+						"to": "match_route",
+						"clauses": []any{
+							map[string]any{"left": tc.left, "op": tc.op, "right": tc.right},
+						},
+					},
+				},
+				"default": "fallback",
+			}
+			out, err := s.Invoke(ctx, nil, inputs)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
+				t.Errorf("_next: got %v, want [%q]", targets, tc.want)
+			}
+		})
+	}
+}

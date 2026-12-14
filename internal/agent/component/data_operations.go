@@ -450,12 +450,11 @@ func prepareFilterRule(state *runtime.CanvasState, rule map[string]any) filterRu
 	}
 	target := newFilterTarget(rule["value"])
 	// Try to resolve {{...}} in target via state. A whole reference keeps
-	// the referenced value, so an equal list or map normalizes like the row
-	// field and a number compares exactly; ResolveTemplate would render it
-	// as JSON text.
+	// the referenced value (see newReferenceTarget): an equal list or map
+	// normalizes like the row field and a number compares exactly.
 	if s, ok := rule["value"].(string); ok && strings.Contains(s, "{{") {
 		if value, whole := runtime.ResolveWholeVar(s, state); whole {
-			target = newFilterTarget(value)
+			target = newReferenceTarget(value)
 		} else if resolved, err := runtime.ResolveTemplate(s, state); err == nil {
 			target = newFilterTarget(resolved)
 		}
@@ -476,16 +475,7 @@ func (r filterRule) match(obj map[string]any) bool {
 	case "≠", "!=":
 		return !r.target.equal(raw)
 	}
-	v := normValue(raw)
-	switch r.op {
-	case "contains":
-		return strings.Contains(v, r.target.text)
-	case "start with":
-		return strings.HasPrefix(v, r.target.text)
-	case "end with":
-		return strings.HasSuffix(v, r.target.text)
-	}
-	return false
+	return r.target.matchText(raw, r.op)
 }
 
 // asString is a forgiving cast for params that may arrive as int/str.

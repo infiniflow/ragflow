@@ -37,8 +37,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"math/big"
-	"reflect"
 	"strconv"
 	"strings"
 
@@ -419,16 +417,16 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 	case "!=":
 		return !equalFoldValues(lv, right), nil
 	case "contains":
-		ls, rs := switchText(lv), fmt.Sprintf("%v", right)
+		ls, rs := switchText(lv), switchText(right)
 		return common.ContainsFold(ls, rs), nil
 	case "not contains":
-		ls, rs := switchText(lv), fmt.Sprintf("%v", right)
+		ls, rs := switchText(lv), switchText(right)
 		return !common.ContainsFold(ls, rs), nil
 	case "start with":
-		ls, rs := switchText(lv), fmt.Sprintf("%v", right)
+		ls, rs := switchText(lv), switchText(right)
 		return strings.HasPrefix(strings.ToLower(ls), strings.ToLower(rs)), nil
 	case "end with":
-		ls, rs := switchText(lv), fmt.Sprintf("%v", right)
+		ls, rs := switchText(lv), switchText(right)
 		return strings.HasSuffix(strings.ToLower(ls), strings.ToLower(rs)), nil
 	case ">", "<", ">=", "<=":
 		// An operand that does not parse as a number makes the clause a
@@ -439,7 +437,9 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 		// the whole canvas run. Falling through to the next condition or
 		// the else targets matches how the string operators already
 		// tolerate unparseable operands.
-		if le, re := exactNumber(lv), exactNumber(right); le != nil && re != nil {
+		// Exact values first, then the legacy float64 of each operand's
+		// text (see compare_values.go).
+		if le, re := numberRatio(lv), numberRatio(right); le != nil && re != nil {
 			c := le.Cmp(re)
 			switch op {
 			case ">":
@@ -452,8 +452,8 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 				return c <= 0, nil
 			}
 		}
-		ln, lok := numericize(lv)
-		rn, rok := numericize(right)
+		ln, lok := compareFloat(lv)
+		rn, rok := compareFloat(right)
 		if !lok || !rok {
 			return false, nil
 		}
@@ -486,9 +486,9 @@ func leftValue(left string, state *runtime.CanvasState) any {
 	}
 	// A whole {{...}} reference to a list, map or number compares as the
 	// referenced value: a list or map formats the same way as an
-	// array-valued right operand, and a number reaches exactNumber and
-	// numericize without being rounded by formatting. Strings, bools and
-	// mixed text keep the rendered text.
+	// array-valued right operand, and a number reaches the numeric
+	// comparison without being rounded by formatting. Strings, bools and
+	// mixed text keep the rendered text. See compare_values.go.
 	if v, ok := runtime.ResolveWholeVar(left, state); ok && (isStructuredValue(v) || isNumberValue(v)) {
 		return v
 	}
@@ -539,60 +539,16 @@ func equalFoldValues(a, b any) bool {
 	// at the DSL level), but otherwise fall back to case-folded string
 	// compare. Exact comparison runs on the values before formatting: %v
 	// prints an integral float64 such as 2^60 as 1.152921504606847e+18,
-	// which is a different integer.
-	if ae, be := exactNumber(a), exactNumber(b); ae != nil && be != nil {
+	// which is a different integer. See compare_values.go.
+	if ae, be := numberRatio(a), numberRatio(b); ae != nil && be != nil {
 		return ae.Cmp(be) == 0
 	}
-	as := fmt.Sprintf("%v", a)
-	bs := fmt.Sprintf("%v", b)
-	if an, ok := numericize(as); ok {
-		if bn, ok2 := numericize(bs); ok2 {
+	if an, ok := compareFloat(a); ok {
+		if bn, ok2 := compareFloat(b); ok2 {
 			return an == bn
 		}
 	}
-	return strings.EqualFold(as, bs)
-}
-
-// exactNumber returns v as an exact rational when it is a native number,
-// a json.Number, or a string holding a JSON number (see numberRatio).
-// Large integer IDs (for example QueritSearch's json.search_id, or a 2^60
-// threshold reloaded as float64) then compare without rounding, and a
-// fractional float compares as the decimal it prints as, so float64(0.1)
-// equals "0.1". It returns nil otherwise, including for huge exponents;
-// callers fall back to numericize.
-func exactNumber(v any) *big.Rat {
-	return numberRatio(v)
-}
-
-// isNumberValue reports whether v is a native number or json.Number.
-func isNumberValue(v any) bool {
-	switch v.(type) {
-	case int, int32, int64, float32, float64, json.Number:
-		return true
-	}
-	return false
-}
-
-// switchText is the text of a left operand for the string operators. A
-// number referenced as a value is formatted the way templates render it
-// (1234567, not 1.234567e+06); everything else uses %v as before.
-func switchText(v any) string {
-	if isNumberValue(v) {
-		return runtime.FormatDisplayValue(v)
-	}
-	return fmt.Sprintf("%v", v)
-}
-
-// isStructuredValue reports whether v is a list or map.
-func isStructuredValue(v any) bool {
-	if v == nil {
-		return false
-	}
-	switch reflect.TypeOf(v).Kind() {
-	case reflect.Slice, reflect.Array, reflect.Map:
-		return true
-	}
-	return false
+	return strings.EqualFold(switchText(a), switchText(b))
 }
 
 // numericize attempts to convert v to float64. Returns ok=false if v

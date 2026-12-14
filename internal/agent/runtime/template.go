@@ -25,7 +25,9 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"ragflow/internal/common"
@@ -173,6 +175,9 @@ func stringifyDisplayValue(value any) string {
 	if text, ok := value.(string); ok {
 		return text
 	}
+	if text, ok := FormatNumber(value); ok {
+		return text
+	}
 
 	var buf strings.Builder
 	encoder := json.NewEncoder(&buf)
@@ -181,4 +186,43 @@ func stringifyDisplayValue(value any) string {
 		return strings.TrimSuffix(buf.String(), "\n")
 	}
 	return fmt.Sprintf("%v", value)
+}
+
+// FormatNumber renders a scalar number the way templates insert it, and
+// reports false for anything else. Integers and json.Number keep their
+// digits. A finite whole float64 or float32 below 1e21 is written with its
+// exact digits: JSON's shortest round-trip form would write 2^60 as
+// 1152921504606847000, a different ID. Other floats use their JSON form
+// (0.1, 1e-07, 1.1805916207174113e+21).
+func FormatNumber(value any) (string, bool) {
+	switch x := value.(type) {
+	case json.Number:
+		return x.String(), true
+	case int:
+		return strconv.FormatInt(int64(x), 10), true
+	case int32:
+		return strconv.FormatInt(int64(x), 10), true
+	case int64:
+		return strconv.FormatInt(x, 10), true
+	case float64:
+		return formatFloat(x, 64), true
+	case float32:
+		return formatFloat(float64(x), 32), true
+	}
+	return "", false
+}
+
+func formatFloat(f float64, bitSize int) string {
+	if !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && math.Abs(f) < 1e21 {
+		return strconv.FormatFloat(f, 'f', 0, bitSize)
+	}
+	var v any = f
+	if bitSize == 32 {
+		v = float32(f)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	return string(b)
 }

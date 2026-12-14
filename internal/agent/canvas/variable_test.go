@@ -371,6 +371,7 @@ func TestExtractRefs_ColonBearing(t *testing.T) {
 func TestResolveTemplate_RendersNonStringValuesAsJSON(t *testing.T) {
 	s := NewCanvasState("run-1", "task-1")
 	s.SetVar("begin_0", "order_id", float64(1234567))
+	s.SetVar("begin_0", "order_no", float64(1<<60))
 	s.SetVar("begin_0", "ratio", 0.25)
 	s.SetVar("begin_0", "ok", true)
 	s.SetVar("code_0", "result", map[string]any{"name": "Ada Lovelace", "count": float64(2)})
@@ -381,6 +382,9 @@ func TestResolveTemplate_RendersNonStringValuesAsJSON(t *testing.T) {
 		want     string
 	}{
 		{"SELECT * FROM orders WHERE id = '{{begin_0@order_id}}'", "SELECT * FROM orders WHERE id = '1234567'"},
+		// 2^60 is exact as a float64; the shortest round-trip spelling
+		// 1152921504606847000 would query a different order.
+		{"SELECT * FROM orders WHERE order_no = '{{begin_0@order_no}}'", "SELECT * FROM orders WHERE order_no = '1152921504606846976'"},
 		{"r={{begin_0@ratio}} ok={{begin_0@ok}}", "r=0.25 ok=true"},
 		{"Data: {{code_0@result}}", `Data: {"count":2,"name":"Ada Lovelace"}`},
 		{"Tags: {{code_0@tags}}", `Tags: ["user: 1","b&c"]`},

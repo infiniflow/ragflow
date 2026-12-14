@@ -491,6 +491,78 @@ func TestDataOperations_FilterValuesIntegralFloatIDs(t *testing.T) {
 	}
 }
 
+// TestDataOperations_FilterValuesNumericReferenceStringField: a whole
+// reference to an integral float (2^60 from Begin inputs) compared with a
+// string field uses the number's exact digits, so only the row with the same
+// ID is kept, and != keeps only the other one.
+func TestDataOperations_FilterValuesNumericReferenceStringField(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		want string
+	}{{"=", "1152921504606846976"}, {"!=", "1152921504606847000"}} {
+		c, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{"begin_0@rows"},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "id", "operator": tc.op, "value": "{{begin_0@id}}"}},
+		})
+		state := canvas.NewCanvasState("run-5r", "task-5r")
+		state.Outputs["begin_0"] = map[string]any{
+			"id": float64(1 << 60),
+			"rows": []any{
+				map[string]any{"id": "1152921504606846976"},
+				map[string]any{"id": "1152921504606847000"},
+			},
+		}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: Invoke: %v", tc.op, err)
+		}
+		want := []any{map[string]any{"id": tc.want}}
+		if got := out["result"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: kept %v, want %v", tc.op, got, want)
+		}
+	}
+}
+
+// TestDataOperations_FilterValuesBoolReference: a whole reference to a bool
+// renders as template text ("true"), as it did before, so it matches a
+// string field "true" for = and contains.
+func TestDataOperations_FilterValuesBoolReference(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		want []any
+	}{
+		{"=", []any{map[string]any{"s": "true"}}},
+		{"contains", []any{map[string]any{"s": "true"}, map[string]any{"s": "state=true"}}},
+	} {
+		c, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{"begin_0@rows"},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "s", "operator": tc.op, "value": "{{begin_0@flag}}"}},
+		})
+		state := canvas.NewCanvasState("run-5b", "task-5b")
+		state.Outputs["begin_0"] = map[string]any{
+			"flag": true,
+			"rows": []any{
+				map[string]any{"s": "true"},
+				map[string]any{"s": "state=true"},
+				map[string]any{"s": "false"},
+			},
+		}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: Invoke: %v", tc.op, err)
+		}
+		if got := out["result"]; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: kept %v, want %v", tc.op, got, tc.want)
+		}
+	}
+}
+
 // TestDataOperations_AppendOrUpdate: applies updates and resolves
 // {{ref}} placeholders against state.
 func TestDataOperations_AppendOrUpdate(t *testing.T) {
