@@ -148,6 +148,44 @@ func TestAssetFeedRerank(t *testing.T) {
 	}
 }
 
+func TestAssetFeedRerankBatchesOver100(t *testing.T) {
+	withSSRFBypass(t)
+	var sizes []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Documents []string `json:"documents"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sizes = append(sizes, len(body.Documents))
+		last := len(body.Documents) - 1
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{"index": last, "relevance_score": 0.5 + float64(len(body.Documents))/1000},
+				{"index": 0, "relevance_score": 0.1},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	key := "sk-af-test"
+	name := "assetfeed/assetfeed-rerank-v1"
+	resp, err := newAssetFeedForTest(srv.URL).Rerank(
+		t.Context(), &name,
+		RerankRequest{Query: "q", Documents: make([]string, 150)},
+		&APIConfig{ApiKey: &key}, &RerankConfig{TopN: 3}, nil,
+	)
+	if err != nil {
+		t.Fatalf("Rerank: %v", err)
+	}
+	if len(sizes) != 2 || sizes[0] != 100 || sizes[1] != 50 {
+		t.Errorf("batch sizes=%v", sizes)
+	}
+	// Batch 1 best is index 99 (0.6), batch 2 best is 100+49 (0.55).
+	if len(resp.Data) != 3 || resp.Data[0].Index != 99 || resp.Data[1].Index != 149 {
+		t.Errorf("results=%+v", resp.Data)
+	}
+}
+
 func TestAssetFeedImageToTextChat(t *testing.T) {
 	withSSRFBypass(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -205,7 +243,7 @@ func TestAssetFeedImageToTextChat(t *testing.T) {
 func TestAssetFeedListModelsAndCheckConnection(t *testing.T) {
 	withSSRFBypass(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/models" {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/models" {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -218,7 +256,7 @@ func TestAssetFeedListModelsAndCheckConnection(t *testing.T) {
 	defer srv.Close()
 
 	key := "sk-af-test"
-	model := newAssetFeedForTest(srv.URL)
+	model := NewAssetFeedModel(map[string]string{"default": srv.URL + "/api/v1/models"}, URLSuffix{Models: ""})
 	list, err := model.ListModels(t.Context(), &APIConfig{ApiKey: &key})
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)

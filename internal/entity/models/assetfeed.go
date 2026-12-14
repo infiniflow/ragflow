@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 
 	"ragflow/internal/common"
 )
@@ -76,4 +77,35 @@ func (m *AssetFeedModel) Embed(ctx context.Context, modelName *string, request E
 		TotalTokens:  parsed.Usage.TotalTokens,
 	}, "embedding")
 	return embeddings, nil
+}
+
+// assetFeedMaxRerankDocuments is the AssetFeed API limit of documents per rerank request.
+const assetFeedMaxRerankDocuments = 100
+
+// Rerank splits documents into batches of at most 100 (the API limit), calls
+// the shared vLLM-compatible rerank per batch, maps indexes back to the full
+// input and returns the merged results by descending score, trimmed to TopN.
+func (m *AssetFeedModel) Rerank(ctx context.Context, modelName *string, request RerankRequest, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	docs := request.Documents
+	if len(docs) <= assetFeedMaxRerankDocuments {
+		return m.OpenAIAPICompatibleModel.Rerank(ctx, modelName, request, apiConfig, rerankConfig, modelUsage)
+	}
+	merged := make([]RerankResult, 0, len(docs))
+	for start := 0; start < len(docs); start += assetFeedMaxRerankDocuments {
+		end := min(start+assetFeedMaxRerankDocuments, len(docs))
+		batch := request
+		batch.Documents = docs[start:end]
+		resp, err := m.OpenAIAPICompatibleModel.Rerank(ctx, modelName, batch, apiConfig, rerankConfig, modelUsage)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range resp.Data {
+			merged = append(merged, RerankResult{Index: r.Index + start, RelevanceScore: r.RelevanceScore})
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].RelevanceScore > merged[j].RelevanceScore })
+	if rerankConfig != nil && rerankConfig.TopN > 0 && rerankConfig.TopN < len(merged) {
+		merged = merged[:rerankConfig.TopN]
+	}
+	return &RerankResponse{Data: merged}, nil
 }
