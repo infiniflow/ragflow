@@ -2273,6 +2273,7 @@ Example: Virtual Hosted Style`,
       notConnected: 'No assistant or Agent connected',
       chatChannelAssistant: 'Chat assistant',
       chatChannelAgent: 'Agent',
+      chatChannelChatTab: 'Chat',
       chatChannelDesc: {
         clickclack: 'Connect a ClickClack bot',
         discord: 'Connect a Discord bot',

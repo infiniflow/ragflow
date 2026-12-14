@@ -174,6 +174,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **302ai** | Hosts OpenAI, Anthropic, Google, etc. |
 | **Alibaba Cloud (Bailian)** | Hosts Qwen and third-party models |
 | **Aliyun** | Chinese cloud platform |
+| **AMD Token Lab** | AMD's OpenAI-compatible API for open-weight models (DeepSeek, Qwen, Gemma, MiniCPM); the chat model list is read live from `/v1/models` |
 | **AstraFlow** | Multi-provider aggregator |
 | **Avian** | Multi-provider aggregator |
 | **Baidu (Qianwen)** | Ernie + third-party models |
@@ -223,6 +224,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **WorldRouter** | Multi-provider gateway with an OpenAI-compatible inference API |
 | **AI Stupid Level** | Benchmark-based router (routes each request to the best-scoring model, with your own provider keys) |
 | **TokenPony** | Multi-provider aggregator |
+| **Vuto** | OpenAI-compatible AI API serving Vuto 2 (524k context, vision, tool calling) at https://vuto.ai/v2 |
 | **Volcengine (Doubao)** | ByteDance's cloud (hosts Doubao + third-party) |
 
 ---

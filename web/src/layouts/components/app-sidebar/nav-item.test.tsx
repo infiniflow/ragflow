@@ -83,7 +83,7 @@ describe('CollapsibleNavGroup children', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole('link', { name: 'MCP' }).querySelector('svg'),
-    ).toHaveClass('size-4', 'scale-[1.2]');
+    ).toHaveClass('size-5', 'scale-[1.2]');
     expect(
       screen
         .getByRole('link', { name: 'Model' })
@@ -114,6 +114,11 @@ describe('CollapsibleNavGroup children', () => {
     expect(
       document.getElementById('integrations-nav-children'),
     ).not.toHaveClass('md:ps-2.5');
+    // Children share the top-level rail geometry so their icons line up.
+    expect(screen.getByRole('link', { name: 'Model' })).toHaveClass('size-10');
+    expect(
+      screen.getByRole('link', { name: 'Model' }).querySelector('svg'),
+    ).toHaveClass('size-5');
   });
 });
 

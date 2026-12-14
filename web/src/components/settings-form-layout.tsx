@@ -34,25 +34,37 @@ export function SettingsFormLayout({
   ...props
 }: SettingsFormLayoutProps) {
   return (
-    <SettingsFormContainer
+    <section
       className={cn(
-        'flex min-h-0 flex-1 flex-col overflow-hidden pt-5',
+        'flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden pt-5',
         className,
       )}
       {...props}
     >
-      {header && <div className="shrink-0 px-5">{header}</div>}
+      {header && (
+        <SettingsFormContainer className="shrink-0">
+          {header}
+        </SettingsFormContainer>
+      )}
+      {/* The scroll container spans the full width so its scrollbar sits at the
+          container's right edge; the content column keeps its max-width inside.
+          Reserving the gutter on both edges keeps that column centred on the
+          same axis as the header and footer, which sit outside the scroll area. */}
       <div
         ref={scrollContainerRef}
-        className="flex min-h-0 w-full flex-1 flex-col overflow-y-auto px-5 scrollbar-auto"
+        className="min-h-0 w-full flex-1 overflow-y-auto scrollbar-auto [scrollbar-gutter:stable_both-edges]"
       >
-        {children}
+        <SettingsFormContainer className="flex min-h-full flex-col">
+          {children}
+        </SettingsFormContainer>
       </div>
       {actions && (
-        <footer className="flex w-full shrink-0 items-center justify-end gap-3 p-5 text-right">
-          {actions}
-        </footer>
+        <SettingsFormContainer>
+          <footer className="flex w-full shrink-0 items-center justify-end gap-3 py-5 text-right">
+            {actions}
+          </footer>
+        </SettingsFormContainer>
       )}
-    </SettingsFormContainer>
+    </section>
   );
 }
