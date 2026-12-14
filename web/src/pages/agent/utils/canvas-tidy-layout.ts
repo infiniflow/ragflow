@@ -572,6 +572,7 @@ function separateOutputBands(
     return ids;
   };
 
+  const claimed = new Set<string>();
   for (const switchId of switches) {
     const switchBox = placed.get(switchId);
     if (!switchBox) continue;
@@ -580,7 +581,7 @@ function separateOutputBands(
         handleY(switchId, a.sourceHandle) - handleY(switchId, b.sourceHandle),
     );
     const bands = outs.map((edge) => {
-      const ids = exclusive(edge.target);
+      const ids = exclusive(edge.target).filter((id) => !claimed.has(id));
       let top = Infinity;
       let bottom = -Infinity;
       for (const id of ids) {
@@ -590,7 +591,7 @@ function separateOutputBands(
         bottom = Math.max(bottom, box.y + box.height);
       }
       return { ids, top, height: Math.max(bottom - top, 1) };
-    });
+    }).filter((band) => band.ids.length > 0);
     const total =
       bands.reduce((sum, band) => sum + band.height, 0) +
       gap * Math.max(bands.length - 1, 0);
@@ -607,6 +608,7 @@ function separateOutputBands(
       }
       cursor += band.height + gap;
     }
+    for (const id of moved) claimed.add(id);
   }
 }
 
