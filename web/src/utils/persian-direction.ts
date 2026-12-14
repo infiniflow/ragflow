@@ -1,4 +1,7 @@
-/** Direction for Persian UI; preserve explicit direction overrides. */
-export function persianDirection(language?: string): 'rtl' | undefined {
-  return /^fa(?:-|$)/i.test(language ?? '') ? 'rtl' : undefined;
+/** Apply direction only after i18next has resolved the loaded language. */
+export function applyPersianDocumentDirection(
+  root: Pick<HTMLElement, 'dir'>,
+  resolvedLanguage?: string,
+): void {
+  root.dir = /^fa(?:-|$)/i.test(resolvedLanguage ?? '') ? 'rtl' : 'ltr';
 }

@@ -2,7 +2,7 @@ import { PipelinePreviewTranslations } from '@/ee/locales/pipeline-preview';
 import { CompilationTranslations } from '@/ee/locales/compilation';
 import { LanguageAbbreviation } from '@/constants/common';
 import storage from '@/utils/authorization-util';
-import { persianDirection } from '@/utils/persian-direction';
+import { applyPersianDocumentDirection } from '@/utils/persian-direction';
 import dayjs from 'dayjs';
 import i18n from 'i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
@@ -92,7 +92,6 @@ const resources = {
 
 const updateDocumentLocale = (lng: string) => {
   document.documentElement.lang = lng;
-  document.documentElement.dir = persianDirection(lng) ?? 'ltr';
   dayjs.locale(lng === 'zh' ? 'zh-cn' : lng);
 };
 
@@ -164,6 +163,10 @@ export const changeLanguageAsync = async (
   updateDocumentLocale(lng);
 
   await i18n.changeLanguage(normalizedLng);
+  applyPersianDocumentDirection(
+    document.documentElement,
+    i18n.resolvedLanguage,
+  );
 };
 
 export const initLanguage = async (): Promise<void> => {
