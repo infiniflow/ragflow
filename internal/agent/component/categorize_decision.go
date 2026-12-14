@@ -70,6 +70,11 @@ func categorizeWithDecision(ctx context.Context, p CategorizeParam, query string
 	// The decision driver is built directly (GetPreconfiguredDriver), so no
 	// model-info usage template exists to attribute the call. Build the usage
 	// from the agent context so categorization rows carry the acting user.
+	// The email lookup stays outside the batching loop; each batch gets its
+	// own copy of the attribution with a fresh StartAt. The driver enqueues
+	// the usage pointer for async flush, so sharing one object would both
+	// inflate later batches' response time with earlier ones and let the
+	// last batch's tokens overwrite the earlier rows.
 	usage := categorizeUsageForCall(ctx, p.ModelID, p.Driver)
 	chosen, best := p.DefaultCategory, 0.0
 	for start := 0; start < len(p.Categories); start += models.MaxDecisionQuestions {
@@ -80,7 +85,9 @@ func categorizeWithDecision(ctx context.Context, p CategorizeParam, query string
 				Instructions: instructions + fmt.Sprintf("\nIs %q the single best category for the current query in the state?", p.Categories[i]),
 			}
 		}
-		response, err := driver.Decide(ctx, &p.ModelID, &models.DecideRequest{State: state, Questions: questions}, &models.APIConfig{ApiKey: &p.APIKey}, usage)
+		batchUsage := *usage
+		batchUsage.StartAt = time.Now()
+		response, err := driver.Decide(ctx, &p.ModelID, &models.DecideRequest{State: state, Questions: questions}, &models.APIConfig{ApiKey: &p.APIKey}, &batchUsage)
 		if err != nil {
 			return "", err
 		}
