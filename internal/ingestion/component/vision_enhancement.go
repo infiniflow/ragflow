@@ -61,10 +61,9 @@ const (
 	// defaultVisionChatTimeout is the fallback budget for a single VLM call
 	// when VISION_CHAT_TIMEOUT is unset or invalid, so a hung endpoint cannot
 	// occupy one of the concurrency slots indefinitely.
-	defaultVisionChatTimeout       = 30 * time.Second
-	visionMediaItemBudget          = 10 * time.Second
-	slideVisionContextTokenLimit   = 1024
-	repeatedSlideVLMProbeMinCopies = 3
+	defaultVisionChatTimeout     = 30 * time.Second
+	visionMediaItemBudget        = 10 * time.Second
+	slideVisionContextTokenLimit = 1024
 )
 
 // visionChatTimeout resolves the per-image VLM call budget from
@@ -319,39 +318,9 @@ func maybeDispatchVisionEnhancement(
 	sem := make(chan struct{}, visionEnhancementConcurrency)
 	var settled atomic.Int64
 	total := int64(len(items))
-	var digestProbes []*slideDigestProbe
-	var isDigestLeader []bool
-	if useDefaultSlidePrompt {
-		digestProbes, isDigestLeader = buildSlideDigestProbes(dispatched.JSON, items)
-	}
 	for slot, itemIdx := range items {
 		if err := ctx.Err(); err != nil {
 			break
-		}
-		var probe *slideDigestProbe
-		var leader bool
-		if len(digestProbes) > 0 {
-			probe = digestProbes[slot]
-			leader = isDigestLeader[slot]
-		}
-		// Followers of a repeated slide image wait outside sem for the leader's
-		// VLM result: if the image is DECORATIVE (e.g. a master-slide logo),
-		// followers skip materialization and VLM calls; if substantive, each
-		// follower proceeds normally with its own slide context.
-		if probe != nil && !leader {
-			select {
-			case <-probe.done:
-			case <-ctx.Done():
-			}
-			if ctx.Err() != nil {
-				break
-			}
-			if probe.decorative {
-				decorative[slot] = true
-				n := settled.Add(1)
-				w.Report(ctx, float64(n)/float64(total))
-				continue
-			}
 		}
 		vlmSlot := false
 		select {
@@ -361,9 +330,6 @@ func maybeDispatchVisionEnhancement(
 			// The loop exits below when no slot was acquired.
 		}
 		if !vlmSlot {
-			if probe != nil && leader {
-				probe.finish(false)
-			}
 			break
 		}
 		var releaseSlotOnce sync.Once
@@ -453,16 +419,10 @@ func maybeDispatchVisionEnhancement(
 			}
 		}()
 		if err := ctx.Err(); err != nil {
-			if probe != nil && leader {
-				probe.finish(false)
-			}
 			releaseSlot()
 			break
 		}
 		if resource == nil {
-			if probe != nil && leader {
-				probe.finish(false)
-			}
 			releaseSlot()
 			n := settled.Add(1)
 			w.Report(ctx, float64(n)/float64(total))
@@ -472,23 +432,16 @@ func maybeDispatchVisionEnhancement(
 			if failures[slot] == "" {
 				failures[slot] = "image payload is invalid or exceeds configured limits"
 			}
-			if probe != nil && leader {
-				probe.finish(false)
-			}
 			releaseSlot()
 			n := settled.Add(1)
 			w.Report(ctx, float64(n)/float64(total))
 			continue
 		}
 		wg.Add(1)
-		go func(slot int, imageData string, leaderProbe *slideDigestProbe) {
+		go func(slot int, imageData string) {
 			defer wg.Done()
 			defer releaseSlot()
-			isDeco := false
 			defer func() {
-				if leaderProbe != nil {
-					leaderProbe.finish(isDeco)
-				}
 				if ctx.Err() == nil {
 					n := settled.Add(1)
 					w.Report(ctx, float64(n)/float64(total))
@@ -508,7 +461,6 @@ func maybeDispatchVisionEnhancement(
 			answer := extractVisionAnswer(resp)
 			if useDefaultSlidePrompt {
 				if skipText, dropMedia := classifySlideVisionNoOp(answer); skipText {
-					isDeco = dropMedia
 					decorative[slot] = dropMedia
 					descriptions[slot] = ""
 					return
@@ -518,12 +470,7 @@ func maybeDispatchVisionEnhancement(
 			if strings.TrimSpace(descriptions[slot]) == "" {
 				failures[slot] = "VLM returned an empty description"
 			}
-		}(slot, resource.VLMData, func() *slideDigestProbe {
-			if leader {
-				return probe
-			}
-			return nil
-		}())
+		}(slot, resource.VLMData)
 	}
 	if err := cropper.Close(); err != nil {
 		dispatched.Warnings = append(dispatched.Warnings, fmt.Sprintf("vision enhancement cleanup failed: %v", err))
@@ -653,65 +600,6 @@ func applySlideVisionContext(prompt, slideContext string) string {
 		return prompt
 	}
 	return prompt + "\n\nNative slide context (already extracted, do not repeat):\n" + trimmed
-}
-
-type slideDigestProbe struct {
-	once       sync.Once
-	done       chan struct{}
-	decorative bool
-}
-
-func (p *slideDigestProbe) finish(decorative bool) {
-	p.once.Do(func() {
-		p.decorative = decorative
-		close(p.done)
-	})
-}
-
-func slideItemImageDigest(item map[string]any) string {
-	if ref := entity.MediaRefFromAny(item["media_ref"]); ref != nil && ref.SHA256 != "" {
-		return "ref:" + ref.SHA256
-	}
-	if img, _ := item["image"].(string); img != "" {
-		return "img:" + img
-	}
-	return ""
-}
-
-// buildSlideDigestProbes pairs repeated slide images (appearing >= 3 times)
-// with a shared probe so the first occurrence's DECORATIVE verdict short-circuits
-// repeated master-slide logos without dropping substantive reused diagrams.
-func buildSlideDigestProbes(docs []parser.DocItem, candidateIndices []int) ([]*slideDigestProbe, []bool) {
-	if len(candidateIndices) < repeatedSlideVLMProbeMinCopies {
-		return nil, nil
-	}
-	digests := make([]string, len(candidateIndices))
-	counts := make(map[string]int, len(candidateIndices))
-	for slot, idx := range candidateIndices {
-		if d := slideItemImageDigest(docs[idx].ToMap()); d != "" {
-			digests[slot] = d
-			counts[d]++
-		}
-	}
-	probes := make([]*slideDigestProbe, len(candidateIndices))
-	leaders := make([]bool, len(candidateIndices))
-	byDigest := make(map[string]*slideDigestProbe)
-	for slot, d := range digests {
-		if d == "" || counts[d] < repeatedSlideVLMProbeMinCopies {
-			continue
-		}
-		p, exists := byDigest[d]
-		if !exists {
-			p = &slideDigestProbe{done: make(chan struct{})}
-			byDigest[d] = p
-			leaders[slot] = true
-		}
-		probes[slot] = p
-	}
-	if len(byDigest) == 0 {
-		return nil, nil
-	}
-	return probes, leaders
 }
 
 func classifySlideVisionNoOp(answer string) (skipText, dropMedia bool) {

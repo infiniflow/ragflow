@@ -581,3 +581,42 @@ func TestPageChunker_InvokeRetainsReusedDiagramOnThreeTitledSlides(t *testing.T)
 		}
 	}
 }
+
+func TestPageChunker_InvokeMixedUseDecorativeCoverAndSubstantiveExercise(t *testing.T) {
+	sharedRef := &entity.MediaRef{
+		Format: "pptx",
+		Kind:   entity.MediaKindKV,
+		Scope:  "scope-photo-lesson",
+		SHA256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+		MIME:   "image/png",
+		Size:   50_000,
+	}
+	// Simulates post-VLM items for a deck reusing the same photo on cover
+	// (stripped as DECORATIVE), divider (stripped as DECORATIVE), and exercise
+	// (retained with factual VLM description and media_ref).
+	chunks := slideChunksOf(t, map[string]any{
+		"name":          "lesson.pptx",
+		"output_format": "json",
+		"json": []map[string]any{
+			{"text": "Photography Lesson", "doc_type_kwd": "text", "slide_number": 1},
+			{"text": "", "doc_type_kwd": "image", "slide_number": 1},
+			{"text": "Section 1: Lighting", "doc_type_kwd": "text", "slide_number": 2},
+			{"text": "", "doc_type_kwd": "image", "slide_number": 2},
+			{"text": "Identify the light source and the direction of the shadows.", "doc_type_kwd": "text", "slide_number": 3},
+			{"text": "Light enters from the upper left, casting long shadows toward the lower right.", "doc_type_kwd": "image", "slide_number": 3, "media_ref": sharedRef},
+		},
+	})
+	if len(chunks) != 3 {
+		t.Fatalf("chunks = %d, want 3", len(chunks))
+	}
+	if chunks[0]["media_ref"] != nil || chunks[1]["media_ref"] != nil {
+		t.Fatalf("decorative cover/divider should not carry media_ref: slide1=%#v slide2=%#v", chunks[0]["media_ref"], chunks[1]["media_ref"])
+	}
+	exText, _ := chunks[2]["text"].(string)
+	if !strings.Contains(exText, "Identify the light source") || !strings.Contains(exText, "upper left") {
+		t.Fatalf("exercise slide chunk missing title or factual description: %q", exText)
+	}
+	if ref := entity.MediaRefFromAny(chunks[2]["media_ref"]); ref == nil || ref.SHA256 != sharedRef.SHA256 {
+		t.Fatalf("exercise slide chunk lost media_ref: %#v", chunks[2]["media_ref"])
+	}
+}

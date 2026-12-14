@@ -1514,72 +1514,64 @@ func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
 	}
 }
 
-func TestSlideVisionRepeatedDigestProbesDecorativeAndRetainsSubstantive(t *testing.T) {
+func TestSlideVisionMixedUseReusedImageEvaluatesEachSlideIndependently(t *testing.T) {
 	sharedImg := visionTestPNGBase64(t)
-	makeThreeSlides := func() []parser.DocItem {
-		return parser.MapsToItems([]map[string]any{
-			{"doc_type_kwd": "text", "text": "Step 1", "slide_number": 1},
-			{"doc_type_kwd": "image", "text": "", "image": sharedImg, "slide_number": 1, entity.SlideVisionContextKey: "Step 1"},
-			{"doc_type_kwd": "text", "text": "Step 2", "slide_number": 2},
-			{"doc_type_kwd": "image", "text": "", "image": sharedImg, "slide_number": 2, entity.SlideVisionContextKey: "Step 2"},
-			{"doc_type_kwd": "text", "text": "Step 3", "slide_number": 3},
-			{"doc_type_kwd": "image", "text": "", "image": sharedImg, "slide_number": 3, entity.SlideVisionContextKey: "Step 3"},
-		})
+	sharedRef := &entity.MediaRef{
+		Format: "pptx",
+		Kind:   entity.MediaKindKV,
+		Scope:  "scope-photo-lesson",
+		SHA256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+		MIME:   "image/png",
+		Size:   50_000,
 	}
+	slides := parser.MapsToItems([]map[string]any{
+		{"doc_type_kwd": "text", "text": "Photography Lesson", "slide_number": 1},
+		{"doc_type_kwd": "image", "text": "", "image": sharedImg, "media_ref": sharedRef, "slide_number": 1, entity.SlideVisionContextKey: "Photography Lesson"},
+		{"doc_type_kwd": "text", "text": "Section 1: Lighting", "slide_number": 2},
+		{"doc_type_kwd": "image", "text": "", "image": sharedImg, "media_ref": sharedRef, "slide_number": 2, entity.SlideVisionContextKey: "Section 1: Lighting"},
+		{"doc_type_kwd": "text", "text": "Identify the light source and the direction of the shadows.", "slide_number": 3},
+		{"doc_type_kwd": "image", "text": "", "image": sharedImg, "media_ref": sharedRef, "slide_number": 3, entity.SlideVisionContextKey: "Identify the light source and the direction of the shadows."},
+	})
 
-	// Case A: Substantive diagram reused across 3 titled slides -> all 3 reach VLM
-	// and retain both their description and visual attachment.
-	var callsA atomic.Int64
-	invA := func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
-		callsA.Add(1)
-		ans := "Process diagram linking Step 1 -> Step 2 -> Step 3."
-		return &modelModule.ChatResponse{Answer: &ans}, nil
-	}
-	swapVisionGlobals(t, fakeResolver, invA, fakePrompt)
-	resA, modifiedA, err := maybeDispatchVisionEnhancement(
-		t.Context(), dao.DB, utility.FileTypePPTX,
-		parser.ParseResult{JSON: makeThreeSlides()},
-		map[string]any{"tenant_id": "t1"},
-		visionSettings{}, progress.Window{},
-	)
-	if err != nil || !modifiedA || callsA.Load() != 3 {
-		t.Fatalf("substantive reused diagram: modified=%v calls=%d err=%v (want 3 calls)", modifiedA, callsA.Load(), err)
-	}
-	for _, idx := range []int{1, 3, 5} {
-		m := resA.JSON[idx].ToMap()
-		if got, _ := m["text"].(string); !strings.Contains(got, "Process diagram") {
-			t.Errorf("slide item %d missing VLM description: %q", idx, got)
-		}
-		if got, _ := m["image"].(string); got == "" {
-			t.Errorf("slide item %d lost visual attachment", idx)
-		}
-	}
-
-	// Case B: Repeated master-slide logo classified DECORATIVE -> leader calls VLM once,
-	// followers short-circuit without extra VLM calls, and all 3 strip media.
-	var callsB atomic.Int64
-	invB := func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
-		callsB.Add(1)
+	// Cover and section divider return DECORATIVE, while the exercise slide
+	// evaluates the same photo against its own context and returns a factual
+	// description. Each occurrence must be evaluated independently.
+	var calls atomic.Int64
+	inv := func(_ context.Context, _ modelModule.ModelDriver, _ string, messages []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+		calls.Add(1)
+		promptText := messages[0].Content.([]interface{})[0].(map[string]any)["text"].(string)
 		ans := "DECORATIVE"
+		if strings.Contains(promptText, "Identify the light source") {
+			ans = "Light enters from the upper left, casting long shadows toward the lower right."
+		}
 		return &modelModule.ChatResponse{Answer: &ans}, nil
 	}
-	swapVisionGlobals(t, fakeResolver, invB, fakePrompt)
-	resB, modifiedB, err := maybeDispatchVisionEnhancement(
+	swapVisionGlobals(t, fakeResolver, inv, fakePrompt)
+	res, modified, err := maybeDispatchVisionEnhancement(
 		t.Context(), dao.DB, utility.FileTypePPTX,
-		parser.ParseResult{JSON: makeThreeSlides()},
+		parser.ParseResult{JSON: slides},
 		map[string]any{"tenant_id": "t1"},
 		visionSettings{}, progress.Window{},
 	)
-	if err != nil || modifiedB || len(resB.Warnings) != 0 || callsB.Load() != 1 {
-		t.Fatalf("decorative logo short-circuit: modified=%v calls=%d warnings=%v err=%v (want 1 call)", modifiedB, callsB.Load(), resB.Warnings, err)
+	if err != nil || !modified || len(res.Warnings) != 0 || calls.Load() != 3 {
+		t.Fatalf("mixed-use reused photo: modified=%v calls=%d warnings=%v err=%v (want 3 calls)", modified, calls.Load(), res.Warnings, err)
 	}
-	for _, idx := range []int{1, 3, 5} {
-		m := resB.JSON[idx].ToMap()
+	// Cover and divider image items are stripped as DECORATIVE.
+	for _, idx := range []int{1, 3} {
+		m := res.JSON[idx].ToMap()
 		if got, _ := m["text"].(string); got != "" {
-			t.Errorf("decorative item %d text = %q, want empty", idx, got)
+			t.Errorf("decorative slide item %d text = %q, want empty", idx, got)
 		}
-		if got := m["image"]; got != nil && got != "" {
-			t.Errorf("decorative item %d must strip image, got %#v", idx, got)
+		if m["image"] != nil || m["media_ref"] != nil {
+			t.Errorf("decorative slide item %d must strip media, got image=%#v media_ref=%#v", idx, m["image"], m["media_ref"])
 		}
+	}
+	// Exercise slide image item keeps both its factual description and media_ref.
+	ex := res.JSON[5].ToMap()
+	if got, _ := ex["text"].(string); !strings.Contains(got, "upper left") {
+		t.Errorf("exercise slide item missing factual description: %q", got)
+	}
+	if ref := entity.MediaRefFromAny(ex["media_ref"]); ref == nil || ref.SHA256 != sharedRef.SHA256 {
+		t.Errorf("exercise slide item lost media_ref: %#v", ex["media_ref"])
 	}
 }
