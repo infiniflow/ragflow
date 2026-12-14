@@ -63,7 +63,9 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		}
 		anchor := tables[it.idx]
 		merged[it.idx] = true
-		var contGrids [][][]pdf.TSRCell
+		grids := [][][]pdf.TSRCell{anchor.Grid}
+		previousGrid := anchor.Grid
+		didStitch := false
 		anchor.RegionPositions = tableRegionPositions(anchor)
 		// EE V/H per-page spans: record each page's slice of the flat Cells and
 		// its crop transform so the EE V/H renderer can overlay each page's
@@ -105,6 +107,13 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				candidateHeader.text == anchorHeader.text {
 				cells, grid = dropTableHeaderRows(*right, candidateHeader.rows)
 			}
+			if len(anchor.Grid) > 0 && len(previousGrid) > 0 {
+				rowsBefore := len(grid)
+				var stitched [][]pdf.TSRCell
+				stitched, grid = stitchPageRows(tables[it.idx], *right, previousGrid, grid, it.region, jt.region)
+				grids[len(grids)-1] = stitched
+				didStitch = didStitch || len(grid) < rowsBefore
+			}
 			contStart := len(anchor.Cells)
 			anchor.Cells = append(anchor.Cells, cells...)
 			if len(cells) > 0 {
@@ -117,8 +126,9 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			anchor.Positions = append(anchor.Positions, tables[jt.idx].Positions...)
 			anchor.RegionPositions = append(anchor.RegionPositions, tableRegionPositions(tables[jt.idx])...)
 			if len(grid) > 0 {
-				contGrids = append(contGrids, grid)
+				grids = append(grids, grid)
 			}
+			previousGrid = grid
 			if tables[jt.idx].Caption != "" {
 				if anchor.Caption != "" {
 					anchor.Caption += " "
@@ -149,10 +159,10 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		// one cross-page table, so padding keeps the grid uniform
 		// (CalSpans / CleanupOrphanColumns / ToTableData never see a jagged
 		// grid) while preserving every row.
-		if len(anchor.Grid) > 0 && len(contGrids) > 0 {
-			allGrids := append([][][]pdf.TSRCell{anchor.Grid}, contGrids...)
+		anchor.Grid = grids[0]
+		if len(anchor.Grid) > 0 && len(grids) > 1 {
 			uniCols := 0
-			for _, g := range allGrids {
+			for _, g := range grids {
 				for _, row := range g {
 					if len(row) > uniCols {
 						uniCols = len(row)
@@ -160,7 +170,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				}
 			}
 			keep := true
-			for _, g := range allGrids {
+			for _, g := range grids {
 				if len(g) == 0 {
 					// Degenerate grid with no rows: degrade to anchor-only so
 					// we don't build a malformed grid.
@@ -172,7 +182,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				// Stack the unpadded grids first so the padded zero-coordinate
 				// cells stay out of the Y-shift calculation, then align the
 				// rebuilt grid to the shared column model.
-				if rebuilt := stackGrids(allGrids...); len(rebuilt) > 0 {
+				if rebuilt := stackGrids(grids...); len(rebuilt) > 0 {
 					anchor.Grid = padGridCols(rebuilt, uniCols)
 				}
 			}
@@ -194,6 +204,8 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				anchor.Grid = CleanupOrphanRows(anchor.Grid)
 				anchor.Rows = RowsToStrings(anchor.Grid)
 			}
+		} else if didStitch {
+			anchor.Rows = RowsToStrings(anchor.Grid)
 		}
 		if hasContSpan {
 			anchor.VHPageSpans = vhSpans
