@@ -33,6 +33,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/kvrocks"
@@ -95,6 +97,9 @@ const oauthStateTTL = 10 * time.Minute
 // oauthHTTPTimeout bounds one identity-provider request, response body included.
 const oauthHTTPTimeout = 30 * time.Second
 
+// oauthMaxBodyBytes caps every provider response body.
+const oauthMaxBodyBytes = 1 << 20
+
 // oauthHTTPClient talks to the configured identity provider. The provider may
 // sit on a private network, and the payloads carry client secrets and tokens,
 // so the client applies no private-host block and logs no payloads.
@@ -133,6 +138,8 @@ var (
 
 	jwksCache = map[string]*cachedJWKS{}
 	jwksMu    sync.Mutex
+	// jwksFetches lets concurrent callers share one in-flight JWKS fetch per URI.
+	jwksFetches singleflight.Group
 
 	// discoveryTTL keeps discovery/JWKS lookups cheap; a login burst for 100+
 	// users should not re-fetch the discovery document every time.
@@ -190,8 +197,12 @@ func fetchOIDCMetadata(ctx context.Context, issuer string) (*oidcMetadata, error
 	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf("decode OIDC metadata: %w", err)
 	}
-	if m.Issuer == "" || m.AuthorizationEndpoint == "" || m.TokenEndpoint == "" {
+	if m.Issuer == "" || m.AuthorizationEndpoint == "" || m.TokenEndpoint == "" || m.JWKSURI == "" {
 		return nil, fmt.Errorf("incomplete OIDC metadata from %s", metaURL)
+	}
+	// OIDC Discovery 1.0 §4.3; a trailing slash difference is tolerated.
+	if strings.TrimRight(m.Issuer, "/") != strings.TrimRight(issuer, "/") {
+		return nil, fmt.Errorf("OIDC metadata issuer %q does not match configured issuer %q", m.Issuer, issuer)
 	}
 
 	oidcMetaMu.Lock()
@@ -203,11 +214,36 @@ func fetchOIDCMetadata(ctx context.Context, issuer string) (*oidcMetadata, error
 // fetchJWKS returns the provider's JWKS, cached for discoveryTTL. When force is
 // true the cache is bypassed unless a fetch was attempted within
 // jwksRefreshCooldown, so tokens carrying unknown kids or bad signatures cannot
-// trigger a fetch on every request. A failed forced refresh keeps the cached set.
+// trigger a fetch on every request. Concurrent callers share one in-flight
+// fetch, and a failed forced refresh keeps the cached set.
 func fetchJWKS(ctx context.Context, uri string, force bool) (*jose.JSONWebKeySet, error) {
 	jwksMu.Lock()
+	e, ok := jwksCache[uri]
+	jwksMu.Unlock()
+	if ok && !force && time.Since(e.fetchedAt) < discoveryTTL {
+		return e.set, nil
+	}
+
+	ch := jwksFetches.DoChan(uri, func() (interface{}, error) {
+		return refreshJWKS(context.WithoutCancel(ctx), uri)
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*jose.JSONWebKeySet), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// refreshJWKS fetches the JWKS unless a fresh cached set was fetched or
+// attempted within jwksRefreshCooldown.
+func refreshJWKS(ctx context.Context, uri string) (*jose.JSONWebKeySet, error) {
+	jwksMu.Lock()
 	if e, ok := jwksCache[uri]; ok && time.Since(e.fetchedAt) < discoveryTTL {
-		if !force || time.Since(e.attemptedAt) < jwksRefreshCooldown {
+		if time.Since(e.attemptedAt) < jwksRefreshCooldown {
 			s := e.set
 			jwksMu.Unlock()
 			return s, nil
@@ -248,6 +284,8 @@ type resolvedProvider struct {
 	// tokenAuthBasic sends the client credentials as HTTP Basic auth
 	// (client_secret_basic) instead of in the form body (client_secret_post).
 	tokenAuthBasic bool
+	// oidc requires a verified ID token whose sub the userinfo response matches.
+	oidc bool
 }
 
 func (s *UserService) resolveProvider(ctx context.Context, channel string) (*resolvedProvider, common.ErrorCode, error) {
@@ -284,6 +322,7 @@ func (s *UserService) resolveProvider(ctx context.Context, channel string) (*res
 		r.jwksURI = m.JWKSURI
 		r.signingAlgs = resolveSigningAlgs(m.SigningAlgsSupported)
 		r.tokenAuthBasic = useClientSecretBasic(m.TokenAuthMethods)
+		r.oidc = true
 	}
 	if r.authURL == "" || r.tokenURL == "" {
 		return nil, common.CodeExceptionError, fmt.Errorf("channel %q has no usable endpoints", channel)
@@ -418,7 +457,10 @@ func exchangeCode(ctx context.Context, r *resolvedProvider, code string) (*token
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := readProviderBody(resp)
+	if err != nil {
+		return nil, fmt.Errorf("read token response: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("token endpoint returned %d: %s", resp.StatusCode, string(body))
 	}
@@ -443,27 +485,32 @@ type normalizedUser struct {
 	Avatar        string
 }
 
-// fetchUserInfo gathers claims from the (optionally verified) ID token and the
+// fetchUserInfo gathers claims from the verified ID token (OIDC) and the
 // userinfo endpoint, with userinfo taking precedence, then normalizes them.
 func fetchUserInfo(ctx context.Context, r *resolvedProvider, tok *tokenResponse) (*normalizedUser, error) {
 	claims := map[string]interface{}{}
 
 	// ID token (OIDC): signature-verified against the provider's JWKS with a
-	// pinned algorithm allowlist. Failure is fatal — we never trust an
-	// unverified ID token.
+	// pinned algorithm allowlist. An OIDC channel never proceeds without one.
 	var idTokenSub string
-	if tok.IDToken != "" && r.jwksURI != "" {
+	if r.oidc {
+		if tok.IDToken == "" {
+			return nil, fmt.Errorf("token response has no id_token")
+		}
 		idClaims, err := verifyIDToken(ctx, r, tok.IDToken)
 		if err != nil {
 			return nil, fmt.Errorf("verify id token: %w", err)
 		}
 		idTokenSub, _ = idClaims["sub"].(string)
+		if idTokenSub == "" {
+			return nil, fmt.Errorf("id token has no sub")
+		}
 		for k, v := range idClaims {
 			claims[k] = v
 		}
 	}
 
-	idTokenEmail := normalizeUser(claims, r.provider).Email
+	idTokenUser := normalizeUser(claims, r.provider)
 
 	// Userinfo endpoint (authoritative back-channel over TLS).
 	var ui map[string]interface{}
@@ -477,10 +524,9 @@ func fetchUserInfo(ctx context.Context, r *resolvedProvider, tok *tokenResponse)
 		if err := json.Unmarshal(body, &ui); err != nil {
 			return nil, fmt.Errorf("decode userinfo: %w", err)
 		}
-		// OIDC Core §5.3.2: the userinfo `sub` MUST match the ID token `sub`.
-		// Reject a mismatch rather than let userinfo claims (which overwrite the
-		// ID-token claims below) describe a different principal.
-		if uiSub, _ := ui["sub"].(string); idTokenSub != "" && uiSub != "" && uiSub != idTokenSub {
+		// OIDC Core §5.3.2: the userinfo `sub` MUST be present and match the ID
+		// token `sub`, since userinfo claims overwrite the ID-token claims below.
+		if uiSub, _ := ui["sub"].(string); r.oidc && uiSub != idTokenSub {
 			return nil, fmt.Errorf("userinfo sub does not match id token sub")
 		}
 		for k, v := range ui {
@@ -489,10 +535,17 @@ func fetchUserInfo(ctx context.Context, r *resolvedProvider, tok *tokenResponse)
 	}
 
 	user := normalizeUser(claims, r.provider)
-	// email_verified describes the email it was issued with: a userinfo email
-	// that differs from the ID token's needs its own verification claim.
-	if _, verifiedByUserinfo := ui["email_verified"]; ui != nil && !verifiedByUserinfo && user.Email != idTokenEmail {
-		user.EmailVerified = false
+	// email_verified describes the email of the same claims source: userinfo
+	// verifies only an email it supplies itself.
+	if ui != nil {
+		_, uiHasVerified := ui["email_verified"]
+		switch {
+		case uiHasVerified && normalizeUser(ui, r.provider).Email == user.Email:
+		case user.Email == idTokenUser.Email:
+			user.EmailVerified = idTokenUser.EmailVerified
+		default:
+			user.EmailVerified = false
+		}
 	}
 	return user, nil
 }
@@ -707,8 +760,8 @@ func oauthStateKey(channel, state string) string {
 	return fmt.Sprintf("oauth_state:%s:%s", channel, state)
 }
 
-// httpGet performs a GET with the SSRF-guarded client and returns the body,
-// capped at 1 MiB.
+// httpGet performs a GET with oauthHTTPClient and returns the body of a 200
+// response, read through readProviderBody.
 func httpGet(ctx context.Context, rawURL string, headers map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -723,9 +776,25 @@ func httpGet(ctx context.Context, rawURL string, headers map[string]string) ([]b
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := readProviderBody(resp)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", rawURL, err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GET %s returned %d", rawURL, resp.StatusCode)
+	}
+	return body, nil
+}
+
+// readProviderBody reads the complete response body and fails on a read error
+// or a body larger than oauthMaxBodyBytes.
+func readProviderBody(resp *http.Response) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, oauthMaxBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > oauthMaxBodyBytes {
+		return nil, fmt.Errorf("response body exceeds %d bytes", oauthMaxBodyBytes)
 	}
 	return body, nil
 }

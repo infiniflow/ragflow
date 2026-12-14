@@ -155,6 +155,7 @@ func TestOIDCFullLoopWithConfig(t *testing.T) {
 		"email_verified":     true,
 	}
 	m.userinfo = map[string]any{
+		"sub":            "user-0001",
 		"email":          "jd456@example.com",
 		"email_verified": true,
 		"picture":        "https://idp.example.com/avatars/jd456.png",
@@ -247,7 +248,7 @@ func newOIDCLoopFixture(t *testing.T) (*UserService, *mockIdP) {
 func TestOIDCRejectsUnverifiedEmail(t *testing.T) {
 	svc, m := newOIDCLoopFixture(t)
 	m.idTokClaim = jwt.MapClaims{"sub": "s-unverif", "preferred_username": "nover", "email": "nover@example.com"}
-	m.userinfo = map[string]any{"email": "nover@example.com"} // no email_verified
+	m.userinfo = map[string]any{"sub": "s-unverif", "email": "nover@example.com"} // no email_verified
 	_, code, err := svc.OAuthCallback(context.Background(), "oidc", "c", "s", "s", nil)
 	if err == nil {
 		t.Fatal("expected unverified email to be rejected")
@@ -263,7 +264,7 @@ func TestOIDCTrustEmailVerifiedAllowsUnverified(t *testing.T) {
 	svc, m := newOIDCLoopFixture(t)
 	server.GetConfig().GetOAuthConfig().Providers["oidc"].TrustEmailVerified = true
 	m.idTokClaim = jwt.MapClaims{"sub": "s-trust", "preferred_username": "tuser", "email": "tuser@example.com"}
-	m.userinfo = map[string]any{"email": "tuser@example.com", "email_verified": false}
+	m.userinfo = map[string]any{"sub": "s-trust", "email": "tuser@example.com", "email_verified": false}
 	res, _, err := svc.OAuthCallback(context.Background(), "oidc", "c", "s", "s", nil)
 	if err != nil {
 		t.Fatalf("trusted provider should accept unverified email: %v", err)

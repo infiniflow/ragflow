@@ -23,8 +23,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,9 +74,11 @@ type mockIdP struct {
 	idTokClaim jwt.MapClaims   // claims minted into the id_token by /token
 	userinfo   map[string]any  // body returned by /userinfo
 
-	authMethods []string // advertised token_endpoint_auth_methods_supported; nil omits the field
-	omitKID     bool     // mint id_tokens without a kid header
-	jwksFail    bool     // answer /jwks with 503
+	authMethods []string      // advertised token_endpoint_auth_methods_supported; nil omits the field
+	omitKID     bool          // mint id_tokens without a kid header
+	jwksFail    bool          // answer /jwks with 503
+	jwksDelay   time.Duration // delay before answering /jwks
+	omitJWKSURI bool          // leave jwks_uri out of discovery
 	jwksHits    atomic.Int32
 	tokenAuth   string // how the last /token call authenticated: "basic" or "post"
 }
@@ -99,18 +104,23 @@ func newMockIdP(t *testing.T) *mockIdP {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		jwksURI := m.baseURL + "/jwks"
+		if m.omitJWKSURI {
+			jwksURI = ""
+		}
 		writeJSON(w, map[string]any{
 			"issuer":                                m.issuerValue(),
 			"authorization_endpoint":                m.baseURL + "/authorize",
 			"token_endpoint":                        m.baseURL + "/token",
 			"userinfo_endpoint":                     m.baseURL + "/userinfo",
-			"jwks_uri":                              m.baseURL + "/jwks",
+			"jwks_uri":                              jwksURI,
 			"id_token_signing_alg_values_supported": []string{"RS256", "HS256", "none"},
 			"token_endpoint_auth_methods_supported": m.authMethods,
 		})
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
 		m.jwksHits.Add(1)
+		time.Sleep(m.jwksDelay)
 		if m.jwksFail {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
@@ -212,6 +222,7 @@ func (m *mockIdP) resolved(t *testing.T) *resolvedProvider {
 		jwksURI:        meta.JWKSURI,
 		signingAlgs:    resolveSigningAlgs(meta.SigningAlgsSupported),
 		tokenAuthBasic: useClientSecretBasic(meta.TokenAuthMethods),
+		oidc:           true,
 	}
 }
 
@@ -256,6 +267,7 @@ func TestOIDCCallbackPipeline(t *testing.T) {
 		"email":              "jd456@example.com",
 	}
 	m.userinfo = map[string]any{
+		"sub":            "user-0001",
 		"email":          "jd456@example.com",
 		"email_verified": true,
 		"picture":        "https://idp.example.com/avatars/jd456.png",
@@ -623,4 +635,128 @@ func ageJWKSRefreshAttempt(uri string) {
 	jwksMu.Lock()
 	jwksCache[uri].attemptedAt = time.Now().Add(-2 * jwksRefreshCooldown)
 	jwksMu.Unlock()
+}
+
+// TestFetchOIDCMetadataRejectsInvalidDiscovery checks that discovery fails for
+// an issuer other than the configured one and for a missing jwks_uri.
+func TestFetchOIDCMetadataRejectsInvalidDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(m *mockIdP)
+	}{
+		{"issuer mismatch", func(m *mockIdP) { m.issuer = "https://evil.example.com" }},
+		{"missing jwks_uri", func(m *mockIdP) { m.omitJWKSURI = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetOIDCCaches(t)
+			m := newMockIdP(t)
+			tc.setup(m)
+			if _, err := fetchOIDCMetadata(context.Background(), m.baseURL); err == nil {
+				t.Fatal("expected discovery to be rejected")
+			}
+		})
+	}
+}
+
+// TestFetchUserInfoOIDCRequiresIDTokenAndSub checks that an OIDC callback fails
+// without an ID token or when userinfo omits the subject.
+func TestFetchUserInfoOIDCRequiresIDTokenAndSub(t *testing.T) {
+	resetOIDCCaches(t)
+	m := newMockIdP(t)
+	r := m.resolved(t)
+	ctx := context.Background()
+	m.idTokClaim = jwt.MapClaims{"sub": "u1", "email": "u1@example.com", "email_verified": true}
+	m.userinfo = map[string]any{"email": "u1@example.com", "email_verified": true}
+
+	if _, err := fetchUserInfo(ctx, r, &tokenResponse{AccessToken: "mock-access-token"}); err == nil {
+		t.Error("expected a token response without id_token to be rejected")
+	}
+	tok, err := exchangeCode(ctx, r, "code")
+	if err != nil {
+		t.Fatalf("exchangeCode: %v", err)
+	}
+	if _, err := fetchUserInfo(ctx, r, tok); err == nil {
+		t.Error("expected userinfo without sub to be rejected")
+	}
+}
+
+// TestUserinfoCannotVerifyIDTokenEmail checks that a userinfo email_verified
+// flag does not verify an email that only the ID token supplies.
+func TestUserinfoCannotVerifyIDTokenEmail(t *testing.T) {
+	resetOIDCCaches(t)
+	m := newMockIdP(t)
+	r := m.resolved(t)
+	ctx := context.Background()
+	m.idTokClaim = jwt.MapClaims{"sub": "u1", "email": "id@example.com", "email_verified": false}
+	m.userinfo = map[string]any{"sub": "u1", "email_verified": true}
+	tok, err := exchangeCode(ctx, r, "code")
+	if err != nil {
+		t.Fatalf("exchangeCode: %v", err)
+	}
+	user, err := fetchUserInfo(ctx, r, tok)
+	if err != nil {
+		t.Fatalf("fetchUserInfo: %v", err)
+	}
+	if user.Email != "id@example.com" || user.EmailVerified {
+		t.Errorf("email %q verified = %v, want id@example.com unverified", user.Email, user.EmailVerified)
+	}
+}
+
+// TestVerifyIDTokenConcurrentRotationSharesRefresh checks that concurrent
+// callbacks after a key rotation wait for the same JWKS refresh.
+func TestVerifyIDTokenConcurrentRotationSharesRefresh(t *testing.T) {
+	const callers = 5
+	resetOIDCCaches(t)
+	m := newMockIdP(t)
+	r := m.resolved(t)
+	if _, err := verifyIDToken(context.Background(), r, m.mintIDToken(t, m.signKey, "RS256", nil)); err != nil {
+		t.Fatalf("warm-up verify: %v", err)
+	}
+	rotated, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rotated key: %v", err)
+	}
+	m.signKey = rotated
+	m.jwksDelay = 200 * time.Millisecond
+	token := m.mintIDToken(t, rotated, "RS256", nil)
+	ageJWKSRefreshAttempt(r.jwksURI)
+	hits := m.jwksHits.Load()
+
+	errs := make(chan error, callers)
+	for range callers {
+		go func() {
+			_, err := verifyIDToken(context.Background(), r, token)
+			errs <- err
+		}()
+	}
+	for range callers {
+		if err := <-errs; err != nil {
+			t.Errorf("verify after rotation: %v", err)
+		}
+	}
+	if got := m.jwksHits.Load() - hits; got != 1 {
+		t.Errorf("JWKS requests = %d, want 1", got)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read timeout") }
+
+// TestReadProviderBodyRejectsIncompleteBodies checks that a body read error or
+// an oversized body fails instead of returning a usable prefix.
+func TestReadProviderBodyRejectsIncompleteBodies(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body io.Reader
+	}{
+		{"read error", io.MultiReader(strings.NewReader(`{"access_token":"x"}`), failingReader{})},
+		{"oversized", strings.NewReader(`{"access_token":"x"}` + strings.Repeat(" ", oauthMaxBodyBytes))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := readProviderBody(&http.Response{Body: io.NopCloser(tc.body)}); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
 }
