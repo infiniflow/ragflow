@@ -103,8 +103,11 @@ function TreeSelectRow({
       }
       if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
         event.preventDefault();
+        // Query the whole tree, not the row's wrapper (which holds only the
+        // current row). Otherwise a leaf has no siblings and focus never moves.
+        const tree = event.currentTarget.closest('[role="tree"]');
         const items = Array.from(
-          event.currentTarget.parentElement?.querySelectorAll<HTMLElement>(
+          tree?.querySelectorAll<HTMLElement>(
             '[role="treeitem"]:not([aria-disabled="true"])',
           ) ?? [],
         );

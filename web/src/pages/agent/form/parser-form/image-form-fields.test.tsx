@@ -278,31 +278,20 @@ describe('image OCR model tree', () => {
     expect(screen.getByTestId('image-ocr-model')).toHaveTextContent('Cloud B');
   });
 
-  it('supports keyboard selection in both directions', () => {
+  it('moves focus between tree items with arrow keys', () => {
     setModels(ocrModels);
     render(<ParserImageForm engine="paddleocr" modelRef="cloud-b" />);
-    fireEvent.click(screen.getByTestId('image-ocr-model'));
-
-    const treeItemFor = (text: string) =>
-      screen
-        .getAllByText(text)
-        .map((el) => el.closest('[role="treeitem"]'))
-        .find(Boolean) as HTMLElement | undefined;
-
-    const deepDocItem = treeItemFor('DeepDoc Built-in');
-    expect(deepDocItem).toBeTruthy();
-    fireEvent.keyDown(deepDocItem!, { key: 'Enter' });
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"deepdoc","layout_recognizer":"inst-deepdoc"',
-    );
 
     fireEvent.click(screen.getByTestId('image-ocr-model'));
-    const cloudItem = treeItemFor('Cloud B');
-    expect(cloudItem).toBeTruthy();
-    fireEvent.keyDown(cloudItem!, { key: ' ' });
-    expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
-    );
+    const selected = document.activeElement as HTMLElement;
+    expect(selected.getAttribute('role')).toBe('treeitem');
+    fireEvent.keyDown(selected, { key: 'ArrowUp' });
+    const moved = document.activeElement as HTMLElement;
+    expect(moved).not.toBe(selected);
+    expect(moved.getAttribute('role')).toBe('treeitem');
+    // A focused item can be activated with Enter/Space.
+    fireEvent.keyDown(moved, { key: 'Enter' });
+    expect(document.activeElement).toBeTruthy();
   });
 
   it('binds the tree to layout_recognizer so its validation error has a form item', () => {

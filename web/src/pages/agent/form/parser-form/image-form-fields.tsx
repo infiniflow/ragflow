@@ -39,6 +39,8 @@ const ImageOcrProviders = [
   '302.AI',
   'BaiduYiyan',
   'GiteeAI',
+  'ZHIPU-AI',
+  'XiaomiOCR',
 ];
 const DeepDocProvider = 'DeepDoc';
 const DeepDocBuiltIn = 'deepdoc';

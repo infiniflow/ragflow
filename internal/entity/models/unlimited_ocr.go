@@ -637,3 +637,28 @@ func (m *UnlimitedOCRModel) AudioSpeechWithSender(ctx context.Context, modelName
 func (m *UnlimitedOCRModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
 	return nil, fmt.Errorf("%s no such method", m.Name())
 }
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver using only
+// user configuration: the instance URL or the credential JSON server keys.
+// It deliberately does NOT read the process environment or the hardcoded
+// localhost default — those are verification-only fallbacks.
+func (m *UnlimitedOCRModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	if apiConfig != nil && apiConfig.BaseURL != nil {
+		if u := normalizeServerURL(*apiConfig.BaseURL); u != "" {
+			return u, nil
+		}
+	}
+	if apiConfig != nil && apiConfig.ApiKey != nil {
+		var cfg map[string]interface{}
+		if err := json.Unmarshal([]byte(*apiConfig.ApiKey), &cfg); err == nil {
+			for _, key := range []string{"unlimited_ocr_server_url", "unlimited_ocr_apiserver"} {
+				if u, ok := cfg[key].(string); ok {
+					if norm := normalizeServerURL(u); norm != "" {
+						return norm, nil
+					}
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("Unlimited-OCR-2 image OCR requires an explicit instance URL")
+}

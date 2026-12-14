@@ -82,6 +82,16 @@ type ModelDriver interface {
 	Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error)
 }
 
+// ImageOCREndpointResolver is an optional capability: the driver declares it
+// can parse images and resolves its own endpoint strictly from user
+// configuration (instance URL or structured credentials). An empty result or
+// error means no safe endpoint and the caller must fail explicitly. It must
+// never fall back to process environment or hardcoded localhost defaults —
+// those belong to verification, not an explicitly selected image OCR model.
+type ImageOCREndpointResolver interface {
+	ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error)
+}
+
 type ChatResponse struct {
 	Answer        *string                  `json:"answer"`
 	ReasonContent *string                  `json:"reason_content"`

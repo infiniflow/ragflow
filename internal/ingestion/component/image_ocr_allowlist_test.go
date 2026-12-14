@@ -21,28 +21,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strings"
 	"testing"
+
+	"ragflow/internal/dao"
+	modelModule "ragflow/internal/entity/models"
 )
-
-// imageOCRProviderToDriver maps the selector's provider names to the driver
-// Name() they resolve to. Stored aliases (Mistral OCR) are listed separately
-// so both names are covered without changing the stored provider_name.
-var imageOCRProviderToDriver = map[string]string{
-	"PaddleOCR":       "paddleocr",
-	"PaddleOCR.local": "paddleocr.local",
-	"MiniCPM-OCR":     "minicpm-ocr",
-	"Mistral":         "mistral",
-	"Mistral OCR":     "mistral",
-	"SoMark":          "somark",
-	"Unlimited-OCR-2": "unlimited_ocr",
-	"302.AI":          "302ai",
-	"BaiduYiyan":      "baiduyiyan",
-	"GiteeAI":         "giteeai",
-}
-
-var imageOCRRemovedProviders = []string{"MinerU", "MinerU.Net", "MonkeyOCRv2", "Nace"}
-var imageOCRRemovedDrivers = []string{"mineru", "mineru.net", "monkeyocrv2", "nace"}
 
 func frontendImageOCRProviders(t *testing.T) []string {
 	t.Helper()
@@ -67,51 +50,40 @@ func frontendImageOCRProviders(t *testing.T) []string {
 	return providers
 }
 
-func TestImageOCRAllowlistExcludesProvidersWithoutImageExtraction(t *testing.T) {
-	frontend := frontendImageOCRProviders(t)
-	for _, removed := range imageOCRRemovedProviders {
-		for _, p := range frontend {
-			if p == removed {
-				t.Errorf("frontend list still offers %q", removed)
-			}
+// TestImageOCRCapabilityMatchesFrontend is the CI guard: every provider whose
+// driver declares ImageOCREndpointResolver must appear in the selector, and
+// every selector entry (except the local engine and the stored alias) must
+// have a backend capability. This replaces the self-referential hand-written
+// mapping with a real check against the catalog.
+func TestImageOCRCapabilityMatchesFrontend(t *testing.T) {
+	capable := make(map[string]bool)
+	for _, p := range dao.GetModelProviderManager().Providers {
+		if _, ok := p.ModelDriver.(modelModule.ImageOCREndpointResolver); ok {
+			capable[p.Name] = true
 		}
 	}
-	for _, removed := range imageOCRRemovedDrivers {
-		if _, ok := imageOCRDrivers[removed]; ok {
-			t.Errorf("backend allowlist still admits driver %q", removed)
-		}
+	if len(capable) == 0 {
+		t.Fatal("no provider declares ImageOCREndpointResolver")
 	}
-}
 
-func TestImageOCRAllowlistBidirectionalCoverage(t *testing.T) {
-	frontend := frontendImageOCRProviders(t)
-	hasMistralOCR := false
-	for _, provider := range frontend {
-		if provider == "DeepDoc" {
-			continue // local engine, no driver
-		}
-		if provider == "Mistral OCR" {
-			hasMistralOCR = true
-		}
-		driver, ok := imageOCRProviderToDriver[provider]
-		if !ok {
-			t.Errorf("frontend provider %q has no mapping", provider)
-			continue
-		}
-		if _, ok := imageOCRDrivers[strings.ToLower(driver)]; !ok {
-			t.Errorf("frontend provider %q maps to %q which is absent from backend allowlist", provider, driver)
+	frontend := make(map[string]bool)
+	for _, name := range frontendImageOCRProviders(t) {
+		frontend[name] = true
+	}
+
+	// DeepDoc is a local engine with no catalog driver; "Mistral OCR" is a
+	// stored alias of the Mistral catalog provider.
+	delete(frontend, "DeepDoc")
+	delete(frontend, "Mistral OCR")
+
+	for name := range capable {
+		if !frontend[name] {
+			t.Errorf("catalog provider %q supports image OCR but is absent from the selector", name)
 		}
 	}
-	if !hasMistralOCR {
-		t.Error(`frontend list is missing the stored alias "Mistral OCR"`)
-	}
-	covered := make(map[string]bool)
-	for _, driver := range imageOCRProviderToDriver {
-		covered[strings.ToLower(driver)] = true
-	}
-	for driver := range imageOCRDrivers {
-		if !covered[driver] {
-			t.Errorf("backend driver %q is not covered by any frontend provider", driver)
+	for name := range frontend {
+		if !capable[name] {
+			t.Errorf("selector offers %q but its driver is not an image OCR capability", name)
 		}
 	}
 }

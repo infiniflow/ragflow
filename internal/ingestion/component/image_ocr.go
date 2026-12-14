@@ -28,31 +28,6 @@ import (
 	modelModule "ragflow/internal/entity/models"
 )
 
-// imageOCRDrivers lists the drivers whose OCRFile really parses an image for
-// this selector. Most ModelDriver implementations return "no such method" for
-// OCRFile, so the OCR model-type bit alone is not enough to decide whether a
-// selected model can serve image OCR. Keep this list in sync with the provider
-// allowlist used by the parser configuration UI.
-var imageOCRDrivers = map[string]struct{}{
-	"paddleocr":       {},
-	"paddleocr.local": {},
-	"minicpm-ocr":     {},
-	"mistral":         {},
-	"somark":          {},
-	"unlimited_ocr":   {},
-	"302ai":           {},
-	"baiduyiyan":      {},
-	"giteeai":         {},
-}
-
-func supportsImageOCRDriver(driver modelModule.ModelDriver) bool {
-	if driver == nil {
-		return false
-	}
-	_, ok := imageOCRDrivers[strings.ToLower(driver.Name())]
-	return ok
-}
-
 // extractSelectedImageOCR accepts an enrolled tenant-model ID or a gp- model
 // group reference, not an engine alias or catalog-only composite. An explicit
 // selection never substitutes the tenant default, another instance, local
@@ -83,40 +58,38 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 			return nil, fmt.Errorf("selected image OCR instance is disabled")
 		}
 		target := &selectedImageOCRTarget{driver: resolved.driver, modelName: model.ModelName, modelID: model.ID, apiConfig: resolved.apiConfig}
-		if !supportsImageOCRDriver(target.driver) {
+		resolver, ok := target.driver.(modelModule.ImageOCREndpointResolver)
+		if !ok {
 			return nil, fmt.Errorf("selected image OCR: unsupported OCR driver %q", target.driver.Name())
 		}
 		baseURL := strings.TrimSpace(stringValue(target.apiConfig.BaseURL))
-		// The PaddleOCR-specific compatibility keys and catalog endpoint are
-		// only meaningful for a PaddleOCR driver; another provider must fail
-		// loudly instead of silently borrowing PaddleOCR's endpoint.
-		if baseURL == "" && isPaddleOCRDriver(target.driver) {
-			baseURL = modelModule.ProviderJSONConfigValueFromAPIConfig(target.apiConfig,
-				"paddleocr_base_url", "PADDLEOCR_BASE_URL", "paddleocr_api_url", "PADDLEOCR_API_URL")
-		}
-		if baseURL == "" && target.driver.Name() == "paddleocr" {
-			if provider := dao.GetModelProviderManager().FindProvider("PaddleOCR"); provider != nil {
-				baseURL = strings.TrimSpace(provider.URL["default"])
-				if baseURL != "" {
-					// An explicitly selected cloud model may still use its catalog
-					// endpoint. Make that choice observable without logging secrets.
-					common.WarnCtx(ctx, "selected image OCR falls back to cloud provider default endpoint",
-						zap.String("tenant_id", tenantID),
-						zap.String("model_id", model.ID),
-						zap.String("instance_id", instance.ID))
+		// PaddleOCR keeps its historical endpoint resolution and observable
+		// fallback warning here (it needs the request context and tenant IDs).
+		if isPaddleOCRDriver(target.driver) {
+			if baseURL == "" {
+				baseURL = modelModule.ProviderJSONConfigValueFromAPIConfig(target.apiConfig,
+					"paddleocr_base_url", "PADDLEOCR_BASE_URL", "paddleocr_api_url", "PADDLEOCR_API_URL")
+			}
+			if baseURL == "" && target.driver.Name() == "paddleocr" {
+				if provider := dao.GetModelProviderManager().FindProvider("PaddleOCR"); provider != nil {
+					baseURL = strings.TrimSpace(provider.URL["default"])
+					if baseURL != "" {
+						common.WarnCtx(ctx, "selected image OCR falls back to cloud provider default endpoint",
+							zap.String("tenant_id", tenantID),
+							zap.String("model_id", model.ID),
+							zap.String("instance_id", instance.ID))
+					}
 				}
 			}
-		}
-		// Non-PaddleOCR drivers resolve their own endpoint inside OCRFile from
-		// structured credentials (e.g. mistral_ocr_base_url) or their catalog
-		// URL map. Do not pre-fill apiConfig.BaseURL with the catalog default
-		// here: a non-empty BaseURL makes those drivers skip their credential
-		// endpoint and send the API key to the catalog host. Only PaddleOCR has
-		// endpoint resolution in this gate, so keep the terminal check scoped
-		// to it; other drivers fail explicitly in OCRFile if no endpoint can be
-		// resolved.
-		if baseURL == "" && isPaddleOCRDriver(target.driver) {
-			return nil, fmt.Errorf("selected image OCR instance has no base URL")
+			if baseURL == "" {
+				return nil, fmt.Errorf("selected image OCR instance has no base URL")
+			}
+		} else {
+			endpoint, err := resolver.ResolveImageOCREndpoint(target.apiConfig)
+			if err != nil || strings.TrimSpace(endpoint) == "" {
+				return nil, fmt.Errorf("selected image OCR instance has no usable endpoint")
+			}
+			baseURL = endpoint
 		}
 		target.apiConfig.BaseURL = &baseURL
 		return target, nil

@@ -167,3 +167,10 @@ func (m *xiaomiOCRModel) recognizePage(ctx context.Context, endpoint, model, ima
 	total.TotalTokens += response.Usage.TotalTokens
 	return xiaomiOCRMarkdown(*choice.Message.Content), nil
 }
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver. The endpoint
+// comes from the instance URL or the catalog URL map; neither is a process
+// environment or localhost fallback.
+func (m *xiaomiOCRModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	return m.baseModel.GetBaseURL(apiConfig)
+}

@@ -420,55 +420,6 @@ func TestImageOCRRejectsOtherOCRDrivers(t *testing.T) {
 	}
 }
 
-// TestImageOCRResolvesCatalogEndpointWithoutInstanceURL verifies that a
-// supported cloud driver is no longer rejected before it can resolve its
-// catalog endpoint. A short timeout bounds the real network call so the test
-// stays fast even when the catalog host is unreachable.
-func TestImageOCRResolvesCatalogEndpointWithoutInstanceURL(t *testing.T) {
-	db, _ := imageOCRFixture(t, "Mistral", false)
-	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("extra", "{}").Error; err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	_, err := extractSelectedImageOCR(ctx, db, "tenant-1", "model-b", picturePNG(t))
-	if err == nil {
-		t.Fatal("expected invocation to fail without a reachable catalog endpoint")
-	}
-	// The short timeout only guards the real network call; resolution must
-	// have completed, i.e. the driver gate and endpoint lookup were passed.
-	if strings.Contains(err.Error(), "resolve tenant owner") ||
-		strings.Contains(err.Error(), "no base URL") ||
-		strings.Contains(err.Error(), "unsupported OCR driver") ||
-		strings.Contains(err.Error(), "requires a PaddleOCR") {
-		t.Fatalf("resolution did not reach OCR invocation: %v", err)
-	}
-}
-
-// TestImageOCRDoesNotBorrowPaddleOCREndpointForOtherProviders keeps the
-// PaddleOCR endpoint fallback scoped to PaddleOCR drivers after the gate was
-// widened.
-func TestImageOCRDoesNotBorrowPaddleOCREndpointForOtherProviders(t *testing.T) {
-	db, _ := imageOCRFixture(t, "Mistral", false)
-	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Updates(map[string]any{
-		"extra":   "{}",
-		"api_key": `{"paddleocr_base_url":"http://paddle-only.invalid"}`,
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	_, err := extractSelectedImageOCR(ctx, db, "tenant-1", "model-b", picturePNG(t))
-	if err == nil {
-		t.Fatal("expected invocation to fail without a reachable catalog endpoint")
-	}
-	if strings.Contains(err.Error(), "resolve tenant owner") ||
-		strings.Contains(err.Error(), "no base URL") ||
-		strings.Contains(err.Error(), "requires a PaddleOCR") {
-		t.Fatalf("resolution did not reach OCR invocation: %v", err)
-	}
-}
-
 // TestImageOCRInvokesNonPaddleOCRDriver proves that a newly allowed provider is
 // actually invoked through OCRFile, not merely accepted by the driver gate.
 func TestImageOCRInvokesNonPaddleOCRDriver(t *testing.T) {
@@ -661,5 +612,82 @@ func TestImageOCRUsesCredentialBaseURL(t *testing.T) {
 	}
 	if got := res.JSON[0].ToMap()["text"]; strings.TrimSpace(fmt.Sprint(got)) != "credential endpoint text" {
 		t.Fatalf("text=%q warnings=%v", got, res.Warnings)
+	}
+}
+
+// TestImageOCRUnlimitedWithoutURLFailsEarly is a P0 regression guard: an
+// Unlimited-OCR-2 instance with no saved endpoint must fail explicitly in the
+// image path, never falling back to the process environment or the hardcoded
+// localhost default (which would carry the tenant key to an unintended server).
+func TestImageOCRUnlimitedWithoutURLFailsEarly(t *testing.T) {
+	withSSRFBypass(t)
+	envHits := 0
+	envServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		envHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"ok","engine":"Unlimited-OCR-2"}`)
+	}))
+	t.Cleanup(envServer.Close)
+	t.Setenv(common.EnvUnlimitedOCRServerURL, envServer.URL)
+
+	db := seedImageOCRDB(t, "Unlimited-OCR-2", envServer.URL, envServer.URL)
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Updates(map[string]any{
+		"extra":   "{}",
+		"api_key": "sk-unlimited-only",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	setups := imageSwitchSetups(t, true)
+	setups["image"]["parse_method"] = "paddleocr"
+	setups["image"]["layout_recognizer"] = "model-b"
+	res, _, _ := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
+		"invoice.png", picturePNG(t), map[string]any{"tenant_id": "tenant-1"}, setups, false, visionSettings{})
+	if envHits != 0 {
+		t.Fatalf("environment endpoint received %d requests, want 0", envHits)
+	}
+	if len(res.JSON) != 0 {
+		text := strings.TrimSpace(fmt.Sprint(res.JSON[0].ToMap()["text"]))
+		if text != "" {
+			t.Fatalf("key-only Unlimited-OCR-2 instance produced OCR text %q", text)
+		}
+	}
+}
+
+// TestImageOCRZhipuAndXiaomiSupported is a P1 guard: both drivers really parse
+// images, so the image selector gate must admit them and route to their server.
+func TestImageOCRZhipuAndXiaomiSupported(t *testing.T) {
+	cases := []struct {
+		name, provider, path, response string
+	}{
+		{"zhipu", "ZHIPU-AI", "/layout_parsing", `{"md_results":"zhipu text"}`},
+		{"xiaomi", "XiaomiOCR", "/v1/chat/completions", `{"choices":[{"message":{"content":"xiaomi text"}}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withSSRFBypass(t)
+			hits := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.response)
+			}))
+			t.Cleanup(srv.Close)
+			db := seedImageOCRDB(t, tc.provider, srv.URL, srv.URL)
+			setups := imageSwitchSetups(t, true)
+			setups["image"]["parse_method"] = "paddleocr"
+			setups["image"]["layout_recognizer"] = "model-b"
+			res, handled, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
+				"invoice.png", picturePNG(t), map[string]any{"tenant_id": "tenant-1"}, setups, false, visionSettings{})
+			if err != nil || !handled {
+				t.Fatalf("%s: handled=%v err=%v (hits=%d)", tc.name, handled, err, hits)
+			}
+			if hits == 0 {
+				t.Fatalf("%s driver was never invoked", tc.name)
+			}
+			if len(res.JSON) == 0 {
+				t.Fatalf("%s produced no result", tc.name)
+			}
+		})
 	}
 }
