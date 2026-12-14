@@ -17,6 +17,7 @@
 package migration
 
 import (
+	"strings"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -69,5 +70,24 @@ func TestMigrateAddsTheFetchRetrySetToAVersionedDatabase(t *testing.T) {
 	// must survive a rerun.
 	if err := addSyncLogFetchRetrySet(t.Context(), db); err != nil {
 		t.Fatalf("rerun the step: %v", err)
+	}
+}
+
+// TestSyncLogFetchRetrySetAddColumnDDL covers the dialects that reject a NOT
+// NULL column on a populated table unless it declares a default. PostgreSQL
+// also covers Vastbase, which reports the postgres dialect and parses MySQL
+// DDL in B mode; MySQL fills the column itself, so it keeps the stock migrator.
+func TestSyncLogFetchRetrySetAddColumnDDL(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		stmt, ok := syncLogFetchRetrySetAddColumnSQL(dialect)
+		if !ok {
+			t.Fatalf("%s: no explicit DDL", dialect)
+		}
+		if !strings.Contains(stmt, "NOT NULL DEFAULT ''") {
+			t.Fatalf("%s DDL = %q, want a NOT NULL column with an empty default", dialect, stmt)
+		}
+	}
+	if stmt, ok := syncLogFetchRetrySetAddColumnSQL("mysql"); ok {
+		t.Fatalf("mysql DDL = %q, want the stock migrator", stmt)
 	}
 }

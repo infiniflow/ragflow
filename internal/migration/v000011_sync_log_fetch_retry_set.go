@@ -43,11 +43,25 @@ func addSyncLogFetchRetrySet(ctx context.Context, db *gorm.DB) error {
 	if !db.Migrator().HasTable(model) || db.Migrator().HasColumn(model, "FetchRetrySet") {
 		return nil
 	}
-	// SQLite rejects a NOT NULL column without a default on a populated table,
-	// so existing rows take the empty retry set explicitly. MySQL fills an
-	// added NOT NULL text column with the empty string on its own.
-	if db.Dialector.Name() == "sqlite" {
-		return db.Exec("ALTER TABLE sync_logs ADD COLUMN fetch_retry_set TEXT NOT NULL DEFAULT ''").Error
+	if stmt, ok := syncLogFetchRetrySetAddColumnSQL(db.Dialector.Name()); ok {
+		return db.Exec(stmt).Error
 	}
 	return db.Migrator().AddColumn(model, "FetchRetrySet")
+}
+
+// syncLogFetchRetrySetAddColumnSQL returns the explicit ALTER TABLE for
+// dialects whose ADD COLUMN does not give existing rows a value on its own.
+// SQLite and PostgreSQL (Vastbase reports this dialect) check NOT NULL against
+// existing rows, so a populated sync_logs table rejects the column unless it
+// carries an empty-string default. Vastbase B mode parses MySQL DDL
+// verbatim, hence the longtext type. MySQL fills an added NOT NULL text
+// column with an empty string itself.
+func syncLogFetchRetrySetAddColumnSQL(dialect string) (string, bool) {
+	switch dialect {
+	case "sqlite":
+		return "ALTER TABLE sync_logs ADD COLUMN fetch_retry_set TEXT NOT NULL DEFAULT ''", true
+	case "postgres":
+		return "ALTER TABLE sync_logs ADD COLUMN fetch_retry_set longtext NOT NULL DEFAULT ''", true
+	}
+	return "", false
 }
