@@ -244,13 +244,24 @@ func (c *WebDAVConnector) OpenPrune(ctx context.Context, request PruneRequest) (
 func (c *WebDAVConnector) buildDocument(file webdavFile, blob []byte, nameCounts map[string]int) SourceDocument {
 	return SourceDocument{
 		SourceID:           c.sourceID(file.url),
-		SemanticIdentifier: webdavSemanticIdentifier(file, c.remotePath, nameCounts),
+		SemanticIdentifier: webdavSemanticIdentifier(file, c.remoteRootPath(), nameCounts),
 		Extension:          webdavExtension(file.url),
 		Blob:               blob,
 		UpdatedAt:          file.modified,
 		SizeBytes:          file.size,
 		Fingerprint:        contentFingerprint(blob),
 	}
+}
+
+// remoteRootPath returns the server path of the configured remote path,
+// including any non-root mount path in the base URL, so it can be compared
+// with the paths of listed hrefs.
+func (c *WebDAVConnector) remoteRootPath() string {
+	resolved, err := c.client.resolve(c.remotePath)
+	if err != nil {
+		return c.remotePath
+	}
+	return webDAVPathKey(resolved)
 }
 
 func (c *WebDAVConnector) sourceID(fileURL string) string {
@@ -370,6 +381,14 @@ type webdavClient struct {
 
 // listRecursive lists every file under target using Depth-1 PROPFIND walks.
 func (c *webdavClient) listRecursive(ctx context.Context, target string) ([]webdavFile, error) {
+	// Walk from the resolved URL so the root key carries the base URL's mount
+	// path, like every href the server returns. Otherwise the collection's own
+	// entry is not recognized under a non-root mount, the root is walked twice,
+	// and its direct files are listed twice.
+	root, err := c.resolve(target)
+	if err != nil {
+		return nil, err
+	}
 	var files []webdavFile
 	visited := map[string]struct{}{}
 	var walk func(current string) error
@@ -398,7 +417,7 @@ func (c *webdavClient) listRecursive(ctx context.Context, target string) ([]webd
 		}
 		return nil
 	}
-	if err := walk(target); err != nil {
+	if err := walk(root); err != nil {
 		return nil, err
 	}
 	return files, nil
@@ -589,9 +608,10 @@ func webdavBasenameCounts(files []webdavFile) map[string]int {
 	return counts
 }
 
-// webdavSemanticIdentifier prefers the file name, or the relative path when
-// the name is not unique within one listing.
-func webdavSemanticIdentifier(file webdavFile, remotePath string, nameCounts map[string]int) string {
+// webdavSemanticIdentifier prefers the file name, or the path relative to the
+// listed root (a server path, see remoteRootPath) when the name is not unique
+// within one listing.
+func webdavSemanticIdentifier(file webdavFile, rootPath string, nameCounts map[string]int) string {
 	fileName := webdavBasename(file.url)
 	if nameCounts[fileName] <= 1 {
 		return fileName
@@ -600,8 +620,7 @@ func webdavSemanticIdentifier(file webdavFile, remotePath string, nameCounts map
 	if err != nil {
 		return fileName
 	}
-	relative := strings.TrimPrefix(parsed.Path, remotePath)
-	relative = strings.TrimPrefix(relative, "/")
+	relative := strings.TrimPrefix(parsed.Path, strings.TrimRight(rootPath, "/")+"/")
 	if relative == "" {
 		return fileName
 	}
