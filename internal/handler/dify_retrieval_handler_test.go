@@ -524,6 +524,30 @@ func TestDifyRetrieval_UnmatchedMetadataConditionUsesSentinel(t *testing.T) {
 	}
 }
 
+// TestDifyRetrieval_MetadataReadFailureIsNotFailOpen pins the failure mode:
+// when the caller supplied conditions and the metadata store cannot be read,
+// the request must fail rather than search unfiltered — an unfiltered answer
+// can return the documents those conditions excluded.
+func TestDifyRetrieval_MetadataReadFailureIsNotFailOpen(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	h.metadataSvc = &mockMetadataService{
+		getFlattedMetaFn: func(context.Context, []string) (common.MetaData, error) {
+			return nil, errors.New("metadata index down")
+		},
+	}
+	body := `{"knowledge_id":"kb1","query":"test","metadata_condition":{"conditions":[{"name":"author","comparison_operator":"eq","value":"Zhang San"}],"logic":"and"}}`
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code == http.StatusOK {
+		t.Fatalf("expected a failure, got 200: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "failed to load document metadata") {
+		t.Fatalf("body = %s, want the metadata read failure", w.Body.String())
+	}
+}
+
 func TestDifyRetrieval_InvalidJSON(t *testing.T) {
 	_, r := setupDifyTest(t, "user1")
 	w := httptest.NewRecorder()
@@ -761,5 +785,131 @@ func TestDifyRetrieval_TagSourceForwardsRankFeatures(t *testing.T) {
 	}
 	if got := (*(*captured).RankFeature)["tag_1"]; got != 0.8 {
 		t.Fatalf("RankFeature[tag_1] = %v, want 0.8", got)
+	}
+}
+
+// mockMetadataUniverseService implements the handler's optional
+// metadataDocUniverseProvider so a test can observe whether the document
+// universe (documents without a metadata row) was requested.
+type mockMetadataUniverseService struct {
+	mockMetadataService
+	metas           common.MetaData
+	universe        []string
+	needDocUniverse *bool
+	universeCalls   int
+}
+
+func (m *mockMetadataUniverseService) GetFlattedMetaForFilter(_ context.Context, _ []string, needDocUniverse bool) (common.MetaData, []string, error) {
+	m.universeCalls++
+	if m.needDocUniverse != nil {
+		*m.needDocUniverse = needDocUniverse
+	}
+	return m.metas, m.universe, nil
+}
+
+func createDifyTestDocument(t *testing.T, docID string) {
+	t.Helper()
+	status := string(entity.StatusValid)
+	name := docID + ".txt"
+	if err := dao.DB.Create(&entity.Document{
+		ID: docID, KbID: "kb1", UserID: "user1", ParserID: string(entity.ParserTypeNaive),
+		ParserConfig: entity.JSONMap{}, CreatedBy: "user1", Name: &name, Suffix: "txt", Status: &status,
+	}).Error; err != nil {
+		t.Fatalf("create test document %s: %v", docID, err)
+	}
+}
+
+func captureDifyRetrievalDocIDs(h *DifyRetrievalHandler) *[]string {
+	var docIDs []string
+	h.retrievalSvc = &mockRetrievalService{
+		retrievalFn: func(_ context.Context, req *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
+			docIDs = append([]string(nil), req.DocIDs...)
+			return &nlp.RetrievalResult{Chunks: []map[string]interface{}{}}, nil
+		},
+	}
+	return &docIDs
+}
+
+// `empty` is evaluated against the document universe, which includes documents
+// that have no metadata row: the handler must ask for it, and the row-less
+// document must reach the retrieval request.
+func TestDifyRetrieval_EmptyConditionReadsDocumentUniverse(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	createDifyTestDocument(t, "doc1")
+	createDifyTestDocument(t, "doc2")
+	var needDocUniverse bool
+	h.metadataSvc = &mockMetadataUniverseService{
+		metas:           common.MetaData{"author": {"Alice": {"doc1"}}},
+		universe:        []string{"doc1", "doc2"},
+		needDocUniverse: &needDocUniverse,
+	}
+	docIDs := captureDifyRetrievalDocIDs(h)
+	body := `{"knowledge_id":"kb1","query":"test","metadata_condition":{"logic":"and","conditions":[{"name":"author","comparison_operator":"empty"}]}}`
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if !needDocUniverse {
+		t.Fatal("empty condition must request the document universe")
+	}
+	if len(*docIDs) != 1 || (*docIDs)[0] != "doc2" {
+		t.Fatalf("DocIDs = %v, want [doc2] (the document without a metadata row)", *docIDs)
+	}
+}
+
+// A membership condition is answered from the metadata buckets alone, so the
+// handler must skip the document-universe read.
+func TestDifyRetrieval_MembershipConditionSkipsDocumentUniverse(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	createDifyTestDocument(t, "doc1")
+	var needDocUniverse bool
+	h.metadataSvc = &mockMetadataUniverseService{
+		metas:           common.MetaData{"author": {"Alice": {"doc1"}}},
+		universe:        []string{"doc1"},
+		needDocUniverse: &needDocUniverse,
+	}
+	docIDs := captureDifyRetrievalDocIDs(h)
+	body := `{"knowledge_id":"kb1","query":"test","metadata_condition":{"logic":"and","conditions":[{"name":"author","comparison_operator":"is","value":"Alice"}]}}`
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if needDocUniverse {
+		t.Fatal("membership condition must not request the document universe")
+	}
+	if len(*docIDs) != 1 || (*docIDs)[0] != "doc1" {
+		t.Fatalf("DocIDs = %v, want [doc1]", *docIDs)
+	}
+}
+
+// Conditions are normalized before the metadata store is read: an invalid
+// condition is a 400 and must not charge a metadata read.
+func TestDifyRetrieval_InvalidMetadataConditionIsBadRequestWithoutMetadataRead(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	if err := dao.DB.AutoMigrate(&entity.DatasetMetadataField{}); err != nil {
+		t.Fatalf("migrate metadata field table: %v", err)
+	}
+	mock := &mockMetadataUniverseService{}
+	h.metadataSvc = mock
+	// "start with" without a value is rejected by NormalizeMetaConditions.
+	body := `{"knowledge_id":"kb1","query":"test","metadata_condition":{"logic":"and","conditions":[{"name":"author","comparison_operator":"start with"}]}}`
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "invalid metadata_condition") {
+		t.Fatalf("body = %s, want the invalid condition error", w.Body.String())
+	}
+	if mock.universeCalls != 0 {
+		t.Fatalf("metadata was read %d times for an invalid condition, want 0", mock.universeCalls)
 	}
 }
