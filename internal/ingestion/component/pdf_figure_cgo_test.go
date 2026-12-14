@@ -135,3 +135,24 @@ func TestPDFOmittedFigureDoesNotSpendBudget(t *testing.T) {
 		t.Fatalf("omitted region changed or displaced the image: %v, %v, %v", first, last, result.Warnings)
 	}
 }
+
+func TestMonkeyOCRv2CropOnlyFigures(t *testing.T) {
+	for _, caption := range []string{"plain caption", ""} {
+		setup := monkeyOCRv2TestSetup(t, map[string]any{"label": "Picture", "content": caption, "page_num": 1, "bbox": []int{10, 20, 100, 120}})
+		invoker := &visionEnhanceCaptureInvoker{}
+		swapVisionGlobals(t, fakeResolver, invoker.invoke, fakePrompt)
+		c, err := NewParserComponent(map[string]any{"pdf": map[string]any(setup), "enable_vision_enhancement": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := media.WithCache(t.Context(), &materializeCache{})
+		out, err := c.Invoke(ctx, nil, map[string]any{"binary": makeTestPDF(1), "file_type": "pdf", "name": "sample.pdf", "tenant_id": "tenant-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := out["json"].([]parser.DocItem)
+		if len(items) != 1 || items[0].ToMap()["media_preview"] != true || items[0].ToMap()["media_ref"] == nil || len(invoker.images) != 1 {
+			t.Fatalf("caption=%q: items=%v vision calls=%d", caption, items, len(invoker.images))
+		}
+	}
+}

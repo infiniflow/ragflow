@@ -16,7 +16,6 @@
 package parser
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -99,23 +98,11 @@ func officeMediaSource(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-var (
-	tiffLittleEndian = []byte("II*\x00")
-	tiffBigEndian    = []byte("MM\x00*")
-)
-
 // officeImageMIME identifies an embedded Office image from its bytes. The IR
 // carries no filename or media type, so the payload itself must supply the
 // real image MIME the cache stores. Returns "" when the bytes are not a
 // recognised image; the parser skips that source with a warning.
 func officeImageMIME(data []byte) string {
-	if len(data) == 0 {
-		return ""
-	}
-	switch {
-	case bytes.HasPrefix(data, tiffLittleEndian), bytes.HasPrefix(data, tiffBigEndian):
-		return "image/tiff"
-	}
 	if mime := media.MetafileMIME(data); mime != "" {
 		return mime
 	}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/image/tiff"
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
@@ -25,23 +26,27 @@ import (
 	"ragflow/internal/utility"
 )
 
-func TestPDFDispatchNormalizesBeforeOutputsAndEnhancement(t *testing.T) {
-	image := visionTestPNGBase64(t)
+func monkeyOCRv2TestSetup(t *testing.T, layout map[string]any) schema.ParserSetup {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var buf bytes.Buffer
 		archive := zip.NewWriter(&buf)
 		file, _ := archive.Create("sample/sample.json")
-		_ = json.NewEncoder(file).Encode(map[string]any{"layouts": []any{map[string]any{"label": "Text", "content": "![figure](data:image/png;base64," + image + ")"}}})
+		_ = json.NewEncoder(file).Encode(map[string]any{"layouts": []any{layout}})
 		_ = archive.Close()
 		_, _ = w.Write(buf.Bytes())
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	previousResolver := resolveTenantOCRModelByProvider
 	t.Cleanup(func() { resolveTenantOCRModelByProvider = previousResolver })
 	resolveTenantOCRModelByProvider = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		return &monkeyOCRv2FakeDriver{}, "monkey", "", &modelModule.APIConfig{}, 0, nil
 	}
-	setup := schema.ParserSetup{"parse_method": "monkeyocrv2", "monkeyocrv2_server_url": server.URL}
+	return schema.ParserSetup{"parse_method": "monkeyocrv2", "monkeyocrv2_server_url": server.URL}
+}
+
+func TestPDFDispatchNormalizesBeforeOutputsAndEnhancement(t *testing.T) {
+	setup := monkeyOCRv2TestSetup(t, map[string]any{"label": "Text", "content": "![figure](data:image/png;base64," + visionTestPNGBase64(t) + ")"})
 	result, handled, err := maybeDispatchPDFVision(t.Context(), nil, utility.FileTypePDF, "sample.pdf", []byte("pdf"), nil, map[string]schema.ParserSetup{"pdf": setup})
 	if err != nil || !handled || !result.Produced() || len(result.JSON) == 0 {
 		t.Fatalf("dispatch did not emit structured JSON: %+v, %v", result, err)
@@ -284,28 +289,48 @@ func TestPDFInlineIdentityAndMIME(t *testing.T) {
 	}
 }
 
-func TestPDFMonkeyOCRArchiveSVG(t *testing.T) {
+func TestPDFMonkeyOCRArchiveImages(t *testing.T) {
 	const svg = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`
-	var buf bytes.Buffer
-	writer := zip.NewWriter(&buf)
-	layout, _ := writer.Create("sample/sample.json")
-	_, _ = layout.Write([]byte(`{"layouts":[{"label":"Picture","content":"![figure](images/figure.svg)"}]}`))
-	file, _ := writer.Create("sample/images/figure.svg")
-	_, _ = file.Write([]byte(svg))
-	if err := writer.Close(); err != nil {
+	var encoded bytes.Buffer
+	if err := tiff.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 4, 4)), nil); err != nil {
 		t.Fatal(err)
 	}
-	ctx := media.WithCache(t.Context(), &materializeCache{})
-	result, err := monkeyOCRv2ParseArchive(ctx, "sample.pdf", buf.Bytes(), media.NewBudget())
-	if err != nil || len(result.JSON) != 1 {
-		t.Fatalf("archive: %v, %v", result.JSON, err)
-	}
-	if err := cachePDFFigures(ctx, nil, &result); err != nil {
-		t.Fatal(err)
-	}
-	item := result.JSON[0].ToMap()
-	data, ref, err := ResolveMediaRef(ctx, item)
-	if err != nil || ref == nil || ref.MIME != "image/svg+xml" || string(data) != svg || item["image"] != nil {
-		t.Fatalf("cached SVG: %v, %v, warnings=%v", item, err, result.Warnings)
+	store := withMemoryStorage(t)
+	for _, tc := range []struct {
+		name, mime string
+		data       []byte
+	}{
+		{"figure.svg", "image/svg+xml", []byte(svg)},
+		{"figure.tiff", "image/tiff", encoded.Bytes()},
+	} {
+		var buf bytes.Buffer
+		writer := zip.NewWriter(&buf)
+		layout, _ := writer.Create("sample/sample.json")
+		_, _ = layout.Write([]byte(`{"layouts":[{"label":"Picture","content":"![figure](images/` + tc.name + `)"}]}`))
+		file, _ := writer.Create("sample/images/" + tc.name)
+		_, _ = file.Write(tc.data)
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		ctx := media.WithCache(t.Context(), &materializeCache{})
+		result, err := monkeyOCRv2ParseArchive(ctx, "sample.pdf", buf.Bytes(), media.NewBudget())
+		if err != nil || len(result.JSON) != 1 {
+			t.Fatalf("archive: %v, %v", result.JSON, err)
+		}
+		if err := cachePDFFigures(ctx, nil, &result); err != nil {
+			t.Fatal(err)
+		}
+		item := result.JSON[0].ToMap()
+		data, ref, err := ResolveMediaRef(ctx, item)
+		if err != nil || ref == nil || ref.MIME != tc.mime || !bytes.Equal(data, tc.data) || item["image"] != nil {
+			t.Fatalf("cached %s: %v, %v, warnings=%v", tc.name, item, err, result.Warnings)
+		}
+		if _, err := DefaultImageUploader(ctx, "kb", tc.name, data); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Get(ctx, "kb", tc.name)
+		if err != nil || !bytes.Equal(got, tc.data) {
+			t.Fatalf("upload %s: bytes=%d err=%v", tc.name, len(got), err)
+		}
 	}
 }

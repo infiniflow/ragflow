@@ -142,8 +142,11 @@ func isBase64Alphabet(c byte) bool {
 }
 
 // DetectImageMIME returns the image type recognized from the payload, or an
-// empty string for unknown data. HTTP content sniffing treats SVG as text.
+// empty string for unknown data. HTTP sniffing misses TIFF and treats SVG as text.
 func DetectImageMIME(data []byte) string {
+	if bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*")) {
+		return "image/tiff"
+	}
 	if mime := http.DetectContentType(data); strings.HasPrefix(mime, "image/") {
 		return mime
 	}
