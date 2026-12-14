@@ -266,6 +266,72 @@ func TestDataOperations_FilterValuesLargeNumbers(t *testing.T) {
 	}
 }
 
+// TestDataOperations_FilterValuesListReference: a rule whose value is a whole
+// {{...}} reference to a list must keep the row whose field holds an equal
+// list. Both operands have to be compared the same way.
+func TestDataOperations_FilterValuesListReference(t *testing.T) {
+	c, _ := NewDataOperationsComponent(map[string]any{
+		"query":         []string{"begin_0@rows"},
+		"operations":    "filter_values",
+		"filter_values": []map[string]any{{"key": "tags", "operator": "=", "value": "{{begin_0@tags}}"}},
+	})
+	state := canvas.NewCanvasState("run-5l", "task-5l")
+	state.Outputs["begin_0"] = map[string]any{
+		"tags": []any{"a", "b"},
+		"rows": []any{
+			map[string]any{"id": "keep", "tags": []any{"a", "b"}},
+			map[string]any{"id": "drop", "tags": []any{"c"}},
+		},
+	}
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	got, _ := out["result"].([]any)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 kept dict, got %d: %v", len(got), got)
+	}
+	if row, _ := got[0].(map[string]any); row["id"] != "keep" {
+		t.Errorf("kept row: got %v, want id=keep", got[0])
+	}
+}
+
+// TestDataOperations_FilterValuesExponentNumber: a numeric field must still
+// match an equality rule configured in exponent notation (how %v used to
+// print it), and != must exclude it.
+func TestDataOperations_FilterValuesExponentNumber(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		want string
+	}{{"=", "a"}, {"≠", "b"}, {"!=", "b"}} {
+		c, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{"cpn_0@items"},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "id", "operator": tc.op, "value": "1.234567e+06"}},
+		})
+		state := canvas.NewCanvasState("run-5e", "task-5e")
+		state.Outputs["cpn_0"] = map[string]any{"items": []any{
+			map[string]any{"name": "a", "id": float64(1234567)},
+			map[string]any{"name": "b", "id": float64(7654321)},
+		}}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("op %q: Invoke: %v", tc.op, err)
+		}
+		got, _ := out["result"].([]any)
+		if len(got) != 1 {
+			t.Fatalf("op %q: expected 1 kept dict, got %d: %v", tc.op, len(got), got)
+		}
+		if row, _ := got[0].(map[string]any); row["name"] != tc.want {
+			t.Errorf("op %q: kept %v, want name=%s", tc.op, got[0], tc.want)
+		}
+	}
+}
+
 // TestDataOperations_AppendOrUpdate: applies updates and resolves
 // {{ref}} placeholders against state.
 func TestDataOperations_AppendOrUpdate(t *testing.T) {

@@ -248,3 +248,30 @@ func TestFlattenMap_ShallowNesting(t *testing.T) {
 		t.Errorf("out[f] = %v, want [1 2 3]", out["f"])
 	}
 }
+
+// TestResolveWholeVar: only a string that is exactly one {{...}} reference
+// (surrounding whitespace allowed) yields the raw value; text around the
+// reference, plain text and unresolved references do not.
+func TestResolveWholeVar(t *testing.T) {
+	state := NewCanvasState("r1", "t1")
+	state.SetVar("begin_0", "tags", []any{"a", "b"})
+	state.SetVar("begin_0", "n", float64(1234567))
+
+	for _, tc := range []struct {
+		in     string
+		want   any
+		wantOK bool
+	}{
+		{"{{begin_0@tags}}", []any{"a", "b"}, true},
+		{"  {{ begin_0@n }} ", float64(1234567), true},
+		{"tags: {{begin_0@tags}}", nil, false},
+		{"{{begin_0@tags}}{{begin_0@n}}", nil, false},
+		{"plain", nil, false},
+		{"{{begin_0@missing}}", nil, false},
+	} {
+		got, ok := ResolveWholeVar(tc.in, state)
+		if ok != tc.wantOK || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("ResolveWholeVar(%q) = %v, %v; want %v, %v", tc.in, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}

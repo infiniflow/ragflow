@@ -876,3 +876,54 @@ func TestSwitch_NumericOperatorsStillCompare(t *testing.T) {
 		})
 	}
 }
+
+// TestSwitch_WholeReferenceComparesValue: a clause whose left side is a whole
+// {{...}} reference must compare the referenced value, not its JSON text, so
+// an equal array-valued right side selects the branch. Numeric and
+// case-insensitive equality keep working.
+func TestSwitch_WholeReferenceComparesValue(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		left  string
+		op    string
+		right any
+		want  string
+	}{
+		{"list ==", "{{begin_0@tags}}", "==", []any{"a", "b"}, "match_route"},
+		{"list !=", "{{begin_0@tags}}", "!=", []any{"a", "b"}, "fallback"},
+		{"number == exponent", "{{begin_0@n}}", "==", "1.234567e+06", "match_route"},
+		{"number == decimal", "{{begin_0@n}}", "==", "1234567", "match_route"},
+		{"string case-insensitive", "{{begin_0@name}}", "==", "hello", "match_route"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := NewSwitchComponent(nil)
+			state := canvas.NewCanvasState("run-whole-ref", "task-whole-ref")
+			state.Outputs["begin_0"] = map[string]any{
+				"tags": []any{"a", "b"},
+				"n":    float64(1234567),
+				"name": "Hello",
+			}
+			ctx := withStateForTest(t.Context(), state)
+
+			inputs := map[string]any{
+				"conditions": []any{
+					map[string]any{
+						"op": "and",
+						"to": "match_route",
+						"clauses": []any{
+							map[string]any{"left": tc.left, "op": tc.op, "right": tc.right},
+						},
+					},
+				},
+				"default": "fallback",
+			}
+			out, err := s.Invoke(ctx, nil, inputs)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
+				t.Errorf("_next: got %v, want [%q]", targets, tc.want)
+			}
+		})
+	}
+}

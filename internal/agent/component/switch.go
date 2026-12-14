@@ -468,6 +468,13 @@ func leftValue(left string, state *runtime.CanvasState) any {
 	if !runtime.VarRefPattern.MatchString(left) {
 		return left
 	}
+	// A whole {{...}} reference compares as the referenced value, so a
+	// list or map formats the same way as an array-valued right operand
+	// and numbers still go through numericize. Mixed text and references
+	// render as text.
+	if v, ok := runtime.ResolveWholeVar(left, state); ok {
+		return v
+	}
 	resolved, err := runtime.ResolveTemplate(left, state)
 	if err != nil {
 		// On resolution failure, return the raw string so == can still

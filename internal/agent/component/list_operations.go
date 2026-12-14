@@ -37,10 +37,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"ragflow/internal/common"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -458,7 +460,7 @@ func (l *ListOperationsComponent) opFilter(items []any) []any {
 	val, _ := l.param.Filter["value"].(string)
 	out := make([]any, 0, len(items))
 	for _, item := range items {
-		if evalFilter(normValue(item), op, val) {
+		if evalFilterValue(item, op, val) {
 			out = append(out, item)
 		}
 	}
@@ -568,6 +570,34 @@ func normValue(v any) string {
 		return runtime.FormatDisplayValue(x)
 	}
 	return fmt.Sprintf("%v", v)
+}
+
+// evalFilterValue evaluates a filter rule against item. = and ≠ compare a
+// numeric item numerically (see equalNormValue); the text operators use
+// normValue's formatting.
+func evalFilterValue(item any, op, target string) bool {
+	v := normValue(item)
+	switch op {
+	case "=":
+		return equalNormValue(item, v, target)
+	case "≠":
+		return !equalNormValue(item, v, target)
+	}
+	return evalFilter(v, op, target)
+}
+
+// equalNormValue reports whether raw, whose normValue is norm, equals the
+// configured filter value target. When raw is a number and target parses as
+// a finite number they compare numerically, so 1234567 matches "1234567"
+// and "1.234567e+06" (how %v used to print it). Everything else compares
+// the normalized text.
+func equalNormValue(raw any, norm, target string) bool {
+	if n, ok := toFloat64OK(raw); ok {
+		if t, err := strconv.ParseFloat(strings.TrimSpace(target), 64); err == nil && !math.IsInf(t, 0) && !math.IsNaN(t) {
+			return n == t
+		}
+	}
+	return norm == target
 }
 
 // evalFilter evaluates a single filter rule.

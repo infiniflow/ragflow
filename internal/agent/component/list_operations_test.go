@@ -480,6 +480,39 @@ func TestListOperations_FilterEqLargeNumber(t *testing.T) {
 	}
 }
 
+// TestListOperations_FilterEqExponentNumber: a numeric item must still match
+// an equality filter configured in exponent notation (how %v used to print
+// 1234567), and ≠ must exclude it. A string item keeps text comparison.
+func TestListOperations_FilterEqExponentNumber(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		want []any
+	}{
+		{"=", []any{float64(1234567)}},
+		{"≠", []any{float64(7654321), "1234567"}},
+	} {
+		c, err := NewListOperationsComponent(map[string]any{
+			"query":      "cpn_0@xs",
+			"operations": "filter",
+			"filter":     map[string]any{"operator": tc.op, "value": "1.234567e+06"},
+		})
+		if err != nil {
+			t.Fatalf("NewListOperationsComponent: %v", err)
+		}
+		state := canvas.NewCanvasState("run-fexp", "task-fexp")
+		state.Outputs["cpn_0"] = map[string]any{"xs": []any{float64(1234567), float64(7654321), "1234567"}}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("op %q: Invoke: %v", tc.op, err)
+		}
+		if got := out["result"]; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("op %q: got %v, want %v", tc.op, got, tc.want)
+		}
+	}
+}
+
 // TestListOperations_UnknownOp_ReturnsError pins Change #1: the
 // defensive default: branch in Invoke() must surface an explicit
 // error for any operation name that bypasses the allowlist. We

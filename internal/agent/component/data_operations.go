@@ -445,18 +445,22 @@ func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]a
 		op = "equals"
 	}
 	target := normValue(rule["value"])
-	// Try to resolve {{...}} in target via state.
+	// Try to resolve {{...}} in target via state. A whole reference is
+	// normalized like the row field, so an equal list or map matches;
+	// ResolveTemplate would render it as JSON text.
 	if s, ok := rule["value"].(string); ok && strings.Contains(s, "{{") {
-		if resolved, err := runtime.ResolveTemplate(s, state); err == nil {
+		if value, whole := runtime.ResolveWholeVar(s, state); whole {
+			target = normValue(value)
+		} else if resolved, err := runtime.ResolveTemplate(s, state); err == nil {
 			target = resolved
 		}
 	}
 	v := normValue(obj[key])
 	switch op {
 	case "=", "equals":
-		return v == target
+		return equalNormValue(obj[key], v, target)
 	case "≠", "!=":
-		return v != target
+		return !equalNormValue(obj[key], v, target)
 	case "contains":
 		return strings.Contains(v, target)
 	case "start with":

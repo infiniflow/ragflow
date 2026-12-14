@@ -64,6 +64,28 @@ func ExtractRefs(s string) []string {
 	return common.Deduplicate(refs)
 }
 
+// ResolveWholeVar returns the raw state value when s, ignoring surrounding
+// whitespace, is exactly one {{...}} reference. ok is false when s is plain
+// text, mixes text and references, or the reference does not resolve to a
+// non-nil value. Comparison operators use it so a referenced list, map or
+// number is compared as a value; ResolveTemplate would turn it into JSON
+// text.
+func ResolveWholeVar(s string, state *CanvasState) (value any, ok bool) {
+	if state == nil {
+		return nil, false
+	}
+	trimmed := strings.TrimSpace(s)
+	loc := VarRefPattern.FindStringSubmatchIndex(trimmed)
+	if loc == nil || loc[0] != 0 || loc[1] != len(trimmed) {
+		return nil, false
+	}
+	v, err := state.GetVar(trimmed[loc[2]:loc[3]])
+	if err != nil || v == nil {
+		return nil, false
+	}
+	return v, true
+}
+
 // ResolveTemplate substitutes every {{...}} in s with the current
 // state's value for that ref. Unresolvable refs (GetVar returns
 // nil) become errors — the Go port trades Python's silent
