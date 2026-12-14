@@ -85,7 +85,7 @@ function InnerButtonEdge({
       const width = node.measured?.width ?? node.width ?? 200;
       const height = node.measured?.height ?? node.height ?? 80;
       const origin = node.internals.positionAbsolute;
-      const x = origin.x - width / 2;
+      const x = origin.x;
       const y = origin.y;
       if (
         x < right &&
@@ -111,7 +111,7 @@ function InnerButtonEdge({
         const width = node.measured?.width ?? node.width ?? 200;
         const height = node.measured?.height ?? node.height ?? 80;
         const origin = node.internals.positionAbsolute;
-        const left = origin.x - width / 2;
+        const left = origin.x;
         if (
           x > left + 8 &&
           x < left + width - 8 &&

@@ -88,9 +88,20 @@ export function useCanvasAutoLayout(enabled = true): () => void {
           const state = useGraphStore.getState();
           const revision = canvasGraphRevision(state);
           const lookup = flowStore.getState().nodeLookup;
+          const selected = new Set(state.selectedNodeIds ?? []);
+          const partial =
+            selected.size > 0 &&
+            state.nodes.some((node) => !selected.has(node.id));
           const laidOut = autoLayout(
-            state.nodes,
-            state.edges,
+            partial
+              ? state.nodes.filter((node) => selected.has(node.id))
+              : state.nodes,
+            partial
+              ? state.edges.filter(
+                  (edge) =>
+                    selected.has(edge.source) && selected.has(edge.target),
+                )
+              : state.edges,
             (nodeId, handleId) => {
               const sources =
                 lookup.get(nodeId)?.internals?.handleBounds?.source ?? [];
