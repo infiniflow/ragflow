@@ -460,6 +460,7 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 
 		// Remove vector to reduce response size
 		delete(ch, "vector")
+		delete(ch, "vector_chunk_id")
 
 		meta := make(map[string]interface{})
 		if metaFields := metaMap[docID]; metaFields != nil {
