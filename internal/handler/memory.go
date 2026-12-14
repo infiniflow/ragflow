@@ -37,6 +37,7 @@ import (
 )
 
 const memoryFactTraceHeader = "X-RAGFlow-Fact-Trace"
+const invalidRawAgentChars = "raw_agent_chars must be a non-negative integer"
 
 // MemoryHandler handles Memory-related HTTP requests
 // Responsible for processing all Memory-related HTTP requests
@@ -924,10 +925,9 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 
 // ListMemoryFacts handles GET /api/v1/memories/:memory_id/facts.
 //
-// It lists or searches only the extracted facts of one memory (every built-in
-// pipeline), leaving the raw conversations out. Retrieval is the same hybrid
-// vector+keyword path as the message search, plus the validity filters:
+// Fact searches may include transcript passages or whole sessions.
 //   - message_type (optional): restrict to specific fact types
+//   - raw_agent_chars: maximum characters per raw reply (omitted or 0 keeps full text)
 //   - query (optional): when empty the facts are listed newest-first
 //   - as_of: facts that were true at that instant
 //   - valid_at_from / valid_at_to: facts whose validity started in the window
@@ -1005,6 +1005,14 @@ func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[str
 			override+" is an experiment override: use POST /api/v1/internal/memories/{memory_id}/retrieve with an overrides object")
 		return nil, nil, false
 	}
+	if value, present := c.GetQuery("raw_agent_chars"); present {
+		limit, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || limit < 0 {
+			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
+			return nil, nil, false
+		}
+		params["raw_agent_chars"] = limit
+	}
 	if traceID := c.GetHeader(memoryFactTraceHeader); traceID != "" {
 		params["fact_trace_id"] = traceID
 	}
@@ -1023,6 +1031,7 @@ func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[str
 //   - question (required): the question to answer
 //   - top_n (optional): rows considered, default 8, max 100
 //   - max_tokens (optional): context budget, default 4096
+//   - raw_agent_chars (optional): maximum characters per raw reply, default 500, 0 disables compression
 //   - query_date (optional): anchor for relative dates instead of today
 //   - llm_id (optional): answer with this chat model instead of the memory's
 //   - arms (optional): restrict recall, e.g. "semantic,bm25,graph,temporal"
@@ -1034,7 +1043,16 @@ func (h *MemoryHandler) AnswerMemory(c *gin.Context) {
 	}
 	var reqBody service.AnswerMemoryRequest
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) && typeErr.Field == "raw_agent_chars" {
+			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
+			return
+		}
 		common.RespondError(c, common.CodeArgumentError, "body arguments is required: "+err.Error())
+		return
+	}
+	if reqBody.RawAgentChars != nil && *reqBody.RawAgentChars < 0 {
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
 		return
 	}
 	reqBody.FactTraceID = c.GetHeader(memoryFactTraceHeader)

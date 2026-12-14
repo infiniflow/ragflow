@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -55,7 +56,8 @@ type AnswerMemoryRequest struct {
 	// Defaults to 4096, the budget hindsight's quality benchmark uses. Rows are
 	// taken in ranked order until the budget is spent; whatever does not fit is
 	// reported through ContextTruncated rather than silently dropped.
-	MaxTokens int `json:"max_tokens"`
+	MaxTokens     int  `json:"max_tokens"`
+	RawAgentChars *int `json:"raw_agent_chars,omitempty"`
 	// QueryDate anchors relative times ("last March") to a date instead of today.
 	// It is also what the temporal arm and the validity filter read.
 	QueryDate string `json:"query_date"`
@@ -200,7 +202,7 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 		return nil, fmt.Errorf("memory: recall failed with code %d", code)
 	}
 
-	references, contextText, truncated := memoryAnswerContext(rows, maxTokens)
+	references, contextText, truncated := memoryAnswerContext(rows, maxTokens, req.RawAgentChars)
 	writeMemoryAnswerTrace(req.FactTraceID, rows, references, maxTokens, truncated)
 	response := &AnswerMemoryResponse{
 		BasedOn:          references,
@@ -229,7 +231,11 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 // restates several facts in one sentence, so it reads as a summary of the page
 // rather than as evidence for one detail the question asks about. Within each
 // group the recall order is kept.
-func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]MemoryAnswerReference, string, bool) {
+func memoryAnswerContext(rows []map[string]interface{}, maxTokens int, rawAgentChars *int) ([]MemoryAnswerReference, string, bool) {
+	replyLimit := 500
+	if rawAgentChars != nil {
+		replyLimit = *rawAgentChars
+	}
 	budget := maxTokens * memoryAnswerCharsPerToken
 	facts, observations, passages := partitionMemoryAnswerRows(rows)
 	references := make([]MemoryAnswerReference, 0, len(rows))
@@ -238,9 +244,14 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 	index := 0
 	for _, group := range [][]map[string]interface{}{facts, observations, passages} {
 		for _, row := range group {
-			text := strings.TrimSpace(memoryStringParam(row["content"]))
+			content := memoryStringParam(row["content"])
+			text := strings.TrimSpace(content)
 			if text == "" {
 				continue
+			}
+			typeName := strings.TrimSpace(memoryStringParam(row["message_type"]))
+			if typeName == "raw" {
+				text = compactMemoryTranscript(content, replyLimit)
 			}
 			line := fmt.Sprintf("[%d] %s\n", index+1, text)
 			// Occurred answers "when did it happen"; Said answers "when was it
@@ -277,7 +288,7 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 			if sessionID != "" {
 				line += "Session: " + sessionID + "\n"
 			}
-			if typeName := strings.TrimSpace(memoryStringParam(row["message_type"])); typeName != "" {
+			if typeName != "" {
 				line += "Type: " + typeName + "\n"
 			}
 			line += "\n"
@@ -291,7 +302,7 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 				MessageID:   strings.TrimSpace(memoryStringParam(row["message_id"])),
 				SourceID:    strings.TrimSpace(memoryStringParam(row["source_id"])),
 				SessionID:   sessionID,
-				MessageType: strings.TrimSpace(memoryStringParam(row["message_type"])),
+				MessageType: typeName,
 				Text:        text,
 				ValidAt:     strings.TrimSpace(memoryStringParam(row["valid_at"])),
 				Score:       memoryNumberParam(row["score"]),
@@ -307,6 +318,69 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int) ([]Memory
 		}
 	}
 	return references, strings.TrimSpace(rendered.String()), truncated
+}
+
+func compactMemoryTranscript(raw string, limit int) string {
+	if limit <= 0 || len(raw) <= limit {
+		return raw
+	}
+	const (
+		timestamp = "Conversation time: "
+		user      = "User Input: "
+		agent     = "Agent Response: "
+	)
+	var out strings.Builder
+	var field string
+	pos, replyStart := 0, 0
+	for line := range strings.Lines(raw) {
+		isTime, isUser := strings.HasPrefix(line, timestamp), strings.HasPrefix(line, user)
+		if field == agent && (isTime || isUser) {
+			out.WriteString(compactMemoryReply(raw[replyStart:pos-1], limit))
+			out.WriteByte('\n')
+			field = ""
+		}
+		switch {
+		case isTime && field == "":
+			field = timestamp
+		case isUser && (field == "" || field == timestamp):
+			field = user
+		case strings.HasPrefix(line, agent):
+			if field != user {
+				return raw
+			}
+			field = agent
+			replyStart = pos + len(agent)
+			out.WriteString(agent)
+		case isTime || isUser || field == "" || field == timestamp:
+			return raw
+		}
+		if field != agent {
+			out.WriteString(line)
+		}
+		pos += len(line)
+	}
+	if field != agent {
+		return raw
+	}
+	out.WriteString(compactMemoryReply(raw[replyStart:], limit))
+	return out.String()
+}
+
+func compactMemoryReply(reply string, limit int) string {
+	count, boundary := 0, 0
+	for i, r := range reply {
+		if count == limit {
+			if boundary > 0 {
+				i = boundary
+			}
+			return fmt.Sprintf("%s... [omitted %d chars]", reply[:i], utf8.RuneCountInString(reply[i:]))
+		}
+		count++
+		if count >= limit-min(100, limit/5) && strings.ContainsRune("\n.!?。！？", r) {
+			boundary = i + utf8.RuneLen(r)
+		}
+	}
+	return reply
 }
 
 // partitionMemoryAnswerRows places compact evidence ahead of long raw passages.

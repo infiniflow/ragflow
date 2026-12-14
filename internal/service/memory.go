@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 
 	"ragflow/internal/common"
@@ -1353,11 +1354,7 @@ func (s *MemoryService) SearchMessage(ctx context.Context, filterDict, params ma
 	return s.queryMessage(ctx, memories, filterDict, params)
 }
 
-// SearchFacts searches only the extracted facts of one memory, hiding the raw
-// conversations that share the same index. It is the fact-level entry point
-// (the analogue of Hindsight's recall over memory_units): same hybrid
-// retrieval and validity filters as SearchMessage, with the type filter
-// defaulted to every built-in pipeline.
+// SearchFacts returns a ranked page and optionally shortens raw replies on the returned rows.
 func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filterDict, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
 	if err := ValidateMemoryArms(params["arms"]); err != nil {
 		return nil, common.CodeArgumentError, err
@@ -1377,7 +1374,17 @@ func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filter
 	for key, value := range params {
 		searchParams[key] = value
 	}
-	return s.SearchMessage(ctx, scoped, searchParams)
+	rows, code, err := s.SearchMessage(ctx, scoped, searchParams)
+	limit := memoryIntParam(params["raw_agent_chars"], 0)
+	if err == nil && limit > 0 {
+		for i, row := range rows {
+			if row["message_type"] == "raw" {
+				rows[i] = maps.Clone(row)
+				rows[i]["content"] = compactMemoryTranscript(memoryStringParam(row["content"]), limit)
+			}
+		}
+	}
+	return rows, code, err
 }
 
 // factMessageTypes returns the derived row types one memory can actually hold:

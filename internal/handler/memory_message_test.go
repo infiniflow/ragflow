@@ -179,3 +179,48 @@ func TestParseListMemoryFactsParamsKeepsProductParameters(t *testing.T) {
 		t.Fatalf("top_n = %v, want 20", params["top_n"])
 	}
 }
+
+func TestMemoryRawAgentCharsParams(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		query string
+		want  any
+	}{
+		{"", nil},
+		{"?raw_agent_chars=0", 0},
+		{"?raw_agent_chars=300", 300},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/facts"+tc.query, nil)
+		_, params, ok := parseListMemoryFactsParams(c)
+		if !ok || params["raw_agent_chars"] != tc.want || params["raw_quota"] != nil {
+			t.Errorf("%q: unexpected facts parameters %v", tc.query, params)
+		}
+	}
+}
+
+func TestMemoryRejectsInvalidRawAgentChars(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &MemoryHandler{}
+	router := gin.New()
+	router.GET("/memories/:memory_id/facts", h.ListMemoryFacts)
+	router.POST("/memories/:memory_id/answer", h.AnswerMemory)
+	for _, value := range []string{"-1", "1.5", "bad", "", "9999999999999999999999999"} {
+		jsonValue := value
+		if value == "bad" || value == "" {
+			jsonValue = fmt.Sprintf("%q", value)
+		}
+		body := fmt.Sprintf(`{"question":"What happened?","raw_agent_chars":%s}`, jsonValue)
+		for _, req := range []*http.Request{
+			httptest.NewRequest(http.MethodGet, "/memories/m/facts?raw_agent_chars="+value, nil),
+			httptest.NewRequest(http.MethodPost, "/memories/m/answer", strings.NewReader(body)),
+		} {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			var response struct{ Code common.ErrorCode }
+			if json.Unmarshal(w.Body.Bytes(), &response) != nil || w.Code != http.StatusBadRequest || response.Code != common.CodeArgumentError {
+				t.Errorf("%s value %q: status=%d response=%s", req.Method, value, w.Code, w.Body.String())
+			}
+		}
+	}
+}

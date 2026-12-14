@@ -506,10 +506,7 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 	rawQuota := memoryRawQuotaFor(question, params, offset)
 	_, prefix.explicitRaw = params["raw_quota"]
 	if rawQuota > 0 && offset == 0 {
-		// A summary reads whole sessions, unless the caller said how many
-		// transcript rows it wants: an explicit quota chooses retrieval-sized
-		// chunks over full sessions.
-		preferChunks := !memorySummaryIntent(question) || prefix.explicitRaw
+		preferChunks := !(memorySummaryIntent(question) || memoryOrderingIntent(question)) || prefix.explicitRaw
 		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota, preferChunks); err != nil {
 			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
 		} else if len(raw) > 0 {
@@ -572,13 +569,9 @@ var (
 	// evidence (measured: multi-session reasoning 0.700 -> 0.463 when the
 	// broader pattern was matched).
 	memorySummaryQuestion  = regexp.MustCompile(`(?i)(summar|overview|recap|comprehensive)`)
-	memoryOrderingQuestion = regexp.MustCompile(`(?i)\b(order|chronologic|sequence)\b`)
+	memoryOrderingQuestion = regexp.MustCompile(`(?i)\b(chronologic(al(ly)?)?|in\s+(what|which)\s+order|the\s+order\s+in\s+which|order\s+of\s+(events|topics|steps)|sequence\s+of|timeline)\b`)
 )
 
-// memorySummaryIntent reports whether a question wants the whole conversation.
-// An ordering question is excluded first: "in which order did I bring these up
-// across our conversations" also reads like a summary, and it needs the
-// sequence, not the transcript.
 func memorySummaryIntent(question string) bool {
 	question = strings.TrimSpace(question)
 	if question == "" || memoryOrderingQuestion.MatchString(question) {
@@ -587,9 +580,7 @@ func memorySummaryIntent(question string) bool {
 	return memorySummaryQuestion.MatchString(question)
 }
 
-// memorySummaryRawQuota bounds how many whole-session transcript rows an
-// auto-selected summary page may take (aligned with memoryTopicPageSessions so
-// multi-session conversations such as 5-session BEAM runs keep every session).
+// memorySummaryRawQuota bounds whole sessions on summary and ordering pages.
 const memorySummaryRawQuota = memoryTopicPageSessions
 
 // memoryPassageRawQuota is how much of an ordinary page the transcript takes.
@@ -620,14 +611,6 @@ func memoryYesNoIntent(question string) bool {
 	return !memoryEnumerationQuestion.MatchString(question) && !memoryOrderingQuestion.MatchString(question)
 }
 
-// memoryRawQuotaFor resolves how much of this page the transcript may take.
-//
-// An explicit `raw_quota` always wins, including an explicit 0 — the summary
-// heuristic is a default, not a rule the caller cannot turn off. The heuristic
-// itself keys on the question asking for a summary, which is a general memory
-// operation (nothing here knows about a benchmark, a dataset or an ability
-// label); the wording it matches is English, so a deployment in another language
-// supplies its own quota through the parameter instead of editing this.
 func memoryRawQuotaFor(question string, params map[string]interface{}, offset int) int {
 	if _, explicit := params["raw_quota"]; explicit {
 		return memoryRawQuotaParam(params)
@@ -637,14 +620,9 @@ func memoryRawQuotaFor(question string, params map[string]interface{}, offset in
 	}
 	// Summary first: "Can you summarize ..." opens with a yes/no auxiliary and is
 	// not a yes/no question.
-	if memorySummaryIntent(question) {
+	if memorySummaryIntent(question) || memoryOrderingIntent(question) {
 		return memorySummaryRawQuota
 	}
-	// Measured on BEAM at 40 questions against the same extraction: six chunk
-	// passages lift ordering 0.568 -> 0.683 and information extraction 0.792 ->
-	// 0.933, while costing contradiction resolution 0.713 -> 0.625. A yes/no
-	// question is the one shape that loses from it — it needs the two statements
-	// that disagree, not the surrounding turns — so it keeps the facts page.
 	if memoryYesNoIntent(question) {
 		return 0
 	}
@@ -824,12 +802,6 @@ func (s *MemoryService) searchSummaryRawSessions(ctx context.Context, memories [
 	return rows, nil
 }
 
-// searchMemoryRaw reads a memory's stored transcript rows, oldest first.
-//
-// A raw row is the conversation itself, which the relevance arms never rank onto
-// a facts page: it is one long turn, its terms outnumber the question's, and the
-// fusion reads it as noise. A summary or an "in which order" question can only
-// be answered from it, so the caller spends an explicit quota on it instead.
 func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, limit int, preferChunks bool) ([]map[string]interface{}, error) {
 	scope := make(map[string]interface{}, len(conditionDict)+1)
 	for key, value := range conditionDict {
@@ -837,14 +809,9 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 	}
 	orderBy := (&enginetypes.OrderByExpr{}).Asc("valid_at")
 	if !preferChunks {
-		// A summary reads whole-session rows; when a memory exceeds `limit`
-		// sessions, strided sampling preserves coverage from earliest to latest.
 		scope["message_type"] = []string{"raw"}
 		return s.searchSummaryRawSessions(ctx, memories, scope, limit, orderBy)
 	}
-	// Chunks first: they are the retrieval-sized rows. A memory ingested before
-	// they existed only has the whole-session row, which still answers the
-	// question — it is just expensive — so the read falls back to it.
 	// One read per session, because chunks are stored oldest first: a single
 	// read spends its whole limit on the earliest session (measured: twelve
 	// chunks came back as six from session 1 and six from session 2, with the
@@ -907,9 +874,6 @@ func memoryTopicQuotaFor(question string, params map[string]interface{}, offset 
 // memoryOrderingTopicQuota caps auto-selected session headlines on an ordering page.
 const memoryOrderingTopicQuota = memoryTopicPageSessions
 
-// memoryOrderingIntent reports whether a question asks for a sequence rather
-// than a fact. Any of the three words is enough: the sequence is supplementary
-// evidence, so a false positive costs a few page slots, not a wrong answer.
 func memoryOrderingIntent(question string) bool {
 	return memoryOrderingQuestion.MatchString(strings.TrimSpace(question))
 }

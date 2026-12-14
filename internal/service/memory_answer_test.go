@@ -21,6 +21,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -103,7 +104,7 @@ func TestMemoryAnswerContextRendersRankedRows(t *testing.T) {
 			"score":        0.42,
 		},
 	}
-	references, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	references, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens, nil)
 	if truncated {
 		t.Fatal("context should fit in the default budget")
 	}
@@ -169,7 +170,7 @@ func TestMemoryAnswerContextDoesNotFakeOccurredFromValidAt(t *testing.T) {
 			"mentioned_at": "2024-05-03 03:00:28",
 		},
 	}
-	_, contextText, _ := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	_, contextText, _ := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens, nil)
 	if strings.Contains(contextText, "Occurred:") {
 		t.Fatalf("a row without an occurrence window rendered Occurred: %q", contextText)
 	}
@@ -187,7 +188,7 @@ func TestMemoryAnswerContextPutsStatementsBeforeObservations(t *testing.T) {
 		{"message_id": "2", "message_type": "memory_facts", "content": "The user shipped the billing export."},
 		{"message_id": "3", "message_type": "observation", "content": "The user shipped the search rewrite."},
 	}
-	references, _, _ := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	references, _, _ := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens, nil)
 	if len(references) != 3 {
 		t.Fatalf("references = %d, want 3", len(references))
 	}
@@ -199,6 +200,65 @@ func TestMemoryAnswerContextPutsStatementsBeforeObservations(t *testing.T) {
 	}
 }
 
+func TestMemoryAnswerContextCompactsRawBeforeBudgeting(t *testing.T) {
+	prefix := strings.Repeat("中", 499) + "🚀"
+	sentence := "Try SQLite.\n" + strings.Repeat("好", 450) + "。"
+	turns := []MemoryTurn{
+		{CreatedAt: "2026-01-01 10:00:00", UserInput: "  开始\n" + strings.Repeat("问题", 400) + "  ", AgentResponse: prefix + strings.Repeat("尾", 6000)},
+		{UserInput: "What next?\nKeep the Agent Response: label.", AgentResponse: sentence + strings.Repeat("x", 200)},
+		{CreatedAt: "2026-01-03 12:00:00", UserInput: "最后一步？", AgentResponse: "运行测试。\n完成。  "},
+	}
+	raw := renderTranscript(turns)
+	turns[0].AgentResponse = prefix + "... [omitted 6000 chars]"
+	turns[1].AgentResponse = sentence + "... [omitted 200 chars]"
+	want := renderTranscript(turns)
+	row := map[string]interface{}{"message_type": "raw", "content": raw}
+	refs, contextText, truncated := memoryAnswerContext([]map[string]interface{}{row}, memoryAnswerDefaultMaxTokens, nil)
+	if truncated || len(refs) != 1 || refs[0].Text != want || !utf8.ValidString(contextText) || contextText != "[1] "+want+"\nType: raw" {
+		t.Fatalf("unexpected compact transcript: refs=%d truncated=%v context=%q", len(refs), truncated, contextText)
+	}
+	if row["content"] != raw {
+		t.Fatal("rendering modified the recalled row")
+	}
+}
+
+func TestMemoryAnswerContextRawAgentChars(t *testing.T) {
+	raw := "User Input: test\nAgent Response: a.中文🚀" + strings.Repeat("x", 500)
+	rows := []map[string]interface{}{{"message_type": "raw", "content": raw}}
+	for _, tc := range []struct {
+		limit int
+		want  string
+	}{
+		{0, raw},
+		{5, "User Input: test\nAgent Response: a.中文🚀... [omitted 500 chars]"},
+		{505, raw},
+	} {
+		refs, rendered, truncated := memoryAnswerContext(rows, 200, &tc.limit)
+		if truncated || len(refs) != 1 || refs[0].Text != tc.want || rendered != "[1] "+tc.want+"\nType: raw" {
+			t.Errorf("limit %d: refs=%v rendered=%q truncated=%v", tc.limit, refs, rendered, truncated)
+		}
+	}
+}
+
+func TestMemoryAnswerContextPreservesChunksAndUnrecognizedRaw(t *testing.T) {
+	reply := strings.Repeat("文", 500)
+	raw := renderTranscript([]MemoryTurn{{UserInput: "hello", AgentResponse: reply + "!"}})
+	for _, tc := range []struct{ kind, content string }{
+		{memoryTranscriptMessageType, raw},
+		{"raw", strings.TrimSuffix(raw, "!")},
+		{"raw", "  unstructured\nAgent Response: " + reply + "  "},
+		{"raw", "Agent Response: " + reply + "!"},
+		{"raw", raw + "\nUser Input: missing reply"},
+		{"raw", raw + "\nAgent Response: duplicate"},
+	} {
+		rows := []map[string]interface{}{{"message_type": tc.kind, "content": tc.content}}
+		refs, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens, nil)
+		if truncated || len(refs) != 1 || refs[0].Text != tc.content || !strings.Contains(contextText, tc.content) {
+			t.Fatalf("changed %s content: %q", tc.kind, contextText)
+		}
+	}
+}
+
 func TestMemoryAnswerContextPrioritizesEvidenceAndSkipsOversizedRows(t *testing.T) {
 	rows := []map[string]interface{}{
 		{"message_id": "raw", "message_type": "raw", "content": strings.Repeat("x", 300)},
@@ -206,7 +266,7 @@ func TestMemoryAnswerContextPrioritizesEvidenceAndSkipsOversizedRows(t *testing.
 		{"message_id": "fact", "message_type": "memory_facts", "content": "key fact"},
 		{"message_id": "obs", "message_type": "observation", "content": "key observation"},
 	}
-	refs, context, truncated := memoryAnswerContext(rows, 30)
+	refs, context, truncated := memoryAnswerContext(rows, 30, nil)
 	if !truncated || len(refs) != 2 || refs[0].MessageID != "fact" || refs[1].MessageID != "obs" {
 		t.Fatalf("refs=%+v truncated=%v", refs, truncated)
 	}
@@ -223,7 +283,7 @@ func TestMemoryAnswerContextSkipsEmptyRows(t *testing.T) {
 		{"message_id": "1002", "content": "  "},
 		{"message_id": "1003", "content": "The only fact."},
 	}
-	references, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	references, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens, nil)
 	if truncated {
 		t.Fatal("empty rows must not consume the budget")
 	}
@@ -316,7 +376,7 @@ func TestMemoryAnswerContextPreservesPyFloatScoresAndSessionID(t *testing.T) {
 			"score":        common.PyFloat64(0.61),
 		},
 	}
-	references, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens)
+	references, contextText, truncated := memoryAnswerContext(rows, memoryAnswerDefaultMaxTokens, nil)
 	if truncated || len(references) != 2 {
 		t.Fatalf("references=%+v truncated=%v", references, truncated)
 	}

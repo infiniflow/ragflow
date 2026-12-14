@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/dao"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 )
@@ -628,9 +629,6 @@ func TestInterleaveRowsBySession(t *testing.T) {
 	}
 }
 
-// TestMemorySummaryIntent pins which questions earn the transcript quota: a
-// summary wants the whole conversation, an ordering question wants the sequence,
-// and a fact question wants neither.
 func TestMemorySummaryIntent(t *testing.T) {
 	for _, question := range []string{
 		"Can you provide a comprehensive summary of how my budget tracker project has progressed across our conversations?",
@@ -648,6 +646,107 @@ func TestMemorySummaryIntent(t *testing.T) {
 	} {
 		if memorySummaryIntent(question) {
 			t.Fatalf("%q must not be a summary question", question)
+		}
+	}
+}
+
+func TestMemoryOrderingIntentAndRawQuota(t *testing.T) {
+	for _, question := range []string{
+		"Can you walk me through the order in which I introduced these ideas?",
+		"List the order in which we discussed these issues.",
+		"Put my decisions in chronological order.",
+		"Arrange the milestones chronologically.",
+		"In what order did I raise these concerns?",
+		"What was the order of events?",
+		"Describe the sequence of actions.",
+		"Show me the timeline.",
+	} {
+		if !memoryOrderingIntent(question) || memoryYesNoIntent(question) || memoryRawQuotaFor(question, nil, 0) != memorySummaryRawQuota {
+			t.Errorf("%q should read whole sessions", question)
+		}
+	}
+	for _, tc := range []struct {
+		question string
+		yesNo    bool
+		quota    int
+	}{
+		{"How many cupcakes did I order for the event?", false, memoryPassageRawQuota},
+		{"Have I ever placed an online order for sneakers before?", true, 0},
+		{"What did I buy across our conversations?", false, memoryPassageRawQuota},
+		{"How many days passed between my order and delivery?", false, memoryPassageRawQuota},
+	} {
+		if memoryOrderingIntent(tc.question) || memoryYesNoIntent(tc.question) != tc.yesNo || memoryRawQuotaFor(tc.question, nil, 0) != tc.quota {
+			t.Errorf("%q should have yes/no=%v and quota=%d", tc.question, tc.yesNo, tc.quota)
+		}
+	}
+}
+
+func TestSearchFactsRawAgentCharsOnlyChangesReturnedRaw(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+	seedMemoryMessages(t)
+	const raw = "User Input: test\nAgent Response: "
+	content := raw + strings.Repeat("好", 600)
+	source := map[string]interface{}{"message_id": "42", "message_type": "raw", "content": content}
+	docEngine := &memoryMessageDocEngine{searchResp: &enginetypes.SearchResult{
+		Total: 2, Chunks: []map[string]interface{}{
+			source,
+			{"message_id": "43", "message_type": memoryTranscriptMessageType, "content": content},
+		},
+	}}
+	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: docEngine}
+	filter := map[string]interface{}{"message_type": []string{"raw", memoryTranscriptMessageType}}
+	for _, tc := range []struct {
+		params map[string]interface{}
+		want   string
+	}{
+		{nil, content},
+		{map[string]interface{}{"raw_agent_chars": 0}, content},
+		{map[string]interface{}{"raw_agent_chars": 300}, raw + strings.Repeat("好", 300) + "... [omitted 300 chars]"},
+		{map[string]interface{}{"raw_agent_chars": 1000}, content},
+	} {
+		rows, code, err := svc.SearchFacts(serviceTestContext(t, "user-1", "user-1"), "mem-owned", filter, tc.params)
+		if err != nil || code != 0 || len(rows) != 2 || rows[0]["message_id"] != "42" || rows[0]["content"] != tc.want ||
+			rows[1]["content"] != content || source["content"] != content {
+			t.Fatalf("params=%v rows=%v code=%v err=%v", tc.params, rows, code, err)
+		}
+	}
+}
+
+func TestMemoryPrefixTranscriptChannel(t *testing.T) {
+	const ordering = "Walk me through the order in which we discussed the changes."
+	for _, tc := range []struct {
+		question string
+		params   map[string]interface{}
+		offset   int
+		kind     string
+		quota    int
+	}{
+		{ordering, nil, 0, "raw", memorySummaryRawQuota},
+		{"List the changes in chronological order.", nil, 0, "raw", memorySummaryRawQuota},
+		{ordering, map[string]interface{}{"raw_quota": 0}, 0, "", 0},
+		{ordering, map[string]interface{}{"raw_quota": 8}, 0, memoryTranscriptMessageType, 8},
+		{ordering, nil, 40, "", 0},
+		{"What changed across our conversations?", nil, 0, memoryTranscriptMessageType, memoryPassageRawQuota},
+		{"Have I ever placed an online order for sneakers before?", nil, 0, "", 0},
+	} {
+		var kind string
+		engine := &armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			types := req.Filter["message_type"].([]string)
+			if types[0] == memoryTopicsMessageType {
+				return []map[string]interface{}{{"session_id": "s1"}}, nil
+			}
+			kind = types[0]
+			if kind == "raw" && (req.OrderBy == nil || len(req.OrderBy.Fields) != 1 || req.OrderBy.Fields[0].Field != "valid_at" || req.OrderBy.Fields[0].Type != enginetypes.SortAsc) {
+				t.Errorf("%q: unexpected raw ordering %v", tc.question, req.OrderBy)
+			}
+			if req.Limit != tc.quota {
+				t.Errorf("%q: requested %d rows, want %d", tc.question, req.Limit, tc.quota)
+			}
+			return nil, nil
+		}}
+		memoryFactsTestService(engine).fetchMemoryPrefixChannels(t.Context(), memoryFactsTestMemories(), nil, tc.question, 0.2, tc.offset, tc.params)
+		if kind != tc.kind || memoryRawQuotaFor(tc.question, tc.params, tc.offset) != tc.quota {
+			t.Errorf("%q params=%v offset=%d: got channel %q, want %q with quota %d", tc.question, tc.params, tc.offset, kind, tc.kind, tc.quota)
 		}
 	}
 }
@@ -999,6 +1098,14 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 			switch {
 			case len(types) == 1 && types[0] == memoryTopicsMessageType:
 				return topics, nil
+			case len(types) == 1 && types[0] == "raw":
+				var rows []map[string]interface{}
+				for _, topic := range topics {
+					sid := memoryStringParam(topic["session_id"])
+					rows = append(rows, memoryTestRow("raw-"+sid, "full session "+sid, memoryStringParam(topic["valid_at"]), nil,
+						map[string]interface{}{"message_type": "raw", "session_id": sid}))
+				}
+				return rows, nil
 			case len(types) == 1 && types[0] == memoryTranscriptMessageType:
 				sid, _ := req.Filter["session_id"].(string)
 				return []map[string]interface{}{
@@ -1011,8 +1118,7 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 		},
 	})
 
-	// Ordering question at topN=8 triggers 3 auto topics + 6 auto transcript rows (9 > 8).
-	// The auto cap preserves 4 slots for facts (3 topics + 1 transcript + 4 facts).
+	// The auto cap leaves room for three topics, one whole session and four facts.
 	rows, code, err := service.searchFactsWithArms(
 		t.Context(),
 		memoryFactsTestMemories(),
@@ -1035,7 +1141,7 @@ func TestSearchFactsWithArmsCapsAutoPrefixChannelsOnSmallTopN(t *testing.T) {
 			factsKept++
 		case memoryTopicsMessageType:
 			topicsKept++
-		case memoryTranscriptMessageType:
+		case "raw":
 			transcriptsKept++
 		}
 	}
@@ -1174,7 +1280,7 @@ func TestSearchFactsWithArmsSummaryAndOrderingCoverUpToEightSessions(t *testing.
 		}
 	})
 
-	t.Run("ordering_10_sessions_strides_to_8_headlines", func(t *testing.T) {
+	t.Run("ordering_10_sessions_strides_to_8_headlines_and_sessions", func(t *testing.T) {
 		topics, rawRows, facts := buildTopicsAndRaw(10)
 		rows, code, err := newService(topics, rawRows, facts).searchFactsWithArms(
 			t.Context(), memoryFactsTestMemories(), map[string]interface{}{"message_type": []string{"memory_facts"}},
@@ -1183,11 +1289,17 @@ func TestSearchFactsWithArmsSummaryAndOrderingCoverUpToEightSessions(t *testing.
 		if err != nil || code != 0 {
 			t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
 		}
-		var got []string
+		var got, sessions []string
 		for _, row := range rows {
-			if row["message_type"] == memoryTopicsMessageType {
+			switch row["message_type"] {
+			case memoryTopicsMessageType:
 				got = append(got, memoryStringParam(row["session_id"]))
+			case "raw":
+				sessions = append(sessions, memoryStringParam(row["session_id"]))
 			}
+		}
+		if strings.Join(sessions, ",") != "s1,s2,s3,s4,s6,s7,s8,s10" {
+			t.Fatalf("strided ordering sessions = %v", sessions)
 		}
 		if len(got) != memoryOrderingTopicQuota || got[0] != "s1" || got[len(got)-1] != "s10" {
 			t.Fatalf("10-session strided ordering topics = %v, want len=%d spanning s1..s10", got, memoryOrderingTopicQuota)
