@@ -350,6 +350,47 @@ func TestDeferTransientTaskSettlesStoppingTaskAsStopped(t *testing.T) {
 	}
 }
 
+// A stop that lands on a delivery with budget left must not wait for the next
+// redelivery: the paced nack would leave the row STOPPING for the whole backoff
+// interval with no worker watching it. The stop settles here and the caller
+// Acks, so no delayed nack is recorded.
+func TestDeferTransientTaskSettlesStoppingTaskBeforeTheBackoff(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanup := testutil.ReplaceDBForTest(t, db)
+	defer cleanup()
+	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+		Update("status", common.STOPPING).Error; err != nil {
+		t.Fatalf("set status STOPPING: %v", err)
+	}
+
+	ingestor := newUnitIngestor("test", 1)
+	handle := &transientTaskHandle{delivered: 4, limit: 16, budgetKnown: true}
+	taskCtx := newTransientTaskCtx(t.Context(), taskID, docID, handle)
+
+	if handled := ingestor.deferTransientTask(t.Context(), taskCtx, nil, errors.New("Infinity is initing")); handled {
+		t.Fatal("expected a stopped task to settle as terminal, not to be nacked")
+	}
+	if len(handle.delays) != 0 || handle.nacks.Load() != 0 {
+		t.Fatalf("a stop must not be delayed: delays=%v nacks=%d", handle.delays, handle.nacks.Load())
+	}
+	final, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if final.Status != common.STOPPED {
+		t.Fatalf("task status = %s, want STOPPED", final.Status)
+	}
+
+	var run entity.PipelineOperationLog
+	if err := db.First(&run, "id = ?", "run-"+taskID).Error; err != nil {
+		t.Fatalf("load pipeline log: %v", err)
+	}
+	if run.OperationStatus != string(entity.TaskStatusCancel) {
+		t.Fatalf("run status = %q, want %q", run.OperationStatus, entity.TaskStatusCancel)
+	}
+}
+
 // A task deleted while the last delivery retries has nothing left to settle.
 // Retrying would renew the delivery until the worker stops, so the write must
 // report settled on the first attempt and leave the message to the caller.

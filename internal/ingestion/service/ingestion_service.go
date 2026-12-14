@@ -1966,6 +1966,16 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 		e.nackTask(taskCtx, task.ID)
 		return true
 	}
+	// A stop can land between the pipeline's cancellation poll and this
+	// settlement, so a run the user already asked to stop arrives here as a
+	// transient failure. The paced nack below would leave the row STOPPING for
+	// a whole backoff interval with no worker watching it, and the stop would
+	// only finish on a later delivery. Finish it here instead, through the
+	// same run-fenced writes the exhausted branch uses. A row that is RUNNING,
+	// rebound, unreadable or not writable keeps the delay.
+	if e.settleRequestedStop(ctx, taskCtx, hb, claimAt) {
+		return false
+	}
 	delay := transientRedeliveryDelay(delivered)
 	hb.Stop() // no InProgress may race the nack below
 	if nacker, ok := taskCtx.Handle.(interface{ NackWithDelay(time.Duration) error }); ok {
@@ -1976,6 +1986,55 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 		}
 	}
 	e.nackTask(taskCtx, task.ID)
+	return true
+}
+
+// settleRequestedStop finishes a stop that raced the transient settlement, so a
+// stopped task does not wait for the next redelivery to leave STOPPING. It
+// reports whether it settled the message; the caller then Acks. Only a row that
+// is STOPPING and still bound to this delivery's run is touched: a rebound row
+// belongs to the replacement run, and an already terminal row keeps the outcome
+// it recorded. A write that does not land returns false, leaving the message to
+// the ordinary paced redelivery, which re-reads the status.
+func (e *Ingestor) settleRequestedStop(ctx context.Context, taskCtx *taskpkg.TaskContext, hb *Heartbeat, claimAt *time.Time) bool {
+	if taskCtx == nil || taskCtx.IngestionTask == nil {
+		return false
+	}
+	task := taskCtx.IngestionTask
+	runID := task.RunID()
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	current, err := e.ingestionTaskSvc.GetTask(readCtx, task.ID)
+	if err != nil {
+		// An unreadable row is not evidence of a stop.
+		return false
+	}
+	if current.Status != common.STOPPING {
+		return false
+	}
+	if runID != "" && current.RunID() != runID {
+		// The replacement run owns the task and settles it on its own delivery.
+		return false
+	}
+	switch outcome := e.markStopped(ctx, task.ID, runID); outcome {
+	case stopWritten:
+		// This delivery moved the run to STOPPED, so its ledger entry is this
+		// delivery's to write. The duration comes from the claim stamp read
+		// above: a run that never flushed progress would record zero otherwise.
+		e.recordTerminalPipelineLogAt(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.", terminalDuration(claimAt))
+	case stopAlreadyTerminal:
+		// Still bound to this run and already STOPPED: the entry was written
+		// elsewhere, and the snapshot and the gauge are this delivery's to close.
+	case stopRebound:
+		// Settled, but by the replacement run's worker, which owns its writes.
+		hb.Stop()
+		return true
+	default:
+		return false
+	}
+	e.markProgressTerminal(taskCtx.Ctx, task, string(entity.TaskStatusCancel))
+	e.resetRunGauge(ctx, taskCtx.Handle, task, claimAt)
+	hb.Stop()
 	return true
 }
 
