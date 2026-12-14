@@ -123,12 +123,15 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		return "", err
 	}
 	// A retried task restores the failures committed with its cursor as well as
-	// the ones the last completed poll stored.
+	// the ones the last completed poll stored. They only drive selection: what
+	// gets stored next is this poll's own failures, so a source that recovered
+	// is retired instead of being selected again on every poll.
 	deferredSources, tooManyDeferred := mergeDeferredSources(checkpointState.Deferred, storedDeferred)
 	if tooManyDeferred {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Deferred sync sources exceed the supported limit")
 		return "", fmt.Errorf("deferred sources for connector %s exceed the %d-source limit", taskContext.Connector.ID, deferredSourceLimit)
 	}
+	pollFailures := []string{}
 	session, err := r.openSyncSession(ctx, taskContext, sourceType, fingerprints, &checkpointState, connector, deferredSources)
 	if err != nil {
 		return "", err
@@ -165,7 +168,7 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 			if !errors.Is(nextErr, syncerconnector.ErrSyncResumeInvalid) || checkpointState.RestartCount >= r.config.MaxAnchorRestartCount {
 				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not read sync source batch")
 			}
-			if err = r.collectResults(ctx, taskContext.Task.ID, batches, &checkpointState, &stats, &deferredSources); err != nil {
+			if err = r.collectResults(ctx, taskContext.Task.ID, batches, &checkpointState, &stats, &pollFailures); err != nil {
 				return "", err
 			}
 			if errors.Is(nextErr, syncerconnector.ErrSyncResumeInvalid) {
@@ -189,7 +192,7 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		// for a bound, draining the oldest first so its worker is released
 		// before the next batch is queued.
 		if batchLimit > 0 && len(batches) >= batchLimit {
-			if err = r.collectResults(ctx, taskContext.Task.ID, batches[:1], &checkpointState, &stats, &deferredSources); err != nil {
+			if err = r.collectResults(ctx, taskContext.Task.ID, batches[:1], &checkpointState, &stats, &pollFailures); err != nil {
 				return "", err
 			}
 			batches = batches[1:]
@@ -204,7 +207,7 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		batches = append(batches, job)
 	}
 
-	if err = r.collectResults(ctx, taskContext.Task.ID, batches, &checkpointState, &stats, &deferredSources); err != nil {
+	if err = r.collectResults(ctx, taskContext.Task.ID, batches, &checkpointState, &stats, &pollFailures); err != nil {
 		return "", err
 	}
 
@@ -214,7 +217,7 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 	// Persist this poll's failures before the window advances. A failed write
 	// fails the poll, so the sources stay inside the window and are retried
 	// instead of disappearing with the old checkpoint.
-	if err := r.saveDeferredSources(ctx, taskContext, deferredSources); err != nil {
+	if err := r.saveDeferredSources(ctx, taskContext, pollFailures); err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not save deferred sync sources")
 		return "", err
 	}
