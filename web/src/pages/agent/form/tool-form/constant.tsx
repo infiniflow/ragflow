@@ -13,6 +13,7 @@ import SofyaForm from './sofya-form';
 import DatacircleForm from './datacircle-form';
 import Search1APIForm from './search1api-form';
 import SearchApiForm from './searchapi-form';
+import OctenForm from './octen-form';
 import SpecStreamForm from './specstream-form';
 import AnySearchDiscoverForm from './anysearch-discover-form';
 import AnySearchExtractForm from './anysearch-extract-form';
@@ -58,6 +59,7 @@ export const ToolFormConfigMap = {
   [Operator.Search1APISearch]: Search1APIForm,
   [Operator.Search1APICrawl]: ApiKeyToolForm,
   [Operator.SearchApiSearch]: SearchApiForm,
+  [Operator.OctenSearch]: OctenForm,
   [Operator.SpecStreamSearch]: SpecStreamForm,
   [Operator.SpecStreamExtract]: ApiKeyToolForm,
   [Operator.AnySearchSearch]: AnySearchSearchForm,
