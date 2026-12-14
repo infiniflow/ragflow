@@ -33,11 +33,15 @@ describe('Persian direction controls', () => {
 
   test('radio groups respect explicit direction and Persian defaults', () => {
     const { rerender } = render(
-      <RadioGroup><RadioGroupItem value="a" aria-label="A" /></RadioGroup>,
+      <RadioGroup>
+        <RadioGroupItem value="a" aria-label="A" />
+      </RadioGroup>,
     );
     expect(screen.getByRole('radiogroup')).toHaveAttribute('dir', 'rtl');
     rerender(
-      <RadioGroup dir="ltr"><RadioGroupItem value="a" aria-label="A" /></RadioGroup>,
+      <RadioGroup dir="ltr">
+        <RadioGroupItem value="a" aria-label="A" />
+      </RadioGroup>,
     );
     expect(screen.getByRole('radiogroup')).toHaveAttribute('dir', 'ltr');
   });
