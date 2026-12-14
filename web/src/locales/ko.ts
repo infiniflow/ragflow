@@ -3048,6 +3048,7 @@ export default {
       imageOcrParsingMethod: 'OCR 모델',
       imageOcrParsingMethodTip:
         '구성된 OCR 모델 인스턴스를 선택하세요. DeepDoc은 로컬에서 실행되며 레이아웃 분석과 표 구조를 포함합니다. 외부 OCR 모델은 텍스트만 반환합니다.',
+      imageOcrBuiltInEngine: 'DeepDoc(내장)',
       imageOcrModelPlaceholder: 'OCR 모델 선택',
       imageOcrModelsError:
         'OCR 모델을 불러오지 못했습니다. 선택은 변경되지 않았습니다. 나중에 다시 시도하세요.',

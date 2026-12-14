@@ -3106,6 +3106,7 @@ Best for: Documents with flowing, contextually connected content — such as boo
       imageOcrParsingMethod: 'OCR model',
       imageOcrParsingMethodTip:
         'Choose a configured OCR model instance. DeepDoc runs locally and includes layout analysis and table structure; external OCR models return text only.',
+      imageOcrBuiltInEngine: 'DeepDoc (built-in)',
       imageOcrModelPlaceholder: 'Select an OCR model',
       imageOcrModelsError:
         'Could not load OCR models. Your selection is unchanged. Try again later.',

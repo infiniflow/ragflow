@@ -31,17 +31,14 @@ const ImageOcrProviders = [
   'DeepDoc',
   'PaddleOCR',
   'PaddleOCR.local',
-  'MinerU',
-  'MinerU.Net',
   'MiniCPM-OCR',
   'Mistral',
+  'Mistral OCR',
   'SoMark',
   'Unlimited-OCR-2',
-  'MonkeyOCRv2',
   '302.AI',
   'BaiduYiyan',
   'GiteeAI',
-  'Nace',
 ];
 const DeepDocProvider = 'DeepDoc';
 const DeepDocBuiltIn = 'deepdoc';
@@ -98,10 +95,40 @@ function ImageOcrModelFields({ prefix }: CommonProps) {
     () => models.filter((model) => model.model_id),
     [models],
   );
-  const treeData = useMemo(
-    () => collapseInstanceModels(modelTree, ImageOcrProviders),
-    [modelTree],
-  );
+  const treeData = useMemo(() => {
+    const collapsed = collapseInstanceModels(modelTree, ImageOcrProviders);
+    // Keep a working local engine selectable even when the model request
+    // fails or the cache is empty. Dedupe against a synthesized DeepDoc node.
+    const containsDeepDoc = (nodes: typeof collapsed): boolean =>
+      nodes.some(
+        (node) =>
+          node.id === DeepDocBuiltIn ||
+          node.id === DeepDocInMemoryRef ||
+          (node.children?.length ? containsDeepDoc(node.children) : false),
+      );
+    const hasDeepDocNode = containsDeepDoc(collapsed);
+    const withDeepDoc = hasDeepDocNode
+      ? collapsed
+      : [
+          {
+            id: DeepDocBuiltIn,
+            title: t('flow.imageOcrBuiltInEngine'),
+            children: [],
+          },
+          ...collapsed,
+        ];
+    // Stored deployments may carry "Mistral OCR" as the provider name. Show
+    // the standard name while keeping the node id (and collapse behaviour).
+    return withDeepDoc.map((node) =>
+      node.id === 'Mistral OCR'
+        ? {
+            ...node,
+            title: 'Mistral',
+            searchKeywords: [...(node.searchKeywords ?? []), 'Mistral OCR'],
+          }
+        : node,
+    );
+  }, [modelTree, t]);
   const renderMissingModel = useCallback(
     (value: string) => (
       <MissingModelLabel value={value} resourceTenantId={resourceTenantId} />
@@ -129,7 +156,7 @@ function ImageOcrModelFields({ prefix }: CommonProps) {
         builtIn ??
         allAddedModels.find((model) => model.model_id === DeepDocInMemoryRef)
           ?.model_id ??
-        ''
+        DeepDocBuiltIn
       );
     }
     if (ref) {
@@ -147,7 +174,7 @@ function ImageOcrModelFields({ prefix }: CommonProps) {
       allAddedModels.find(
         (model) => model.provider_name === DeepDocProvider && model.model_id,
       )?.model_id ??
-      ''
+      DeepDocBuiltIn
     );
   }, [isDeepDocEngine, selectedRef, allAddedModels]);
 
@@ -224,6 +251,7 @@ function ImageOcrModelFields({ prefix }: CommonProps) {
       >
         {() => (
           <TreeSelect
+            keyboardNavigable
             data={treeData}
             value={normalizedValue}
             onChange={handleChange}
@@ -231,7 +259,9 @@ function ImageOcrModelFields({ prefix }: CommonProps) {
             loading={!isFetched}
             renderMissingValue={renderMissingModel}
             renderSelected={(node) =>
-              node ? (node.label ?? node.title) : null
+              node
+                ? (node.label ?? node.title)
+                : t('flow.imageOcrModelPlaceholder')
             }
             showSearch
             defaultExpandAll

@@ -2921,6 +2921,7 @@ En uygun olduğu durumlar: Anlatı bütünlüğünün bitişik paragrafları bir
       imageOcrParsingMethod: 'OCR modeli',
       imageOcrParsingMethodTip:
         'Yapılandırılmış bir OCR model örneği seçin. DeepDoc yerel olarak çalışır ve düzen analizi ile tablo yapısını içerir; harici OCR modelleri yalnızca metin döndürür.',
+      imageOcrBuiltInEngine: 'DeepDoc (yerleşik)',
       imageOcrModelPlaceholder: 'Bir OCR modeli seçin',
       imageOcrModelsError:
         'OCR modelleri yüklenemedi. Seçiminiz değişmedi. Lütfen daha sonra tekrar deneyin.',

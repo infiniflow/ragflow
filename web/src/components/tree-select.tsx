@@ -9,7 +9,13 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react';
-import { forwardRef, useCallback, useMemo, useState } from 'react';
+import {
+  forwardRef,
+  useCallback,
+  useMemo,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   collectBranchIds,
@@ -61,6 +67,7 @@ function TreeSelectValueDisplay({
 }
 
 interface TreeSelectRowsProps {
+  keyboardNavigable?: boolean;
   nodes: TreeSelectNode[];
   level: number;
   expandedIds: Set<string>;
@@ -75,6 +82,7 @@ function TreeSelectRow({
   expandedIds,
   loadingIds,
   value,
+  keyboardNavigable,
   onSelectNode,
 }: TreeSelectRowsProps & { node: TreeSelectNode }) {
   const leaf = !node.children?.length;
@@ -84,6 +92,37 @@ function TreeSelectRow({
   const handleClick = useCallback(() => {
     onSelectNode(node);
   }, [node, onSelectNode]);
+
+  const handleKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (!keyboardNavigable || node.disabled) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        onSelectNode(node);
+        return;
+      }
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        const items = Array.from(
+          event.currentTarget.parentElement?.querySelectorAll<HTMLElement>(
+            '[role="treeitem"]:not([aria-disabled="true"])',
+          ) ?? [],
+        );
+        const index = items.indexOf(event.currentTarget);
+        const next = event.key === 'ArrowUp' ? index - 1 : index + 1;
+        items[next]?.focus();
+        return;
+      }
+      if (
+        (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+        node.children?.length
+      ) {
+        event.preventDefault();
+        onSelectNode(node); // branch nodes toggle expansion on selection
+      }
+    },
+    [keyboardNavigable, node, onSelectNode],
+  );
 
   return (
     <div>
@@ -102,6 +141,13 @@ function TreeSelectRow({
           paddingBottom: '6px',
         }}
         onClick={handleClick}
+        role={keyboardNavigable ? 'treeitem' : undefined}
+        aria-selected={keyboardNavigable ? selected : undefined}
+        aria-disabled={keyboardNavigable && node.disabled ? true : undefined}
+        tabIndex={
+          keyboardNavigable && !node.disabled ? (selected ? 0 : -1) : undefined
+        }
+        onKeyDown={keyboardNavigable ? handleKeyDown : undefined}
       >
         <span className="w-4 h-4 mr-0.5 flex-shrink-0 flex items-center justify-center">
           {!leaf && (
@@ -126,6 +172,7 @@ function TreeSelectRow({
             expandedIds={expandedIds}
             loadingIds={loadingIds}
             value={value}
+            keyboardNavigable={keyboardNavigable}
             onSelectNode={onSelectNode}
           />
         </div>
@@ -145,6 +192,7 @@ function TreeSelectNodeList(props: TreeSelectRowsProps) {
 }
 
 interface TreeSelectDropdownProps {
+  keyboardNavigable?: boolean;
   dropdownHeader?: React.ReactNode;
   showSearch?: boolean;
   searchTerm: string;
@@ -157,6 +205,7 @@ interface TreeSelectDropdownProps {
 }
 
 function TreeSelectDropdown({
+  keyboardNavigable,
   dropdownHeader,
   showSearch,
   searchTerm,
@@ -175,7 +224,10 @@ function TreeSelectDropdown({
   }, []);
 
   return (
-    <>
+    <div
+      role={keyboardNavigable ? 'tree' : undefined}
+      data-keyboard-tree={keyboardNavigable ? 'true' : undefined}
+    >
       {dropdownHeader}
       {showSearch && (
         <div className="px-3 pt-2 pb-1">
@@ -199,6 +251,7 @@ function TreeSelectDropdown({
             expandedIds={expandedIds}
             loadingIds={loadingIds}
             value={value}
+            keyboardNavigable={keyboardNavigable}
             onSelectNode={onSelectNode}
           />
         ) : (
@@ -207,11 +260,12 @@ function TreeSelectDropdown({
           </div>
         )}
       </div>
-    </>
+    </div>
   );
 }
 
 interface TreeSelectProps {
+  keyboardNavigable?: boolean;
   data: TreeSelectNode[];
   dropdownHeader?: React.ReactNode;
   open?: boolean;
@@ -267,6 +321,7 @@ interface TreeSelectProps {
 export const TreeSelect = forwardRef<HTMLButtonElement, TreeSelectProps>(
   function TreeSelect(
     {
+      keyboardNavigable,
       data,
       dropdownHeader,
       open: controlledOpen,
@@ -452,8 +507,23 @@ export const TreeSelect = forwardRef<HTMLButtonElement, TreeSelectProps>(
           className="rounded-2xl p-0 w-auto min-w-[var(--radix-popover-trigger-width)]"
           align="start"
           sideOffset={4}
+          onOpenAutoFocus={(event) => {
+            if (!keyboardNavigable) return;
+            const target =
+              document.querySelector<HTMLElement>(
+                '[data-keyboard-tree="true"] [role="treeitem"][tabindex="0"]',
+              ) ??
+              document.querySelector<HTMLElement>(
+                '[data-keyboard-tree="true"] [role="treeitem"]',
+              );
+            if (target) {
+              event.preventDefault();
+              target.focus();
+            }
+          }}
         >
           <TreeSelectDropdown
+            keyboardNavigable={keyboardNavigable}
             dropdownHeader={dropdownHeader}
             showSearch={showSearch}
             searchTerm={searchTerm}

@@ -2655,6 +2655,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       imageOcrParsingMethod: 'OCR 模型',
       imageOcrParsingMethodTip:
         '选择已配置的 OCR 模型实例。DeepDoc 在本地运行，包含版面分析与表格结构；外部 OCR 模型仅返回文字。',
+      imageOcrBuiltInEngine: 'DeepDoc（内置）',
       imageOcrModelPlaceholder: '选择 OCR 模型',
       imageOcrModelsError: 'OCR 模型加载失败，已保留当前选择。请稍后重试。',
       imageOcrNoModels:

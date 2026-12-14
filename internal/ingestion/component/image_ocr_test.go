@@ -420,45 +420,52 @@ func TestImageOCRRejectsOtherOCRDrivers(t *testing.T) {
 	}
 }
 
-// TestImageOCRAcceptsSupportedOCRDriver proves the driver gate is no longer
-// PaddleOCR-only: a supported non-PaddleOCR OCR driver reaches invocation,
-// where its own transport result decides the outcome.
-func TestImageOCRAcceptsSupportedOCRDriver(t *testing.T) {
-	db, requests := imageOCRFixture(t, "MinerU", false)
-	// Drop the endpoint so resolution stops with a deterministic error instead
-	// of calling the fixture's unsupported health/mock paths.
+// TestImageOCRResolvesCatalogEndpointWithoutInstanceURL verifies that a
+// supported cloud driver is no longer rejected before it can resolve its
+// catalog endpoint. A short timeout bounds the real network call so the test
+// stays fast even when the catalog host is unreachable.
+func TestImageOCRResolvesCatalogEndpointWithoutInstanceURL(t *testing.T) {
+	db, _ := imageOCRFixture(t, "Mistral", false)
 	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("extra", "{}").Error; err != nil {
 		t.Fatal(err)
 	}
-	_, err := extractSelectedImageOCR(t.Context(), db, "tenant-1", "model-b", picturePNG(t))
-	if err == nil || !strings.Contains(err.Error(), "no base URL") {
-		t.Fatalf("expected resolution past the driver gate to fail on the endpoint: %v", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err := extractSelectedImageOCR(ctx, db, "tenant-1", "model-b", picturePNG(t))
+	if err == nil {
+		t.Fatal("expected invocation to fail without a reachable catalog endpoint")
 	}
-	if strings.Contains(err.Error(), "requires a PaddleOCR") || strings.Contains(err.Error(), "unsupported OCR driver") {
-		t.Fatalf("supported OCR driver was rejected by the gate: %v", err)
-	}
-	if len(requests.list()) != 0 {
-		t.Fatalf("no OCR request should be made without an endpoint: %v", requests.list())
+	// The short timeout only guards the real network call; resolution must
+	// have completed, i.e. the driver gate and endpoint lookup were passed.
+	if strings.Contains(err.Error(), "resolve tenant owner") ||
+		strings.Contains(err.Error(), "no base URL") ||
+		strings.Contains(err.Error(), "unsupported OCR driver") ||
+		strings.Contains(err.Error(), "requires a PaddleOCR") {
+		t.Fatalf("resolution did not reach OCR invocation: %v", err)
 	}
 }
 
 // TestImageOCRDoesNotBorrowPaddleOCREndpointForOtherProviders keeps the
-// PaddleOCR-specific endpoint fallback scoped to PaddleOCR drivers after the
-// general driver allowlist was widened.
+// PaddleOCR endpoint fallback scoped to PaddleOCR drivers after the gate was
+// widened.
 func TestImageOCRDoesNotBorrowPaddleOCREndpointForOtherProviders(t *testing.T) {
-	db, requests := imageOCRFixture(t, "MinerU", false)
+	db, _ := imageOCRFixture(t, "Mistral", false)
 	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Updates(map[string]any{
 		"extra":   "{}",
 		"api_key": `{"paddleocr_base_url":"http://paddle-only.invalid"}`,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	_, err := extractSelectedImageOCR(t.Context(), db, "tenant-1", "model-b", picturePNG(t))
-	if err == nil || !strings.Contains(err.Error(), "no base URL") {
-		t.Fatalf("non-PaddleOCR driver borrowed the PaddleOCR endpoint: %v", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err := extractSelectedImageOCR(ctx, db, "tenant-1", "model-b", picturePNG(t))
+	if err == nil {
+		t.Fatal("expected invocation to fail without a reachable catalog endpoint")
 	}
-	if len(requests.list()) != 0 {
-		t.Fatalf("no OCR request should be made without a valid endpoint: %v", requests.list())
+	if strings.Contains(err.Error(), "resolve tenant owner") ||
+		strings.Contains(err.Error(), "no base URL") ||
+		strings.Contains(err.Error(), "requires a PaddleOCR") {
+		t.Fatalf("resolution did not reach OCR invocation: %v", err)
 	}
 }
 

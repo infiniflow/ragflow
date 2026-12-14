@@ -3232,6 +3232,7 @@ export default {
       imageOcrParsingMethod: 'OCRモデル',
       imageOcrParsingMethodTip:
         '設定済みのOCRモデルインスタンスを選択します。DeepDocはローカルで動作し、レイアウト解析と表構造を含みます。外部OCRモデルはテキストのみを返します。',
+      imageOcrBuiltInEngine: 'DeepDoc（組み込み）',
       imageOcrModelPlaceholder: 'OCRモデルを選択',
       imageOcrModelsError:
         'OCRモデルを読み込めませんでした。選択は変更されていません。しばらくしてから再試行してください。',

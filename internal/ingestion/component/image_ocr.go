@@ -36,17 +36,13 @@ import (
 var imageOCRDrivers = map[string]struct{}{
 	"paddleocr":       {},
 	"paddleocr.local": {},
-	"mineru":          {},
-	"mineru.net":      {},
 	"minicpm-ocr":     {},
 	"mistral":         {},
 	"somark":          {},
 	"unlimited_ocr":   {},
-	"monkeyocrv2":     {},
 	"302ai":           {},
 	"baiduyiyan":      {},
 	"giteeai":         {},
-	"nace":            {},
 }
 
 func supportsImageOCRDriver(driver modelModule.ModelDriver) bool {
@@ -108,6 +104,20 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 						zap.String("tenant_id", tenantID),
 						zap.String("model_id", model.ID),
 						zap.String("instance_id", instance.ID))
+				}
+			}
+		}
+		// Non-PaddleOCR cloud drivers may rely on their catalog endpoint when
+		// the instance has no URL override. Resolve it from the provider row
+		// (same catalog lookup the driver factory uses) without touching the
+		// driver or the shared ModelDriver interface. A missing lookup keeps
+		// the original terminal error below.
+		if baseURL == "" && !isPaddleOCRDriver(target.driver) {
+			var providerRow entity.TenantModelProvider
+			if err := db.Where("id = ?", instance.ProviderID).Take(&providerRow).Error; err == nil {
+				catalogName := modelModule.CatalogProviderName(providerRow.ProviderName)
+				if providerInfo := dao.GetModelProviderManager().FindProvider(catalogName); providerInfo != nil {
+					baseURL = strings.TrimSpace(providerInfo.URL["default"])
 				}
 			}
 		}

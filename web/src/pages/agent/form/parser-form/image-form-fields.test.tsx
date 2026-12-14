@@ -278,6 +278,33 @@ describe('image OCR model tree', () => {
     expect(screen.getByTestId('image-ocr-model')).toHaveTextContent('Cloud B');
   });
 
+  it('supports keyboard selection in both directions', () => {
+    setModels(ocrModels);
+    render(<ParserImageForm engine="paddleocr" modelRef="cloud-b" />);
+    fireEvent.click(screen.getByTestId('image-ocr-model'));
+
+    const treeItemFor = (text: string) =>
+      screen
+        .getAllByText(text)
+        .map((el) => el.closest('[role="treeitem"]'))
+        .find(Boolean) as HTMLElement | undefined;
+
+    const deepDocItem = treeItemFor('DeepDoc Built-in');
+    expect(deepDocItem).toBeTruthy();
+    fireEvent.keyDown(deepDocItem!, { key: 'Enter' });
+    expect(screen.getByTestId('saved-values')).toHaveTextContent(
+      '"parse_method":"deepdoc","layout_recognizer":"inst-deepdoc"',
+    );
+
+    fireEvent.click(screen.getByTestId('image-ocr-model'));
+    const cloudItem = treeItemFor('Cloud B');
+    expect(cloudItem).toBeTruthy();
+    fireEvent.keyDown(cloudItem!, { key: ' ' });
+    expect(screen.getByTestId('saved-values')).toHaveTextContent(
+      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
+    );
+  });
+
   it('binds the tree to layout_recognizer so its validation error has a form item', () => {
     setModels(ocrModels);
     render(<ParserImageForm engine="paddleocr" modelRef="" />);
@@ -304,6 +331,74 @@ describe('image OCR model tree', () => {
     );
     expect(screen.getByTestId('image-ocr-model')).toHaveTextContent('Cloud B');
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('keeps a built-in DeepDoc choice while the model request fails', () => {
+    setModels([], true, true);
+    render(<ParserImageForm engine="paddleocr" modelRef="deleted-model" />);
+
+    // The stored external reference is preserved, not silently replaced.
+    expect(screen.getByTestId('image-ocr-model')).toHaveTextContent(
+      'Missing: deleted-model',
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'flow.imageOcrModelsError',
+    );
+
+    fireEvent.click(screen.getByTestId('image-ocr-model'));
+    fireEvent.click(screen.getByText('flow.imageOcrBuiltInEngine'));
+
+    expect(screen.getByTestId('saved-values')).toHaveTextContent(
+      '"parse_method":"deepdoc","layout_recognizer":""',
+    );
+  });
+
+  it('does not inject a second DeepDoc node when one already exists', () => {
+    setModels([
+      ...ocrModels,
+      addedModel({
+        model_id: 'deepdoc',
+        name: 'Enrolled Built In',
+        provider_name: 'DeepDoc',
+        instance_name: 'Enrolled Built In',
+      }),
+    ]);
+    render(<ParserImageForm />);
+    fireEvent.click(screen.getByTestId('image-ocr-model'));
+
+    expect(
+      screen.queryByText('flow.imageOcrBuiltInEngine'),
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByText('Enrolled Built In').length).toBeGreaterThan(0);
+  });
+
+  it('shows the placeholder when no node is selected', () => {
+    render(<ParserImageForm engine="paddleocr" modelRef="" />);
+    expect(screen.getByTestId('image-ocr-model')).toHaveTextContent(
+      'flow.imageOcrModelPlaceholder',
+    );
+  });
+
+  it('shows the stored Mistral OCR provider under the standard name and keeps it searchable', () => {
+    setModels([
+      ...ocrModels,
+      addedModel({
+        model_id: 'mistral-legacy',
+        name: 'legacy-model',
+        provider_name: 'Mistral OCR',
+        instance_name: 'Legacy',
+      }),
+    ]);
+    render(<ParserImageForm />);
+    fireEvent.click(screen.getByTestId('image-ocr-model'));
+
+    expect(screen.getByText('Mistral')).toBeInTheDocument();
+    expect(screen.queryByText('Mistral OCR')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText('common.search'), {
+      target: { value: 'Mistral OCR' },
+    });
+    expect(screen.getByText('Mistral')).toBeInTheDocument();
   });
 });
 
