@@ -1,4 +1,9 @@
-import { noteCanvasDraftRestored } from '@/components/canvas/canvas-background';
+import {
+  canvasBackgroundFromDsl,
+  noteCanvasDraftRestored,
+  useDraftCanvasBackground,
+  writeStoredCanvasBackground,
+} from '@/components/canvas/canvas-background';
 import { DSL } from '@/interfaces/database/agent';
 import useGraphStore from '../store';
 import { dslToGraph } from '../utils/dsl-bridge';
@@ -7,6 +12,10 @@ import {
   endCanvasRestore,
   getActiveAgentId,
   getGraphOwner,
+  hasKeepLocalBackground,
+  installRestoredBackground,
+  noteConfirmedBackground,
+  retainRestoredGraph,
   setGraphOwner,
   setRestoredDraftBase,
 } from './draft-session';
@@ -36,6 +45,16 @@ export function queueCanvasRestore(
         store.setEdges(graph.edges);
         setGraphOwner(canvasId);
         setRestoredDraftBase(canvasId, restoredDsl as Record<string, unknown>);
+        if (!hasKeepLocalBackground(canvasId)) {
+          const restoredBackground = canvasBackgroundFromDsl(restoredDsl);
+          noteConfirmedBackground(canvasId, restoredBackground);
+          installRestoredBackground(canvasId, restoredBackground);
+          const draft = useDraftCanvasBackground.getState();
+          draft.setSetting(canvasId, restoredBackground);
+          draft.releaseHold(canvasId);
+          writeStoredCanvasBackground(canvasId, restoredBackground);
+        }
+        retainRestoredGraph(canvasId);
       }
       noteCanvasDraftRestored(canvasId);
       return true;

@@ -502,4 +502,222 @@ describe('canvas background draft', () => {
     setActiveAgentId('agent-2');
     expect(imageSelectionStillOnCanvas('agent-1')).toBe(false);
   });
+
+  it('does not save an empty graph while detail for that canvas is still unsettled', async () => {
+    const { result } = renderHook(() => {
+      useFetchDataOnMount();
+      return { background: useCanvasBackground() };
+    });
+    await waitFor(() => {
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(0);
+    });
+    act(() => {
+      setGraphOwner(null);
+      useGraphStore.getState().setNodes([]);
+      useGraphStore.getState().setEdges([]);
+    });
+    await act(async () => {
+      await result.current.background.update({
+        mode: 'color',
+        color: '#112233',
+      });
+    });
+    expect(mockSaveAgent).not.toHaveBeenCalled();
+  });
+
+  it('reapplies a skipped detail response when the draft queue drains', async () => {
+    let release: (value: { code: number; data: object }) => void = () =>
+      undefined;
+    mockSaveAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { result, rerender } = renderHook(() => {
+      useFetchDataOnMount();
+      return { saveGraph: useSaveGraph(false, true).saveGraph };
+    });
+    await waitFor(() => {
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(0);
+    });
+    let pending: Promise<unknown> | undefined;
+    act(() => {
+      pending = result.current.saveGraph(undefined, undefined, undefined, true);
+    });
+    await waitFor(() => expect(mockSaveAgent).toHaveBeenCalledTimes(1));
+    act(() => {
+      setGraphOwner(null);
+      useGraphStore.getState().setNodes([]);
+      useGraphStore.getState().setEdges([]);
+    });
+    mockUseFetchAgent.mockReturnValue({
+      data: agent(7),
+      loading: false,
+      refetch: jest.fn(),
+    });
+    rerender();
+    expect(useGraphStore.getState().nodes).toEqual([]);
+    mockSaveAgent.mockResolvedValue({ code: 0, data: {} });
+    await act(async () => {
+      release({ code: 0, data: {} });
+      await pending;
+    });
+    await waitFor(() => {
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(7);
+    });
+  });
+
+  it('rebuilds a background chosen during a second restore onto that restore', async () => {
+    const { result } = renderHook(() => {
+      useFetchDataOnMount();
+      return { background: useCanvasBackground() };
+    });
+    await waitFor(() => {
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(0);
+    });
+    let releaseSecond: (value: boolean) => void = () => undefined;
+    const first = queueCanvasRestore('agent-1', agent(5).dsl, async () => true);
+    const second = queueCanvasRestore(
+      'agent-1',
+      agent(8).dsl,
+      () =>
+        new Promise((resolve) => {
+          releaseSecond = resolve;
+        }),
+    );
+    await waitFor(() =>
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(5),
+    );
+    let color: Promise<unknown> = Promise.resolve();
+    act(() => {
+      color = result.current.background.update({
+        mode: 'color',
+        color: '#112233',
+      });
+    });
+    await act(async () => {
+      releaseSecond(true);
+      await first;
+      await second;
+      await color;
+    });
+    const saved = mockSaveAgent.mock.calls.at(-1)[0];
+    expect(saved.dsl.graph.nodes[0].position).toEqual({ x: 8, y: 0 });
+    expect(saved.dsl.canvas_background).toEqual({
+      mode: 'color',
+      color: '#112233',
+    });
+  });
+
+  it('keeps the restored background when stale detail is still cached', async () => {
+    const colored = agent(0, { mode: 'color', color: '#112233' });
+    mockUseFetchAgent.mockReturnValue({
+      data: colored,
+      loading: false,
+      refetch: jest.fn(),
+    });
+    const { result, rerender } = renderHook(() => {
+      useFetchDataOnMount();
+      return {
+        background: useCanvasBackground(),
+        saveGraph: useSaveGraph(false, true).saveGraph,
+      };
+    });
+    await waitFor(() => {
+      expect(useDraftCanvasBackground.getState().settings['agent-1']).toEqual({
+        mode: 'color',
+        color: '#112233',
+      });
+    });
+    await act(async () => {
+      await queueCanvasRestore('agent-1', agent(5).dsl, async () => true);
+    });
+    rerender();
+    expect(useDraftCanvasBackground.getState().settings['agent-1']).toEqual({
+      mode: 'default',
+    });
+    await act(async () => {
+      await result.current.saveGraph(undefined, undefined, undefined, true);
+    });
+    const saved = mockSaveAgent.mock.calls.at(-1)[0];
+    expect(saved.dsl.canvas_background).toEqual({ mode: 'default' });
+    expect(saved.dsl.graph.nodes[0].position.x).toBe(5);
+  });
+
+  it('applies a variable edit onto the restored graph', async () => {
+    const { result } = renderHook(() => {
+      useFetchDataOnMount();
+      return { saveGraph: useSaveGraph(false, true).saveGraph };
+    });
+    await waitFor(() => {
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(0);
+    });
+    const restore = queueCanvasRestore(
+      'agent-1',
+      agent(5).dsl,
+      async () => true,
+    );
+    let saved: Promise<unknown> = Promise.resolve();
+    act(() => {
+      saved = result.current.saveGraph(undefined, {
+        globalVariables: {
+          topic: { type: 'line', value: 'keep' },
+        },
+      });
+    });
+    await act(async () => {
+      await restore;
+      await saved;
+    });
+    const dsl = mockSaveAgent.mock.calls.at(-1)[0].dsl;
+    expect(dsl.graph.nodes[0].position.x).toBe(5);
+    expect(dsl.variables.topic.value).toBe('keep');
+  });
+
+  it('rolls a rejected choice back to the last confirmed background', async () => {
+    let releaseFirst: (value: { code: number; data: object }) => void = () =>
+      undefined;
+    mockSaveAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseFirst = resolve;
+        }),
+    );
+    const { result } = renderHook(() => {
+      useFetchDataOnMount();
+      return { background: useCanvasBackground() };
+    });
+    await waitFor(() => {
+      expect(useDraftCanvasBackground.getState().settings['agent-1']).toEqual({
+        mode: 'color',
+        color: '#111827',
+      });
+    });
+    let first: Promise<unknown> = Promise.resolve();
+    act(() => {
+      first = result.current.background.update({
+        mode: 'color',
+        color: '#0000ff',
+      });
+    });
+    await waitFor(() => expect(mockSaveAgent).toHaveBeenCalledTimes(1));
+    mockSaveAgent.mockResolvedValueOnce({ code: 102, data: {} });
+    let second: Promise<unknown> = Promise.resolve();
+    act(() => {
+      second = result.current.background.update({
+        mode: 'color',
+        color: '#ff0000',
+      });
+    });
+    await act(async () => {
+      releaseFirst({ code: 102, data: {} });
+      await first;
+      await second;
+    });
+    expect(useDraftCanvasBackground.getState().settings['agent-1']).toEqual({
+      mode: 'color',
+      color: '#111827',
+    });
+  });
 });

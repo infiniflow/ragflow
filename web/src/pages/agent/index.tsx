@@ -43,10 +43,7 @@ import { PublishConfirmDialog } from './components/publish-confirm-dialog';
 import { ResourceTenantIdContext } from './context';
 import { GlobalParamSheet } from './gobal-variable-sheet';
 import { useBuildDslData } from './hooks/use-build-dsl';
-import {
-  overlayDraftFields,
-  rememberWidgetSettings,
-} from './hooks/draft-session';
+import { isCanvasRestoring } from './hooks/draft-session';
 import { useCanvasChecklist } from './hooks/use-canvas-checklist';
 import { useHandleExportJsonFile } from './hooks/use-export-json';
 import { useIsPipeline } from './hooks/use-is-pipeline';
@@ -177,21 +174,28 @@ export default function Agent() {
     async (widgetSettings: WidgetSettings) => {
       if (!canEdit || !id) return;
 
-      rememberWidgetSettings(id, widgetSettings);
-      const dsl = buildDslData();
-      const nextDsl = {
+      const withWidgets = (dsl: ReturnType<typeof buildDslData>) => ({
         ...dsl,
         globals: {
           ...dsl.globals,
           [AgentWidgetSettingsGlobalKey]: widgetSettings,
         },
-      };
-
+      });
+      if (isCanvasRestoring(id)) {
+        return enqueueCanvasDraft(id, async () =>
+          saveAgent({
+            id,
+            title: agentDetail.title,
+            dsl: withWidgets(buildDslData()),
+          }),
+        );
+      }
+      const dsl = withWidgets(buildDslData());
       return enqueueCanvasDraft(id, () =>
         saveAgent({
           id,
           title: agentDetail.title,
-          dsl: overlayDraftFields(id, nextDsl),
+          dsl,
         }),
       );
     },

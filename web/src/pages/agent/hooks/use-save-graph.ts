@@ -21,7 +21,6 @@ import {
   endDraftSave,
   graphBelongsToCanvas,
   isCanvasRestoring,
-  overlayDraftFields,
 } from './draft-session';
 import { useBuildDslData } from './use-build-dsl';
 
@@ -97,7 +96,7 @@ export const useSaveGraph = (
             return await saveAgent({
               id,
               title: data.title,
-              dsl: overlayDraftFields(id, dsl),
+              dsl,
               ...extra,
             });
           } catch (error) {
@@ -115,7 +114,7 @@ export const useSaveGraph = (
             return await saveAgent({
               id,
               title: data.title,
-              dsl: overlayDraftFields(id, buildDslData()),
+              dsl: buildDslData(currentNodes, otherParam),
               ...extra,
             });
           } catch (error) {

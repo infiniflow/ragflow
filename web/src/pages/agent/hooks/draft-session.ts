@@ -1,38 +1,62 @@
-import {
-  applyCanvasBackground,
-  CanvasBackgroundSetting,
-  useDraftCanvasBackground,
-} from '@/components/canvas/canvas-background';
+import { CanvasBackgroundSetting } from '@/components/canvas/canvas-background';
 
 export const WidgetSettingsGlobalKey = 'sys.widget_settings';
 
-let graphOwnerId: string | null = null;
+// undefined: ownership has not been tracked yet. null: the store was cleared.
+let graphOwnerId: string | null | undefined = undefined;
 let activeAgentId: string | undefined;
 let backgroundAttempt = 0;
-const restoring = new Set<string>();
+const restoringCount = new Map<string, number>();
 const unsettled = new Map<string, number>();
 const confirmedUpdateTime = new Map<string, number>();
+const confirmedBackground = new Map<string, CanvasBackgroundSetting>();
 const restoredBase = new Map<string, Record<string, unknown>>();
-const widgetSettings = new Map<string, Record<string, unknown>>();
+const installedRestoreBackground = new Map<string, CanvasBackgroundSetting>();
 const keepLocalBackground = new Set<string>();
+const restoredDetailHold = new Map<string, unknown>();
+const observedDetail = new Map<string, unknown>();
+const queueIdleListeners = new Set<() => void>();
+
+export function observeCanvasDetail(canvasId: string, detail: unknown): void {
+  observedDetail.set(canvasId, detail);
+}
+
+export function retainRestoredGraph(canvasId: string): void {
+  if (!observedDetail.has(canvasId)) return;
+  restoredDetailHold.set(canvasId, observedDetail.get(canvasId));
+}
+
+export function shouldSkipRetainedDetail(
+  canvasId: string,
+  detail: unknown,
+): boolean {
+  if (!restoredDetailHold.has(canvasId)) return false;
+  if (restoredDetailHold.get(canvasId) === detail) return true;
+  restoredDetailHold.delete(canvasId);
+  return false;
+}
 
 export function resetDraftSessionForTests(): void {
-  graphOwnerId = null;
+  graphOwnerId = undefined;
   activeAgentId = undefined;
   backgroundAttempt = 0;
-  restoring.clear();
+  restoringCount.clear();
   unsettled.clear();
   confirmedUpdateTime.clear();
+  confirmedBackground.clear();
   restoredBase.clear();
-  widgetSettings.clear();
+  installedRestoreBackground.clear();
   keepLocalBackground.clear();
+  observedDetail.clear();
+  restoredDetailHold.clear();
+  queueIdleListeners.clear();
 }
 
 export function setGraphOwner(canvasId: string | null): void {
   graphOwnerId = canvasId;
 }
 
-export function getGraphOwner(): string | null {
+export function getGraphOwner(): string | null | undefined {
   return graphOwnerId;
 }
 
@@ -44,11 +68,14 @@ export function getActiveAgentId(): string | undefined {
   return activeAgentId;
 }
 
-/** The shared graph store belongs to this canvas, or no other canvas owns it. */
+/**
+ * A cleared store (owner null) is not a hydrated graph. An unset owner means
+ * this session has not mounted the editor yet, which unit tests rely on.
+ */
 export function graphBelongsToCanvas(canvasId: string): boolean {
-  if (graphOwnerId && graphOwnerId !== canvasId) return false;
   if (activeAgentId && activeAgentId !== canvasId) return false;
-  return true;
+  if (graphOwnerId === undefined) return true;
+  return graphOwnerId === canvasId;
 }
 
 export function imageSelectionStillOnCanvas(startedOn?: string): boolean {
@@ -56,16 +83,18 @@ export function imageSelectionStillOnCanvas(startedOn?: string): boolean {
 }
 
 export function beginCanvasRestore(canvasId: string): void {
-  restoring.add(canvasId);
+  restoringCount.set(canvasId, (restoringCount.get(canvasId) ?? 0) + 1);
   keepLocalBackground.delete(canvasId);
 }
 
 export function endCanvasRestore(canvasId: string): void {
-  restoring.delete(canvasId);
+  const next = (restoringCount.get(canvasId) ?? 1) - 1;
+  if (next <= 0) restoringCount.delete(canvasId);
+  else restoringCount.set(canvasId, next);
 }
 
 export function isCanvasRestoring(canvasId: string): boolean {
-  return restoring.has(canvasId);
+  return (restoringCount.get(canvasId) ?? 0) > 0;
 }
 
 export function setRestoredDraftBase(
@@ -93,6 +122,10 @@ export function consumeKeepLocalBackground(canvasId: string): boolean {
   return keepLocalBackground.delete(canvasId);
 }
 
+export function hasKeepLocalBackground(canvasId: string): boolean {
+  return keepLocalBackground.has(canvasId);
+}
+
 export function beginDraftSave(canvasId: string): void {
   unsettled.set(canvasId, (unsettled.get(canvasId) ?? 0) + 1);
 }
@@ -101,6 +134,16 @@ export function endDraftSave(canvasId: string): void {
   const next = (unsettled.get(canvasId) ?? 1) - 1;
   if (next <= 0) unsettled.delete(canvasId);
   else unsettled.set(canvasId, next);
+  if (next <= 0) {
+    for (const listener of queueIdleListeners) listener();
+  }
+}
+
+export function onDraftQueueIdle(listener: () => void): () => void {
+  queueIdleListeners.add(listener);
+  return () => {
+    queueIdleListeners.delete(listener);
+  };
 }
 
 export function hasUnsettledDraftSave(canvasId: string): boolean {
@@ -126,26 +169,30 @@ export function isDetailOlderThanConfirmed(
   return updateTime < confirmed;
 }
 
-export function rememberWidgetSettings(
+export function noteConfirmedBackground(
   canvasId: string,
-  settings: object,
+  setting: CanvasBackgroundSetting,
 ): void {
-  widgetSettings.set(canvasId, settings as Record<string, unknown>);
+  confirmedBackground.set(canvasId, setting);
 }
 
-export function overlayDraftFields<
-  T extends { globals?: Record<string, unknown> | null },
->(canvasId: string, dsl: T): T {
-  const setting: CanvasBackgroundSetting | undefined =
-    useDraftCanvasBackground.getState().settings[canvasId];
-  const withBackground = setting ? applyCanvasBackground(dsl, setting) : dsl;
-  const widgets = widgetSettings.get(canvasId);
-  if (!widgets) return withBackground;
-  return {
-    ...withBackground,
-    globals: {
-      ...(withBackground.globals ?? {}),
-      [WidgetSettingsGlobalKey]: widgets,
-    },
-  };
+export function readConfirmedBackground(
+  canvasId: string,
+): CanvasBackgroundSetting | undefined {
+  return confirmedBackground.get(canvasId);
+}
+
+export function installRestoredBackground(
+  canvasId: string,
+  setting: CanvasBackgroundSetting,
+): void {
+  installedRestoreBackground.set(canvasId, setting);
+}
+
+export function consumeInstalledRestoreBackground(
+  canvasId: string,
+): CanvasBackgroundSetting | undefined {
+  const setting = installedRestoreBackground.get(canvasId);
+  installedRestoreBackground.delete(canvasId);
+  return setting;
 }

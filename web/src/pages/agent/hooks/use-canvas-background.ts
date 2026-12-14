@@ -10,6 +10,7 @@ import { useFetchAgent } from '@/hooks/use-agent-request';
 import { useCallback, useLayoutEffect } from 'react';
 import { useParams } from 'react-router';
 import {
+  consumeInstalledRestoreBackground,
   consumeKeepLocalBackground,
   getActiveAgentId,
   graphBelongsToCanvas,
@@ -17,7 +18,9 @@ import {
   isDetailOlderThanConfirmed,
   keepLocalBackgroundAfterRestore,
   nextBackgroundAttempt,
+  noteConfirmedBackground,
   noteConfirmedDraft,
+  readConfirmedBackground,
 } from './draft-session';
 import { useSaveGraph } from './use-save-graph';
 
@@ -45,13 +48,20 @@ export function useCanvasBackground() {
     const restored = consumeCanvasDraftRestored(id);
     const state = useDraftCanvasBackground.getState();
     const fromServer = canvasBackgroundFromDsl(data.dsl);
-    if (restored && consumeKeepLocalBackground(id)) {
+    if (restored) {
+      if (consumeKeepLocalBackground(id)) return;
+      const installed = consumeInstalledRestoreBackground(id) ?? fromServer;
+      state.setSetting(id, installed);
+      state.releaseHold(id);
+      writeStoredCanvasBackground(id, installed);
+      noteConfirmedBackground(id, installed);
       return;
     }
-    if (!restored && state.held[id]) {
+    if (state.held[id]) {
       if (sameBackground(state.settings[id], fromServer)) {
         state.releaseHold(id);
         writeStoredCanvasBackground(id, fromServer);
+        noteConfirmedBackground(id, fromServer);
       }
       return;
     }
@@ -61,6 +71,7 @@ export function useCanvasBackground() {
     state.setSetting(id, fromServer);
     state.releaseHold(id);
     writeStoredCanvasBackground(id, fromServer);
+    noteConfirmedBackground(id, fromServer);
   }, [data, id]);
 
   const setting =
@@ -81,7 +92,8 @@ export function useCanvasBackground() {
       if (isCanvasRestoring(id)) keepLocalBackgroundAfterRestore(id);
       const attempt = nextBackgroundAttempt();
       const store = useDraftCanvasBackground.getState();
-      const previous = store.settings[id] ?? canvasBackgroundFromDsl(data.dsl);
+      const confirmed =
+        readConfirmedBackground(id) ?? canvasBackgroundFromDsl(data.dsl);
       store.setSetting(id, next);
       store.hold(id, attempt);
       writeStoredCanvasBackground(id, next);
@@ -91,9 +103,9 @@ export function useCanvasBackground() {
           latest.held[id] === attempt &&
           sameBackground(latest.settings[id], next)
         ) {
-          latest.setSetting(id, previous);
+          latest.setSetting(id, confirmed);
           latest.releaseHold(id);
-          if (previous) writeStoredCanvasBackground(id, previous);
+          writeStoredCanvasBackground(id, confirmed);
         }
       };
       return Promise.resolve(
@@ -101,11 +113,14 @@ export function useCanvasBackground() {
       ).then(
         (response) => {
           const latest = useDraftCanvasBackground.getState();
-          if (response?.code === 0 && latest.held[id] === attempt) {
-            const updateTime = response.data?.update_time;
-            if (typeof updateTime === 'number') {
-              noteConfirmedDraft(id, updateTime);
-              latest.releaseHold(id);
+          if (response?.code === 0) {
+            noteConfirmedBackground(id, next);
+            if (latest.held[id] === attempt) {
+              const updateTime = response.data?.update_time;
+              if (typeof updateTime === 'number') {
+                noteConfirmedDraft(id, updateTime);
+                latest.releaseHold(id);
+              }
             }
           } else if (response?.code !== 0) {
             rollback();

@@ -8,8 +8,11 @@ import {
   getGraphOwner,
   hasUnsettledDraftSave,
   isDetailOlderThanConfirmed,
+  observeCanvasDetail,
+  onDraftQueueIdle,
   setActiveAgentId,
   setGraphOwner,
+  shouldSkipRetainedDetail,
 } from './draft-session';
 import { useSetGraphInfo } from './use-set-graph';
 
@@ -17,6 +20,30 @@ export const useFetchDataOnMount = () => {
   const { id } = useParams();
   const { loading, data, refetch } = useFetchAgent();
   const setGraphInfo = useSetGraphInfo();
+
+  const applyDetail = () => {
+    if (!data?.dsl) return;
+    const canvasId = data.id;
+    if (id && canvasId && canvasId !== id) return;
+    if (canvasId) observeCanvasDetail(canvasId, data);
+    if (canvasId && hasUnsettledDraftSave(canvasId)) return;
+    if (canvasId && isDetailOlderThanConfirmed(canvasId, data.update_time)) {
+      return;
+    }
+    if (canvasId && shouldSkipRetainedDetail(canvasId, data)) return;
+    setGraphInfo(dslToGraph(data.dsl));
+    if (canvasId) {
+      setGraphOwner(canvasId);
+      clearRestoredDraftBase(canvasId);
+    }
+  };
+
+  useEffect(() => {
+    return onDraftQueueIdle(() => {
+      if (data?.id && getGraphOwner() === data.id) return;
+      applyDetail();
+    });
+  }, [data, id, setGraphInfo]);
 
   // The graph store outlives a route transition. Empty it before retrieval
   // nodes mount for the next agent, so they cannot query the previous agent's
@@ -36,19 +63,7 @@ export const useFetchDataOnMount = () => {
   }, [id, setGraphInfo]);
 
   useEffect(() => {
-    if (!data?.dsl) return;
-    const canvasId = data.id;
-    if (id && canvasId && canvasId !== id) return;
-    // A detail response can be older than a draft write still in flight.
-    if (canvasId && hasUnsettledDraftSave(canvasId)) return;
-    if (canvasId && isDetailOlderThanConfirmed(canvasId, data.update_time)) {
-      return;
-    }
-    setGraphInfo(dslToGraph(data.dsl));
-    if (canvasId) {
-      setGraphOwner(canvasId);
-      clearRestoredDraftBase(canvasId);
-    }
+    applyDetail();
   }, [setGraphInfo, data, id]);
 
   useEffect(() => {
