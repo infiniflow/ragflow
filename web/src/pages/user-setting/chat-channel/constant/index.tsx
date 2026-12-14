@@ -19,7 +19,7 @@ import SvgIcon from '@/components/svg-icon';
 import { TFunction } from 'i18next';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { IChatChannelInfoMap } from '../interface';
+import { IChatChannel, IChatChannelInfoMap } from '../interface';
 
 export enum ChatChannelKey {
   CLICKCLACK = 'clickclack',
@@ -848,6 +848,31 @@ ChatChannelFormDefaultValues[ChatChannelKey.FEISHU].config.credential.domain =
   'feishu';
 ChatChannelFormDefaultValues[ChatChannelKey.FEISHU].config.credential.stream =
   false;
+export const getChatChannelFormDefaultValues = (
+  key?: ChatChannelKey,
+  record?: IChatChannel,
+): Record<string, any> => {
+  const defaults = key ? ChatChannelFormDefaultValues[key] : undefined;
+  const values = mergeChatChannelFormValues(defaults, record);
+  if (key !== ChatChannelKey.WECOM || !record?.config) {
+    return values;
+  }
+
+  // Match the REST bridge's precedence before defaults supply an empty value.
+  const { config } = record;
+  const stored = config.reasoning ?? config.credential?.reasoning;
+  const mode =
+    typeof stored === 'string' ? stored.trim().toLowerCase() : stored;
+  let reasoning = '';
+  if (mode === 0 || mode === '0' || mode === 'naive') {
+    reasoning = '0';
+  } else if (mode === 5 || mode === '5' || mode === 'agentic') {
+    reasoning = '5';
+  }
+
+  return { ...values, config: { ...values.config, reasoning } };
+};
+
 export const getChatChannelFields = (
   key?: ChatChannelKey,
 ): FormFieldConfig[] => {
