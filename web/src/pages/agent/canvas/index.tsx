@@ -417,7 +417,7 @@ function AgentCanvas({
             <Controls
               position={'bottom-center'}
               orientation="horizontal"
-              className="bg-bg-base px-4 py-2 h-auto w-auto [&>button]:bg-transparent [&>button]:border-0 [&>button]:text-text-primary [&>button]:hover:bg-bg-base-hover [&>button]:hover:text-text-primary [&>button]:active:bg-bg-base-active [&>button]:p-0 [&>button]:size-4 gap-2.5 rounded-md"
+              className="bg-bg-base px-3 py-1.5 h-auto w-auto gap-1 rounded-md [&>button]:!grid [&>button]:!size-8 [&>button]:!place-items-center [&>button]:!border-0 [&>button]:!bg-transparent [&>button]:!p-0 [&>button]:text-text-primary [&>button]:hover:bg-bg-base-hover [&>button]:hover:text-text-primary [&>button]:active:bg-bg-base-active [&_svg]:!block [&_svg]:!size-4 [&_svg]:!max-h-none [&_svg]:!max-w-none [&_svg]:shrink-0"
             >
               {!readOnly && (
                 <ControlButton
@@ -426,17 +426,20 @@ function AgentCanvas({
                 >
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <AlignHorizontalSpaceAround className="!fill-none" />
+                      <AlignHorizontalSpaceAround
+                        className="!fill-none"
+                        strokeWidth={1.5}
+                      />
                     </TooltipTrigger>
                     <TooltipContent>{t('flow.tidyUp')}</TooltipContent>
                   </Tooltip>
                 </ControlButton>
               )}
               {!readOnly && (
-                <ControlButton>
+                <ControlButton onClick={showImage} aria-label={t('flow.note')}>
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <NotebookPen className="!fill-none" onClick={showImage} />
+                      <NotebookPen className="!fill-none" strokeWidth={1.5} />
                     </TooltipTrigger>
                     <TooltipContent>{t('flow.note')}</TooltipContent>
                   </Tooltip>
