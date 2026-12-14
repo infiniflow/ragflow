@@ -17,6 +17,7 @@ const restoredDetailHold = new Map<string, unknown>();
 const observedDetail = new Map<string, unknown>();
 const queueIdleListeners = new Set<() => void>();
 const pendingWidgets = new Map<string, unknown>();
+const draftVariables = new Map<string, Record<string, unknown>>();
 
 export function observeCanvasDetail(canvasId: string, detail: unknown): void {
   observedDetail.set(canvasId, detail);
@@ -52,6 +53,7 @@ export function resetDraftSessionForTests(): void {
   restoredDetailHold.clear();
   queueIdleListeners.clear();
   pendingWidgets.clear();
+  draftVariables.clear();
 }
 
 export function setGraphOwner(canvasId: string | null): void {
@@ -92,6 +94,42 @@ export function beginCanvasRestore(canvasId: string): void {
 
 export function noteWidgetSettings(canvasId: string, settings: unknown): void {
   pendingWidgets.set(canvasId, settings);
+}
+
+export function clearWidgetSettings(canvasId: string): void {
+  pendingWidgets.delete(canvasId);
+}
+
+export function noteDraftVariables(
+  canvasId: string,
+  variables: Record<string, unknown>,
+): void {
+  draftVariables.set(canvasId, variables);
+}
+
+export function readDraftVariables(
+  canvasId: string,
+): Record<string, unknown> | undefined {
+  return draftVariables.get(canvasId);
+}
+
+export function clearDraftVariables(canvasId: string): void {
+  draftVariables.delete(canvasId);
+}
+
+export function readVariableBase(
+  canvasId: string | undefined,
+  cached: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  if (canvasId) {
+    const drafted = draftVariables.get(canvasId);
+    if (drafted) return drafted;
+    const restored = restoredBase.get(canvasId)?.variables;
+    if (restored && typeof restored === 'object') {
+      return restored as Record<string, unknown>;
+    }
+  }
+  return cached ?? {};
 }
 
 export function overlayPendingWidgets<

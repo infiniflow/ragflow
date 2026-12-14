@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils';
 import { Trash2 } from 'lucide-react';
 import { MouseEventHandler, useState } from 'react';
 import { FieldValues } from 'react-hook-form';
+import { readVariableBase } from '../hooks/draft-session';
 import { useSaveGraph } from '../hooks/use-save-graph';
 import { AddVariableModal } from './component/add-variable-modal';
 import {
@@ -49,7 +50,7 @@ export const GlobalParamSheet = (props: IGlobalParamModalProps) => {
 
   const handleDeleteGlobalVariable = async (key: string) => {
     const param = {
-      ...(data.dsl?.variables || {}),
+      ...readVariableBase(data.id, data.dsl?.variables),
     } as Record<string, GlobalVariableType>;
     delete param[key];
     const res = await saveGraph(undefined, {

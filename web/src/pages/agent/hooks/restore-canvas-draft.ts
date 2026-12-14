@@ -45,9 +45,9 @@ export function queueCanvasRestore(
         store.setEdges(graph.edges);
         setGraphOwner(canvasId);
         setRestoredDraftBase(canvasId, restoredDsl as Record<string, unknown>);
+        const restoredBackground = canvasBackgroundFromDsl(restoredDsl);
+        noteConfirmedBackground(canvasId, restoredBackground);
         if (!hasKeepLocalBackground(canvasId)) {
-          const restoredBackground = canvasBackgroundFromDsl(restoredDsl);
-          noteConfirmedBackground(canvasId, restoredBackground);
           installRestoredBackground(canvasId, restoredBackground);
           const draft = useDraftCanvasBackground.getState();
           draft.setSetting(canvasId, restoredBackground);

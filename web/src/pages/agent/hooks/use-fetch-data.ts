@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect } from 'react';
 import { useParams } from 'react-router';
 import { dslToGraph } from '../utils/dsl-bridge';
 import {
+  clearDraftVariables,
   clearRestoredDraftBase,
   getActiveAgentId,
   getGraphOwner,
@@ -34,6 +35,7 @@ export const useFetchDataOnMount = () => {
     if (canvasId) {
       setGraphOwner(canvasId);
       clearRestoredDraftBase(canvasId);
+      clearDraftVariables(canvasId);
     }
   };
 

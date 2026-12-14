@@ -47,6 +47,7 @@ import {
   getRestoredDraftBase,
   graphBelongsToCanvas,
   isCanvasRestoring,
+  clearWidgetSettings,
   noteWidgetSettings,
 } from './hooks/draft-session';
 import { useCanvasChecklist } from './hooks/use-canvas-checklist';
@@ -204,11 +205,13 @@ export default function Agent() {
           : (getRestoredDraftBase(id) ?? captured);
         if (!base) return undefined;
         noteWidgetSettings(id, widgetSettings);
-        return saveAgent({
+        const response = await saveAgent({
           id,
           title: agentDetail.title,
           dsl: withWidgets(base),
         });
+        if (!response || response.code !== 0) clearWidgetSettings(id);
+        return response;
       });
     },
     [agentDetail.title, buildDslData, canEdit, id, saveAgent],

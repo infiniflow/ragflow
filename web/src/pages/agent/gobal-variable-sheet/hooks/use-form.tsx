@@ -2,6 +2,7 @@ import { useFetchAgent } from '@/hooks/use-agent-request';
 import { GlobalVariableType } from '@/interfaces/database/agent';
 import { useCallback } from 'react';
 import { FieldValues } from 'react-hook-form';
+import { readVariableBase } from '../../hooks/draft-session';
 import { useSaveGraph } from '../../hooks/use-save-graph';
 import { TypesWithArray } from '../constant';
 
@@ -19,7 +20,7 @@ export const useHandleForm = () => {
   const handleSubmit = useCallback(
     async (fieldValue: FieldValues) => {
       const param = {
-        ...(data.dsl?.variables || {}),
+        ...readVariableBase(data.id, data.dsl?.variables),
         [fieldValue.name]: {
           ...fieldValue,
           value:
@@ -38,7 +39,7 @@ export const useHandleForm = () => {
         refetch();
       }
     },
-    [data.dsl?.variables, refetch, saveGraph],
+    [data.dsl?.variables, data.id, refetch, saveGraph],
   );
 
   return { handleSubmit, loading };

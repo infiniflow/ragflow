@@ -6,10 +6,10 @@ import {
   retireCanvasDraftRestore,
   useDraftCanvasBackground,
   writeStoredCanvasBackground,
-} from '@/components/canvas/canvas-background';
-import { useFetchAgent } from '@/hooks/use-agent-request';
-import { useCallback, useLayoutEffect } from 'react';
-import { useParams } from 'react-router';
+} from "@/components/canvas/canvas-background";
+import { useFetchAgent } from "@/hooks/use-agent-request";
+import { useCallback, useLayoutEffect } from "react";
+import { useParams } from "react-router";
 import {
   consumeInstalledRestoreBackground,
   consumeKeepLocalBackground,
@@ -22,8 +22,8 @@ import {
   noteConfirmedBackground,
   noteConfirmedDraft,
   readConfirmedBackground,
-} from './draft-session';
-import { useSaveGraph } from './use-save-graph';
+} from "./draft-session";
+import { useSaveGraph } from "./use-save-graph";
 
 function sameBackground(
   left: CanvasBackgroundSetting | null | undefined,
@@ -78,7 +78,7 @@ export function useCanvasBackground() {
   const setting =
     draftSetting ??
     readStoredCanvasBackground(id) ??
-    ({ mode: 'default' } as const);
+    ({ mode: "default" } as const);
 
   const update = useCallback(
     (next: CanvasBackgroundSetting) => {
@@ -120,7 +120,7 @@ export function useCanvasBackground() {
             noteConfirmedBackground(id, next);
             if (latest.held[id] === attempt) {
               const updateTime = response.data?.update_time;
-              if (typeof updateTime === 'number') {
+              if (typeof updateTime === "number") {
                 noteConfirmedDraft(id, updateTime);
                 latest.releaseHold(id);
               }

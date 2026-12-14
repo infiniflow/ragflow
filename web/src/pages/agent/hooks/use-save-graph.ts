@@ -26,10 +26,13 @@ import {
   endDraftSave,
   getActiveAgentId,
   getGraphOwner,
+  getRestoredDraftBase,
   graphBelongsToCanvas,
   isCanvasRestoring,
+  noteDraftVariables,
   overlayPendingWidgets,
   setGraphOwner,
+  setRestoredDraftBase,
 } from './draft-session';
 import { useBuildDslData } from './use-build-dsl';
 
@@ -100,7 +103,7 @@ export const useSaveGraph = (
   showMessage: boolean = true,
   skipDetailRefresh: boolean = false,
 ) => {
-  const { data } = useFetchAgent();
+  const { data, refetch } = useFetchAgent();
   const { data: presence } = useFetchCanvasPresence();
   const canEdit = useCanEditAgent(
     presence.operator_permission ?? 0,
@@ -165,16 +168,55 @@ export const useSaveGraph = (
               setGraphOwner(id);
               installedGraph.current = saved;
             }
+          } else if (
+            getActiveAgentId() === id &&
+            getGraphOwner() !== id &&
+            useGraphStore.getState().nodes.length === 0
+          ) {
+            void refetch();
           }
           return response;
         } catch (error) {
           report(error);
+          if (
+            getActiveAgentId() === id &&
+            getGraphOwner() !== id &&
+            useGraphStore.getState().nodes.length === 0
+          ) {
+            void refetch();
+          }
           return undefined;
         }
       };
 
+      const rememberVariables = (dsl: {
+        variables?: Record<string, unknown>;
+        globals?: Record<string, unknown> | null;
+      }) => {
+        if (!id || !dsl.variables) return;
+        noteDraftVariables(id, dsl.variables);
+        const base = getRestoredDraftBase(id);
+        if (!base) return;
+        setRestoredDraftBase(id, {
+          ...base,
+          variables: dsl.variables,
+          globals: {
+            ...(typeof base.globals === 'object' && base.globals
+              ? base.globals
+              : {}),
+            ...(dsl.globals ?? {}),
+          },
+        });
+      };
+
       const persist = (dsl: ReturnType<typeof buildDslData>) =>
-        enqueueCanvasDraft(id, () => send(dsl));
+        enqueueCanvasDraft(id, async () => {
+          const response = await send(dsl);
+          if (response?.code === 0 && otherParam?.globalVariables) {
+            rememberVariables(dsl);
+          }
+          return response;
+        });
 
       const chosenBackground = otherParam?.canvasBackground;
 
@@ -197,7 +239,11 @@ export const useSaveGraph = (
           if (chosenBackground) {
             dsl = applyCanvasBackground(dsl, chosenBackground);
           }
-          return send(dsl);
+          const response = await send(dsl);
+          if (response?.code === 0 && otherParam?.globalVariables) {
+            rememberVariables(dsl);
+          }
+          return response;
         });
       }
 
@@ -214,7 +260,7 @@ export const useSaveGraph = (
         return Promise.resolve(undefined);
       }
     },
-    [id, data.title, buildDslData, saveAgent, canEdit],
+    [id, data.title, buildDslData, saveAgent, canEdit, refetch],
   );
 
   return { saveGraph, loading, canEdit };
