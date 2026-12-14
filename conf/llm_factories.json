@@ -3632,6 +3632,14 @@
             "url": "https://infer.flow7.org/v1"
         },
         {
+            "name": "Inference.net",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.inference.net/v1"
+        },
+        {
             "name": "AtmoRouter",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",

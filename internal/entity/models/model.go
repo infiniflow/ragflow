@@ -467,7 +467,7 @@ func (pm *ProviderManager) ListAllModels() ([]map[string]interface{}, error) {
 		if model.Thinking != nil {
 			modelData["thinking"] = "supported"
 		}
-		if model.Tools != nil {
+		if model.Tools != nil && model.Tools.Support {
 			modelData["tools"] = "supported"
 		}
 		modelList = append(modelList, modelData)
@@ -625,7 +625,7 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 		if model.Thinking != nil {
 			modelData["thinking"] = "supported"
 		}
-		if model.Tools != nil {
+		if model.Tools != nil && model.Tools.Support {
 			modelData["tools"] = "supported"
 		}
 		modelList = append(modelList, modelData)

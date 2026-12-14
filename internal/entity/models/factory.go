@@ -263,6 +263,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewRuAPIModel(baseURL, urlSuffix), nil
 	case "infer":
 		return NewInferModel(baseURL, urlSuffix), nil
+	case "inference.net":
+		return NewInferenceNetModel(baseURL, urlSuffix), nil
 	case "atmorouter":
 		return NewAtmoRouterModel(baseURL, urlSuffix), nil
 	default:
