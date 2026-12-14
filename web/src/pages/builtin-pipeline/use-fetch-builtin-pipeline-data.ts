@@ -2,6 +2,7 @@ import { useFetchPipelineDslByPipelineId } from '@/hooks/use-agent-request';
 import { DSL } from '@/interfaces/database/agent';
 import { useEffect, useLayoutEffect } from 'react';
 import { useParams } from 'react-router';
+import { setGraphOwner } from '../agent/hooks/draft-session';
 import { useSetGraphInfo } from '../agent/hooks/use-set-graph';
 import useGraphStore from '../agent/store';
 import { dslToGraph } from '../agent/utils/dsl-bridge';
@@ -19,6 +20,7 @@ export const useFetchBuiltinPipelineDataOnMount = () => {
   // so nothing from a previously opened canvas leaks into this one.
   useLayoutEffect(() => {
     if (id) {
+      setGraphOwner(null);
       setGraphInfo({ nodes: [], edges: [] });
     }
   }, [id, setGraphInfo]);
@@ -35,6 +37,7 @@ export const useFetchBuiltinPipelineDataOnMount = () => {
   // stale form-sheet target cannot survive the page switch.
   useEffect(() => {
     return () => {
+      setGraphOwner(null);
       setGraphInfo({ nodes: [], edges: [] });
       setClickedNodeId('');
     };

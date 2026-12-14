@@ -3,6 +3,7 @@ import {
   canvasBackgroundFromDsl,
   consumeCanvasDraftRestored,
   readStoredCanvasBackground,
+  retireCanvasDraftRestore,
   useDraftCanvasBackground,
   writeStoredCanvasBackground,
 } from '@/components/canvas/canvas-background';
@@ -90,23 +91,25 @@ export function useCanvasBackground() {
         return Promise.resolve(undefined);
       }
       if (isCanvasRestoring(id)) keepLocalBackgroundAfterRestore(id);
+      retireCanvasDraftRestore(id);
       const attempt = nextBackgroundAttempt();
       const store = useDraftCanvasBackground.getState();
-      const confirmed =
-        readConfirmedBackground(id) ?? canvasBackgroundFromDsl(data.dsl);
       store.setSetting(id, next);
       store.hold(id, attempt);
       writeStoredCanvasBackground(id, next);
       const rollback = () => {
         const latest = useDraftCanvasBackground.getState();
         if (
-          latest.held[id] === attempt &&
-          sameBackground(latest.settings[id], next)
+          latest.held[id] !== attempt ||
+          !sameBackground(latest.settings[id], next)
         ) {
-          latest.setSetting(id, confirmed);
-          latest.releaseHold(id);
-          writeStoredCanvasBackground(id, confirmed);
+          return;
         }
+        const confirmed =
+          readConfirmedBackground(id) ?? canvasBackgroundFromDsl(data.dsl);
+        latest.setSetting(id, confirmed);
+        latest.releaseHold(id);
+        writeStoredCanvasBackground(id, confirmed);
       };
       return Promise.resolve(
         saveGraph(undefined, undefined, undefined, true),

@@ -56,7 +56,9 @@ export function queueCanvasRestore(
         }
         retainRestoredGraph(canvasId);
       }
-      noteCanvasDraftRestored(canvasId);
+      if (!hasKeepLocalBackground(canvasId)) {
+        noteCanvasDraftRestored(canvasId);
+      }
       return true;
     } finally {
       endCanvasRestore(canvasId);

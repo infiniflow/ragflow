@@ -9,20 +9,54 @@ import {
   GlobalVariableType,
   RAGFlowNodeType,
 } from '@/interfaces/database/agent';
+import {
+  applyCanvasBackground,
+  useDraftCanvasBackground,
+} from '@/components/canvas/canvas-background';
 import { formatDate } from '@/utils/date';
 import i18n from '@/locales/config';
 import { useDebounceEffect } from 'ahooks';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 import useGraphStore from '../store';
 import { collectCanvasIssues } from '../utils/canvas-checklist';
+import { dslToGraph } from '../utils/dsl-bridge';
 import {
   beginDraftSave,
   endDraftSave,
+  getActiveAgentId,
+  getGraphOwner,
   graphBelongsToCanvas,
   isCanvasRestoring,
+  overlayPendingWidgets,
+  setGraphOwner,
 } from './draft-session';
 import { useBuildDslData } from './use-build-dsl';
+
+function mergeVariableEdit<
+  T extends {
+    variables?: Record<string, GlobalVariableType>;
+    globals?: Record<string, unknown> | null;
+  },
+>(
+  dsl: T,
+  previous: Record<string, GlobalVariableType>,
+  next: Record<string, GlobalVariableType>,
+): T {
+  const variables = { ...(dsl.variables ?? {}) };
+  const globals = { ...(dsl.globals ?? {}) };
+  for (const key of Object.keys(previous)) {
+    if (key in next) continue;
+    delete variables[key];
+    delete globals[`env.${key}`];
+  }
+  for (const key of Object.keys(next)) {
+    if (JSON.stringify(previous[key]) === JSON.stringify(next[key])) continue;
+    variables[key] = next[key];
+    globals[`env.${key}`] = next[key]?.value;
+  }
+  return { ...dsl, variables, globals };
+}
 
 let draftSaveQueue: Promise<unknown> = Promise.resolve();
 
@@ -58,6 +92,8 @@ export const useSaveGraph = (
   const { saveAgent, loading } = useSaveAgent(showMessage, skipDetailRefresh);
   const { id } = useParams();
   const { buildDslData } = useBuildDslData();
+  const detailRef = useRef(data);
+  detailRef.current = data;
 
   // Draft saving is independent of run-readiness checks.
   const saveGraph = useCallback(
@@ -90,37 +126,59 @@ export const useSaveGraph = (
       if (autosave) extra.autosave = true;
       if (alias) extra.alias = alias;
 
-      const persist = (dsl: ReturnType<typeof buildDslData>) =>
-        enqueueCanvasDraft(id, async () => {
-          try {
-            return await saveAgent({
-              id,
-              title: data.title,
-              dsl,
-              ...extra,
-            });
-          } catch (error) {
-            report(error);
-            return undefined;
+      const send = async (dsl: ReturnType<typeof buildDslData>) => {
+        try {
+          const payload = overlayPendingWidgets(id, dsl);
+          const response = await saveAgent({
+            id,
+            title: data.title,
+            dsl: payload,
+            ...extra,
+          });
+          if (
+            response?.code === 0 &&
+            getGraphOwner() !== id &&
+            getActiveAgentId() === id
+          ) {
+            const graph = dslToGraph(payload);
+            const store = useGraphStore.getState();
+            store.setNodes(graph.nodes);
+            store.setEdges(graph.edges);
+            setGraphOwner(id);
           }
-        });
+          return response;
+        } catch (error) {
+          report(error);
+          return undefined;
+        }
+      };
+
+      const persist = (dsl: ReturnType<typeof buildDslData>) =>
+        enqueueCanvasDraft(id, () => send(dsl));
+
+      const capturedBackground =
+        useDraftCanvasBackground.getState().settings[id];
 
       // A restore is already queued. Snapshotting now would capture the
       // pre-restore graph and overwrite the version when this write runs.
+      // The background is the one chosen for this call, not whatever is in
+      // the store when the queued rebuild actually runs.
       if (isCanvasRestoring(id)) {
+        const previousVariables = detailRef.current?.dsl?.variables ?? {};
         return enqueueCanvasDraft(id, async () => {
           if (!graphBelongsToCanvas(id)) return undefined;
-          try {
-            return await saveAgent({
-              id,
-              title: data.title,
-              dsl: buildDslData(currentNodes, otherParam),
-              ...extra,
-            });
-          } catch (error) {
-            report(error);
-            return undefined;
+          let dsl = buildDslData(currentNodes);
+          if (otherParam?.globalVariables) {
+            dsl = mergeVariableEdit(
+              dsl,
+              previousVariables,
+              otherParam.globalVariables,
+            );
           }
+          if (capturedBackground) {
+            dsl = applyCanvasBackground(dsl, capturedBackground);
+          }
+          return send(dsl);
         });
       }
 

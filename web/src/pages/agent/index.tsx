@@ -43,7 +43,12 @@ import { PublishConfirmDialog } from './components/publish-confirm-dialog';
 import { ResourceTenantIdContext } from './context';
 import { GlobalParamSheet } from './gobal-variable-sheet';
 import { useBuildDslData } from './hooks/use-build-dsl';
-import { isCanvasRestoring } from './hooks/draft-session';
+import {
+  getRestoredDraftBase,
+  graphBelongsToCanvas,
+  isCanvasRestoring,
+  noteWidgetSettings,
+} from './hooks/draft-session';
 import { useCanvasChecklist } from './hooks/use-canvas-checklist';
 import { useHandleExportJsonFile } from './hooks/use-export-json';
 import { useIsPipeline } from './hooks/use-is-pipeline';
@@ -173,31 +178,41 @@ export default function Agent() {
   const handleSaveWidgetSettings = useCallback(
     async (widgetSettings: WidgetSettings) => {
       if (!canEdit || !id) return;
+      const restoring = isCanvasRestoring(id);
+      const owned = graphBelongsToCanvas(id);
+      if (!owned && !restoring) return;
 
-      const withWidgets = (dsl: ReturnType<typeof buildDslData>) => ({
+      const captured = owned ? buildDslData() : getRestoredDraftBase(id);
+      noteWidgetSettings(id, widgetSettings);
+      const withWidgets = (
+        dsl: ReturnType<typeof buildDslData> | Record<string, unknown>,
+      ) => ({
         ...dsl,
         globals: {
-          ...dsl.globals,
+          ...(typeof dsl.globals === 'object' && dsl.globals
+            ? dsl.globals
+            : {}),
           [AgentWidgetSettingsGlobalKey]: widgetSettings,
         },
       });
-      if (isCanvasRestoring(id)) {
-        return enqueueCanvasDraft(id, async () =>
-          saveAgent({
-            id,
-            title: agentDetail.title,
-            dsl: withWidgets(buildDslData()),
-          }),
-        );
-      }
-      const dsl = withWidgets(buildDslData());
-      return enqueueCanvasDraft(id, () =>
-        saveAgent({
+      return enqueueCanvasDraft(id, async () => {
+        const stillOwned = graphBelongsToCanvas(id);
+        const stillRestoring = isCanvasRestoring(id);
+        if (!stillOwned && !stillRestoring) return undefined;
+        const base =
+          stillRestoring && stillOwned
+            ? buildDslData()
+            : stillOwned
+              ? captured
+              : (getRestoredDraftBase(id) ?? captured);
+        if (!base) return undefined;
+        noteWidgetSettings(id, widgetSettings);
+        return saveAgent({
           id,
           title: agentDetail.title,
-          dsl,
-        }),
-      );
+          dsl: withWidgets(base),
+        });
+      });
     },
     [agentDetail.title, buildDslData, canEdit, id, saveAgent],
   );

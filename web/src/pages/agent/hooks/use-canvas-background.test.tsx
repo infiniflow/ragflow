@@ -9,6 +9,7 @@ import { useCanvasBackground } from './use-canvas-background';
 import { useFetchDataOnMount } from './use-fetch-data';
 import {
   imageSelectionStillOnCanvas,
+  noteWidgetSettings,
   resetDraftSessionForTests,
   setActiveAgentId,
   setGraphOwner,
@@ -564,7 +565,7 @@ describe('canvas background draft', () => {
       await pending;
     });
     await waitFor(() => {
-      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(7);
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(0);
     });
   });
 
@@ -719,5 +720,231 @@ describe('canvas background draft', () => {
       mode: 'color',
       color: '#111827',
     });
+  });
+
+  it('rolls a failed choice back to a background that succeeded after it was picked', async () => {
+    let releaseBlue: (value: { code: number; data: object }) => void = () =>
+      undefined;
+    mockSaveAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseBlue = resolve;
+        }),
+    );
+    const { result } = renderHook(() => {
+      useFetchDataOnMount();
+      return { background: useCanvasBackground() };
+    });
+    await waitFor(() => {
+      expect(useDraftCanvasBackground.getState().settings['agent-1']).toEqual({
+        mode: 'color',
+        color: '#111827',
+      });
+    });
+    let blue: Promise<unknown> = Promise.resolve();
+    act(() => {
+      blue = result.current.background.update({
+        mode: 'color',
+        color: '#0000ff',
+      });
+    });
+    await waitFor(() => expect(mockSaveAgent).toHaveBeenCalledTimes(1));
+    mockSaveAgent.mockResolvedValueOnce({ code: 102, data: {} });
+    let red: Promise<unknown> = Promise.resolve();
+    act(() => {
+      red = result.current.background.update({
+        mode: 'color',
+        color: '#ff0000',
+      });
+    });
+    await act(async () => {
+      releaseBlue({ code: 0, data: { update_time: 20 } });
+      await blue;
+      await red;
+    });
+    expect(useDraftCanvasBackground.getState().settings['agent-1']).toEqual({
+      mode: 'color',
+      color: '#0000ff',
+    });
+  });
+
+  it('sends each background chosen during a restore, not the last one twice', async () => {
+    const { result } = renderHook(() => {
+      useFetchDataOnMount();
+      return { background: useCanvasBackground() };
+    });
+    await waitFor(() => {
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(0);
+    });
+    let releaseRestore: (value: boolean) => void = () => undefined;
+    const restore = queueCanvasRestore(
+      'agent-1',
+      agent(5).dsl,
+      () =>
+        new Promise((resolve) => {
+          releaseRestore = resolve;
+        }),
+    );
+    let blue: Promise<unknown> = Promise.resolve();
+    let red: Promise<unknown> = Promise.resolve();
+    act(() => {
+      blue = result.current.background.update({
+        mode: 'color',
+        color: '#0000ff',
+      });
+      red = result.current.background.update({
+        mode: 'color',
+        color: '#ff0000',
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      releaseRestore(true);
+      await restore;
+      await blue;
+      await red;
+    });
+    const colors = mockSaveAgent.mock.calls.map(
+      (call) => call[0].dsl.canvas_background.color,
+    );
+    expect(colors).toEqual(['#0000ff', '#ff0000']);
+  });
+
+  it('keeps restored variables that the edit did not change', async () => {
+    mockUseFetchAgent.mockReturnValue({
+      data: {
+        ...agent(0, undefined, true),
+        dsl: {
+          ...agent(0, undefined, true).dsl,
+          variables: { topic: { type: 'line', value: 'old' } },
+        },
+      },
+      loading: false,
+      refetch: jest.fn(),
+    });
+    const restored = agent(5);
+    restored.dsl.variables = {
+      region: { type: 'line', value: 'ist' },
+      topic: { type: 'line', value: 'draft' },
+    };
+    const { result } = renderHook(() => {
+      useFetchDataOnMount();
+      return { saveGraph: useSaveGraph(false, true).saveGraph };
+    });
+    await waitFor(() => {
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(0);
+    });
+    const restore = queueCanvasRestore(
+      'agent-1',
+      restored.dsl,
+      async () => true,
+    );
+    let saved: Promise<unknown> = Promise.resolve();
+    act(() => {
+      saved = result.current.saveGraph(undefined, {
+        globalVariables: {
+          topic: { type: 'line', value: 'old' },
+          language: { type: 'line', value: 'tr' },
+        },
+      });
+    });
+    await act(async () => {
+      await restore;
+      await saved;
+    });
+    const variables = mockSaveAgent.mock.calls.at(-1)[0].dsl.variables;
+    expect(variables.region.value).toBe('ist');
+    expect(variables.topic.value).toBe('draft');
+    expect(variables.language.value).toBe('tr');
+  });
+
+  it('does not let a late restore replace a newer background', async () => {
+    const { result, rerender } = renderHook(() => {
+      useFetchDataOnMount();
+      return { background: useCanvasBackground() };
+    });
+    await waitFor(() => {
+      expect(useDraftCanvasBackground.getState().settings['agent-1']).toEqual({
+        mode: 'color',
+        color: '#111827',
+      });
+    });
+    noteCanvasDraftRestored('agent-1');
+    await act(async () => {
+      await result.current.background.update({
+        mode: 'color',
+        color: '#0000ff',
+      });
+    });
+    mockUseFetchAgent.mockReturnValue({
+      data: agent(3, { mode: 'color', color: '#111827' }),
+      loading: false,
+      refetch: jest.fn(),
+    });
+    rerender();
+    expect(useDraftCanvasBackground.getState().settings['agent-1']).toEqual({
+      mode: 'color',
+      color: '#0000ff',
+    });
+  });
+
+  it('carries a widget change into a background save queued after it', async () => {
+    const { result } = renderHook(() => {
+      useFetchDataOnMount();
+      return { background: useCanvasBackground() };
+    });
+    await waitFor(() => {
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(0);
+    });
+    noteWidgetSettings('agent-1', { title: 'Embed' });
+    await act(async () => {
+      await result.current.background.update({
+        mode: 'color',
+        color: '#112233',
+      });
+    });
+    expect(
+      mockSaveAgent.mock.calls.at(-1)[0].dsl.globals['sys.widget_settings'],
+    ).toEqual({ title: 'Embed' });
+    expect(mockSaveAgent.mock.calls.at(-1)[0].dsl.canvas_background).toEqual({
+      mode: 'color',
+      color: '#112233',
+    });
+  });
+
+  it('drops a widget change once a restore starts', async () => {
+    const { result } = renderHook(() => {
+      useFetchDataOnMount();
+      return { background: useCanvasBackground() };
+    });
+    await waitFor(() => {
+      expect(useGraphStore.getState().nodes[0]?.position.x).toBe(0);
+    });
+    noteWidgetSettings('agent-1', { title: 'Embed' });
+    let releaseRestore: (value: boolean) => void = () => undefined;
+    const restore = queueCanvasRestore(
+      'agent-1',
+      agent(5).dsl,
+      () =>
+        new Promise((resolve) => {
+          releaseRestore = resolve;
+        }),
+    );
+    let color: Promise<unknown> = Promise.resolve();
+    act(() => {
+      color = result.current.background.update({
+        mode: 'color',
+        color: '#112233',
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      releaseRestore(true);
+      await restore;
+      await color;
+    });
+    expect(
+      mockSaveAgent.mock.calls.at(-1)[0].dsl.globals['sys.widget_settings'],
+    ).toBeUndefined();
   });
 });

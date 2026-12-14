@@ -128,6 +128,10 @@ export function consumeCanvasDraftRestored(agentId: string): boolean {
   return restoredCanvasIds.delete(agentId);
 }
 
+export function retireCanvasDraftRestore(agentId: string): void {
+  restoredCanvasIds.delete(agentId);
+}
+
 function canvasBackgroundStorageKey(agentId: string): string {
   return `${LegacyCanvasBackgroundGlobalKey}:${agentId}`;
 }

@@ -16,6 +16,7 @@ const keepLocalBackground = new Set<string>();
 const restoredDetailHold = new Map<string, unknown>();
 const observedDetail = new Map<string, unknown>();
 const queueIdleListeners = new Set<() => void>();
+const pendingWidgets = new Map<string, unknown>();
 
 export function observeCanvasDetail(canvasId: string, detail: unknown): void {
   observedDetail.set(canvasId, detail);
@@ -50,6 +51,7 @@ export function resetDraftSessionForTests(): void {
   observedDetail.clear();
   restoredDetailHold.clear();
   queueIdleListeners.clear();
+  pendingWidgets.clear();
 }
 
 export function setGraphOwner(canvasId: string | null): void {
@@ -85,6 +87,22 @@ export function imageSelectionStillOnCanvas(startedOn?: string): boolean {
 export function beginCanvasRestore(canvasId: string): void {
   restoringCount.set(canvasId, (restoringCount.get(canvasId) ?? 0) + 1);
   keepLocalBackground.delete(canvasId);
+  pendingWidgets.delete(canvasId);
+}
+
+export function noteWidgetSettings(canvasId: string, settings: unknown): void {
+  pendingWidgets.set(canvasId, settings);
+}
+
+export function overlayPendingWidgets<
+  T extends { globals?: Record<string, unknown> | null },
+>(canvasId: string, dsl: T): T {
+  if (!pendingWidgets.has(canvasId)) return dsl;
+  const settings = pendingWidgets.get(canvasId);
+  const globals = { ...(dsl.globals ?? {}) };
+  if (globals[WidgetSettingsGlobalKey] === settings) return dsl;
+  globals[WidgetSettingsGlobalKey] = settings;
+  return { ...dsl, globals };
 }
 
 export function endCanvasRestore(canvasId: string): void {

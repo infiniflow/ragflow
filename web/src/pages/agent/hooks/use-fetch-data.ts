@@ -9,7 +9,6 @@ import {
   hasUnsettledDraftSave,
   isDetailOlderThanConfirmed,
   observeCanvasDetail,
-  onDraftQueueIdle,
   setActiveAgentId,
   setGraphOwner,
   shouldSkipRetainedDetail,
@@ -37,13 +36,6 @@ export const useFetchDataOnMount = () => {
       clearRestoredDraftBase(canvasId);
     }
   };
-
-  useEffect(() => {
-    return onDraftQueueIdle(() => {
-      if (data?.id && getGraphOwner() === data.id) return;
-      applyDetail();
-    });
-  }, [data, id, setGraphInfo]);
 
   // The graph store outlives a route transition. Empty it before retrieval
   // nodes mount for the next agent, so they cannot query the previous agent's
