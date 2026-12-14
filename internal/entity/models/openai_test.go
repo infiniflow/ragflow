@@ -51,7 +51,7 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 	var hasASR, hasTTS bool
 	for _, model := range cfg.Models {
 		for _, modelType := range model.ModelTypes {
-			if model.Name == "whisper-1" && modelType == "asr" {
+			if model.Name == "gpt-transcribe" && modelType == "asr" {
 				hasASR = true
 			}
 			if model.Name == "tts-1" && modelType == "tts" {
@@ -60,7 +60,7 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 		}
 	}
 	if !hasASR {
-		t.Fatal("openai config should advertise whisper-1 as ASR")
+		t.Fatal("openai config should advertise gpt-transcribe as ASR")
 	}
 	if !hasTTS {
 		t.Fatal("openai config should advertise tts-1 as TTS")
@@ -89,8 +89,8 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 			http.Error(w, "bad multipart", http.StatusBadRequest)
 			return
 		}
-		if got := r.FormValue("model"); got != "whisper-1" {
-			t.Errorf("model=%q, want whisper-1", got)
+		if got := r.FormValue("model"); got != "gpt-transcribe" {
+			t.Errorf("model=%q, want gpt-transcribe", got)
 		}
 		if got := r.FormValue("language"); got != "en" {
 			t.Errorf("language=%q, want en", got)
@@ -126,7 +126,7 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 	}
 
 	apiKey := "test-key"
-	model := "whisper-1"
+	model := "gpt-transcribe"
 	resp, err := newOpenAIForTest(srv.URL).TranscribeAudio(
 		ctx,
 		&model,
@@ -167,8 +167,8 @@ func TestOpenAITranscribeAudioWithSenderStreamsDeltas(t *testing.T) {
 		if got := r.FormValue("stream"); got != "true" {
 			t.Errorf("stream=%q, want true", got)
 		}
-		if got := r.FormValue("model"); got != "gpt-4o-mini-transcribe" {
-			t.Errorf("model=%q, want gpt-4o-mini-transcribe", got)
+		if got := r.FormValue("model"); got != "gpt-transcribe" {
+			t.Errorf("model=%q, want gpt-transcribe", got)
 		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -191,7 +191,7 @@ func TestOpenAITranscribeAudioWithSenderStreamsDeltas(t *testing.T) {
 	}
 
 	apiKey := "test-key"
-	model := "gpt-4o-mini-transcribe"
+	model := "gpt-transcribe"
 	var chunks []string
 	err := newOpenAIForTest(srv.URL).TranscribeAudioWithSender(
 		ctx,
