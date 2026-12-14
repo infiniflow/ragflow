@@ -101,6 +101,7 @@ export enum LLMFactory {
   FuturMix = 'FuturMix',
   SiliconflowIntl = 'siliconflow_intl',
   Xiaomi = 'Xiaomi',
+  XiaomiOCR = 'XiaomiOCR',
   HuaweiCloud = 'HuaweiCloud',
   OrcaRouter = 'OrcaRouter',
   Qiniu = 'Qiniu',
@@ -225,6 +226,7 @@ export const IconMap = {
   [LLMFactory.FuturMix]: 'futurmix',
   [LLMFactory.SiliconflowIntl]: 'siliconflow',
   [LLMFactory.Xiaomi]: 'xiaomi',
+  [LLMFactory.XiaomiOCR]: 'xiaomi',
   [LLMFactory.HuaweiCloud]: 'huaweicloud',
   [LLMFactory.OrcaRouter]: 'orcarouter',
   [LLMFactory.Qiniu]: 'qiniu',
@@ -291,6 +293,7 @@ export const ModelTypeToField: Record<string, string> = {
   asr: 'asr_id',
   rerank: 'rerank_id',
   tts: 'tts_id',
+  ocr: 'ocr_id',
 };
 
 export const FieldToModelType: Record<string, string> = {
@@ -302,6 +305,7 @@ export const FieldToModelType: Record<string, string> = {
   asr_id: 'asr',
   rerank_id: 'rerank',
   tts_id: 'tts',
+  ocr_id: 'ocr',
 };
 
 export const APIMapUrl = {
