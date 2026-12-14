@@ -99,6 +99,15 @@ func assertConnectorHostSafe(host string) (net.IP, error) {
 // loopback/private endpoints stay blocked.
 var connectorAllowLoopbackForTest bool
 
+// EnableLoopbackForTest turns on the loopback test seam and returns a restore
+// function. It exists so an end-to-end test in another package can drive a real
+// connector against an httptest server; production code never calls it.
+func EnableLoopbackForTest() func() {
+	previous := connectorAllowLoopbackForTest
+	connectorAllowLoopbackForTest = true
+	return func() { connectorAllowLoopbackForTest = previous }
+}
+
 // assertConnectorURLSafe validates rawURL with the shared strict SSRF guard and
 // returns the hostname plus the first validated IP so callers can pin DNS for
 // the actual dial, preventing DNS rebinding between validation and the

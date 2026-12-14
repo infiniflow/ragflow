@@ -353,6 +353,12 @@ func (s *webdavSyncSession) MaxOutstandingBatches() int {
 	return webDAVMaxOutstandingBatches
 }
 
+// ReselectsDeferredSources reports that a deferred WebDAV source is selected
+// again on the next poll even when its Last-Modified has left the window.
+func (s *webdavSyncSession) ReselectsDeferredSources() bool {
+	return true
+}
+
 // Close closes the WebDAV sync session.
 func (s *webdavSyncSession) Close() error {
 	return nil

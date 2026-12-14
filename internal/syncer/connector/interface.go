@@ -31,6 +31,16 @@ type SyncSession interface {
 	Close() error
 }
 
+// DeferredSourceReselector is implemented by sync sessions that can select a
+// source again by ID after it has left the poll window. Only those sessions may
+// turn a failed fetch into a deferral; for every other connector the failure
+// has to fail the task, because a source that is not selected again would be
+// lost until its timestamps changed.
+type DeferredSourceReselector interface {
+	// ReselectsDeferredSources reports whether the session reselects by ID.
+	ReselectsDeferredSources() bool
+}
+
 // Fetcher lazily downloads a source document body.
 type Fetcher interface {
 	// Fetch downloads a delayed source document body.

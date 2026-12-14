@@ -41,7 +41,12 @@ const (
 	syncerDeliverSubject = "deliver.syncer.RAGFLOW"
 	syncerDeliverGroup   = "RAGFLOW_SYNCER_WORKERS"
 	syncerSubjectPattern = "sync.tasks.>"
-	syncCheckpointTTL    = 7 * 24 * time.Hour
+	// syncCheckpointTTL outlives the longest accepted refresh interval, so a
+	// checkpoint that is only read on the next scheduled poll cannot expire
+	// between polls. refresh_freq accepts up to 8 days; completed task
+	// checkpoints are deleted explicitly, so the longer TTL only affects keys
+	// that were abandoned.
+	syncCheckpointTTL = 30 * 24 * time.Hour
 )
 
 // InitSyncerStream creates the datasource syncer task stream.
@@ -277,6 +282,10 @@ func (n *NatsEngine) SubscribeSyncerTasks(ctx context.Context, handler func(comm
 
 // LoadSyncCheckpoint reads the latest running checkpoint for one sync task.
 func (n *NatsEngine) LoadSyncCheckpoint(ctx context.Context, taskID string) (*syncerconnector.SyncCheckpointState, error) {
+	key, err := syncCheckpointStoreKey(taskID)
+	if err != nil {
+		return nil, err
+	}
 	kv, err := n.syncCheckpointStore()
 	if err != nil {
 		return nil, err
@@ -284,7 +293,7 @@ func (n *NatsEngine) LoadSyncCheckpoint(ctx context.Context, taskID string) (*sy
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	entry, err := kv.Get(ctx, syncCheckpointKey(taskID))
+	entry, err := kv.Get(ctx, key)
 	if err != nil {
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
 			return nil, nil
@@ -301,6 +310,10 @@ func (n *NatsEngine) LoadSyncCheckpoint(ctx context.Context, taskID string) (*sy
 
 // SaveSyncCheckpoint writes the latest running checkpoint for one sync task.
 func (n *NatsEngine) SaveSyncCheckpoint(ctx context.Context, taskID string, state syncerconnector.SyncCheckpointState) error {
+	key, err := syncCheckpointStoreKey(taskID)
+	if err != nil {
+		return err
+	}
 	kv, err := n.syncCheckpointStore()
 	if err != nil {
 		return err
@@ -313,12 +326,16 @@ func (n *NatsEngine) SaveSyncCheckpoint(ctx context.Context, taskID string, stat
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err = kv.Put(ctx, syncCheckpointKey(taskID), data)
+	_, err = kv.Put(ctx, key, data)
 	return err
 }
 
 // DeleteSyncCheckpoint removes the running checkpoint for a completed sync task.
 func (n *NatsEngine) DeleteSyncCheckpoint(ctx context.Context, taskID string) error {
+	key, err := syncCheckpointStoreKey(taskID)
+	if err != nil {
+		return err
+	}
 	kv, err := n.syncCheckpointStore()
 	if err != nil {
 		return err
@@ -326,7 +343,7 @@ func (n *NatsEngine) DeleteSyncCheckpoint(ctx context.Context, taskID string) er
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err = kv.Delete(ctx, syncCheckpointKey(taskID))
+	err = kv.Delete(ctx, key)
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return nil
 	}
@@ -344,4 +361,44 @@ func (n *NatsEngine) syncCheckpointStore() (jetstream.KeyValue, error) {
 
 func syncCheckpointKey(taskID string) string {
 	return "task." + taskID
+}
+
+// syncCheckpointStoreKey builds the bucket key and rejects anything the stream
+// cannot store. JetStream keys are dot-separated tokens of [A-Za-z0-9_-]; a key
+// with any other rune fails here with the offending key named, instead of
+// surfacing later as ErrInvalidKey from the client.
+func syncCheckpointStoreKey(taskID string) (string, error) {
+	key := syncCheckpointKey(taskID)
+	if err := validateSyncCheckpointKey(key); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+// validateSyncCheckpointKey reports whether key can be stored in the checkpoint
+// bucket.
+func validateSyncCheckpointKey(key string) error {
+	if key == "" {
+		return fmt.Errorf("syncer checkpoint: empty key")
+	}
+	for _, token := range strings.Split(key, ".") {
+		if token == "" {
+			return fmt.Errorf("syncer checkpoint: key %q has an empty token", key)
+		}
+		for _, r := range token {
+			if isSyncCheckpointKeyRune(r) {
+				continue
+			}
+			return fmt.Errorf("syncer checkpoint: key %q contains %q, which the checkpoint store does not allow", key, r)
+		}
+	}
+	return nil
+}
+
+// isSyncCheckpointKeyRune reports whether r may appear in a key token.
+func isSyncCheckpointKeyRune(r rune) bool {
+	return r == '-' || r == '_' ||
+		(r >= '0' && r <= '9') ||
+		(r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z')
 }

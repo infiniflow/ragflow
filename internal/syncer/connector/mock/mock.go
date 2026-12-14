@@ -39,7 +39,10 @@ type Connector struct {
 	SyncRequests                []syncerconnector.SyncRequest
 	OpenSyncResumeInvalidAt     int
 	OpenSyncResumeInvalidAlways bool
-	openCount                   int
+	// NoDeferredReselect makes the mock session behave like a connector that
+	// cannot select a source again by ID after it leaves the poll window.
+	NoDeferredReselect bool
+	openCount          int
 }
 
 // Validate returns the configured validation error.
@@ -106,6 +109,11 @@ func (s *SyncSession) Fetch(ctx context.Context, ref syncerconnector.FetchRefere
 // Close closes the mock sync session.
 func (s *SyncSession) Close() error {
 	return nil
+}
+
+// ReselectsDeferredSources reports whether this session reselects by ID.
+func (s *SyncSession) ReselectsDeferredSources() bool {
+	return !s.connector.NoDeferredReselect
 }
 
 // PruneSession streams configured prune batches.

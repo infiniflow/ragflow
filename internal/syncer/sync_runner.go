@@ -18,6 +18,8 @@ package syncer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +29,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/service"
 	syncerconnector "ragflow/internal/syncer/connector"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -114,10 +117,17 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not load existing file fingerprints")
 		return "", err
 	}
-	deferredSources, err := r.loadDeferredSources(ctx, taskContext)
+	storedDeferred, err := r.loadDeferredSources(ctx, taskContext)
 	if err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not load deferred sync sources")
 		return "", err
+	}
+	// A retried task restores the failures committed with its cursor as well as
+	// the ones the last completed poll stored.
+	deferredSources, tooManyDeferred := mergeDeferredSources(checkpointState.Deferred, storedDeferred)
+	if tooManyDeferred {
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Deferred sync sources exceed the supported limit")
+		return "", fmt.Errorf("deferred sources for connector %s exceed the %d-source limit", taskContext.Connector.ID, deferredSourceLimit)
 	}
 	session, err := r.openSyncSession(ctx, taskContext, sourceType, fingerprints, &checkpointState, connector, deferredSources)
 	if err != nil {
@@ -201,14 +211,17 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 	if err := checkTaskCanceled(r.taskDAO, ctx, taskContext.Task.ID); err != nil {
 		return "", err
 	}
+	// Persist this poll's failures before the window advances. A failed write
+	// fails the poll, so the sources stay inside the window and are retried
+	// instead of disappearing with the old checkpoint.
+	if err := r.saveDeferredSources(ctx, taskContext, deferredSources); err != nil {
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not save deferred sync sources")
+		return "", err
+	}
 	nextTaskID, err := r.taskService.CompleteSync(ctx, taskContext, checkpointState.WindowEnd, stats)
 	if err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not save sync completion")
 		return "", err
-	}
-	if err := r.saveDeferredSources(ctx, taskContext, deferredSources); err != nil {
-		recordTaskEvent(taskContext.Task.ID, dao.EventTypeSystem, "checkpoint", "[WARN] Could not save deferred sync sources")
-		common.Warn("save deferred sync sources failed", zap.Error(err))
 	}
 	if err = r.checkpoints.DeleteSyncCheckpoint(context.WithoutCancel(ctx), taskContext.Task.ID); err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeSystem, "checkpoint", "[WARN] Could not remove completed sync checkpoint")
@@ -288,6 +301,13 @@ func (r *SyncRunner) collectResults(ctx context.Context, taskID string, batches 
 			checkpointState.Checkpoint = cloneSyncCheckpoint(jobResult.checkpoint)
 			checkpointState.NextCommitSeq++
 			applyStatsToCheckpointState(checkpointState, *stats)
+			// The cursor and this poll's failures are committed together, so a
+			// later batch that fails cannot advance past a deferred source.
+			merged, tooMany := mergeDeferredSources(checkpointState.Deferred, *deferred)
+			if tooMany {
+				return fmt.Errorf("deferred sources exceed the %d-source limit", deferredSourceLimit)
+			}
+			checkpointState.Deferred = merged
 			if err := r.checkpoints.SaveSyncCheckpoint(ctx, taskID, *checkpointState); err != nil {
 				recordTaskEvent(taskID, dao.EventTypeMessage, "checkpoint", "[ERROR] Could not save sync checkpoint")
 				return err
@@ -413,8 +433,11 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 			// A document whose body could not be fetched is deferred to a later
 			// poll instead of failing the run, so the schedule keeps advancing
 			// and healthy files still sync.
+			// Only a session that reselects by ID may defer: for any other
+			// connector the next query would not return the source again, so
+			// the failure has to fail the task.
 			var fetchErr *fetchFailure
-			if errors.As(err, &fetchErr) {
+			if errors.As(err, &fetchErr) && sessionReselectsDeferred(session) {
 				stats.ErrorCount++
 				deferred = append(deferred, sourceDocument.SourceID)
 				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file", "[WARN] Deferred "+sourceDocument.SourceID+" to a later poll")
@@ -517,8 +540,97 @@ type batchJob struct {
 // deferredSyncKey is the checkpoint-store key that keeps a connector's deferred
 // sources between polls. It is deliberately not the task ID: Run deletes the
 // task checkpoint when a poll completes and the deferred list has to outlive it.
+//
+// The store keeps every key in JetStream, which allows only [A-Za-z0-9_-] inside
+// a dot-separated token. Connector and knowledge-base IDs are opaque, so each is
+// reduced to one token and, when that reduction changed it, tagged with a hash of
+// the original ID so two IDs can never share a key.
 func deferredSyncKey(taskContext dao.SyncTaskContext) string {
-	return "deferred:" + taskContext.Connector.ID + ":" + taskContext.Knowledgebase.ID
+	return deferredKeyPrefix +
+		checkpointKeyToken(taskContext.Connector.ID) + "." +
+		checkpointKeyToken(taskContext.Knowledgebase.ID)
+}
+
+const (
+	// deferredKeyPrefix marks a checkpoint-store entry that holds deferred sources.
+	deferredKeyPrefix = "deferred."
+	// deferredSourceLimit bounds one connector's deferred set well under the
+	// store's 1 MiB value limit. A poll that would exceed it fails instead of
+	// dropping sources.
+	deferredSourceLimit = 4096
+)
+
+// checkpointKeyToken renders an opaque ID as a single JetStream key token.
+func checkpointKeyToken(id string) string {
+	if isCheckpointKeyToken(id) {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return sanitizeCheckpointKeyToken(id) + "-" + hex.EncodeToString(sum[:4])
+}
+
+// isCheckpointKeyToken reports whether value is already a valid key token.
+func isCheckpointKeyToken(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if !isCheckpointKeyRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// sanitizeCheckpointKeyToken replaces every rune the store rejects with '-'.
+func sanitizeCheckpointKeyToken(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		if isCheckpointKeyRune(r) {
+			b.WriteRune(r)
+			continue
+		}
+		b.WriteByte('-')
+	}
+	if b.Len() == 0 {
+		b.WriteByte('-')
+	}
+	return b.String()
+}
+
+// isCheckpointKeyRune reports whether r may appear in a key token.
+func isCheckpointKeyRune(r rune) bool {
+	return r == '-' || r == '_' ||
+		(r >= '0' && r <= '9') ||
+		(r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z')
+}
+
+// mergeDeferredSources returns the deduplicated union of the deferred source IDs,
+// in first-seen order, and reports whether the result exceeds the set limit.
+func mergeDeferredSources(groups ...[]string) ([]string, bool) {
+	seen := make(map[string]struct{})
+	merged := make([]string, 0, len(groups))
+	for _, group := range groups {
+		for _, sourceID := range group {
+			if sourceID == "" {
+				continue
+			}
+			if _, ok := seen[sourceID]; ok {
+				continue
+			}
+			seen[sourceID] = struct{}{}
+			merged = append(merged, sourceID)
+		}
+	}
+	return merged, len(merged) > deferredSourceLimit
+}
+
+// sessionReselectsDeferred reports whether a failed fetch from this session may
+// be deferred to a later poll.
+func sessionReselectsDeferred(session syncerconnector.SyncSession) bool {
+	reselector, ok := session.(syncerconnector.DeferredSourceReselector)
+	return ok && reselector.ReselectsDeferredSources()
 }
 
 // loadDeferredSources returns the source IDs a previous poll could not fetch.
@@ -532,16 +644,23 @@ func (r *SyncRunner) loadDeferredSources(ctx context.Context, taskContext dao.Sy
 
 // saveDeferredSources replaces the stored list with the sources this poll could
 // not fetch, so a source that recovered is dropped and a new one is remembered.
+// The list is written before the poll window advances: if it cannot be written
+// the caller fails the poll instead, which keeps every source inside the window
+// and retries it rather than losing it.
 func (r *SyncRunner) saveDeferredSources(ctx context.Context, taskContext dao.SyncTaskContext, deferred []string) error {
+	merged, tooMany := mergeDeferredSources(deferred)
+	if tooMany {
+		return fmt.Errorf("deferred sources for connector %s exceed the %d-source limit", taskContext.Connector.ID, deferredSourceLimit)
+	}
 	key := deferredSyncKey(taskContext)
-	if len(deferred) == 0 {
+	if len(merged) == 0 {
 		return r.checkpoints.DeleteSyncCheckpoint(context.WithoutCancel(ctx), key)
 	}
 	return r.checkpoints.SaveSyncCheckpoint(context.WithoutCancel(ctx), key, syncerconnector.SyncCheckpointState{
 		Version:     1,
 		ConnectorID: taskContext.Connector.ID,
 		KBID:        taskContext.Knowledgebase.ID,
-		Deferred:    deferred,
+		Deferred:    merged,
 	})
 }
 
