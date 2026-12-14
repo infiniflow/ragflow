@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"unicode/utf8"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/parser"
@@ -220,6 +222,10 @@ func (d ChunkDoc) wireMap() map[string]any {
 // contract), the stale content_with_weight key is dropped, and structured
 // positions are decoded to their canonical Go form.
 func (d ChunkDoc) wireMapErr() (map[string]any, error) {
+	// The map carries the original text verbatim, including empty text.
+	// Keep its immutable string instead of encoding and decoding it first.
+	text := d.Text
+	d.Text = ""
 	type alias ChunkDoc
 	b, err := json.Marshal(alias(d))
 	if err != nil {
@@ -232,7 +238,7 @@ func (d ChunkDoc) wireMapErr() (map[string]any, error) {
 	for k, raw := range d.Extra {
 		// ck_type is a retired parser key (#21259); a stray Extra entry must
 		// not resurrect it through the wire form.
-		if k == "ck_type" {
+		if k == "ck_type" || k == "text" {
 			continue
 		}
 		// Fill-missing-only: typed fields already emitted by the alias marshal
@@ -245,7 +251,7 @@ func (d ChunkDoc) wireMapErr() (map[string]any, error) {
 		}
 		out[k] = decodeExtraValue(raw)
 	}
-	out["text"] = d.Text
+	out["text"] = text
 	delete(out, "content_with_weight")
 	if len(d.PDFPositions) > 0 {
 		out["_pdf_positions"] = decodeStructuredValue(d.PDFPositions)
@@ -261,6 +267,14 @@ func ChunkDocFromMap(in map[string]any) (ChunkDoc, error) {
 	if in == nil {
 		return ChunkDoc{}, nil
 	}
+	// Keep immutable text by reference and decode the remaining fields into
+	// owned storage. Let JSON normalize invalid UTF-8 as usual.
+	body, share := in["text"].(string)
+	share = share && utf8.ValidString(body)
+	if share {
+		in = maps.Clone(in)
+		delete(in, "text")
+	}
 	b, err := json.Marshal(in)
 	if err != nil {
 		return ChunkDoc{}, err
@@ -268,6 +282,9 @@ func ChunkDocFromMap(in map[string]any) (ChunkDoc, error) {
 	var doc ChunkDoc
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return ChunkDoc{}, err
+	}
+	if share {
+		doc.Text = body
 	}
 	return doc, nil
 }
