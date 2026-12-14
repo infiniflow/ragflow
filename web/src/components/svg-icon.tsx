@@ -160,6 +160,7 @@ const svgIcons = [
   LLMFactory.RuAPI,
   LLMFactory.Infer,
   LLMFactory.AtmoRouter,
+  LLMFactory.IteraCompute,
 ];
 
 export const LlmIcon = ({

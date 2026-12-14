@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500" viewBox="0 0 500 500" fill="none" role="img" aria-labelledby="title">
+  <title id="title">IteraCompute Official Brand Mark (Color · Light Surface)</title>
+  <defs>
+    <linearGradient id="ic-brand-light" x1="76" y1="452" x2="430" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0055FF" />
+      <stop offset="52%" stop-color="#087DFF" />
+      <stop offset="100%" stop-color="#45C4FF" />
+    </linearGradient>
+  </defs>
+  <g fill="url(#ic-brand-light)">
+    <path d="M 435.33 131.47 Q 440.53 140 431.87 145 L 376.44 177 Q 367.78 182 362.47 173.54 A 136 136 0 1 0 167.81 358.35 Q 176 364.11 176 374 V 447 Q 176 457.18 166.70 453.62 A 220 220 0 1 1 435.33 131.47 Z" />
+    <path d="M 224 176 H 276 Q 290 176 290 190 V 345.67 A 22 22 0 0 0 323.96 364.13 A 136 136 0 0 0 362.47 326.46 Q 367.78 318 376.44 323 L 431.87 355 Q 440.53 360 435.33 368.53 A 220 220 0 0 1 219.84 467.92 Q 210 466.33 210 456 V 190 Q 210 176 224 176 Z" />
+  </g>
+</svg>

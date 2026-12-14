@@ -265,6 +265,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewInferModel(baseURL, urlSuffix), nil
 	case "atmorouter":
 		return NewAtmoRouterModel(baseURL, urlSuffix), nil
+	case "iteracompute":
+		return NewIteraComputeModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}
