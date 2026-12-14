@@ -28,8 +28,8 @@ import {
   shouldShowBuiltinForCategory,
 } from './builtin-pipeline-list';
 import { CompilationTemplateCard } from './compilation-template-card';
-import { FlowType } from './constant';
-import { CreateAgentDialog } from './create-agent-dialog';
+import { FlowType } from '@/constants/agent';
+import { CreateAgentDialog } from '@/components/agent-creation/create-agent-dialog';
 import { useAgentCreateActions } from './hooks/use-agent-create-actions';
 import { useAgentTab } from './hooks/use-agent-tab';
 import { useCreateAgentOrPipeline } from './hooks/use-create-agent';

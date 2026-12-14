@@ -371,25 +371,6 @@ func TestTitleFamilyCaptionlessImagesGetDistinctIDs(t *testing.T) {
 // TestTitleFamilyReportsDecodeFailure: a payload that declares a format but
 // carries no matching payload fails decode and short-circuits through the
 // family-wide input-error shape instead of silently producing nothing.
-func TestTitleFamilyReportsDecodeFailure(t *testing.T) {
-	for _, tc := range titleFamilyComponents(t) {
-		t.Run(tc.name, func(t *testing.T) {
-			out, err := tc.comp.Invoke(t.Context(), nil, map[string]any{
-				"name":          "doc.pdf",
-				"output_format": "json", // no "json" payload → decode fails
-			})
-			if err != nil {
-				t.Fatalf("Invoke: %v", err)
-			}
-			if msg, _ := out["_ERROR"].(string); !strings.HasPrefix(msg, "Input error:") {
-				t.Fatalf("_ERROR = %v, want an input error", out["_ERROR"])
-			}
-			if chunks, _ := schema.ChunkCarrierToMaps(out["chunks"]); len(chunks) != 0 {
-				t.Fatalf("chunks = %#v, want none", chunks)
-			}
-		})
-	}
-}
 
 // TestTitleFamilyDropsFullyEmptyItems: an item with no text, no table and no
 // image has nothing retrievable and stays dropped.

@@ -217,7 +217,9 @@ export const useFetchAllCompilationTemplateGroups = (
   const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
   const waitingForAccessUser =
     accessUserId === null ||
-    (accessUserId === undefined && contextAccessUserId === null);
+    accessUserId === '' ||
+    (accessUserId === undefined &&
+      (contextAccessUserId === null || contextAccessUserId === ''));
   const groupAccessUserId =
     accessUserId === undefined
       ? (contextAccessUserId ?? undefined)

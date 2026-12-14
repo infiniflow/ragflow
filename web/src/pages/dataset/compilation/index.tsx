@@ -1,3 +1,4 @@
+import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import { useCallback, useState } from 'react';
 
 import { StructureKinds, ViewMode } from './constants';
@@ -23,13 +24,17 @@ export default function Compilation() {
   };
 
   return (
-    <section className="flex h-full min-h-0 p-4">
+    <SidebarPageFrame
+      className="pl-0"
+      containerClassName="max-w-none"
+      contentPanelClassName="pb-0 !pr-0 pt-0"
+    >
       {viewMode === ViewMode.LlmWiki && <LlmWikiView {...viewProps} />}
       {viewMode === ViewMode.Skills && <SkillsView />}
       {viewMode === ViewMode.Tree && <NavTreeView {...viewProps} />}
       {structureKind && (
         <DatasetStructureView kind={structureKind} {...viewProps} />
       )}
-    </section>
+    </SidebarPageFrame>
   );
 }

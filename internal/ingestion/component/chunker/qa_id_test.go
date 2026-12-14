@@ -26,9 +26,8 @@ const xlsxQATableHTML = `<table><caption>Sheet1</caption>
 // qa.py's beAdoc(..., row_num=ii).
 func TestQAChunker_HTMLTable_TextCarrierAndTopInt(t *testing.T) {
 	inputs := map[string]any{
-		"name":          "售后常见问题.xlsx",
-		"output_format": "html",
-		"html":          xlsxQATableHTML,
+		"name": "售后常见问题.xlsx",
+		"json": []map[string]any{{"table": mustTableData(t, xlsxQATableHTML), "doc_type_kwd": "table"}},
 	}
 	chunks := qaInvoke(t, inputs)
 	if len(chunks) != 3 {
@@ -56,9 +55,8 @@ func TestQAChunker_HTMLTable_TextCarrierAndTopInt(t *testing.T) {
 // not one shared empty-text id with only the last row surviving.
 func TestQAChunker_ChunksGetDistinctIndexIDs(t *testing.T) {
 	inputs := map[string]any{
-		"name":          "售后常见问题.xlsx",
-		"output_format": "html",
-		"html":          xlsxQATableHTML,
+		"name": "售后常见问题.xlsx",
+		"json": []map[string]any{{"table": mustTableData(t, xlsxQATableHTML), "doc_type_kwd": "table"}},
 	}
 	comp, err := NewQAChunker(nil)
 	if err != nil {

@@ -63,7 +63,7 @@ import {
   HoverCardTrigger,
 } from '../ui/hover-card';
 import styles from './index.module.less';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { SafeImg } from '@/components/safe-img';
 
 const getChunkIndex = (match: string) => parseCitationIndex(match);
@@ -130,8 +130,10 @@ const MarkdownContent = ({
   clickDocumentButton,
   content,
   loading,
+  structured = false,
   disableMath = false,
 }: {
+  structured?: boolean;
   content: string;
   loading: boolean;
   reference: IReference;
@@ -155,8 +157,7 @@ const MarkdownContent = ({
       ADD_ATTR: ['class'],
     });
 
-    // let text = content;
-    if (text === '' && loading) {
+    if (text === '' && loading && !structured) {
       text = t('chat.searching');
     }
     const nextText = replaceTextByOldReg(text);
@@ -165,14 +166,22 @@ const MarkdownContent = ({
       : t('chat.thought');
     return unescapeAngleBrackets(
       pipe(
-        (value: string) => replaceThinkToSection(value, thinkSummary),
-        replaceRetrievingToSection,
+        (value: string) =>
+          structured
+            ? value
+            : replaceRetrievingToSection(
+                replaceThinkToSection(value, thinkSummary),
+              ),
         preprocessLaTeX,
+        (value: string) =>
+          structured
+            ? value.replace(/<(\/?(?:think|retrieving))>/gi, '&lt;$1&gt;')
+            : value,
         // Entity decoding can expose a line-leading > after the first escape.
         escapeUnmatchedAngleBrackets,
       )(nextText),
     );
-  }, [content, loading, t]);
+  }, [content, loading, structured, t]);
 
   const documentIds = useMemo(() => {
     const docAggs = reference?.doc_aggs;
@@ -275,7 +284,7 @@ const MarkdownContent = ({
           <div className={'space-y-2 max-w-[40vw]'}>
             <div
               dangerouslySetInnerHTML={{
-                __html: sanitizeHtmlWithImagesAsText(chunkItem?.content ?? ''),
+                __html: sanitizeChunkText(chunkItem?.content ?? ''),
               }}
               className={classNames(styles.chunkContentText)}
               dir="auto"

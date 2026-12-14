@@ -34,9 +34,8 @@ func TestTokenChunker_TextPath_StripsParserTags(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "First line with tag@@123## inside.\nSecond line with tag@@456## inside.",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "First line with tag@@123## inside.\nSecond line with tag@@456## inside.", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)

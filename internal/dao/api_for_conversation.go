@@ -53,6 +53,15 @@ func (dao *API4ConversationDAO) Create(ctx context.Context, db *gorm.DB, conv *e
 		return errors.New("api4 conversation: nil row")
 	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if conv.AgentVersionID != nil {
+			version, err := lockAgentVersion(ctx, tx, *conv.AgentVersionID)
+			if err != nil {
+				return err
+			}
+			if version.UserCanvasID != conv.DialogID {
+				return ErrUserCanvasVersionNotFound
+			}
+		}
 		if err := tx.Create(conv).Error; err != nil {
 			return err
 		}
@@ -61,7 +70,7 @@ func (dao *API4ConversationDAO) Create(ctx context.Context, db *gorm.DB, conv *e
 }
 
 // UpdateHistory locks the parent before writing only the addressed child rows.
-func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, sessionID, agentID, userID string, updates map[string]interface{}, history ConversationHistoryUpdate) error {
+func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, sessionID, agentID string, updates map[string]interface{}, history ConversationHistoryUpdate) error {
 	if updates == nil {
 		updates = make(map[string]interface{})
 	}
@@ -74,7 +83,7 @@ func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, 
 	now := time.Now().Local()
 	updates["update_time"], updates["update_date"] = now.UnixMilli(), now.Truncate(time.Second)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ? AND user_id = ?", sessionID, agentID, userID)
+		query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ?", sessionID, agentID)
 		var parent entity.API4Conversation
 		if err := query.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&parent).Error; err != nil {
 			return err
@@ -95,40 +104,41 @@ func (dao *API4ConversationDAO) Stats(ctx context.Context, db *gorm.DB, tenantID
 	if db.Dialector.Name() == "sqlite" {
 		dateExpr = "strftime('%Y-%m-%d 00:00:00', a.create_date, 'localtime')"
 	}
-	query := db.WithContext(ctx).Table("api_4_conversation AS a").
-		Select(dateExpr+` AS dt,
+	filter := func(table string) *gorm.DB {
+		return db.WithContext(ctx).Table(table).
+			Joins("JOIN dialog AS d ON a.dialog_id = d.id AND d.tenant_id = ?", tenantID).
+			Where("a.create_date >= ? AND a.create_date <= ?", fromDate, toDate)
+	}
+	apiSessions := filter("api_4_conversation AS a").Select("a.id, a.user_id, a.create_date, a.tokens, a.duration, a.round, a.thumb_up")
+	var sessions *gorm.DB
+	if source == nil {
+		embedSessions := filter("conversation AS a").
+			Select("a.id, a.user_id, a.create_date, 0 AS tokens, 0 AS duration, 0 AS round, 0 AS thumb_up").
+			Where("a.source = ?", entity.ChatSessionSourceEmbedWeb)
+		sessions = db.Raw("? UNION ALL ?", apiSessions.Where("a.source IS NULL"), embedSessions)
+	} else {
+		sessions = apiSessions.Where("a.source = ?", *source)
+	}
+
+	err := db.WithContext(ctx).Table("(?) AS a", sessions).Select(dateExpr + ` AS dt,
 			COUNT(a.id) AS pv,
 			COUNT(DISTINCT a.user_id) AS uv,
 			COALESCE(SUM(a.tokens), 0) AS tokens,
 			COALESCE(SUM(a.duration), 0) AS duration,
 			COALESCE(AVG(a.round), 0) AS round,
 			COALESCE(SUM(a.thumb_up), 0) AS thumb_up
-		`).
-		Joins("JOIN dialog AS d ON a.dialog_id = d.id AND d.tenant_id = ?", tenantID).
-		Where("a.create_date >= ? AND a.create_date <= ?", fromDate, toDate)
-
-	if source == nil {
-		query = query.Where("a.source IS NULL")
-	} else {
-		query = query.Where("a.source = ?", *source)
-	}
-
-	err := query.Group(dateExpr).
+		`).Group(dateExpr).
 		Order(dateExpr).
 		Scan(&rows).Error
 	return rows, err
 }
 
-func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, includeDSL bool, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
+func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, options ...ConversationHistoryOptions) (*entity.API4Conversation, error) {
 	historyOptions := ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
-	query := db
-	if !includeDSL {
-		query = query.Omit("dsl")
-	}
-	result, err := dao.GetMetadataBySessionID(ctx, query, sessionID, agentID)
+	result, err := dao.GetMetadataBySessionID(ctx, db, sessionID, agentID)
 	if err != nil || result == nil {
 		return result, err
 	}
@@ -138,8 +148,17 @@ func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB,
 	return result, nil
 }
 
-// GetMetadataBySessionID avoids history hydration for authorization and DSL reads.
+// GetMetadataBySessionID loads session metadata without the runtime state or transcript.
 func (dao *API4ConversationDAO) GetMetadataBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
+	return dao.getSession(ctx, db.Omit("runtime_state"), sessionID, agentID)
+}
+
+// GetRunSession loads the metadata and state needed to continue a run.
+func (dao *API4ConversationDAO) GetRunSession(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
+	return dao.getSession(ctx, db, sessionID, agentID)
+}
+
+func (dao *API4ConversationDAO) getSession(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
 	var result entity.API4Conversation
 	tx := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Where("id = ? AND dialog_id = ?", sessionID, agentID).Find(&result)
 	if tx.Error != nil {

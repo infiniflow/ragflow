@@ -21,11 +21,13 @@ export const useHandleChunkCardClick = () => {
   return { handleChunkCardClick, selectedChunkId };
 };
 
+// Stable fallback: a fresh `{}` per render busts every downstream useMemo and
+// effect keyed on the selected chunk (PDF highlight rebuilding, scroll loops).
+const EMPTY_CHUNK = {} as IChunk;
+
 export const useGetSelectedChunk = (selectedChunkId: string) => {
   const data = useSelectChunkList();
-  return (
-    data?.data?.find((x) => x.chunk_id === selectedChunkId) ?? ({} as IChunk)
-  );
+  return data?.data?.find((x) => x.chunk_id === selectedChunkId) ?? EMPTY_CHUNK;
 };
 
 export const useGetChunkHighlights = (selectedChunkId: string) => {
@@ -96,13 +98,13 @@ export const useUpdateChunk = () => {
 
   const onChunkUpdatingOk = useCallback(
     async (params: IChunk) => {
-      const code = await createChunk({
+      const result = await createChunk({
         ...params,
         doc_id: documentId,
         chunk_id: chunkId,
       });
 
-      if (code === 0) {
+      if (result.action === 'submitted') {
         hideChunkUpdatingModal();
       }
     },

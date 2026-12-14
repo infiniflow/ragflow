@@ -23,8 +23,10 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"ragflow/internal/common"
+	"slices"
 	"strings"
+
+	"ragflow/internal/common"
 )
 
 // AimlapiModel implements ModelDriver for AI/ML API (aimlapi.com), an
@@ -250,7 +252,7 @@ type aimlapiModelRow struct {
 }
 
 // aimlapiModelFamily maps a gateway row type onto how this driver lists it:
-// "chat" and "embedding" for the families it can call, "infer" for a row the
+// "chat", "embedding", and "decision" for supported families, "infer" for a row the
 // gateway published without a type (kept, typed from its name like any other
 // catalog miss), and "" for families it cannot call (image, video, audio,
 // batches, responses). "openai/chat-completions" and "anthropic/messages" are
@@ -259,6 +261,8 @@ func aimlapiModelFamily(rowType string) string {
 	switch strings.TrimSpace(rowType) {
 	case "openai/chat-completions", "anthropic/messages":
 		return "chat"
+	case "internal/decisions":
+		return "decision"
 	case "openai/embeddings":
 		return "embedding"
 	case "":
@@ -267,7 +271,7 @@ func aimlapiModelFamily(rowType string) string {
 	return ""
 }
 
-// ListModels returns the live chat and embedding roster. GET /v1/models needs
+// ListModels returns the live chat, embedding, and decision roster. GET /v1/models needs
 // no key; the request still goes through the shared helper, so it carries
 // attribution like every other call.
 func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
@@ -290,7 +294,7 @@ func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 
 	// The same id is published once per family, so merge by id: the two
 	// chat types would otherwise list one model twice.
-	familyByID := map[string]string{}
+	familiesByID := map[string][]string{}
 	indexByID := map[string]int{}
 	list := ModelList{Object: "list"}
 	for _, row := range parsed.Data {
@@ -300,27 +304,43 @@ func (a *AimlapiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 			continue
 		}
 		item := ModelListItem{ID: id, ContextLength: row.Info.ContextLength}
-		if prev, seen := familyByID[id]; seen {
-			// A typed row outranks an untyped one for the same id: it decides
-			// the family and replaces the retained entry, metadata included.
-			if prev == "infer" && family != "infer" {
-				familyByID[id] = family
+		if previous, seen := familiesByID[id]; seen {
+			if family == "infer" {
+				continue
+			}
+			if slices.Contains(previous, "infer") {
+				familiesByID[id] = []string{family}
 				list.Models[indexByID[id]] = item
+			} else if !slices.Contains(previous, family) {
+				familiesByID[id] = append(previous, family)
 			}
 			continue
 		}
-		familyByID[id] = family
+		familiesByID[id] = []string{family}
 		indexByID[id] = len(list.Models)
 		list.Models = append(list.Models, item)
 	}
 
-	models := ParseListModel(list)
-	// The gateway says which rows are embeddings; do not leave that to a
-	// guess from the model name.
+	models := decisionCatalogTypes("aimlapi.com", ParseListModel(list))
 	for i := range models {
-		if familyByID[models[i].Name] == "embedding" {
-			models[i].ModelTypes = []string{"embedding"}
+		families := familiesByID[models[i].Name]
+		catalogTypes := models[i].ModelTypes
+		if slices.Contains(families, "infer") {
+			continue
 		}
+		types := make([]string, 0, len(families)+1)
+		if slices.Contains(families, "chat") {
+			types = append(types, "chat")
+			if slices.Contains(canonicalModelTypeNames(models[i].ModelTypes), modelTypeVision) {
+				types = append(types, modelTypeVision)
+			}
+		}
+		for _, family := range []string{"embedding", "decision"} {
+			if slices.Contains(families, family) || slices.Contains(catalogTypes, family) {
+				types = append(types, family)
+			}
+		}
+		models[i].ModelTypes = types
 	}
 	return models, nil
 }
@@ -398,7 +418,7 @@ func (a *AimlapiModel) ShowTask(ctx context.Context, taskID string, apiConfig *A
 	return nil, fmt.Errorf("%s, no such method", a.Name())
 }
 
-// Decide is not supported by the AI/ML API provider.
+// Decide evaluates typed questions through the dedicated decisions endpoint.
 func (a *AimlapiModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	return nil, fmt.Errorf("%s: no such method: Decide", a.Name())
+	return a.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, "v1/decisions", false, MaxDecisionQuestions)
 }

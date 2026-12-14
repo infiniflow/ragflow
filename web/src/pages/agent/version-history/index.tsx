@@ -264,9 +264,12 @@ export default function AgentVersionHistory() {
                     return (
                       <li
                         key={x.id}
-                        className={cn('group h-9 cursor-pointer px-2', {
-                          'bg-bg-card rounded-md ': x.id === selectedId,
-                        })}
+                        className={cn(
+                          'group h-9 cursor-pointer rounded-xl px-2',
+                          {
+                            'bg-bg-card': x.id === selectedId,
+                          },
+                        )}
                         onClick={handleClick(x.id)}
                       >
                         <div className="flex h-full items-center gap-2">

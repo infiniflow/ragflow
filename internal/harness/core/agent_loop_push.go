@@ -20,13 +20,24 @@ func (l *AgentLoop[T]) appendLate(item T) {
 // Push adds an item to the loop's buffer for processing.
 // Returns false if the loop has stopped. When preemptive, returns an ack channel.
 func (l *AgentLoop[T]) Push(item T, opts ...PushOption[T]) (bool, <-chan struct{}) {
+	return l.PushContext(context.TODO(), item, opts...)
+}
+
+// PushContext is Push with a caller context. A push strategy observes the
+// caller's ctx whenever there is no active turn to snapshot, so it can react
+// to caller cancellation and deadlines; while a turn is active, the strategy
+// keeps observing the turn's run context instead.
+func (l *AgentLoop[T]) PushContext(ctx context.Context, item T, opts ...PushOption[T]) (bool, <-chan struct{}) {
+	if ctx == nil {
+		ctx = context.TODO()
+	}
 	cfg := &pushConfig[T]{}
 	for _, opt := range opts {
 		opt(cfg)
 	}
 
 	if cfg.pushStrategy != nil {
-		return l.pushWithStrategy(item, cfg)
+		return l.pushWithStrategy(ctx, item, cfg)
 	}
 
 	return l.pushWithConfig(item, cfg)
@@ -35,11 +46,10 @@ func (l *AgentLoop[T]) Push(item T, opts ...PushOption[T]) (bool, <-chan struct{
 // pushWithStrategy snapshots the current target turn while the strategy decides
 // how to enqueue the item.
 //
-// When the loop is idle (no active turn), snapshot.ctx is nil and the strategy
-// receives context.TODO() — it cannot observe caller cancellation or deadlines
-// at that point. If the strategy needs the caller's context, use the Push overload
-// that accepts ctx (not yet available; pass via closure instead).
-func (l *AgentLoop[T]) pushWithStrategy(item T, cfg *pushConfig[T]) (bool, <-chan struct{}) {
+// While a turn is active the strategy observes the turn's run context; when the
+// loop is idle (no active turn), snapshot.ctx is nil and the strategy observes
+// callerCtx instead.
+func (l *AgentLoop[T]) pushWithStrategy(callerCtx context.Context, item T, cfg *pushConfig[T]) (bool, <-chan struct{}) {
 	strategy := cfg.pushStrategy
 
 	snapshot := l.preemptCtrl.beginPush()
@@ -47,7 +57,7 @@ func (l *AgentLoop[T]) pushWithStrategy(item T, cfg *pushConfig[T]) (bool, <-cha
 
 	runCtx := snapshot.ctx
 	if runCtx == nil {
-		runCtx = context.TODO()
+		runCtx = callerCtx
 	}
 	var tc *TurnContext[T]
 	if snapshot.tc != nil {

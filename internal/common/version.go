@@ -97,19 +97,6 @@ func IsOlderReleaseThan(codeVersion, targetVersion string) (older, comparable bo
 	return semver.Compare(code, target) < 0, true
 }
 
-// DevModeEnabled reports whether this process runs in development mode, which
-// relaxes the guard that refuses to start when the code is older than the
-// database. Development builds routinely carry a marker for a release that has
-// not been tagged yet — the migration that splits conversation history records
-// v1.0.0-rc1.dev1 while the branch still reports v0.27.x — so the guard would
-// otherwise block the very deployment that wrote the marker.
-//
-// It is off unless the variable is explicitly set to a true value, so a
-// production deployment keeps the guard even when the variable is absent.
-func DevModeEnabled() bool {
-	return GetEnvBool(EnvRAGFlowDevMode, false)
-}
-
 // releaseVersion normalizes a version string to the "vMAJOR.MINOR.PATCH" form
 // semver accepts, dropping any pre-release or build suffix. It returns an empty
 // string when the result is not a valid semver tag.

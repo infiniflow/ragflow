@@ -12,15 +12,12 @@ import (
 	"ragflow/internal/utility"
 )
 
-// CIDPattern matches pdfminer's CID placeholder like "(cid:123)".
-//
-// Python: pdf_parser.py:198 _CID_PATTERN
+// CIDPattern matches the CID placeholder format "(cid:123)" produced by
+// PDF text extraction.
 var CIDPattern = regexp.MustCompile(`\(cid\s*:\s*\d+\s*\)`)
 
 // subsetFontPattern matches PDF subset font prefixes like "ABCDEF+".
 // PDF subset fonts use a 2-6 uppercase alphanumeric tag followed by '+'.
-//
-// Python: pdf_parser.py:261 _has_subset_font_prefix()
 var subsetFontPattern = regexp.MustCompile(`^[A-Z0-9]{2,6}\+`)
 
 // HasSubsetFontPrefix checks if a font name has a PDF subset prefix.

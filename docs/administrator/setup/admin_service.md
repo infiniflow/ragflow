@@ -15,13 +15,13 @@ The OSS server starts Admin first, then API, Ingestor, Syncer and Chatter in the
 
 ## Start from source
 
-For a fresh checkout, prepare the native dependencies and build the C++ bindings and Go binaries as described in [Get the source and build dependencies](../../develop/launch_ragflow_from_source.md#1-get-the-source-and-build-dependencies):
+For a fresh checkout, prepare the native dependencies and build the Go binaries as described in [Get the source and build dependencies](../../develop/launch_ragflow_from_source.md#1-get-the-source-and-build-dependencies):
 
 ```bash
 bash build.sh --all
 ```
 
-Use `bash build.sh --go` for subsequent Go-only rebuilds after the C++ bindings have already been built.
+Use `bash build.sh --go` to rebuild the Go binaries with the cached native dependencies.
 
 Run `./bin/ragflow_server --help` to verify the binary starts and lists its options.
 
@@ -104,4 +104,4 @@ Then inspect the registered services:
 RAGFlow(admin)> LIST SERVICES;
 ```
 
-Look for `api_server`, `ingestor`, and, when enabled, `file_syncer` entries with `status=alive`. A previously registered process can remain listed with `status=timeout` after its heartbeats stop. `LIST SERVICES;` also includes health checks for infrastructure dependencies. The CLI commands `LIST API SERVER;` and `SHOW API SERVER '<name>';` inspect locally saved API connection settings, not this heartbeat registry.
+Look for `api`, `ingestor`, and, when enabled, `syncer` entries with `status=alive`. A previously registered process can remain listed with `status=timeout` after its heartbeats stop. `LIST SERVICES;` also includes health checks for infrastructure dependencies. The CLI commands `LIST API SERVER;` and `SHOW API SERVER '<name>';` inspect locally saved API connection settings, not this heartbeat registry.

@@ -32,6 +32,7 @@ type UseDatasetTableColumnsType = UseChangeDocumentParserShowType &
   UseRenameDocumentShowType &
   Pick<UseRowSelectionType, 'setRowSelection'> & {
     showLog: (record: IDocumentInfo) => void;
+    showInfo: (record: IDocumentInfo) => void;
     showManageMetadataModal: (config: ShowManageMetadataModalProps) => void;
   };
 
@@ -40,6 +41,7 @@ export function useDatasetTableColumns({
   showRenameModal,
   showManageMetadataModal,
   showLog,
+  showInfo,
   setRowSelection,
 }: UseDatasetTableColumnsType) {
   const datasetEditButtonDisabled = useDatasetEditButtonDisabled();
@@ -261,6 +263,7 @@ export function useDatasetTableColumns({
           return (
             <DatasetActionCell
               record={record}
+              showInfo={showInfo}
               showRenameModal={showRenameModal}
               setRowSelection={setRowSelection}
               datasetEditButtonDisabled={
@@ -288,6 +291,7 @@ export function useDatasetTableColumns({
       showRenameModal,
       showManageMetadataModal,
       showLog,
+      showInfo,
       setRowSelection,
       datasetEditButtonDisabled,
     ],

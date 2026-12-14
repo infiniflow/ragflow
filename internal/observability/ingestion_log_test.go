@@ -81,8 +81,8 @@ func TestBuildIngestLogHappy(t *testing.T) {
 		UserID:     "user-1",
 	}
 	doc := &entity.Document{
-		Name:           ptrStr("report"),
-		Suffix:         ".pdf",
+		Name:           ptrStr("report.pdf"),
+		Suffix:         "pdf",
 		Type:           "pdf",
 		Size:           12345,
 		ParserID:       "pdf",

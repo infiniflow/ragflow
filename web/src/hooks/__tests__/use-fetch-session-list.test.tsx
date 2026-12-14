@@ -33,6 +33,7 @@ describe('useFetchSessionList search count', () => {
       data: [
         { id: 'session-1', name: 'Alpha' },
         { id: 'session-2', name: 'Beta' },
+        { id: 'session-3' },
       ],
       total: 20,
     });
@@ -42,13 +43,13 @@ describe('useFetchSessionList search count', () => {
     {
       label: 'empty',
       keyword: '',
-      expectedNames: ['Alpha', 'Beta'],
+      expectedNames: ['Alpha', 'Beta', undefined],
       expectedTotal: 20,
     },
     {
       label: 'whitespace-only',
       keyword: '   ',
-      expectedNames: ['Alpha', 'Beta'],
+      expectedNames: ['Alpha', 'Beta', undefined],
       expectedTotal: 20,
     },
     {

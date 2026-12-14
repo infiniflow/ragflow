@@ -41,7 +41,6 @@ type ListAgentSessionsParams struct {
 	SessionID      string
 	UserID         string
 	TenantID       string
-	IncludeDSL     bool
 	NoHistory      bool
 	HistoryOptions ConversationHistoryOptions
 	Keywords       string
@@ -149,6 +148,9 @@ func (dao *ChatSessionDAO) DeleteByID(ctx context.Context, db *gorm.DB, id strin
 		if err := deleteHistory(ctx, tx, []string{conversationMessageTable}, []string{id}); err != nil {
 			return err
 		}
+		if err := DeleteChatTurns(tx, []string{id}); err != nil {
+			return err
+		}
 		return tx.Where("id = ?", id).Delete(&entity.ChatSession{}).Error
 	})
 }
@@ -226,7 +228,10 @@ func (dao *ChatSessionDAO) DeleteByDialogIDs(ctx context.Context, db *gorm.DB, d
 		if err := deleteHistory(ctx, tx, []string{conversationMessageTable}, ids); err != nil {
 			return err
 		}
-		result := tx.Unscoped().Where("dialog_id IN ?", dialogIDs).Delete(&entity.ChatSession{})
+		if err := DeleteChatTurns(tx, ids); err != nil {
+			return err
+		}
+		result := tx.Unscoped().Where("id IN ?", ids).Delete(&entity.ChatSession{})
 		rowsAffected = result.RowsAffected
 		return result.Error
 	})
@@ -249,7 +254,7 @@ func (dao *ChatSessionDAO) ListAgentSessionNames(ctx context.Context, db *gorm.D
 
 	var rows []map[string]interface{}
 	err := query.
-		Select("id", "name").
+		Select("id", "name", "source").
 		Order("create_date DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
@@ -285,10 +290,7 @@ func normalizeAgentSessionOrderBy(orderBy string) string {
 }
 
 func (dao *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, params ListAgentSessionsParams) (int64, []*entity.API4Conversation, error) {
-	query := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Model(&entity.API4Conversation{}).Where("dialog_id = ?", params.AgentID)
-	if !params.IncludeDSL {
-		query = query.Omit("dsl")
-	}
+	query := db.WithContext(ctx).Model(&entity.API4Conversation{}).Omit("runtime_state").Where("dialog_id = ?", params.AgentID)
 
 	if params.SessionID != "" {
 		query = query.Where("id = ?", params.SessionID)

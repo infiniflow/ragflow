@@ -1,4 +1,5 @@
 import { LlmSettingSchema } from '@/components/llm-setting-items/next';
+import { isExclusiveExtractor } from '@/ee/utils/extractor-params-private';
 import i18n from '@/locales/config';
 import { z } from 'zod';
 
@@ -7,7 +8,12 @@ import { z } from 'zod';
 const isGroupEnabled = (v: number | boolean | undefined) =>
   v === true || v === 1;
 
-export const FormSchema = z
+const modelSchema = z.object({
+  ...LlmSettingSchema,
+  llm_id: z.string().optional(),
+});
+
+const standardSchema = z
   .object({
     keywords: z
       .object({
@@ -45,9 +51,7 @@ export const FormSchema = z
         built_in_metadata: z.any().optional(),
       })
       .optional(),
-    ...LlmSettingSchema,
-    // No required mark on the model field — an LLM is optional for extraction.
-    llm_id: z.string().optional(),
+    ...modelSchema.shape,
   })
   .superRefine((data, ctx) => {
     // Same enabled-with-nothing-to-extract rules as the canvas checklist
@@ -90,4 +94,17 @@ export const FormSchema = z
     }
   });
 
-export type ExtractorFormSchemaType = z.infer<typeof FormSchema>;
+export type ExtractorFormSchemaType = z.infer<typeof standardSchema>;
+
+export const FormSchema = z
+  .custom<ExtractorFormSchemaType>()
+  .transform((values, ctx) => {
+    const result = (
+      isExclusiveExtractor(values) ? modelSchema : standardSchema
+    ).safeParse(values);
+    if (!result.success) {
+      result.error.issues.forEach((issue) => ctx.addIssue(issue));
+      return z.NEVER;
+    }
+    return { ...values, ...result.data };
+  });

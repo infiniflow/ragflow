@@ -19,7 +19,8 @@ package document
 import (
 	"context"
 
-	"ragflow/internal/dao"
+	"gorm.io/gorm"
+
 	"ragflow/internal/entity"
 )
 
@@ -61,26 +62,36 @@ func documentVersionChanges(action string, names map[string]string) []entity.Dat
 	return changes
 }
 
-// documentNamesByID reads the display names of documents that are about to be
-// deleted. A failed lookup returns nil: the change set then names the ids
-// without names, which is worse to read but never wrong.
-func documentNamesByID(ctx context.Context, ids []string) map[string]string {
-	if len(ids) == 0 || dao.DB == nil {
+// documentNamesByID reads the display names a change set carries. Every id
+// answers, with an empty name when the row is gone or the lookup failed: an
+// entry without a name still says which document moved, while a dropped entry
+// says nothing at all.
+//
+// db is the connection the read goes through. A caller that already holds a
+// transaction has to pass it: a second connection cannot see the transaction's
+// writes, and under SQLite's shared cache it waits on the lock that caller is
+// holding.
+func documentNamesByID(ctx context.Context, db *gorm.DB, ids []string) map[string]string {
+	if len(ids) == 0 {
 		return nil
 	}
+	names := make(map[string]string, len(ids))
+	for _, id := range ids {
+		names[id] = ""
+	}
+	if db == nil {
+		return names
+	}
 	var docs []entity.Document
-	if err := dao.DB.WithContext(ctx).
+	if err := db.WithContext(ctx).
 		Select("id", "name").
 		Where("id IN ?", ids).
 		Find(&docs).Error; err != nil {
-		return nil
+		return names
 	}
-	names := make(map[string]string, len(docs))
 	for _, doc := range docs {
 		if doc.Name != nil {
 			names[doc.ID] = *doc.Name
-		} else {
-			names[doc.ID] = ""
 		}
 	}
 	return names

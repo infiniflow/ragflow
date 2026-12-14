@@ -86,9 +86,6 @@ func TestParserComponent_InputsOutputs_NonEmpty(t *testing.T) {
 			t.Errorf("Inputs() missing runtime input key %q", key)
 		}
 	}
-	if _, ok := out["output_format"]; !ok {
-		t.Errorf("Outputs() missing key %q", "output_format")
-	}
 	if _, ok := out["json"]; !ok {
 		t.Errorf("Outputs() missing key %q", "json")
 	}
@@ -260,9 +257,6 @@ func TestParserComponent_Invoke_TextInput(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "json"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
 	}
 	jsonDocs, ok := out["json"].([]parser.DocItem)
 	jsonItems := parser.ItemsToMaps(jsonDocs)

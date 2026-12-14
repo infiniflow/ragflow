@@ -14,18 +14,14 @@
 //  limitations under the License.
 //
 
-// memory_message_service.go — real MemorySaver port.
+// memory_message_service.go — real MemorySaver implementation.
 //
-// Port of api.db.joint_services.memory_message_service.queue_save_to_memory_task
-// from the Python runtime.
+// queue_save_to_memory_task has this contract:
 //
-// Python signature (api/db/joint_services/memory_message_service.py:344):
-//
-//	async def queue_save_to_memory_task(
+//	queue_save_to_memory_task(
 //	    memory_ids: list[str],
 //	    message_dict: dict,
-//	) -> tuple[list[str], list[dict]]
-//	# (not_found_memory, failed_memory)
+//	) -> (not_found_memory, failed_memory)
 //
 // Go equivalent:
 //
@@ -417,7 +413,9 @@ func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *Cr
 		contents[i], _ = message["content"].(string)
 	}
 	// Group failover: a gp- reference whose member fails the embedding call
-	// flips inactive and retries once on the next member.
+	// flips inactive and retries on the next member; a request-level
+	// rejection (4xx without 408/429) fails identically on every member and
+	// does not flip.
 	var embeddings []models.EmbeddingData
 	err := dao.InvokeWithGroupFailover(ctx, s.db, mem.TenantID, entity.ModelTypeEmbedding, mem.EmbdID,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
@@ -435,7 +433,7 @@ func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *Cr
 			}
 			embeddings = embeds
 			return nil
-		}, nil)
+		}, func(m *models.EmbeddingModel) string { return m.ModelID }, AuxChatFailoverCanRetry)
 	if err != nil {
 		return err
 	}

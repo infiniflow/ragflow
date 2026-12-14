@@ -33,7 +33,11 @@ import {
   useDocumentResizeObserver,
   useDocxPreviewZoom,
 } from './hooks';
-import { normalizeDocxVml } from './docx-vml';
+import {
+  normalizeDocxDrawingShapes,
+  normalizeDocxPictureFills,
+  normalizeDocxVml,
+} from './docx-vml';
 
 interface DocPreviewerProps {
   className?: string;
@@ -139,7 +143,14 @@ const ensureDefaultLineSpacing = (stylesXml: string): string => {
 const normalizeDocxPreview = async (blob: Blob): Promise<Blob> => {
   try {
     const pkg = await parseDocx(await blob.arrayBuffer());
-    let changed = normalizeDocxVml(pkg);
+    // Run each pass explicitly (not short-circuiting): VML textboxes, picture
+    // fills and DrawingML preset shapes are independent fixes on the same part.
+    // Picture fills run before preset geometry so a callout that becomes a
+    // picture is no longer treated as a bare shape.
+    const vmlChanged = normalizeDocxVml(pkg);
+    const pictureChanged = normalizeDocxPictureFills(pkg);
+    const shapesChanged = normalizeDocxDrawingShapes(pkg);
+    let changed = vmlChanged || pictureChanged || shapesChanged;
     const stylesPart = pkg.parts.get('word/styles.xml');
     if (stylesPart) {
       const patched = ensureDefaultLineSpacing(stylesPart.content);
@@ -352,7 +363,13 @@ export const DocPreviewer: React.FC<DocPreviewerProps> = ({
               <DocxEditorViewer
                 editor={editor}
                 mode="read-only"
-                pageVirtualization={{ enabled: false }}
+                // The library virtualizes pages by default; upstream disabled
+                // it together with the importDocxFile dependency fix for the
+                // #19464 update loop, but the loop cause was the unstable
+                // callback (already ref'd above). Re-enabled so long DOCXs
+                // only mount pages near the viewport instead of every page
+                // canvas.
+                pageVirtualization={{ overscan: 3 }}
                 loadingState={
                   <div className="flex items-center justify-center p-8">
                     <Spin />
@@ -367,3 +384,9 @@ export const DocPreviewer: React.FC<DocPreviewerProps> = ({
     </div>
   );
 };
+
+// --- enterprise overlay note ---
+// Upstream-file edit in this OSS-synced file: pageVirtualization re-enabled
+// (overscan 3) so large DOCX previews mount a window of pages instead of all
+// pages; the #19464 loop fix that disabled it is the importDocxFile ref,
+// which is kept. Re-apply on upstream re-sync if dropped.

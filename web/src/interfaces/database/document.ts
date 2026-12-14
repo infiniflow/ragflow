@@ -16,6 +16,7 @@ export interface IDocumentInfo {
   nickname: string;
   id: string;
   dataset_id: string;
+  user_id?: string;
   location: string;
   name: string;
   parser_config: IParserConfig;

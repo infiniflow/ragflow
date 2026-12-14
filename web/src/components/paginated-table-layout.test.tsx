@@ -34,7 +34,7 @@ describe('PaginatedTableLayout', () => {
   });
 
   it('keeps pagination right aligned without footer metadata', () => {
-    render(
+    const { container } = render(
       <PaginatedTableLayout pagination={<button>Pagination</button>}>
         <TableContent />
       </PaginatedTableLayout>,
@@ -44,5 +44,28 @@ describe('PaginatedTableLayout', () => {
     const footer = pagination.parentElement?.parentElement;
     expect(footer?.children).toHaveLength(1);
     expect(pagination.parentElement).toHaveClass('ml-auto', 'shrink-0');
+    expect(container.querySelector('table')?.parentElement).not.toHaveClass(
+      'pb-16',
+    );
+  });
+
+  it('anchors the floating bar to the footer and frees table space for it', () => {
+    const { container } = render(
+      <PaginatedTableLayout
+        pagination={<button>Pagination</button>}
+        floatingBar={<div role="menu">Floating bar</div>}
+      >
+        <TableContent />
+      </PaginatedTableLayout>,
+    );
+
+    const pagination = screen.getByRole('button', { name: 'Pagination' });
+    const footer = pagination.parentElement?.parentElement;
+    expect(footer).toHaveClass('relative');
+    expect(footer?.lastElementChild).toBe(screen.getByRole('menu'));
+    expect(container.querySelector('table')?.parentElement).toHaveClass(
+      'mb-10',
+      'pb-16',
+    );
   });
 });

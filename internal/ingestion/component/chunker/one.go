@@ -83,43 +83,25 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 		return inputErrorOutput(err), nil
 	}
 
-	switch upstream.OutputFormat {
-	case schema.PayloadFormatMarkdown:
-		if upstream.MarkdownResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.MarkdownResult, "text"), nil
-	case schema.PayloadFormatText:
-		if upstream.TextResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.TextResult, "text"), nil
-	case schema.PayloadFormatHTML:
-		if upstream.HTMLResult == nil {
-			return emptyOutputs(), nil
-		}
-		return emitOne(*upstream.HTMLResult, "text"), nil
-	default:
-		out, fallbackImg, ok := buildOneChunkFromItems(upstream.JSONResult, upstream.Chunks, isOneChunkPDFCandidate(upstream))
-		if !ok {
-			return emptyOutputs(), nil
-		}
-		chunks := []schema.ChunkDoc{out}
-		if isOneChunkPDFCandidate(upstream) && out.Image == "" && needsCrop(out) {
-			engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
-			if engErr != nil {
-				common.Warn("OneChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
-			}
-			if engine != nil {
-				defer engine.Close()
-				chunks = cropImageChunks(ctx, engine, chunks)
-			}
-		}
-		if chunks[0].Image == "" && chunks[0].ImgID == "" && fallbackImg != "" {
-			chunks[0].Image = fallbackImg
-		}
-		return chunkOutputs(chunks), nil
+	out, fallbackImg, ok := buildOneChunkFromItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), nil, isOneChunkPDFCandidate(upstream))
+	if !ok {
+		return emptyOutputs(), nil
 	}
+	chunks := []schema.ChunkDoc{out}
+	if isOneChunkPDFCandidate(upstream) && out.Image == "" && needsCrop(out) {
+		engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
+		if engErr != nil {
+			common.Warn("OneChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
+		}
+		if engine != nil {
+			defer engine.Close()
+			chunks = cropImageChunks(ctx, engine, chunks)
+		}
+	}
+	if chunks[0].Image == "" && chunks[0].ImgID == "" && fallbackImg != "" {
+		chunks[0].Image = fallbackImg
+	}
+	return chunkOutputs(chunks), nil
 }
 
 // emitOne wraps a single text payload as one chunk.

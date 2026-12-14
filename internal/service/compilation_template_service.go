@@ -50,11 +50,11 @@ func fillConfigDefaultLLM(ctx context.Context, config entity.JSONMap, tenantID s
 	if _, ok := config["llm_id"]; ok {
 		return config
 	}
-	info, err := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat)
+	info, err := NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat)
 	if err != nil {
 		return config
 	}
-	modelID := ModelReference(info)
+	modelID := info
 	if modelID == "" {
 		return config
 	}

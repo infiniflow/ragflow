@@ -44,6 +44,7 @@ const VERIFY_ICON: Record<
 /** Per-model verify button. */
 export function ModelVerifyButton({
   status,
+  disabled,
   onVerify,
   modelName,
 }: ModelVerifyButtonProps) {
@@ -56,7 +57,7 @@ export function ModelVerifyButton({
         cfg.className,
       )}
       onClick={onVerify}
-      disabled={status === 'loading'}
+      disabled={disabled || status === 'loading'}
       aria-label={`Verify ${modelName}`}
     >
       {cfg.icon}

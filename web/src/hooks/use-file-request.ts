@@ -443,16 +443,16 @@ export const useFetchPureFileList = () => {
 
     mutationFn: async ({
       parentId,
-      tenantId,
+      accessUserId,
     }: {
       parentId: string;
-      tenantId?: string;
+      accessUserId?: string | null;
     }) => {
       const { data } = await fileManagerService.listFile({
         parent_id: parentId,
         page_size: 100,
         page: 1,
-        ...(tenantId ? { tenant_id: tenantId } : {}),
+        ...(accessUserId ? { access_user_id: accessUserId } : {}),
       });
 
       return data;

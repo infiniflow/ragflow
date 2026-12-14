@@ -98,16 +98,18 @@ export default function Chat() {
 
           <section className="min-h-0 min-w-0 flex-1 pt-2.5">
             <PageFrame>
-              <header className="flex shrink-0 justify-end p-5">
-                <Button
-                  variant="ghost"
-                  onClick={showEmbedModal}
-                  data-testid="chat-detail-embed-open"
-                >
-                  <LucideSend />
-                  {t('common.embedIntoSite')}
-                </Button>
-              </header>
+              {!settingsVisible && (
+                <header className="flex shrink-0 justify-end p-5">
+                  <Button
+                    variant="ghost"
+                    onClick={showEmbedModal}
+                    data-testid="chat-detail-embed-open"
+                  >
+                    <LucideSend />
+                    {t('common.embedIntoSite')}
+                  </Button>
+                </header>
+              )}
 
               <div
                 className="flex min-h-0 min-w-0 flex-1 flex-col"

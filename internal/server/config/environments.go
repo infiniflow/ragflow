@@ -48,7 +48,6 @@ type Environments struct {
 	RAGFLowConfPath    string `mapstructure:"ragflow_conf_path"`    // RAGFLOW_CONF_DIR
 	RAGFlowProjectBase string `mapstructure:"ragflow_project_base"` // RAG_PROJECT_BASE
 	RAGFlowDeployBase  string `mapstructure:"ragflow_deploy_base"`  // RAG_DEPLOY_BASE
-	SPACYModelPath     string `mapstructure:"spacy_model_path"`     // SPACY_MODEL_DIR
 
 	DictionaryPath         string        `mapstructure:"ragflow_dict_path"`
 	TTSCacheTTLSeconds     time.Duration `mapstructure:"ttscache_ttl_seconds"`
@@ -164,7 +163,7 @@ func (c *Config) GetEnvironments() error {
 	docEngine := common.GetEnvSmall(common.EnvDocEngine)
 	if docEngine != "" {
 		switch docEngine {
-		case "infinity", "elasticsearch", "oceanbase", "opensearch", "seekdb", "vastbase":
+		case "infinity", "elasticsearch", "oceanbase", "opensearch", "seekdb", "vastbase", "opengauss":
 			c.environments.DocumentEngineType = docEngine
 		default:
 			return fmt.Errorf("invalid doc engine: %s", docEngine)
@@ -255,11 +254,6 @@ func (c *Config) GetEnvironments() error {
 	ragflowDeployBase := common.GetEnv(common.EnvRAGDeployBase)
 	if ragflowDeployBase != "" {
 		c.environments.RAGFlowDeployBase = ragflowDeployBase
-	}
-
-	spacyModelPATH := common.GetEnv(common.EnvSpacyModelDir)
-	if spacyModelPATH != "" {
-		c.environments.SPACYModelPath = spacyModelPATH
 	}
 
 	dictPath := common.GetEnv(common.EnvRAGFlowDictPath)
@@ -651,10 +645,6 @@ func (c *Config) GetProjectBase() string {
 
 func (c *Config) GetDeployBase() string {
 	return c.environments.RAGFlowDeployBase
-}
-
-func (c *Config) GetSPACYModelPath() string {
-	return c.environments.SPACYModelPath
 }
 
 func (c *Config) GetDictionaryPath() string { return c.environments.DictionaryPath }

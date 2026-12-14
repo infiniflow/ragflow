@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/knowledge_compile"
@@ -29,6 +30,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // DeleteUserResult result of delete user operation
@@ -456,7 +458,7 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 	owner := data.ownedTenantID
 	var chatIDs, canvasIDs, conversationIDs, apiConversationIDs []string
 	var connectorIDs, providerIDs, instanceIDs, modelIDs []string
-	var ingestionTaskIDs, pipelineLogIDs, memoryTaskIDs, commitIDs []string
+	var ingestionTaskIDs, pipelineLogIDs, memoryTaskIDs []string
 	var err error
 	if owner != "" {
 		if chatIDs, err = selectIDs(&entity.Chat{}, "tenant_id = ?", owner); err != nil {
@@ -543,28 +545,27 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 			return err
 		}
 	}
-	commitQuery := tx.Model(&entity.FileCommit{}).Where("author_id = ?", userID)
-	commitFolderIDs := append(append([]string{}, data.fileIDs...), data.datasetIDs...)
-	if len(commitFolderIDs) > 0 {
-		commitQuery = commitQuery.Or("folder_id IN ?", commitFolderIDs)
+	if len(conversationIDs) > 0 {
+		var locked []string
+		if err := tx.Model(&entity.ChatSession{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", conversationIDs).Order("id").Pluck("id", &locked).Error; err != nil {
+			return err
+		}
+		conversationIDs = locked
 	}
-	if err = commitQuery.Pluck("id", &commitIDs).Error; err != nil {
-		return err
-	}
-
 	for _, child := range []struct {
 		label string
 		model interface{}
 		ids   []string
 	}{
 		{"conversation messages", &entity.ConversationMessage{}, conversationIDs},
-		{"conversation references", &entity.ConversationReference{}, conversationIDs},
 		{"API conversation messages", &entity.API4ConversationMessage{}, apiConversationIDs},
-		{"API conversation references", &entity.API4ConversationReference{}, apiConversationIDs},
 	} {
 		if err := removeIDs(child.label, child.model, "conversation_id", child.ids); err != nil {
 			return err
 		}
+	}
+	if err := dao.DeleteChatTurns(tx, conversationIDs); err != nil {
+		return err
 	}
 	if err := removeIDs("conversations", &entity.ChatSession{}, "id", conversationIDs); err != nil {
 		return err
@@ -611,13 +612,7 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 	if err := removeIDs("documents", &entity.Document{}, "id", data.documentIDs); err != nil {
 		return err
 	}
-	if err := removeIDs("file commit items", &entity.FileCommitItem{}, "commit_id", commitIDs); err != nil {
-		return err
-	}
-	if err := removeIDs("file commit items", &entity.FileCommitItem{}, "file_id", data.fileIDs); err != nil {
-		return err
-	}
-	if err := removeIDs("file commits", &entity.FileCommit{}, "id", commitIDs); err != nil {
+	if err := deleteFileCommitsEE(ctx, tx, userID, data.fileIDs, data.datasetIDs, result); err != nil {
 		return err
 	}
 	if err := removeIDs("files", &entity.File{}, "id", data.fileIDs); err != nil {

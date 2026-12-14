@@ -8,9 +8,9 @@ export function useApplyDatasetParserConfig(datasetId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async () => {
+    mutationFn: async (parserConfigDefaults?: Record<string, any>) => {
       const { data }: { data: ResponseType<IApplyDatasetParserConfigResult> } =
-        await applyDatasetParserConfig(datasetId);
+        await applyDatasetParserConfig(datasetId, parserConfigDefaults);
       if (data.code !== 0) {
         throw new Error(data.message);
       }

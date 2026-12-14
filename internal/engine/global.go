@@ -22,13 +22,7 @@ import (
 	"sync"
 
 	"ragflow/internal/common"
-	"ragflow/internal/engine/elasticsearch"
-	"ragflow/internal/engine/infinity"
 	"ragflow/internal/engine/nats"
-	"ragflow/internal/engine/oceanbase"
-	"ragflow/internal/engine/opensearch"
-	"ragflow/internal/engine/serenedb"
-	"ragflow/internal/engine/vastbase"
 	"ragflow/internal/server"
 	"ragflow/internal/tokenizer"
 
@@ -47,31 +41,10 @@ func InitDocEngine(ctx context.Context) error {
 
 	var initErr error
 	once.Do(func() {
-		globalConfig := server.GetConfig()
-		engineType = globalConfig.DocEngineType()
+		engineType = server.GetConfig().DocEngineType()
 		tokenizer.SetEngineType(engineType)
-		var err error
-		switch engineType {
-		case "elasticsearch":
-			globalEngine, err = elasticsearch.NewEngine(ctx, globalConfig.GetElasticsearchConfig())
-		case "opensearch":
-			globalEngine, err = opensearch.NewEngine(ctx, globalConfig.GetOpenSearchConfig())
-		case "infinity":
-			globalEngine, err = infinity.NewEngine(ctx, globalConfig.GetInfinityConfig())
-		case "oceanbase", "seekdb":
-			connectionConfig, resolveErr := globalConfig.ResolveOceanBaseConnection(engineType)
-			if resolveErr != nil {
-				err = resolveErr
-			} else {
-				globalEngine, err = oceanbase.NewEngine(engineType, connectionConfig)
-			}
-		case "serenedb":
-			globalEngine, err = serenedb.NewEngine(globalConfig.GetSereneDBConfig())
-		case "vastbase":
-			globalEngine, err = vastbase.NewEngine(globalConfig.GetVastbaseConfig())
-		default:
-			err = fmt.Errorf("unsupported doc engine type: %s", engineType)
-		}
+		engine, err := newDocEngine(ctx, engineType)
+		globalEngine = engine
 
 		if err != nil {
 			initErr = fmt.Errorf("failed to create doc engine: %w", err)

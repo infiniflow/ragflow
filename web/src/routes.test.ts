@@ -20,6 +20,27 @@ describe('standalone page routes', () => {
     ).toBe(false);
   });
 
+  it('registers Profile and Preferences as Account child routes', () => {
+    const settingsRoute = routers.routes.find(
+      (route) => route.path === Routes.UserSetting,
+    );
+
+    expect(settingsRoute?.children).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: `${Routes.UserSetting}/profile`,
+        }),
+        expect.objectContaining({
+          path: `${Routes.UserSetting}${Routes.Preferences}`,
+        }),
+        expect.objectContaining({
+          path: Routes.UserSetting,
+          element: expect.anything(),
+        }),
+      ]),
+    );
+  });
+
   it('renders agent templates outside the global root layout', () => {
     const templatesRoute = routers.routes.find(
       (route) => route.path === Routes.AgentTemplates,

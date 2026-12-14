@@ -72,12 +72,12 @@ type documentServiceIface interface {
 	GetDocumentMetadataByIDs(ctx context.Context, kbID string, docIDs []string) (map[string]map[string]interface{}, error)
 	GetDocumentArtifact(ctx context.Context, filename string) (*document.ArtifactResponse, error)
 	GetDocumentPreview(ctx context.Context, docID string) (*document.DocumentPreview, error)
-	UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string)
+	UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string)
 	UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, name, url string) (map[string]interface{}, common.ErrorCode, error)
 	UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, name string) (map[string]interface{}, common.ErrorCode, error)
 	DownloadDocument(ctx context.Context, datasetID, docID string) (*document.DownloadDocumentResp, error)
 	UpdateDatasetDocument(ctx context.Context, datasetID, documentID string, req *document.UpdateDatasetDocumentRequest, present map[string]bool) (*document.UpdateDatasetDocumentResponse, common.ErrorCode, error)
-	ApplyDatasetParserConfig(ctx context.Context, datasetID string) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error)
+	ApplyDatasetParserConfig(ctx context.Context, datasetID string, parserConfigDefaults entity.JSONMap) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error)
 	BatchUpdateDocumentMetadatas(ctx context.Context, datasetID string, selector *document.MetadataSelector, updates []document.MetadataUpdate, deletes []document.MetadataDelete) (*document.BatchUpdateMetadatasResponse, common.ErrorCode, error)
 	ListIngestionTasks(ctx context.Context, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error)
 	IngestDocuments(ctx context.Context, datasetID string, docIDs []string) ([]*service.ParseDocumentResponse, error)
@@ -85,6 +85,7 @@ type documentServiceIface interface {
 	Ingest(ctx context.Context, req *document.IngestDocumentRequest) (common.ErrorCode, error)
 	RemoveIngestionTasks(ctx context.Context, tasks []string) ([]map[string]string, error)
 	BatchUpdateDocumentStatus(ctx context.Context, datasetID, status string, DocumentIDs []string) (map[string]interface{}, common.ErrorCode, error)
+	ResyncDataset(ctx context.Context, datasetID string, req *document.ResyncDatasetRequest) (*document.ResyncDatasetResponse, common.ErrorCode, error)
 	HasActiveIngestionTasks(ctx context.Context, datasetID string) (bool, error)
 }
 
@@ -352,9 +353,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -375,9 +374,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 
 	var req document.UpdateDocumentRequest
 	if err = c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeDataError, nil, err.Error())
 		return
 	}
 
@@ -409,9 +406,7 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	common.SetOperationResource(c, "document_id", c.Param("id"))
 	id := c.Param("id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": "invalid document id",
-		})
+		common.Respond(c, http.StatusBadRequest, common.CodeParamError, nil, "invalid document id")
 		return
 	}
 
@@ -431,15 +426,11 @@ func (h *DocumentHandler) DeleteDocument(c *gin.Context) {
 	}
 
 	if err = h.documentService.DeleteDocument(ctx, id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "deleted successfully",
-	})
+	common.RespondSuccess(c, nil, "deleted successfully")
 }
 
 // DeleteDocuments handles DELETE /api/v1/datasets/:dataset_id/documents
@@ -576,6 +567,55 @@ func (h *DocumentHandler) BatchUpdateDocumentStatus(c *gin.Context) {
 
 	result, code, err := h.documentService.BatchUpdateDocumentStatus(ctx, datasetID, status, documentIDs)
 	if err != nil {
+		common.RespondError(c, code, err.Error())
+		return
+	}
+
+	common.RespondSuccess(c, result, "success")
+}
+
+// ResyncDataset re-runs ingestion for every document of a dataset, rebuilding
+// its chunks in the document engine.
+func (h *DocumentHandler) ResyncDataset(c *gin.Context) {
+	common.StartOperationLog(c, "resync_dataset_index")
+	defer common.FinishOperationLog(c)
+
+	_, code, errorMessage := GetUser(c)
+	if code != common.CodeSuccess {
+		common.RespondError(c, code, errorMessage)
+		return
+	}
+
+	ctx := c.Request.Context()
+	if permission.UserIDFromContext(ctx) == "" {
+		common.RespondError(c, common.CodeArgumentError, "invalid user id")
+		return
+	}
+
+	datasetID := strings.TrimSpace(c.Param("dataset_id"))
+	if datasetID == "" {
+		common.RespondError(c, common.CodeArgumentError, "dataset_id is required")
+		return
+	}
+	common.SetOperationResource(c, "dataset_id", datasetID)
+
+	var req document.ResyncDatasetRequest
+	// Bind unconditionally: a chunked request reports ContentLength -1, and
+	// skipping the body there would turn a dry run into a real rebuild.
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+
+	result, code, err := h.documentService.ResyncDataset(ctx, datasetID, &req)
+	if err != nil {
+		// A rebuild that enqueued nothing still read the dataset and counted
+		// what it authorized and failed; the error envelope carries those counts
+		// in detail so the caller can see how far it got.
+		if result != nil {
+			common.RespondError(c, code, err.Error(), common.ResponseOptions{Detail: result})
+			return
+		}
 		common.RespondError(c, code, err.Error())
 		return
 	}
@@ -1096,8 +1136,26 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 			}
 		}
 	}
+	// Optional creation status: "0" (disabled) or "1" (enabled, the default). A
+	// caller that never sets it keeps the old behaviour; a caller that sets it to
+	// anything else is refused here rather than stored, because the column is a flag
+	// other components read, and a third value would be treated as "enabled" by every
+	// existing comparison while looking disabled in the row. GetPostForm
+	// distinguishes an omitted field (defaults to enabled) from an explicitly
+	// blank one: a staging caller that sends status= should not silently get an
+	// enabled upload it asked to keep quarantined.
+	status := ""
+	if raw, ok := c.GetPostForm("status"); ok {
+		switch strings.TrimSpace(raw) {
+		case "0", "1":
+			status = strings.TrimSpace(raw)
+		default:
+			common.RespondError(c, common.CodeArgumentError, `"status" must be "0" or "1".`)
+			return
+		}
+	}
 	ctx := c.Request.Context()
-	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override)
+	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override, status)
 	if len(data) == 0 {
 		if len(errMsgs) > 0 {
 			common.RespondError(c, common.CodeServerError, strings.Join(errMsgs, "\n"))
@@ -1299,6 +1357,7 @@ func mapDocumentListItem(doc *entity.DocumentListItem, metaFields map[string]int
 	item := map[string]interface{}{
 		"id":                     doc.ID,
 		"dataset_id":             doc.KbID,
+		"user_id":                doc.UserID,
 		"name":                   stringValue(doc.Name),
 		"thumbnail":              stringValue(doc.Thumbnail),
 		"size":                   doc.Size,
@@ -1416,6 +1475,9 @@ func (h *DocumentHandler) Ingest(c *gin.Context) {
 		}
 	}
 	if code, err := h.documentService.Ingest(ctx, &req); err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		common.RespondError(c, code, err.Error())
 		return
 	}
@@ -1445,6 +1507,9 @@ func (h *DocumentHandler) ListIngestionTasks(c *gin.Context) {
 	}
 	parseResult, err = h.documentService.ListIngestionTasks(ctx, req.DatasetID, 0, 0)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, IngestionTaskErrorCode(err), err.Error())
 		return
 	}
@@ -1487,6 +1552,9 @@ func (h *DocumentHandler) StartIngestionTask(c *gin.Context) {
 
 	parseResult, err := h.documentService.IngestDocuments(ctx, datasetID, req.DocumentIDs)
 	if err != nil {
+		if respondFeatureDisabled(c, err) {
+			return
+		}
 		if respondPermissionErrorIf(c, err, false) {
 			return
 		}
@@ -1554,6 +1622,9 @@ func (h *DocumentHandler) RemoveIngestionTasks(c *gin.Context) {
 
 	deletedTasks, err := h.documentService.RemoveIngestionTasks(ctx, req.Tasks)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
 		common.RespondError(c, IngestionTaskErrorCode(err), err.Error())
 		return
 	}
@@ -2019,10 +2090,17 @@ func parseMetadataUpdates(raw interface{}) ([]document.MetadataUpdate, string) {
 		if key == "" {
 			return nil, "Each update requires key and value."
 		}
-		valueType, _ := m["valueType"].(string)
+		// An explicit null clears the field; a missing "value" is a malformed
+		// update, not a clear. The two arrive as the same nil here, so the
+		// presence of the key is what tells them apart.
+		value, hasValue := m["value"]
+		if !hasValue {
+			return nil, `Each update requires key and value; send "value": null to clear the field.`
+		}
+		valueType, _ := m["value_type"].(string)
 		updates = append(updates, document.MetadataUpdate{
 			Key:       key,
-			Value:     m["value"],
+			Value:     value,
 			Match:     m["match"],
 			ValueType: valueType,
 		})

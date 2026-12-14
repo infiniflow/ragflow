@@ -16,9 +16,6 @@ func TestBuildParserOutputsUsesProduced(t *testing.T) {
 	// Produced result (JSON present) => structured output emitted.
 	produced := parser.ParseResult{JSON: []parser.DocItem{parser.NewTextJSONItem("hi")}}
 	out := buildParserOutputs(t.Context(), produced, "f.pdf", nil, "")
-	if out["output_format"] != "json" {
-		t.Errorf("produced result must set output_format=json, got %v", out["output_format"])
-	}
 	if _, ok := out["json"]; !ok {
 		t.Error("produced result must emit json")
 	}

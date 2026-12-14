@@ -76,6 +76,17 @@ func RecordContentVersionChangesAtVersionOwnTx(_ context.Context, _, _ string, _
 	return 0, nil
 }
 
+// EnsureContentVersionAtVersionOwnTx has the same answer as the writers above: a
+// build that keeps no history has no row to find and none to write.
+func EnsureContentVersionAtVersionOwnTx(_ context.Context, _, _ string, _ int64, _ []entity.DatasetVersionChange) (int64, error) {
+	return 0, nil
+}
+
+// ReleaseContentVersionAtVersion releases nothing: there is no row to take back.
+func ReleaseContentVersionAtVersion(_ context.Context, _ string, _ int64, _ string) error {
+	return nil
+}
+
 // RecordVersionWithChangesAtVersion records no version either: a pinned number
 // has nowhere to go without a history.
 func RecordVersionWithChangesAtVersion(_ context.Context, _ *gorm.DB, _, _, _ string, _ int64, _ int64, _ []entity.DatasetVersionChange) (int64, error) {
@@ -93,5 +104,12 @@ func ReserveVersion(_ context.Context, _ *gorm.DB, _ string) (int64, error) {
 // edition stores no versions, so the name has nowhere to go; the function exists
 // so a caller can name its writer without a build tag of its own.
 func WithActor(ctx context.Context, _ string) context.Context {
+	return ctx
+}
+
+// WithSourceVersion names the version a background run's history points back at.
+// The community edition stores no versions, so the number has nowhere to go; the
+// function exists so a caller can name its cause without a build tag of its own.
+func WithSourceVersion(ctx context.Context, _ int64) context.Context {
 	return ctx
 }

@@ -39,8 +39,8 @@ func TestProcessChunksForPipeline_StableFields(t *testing.T) {
 	chunks := []map[string]any{
 		{
 			"text":      "hello",
-			"questions": "Q1\nQ2",
-			"keywords":  "kw1,kw2",
+			"questions": []string{"Q1", "Q2"},
+			"keywords":  []string{"kw1", "kw2"},
 			"summary":   "sum",
 			"metadata":  map[string]any{"author": "Alice"},
 		},

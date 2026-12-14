@@ -1,7 +1,11 @@
 import { adaptTreeToTreeData } from '@/components/structure-graph/adapters';
 import { CompilationTemplateKind } from '@/constants/compilation';
 
-import { buildNavTreeData, nestNavSearchHits } from './nav-tree';
+import {
+  buildNavTreeData,
+  nestNavSearchHits,
+  searchPreloadDocIds,
+} from './nav-tree';
 
 jest.mock('@/components/structure-graph/adapters', () => ({
   adaptPageIndexToTreeData: jest.fn(() => []),
@@ -36,7 +40,27 @@ describe('buildNavTreeData', () => {
     });
 
     expect(data[0].children).toEqual([
-      { id: 'cluster-a/__error__', name: 'Failed to load child nodes' },
+      { id: 'cluster:cluster-a/__error__', name: 'Failed to load child nodes' },
+    ]);
+  });
+
+  it('keys rows by the node type, not by their display name', () => {
+    // Two documents with the same file name in the same cluster, plus a cluster
+    // whose name equals a document's: ids must still be unique, and a document
+    // stays a document even though it renders as a branch (it has chapters).
+    const data = buildNavTreeData(
+      [
+        cluster('苏轼'),
+        { ...doc('d1', '苏轼', 'root', false), has_children: true },
+        { ...doc('d2', '苏轼', 'root', false), has_children: true },
+      ],
+      { ...TreeOptions, childrenMap: {} },
+    );
+
+    expect(data.map((item) => item.id)).toEqual([
+      'cluster:苏轼',
+      'doc:d1',
+      'doc:d2',
     ]);
   });
 
@@ -50,7 +74,13 @@ describe('buildNavTreeData', () => {
   });
 });
 
-function doc(docId: string, name: string, parentKwd: string, matched = true) {
+function doc(
+  docId: string,
+  name: string,
+  parentKwd: string,
+  matched = true,
+  matchKind?: 'doc' | 'chapter' | 'both',
+) {
   return {
     name,
     description: '',
@@ -60,6 +90,7 @@ function doc(docId: string, name: string, parentKwd: string, matched = true) {
     has_children: false,
     parent_kwd: parentKwd,
     matched,
+    match_kind: matchKind,
   };
 }
 
@@ -104,6 +135,63 @@ describe('nestNavSearchHits', () => {
   });
 });
 
+describe('searchPreloadDocIds', () => {
+  it('lists every hit whichever half matched, skipping clusters', () => {
+    // Every hit expands to its whole chapter tree, so the kind of match does not
+    // change what gets preloaded.
+    expect(
+      searchPreloadDocIds(
+        [
+          clusterIn('三国 11111111', 'root'),
+          doc('d1', '三国人物.pdf', '三国 11111111', true, 'doc'),
+          doc('d2', '高氏墓志.pdf', '三国 11111111', true, 'chapter'),
+          doc('d3', '其他.pdf', 'root', false),
+        ],
+        5,
+      ),
+    ).toEqual(['d1', 'd2']);
+  });
+
+  it('keeps tree order and drops a duplicated document', () => {
+    expect(
+      searchPreloadDocIds(
+        [
+          doc('d2', 'b.pdf', 'root', true, 'chapter'),
+          doc('d1', 'a.pdf', 'root', true, 'doc'),
+          doc('d2', 'b.pdf', 'root', true, 'chapter'),
+        ],
+        5,
+      ),
+    ).toEqual(['d2', 'd1']);
+  });
+
+  it('caps the preload at the limit and tolerates a missing list', () => {
+    const items = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'].map((id) =>
+      doc(id, `${id}.pdf`, 'root', true, id === 'd2' ? 'chapter' : 'doc'),
+    );
+
+    expect(searchPreloadDocIds(items, 5)).toEqual([
+      'd1',
+      'd2',
+      'd3',
+      'd4',
+      'd5',
+    ]);
+    expect(searchPreloadDocIds(items, 0)).toEqual([]);
+    expect(searchPreloadDocIds(undefined, 5)).toEqual([]);
+  });
+
+  it('preloads every hit when no limit is given', () => {
+    const items = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'].map((id) =>
+      doc(id, `${id}.pdf`, 'root', true),
+    );
+
+    expect(searchPreloadDocIds(items)).toEqual(
+      items.map((node) => node.doc_id),
+    );
+  });
+});
+
 describe('buildNavTreeData (search mode)', () => {
   const SearchOptions = { ...TreeOptions, childrenMap: {}, searchMode: true };
 
@@ -130,6 +218,27 @@ describe('buildNavTreeData (search mode)', () => {
     // The deeper match sits under its matched ancestor, not beside it.
     expect(data[0].children?.[0].children?.map((child) => child.id)).toEqual([
       'cluster:三国 11111111/cluster:名将 22222222/doc:d1',
+    ]);
+  });
+
+  it('highlights the row that actually matched', () => {
+    // A document hit marks its own row. A chapter-only hit leaves the row plain
+    // — the match lives in the expanded chapters — and "both" is a document hit.
+    const data = buildNavTreeData(
+      [
+        doc('d1', 'a.pdf', 'root', true, 'doc'),
+        doc('d2', 'b.pdf', 'root', true, 'chapter'),
+        doc('d3', 'c.pdf', 'root', true, 'both'),
+        doc('d4', 'd.pdf', 'root', false),
+      ],
+      SearchOptions,
+    );
+
+    expect(data.map((node) => [node.id, node.highlighted])).toEqual([
+      ['doc:d1', true],
+      ['doc:d2', undefined],
+      ['doc:d3', true],
+      ['doc:d4', undefined],
     ]);
   });
 
@@ -163,7 +272,14 @@ describe('buildNavTreeData (search mode)', () => {
             template_name: '结构树',
             kind: CompilationTemplateKind.Tree,
             entities: [
-              { id: 'e1', name: '刘备', description: '蜀汉开国皇帝' },
+              // The keyword mode flags the entities the keywords matched; the
+              // neighbours it returns for context stay unmarked.
+              {
+                id: 'e1',
+                name: '刘备',
+                description: '蜀汉开国皇帝',
+                matched: true,
+              },
               { id: 'e2', name: '关羽' },
             ],
             relations: [],
@@ -182,6 +298,9 @@ describe('buildNavTreeData (search mode)', () => {
     expect(data[0].children?.[0].children?.map((child) => child.id)).toEqual([
       'doc:d1/t1/e2',
     ]);
+    // The matched chapter is marked, its context row is not.
+    expect(data[0].children?.[0].highlighted).toBe(true);
+    expect(data[0].children?.[0].children?.[0].highlighted).toBeUndefined();
     expect(data[0].onExpand).toEqual(expect.any(Function));
     // Clicking an entity reports its document, display name and description —
     // the same payload the non-search tree sends.
@@ -191,6 +310,157 @@ describe('buildNavTreeData (search mode)', () => {
       '刘备',
       '蜀汉开国皇帝',
     );
+  });
+
+  it('marks the matched chapters of a both hit that expands unscoped', () => {
+    // A "both" hit expands to the WHOLE chapter tree, so the structure response
+    // carries no per-entity match flags (nothing was filtered); the search's
+    // matched chapter names are what mark the rows then. Names compare
+    // case-insensitively because the writer stores them lowercased.
+    jest
+      .mocked(adaptTreeToTreeData)
+      .mockReturnValueOnce([
+        { id: 'e1', name: '刘备', children: [{ id: 'e2', name: '关羽' }] },
+      ]);
+    const data = buildNavTreeData(
+      [
+        {
+          ...doc('d1', '三国人物.pdf', 'root', true, 'both'),
+          matched_chapters: ['关羽'],
+        },
+      ],
+      {
+        ...SearchOptions,
+        structureMap: {
+          d1: [
+            {
+              template_id: 't1',
+              template_name: '结构树',
+              kind: CompilationTemplateKind.Tree,
+              entities: [
+                { id: 'e1', name: '刘备' },
+                { id: 'e2', name: '关羽' },
+              ],
+              relations: [],
+            },
+          ],
+        },
+      },
+    );
+
+    // Both halves matched, so both levels are marked: the document row and the
+    // chapter that matched. The unmatched ancestor stays only to hold the hit.
+    expect(data[0].highlighted).toBe(true);
+    expect(data[0].children?.[0].highlighted).toBeUndefined();
+    expect(data[0].children?.[0].children?.[0].highlighted).toBe(true);
+  });
+
+  it('keeps a matched chapter whole and drops the branches beside it', () => {
+    // A hit is the root of the evidence: its own section is shown complete, so an
+    // unmatched subsection under it stays (unmarked). Rows beside it — a sibling
+    // that matched nothing — are pruned, and an unmatched ancestor keeps only the
+    // path down to the hit, not its other branches.
+    jest.mocked(adaptTreeToTreeData).mockReturnValueOnce([
+      {
+        id: 'e0',
+        name: '苏轼',
+        children: [
+          { id: 'e1', name: '苏轼的生辰、性情与苏序家世' },
+          {
+            id: 'e2',
+            name: '苏轼生平年表与贬谪经历',
+            children: [
+              { id: 'e21', name: '苏轼从湖州入狱、黄州' },
+              { id: 'e22', name: '苏轼晚年归宿与身后荣辱' },
+            ],
+          },
+          { id: 'e3', name: '苏轼生平中的家庭、科举与地方任职' },
+        ],
+      },
+    ]);
+    const data = buildNavTreeData(
+      [
+        {
+          ...doc('d1', '苏轼.pdf', 'root', true, 'chapter'),
+          matched_chapters: ['苏轼生平年表与贬谪经历', '苏轼从湖州入狱、黄州'],
+        },
+      ],
+      {
+        ...SearchOptions,
+        structureMap: {
+          d1: [
+            {
+              template_id: 't1',
+              template_name: '结构树',
+              kind: CompilationTemplateKind.Tree,
+              entities: [
+                { id: 'e0', name: '苏轼' },
+                { id: 'e1', name: '苏轼的生辰、性情与苏序家世' },
+                { id: 'e2', name: '苏轼生平年表与贬谪经历' },
+                { id: 'e21', name: '苏轼从湖州入狱、黄州' },
+                { id: 'e22', name: '苏轼晚年归宿与身后荣辱' },
+                { id: 'e3', name: '苏轼生平中的家庭、科举与地方任职' },
+              ],
+              relations: [],
+            },
+          ],
+        },
+      },
+    );
+
+    const ids = (items?: { id: string }[]) => items?.map((item) => item.id);
+    // 生辰/家庭那些命中一级之外的兄弟整枝消失，苏轼只是通往命中的路径。
+    expect(ids(data[0].children)).toEqual(['doc:d1/t1/e0']);
+    expect(ids(data[0].children?.[0].children)).toEqual(['doc:d1/t1/e2']);
+    // 命中的「生平年表」整枝保留：命中的「从湖州入狱」和未命中的「晚年归宿」都在。
+    expect(ids(data[0].children?.[0].children?.[0].children)).toEqual([
+      'doc:d1/t1/e21',
+      'doc:d1/t1/e22',
+    ]);
+    expect(
+      data[0].children?.[0].children?.[0].children?.[1].highlighted,
+    ).toBeUndefined();
+    // 命中的叶子没有下级，仍是叶子（不是空的可展开分支）。
+    expect(
+      data[0].children?.[0].children?.[0].children?.[0].children,
+    ).toBeUndefined();
+    expect(
+      data[0].children?.[0].children?.[0].children?.[0].hasChildren,
+    ).toBeUndefined();
+  });
+
+  it('falls back to the whole chapter tree when no name resolves', () => {
+    // A hit whose matched names match no graph entity would otherwise expand to
+    // nothing; the document's structure is the better answer.
+    jest
+      .mocked(adaptTreeToTreeData)
+      .mockReturnValueOnce([{ id: 'e1', name: '刘备' }]);
+    const data = buildNavTreeData(
+      [
+        {
+          ...doc('d1', '三国人物.pdf', 'root', true, 'chapter'),
+          matched_chapters: ['不存在的章节'],
+        },
+      ],
+      {
+        ...SearchOptions,
+        structureMap: {
+          d1: [
+            {
+              template_id: 't1',
+              template_name: '结构树',
+              kind: CompilationTemplateKind.Tree,
+              entities: [{ id: 'e1', name: '刘备' }],
+              relations: [],
+            },
+          ],
+        },
+      },
+    );
+
+    expect(data[0].children?.map((child) => child.id)).toEqual([
+      'doc:d1/t1/e1',
+    ]);
   });
 
   it('leaves the matched leaf a leaf when the fetched graph holds no entity', () => {

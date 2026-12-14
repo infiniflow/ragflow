@@ -8,6 +8,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useFetchExposeApi } from '@/ee/hooks/use-private-llm-request';
 import {
   EnterpriseHeaderPlanBadge,
   EnterpriseHeaderTicketsLink,
@@ -34,6 +35,30 @@ import { BellButton } from '../bell-button';
 import { HelpMenu } from './help-menu';
 import { ThemeOptions } from './theme-options';
 import { useSidebarCollapse } from './use-sidebar-collapse';
+
+function AccountApiMenuItem({
+  label,
+  onClick,
+}: {
+  label: string;
+  onClick: () => void;
+}) {
+  const { data: exposeApi, loading } = useFetchExposeApi();
+  if (loading || !exposeApi) {
+    return null;
+  }
+
+  return (
+    <DropdownMenuItem
+      justifyBetween={false}
+      className="px-3 py-2.5 [&_svg]:size-3.5"
+      onClick={onClick}
+    >
+      <LucideUnplug />
+      {label}
+    </DropdownMenuItem>
+  );
+}
 
 export function UserFooter() {
   const { t } = useTranslation();
@@ -74,7 +99,6 @@ export function UserFooter() {
           !collapsed && 'md:justify-end',
         )}
       >
-        {hasNotification && <BellButton className="!size-8" />}
         <EnterpriseHeaderTicketsLink />
       </div>
 
@@ -91,7 +115,7 @@ export function UserFooter() {
               aria-label={nickname || email}
               data-testid="settings-entrypoint"
               className={cn(
-                'h-auto justify-start gap-2.5 px-2 py-2 md:px-1',
+                'h-auto justify-start gap-2.5 rounded-xl px-2 py-2 md:px-1',
                 !collapsed && 'md:min-w-0 md:flex-1',
                 collapsed
                   ? 'size-10 justify-center p-0'
@@ -140,14 +164,10 @@ export function UserFooter() {
               <LucideUser />
               {t('setting.profile')}
             </DropdownMenuItem>
-            <DropdownMenuItem
-              justifyBetween={false}
-              className="px-3 py-2.5 [&_svg]:size-3.5"
+            <AccountApiMenuItem
+              label={t('setting.api')}
               onClick={navigateToUserSettingApi}
-            >
-              <LucideUnplug />
-              {t('setting.api')}
-            </DropdownMenuItem>
+            />
 
             <DropdownMenuSeparator />
             <ThemeOptions />
@@ -167,6 +187,7 @@ export function UserFooter() {
         <div className={cn('hidden shrink-0', !collapsed && 'md:block')}>
           <EnterpriseHeaderUpgradeBadge />
         </div>
+        {hasNotification && <BellButton className="!size-8" />}
         <HelpMenu />
       </div>
 
@@ -177,7 +198,7 @@ export function UserFooter() {
         title={collapseLabel}
         onClick={toggleCollapsed}
         className={cn(
-          'h-8 w-full shrink-0 bg-bg-card px-2 max-md:hidden',
+          'h-8 w-full shrink-0 px-2 hover:bg-bg-card focus-visible:bg-bg-card max-md:hidden',
           collapsed ? 'justify-center' : 'justify-end',
         )}
       >

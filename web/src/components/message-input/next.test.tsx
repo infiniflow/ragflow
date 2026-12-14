@@ -27,6 +27,8 @@ type InputOverrides = {
   value?: string;
   sendDisabled?: boolean;
   sendLoading?: boolean;
+  allowQueue?: boolean;
+  onSendQueued?: () => void;
   isUploading?: boolean;
   showUploadIcon?: boolean;
   showReasoning?: boolean;
@@ -81,6 +83,24 @@ afterEach(() => {
 });
 
 describe('NextMessageInput', () => {
+  it('targets the queued head without submitting the draft or its IME input', () => {
+    const onSendQueued = jest.fn();
+    renderInput({ sendLoading: true, allowQueue: true, onSendQueued });
+    const input = screen.getByTestId('chat-textarea');
+    const combo = { key: 'Enter', ctrlKey: true, shiftKey: true };
+    fireEvent.keyDown(input, { ...combo, isComposing: true });
+    fireEvent.keyDown(input, { ...combo, repeat: true });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(onSendQueued).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, combo);
+    expect(onSendQueued).toHaveBeenCalledTimes(1);
+    expect(mockOnPressEnter).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+    expect(mockOnPressEnter).toHaveBeenCalledWith(
+      expect.objectContaining({ immediate: true }),
+    );
+  });
+
   it('shows the upload and conditionally enabled web search actions', async () => {
     renderInput({ showInternet: true });
     openAddMenu();
@@ -174,9 +194,6 @@ describe('NextMessageInput', () => {
     renderInput({ showReasoning: true });
 
     fireEvent.click(screen.getByTestId('chat-detail-thinking-toggle'));
-    expect(
-      await screen.findByText('chat.thinkingLevelAgenticDescription'),
-    ).toBeInTheDocument();
     expect(screen.getAllByText('chat.thinkingLevelNone')).not.toHaveLength(0);
     fireEvent.click(screen.getByText('chat.thinkingLevelAgentic'));
 

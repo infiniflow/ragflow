@@ -13,6 +13,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	dataset "ragflow/internal/service/dataset"
 )
 
@@ -43,6 +44,16 @@ func TestListHandlersRejectInvalidPagination(t *testing.T) {
 				c, _ := gin.CreateTestContext(rec)
 				c.Request = httptest.NewRequest(http.MethodGet, "/?"+query, nil)
 				c.Set("user", &entity.User{ID: "user-1"})
+				if name == "compilation groups" {
+					db := setupHandlerAgentsTestDB(t)
+					previousDB := dao.DB
+					dao.DB = db
+					t.Cleanup(func() { dao.DB = previousDB })
+					if err := testsupport.PrepareEnterprisePermissionFixture(db, "user-1", "user-1"); err != nil {
+						t.Fatalf("prepare compilation group permission fixture: %v", err)
+					}
+					c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
+				}
 				c.Params = gin.Params{{Key: "chat_id", Value: "chat-1"}, {Key: "dataset_id", Value: "ds-1"}, {Key: "document_id", Value: "doc-1"}, {Key: "memory_id", Value: "mem-1"}}
 				handle(c)
 				var response struct {
@@ -117,24 +128,6 @@ func TestRetrievalAndSkillSearchRejectOversizedPagination(t *testing.T) {
 				t.Fatalf("unexpected response: %s", rec.Body.String())
 			}
 		})
-	}
-}
-
-func TestCommitsRejectOversizedPagination(t *testing.T) {
-	originalDB := dao.DB
-	t.Cleanup(func() { dao.DB = originalDB })
-	router, _ := setupFileCommitTest("user-1")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/folders/folder-1/commits?page_size=101", nil))
-	var response struct {
-		Code    common.ErrorCode `json:"code"`
-		Message string           `json:"message"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatal(err)
-	}
-	if response.Code == common.CodeSuccess || response.Message != "page_size must be between 1 and 100" {
-		t.Fatalf("unexpected response: %s", rec.Body.String())
 	}
 }
 

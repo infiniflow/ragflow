@@ -16,12 +16,7 @@
 
 package entity
 
-import (
-	"database/sql/driver"
-	"encoding/json"
-	"fmt"
-	"strings"
-)
+import "encoding/json"
 
 // DatasetVersionChange is one entry of a version's change set: a document or a
 // chunk that the change touched, and what happened to it.
@@ -66,6 +61,13 @@ type DatasetVersionChange struct {
 	// key. Only a metadata version carries it, since the metadata store has no
 	// diff of its own. It is bounded twice (see normalizeChanges).
 	MetaChanges []MetadataFieldChange `json:"meta_changes,omitempty"`
+	// SourceDocIDs names the documents an artifact entry's page was built from:
+	// the page's text is those documents' content, so the reading question a page
+	// entry raises is theirs, and a restore that rewrites the page touches what
+	// they produced. Empty on document and chunk entries, and on artifact rows
+	// written before the field existed - a reader then falls back to the change the
+	// regeneration was scheduled by (see datasetVersionArtifactGateDocuments).
+	SourceDocIDs []string `json:"source_doc_ids,omitempty"`
 }
 
 // MetadataFieldChange is one metadata key a version moved: the value before the
@@ -91,49 +93,6 @@ func (c DatasetVersionChange) Identity() string {
 	return c.ChunkID
 }
 
-// DatasetVersionChanges is a version's change set as one JSON document, in the
-// order the writer stored it.
-type DatasetVersionChanges []DatasetVersionChange
-
-// Value implements driver.Valuer: the slice travels as one JSON array, and an
-// empty set stays NULL so a version written without changes costs no bytes.
-func (c DatasetVersionChanges) Value() (driver.Value, error) {
-	if len(c) == 0 {
-		return nil, nil
-	}
-	return json.Marshal(c)
-}
-
-// Scan implements sql.Scanner.
-func (c *DatasetVersionChanges) Scan(value interface{}) error {
-	if value == nil {
-		*c = nil
-		return nil
-	}
-	var raw string
-	switch v := value.(type) {
-	case []byte:
-		raw = string(v)
-	case string:
-		raw = v
-	default:
-		raw = fmt.Sprint(value)
-	}
-	if strings.TrimSpace(raw) == "" {
-		*c = nil
-		return nil
-	}
-	// Decode into fresh slices: unmarshalling into a reused non-nil slice keeps
-	// stale entries from a previous Scan.
-	var fresh DatasetVersionChanges
-	if err := json.Unmarshal([]byte(raw), &fresh); err != nil {
-		return fmt.Errorf("decode a dataset version change set: %w", err)
-	}
-	*c = fresh
-	return nil
-}
-
-// Dataset version change entities.
 const (
 	DatasetVersionChangeEntityDocument = "document"
 	DatasetVersionChangeEntityChunk    = "chunk"

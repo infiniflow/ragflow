@@ -119,8 +119,7 @@ func (h *SystemHandler) GetVersion(c *gin.Context) {
 // GetLogLevel returns the current log level. The response uses the
 // {"level": <value>} shape — the same shape the admin handler's
 // /admin/log_level endpoint returns — so the two log endpoints stay
-// in lockstep. Per-package level entries that the old pkgLevels
-// table carried (e.g. "peewee", "pdfminer") were inert for the Go
+// in lockstep. Per-package level entries are not used by the Go
 // side and are no longer returned.
 func (h *SystemHandler) GetLogLevel(c *gin.Context) {
 	common.RespondSuccess(c, gin.H{"level": common.GetLogLevel()}, "success")

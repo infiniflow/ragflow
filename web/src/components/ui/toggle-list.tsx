@@ -295,7 +295,7 @@ export function ToggleList<V = unknown>({
                       option.onClick?.();
                     }}
                     className={cn(
-                      'cursor-pointer px-3 py-4 text-sm hover:bg-border-button ',
+                      'cursor-pointer rounded-xl px-3 py-4 text-sm hover:bg-border-button ',
                       itemClassName,
                     )}
                   >

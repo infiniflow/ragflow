@@ -408,10 +408,10 @@ func TestExtractTextFromListItem_NestedTable(t *testing.T) {
 	requireTableRows(t, sections[1], [][]string{{"c1", "c2"}})
 }
 
-// TestJoinCellText_NestedList verifies that a list nested inside a table
+// TestExtractTextFromCellWithNestedList verifies that a list nested inside a table
 // cell is flattened, not silently dropped. The old path only recognized
 // paragraph runs in cell.Content.
-func TestJoinCellText_NestedList(t *testing.T) {
+func TestExtractTextFromCellWithNestedList(t *testing.T) {
 	irJSON := `{"sections":[{"elements":[
 		{"type":"table","rows":[
 			{"cells":[
@@ -430,8 +430,8 @@ func TestJoinCellText_NestedList(t *testing.T) {
 		t.Fatalf("unmarshal IR: %v", err)
 	}
 	cell := ir.Sections[0].Elements[0].Rows[0].Cells[0]
-	if got := joinCellText(cell); got != "head\nli1\nli2" {
-		t.Errorf("joinCellText(nested list) = %q, want %q", got, "head\nli1\nli2")
+	if got := extractTextFromBlockElements(cell.Content); got != "head\nli1\nli2" {
+		t.Errorf("cell text = %q, want %q", got, "head\nli1\nli2")
 	}
 }
 
@@ -542,5 +542,88 @@ func TestDOCXImageTraversalStopsAfterFatalFailure(t *testing.T) {
 	completed := forEachDOCXIRImage(elements, func([]byte) bool { visits++; return false })
 	if completed || visits != 1 {
 		t.Fatalf("completed=%v visits=%d; want false, 1", completed, visits)
+	}
+}
+
+func TestDOCXTableImageLocalContext(t *testing.T) {
+	image := docxIRElement{Type: "image", Data: officeTestPNG(t, 1)}
+	heading := docxIRElement{
+		Type: "list", Ordered: true, Items: []docxIRListItem{{Content: []docxIRElement{para("Corrective action")}}},
+	}
+	inline := docxIRElement{Type: "paragraph", Content: rawJSON([]docxIRRun{
+		{Type: "image", Data: image.Data}, {Type: "text", Text: "Current caption"},
+	})}
+	dated := docxIRElement{Type: "paragraph", Content: rawJSON([]docxIRRun{
+		{Type: "text", Text: "Sample C"}, {Type: "image", Data: image.Data}, {Type: "text", Text: "2026"},
+	})}
+	firstCaption, secondCaption := para("Caption A"), para("Caption B")
+	firstCaption.Style, secondCaption.Style = "Caption", "Caption"
+	table := docxIRElement{Type: "table", Rows: []docxIRRow{
+		{Cells: []docxIRCell{
+			{Content: []docxIRElement{para("Sample A"), image, image, para("Sample B"), image, inline, dated, image}},
+			{Content: []docxIRElement{image, firstCaption, image, secondCaption}},
+		}},
+		{Cells: []docxIRCell{{ColSpan: 2, Content: []docxIRElement{heading}}}},
+		{Cells: []docxIRCell{
+			{Content: []docxIRElement{para("Action:"), image}},
+			{Content: []docxIRElement{para("Owner")}},
+		}},
+	}}
+	sink, _ := officeMediaTestSink(t, officeMediaFormatDOCX)
+	sink.cellContext = true
+	items := appendOfficeTableSections(nil, table, "", "docx-table-1", sink)
+	if len(items) != 10 {
+		t.Fatalf("items = %d", len(items))
+	}
+	for i, want := range []string{"Sample A", "Sample A", "Sample B", "Current caption", "Sample C 2026", "Sample C 2026", "Caption A", "Caption B", "Corrective action\nAction:"} {
+		if got := items[i+1]["docx_cell_context"]; got != want {
+			t.Errorf("image %d context = %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestDOCXPlainFigureCaptionsStayWithTheirGroup(t *testing.T) {
+	image := docxIRElement{Type: "image", Data: []byte("photo")}
+	inline := docxIRElement{Type: "paragraph", Content: rawJSON([]docxIRRun{{Type: "image", Data: image.Data}})}
+	for _, tc := range []struct {
+		name   string
+		blocks []docxIRElement
+		want   []string
+	}{
+		{"numbered caption", []docxIRElement{image, para("图2：接线端子锈蚀")}, []string{"图2：接线端子锈蚀"}},
+		{"plain caption in otherwise empty cell", []docxIRElement{inline, para("接线端子锈蚀")}, []string{"接线端子锈蚀"}},
+		{"layer labels shared by adjacent photos", []docxIRElement{para("样品拆解"), image, image, para("第一层    第二层   第三层"), para("下一件样品"), image}, []string{"第一层 第二层 第三层\n样品拆解", "第一层 第二层 第三层\n样品拆解", "下一件样品"}},
+		{"panel labels on separate lines", []docxIRElement{para("样品拆解"), image, {Type: "paragraph", Content: rawJSON([]docxIRRun{
+			{Type: "text", Text: "第一层"}, {Type: "line_break"}, {Type: "text", Text: "第二层"},
+		})}}, []string{"第一层 第二层\n样品拆解"}},
+		{"numbered group labels", []docxIRElement{para("样品拆解"), image, para("第1组 第2组")}, []string{"第1组 第2组\n样品拆解"}},
+		{"next sample is not a caption", []docxIRElement{para("样品 A"), image, para("样品 B"), image}, []string{"样品 A", "样品 B"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			table := docxIRElement{Rows: []docxIRRow{{Cells: []docxIRCell{{Content: tc.blocks}}}}}
+			var got []string
+			forEachDOCXTableImage(table, func(im docxTableImage) bool { got = append(got, im.context); return true })
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDOCXFormHeadingRequiresHeadingEvidence(t *testing.T) {
+	plain := para("上批样品已经报废")
+	heading := para("纠正措施")
+	heading.Type = "heading"
+	for _, tc := range []struct {
+		block docxIRElement
+		want  string
+	}{
+		{plain, ""}, {heading, "纠正措施"},
+		{docxIRElement{Type: "list", Ordered: true, Items: []docxIRListItem{{Content: []docxIRElement{para("纠正措施")}}}}, "纠正措施"},
+	} {
+		row := docxIRRow{Cells: []docxIRCell{{ColSpan: 3, Content: []docxIRElement{tc.block}}}}
+		if got := docxFormHeading(row); got != tc.want {
+			t.Errorf("heading = %q, want %q", got, tc.want)
+		}
 	}
 }

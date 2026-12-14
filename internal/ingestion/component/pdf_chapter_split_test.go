@@ -129,17 +129,22 @@ func TestShouldAdaptiveChapterSplit(t *testing.T) {
 
 	// Case 1: Disabled by default
 	setup := schema.ParserSetup{}
-	if shouldAdaptiveChapterSplit(setup, pdfData) {
+	if shouldAdaptiveChapterSplit(setup) {
 		t.Error("expected false when not enabled")
 	}
 
-	// Case 2: Enabled via setup but below threshold
+	// Case 2: Enabled via setup but below threshold. dispatchAdaptiveChapterPDF
+	// applies the threshold, so the document is still not split.
 	setupEnabled := schema.ParserSetup{
 		"enable_adaptive_chapter_split": true,
 		"chapter_split_threshold":       20,
 	}
-	if shouldAdaptiveChapterSplit(setupEnabled, pdfData) {
-		t.Error("expected false when 10 pages < threshold 20")
+	if !shouldAdaptiveChapterSplit(setupEnabled) {
+		t.Error("expected true when enabled via setup")
+	}
+	normalize := func(r parser.ParseResult) parser.ParseResult { return r }
+	if _, handled, err := dispatchAdaptiveChapterPDF(t.Context(), nil, "doc.pdf", pdfData, "", setupEnabled, normalize); handled || err != nil {
+		t.Errorf("expected no split when 10 pages < threshold 20, got handled=%v err=%v", handled, err)
 	}
 
 	// Case 3: Enabled via setup and above threshold
@@ -147,7 +152,7 @@ func TestShouldAdaptiveChapterSplit(t *testing.T) {
 		"enable_adaptive_chapter_split": true,
 		"chapter_split_threshold":       5,
 	}
-	if !shouldAdaptiveChapterSplit(setupAbove, pdfData) {
+	if !shouldAdaptiveChapterSplit(setupAbove) {
 		t.Error("expected true when 10 pages >= threshold 5")
 	}
 
@@ -155,7 +160,7 @@ func TestShouldAdaptiveChapterSplit(t *testing.T) {
 	t.Setenv(common.EnvEnableAdaptiveChapterSplit, "true")
 	t.Setenv(common.EnvChapterSplitThreshold, "8")
 	setupEmpty := schema.ParserSetup{}
-	if !shouldAdaptiveChapterSplit(setupEmpty, pdfData) {
+	if !shouldAdaptiveChapterSplit(setupEmpty) {
 		t.Error("expected true when enabled via env and pages >= threshold")
 	}
 }
@@ -346,7 +351,7 @@ func TestShouldAdaptiveChapterSplit_ConfiguredPagesBypassed(t *testing.T) {
 		"chapter_split_threshold":       4,
 		"pages":                         []any{[]any{float64(2), float64(4)}},
 	}
-	if shouldAdaptiveChapterSplit(setupWithPages, pdfData) {
+	if shouldAdaptiveChapterSplit(setupWithPages) {
 		t.Error("expected shouldAdaptiveChapterSplit to return false when pages is explicitly configured")
 	}
 
@@ -363,7 +368,7 @@ func TestShouldAdaptiveChapterSplit_ConfiguredPagesBypassed(t *testing.T) {
 		"enable_adaptive_chapter_split": true,
 		"chapter_split_threshold":       4,
 	}
-	if !shouldAdaptiveChapterSplit(setupWithoutPages, pdfData) {
-		t.Error("expected shouldAdaptiveChapterSplit to return true when pages is absent and page count exceeds threshold")
+	if !shouldAdaptiveChapterSplit(setupWithoutPages) {
+		t.Error("expected shouldAdaptiveChapterSplit to return true when pages is absent")
 	}
 }

@@ -43,7 +43,7 @@ const navNamingMaxRetries = 2
 // It sits next to NavEmbedder in the service package, not with the seam it
 // implements, because it needs ModelFactory and no inner package may
 // import service: service already imports nlp (chat_pipeline, deep_researcher,
-// memory) and nav (dataset_artifact_service). The nav package is deliberately a
+// memory) and nav (datasetartifact). The nav package is deliberately a
 // dependency-light leaf — the agent tool layer and the nlp implementation both
 // depend on it — so only the seam lives there and the model-backed adapters stay
 // out here. Moving this type into nav would need the model access reduced to an

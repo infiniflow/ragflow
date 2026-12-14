@@ -14,11 +14,12 @@
  *  limitations under the License.
  */
 
+import { FlowType } from '@/constants/agent';
+import { AgentTabCategory, FlowTypeConfig } from '@/constants/flow-type';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { Clipboard, ClipboardPlus, FileInput, LucideIcon } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AgentTabCategory, FlowType, FlowTypeConfig } from '../constant';
 
 export interface AgentCreateAction {
   key: 'blank' | 'template' | 'import';

@@ -13,6 +13,7 @@ export default {
       next: 'Siguiente',
       create: 'Crear',
       edit: 'Editar',
+      configuration: 'Configuración',
       upload: 'Subir',
       english: 'Ingles',
       spanish: 'Español',
@@ -84,7 +85,6 @@ export default {
       retrievalTesting: 'Recuperación',
       testing: 'Recuperación',
       files: 'Archivos',
-      configuration: 'Configuración',
       name: 'Nombre',
       namePlaceholder: '¡Por favor ingresa un nombre',
       doc: 'Documentos',
@@ -546,6 +546,7 @@ export default {
     },
     flow: {
       historyVersion: 'Versiones',
+      setting: 'Ajustes',
       cite: 'Mostrar citas',
       citeTip: 'Consejo de cita',
       name: 'Nombre',

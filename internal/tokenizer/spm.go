@@ -42,16 +42,11 @@ package tokenizer
 // ingest path treats it as the model's tokenizer while keeping that verification
 // running.
 //
-// Vocabulary lookup and Viterbi run in the native library
-// (internal/binding/cpp/spm_unigram.cpp) over the Darts-clone double-array this
-// repository already ships. A Go trie with one map per node held ~87 MB for this
-// vocabulary (505k nodes at ~190 B each); the double-array needs ~4 MB. The loop
-// stays on the C++ side because every step is a trie transition, so a cgo round
-// trip per byte would cost more than the counting.
-//
-// A build without cgo cannot provide the vocabulary: the counter reports itself
-// unavailable, and the ingest path refuses to substitute a calibrated estimate
-// for a model that declares it (see internal/ingestion/task/embedder.go).
+// Vocabulary lookup and Viterbi run in Go: spm_vocab.go over the double-array
+// trie in datrie.go. A Go trie with one map per node held ~87 MB for this
+// vocabulary (505k nodes at ~190 B each); the double array needs ~4 MB, i.e. the
+// same order as the darts-clone double array this used to call through cgo, with
+// no round trip per byte and no cgo build requirement.
 
 import (
 	"crypto/sha1"
@@ -67,7 +62,6 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	rag "ragflow/internal/binding"
 	"ragflow/internal/common"
 )
 
@@ -85,7 +79,7 @@ const (
 // protobuf. Only the fields the counter needs are decoded.
 type sentencePieceModel struct {
 	pieces       []spmPiece
-	vocab        *rag.SPMVocab // Darts-clone double-array over the segmentable pieces
+	vocab        *spmVocab // double-array trie over the segmentable pieces
 	unkScore     float32
 	unkID        int32          // index of the <unk> piece, -1 when the model has none
 	byteByValue  map[byte]int32 // "<0xXX>" piece indexes
@@ -207,7 +201,7 @@ func parseSentencePieceModel(raw []byte) (*sentencePieceModel, error) {
 	// Only the pieces that can take part in segmentation go into the trie; the
 	// control/unknown/unused entries are reachable through byte fallback and the
 	// unknown-run rules instead.
-	keys := make([][]byte, 0, len(m.pieces))
+	keys := make([]string, 0, len(m.pieces))
 	ids := make([]int32, 0, len(m.pieces))
 	scores := make([]float32, len(m.pieces))
 	for i := range m.pieces {
@@ -216,7 +210,7 @@ func parseSentencePieceModel(raw []byte) (*sentencePieceModel, error) {
 		if p.typ == spmTypeControl || p.typ == spmTypeUnknown || p.typ == spmTypeUnused {
 			continue
 		}
-		keys = append(keys, []byte(p.text))
+		keys = append(keys, p.text)
 		ids = append(ids, int32(i))
 		if p.typ == spmTypeByte && len(p.text) == 6 && strings.HasPrefix(p.text, "<0x") {
 			var v int
@@ -234,7 +228,7 @@ func parseSentencePieceModel(raw []byte) (*sentencePieceModel, error) {
 	for b, idx := range m.byteByValue {
 		byteByValue[b] = idx
 	}
-	vocab, err := rag.NewSPMVocab(keys, ids, scores, m.unkScore, m.unkID, &byteByValue, m.byteFallback)
+	vocab, err := newSPMVocab(keys, ids, scores, m.unkScore, m.unkID, &byteByValue, m.byteFallback)
 	if err != nil {
 		return nil, fmt.Errorf("sentencepiece: building the piece trie: %w", err)
 	}

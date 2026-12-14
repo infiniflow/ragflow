@@ -157,10 +157,6 @@ export default function Files() {
             </DropdownMenuContent>
           </DropdownMenu>
         </ListFilterBar>
-
-        {!rowSelectionIsEmpty && (
-          <BulkOperateBar className="mt-4" list={list} count={selectedCount} />
-        )}
       </header>
 
       <div className="flex-1 px-5 flex flex-col overflow-hidden">
@@ -175,6 +171,15 @@ export default function Files() {
           setRowSelection={setRowSelection}
           showMoveFileModal={showMoveFileModal}
           connectKnowledgeModal={connectKnowledgeModal}
+          bulkOperateBar={
+            rowSelectionIsEmpty ? undefined : (
+              <BulkOperateBar
+                className="bottom-[calc(100%+0.75rem)]"
+                list={list}
+                count={selectedCount}
+              />
+            )
+          }
         />
       </div>
 

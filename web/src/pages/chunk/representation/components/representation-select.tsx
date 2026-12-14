@@ -12,6 +12,7 @@ interface RepresentationSelectProps {
   templates: IStructureGraphTemplate[];
   value?: string;
   onChange?: (value: string) => void;
+  onTriggerClick?: () => boolean | void;
   triggerClassName?: string;
 }
 
@@ -19,6 +20,7 @@ export function RepresentationSelect({
   templates,
   value,
   onChange,
+  onTriggerClick,
   triggerClassName,
 }: RepresentationSelectProps) {
   const { t } = useTranslation();
@@ -42,6 +44,7 @@ export function RepresentationSelect({
       options={options}
       value={value}
       onChange={onChange}
+      onTriggerClick={onTriggerClick}
       // Compact header rows need w-fit: SelectWithSearch has no shrink-wrap
       // layer, so the trigger sizes to its label. Cap the width — template
       // names are server-returned text and truncate beyond the cap.

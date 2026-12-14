@@ -30,6 +30,7 @@ import (
 	"ragflow/internal/agent/chat"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	modelModule "ragflow/internal/entity/models"
 )
 
 // chatGroupFailover carries what a gp- group invocation needs to fail over to
@@ -50,12 +51,12 @@ type chatGroupFailover struct {
 // name and credentials. Messages and sampling parameters are carried over
 // unchanged — only the endpoint identity is swapped.
 func reresolveChatRequest(ctx context.Context, db *gorm.DB, fo chatGroupFailover, base ChatInvokeRequest) (ChatInvokeRequest, error) {
-	modelName, driver, apiKey, baseURL, err := resolveChatModelRef(ctx, db, fo.modelRef, fo.driver, fo.apiKey, fo.baseURL)
+	modelName, driver, apiKey, baseURL, memberID, err := resolveChatModelRef(ctx, db, fo.modelRef, fo.driver, fo.apiKey, fo.baseURL)
 	if err != nil {
 		return ChatInvokeRequest{}, err
 	}
 	next := base
-	next.ModelName, next.Driver, next.APIKey, next.BaseURL = modelName, driver, apiKey, baseURL
+	next.ModelName, next.Driver, next.APIKey, next.BaseURL, next.ModelID = modelName, driver, apiKey, baseURL, memberID
 	return next, nil
 }
 
@@ -87,6 +88,7 @@ func invokeChatWithGroupFailover(
 			}
 			return ierr
 		},
+		func(r ChatInvokeRequest) string { return r.ModelID },
 		canRetry,
 	)
 	return resp, usedReq, err
@@ -95,18 +97,22 @@ func invokeChatWithGroupFailover(
 // streamChatWithGroupFailover performs one streaming chat invocation with
 // gp- group failover. onDelta delivers one streaming delta to its
 // destination; emit delivers a whole response when the invoker is not a
-// StreamingInvoker. Returning an error from either aborts the current
-// attempt. Failover only happens while nothing was delivered — once output
-// reached the caller the output cannot be replayed on another model, so the
-// error surfaces as-is.
+// StreamingInvoker. Both callbacks report whether they actually emitted
+// anything visible: buffered, hidden, or discarded deltas must not pin the
+// attempt as delivered, otherwise a real failover would be skipped. Returning
+// an error from either aborts the current attempt. onAttempt, when provided,
+// resets attempt-local state (e.g. marker filters) before each try. Failover
+// only happens while nothing was delivered — once output reached the caller
+// the output cannot be replayed on another model, so the error surfaces as-is.
 func streamChatWithGroupFailover(
 	ctx context.Context,
 	db *gorm.DB,
 	fo chatGroupFailover,
 	inv ChatInvoker,
 	req ChatInvokeRequest,
-	onDelta func(delta string, isThink bool) error,
-	emit func(thinking, content string) error,
+	onDelta func(delta string, isThink bool) (bool, error),
+	emit func(thinking, content string) (bool, error),
+	onAttempt func(),
 ) (*ChatInvokeResponse, ChatInvokeRequest, error) {
 	delivered := false
 	usedReq := req
@@ -115,14 +121,18 @@ func streamChatWithGroupFailover(
 		func(context.Context) (ChatInvokeRequest, error) { return req, nil },
 		func(ctx context.Context) (ChatInvokeRequest, error) { return reresolveChatRequest(ctx, db, fo, req) },
 		func(ctx context.Context, attempt ChatInvokeRequest) error {
+			if onAttempt != nil {
+				onAttempt()
+			}
 			delivered = false
 			var ierr error
 			if streamer, ok := inv.(chat.StreamingInvoker); ok {
 				resp, ierr = streamer.Stream(ctx, db, attempt, func(delta string, isThink bool) error {
-					if derr := onDelta(delta, isThink); derr != nil {
+					emitted, derr := onDelta(delta, isThink)
+					if derr != nil {
 						return derr
 					}
-					if delta != "" {
+					if emitted {
 						delivered = true
 					}
 					return nil
@@ -130,10 +140,13 @@ func streamChatWithGroupFailover(
 			} else {
 				resp, ierr = inv.Invoke(ctx, db, attempt)
 				if ierr == nil && resp != nil {
-					if derr := emit(resp.Thinking, resp.Content); derr != nil {
+					emitted, derr := emit(resp.Thinking, resp.Content)
+					if derr != nil {
 						return derr
 					}
-					delivered = true
+					if emitted {
+						delivered = true
+					}
 				}
 			}
 			if ierr == nil {
@@ -141,7 +154,8 @@ func streamChatWithGroupFailover(
 			}
 			return ierr
 		},
-		func(error) bool { return !delivered },
+		func(r ChatInvokeRequest) string { return r.ModelID },
+		func(err error) bool { return !delivered && ctx.Err() == nil && failoverCanRetry(err) },
 	)
 	return resp, usedReq, err
 }
@@ -169,18 +183,30 @@ type agentModelGroup struct {
 // while no delta reached the caller.
 type groupFailoverChatModel struct {
 	inner model.ToolCallingChatModel // current member, tool-bound when tools were applied
-	group agentModelGroup
-	build func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error)
-	tools []*schema.ToolInfo
-	mu    sync.Mutex
+	// currentID is the tenant-model ID of inner — the gp- member this wrapper
+	// would invoke right now; the failover flip retires exactly it.
+	currentID string
+	group     agentModelGroup
+	build     func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error)
+	tools     []*schema.ToolInfo
+	mu        sync.Mutex
 }
 
 func newGroupFailoverChatModel(
 	inner model.ToolCallingChatModel,
+	currentID string,
 	group agentModelGroup,
 	build func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error),
 ) *groupFailoverChatModel {
-	return &groupFailoverChatModel{inner: inner, group: group, build: build}
+	return &groupFailoverChatModel{inner: inner, currentID: currentID, group: group, build: build}
+}
+
+// memberID reports the tenant-model ID of the member a new invocation would
+// use.
+func (w *groupFailoverChatModel) memberID() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.currentID
 }
 
 func (w *groupFailoverChatModel) current() model.ToolCallingChatModel {
@@ -195,11 +221,22 @@ func (w *groupFailoverChatModel) WithTools(tools []*schema.ToolInfo) (model.Tool
 		return nil, err
 	}
 	return &groupFailoverChatModel{
-		inner: bound,
-		group: w.group,
-		build: w.build,
-		tools: tools,
+		inner:     bound,
+		currentID: w.currentID,
+		group:     w.group,
+		build:     w.build,
+		tools:     tools,
 	}, nil
+}
+
+// failoverCanRetry reports whether a failed member invocation should flip it
+// inactive and replay on the next member. A rejected payload (HTTP 4xx other
+// than the transient 408/429 and the member-health 401/402/403) fails
+// identically on any member, so it must not flip one. It intentionally does
+// not reuse service.AuxChatFailoverCanRetry to avoid importing the service
+// package from the agent component.
+func failoverCanRetry(err error) bool {
+	return err != nil && !modelModule.IsRequestRejected(err)
 }
 
 func (w *groupFailoverChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
@@ -212,7 +249,8 @@ func (w *groupFailoverChatModel) Generate(ctx context.Context, input []*schema.M
 			msg, gerr = member.Generate(ctx, input, opts...)
 			return gerr
 		},
-		nil)
+		func(model.ToolCallingChatModel) string { return w.memberID() },
+		failoverCanRetry)
 	return msg, err
 }
 
@@ -227,7 +265,8 @@ func (w *groupFailoverChatModel) Stream(ctx context.Context, input []*schema.Mes
 			func(ctx context.Context, member model.ToolCallingChatModel) error {
 				return w.copyModelStream(ctx, member, input, writer, &delivered, opts)
 			},
-			func(error) bool { return !delivered && ctx.Err() == nil },
+			func(model.ToolCallingChatModel) string { return w.memberID() },
+			func(err error) bool { return !delivered && ctx.Err() == nil && failoverCanRetry(err) },
 		)
 		if err != nil {
 			writer.Send(nil, err)
@@ -279,7 +318,7 @@ func (w *groupFailoverChatModel) copyModelStream(
 // over via withSwappedModel when the current member sits behind the round
 // limiter.
 func (w *groupFailoverChatModel) rebuildMember(ctx context.Context) (model.ToolCallingChatModel, error) {
-	modelName, driver, apiKey, baseURL, err := resolveChatModelRef(ctx, w.group.db, w.group.modelRef, w.group.driver, w.group.apiKey, w.group.baseURL)
+	modelName, driver, apiKey, baseURL, memberID, err := resolveChatModelRef(ctx, w.group.db, w.group.modelRef, w.group.driver, w.group.apiKey, w.group.baseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -299,6 +338,7 @@ func (w *groupFailoverChatModel) rebuildMember(ctx context.Context) (model.ToolC
 	}
 	w.mu.Lock()
 	w.inner = member
+	w.currentID = memberID
 	w.mu.Unlock()
 	return member, nil
 }

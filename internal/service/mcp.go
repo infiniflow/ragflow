@@ -404,7 +404,7 @@ func (s *MCPService) ExportMCPServer(ctx context.Context, mcpID string) (*Export
 // UpdateMCPServer updates an MCP server the caller can manage.
 func (s *MCPService) UpdateMCPServer(ctx context.Context, mcpID string, req UpdateMCPServerRequest) (*entity.MCPServer, common.ErrorCode, error) {
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindMCPServer, ID: mcpID}, permission.OperationUpdate); err != nil {
-		code, normalized := permissionresponse.NormalizeHidden(err)
+		code, normalized := permissionresponse.Normalize(err)
 		return nil, code, normalized
 	}
 	server, err := s.mcpServerDAO.GetByID(ctx, dao.DB, mcpID)

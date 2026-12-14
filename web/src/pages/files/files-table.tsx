@@ -42,7 +42,7 @@ import { cn } from '@/lib/utils';
 import { formatFileSize } from '@/utils/common-util';
 import { formatDate } from '@/utils/date';
 import { pick } from 'lodash';
-import { useMemo } from 'react';
+import { useMemo, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActionCell } from './action-cell';
 import {
@@ -64,6 +64,7 @@ type FilesTableProps = Pick<
     connectKnowledgeModal: UseHandleConnectToKnowledgeReturnType;
     createTime?: string;
     showPrivilegeModal?(record: IFile): void;
+    bulkOperateBar?: ReactNode;
   };
 
 export function FilesTable({
@@ -78,6 +79,7 @@ export function FilesTable({
   connectKnowledgeModal,
   createTime,
   showPrivilegeModal,
+  bulkOperateBar,
 }: FilesTableProps) {
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
@@ -342,6 +344,7 @@ export function FilesTable({
             onChange={handlePageChange}
           />
         }
+        floatingBar={bulkOperateBar}
       >
         <TableHeader>
           {table.getHeaderGroups().map((headerGroup) => (

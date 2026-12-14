@@ -89,17 +89,6 @@ func (p *communityPolicy) CheckResourcePermission(ctx context.Context, ref Resou
 	return nil
 }
 
-func (p *communityPolicy) CheckDependency(ctx context.Context, entryRef, dependencyRef ResourceRef, entryOperation, dependencyOperation Operation) error {
-	if strings.TrimSpace(UserIDFromContext(ctx)) == "" {
-		return ErrUnauthenticated
-	}
-	if !validOperation(entryOperation) || !validOperation(dependencyOperation) {
-		return ErrInvalidPermission
-	}
-	evaluation := newEvaluation(p.source)
-	return evaluation.checkDependency(ctx, entryRef, dependencyRef, entryOperation, dependencyOperation)
-}
-
 func (p *communityPolicy) ResolveAccess(ctx context.Context, ref ResourceRef) (Access, error) {
 	return newEvaluation(p.source).resolveAccess(ctx, ref)
 }
@@ -146,7 +135,7 @@ func (p *communityPolicy) Scope(ctx context.Context, query ScopeQuery) (Scope, e
 		if query.Entry == nil {
 			checkErr = evaluation.checkResource(ctx, ref, query.Operation)
 		} else {
-			checkErr = evaluation.checkDependency(ctx, entryRef, ref, query.EntryOp, query.Operation)
+			checkErr = evaluation.checkDependencyLoaded(ctx, entryRef, ref, query.EntryOp, query.Operation)
 		}
 		if checkErr == nil {
 			accessible = append(accessible, ref)
@@ -213,8 +202,8 @@ func (p *communityPolicy) QueryScope(ctx context.Context, query ScopeQuery) (Que
 	return QueryScope{apply: func(query *gorm.DB) *gorm.DB {
 		member := source.db.WithContext(ctx).Model(&entity.UserTenant{}).
 			Select("1").
-			Where("user_tenant.tenant_id = knowledgebase.tenant_id AND user_tenant.user_id = ? AND user_tenant.role = ? AND user_tenant.status = ?",
-				userID, string(RoleNormal), string(entity.StatusValid))
+			Where("user_tenant.tenant_id = knowledgebase.tenant_id AND user_tenant.user_id = ? AND user_tenant.status = ? AND user_tenant.role IN ?",
+				userID, string(entity.StatusValid), []string{string(RoleOwner), string(RoleAdmin), string(RoleNormal)})
 		owner := "(TRIM(knowledgebase.user_id) = ? OR (NULLIF(TRIM(knowledgebase.user_id), '') IS NULL AND TRIM(knowledgebase.created_by) = ?))"
 		return query.
 			Where("knowledgebase.status = ?", string(entity.StatusValid)).
@@ -337,13 +326,16 @@ func (p *communityPolicy) mcpServerReadQueryScope(ctx context.Context, targetTen
 }
 
 func (p *communityPolicy) FilterResources(ctx context.Context, refs []ResourceRef, operation Operation) ([]ResourceRef, error) {
-	accesses, err := p.FilterAccesses(ctx, refs, operation)
+	if !validOperation(operation) {
+		return nil, ErrInvalidPermission
+	}
+	accesses, err := p.ResolveAccesses(ctx, refs)
 	if err != nil {
 		return nil, err
 	}
 	accessible := make([]ResourceRef, 0, len(accesses))
 	for _, ref := range uniqueRefs(refs) {
-		if _, ok := accesses[ref]; ok {
+		if access, ok := accesses[ref]; ok && access.Allows(operation) {
 			accessible = append(accessible, ref)
 		}
 	}
@@ -370,22 +362,6 @@ func (p *communityPolicy) ResolveAccesses(ctx context.Context, refs []ResourceRe
 			continue
 		}
 		return nil, err
-	}
-	return accesses, nil
-}
-
-func (p *communityPolicy) FilterAccesses(ctx context.Context, refs []ResourceRef, operation Operation) (map[ResourceRef]Access, error) {
-	if !validOperation(operation) {
-		return nil, ErrInvalidPermission
-	}
-	accesses, err := p.ResolveAccesses(ctx, refs)
-	if err != nil {
-		return nil, err
-	}
-	for ref, access := range accesses {
-		if !access.Allows(operation) {
-			delete(accesses, ref)
-		}
 	}
 	return accesses, nil
 }
@@ -439,42 +415,43 @@ func (e *evaluation) checkResource(ctx context.Context, ref ResourceRef, operati
 // first failure is returned, so single-check semantics are preserved while the
 // entry and dataset rows are loaded only once for the whole batch.
 func (p *communityPolicy) CheckDependencies(ctx context.Context, entryRef ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation) error {
+	_, err := p.checkDependencies(ctx, entryRef, dependencies, entryOperation, dependencyOperation, false)
+	return err
+}
+
+func (p *communityPolicy) checkDependencies(ctx context.Context, entryRef ResourceRef, dependencies []ResourceRef, entryOperation, dependencyOperation Operation, filter bool) ([]ResourceRef, error) {
 	if len(dependencies) == 0 {
-		return nil
+		return nil, nil
 	}
 	if strings.TrimSpace(UserIDFromContext(ctx)) == "" {
-		return ErrUnauthenticated
+		return nil, ErrUnauthenticated
 	}
 	if !validOperation(entryOperation) || !validOperation(dependencyOperation) {
-		return ErrInvalidPermission
+		return nil, ErrInvalidPermission
 	}
 	refs := make([]ResourceRef, 0, len(dependencies)+1)
 	refs = append(refs, entryRef)
 	refs = append(refs, dependencies...)
 	evaluation := newEvaluation(p.source)
 	if err := evaluation.loadResources(ctx, refs); err != nil {
-		return err
+		return nil, err
 	}
+	var accessible []ResourceRef
 	for _, dependencyRef := range dependencies {
 		if err := evaluation.checkDependencyLoaded(ctx, entryRef, dependencyRef, entryOperation, dependencyOperation); err != nil {
-			return err
+			if filter {
+				if errorsIsPermissionDenial(err) || errors.Is(err, ErrResourceNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			return nil, fmt.Errorf("%s %q: %w", dependencyRef.Kind, dependencyRef.ID, err)
+		}
+		if filter {
+			accessible = append(accessible, dependencyRef)
 		}
 	}
-	return nil
-}
-
-func (e *evaluation) checkDependency(ctx context.Context, entryRef, dependencyRef ResourceRef, entryOperation, dependencyOperation Operation) error {
-	userID := strings.TrimSpace(UserIDFromContext(ctx))
-	if strings.TrimSpace(userID) == "" {
-		return ErrUnauthenticated
-	}
-	if !validOperation(entryOperation) || !validOperation(dependencyOperation) {
-		return ErrInvalidPermission
-	}
-	if err := e.loadResources(ctx, []ResourceRef{entryRef, dependencyRef}); err != nil {
-		return err
-	}
-	return e.checkDependencyLoaded(ctx, entryRef, dependencyRef, entryOperation, dependencyOperation)
+	return accessible, nil
 }
 
 // checkDependencyLoaded evaluates one dependency using resources already

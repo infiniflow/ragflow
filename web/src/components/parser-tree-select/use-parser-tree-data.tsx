@@ -30,7 +30,7 @@ export function useParserTreeData({
 }) {
   const { t } = useTranslation();
   const { options: builtinOptions, loading: builtinLoading } =
-    useFetchBuiltinPipelines();
+    useFetchBuiltinPipelines(accessUserId);
   const { data: pipelines = [], loading: pipelineLoading } =
     useFetchPipelineVersionCatalog(true, accessUserId);
 

@@ -5,6 +5,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { AgentSessionSource } from '@/constants/agent';
 import { useDeleteAgentSession } from '@/hooks/use-agent-request';
 import { useCanDeleteAgentSession } from '@/ee/pages/agent/use-can-delete-agent-session';
 import { IAgentLogResponse } from '@/interfaces/database/agent';
@@ -51,7 +52,7 @@ export function SessionDropdown({
       setSessionId,
     ]);
 
-  if (!canDelete) {
+  if (!canDelete || session.source === AgentSessionSource.EmbedWeb) {
     return null;
   }
 

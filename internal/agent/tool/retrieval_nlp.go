@@ -100,7 +100,7 @@ type NLPRetrievalAdapter struct {
 // RetrievalModelConstructors constructs typed models for retrieval without
 // exposing provider drivers or API credentials to the agent-tool package.
 type RetrievalModelConstructors struct {
-	Embedding func(ctx context.Context, tenantID, modelRef string) (*modelModule.EmbeddingModel, error)
+	Embedding func(ctx context.Context, dataset *entity.Knowledgebase) (*modelModule.EmbeddingModel, error)
 	Chat      func(ctx context.Context, tenantID, modelRef string) (*modelModule.ChatModel, error)
 	Rerank    func(ctx context.Context, tenantID, modelRef string) (*modelModule.RerankModel, error)
 }
@@ -122,6 +122,7 @@ type retrievalEnhancer interface {
 		ctx context.Context,
 		filter map[string]any,
 		query string,
+		tenantID string,
 		chatModel *modelModule.ChatModel,
 		baseDocIDs []string,
 		kbIDs []string,
@@ -190,15 +191,6 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 		topN = 8
 	}
 
-	datasets, err := a.resolveDatasets(ctx, db, req)
-	if err != nil {
-		return nil, err
-	}
-	// The datasets may span tenants: a team-shared dataset stays in the sharing
-	// tenant's index while the conversation reading it lives in the caller's.
-	// Both legs below are already per-dataset (nlp searches one index per tenant,
-	// and the embedding-model validation requires a single base model), so the
-	// scope is the full tenant set, not one tenant.
 	// Dataset authorization must use the caller identity established by the
 	// agent run, not req.UserID, which is a configurable per-user memory filter.
 	userID := permission.UserIDFromContext(ctx)
@@ -216,15 +208,22 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 		return nil, permission.ErrUnauthenticated
 	}
 	tenantID := canvasTenantID(ctx)
+	if tenantID == "" {
+		return nil, fmt.Errorf("retrieval: tenant context is required: %w", permission.ErrPermissionDenied)
+	}
 	contextTenantID := permission.TenantIDFromContext(ctx)
-	if contextTenantID != "" && tenantID != "" && contextTenantID != tenantID {
+	if contextTenantID != "" && contextTenantID != tenantID {
 		return nil, permission.ErrIdentityMismatch
 	}
 	if permission.UserIDFromContext(ctx) == "" || contextTenantID == "" {
-		if contextTenantID == "" {
-			contextTenantID = tenantID
-		}
-		ctx = permission.WithIdentity(ctx, userID, contextTenantID)
+		ctx = permission.WithIdentity(ctx, userID, tenantID)
+	}
+
+	// A shared dataset stays in its owner's index, so search scope includes
+	// the tenant of each authorized dataset.
+	datasets, err := a.resolveDatasets(ctx, db, req)
+	if err != nil {
+		return nil, err
 	}
 	checker := permission.NewDatabaseChecker(db)
 	if err := CheckCanvasDependencies(ctx, db, permission.ResourceKindDataset, datasets.kbIDs); err != nil {
@@ -258,7 +257,7 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 			return nil, fmt.Errorf("retrieval: metadata filter service is not configured")
 		}
 		docIDs, err = a.enhancer.FilterDocuments(
-			ctx, req.MetaDataFilter, query, chatModel, docIDs, datasets.kbIDs,
+			ctx, req.MetaDataFilter, query, datasets.kbs[0].TenantID, chatModel, docIDs, datasets.kbIDs,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("retrieval: filter documents: %w", err)
@@ -293,13 +292,10 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 	nlpReq.RerankModel = rerankModel
 	nlpReq.RankFeature = &rankFeature
 
-	// Group failover: when exactly one of the embedding/rerank references is
-	// a gp- group, an invocation failure flips that group's current member
-	// inactive and the retrieval retries on the next member. The pipeline up
-	// to this point is read-only, so the engine query replays safely. With
-	// both behind groups the failing side cannot be attributed to one group,
-	// so failover covers the single-group case — the same contract as
-	// DatasetService.SearchDatasets.
+	// Each gp- group gets its own failover layer: an embedding failure flips
+	// and cascades the embedding group, a rerank failure flips and cascades the
+	// rerank group. The pipeline up to this point is read-only, so the engine
+	// query replays safely.
 	embdRef := ""
 	if kb := datasets.kbs[0]; kb != nil {
 		embdRef = kb.EmbdID
@@ -307,20 +303,16 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 			embdRef = *kb.TenantEmbdID
 		}
 	}
-	failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, req.RerankID)
+	targets := nlp.RetrievalFailoverTargets(embdRef, req.RerankID, datasets.kbs[0].TenantID, datasets.kbs[0].TenantID)
 
 	var res *nlp.RetrievalResult
-	if failoverType == 0 {
+	if len(targets) == 0 {
 		res, err = a.svc.Retrieval(ctx, nlpReq)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		type retrievalModels struct {
-			embedding *modelModule.EmbeddingModel
-			rerank    *modelModule.RerankModel
-		}
-		resolveModels := func(ctx context.Context) (*retrievalModels, error) {
+		resolveModels := func(ctx context.Context) (*nlp.RetrievalModels, error) {
 			embeddingModel, rerr := a.resolveEmbeddingModel(ctx, datasets.kbs[0])
 			if rerr != nil {
 				return nil, rerr
@@ -329,25 +321,20 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 			if rerr != nil {
 				return nil, rerr
 			}
-			return &retrievalModels{embedding: embeddingModel, rerank: rerankModel}, nil
+			return &nlp.RetrievalModels{Embedding: embeddingModel, Rerank: rerankModel}, nil
 		}
-		// Only flip when the failing side is the model behind the group:
-		// document engine outages and request errors say nothing about the
-		// member's health, so they must not deactivate a healthy member.
-		failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
-		retErr := dao.InvokeWithGroupFailover(ctx, db, datasets.kbs[0].TenantID, failoverType, failoverRef,
-			resolveModels, nil,
-			func(ctx context.Context, resolved *retrievalModels) error {
+		retErr := nlp.InvokeRetrievalWithFailover(ctx, db, targets, resolveModels,
+			func(ctx context.Context, resolved *nlp.RetrievalModels) error {
 				attempt := *nlpReq
-				attempt.EmbeddingModel = resolved.embedding
-				attempt.RerankModel = resolved.rerank
+				attempt.EmbeddingModel = resolved.Embedding
+				attempt.RerankModel = resolved.Rerank
 				r, invErr := a.svc.Retrieval(ctx, &attempt)
 				if invErr != nil {
 					return invErr
 				}
 				res = r
 				return nil
-			}, failoverCanRetry)
+			})
 		if retErr != nil {
 			return nil, retErr
 		}
@@ -572,11 +559,7 @@ func (a *NLPRetrievalAdapter) resolveEmbeddingModel(
 	if a == nil || a.modelConstructors.Embedding == nil {
 		return nil, fmt.Errorf("retrieval: embedding model constructor is not configured")
 	}
-	modelRef := kb.EmbdID
-	if kb.TenantEmbdID != nil && strings.TrimSpace(*kb.TenantEmbdID) != "" {
-		modelRef = *kb.TenantEmbdID
-	}
-	model, err := a.modelConstructors.Embedding(ctx, kb.TenantID, modelRef)
+	model, err := a.modelConstructors.Embedding(ctx, kb)
 	if err != nil {
 		return nil, fmt.Errorf("retrieval: resolve embedding model for dataset %s: %w", kb.ID, err)
 	}

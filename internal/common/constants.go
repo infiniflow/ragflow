@@ -26,6 +26,11 @@ const (
 	// SearchAfterBatchSize caps how many hits one Elasticsearch
 	// request can return per search_after iteration.
 	SearchAfterBatchSize = 1000
+	// DefaultMinioHealthPath is the unauthenticated liveness route the storage
+	// health check probes on the MinIO endpoint. S3-compatible stores that
+	// serve liveness elsewhere override it (minio.health_path /
+	// MINIO_HEALTH_PATH).
+	DefaultMinioHealthPath = "/minio/health/live"
 )
 
 // task status
@@ -130,3 +135,11 @@ type DialogStatus string
 // across engines (Infinity integer, OceanBase INTEGER, Elasticsearch long), and
 // leaves room for a billion parent rows per document.
 const ParentChunkOrderBase = 1 << 30
+
+// MinIngestorWorkers / MaxIngestorWorkers are the inclusive bounds for the
+// ingestor task-worker count, shared by the startup config resolver and the
+// runtime resize path.
+const (
+	MinIngestorWorkers = 1
+	MaxIngestorWorkers = 256
+)

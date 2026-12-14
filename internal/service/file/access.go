@@ -37,6 +37,10 @@ func FileOwnerUserID(file *entity.File, userID, tenantID string) string {
 }
 
 func checkFileAccess(ctx context.Context, file *entity.File, operation permission.Operation) error {
+	return checkFileAccessForOwner(ctx, file, operation, permission.UserIDFromContext(ctx))
+}
+
+func checkFileAccessForOwner(ctx context.Context, file *entity.File, operation permission.Operation, ownerUserID string) error {
 	if file == nil {
 		return permission.ErrResourceNotFound
 	}
@@ -61,7 +65,7 @@ func checkFileAccess(ctx context.Context, file *entity.File, operation permissio
 		}
 		return permission.ErrPermissionDenied
 	}
-	if FileOwnerUserID(file, userID, tenantID) != userID {
+	if FileOwnerUserID(file, userID, tenantID) != ownerUserID {
 		return permission.ErrPermissionDenied
 	}
 	return nil

@@ -68,10 +68,7 @@ var (
 		return decisionhead.SplitWhole(text, maxTokens)
 	}
 	decisionJudge = func(ctx context.Context, question string, segments []string) []decisionhead.Verdict {
-		if b := resolveDecisionBackend(ctx); b.available() {
-			return b.judge(ctx, question, segments)
-		}
-		return decisionhead.Judge(ctx, question, segments)
+		return judgeDecisionWithFailover(ctx, question, segments)
 	}
 )
 

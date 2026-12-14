@@ -142,3 +142,15 @@ The following model types serve different parts of retrieval, generation, and mu
 1. **Embedding**, **Rerank**, and **LLM**: The embedding model converts queries and knowledge chunks into vectors, and the system recalls candidate chunks based on vector similarity. The rerank model scores and reorders the candidate chunks by relevance. The LLM understands the question based on the selected knowledge content and generates the answer.
 
 2. **VLM**, **ASR**, **TTS**, and **OCR**: Configure these capabilities individually or combine them according to the multimodal scenario. VLM understands images and image-text information, OCR recognizes text in images or scanned documents, ASR converts speech into text, and TTS converts text into speech.
+
+## Decision Models
+
+Decision models return typed yes/no probabilities, choices, or scores instead of chat text. Configure them under their actual provider and select the **Decision** model type. OpenAI, Gemini, AI/ML API, OpenRouter, Shengsuanyun, SiliconFlow, Nace, and local Ollama decision models use their provider-specific decision endpoints. A chat model or an OpenAI-compatible chat endpoint alone does not establish decision support.
+
+SiliconFlow supports `Kev-4b` and `SemIf` through its `/v1/systemone` endpoint. Add either model under **SILICONFLOW** with the **Decision** type. See the [SiliconFlow decision API documentation](https://docs.siliconflow.cn/docs/api/systemone-post) for availability and API status.
+
+The Categorize component and agentic-RAG relevance filter use the selected decision model's provider and instance credentials. Model verification sends a decision question and requires a valid probability before the model can be saved. A failed configured model does not silently send its input to the environment-configured remote provider.
+
+SystemOne defaults to the Qwen AI Platform at `https://maas.qianwenaiapi.com/compatible-mode/v1` and lists `decision-model-preview` as a **Decision** model. For a custom System One service, enter its base URL. If your model is missing from the list, use **Add custom model**, select **Decision**, and enter the model ID. The optional environment-configured RAG judge requires `RAGFLOW_DECISION_BACKEND=decision-api`, an explicit `RAGFLOW_DECISION_URL` (the complete System One endpoint), `RAGFLOW_DECISION_MODEL`, and `RAGFLOW_DECISION_KEY`.
+
+Relevance thresholds are workload- and model-dependent. Evaluate them on representative labeled passages before using a different decision model to discard retrieval results. A probability or confidence score does not authorize an external action; application rules determine what happens next.

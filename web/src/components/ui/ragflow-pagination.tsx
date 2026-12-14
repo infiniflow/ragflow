@@ -138,7 +138,7 @@ export function RAGFlowPagination({
   }, [pages, currentPage]);
 
   return (
-    <div className="flex items-center justify-end text-text-sub-title-invert">
+    <div className="flex items-center justify-end text-text-secondary">
       <span className="mr-4 text-text-primary">
         {t('pagination.total', { total: total })}
       </span>
@@ -157,7 +157,7 @@ export function RAGFlowPagination({
               <PaginationItem
                 key={page}
                 className={cn('text-text-disabled', {
-                  ['bg-bg-card rounded-md text-text-primary']:
+                  ['bg-bg-card rounded-xl text-text-primary']:
                     currentPage === page,
                 })}
               >

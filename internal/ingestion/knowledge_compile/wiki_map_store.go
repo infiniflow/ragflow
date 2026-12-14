@@ -279,6 +279,15 @@ func wikiMapVersionRow(version kccommon.WikiMapVersion) map[string]interface{} {
 	}
 }
 
+// WikiMapCacheDocID is the doc_id namespace a document's MAP extract cache
+// lives under. A caller that reclaims the cache of a document no version can
+// restore needs the same spelling the writer used, which is why this is the
+// exported form of the store's own prefix rather than a literal at the call
+// site: a drifted second spelling would delete nothing and look like a success.
+func WikiMapCacheDocID(documentID string) string {
+	return wikiMapCacheDocID(documentID)
+}
+
 func wikiMapCacheDocID(documentID string) string {
 	return "wiki_map_cache:" + documentID
 }

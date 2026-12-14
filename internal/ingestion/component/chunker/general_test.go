@@ -49,6 +49,32 @@ import (
 // firstRow-1. It emits the structured TableData contract a post-migration
 // producer writes (caption = sheet name, header rows, data rows), not HTML
 // markup.
+func TestGeneralChunkerMarkdownPreservesTableLinkDestination(t *testing.T) {
+	markdown, err := parserlib.NewMarkdownParser(parserlib.GoMarkdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := "| Resource | Link |\n| --- | --- |\n| Catalog | [product catalog](https://example.com/products) |"
+	parsed := markdown.ParseWithResult(t.Context(), "doc.md", []byte(source))
+	if parsed.Err != nil {
+		t.Fatal(parsed.Err)
+	}
+	comp, err := NewGeneralChunker(map[string]any{"chunk_token_size": 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := comp.Invoke(t.Context(), nil, map[string]any{
+		"name": "doc.md", "file_type": "md", "output_format": "json", "json": parsed.JSON,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "<td>product catalog (https://example.com/products)</td>"
+	if got := outputTexts(t, out); len(got) != 1 || !strings.Contains(got[0], want) {
+		t.Fatalf("chunk text = %q, want one chunk containing %q", got, want)
+	}
+}
+
 func spreadsheetSegmentItem(sheet string, header []string, rows [][]string, sheetIndex, firstRow int) map[string]any {
 	allRows := make([][]string, 0, len(rows)+1)
 	if len(header) > 0 {
@@ -1805,6 +1831,34 @@ func TestGeneralChunkerMarkdownPreservesUnresolvedImageReferences(t *testing.T) 
 	} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("chunk text = %q, want it to contain %q", text.String(), want)
+		}
+	}
+}
+
+func TestDOCXImageChunkUsesCellContext(t *testing.T) {
+	for _, window := range []int{0, 64} {
+		c, err := NewGeneralChunker(map[string]any{"image_context_size": window})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"file_type": "docx", "name": "8d.docx", "output_format": "json", "json": []map[string]any{
+			{"doc_type_kwd": "text", "text": "8D report"},
+			{"doc_type_kwd": "image", "text": "Photo", "parent_table_id": "docx-table-1", "docx_cell_context": "Sample B"},
+			{"doc_type_kwd": "image", "text": "Uncaptioned", "parent_table_id": "docx-table-1", "docx_cell_context": ""},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks := outputChunks(t, out)
+		want := "Photo"
+		if window > 0 {
+			want = "Sample B\nPhoto"
+		}
+		if len(chunks) != 3 || chunks[1]["text"] != want || chunks[2]["text"] != "Uncaptioned" {
+			t.Fatalf("window %d: %+v", window, chunks)
+		}
+		if _, ok := chunks[1]["docx_cell_context"]; ok {
+			t.Error("raw context leaked into final chunk")
 		}
 	}
 }

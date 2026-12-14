@@ -24,15 +24,10 @@ import (
 )
 
 // ExtractPayload extracts the terminal component's output from a pipeline run
-// result. When the output carries an "output_format" key the whole map is
-// returned as-is; otherwise the payload is looked up from the run output keyed
-// by the DSL's single terminal component id.
+// result, keyed by the DSL's single terminal component id.
 func ExtractPayload(dsl string, out map[string]any) (map[string]any, error) {
 	if out == nil {
 		return nil, nil
-	}
-	if _, ok := out["output_format"]; ok {
-		return out, nil
 	}
 	terminalIDs, err := TerminalComponentIDs([]byte(dsl))
 	if err != nil {

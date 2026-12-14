@@ -9,11 +9,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  ChatDropdownGuard,
-  shouldShowChatDropdown,
-} from '@/ee/pages/next-chats/chat-dropdown-guard';
+import { ChatDropdownGuard } from '@/ee/pages/next-chats/chat-dropdown-guard';
+import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import { useDeleteChat } from '@/hooks/use-chat-request';
+import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IDialog } from '@/interfaces/database/chat';
 import { PenLine, Trash2 } from 'lucide-react';
 import { MouseEventHandler, PropsWithChildren, useCallback } from 'react';
@@ -32,6 +31,11 @@ export function ChatDropdown({
   }) {
   const { t } = useTranslation();
   const { deleteChat } = useDeleteChat();
+  const { data: userInfo } = useFetchUserInfo();
+  const { canManageAll, canDeleteChat, canShareChat } = useChatSessionAccess(
+    chat,
+    userInfo?.id,
+  );
 
   const handleShowChatRenameModal: MouseEventHandler<HTMLDivElement> =
     useCallback(
@@ -46,7 +50,7 @@ export function ChatDropdown({
     deleteChat(chat.id);
   }, [chat.id, deleteChat]);
 
-  if (!shouldShowChatDropdown(chat)) {
+  if (!canManageAll && !canDeleteChat && !canShareChat) {
     return null;
   }
 
@@ -55,8 +59,10 @@ export function ChatDropdown({
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <ChatDropdownGuard
-          chat={chat}
           showPrivilegeModal={showPrivilegeModal}
+          canManage={canManageAll}
+          canDelete={canDeleteChat}
+          canShare={canShareChat}
           manageItems={
             <DropdownMenuItem
               justifyBetween={false}

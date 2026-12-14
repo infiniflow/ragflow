@@ -64,9 +64,6 @@ func TestLegacyOutputFormatKeyIsIgnored(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Invoke: %v", err)
 			}
-			if got := out["output_format"]; got != "json" {
-				t.Fatalf("output_format = %v, want json", got)
-			}
 			items, ok := out["json"].([]parser.DocItem)
 			if !ok || len(items) == 0 {
 				t.Fatalf("json items = %#v, want non-empty", out["json"])

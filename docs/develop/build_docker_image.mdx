@@ -47,7 +47,7 @@ Run the build from the repository root. Keep the `.git` directory in the build c
 ```bash
 git clone https://github.com/infiniflow/ragflow.git
 cd ragflow
-git checkout v1.0.0
+git checkout v1.1.0
 ```
 
 Use the same release tag as the README deployment instructions so the image and local Compose files match. For development, check out the branch or commit you intend to test instead, and keep its Docker deployment files with the built image.
@@ -95,12 +95,6 @@ If initialization is still in progress, wait and retry. If startup fails, inspec
 
 ```bash
 docker logs --tail 50 ragflow-cpu
-```
-
-If startup is blocked because a development branch reports a code version older than the database migration version, consider setting `RAGFLOW_DEV_MODE=true` in `.env` for local development only. Keep it `false` for production. After changing `.env`, apply the setting by running:
-
-```bash
-docker compose -f docker-compose.yml up -d
 ```
 
 After receiving HTTP 200, open `http://IP_OF_YOUR_MACHINE` in a browser and log in. If you changed `SVR_WEB_HTTP_PORT` in `.env`, use that port in both the health-check URL and the web interface URL.

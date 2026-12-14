@@ -467,7 +467,7 @@ func TestLlmtagChunk_MessageFit(t *testing.T) {
 	allTags := map[string]float64{"RAG": 1, "database": 1, "AI": 1}
 	examples := []schema.TaggedChunk{{Content: "example one", TagWeights: map[string]int{"AI": 5}}}
 
-	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, nil, "test@test", "test@test", "test_driver", "test_model", "test_key", "", 3, nil)
+	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, nil)
 
 	if len(capt.req.Messages) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(capt.req.Messages))
@@ -490,7 +490,7 @@ func TestLlmtagChunk_NoContextLength_SkipsFit(t *testing.T) {
 	allTags := map[string]float64{"RAG": 1}
 	examples := []schema.TaggedChunk{{Content: "example", TagWeights: map[string]int{"AI": 5}}}
 
-	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, nil, "test@test", "test@test", "test_driver", "test_model", "test_key", "", 3, nil)
+	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, nil)
 
 	if len(capt.req.Messages) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(capt.req.Messages))
@@ -512,7 +512,7 @@ func TestLlmtagChunk_ColdStartFallback(t *testing.T) {
 	}
 
 	chunk := map[string]any{"text": "some content"}
-	llmTagChunk(t.Context(), nil, capt, chunk, idx.allTags, nil, nil, "test@test", "test@test", "test_driver", "test_model", "test_key", "", 3, idx)
+	llmTagChunk(t.Context(), nil, capt, chunk, idx.allTags, nil, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, idx)
 
 	if len(capt.req.Messages) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(capt.req.Messages))
@@ -899,35 +899,27 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 			want: "parsed_title",
 		},
 		{
-			name: "important_kwd string slice",
+			name: "keywords string slice",
 			chunk: map[string]any{
-				"important_kwd": []string{"Bidding", "Tender"},
-				"text":          "body",
+				"keywords": []string{"Bidding", "Tender"},
+				"text":     "body",
 			},
 			want: "body Bidding Tender",
 		},
 		{
-			name: "important_kwd any slice",
+			name: "keywords any slice",
 			chunk: map[string]any{
-				"important_kwd": []any{"Alpha", "Beta"},
-				"text":          "body",
+				"keywords": []any{"Alpha", "Beta"},
+				"text":     "body",
 			},
 			want: "body Alpha Beta",
 		},
 		{
-			name: "important_kwd string",
-			chunk: map[string]any{
-				"important_kwd": "SingleKey",
-				"text":          "body",
-			},
-			want: "body SingleKey",
-		},
-		{
 			name: "all sources combined ignores title when content present",
 			chunk: map[string]any{
-				"docnm_kwd":     "Project_Tender_Specification.pdf",
-				"important_kwd": []string{"Procurement", "Compliance"},
-				"text":          "All bidders must follow instructions.",
+				"docnm_kwd": "Project_Tender_Specification.pdf",
+				"keywords":  []string{"Procurement", "Compliance"},
+				"text":      "All bidders must follow instructions.",
 			},
 			want: "All bidders must follow instructions. Procurement Compliance",
 		},
@@ -941,9 +933,9 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 		{
 			name: "all fields empty or whitespace",
 			chunk: map[string]any{
-				"docnm_kwd":     "   ",
-				"important_kwd": []string{"  ", ""},
-				"text":          "   ",
+				"docnm_kwd": "   ",
+				"keywords":  []string{"  ", ""},
+				"text":      "   ",
 			},
 			want: "",
 		},
@@ -995,7 +987,7 @@ func TestLLMTagChunkWritesOnlyTagFeas(t *testing.T) {
 	chunk := map[string]any{"text": "some content"}
 	allTags := map[string]float64{"RAG": 0.5, "vector database": 0.5}
 
-	llmTagChunk(t.Context(), nil, capt, chunk, allTags, nil, nil, "test@test", "test@test", "test_driver", "test_model", "test_key", "", 3, nil)
+	llmTagChunk(t.Context(), nil, capt, chunk, allTags, nil, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, nil)
 
 	feas, ok := chunk[common.TAG_FLD].(OrderedTagWeights)
 	if !ok || len(feas) != 2 {
@@ -1269,11 +1261,11 @@ func TestGetChunkText_NoTitlePollution(t *testing.T) {
 		t.Errorf("getChunkText with text = %q, want %q", gotText, wantText)
 	}
 
-	// Case 3: When important_kwd is present alongside content, keywords are appended but title is ignored
+	// Case 3: When keywords are present alongside content, keywords are appended but title is ignored
 	chunkWithKwds := map[string]any{
-		"docnm_kwd":     "Internal_Guidelines.pdf",
-		"important_kwd": []string{"Security", "Compliance"},
-		"text":          "All employees must follow access protocols.",
+		"docnm_kwd": "Internal_Guidelines.pdf",
+		"keywords":  []string{"Security", "Compliance"},
+		"text":      "All employees must follow access protocols.",
 	}
 	gotKwds := getChunkText(chunkWithKwds)
 	wantKwds := "All employees must follow access protocols. Security Compliance"

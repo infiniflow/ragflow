@@ -181,8 +181,8 @@ func TestApplyMetaDataFilter_AutoPassesKeyDescriptions(t *testing.T) {
 	chatModel, driver := newMetaFilterCaptureModel()
 	metaData := common.MetaData{"phase": {"F1": {"d1"}, "F3": {"d2"}}}
 
-	docIDs := ApplyMetaDataFilter(context.Background(), map[string]interface{}{"method": "auto"},
-		metaData, "building permit documents", chatModel, nil, nil)
+	docIDs := applyMetaDataFilterForTest(t, context.Background(), map[string]interface{}{"method": "auto"},
+		metaData, "building permit documents", &ChatModelRef{Model: chatModel}, nil, nil)
 
 	if *calls != 1 {
 		t.Fatalf("descriptions looked up %d times, want 1", *calls)
@@ -203,10 +203,10 @@ func TestApplyMetaDataFilter_SemiAutoDescribesSelectedKeysOnly(t *testing.T) {
 		"author": {"Zhang San": {"d1"}},
 	}
 
-	ApplyMetaDataFilter(context.Background(), map[string]interface{}{
+	applyMetaDataFilterForTest(t, context.Background(), map[string]interface{}{
 		"method":    "semi_auto",
 		"semi_auto": []interface{}{"phase"},
-	}, metaData, "phase F3", chatModel, nil, nil)
+	}, metaData, "phase F3", &ChatModelRef{Model: chatModel}, nil, nil)
 
 	if len(driver.prompts) != 1 {
 		t.Fatalf("expected one LLM call, got %d", len(driver.prompts))
@@ -220,7 +220,7 @@ func TestApplyMetaDataFilter_ManualSkipsDescriptionLookup(t *testing.T) {
 	calls := stubMetaKeyDescriptions(t, map[string]string{"phase": "Project phase."})
 	metaData := common.MetaData{"phase": {"F3": {"d2"}}}
 
-	docIDs := ApplyMetaDataFilter(context.Background(), map[string]interface{}{
+	docIDs := applyMetaDataFilterForTest(t, context.Background(), map[string]interface{}{
 		"method": "manual",
 		"manual": []interface{}{map[string]interface{}{"key": "phase", "op": "=", "value": "F3"}},
 	}, metaData, "", nil, nil, nil)

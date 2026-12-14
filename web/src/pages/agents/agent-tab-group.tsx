@@ -15,9 +15,10 @@
  */
 
 import { PillToggleGroup } from '@/components/pill-toggle-group';
+import { AgentTabCategory, FlowTypeConfig } from '@/constants/flow-type';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AgentTabCategory, AgentTabs, FlowTypeConfig } from './constant';
+import { AgentTabs } from './constant';
 
 // The Compilation / Pipeline / Workflow tab group at the top of the agents
 // list, driven by the canvas_category URL param.

@@ -123,22 +123,18 @@ func TestFileOutputsJSONRoundTrip(t *testing.T) {
 
 func TestParserOutputsJSONRoundTrip(t *testing.T) {
 	original := ParserOutputs{
-		Name:         "input.pdf",
-		FileType:     "pdf",
-		OutputFormat: "json",
-		JSON:         []map[string]any{{"text": "hello", "doc_type_kwd": "text"}},
-		Lang:         "English",
-		File:         map[string]any{"name": "input.pdf", "page_count": float64(1)},
-		DocID:        "doc-1",
-		Bucket:       "bucket-1",
-		Path:         "tenant/doc-1.pdf",
+		Name:     "input.pdf",
+		FileType: "pdf",
+		JSON:     []map[string]any{{"text": "hello", "doc_type_kwd": "text"}},
+		Lang:     "English",
+		File:     map[string]any{"name": "input.pdf", "page_count": float64(1)},
+		DocID:    "doc-1",
+		Bucket:   "bucket-1",
+		Path:     "tenant/doc-1.pdf",
 	}
 	data, err := json.Marshal(original)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
-	}
-	if !strings.Contains(string(data), `"output_format":"json"`) {
-		t.Errorf("expected output_format in JSON, got %s", data)
 	}
 	if !strings.Contains(string(data), `"file_type":"pdf"`) {
 		t.Errorf("expected file_type in JSON, got %s", data)
@@ -146,9 +142,6 @@ func TestParserOutputsJSONRoundTrip(t *testing.T) {
 	var decoded ParserOutputs
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
-	}
-	if decoded.OutputFormat != "json" {
-		t.Errorf("OutputFormat round-trip mismatch: got %q", decoded.OutputFormat)
 	}
 	if decoded.FileType != "pdf" {
 		t.Errorf("FileType round-trip mismatch: got %q", decoded.FileType)
@@ -169,9 +162,8 @@ func TestParserOutputsJSONRoundTrip(t *testing.T) {
 
 func TestParserOutputsJSONRoundTripPreservesEmptyItems(t *testing.T) {
 	original := ParserOutputs{
-		Name:         "empty.txt",
-		OutputFormat: "json",
-		JSON:         []map[string]any{},
+		Name: "empty.txt",
+		JSON: []map[string]any{},
 	}
 	data, err := json.Marshal(original)
 	if err != nil {
@@ -203,20 +195,14 @@ func TestChunkerFromUpstreamValidate(t *testing.T) {
 }
 
 func TestChunkerFromUpstreamJSONRoundTrip(t *testing.T) {
-	md := "# title"
 	original := ChunkerFromUpstream{
-		Name:           "doc.pdf",
-		FileType:       "pdf",
-		OutputFormat:   PayloadFormatChunks,
-		Chunks:         []ChunkDoc{{Text: "alpha"}},
-		MarkdownResult: &md,
+		Name:     "doc.pdf",
+		FileType: "pdf",
+		Chunks:   []ChunkDoc{{Text: "alpha"}},
 	}
 	data, err := json.Marshal(original)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
-	}
-	if !strings.Contains(string(data), `"output_format":"chunks"`) {
-		t.Errorf("expected output_format in JSON, got %s", data)
 	}
 	if !strings.Contains(string(data), `"file_type":"pdf"`) {
 		t.Errorf("expected file_type in JSON, got %s", data)
@@ -225,7 +211,7 @@ func TestChunkerFromUpstreamJSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if decoded.Name != "doc.pdf" || decoded.OutputFormat != PayloadFormatChunks {
+	if decoded.Name != "doc.pdf" {
 		t.Errorf("round-trip mismatch: %+v", decoded)
 	}
 	if decoded.FileType != "pdf" {
@@ -308,15 +294,11 @@ func TestChunkDocVisualParentMetadataRoundTrip(t *testing.T) {
 
 func TestChunkerOutputsJSONRoundTrip(t *testing.T) {
 	original := ChunkerOutputs{
-		OutputFormat: PayloadFormatChunks,
-		Chunks:       []ChunkDoc{{Text: "alpha"}, {Text: "beta"}},
+		Chunks: []ChunkDoc{{Text: "alpha"}, {Text: "beta"}},
 	}
 	data, err := json.Marshal(original)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
-	}
-	if !strings.Contains(string(data), `"output_format":"chunks"`) {
-		t.Errorf("expected output_format in JSON, got %s", data)
 	}
 	var decoded ChunkerOutputs
 	if err := json.Unmarshal(data, &decoded); err != nil {
@@ -407,92 +389,61 @@ func TestHierarchyTitleChunkerParamAlias(t *testing.T) {
 	}
 }
 
+func TestTableChunkerParamDefaultsAndValidate(t *testing.T) {
+	p := TableChunkerParam{}.Defaults()
+	if p.RowsPerChunk != 1 {
+		t.Fatalf("default rows_per_chunk = %d, want 1", p.RowsPerChunk)
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("default TableChunkerParam failed Validate: %v", err)
+	}
+
+	raw, err := json.Marshal(TableChunkerParam{RowsPerChunk: 5})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded TableChunkerParam
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if decoded.RowsPerChunk != 5 {
+		t.Fatalf("decoded rows_per_chunk = %d, want 5", decoded.RowsPerChunk)
+	}
+	if err := decoded.Validate(); err != nil {
+		t.Fatalf("valid TableChunkerParam failed Validate: %v", err)
+	}
+
+	for _, good := range []int{1, 5, MaxTableChunkerRowsPerChunk} {
+		valid := TableChunkerParam{RowsPerChunk: good}
+		if err := valid.Validate(); err != nil {
+			t.Errorf("RowsPerChunk=%d: unexpected Validate error: %v", good, err)
+		}
+	}
+
+	for _, bad := range []int{0, -1, MaxTableChunkerRowsPerChunk + 1} {
+		invalid := TableChunkerParam{RowsPerChunk: bad}
+		if err := invalid.Validate(); err == nil {
+			t.Errorf("RowsPerChunk=%d: expected Validate error", bad)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Tokenizer
 // ---------------------------------------------------------------------------
 
-func TestTokenizerFromUpstreamValidate(t *testing.T) {
-	// output_format=chunks with nil Chunks is valid.
-	if err := (&TokenizerFromUpstream{OutputFormat: PayloadFormatChunks}).Validate(); err != nil {
-		t.Fatalf("output_format=chunks should be valid, got %v", err)
-	}
-	// output_format=Markdown with no MarkdownResult -> error.
-	if err := (&TokenizerFromUpstream{OutputFormat: PayloadFormatMarkdown}).Validate(); err == nil {
-		t.Fatal("expected error for markdown without payload")
-	}
-	// output_format=Markdown with payload -> OK.
-	md := "# title"
-	if err := (&TokenizerFromUpstream{OutputFormat: PayloadFormatMarkdown, MarkdownResult: &md}).Validate(); err != nil {
-		t.Fatalf("markdown with payload should be valid, got %v", err)
-	}
-	// output_format=text without payload -> error.
-	if err := (&TokenizerFromUpstream{OutputFormat: PayloadFormatText}).Validate(); err == nil {
-		t.Fatal("expected error for text without payload")
-	}
-	txt := "hello"
-	if err := (&TokenizerFromUpstream{OutputFormat: PayloadFormatText, TextResult: &txt}).Validate(); err != nil {
-		t.Fatalf("text with payload should be valid, got %v", err)
-	}
-	// output_format=html without payload -> error.
-	if err := (&TokenizerFromUpstream{OutputFormat: PayloadFormatHTML}).Validate(); err == nil {
-		t.Fatal("expected error for html without payload")
-	}
-	html := "<p>x</p>"
-	if err := (&TokenizerFromUpstream{OutputFormat: PayloadFormatHTML, HTMLResult: &html}).Validate(); err != nil {
-		t.Fatalf("html with payload should be valid, got %v", err)
-	}
-	// Empty output_format with neither JSON nor Chunks -> error.
-	if err := (&TokenizerFromUpstream{}).Validate(); err == nil {
-		t.Fatal("expected error when no output_format and no payload")
-	}
-	// Empty output_format with JSONResult -> OK.
-	if err := (&TokenizerFromUpstream{JSONResult: []ChunkDoc{{Text: "x"}}}).Validate(); err != nil {
-		t.Fatalf("empty output_format with JSONResult should be valid, got %v", err)
-	}
-	// Empty output_format with Chunks -> OK.
-	if err := (&TokenizerFromUpstream{Chunks: []ChunkDoc{{Text: "x"}}}).Validate(); err != nil {
-		t.Fatalf("empty output_format with Chunks should be valid, got %v", err)
-	}
-}
-
 func TestTokenizerFromUpstreamJSONRoundTrip(t *testing.T) {
-	md := "# title"
-	txt := "body"
-	html := "<p>x</p>"
 	original := TokenizerFromUpstream{
-		Name:           "doc.pdf",
-		OutputFormat:   PayloadFormatChunks,
-		Chunks:         []ChunkDoc{{Text: "alpha"}},
-		MarkdownResult: &md,
-		TextResult:     &txt,
-		HTMLResult:     &html,
+		Name:   "doc.pdf",
+		Chunks: []ChunkDoc{{Text: "alpha"}},
 	}
 	data, err := json.Marshal(original)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if !strings.Contains(string(data), `"output_format":"chunks"`) {
-		t.Errorf("expected output_format in JSON, got %s", data)
-	}
-	// All *Result fields have omitempty. Non-zero values round-trip;
-	// confirm at least one of them is in the payload.
-	if !strings.Contains(string(data), `"markdown":"# title"`) {
-		t.Errorf("expected markdown alias in JSON, got %s", data)
-	}
 	var decoded TokenizerFromUpstream
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
-	}
-	if decoded.MarkdownResult == nil || *decoded.MarkdownResult != "# title" {
-		t.Errorf("markdown round-trip mismatch: got %v", decoded.MarkdownResult)
-	}
-	// Re-marshal the decoded and confirm we can read Markdown back.
-	data2, err := json.Marshal(decoded)
-	if err != nil {
-		t.Fatalf("re-marshal: %v", err)
-	}
-	if !strings.Contains(string(data2), `"markdown":"# title"`) {
-		t.Errorf("expected markdown alias after re-marshal, got %s", data2)
 	}
 }
 
@@ -530,7 +481,6 @@ func TestTokenizerParamValidate(t *testing.T) {
 func TestTokenizerOutputsJSONRoundTrip(t *testing.T) {
 	tokens := 256
 	original := TokenizerOutputs{
-		OutputFormat:              PayloadFormatChunks,
 		Chunks:                    []ChunkDoc{{Text: "alpha"}},
 		EmbeddingTokenConsumption: &tokens,
 	}
@@ -595,22 +545,15 @@ func TestExtractorFromUpstreamJSONRoundTrip(t *testing.T) {
 
 func TestExtractorOutputsJSONRoundTrip(t *testing.T) {
 	original := ExtractorOutputs{
-		OutputFormat: "chunks",
-		Chunks:       []map[string]any{{"summary": "x"}},
+		Chunks: []map[string]any{{"summary": "x"}},
 	}
 	data, err := json.Marshal(original)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if !strings.Contains(string(data), `"output_format":"chunks"`) {
-		t.Errorf("expected output_format in JSON, got %s", data)
-	}
 	var decoded ExtractorOutputs
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
-	}
-	if decoded.OutputFormat != "chunks" {
-		t.Errorf("OutputFormat round-trip mismatch: got %q", decoded.OutputFormat)
 	}
 }
 

@@ -9,7 +9,13 @@
     "models": "models",
     "embedding": "embeddings"
   },
-  "url_hint": "https://maas.qianwenaiapi.com/compatible-mode/v1",
-  "class": "local",
-  "models": []
+  "class": "systemone",
+  "models": [
+    {
+      "name": "decision-model-preview",
+      "model_types": [
+        "decision"
+      ]
+    }
+  ]
 }

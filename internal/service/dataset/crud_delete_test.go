@@ -20,10 +20,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/service"
 	"ragflow/internal/storage"
 
 	"go.uber.org/zap"
@@ -113,18 +115,154 @@ func TestDeleteDatasetContinuesWhenStorageIsMissing(t *testing.T) {
 	}
 }
 
+func TestDeleteDatasetRemovesIngestionTasks(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ensureDatasetTestMembership(t, "tenant-1", "tenant-1", "owner")
+	// DeleteDatasets normalizes ids via uuid.Parse then strips dashes.
+	kbID := "11111111111111111111111111111111"
+	insertDatasetUpdateKB(t, kbID, "tenant-1", "Dataset")
+	insertDatasetUpdateKB(t, "kb-2", "tenant-1", "Other")
+	for _, row := range [][2]string{{"doc-1", kbID}, {"doc-2", "kb-2"}, {"doc-3", kbID}} {
+		if err := db.Exec("INSERT INTO document (id, kb_id, name, parser_id, parser_config, type, created_by, suffix, location) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", row[0], row[1], row[0], "general", "{}", "pdf", "tenant-1", "pdf", "").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks := []entity.IngestionTask{
+		{ID: "task-1", UserID: "tenant-1", DocumentID: "doc-1", DatasetID: kbID, Status: common.SCHEDULED},
+		{ID: "task-2", UserID: "tenant-1", DocumentID: "doc-2", DatasetID: "kb-2", Status: common.SCHEDULED},
+		{ID: "task-3", UserID: "tenant-1", DocumentID: "doc-3", DatasetID: kbID, Status: common.RUNNING},
+	}
+	if err := db.Create(&tasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	logs := []entity.IngestionTaskLog{
+		{TaskID: "task-1", Checkpoint: entity.JSONMap{}},
+		{TaskID: "task-2", Checkpoint: entity.JSONMap{}},
+		{TaskID: "task-3", Checkpoint: entity.JSONMap{}},
+	}
+	if err := db.Create(&logs).Error; err != nil {
+		t.Fatal(err)
+	}
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(storage.NewMemoryStorage())
+	t.Cleanup(func() { factory.SetStorage(previous) })
+
+	svc := testDatasetUpdateService(t)
+	svc.taskStopWait = 600 * time.Millisecond
+	svc.docEngine = &countingDeleteEngine{}
+	start := time.Now()
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := svc.DeleteDatasets(ctx, []string{kbID}, false); err != nil || code != common.CodeSuccess {
+		t.Fatalf("delete datasets: code=%v err=%v", code, err)
+	}
+	if elapsed := time.Since(start); elapsed < svc.taskStopWait {
+		t.Fatalf("DeleteDatasets returned after %v, want it to wait %v for the active task", elapsed, svc.taskStopWait)
+	}
+	var remaining []string
+	if err := db.Model(&entity.IngestionTask{}).Order("id").Pluck("id", &remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 1 || remaining[0] != "task-2" {
+		t.Fatalf("ingestion tasks after deleting the dataset = %v, want [task-2] (RUNNING task removed after the bounded wait)", remaining)
+	}
+	if err := service.NewIngestionTaskService().RecordMessage(ctx, "run-3", "task-3", "late worker event"); err != nil {
+		t.Fatalf("record late event: %v", err)
+	}
+
+	var logTasks []string
+	if err := db.Model(&entity.IngestionTaskLog{}).Pluck("task_id", &logTasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(logTasks) != 1 || logTasks[0] != "task-2" {
+		t.Fatalf("ingestion task logs after deleting the dataset = %v, want the log of task-2 only", logTasks)
+	}
+}
+
+func TestDeleteDatasetAbortsWhenStoppingTasksFails(t *testing.T) {
+	queryErr := errors.New("ingestion query failed")
+	for _, tc := range []struct {
+		name  string
+		query int
+		want  error
+	}{
+		{"initial query fails", 1, queryErr},
+		{"settlement query fails", 2, queryErr},
+		{"canceled during wait", 2, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			ensureDatasetTestMembership(t, "tenant-1", "tenant-1", "owner")
+			kbID := "11111111111111111111111111111111"
+			insertDatasetUpdateKB(t, kbID, "tenant-1", "Dataset")
+			task := entity.IngestionTask{ID: "task-1", UserID: "tenant-1", DatasetID: kbID, Status: common.STOPPING}
+			if err := db.Create(&task).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"))
+			defer cancel()
+			queries := 0
+			if err := db.Callback().Query().After("gorm:query").Register("fail_stop_query", func(tx *gorm.DB) {
+				if tx.Statement.Table != "ingestion_task" {
+					return
+				}
+				switch tx.Statement.Dest.(type) {
+				case *[]entity.IngestionTask, *int64:
+					queries++
+					if queries == tc.query {
+						if tc.want == context.Canceled {
+							cancel()
+						} else {
+							_ = tx.AddError(tc.want)
+						}
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			svc := testDatasetUpdateService(t)
+			svc.docEngine = &countingDeleteEngine{}
+			svc.taskStopWait = time.Second
+			_, code, err := svc.DeleteDatasets(ctx, []string{kbID}, false)
+			if _, lookupErr := dao.NewKnowledgebaseDAO().GetByID(t.Context(), db, kbID); lookupErr != nil {
+				t.Errorf("dataset must survive a failed stop phase: %v", lookupErr)
+			}
+			if code != common.CodeServerError || !errors.Is(err, tc.want) {
+				t.Fatalf("delete datasets: code=%v err=%v, want %v", code, err, tc.want)
+			}
+		})
+	}
+}
+
 // countingDeleteEngine records how many engine deletes a dataset deletion
 // performs, so the rollback test can assert that external cleanup never runs
 // before the caller's transaction commits.
 type countingDeleteEngine struct {
 	fakeChatDocEngine
+	engineType   string
 	chunkCalls   int
+	chunkCond    map[string]interface{}
+	dropCalls    int
 	metadataCall int
 }
 
-func (e *countingDeleteEngine) DeleteChunks(_ context.Context, _ map[string]interface{}, _, _ string) (int64, error) {
+func (e *countingDeleteEngine) GetType() string {
+	if e.engineType != "" {
+		return e.engineType
+	}
+	return "fake"
+}
+func (e *countingDeleteEngine) DeleteChunks(_ context.Context, cond map[string]interface{}, _, _ string) (int64, error) {
 	e.chunkCalls++
+	e.chunkCond = cond
 	return 0, nil
+}
+func (e *countingDeleteEngine) DropChunkStore(_ context.Context, _, _ string) error {
+	e.dropCalls++
+	return nil
 }
 func (e *countingDeleteEngine) DeleteMetadata(_ context.Context, _ map[string]interface{}, _ string) (int64, error) {
 	e.metadataCall++
@@ -361,5 +499,37 @@ func TestCleanupDatasetExternalDetachesFromRequestContext(t *testing.T) {
 	}
 	if eng.liveChunkCalls == 0 || eng.liveMetaCalls == 0 {
 		t.Fatalf("cleanup skipped engine deletes on a canceled context: liveChunkCalls=%d liveMetaCalls=%d", eng.liveChunkCalls, eng.liveMetaCalls)
+	}
+}
+
+// TestDeleteDatasetsWithoutDocumentsDropsInfinityTable pins the empty-dataset
+// path: deleting a dataset whose last document was already removed must
+// still drop its Infinity chunk table and metadata, scoped by kb_id.
+func TestDeleteDatasetsWithoutDocumentsDropsInfinityTable(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ensureDatasetTestMembership(t, "tenant-1", "tenant-1", "owner")
+	kbID := "11111111111111111111111111111111"
+	insertDatasetUpdateKB(t, kbID, "tenant-1", "Dataset")
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(storage.NewMemoryStorage())
+	t.Cleanup(func() { factory.SetStorage(previous) })
+
+	eng := &countingDeleteEngine{engineType: "infinity"}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := svc.DeleteDatasets(ctx, []string{kbID}, false); err != nil || code != common.CodeSuccess {
+		t.Fatalf("delete datasets: code=%v err=%v", code, err)
+	}
+	if eng.dropCalls != 1 {
+		t.Fatalf("chunk table drops = %d, want 1", eng.dropCalls)
+	}
+	if eng.chunkCalls != 0 {
+		t.Fatalf("chunk row deletes = %d, want 0 for Infinity", eng.chunkCalls)
+	}
+	if eng.metadataCall != 1 {
+		t.Fatalf("metadata deletes = %d, want 1", eng.metadataCall)
 	}
 }

@@ -14,21 +14,17 @@
  *  limitations under the License.
  */
 
+import { Operator, RetrievalFrom } from '@/constants/agent';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { filterAllUpstreamNodeIds, getNodeOutputs } from '@/utils/canvas-util';
 import { Edge } from '@xyflow/react';
 import { isEmpty, isPlainObject } from 'lodash';
-import {
-  BeginId,
-  NodeHandleId,
-  Operator,
-  RetrievalFrom,
-  VariableRegex,
-} from '../constant';
+import { BeginId, NodeHandleId, VariableRegex } from '../constant';
 import { FormSchema as ExeSQLFormSchema } from '../form/exesql-form/use-submit-form';
 import { FormSchema as ParserFormSchema } from '../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../form/variable-assigner-form/schema';
 import { isEmptyMessageContent } from '../utils';
+import { isOctenOperator } from './octen-tool-name';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 
 /**
@@ -106,6 +102,7 @@ const ApiKeyRequiredOperators: string[] = [
   Operator.PerplexitySearch,
   Operator.SofyaSearch,
   Operator.Search1APISearch,
+  Operator.SearchApiSearch,
   Operator.SpecStreamSearch,
   Operator.SpecStreamExtract,
 ];
@@ -114,7 +111,16 @@ function isApiKeyRequiredOperator(value: unknown): boolean {
   if (typeof value !== 'string') {
     return false;
   }
-  return ApiKeyRequiredOperators.includes(value) || isPerplexityOperator(value);
+  return (
+    ApiKeyRequiredOperators.includes(value) ||
+    isPerplexityOperator(value) ||
+    isOctenOperator(value)
+  );
+}
+
+// The tool constructors trim the key, so whitespace alone is a missing key.
+function isBlankApiKey(value: unknown): boolean {
+  return typeof value !== 'string' || !value.trim();
 }
 
 function collectStrings(value: unknown): string[] {
@@ -733,7 +739,7 @@ export function collectCanvasIssues({
       });
     }
 
-    if (isApiKeyRequiredOperator(label) && !form?.api_key) {
+    if (isApiKeyRequiredOperator(label) && isBlankApiKey(form?.api_key)) {
       issues.push({
         ...target,
         type: CanvasIssueType.MissingRequired,
@@ -810,7 +816,7 @@ export function collectCanvasIssues({
               }),
             );
           }
-          if (needsApiKey && !tool?.params?.api_key) {
+          if (needsApiKey && isBlankApiKey(tool?.params?.api_key)) {
             issues.push({
               ...toolTarget,
               type: CanvasIssueType.MissingRequired,

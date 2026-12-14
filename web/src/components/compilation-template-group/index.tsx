@@ -19,6 +19,7 @@ import { SettingsFormLayout } from '@/components/settings-form-layout';
 import { Button } from '@/components/ui/button';
 import { Form } from '@/components/ui/form';
 import { CompilationTemplateKind } from '@/constants/compilation';
+import { ICompilationTemplateBuiltin } from '@/interfaces/database/compilation-template';
 import { FormEvent, useCallback, useMemo, useState } from 'react';
 import { useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
@@ -35,6 +36,7 @@ const SelectedTemplateIndex = 0;
 
 type CompilationTemplateGroupEditorProps = {
   id?: string;
+  lockedTemplate?: ICompilationTemplateBuiltin;
   onSuccess: (result: CompilationTemplateGroupSaveResult) => void;
   onCancel: () => void;
   cancelText: string;
@@ -47,6 +49,7 @@ type CompilationTemplateGroupEditorProps = {
 // parent must give it a bounded-height flex column to fill.
 export function CompilationTemplateGroupEditor({
   id,
+  lockedTemplate,
   onSuccess,
   onCancel,
   cancelText,
@@ -55,7 +58,11 @@ export function CompilationTemplateGroupEditor({
 }: CompilationTemplateGroupEditorProps) {
   const { t } = useTranslation();
   const { form, kindOptions, builtins, onSubmit, isLoading } =
-    useEditNextCompilationTemplateGroup({ id, onSuccess });
+    useEditNextCompilationTemplateGroup({
+      id,
+      lockedTemplate,
+      onSuccess,
+    });
   const [activeView, setActiveView] = useState(
     CompilationTemplateEditorView.Configuration,
   );
@@ -120,6 +127,7 @@ export function CompilationTemplateGroupEditor({
                     builtins={builtins}
                     kindOptions={kindOptions}
                     selectedTemplateIndex={SelectedTemplateIndex}
+                    templateSelectionDisabled={Boolean(lockedTemplate)}
                   >
                     {isArtifacts && (
                       <BlueprintSection

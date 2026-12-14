@@ -25,12 +25,14 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func setupAPI4ConversationTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -64,7 +66,7 @@ func TestAPI4ConversationDAOGetBySessionID(t *testing.T) {
 	createAPI4ConversationForDAOTest(t, "session-1", "agent-1")
 
 	ctx := t.Context()
-	session, err := NewAPI4ConversationDAO().GetBySessionID(ctx, DB, "session-1", "agent-1", true)
+	session, err := NewAPI4ConversationDAO().GetBySessionID(ctx, DB, "session-1", "agent-1")
 	if err != nil {
 		t.Fatalf("GetBySessionID failed: %v", err)
 	}
@@ -86,7 +88,7 @@ func TestAPI4ConversationDAOGetBySessionIDWrongAgent(t *testing.T) {
 	createAPI4ConversationForDAOTest(t, "session-1", "agent-1")
 
 	ctx := t.Context()
-	session, err := NewAPI4ConversationDAO().GetBySessionID(ctx, DB, "session-1", "agent-2", true)
+	session, err := NewAPI4ConversationDAO().GetBySessionID(ctx, DB, "session-1", "agent-2")
 	if err != nil {
 		t.Fatalf("GetBySessionID failed: %v", err)
 	}
@@ -102,7 +104,7 @@ func TestAPI4ConversationDAOGetBySessionIDNoRows(t *testing.T) {
 	createAPI4ConversationForDAOTest(t, "session-1", "agent-1")
 
 	ctx := t.Context()
-	session, err := NewAPI4ConversationDAO().GetBySessionID(ctx, DB, "missing-session", "agent-1", true)
+	session, err := NewAPI4ConversationDAO().GetBySessionID(ctx, DB, "missing-session", "agent-1")
 	if err != nil {
 		t.Fatalf("GetBySessionID failed: %v", err)
 	}

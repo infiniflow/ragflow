@@ -38,6 +38,7 @@ import (
 	"ragflow/internal/permission"
 	ragprompts "ragflow/internal/rag/prompts"
 	"ragflow/internal/service/graph"
+	"ragflow/internal/testutil"
 )
 
 // dialForTest builds a minimal *entity.Chat suitable for the
@@ -1368,7 +1369,7 @@ func TestFetchAggregateChunks_SkipsInfinityMultiKB(t *testing.T) {
 	chunks, docAggs := s.fetchAggregateChunks(
 		t.Context(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
-		"docnm", []string{"kb_a", "kb_b"},
+		"docnm", []*entity.Knowledgebase{{ID: "kb_a"}, {ID: "kb_b"}},
 	)
 	if chunks != nil || docAggs != nil {
 		t.Errorf("expected nil chunks/docAggs on Infinity multi-KB, got %v / %v", chunks, docAggs)
@@ -1393,7 +1394,7 @@ func TestFetchAggregateChunks_SingleKBSuccess(t *testing.T) {
 	chunks, docAggs := s.fetchAggregateChunks(
 		t.Context(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
-		"docnm_kwd", []string{scopeAllowedKB},
+		"docnm_kwd", []*entity.Knowledgebase{{ID: scopeAllowedKB}},
 	)
 	if len(chunks) != 3 {
 		t.Fatalf("chunks len = %d, want 3", len(chunks))
@@ -1425,7 +1426,7 @@ func TestFetchAggregateChunks_NoWhereClause(t *testing.T) {
 	chunks, docAggs := s.fetchAggregateChunks(
 		t.Context(), sqlEngine, "t",
 		"select count(*) from t",
-		"docnm_kwd", []string{"kb_a"},
+		"docnm_kwd", []*entity.Knowledgebase{{ID: "kb_a"}},
 	)
 	if chunks != nil || docAggs != nil {
 		t.Errorf("expected nil on no-WHERE, got %v / %v", chunks, docAggs)
@@ -1446,7 +1447,7 @@ func TestFetchAggregateChunks_RunSQLError(t *testing.T) {
 	chunks, docAggs := s.fetchAggregateChunks(
 		t.Context(), sqlEngine, "t",
 		"select count(*) from t where x = 1",
-		"docnm_kwd", []string{scopeAllowedKB},
+		"docnm_kwd", []*entity.Knowledgebase{{ID: scopeAllowedKB}},
 	)
 	if !called {
 		t.Fatal("expected the secondary query to execute")
@@ -1991,6 +1992,23 @@ func TestAsyncChatEmptyResponseQuoteDisabled(t *testing.T) {
 	}
 }
 
+func TestTurnUsageCacheHit(t *testing.T) {
+	for _, cached := range []*int{nil, new(0), new(48)} {
+		raw, err := json.Marshal(TurnUsage{PromptTokens: 64, CachedInputTokens: cached})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var usage map[string]int
+		if err := json.Unmarshal(raw, &usage); err != nil {
+			t.Fatal(err)
+		}
+		value, reported := usage["cached_input_tokens"]
+		if reported != (cached != nil) || cached != nil && value != *cached {
+			t.Fatalf("unexpected cache count in %s", raw)
+		}
+	}
+}
+
 // TestThinkEventWireKeys pins the JSON keys of a fully populated step: they ARE
 // the client contract (the SSE `think_event` field), so renaming or dropping a tag
 // breaks every client while neither the compiler nor any Go caller notices.
@@ -2003,6 +2021,7 @@ func TestThinkEventWireKeys(t *testing.T) {
 	// Every field populated: with `omitempty` on all but Kind and Summary, that is
 	// what makes the whole key set appear.
 	full := ThinkEvent{
+		CallID:     "c1",
 		Kind:       "tool_result",
 		Stage:      "Function tool",
 		Tool:       "retrieve",
@@ -2013,11 +2032,12 @@ func TestThinkEventWireKeys(t *testing.T) {
 		Results:    3,
 		Documents:  2,
 		Sources:    []string{"c1", "c2"},
-		DurationMS: 12,
+		DurationMS: new(int64(12)),
+		ExitCode:   new(0),
 		Summary:    "The retrieve tool returned 3 results from 2 documents.",
 	}
 	want := []string{
-		"args", "cause", "documents", "duration_ms", "kind", "reason",
+		"args", "call_id", "cause", "documents", "duration_ms", "exit_code", "kind", "reason",
 		"results", "sources", "stage", "status", "summary", "tool",
 	}
 	if got := thinkEventWireKeys(t, full); strings.Join(got, ",") != strings.Join(want, ",") {
@@ -2063,7 +2083,7 @@ func thinkEventWireKeys(t *testing.T, ev ThinkEvent) []string {
 func setupChatPipelineToolSupportTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

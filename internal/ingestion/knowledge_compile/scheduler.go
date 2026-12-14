@@ -90,7 +90,6 @@ type ClaimResult struct {
 // enqueue (the two are now one atomic call site).
 type Publisher interface {
 	// Provision ensures the backing store (table + notify subject) exists.
-	Provision(ctx context.Context) error
 
 	// Publish records one doc event in the dataset's durable backlog and wakes
 	// idle workers. It is transactional so concurrent publishers do not clobber
@@ -181,17 +180,6 @@ type mysqlScheduler struct {
 // defaultClaimBatch is the closed-batch boundary when Claim is invoked without
 // an explicit size (the previous batchSize argument).
 const defaultClaimBatch = 32
-
-func (s *mysqlScheduler) Provision(ctx context.Context) error {
-	if s.db == nil {
-		return nil
-	}
-	return s.db.WithContext(ctx).AutoMigrate(
-		&entity.KnowledgeCompileDataset{},
-		&entity.KnowledgeCompileBacklog{},
-		&entity.KnowledgeCompileInflight{},
-	)
-}
 
 // appendQueueEntries requires the caller to hold the dataset scheduling row
 // lock. Positions preserve append order without deduplicating document events.
@@ -595,10 +583,11 @@ func (s *mysqlScheduler) CancelInflight(ctx context.Context, datasetID, token st
 			}
 			return err
 		}
-		// No live lease (idle or already drained) → nothing to cancel.
-		now := time.Now()
-		liveLease := row.ClaimOwner != "" && row.ClaimExpiresAt != nil && row.ClaimExpiresAt.After(now)
-		if !liveLease {
+		// A token identifies a claim even after its lease lapsed: the worker
+		// may still be running and could pass the write-lock token check. Clear
+		// it whenever one is set, not only while the lease is live, so a stale
+		// worker cannot repopulate the store after the rebuild clears it.
+		if row.ClaimToken == "" {
 			return nil
 		}
 		if _, err := requeueInflight(tx, datasetID); err != nil {
@@ -833,8 +822,6 @@ func NewFakeScheduler() *FakeScheduler {
 		leaseTTL: 2 * time.Minute,
 	}
 }
-
-func (f *FakeScheduler) Provision(_ context.Context) error { return nil }
 
 // Publish appends one doc event and pushes a notify (same contract as MySQL).
 func (f *FakeScheduler) Publish(_ context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error {

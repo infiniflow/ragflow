@@ -132,16 +132,16 @@ func TestAnonRouterProviderConfig(t *testing.T) {
 	}
 
 	// AnonRouter relays text-generation models only; the multimodal ones carry
-	// the extra "vision" type, and every entry must declare both token limits
+	// the extra "vlm" type, and every entry must declare both token limits
 	// and tool support.
 	vision := map[string]bool{}
 	for _, model := range provider.Models {
 		switch {
 		case len(model.ModelTypes) == 1 && model.ModelTypes[0] == "chat":
-		case len(model.ModelTypes) == 2 && model.ModelTypes[0] == "chat" && model.ModelTypes[1] == "vision":
+		case len(model.ModelTypes) == 2 && model.ModelTypes[0] == "chat" && model.ModelTypes[1] == "vlm":
 			vision[model.Name] = true
 		default:
-			t.Errorf("%s model_types=%v, want [chat] or [chat vision]", model.Name, model.ModelTypes)
+			t.Errorf("%s model_types=%v, want [chat] or [chat vlm]", model.Name, model.ModelTypes)
 		}
 		if model.ContextLength == nil || model.MaxOutput == nil {
 			t.Errorf("%s missing context_length/max_output", model.Name)
@@ -160,12 +160,12 @@ func TestAnonRouterProviderConfig(t *testing.T) {
 	// vision type wholesale or applies it to every entry.
 	for _, name := range []string{"anthropic/claude-sonnet-5", "google/gemini-3.8-flash", "openai/gpt-6-astra"} {
 		if !vision[name] {
-			t.Errorf("%s should declare vision", name)
+			t.Errorf("%s should declare vlm", name)
 		}
 	}
 	for _, name := range []string{"deepseek/deepseek-v4-pro", "openai/gpt-oss-120b", "tencent/hy3"} {
 		if vision[name] {
-			t.Errorf("%s should not declare vision", name)
+			t.Errorf("%s should not declare vlm", name)
 		}
 	}
 }

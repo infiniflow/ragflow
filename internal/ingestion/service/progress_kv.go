@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"ragflow/internal/entity"
-	"ragflow/internal/progressstore"
+	"ragflow/internal/service/ingestprogress"
 )
 
 // progressBeginner opens the progress window for one worker execution. It is
@@ -36,11 +36,11 @@ type progressBeginner interface {
 func phaseLabel(phase uint8) string {
 	switch phase {
 	case 0:
-		return progressstore.PhaseRunning
+		return ingestprogress.PhaseRunning
 	case 1:
-		return progressstore.PhaseDone
+		return ingestprogress.PhaseDone
 	case 2:
-		return progressstore.PhaseFailed
+		return ingestprogress.PhaseFailed
 	default:
 		return ""
 	}
@@ -52,11 +52,11 @@ func phaseLabel(phase uint8) string {
 func progressTerminalStatus(status string) string {
 	switch status {
 	case string(entity.TaskStatusDone):
-		return progressstore.StatusCompleted
+		return ingestprogress.StatusCompleted
 	case string(entity.TaskStatusFail):
-		return progressstore.StatusFailed
+		return ingestprogress.StatusFailed
 	case string(entity.TaskStatusCancel):
-		return progressstore.StatusStopped
+		return ingestprogress.StatusStopped
 	default:
 		return ""
 	}
@@ -70,7 +70,7 @@ func (e *Ingestor) beginProgressAttempt(ctx context.Context, task *entity.Ingest
 	if e == nil || task == nil || task.PipelineLogID == nil || beginner == nil {
 		return
 	}
-	attemptID := progressstore.AttemptFromContext(ctx)
+	attemptID := ingestprogress.AttemptFromContext(ctx)
 	if attemptID == "" {
 		return
 	}
@@ -79,7 +79,7 @@ func (e *Ingestor) beginProgressAttempt(ctx context.Context, task *entity.Ingest
 
 // markProgressTerminal flips the run's snapshot to terminal. Best-effort:
 // when Kvrocks is unavailable the authoritative MySQL run state still drives
-// the UI, so a failure here is only logged by progressstore.
+// the UI, so a failure here is only logged by ingestprogress.
 func (e *Ingestor) markProgressTerminal(ctx context.Context, task *entity.IngestionTask, status string) {
 	if e == nil || e.deps.KV == nil || task == nil || task.PipelineLogID == nil {
 		return
@@ -88,5 +88,5 @@ func (e *Ingestor) markProgressTerminal(ctx context.Context, task *entity.Ingest
 	if label == "" {
 		return
 	}
-	progressstore.New(e.deps.KV).MarkTerminal(ctx, *task.PipelineLogID, task.DocumentID, task.DatasetID, label)
+	ingestprogress.New(e.deps.KV).MarkTerminal(ctx, *task.PipelineLogID, task.DocumentID, task.DatasetID, label)
 }

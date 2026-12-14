@@ -129,7 +129,7 @@ func TestExtractor_ResolveChatTargetNoCacheCallsEachTime(t *testing.T) {
 
 	const n = 4
 	for i := 0; i < n; i++ {
-		if _, _, _, _, err := resolveExtractorChatTarget(t.Context(), nil, "some-model"); err != nil {
+		if _, _, _, _, _, err := resolveExtractorChatTarget(t.Context(), nil, "some-model"); err != nil {
 			t.Fatalf("resolveExtractorChatTarget: %v", err)
 		}
 	}
@@ -167,9 +167,9 @@ func newSpyModelCache(t *testing.T, targetCalls *atomic.Int32, ctxLenCalls *atom
 	return &extractorModelCache{
 		targets: make(map[string]extractorResolvedTarget),
 		ctxLens: make(map[string]int),
-		resolveTarget: func(_ context.Context, _ *gorm.DB, llmID string) (string, string, string, string, error) {
+		resolveTarget: func(_ context.Context, _ *gorm.DB, llmID string) (string, string, string, string, string, error) {
 			targetCalls.Add(1)
-			return "d", llmID, "k", "u", nil
+			return "d", llmID, "", "k", "u", nil
 		},
 		resolveCtxLen: func(_ context.Context, _ *gorm.DB, _ string) int {
 			ctxLenCalls.Add(1)
@@ -185,7 +185,7 @@ func TestExtractorModelCache_TargetCachesSuccess(t *testing.T) {
 	cache := newSpyModelCache(t, &tc, &cc)
 
 	for i := 0; i < 5; i++ {
-		d, m, k, u, err := cache.target(t.Context(), nil, "x")
+		d, m, _, k, u, err := cache.target(t.Context(), nil, "x")
 		if err != nil {
 			t.Fatalf("target: %v", err)
 		}
@@ -206,15 +206,15 @@ func TestExtractorModelCache_TargetDoesNotCacheError(t *testing.T) {
 	cache := &extractorModelCache{
 		targets: make(map[string]extractorResolvedTarget),
 		ctxLens: make(map[string]int),
-		resolveTarget: func(_ context.Context, _ *gorm.DB, _ string) (string, string, string, string, error) {
+		resolveTarget: func(_ context.Context, _ *gorm.DB, _ string) (string, string, string, string, string, error) {
 			tc.Add(1)
-			return "", "", "", "", errTestModelCache
+			return "", "", "", "", "", errTestModelCache
 		},
 	}
 
 	const n = 4
 	for i := 0; i < n; i++ {
-		if _, _, _, _, err := cache.target(t.Context(), nil, "x"); err != errTestModelCache {
+		if _, _, _, _, _, err := cache.target(t.Context(), nil, "x"); err != errTestModelCache {
 			t.Fatalf("target err = %v, want errTestModelCache", err)
 		}
 	}
@@ -232,7 +232,7 @@ func TestExtractorModelCache_TargetConcurrentWarmThenRead(t *testing.T) {
 	cache := newSpyModelCache(t, &tc, &cc)
 
 	// Warm serially (mirrors Invoke's pre-fan-out warm).
-	if _, _, _, _, err := cache.target(t.Context(), nil, "x"); err != nil {
+	if _, _, _, _, _, err := cache.target(t.Context(), nil, "x"); err != nil {
 		t.Fatalf("warm: %v", err)
 	}
 	if got := tc.Load(); got != 1 {
@@ -246,7 +246,7 @@ func TestExtractorModelCache_TargetConcurrentWarmThenRead(t *testing.T) {
 	for i := 0; i < readers; i++ {
 		go func() {
 			defer wg.Done()
-			d, m, k, u, err := cache.target(t.Context(), nil, "x")
+			d, m, _, k, u, err := cache.target(t.Context(), nil, "x")
 			if err != nil || d != "d" || m != "x" || k != "k" || u != "u" {
 				bad.Add(1)
 			}
@@ -271,9 +271,9 @@ func TestExtractorModelCache_TargetConcurrentMiss(t *testing.T) {
 	cache := &extractorModelCache{
 		targets: make(map[string]extractorResolvedTarget),
 		ctxLens: make(map[string]int),
-		resolveTarget: func(_ context.Context, _ *gorm.DB, llmID string) (string, string, string, string, error) {
+		resolveTarget: func(_ context.Context, _ *gorm.DB, llmID string) (string, string, string, string, string, error) {
 			tc.Add(1)
-			return "d", llmID, "k", "u", nil
+			return "d", llmID, "", "k", "u", nil
 		},
 	}
 
@@ -284,7 +284,7 @@ func TestExtractorModelCache_TargetConcurrentMiss(t *testing.T) {
 	for i := 0; i < readers; i++ {
 		go func() {
 			defer wg.Done()
-			d, m, k, u, err := cache.target(t.Context(), nil, "x")
+			d, m, _, k, u, err := cache.target(t.Context(), nil, "x")
 			if err != nil || d != "d" || m != "x" || k != "k" || u != "u" {
 				bad.Add(1)
 			}
@@ -319,5 +319,39 @@ func TestExtractorModelCache_CtxLenCaches(t *testing.T) {
 	}
 	if got := cc.Load(); got != 1 {
 		t.Errorf("ctxLen resolver calls = %d, want 1 (zero result is cached)", got)
+	}
+}
+
+// TestExtractorModelCache_FirstWarnDedupesPerRun verifies a defect is reported
+// once per run, and separately per model.
+func TestExtractorModelCache_FirstWarnDedupesPerRun(t *testing.T) {
+	cache := newExtractorModelCache()
+	topic := "model\x00year\x00" + metadataDropUnrepresentable
+
+	if !cache.firstWarn(topic) {
+		t.Fatal("first report must be logged")
+	}
+	if cache.firstWarn(topic) {
+		t.Fatal("the same defect must not be logged twice in one run")
+	}
+	if !cache.firstWarn("other-model\x00year\x00" + metadataDropUnrepresentable) {
+		t.Fatal("a different model is a different defect")
+	}
+}
+
+// TestExtractorModelCache_FirstWarnToleratesMissingMap covers the cache built by
+// struct literal (nil warned map) and a nil cache, which must still report.
+func TestExtractorModelCache_FirstWarnToleratesMissingMap(t *testing.T) {
+	cache := &extractorModelCache{}
+	if !cache.firstWarn("k") {
+		t.Fatal("first report must be logged")
+	}
+	if cache.firstWarn("k") {
+		t.Fatal("the second report must be deduplicated")
+	}
+
+	var nilCache *extractorModelCache
+	if !nilCache.firstWarn("k") {
+		t.Fatal("a missing cache must not swallow the report")
 	}
 }

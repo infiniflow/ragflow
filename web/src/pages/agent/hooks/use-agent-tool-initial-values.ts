@@ -93,6 +93,17 @@ export function useAgentToolInitialValues() {
           );
         case Operator.Search1APICrawl:
           return { api_key: '' };
+        case Operator.SearchApiSearch:
+          return pick(
+            initialValues,
+            'api_key',
+            'time_period',
+            'country',
+            'language',
+            'top_n',
+          );
+        case Operator.OctenSearch:
+          return pick(initialValues, 'api_key', 'time_range', 'top_n');
         case Operator.SpecStreamSearch:
           return pick(initialValues, 'api_key', 'passages', 'top_n');
         case Operator.SpecStreamExtract:
@@ -103,6 +114,8 @@ export function useAgentToolInitialValues() {
           return { api_key: '' };
         case Operator.AnySearchExtract:
           return pick(initialValues, 'api_key');
+        case Operator.Datacircle:
+          return pick(initialValues, 'sort', 'top_n');
 
         default:
           return initialValues;

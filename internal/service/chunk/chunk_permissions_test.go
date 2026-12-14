@@ -6,7 +6,6 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/permission/testsupport"
@@ -102,19 +101,9 @@ func TestChunkManagementDatasetPermissions(t *testing.T) {
 					s.getKnowledgebaseByIDFunc = func(id string) (*entity.Knowledgebase, error) {
 						return &entity.Knowledgebase{ID: id, TenantID: "owner", EmbdID: "embedding"}, nil
 					}
-					s.getEmbeddingModelFunc = func(string, string) (*models.EmbeddingModel, error) {
-						driver := &stubEmbeddingDriver{embeddings: []models.EmbeddingData{
-							{Embedding: []float64{1, 2}},
-							{Embedding: []float64{3, 4}},
-						}}
-						modelName := "embedding"
-						return models.NewEmbeddingModel(driver, &modelName, &models.APIConfig{}, 0), nil
-					}
-					s.tokenizeFunc = func(text, _ string) (string, error) { return text, nil }
-					s.fineGrainedTokenizeFunc = func(text, _ string) (string, error) { return text, nil }
 					s.numTokensFunc = func(text string) int { return len(text) }
 					s.incrementChunkStatsFunc = func(string, string, int64, int64, float64) error { return nil }
-					s.markWikiDirtyFunc = func(string, string, string, []string) {}
+					s.markWikiDirtyFunc = func(string, string, string, []string, int64) {}
 					_, err := s.AddChunk(ctx, &service.AddChunkRequest{
 						DatasetID: "kb-1", DocumentID: "doc-1", Content: "chunk body",
 					})
@@ -125,7 +114,9 @@ func TestChunkManagementDatasetPermissions(t *testing.T) {
 					svc := &ChunkService{
 						kbDAO:             dao.NewKnowledgebaseDAO(),
 						documentDAO:       dao.NewDocumentDAO(),
-						markWikiDirtyFunc: func(string, string, string, []string) {},
+						markWikiDirtyFunc: func(string, string, string, []string, int64) {},
+						// These cases test authorization only, not derivation.
+						postProcessDerivedFunc: noOpDerivedFunc(),
 					}
 					err := op.run(svc)
 					if tt.allowed {

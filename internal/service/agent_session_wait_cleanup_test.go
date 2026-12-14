@@ -180,11 +180,11 @@ func TestRunAgentRemoteLeaseReleasePickedUpByRecheck(t *testing.T) {
 		defer close(done)
 		_, _ = svc.RunAgent(ctx, "polling-canvas", sessionID, "", "hello", nil)
 	}()
-	// One registration for the remote lease setup, one for the failed waiter.
+	// Wait for the first attempt to finish while the remote lease is still held.
 	waitForRegistrations(t, hook, 2)
 
-	if _, err := tracker.ReleaseActiveSession(t.Context(), sessionID, remoteToken); err != nil {
-		t.Fatalf("release remote lease: %v", err)
+	if released, err := tracker.ReleaseActiveSession(t.Context(), sessionID, remoteToken); err != nil || !released {
+		t.Fatalf("release remote lease = %v, %v", released, err)
 	}
 	// The recheck ticker fires once per second and CI runners can be heavily
 	// loaded, so allow three full ticks of headroom instead of a sub-tick

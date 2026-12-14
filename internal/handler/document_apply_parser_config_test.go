@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"ragflow/internal/common"
@@ -16,21 +17,23 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func (f *fakeDocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetID string) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error) {
+func (f *fakeDocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetID string, parserConfigDefaults entity.JSONMap) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error) {
 	return &document.ApplyDatasetParserConfigResponse{DatasetID: datasetID}, common.CodeSuccess, nil
 }
 
 type applyParserConfigService struct {
 	fakeDocumentService
-	called bool
-	code   common.ErrorCode
-	err    error
-	ctx    context.Context
+	called   bool
+	code     common.ErrorCode
+	err      error
+	ctx      context.Context
+	defaults entity.JSONMap
 }
 
-func (s *applyParserConfigService) ApplyDatasetParserConfig(ctx context.Context, datasetID string) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error) {
+func (s *applyParserConfigService) ApplyDatasetParserConfig(ctx context.Context, datasetID string, parserConfigDefaults entity.JSONMap) (*document.ApplyDatasetParserConfigResponse, common.ErrorCode, error) {
 	s.called = true
 	s.ctx = ctx
+	s.defaults = parserConfigDefaults
 	if permission.UserIDFromContext(ctx) != "user-1" || datasetID != "kb-1" {
 		return nil, common.CodeArgumentError, errors.New("wrong user or dataset")
 	}
@@ -41,13 +44,14 @@ func TestApplyDatasetParserConfigHandler(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name string
+		body string
 		auth bool
 		code common.ErrorCode
 		err  error
 	}{
-		{"success without body", true, common.CodeSuccess, nil},
-		{"active ingestion", true, common.CodeConflict, errors.New("stop parsing before applying settings")},
-		{"unauthenticated", false, common.CodeSuccess, nil},
+		{"success without body", "", true, common.CodeSuccess, nil},
+		{"active ingestion", "", true, common.CodeConflict, errors.New("stop parsing before applying settings")},
+		{"unauthenticated", "", false, common.CodeSuccess, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &applyParserConfigService{code: tc.code, err: tc.err}
@@ -60,7 +64,7 @@ func TestApplyDatasetParserConfigHandler(t *testing.T) {
 				}
 				h.ApplyDatasetParserConfig(c)
 			})
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/datasets/kb-1/documents/apply-parser-config", nil)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/datasets/kb-1/documents/apply-parser-config", strings.NewReader(tc.body))
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, req)
 			var body struct {
@@ -81,6 +85,11 @@ func TestApplyDatasetParserConfigHandler(t *testing.T) {
 			}
 			if body.Code != tc.code || permission.UserIDFromContext(svc.ctx) != "user-1" {
 				t.Fatalf("response=%s context identity=%q", rec.Body.String(), permission.UserIDFromContext(svc.ctx))
+			}
+			// The shared-build handler never reads the body; the enterprise-only
+			// case is covered by document_apply_parser_config_ee_test.go.
+			if svc.defaults != nil {
+				t.Fatalf("defaults = %#v, want none when the request carries no body", svc.defaults)
 			}
 			if tc.err == nil && (body.Data == nil || body.Data.UpdatedDocuments != 2 || body.Data.UnchangedDocuments != 1) {
 				t.Fatalf("response=%s", rec.Body.String())

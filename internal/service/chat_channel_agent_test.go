@@ -153,10 +153,6 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	if err != nil || !strings.Contains(answer, "Your answer?") {
 		t.Fatalf("waiting: %q %v", answer, err)
 	}
-	updated := channelMessageDSL("updated")
-	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(updated)).Error; err != nil {
-		t.Fatal(err)
-	}
 	if mode == "different-process" {
 		// Recover the persisted interrupt without the first process's Runner.
 		runner = NewAgentServiceWithOptions(canvas.NewKvrocksCheckPointStoreWithClient(client, time.Hour), nil, tracker)
@@ -171,14 +167,31 @@ func testChatChannelAgentUpdateDuringPause(t *testing.T, mode string) {
 	if session.Source == nil || *session.Source != string(entity.AgentSessionSourceChatChannel) {
 		t.Fatalf("session source = %v, want %q", session.Source, entity.AgentSessionSourceChatChannel)
 	}
+	if session.AgentVersionID != nil || session.RuntimeState["draft_fingerprint"] != nil {
+		t.Fatal("paused draft session should use the live draft without a fingerprint")
+	}
 	msg.Text = "hello"
 	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
 	if err != nil || answer != "got: hello" {
 		t.Fatalf("resume: %q %v", answer, err)
 	}
 	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
-	if err != nil || answer != "updated" {
+	if err != nil || !strings.Contains(answer, "Your answer?") {
 		t.Fatalf("fresh turn after resume: %q %v", answer, err)
+	}
+	components := dsl["components"].(map[string]any)
+	message := components["message"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+	message["text"] = "updated: {{fill@user_input}}"
+	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(dsl)).Error; err != nil {
+		t.Fatal(err)
+	}
+	msg.Text = "again"
+	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
+	if err != nil || answer != "updated: again" {
+		t.Fatalf("resume against edited draft: %q %v", answer, err)
+	}
+	if err := db.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("dsl", entity.JSONMap(channelMessageDSL("updated"))).Error; err != nil {
+		t.Fatal(err)
 	}
 	msg.ChatID = "external-two"
 	answer, err = runChannelAgentForTest(t, ctx, runner, channel, msg)
@@ -210,46 +223,7 @@ func channelMessageDSL(text string) map[string]any {
 	}
 }
 
-func TestRefreshChannelAgentDSLRetainsOnlyCompatibleConversationState(t *testing.T) {
-	draft := channelMessageDSL("updated")
-	draft["globals"] = map[string]any{"env.keep": "default", "env.changed": "new", "env.retyped": 1.0, "env.added": true}
-	draft["variables"] = map[string]any{"changed": map[string]any{"type": "string", "value": "new"}}
-	old := map[string]any{
-		"history": []any{[]any{"user", "previous"}},
-		"memory":  []any{[]any{"remembered"}},
-		"path":    []any{"removed"},
-		"globals": map[string]any{
-			"env.keep": "remembered", "env.changed": "old", "env.retyped": "string", "env.removed": "old",
-			"sys.history": []any{"user: previous"}, "sys.conversation_turns": 3.0, "removed@output": "stale",
-		},
-		"variables": map[string]any{"changed": map[string]any{"type": "string", "value": "old"}},
-	}
-	got := refreshChannelAgentDSL(draft, old)
-	for _, key := range []string{"history", "memory"} {
-		if !reflect.DeepEqual(got[key], old[key]) {
-			t.Fatalf("%s = %#v, want %#v", key, got[key], old[key])
-		}
-	}
-	globals := got["globals"].(map[string]any)
-	for key, want := range map[string]any{
-		"env.keep": "remembered", "env.changed": "new", "env.retyped": 1.0, "env.added": true,
-		"sys.history": []any{"user: previous"}, "sys.conversation_turns": 3.0,
-	} {
-		if !reflect.DeepEqual(globals[key], want) {
-			t.Fatalf("%s = %#v, want %#v", key, globals[key], want)
-		}
-	}
-	for _, key := range []string{"env.removed", "removed@output"} {
-		if _, ok := globals[key]; ok {
-			t.Fatalf("retained obsolete state %s", key)
-		}
-	}
-	if len(got["path"].([]any)) != 0 || draft["globals"].(map[string]any)["env.keep"] != "default" {
-		t.Fatal("retained old execution path or mutated draft")
-	}
-}
-
-func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
+func TestChatChannelAgentDraftEditsPreserveConversation(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	createChatChannelTestAPIKey(t, db, "owner")
@@ -275,11 +249,11 @@ func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
 	}
 	sessionID := channelSessionID("workflow", channel.ID, msg.ChatID)
 	session := getAPIConversationForTest(t, db, sessionID)
-	beforeHistory := session.DSL["history"].([]any)
+	beforeHistory := session.RuntimeState["history"].([]any)
 	if len(beforeHistory) != 2 {
 		t.Fatalf("first turn history = %#v", beforeHistory)
 	}
-	// Ordinary and explicit-version sessions retain their established snapshots.
+	// Explicit versions stay pinned across draft edits.
 	run := func(id, version, want string) {
 		t.Helper()
 		events, err := runner.RunAgent(WithAgentSessionID(ctx, id), "workflow", id, version, "probe", nil)
@@ -298,25 +272,23 @@ func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
 	}
 	msg.Text = "second"
 	if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); err != nil || answer != "v2" {
-		t.Fatalf("updated same conversation: %q %v", answer, err)
+		t.Fatalf("updated draft conversation: %q %v", answer, err)
 	}
 	session = getAPIConversationForTest(t, db, sessionID)
-	history := session.DSL["history"].([]any)
+	history := session.RuntimeState["history"].([]any)
 	if len(history) != 4 || !reflect.DeepEqual(history[0], beforeHistory[0]) {
 		t.Fatalf("conversation history = %#v", history)
 	}
-	message := session.DSL["components"].(map[string]any)["message"].(map[string]any)
-	if text := message["params"].(map[string]any)["text"]; text != "v2" {
-		t.Fatalf("persisted graph text = %v", text)
+	if session.RuntimeState["checkpoint_workflow_id"] != nil {
+		t.Fatalf("completed turn kept a checkpoint workflow reference: %#v", session.RuntimeState)
 	}
-	run("ordinary", "", "v1")
+	run("ordinary", "", "v2")
 	run("explicit-version", "released", "v1")
+	run("explicit-version", "", "v1")
 	run("new-ordinary", "", "v2")
-	for _, chatID := range []string{"new-external", "external"} {
-		msg.ChatID = chatID
-		if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); err != nil || answer != "v2" {
-			t.Fatalf("conversation %s: %q %v", chatID, answer, err)
-		}
+	msg.ChatID = "new-external"
+	if answer, err := runChannelAgentForTest(t, ctx, runner, channel, msg); err != nil || answer != "v2" {
+		t.Fatalf("new conversation: %q %v", answer, err)
 	}
 	mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
 		if strings.EqualFold(command, "HGET") && len(args) == 2 && args[1] == "interrupt_id" {
@@ -337,7 +309,7 @@ func TestChatChannelAgentUpdatesPreserveConversation(t *testing.T) {
 		t.Fatalf("switched target: %q %v", answer, err)
 	}
 	otherSession := getAPIConversationForTest(t, db, channelSessionID("other", channel.ID, msg.ChatID))
-	if otherSession.DialogID != "other" || len(otherSession.DSL["history"].([]any)) != 2 {
+	if otherSession.DialogID != "other" || len(otherSession.RuntimeState["history"].([]any)) != 2 {
 		t.Fatalf("switched target session = %+v", otherSession)
 	}
 }

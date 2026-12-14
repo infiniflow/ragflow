@@ -91,11 +91,11 @@ func (p *DOCParser) ParseWithResult(ctx context.Context, filename string, data [
 		// Once the structured IR changes, use it as the only text source.
 		// If RemoveHeaderFooter dropped the only sections in the IR, keep the
 		// structured path rather than falling back to flattened plain text.
-		sections := buildDOCXJSONSectionsCore(irJSON, sink, !p.RemoveHeaderFooter)
+		sections := buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{includeHeaderFooter: !p.RemoveHeaderFooter})
 		if sink != nil && sink.err != nil {
 			return ParseResult{Err: sink.err}
 		}
-		if len(sections) > 0 || irChanged || (p.RemoveHeaderFooter && len(buildDOCXJSONSectionsCore(irJSON, nil, true)) > 0) {
+		if len(sections) > 0 || irChanged || (p.RemoveHeaderFooter && len(buildDOCXJSONSectionsCore(irJSON, nil, docxSectionOptions{includeHeaderFooter: true})) > 0) {
 			if p.RemoveTOC {
 				outlines := extractDOCXOutlines(irJSON)
 				sections = removeTOCWord(sections, outlines, isEnglishItems(sections))

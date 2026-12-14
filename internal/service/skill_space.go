@@ -185,13 +185,23 @@ func (s *SkillSpaceService) CreateSpace(ctx context.Context, req *CreateSpaceReq
 	}
 	defaultEmbdID := req.EmbdID
 	if defaultEmbdID == "" {
-		info, modelErr := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeEmbedding)
-		if modelErr == nil {
-			defaultEmbdID = ModelReference(info)
-		} else if !errors.Is(modelErr, ErrNoDefaultModel) {
-			common.Error("Failed to resolve default embedding model for skill space", modelErr,
-				zap.String("tenantID", tenantID), zap.String("userID", userID))
-			return nil, common.CodeOperatingError, fmt.Errorf("failed to resolve default embedding model: %w", modelErr)
+		// A gp- embedding-group default must stay un-picked: the space then
+		// runs on the whole group (embedding flip included) instead of being
+		// pinned to whichever member was first at creation time.
+		if groupRef, gerr := NewModelFactory().DefaultModelReference(permission.WithTenantID(ctx, tenantID), entity.ModelTypeEmbedding); gerr == nil {
+			if _, isGroup := common.ParseGroupModelRef(groupRef); isGroup {
+				defaultEmbdID = groupRef
+			}
+		}
+		if defaultEmbdID == "" {
+			info, modelErr := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeEmbedding)
+			if modelErr == nil {
+				defaultEmbdID = ModelReference(info)
+			} else if !errors.Is(modelErr, ErrNoDefaultModel) {
+				common.Error("Failed to resolve default embedding model for skill space", modelErr,
+					zap.String("tenantID", tenantID), zap.String("userID", userID))
+				return nil, common.CodeOperatingError, fmt.Errorf("failed to resolve default embedding model: %w", modelErr)
+			}
 		}
 	}
 

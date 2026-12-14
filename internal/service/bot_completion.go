@@ -34,16 +34,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"ragflow/internal/dao"
-	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/compliance"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
@@ -281,9 +282,7 @@ func writeSSEJSON(w http.ResponseWriter, payload map[string]any) error {
 // same RAG pipeline that serves the regular chat endpoints — so
 // knowledge-base retrieval, the dialog's configured empty_response
 // fallback, citations and the system prompt all behave identically
-// to the in-app chat. Mirrors the python
-// api/db/services/conversation_service.py::async_iframe_completion,
-// which delegates to the same async_chat used by regular sessions.
+// to the in-app chat, which uses the same async_chat path.
 //
 // Authorization is checked against the Chat resource before the
 // completion pipeline or session state is touched.
@@ -316,13 +315,6 @@ func (s *BotService) ChatbotCompletion(
 	}
 
 	// 2. Resolve or create the session row.
-	//
-	// API4ConversationDAO.GetBySessionID returns (nil, nil) on miss
-	// (not an error) — see internal/dao/api_token.go:146. We MUST
-	// check the pointer before dereferencing, otherwise the
-	// session-tenant check below nil-derefs. Plan Risk R7.
-	//
-	// API4 conversation history is owned by the caller's user ID.
 	if req.SessionID == "" {
 		// Seed a new session. An empty question is the opening handshake;
 		// a supplied question continues through the normal generation path.
@@ -342,13 +334,15 @@ func (s *BotService) ChatbotCompletion(
 				"created_at": time.Now().Unix(),
 			},
 		})
-		session := &entity.API4Conversation{
+		session := &entity.ChatSession{
 			ID:       common.GenerateUUID(),
 			DialogID: dialogID,
-			UserID:   userID,
+			Name:     new(embedWebSessionName(req.Question)),
+			UserID:   &userID,
 			Message:  seedMsg,
+			Source:   entity.ChatSessionSourceEmbedWeb,
 		}
-		if err = s.api4ConversationDAO.Create(ctx, dao.DB, session); err != nil {
+		if err = s.chatDAO.Create(ctx, dao.DB, session); err != nil {
 			return nil, common.CodeServerError, err
 		}
 
@@ -375,11 +369,14 @@ func (s *BotService) ChatbotCompletion(
 		}
 	}
 
-	session, err := s.api4ConversationDAO.GetBySessionID(ctx, dao.DB, req.SessionID, dialogID, true)
+	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, req.SessionID, dialogID, dao.ConversationHistoryOptions{NoHistory: true})
 	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			return nil, common.CodeDataError, errors.New("session not found")
+		}
 		return nil, common.CodeServerError, err
 	}
-	if session == nil || session.UserID != userID {
+	if session.Source != entity.ChatSessionSourceEmbedWeb || session.UserID == nil || *session.UserID != userID {
 		return nil, common.CodeDataError, errors.New("session not found")
 	}
 
@@ -396,14 +393,13 @@ func (s *BotService) ChatbotCompletion(
 
 	// 4. Build the pipeline input. The hydrated Message value is a JSON array of
 	// {role, content, created_at} dicts; the pipeline expects the
-	// same filtered shape python builds in async_iframe_completion
-	// (drop system turns, drop the leading assistant prologue,
-	// append the new user turn last).
+	// filtered shape used by async_iframe_completion (drop system turns,
+	// drop the leading assistant prologue, append the new user turn last).
 	messageID := common.GenerateUUID()
-	messages := buildChatbotPipelineMessages(session.Message, req.Question, messageID)
+	turn := newChatTurn(session.ID, dialog.TenantID, userID, messageID)
 
-	// python bot_api.py:72-73 defaults quote to False for chatbot
-	// completions when the caller omits it.
+	// Quote defaults to false for chatbot completions when the caller
+	// omits it.
 	kwargs := map[string]interface{}{
 		"quote": req.Quote != nil && *req.Quote,
 	}
@@ -425,12 +421,23 @@ func (s *BotService) ChatbotCompletion(
 		kwargs["doc_ids"] = req.DocIDs
 	}
 
-	if err := s.persistChatbotQuestion(ctx, session, req.Question, messageID, receivedAt); err != nil {
+	if err := s.persistChatbotQuestion(ctx, session, req.Question, turn, receivedAt); err != nil {
+		if errors.Is(err, dao.ErrTurnBusy) {
+			return nil, common.CodeDataError, err
+		}
 		return nil, common.CodeServerError, err
 	}
+	messages := buildChatbotPipelineMessages(session.Message, req.Question, messageID)
 	ctx = common.WithSessionID(ctx, session.ID)
-	results, err := s.pipeline.AsyncChat(ctx, dialog, messages, true, kwargs)
+	sessions := &ChatSessionService{chatSessionDAO: s.chatDAO}
+	run, execution := sessions.startExecution(&completionWriter{ctx: ctx, turn: turn}, dialog)
+	results, err := s.pipeline.AsyncChat(run, dialog, messages, true, kwargs)
 	if err != nil {
+		sessions.stopExecution(execution)
+		turn.Phase = turnFailed
+		if err := sessions.saveTurn(ctx, turn, nil, nil); err != nil && turn.ActiveSession != nil {
+			execution.recordPending(true)
+		}
 		return nil, common.CodeServerError, err
 	}
 
@@ -443,7 +450,7 @@ func (s *BotService) ChatbotCompletion(
 	// Sending accumulated full text on every frame interacts badly with
 	// the front-end's start_to_think/end_to_think marker append, causing
 	// reasoning content to leak into the visible answer.
-	return s.streamChatbotTurn(ctx, session, req.Question, messageID, results), common.CodeSuccess, nil
+	return s.streamChatbotTurn(context.WithValue(ctx, executionKey{}, execution), session, turn, results), common.CodeSuccess, nil
 }
 
 // streamChatbotTurn translates pipeline results into python-shaped
@@ -464,13 +471,38 @@ func (s *BotService) ChatbotCompletion(
 //     answer is persisted instead.
 func (s *BotService) streamChatbotTurn(
 	ctx context.Context,
-	session *entity.API4Conversation,
-	question, messageID string,
+	session *entity.ChatSession,
+	turn *entity.ChatTurn,
 	results <-chan AsyncChatResult,
 ) <-chan ChatbotSSEFrame {
 	out := make(chan ChatbotSSEFrame, 16)
 	go func() {
 		defer close(out)
+		sessions := &ChatSessionService{chatSessionDAO: s.chatDAO}
+		execution := currentExecution(ctx)
+		finish := func() bool {
+			for range results {
+			}
+			if execution != nil && !execution.closed {
+				sessions.stopExecution(execution)
+				if execution.remotePending {
+					execution.recordPending(false)
+				}
+			}
+			return execution == nil || !execution.remotePending
+		}
+		release := sync.OnceFunc(func() {
+			if !finish() || turn.ActiveSession == nil {
+				return
+			}
+			if turn.Phase == turnStarting {
+				turn.Phase = turnInterrupted
+			}
+			if err := sessions.saveTurn(ctx, turn, nil, nil); err != nil && execution != nil && turn.ActiveSession != nil {
+				execution.recordPending(true)
+			}
+		})
+		defer release()
 		// rawAnswer is the accumulated wire text (deltas plus the
 		// <think>/</think> tags the marker frames stand for), i.e. what
 		// the client already rendered. fullAnswer additionally tracks
@@ -487,12 +519,19 @@ func (s *BotService) streamChatbotTurn(
 			case out <- frame:
 				return true
 			case <-ctx.Done():
-				return false
+			case <-time.After(15 * time.Second):
 			}
+			if execution != nil {
+				execution.cancel()
+			}
+			return false
 		}
 
 		for res := range results {
 			if res.Final {
+				if !finish() {
+					return
+				}
 				completedAt := float64(time.Now().UnixNano()) / 1e9
 				if res.Answer != "" {
 					// Decorated full answer (citations
@@ -506,19 +545,24 @@ func (s *BotService) streamChatbotTurn(
 				if res.Reference != nil {
 					finalRef = res.Reference
 				}
-				errored := strings.HasPrefix(fullAnswer, "**ERROR**")
+				turn.Phase = res.Phase
+				if turn.Phase == "" {
+					turn.Phase = turnCompleted
+				}
+				errored := res.Phase == turnFailed
 				// Save the completed answer before delivering the final SSE frame.
 				if !errored {
 					persisted := rawAnswer
 					if persisted == "" || res.AnswerIsAuthoritative {
 						persisted = fullAnswer
 					}
-					saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					if pErr := s.persistChatbotTurn(saveCtx, session, question, persisted, messageID, finalRef, completedAt); pErr != nil {
+					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					if pErr := s.persistChatbotTurn(saveCtx, turn, persisted, finalRef, completedAt); pErr != nil {
 						common.Error("bot: ChatbotCompletion session update failed", pErr, zap.String("dialog_id", session.DialogID), zap.String("session_id", session.ID))
 					}
 					cancel()
 				}
+				release()
 				finalData := ""
 				if rawAnswer == "" || errored || res.AnswerIsAuthoritative {
 					// The final frame is the only carrier of the text
@@ -594,6 +638,7 @@ func (s *BotService) streamChatbotTurn(
 			}
 		}
 
+		release()
 		sendFrame(ChatbotSSEFrame{Done: true})
 	}()
 	return out
@@ -623,14 +668,9 @@ func buildChatbotPipelineMessages(raw json.RawMessage, question, messageID strin
 		if role == "assistant" && len(msg) == 0 {
 			continue
 		}
-		message := make(map[string]interface{}, len(m))
-		for key, value := range m {
-			if key == "prompt" || key == "usage" || key == "elapsed_ms" || key == "reference" {
-				continue
-			}
-			message[key] = value
+		if m["status"] != turnRejected {
+			msg = append(msg, modelMessage(m))
 		}
-		msg = append(msg, message)
 	}
 	return msg
 }
@@ -649,23 +689,29 @@ func parseChatbotTurns(raw json.RawMessage) []map[string]any {
 	return turns
 }
 
-func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity.API4Conversation, question, messageID string, receivedAt float64) error {
-	message := map[string]interface{}{"role": "user", "content": question, "id": messageID, "created_at": receivedAt}
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, session.ID, session.DialogID, session.UserID, nil, dao.ConversationHistoryUpdate{Message: message})
+func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity.ChatSession, question string, turn *entity.ChatTurn, receivedAt float64) error {
+	message := map[string]interface{}{"role": "user", "content": question, "id": turn.MessageID, "turn_id": turn.ID, "status": turnStarting, "created_at": receivedAt}
+	updates := map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{Message: message, Turn: turn, History: &session.Message}}
+	if session.Name == nil || *session.Name == embedWebSessionNamePrefix {
+		updates["name"] = gorm.Expr("CASE WHEN name IS NULL OR name = ? THEN ? ELSE name END", embedWebSessionNamePrefix, embedWebSessionName(question))
+	}
+	return s.chatDAO.UpdateByID(ctx, dao.DB, session.ID, updates)
 }
 
 // persistChatbotTurn completes an already-persisted user turn with its
 // assistant message and immutable retrieval reference.
 func (s *BotService) persistChatbotTurn(
-	ctx context.Context, session *entity.API4Conversation, question, answer, messageID string, reference map[string]any,
+	ctx context.Context, turn *entity.ChatTurn, answer string, reference map[string]any,
 	completedAt float64,
 ) error {
 	if reference == nil {
 		reference = map[string]any{"chunks": []any{}, "doc_aggs": []any{}}
 	}
-	message := map[string]interface{}{"role": "assistant", "content": answer, "id": messageID, "created_at": completedAt}
-	message["reference"] = reference
-	return s.api4ConversationDAO.UpdateHistory(ctx, dao.DB, session.ID, session.DialogID, session.UserID, nil, dao.ConversationHistoryUpdate{Message: message, QuestionID: messageID})
+	if turn.Phase == turnStarting {
+		turn.Phase = turnCompleted
+	}
+	message := map[string]any{"role": "assistant", "content": answer, "id": turn.MessageID, "turn_id": turn.ID, "created_at": completedAt, "reference": reference, "status": turn.Phase}
+	return (&ChatSessionService{chatSessionDAO: s.chatDAO}).saveTurn(ctx, turn, message, nil)
 }
 
 // normalizeBotBoolFlag coerces the JSON-encoded reasoning / internet

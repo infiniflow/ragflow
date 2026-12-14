@@ -45,7 +45,14 @@ export function QueritFormWidgets({ includeQuery = true }) {
               {t('queritCount')}
             </FormLabel>
             <FormControl>
-              <Input type="number" min={1} step={1} {...field} />
+              <Input
+                type="number"
+                min={1}
+                max={100}
+                step={1}
+                {...field}
+                value={field.value ?? ''}
+              />
             </FormControl>
             <FormMessage />
           </FormItem>
@@ -60,7 +67,14 @@ export function QueritFormWidgets({ includeQuery = true }) {
               {t('queritChunksPerDoc')}
             </FormLabel>
             <FormControl>
-              <Input type="number" min={1} max={3} step={1} {...field} />
+              <Input
+                type="number"
+                min={1}
+                max={3}
+                step={1}
+                {...field}
+                value={field.value ?? ''}
+              />
             </FormControl>
             <FormMessage />
           </FormItem>

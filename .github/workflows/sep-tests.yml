@@ -178,7 +178,7 @@ jobs:
             while IFS= read -r file; do
               case "$file" in
                 # Docker, test, SDK, and workflow changes can alter either server path.
-                # build.sh also controls the C++/native build, so it must trigger native backend.
+                # build.sh also controls native linking, so it must trigger native backend.
                 Dockerfile|Dockerfile_ci|docker/**|.github/workflows/**|sdk/**|build.sh)
                   has_go=true
                   has_native_deepdoc=true
@@ -189,7 +189,7 @@ jobs:
                 # DeepDoc native backend (Go inference layer, C++ static lib, pinned testdata).
                 # Must come BEFORE the generic "*.go"/"*.py" rules, otherwise deepdoc/*.go
                 # would be caught by "*.go" first and never set has_native_deepdoc.
-                internal/deepdoc/**|internal/binding/cpp/**|internal/deepdoc/native/testdata.ref)
+                internal/deepdoc/**|internal/binding/**|tools/scripts/download_dev_deps.py|tools/scripts/native_lib_version.sh)
                   has_go=true
                   has_native_deepdoc=true
                   ;;
@@ -210,6 +210,21 @@ jobs:
           echo "has_native_deepdoc_changes=${has_native_deepdoc}" >> $GITHUB_OUTPUT
           echo "Go: ${has_go}, Web: ${has_web}, Native DeepDoc: ${has_native_deepdoc}"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check database migration
+        env:
+          BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
+            go run ./tools/migrationcheck "$BASE_COMMIT"
+          else
+            go run ./tools/migrationcheck
+          fi
+
   ragflow_go_tests:
     name: ragflow_go_tests
     needs: ragflow_preflight
@@ -229,59 +244,15 @@ jobs:
           fetch-tags: true
           allow-unsafe-pr-checkout: true
 
-      - name: Build C++ static library
-        # Produces librag_tokenizer_c_api.a (with re2 symbols renamed into the
-        # ragtokre2_ namespace). The Go unit-test binaries link against it.
-        run: |
-          set -euo pipefail
-          # Fail fast if the native-lib user cache is not mounted: a missing
-          # cache would otherwise surface as a cryptic cgo link error later.
-          NATIVE_LIBS_DIR="${RAGFLOW_NATIVE_LIBS_DIR:-${HOME}/ragflow-native-libs}"
-          for lib in office_oxide pdfium-static pdf_oxide onnxruntime; do
-            if [ ! -d "${NATIVE_LIBS_DIR}/${lib}" ]; then
-              echo "ERROR: ${NATIVE_LIBS_DIR}/${lib} missing — native-lib cache not mounted on this runner." >&2
-              exit 1
-            fi
-          done
-
-          BUILDER_CONTAINER=ragflow_build_${GITHUB_RUN_ID}_go_tests_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
-          cleanup_builder() {
-            if [[ -n "${BUILDER_CONTAINER:-}" ]]; then
-              sudo docker rm -f -v "${BUILDER_CONTAINER}" >/dev/null 2>&1 || true
-            fi
-          }
-          trap cleanup_builder EXIT
-          TZ=${TZ:-$(readlink -f /etc/localtime | awk -F '/zoneinfo/' '{print $2}')}
-          # Mount the native static-lib user cache into the builder container.
-          # build.sh resolves the libs from RAGFLOW_NATIVE_LIBS_DIR (default
-          # ~/ragflow-native-libs); this pins the same root for the container and
-          # bind-mounts it read-only so the cgo link finds the versioned
-          # v<version>/ dirs without an /opt pre-bake. CI mounts the cache from
-          # the build host (populated by download_dev_deps.py); a missing mount is
-          # caught by the assert below, not by a cryptic cgo link error.
-          export RAGFLOW_NATIVE_LIBS_DIR="${RAGFLOW_NATIVE_LIBS_DIR:-${HOME}/ragflow-native-libs}"
-          sudo docker run --privileged -d --name "${BUILDER_CONTAINER}" \
-            -e TZ="${TZ}" \
-            -e UV_INDEX=https://mirrors.aliyun.com/pypi/simple \
-            -e "RAGFLOW_NATIVE_LIBS_DIR=${RAGFLOW_NATIVE_LIBS_DIR}" \
-            -v "${PWD}:/ragflow" \
-            -v "${PWD}/internal/binding/cpp/resource:/usr/share/infinity/resource" \
-            -v "${RAGFLOW_NATIVE_LIBS_DIR}:${RAGFLOW_NATIVE_LIBS_DIR}:ro" \
-            infiniflow/infinity_builder:ubuntu22_clang20
-          sudo docker exec "${BUILDER_CONTAINER}" bash -c 'git config --global safe.directory "*" && cd /ragflow && ./build.sh --cpp'
-
       - name: Run Go unit tests
-        # The C++ static library must be built before linking the Go test binaries.
-        #
         # Excludes packages whose tests fail for environmental reasons
         # unrelated to the diff:
         #   - internal/tokenizer is split: the pure-Go BPE loader tests
-        #     (bpe_loader_test.go) run in the default tier; the C++ binding /
+        #     (bpe_loader_test.go) run in the default tier; the native binding /
         #     dict-dependent tests (tokenizer_test.go,
         #     tokenizer_concurrent_test.go) and the on-disk anchor test
         #     (bpe_loader_anchors_test.go) are tagged `manual` and need the
-        #     docker builder's /usr/share/infinity/resource, so they stay out
-        #     of the default run.
+        #     analyzer dictionaries or local models.
         run: |
           set -euo pipefail
 
@@ -425,32 +396,6 @@ jobs:
             fi
           done
 
-          BUILDER_CONTAINER=ragflow_build_${GITHUB_RUN_ID}_${DOC_ENGINE}_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
-          cleanup_builder() {
-            if [[ -n "${BUILDER_CONTAINER:-}" ]]; then
-              sudo docker rm -f -v "${BUILDER_CONTAINER}" >/dev/null 2>&1 || true
-            fi
-          }
-          trap cleanup_builder EXIT
-
-          TZ=${TZ:-$(readlink -f /etc/localtime | awk -F '/zoneinfo/' '{print $2}')}
-          # Mount the native static-lib user cache into the builder container.
-          # build.sh resolves the libs from RAGFLOW_NATIVE_LIBS_DIR (default
-          # ~/ragflow-native-libs); this pins the same root for the container and
-          # bind-mounts it read-only so the cgo link finds the versioned
-          # v<version>/ dirs without an /opt pre-bake. CI mounts the cache from
-          # the build host (populated by download_dev_deps.py); a missing mount is
-          # caught by the assert below, not by a cryptic cgo link error.
-          export RAGFLOW_NATIVE_LIBS_DIR="${RAGFLOW_NATIVE_LIBS_DIR:-${HOME}/ragflow-native-libs}"
-          sudo docker run --privileged -d --name "${BUILDER_CONTAINER}" \
-            -e TZ="${TZ}" \
-            -e UV_INDEX=https://mirrors.aliyun.com/pypi/simple \
-            -e "RAGFLOW_NATIVE_LIBS_DIR=${RAGFLOW_NATIVE_LIBS_DIR}" \
-            -v "${PWD}:/ragflow" \
-            -v "${PWD}/internal/binding/cpp/resource:/usr/share/infinity/resource" \
-            -v "${RAGFLOW_NATIVE_LIBS_DIR}:${RAGFLOW_NATIVE_LIBS_DIR}:ro" \
-            infiniflow/infinity_builder:ubuntu22_clang20
-          sudo docker exec "${BUILDER_CONTAINER}" bash -c 'git config --global safe.directory "*" && cd /ragflow && ./build.sh --cpp'
           ./build.sh --go
 
       - name: Build ragflow:nightly
@@ -467,7 +412,7 @@ jobs:
             echo "       Upgrade Docker Engine or install the buildx plugin on this runner." >&2
             exit 1
           fi
-          # Same fail-fast guard as the C++ build step. Without the host cache
+          # Use the host native-library cache. Without the host cache
           # the image build would silently fall back to downloading the native
           # archives from GitHub; NATIVE_LIBS_REQUIRED=1 catches that inside the
           # build instead of letting it go unnoticed.
@@ -493,10 +438,6 @@ jobs:
             exit 1
           fi
           BUILD_LOCK_FILE=${BUILD_LOCK_DIR}/docker-build.lock
-          # Pass the Gitee personal access token to the Docker build via --build-arg GITEE_TOKEN.
-          # Dockerfile / Dockerfile_ci read it from ARG GITEE_TOKEN (NOT a BuildKit secret),
-          # so the runner must expose GITEE_TOKEN as an environment variable (e.g. via the
-          # runner's docker-compose `environment:` mapping sourced from its .env file).
           (
             flock -w 4200 9 || { echo "Timed out waiting for the shared Docker build slot" >&2; exit 1; }
             echo "Acquired Docker build slot for ${DOC_ENGINE}"
@@ -505,7 +446,6 @@ jobs:
               --build-arg NEED_MIRROR=1 \
               --build-arg HTTPS_PROXY=${HTTPS_PROXY} \
               --build-arg HTTP_PROXY=${HTTP_PROXY} \
-              --build-arg GITEE_TOKEN=${GITEE_TOKEN} \
               --build-arg NATIVE_LIBS_REQUIRED=1 \
               --build-context "native-libs=${NATIVE_LIBS_DIR}" \
               -f Dockerfile -t ${RAGFLOW_IMAGE} .
@@ -552,10 +492,10 @@ jobs:
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
                # outbound connection from the host can transiently squat on a port
                # inside that range, and `docker compose up` then fails with
-               # "address already in use" even though the reservation succeeded —
-               # the reservation cannot see it because `docker ps` only lists
-               # container-published ports. Largest base is 23820, so offsets must
-               # stay under 8948 for the ceiling to clear 32768.
+               # "address already in use" if a socket appears after the reservation
+               # scan. Host-bound ports are now scanned too, but a bind between the
+               # scan and `docker compose up` remains a race. Largest base is 23820,
+               # so offsets must stay under 8948 for the ceiling to clear 32768.
                case "${DOC_ENGINE}" in
                  elasticsearch) PARTITION_BASE=1000 ;;   # offsets 1000-3999 -> ports <= 27819
                  infinity) PARTITION_BASE=4000 ;;        # offsets 4000-6999 -> ports <= 30819
@@ -572,14 +512,36 @@ jobs:
                #     can claim a given port. This is per-PORT, not per-offset, because different
                #     (base, offset) pairs can produce the same host port (e.g. 6380+5999 ==
                #     9380+2999 == 12379); a per-offset guard cannot prevent that collision.
-               #   - port availability = docker ps published ports (sees every container on the
-               #     shared daemon regardless of which runner started it).
-               # No file-system sharing required, no host netns required.
+               #   - port availability = docker ps published ports PLUS a --network host
+               #     helper that reads the host's /proc/net/tcp{,6}. docker ps cannot see
+               #     host processes, host-network containers or leftover docker-proxy binds,
+               #     all of which still make `docker compose up` fail with "address already in use".
+
+               # The runner itself is a container with its own netns, so `ss` here
+               # cannot see the ports Docker binds on the host. Read the host's
+               # /proc/net/tcp{,6} from a short-lived --network host container.
+               host_bound_ports() {
+                 local hex hex_ports
+                 if ! sudo docker image inspect busybox:1.36 >/dev/null 2>&1; then
+                   sudo docker pull busybox:1.36 >/dev/null 2>&1 || {
+                     echo "  WARNING: cannot pull busybox:1.36; host-port scan disabled" >&2
+                     return 0
+                   }
+                 fi
+                 hex_ports=$(sudo docker run --rm --network host --entrypoint cat busybox:1.36 \
+                   /proc/net/tcp /proc/net/tcp6 2>/dev/null \
+                   | awk '$1 ~ /^[0-9]+:$/ {split($2,a,":"); print a[2]}' | sort -u || true)
+                 for hex in ${hex_ports}; do
+                   printf '%d\n' "$((16#${hex}))"
+                 done
+               }
 
                cleanup_stale_port_locks() {
                  local now stale_after net ts before after
                  now=$(date -u +%s)
-                 stale_after=$((60 * 60))
+                 # Outlive the longest job (Go API tests alone allow 60m); a guard
+                 # deleted mid-job lets another runner claim still-bound ports.
+                 stale_after=$((8 * 60 * 60))
                  before=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' | wc -l)
                  for net in $(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}'); do
                    ts=$(sudo docker network inspect --format '{{ index .Labels "ragflow-ci-created" }}' "${net}" 2>/dev/null || true)
@@ -614,7 +576,7 @@ jobs:
                    candidate=$(( PARTITION_BASE + ((GITHUB_RUN_ID + RUNNER_NUM * 1000 + attempt * 97) % PARTITION_SIZE) ))
                    # Refresh snapshots on first attempt and after a failed reservation.
                    if [[ ${need_refresh} -eq 1 ]]; then
-                     used=$(sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-' | sort -u || true)
+                     used=$( { sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-'; host_bound_ports; } | sort -u || true)
                      # Strip both ragflow-ci-port- (current) and ragflow-ci-portguard- (legacy) prefixes.
                      guarded=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' 2>/dev/null | sed 's/^ragflow-ci-port\(guard\)\?-//' | sort -u || true)
                      used_n=$(echo "${used}" | grep -c . 2>/dev/null || true)
@@ -725,7 +687,7 @@ jobs:
           # because .env's COMPOSE_PROFILES lacks "tei-", causing
           # PATCH /models/default to fail for the Builtin/Local embedding
           # model and datasets to be created with an empty embedding_model.
-               sed -i '/^COMPOSE_PROFILES=/d;/^RAGFLOW_DEV_MODE=/d;/^TEI_MODEL=/d' .env
+               sed -i '/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d' .env
                {
                  echo ""
                  echo "ES_PORT=${ES_PORT}"
@@ -759,16 +721,10 @@ jobs:
           # config as the Python container. Only these two affect the
           # in-process checkModelAvailable logic; other .env keys are
           # either yml-interpolation-only or already correct in .env.
-          # RAGFLOW_DEV_MODE rides along for the same reason.
                {
                  echo ""
                  echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
-                 # The image stamps its git-describe output into /ragflow/VERSION,
-                 # so this checkout reports v0.27.x while --migrate records the
-                 # v1.0.0-rc1.dev1 database marker. Without the override the Go
-                 # server refuses to boot against the marker it just wrote.
-                 echo "RAGFLOW_DEV_MODE=true"
                } >> .env
                RAGFLOW_HTTP_PORT=${SVR_WEB_HTTP_PORT}
                echo "RAGFLOW_HTTP_PORT=${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}
@@ -927,32 +883,6 @@ jobs:
             fi
           done
 
-          BUILDER_CONTAINER=ragflow_build_${GITHUB_RUN_ID}_${DOC_ENGINE}_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
-          cleanup_builder() {
-            if [[ -n "${BUILDER_CONTAINER:-}" ]]; then
-              sudo docker rm -f -v "${BUILDER_CONTAINER}" >/dev/null 2>&1 || true
-            fi
-          }
-          trap cleanup_builder EXIT
-
-          TZ=${TZ:-$(readlink -f /etc/localtime | awk -F '/zoneinfo/' '{print $2}')}
-          # Mount the native static-lib user cache into the builder container.
-          # build.sh resolves the libs from RAGFLOW_NATIVE_LIBS_DIR (default
-          # ~/ragflow-native-libs); this pins the same root for the container and
-          # bind-mounts it read-only so the cgo link finds the versioned
-          # v<version>/ dirs without an /opt pre-bake. CI mounts the cache from
-          # the build host (populated by download_dev_deps.py); a missing mount is
-          # caught by the assert below, not by a cryptic cgo link error.
-          export RAGFLOW_NATIVE_LIBS_DIR="${RAGFLOW_NATIVE_LIBS_DIR:-${HOME}/ragflow-native-libs}"
-          sudo docker run --privileged -d --name "${BUILDER_CONTAINER}" \
-            -e TZ="${TZ}" \
-            -e UV_INDEX=https://mirrors.aliyun.com/pypi/simple \
-            -e "RAGFLOW_NATIVE_LIBS_DIR=${RAGFLOW_NATIVE_LIBS_DIR}" \
-            -v "${PWD}:/ragflow" \
-            -v "${PWD}/internal/binding/cpp/resource:/usr/share/infinity/resource" \
-            -v "${RAGFLOW_NATIVE_LIBS_DIR}:${RAGFLOW_NATIVE_LIBS_DIR}:ro" \
-            infiniflow/infinity_builder:ubuntu22_clang20
-          sudo docker exec "${BUILDER_CONTAINER}" bash -c 'git config --global safe.directory "*" && cd /ragflow && ./build.sh --cpp'
           ./build.sh --go
 
       - name: Run deps regression guards
@@ -983,7 +913,7 @@ jobs:
             echo "       Upgrade Docker Engine or install the buildx plugin on this runner." >&2
             exit 1
           fi
-          # Same fail-fast guard as the C++ build step. Without the host cache
+          # Use the host native-library cache. Without the host cache
           # the image build would silently fall back to downloading the native
           # archives from GitHub; NATIVE_LIBS_REQUIRED=1 catches that inside the
           # build instead of letting it go unnoticed.
@@ -1009,10 +939,6 @@ jobs:
             exit 1
           fi
           BUILD_LOCK_FILE=${BUILD_LOCK_DIR}/docker-build.lock
-          # Pass the Gitee personal access token to the Docker build via --build-arg GITEE_TOKEN.
-          # Dockerfile / Dockerfile_ci read it from ARG GITEE_TOKEN (NOT a BuildKit secret),
-          # so the runner must expose GITEE_TOKEN as an environment variable (e.g. via the
-          # runner's docker-compose `environment:` mapping sourced from its .env file).
           (
             flock -w 4200 9 || { echo "Timed out waiting for the shared Docker build slot" >&2; exit 1; }
             echo "Acquired Docker build slot for ${DOC_ENGINE}"
@@ -1021,7 +947,6 @@ jobs:
               --build-arg NEED_MIRROR=1 \
               --build-arg HTTPS_PROXY=${HTTPS_PROXY} \
               --build-arg HTTP_PROXY=${HTTP_PROXY} \
-              --build-arg GITEE_TOKEN=${GITEE_TOKEN} \
               --build-arg NATIVE_LIBS_REQUIRED=1 \
               --build-context "native-libs=${NATIVE_LIBS_DIR}" \
               -f Dockerfile -t ${RAGFLOW_IMAGE} .
@@ -1068,10 +993,10 @@ jobs:
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
                # outbound connection from the host can transiently squat on a port
                # inside that range, and `docker compose up` then fails with
-               # "address already in use" even though the reservation succeeded —
-               # the reservation cannot see it because `docker ps` only lists
-               # container-published ports. Largest base is 23820, so offsets must
-               # stay under 8948 for the ceiling to clear 32768.
+               # "address already in use" if a socket appears after the reservation
+               # scan. Host-bound ports are now scanned too, but a bind between the
+               # scan and `docker compose up` remains a race. Largest base is 23820,
+               # so offsets must stay under 8948 for the ceiling to clear 32768.
                case "${DOC_ENGINE}" in
                  elasticsearch) PARTITION_BASE=1000 ;;   # offsets 1000-3999 -> ports <= 27819
                  infinity) PARTITION_BASE=4000 ;;        # offsets 4000-6999 -> ports <= 30819
@@ -1088,14 +1013,36 @@ jobs:
                #     can claim a given port. This is per-PORT, not per-offset, because different
                #     (base, offset) pairs can produce the same host port (e.g. 6380+5999 ==
                #     9380+2999 == 12379); a per-offset guard cannot prevent that collision.
-               #   - port availability = docker ps published ports (sees every container on the
-               #     shared daemon regardless of which runner started it).
-               # No file-system sharing required, no host netns required.
+               #   - port availability = docker ps published ports PLUS a --network host
+               #     helper that reads the host's /proc/net/tcp{,6}. docker ps cannot see
+               #     host processes, host-network containers or leftover docker-proxy binds,
+               #     all of which still make `docker compose up` fail with "address already in use".
+
+               # The runner itself is a container with its own netns, so `ss` here
+               # cannot see the ports Docker binds on the host. Read the host's
+               # /proc/net/tcp{,6} from a short-lived --network host container.
+               host_bound_ports() {
+                 local hex hex_ports
+                 if ! sudo docker image inspect busybox:1.36 >/dev/null 2>&1; then
+                   sudo docker pull busybox:1.36 >/dev/null 2>&1 || {
+                     echo "  WARNING: cannot pull busybox:1.36; host-port scan disabled" >&2
+                     return 0
+                   }
+                 fi
+                 hex_ports=$(sudo docker run --rm --network host --entrypoint cat busybox:1.36 \
+                   /proc/net/tcp /proc/net/tcp6 2>/dev/null \
+                   | awk '$1 ~ /^[0-9]+:$/ {split($2,a,":"); print a[2]}' | sort -u || true)
+                 for hex in ${hex_ports}; do
+                   printf '%d\n' "$((16#${hex}))"
+                 done
+               }
 
                cleanup_stale_port_locks() {
                  local now stale_after net ts before after
                  now=$(date -u +%s)
-                 stale_after=$((60 * 60))
+                 # Outlive the longest job (Go API tests alone allow 60m); a guard
+                 # deleted mid-job lets another runner claim still-bound ports.
+                 stale_after=$((8 * 60 * 60))
                  before=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' | wc -l)
                  for net in $(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}'); do
                    ts=$(sudo docker network inspect --format '{{ index .Labels "ragflow-ci-created" }}' "${net}" 2>/dev/null || true)
@@ -1130,7 +1077,7 @@ jobs:
                    candidate=$(( PARTITION_BASE + ((GITHUB_RUN_ID + RUNNER_NUM * 1000 + attempt * 97) % PARTITION_SIZE) ))
                    # Refresh snapshots on first attempt and after a failed reservation.
                    if [[ ${need_refresh} -eq 1 ]]; then
-                     used=$(sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-' | sort -u || true)
+                     used=$( { sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-'; host_bound_ports; } | sort -u || true)
                      # Strip both ragflow-ci-port- (current) and ragflow-ci-portguard- (legacy) prefixes.
                      guarded=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' 2>/dev/null | sed 's/^ragflow-ci-port\(guard\)\?-//' | sort -u || true)
                      used_n=$(echo "${used}" | grep -c . 2>/dev/null || true)
@@ -1241,7 +1188,7 @@ jobs:
           # because .env's COMPOSE_PROFILES lacks "tei-", causing
           # PATCH /models/default to fail for the Builtin/Local embedding
           # model and datasets to be created with an empty embedding_model.
-               sed -i '/^COMPOSE_PROFILES=/d;/^RAGFLOW_DEV_MODE=/d;/^TEI_MODEL=/d' .env
+               sed -i '/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d' .env
                {
                  echo ""
                  echo "ES_PORT=${ES_PORT}"
@@ -1275,16 +1222,10 @@ jobs:
           # config as the Python container. Only these two affect the
           # in-process checkModelAvailable logic; other .env keys are
           # either yml-interpolation-only or already correct in .env.
-          # RAGFLOW_DEV_MODE rides along for the same reason.
                {
                  echo ""
                  echo "COMPOSE_PROFILES=${DOC_ENGINE},cpu,ragflow-go,tei-cpu,deepdoc,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
-                 # The image stamps its git-describe output into /ragflow/VERSION,
-                 # so this checkout reports v0.27.x while --migrate records the
-                 # v1.0.0-rc1.dev1 database marker. Without the override the Go
-                 # server refuses to boot against the marker it just wrote.
-                 echo "RAGFLOW_DEV_MODE=true"
                } >> .env
                RAGFLOW_HTTP_PORT=${SVR_WEB_HTTP_PORT}
                echo "RAGFLOW_HTTP_PORT=${RAGFLOW_HTTP_PORT}" >> ${GITHUB_ENV}
@@ -1416,50 +1357,6 @@ jobs:
           fetch-tags: true
           allow-unsafe-pr-checkout: true
 
-      - name: Build C++ static library (ragflow native backend)
-        # Produces librag_tokenizer_c_api.a with the re2 symbols renamed into
-        # the ragtokre2_ namespace (so it no longer collides with onnxruntime's
-        # bundled re2 copy at link time). Only the .a is needed for the native
-        # integration tests; the per-engine go jobs build the full server.
-        run: |
-          set -euo pipefail
-          # Fail fast if the native-lib user cache is not mounted: a missing
-          # cache would otherwise surface as a cryptic cgo link error later.
-          NATIVE_LIBS_DIR="${RAGFLOW_NATIVE_LIBS_DIR:-${HOME}/ragflow-native-libs}"
-          for lib in office_oxide pdfium-static pdf_oxide onnxruntime; do
-            if [ ! -d "${NATIVE_LIBS_DIR}/${lib}" ]; then
-              echo "ERROR: ${NATIVE_LIBS_DIR}/${lib} missing — native-lib cache not mounted on this runner." >&2
-              exit 1
-            fi
-          done
-
-          BUILDER_CONTAINER=ragflow_build_${GITHUB_RUN_ID}_native_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
-          cleanup_builder() {
-            if [[ -n "${BUILDER_CONTAINER:-}" ]]; then
-              sudo docker rm -f -v "${BUILDER_CONTAINER}" >/dev/null 2>&1 || true
-            fi
-          }
-          trap cleanup_builder EXIT
-
-          TZ=${TZ:-$(readlink -f /etc/localtime | awk -F '/zoneinfo/' '{print $2}')}
-          # Mount the native static-lib user cache into the builder container.
-          # build.sh resolves the libs from RAGFLOW_NATIVE_LIBS_DIR (default
-          # ~/ragflow-native-libs); this pins the same root for the container and
-          # bind-mounts it read-only so the cgo link finds the versioned
-          # v<version>/ dirs without an /opt pre-bake. CI mounts the cache from
-          # the build host (populated by download_dev_deps.py); a missing mount is
-          # caught by the assert below, not by a cryptic cgo link error.
-          export RAGFLOW_NATIVE_LIBS_DIR="${RAGFLOW_NATIVE_LIBS_DIR:-${HOME}/ragflow-native-libs}"
-          sudo docker run --privileged -d --name "${BUILDER_CONTAINER}" \
-            -e TZ="${TZ}" \
-            -e UV_INDEX=https://mirrors.aliyun.com/pypi/simple \
-            -e "RAGFLOW_NATIVE_LIBS_DIR=${RAGFLOW_NATIVE_LIBS_DIR}" \
-            -v "${PWD}:/ragflow" \
-            -v "${PWD}/internal/binding/cpp/resource:/usr/share/infinity/resource" \
-            -v "${RAGFLOW_NATIVE_LIBS_DIR}:${RAGFLOW_NATIVE_LIBS_DIR}:ro" \
-            infiniflow/infinity_builder:ubuntu22_clang20
-          sudo docker exec "${BUILDER_CONTAINER}" bash -c 'git config --global safe.directory "*" && cd /ragflow && ./build.sh --cpp'
-
       - name: Assert pre-seeded DeepDoc testdata
         # Only the self-hosted ragflow-test runners bake infiniflow/ragflow-testdata
         # into /opt/ragflow-testdata — the same image-level contract as
@@ -1536,49 +1433,6 @@ jobs:
           fetch-tags: true
           allow-unsafe-pr-checkout: true
 
-      - name: Build C++ static library
-        # Produces librag_tokenizer_c_api.a (with re2 symbols renamed into the
-        # ragtokre2_ namespace). Only the .a is needed for the integration test
-        # link; we do NOT build the full ragflow:nightly image because this job
-        # starts only the dependency services, not the ragflow-cpu container.
-        run: |
-          set -euo pipefail
-          # Fail fast if the native-lib user cache is not mounted: a missing
-          # cache would otherwise surface as a cryptic cgo link error later.
-          NATIVE_LIBS_DIR="${RAGFLOW_NATIVE_LIBS_DIR:-${HOME}/ragflow-native-libs}"
-          for lib in office_oxide pdfium-static pdf_oxide onnxruntime; do
-            if [ ! -d "${NATIVE_LIBS_DIR}/${lib}" ]; then
-              echo "ERROR: ${NATIVE_LIBS_DIR}/${lib} missing — native-lib cache not mounted on this runner." >&2
-              exit 1
-            fi
-          done
-
-          BUILDER_CONTAINER=ragflow_build_${GITHUB_RUN_ID}_go_int_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
-          cleanup_builder() {
-            if [[ -n "${BUILDER_CONTAINER:-}" ]]; then
-              sudo docker rm -f -v "${BUILDER_CONTAINER}" >/dev/null 2>&1 || true
-            fi
-          }
-          trap cleanup_builder EXIT
-          TZ=${TZ:-$(readlink -f /etc/localtime | awk -F '/zoneinfo/' '{print $2}')}
-          # Mount the native static-lib user cache into the builder container.
-          # build.sh resolves the libs from RAGFLOW_NATIVE_LIBS_DIR (default
-          # ~/ragflow-native-libs); this pins the same root for the container and
-          # bind-mounts it read-only so the cgo link finds the versioned
-          # v<version>/ dirs without an /opt pre-bake. CI mounts the cache from
-          # the build host (populated by download_dev_deps.py); a missing mount is
-          # caught by the assert below, not by a cryptic cgo link error.
-          export RAGFLOW_NATIVE_LIBS_DIR="${RAGFLOW_NATIVE_LIBS_DIR:-${HOME}/ragflow-native-libs}"
-          sudo docker run --privileged -d --name "${BUILDER_CONTAINER}" \
-            -e TZ="${TZ}" \
-            -e UV_INDEX=https://mirrors.aliyun.com/pypi/simple \
-            -e "RAGFLOW_NATIVE_LIBS_DIR=${RAGFLOW_NATIVE_LIBS_DIR}" \
-            -v "${PWD}:/ragflow" \
-            -v "${PWD}/internal/binding/cpp/resource:/usr/share/infinity/resource" \
-            -v "${RAGFLOW_NATIVE_LIBS_DIR}:${RAGFLOW_NATIVE_LIBS_DIR}:ro" \
-            infiniflow/infinity_builder:ubuntu22_clang20
-          sudo docker exec "${BUILDER_CONTAINER}" bash -c 'git config --global safe.directory "*" && cd /ragflow && ./build.sh --cpp'
-
       - name: Prepare function test environment
         working-directory: docker
         run: |
@@ -1614,10 +1468,10 @@ jobs:
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
                # outbound connection from the host can transiently squat on a port
                # inside that range, and `docker compose up` then fails with
-               # "address already in use" even though the reservation succeeded —
-               # the reservation cannot see it because `docker ps` only lists
-               # container-published ports. Largest base is 23820, so offsets must
-               # stay under 8948 for the ceiling to clear 32768.
+               # "address already in use" if a socket appears after the reservation
+               # scan. Host-bound ports are now scanned too, but a bind between the
+               # scan and `docker compose up` remains a race. Largest base is 23820,
+               # so offsets must stay under 8948 for the ceiling to clear 32768.
                case "${DOC_ENGINE}" in
                  elasticsearch) PARTITION_BASE=1000 ;;   # offsets 1000-3999 -> ports <= 27819
                  infinity) PARTITION_BASE=4000 ;;        # offsets 4000-6999 -> ports <= 30819
@@ -1634,14 +1488,36 @@ jobs:
                #     can claim a given port. This is per-PORT, not per-offset, because different
                #     (base, offset) pairs can produce the same host port (e.g. 6380+5999 ==
                #     9380+2999 == 12379); a per-offset guard cannot prevent that collision.
-               #   - port availability = docker ps published ports (sees every container on the
-               #     shared daemon regardless of which runner started it).
-               # No file-system sharing required, no host netns required.
+               #   - port availability = docker ps published ports PLUS a --network host
+               #     helper that reads the host's /proc/net/tcp{,6}. docker ps cannot see
+               #     host processes, host-network containers or leftover docker-proxy binds,
+               #     all of which still make `docker compose up` fail with "address already in use".
+
+               # The runner itself is a container with its own netns, so `ss` here
+               # cannot see the ports Docker binds on the host. Read the host's
+               # /proc/net/tcp{,6} from a short-lived --network host container.
+               host_bound_ports() {
+                 local hex hex_ports
+                 if ! sudo docker image inspect busybox:1.36 >/dev/null 2>&1; then
+                   sudo docker pull busybox:1.36 >/dev/null 2>&1 || {
+                     echo "  WARNING: cannot pull busybox:1.36; host-port scan disabled" >&2
+                     return 0
+                   }
+                 fi
+                 hex_ports=$(sudo docker run --rm --network host --entrypoint cat busybox:1.36 \
+                   /proc/net/tcp /proc/net/tcp6 2>/dev/null \
+                   | awk '$1 ~ /^[0-9]+:$/ {split($2,a,":"); print a[2]}' | sort -u || true)
+                 for hex in ${hex_ports}; do
+                   printf '%d\n' "$((16#${hex}))"
+                 done
+               }
 
                cleanup_stale_port_locks() {
                  local now stale_after net ts before after
                  now=$(date -u +%s)
-                 stale_after=$((60 * 60))
+                 # Outlive the longest job (Go API tests alone allow 60m); a guard
+                 # deleted mid-job lets another runner claim still-bound ports.
+                 stale_after=$((8 * 60 * 60))
                  before=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' | wc -l)
                  for net in $(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}'); do
                    ts=$(sudo docker network inspect --format '{{ index .Labels "ragflow-ci-created" }}' "${net}" 2>/dev/null || true)
@@ -1676,7 +1552,7 @@ jobs:
                    candidate=$(( PARTITION_BASE + ((GITHUB_RUN_ID + RUNNER_NUM * 1000 + attempt * 97) % PARTITION_SIZE) ))
                    # Refresh snapshots on first attempt and after a failed reservation.
                    if [[ ${need_refresh} -eq 1 ]]; then
-                     used=$(sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-' | sort -u || true)
+                     used=$( { sudo docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '[0-9]+->' | tr -d '>-'; host_bound_ports; } | sort -u || true)
                      # Strip both ragflow-ci-port- (current) and ragflow-ci-portguard- (legacy) prefixes.
                      guarded=$(sudo docker network ls --filter "label=ragflow-ci-created" --format '{{.Name}}' 2>/dev/null | sed 's/^ragflow-ci-port\(guard\)\?-//' | sort -u || true)
                      used_n=$(echo "${used}" | grep -c . 2>/dev/null || true)

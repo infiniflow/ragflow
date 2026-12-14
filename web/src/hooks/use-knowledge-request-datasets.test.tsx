@@ -60,30 +60,25 @@ describe('useFetchDatasetsByIds', () => {
     mockListDatasetByIds.mockResolvedValue({ data: { data: [] } });
   });
 
-  it('passes the canvas id through to the by-ids lookup', async () => {
-    renderHook(() => useFetchDatasetsByIds([DatasetId], 'canvas-1'), {
+  it('passes the access user through to the by-ids lookup', async () => {
+    renderHook(() => useFetchDatasetsByIds([DatasetId], 'owner-user'), {
       wrapper: createWrapper(),
     });
 
     await waitFor(() => expect(mockListDatasetByIds).toHaveBeenCalled());
     expect(mockListDatasetByIds).toHaveBeenCalledWith(
       [DatasetId],
-      'canvas-1',
-      undefined,
+      'owner-user',
     );
   });
 
-  it('leaves the canvas id undefined for global lookups', async () => {
+  it('leaves the access user undefined for global lookups', async () => {
     renderHook(() => useFetchDatasetsByIds([DatasetId]), {
       wrapper: createWrapper(),
     });
 
     await waitFor(() => expect(mockListDatasetByIds).toHaveBeenCalled());
-    expect(mockListDatasetByIds).toHaveBeenCalledWith(
-      [DatasetId],
-      undefined,
-      undefined,
-    );
+    expect(mockListDatasetByIds).toHaveBeenCalledWith([DatasetId], undefined);
   });
 });
 
@@ -91,12 +86,12 @@ describe('useFetchKnowledgeList', () => {
   beforeEach(() => {
     mockListDataset.mockClear();
     mockListDataset.mockResolvedValue({
-      data: { data: [], total_datasets: 0 },
+      data: { data: [], total: 0 },
     });
   });
 
-  it('adds canvas_id to the list params when a canvas is given', async () => {
-    renderHook(() => useFetchKnowledgeList(false, '', 30, 'canvas-1'), {
+  it('does not scope dataset list requests to a canvas', async () => {
+    renderHook(() => useFetchKnowledgeList(false, '', 30), {
       wrapper: createWrapper(),
     });
 
@@ -105,12 +100,11 @@ describe('useFetchKnowledgeList', () => {
       expect.objectContaining({
         page: 1,
         page_size: 30,
-        canvas_id: 'canvas-1',
       }),
     );
   });
 
-  it('omits canvas_id without a canvas', async () => {
+  it('does not include canvas_id in dataset list params', async () => {
     renderHook(() => useFetchKnowledgeList(false, 'kw'), {
       wrapper: createWrapper(),
     });

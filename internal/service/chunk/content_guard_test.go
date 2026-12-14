@@ -98,8 +98,9 @@ func newContentGuardTestService(engine *updateChunkTestEngine) *ChunkService {
 		documentDAO: dao.NewDocumentDAO(),
 		// The analyzer pool is not started in unit tests, and the edit path now
 		// refuses to store text without its tokens, so the seams answer instead.
-		tokenizeFunc:            func(text, _ string) (string, error) { return text, nil },
-		fineGrainedTokenizeFunc: func(text, _ string) (string, error) { return text, nil },
+		// These tests verify position/geometry invariants, not derivation; use
+		// a passthrough so no tokenizer pool or model tables are needed.
+		postProcessDerivedFunc: noOpDerivedFunc(),
 	}
 	svc.removeChunkImageFunc = func(string, string) error { return nil }
 	return svc

@@ -12,6 +12,7 @@
  *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
+ *
  */
 
 import { Button } from '@/components/ui/button';
@@ -19,15 +20,20 @@ import { useSettingMenuItems } from '@/ee/pages/user-setting/sidebar/use-setting
 import { cn } from '@/lib/utils';
 import { Routes } from '@/routes';
 import { TFunction } from 'i18next';
-import { LucideUser } from 'lucide-react';
+import { LucideCircleUserRound, LucideSlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useHandleMenuClick } from './hooks';
 
 const menuItems = (t: TFunction) => [
   {
-    icon: <LucideUser className="size-4" />,
-    label: t('setting.profile'),
+    icon: <LucideCircleUserRound className="size-4" />,
+    label: t('setting.profilePage'),
     key: Routes.Profile,
+  },
+  {
+    icon: <LucideSlidersHorizontal className="size-4" />,
+    label: t('setting.preferences'),
+    key: Routes.Preferences,
   },
 ];
 
@@ -39,7 +45,7 @@ export function SideBar() {
   return (
     <aside className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg-base">
       <h2 className="hidden text-base font-medium text-text-primary md:block">
-        {t('setting.settings')}
+        {t('setting.account')}
       </h2>
       <nav className="mt-4 flex-1 overflow-auto py-1">
         <ul className="flex flex-col items-center gap-2 md:items-stretch md:gap-5">
@@ -54,7 +60,7 @@ export function SideBar() {
                   variant="ghost"
                   aria-label={label}
                   className={cn(
-                    'relative h-10 text-base max-md:size-10 max-md:p-0 max-md:justify-center justify-start gap-2.5 px-2 md:px-3',
+                    'relative h-10 rounded-xl text-base max-md:size-10 max-md:p-0 max-md:justify-center justify-start gap-2.5 px-2 md:px-3',
                     activeItemKey === key && 'bg-bg-card text-text-primary',
                   )}
                   onClick={handleMenuClick(key)}

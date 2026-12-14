@@ -418,7 +418,7 @@ func TestXiaomiListModelsHappyPath(t *testing.T) {
 	}
 
 	// The remote payload only carries ids, so the catalog must backfill types.
-	wantTypes := []string{"chat", "vision"}
+	wantTypes := []string{"chat", "vlm"}
 	for _, want := range wantTypes {
 		found := false
 		for _, got := range models[0].ModelTypes {

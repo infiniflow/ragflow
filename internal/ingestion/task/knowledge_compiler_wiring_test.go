@@ -18,7 +18,6 @@ package task
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -50,15 +49,13 @@ func TestKnowledgeCompilerRegisteredByWiring(t *testing.T) {
 
 type wikiPageStoreEngine struct {
 	engine.DocEngine
-	row      map[string]interface{}
-	getErr   error
-	getCalls int
-	getIndex string
-	getID    string
-	getKbIDs []string
+	row       map[string]interface{}
+	searchReq *types.SearchRequest
+	getCalls  int
 }
 
 func (e *wikiPageStoreEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.searchReq = req
 	row := make(map[string]interface{})
 	for _, field := range req.SelectFields {
 		if value, ok := e.row[field]; ok {
@@ -68,78 +65,56 @@ func (e *wikiPageStoreEngine) Search(_ context.Context, req *types.SearchRequest
 	return &types.SearchResult{Chunks: []map[string]interface{}{row}}, nil
 }
 
-func (e *wikiPageStoreEngine) GetChunk(_ context.Context, index, id string, kbIDs []string) (interface{}, error) {
+func (e *wikiPageStoreEngine) GetChunk(_ context.Context, _, _ string, _ []string) (interface{}, error) {
 	e.getCalls++
-	e.getIndex = index
-	e.getID = id
-	e.getKbIDs = append([]string(nil), kbIDs...)
-	return e.row, e.getErr
+	return nil, nil
 }
 
-func TestWikiPageStoreReadsBody(t *testing.T) {
-	const body = "# Alpha\n\n**Body** links to [Beta](artifact/kb1/entity/beta)."
-	getErr := errors.New("get chunk failed")
+func TestWikiPageStoreReturnsMetadataWithoutFetchingBody(t *testing.T) {
 	paths := []struct {
-		name string
-		read func(context.Context, *kcWikiPageStore) ([]kc.WikiPageCandidate, error)
+		name      string
+		available int
+		read      func(context.Context, *kcWikiPageStore) ([]kc.WikiPageCandidate, error)
 	}{
-		{name: "similar", read: func(ctx context.Context, store *kcWikiPageStore) ([]kc.WikiPageCandidate, error) {
+		{name: "similar", available: 1, read: func(ctx context.Context, store *kcWikiPageStore) ([]kc.WikiPageCandidate, error) {
 			return store.FindSimilarPages(ctx, "t1", "kb1", []float32{1, 2}, 3)
 		}},
-		{name: "slug", read: func(ctx context.Context, store *kcWikiPageStore) ([]kc.WikiPageCandidate, error) {
+		{name: "slug", available: 1, read: func(ctx context.Context, store *kcWikiPageStore) ([]kc.WikiPageCandidate, error) {
 			page, err := store.GetPageBySlug(ctx, "t1", "kb1", "entity/alpha")
 			if page == nil {
 				return nil, err
 			}
 			return []kc.WikiPageCandidate{*page}, err
 		}},
-		{name: "source chunks", read: func(ctx context.Context, store *kcWikiPageStore) ([]kc.WikiPageCandidate, error) {
+		{name: "source chunks", available: 0, read: func(ctx context.Context, store *kcWikiPageStore) ([]kc.WikiPageCandidate, error) {
 			return store.FindPagesBySourceChunks(ctx, "t1", "kb1", []string{"source1"}, 3)
 		}},
 	}
-	cases := []struct {
-		name         string
-		canonical    string
-		hasCanonical bool
-		getErr       error
-		wantBody     string
-		wantGetCalls int
-	}{
-		{name: "stored markdown", wantBody: body, wantGetCalls: 1},
-		{name: "empty canonical", hasCanonical: true, wantBody: body, wantGetCalls: 1},
-		{name: "canonical wins", canonical: "# Updated body", hasCanonical: true, wantBody: "# Updated body"},
-		{name: "whitespace canonical", canonical: "\n\t ", hasCanonical: true},
-		{name: "load failure", getErr: getErr, wantGetCalls: 1},
+	row := map[string]interface{}{
+		"id": "page1", "slug_kwd": "entity/alpha", "title_kwd": "Alpha",
+		"page_type_kwd": "entity", "summary_with_weight": "Alpha summary",
+		"content_with_weight": "stale body must not be fetched", "compile_kwd": "wiki_page",
 	}
 	for _, path := range paths {
 		t.Run(path.name, func(t *testing.T) {
-			for _, tc := range cases {
-				t.Run(tc.name, func(t *testing.T) {
-					row := map[string]interface{}{
-						"id": "page1", "slug_kwd": "entity/alpha", "md_with_weight": body,
-						"compile_kwd": "wiki_page", "page_type_kwd": "entity",
-					}
-					if tc.hasCanonical {
-						row["content_with_weight"] = tc.canonical
-					}
-					eng := &wikiPageStoreEngine{row: row, getErr: tc.getErr}
-					pages, err := path.read(t.Context(), &kcWikiPageStore{docEngine: eng})
-					if !errors.Is(err, tc.getErr) {
-						t.Fatalf("read error = %v, want %v", err, tc.getErr)
-					}
-					if eng.getCalls != tc.wantGetCalls {
-						t.Fatalf("GetChunk calls = %d, want %d", eng.getCalls, tc.wantGetCalls)
-					}
-					if eng.getCalls > 0 && (eng.getIndex != "ragflow_t1" || eng.getID != "page1" || len(eng.getKbIDs) != 1 || eng.getKbIDs[0] != "kb1") {
-						t.Fatalf("GetChunk scope = (%q, %q, %v), want (ragflow_t1, page1, [kb1])", eng.getIndex, eng.getID, eng.getKbIDs)
-					}
-					if err != nil {
-						return
-					}
-					if len(pages) != 1 || pages[0].ContentMD != tc.wantBody || pages[0].ContentMDRaw != tc.wantBody {
-						t.Fatalf("pages = %+v, want one page with body %q", pages, tc.wantBody)
-					}
-				})
+			eng := &wikiPageStoreEngine{row: row}
+			pages, err := path.read(t.Context(), &kcWikiPageStore{docEngine: eng})
+			if err != nil {
+				t.Fatalf("read error = %v", err)
+			}
+			if eng.getCalls != 0 {
+				t.Fatalf("GetChunk calls = %d, want 0", eng.getCalls)
+			}
+			if len(pages) != 1 || pages[0].Slug != "entity/alpha" || pages[0].Summary != "Alpha summary" {
+				t.Fatalf("pages = %+v, want metadata-only candidate", pages)
+			}
+			if got := eng.searchReq.Filter["available_int"]; got != path.available {
+				t.Fatalf("available_int filter = %v, want %d", got, path.available)
+			}
+			for _, field := range eng.searchReq.SelectFields {
+				if field == "content_with_weight" {
+					t.Fatal("page body should not be selected during reconciliation")
+				}
 			}
 		})
 	}

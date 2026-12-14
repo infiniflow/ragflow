@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/service/nav"
 
@@ -21,6 +23,13 @@ import (
 type memNavEngine struct {
 	rows   []map[string]interface{}
 	nextID int
+
+	// honorLexical turns a MatchTextExpr from a no-op into a naive "every
+	// whitespace token appears in the row" check over content_ltks /
+	// content_sm_ltks / name. The search-forest tests need it to tell a document
+	// whose SUMMARY matched from one whose CHAPTER matched; the rest of the suite
+	// leaves it off so a keyword search is row-shape filtering only.
+	honorLexical bool
 
 	// searches records every SearchRequest so a test can pin the request shape
 	// (e.g. that nav reads opt out of the retrieval-only available_int=1 default).
@@ -88,14 +97,20 @@ func (m *memNavEngine) Search(_ context.Context, req *types.SearchRequest) (*typ
 	// keyword search would look broken in tests.
 	hasDense := false
 	var queryVec []float64
+	lexical := ""
 	if len(req.MatchExprs) > 0 {
 		if de, ok := req.MatchExprs[0].(*types.MatchDenseExpr); ok {
 			hasDense = true
 			queryVec = de.EmbeddingData
+		} else if mt, ok := req.MatchExprs[0].(*types.MatchTextExpr); ok && m.honorLexical {
+			lexical = mt.MatchingText
 		}
 	}
 	for _, r := range m.rows {
 		if !matchNavRow(r, req.Filter) {
+			continue
+		}
+		if lexical != "" && !memLexicalMatch(r, lexical) {
 			continue
 		}
 		if hasDense {
@@ -243,6 +258,24 @@ func navValueList(v interface{}) ([]interface{}, bool) {
 	default:
 		return []interface{}{v}, false
 	}
+}
+
+// memLexicalMatch is the double's stand-in for a BM25 leg: every whitespace
+// token of the query must appear in one of the row's indexed text columns. It is
+// deliberately crude — the row-shape and forest-assembly logic under test must
+// not depend on real scoring.
+func memLexicalMatch(row map[string]interface{}, query string) bool {
+	text := ""
+	for _, field := range []string{"content_ltks", "content_sm_ltks", "name"} {
+		text += " " + common.FirstEngineString(row[field])
+	}
+	text = strings.ToLower(text)
+	for _, token := range strings.Fields(strings.ToLower(query)) {
+		if !strings.Contains(text, token) {
+			return false
+		}
+	}
+	return true
 }
 
 func scoreNavOf(r map[string]interface{}) float64 {
@@ -579,6 +612,326 @@ func TestNavService_ListClusters_SearchReturnsPrunedForest(t *testing.T) {
 	}
 	if clusters[0].Matched {
 		t.Error("a non-search read must not mark nodes as hits")
+	}
+}
+
+// TestNavService_ListClusters_SearchIncludesChapterHits pins the three hit kinds
+// a navigation search can report. A document is a hit when its own nav summary
+// matches ("doc"), when one of its structure-graph chapters matches ("chapter"),
+// or both ("both") — and a chapter hit is how a chapter-only match reaches the
+// tree at all, since only the document has a nav row.
+func TestNavService_ListClusters_SearchIncludesChapterHits(t *testing.T) {
+	eng := newMemNavEngine()
+	eng.honorLexical = true
+	ns := newTestNav(eng)
+	const rootCluster = "苏轼 11111111"
+	rows := []map[string]interface{}{
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavCluster,
+			"title_kwd": rootCluster, "parent_kwd": navRootParent, "depth_int": 0,
+			"doc_count_int": 3, "doc_ids_kwd": []string{"d1", "d2", "d3"},
+			"content_with_weight": `{"type":"nav_cluster","description":"苏轼主题"}`,
+		},
+		// d1: the SUMMARY does not match, one of its chapters does.
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavDoc,
+			"doc_id": "d1", "parent_kwd": rootCluster, "depth_int": 1,
+			"title_kwd": "苏轼生平", "doc_count_int": 1,
+			"content_ltks": "sushi biography", "content_sm_ltks": "sushi biography",
+			"content_with_weight": `{"type":"nav_doc","description":"苏轼生平"}`,
+		},
+		// d2: the SUMMARY matches AND a chapter matches -> both.
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavDoc,
+			"doc_id": "d2", "parent_kwd": rootCluster, "depth_int": 1,
+			"title_kwd": "高氏墓志", "doc_count_int": 1,
+			"content_ltks": "gaoshi inscription", "content_sm_ltks": "gaoshi inscription",
+			"content_with_weight": `{"type":"nav_doc","description":"高氏墓志"}`,
+		},
+		// d3: neither the summary nor a chapter matches.
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavDoc,
+			"doc_id": "d3", "parent_kwd": rootCluster, "depth_int": 1,
+			"title_kwd": "苏轼年谱", "doc_count_int": 1,
+			"content_ltks": "sushi chronology", "content_sm_ltks": "sushi chronology",
+			"content_with_weight": `{"type":"nav_doc","description":"苏轼年谱"}`,
+		},
+		// Doc-level structure chapters: the tree's expandable nodes. name_kwd is
+		// what the search reports back so the tree can mark the matched rows.
+		{
+			"compile_kwd": "tree", "type_kwd": "entity", "knowledge_graph_kwd": "entity",
+			"scope_kwd": "doc", "doc_id": "d1", "name_kwd": "高氏去世",
+			"content_ltks": "gaoshi death chapter", "content_sm_ltks": "gaoshi death chapter",
+		},
+		{
+			"compile_kwd": "tree", "type_kwd": "entity", "knowledge_graph_kwd": "entity",
+			"scope_kwd": "doc", "doc_id": "d2", "name_kwd": "高氏墓志章节",
+			"content_ltks": "gaoshi inscription chapter", "content_sm_ltks": "gaoshi inscription chapter",
+		},
+		{
+			"compile_kwd": "tree", "type_kwd": "entity", "knowledge_graph_kwd": "entity",
+			"scope_kwd": "doc", "doc_id": "d3", "name_kwd": "年谱章节",
+			"content_ltks": "chronology chapter", "content_sm_ltks": "chronology chapter",
+		},
+		// A chapter hit for a document with no nav_doc leaf (d9) must not be
+		// surfaced: the tree has nothing to attach it to.
+		{
+			"compile_kwd": "tree", "type_kwd": "entity", "knowledge_graph_kwd": "entity",
+			"scope_kwd": "doc", "doc_id": "d9", "name_kwd": "孤立章节",
+			"content_ltks": "gaoshi orphan", "content_sm_ltks": "gaoshi orphan",
+		},
+		// A dataset-level merged entity row: also a structure entity, but its
+		// doc_id is the dataset, so it is not a chapter of any document.
+		{
+			"compile_kwd": "tree", "type_kwd": "entity", "knowledge_graph_kwd": "entity",
+			"scope_kwd": "dataset", "doc_id": "kb1", "name_kwd": "合并实体",
+			"content_ltks": "gaoshi merged", "content_sm_ltks": "gaoshi merged",
+		},
+	}
+	if _, err := eng.InsertChunks(t.Context(), rows, "", "kb1", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	nodes, total, err := ns.ListClusters(t.Context(), "t1", "kb1", "gaoshi", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byDoc := make(map[string]nav.NavNode)
+	clusterMatched := false
+	for _, n := range nodes {
+		if n.Type == "doc" {
+			byDoc[n.DocID] = n
+			continue
+		}
+		if n.Matched {
+			clusterMatched = true
+		}
+	}
+	if clusterMatched {
+		t.Error("a cluster row must stay structure-only, never a hit")
+	}
+	if _, ok := byDoc["d3"]; ok {
+		t.Error("d3 has no matching summary or chapter, must not be a hit")
+	}
+	if _, ok := byDoc["d9"]; ok {
+		t.Error("a chapter hit for a document without a nav_doc leaf must be dropped")
+	}
+	if got := byDoc["d1"]; !got.Matched || got.MatchKind != nav.MatchKindChapter {
+		t.Errorf("d1 = %+v, want matched chapter hit", got)
+	}
+	if got := byDoc["d2"]; !got.Matched || got.MatchKind != nav.MatchKindBoth {
+		t.Errorf("d2 = %+v, want matched both hit", got)
+	}
+	// The hit names the chapter that matched so the tree can mark and keep that
+	// row — the structure response carries no per-entity match flags.
+	if got := byDoc["d1"].MatchedChapters; !reflect.DeepEqual(got, []string{"高氏去世"}) {
+		t.Errorf("d1 matched chapters = %v, want [高氏去世]", got)
+	}
+	if got := byDoc["d2"].MatchedChapters; !reflect.DeepEqual(got, []string{"高氏墓志章节"}) {
+		t.Errorf("d2 matched chapters = %v, want [高氏墓志章节]", got)
+	}
+	// Both hits live in one cluster: the header counts clusters, not documents.
+	if total != 1 {
+		t.Errorf("search total = %d, want 1 (the single cluster the hits landed in)", total)
+	}
+	// The chapter leg must address doc-level entity rows only: the dataset-level
+	// merged row (scope_kwd=dataset) carries the dataset id in doc_id, so it must
+	// be excluded by the filter and never become a hit under doc "kb1".
+	var chapterReq *types.SearchRequest
+	for _, req := range eng.searches {
+		if req.Filter["knowledge_graph_kwd"] != nil {
+			chapterReq = req
+			break
+		}
+	}
+	if chapterReq == nil {
+		t.Fatal("no chapter search was issued")
+	}
+	if got := chapterReq.Filter["scope_kwd"]; !reflect.DeepEqual(got, []string{"doc"}) {
+		t.Errorf("chapter search scope_kwd = %#v, want [doc]", got)
+	}
+	if got := chapterReq.Filter["kb_id"]; !reflect.DeepEqual(got, []string{"kb1"}) {
+		t.Errorf("chapter search kb_id = %#v, want [kb1]", got)
+	}
+}
+
+// TestNavService_ListClusters_SearchReportsEveryMatchedChapter pins that the
+// chapter list a hit carries is not capped per document: the tree marks and keeps
+// every chapter the keywords matched, so every name has to arrive. The query's
+// row budget (chapterRowBudget) is the only bound.
+func TestNavService_ListClusters_SearchReportsEveryMatchedChapter(t *testing.T) {
+	eng := newMemNavEngine()
+	eng.honorLexical = true
+	ns := newTestNav(eng)
+	const rootCluster = "苏轼 11111111"
+	rows := []map[string]interface{}{
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavCluster,
+			"title_kwd": rootCluster, "parent_kwd": navRootParent, "depth_int": 0,
+			"doc_count_int": 1, "doc_ids_kwd": []string{"d1"},
+		},
+		// d1 matches only through its chapters.
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavDoc,
+			"doc_id": "d1", "parent_kwd": rootCluster, "depth_int": 1,
+			"title_kwd": "苏轼生平", "doc_count_int": 1,
+			"content_ltks": "sushi biography", "content_sm_ltks": "sushi biography",
+		},
+	}
+	for i := 0; i < 25; i++ {
+		rows = append(rows, map[string]interface{}{
+			"compile_kwd": "tree", "type_kwd": "entity", "knowledge_graph_kwd": "entity",
+			"scope_kwd": "doc", "doc_id": "d1",
+			"name_kwd":     fmt.Sprintf("gaoshi 章节 %02d", i),
+			"content_ltks": "gaoshi chapter", "content_sm_ltks": "gaoshi chapter",
+		})
+	}
+	if _, err := eng.InsertChunks(t.Context(), rows, "", "kb1", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	nodes, _, err := ns.ListClusters(t.Context(), "t1", "kb1", "gaoshi", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hit *nav.NavNode
+	for i := range nodes {
+		if nodes[i].DocID == "d1" {
+			hit = &nodes[i]
+			break
+		}
+	}
+	if hit == nil {
+		t.Fatal("d1 is a chapter hit and must be in the forest")
+	}
+	if got := len(hit.MatchedChapters); got != 25 {
+		t.Errorf("matched chapters = %d, want 25 (no per-document cap)", got)
+	}
+	if hit.MatchedChapters[0] != "gaoshi 章节 00" || hit.MatchedChapters[24] != "gaoshi 章节 24" {
+		t.Errorf("matched chapters = %v, want every chapter in engine order", hit.MatchedChapters)
+	}
+}
+
+// TestNavService_ListClusters_SearchChaptersDisabled pins the document-only
+// fallback (RAGFLOW_NAV_SEARCH_CHAPTERS=0): a chapter match no longer surfaces
+// its document, a summary match still does, and the extra lexical query over the
+// chapter rows is not issued at all — that query is the whole cost the switch
+// exists to avoid.
+func TestNavService_ListClusters_SearchChaptersDisabled(t *testing.T) {
+	eng := newMemNavEngine()
+	eng.honorLexical = true
+	ns := newTestNav(eng)
+	ns.SetSearchChapters(false)
+	const rootCluster = "苏轼 11111111"
+	rows := []map[string]interface{}{
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavCluster,
+			"title_kwd": rootCluster, "parent_kwd": navRootParent, "depth_int": 0,
+			"doc_count_int": 2, "doc_ids_kwd": []string{"d1", "d2"},
+		},
+		// d1 matches only through a chapter, so with the switch off it is not a
+		// hit at all.
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavDoc,
+			"doc_id": "d1", "parent_kwd": rootCluster, "depth_int": 1,
+			"title_kwd": "苏轼生平", "doc_count_int": 1,
+			"content_ltks": "sushi biography", "content_sm_ltks": "sushi biography",
+		},
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavDoc,
+			"doc_id": "d2", "parent_kwd": rootCluster, "depth_int": 1,
+			"title_kwd": "高氏墓志", "doc_count_int": 1,
+			"content_ltks": "gaoshi inscription", "content_sm_ltks": "gaoshi inscription",
+		},
+		{
+			"compile_kwd": "tree", "type_kwd": "entity", "knowledge_graph_kwd": "entity",
+			"scope_kwd": "doc", "doc_id": "d1",
+			"content_ltks": "gaoshi death chapter", "content_sm_ltks": "gaoshi death chapter",
+		},
+	}
+	if _, err := eng.InsertChunks(t.Context(), rows, "", "kb1", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	nodes, total, err := ns.ListClusters(t.Context(), "t1", "kb1", "gaoshi", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byDoc := make(map[string]nav.NavNode)
+	for _, n := range nodes {
+		if n.Type == "doc" {
+			byDoc[n.DocID] = n
+		}
+	}
+	if _, ok := byDoc["d1"]; ok {
+		t.Error("d1 matched only through a chapter, it must not be a hit when chapter search is off")
+	}
+	if got := byDoc["d2"]; !got.Matched || got.MatchKind != nav.MatchKindDoc {
+		t.Errorf("d2 = %+v, want the summary hit", got)
+	}
+	if total != 1 {
+		t.Errorf("search total = %d, want 1", total)
+	}
+	for _, req := range eng.searches {
+		if req.Filter["knowledge_graph_kwd"] != nil {
+			t.Fatal("chapter search was issued although it is disabled")
+		}
+	}
+}
+
+// TestNavService_ListClusters_SearchCapsUnionAtPageSize pins that the two hit
+// legs share ONE page: a search may match documents by their summary AND by
+// their chapters, and returning both sets in full would break the page-size
+// contract the browsing mode honours. Document hits win the page (they keep the
+// engine's ranking); chapter-only hits fill what is left.
+func TestNavService_ListClusters_SearchCapsUnionAtPageSize(t *testing.T) {
+	eng := newMemNavEngine()
+	eng.honorLexical = true
+	ns := newTestNav(eng)
+	const rootCluster = "苏轼 11111111"
+	rows := []map[string]interface{}{
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavCluster,
+			"title_kwd": rootCluster, "parent_kwd": navRootParent, "depth_int": 0,
+			"doc_count_int": 2, "doc_ids_kwd": []string{"d1", "d2"},
+		},
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavDoc,
+			"doc_id": "d1", "parent_kwd": rootCluster, "depth_int": 1,
+			"title_kwd": "苏轼生平", "doc_count_int": 1,
+			"content_ltks": "sushi biography", "content_sm_ltks": "sushi biography",
+		},
+		{
+			"compile_kwd": navCompileKwd, "type_kwd": nav.TypeNavDoc,
+			"doc_id": "d2", "parent_kwd": rootCluster, "depth_int": 1,
+			"title_kwd": "高氏墓志", "doc_count_int": 1,
+			"content_ltks": "gaoshi inscription", "content_sm_ltks": "gaoshi inscription",
+		},
+		{
+			"compile_kwd": "tree", "type_kwd": "entity", "knowledge_graph_kwd": "entity",
+			"scope_kwd": "doc", "doc_id": "d1",
+			"content_ltks": "gaoshi death chapter", "content_sm_ltks": "gaoshi death chapter",
+		},
+	}
+	if _, err := eng.InsertChunks(t.Context(), rows, "", "kb1", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	nodes, total, err := ns.ListClusters(t.Context(), "t1", "kb1", "gaoshi", 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docs []string
+	for _, n := range nodes {
+		if n.Type == "doc" {
+			docs = append(docs, n.DocID)
+		}
+	}
+	if !reflect.DeepEqual(docs, []string{"d2"}) {
+		t.Errorf("doc hits = %v, want [d2]: the summary hit fills the single-page union", docs)
+	}
+	if total != 1 {
+		t.Errorf("search total = %d, want 1", total)
 	}
 }
 

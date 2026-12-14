@@ -19,6 +19,7 @@ import (
 	"ragflow/internal/entity"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
+	"ragflow/internal/testutil"
 )
 
 // The engine double replaces persistence only; replacement, scope checks,
@@ -107,7 +108,6 @@ type dirtyWikiReconcilePublisher struct {
 	publish func() error
 }
 
-func (*dirtyWikiReconcilePublisher) Provision(context.Context) error { return nil }
 func (p *dirtyWikiReconcilePublisher) Publish(context.Context, string, string, string, string, []string, []string) error {
 	p.calls++
 	if p.publish != nil {
@@ -122,7 +122,7 @@ func dirtyWikiReconcileSetup(t *testing.T, fileDB ...bool) (*dirtyWikiReconcileE
 	if len(fileDB) > 0 && fileDB[0] {
 		dsn = filepath.Join(t.TempDir(), "wiki.db") + "?_pragma=busy_timeout(0)"
 	}
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,10 +135,16 @@ func dirtyWikiReconcileSetup(t *testing.T, fileDB ...bool) (*dirtyWikiReconcileE
 			t.Error(err)
 		}
 	})
-	if err := db.AutoMigrate(&entity.WikiDocumentDirty{}); err != nil {
+	if err := db.AutoMigrate(&entity.WikiDocumentDirty{}, &entity.Knowledgebase{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&entity.WikiDocumentDirty{DocumentID: "document", DatasetID: "dataset", TenantID: "tenant", Revision: 2}).Error; err != nil {
+		t.Fatal(err)
+	}
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{
+		ID: "dataset", TenantID: "tenant", Name: "test dataset", EmbdID: "dataset-embedding-model", CreatedBy: "owner", Status: &valid,
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	previous := kcWiringDeps
@@ -199,7 +205,9 @@ func TestDirtyWikiStoredSourceTextReachesMAPRequest(t *testing.T) {
 	foreign["id"], foreign["doc_id"], foreign["content_with_weight"] = "foreign-source", "another-document", "exclude foreign rows"
 	eng.rows["foreign-source"] = foreign
 	chat := &dirtyWikiMAPCapture{}
-	kc.SetDepsResolver(func(context.Context, string, string, string) (kc.Deps, error) {
+	var gotEmbeddingModel string
+	kc.SetDepsResolver(func(_ context.Context, _, _, embeddingModel string) (kc.Deps, error) {
+		gotEmbeddingModel = embeddingModel
 		return kc.Deps{Chat: chat}, nil
 	})
 	t.Cleanup(func() { kc.SetDepsResolver(newKnowledgeCompilerDepsResolver()) })
@@ -210,6 +218,9 @@ func TestDirtyWikiStoredSourceTextReachesMAPRequest(t *testing.T) {
 	}
 	if len(chat.requests) != 1 {
 		t.Fatalf("MAP request count = %d, want 1", len(chat.requests))
+	}
+	if gotEmbeddingModel != "dataset-embedding-model" {
+		t.Fatalf("embedding model = %q, want dataset-embedding-model", gotEmbeddingModel)
 	}
 	prompt := chat.requests[0].UserPrompt
 	if !strings.Contains(prompt, body) || !strings.Contains(prompt, "source") {

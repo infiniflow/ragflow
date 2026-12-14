@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 )
@@ -67,6 +68,92 @@ func CompilationRowType(row map[string]any) string {
 		return kind
 	}
 	return compilationString(row["type_kwd"])
+}
+
+// compilationRowTypes are the type_kwd values a compiled row can carry while its
+// compile_kwd is empty - the older shape of the same rows. Reading compile_kwd
+// alone would classify such a row as a plain chunk and let a document replay
+// delete it.
+var compilationRowTypes = map[string]struct{}{
+	"wiki_page":               {},
+	"wiki_section":            {},
+	"wiki_entity":             {},
+	"wiki_relation":           {},
+	"wiki_contribution_state": {},
+	"wiki_map_active":         {},
+	"wiki_map_extract":        {},
+	"entity":                  {},
+	"relation":                {},
+	"kg_build_meta":           {},
+}
+
+// IsCompilationRow reports whether a row on the document axis belongs to the
+// knowledge compilation pass rather than to the chunk set.
+//
+// A document replay rebuilds the chunks and clears what the engine holds for the
+// document. The compiled products (wiki pages, sections, tree and mindmap nodes)
+// carry the same doc_id but are not in the chunk history, so clearing by doc_id
+// would delete them without restoring them. They are recognized here in all three
+// shapes the rows have been written in: compile_kwd set, a role carried in
+// compile_kwd, or only type_kwd set.
+func IsCompilationRow(row map[string]any) bool {
+	if compilationString(row["compile_kwd"]) != "" {
+		return true
+	}
+	if CompilationRowType(row) != "" {
+		return true
+	}
+	_, isType := compilationRowTypes[compilationString(row["type_kwd"])]
+	return isType
+}
+
+// RowCreatedAtMillis reads the moment a compiled row appeared, from the stamp the
+// writer left on it.
+//
+// The compile pass stamps every merged row with create_timestamp_flt in seconds;
+// a rebuild re-stamps the body it rewrote, so the value says when the row was last
+// written rather than when it was first created. That is what a restore needs: a
+// row stamped after the anchor is a product of a version the restore is undoing,
+// whether it was created then or rewritten then.
+//
+// A millisecond stamp is accepted as well (a magnitude test tells the two apart),
+// because another producer may write it that way and the caller only needs the
+// unit to be right. A row with no stamp is not dated: callers must treat that as
+// "cannot be placed" rather than as "created at zero".
+func RowCreatedAtMillis(row map[string]any) (int64, bool) {
+	raw, ok := row["create_timestamp_flt"]
+	if !ok {
+		return 0, false
+	}
+	var stamp float64
+	switch value := raw.(type) {
+	case float64:
+		stamp = value
+	case float32:
+		stamp = float64(value)
+	case int:
+		stamp = float64(value)
+	case int64:
+		stamp = float64(value)
+	case int32:
+		stamp = float64(value)
+	case json.Number:
+		parsed, err := value.Float64()
+		if err != nil {
+			return 0, false
+		}
+		stamp = parsed
+	default:
+		return 0, false
+	}
+	if stamp <= 0 {
+		return 0, false
+	}
+	if stamp > 1e11 {
+		// Already milliseconds (1e11 seconds is the year 5138).
+		return int64(stamp), true
+	}
+	return int64(stamp * 1000), true
 }
 
 func WikiPageCategory(row map[string]any) string {

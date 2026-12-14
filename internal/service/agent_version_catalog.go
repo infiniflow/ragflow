@@ -36,6 +36,7 @@ type AgentVersionMetadata struct {
 type AgentVersionCatalogItem struct {
 	ID       string                 `json:"id"`
 	Name     string                 `json:"name"`
+	Nickname string                 `json:"nickname"`
 	Versions []AgentVersionMetadata `json:"versions"`
 }
 
@@ -49,12 +50,17 @@ func (s *AgentService) ListVersionCatalog(ctx context.Context, canvasCategory, a
 		return nil, fmt.Errorf("scope version catalog: %w", err)
 	}
 	items := make([]AgentVersionCatalogItem, 0)
-	var canvases []entity.UserCanvas
+	var canvases []struct {
+		ID       string
+		Title    *string
+		Nickname string `gorm:"column:nickname"`
+	}
 	if err := scope.Apply(dao.DB.WithContext(ctx).Model(&entity.UserCanvas{})).
-		Select("id", "title").
-		Where("canvas_category = ?", canvasCategory).
-		Order("create_time DESC").Order("id ASC").
-		Find(&canvases).Error; err != nil {
+		Select("user_canvas.id", "user_canvas.title", "owner.nickname AS nickname").
+		Joins("LEFT JOIN user AS owner ON user_canvas.user_id = owner.id").
+		Where("user_canvas.canvas_category = ?", canvasCategory).
+		Order("user_canvas.create_time DESC").Order("user_canvas.id ASC").
+		Scan(&canvases).Error; err != nil {
 		return nil, fmt.Errorf("list version catalog canvases: %w", err)
 	}
 	canvasIDs := make([]string, 0, len(canvases))
@@ -63,7 +69,7 @@ func (s *AgentService) ListVersionCatalog(ctx context.Context, canvasCategory, a
 		indexByID[canvas.ID] = len(items)
 		canvasIDs = append(canvasIDs, canvas.ID)
 		items = append(items, AgentVersionCatalogItem{
-			ID: canvas.ID, Name: derefString(canvas.Title),
+			ID: canvas.ID, Name: derefString(canvas.Title), Nickname: canvas.Nickname,
 			Versions: make([]AgentVersionMetadata, 0),
 		})
 	}

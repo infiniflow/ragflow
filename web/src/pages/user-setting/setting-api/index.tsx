@@ -14,15 +14,27 @@
  *  limitations under the License.
  */
 
+import ChatApiKeyModal from '@/components/api-service/chat-api-key-modal';
 import ApiContent from '@/components/api-service/chat-overview-modal/api-content';
+import { LangfuseCard } from '@/pages/user-setting/setting-model/langfuse';
+import apiDoc from '@parent/docs/references/http_api_reference.md?raw';
 import { UserSettingCloseButton } from '../components/user-setting-close-button';
 
-const ApiPage = () => {
+const renderApiKeyModal = (hideModal: () => void) => (
+  <ChatApiKeyModal hideModal={hideModal} idKey="dialogId" />
+);
+
+const ApiPage = ({ additionalSource }: { additionalSource?: string }) => {
   return (
     <section className="relative size-full min-w-0 pt-16">
       <UserSettingCloseButton />
       <div className="flex size-full min-h-0 min-w-0 overflow-hidden px-4 pb-6 md:px-8">
-        <ApiContent idKey="dialogId" />
+        <ApiContent
+          source={apiDoc}
+          additionalSource={additionalSource}
+          renderApiKeyModal={renderApiKeyModal}
+          footer={<LangfuseCard />}
+        />
       </div>
     </section>
   );

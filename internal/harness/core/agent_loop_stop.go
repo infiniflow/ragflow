@@ -248,6 +248,10 @@ func WithPreemptDelay[T any](delay time.Duration) PushOption[T] {
 	}
 }
 
+// WithPushStrategy consults fn at push time to decide the push options.
+// fn observes the active turn's run context and TurnContext, or — while the
+// loop is idle — the caller's context from PushContext (context.TODO() for
+// Push) and a nil TurnContext.
 func WithPushStrategy[T any](fn func(ctx context.Context, tc *TurnContext[T]) []PushOption[T]) PushOption[T] {
 	return func(cfg *pushConfig[T]) {
 		cfg.pushStrategy = fn

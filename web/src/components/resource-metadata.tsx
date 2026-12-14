@@ -22,7 +22,7 @@ export function ResourceMetadata({
   }
 
   return (
-    <div className="min-w-0 truncate text-xs text-text-secondary">
+    <div className="min-w-0 truncate text-xs italic text-text-secondary">
       {createTime && (
         <span className="mr-3">
           {t('common.createdAt')} {createTime}

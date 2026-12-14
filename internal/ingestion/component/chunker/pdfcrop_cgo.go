@@ -1,5 +1,21 @@
 //go:build cgo
 
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package chunker — on-demand PDF section cropping.
 //
 // When the upstream Parser forwards storage references (doc_id / bucket /
@@ -26,6 +42,7 @@ import (
 	"ragflow/internal/deepdoc/parser/pdf/util"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/ingestion/component"
+	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
@@ -175,6 +192,13 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 	}
 
 	total := int64(len(candidateIndices))
+	// Establish the crop unit up front so the progress snapshot has an Active
+	// position while the (potentially slow) render/upload loop runs. One counter
+	// drives both the fraction and detail channels; a cancelled run reports none.
+	var cropCounter *progress.Counter
+	if ctx.Err() == nil {
+		cropCounter = progress.NewCounter(ctx, progress.UnitImageCrop, uint32(total), progress.Window{Span: 1})
+	}
 	var settled atomic.Int64
 	pool := cropWorkerPool()
 	futs := make([]utility.WorkerPoolFuture[cropJob, struct{}], 0, len(candidateIndices))
@@ -190,7 +214,9 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 			defer func() {
 				if jobCtx.Err() == nil {
 					done := settled.Add(1)
-					agentruntime.ReportComponentFraction(jobCtx, float64(done)/float64(total))
+					if cropCounter != nil {
+						cropCounter.Report(uint32(done), uint32(total))
+					}
 				}
 			}()
 
@@ -222,9 +248,7 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 			// chunk's image until the later batch upload pass
 			// (imageUploadDecorator). The batch pass is idempotent: it skips
 			// any chunk whose img_id is already set, so an upload that fails
-			// here simply falls through to that retry path. kb_id is empty
-			// only in canvas debug (dry-run) mode, where no persist stage
-			// runs and the decorator's debug branch drops the raw bytes.
+			// here simply falls through to that retry path.
 			if kbID, docID := resolveImageUploadContext(jobCtx, nil); kbID != "" {
 				if rawBytes, derr := base64.StdEncoding.DecodeString(img); derr == nil {
 					// Key the streamed upload under the chunk's canonical id,

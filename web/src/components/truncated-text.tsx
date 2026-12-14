@@ -19,7 +19,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { ElementType, ReactNode, useRef, useState } from 'react';
+import { ElementType, ReactNode, useCallback, useRef, useState } from 'react';
 
 export function TruncatedText({
   as: Tag = 'div',
@@ -37,6 +37,15 @@ export function TruncatedText({
   const ref = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false);
 
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    const element = ref.current;
+    const truncated =
+      element !== null &&
+      (element.scrollWidth > element.clientWidth ||
+        element.scrollHeight > element.clientHeight);
+    setOpen(nextOpen && truncated);
+  }, []);
+
   if (tooltip == null) {
     return (
       <Tag ref={ref} className={className} data-testid={testId}>
@@ -46,13 +55,7 @@ export function TruncatedText({
   }
 
   return (
-    <Tooltip
-      open={open}
-      onOpenChange={(next) => {
-        const el = ref.current;
-        setOpen(next && el !== null && el.scrollWidth > el.clientWidth);
-      }}
-    >
+    <Tooltip open={open} onOpenChange={handleOpenChange}>
       <TooltipTrigger asChild>
         <Tag ref={ref} className={className} data-testid={testId} tabIndex={0}>
           {children}

@@ -33,7 +33,6 @@ export const useSelectDerivedSessionList = () => {
       errors: '',
       source: null,
       user_id: '',
-      dsl: '',
       is_new: true,
       name: '',
       version_title: '',

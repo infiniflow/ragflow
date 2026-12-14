@@ -19,9 +19,6 @@
 package main
 
 import (
-	"context"
-	"errors"
-
 	"github.com/alecthomas/kingpin/v2"
 
 	"ragflow/internal/server/bootstrap"
@@ -32,9 +29,3 @@ func registerEEFlags(_ *kingpin.Application, _ *bootstrap.ServerArgs) func() err
 }
 
 func printEEHelp() {}
-
-// runDeepDoc reports that the EE DeepDoc inference server is an enterprise
-// capability.
-func runDeepDoc(ctx context.Context, serverName string, args *bootstrap.ServerArgs) error {
-	return errors.New("the DeepDoc inference server is only available in the enterprise edition")
-}

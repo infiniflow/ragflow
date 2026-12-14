@@ -87,6 +87,9 @@ const themeIcons = [
   LLMFactory.MinerUNet,
   LLMFactory.JiekouAI,
   LLMFactory.Perplexity,
+  LLMFactory.Sarvam,
+  LLMFactory.Scaleway,
+  LLMFactory.AMDTokenLab,
 ];
 
 const svgIcons = [
@@ -111,6 +114,7 @@ const svgIcons = [
   LLMFactory.AstraflowCN,
   LLMFactory.FuturMix,
   LLMFactory.Xiaomi,
+  LLMFactory.XiaomiOCR,
   LLMFactory.YouDao,
   LLMFactory.BAAI,
   LLMFactory.NomicAI,
@@ -148,8 +152,17 @@ const svgIcons = [
   LLMFactory.HopBase,
   LLMFactory.GreenNode,
   LLMFactory.Morse,
+  LLMFactory.Scaleway,
   LLMFactory.TeamoRouter,
   LLMFactory.Straitly,
+  LLMFactory.Sarvam,
+  LLMFactory.UncensoredLabs,
+  LLMFactory.Lunomi,
+  LLMFactory.RuAPI,
+  LLMFactory.Vuto,
+  LLMFactory.Infer,
+  LLMFactory.AtmoRouter,
+  LLMFactory.AMDTokenLab,
 ];
 
 export const LlmIcon = ({

@@ -50,7 +50,7 @@ export default function ChunkResultBar({
         <Button
           onClick={() => createChunk('')}
           variant={'secondary'}
-          className="bg-bg-card text-muted-foreground hover:bg-card"
+          className="bg-bg-card text-muted-foreground hover:bg-bg-card"
         >
           <Plus size={44} />
         </Button>

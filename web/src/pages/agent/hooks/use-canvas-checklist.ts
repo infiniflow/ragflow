@@ -65,11 +65,9 @@ function collectAllDatasetIds(nodes: RAGFlowNodeType[]): string[] {
 export function useCanvasChecklist({
   resourceTenantId,
   ownerUserId,
-  canvasID,
 }: {
   resourceTenantId?: string;
   ownerUserId?: string | null;
-  canvasID?: string;
 } = {}) {
   const nodes = useGraphStore((state) => state.nodes);
   const edges = useGraphStore((state) => state.edges);
@@ -81,8 +79,8 @@ export function useCanvasChecklist({
     isLoading: memoryLoading,
     isError: memoryError,
   } = useFetchAllMemoryList(ownerUserId);
-  // Model, template-group, and memory references use the canvas owner's
-  // access scope. Dataset references are scoped separately by canvasID.
+  // Model, template-group, memory, and dataset references use the canvas
+  // owner's access scope.
   const { validIds: modelValidIds, isFetched: modelsFetched } =
     useModelValidIds(ModelTypeMap.llm_id, resourceTenantId, ownerUserId);
   const {
@@ -101,7 +99,6 @@ export function useCanvasChecklist({
   const datasetIds = useMemo(() => collectAllDatasetIds(nodes), [nodes]);
   const { staleDatasetIds, settled: datasetsSettled } = useStaleDatasetIds(
     datasetIds,
-    canvasID,
     ownerUserId,
   );
 

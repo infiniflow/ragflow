@@ -42,6 +42,7 @@ const (
 // normal DOCX/PPTX/XLSX parsers always construct a sink, so a missing cache
 // fails the parse instead of silently dropping images.
 type officeMediaSink struct {
+	cellContext   bool
 	sink          *media.Sink
 	format        string
 	err           error

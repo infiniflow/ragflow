@@ -711,12 +711,18 @@ halves matter, and both are pinned by tests.
 
 ## Performance
 
-- `spm.go`'s vocabulary lookup and Viterbi run in `internal/binding/cpp/spm_unigram.cpp` over the
-  Darts-clone double-array the repository already ships (`internal/binding/cpp/darts/darts.h`,
-  the same structure `DartsTrie` uses). The 250k-piece XLM-R vocabulary occupies ~4 MB of
-  4-byte units; the previous per-node Go map trie needed ~87 MB for the same 505k nodes. The
-  loop stays native because every Viterbi step is a trie transition, so a cgo round trip per
-  byte would cost more than the counting.
+- `spm.go`'s vocabulary lookup and Viterbi run in Go: `spm_vocab.go` over the double-array trie
+  in `datrie.go`. One 4-byte unit per slot, the same packing darts-clone uses (label, leaf flag
+  and child-block offset share the word), so the 250k-piece XLM-R vocabulary takes 1,033,000
+  slots = **3.94 MB** (darts-clone over the same pieces: 4.13 MB); the per-node map trie this
+  replaced needed ~87 MB for the same 505k nodes. Building it takes ~0.12 s, once, at load.
+  The loop moved into Go with the trie: a cgo round trip per byte would have cost more than the
+  counting, and in Go there is no boundary to cross at all - the same corpus counts about
+  **2x faster** than the native version (78 KB document: 4.08 ms → 1.97 ms; 500 B chunk:
+  26.6 µs → 12.7 µs), with 3 allocations per call instead of 103.
+  `TestSPMVocabularyStaysCompact` holds the array to an 8 MB budget and
+  `TestDATrieMatchesNaiveTrieOnXLMRSentences` checks every match against a naive map trie, so a
+  future change cannot quietly trade the memory or the lookups back.
 - `spm.go` / `wordpiece.go` count in O(n) over the text (trie walk + Viterbi);
   `trimToLimit` binary-searches rune prefixes, so O(n log n).
 - `bpe.go` keeps a min-heap over adjacent pairs keyed by `(rank, position)` and

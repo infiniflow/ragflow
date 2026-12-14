@@ -27,26 +27,23 @@ import { useStaleDatasetIds } from './use-knowledge-request';
  * persisted ids are looked up: ids picked from the dataset select are valid
  * by construction, while a persisted id may reference a dataset that has
  * since been deleted or emptied of chunks — those stale ids are flagged here.
- * `canvasID` scopes the lookup to datasets usable by the canvas owner and the
- * current user.
+ * `accessUserId` intersects the caller's access with the specified user's
+ * access when resolving resources owned by another user.
  */
 export function useStaleDatasetFormSchema<T extends z.ZodTypeAny>(
   schema: T,
   persistedDatasetIds?: string[],
   {
     fieldName = 'dataset_ids',
-    canvasID,
     accessUserId,
   }: {
     fieldName?: string;
-    canvasID?: string;
     accessUserId?: string | null;
   } = {},
 ) {
   const { t } = useTranslation();
   const { staleDatasetIds, settled: datasetsFetched } = useStaleDatasetIds(
     persistedDatasetIds,
-    canvasID,
     accessUserId,
   );
 

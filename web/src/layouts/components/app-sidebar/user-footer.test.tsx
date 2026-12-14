@@ -1,9 +1,13 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import { TenantMembershipStatus } from '@/pages/user-setting/constants';
 import { MemoryRouter } from 'react-router';
 import { UserFooter } from './user-footer';
 
 const mockTogglePrimarySidebar = jest.fn();
 let mockPrimarySidebarCollapsed = false;
+let mockExposeApi = true;
+let mockExposeApiLoading = false;
+let mockTenantData: Array<{ status: string }> = [];
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -11,6 +15,13 @@ jest.mock('react-i18next', () => ({
 
 jest.mock('@/components/ragflow-avatar', () => ({
   RAGFlowAvatar: () => <div data-testid="user-avatar" />,
+}));
+
+jest.mock('@/ee/hooks/use-private-llm-request', () => ({
+  useFetchExposeApi: () => ({
+    data: mockExposeApi,
+    loading: mockExposeApiLoading,
+  }),
 }));
 
 jest.mock('@/ee/layouts/components/header-enterprise', () => ({
@@ -34,7 +45,7 @@ jest.mock('@/hooks/use-user-setting-request', () => ({
       email: 'user@example.com',
     },
   }),
-  useListTenant: () => ({ data: [] }),
+  useListTenant: () => ({ data: mockTenantData }),
 }));
 
 jest.mock('./use-sidebar-collapse', () => ({
@@ -53,7 +64,7 @@ jest.mock('./theme-options', () => ({
 }));
 
 jest.mock('../bell-button', () => ({
-  BellButton: () => null,
+  BellButton: () => <button data-testid="invitation-bell" />,
 }));
 
 function renderUserFooter() {
@@ -68,6 +79,9 @@ describe('UserFooter', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockPrimarySidebarCollapsed = false;
+    mockExposeApi = true;
+    mockExposeApiLoading = false;
+    mockTenantData = [];
   });
 
   it('collapses the primary sidebar from the bottom bar', () => {
@@ -103,6 +117,48 @@ describe('UserFooter', () => {
     expect(screen.queryByText('header.github')).not.toBeInTheDocument();
     expect(screen.queryByText('header.discord')).not.toBeInTheDocument();
     expect(screen.queryByText('sidebar.version')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { exposeApi: false, loading: false },
+    { exposeApi: true, loading: true },
+  ])(
+    'hides the API item with exposure $exposeApi and loading $loading',
+    ({ exposeApi, loading }) => {
+      mockExposeApi = exposeApi;
+      mockExposeApiLoading = loading;
+      renderUserFooter();
+
+      fireEvent.keyDown(screen.getByTestId('settings-entrypoint'), {
+        key: 'ArrowDown',
+      });
+
+      expect(
+        screen.getByRole('menuitem', { name: 'setting.profile' }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('menuitem', { name: 'setting.api' }),
+      ).not.toBeInTheDocument();
+    },
+  );
+  it('places the invitation bell between the avatar and help when collapsed', () => {
+    mockPrimarySidebarCollapsed = true;
+    mockTenantData = [{ status: TenantMembershipStatus.Invited }];
+    renderUserFooter();
+
+    const avatarButton = screen.getByTestId('settings-entrypoint');
+    const bellButton = screen.getByTestId('invitation-bell');
+    const helpButton = screen.getByTestId('help-menu');
+
+    expect(bellButton.parentElement).toHaveClass('md:flex-col');
+    expect(
+      avatarButton.compareDocumentPosition(bellButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      bellButton.compareDocumentPosition(helpButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it('expands from the bottom bar and hides Upgrade when collapsed', () => {

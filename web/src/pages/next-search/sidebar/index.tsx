@@ -2,8 +2,10 @@ import {
   SecondarySidebar,
   SecondarySidebarMenu,
 } from '@/components/secondary-sidebar';
+import { useDetailSidebarNavigation } from '@/hooks/logic-hooks/navigate-hooks';
 import { useSearchSidebarCollapse } from '@/hooks/use-search-sidebar-collapse';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
+import { Routes } from '@/routes';
 import { LucideSearch, LucideSettings } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,6 +29,7 @@ export function SearchSidebar({
   onShowSettings,
 }: SearchSidebarProps) {
   const { t } = useTranslation();
+  const { onBack } = useDetailSidebarNavigation(Routes.Searches);
   const { setCollapsed } = useSearchSidebarCollapse();
   const { setCollapsed: setPrimarySidebarCollapsed } = useSidebarCollapse();
 
@@ -62,7 +65,7 @@ export function SearchSidebar({
       {
         key: SearchMenuKey.Settings,
         icon: <LucideSettings className="size-4 shrink-0" />,
-        label: t('search.settings'),
+        label: t('common.configuration'),
         active: settingsActive,
         onSelect: handleShowSettings,
         testId: `search-menu-${SearchMenuKey.Settings}`,
@@ -74,6 +77,7 @@ export function SearchSidebar({
   return (
     <SecondarySidebar
       title={title}
+      onBack={onBack}
       onCollapse={collapseSidebars}
       data-testid="search-detail-sidebar"
     >

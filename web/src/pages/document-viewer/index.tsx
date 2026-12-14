@@ -9,8 +9,10 @@ import { useParams, useSearchParams } from 'react-router';
 // import Text from './text';
 
 import { DocPreviewer } from '@/components/document-preview/doc-preview';
+import { EmlPreviewer } from '@/components/document-preview/eml-preview';
 import { EpubPreviewer } from '@/components/document-preview/epub-preview';
 import { ExcelCsvPreviewer } from '@/components/document-preview/excel-preview';
+import { HtmlPreviewer } from '@/components/document-preview/html-preview';
 import { ImagePreviewer } from '@/components/document-preview/image-preview';
 import Md from '@/components/document-preview/md';
 import PdfPreview from '@/components/document-preview/pdf-preview';
@@ -18,7 +20,6 @@ import { PptPreviewer } from '@/components/document-preview/ppt-preview';
 import { TxtPreviewer } from '@/components/document-preview/txt-preview';
 import { CadPreview } from '@/ee/components/document-preview/cad-preview';
 import { VisioPreview } from '@/ee/components/document-preview/visio-preview';
-import { previewHtmlFile } from '@/utils/file-util';
 import CSVFileViewer from '@/components/document-preview/csv-preview';
 // import styles from './index.less';
 
@@ -36,11 +37,6 @@ const DocumentViewer = () => {
       : `${restAPIv1}/documents/${documentId}/preview`;
   // request.head
 
-  if (ext === 'html' && documentId) {
-    previewHtmlFile(documentId, resource);
-    return;
-  }
-
   return (
     <section className="w-full h-full">
       {Images.includes(ext!) && (
@@ -49,6 +45,12 @@ const DocumentViewer = () => {
           <ImagePreviewer className="w-full !h-dvh p-5" url={api} />
         </div>
       )}
+      {(ext === 'html' || ext === 'htm') && (
+        <HtmlPreviewer className="!h-dvh" url={api} />
+      )}
+
+      {ext === 'eml' && <EmlPreviewer className="!h-dvh" url={api} />}
+
       {(ext === 'md' || ext === 'mdx') && (
         <Md url={api} className="!h-dvh p-5"></Md>
       )}

@@ -29,16 +29,41 @@ import (
 	enginetypes "ragflow/internal/engine/types"
 )
 
+type agenticDraft struct {
+	blocks []turnBlock
+	answer string
+}
+
+func (d *agenticDraft) rewrite(transform func(string) string) {
+	for i := range d.blocks {
+		block := &d.blocks[i]
+		if block.Text != "" {
+			block.Text = transform(block.Text)
+		}
+	}
+	d.answer = transform(d.answer)
+}
+
+func (d *agenticDraft) content() string {
+	var reasoning strings.Builder
+	for _, block := range d.blocks {
+		if block.Kind == "reasoning" {
+			reasoning.WriteString(block.Text)
+		}
+	}
+	if reasoning.Len() == 0 {
+		return d.answer
+	}
+	return agentSessionMessageContent("\n\n"+d.answer, reasoning.String())
+}
+
 // buildAgenticReference turns the answer's citations into the reference payload
 // the naive pipeline ships, and rewrites the answer's markers to that payload's
 // numbering. The answer cites the run's evidence handles ([ID:n], the numbering
 // the model was shown); an answer that named passages by raw chunk_id instead
 // (a document-level question has no handle to write) falls back to that path.
 // Web passages resolve from the run's registry; only corpus ids reach the index.
-// With no resolvable citations both come back unchanged: an empty reference
-// keeps the SSE shape the UI expects, and the untouched text is the honest state
-// of an answer whose sources could not be loaded.
-func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, datasetIDs []string, final string, registry *agentic_rag.EvidenceRegistry) (map[string]interface{}, string) {
+func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, datasetIDs, docIDs []string, draft *agenticDraft, registry *agentic_rag.EvidenceRegistry) map[string]any {
 	// Normalize the answer's markers BEFORE anything reads them. A reasoning
 	// model parks the whole answer inside <think>, so the normalization covers
 	// the entire text rather than a post-`</think>` tail: a handle sitting in
@@ -49,8 +74,11 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 	// each stop at the first non-digit:
 	//   - a near-canonical marker ("(ID:47)", "[ID: 47]", "【ID:47】"), and
 	//   - several handles compressed into one marker ("[ID:47, ID:115]").
-	normalized := agentic_rag.ExpandCommaCitations(
-		RepairBadCitationFormats(final), len(registry.IDs()))
+	size := len(registry.IDs())
+	draft.rewrite(func(text string) string {
+		return agentic_rag.ExpandCommaCitations(RepairBadCitationFormats(text), size)
+	})
+	normalized := draft.content()
 	// A model may cite a web result with a Markdown link instead of its
 	// handle. Only links to sources actually shown during this run qualify.
 	linkedURLs := make(map[string]bool)
@@ -63,7 +91,10 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 		marker := fmt.Sprintf("[ID:%d]", n)
 		if !strings.Contains(normalized, marker) {
 			linkEnd := "](" + web.URL + ")"
-			normalized = strings.ReplaceAll(normalized, linkEnd, linkEnd+" "+marker)
+			if strings.Contains(normalized, linkEnd) {
+				draft.rewrite(func(text string) string { return strings.ReplaceAll(text, linkEnd, linkEnd+" "+marker) })
+				normalized = draft.content()
+			}
 		}
 	}
 
@@ -89,7 +120,8 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 		}
 	}
 	if len(cited) == 0 {
-		return map[string]interface{}{}, normalized
+		draft.rewrite(stripCitations)
+		return map[string]any{}
 	}
 	// Keep only ids that actually resolved, preserving first-appearance
 	// order: the marker number IS the chunk's position in the payload array.
@@ -110,7 +142,8 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 			corpusIDs = append(corpusIDs, id)
 		}
 	}
-	rows := fetchChunksByIDs(ctx, datasetIDs, corpusIDs)
+	citationCtx := agentic_rag.WithDocumentScope(ctx, docIDs)
+	rows := fetchChunksByIDs(citationCtx, datasetIDs, corpusIDs)
 	for _, r := range rows {
 		if id, ok := r["id"].(string); ok {
 			byID[id] = r
@@ -141,7 +174,8 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 		resolved = append(resolved, w.URL)
 	}
 	if len(resolved) == 0 {
-		return map[string]interface{}{}, normalized
+		draft.rewrite(stripCitations)
+		return map[string]any{}
 	}
 	ordered := make([]map[string]interface{}, 0, len(resolved))
 	index := make(map[string]int, len(resolved))
@@ -149,23 +183,24 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 		ordered = append(ordered, byID[id])
 		index[id] = i
 	}
-	marked := normalized
-	if byHandles {
-		// Compact the run-level handles ("[ID:265]") into the answer's own
-		// first-citation order ("[ID:0]"), the numbering the payload ships.
-		marked, _ = agentic_rag.ResolveCitations(normalized, registry, resolved)
-	}
-	marked = agentic_rag.RewriteProvenance(marked, index)
+	draft.rewrite(func(text string) string {
+		if byHandles {
+			text, _ = agentic_rag.ResolveCitations(text, registry, resolved)
+		}
+		return agentic_rag.RewriteProvenance(text, index)
+	})
 	common.InfoCtx(ctx, "agentic citations built",
 		zap.Int("cited", len(cited)),
 		zap.Int("resolved", len(resolved)),
 		zap.Bool("by_handle", byHandles),
-		zap.Int("final_bytes", len(marked)))
+		zap.Int("final_bytes", len(draft.answer)))
 	return map[string]interface{}{
 		"chunks":   chunksFormat(ordered),
 		"doc_aggs": agenticDocAggs(ordered),
-	}, marked
+	}
 }
+
+var citationDocEngine = engine.Get
 
 // fetchChunksByIDs loads the cited chunks from the indexes holding the given
 // datasets, keeping the engine row shape (chunk_id / content_with_weight /
@@ -174,8 +209,12 @@ func (s *ChatPipelineService) buildAgenticReference(ctx context.Context, dataset
 // agent's retrieval tools: a team-shared dataset lives in the sharing tenant's
 // index, not the chat's.
 func fetchChunksByIDs(ctx context.Context, datasetIDs, ids []string) []map[string]interface{} {
-	de := engine.Get()
+	de := citationDocEngine()
 	if de == nil || len(ids) == 0 {
+		return nil
+	}
+	docIDs := agentic_rag.DocumentScope(ctx)
+	if docIDs != nil && len(docIDs) == 0 {
 		return nil
 	}
 	req := &enginetypes.SearchRequest{
@@ -184,6 +223,9 @@ func fetchChunksByIDs(ctx context.Context, datasetIDs, ids []string) []map[strin
 		Filter:       map[string]interface{}{"id": ids},
 		SelectFields: []string{"content_with_weight", "docnm_kwd", "doc_id", "kb_id", "img_id", "position_int"},
 		Limit:        len(ids),
+	}
+	if docIDs != nil {
+		req.Filter["doc_id"] = docIDs
 	}
 	res, err := de.Search(ctx, req)
 	if err != nil {

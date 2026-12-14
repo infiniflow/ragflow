@@ -11,12 +11,15 @@ jest.mock('react-i18next', () => ({
 const mockCopy = jest.fn();
 // Mutable so a test can flip the copying state before rendering.
 var copyState = { copying: false };
-jest.mock('./use-copy-builtin-pipeline', () => ({
-  useCopyBuiltinPipeline: () => ({
-    copy: mockCopy,
-    copying: copyState.copying,
+jest.mock(
+  '@/components/agent-creation/hooks/use-copy-builtin-pipeline',
+  () => ({
+    useCopyBuiltinPipeline: () => ({
+      copy: mockCopy,
+      copying: copyState.copying,
+    }),
   }),
-}));
+);
 
 // Card navigation goes through useNavigatePage; navigateToBuiltinPipeline is
 // curried (id) => navigate, so the inner mock is what a card click invokes.

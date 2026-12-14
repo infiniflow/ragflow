@@ -49,6 +49,11 @@ type IngestorConfig struct {
 	// number, which is invalid for the worker count and must be rejected rather
 	// than silently defaulted.
 	ConcurrentWorkersSet bool
+
+	// Host / Port configure the ingestor HTTP endpoint. Port 0 disables it.
+	Host string `mapstructure:"host"`
+	Port int    `mapstructure:"port"`
+
 	// PageConcurrency bounds the total number of PDF pages parsed concurrently
 	// across the whole process (it sizes the single shared page worker pool that
 	// all ingestor workers submit to), not a per-document or per-worker limit.
@@ -95,8 +100,8 @@ type IngestorConfig struct {
 const (
 	// MinIngestorWorkers / MaxIngestorWorkers are the inclusive bounds for
 	// ingestor.concurrent_workers (the NATS consumer count K).
-	MinIngestorWorkers = 1
-	MaxIngestorWorkers = 256
+	MinIngestorWorkers = common.MinIngestorWorkers
+	MaxIngestorWorkers = common.MaxIngestorWorkers
 	// MinPageConcurrency / MaxPageConcurrency are the inclusive bounds for
 	// ingestor.page_concurrency (process-wide page parallelism N).
 	MinPageConcurrency = 1
@@ -106,6 +111,8 @@ const (
 func (c *Config) ParseIngestorConfig(v *viper.Viper) error {
 	// Default Ingestor config.
 	c.ingestor.ConcurrentWorkers = 1
+	c.ingestor.Host = "0.0.0.0"
+	c.ingestor.Port = 9383
 	c.ingestor.PageConcurrency = 2
 	c.ingestor.CompilerPoolSize = 0
 	c.ingestor.deepDocInferenceConcurrency = 1
@@ -132,7 +139,16 @@ func (c *Config) ParseIngestorConfig(v *viper.Viper) error {
 	if sub.IsSet("compiler_pool_size") {
 		c.ingestor.CompilerPoolSize = sub.GetInt("compiler_pool_size")
 	}
-
+	if sub.IsSet("host") {
+		c.ingestor.Host = sub.GetString("host")
+	}
+	if sub.IsSet("port") {
+		port, err := cast.ToIntE(sub.Get("port"))
+		if err != nil {
+			return fmt.Errorf("ingestor.port: %w", err)
+		}
+		c.ingestor.Port = port
+	}
 	// Read the DeepDoc inference keys from FILE-ONLY data. sub inherits
 	// AutomaticEnv (viper's Sub copies the parent's env settings), so a plain
 	// sub.GetInt would also consult the auto-derived env vars
@@ -329,4 +345,30 @@ func (c *Config) GetIngestorTier(argValue *string) (common.Tier, error) {
 
 func (c *Config) GetIngestLogConfig() *IngestLogConfig {
 	return &c.ingestor.logConfig
+}
+
+func (c *Config) GetIngestorHostConfig() (string, int, error) {
+	host := c.ingestor.Host
+	port := c.ingestor.Port
+	if v := strings.TrimSpace(os.Getenv(common.EnvIngestorHost)); v != "" {
+		host = v
+	}
+	if v := strings.TrimSpace(os.Getenv(common.EnvIngestorPort)); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return "", 0, fmt.Errorf("invalid ingestor.port (%s) %q: %w",
+				common.EnvIngestorPort, v, err)
+		}
+		port = n
+	}
+	if port != 0 && (port < MinPort || port > MaxPort) {
+		return "", 0, fmt.Errorf("ingestor.port %d out of range [0, %d] (0 disables the endpoint)",
+			port, MaxPort)
+	}
+
+	if port == 0 {
+		return "", 0, fmt.Errorf("ingestor port is disabled (0)")
+	}
+
+	return host, port, nil
 }

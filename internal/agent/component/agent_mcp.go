@@ -82,10 +82,10 @@ func buildAgentMCPTools(ctx context.Context, db *gorm.DB, raw any, timeout time.
 			ctx = permission.WithIdentity(ctx, userID, tenantID)
 		}
 		checker := permission.NewDatabaseChecker(db)
-		err = checker.CheckDependency(
+		err = checker.CheckDependencies(
 			ctx,
 			permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID},
-			permission.ResourceRef{Kind: permission.ResourceKindMCPServer, ID: selection.ID},
+			[]permission.ResourceRef{{Kind: permission.ResourceKindMCPServer, ID: selection.ID}},
 			permission.OperationRun,
 			permission.OperationUse,
 		)

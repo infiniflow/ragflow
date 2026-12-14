@@ -34,8 +34,8 @@ import (
 	"ragflow/internal/entity"
 )
 
-// registerEvalHook counts distributed active-session registrations. The
-// registration Lua script is the only one that contains both EXISTS and
+// registerEvalHook counts completed attempts to register a distributed lease.
+// The registration Lua script is the only one that contains both EXISTS and
 // HSET, which distinguishes it from release/refresh scripts.
 type registerEvalHook struct {
 	count atomic.Int32
@@ -47,6 +47,7 @@ func (*registerEvalHook) DialHook(next redis.DialHook) redis.DialHook { return n
 
 func (h *registerEvalHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
 		args := cmd.Args()
 		if len(args) >= 2 {
 			if name, ok := args[0].(string); ok && strings.EqualFold(name, "eval") {
@@ -55,7 +56,7 @@ func (h *registerEvalHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook
 				}
 			}
 		}
-		return next(ctx, cmd)
+		return err
 	}
 }
 
@@ -115,7 +116,7 @@ func setupBusySessionService(t *testing.T, sessionID string, tracker *canvas.Run
 	return svc, holder
 }
 
-// waitForRegistrations waits until at least want registrations have happened.
+// waitForRegistrations waits until at least want registration attempts have completed.
 func waitForRegistrations(t *testing.T, hook *registerEvalHook, want int32) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)

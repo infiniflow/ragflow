@@ -94,6 +94,12 @@ jest.mock('@/hooks/use-chat-request', () => ({
   useUpdateChat: () => ({ updateChat: mockUpdateChat }),
 }));
 jest.mock('@/hooks/use-llm-request', () => ({
+  ModelResourceAccessUserIdContext: jest
+    .requireActual('react')
+    .createContext(undefined),
+  ModelResourceTenantIdContext: jest
+    .requireActual('react')
+    .createContext(undefined),
   useFindLlmByUuid: () => mockFindLlmByUuid,
 }));
 jest.mock('@/hooks/use-user-setting-request', () => ({
@@ -217,11 +223,14 @@ describe('MultipleChatBox model settings', () => {
     expect(request.params.llm_setting).not.toHaveProperty('parameter');
   });
 
-  it('disables the message input for channel conversations', () => {
-    renderMultipleChatBox(ChatSessionSource.ChatChannel);
+  it.each([ChatSessionSource.ChatChannel, ChatSessionSource.EmbedWeb])(
+    'disables the message input for %s conversations',
+    (source) => {
+      renderMultipleChatBox(source);
 
-    expect(screen.getByTestId('mock-send-message')).toBeDisabled();
-  });
+      expect(screen.getByTestId('mock-send-message')).toBeDisabled();
+    },
+  );
 
   it('omits disabled parameters and UI flags from multi-model messages', () => {
     renderMultipleChatBox();

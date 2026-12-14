@@ -52,6 +52,13 @@ type wikiContributionStore interface {
 	ClearDataset(ctx context.Context, tenantID, datasetID string) error
 }
 
+// wikiContributionBatchStore is the optional batch write a store can offer. A
+// restore rebuilds one baseline per document of the version, under the
+// per-dataset lock, so a store that cannot batch pays a round trip per document.
+type wikiContributionBatchStore interface {
+	PutMany(ctx context.Context, tenantID, datasetID string, contributions []wikiDocumentContribution) error
+}
+
 type engineWikiContributionStore struct {
 	engine engine.DocEngine
 }
@@ -114,14 +121,57 @@ func (s *engineWikiContributionStore) Get(ctx context.Context, tenantID, dataset
 }
 
 func (s *engineWikiContributionStore) Put(ctx context.Context, tenantID, datasetID string, contribution wikiDocumentContribution) error {
+	row, err := wikiContributionRow(datasetID, contribution)
+	if err != nil {
+		return err
+	}
+	_, err = s.engine.InsertChunks(ctx, []map[string]any{row}, fmt.Sprintf("ragflow_%s", tenantID), datasetID, "")
+	return err
+}
+
+// PutMany writes many baselines in batched engine calls. A restore rebuilds one
+// per document of the version under the per-dataset lock, so a write per
+// document would hold the lock for as many round trips as the dataset has
+// documents.
+func (s *engineWikiContributionStore) PutMany(ctx context.Context, tenantID, datasetID string, contributions []wikiDocumentContribution) error {
+	if len(contributions) == 0 {
+		return nil
+	}
+	const batchSize = 200
+	rows := make([]map[string]any, 0, min(batchSize, len(contributions)))
+	flush := func() error {
+		if len(rows) == 0 {
+			return nil
+		}
+		_, err := s.engine.InsertChunks(ctx, rows, fmt.Sprintf("ragflow_%s", tenantID), datasetID, "")
+		rows = rows[:0]
+		return err
+	}
+	for _, contribution := range contributions {
+		row, err := wikiContributionRow(datasetID, contribution)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, row)
+		if len(rows) >= batchSize {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	return flush()
+}
+
+// wikiContributionRow is the engine row one baseline is stored as.
+func wikiContributionRow(datasetID string, contribution wikiDocumentContribution) (map[string]any, error) {
 	if contribution.DocumentID == "" {
-		return fmt.Errorf("save Wiki contribution: document_id is required")
+		return nil, fmt.Errorf("save Wiki contribution: document_id is required")
 	}
 	payload, err := json.Marshal(contribution)
 	if err != nil {
-		return fmt.Errorf("encode Wiki contribution: %w", err)
+		return nil, fmt.Errorf("encode Wiki contribution: %w", err)
 	}
-	row := map[string]any{
+	return map[string]any{
 		"id":                  wikiContributionStateID(datasetID, contribution.DocumentID),
 		"doc_id":              "wiki_contribution:" + contribution.DocumentID,
 		"kb_id":               datasetID,
@@ -131,9 +181,7 @@ func (s *engineWikiContributionStore) Put(ctx context.Context, tenantID, dataset
 		"source_doc_ids":      []string{contribution.DocumentID},
 		"content_with_weight": string(payload),
 		"available_int":       0,
-	}
-	_, err = s.engine.InsertChunks(ctx, []map[string]any{row}, fmt.Sprintf("ragflow_%s", tenantID), datasetID, "")
-	return err
+	}, nil
 }
 
 func (s *engineWikiContributionStore) Delete(ctx context.Context, tenantID, datasetID, documentID string) error {

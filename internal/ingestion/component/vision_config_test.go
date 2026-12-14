@@ -33,16 +33,16 @@ func TestParserGlobalVisionModel(t *testing.T) {
 				originalSpecific := resolveModelConfig
 				t.Cleanup(func() { resolveModelConfig = originalSpecific })
 				var resolved []string
-				swapVisionGlobals(t, func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+				swapVisionGlobals(t, func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 					resolved = append(resolved, "tenant-default")
-					return &imagePromptCaptureDriver{}, "tenant-default", &modelModule.APIConfig{}, 0, nil
+					return &imagePromptCaptureDriver{}, "tenant-default", "", &modelModule.APIConfig{}, 0, nil
 				}, (&visionEnhanceCaptureInvoker{}).invoke, fakePrompt)
-				resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, kind entity.ModelType, ref string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+				resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, kind entity.ModelType, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 					if kind != entity.ModelTypeImage2Text {
 						t.Fatalf("model type = %v", kind)
 					}
 					resolved = append(resolved, ref)
-					return &imagePromptCaptureDriver{}, ref, &modelModule.APIConfig{}, 0, nil
+					return &imagePromptCaptureDriver{}, ref, "", &modelModule.APIConfig{}, 0, nil
 				}
 				component, err := NewParserComponent(map[string]any{
 					"enable_vision_enhancement": tc.enabled,
@@ -113,12 +113,12 @@ func TestParserGlobalVisionDoesNotOverrideASR(t *testing.T) {
 	original := resolveModelConfig
 	t.Cleanup(func() { resolveModelConfig = original })
 	var calls int
-	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, kind entity.ModelType, ref string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, kind entity.ModelType, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		calls++
 		if kind != entity.ModelTypeSpeech2Text || ref != "asr-model" {
 			t.Fatalf("audio resolved %s / %s, want ASR / asr-model", kind, ref)
 		}
-		return &audioTranscribeDriver{transcription: "transcribed"}, ref, &modelModule.APIConfig{}, 0, nil
+		return &audioTranscribeDriver{transcription: "transcribed"}, ref, "", &modelModule.APIConfig{}, 0, nil
 	}
 	component, err := NewParserComponent(map[string]any{
 		"enable_vision_enhancement": true,

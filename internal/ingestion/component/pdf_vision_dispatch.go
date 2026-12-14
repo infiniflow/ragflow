@@ -129,9 +129,10 @@ func maybeDispatchPDFVision(
 	if !ok {
 		return parser.ParseResult{}, false, nil
 	}
-	if method := getStringOr(setup, "parse_method", ""); parser.HasParseMethod(utility.FileTypePDF, method) {
-		// A template-pinned parser owns the whole PDF path; tenant OCR/VLM
-		// backends must not intercept it.
+	method := strings.TrimSpace(getStringOr(setup, "parse_method", ""))
+	// DeepDoc resolves layout_recognizer as an instance ID. Both DeepDoc and
+	// template-pinned parsers handle the whole file through the ordinary PDF path.
+	if strings.EqualFold(method, "deepdoc") || parser.HasParseMethod(utility.FileTypePDF, method) {
 		return parser.ParseResult{}, false, nil
 	}
 	tenantID := getStringOr(inputs, "tenant_id", "")
@@ -145,19 +146,12 @@ func maybeDispatchPDFVision(
 		pdf := parser.PDFParser{}
 		return parser.AttachPDFOutlines(pdf.NormalizeResult(ctx, filename, result), binary)
 	}
-	if shouldAdaptiveChapterSplit(setup, binary) {
+	if shouldAdaptiveChapterSplit(setup) {
 		if result, handled, err := dispatchAdaptiveChapterPDF(ctx, db, filename, binary, tenantID, setup, normalize); handled {
 			return result, true, err
 		}
 	}
-	if result, handled, err := maybeDispatchTenantPDFParser(ctx, db, filename, binary, tenantID, setup); handled {
-		if err != nil {
-			return result, true, err
-		}
-		result = normalize(result)
-		return result, true, result.Err
-	}
-	result, handled, err := dispatchPDFBackend(ctx, db, filename, binary, tenantID, setup)
+	result, handled, err := dispatchSinglePDF(ctx, db, filename, binary, tenantID, setup)
 	if err != nil || !handled {
 		return result, handled, err
 	}
@@ -165,260 +159,31 @@ func maybeDispatchPDFVision(
 	return result, true, result.Err
 }
 
+// dispatchSinglePDF applies the same model selection to whole PDFs and chapters.
+func dispatchSinglePDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
+	if result, handled, err := maybeDispatchTenantPDFParser(ctx, db, filename, binary, tenantID, setup); handled {
+		if errors.Is(err, errStalePDFLayout) {
+			return parser.ParseResult{}, false, nil
+		}
+		return result, true, err
+	}
+	return dispatchPDFBackend(ctx, db, filename, binary, tenantID, setup)
+}
+
 // dispatchPDFBackend checks whether the configured parser setup matches a dedicated
 // OCR backend (such as Unlimited-OCR-2, MinerU, MonkeyOCRv2, or PaddleOCR) and routes parsing accordingly.
 func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
-	method := getStringOr(setup, "parse_method", "")
-	layout := getStringOr(setup, "layout_recognizer", "")
-	layoutLower := strings.ToLower(strings.TrimSpace(layout))
-
-	monkeySelector := layout
-	if strings.TrimSpace(monkeySelector) == "" {
-		monkeySelector = method
-	}
-	isMonkeyMatch := strings.EqualFold(strings.TrimSpace(method), "monkeyocrv2") ||
-		selectorNamesParser(layoutLower, true, parserPrefix("monkeyocrv2"))
-	isMonkeyByUUID := false
-	if !isMonkeyMatch && tenantID != "" && strings.TrimSpace(monkeySelector) != "" && !parser.IsPDFParseMethod(monkeySelector) {
-		isMonkeyByUUID = isMonkeyOCRv2LayoutModelID(ctx, db, tenantID, monkeySelector)
-	}
-	if isMonkeyMatch || isMonkeyByUUID {
-		modelRef := ""
-		if isMonkeyByUUID {
-			modelRef = monkeySelector
-		} else if strings.Contains(monkeySelector, "@") {
-			modelRef = monkeySelector
+	if sel := selectDedicatedBackend(ctx, db, tenantID, setup); sel != nil {
+		if res, handled, err := runDedicated(ctx, db, filename, binary, tenantID, setup, sel); handled {
+			return res, true, err
 		}
-		res, err := dispatchMonkeyOCRv2PDF(ctx, db, filename, binary, tenantID, setup, modelRef)
-		return res, true, err
+		// A soft backend (SoMark) with no tenant instance falls through.
 	}
-
-	methodLower := strings.ToLower(strings.TrimSpace(method))
-
-	// Unlimited-OCR-2 dispatch: parse_method "unlimited-ocr-2" or "unlimited_ocr",
-	// a layout_recognizer naming Unlimited-OCR-2 (either spelling, anywhere
-	// in its model or provider segment), or a parse_method composite selector
-	// whose provider is Unlimited-OCR-2.
-	isUnlimitedOCRMatch := methodLower == "unlimited-ocr-2" || methodLower == "unlimited-ocr" || methodLower == "unlimited_ocr" ||
-		selectorNamesParser(methodLower, false, parserPrefix("unlimited-ocr")) ||
-		selectorNamesParser(layoutLower, true, func(segment string) bool {
-			return strings.Contains(strings.ReplaceAll(segment, "_", "-"), "unlimited-ocr")
-		})
-	unlimitedOCRSelector := layout
-	if strings.TrimSpace(unlimitedOCRSelector) == "" {
-		unlimitedOCRSelector = method
-	}
-	isUnlimitedOCRByUUID := false
-	if !isUnlimitedOCRMatch && tenantID != "" && strings.TrimSpace(unlimitedOCRSelector) != "" &&
-		!parser.IsPDFParseMethod(unlimitedOCRSelector) {
-		isUnlimitedOCRByUUID = isUnlimitedOCRLayoutModelID(ctx, db, tenantID, unlimitedOCRSelector)
-	}
-	if isUnlimitedOCRMatch || isUnlimitedOCRByUUID {
-		common.Info("pdf vision dispatch: Unlimited-OCR-2 branch matched",
-			zap.String("parse_method", method),
-			zap.String("layout_recognizer", layout),
-			zap.String("tenant_id", tenantID))
-		dispatchModelID := ""
-		if isUnlimitedOCRByUUID || strings.Contains(unlimitedOCRSelector, "@") {
-			dispatchModelID = unlimitedOCRSelector
-		}
-		res, err := dispatchUnlimitedOCR2PDF(ctx, db, filename, binary, tenantID, setup, dispatchModelID)
-		if err != nil {
-			return parser.ParseResult{}, true, err
-		}
-		return res, true, nil
-	}
-
-	// MinerU dispatch: parse_method "mineru", a layout_recognizer naming
-	// MinerU (in its model or provider segment), a parse_method composite
-	// selector whose provider is MinerU, or a bare tenant model UUID (in
-	// either field) that resolves to a MinerU OCR model.
-	isMinerUMatch := methodLower == "mineru" ||
-		selectorNamesParser(methodLower, false, parserPrefix("mineru")) ||
-		selectorNamesParser(layoutLower, true, parserPrefix("mineru"))
-	minerUSelector := layout
-	if strings.TrimSpace(minerUSelector) == "" {
-		minerUSelector = method
-	}
-	isMinerUByUUID := false
-	if !isMinerUMatch && strings.TrimSpace(minerUSelector) != "" &&
-		!parser.IsPDFParseMethod(minerUSelector) {
-		isMinerUByUUID = isMinerULayoutModelID(ctx, db, tenantID, minerUSelector)
-	}
-	if isMinerUMatch || isMinerUByUUID {
-		common.Info("pdf vision dispatch: MinerU branch matched",
-			zap.String("parse_method", method),
-			zap.String("layout_recognizer", layout),
-			zap.String("tenant_id", tenantID))
-		if tenantID == "" {
-			return parser.ParseResult{}, true,
-				fmt.Errorf("parser: MinerU requires tenant_id")
-		}
-		dispatchModelID := ""
-		if isMinerUByUUID || strings.Contains(minerUSelector, "@") {
-			dispatchModelID = minerUSelector
-		}
-		res, err := dispatchMinerUPDF(ctx, db, filename, binary, tenantID, setup, dispatchModelID)
-		if err != nil {
-			return parser.ParseResult{}, true, err
-		}
-		return res, true, nil
-	}
-
-	// MonkeyOCR dispatch: parse_method "monkeyocr", a layout_recognizer or
-	// parse_method naming MonkeyOCR (including model@instance@provider), or a
-	// bare tenant model UUID that resolves to a MonkeyOCR OCR model.
-	monkeyOCRSelector := layout
-	if strings.TrimSpace(monkeyOCRSelector) == "" {
-		monkeyOCRSelector = method
-	}
-	isMonkeyOCRMatch := isMonkeyOCRPDFSelector(method, layoutLower)
-	isMonkeyOCRByUUID := false
-	if !isMonkeyOCRMatch && strings.TrimSpace(monkeyOCRSelector) != "" &&
-		!parser.IsPDFParseMethod(monkeyOCRSelector) {
-		isMonkeyOCRByUUID = isMonkeyOCRLayoutModelID(ctx, db, tenantID, monkeyOCRSelector)
-	}
-	if isMonkeyOCRMatch || isMonkeyOCRByUUID {
-		common.Info("pdf vision dispatch: MonkeyOCR branch matched",
-			zap.String("parse_method", method),
-			zap.String("layout_recognizer", layout),
-			zap.String("tenant_id", tenantID))
-		if tenantID == "" {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: MonkeyOCR requires tenant_id")
-		}
-		dispatchModelID := ""
-		if isMonkeyOCRByUUID || strings.Contains(monkeyOCRSelector, "@") {
-			dispatchModelID = monkeyOCRSelector
-		}
-		res, err := dispatchMonkeyOCRPDF(ctx, db, filename, binary, tenantID, setup, dispatchModelID)
-		return res, true, err
-	}
-
-	// PaddleOCR dispatch: parse_method "paddleocr", a layout_recognizer naming
-	// PaddleOCR in its model or provider segment, or a bare tenant model UUID
-	// (in either parse_method or layout_recognizer) that resolves to a
-	// PaddleOCR OCR model. A bare UUID carries no provider
-	// spelling in the string, so it is resolved first - mirroring
-	// get_composite_model_name_by_id + normalize_layout_recognizer chain,
-	// which converts the raw model UUID into model@instance@provider before
-	// choosing the dispatch path.
-	isPaddleOCRMatch := methodLower == "paddleocr" ||
-		selectorNamesParser(layoutLower, true, parserPrefix("paddleocr"))
-	// The UUID may be placed in either parse_method or layout_recognizer;
-	// probe the non-empty one (layout takes precedence, then parse_method).
-	// The selector is used only for the UUID probe: a string-matched
-	// "paddleocr"/"@paddleocr" selector is a method name, not a model UUID,
-	// so it must never reach the model resolver. Named parse methods (e.g.
-	// "deepdoc") are likewise never probed as model UUIDs.
-	paddleOCRSelector := layout
-	if strings.TrimSpace(paddleOCRSelector) == "" {
-		paddleOCRSelector = method
-	}
-	isPaddleOCRByUUID := false
-	if !isPaddleOCRMatch && strings.TrimSpace(paddleOCRSelector) != "" &&
-		!parser.IsPDFParseMethod(paddleOCRSelector) {
-		isPaddleOCRByUUID = isPaddleOCRLayoutModelID(ctx, db, tenantID, paddleOCRSelector)
-	}
-	if isPaddleOCRMatch || isPaddleOCRByUUID {
-		if tenantID == "" {
-			return parser.ParseResult{}, true,
-				fmt.Errorf("parser: PaddleOCR requires tenant_id")
-		}
-		// Only a resolved UUID may be passed to the model resolver; a string
-		// match keeps the empty modelID so the tenant's PaddleOCR model is
-		// resolved by provider instead.
-		dispatchModelID := ""
-		if isPaddleOCRByUUID {
-			dispatchModelID = paddleOCRSelector
-		}
-		res, err := dispatchPaddleOCRPdf(ctx, db, filename, binary, tenantID, setup, dispatchModelID)
-		if err != nil {
-			return parser.ParseResult{}, true, err
-		}
-		return res, true, nil
-	}
-
-	// SoMark dispatch: parse_method "somark", a layout_recognizer naming
-	// SoMark in its model or provider segment, or a bare tenant model UUID
-	// (in either parse_method or layout_recognizer) that resolves to a
-	// SoMark OCR model. A resolved tenant instance overrides the
-	// parser's setup/env SoMark configuration with the instance's base URL
-	// and API key and runs the same SoMark parser path; when the tenant has
-	// no SoMark instance the branch falls through so the setup/env-driven
-	// parser path (SOMARK_BASE_URL et al.) keeps working unchanged.
-	isSoMarkMatch := methodLower == "somark" ||
-		selectorNamesParser(layoutLower, true, parserPrefix("somark"))
-	soMarkSelector := layout
-	if strings.TrimSpace(soMarkSelector) == "" {
-		soMarkSelector = method
-	}
-	isSoMarkByUUID := false
-	if !isSoMarkMatch && tenantID != "" && strings.TrimSpace(soMarkSelector) != "" &&
-		!parser.IsPDFParseMethod(soMarkSelector) {
-		isSoMarkByUUID = isSoMarkLayoutModelID(ctx, db, tenantID, soMarkSelector)
-	}
-	if isSoMarkMatch || isSoMarkByUUID {
-		if tenantID != "" {
-			dispatchModelID := ""
-			if isSoMarkByUUID || strings.Contains(soMarkSelector, "@") {
-				dispatchModelID = soMarkSelector
-			}
-			if res, handled, err := dispatchSoMarkPDF(ctx, db, filename, binary, tenantID, setup, dispatchModelID); handled {
-				return res, true, err
-			}
-		}
-		// No tenant SoMark instance: fall through to the setup/env-driven
-		// parser path.
-	}
-
-	modelID, useVision := resolvePDFVisionModelID(setup)
-	if !useVision {
+	vision := resolveVisionBackend(ctx, db, tenantID, setup)
+	if vision == nil {
 		return parser.ParseResult{}, false, nil
 	}
-	// A MiniCPM-OCR model is OCR-only and cannot serve the image2text VLM path
-	// below, so its selector goes to its own parser instead.
-	if isMiniCPMOCRModelSelector(ctx, db, tenantID, modelID) {
-		res, err := dispatchMiniCPMOCRPDF(ctx, db, filename, binary, tenantID, modelID)
-		if err != nil {
-			return parser.ParseResult{}, true, err
-		}
-		return res, true, nil
-	}
-	// A Nace NDI model is OCR-only as well. NDI parses only the configured
-	// pages, so they are passed on.
-	if isNaceOCRModelSelector(ctx, db, tenantID, modelID) {
-		pages, err := utility.NormalizePDFPages(setup["pages"])
-		if err != nil {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: Nace pages: %w", err)
-		}
-		res, err := dispatchNaceOCRPDF(ctx, db, filename, binary, tenantID, modelID, pages)
-		if err != nil {
-			return parser.ParseResult{}, true, err
-		}
-		return res, true, nil
-	}
-	if isMistralOCRModelSelector(ctx, db, tenantID, modelID) {
-		pages, err := utility.NormalizePDFPages(setup["pages"])
-		if err != nil {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: Mistral OCR pages: %w", err)
-		}
-		res, err := dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, modelID,
-			"Mistral OCR", "mistral", &modelModule.OCRConfig{Pages: pages})
-		return res, true, err
-	}
-	if tenantID == "" {
-		return parser.ParseResult{}, true, fmt.Errorf(
-			`parser: pdf parse_method %q requires tenant_id to resolve VLM model`, modelID)
-	}
-	pages, err := utility.NormalizePDFPages(setup["pages"])
-	if err != nil {
-		return parser.ParseResult{}, true, fmt.Errorf("parser: pdf vision pages: %w", err)
-	}
-	res, err := dispatchPDFVision(ctx, db, filename, binary, tenantID, modelID, pages)
-	if err != nil {
-		return parser.ParseResult{}, true, err
-	}
-	return res, true, nil
+	return runVision(ctx, db, filename, binary, tenantID, setup, vision)
 }
 
 func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup, modelRef string) (parser.ParseResult, error) {
@@ -428,6 +193,12 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 	type monkeyOCRv2Target struct {
 		baseURL string
 		timeout time.Duration
+		// modelName: the model (a gp- member when modelRef is a gp- group)
+		// the endpoint was resolved from; empty when the endpoint came from
+		// setup/environment configuration, in which case no member is
+		// invoked and none may be flipped.
+		modelName string
+		modelID   string
 		// fromGroup: the endpoint was resolved from the gp- group member.
 		// When the gp- resolution failed and parsing fell back to the
 		// setup/environment URL, the request never reaches a member, so its
@@ -439,14 +210,16 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 		baseURL := strings.TrimRight(getStringOr(setup, "monkeyocrv2_server_url", os.Getenv(common.EnvMonkeyOCRv2ServerURL)), "/")
 		timeout := monkeyOCRv2RequestTimeout(setup, nil)
 		memberResolved := false
+		resolvedMemberName := ""
+		resolvedMemberID := ""
 		if tenantID != "" {
 			var driver modelModule.ModelDriver
 			var apiConfig *modelModule.APIConfig
 			var err error
 			if modelRef != "" {
-				driver, _, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelRef)
+				driver, resolvedMemberName, resolvedMemberID, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelRef)
 			} else {
-				driver, _, apiConfig, _, err = resolveTenantOCRModelByProvider(ctx, db, tenantID, "MonkeyOCRv2")
+				driver, resolvedMemberName, resolvedMemberID, apiConfig, _, err = resolveTenantOCRModelByProvider(ctx, db, tenantID, "MonkeyOCRv2")
 			}
 			if err == nil {
 				if !strings.EqualFold(driver.Name(), "monkeyocrv2") {
@@ -467,7 +240,11 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 			return nil, fmt.Errorf("parser: MonkeyOCRv2 requires monkeyocrv2_server_url or MONKEYOCRV2_SERVER_URL")
 		}
 		_, refIsGroup := common.ParseGroupModelRef(modelRef)
-		return &monkeyOCRv2Target{baseURL: baseURL, timeout: timeout, fromGroup: refIsGroup && memberResolved}, nil
+		if !memberResolved {
+			resolvedMemberName = ""
+			resolvedMemberID = ""
+		}
+		return &monkeyOCRv2Target{baseURL: baseURL, timeout: timeout, modelName: resolvedMemberName, modelID: resolvedMemberID, fromGroup: refIsGroup && memberResolved}, nil
 	}
 
 	var result parser.ParseResult
@@ -481,7 +258,11 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, modelRef,
 		func(ctx context.Context) (*monkeyOCRv2Target, error) {
 			attemptTarget = nil
-			return resolveTarget(ctx)
+			target, rerr := resolveTarget(ctx)
+			if rerr == nil {
+				attemptTarget = target
+			}
+			return target, rerr
 		}, nil,
 		func(ctx context.Context, target *monkeyOCRv2Target) error {
 			zipBytes, invErr := monkeyOCRv2ParseRequest(ctx, target.baseURL+"/parse", filename, binary, target.timeout)
@@ -496,7 +277,7 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 			res.Warnings = append(res.Warnings, budget.Warnings()...)
 			result = res
 			return nil
-		}, failoverCanRetry)
+		}, func(t *monkeyOCRv2Target) string { return t.modelID }, failoverCanRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -540,7 +321,7 @@ func defaultIsUnlimitedOCRLayoutModelID(ctx context.Context, db *gorm.DB, tenant
 	if db == nil || strings.TrimSpace(modelID) == "" {
 		return false
 	}
-	resolved, err := resolveModelConfigByID(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
+	resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 	return err == nil && isUnlimitedOCRDriver(resolved.driver)
 }
 
@@ -566,6 +347,11 @@ func dispatchUnlimitedOCR2PDF(
 		apiConfig   *modelModule.APIConfig
 		parseConfig *modelModule.ParseFileConfig
 		timeout     time.Duration
+		// modelName: the model (a gp- member when modelRef is a gp- group)
+		// the endpoint was resolved from; empty on environment/setup
+		// fallback, where no member is invoked and none may be flipped.
+		modelName string
+		modelID   string
 	}
 	resolveTarget := func(ctx context.Context) (*unlimitedOCRTarget, error) {
 		// Recomputed per attempt: a group-failover retry re-runs resolveTarget
@@ -575,14 +361,16 @@ func dispatchUnlimitedOCR2PDF(
 		baseURL := strings.TrimRight(getStringOr(setup, "unlimited_ocr_server_url", environmentURL), "/")
 		var resolvedDriver *modelModule.UnlimitedOCRModel
 		var resolvedAPIConfig *modelModule.APIConfig
+		resolvedMemberName := ""
+		resolvedMemberID := ""
 		if tenantID != "" {
 			var driver modelModule.ModelDriver
 			var apiConfig *modelModule.APIConfig
 			var err error
 			if modelRef != "" {
-				driver, _, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelRef)
+				driver, resolvedMemberName, resolvedMemberID, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelRef)
 			} else {
-				driver, _, apiConfig, _, err = resolveTenantOCRModelByProvider(ctx, db, tenantID, "Unlimited-OCR-2")
+				driver, resolvedMemberName, resolvedMemberID, apiConfig, _, err = resolveTenantOCRModelByProvider(ctx, db, tenantID, "Unlimited-OCR-2")
 			}
 			if err != nil {
 				if modelRef != "" || (environmentURL == "" && getStringOr(setup, "unlimited_ocr_server_url", "") == "") {
@@ -647,7 +435,9 @@ func dispatchUnlimitedOCR2PDF(
 				NoRepeatNgramSize: noRepeatNgram,
 				PageGuard:         &pageGuard,
 			},
-			timeout: unlimitedOCR2RequestTimeout(setup, resolvedAPIConfig),
+			timeout:   unlimitedOCR2RequestTimeout(setup, resolvedAPIConfig),
+			modelName: resolvedMemberName,
+			modelID:   resolvedMemberID,
 		}, nil
 	}
 	backend := "pipeline"
@@ -707,7 +497,7 @@ func dispatchUnlimitedOCR2PDF(
 
 			result = normalizePDFMarkdown(ctx, filename, taskResult.Markdown)
 			return nil
-		}, ocrFailoverCanRetry)
+		}, func(t *unlimitedOCRTarget) string { return t.modelID }, ocrFailoverCanRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -1486,9 +1276,14 @@ func dispatchMinerUPDF(
 		backend     string
 		serverURL   string
 		timeout     time.Duration
+		// modelName: the model (a gp- member when modelID is a gp- group)
+		// the endpoint was resolved from; the flip retires exactly this
+		// member, never a re-picked one.
+		modelName string
+		modelID   string
 	}
 	resolveTarget := func(ctx context.Context) (*minerUTarget, error) {
-		driver, _, apiConfig, err := resolveMinerUModelForDispatch(ctx, db, tenantID, modelID)
+		driver, modelName, modelID, apiConfig, err := resolveMinerUModelForDispatch(ctx, db, tenantID, modelID)
 		if err != nil {
 			return nil, fmt.Errorf("parser: MinerU model: %w", err)
 		}
@@ -1544,6 +1339,8 @@ func dispatchMinerUPDF(
 			backend:     backend,
 			serverURL:   serverURL,
 			timeout:     mineruRequestTimeout(setup, apiConfig),
+			modelName:   modelName,
+			modelID:     modelID,
 		}, nil
 	}
 
@@ -1617,7 +1414,7 @@ func dispatchMinerUPDF(
 			res.Warnings = append(res.Warnings, mediaWarnings...)
 			result = res
 			return nil
-		}, ocrFailoverCanRetry)
+		}, func(t *minerUTarget) string { return t.modelID }, ocrFailoverCanRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -1686,21 +1483,23 @@ func isMonkeyOCRPDFSelector(method, layoutLower string) bool {
 
 var resolveMonkeyOCRModelForDispatch = defaultResolveMonkeyOCRModelForDispatch
 
-func defaultResolveMonkeyOCRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+func defaultResolveMonkeyOCRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	modelID = strings.TrimSpace(modelID)
 	if modelID != "" && !strings.Contains(modelID, "@") {
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", "", nil, err
 		}
-		return resolved.driver, resolved.model.ModelName, resolved.apiConfig, nil
+		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, nil
 	}
 	if modelID != "" {
-		driver, modelName, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
-		return driver, modelName, apiConfig, err
+		// Composite "model@instance@provider" reference: never resolves
+		// through a group, so there is no member identity to carry.
+		driver, modelName, _, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
+		return driver, modelName, "", apiConfig, err
 	}
-	driver, modelName, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "MonkeyOCR")
-	return driver, modelName, apiConfig, err
+	driver, modelName, memberID, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "MonkeyOCR")
+	return driver, modelName, memberID, apiConfig, err
 }
 
 var isMonkeyOCRLayoutModelID = defaultIsMonkeyOCRLayoutModelID
@@ -1713,7 +1512,7 @@ func defaultIsMonkeyOCRLayoutModelID(ctx context.Context, db *gorm.DB, tenantID,
 	if selector == "" || strings.Contains(selector, "@") {
 		return false
 	}
-	driver, _, _, err := defaultResolveMonkeyOCRModelForDispatch(ctx, db, tenantID, selector)
+	driver, _, _, _, err := defaultResolveMonkeyOCRModelForDispatch(ctx, db, tenantID, selector)
 	if err != nil {
 		return false
 	}
@@ -1743,9 +1542,14 @@ func dispatchMonkeyOCRPDF(
 		serverURL   string
 		extraction  mineruExtractionOptions
 		timeout     time.Duration
+		// modelName: the model (a gp- member when modelID is a gp- group)
+		// the endpoint was resolved from; the flip retires exactly this
+		// member, never a re-picked one.
+		modelName string
+		modelID   string
 	}
 	resolveTarget := func(ctx context.Context) (*monkeyOCRTarget, error) {
-		driver, _, apiConfig, err := resolveMonkeyOCRModelForDispatch(ctx, db, tenantID, modelID)
+		driver, modelName, modelID, apiConfig, err := resolveMonkeyOCRModelForDispatch(ctx, db, tenantID, modelID)
 		if err != nil {
 			return nil, fmt.Errorf("parser: MonkeyOCR model: %w", err)
 		}
@@ -1805,6 +1609,8 @@ func dispatchMonkeyOCRPDF(
 			serverURL:   serverURL,
 			extraction:  mineruExtractionOptions{formulaEnable: true, tableEnable: true},
 			timeout:     mineruRequestTimeout(setup, apiConfig),
+			modelName:   modelName,
+			modelID:     modelID,
 		}, nil
 	}
 
@@ -1830,7 +1636,7 @@ func dispatchMonkeyOCRPDF(
 			md := strings.Join(parts, "\n")
 			result = normalizePDFMarkdown(ctx, filename, md)
 			return nil
-		}, nil)
+		}, func(t *monkeyOCRTarget) string { return t.modelID }, nil)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -1846,21 +1652,23 @@ func dispatchMonkeyOCRPDF(
 // LLMType.OCR) for the named "mineru" selector.
 var resolveMinerUModelForDispatch = defaultResolveMinerUModelForDispatch
 
-func defaultResolveMinerUModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+func defaultResolveMinerUModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	modelID = strings.TrimSpace(modelID)
 	if modelID != "" && !strings.Contains(modelID, "@") {
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", "", nil, err
 		}
-		return resolved.driver, resolved.model.ModelName, resolved.apiConfig, nil
+		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, nil
 	}
 	if modelID != "" {
-		driver, modelName, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
-		return driver, modelName, apiConfig, err
+		// Composite "model@instance@provider" reference: never resolves
+		// through a group, so there is no member identity to carry.
+		driver, modelName, _, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
+		return driver, modelName, "", apiConfig, err
 	}
-	driver, modelName, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "MinerU")
-	return driver, modelName, apiConfig, err
+	driver, modelName, memberID, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "MinerU")
+	return driver, modelName, memberID, apiConfig, err
 }
 
 // resolvePaddleOCRModelForDispatch resolves the OCR model used by the
@@ -1880,16 +1688,16 @@ func defaultResolveMinerUModelForDispatch(ctx context.Context, db *gorm.DB, tena
 // instead.
 var resolvePaddleOCRModelForDispatch = defaultResolvePaddleOCRModelForDispatch
 
-func defaultResolvePaddleOCRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+func defaultResolvePaddleOCRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	if strings.TrimSpace(modelID) != "" && !strings.Contains(modelID, "@") {
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", "", nil, err
 		}
-		return resolved.driver, resolved.model.ModelName, resolved.apiConfig, nil
+		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, nil
 	}
-	driver, modelName, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "PaddleOCR")
-	return driver, modelName, apiConfig, err
+	driver, modelName, memberID, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "PaddleOCR")
+	return driver, modelName, memberID, apiConfig, err
 }
 
 // dispatchPaddleOCRPdf resolves the tenant's cloud or local OCR model and
@@ -1909,11 +1717,12 @@ func dispatchPaddleOCRPdf(
 	type paddleOCRTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
+		modelID   string
 		apiConfig *modelModule.APIConfig
 		ocrConfig *modelModule.OCRConfig
 	}
 	resolveTarget := func(ctx context.Context) (*paddleOCRTarget, error) {
-		driver, modelName, apiConfig, err := resolvePaddleOCRModelForDispatch(ctx, db, tenantID, modelID)
+		driver, modelName, modelID, apiConfig, err := resolvePaddleOCRModelForDispatch(ctx, db, tenantID, modelID)
 		if err != nil {
 			return nil, fmt.Errorf("parser: PaddleOCR model: %w", err)
 		}
@@ -1923,7 +1732,7 @@ func dispatchPaddleOCRPdf(
 		}
 		return &paddleOCRTarget{
 			driver:    driver,
-			modelName: modelName,
+			modelName: modelName, modelID: modelID,
 			apiConfig: apiConfig,
 			ocrConfig: &modelModule.OCRConfig{Timeout: paddleOCRRequestTimeout(setup, apiConfig)},
 		}, nil
@@ -1939,7 +1748,7 @@ func dispatchPaddleOCRPdf(
 			}
 			result = parser.OCRPDFResult(ctx, "PaddleOCR", filename, binary, resp)
 			return nil
-		}, nil)
+		}, func(t *paddleOCRTarget) string { return t.modelID }, nil)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -1979,66 +1788,62 @@ func paddleOCRRequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.AP
 	return timeout
 }
 
-// isMiniCPMOCRModelSelector reports whether selector — a tenant model UUID or
-// a model@instance@provider composite — names a MiniCPM-OCR model. A UUID
-// carries no provider spelling, so it is resolved within the tenant.
-var isMiniCPMOCRModelSelector = defaultIsMiniCPMOCRModelSelector
+// A composite selector carries the provider. A UUID must be resolved in its tenant.
+var selectedPDFOCRProvider = defaultSelectedPDFOCRProvider
 
-func defaultIsMiniCPMOCRModelSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
-	return isOCRModelSelector(ctx, db, tenantID, selector, "MiniCPM-OCR", "minicpm-ocr")
-}
-
-// dispatchMiniCPMOCRPDF parses the PDF with the selected MiniCPM-OCR model and
-// projects its page blocks onto the PDF pages.
-func dispatchMiniCPMOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector string) (parser.ParseResult, error) {
-	return dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, selector, "MiniCPM-OCR", "minicpm-ocr", nil)
-}
-
-// isNaceOCRModelSelector reports whether selector — a tenant model UUID or a
-// model@instance@provider composite — names a Nace model used as a PDF parser.
-// Nace serves no image2text model, so a composite naming the provider always
-// takes this path; a UUID is resolved as an OCR model within the tenant.
-var isNaceOCRModelSelector = defaultIsNaceOCRModelSelector
-
-func defaultIsNaceOCRModelSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
-	return isOCRModelSelector(ctx, db, tenantID, selector, "Nace", "nace")
-}
-
-// dispatchNaceOCRPDF parses the selected pages of the PDF (all pages when
-// pages is empty) with the selected Nace NDI model and projects its page
-// blocks onto the PDF pages.
-func dispatchNaceOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector string, pages [][]int) (parser.ParseResult, error) {
-	return dispatchOCRModelPDF(ctx, db, filename, binary, tenantID, selector, "Nace", "nace", &modelModule.OCRConfig{Pages: pages})
-}
-
-func isMistralOCRModelSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
-	if strings.Contains(selector, "@") {
-		return modelModule.IsMistralOCRModelReference(selector)
-	}
-	return isOCRModelSelector(ctx, db, tenantID, selector, "Mistral", "mistral")
-}
-
-// isOCRModelSelector reports whether selector names an OCR model of the given
-// provider: a composite by its provider spelling, a tenant model UUID by the
-// driver it resolves to as an OCR model.
-func isOCRModelSelector(ctx context.Context, db *gorm.DB, tenantID, selector, provider, driverName string) bool {
+func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
 	selector = strings.TrimSpace(selector)
+	var name string
 	if strings.Contains(selector, "@") {
-		_, _, providerName, err := common.ParseCompositeModelName(selector)
-		return err == nil && strings.EqualFold(providerName, provider)
+		_, _, provider, err := common.ParseCompositeModelName(selector)
+		if err != nil {
+			return ""
+		}
+		name = provider
+	} else {
+		if db == nil || tenantID == "" || selector == "" {
+			return ""
+		}
+		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
+		if err != nil {
+			// A disabled XiaomiOCR model still identifies its provider. Keep
+			// its reference out of generic VLM dispatch.
+			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
+			if lookupErr == nil && strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
+				return "XiaomiOCR"
+			}
+			return ""
+		}
+		name = resolved.driver.Name()
 	}
-	if db == nil || tenantID == "" || selector == "" {
-		return false
+	switch strings.ToLower(modelModule.CatalogProviderName(name)) {
+	case "mistral":
+		// Mistral also serves vision models. A UUID was already resolved as OCR.
+		if strings.Contains(selector, "@") && !modelModule.IsMistralOCRModelReference(selector) {
+			return ""
+		}
+		return "Mistral OCR"
+	case "minicpm-ocr":
+		return "MiniCPM-OCR"
+	case "xiaomiocr":
+		return "XiaomiOCR"
+	case "nace":
+		return "Nace"
+	default:
+		return ""
 	}
-	resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
-	return err == nil && resolved.driver.Name() == driverName
 }
 
-// dispatchOCRModelPDF parses the PDF with an OCR-only model whose driver
-// returns page blocks, and projects them onto the PDF pages. provider names
-// the model family in errors and warnings; driverName is the driver the
-// selector must resolve to.
-func dispatchOCRModelPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider, driverName string, config *modelModule.OCRConfig) (parser.ParseResult, error) {
+func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
+	var options *modelModule.OCRConfig
+	switch provider {
+	case "XiaomiOCR", "Nace", "Mistral OCR":
+		pages, err := utility.NormalizePDFPages(setup["pages"])
+		if err != nil {
+			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)
+		}
+		options = &modelModule.OCRConfig{Pages: pages}
+	}
 	if tenantID == "" {
 		return parser.ParseResult{}, fmt.Errorf("parser: %s requires tenant_id", provider)
 	}
@@ -2048,30 +1853,31 @@ func dispatchOCRModelPDF(ctx context.Context, db *gorm.DB, filename string, bina
 	type ocrModelTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
+		modelID   string
 		apiConfig *modelModule.APIConfig
 	}
 	resolveTarget := func(ctx context.Context) (*ocrModelTarget, error) {
-		driver, modelName, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, selector)
+		driver, modelName, modelID, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, selector)
 		if err != nil {
 			return nil, fmt.Errorf("parser: %s model: %w", provider, err)
 		}
-		if driver.Name() != driverName {
+		if !strings.EqualFold(driver.Name(), modelModule.CatalogProviderName(provider)) {
 			return nil, fmt.Errorf("parser: %s requires a %s OCR model; found %q", provider, provider, driver.Name())
 		}
-		return &ocrModelTarget{driver: driver, modelName: modelName, apiConfig: apiConfig}, nil
+		return &ocrModelTarget{driver: driver, modelName: modelName, modelID: modelID, apiConfig: apiConfig}, nil
 	}
 
 	var result parser.ParseResult
 	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, selector,
 		resolveTarget, nil,
 		func(ctx context.Context, target *ocrModelTarget) error {
-			resp, invErr := target.driver.OCRFile(ctx, &target.modelName, binary, nil, target.apiConfig, config, nil)
+			resp, invErr := target.driver.OCRFile(ctx, &target.modelName, binary, nil, target.apiConfig, options, nil)
 			if invErr != nil {
 				return fmt.Errorf("parser: %s OCRFile: %w", provider, invErr)
 			}
 			result = parser.OCRPDFResult(ctx, provider, filename, binary, resp)
 			return nil
-		}, nil)
+		}, func(t *ocrModelTarget) string { return t.modelID }, nil)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -3102,9 +2908,27 @@ func dispatchPDFVision(
 	if err != nil {
 		return parser.ParseResult{}, fmt.Errorf("parser: pdf vision render: %w", err)
 	}
-	driver, resolvedModelName, apiConfig, err := pdfVisionModelResolver(ctx, db, tenantID, modelID)
-	if err != nil {
+	// Readiness gate: fail fast on an unresolvable model before rendering.
+	if _, _, _, _, err := pdfVisionModelResolver(ctx, db, tenantID, modelID); err != nil {
 		return parser.ParseResult{}, fmt.Errorf("parser: pdf vision model %q: %w", modelID, err)
+	}
+	// Group failover: each page invocation re-resolves so a gp- reference
+	// re-picks the current member; only a member-targeted invocation failure
+	// flips it inactive and replays.
+	type pdfVisionTarget struct {
+		driver    modelModule.ModelDriver
+		modelName string
+		modelID   string
+		apiConfig *modelModule.APIConfig
+		fromGroup bool
+	}
+	_, refIsGroup := common.ParseGroupModelRef(modelID)
+	resolveTarget := func(ctx context.Context) (*pdfVisionTarget, error) {
+		driver, resolvedModelName, resolvedModelID, apiConfig, err := pdfVisionModelResolver(ctx, db, tenantID, modelID)
+		if err != nil {
+			return nil, fmt.Errorf("parser: pdf vision model %q: %w", modelID, err)
+		}
+		return &pdfVisionTarget{driver: driver, modelName: resolvedModelName, modelID: resolvedModelID, apiConfig: apiConfig, fromGroup: refIsGroup}, nil
 	}
 	promptTemplate, err := pdfVisionPromptLoader("vision_llm_describe_prompt")
 	if err != nil {
@@ -3114,7 +2938,23 @@ func dispatchPDFVision(
 	items := make([]map[string]any, 0, len(renderedPages))
 	for _, page := range renderedPages {
 		prompt := renderPDFVisionPrompt(promptTemplate, page.PageNumber)
-		resp, err := pdfVisionChatInvoker(ctx, driver, resolvedModelName, buildPDFVisionMessages(prompt, page.ImageURL), apiConfig)
+		var target *pdfVisionTarget
+		var resp *modelModule.ChatResponse
+		err = dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeImage2Text, modelID,
+			func(ctx context.Context) (*pdfVisionTarget, error) {
+				target = nil
+				return resolveTarget(ctx)
+			}, nil,
+			func(ctx context.Context, t *pdfVisionTarget) error {
+				target = t
+				r, invErr := pdfVisionChatInvoker(ctx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
+				resp = r
+				return invErr
+			},
+			func(t *pdfVisionTarget) string { return t.modelID },
+			func(failErr error) bool {
+				return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
+			})
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: pdf vision page %d: %w", page.PageNumber, err)
 		}
@@ -3156,13 +2996,13 @@ func defaultPDFVisionModelResolver(
 	db *gorm.DB,
 	tenantID string,
 	modelID string,
-) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	if strings.TrimSpace(modelID) == "" {
-		driver, modelName, apiConfig, _, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
-		return driver, modelName, apiConfig, err
+		driver, modelName, memberID, apiConfig, _, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+		return driver, modelName, memberID, apiConfig, err
 	}
-	driver, modelName, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelID)
-	return driver, modelName, apiConfig, err
+	driver, modelName, memberID, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelID)
+	return driver, modelName, memberID, apiConfig, err
 }
 
 func defaultPDFVisionChatInvoker(
@@ -3236,7 +3076,7 @@ func defaultIsMinerULayoutModelID(ctx context.Context, db *gorm.DB, tenantID, se
 	if selector == "" || strings.Contains(selector, "@") {
 		return false
 	}
-	driver, _, _, err := defaultResolveMinerUModelForDispatch(ctx, db, tenantID, selector)
+	driver, _, _, _, err := defaultResolveMinerUModelForDispatch(ctx, db, tenantID, selector)
 	if err != nil {
 		return false
 	}
@@ -3270,7 +3110,7 @@ func defaultIsPaddleOCRLayoutModelID(ctx context.Context, db *gorm.DB, tenantID,
 	if layout == "" || strings.Contains(layout, "@") {
 		return false
 	}
-	driver, _, _, err := defaultResolvePaddleOCRModelForDispatch(ctx, db, tenantID, layout)
+	driver, _, _, _, err := defaultResolvePaddleOCRModelForDispatch(ctx, db, tenantID, layout)
 	if err != nil {
 		return false
 	}
@@ -3284,21 +3124,23 @@ func defaultIsPaddleOCRLayoutModelID(ctx context.Context, db *gorm.DB, tenantID,
 // to the tenant's first SoMark OCR model.
 var resolveSoMarkModelForDispatch = defaultResolveSoMarkModelForDispatch
 
-func defaultResolveSoMarkModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+func defaultResolveSoMarkModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	modelID = strings.TrimSpace(modelID)
 	if modelID != "" && !strings.Contains(modelID, "@") {
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", "", nil, err
 		}
-		return resolved.driver, resolved.model.ModelName, resolved.apiConfig, nil
+		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, nil
 	}
 	if modelID != "" {
-		driver, modelName, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
-		return driver, modelName, apiConfig, err
+		// Composite "model@instance@provider" reference: never resolves
+		// through a group, so there is no member identity to carry.
+		driver, modelName, _, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
+		return driver, modelName, "", apiConfig, err
 	}
-	driver, modelName, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "SoMark")
-	return driver, modelName, apiConfig, err
+	driver, modelName, memberID, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "SoMark")
+	return driver, modelName, memberID, apiConfig, err
 }
 
 // isSoMarkLayoutModelID reports whether selector - a bare tenant model UUID
@@ -3317,7 +3159,7 @@ func defaultIsSoMarkLayoutModelID(ctx context.Context, db *gorm.DB, tenantID, se
 	if selector == "" || strings.Contains(selector, "@") {
 		return false
 	}
-	driver, _, _, err := defaultResolveSoMarkModelForDispatch(ctx, db, tenantID, selector)
+	driver, _, _, _, err := defaultResolveSoMarkModelForDispatch(ctx, db, tenantID, selector)
 	if err != nil {
 		return false
 	}
@@ -3352,9 +3194,20 @@ func dispatchSoMarkPDF(
 	// setup/env-driven parser path (handled=false).
 	type soMarkTarget struct {
 		parser *parser.PDFParser
+		// modelName: the SoMark model (a gp- member when modelID is a gp-
+		// group) the parser was configured against; the flip retires exactly
+		// this member, never a re-picked one.
+		modelName string
+		modelID   string
+		// fromGroup: the invocation actually targeted the resolved group
+		// member's endpoint (a gp- selector whose member URL configured the
+		// parser). When the member URL is missing the parser falls back to
+		// the setup/environment URL, and a failure there says nothing about
+		// any member's health — such attempts must not retire anyone.
+		fromGroup bool
 	}
 	resolveTarget := func(ctx context.Context) (*soMarkTarget, error) {
-		driver, _, apiConfig, err := resolveSoMarkModelForDispatch(ctx, db, tenantID, modelID)
+		driver, modelName, resolvedModelID, apiConfig, err := resolveSoMarkModelForDispatch(ctx, db, tenantID, modelID)
 		if err != nil {
 			if strings.TrimSpace(modelID) != "" {
 				return nil, fmt.Errorf("parser: resolve selected SoMark model %q: %w", modelID, err)
@@ -3371,11 +3224,13 @@ func dispatchSoMarkPDF(
 		p := parser.NewPDFParser()
 		p.ConfigureFromSetup(setup)
 		p.ParseMethod = "somark"
+		memberURL := ""
 		if somarkDriver, ok := driver.(interface {
 			GetBaseURL(*modelModule.APIConfig) (string, error)
 		}); ok {
 			if baseURL, berr := somarkDriver.GetBaseURL(apiConfig); berr == nil && strings.TrimSpace(baseURL) != "" {
-				p.SoMarkBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+				memberURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+				p.SoMarkBaseURL = memberURL
 			}
 		}
 		if apiConfig != nil {
@@ -3383,12 +3238,27 @@ func dispatchSoMarkPDF(
 				p.SoMarkAPIKey = strings.TrimSpace(*apiConfig.ApiKey)
 			}
 		}
-		return &soMarkTarget{parser: p}, nil
+		_, refIsGroup := common.ParseGroupModelRef(modelID)
+		return &soMarkTarget{parser: p, modelName: modelName, modelID: resolvedModelID, fromGroup: refIsGroup && memberURL != ""}, nil
 	}
 
 	var result parser.ParseResult
+	// Only flip while the failed invocation actually targeted the resolved
+	// group member's endpoint; a fallback to the setup/environment URL says
+	// nothing about any member's health.
+	var attemptTarget *soMarkTarget
+	failoverCanRetry := func(err error) bool {
+		return attemptTarget != nil && attemptTarget.fromGroup
+	}
 	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, modelID,
-		resolveTarget, nil,
+		func(ctx context.Context) (*soMarkTarget, error) {
+			attemptTarget = nil
+			target, rerr := resolveTarget(ctx)
+			if rerr == nil {
+				attemptTarget = target
+			}
+			return target, rerr
+		}, nil,
 		func(ctx context.Context, target *soMarkTarget) error {
 			res := target.parser.ParseWithResult(ctx, filename, binary)
 			if res.Err != nil {
@@ -3396,7 +3266,7 @@ func dispatchSoMarkPDF(
 			}
 			result = res
 			return nil
-		}, nil)
+		}, func(t *soMarkTarget) string { return t.modelID }, failoverCanRetry)
 	if err == errNoSoMarkInstance {
 		return parser.ParseResult{}, false, nil
 	}

@@ -18,7 +18,7 @@ Document management is used to upload, parse, and manage documents in a dataset.
 The document list shows each document's information and parsing progress.
 
 - **Name**: The document name. Click it to view parsing results.
-- **Upload date**: When the document was uploaded.
+- **Uploaded at**: When the document was uploaded.
 - **Enabled**: Whether the document is included in retrieval. Disabling it keeps the document in the dataset.
 - **Chunks**: The number of chunks generated from the document.
 - **Metadata**: The number of document metadata fields. Click it to view or edit them.

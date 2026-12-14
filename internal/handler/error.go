@@ -19,18 +19,18 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"ragflow/internal/license"
 	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/service"
-	"ragflow/internal/utility"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
 
 func respondFeatureDisabled(c *gin.Context, err error) bool {
-	if !errors.Is(err, utility.ErrFeatureDisabled) {
+	if !errors.Is(err, license.ErrFeatureDisabled) {
 		return false
 	}
 	common.Respond(c, http.StatusForbidden, common.CodeForbidden, nil, err.Error())

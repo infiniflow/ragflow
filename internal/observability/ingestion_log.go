@@ -116,11 +116,9 @@ func BuildIngestLog(ctx context.Context, task *entity.IngestionTask, doc *entity
 		ev.UserID = task.UserID
 	}
 	if doc != nil {
-		name := ""
 		if doc.Name != nil {
-			name = *doc.Name
+			ev.Filename = *doc.Name
 		}
-		ev.Filename = name + doc.Suffix
 		ev.FileType = doc.Type
 		ev.FileSize = doc.Size
 		ev.ParserID = doc.ParserID

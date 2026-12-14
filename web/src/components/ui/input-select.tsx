@@ -551,7 +551,7 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
               filteredOptions.map((option) => (
                 <div
                   key={option.value}
-                  className="px-4 py-2 hover:bg-border-button cursor-pointer text-text-secondary w-full truncate"
+                  className="rounded-xl px-4 py-2 hover:bg-border-button cursor-pointer text-text-secondary w-full truncate"
                   onClick={() => {
                     let optionValue: any;
                     if (type === 'number') {
@@ -572,7 +572,7 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
             {showInputAsOption && (
               <div
                 key={inputValue}
-                className="px-4 py-2 hover:bg-border-button cursor-pointer text-text-secondary w-full truncate"
+                className="rounded-xl px-4 py-2 hover:bg-border-button cursor-pointer text-text-secondary w-full truncate"
                 onClick={() =>
                   handleAddTag(
                     type === 'number'

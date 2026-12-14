@@ -32,7 +32,7 @@ import (
 //
 // Gaps vs Python (documented, not yet ported): thumbnail generation and
 // read_potential_broken_pdf repair.
-func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string) {
+func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string) {
 	userID := permission.UserIDFromContext(ctx)
 	if userID == "" {
 		return nil, []string{permission.ErrUnauthenticated.Error()}
@@ -66,23 +66,57 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 
 	safeParent := utility.SanitizeFilename(parentPath)
 
-	var results []map[string]interface{}
-	var errMsgs []string
-	var changes []entity.DatasetVersionChange
-
+	// Everything that reads the metadata database happens first, outside the
+	// transaction: the parser lookup walks the pipeline tables, and a read through
+	// the service's own connection while a write transaction is open would wait on
+	// it (one connection per test database, a lock per file database).
+	type preparedUpload struct {
+		name     string
+		location string
+		doc      *entity.Document
+	}
+	// stagedBlob pairs an object this request wrote with the intent that records it.
+	type stagedBlob struct {
+		location string
+		intents  []string
+	}
+	var (
+		prepared    []preparedUpload
+		staged      []stagedBlob
+		blobIntents []string
+		errMsgs     []string
+	)
+	// Names handed out earlier in this request: rows only become visible to
+	// NameExistsInKB when the transaction commits, so without this a batch
+	// carrying two "same.txt" would name both of them "same.txt".
+	reservedNames := make(map[string]bool, len(files))
+	// discardBlobs removes the objects this request staged and settles only the
+	// intents whose object is actually gone: an intent that outlives its object is
+	// what lets the sweep finish a removal this process could not.
+	discardBlobs := func() {
+		for _, blob := range staged {
+			if rmErr := storage.RemoveBlob(ctx, storageImpl, kb.ID, blob.location); rmErr != nil {
+				common.Warn(fmt.Sprintf("UploadLocalDocuments: failed to remove blob %s/%s, keeping its intent: %v", kb.ID, blob.location, rmErr))
+				continue
+			}
+			blobIntentDiscard(ctx, blob.intents)
+		}
+	}
 	for _, fh := range files {
-		var blob []byte
-		blob, err = readFileHeaderBytes(fh)
-		if err != nil {
-			errMsgs = append(errMsgs, fh.Filename+": "+err.Error())
+		blob, readErr := readFileHeaderBytes(fh)
+		if readErr != nil {
+			errMsgs = append(errMsgs, fh.Filename+": "+readErr.Error())
 			continue
 		}
 
-		filename, err := common.UniqueFileName(fh.Filename, common.NameLimit255, func(candidate string) (bool, error) {
+		filename, nameErr := common.UniqueFileName(fh.Filename, common.NameLimit255, func(candidate string) (bool, error) {
+			if reservedNames[candidate] {
+				return true, nil
+			}
 			return s.documentDAO.NameExistsInKB(ctx, dao.DB, kb.ID, candidate)
 		})
-		if err != nil {
-			errMsgs = append(errMsgs, fh.Filename+": "+err.Error())
+		if nameErr != nil {
+			errMsgs = append(errMsgs, fh.Filename+": "+nameErr.Error())
 			continue
 		}
 
@@ -99,51 +133,103 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 				break
 			}
 		}
-		if err = storageImpl.Put(ctx, kb.ID, location, blob); err != nil {
-			errMsgs = append(errMsgs, fh.Filename+": "+err.Error())
+		// The object is written before the transaction that names it exists, and
+		// storage has nothing to roll back with. The intent is the record that
+		// lets a later sweep tell an object this request abandoned from one it
+		// committed; it has to be durable before the blob, or a process that dies
+		// in between leaves a file nothing can find.
+		intentIDs, intentErr := blobIntentBegin(ctx, []blobIntentRow{{
+			DatasetID: kb.ID,
+			TenantID:  kb.TenantID,
+			Bucket:    kb.ID,
+			Location:  location,
+			OwnerKind: blobOwnerDocument,
+		}})
+		if intentErr != nil {
+			errMsgs = append(errMsgs, fh.Filename+": "+intentErr.Error())
 			continue
 		}
+		if putErr := storageImpl.Put(ctx, kb.ID, location, blob); putErr != nil {
+			// This file never reached storage, so its intent has no object to
+			// outlive; the files already staged stay, they are still part of the
+			// batch the transaction below commits.
+			blobIntentDiscard(ctx, intentIDs)
+			errMsgs = append(errMsgs, fh.Filename+": "+putErr.Error())
+			continue
+		}
+		staged = append(staged, stagedBlob{location: location, intents: intentIDs})
+		blobIntents = append(blobIntents, intentIDs...)
+		reservedNames[filename] = true
 
 		selection, parserConfig := resolveDocumentParser(ctx, kb, filename, filetype, merged)
 		doc := s.newDatasetDocument(kb, userID, filename, location, string(filetype), selection, parserConfig, "local", int64(len(blob)), blob)
-		if err = s.InsertDocument(ctx, doc); err != nil {
-			// Roll back the orphaned blob so a failed insert doesn't leak storage.
-			rmErr := storage.RemoveBlob(ctx, storageImpl, kb.ID, location)
-			if rmErr != nil {
-				common.Warn(fmt.Sprintf("upload rollback: failed to remove orphaned blob %s/%s: %v", kb.ID, location, rmErr))
-			}
-			errMsgs = append(errMsgs, fh.Filename+": "+err.Error())
-			continue
+		// An upload may ask for the row to be born disabled ("status=0"). The
+		// staging path does: a revision that no release names yet should not be
+		// described as enabled by the document API, and "create, then disable" is a
+		// second instruction that can fail, be skipped, or be reordered. An empty
+		// value keeps the historical default ("1", enabled) so every existing caller
+		// is unaffected.
+		if status != "" {
+			doc.Status = &status
 		}
-		if err = s.addFileFromKB(ctx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
-			// Linkage failed: roll back the document row and blob so the partial
-			// state doesn't leave an invisible (unlisted) document behind.
-			err = s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
-			rmErr := storage.RemoveBlob(ctx, storageImpl, kb.ID, location)
-			if rmErr != nil {
-				common.Warn(fmt.Sprintf("UploadLocalDocuments: failed to remove blob %s/%s: %v", kb.ID, location, rmErr))
-			}
-			errMsgs = append(errMsgs, fh.Filename+": "+err.Error())
-			continue
-		}
-		results = append(results, docToRawMap(doc))
-		changes = append(changes, documentVersionChange(entity.DatasetVersionChangeActionAdd, doc))
+		prepared = append(prepared, preparedUpload{name: filename, location: location, doc: doc})
+
 	}
 
-	// One version per request, not per file: a batch upload is one change to the
-	// dataset's content, and one row per file would bury the configuration
-	// history it sits next to. The change set keeps the per-file detail the
-	// version's counters cannot show.
-	if len(results) > 0 {
-		version, verr := datasetversion.RecordContentVersionChangesOwnTx(ctx, kb.ID, entity.DatasetVersionKindUpload, changes)
+	// A rejected file does not take the rest of the request with it: the batch
+	// that survives still becomes one version, and the failures ride along as
+	// messages (Python upload_document reports the same shape).
+	if len(prepared) == 0 {
+		return nil, errMsgs
+	}
+
+	// The whole request is one change: every document it carries, their file
+	// links and the version that names them commit together, so a batch that fails
+	// half way leaves neither a document nor a history entry behind - and a
+	// version that cannot be written takes the documents with it instead of
+	// producing content no restore can reach.
+	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, p := range prepared {
+			if err := s.insertDocumentTx(ctx, tx, p.doc); err != nil {
+				return fmt.Errorf("%s: %w", p.name, err)
+			}
+			if err := s.addFileFromKBTx(ctx, tx, p.doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
+				return fmt.Errorf("%s: %w", p.name, err)
+			}
+		}
+		// One version per request, not per file: a batch upload is one change to the
+		// dataset's content, and one row per file would bury the configuration
+		// history it sits next to. The change set keeps the per-file detail the
+		// version's counters cannot show.
+		changes := make([]entity.DatasetVersionChange, 0, len(prepared))
+		for _, p := range prepared {
+			changes = append(changes, documentVersionChange(entity.DatasetVersionChangeActionAdd, p.doc))
+		}
+		version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload, changes)
 		if verr != nil {
-			return results, append(errMsgs, verr.Error())
+			return verr
 		}
-		if verr := datasetversion.FlushStates(ctx, dao.DB, kb.ID, version); verr != nil {
-			return results, append(errMsgs, verr.Error())
+		// The parked settings the inserts recorded belong to this version: flushing
+		// them here keeps them in the same commit as the rows they describe.
+		if err := datasetversion.FlushStates(ctx, tx, kb.ID, version); err != nil {
+			return err
 		}
+		// The documents that name these objects are in this commit, so retiring
+		// their intents here is what makes "recorded" mean "the rows exist".
+		return blobIntentRecord(ctx, tx, blobIntents)
+	})
+	if txErr != nil {
+		// Object storage is not part of the transaction: the blobs this request
+		// wrote have to be removed by hand once the database has rolled back, and
+		// each removal settles its own intent (see discardBlobs).
+		discardBlobs()
+		return nil, append(errMsgs, txErr.Error())
 	}
 
+	results := make([]map[string]interface{}, 0, len(prepared))
+	for _, p := range prepared {
+		results = append(results, docToRawMap(p.doc))
+	}
 	return results, errMsgs
 }
 
@@ -183,15 +269,25 @@ func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Kn
 	// Virtual documents have no file type to route on, so they keep the
 	// dataset parser (mirrors Python's _upload_empty_document).
 	doc := s.newDatasetDocument(kb, userID, name, "", "virtual", service.CurrentSelection(kb.ParserID, kb.PipelineID), kb.ParserConfig, "local", 0, nil)
-	if err = s.InsertDocument(ctx, doc); err != nil {
+	// Row, file link, version and the settings the document starts under are one
+	// commit: an addition the history cannot name would be content no restore can
+	// reach.
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
+			return err
+		}
+		if err := s.addFileFromKBTx(ctx, tx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
+			return err
+		}
+		version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload,
+			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
+		if verr != nil {
+			return verr
+		}
+		return datasetversion.FlushStates(ctx, tx, kb.ID, version)
+	})
+	if err != nil {
 		return nil, common.CodeServerError, err
-	}
-	if err = s.addFileFromKB(ctx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
-		return nil, common.CodeServerError, s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
-	}
-	if _, verr := datasetversion.RecordContentVersionChangesOwnTx(ctx, kb.ID, entity.DatasetVersionKindUpload,
-		[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)}); verr != nil {
-		return nil, common.CodeServerError, verr
 	}
 	return docToRawMap(doc), common.CodeSuccess, nil
 }
@@ -287,13 +383,23 @@ func (s *DocumentService) newAFileFromKB(ctx context.Context, db *gorm.DB, tenan
 // dataset folder plus a file2document mapping. Mirrors Python
 // FileService.add_file_from_kb (idempotent on the document mapping).
 func (s *DocumentService) addFileFromKB(ctx context.Context, doc *entity.Document, kbFolderID, tenantID, ownerUserID string) error {
-	if existing, err := s.file2DocumentDAO.GetByDocumentID(ctx, dao.DB, doc.ID); err == nil && len(existing) > 0 {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return s.addFileFromKBTx(ctx, tx, doc, kbFolderID, tenantID, ownerUserID)
+	})
+}
+
+// addFileFromKBTx links a document to a file-manager file inside the caller's
+// transaction, so an upload that records its version can commit the document, its
+// file row and that version together.
+func (s *DocumentService) addFileFromKBTx(ctx context.Context, tx *gorm.DB, doc *entity.Document, kbFolderID, tenantID, ownerUserID string) error {
+	if existing, err := s.file2DocumentDAO.GetByDocumentID(ctx, tx, doc.ID); err == nil && len(existing) > 0 {
 		for _, mapping := range existing {
 			if mapping.FileID == nil {
 				continue
 			}
-			if err := dao.DB.WithContext(ctx).Model(&entity.File{}).
-				Where("id = ? AND tenant_id = ?", *mapping.FileID, tenantID).
+			// Linking an uploaded file must preserve its folder and owner.
+			if err := tx.WithContext(ctx).Model(&entity.File{}).
+				Where("id = ? AND tenant_id = ? AND source_type = ?", *mapping.FileID, tenantID, string(entity.FileSourceKnowledgebase)).
 				Updates(map[string]interface{}{"user_id": ownerUserID, "parent_id": kbFolderID}).Error; err != nil {
 				return err
 			}
@@ -323,16 +429,18 @@ func (s *DocumentService) addFileFromKB(ctx context.Context, doc *entity.Documen
 		Location:   &loc,
 		SourceType: string(entity.FileSourceKnowledgebase),
 	}
-	if err := s.fileDAO.Create(ctx, dao.DB, file); err != nil {
+	if err := s.fileDAO.Create(ctx, tx, file); err != nil {
 		return err
 	}
 	docID := doc.ID
-	if err := s.file2DocumentDAO.Create(ctx, dao.DB, &entity.File2Document{
+	if err := s.file2DocumentDAO.Create(ctx, tx, &entity.File2Document{
 		ID:         common.GenerateToken(),
 		FileID:     &fileID,
 		DocumentID: &docID,
 	}); err != nil {
-		_ = s.fileDAO.Delete(ctx, dao.DB, fileID)
+		// The file row goes with the failed link; inside the transaction the
+		// delete is only there for a caller that keeps the transaction open.
+		_ = s.fileDAO.Delete(ctx, tx, fileID)
 		return err
 	}
 	return nil
@@ -388,34 +496,53 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 			break
 		}
 	}
+	// The same intent as a local upload: the object lands before the row that
+	// names it, so a process that dies in between must leave a record behind.
+	intentIDs, intentErr := blobIntentBegin(ctx, []blobIntentRow{{
+		DatasetID: kb.ID,
+		TenantID:  kb.TenantID,
+		Bucket:    kb.ID,
+		Location:  location,
+		OwnerKind: blobOwnerDocument,
+	}})
+	if intentErr != nil {
+		return nil, common.CodeServerError, intentErr
+	}
 	if err = storageImpl.Put(ctx, kb.ID, location, blob); err != nil {
+		blobIntentDiscard(ctx, intentIDs)
 		return nil, common.CodeServerError, err
 	}
 
 	selection, parserConfig := resolveDocumentParser(ctx, kb, filename, filetype, kb.ParserConfig)
 	doc := s.newDatasetDocument(kb, userID, filename, location, string(filetype), selection, parserConfig, "web", int64(len(blob)), blob)
-	if err = s.InsertDocument(ctx, doc); err != nil {
-		rmErr := storage.RemoveBlob(ctx, storageImpl, kb.ID, location)
-		if rmErr != nil {
-			common.Warn(fmt.Sprintf("UploadWebDocument: failed to insert document, remove blob %s/%s: %v", kb.ID, location, rmErr))
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
+			return err
+		}
+		if err := s.addFileFromKBTx(ctx, tx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
+			return err
+		}
+		version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload,
+			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
+		if verr != nil {
+			return verr
+		}
+		if err := datasetversion.FlushStates(ctx, tx, kb.ID, version); err != nil {
+			return err
+		}
+		return blobIntentRecord(ctx, tx, intentIDs)
+	})
+	if err != nil {
+		// The blob is outside the transaction: remove it once the rows have
+		// rolled back, so a refused upload leaves nothing in storage either. A
+		// removal that does not finish keeps its intent - the sweep is then what
+		// takes the object, and dropping the record would leave it unfindable.
+		if rmErr := storage.RemoveBlob(ctx, storageImpl, kb.ID, location); rmErr != nil {
+			common.Warn(fmt.Sprintf("UploadWebDocument: failed to remove blob %s/%s, keeping its intent: %v", kb.ID, location, rmErr))
+		} else {
+			blobIntentDiscard(ctx, intentIDs)
 		}
 		return nil, common.CodeServerError, err
-	}
-	if err = s.addFileFromKB(ctx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
-		err = s.rollbackAddFileFromKBError(ctx, doc, kb.ID, err)
-		rmErr := storage.RemoveBlob(ctx, storageImpl, kb.ID, location)
-		if rmErr != nil {
-			common.Warn(fmt.Sprintf("UploadWebDocument: failed to add file from knowledge base, remove blob %s/%s: %v", kb.ID, location, rmErr))
-		}
-		return nil, common.CodeServerError, err
-	}
-	version, verr := datasetversion.RecordContentVersionChangesOwnTx(ctx, kb.ID, entity.DatasetVersionKindUpload,
-		[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
-	if verr != nil {
-		return nil, common.CodeServerError, verr
-	}
-	if verr := datasetversion.FlushStates(ctx, dao.DB, kb.ID, version); verr != nil {
-		return nil, common.CodeServerError, verr
 	}
 	return docToRawMap(doc), common.CodeSuccess, nil
 }
@@ -442,7 +569,7 @@ func normalizeWebDocumentName(name, contentType string, blob []byte) (string, bo
 // newDatasetDocument builds a Document row for an upload, deriving suffix and
 // content hash. selection/parserConfig are resolved by the caller (see
 // resolveDocumentParser); blob may be nil for the empty/virtual document.
-func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID, filename, location, filetype string, selection *service.ParserSelection, parserConfig entity.JSONMap, src string, size int64, blob []byte) *entity.Document {
+func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, createdByID, filename, location, filetype string, selection *service.ParserSelection, parserConfig entity.JSONMap, src string, size int64, blob []byte) *entity.Document {
 	docID := common.GenerateToken()
 	parserConfig = cloneParserConfigForDocument(parserConfig)
 	status := "1"
@@ -455,12 +582,12 @@ func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID,
 	doc := &entity.Document{
 		ID:                docID,
 		KbID:              kb.ID,
-		UserID:            tenantID,
+		UserID:            datasetOwnerUserID(kb),
 		ParserID:          parserID,
 		PipelineID:        pipelineID,
 		PipelineVersionID: kb.PipelineVersionID,
 		ParserConfig:      parserConfig,
-		CreatedBy:         tenantID,
+		CreatedBy:         createdByID,
 		Type:              filetype,
 		SourceType:        src,
 		Name:              &filename,
@@ -474,6 +601,16 @@ func (s *DocumentService) newDatasetDocument(kb *entity.Knowledgebase, tenantID,
 		doc.ContentHash = &hash
 	}
 	return doc
+}
+
+func datasetOwnerUserID(kb *entity.Knowledgebase) string {
+	if kb == nil {
+		return ""
+	}
+	if userID := strings.TrimSpace(kb.UserID); userID != "" {
+		return userID
+	}
+	return strings.TrimSpace(kb.CreatedBy)
 }
 
 // cloneParserConfigForDocument copies a dataset's parser_config for a new

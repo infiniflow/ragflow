@@ -113,7 +113,7 @@ func TestCreateAgentRunSessionSource(t *testing.T) {
 			if tt.channel {
 				ctx = context.WithValue(ctx, channelAgentRunContextKey{}, true)
 			}
-			if err := svc.createAgentRunSession(ctx, tt.sessionID, "canvas-source", map[string]any{}, nil, "hello"); err != nil {
+			if err := svc.createAgentRunSession(ctx, tt.sessionID, "canvas-source", nil, "hello"); err != nil {
 				t.Fatalf("createAgentRunSession: %v", err)
 			}
 			session, err := dao.NewAPI4ConversationDAO().GetMetadataBySessionID(t.Context(), testDB, tt.sessionID, "canvas-source")

@@ -273,3 +273,11 @@ func userCanvasOrderClause(terms []OrderTerm) string {
 func userCanvasQualifiedOrderClause(terms []OrderTerm) string {
 	return qualifiedOrderClause("user_canvas", userCanvasOrderableColumns, terms, defaultOrderColumn)
 }
+
+// mergeTimestampColumn is shared by both sides of the merged agent page.
+func mergeTimestampColumn(terms []OrderTerm) string {
+	if len(terms) > 0 && terms[0].Column == "create_time" {
+		return "create_time"
+	}
+	return "update_time"
+}

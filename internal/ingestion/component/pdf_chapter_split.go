@@ -36,12 +36,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var pdfChapterDispatchSingle = func(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
-	if res, handled, err := maybeDispatchTenantPDFParser(ctx, db, filename, binary, tenantID, setup); handled {
-		return res, true, err
-	}
-	return dispatchPDFBackend(ctx, db, filename, binary, tenantID, setup)
-}
+var pdfChapterDispatchSingle = dispatchSinglePDF
 
 var errPDFChapterUnhandled = errors.New("parser: no backend handled pdf chapter")
 
@@ -123,7 +118,10 @@ func hasConfiguredPageRanges(setup schema.ParserSetup) bool {
 	return false
 }
 
-func shouldAdaptiveChapterSplit(setup schema.ParserSetup, binary []byte) bool {
+// shouldAdaptiveChapterSplit reports whether adaptive chapter split is enabled
+// for this request. dispatchAdaptiveChapterPDF applies the page threshold, so
+// the PDF is opened to count its pages only once.
+func shouldAdaptiveChapterSplit(setup schema.ParserSetup) bool {
 	if hasConfiguredPageRanges(setup) {
 		return false
 	}
@@ -137,13 +135,7 @@ func shouldAdaptiveChapterSplit(setup schema.ParserSetup, binary []byte) bool {
 	} else if envV := os.Getenv(common.EnvEnableAdaptiveChapterSplit); envV != "" {
 		enabled = strings.EqualFold(envV, "true") || envV == "1"
 	}
-	if !enabled {
-		return false
-	}
-
-	opts := resolveSplitOptions(setup)
-	pageCount := splitter.GetPDFPageCount(binary)
-	return pageCount >= opts.ThresholdPages
+	return enabled
 }
 
 // dispatchAdaptiveChapterPDF partitions a large PDF into adaptive chapters,
@@ -162,7 +154,7 @@ func dispatchAdaptiveChapterPDF(
 		return parser.ParseResult{}, false, nil
 	}
 	opts := resolveSplitOptions(setup)
-	totalPages := splitter.GetPDFPageCount(binary)
+	totalPages := splitter.GetPDFPageCount(ctx, binary)
 	if totalPages < opts.ThresholdPages {
 		return parser.ParseResult{}, false, nil
 	}

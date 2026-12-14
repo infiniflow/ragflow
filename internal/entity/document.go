@@ -71,6 +71,7 @@ type DocumentListItem struct {
 	ID         string  `gorm:"column:id" json:"id"`
 	Thumbnail  *string `gorm:"column:thumbnail" json:"thumbnail,omitempty"`
 	KbID       string  `gorm:"column:kb_id" json:"kb_id"`
+	UserID     string  `gorm:"column:user_id" json:"user_id"`
 	ParserID   string  `gorm:"column:parser_id" json:"parser_id"`
 	PipelineID *string `gorm:"column:pipeline_id" json:"pipeline_id,omitempty"`
 	// PipelineVersionID pins the document to a specific dataflow canvas version

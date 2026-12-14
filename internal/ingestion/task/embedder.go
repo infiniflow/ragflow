@@ -295,8 +295,11 @@ func (e *embedder) embedWithRetry(ctx context.Context, texts []string) ([]models
 // on the next member. Every member that fails terminally is flipped too, so
 // the cascade walks the group until a member serves the batch, the context
 // ends, or the group runs out of members - exhaustion returns an error
-// joining the per-member failures. Over-limit errors are never a failover
-// trigger: they belong to Encode's shrinking ladder.
+// joining the per-member failures. A flip reporting false with a nil error
+// (the member was already retired by a concurrent failover, or the edition
+// does not persist flips) still re-resolves: only a fresh pick that is empty
+// or repeats the member that just failed stops the cascade. Over-limit errors
+// are never a failover trigger: they belong to Encode's shrinking ladder.
 func (e *embedder) embedWithFailover(ctx context.Context, texts []string) ([]models.EmbeddingData, int, error) {
 	for {
 		embeds, usage, err := e.embedWithRetry(ctx, texts)
@@ -314,19 +317,29 @@ func (e *embedder) embedWithFailover(ctx context.Context, texts []string) ([]mod
 		if !ok || e.resolve == nil || e.db == nil || strings.TrimSpace(e.tenantID) == "" {
 			return embeds, usage, err
 		}
-		flipped, ferr := dao.MarkGroupMemberInactive(ctx, e.db, e.tenantID, groupID, entity.ModelTypeEmbedding)
+		// A flip reporting false with a nil error (already retired by a
+		// concurrent failover, or the edition does not persist flips) is not
+		// exhaustion: re-resolve either way — a concurrent worker may have
+		// moved the group forward — and stop only when the fresh pick is
+		// empty or repeats the member that just failed.
+		// A flip error is terminal. A flip reporting false with a nil error
+		// (already retired by a concurrent failover, or the edition does not
+		// persist flips) is not exhaustion: re-resolve either way — a
+		// concurrent worker may have moved the group forward — and stop only
+		// when the fresh pick is empty or repeats the member that just failed.
+		_, ferr := dao.MarkGroupMemberInactive(ctx, e.db, e.tenantID, groupID, e.currentModelID(), entity.ModelTypeEmbedding)
 		if ferr != nil {
 			common.Warn("embedder: model group failover could not mark member inactive",
 				zap.String("embd_id", e.modelRef), zap.Error(ferr))
 			return embeds, usage, exhaustedEmbedderError(e.modelRef, err, ferr)
 		}
-		if !flipped {
-			return embeds, usage, exhaustedEmbedderError(e.modelRef, err, nil)
-		}
 		fresh, rerr := e.resolve(ctx, e.tenantID, e.modelRef)
 		if rerr != nil {
 			common.Warn("embedder: model group failover re-resolve failed, no member left to try",
 				zap.String("embd_id", e.modelRef), zap.Error(rerr))
+			return embeds, usage, exhaustedEmbedderError(e.modelRef, err, nil)
+		}
+		if fresh == nil || strings.TrimSpace(fresh.ModelID) == "" || strings.TrimSpace(fresh.ModelID) == e.currentModelID() {
 			return embeds, usage, exhaustedEmbedderError(e.modelRef, err, nil)
 		}
 		e.swapModel(fresh)
@@ -353,6 +366,17 @@ func (e *embedder) swapModel(model *models.EmbeddingModel) {
 	e.model = model
 	e.limiterReady = false
 	e.limiterErr = nil
+}
+
+// currentModelID reports the tenant-model ID of the member a new embedding
+// attempt would use — the identity the failover flip retires.
+func (e *embedder) currentModelID() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.model == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.model.ModelID)
 }
 
 // distributeTokenCount attaches a token count to every input. Providers report

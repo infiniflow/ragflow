@@ -33,7 +33,7 @@ func TestCrossPageTableMerge(t *testing.T) {
 	tables := []pdf.TableItem{pg0, pg1}
 
 	// mergeTablesAcrossPages merges tables on consecutive pages with X overlap.
-	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 820, 1: 820})
+	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 820, 1: 820}, nil)
 	if len(merged) != 1 {
 		t.Fatalf("expected 1 merged table, got %d", len(merged))
 	}
@@ -62,7 +62,7 @@ func TestMergeTablesAcrossPages_NoOverlap(t *testing.T) {
 			Cells:     []pdf.TSRCell{{Text: "right"}},
 		},
 	}
-	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 820, 1: 820})
+	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 820, 1: 820}, nil)
 	if len(merged) != 2 {
 		t.Fatalf("non-overlapping tables: expected 2 tables, got %d", len(merged))
 	}
@@ -83,7 +83,7 @@ func TestMergeTablesAcrossPages_NonConsecutive(t *testing.T) {
 			Cells:     []pdf.TSRCell{{Text: "page3"}},
 		},
 	}
-	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 842, 3: 842})
+	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 842, 3: 842}, nil)
 	if len(merged) != 2 {
 		t.Fatalf("non-consecutive pages: expected 2 tables, got %d", len(merged))
 	}
@@ -99,7 +99,7 @@ func TestMergeTablesAcrossPages_SingleTable(t *testing.T) {
 			Cells:     []pdf.TSRCell{{Text: "only"}},
 		},
 	}
-	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 842})
+	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 842}, nil)
 	if len(merged) != 1 {
 		t.Fatalf("single table: expected 1 table, got %d", len(merged))
 	}
@@ -118,7 +118,7 @@ func TestMergeTablesAcrossPages_EmptyPositions(t *testing.T) {
 			Cells:     []pdf.TSRCell{{Text: "normal"}},
 		},
 	}
-	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 842})
+	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 842}, nil)
 	if len(merged) != 2 {
 		t.Fatalf("empty Positions: expected 2 tables (preserved), got %d", len(merged))
 	}
@@ -149,7 +149,7 @@ func TestMergeTablesAcrossPages_LargeYGap(t *testing.T) {
 			Cells:     []pdf.TSRCell{{Text: "page1_far"}},
 		},
 	}
-	merged := MergeTablesAcrossPages(tables, medianHeights, map[int]float64{0: 842, 1: 842})
+	merged := MergeTablesAcrossPages(tables, medianHeights, map[int]float64{0: 842, 1: 842}, nil)
 	if len(merged) != 2 {
 		t.Fatalf("large Y gap: expected 2 tables (not merged), got %d", len(merged))
 	}
@@ -170,7 +170,7 @@ func TestMergeTablesAcrossPages_NoMedianHeights(t *testing.T) {
 			Cells:     []pdf.TSRCell{{Text: "page1_near"}},
 		},
 	}
-	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 300})
+	merged := MergeTablesAcrossPages(tables, nil, map[int]float64{0: 300}, nil)
 	if len(merged) != 1 {
 		t.Fatalf("no medianHeights: expected 1 merged table, got %d", len(merged))
 	}
@@ -209,7 +209,7 @@ func TestMergeTablesAcrossPages_RebuildsGridAcrossPages(t *testing.T) {
 		Grid:      pageGrid([][]string{{"e", "f"}, {"g", "h"}}),
 	}
 
-	merged := MergeTablesAcrossPages([]pdf.TableItem{pg0, pg1}, nil, map[int]float64{0: 70})
+	merged := MergeTablesAcrossPages([]pdf.TableItem{pg0, pg1}, nil, map[int]float64{0: 70}, nil)
 	if len(merged) != 1 {
 		t.Fatalf("expected 1 merged table, got %d", len(merged))
 	}
@@ -302,7 +302,7 @@ func TestMergeTablesAcrossPages_JaggedContinuationPreservesRows(t *testing.T) {
 				Cells:     cells(tc.contRows),
 			}
 
-			merged := MergeTablesAcrossPages([]pdf.TableItem{pg0, pg1}, nil, map[int]float64{0: 70})
+			merged := MergeTablesAcrossPages([]pdf.TableItem{pg0, pg1}, nil, map[int]float64{0: 70}, nil)
 			if len(merged) != 1 {
 				t.Fatalf("expected 1 merged table, got %d", len(merged))
 			}
@@ -376,7 +376,7 @@ func TestMergeTablesAcrossPages_MixedColumnCountsPreservesAllRows(t *testing.T) 
 		Grid:      gridWithTag(35, 7, "p1"),
 	}
 
-	merged := MergeTablesAcrossPages([]pdf.TableItem{pg0, pg1}, nil, map[int]float64{0: 510})
+	merged := MergeTablesAcrossPages([]pdf.TableItem{pg0, pg1}, nil, map[int]float64{0: 510}, nil)
 	if len(merged) != 1 {
 		t.Fatalf("expected 1 merged table, got %d", len(merged))
 	}
@@ -433,7 +433,7 @@ func TestMergeTablesAcrossPages_ThreePageCumulativeShift(t *testing.T) {
 		{Positions: []pdf.Position{{PageNumbers: []int{2}, Left: 0, Right: 200, Top: 0, Bottom: 60}}, Scale: 1.0, Grid: pageGrid([][]string{{"i", "j"}, {"k", "l"}})},
 	}
 
-	merged := MergeTablesAcrossPages(pages, nil, map[int]float64{0: 70, 1: 70, 2: 70})
+	merged := MergeTablesAcrossPages(pages, nil, map[int]float64{0: 70, 1: 70, 2: 70}, nil)
 	if len(merged) != 1 {
 		t.Fatalf("expected 1 merged table, got %d", len(merged))
 	}
@@ -491,7 +491,7 @@ func TestMergeTablesAcrossPages_GridlessAnchorUnchanged(t *testing.T) {
 		Cells:     cells([]string{"e", "f", "g", "h"}),
 	}
 
-	merged := MergeTablesAcrossPages([]pdf.TableItem{pg0, pg1}, nil, map[int]float64{0: 70})
+	merged := MergeTablesAcrossPages([]pdf.TableItem{pg0, pg1}, nil, map[int]float64{0: 70}, nil)
 	if len(merged) != 1 {
 		t.Fatalf("expected 1 merged table, got %d", len(merged))
 	}
@@ -549,7 +549,7 @@ func TestMergeTablesAcrossPages_PageLocalYRepeatsButSeparatePages(t *testing.T) 
 	pageHeights := map[int]float64{4: 842, 5: 842} // standard A4 point height
 	// Both with a realistic median char height AND with the nil (mh=10) default.
 	for _, mh := range []map[int]float64{nil, {4: 13, 5: 13}} {
-		merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, mh, pageHeights)
+		merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, mh, pageHeights, nil)
 		if len(merged) != 2 {
 			t.Fatalf("page-local Y repeats across pages: expected 2 SEPARATE tables (no merge), got %d (over-merge bug)", len(merged))
 		}
@@ -575,7 +575,7 @@ func TestMergeTablesAcrossPages_RealAdjacentAcrossPagesStillMerges(t *testing.T)
 		Cells:     []pdf.TSRCell{{Text: "head_p5"}},
 	}
 	pageHeights := map[int]float64{4: 842, 5: 842}
-	merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, map[int]float64{4: 13, 5: 13}, pageHeights)
+	merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, map[int]float64{4: 13, 5: 13}, pageHeights, nil)
 	if len(merged) != 1 {
 		t.Fatalf("genuine adjacent cross-page split: expected 1 merged table, got %d", len(merged))
 	}
@@ -610,7 +610,7 @@ func TestMergeTablesAcrossPages_GenuineContinuationMergesWithoutMedianHeights(t 
 	}
 	pageHeights := map[int]float64{0: 842, 1: 842}
 	// medianHeights=nil mimics the replay path (char-height 0).
-	merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, nil, pageHeights)
+	merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, nil, pageHeights, nil)
 	if len(merged) != 1 {
 		t.Fatalf("genuine cross-page continuation: expected 1 merged table, got %d", len(merged))
 	}

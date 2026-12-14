@@ -67,9 +67,10 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
         ...values,
         tag_feas: transformTagFeaturesArrayToObject(values.tag_feas),
         available_int: checked ? 1 : 0,
+        originalChunk: data?.data,
       });
     },
-    [checked, onOk],
+    [checked, onOk, data?.data],
   );
 
   const handleOk = form.handleSubmit(onSubmit);

@@ -39,6 +39,7 @@ export const useChangeDocumentParser = () => {
           documentId: record?.id,
           datasetId: record?.dataset_id,
           parserConfig: parserConfigInfo.parser_config,
+          parserConfigDefaults: parserConfigInfo.parser_config_defaults,
           parse_type: parserConfigInfo.parse_type,
         });
         if (ret === 0) {

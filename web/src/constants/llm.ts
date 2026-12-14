@@ -86,6 +86,7 @@ export enum LLMFactory {
   MinerUNet = 'MinerU.Net',
   PaddleOCR = 'PaddleOCR',
   PaddleOCRLocal = 'PaddleOCR.local',
+  DeepDoc = 'DeepDoc',
   MiniCPMOCR = 'MiniCPM-OCR',
   OpenDataLoader = 'OpenDataLoader',
   UnlimitedOCR = 'Unlimited-OCR-2',
@@ -100,6 +101,7 @@ export enum LLMFactory {
   FuturMix = 'FuturMix',
   SiliconflowIntl = 'siliconflow_intl',
   Xiaomi = 'Xiaomi',
+  XiaomiOCR = 'XiaomiOCR',
   HuaweiCloud = 'HuaweiCloud',
   OrcaRouter = 'OrcaRouter',
   Qiniu = 'Qiniu',
@@ -135,8 +137,17 @@ export enum LLMFactory {
   HopBase = 'HopBase',
   GreenNode = 'GreenNode',
   Morse = 'Morse',
+  Scaleway = 'Scaleway',
   TeamoRouter = 'TeamoRouter',
   Straitly = 'Straitly',
+  Sarvam = 'Sarvam',
+  AtmoRouter = 'AtmoRouter',
+  UncensoredLabs = 'UncensoredLabs',
+  Lunomi = 'Lunomi',
+  RuAPI = 'RuAPI',
+  Vuto = 'Vuto',
+  Infer = 'Infer',
+  AMDTokenLab = 'AMD Token Lab',
 }
 
 // Please lowercase the file name
@@ -217,6 +228,7 @@ export const IconMap = {
   [LLMFactory.FuturMix]: 'futurmix',
   [LLMFactory.SiliconflowIntl]: 'siliconflow',
   [LLMFactory.Xiaomi]: 'xiaomi',
+  [LLMFactory.XiaomiOCR]: 'xiaomi',
   [LLMFactory.HuaweiCloud]: 'huaweicloud',
   [LLMFactory.OrcaRouter]: 'orcarouter',
   [LLMFactory.Qiniu]: 'qiniu',
@@ -253,8 +265,17 @@ export const IconMap = {
   [LLMFactory.HopBase]: 'hopbase',
   [LLMFactory.GreenNode]: 'greennode',
   [LLMFactory.Morse]: 'morse',
+  [LLMFactory.Scaleway]: 'scaleway',
   [LLMFactory.TeamoRouter]: 'teamorouter',
   [LLMFactory.Straitly]: 'straitly',
+  [LLMFactory.Sarvam]: 'sarvam',
+  [LLMFactory.AtmoRouter]: 'atmorouter',
+  [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
+  [LLMFactory.Lunomi]: 'lunomi',
+  [LLMFactory.RuAPI]: 'ruapi',
+  [LLMFactory.Vuto]: 'vuto',
+  [LLMFactory.Infer]: 'infer',
+  [LLMFactory.AMDTokenLab]: 'amd-tokenlab',
 };
 
 /**
@@ -262,9 +283,8 @@ export const IconMap = {
  *
  * Types without an entry are unrestricted — listing every provider here would
  * be a second copy of the catalog that goes stale. Decision is intentionally
- * unrestricted: the backend derives the System One endpoint from the selected
- * instance's own base URL, so any provider that serves that path on its
- * instances can offer decision models.
+ * unrestricted: the backend catalog and selected provider driver determine
+ * which instances can serve decision models.
  */
 export const ModelTypeProviderMap: Record<string, string[]> = {};
 
@@ -277,6 +297,7 @@ export const ModelTypeToField: Record<string, string> = {
   asr: 'asr_id',
   rerank: 'rerank_id',
   tts: 'tts_id',
+  ocr: 'ocr_id',
 };
 
 export const FieldToModelType: Record<string, string> = {
@@ -288,6 +309,7 @@ export const FieldToModelType: Record<string, string> = {
   asr_id: 'asr',
   rerank_id: 'rerank',
   tts_id: 'tts',
+  ocr_id: 'ocr',
 };
 
 export const APIMapUrl = {
@@ -320,8 +342,17 @@ export const APIMapUrl = {
   [LLMFactory.Crusoe]: 'https://console.crusoecloud.com',
   [LLMFactory.HopBase]: 'https://api.hop-base.com/login',
   [LLMFactory.Morse]: 'https://console.trymorse.ai',
+  [LLMFactory.Scaleway]: 'https://console.scaleway.com/iam/api-keys',
   [LLMFactory.TeamoRouter]: 'https://teamorouter.com/dashboard?tab=api-keys',
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
+  [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
+  [LLMFactory.AtmoRouter]: 'https://atmorouter.dev/dashboard',
+  [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
+  [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
+  [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
+  [LLMFactory.Vuto]: 'https://vuto.ai/console/keys',
+  [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
+  [LLMFactory.AMDTokenLab]: 'https://notebooks.amd.com/tokenlab',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

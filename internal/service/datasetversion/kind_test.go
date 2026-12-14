@@ -37,6 +37,11 @@ func TestIsContentKind(t *testing.T) {
 		entity.DatasetVersionKindDocumentStatus,
 		entity.DatasetVersionKindDocumentEnable,
 		entity.DatasetVersionKindDocumentDisable,
+		// Compiled wiki pages move content that has no document row behind it, but
+		// they are content all the same: restoring the version has to put the page
+		// bodies back, which only a content kind does.
+		entity.DatasetVersionKindArtifactEdit,
+		entity.DatasetVersionKindArtifactRegen,
 	}
 	for _, kind := range content {
 		if !IsContentKind(kind) {
@@ -86,6 +91,11 @@ func TestRestoresContent(t *testing.T) {
 		entity.DatasetVersionKindRestore,
 		entity.DatasetVersionKindDatasetConfig,
 		entity.DatasetVersionKindDocumentConfig,
+		// A wiki version restores the pages through their own commit chains, so
+		// "return to version N" gives back the pages as they stood at N even
+		// though no document row moved.
+		entity.DatasetVersionKindArtifactEdit,
+		entity.DatasetVersionKindArtifactRegen,
 	}
 	for _, kind := range kinds {
 		if !RestoresContent(kind) {

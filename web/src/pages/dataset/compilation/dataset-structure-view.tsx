@@ -1,7 +1,5 @@
-import {
-  SelectWithSearch,
-  SelectWithSearchFlagOptionType,
-} from '@/components/originui/select-with-search';
+import { type SelectWithSearchFlagOptionType } from '@/components/originui/select-with-search';
+import { KnowledgeGraphView } from '@/components/structure-graph/knowledge-graph-view';
 import {
   findEntityDisplayNameByKeyword,
   getEntityDisplayName,
@@ -18,7 +16,6 @@ import {
 } from '@/hooks/use-knowledge-request';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
 
 import {
   CompilationViewLayout,
@@ -37,7 +34,6 @@ export function DatasetStructureView({
   kind,
   ...viewProps
 }: DatasetStructureViewProps) {
-  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const knowledgeBaseId = useKnowledgeBaseId();
   const [graphKeywords, setGraphKeywords] = useState('');
@@ -53,7 +49,7 @@ export function DatasetStructureView({
     queryClient.invalidateQueries({
       queryKey: DatasetStructureKeys.kind(knowledgeBaseId, kind),
     });
-  }, [knowledgeBaseId, kind]);
+  }, [queryClient, knowledgeBaseId, kind]);
 
   useRunEndEffect(structureStatus, handleRunEnd);
 
@@ -125,27 +121,28 @@ export function DatasetStructureView({
   return (
     <CompilationViewLayout {...viewProps}>
       <div className="flex-1 min-h-0 flex flex-col">
-        <div className="flex justify-between gap-4 px-4 pt-4">
-          {kind === ViewMode.Graph && (
-            <SelectWithSearch
-              options={entityOptions}
-              value={selectedEntityName || graphKeywords}
-              onChange={handleSelectEntity}
-              placeholder={t('knowledgeCompilation.searchEntity')}
-              allowClear
-              alwaysShowSearch
-              triggerClassName="ml-auto w-96 max-w-full"
-              onNoMatchEnter={handleNoMatchEnter}
-              disableAutoSelectOnEnter
+        {kind === ViewMode.Graph ? (
+          <KnowledgeGraphView
+            template={template}
+            entityOptions={entityOptions}
+            searchValue={selectedEntityName || graphKeywords}
+            highlightNodeId={selectedEntityName || null}
+            totalEntities={data?.total_entities}
+            returnedEntities={data?.returned_entities}
+            onSelectEntity={handleSelectEntity}
+            onSearch={handleNoMatchEnter}
+          />
+        ) : (
+          <>
+            <div className="flex justify-between gap-4 px-4 pt-4" />
+            <RepresentationRenderer
+              template={template}
+              highlightNodeId={selectedEntityName || null}
+              totalEntities={data?.total_entities}
+              returnedEntities={data?.returned_entities}
             />
-          )}
-        </div>
-        <RepresentationRenderer
-          template={template}
-          highlightNodeId={selectedEntityName || null}
-          totalEntities={data?.total_entities}
-          returnedEntities={data?.returned_entities}
-        />
+          </>
+        )}
       </div>
     </CompilationViewLayout>
   );

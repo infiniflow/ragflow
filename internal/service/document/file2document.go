@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -201,6 +202,17 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 	// One version per dataset per request, so the change set is collected per
 	// dataset while the files are converted and written with that version.
 	changesByKB := make(map[string][]entity.DatasetVersionChange)
+	// The rows are prepared here - reading the datasets, numbering the names and
+	// resolving the parsers all touch the metadata database - and written by a
+	// single transaction below.
+	type preparedConversion struct {
+		kbID    string
+		fileID  string
+		docName string
+		doc     *entity.Document
+		mapping *entity.File2Document
+	}
+	var prepared []preparedConversion
 	for _, fileID := range fileIDs {
 		mappings, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 		if err != nil {
@@ -263,7 +275,7 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 			doc := &entity.Document{
 				ID:                common.GenerateUUID(),
 				KbID:              kb.ID,
-				UserID:            userID,
+				UserID:            datasetOwnerUserID(kb),
 				ParserID:          parserID,
 				PipelineID:        pipelineID,
 				PipelineVersionID: kb.PipelineVersionID,
@@ -278,37 +290,50 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 				doc.Location = file.Location
 			}
 
-			// InsertDocument creates the row and increments KB doc_num in one
-			// transaction, so a failed insert never leaves a stale counter.
-			if err = s.documentSvc.InsertDocument(ctx, doc); err != nil {
-				common.Warn("convertFiles: InsertDocument failed",
-					zap.String("kbID", kbID), zap.String("fileID", fileID), zap.Error(err))
-				continue
-			}
 			touchedKBIDs[kbID] = struct{}{}
 			changesByKB[kbID] = append(changesByKB[kbID],
 				documentVersionChange(entity.DatasetVersionChangeActionAdd, doc))
-
-			mapping := &entity.File2Document{
-				ID:         common.GenerateUUID(),
-				FileID:     &fileID,
-				DocumentID: &doc.ID,
-			}
-			if err = s.file2DocumentDAO.Create(ctx, dao.DB, mapping); err != nil {
-				common.Warn("convertFiles: Create file2document mapping failed",
-					zap.String("fileID", fileID), zap.String("docID", doc.ID), zap.Error(err))
-			}
+			prepared = append(prepared, preparedConversion{
+				kbID:    kbID,
+				fileID:  fileID,
+				docName: docName,
+				doc:     doc,
+				mapping: &entity.File2Document{
+					ID:         common.GenerateUUID(),
+					FileID:     &fileID,
+					DocumentID: &doc.ID,
+				},
+			})
 		}
 	}
-	for kbID := range touchedKBIDs {
-		// One version per dataset: the states the sink holds for that dataset go
-		// in with it, and the states of the other datasets wait for their own.
-		version, verr := datasetversion.RecordContentVersionChangesOwnTx(ctx, kbID, entity.DatasetVersionKindUpload, changesByKB[kbID])
-		if verr != nil {
-			return verr
-		}
-		if verr := datasetversion.FlushStates(ctx, dao.DB, kbID, version); verr != nil {
-			return verr
+	// Every document this request adds, their file links and one version per
+	// dataset commit together: a conversion is one change to all the datasets it
+	// touches, and half of it would be documents whose addition nothing recorded.
+	if len(prepared) > 0 {
+		if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for _, p := range prepared {
+				if err := s.documentSvc.insertDocumentTx(ctx, tx, p.doc); err != nil {
+					return fmt.Errorf("convertFiles: create document %s in dataset %s: %w", p.docName, p.kbID, err)
+				}
+				if err := s.file2DocumentDAO.Create(ctx, tx, p.mapping); err != nil {
+					return fmt.Errorf("convertFiles: link file %s to document %s: %w", p.fileID, p.doc.ID, err)
+				}
+			}
+			for kbID := range touchedKBIDs {
+				// One version per dataset: the states the sink holds for that
+				// dataset go in with it, and the states of the other datasets
+				// wait for their own.
+				version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kbID, entity.DatasetVersionKindUpload, changesByKB[kbID])
+				if verr != nil {
+					return verr
+				}
+				if verr := datasetversion.FlushStates(ctx, tx, kbID, version); verr != nil {
+					return verr
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return nil

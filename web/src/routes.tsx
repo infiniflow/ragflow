@@ -51,6 +51,7 @@ export enum Routes {
   Skills = '/files/skills',
   ProfileSetting = '/profile-setting',
   Profile = '/profile',
+  Preferences = '/preferences',
   Api = '/api',
   Mcp = '/mcp',
   Team = '/team',
@@ -86,7 +87,6 @@ export enum Routes {
   AdminServices = `${Admin}/services`,
   AdminUserManagement = `${Admin}/users`,
   AdminSandboxSettings = `${Admin}/sandbox-settings`,
-  AdminWhitelist = `${Admin}/whitelist`,
   AdminRoles = `${Admin}/roles`,
   AdminMonitoring = `${Admin}/monitoring`,
 }
@@ -192,6 +192,10 @@ const routeConfigOptions = [
       {
         path: `${Routes.UserSetting}/profile`,
         Component: () => import('@/pages/user-setting/profile'),
+      },
+      {
+        path: `${Routes.UserSetting}${Routes.Preferences}`,
+        Component: () => import('@/pages/user-setting/preferences'),
       },
       {
         path: `${Routes.UserSetting}${Routes.Model}`,
@@ -476,10 +480,6 @@ const routeConfigOptions = [
               },
               ...(IS_ENTERPRISE
                 ? [
-                    {
-                      path: Routes.AdminWhitelist,
-                      Component: () => import('@/pages/admin/whitelist'),
-                    },
                     {
                       path: Routes.AdminRoles,
                       Component: () => import('@/pages/admin/roles'),

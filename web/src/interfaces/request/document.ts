@@ -33,4 +33,7 @@ export interface IChangeParserRequestBody {
   parse_type?: number;
   doc_id?: string;
   parser_config: IChangeParserConfigRequestBody;
+  // What the operator tabs started from, in the same shape. The server reads it
+  // while it computes the state's diff on write; it is not stored.
+  parser_config_defaults?: IChangeParserConfigRequestBody;
 }

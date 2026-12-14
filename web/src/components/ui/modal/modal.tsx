@@ -221,17 +221,22 @@ const Modal: ModalType = ({
     <DialogPrimitive.Root open={open} onOpenChange={handleChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay
-          className="fixed inset-0 z-[1000] bg-bg-card backdrop-blur-[1px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-[1000] bg-black/50 backdrop-blur-md flex items-center justify-center p-4"
           onClick={() => maskClosable && onOpenChange?.(false)}
           style={{ zIndex: zIndex }}
         >
           <DialogPrimitive.Content
             className={cn(
-              `relative w-[700px] ${full ? 'max-w-full' : sizeClasses[size]} ${className} bg-bg-base rounded-lg shadow-lg border border-border-default transition-all focus-visible:!outline-none`,
+              `relative w-[700px] ${full ? 'max-w-full' : sizeClasses[size]} ${className} bg-bg-base rounded-dialog shadow-lg border border-border-default transition-all focus-visible:!outline-none`,
               { 'pt-10': closable && !title && !type },
             )}
             data-testid={testId}
             style={style}
+            onPointerDownOutside={(event) => {
+              if (!maskClosable) {
+                event.preventDefault();
+              }
+            }}
             onClick={(e) => e.stopPropagation()}
           >
             <DialogDescription></DialogDescription>

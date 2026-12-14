@@ -239,6 +239,35 @@ func (r engineReader) LoadDocProducts(ctx context.Context, tenant, kb, docID str
 // batch read over a large KB does not build an unbounded query.
 const docProductsBatchSize = 500
 
+// loadDocProductTypes reads only the fields a dataset rebuild uses to route
+// documents. The content requirement matches productFromChunkMap.
+func (r engineReader) loadDocProductTypes(ctx context.Context, tenant, kb string, docIDs []string) (map[string][]kccommon.Product, error) {
+	if r.eng == nil {
+		return nil, errEngineNotConfigured
+	}
+	out := make(map[string][]kccommon.Product, len(docIDs))
+	err := engine.VisitChunkGroups(ctx, r.eng, types.ChunkGroupRequest{
+		IndexName:              fmt.Sprintf("ragflow_%s", tenant),
+		DatasetID:              kb,
+		Filter:                 map[string]any{"doc_id": docIDInterfaceSlice(docIDs)},
+		Fields:                 []string{"doc_id", "compile_kwd", "compilation_template_kind_kwd", "type_kwd"},
+		RequireAnyField:        []string{"compile_kwd"},
+		RequireNonEmptyContent: true,
+	}, 0, func(group types.ChunkGroup) error {
+		row := group.Fields
+		docID, _ := row["doc_id"].(string)
+		if docID == "" || types.IsNavigationRow(row) {
+			return nil
+		}
+		variant, err := KwdToVariant(asString(row["compile_kwd"]))
+		if err == nil {
+			out[docID] = append(out[docID], kccommon.Product{Variant: variant, Kind: types.CompilationKind(row)})
+		}
+		return nil
+	})
+	return out, err
+}
+
 // LoadDocProductsByDocs returns the per-document compiled products for many
 // documents in one query (doc_id IN [...]) instead of one query per document.
 // Results are grouped by doc_id; documents with no compiled rows map to an empty

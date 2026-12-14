@@ -73,7 +73,7 @@ export function OperatorItemList({
 
   const renderOperatorItem = (operator: Operator) => {
     const commonContent = (
-      <div className="hover:bg-background-card py-1 px-3 cursor-pointer rounded-sm flex gap-2 items-center justify-start">
+      <div className="hover:bg-background-card py-1 px-3 cursor-pointer rounded-xl flex gap-2 items-center justify-start">
         <OperatorIcon name={operator} />
         {t(`flow.${lowerFirst(operator)}`)}
       </div>
@@ -87,7 +87,7 @@ export function OperatorItemList({
           ) : (
             <DropdownMenuItem
               key={operator}
-              className="hover:bg-background-card py-1 px-3 cursor-pointer rounded-sm flex gap-2 items-center justify-start"
+              className="hover:bg-background-card py-1 px-3 cursor-pointer rounded-xl flex gap-2 items-center justify-start"
               onClick={handleClick(operator)}
               onSelect={() => hideModal?.()}
             >

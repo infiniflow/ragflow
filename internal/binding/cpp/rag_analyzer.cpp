@@ -776,9 +776,9 @@ void RAGAnalyzer::SetLanguage(const std::string &language) {
         }
     }
 
-    if (stem_lang != STEM_LANG_UNKNOWN) {
-        InitStemmer(stem_lang);
-    }
+    // A language without a stemmer runs with the English defaults. Analyzers are
+    // pooled, so reset them instead of keeping the previous caller's language.
+    InitStemmer(stem_lang != STEM_LANG_UNKNOWN ? stem_lang : STEM_LANG_ENGLISH);
 }
 
 int32_t RAGAnalyzer::Load() {
@@ -1492,25 +1492,32 @@ void RAGAnalyzer::MergeWithPosition(const std::vector<std::string> &tokens,
     merged_positions = std::move(res_positions);
 }
 
+std::string RAGAnalyzer::StemWord(const std::string &word) const {
+    std::string lemma = word;
+    if (use_lemmatizer_) {
+        // English only. WordNet and the English stemmer know ASCII words: on
+        // others, the stemmer's y -> i step would turn Vietnamese "ngày" (day)
+        // into "ngài" (sir).
+        if (std::any_of(word.begin(), word.end(), [](unsigned char c) { return c >= 0x80; })) {
+            return word;
+        }
+        lemma = wordnet_lemma_->Lemmatize(word);
+    }
+    if (!use_stemmer_) {
+        return lemma;
+    }
+    std::string stem;
+    stemmer_->Stem(lemma, stem);
+    return stem;
+}
+
 void RAGAnalyzer::EnglishNormalize(const std::vector<std::string> &tokens, std::vector<std::string> &res) {
     for (auto &t : tokens) {
         if (re2::RE2::PartialMatch(t, pattern1_)) { //"[a-zA-Z_-]+$"
             lowercase_string_buffer_.resize(t.size() + 1);
             char *lowercase_term = lowercase_string_buffer_.data();
             ToLower(t.c_str(), t.size(), lowercase_term, lowercase_string_buffer_.size());
-            std::string term_to_stem;
-            if (use_lemmatizer_) {
-                term_to_stem = wordnet_lemma_->Lemmatize(lowercase_term);
-            } else {
-                term_to_stem = lowercase_term;
-            }
-            std::string stem_term;
-            if (use_stemmer_) {
-                stemmer_->Stem(term_to_stem, stem_term);
-            } else {
-                stem_term = term_to_stem;
-            }
-            res.push_back(stem_term);
+            res.push_back(StemWord(lowercase_term));
         } else {
             res.push_back(t);
         }
@@ -1887,19 +1894,7 @@ std::string RAGAnalyzer::Tokenize(const std::string &line) {
                 lowercase_string_buffer_.resize(term_list[i].size() + 1);
                 char *lowercase_term = lowercase_string_buffer_.data();
                 ToLowerUTF8(term_list[i].c_str(), term_list[i].size(), lowercase_term);
-                std::string term_to_stem;
-                if (use_lemmatizer_) {
-                    term_to_stem = wordnet_lemma_->Lemmatize(lowercase_term);
-                } else {
-                    term_to_stem = lowercase_term;
-                }
-                std::string stem_term;
-                if (use_stemmer_) {
-                    stemmer_->Stem(term_to_stem, stem_term);
-                } else {
-                    stem_term = term_to_stem;
-                }
-                res.push_back(stem_term);
+                res.push_back(StemWord(lowercase_term));
             }
             continue;
         }
@@ -2038,20 +2033,7 @@ std::pair<std::vector<std::string>, std::vector<std::pair<unsigned, unsigned>>> 
                         lowercase_string_buffer_.resize(term.size() + 1);
                         char *lowercase_term = lowercase_string_buffer_.data();
                         ToLowerUTF8(term.c_str(), term.size(), lowercase_term);
-                        std::string term_to_stem;
-                        if (use_lemmatizer_) {
-                            term_to_stem = wordnet_lemma_->Lemmatize(lowercase_term);
-                        } else {
-                            term_to_stem = lowercase_term;
-                        }
-                        std::string stem_term;
-                        if (use_stemmer_) {
-                            stemmer_->Stem(term_to_stem, stem_term);
-                        } else {
-                            stem_term = term_to_stem;
-                        }
-
-                        tokens.push_back(stem_term);
+                        tokens.push_back(StemWord(lowercase_term));
 
                         // Map positions back to original string using final_pos_mapping
                         if (start_pos < final_pos_mapping.size()) {
@@ -2372,20 +2354,7 @@ void RAGAnalyzer::EnglishNormalizeWithPosition(const std::vector<std::string> &t
             lowercase_string_buffer_.resize(token.size() + 1);
             char *lowercase_term = lowercase_string_buffer_.data();
             ToLower(token.c_str(), token.size(), lowercase_term, lowercase_string_buffer_.size());
-            std::string term_to_stem;
-            if (use_lemmatizer_) {
-                term_to_stem = wordnet_lemma_->Lemmatize(lowercase_term);
-            } else {
-                term_to_stem = lowercase_term;
-            }
-            std::string stem_term;
-            if (use_stemmer_) {
-                stemmer_->Stem(term_to_stem, stem_term);
-            } else {
-                stem_term = term_to_stem;
-            }
-
-            normalize_tokens.push_back(stem_term);
+            normalize_tokens.push_back(StemWord(lowercase_term));
             normalize_positions.emplace_back(start_pos, end_pos);
         } else {
             normalize_tokens.push_back(token);

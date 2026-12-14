@@ -55,6 +55,6 @@ it('requests references and prompts for agent history displayed in the UI', asyn
   expect(agentService.fetchAgentLogsById).toHaveBeenCalledWith(
     'resource',
     'session',
-    { include_reference: true, include_prompt: true },
+    { include_reference: true, include_prompt: true, include_dsl: true },
   );
 });

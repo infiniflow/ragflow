@@ -1,47 +1,34 @@
-import { useSetModalState } from '@/hooks/common-hooks';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
-import {
-  useFetchAgentTemplates,
-  useCreateAgent,
-} from '@/hooks/use-agent-request';
+import { useFetchAgentTemplates } from '@/hooks/use-agent-request';
 
 import { CardContainer } from '@/components/card-container';
 import { PageCloseButton } from '@/components/page-close-button';
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import { TruncatedText } from '@/components/truncated-text';
 import { SearchInput } from '@/components/ui/input';
-import { AgentCategory } from '@/constants/agent';
-import { LanguageAbbreviation } from '@/constants/common';
+import { WorkflowTemplateCard } from '@/components/template-card';
+import { AgentCategory, FlowType } from '@/constants/agent';
 import { useClientSearch } from '@/hooks/use-client-search';
-import { DSL, IFlowTemplate } from '@/interfaces/database/agent';
+import { IFlowTemplate } from '@/interfaces/database/agent';
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FlowType, TemplateMenuItemKey, TemplateMenuItems } from './constant';
-import { CreateAgentDialog } from './create-agent-dialog';
-import { TemplateCard } from './template-card';
-import {
-  bindUnboundRetrieval,
-  collectUnboundRetrievalBindings,
-  bindUnboundModel,
-} from './template-retrieval-binding';
+import { CreateAgentDialog } from '@/components/agent-creation/create-agent-dialog';
+import { useWorkflowTemplateCreator } from '@/components/agent-creation/hooks/use-workflow-template-creator';
+import { resolveTemplateLanguage } from '@/utils/agent-template';
+import { TemplateMenuItemKey, TemplateMenuItems } from './constant';
 import { SideBar } from './template-sidebar';
 
-function resolveTemplateLanguage(
-  language: string,
-): keyof IFlowTemplate['title'] {
-  if (language === LanguageAbbreviation.Zh) {
-    return 'zh';
-  }
-  if (language === LanguageAbbreviation.De) {
-    return 'de';
-  }
-  return 'en';
-}
-
 export default function AgentTemplates() {
-  const list = useFetchAgentTemplates();
-  const { loading, createAgent } = useCreateAgent();
+  const { data: list } = useFetchAgentTemplates();
   const { t, i18n } = useTranslation();
+  const {
+    creatingVisible,
+    creatingLoading,
+    selectedTemplate,
+    showCreateDialog,
+    hideCreatingModal,
+    handleCreate,
+  } = useWorkflowTemplateCreator();
   const [selectMenuItem, setSelectMenuItem] = useState<TemplateMenuItemKey>(
     TemplateMenuItemKey.Recommended,
   );
@@ -52,64 +39,11 @@ export default function AgentTemplates() {
     TemplateMenuItems[0];
   const contentTitle = t(`flow.${selectedMenuItem.labelKey}`);
 
-  const {
-    visible: creatingVisible,
-    hideModal: hideCreatingModal,
-    showModal: showCreatingModal,
-  } = useSetModalState();
-
-  const [template, setTemplate] = useState<IFlowTemplate>();
-
-  const showModal = useCallback(
-    (record: IFlowTemplate) => {
-      setTemplate(record);
-      showCreatingModal();
-    },
-    [showCreatingModal],
-  );
-
-  const { navigateToAgent, navigateToAgents } = useNavigatePage();
+  const { navigateToAgents } = useNavigatePage();
 
   const handleClose = useCallback(() => {
     navigateToAgents();
   }, [navigateToAgents]);
-
-  const handleOk = useCallback(
-    async (payload: any) => {
-      const dsl = template?.dsl;
-      const memoryIds: string[] = payload?.memory_ids ?? [];
-      const modelId: string = payload?.llm_id ?? '';
-      const datasetBlocks = collectUnboundRetrievalBindings(dsl).datasetBlocks;
-      const datasetBindings = Object.fromEntries(
-        datasetBlocks.map((block, index) => [
-          block.blockId,
-          datasetBlocks.length === 1
-            ? (payload?.dataset_ids ?? [])
-            : (payload?.dataset_bindings?.[index] ?? []),
-        ]),
-      );
-      let boundDsl: DSL | Record<string, any> | undefined =
-        dsl &&
-        (Object.values(datasetBindings).some((ids) => ids.length > 0) ||
-          memoryIds.length > 0)
-          ? bindUnboundRetrieval(dsl, datasetBindings, memoryIds)
-          : dsl;
-      boundDsl = bindUnboundModel(boundDsl, modelId);
-
-      const ret = await createAgent({
-        title: payload.name,
-        dsl: boundDsl,
-        avatar: template?.avatar,
-        canvas_category: AgentCategory.AgentCanvas,
-      });
-
-      if (ret?.code === 0) {
-        hideCreatingModal();
-        navigateToAgent(ret.data.id)();
-      }
-    },
-    [hideCreatingModal, navigateToAgent, createAgent, template],
-  );
 
   const handleSidebarChange = useCallback((keyword: TemplateMenuItemKey) => {
     setSelectMenuItem(keyword);
@@ -177,11 +111,11 @@ export default function AgentTemplates() {
 
           <CardContainer className="min-h-0 flex-1 overflow-auto sm:grid-cols-1 md:grid-cols-1 lg:grid-cols-2 xl:grid-cols-2 2xl:grid-cols-2">
             {filteredData.map((item) => (
-              <TemplateCard
+              <WorkflowTemplateCard
                 key={item.id}
-                data={item}
+                template={item}
                 language={language}
-                showModal={showModal}
+                onUse={showCreateDialog}
               />
             ))}
           </CardContainer>
@@ -190,12 +124,12 @@ export default function AgentTemplates() {
 
       {creatingVisible && (
         <CreateAgentDialog
-          loading={loading}
+          loading={creatingLoading}
           visible={creatingVisible}
           hideModal={hideCreatingModal}
           selectedType={FlowType.Agent}
-          template={template}
-          onOk={handleOk}
+          template={selectedTemplate}
+          onOk={handleCreate}
         ></CreateAgentDialog>
       )}
     </>

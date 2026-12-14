@@ -266,7 +266,7 @@ func TestEmbedChunks_CacheKeyScopedByFields(t *testing.T) {
 	}
 
 	store := newMemCacheStore()
-	doc := schema.ChunkDoc{Text: "hello", Questions: "q1;q2"}
+	doc := schema.ChunkDoc{Text: "hello", Questions: []string{"q1", "q2"}}
 	doc.Extra = map[string]json.RawMessage{}
 	if err := doc.SetExtraValue("id", "chunk-1"); err != nil {
 		t.Fatalf("SetExtraValue(id): %v", err)

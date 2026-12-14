@@ -91,7 +91,7 @@ export const StructuredOutputSecondaryMenu = forwardRef(
                           nextOption,
                           compositeDataType,
                         )}
-                        className="hover:bg-bg-card p-1 text-text-primary rounded-sm flex justify-between"
+                        className="hover:bg-bg-card p-1 text-text-primary rounded-xl flex justify-between"
                       >
                         {key}
                         <span className="text-text-secondary text-xs">
@@ -133,7 +133,7 @@ export const StructuredOutputSecondaryMenu = forwardRef(
             ref={ref}
             onClick={handleMenuClick}
             className={cn(
-              'py-1 px-2 text-text-primary rounded-sm text-sm flex items-center gap-2',
+              'py-1 px-2 text-text-primary rounded-xl text-sm flex items-center gap-2',
               'hover:bg-bg-card focus-visible:bg-bg-card',
               className,
             )}

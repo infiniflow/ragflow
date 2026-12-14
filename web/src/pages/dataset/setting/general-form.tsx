@@ -45,7 +45,6 @@ export function GeneralForm() {
       <EmbeddingModelItem
         isEdit={true}
         resourceTenantId={resourceTenantId}
-        accessUserId={knowledgeBase?.user_id}
       ></EmbeddingModelItem>
       <PageRankFormField></PageRankFormField>
     </>

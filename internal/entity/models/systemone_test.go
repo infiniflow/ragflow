@@ -37,6 +37,33 @@ func TestSystemOneFactoryRegistration(t *testing.T) {
 	}
 }
 
+func TestSystemOneProviderConfig(t *testing.T) {
+	previous := GetProviderManager()
+	t.Cleanup(func() { setProviderManager(previous) })
+	dir, restore := setupProviderTestDir(t, "systemone.json")
+	defer restore()
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+
+	pm := GetProviderManager()
+	provider := pm.FindProvider("SystemOne")
+	if provider == nil {
+		t.Fatal("SystemOne provider not found")
+	}
+	const defaultURL = "https://maas.qianwenaiapi.com/compatible-mode/v1"
+	if got := provider.URL["default"]; got != defaultURL {
+		t.Errorf("url.default=%q, want %q", got, defaultURL)
+	}
+	model := pm.FindModel(provider, "decision-model-preview")
+	if model == nil {
+		t.Fatal("decision-model-preview not found")
+	}
+	if len(model.ModelTypes) != 1 || model.ModelTypes[0] != "decision" {
+		t.Errorf("model_types=%v, want [decision]", model.ModelTypes)
+	}
+}
+
 // A System One endpoint has no chat shape; answering with an empty ChatResponse
 // would look like a model that replied with nothing rather than a wrong choice.
 func TestSystemOneRefusesChat(t *testing.T) {
@@ -68,7 +95,7 @@ func TestSystemOneListModelsProbesBaseURL(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
-			"data":   []map[string]any{{"id": "qwen-flash", "object": "model"}},
+			"data":   []map[string]any{{"id": "qwen-flash", "object": "model"}, {"id": "test-decision-model", "object": "model"}},
 		})
 	}))
 	defer srv.Close()
@@ -83,10 +110,8 @@ func TestSystemOneListModelsProbesBaseURL(t *testing.T) {
 	if !probed {
 		t.Fatal("ListModels did not probe the base URL")
 	}
-	// Exactly one model, whatever the host's catalog advertises: the catalog is
-	// not this protocol's model list, and everything in it would otherwise show
-	// up as a decision model.
-	if len(models) != 1 || models[0].Name != "decision-model-preview" {
+	// Only the advertised decision model is offered; chat models stay excluded.
+	if len(models) != 1 || models[0].Name != "test-decision-model" {
 		t.Fatalf("models=%v", models)
 	}
 	if len(models[0].ModelTypes) != 1 || models[0].ModelTypes[0] != "decision" {

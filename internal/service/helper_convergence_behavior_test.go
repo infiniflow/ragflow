@@ -18,19 +18,6 @@ package service
 
 import "testing"
 
-// copyFilter feeds call sites that write into the returned map immediately,
-// so a nil input must still produce a writable (non-nil) map.
-func TestCopyFilterNilMapIsWritable(t *testing.T) {
-	got := copyFilter(nil)
-	if got == nil {
-		t.Fatal("copyFilter(nil) returned nil; callers that write to the result would panic")
-	}
-	got["knowledge_graph_kwd"] = []string{"entity"}
-	if len(got) != 1 {
-		t.Fatalf("copyFilter(nil) map has %d entries, want 1", len(got))
-	}
-}
-
 func TestMapStringAnyNilMapIsWritable(t *testing.T) {
 	got := mapStringAny(nil)
 	if got == nil {

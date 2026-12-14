@@ -62,9 +62,6 @@ func TestTokenChunker_InvokeEmptyInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, want := out["output_format"], "chunks"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
-	}
 	if out["_ERROR"] == nil {
 		t.Fatalf("_ERROR missing: %v", out)
 	}
@@ -141,9 +138,8 @@ func TestTokenChunker_InvokeDelimMode_BasicChunking(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "alpha\n\nbeta\n\ngamma",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "alpha\n\nbeta\n\ngamma", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -175,9 +171,8 @@ func TestTokenChunker_DelimNeverStandaloneChunk(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "alpha section\n666\nbeta section",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "alpha section\n666\nbeta section", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -218,15 +213,11 @@ func TestTokenChunker_InvokeTokenSize_FallbackToMerge(t *testing.T) {
 	// Input without any \n\n so the delimiter miss branch triggers
 	// the token_size merge.
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "First sentence. Second sentence. Third sentence. Fourth.",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "First sentence. Second sentence. Third sentence. Fourth.", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
-	}
-	if got, want := out["output_format"], "chunks"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
 	}
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) < 1 {
@@ -247,9 +238,8 @@ func TestTokenChunker_InvokeChildrenDelim(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "alpha line\nbeta line",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "alpha line\nbeta line", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -768,10 +758,9 @@ func TestTokenChunker_PrefersUpstreamChunks(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.md",
-		"output_format": "chunks",
-		"chunks":        []map[string]any{{"text": "CHAPTER-AWARE", "doc_type_kwd": "text"}},
-		"json":          []map[string]any{{"text": "RAW-PARSER-JSON", "doc_type_kwd": "text"}},
+		"name":   "doc.md",
+		"chunks": []map[string]any{{"text": "CHAPTER-AWARE", "doc_type_kwd": "text"}},
+		"json":   []map[string]any{{"text": "RAW-PARSER-JSON", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)

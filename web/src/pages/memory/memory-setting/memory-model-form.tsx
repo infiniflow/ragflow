@@ -20,13 +20,13 @@ export const memoryModelFormSchema = (t: TFunction) => ({
       });
     }
   }),
-  memory_size: z.number().optional(),
+  memory_size: z.number().int().min(1).optional(),
 });
 export const defaultMemoryModelForm = {
   embd_id: '',
   llm_id: '',
   memory_type: [],
-  memory_size: 0,
+  memory_size: undefined,
 };
 export const MemoryModelForm = ({
   readOnly = false,
@@ -111,6 +111,7 @@ export const MemoryModelForm = ({
           tooltip: t('memory.config.memorySizeTooltip'),
           required: false,
           disabled: readOnly,
+          fieldConfig: { min: 1, step: 1 },
         }}
       />
     </>

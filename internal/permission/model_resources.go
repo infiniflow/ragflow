@@ -20,8 +20,6 @@ import (
 	"fmt"
 
 	"ragflow/internal/entity"
-
-	"gorm.io/gorm/clause"
 )
 
 func (s *databaseSource) loadModelProviders(ctx context.Context, ids []string) (map[string]*entity.TenantModelProvider, error) {
@@ -30,9 +28,6 @@ func (s *databaseSource) loadModelProviders(ctx context.Context, ids []string) (
 		return providersByID, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.TenantModelProvider{}).Where("id IN ?", uniqueStringValues(ids))
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var providers []*entity.TenantModelProvider
 	if err := query.Find(&providers).Error; err != nil {
 		return nil, err
@@ -49,9 +44,6 @@ func (s *databaseSource) loadModelInstances(ctx context.Context, ids []string) (
 		return instancesByID, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.TenantModelInstance{}).Where("id IN ?", uniqueStringValues(ids))
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var instances []*entity.TenantModelInstance
 	if err := query.Find(&instances).Error; err != nil {
 		return nil, err
@@ -68,9 +60,6 @@ func (s *databaseSource) loadTenantModels(ctx context.Context, ids []string) (ma
 		return modelsByID, nil
 	}
 	query := s.db.WithContext(ctx).Model(&entity.TenantModel{}).Where("id IN ?", uniqueStringValues(ids))
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var models []*entity.TenantModel
 	if err := query.Find(&models).Error; err != nil {
 		return nil, err
@@ -89,9 +78,6 @@ func (s *databaseSource) loadTenantOwnerIDs(ctx context.Context, tenantIDs []str
 	}
 	query := s.db.WithContext(ctx).Model(&entity.UserTenant{}).
 		Where("tenant_id IN ? AND role = ? AND status = ?", tenantIDs, string(RoleOwner), string(entity.StatusValid))
-	if s.lockRows {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
 	var owners []entity.UserTenant
 	if err := query.Find(&owners).Error; err != nil {
 		return nil, err
@@ -117,6 +103,7 @@ func (s *databaseSource) tenantIDsForCurrentUser(ctx context.Context) ([]string,
 // modelProviderResource builds permission metadata for a model provider.
 func modelProviderResource(provider *entity.TenantModelProvider) Resource {
 	return Resource{
+		integrationItem:   provider.ProviderName,
 		Ref:               ResourceRef{Kind: ResourceKindModelProvider, ID: provider.ID},
 		TenantID:          provider.TenantID,
 		OwnerUserID:       provider.UserID,
@@ -131,6 +118,7 @@ func modelProviderResource(provider *entity.TenantModelProvider) Resource {
 // modelInstanceResource builds permission metadata for a model instance.
 func modelInstanceResource(instance *entity.TenantModelInstance, provider *entity.TenantModelProvider) Resource {
 	return Resource{
+		integrationItem:   provider.ProviderName,
 		Ref:               ResourceRef{Kind: ResourceKindModelInstance, ID: instance.ID},
 		TenantID:          provider.TenantID,
 		OwnerUserID:       provider.UserID,
@@ -145,6 +133,8 @@ func modelInstanceResource(instance *entity.TenantModelInstance, provider *entit
 // tenantModelResource builds permission metadata for a tenant model.
 func tenantModelResource(model *entity.TenantModel, provider *entity.TenantModelProvider) Resource {
 	return Resource{
+		integrationItem:   provider.ProviderName,
+		aclID:             model.InstanceID,
 		Ref:               ResourceRef{Kind: ResourceKindModel, ID: model.ID},
 		TenantID:          provider.TenantID,
 		OwnerUserID:       provider.UserID,

@@ -106,6 +106,40 @@ func TestRewriteProvenanceSnippetWithParen(t *testing.T) {
 	}
 }
 
+func TestRewriteProvenanceDocumentTuples(t *testing.T) {
+	const unremapped = "事实(doc: 报告(1).docx, doc_id: d1, [ID:0], snippet: “证据”)"
+	for _, tc := range []struct{ answer, want string }{
+		{
+			`事实(doc: 报告(1).docx, doc_id: d1, chunk_id: c1, snippet: “步骤 1) 已验证”)`,
+			"事实[ID:0]",
+		},
+		{
+			`事实(doc: 报告(1).docx, doc_id: d1, chunk_id: c1, snippet: “记录“已验证”及"品质警报"后的步骤 1), 见表”)`,
+			"事实[ID:0]",
+		},
+		{
+			`事实(doc: 报告(1).docx, doc_id: d1, chunk_id: c1, snippet: "下发\"品质警报\"后的步骤 1), 见表")`,
+			"事实[ID:0]",
+		},
+		{
+			`(详见报告 (snippet: "摘录", doc: 报告(1).docx, doc_id: d1, chunk_id: c1))`,
+			"(详见报告 [ID:0])",
+		},
+		{
+			`结论（doc: 报告（模板）.xlsx, doc_id: d1, chunk_id: c1, snippet: “内容”）`,
+			"结论[ID:0]",
+		},
+		{
+			unremapped + "\n其他事实 (chunk_id: c1)",
+			unremapped + "\n其他事实 [ID:0]",
+		},
+	} {
+		if got := RewriteProvenance(tc.answer, map[string]int{"c1": 0}); got != tc.want {
+			t.Errorf("RewriteProvenance(%q) = %q, want %q", tc.answer, got, tc.want)
+		}
+	}
+}
+
 func TestExtractCitedWebSources(t *testing.T) {
 	in := "a (source: web, url: https://e/x, title: T1, snippet: \"S1\") " +
 		"b (source: web, url: https://e/y, title: T2, snippet: \"S2\") " +
@@ -184,6 +218,40 @@ func TestResolveCitationsCompactsAndDrops(t *testing.T) {
 	}
 	if len(cited) != 2 || cited[0] != "c3" || cited[1] != "c1" {
 		t.Fatalf("cited = %v, want [c3 c1]", cited)
+	}
+}
+
+func TestResolveCitationsRewritesDocumentTuples(t *testing.T) {
+	registry := NewEvidenceRegistry()
+	registry.Stamp("c1")
+	registry.Stamp("c2")
+	publishable := []string{"c2", "c1"}
+
+	for _, tc := range []struct{ answer, want string }{
+		{
+			`事实(doc: 报告(1).docx, doc_id: d1, [ID:1], snippet: “原文脚注 [0]”)`,
+			"事实[ID:0]",
+		},
+		{
+			`事实(doc: 报告(1).docx, doc_id: d1, [ID:1], [ID:9], snippet: “原文”)`,
+			"事实[ID:0]",
+		},
+		{
+			`事实(doc: 报告(1).docx, doc_id: d1, [ID:9], snippet: “原文”)`,
+			`事实(doc: 报告(1).docx, doc_id: d1, , snippet: “原文”)`,
+		},
+		{
+			`事实(doc: 报告(1).docx, doc_id: d1, snippet: “原文, [ID:1], 附录”)`,
+			`事实(doc: 报告(1).docx, doc_id: d1, snippet: “原文, [ID:0], 附录”)`,
+		},
+		{
+			`甲(doc: a.docx, doc_id: d1, [ID:1], snippet: "下发"品质警报... (18箱)") 中间正文 乙(doc: b.docx, doc_id: d2, [ID:0], snippet: "see 1) there")`,
+			`甲(doc: a.docx, doc_id: d1, [ID:0], snippet: "下发"品质警报... (18箱)") 中间正文 乙[ID:1]`,
+		},
+	} {
+		if got, _ := ResolveCitations(tc.answer, registry, publishable); got != tc.want {
+			t.Errorf("ResolveCitations(%q) = %q, want %q", tc.answer, got, tc.want)
+		}
 	}
 }
 
@@ -280,5 +348,49 @@ func TestGroupedHandlesResolveAfterExpansion(t *testing.T) {
 	wantMarked := "<think>1948: both went Truman [ID:0][ID:1]\n1972: Nixon [ID:0][ID:2]</think>"
 	if marked != wantMarked {
 		t.Fatalf("marked = %q, want %q", marked, wantMarked)
+	}
+}
+
+func TestCitationMarkersPreserveURLNumbers(t *testing.T) {
+	registry := NewEvidenceRegistry()
+	registry.Stamp("first")
+	registry.Stamp("second")
+	for _, tc := range []struct {
+		name, answer, want string
+		cited              bool
+	}{
+		{"path", "https://example.org/report[1].pdf", "https://example.org/report[1].pdf", false},
+		{"query", "https://example.org/search?item=[1]", "https://example.org/search?item=[1]", false},
+		{"prose", "https://example.org/report[1].pdf See [1].", "https://example.org/report[1].pdf See [ID:0].", true},
+		{"multiple URLs", "资料 https://a.test/[1] and HTTPS://b.test/[0] cite [1]", "资料 https://a.test/[1] and HTTPS://b.test/[0] cite [ID:0]", true},
+		{"markdown", "[Report](https://example.org/report[1].pdf) [1]", "[Report](https://example.org/report[1].pdf) [ID:0]", true},
+		{"explicit handle", "https://example.org/report[1].pdf[ID:1]", "https://example.org/report[1].pdf[ID:0]", true},
+		{"inline code", "See `https://a.test/report[1].pdf`[1]", "See `https://a.test/report[1].pdf`[ID:0]", true},
+		{"long inline code delimiter", "See ``https://a.test/report[1].pdf``[1]", "See ``https://a.test/report[1].pdf``[ID:0]", true},
+		{"undelimited ASCII punctuation", "See https://a.test/doc.[1]", "See https://a.test/doc.[1]", false},
+		{"Markdown ASCII prose boundary", "See [doc](https://a.test/doc).[1]", "See [doc](https://a.test/doc).[ID:0]", true},
+		{"explicit ASCII punctuation", "See https://a.test/doc.[ID:1]", "See https://a.test/doc.[ID:0]", true},
+		{"CJK full stop", "参考 https://a.test/doc。[1]", "参考 https://a.test/doc。[ID:0]", true},
+		{"CJK comma", "参考 https://a.test/doc，[1]", "参考 https://a.test/doc，[ID:0]", true},
+		{"balanced parentheses", "https://example.org/Foo_(bar)[1].pdf", "https://example.org/Foo_(bar)[1].pdf", false},
+		{"nested parentheses", "https://example.org/Foo_(bar(baz))[1].pdf?item=[1]", "https://example.org/Foo_(bar(baz))[1].pdf?item=[1]", false},
+		{"balanced Markdown URL", "[Report](https://example.org/Foo_(bar)[1].pdf)[1]", "[Report](https://example.org/Foo_(bar)[1].pdf)[ID:0]", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ids := CitedIDsFromMarkers(tc.answer, registry)
+			got, resolved := ResolveCitations(tc.answer, registry, []string{"second"})
+			if got != tc.want {
+				t.Errorf("ResolveCitations() = %q, want %q", got, tc.want)
+			}
+			for name, values := range map[string][]string{"scanned": ids, "resolved": resolved} {
+				if tc.cited {
+					if len(values) != 1 || values[0] != "second" {
+						t.Errorf("%s citations = %v, want [second]", name, values)
+					}
+				} else if len(values) != 0 {
+					t.Errorf("%s citations = %v, want no URL-derived evidence", name, values)
+				}
+			}
+		})
 	}
 }
