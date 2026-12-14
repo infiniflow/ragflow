@@ -394,12 +394,12 @@ func TestRestoreLegacyColumnDefaults(t *testing.T) {
 	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
 		WithArgs("file", "source_type").
 		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("varchar(128)", nil))
-	mock.ExpectExec(`ALTER TABLE file ALTER COLUMN source_type SET DEFAULT ''`).
+	mock.ExpectExec(`ALTER TABLE \x60file\x60 ALTER COLUMN \x60source_type\x60 SET DEFAULT ''`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
 		WithArgs("user_canvas", "release").
 		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("tinyint(1)", nil))
-	mock.ExpectExec(`ALTER TABLE user_canvas ALTER COLUMN release SET DEFAULT 0`).
+	mock.ExpectExec(`ALTER TABLE \x60user_canvas\x60 ALTER COLUMN \x60release\x60 SET DEFAULT 0`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := restoreLegacyColumnDefaults(t.Context(), db, specs); err != nil {
 		t.Fatal(err)

@@ -1250,7 +1250,7 @@ func restoreLegacyColumnDefaults(ctx context.Context, db *gorm.DB, specs []legac
 		if row.ColumnType == "" || row.ColumnDefault != nil {
 			continue
 		}
-		statement := fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s",
+		statement := fmt.Sprintf("ALTER TABLE `%s` ALTER COLUMN `%s` SET DEFAULT %s",
 			spec.table, spec.column, spec.literal)
 		if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
 			return fmt.Errorf("restore default on %s.%s: %w", spec.table, spec.column, err)
