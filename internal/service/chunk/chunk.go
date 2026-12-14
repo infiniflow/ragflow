@@ -294,20 +294,23 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		return &service.RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
 	if filter != nil && len(docIDs) > 0 {
-		// Get flattened metadata
-		metadataSvc := service.NewMetadataService()
-		flattedMeta, err := metadataSvc.GetFlattedMetaByKBs(ctx, []string(req.Datasets))
-		if err != nil {
-			common.Warn("Failed to get flatted metadata", zap.Error(err))
-		} else {
-			common.Info("metadata filter conditions", zap.Any("filter", filter))
-			// nil means no metadata narrowing: search the caller's scope
-			// unfiltered rather than scoping to nothing.
-			if filteredDocIDs := service.ApplyMetaDataFilter(ctx, filter, flattedMeta, req.Question, filterChatRef, docIDs, []string(req.Datasets)); filteredDocIDs != nil {
-				docIDs = filteredDocIDs
-			}
-			common.Info("ApplyMetaDataFilter result", zap.Strings("docIDs", docIDs))
+		// The metadata store is read lazily, and a failed read must not silently
+		// drop the filter: the user's conditions would then be ignored and the
+		// search could return the documents they explicitly excluded.
+		common.Info("metadata filter conditions", zap.Any("filter", filter))
+		datasetIDs := []string(req.Datasets)
+		filteredDocIDs, filterErr := service.ApplyMetaDataFilterWithLoader(ctx, filter,
+			service.NewMetadataService().Loader(datasetIDs),
+			req.Question, filterChatRef, docIDs, datasetIDs)
+		if filterErr != nil {
+			return nil, fmt.Errorf("failed to load document metadata: %w", filterErr)
 		}
+		// nil means no metadata narrowing: search the caller's scope
+		// unfiltered rather than scoping to nothing.
+		if filteredDocIDs != nil {
+			docIDs = filteredDocIDs
+		}
+		common.Info("metadata filter result", zap.Strings("docIDs", docIDs))
 	}
 	for _, datasetProductID := range datasetProductIDs {
 		docIDs = append(docIDs, datasetProductID)

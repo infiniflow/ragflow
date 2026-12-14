@@ -3,7 +3,6 @@ import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access'
 import MessageItem from '@/components/message-item';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
-import { SettingsFormContainer } from '@/components/settings-form-container';
 import { VirtualMessageList } from '@/components/virtual-message-list';
 import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
@@ -88,13 +87,13 @@ export function SingleChatBox({ conversation }: IProps) {
   ]);
 
   return (
-    <SettingsFormContainer className="flex h-full flex-col gap-4">
+    <section className="flex h-full min-w-0 flex-col gap-4">
       <div
         ref={messageContainerRef}
         className="p-5 flex-1 overflow-auto min-h-0 scrollbar-auto"
       >
         <VirtualMessageList
-          className="w-full pr-5"
+          className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
           items={messages ?? []}
           virtualizer={virtualizer}
           renderItem={(message, i) => (
@@ -133,29 +132,31 @@ export function SingleChatBox({ conversation }: IProps) {
       </div>
 
       <div className="p-5 pt-0">
-        <NextMessageInput
-          disabled={
-            disabled || isReadOnlyConversation || !sessionAccess.canSend
-          }
-          sendDisabled={
-            sendDisabled || isReadOnlyConversation || !sessionAccess.canSend
-          }
-          sendLoading={sendLoading}
-          value={value}
-          resize="vertical"
-          onInputChange={handleInputChange}
-          onPressEnter={handlePressEnter}
-          conversationId={conversationId}
-          createConversationBeforeUploadDocument={
-            createConversationBeforeUploadDocument
-          }
-          stopOutputMessage={stopOutputMessage}
-          onUpload={handleUploadFile}
-          isUploading={isUploading}
-          removeFile={removeFile}
-          showReasoning
-          showInternet={showInternet}
-        />
+        <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
+          <NextMessageInput
+            disabled={
+              disabled || isReadOnlyConversation || !sessionAccess.canSend
+            }
+            sendDisabled={
+              sendDisabled || isReadOnlyConversation || !sessionAccess.canSend
+            }
+            sendLoading={sendLoading}
+            value={value}
+            resize="vertical"
+            onInputChange={handleInputChange}
+            onPressEnter={handlePressEnter}
+            conversationId={conversationId}
+            createConversationBeforeUploadDocument={
+              createConversationBeforeUploadDocument
+            }
+            stopOutputMessage={stopOutputMessage}
+            onUpload={handleUploadFile}
+            isUploading={isUploading}
+            removeFile={removeFile}
+            showReasoning
+            showInternet={showInternet}
+          />
+        </div>
         {visible && (
           <PdfSheet
             visible={visible}
@@ -165,6 +166,6 @@ export function SingleChatBox({ conversation }: IProps) {
           ></PdfSheet>
         )}
       </div>
-    </SettingsFormContainer>
+    </section>
   );
 }

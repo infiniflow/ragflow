@@ -24,6 +24,11 @@ import (
 // DOCXCellContextKey identifies the source text local to an embedded Word table image.
 const DOCXCellContextKey = "docx_cell_context"
 
+// SlideVisionContextKey carries the slide's native text/annotation context for
+// VLM image enhancement so the model produces incremental visual descriptions
+// without repeating already-extracted slide text.
+const SlideVisionContextKey = "slide_vision_context"
+
 // MediaKind names how a MediaRef locates its image bytes.
 type MediaKind string
 
