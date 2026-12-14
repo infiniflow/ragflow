@@ -3,9 +3,6 @@ package dataset
 import (
 	"context"
 	"encoding/json"
-	"math"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,8 +10,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/service"
 )
 
 // pipelineVersionOutdated reports whether a dataset pinned pipeline version is
@@ -318,107 +313,6 @@ func datasetAsFloatVec(v interface{}) []float64 {
 		return vec
 	}
 	return nil
-}
-
-func datasetCosSim(a, b []float64) float64 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-	var dot, na, nb float64
-	for i := range a {
-		dot += a[i] * b[i]
-		na += a[i] * a[i]
-		nb += b[i] * b[i]
-	}
-	if na == 0 || nb == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
-}
-
-var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
-
-func datasetCleanEmbeddingText(s string) string {
-	return htmlTagRe.ReplaceAllString(s, "")
-}
-
-func datasetEncodeEmbedding(ctx context.Context, embeddingModel *modelModule.EmbeddingModel, texts []string) ([][]float64, error) {
-	if len(texts) == 0 {
-		return nil, nil
-	}
-	cleaned := make([]string, len(texts))
-	for i, t := range texts {
-		cleaned[i] = datasetCleanEmbeddingText(t)
-	}
-	embeddingConfig := &modelModule.EmbeddingConfig{Dimension: 0}
-	// Embed inside the model's window: this path takes whatever text the API handed
-	// it, and the provider rejects an over-window input with 400/20015 instead of
-	// truncating it.
-	embeddings, err := embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: cleaned}, embeddingConfig, nil)
-	if err != nil {
-		return nil, err
-	}
-	vectors := make([][]float64, len(embeddings))
-	for i, embedding := range embeddings {
-		vectors[i] = embedding.Embedding
-	}
-	return vectors, nil
-}
-
-func datasetMixVectors(titleVector, contentVector []float64, titleWeight float64) []float64 {
-	if len(titleVector) == 0 && len(contentVector) == 0 {
-		return nil
-	}
-	if len(titleVector) == 0 {
-		return contentVector
-	}
-	if len(contentVector) == 0 {
-		return titleVector
-	}
-	minLen := len(titleVector)
-	if len(contentVector) < minLen {
-		minLen = len(contentVector)
-	}
-	mixed := make([]float64, minLen)
-	for i := 0; i < minLen; i++ {
-		mixed[i] = titleWeight*titleVector[i] + (1-titleWeight)*contentVector[i]
-	}
-	return mixed
-}
-
-func datasetEmbeddingCheckSummary(datasetID, embeddingID string, sampled int, similarities []float64, matchMode string) service.EmbeddingCheckSummary {
-	if len(similarities) == 0 {
-		return service.EmbeddingCheckSummary{
-			KbID:      datasetID,
-			Model:     embeddingID,
-			Sampled:   sampled,
-			Valid:     0,
-			AvgCosSim: 0,
-			MinCosSim: 0,
-			MaxCosSim: 0,
-			MatchMode: matchMode,
-		}
-	}
-	sort.Float64s(similarities)
-	var sum float64
-	for _, v := range similarities {
-		sum += v
-	}
-	return service.EmbeddingCheckSummary{
-		KbID:      datasetID,
-		Model:     embeddingID,
-		Sampled:   sampled,
-		Valid:     len(similarities),
-		AvgCosSim: datasetRoundFloat(sum/float64(len(similarities)), 4),
-		MinCosSim: datasetRoundFloat(similarities[0], 4),
-		MaxCosSim: datasetRoundFloat(similarities[len(similarities)-1], 4),
-		MatchMode: matchMode,
-	}
-}
-
-func datasetRoundFloat(value float64, places int) float64 {
-	shift := math.Pow(10, float64(places))
-	return math.Round(value*shift) / shift
 }
 
 func datasetChunkID(chunk map[string]interface{}) string {

@@ -88,7 +88,7 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 	}
 	if len(samples) == 0 {
 		return &service.EmbeddingCheckResponse{
-			Summary: datasetEmbeddingCheckSummary(datasetID, embeddingID, 0, nil, ""),
+			Summary: service.EmbeddingCheckSummaryFromSimilarity(datasetID, embeddingID, service.EmbeddingSimilarity{}),
 			Results: nil,
 		}, common.CodeSuccess, nil
 	}
@@ -98,16 +98,14 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 	// dimension mismatch below is a client-side verdict and never retries.
 	type embeddingCheckRun struct {
 		results            []service.EmbeddingCheckResult
-		sims               []float64
-		sawTitleAndContent bool
+		pairs              []service.EmbeddingVectorPair
 		currentDimension   int
 		candidateDimension int
 	}
 	runCheck := func(ctx context.Context, embeddingModel *modelModule.EmbeddingModel) (embeddingCheckRun, common.ErrorCode, error) {
 		run := embeddingCheckRun{
-			results:            make([]service.EmbeddingCheckResult, 0, len(samples)),
-			sims:               make([]float64, 0, len(samples)),
-			sawTitleAndContent: false,
+			results: make([]service.EmbeddingCheckResult, 0, len(samples)),
+			pairs:   make([]service.EmbeddingVectorPair, 0, len(samples)),
 		}
 		for _, sample := range samples {
 			if sample.Vector == nil || len(sample.Vector) == 0 {
@@ -128,52 +126,42 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 
 			var titleVector [][]float64
 			if title != "" {
-				titleVector, err = datasetEncodeEmbedding(ctx, embeddingModel, []string{title})
+				titleVector, err = service.EncodeEmbeddingTexts(ctx, embeddingModel, []string{title})
 				if err != nil {
 					return run, common.CodeServerError, err
 				}
 			}
 			var contentVector [][]float64
 			if content != "" {
-				contentVector, err = datasetEncodeEmbedding(ctx, embeddingModel, []string{content})
+				contentVector, err = service.EncodeEmbeddingTexts(ctx, embeddingModel, []string{content})
 				if err != nil {
 					return run, common.CodeServerError, err
 				}
 			}
 
-			var vectors [][]float64
-			if len(titleVector) > 0 && len(contentVector) > 0 {
-				vectors = [][]float64{titleVector[0], contentVector[0]}
-				run.sawTitleAndContent = true
-			} else if len(titleVector) > 0 {
-				vectors = titleVector
-			} else if len(contentVector) > 0 {
-				vectors = contentVector
-			} else {
+			pair := service.EmbeddingVectorPair{Reference: sample.Vector}
+			if len(titleVector) > 0 {
+				pair.CandidateTitle = titleVector[0]
+			}
+			if len(contentVector) > 0 {
+				pair.CandidateContent = contentVector[0]
+			}
+			if len(pair.CandidateTitle) == 0 && len(pair.CandidateContent) == 0 {
 				continue
 			}
 
-			if len(vectors[0]) != len(sample.Vector) {
-				run.currentDimension = len(sample.Vector)
-				run.candidateDimension = len(vectors[0])
-				return run, common.CodeDataError, fmt.Errorf("Embedding failure. The dimension (%d) of given embedding model is different from the original (%d)", len(vectors[0]), len(sample.Vector))
-			}
-
-			var sim float64
-			if len(vectors) == 2 {
-				simContent := datasetCosSim(vectors[1], sample.Vector)
-				simMix := datasetCosSim(datasetMixVectors(vectors[0], vectors[1], 0.1), sample.Vector)
-				sim = simContent
-				if simMix > sim {
-					sim = simMix
-					run.sawTitleAndContent = true
+			sim, _, invErr := pair.Similarity()
+			if invErr != nil {
+				var mismatch *service.EmbeddingDimensionMismatchError
+				if errors.As(invErr, &mismatch) {
+					run.currentDimension = mismatch.Current
+					run.candidateDimension = mismatch.Candidate
+					return run, common.CodeDataError, invErr
 				}
-			} else {
-				sim = datasetCosSim(vectors[0], sample.Vector)
+				return run, common.CodeServerError, invErr
 			}
-			sim = datasetRoundFloat(sim, 6)
 
-			run.sims = append(run.sims, sim)
+			run.pairs = append(run.pairs, pair)
 			run.results = append(run.results, service.EmbeddingCheckResult{
 				ChunkID:     sample.ChunkID,
 				DocID:       sample.DocID,
@@ -215,7 +203,7 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 	if err != nil {
 		if run.currentDimension > 0 {
 			return &service.EmbeddingCheckResponse{
-				Summary:          datasetEmbeddingCheckSummary(datasetID, embeddingID, len(samples), nil, ""),
+				Summary:          service.EmbeddingCheckSummaryFromSimilarity(datasetID, embeddingID, service.EmbeddingSimilarity{Sampled: len(samples)}),
 				CurrentDimension: run.currentDimension, CandidateDimension: run.candidateDimension,
 			}, lastCode, err
 		}
@@ -226,21 +214,20 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 		return nil, lastCode, err
 	}
 
-	// Aggregate the batch mode explicitly: title_and_content when any sample was
-	// matched against the title+content mix, content_only otherwise.
-	matchMode := "content_only"
-	if run.sawTitleAndContent {
-		matchMode = "title_and_content"
+	similarity, simErr := service.CompareEmbeddingVectorPairs(run.pairs)
+	if simErr != nil {
+		return nil, common.CodeDataError, simErr
 	}
-	summary := datasetEmbeddingCheckSummary(datasetID, embeddingID, len(samples), run.sims, matchMode)
+	similarity.Sampled = len(samples)
+	summary := service.EmbeddingCheckSummaryFromSimilarity(datasetID, embeddingID, similarity)
 	response := &service.EmbeddingCheckResponse{Summary: summary, Results: run.results}
-	if len(run.sims) == 0 {
+	if similarity.Valid == 0 {
 		return response, common.CodeDataError, errors.New("No embedded chunks are available to compare.")
 	}
-	if summary.AvgCosSim >= 0.9 {
+	if summary.AvgCosSim >= service.EmbeddingModelSimilarityThreshold {
 		return response, common.CodeSuccess, nil
 	}
-	return response, common.CodeNotEffective, errors.New("Embedding model switch failed: the average similarity between old and new vectors must be above 0.9.")
+	return response, common.CodeNotEffective, fmt.Errorf("Embedding model switch failed: the average similarity between old and new vectors must be above %.1f.", service.EmbeddingModelSimilarityThreshold)
 }
 
 // embeddingSwitchProbeText is the input the switch check encodes to learn the
@@ -263,7 +250,7 @@ func probeEmbeddingDimension(ctx context.Context, tenantID, embeddingID string) 
 			return service.NewModelFactory().NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embeddingID)
 		}, nil,
 		func(ctx context.Context, embeddingModel *modelModule.EmbeddingModel) error {
-			vectors, invErr := datasetEncodeEmbedding(ctx, embeddingModel, []string{embeddingSwitchProbeText})
+			vectors, invErr := service.EncodeEmbeddingTexts(ctx, embeddingModel, []string{embeddingSwitchProbeText})
 			if invErr != nil {
 				return invErr
 			}
