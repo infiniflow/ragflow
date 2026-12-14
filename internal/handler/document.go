@@ -1154,6 +1154,19 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 			return
 		}
 	}
+	autoParse := false
+	rawAutoParse, hasAutoParse := c.GetPostForm("auto_parse")
+	if !hasAutoParse {
+		rawAutoParse, hasAutoParse = c.GetQuery("auto_parse")
+	}
+	if hasAutoParse {
+		parsedBool, parseBoolErr := strconv.ParseBool(strings.TrimSpace(rawAutoParse))
+		if parseBoolErr != nil {
+			common.RespondError(c, common.CodeArgumentError, `"auto_parse" must be a boolean.`)
+			return
+		}
+		autoParse = parsedBool
+	}
 	ctx := c.Request.Context()
 	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override, status)
 	if len(data) == 0 {
@@ -1172,6 +1185,35 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 		}
 	}
 	common.SetOperationResource(c, "result_ids", ids)
+	if autoParse && len(ids) > 0 {
+		parseResults, parseErr := h.documentService.IngestDocuments(ctx, kb.ID, ids)
+		if parseErr != nil {
+			errMsgs = append(errMsgs, "auto_parse failed: "+parseErr.Error())
+		} else {
+			queuedIDs := make(map[string]bool, len(ids))
+			if len(parseResults) == 0 {
+				for _, id := range ids {
+					queuedIDs[id] = true
+				}
+			} else {
+				for _, r := range parseResults {
+					if r == nil {
+						continue
+					}
+					if strings.HasPrefix(r.Result, "task_id:") {
+						queuedIDs[r.DocumentID] = true
+					} else if r.Result != "" {
+						errMsgs = append(errMsgs, fmt.Sprintf("auto_parse failed for %s: %s", r.DocumentID, r.Result))
+					}
+				}
+			}
+			for _, record := range data {
+				if id, ok := record["id"].(string); ok && queuedIDs[id] {
+					record["ingestion_status"] = "RUNNING"
+				}
+			}
+		}
+	}
 	if !strings.EqualFold(c.Query("return_raw_files"), "true") {
 		mapped := make([]map[string]interface{}, len(data))
 		for i, d := range data {
