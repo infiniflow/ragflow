@@ -281,6 +281,9 @@ type StartParseOptions struct {
 	ApplyKB bool
 	// RerunWithDelete clears prior chunks/tasks/counters before reparsing.
 	RerunWithDelete bool
+	// ContinueOnRequestCancel lets an HTTP reparse finish cleanup and enqueue
+	// after the request is canceled. It applies only with RerunWithDelete.
+	ContinueOnRequestCancel bool
 }
 
 // GetMetadataSummaryRequest request for metadata summary

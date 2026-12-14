@@ -1954,6 +1954,8 @@ setup_cgo_env() {
             ;;
     esac
 
+    echo "RAGFLOW_DICT_PATH:   $RAGFLOW_DICT_PATH"
+    echo "CGO_CPPFLAGS:   $CGO_CPPFLAGS"
     echo "CGO_CFLAGS:   $CGO_CFLAGS"
     echo "CGO_LDFLAGS:  $CGO_LDFLAGS"
 }

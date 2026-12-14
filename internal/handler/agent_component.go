@@ -250,7 +250,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 	// so request parameters cannot impersonate another user or canvas.
 	debugState.SetSys("canvas_id", cv.ID)
 	debugState.SetSys("user_id", user.ID)
-	invokeCtx := runtime.WithState(c.Request.Context(), debugState)
+	invokeCtx := runtime.WithComponentDebug(runtime.WithState(c.Request.Context(), debugState))
 	var capture *models.ModelInputCapture
 	if includeModelInputs {
 		invokeCtx, capture = models.WithModelInputCapture(invokeCtx)

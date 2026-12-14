@@ -26,6 +26,7 @@ import DatacircleForm from '../form/datacircle-form';
 import Search1APICrawlForm from '../form/search1api-crawl-form';
 import Search1APIForm from '../form/search1api-form';
 import SearchApiForm from '../form/searchapi-form';
+import OctenForm from '../form/octen-form';
 import SpecStreamExtractForm from '../form/specstream-extract-form';
 import SpecStreamForm from '../form/specstream-form';
 import AnySearchExtractForm from '../form/anysearch-extract-form';
@@ -111,6 +112,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.SearchApiSearch]: {
     component: SearchApiForm,
+  },
+  [Operator.OctenSearch]: {
+    component: OctenForm,
   },
   [Operator.SpecStreamSearch]: {
     component: SpecStreamForm,
