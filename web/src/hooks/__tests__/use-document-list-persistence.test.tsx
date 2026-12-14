@@ -410,3 +410,19 @@ it("does not reuse another dataset's filter catalog on parameter routes", async 
     expect(catalog.result.current.filter.suffix).toHaveProperty('pdf'),
   );
 });
+
+it('does not persist or restore state without a known user', () => {
+  localStorage.removeItem('userInfo');
+  sessionStorage.setItem(
+    'RAGFlowDocumentList::dataset-a',
+    JSON.stringify({ searchString: 'leaked', filterValue: {} }),
+  );
+
+  const first = mountList();
+  expect(first.result.current.searchString).toBe('');
+  search(first.result, 'design');
+  first.unmount();
+
+  expect(sessionStorage.length).toBe(1);
+  expect(mountList().result.current.searchString).toBe('');
+});

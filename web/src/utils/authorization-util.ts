@@ -24,6 +24,7 @@ import {
   UserInfo,
 } from '@/constants/authorization';
 import { extraThinkingLevels } from '@/ee/hooks/use-thinking-levels';
+import api from './api';
 import { getSearchValue } from './common-util';
 
 type CredentialKeys = {
@@ -116,8 +117,12 @@ export default storage;
 const SsoLoginParam = 'sso_login';
 const SsoAuthCookie = 'ragflow_auth';
 
-/** After an SSO callback redirect (`?sso_login=1`), stores the access token the server set in the auth cookie and removes the marker from the URL. */
-export function storeAuthorizationFromSsoLogin() {
+/**
+ * After an SSO callback redirect (`?sso_login=1`), replaces the stored credentials
+ * with the access token the server set in the auth cookie, removes the marker from
+ * the URL and stores the identity of the signed-in user.
+ */
+export async function storeAuthorizationFromSsoLogin() {
   const url = new URL(window.location.href);
   if (!url.searchParams.has(SsoLoginParam)) {
     return;
@@ -132,8 +137,29 @@ export function storeAuthorizationFromSsoLogin() {
     .split('; ')
     .find((cookie) => cookie.startsWith(`${SsoAuthCookie}=`))
     ?.slice(SsoAuthCookie.length + 1);
-  if (auth) {
-    storage.setAuthorization(decodeURIComponent(auth));
+  if (!auth) {
+    return;
+  }
+  const authorization = decodeURIComponent(auth);
+  storage.removeAll();
+  storage.setAuthorization(authorization);
+  try {
+    const response = await fetch(api.userInfo, {
+      headers: { [Authorization]: authorization },
+    });
+    const { code, data } = await response.json();
+    if (code === 0) {
+      localStorage.setItem(
+        UserInfo,
+        JSON.stringify({
+          avatar: data.avatar,
+          name: data.nickname,
+          email: data.email,
+        }),
+      );
+    }
+  } catch {
+    // Without an identity, identity-scoped preferences stay disabled.
   }
 }
 

@@ -19,6 +19,7 @@ const EmptyState: DocumentListState = { searchString: '', filterValue: {} };
 
 /** Invalid or inaccessible session storage must not prevent opening a dataset. */
 function readState(key: string): DocumentListState {
+  if (!key) return EmptyState;
   try {
     return DocumentListStateSchema.parse(
       JSON.parse(sessionStorage.getItem(key) ?? 'null'),
@@ -31,7 +32,8 @@ function readState(key: string): DocumentListState {
 /** Restore user/dataset preferences synchronously so the first query uses them. */
 export function useDocumentListState(datasetId: string) {
   const user = storage.getUserInfoObject()?.email ?? '';
-  const key = `RAGFlowDocumentList:${user}:${datasetId}`;
+  // Without a known user, state is kept in memory only.
+  const key = user ? `RAGFlowDocumentList:${user}:${datasetId}` : '';
   const [saved, setSaved] = useState(() => {
     const value = readState(key);
     return { key, value, initialSearch: { value: value.searchString } };
@@ -43,6 +45,7 @@ export function useDocumentListState(datasetId: string) {
   }
   const state = saved.value;
   useEffect(() => {
+    if (!saved.key) return;
     try {
       sessionStorage.setItem(saved.key, JSON.stringify(saved.value));
     } catch {

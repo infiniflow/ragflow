@@ -43,9 +43,8 @@ window.addEventListener('vite:preloadError', (event) => {
   window.location.reload();
 });
 
-storeAuthorizationFromSsoLogin();
-
-initLanguage()
+storeAuthorizationFromSsoLogin()
+  .then(() => initLanguage())
   .then(() => fetchDeploymentType())
   .then(() => {
     ReactDOM.createRoot(document.getElementById('root')!).render(

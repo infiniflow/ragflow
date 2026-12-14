@@ -1,4 +1,4 @@
-import { Authorization } from '@/constants/authorization';
+import { Authorization, Token, UserInfo } from '@/constants/authorization';
 import { storeAuthorizationFromSsoLogin } from '../authorization-util';
 
 describe('storeAuthorizationFromSsoLogin', () => {
@@ -8,23 +8,61 @@ describe('storeAuthorizationFromSsoLogin', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     document.cookie = 'ragflow_auth=; path=/; max-age=0';
     window.history.replaceState(null, '', '/');
   });
 
-  it('stores the auth cookie and removes the marker after an SSO redirect', () => {
+  it('replaces the credentials with the auth cookie and the signed-in identity after an SSO redirect', async () => {
     window.history.replaceState(null, '', '/?sso_login=1&keep=1');
+    localStorage.setItem(Token, 'previous-token');
+    localStorage.setItem(
+      UserInfo,
+      JSON.stringify({ email: 'previous@example.com' }),
+    );
+    const fetchMock = jest.fn().mockResolvedValue({
+      json: async () => ({
+        code: 0,
+        data: { email: 'sso@example.com', nickname: 'SSO', avatar: 'a.png' },
+      }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
 
-    storeAuthorizationFromSsoLogin();
+    await storeAuthorizationFromSsoLogin();
 
     expect(localStorage.getItem(Authorization)).toBe('sso-token');
+    expect(localStorage.getItem(Token)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(UserInfo)!)).toEqual({
+      avatar: 'a.png',
+      name: 'SSO',
+      email: 'sso@example.com',
+    });
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/users/me', {
+      headers: { [Authorization]: 'sso-token' },
+    });
     expect(window.location.search).toBe('?keep=1');
   });
 
-  it('ignores the cookie and an auth parameter without the marker', () => {
+  it('drops a previous identity when the signed-in identity cannot be fetched', async () => {
+    window.history.replaceState(null, '', '/?sso_login=1');
+    localStorage.setItem(
+      UserInfo,
+      JSON.stringify({ email: 'previous@example.com' }),
+    );
+    global.fetch = jest
+      .fn()
+      .mockRejectedValue(new Error('offline')) as unknown as typeof fetch;
+
+    await storeAuthorizationFromSsoLogin();
+
+    expect(localStorage.getItem(Authorization)).toBe('sso-token');
+    expect(localStorage.getItem(UserInfo)).toBeNull();
+  });
+
+  it('ignores the cookie and an auth parameter without the marker', async () => {
     window.history.replaceState(null, '', '/search/share?auth=beta-token');
 
-    storeAuthorizationFromSsoLogin();
+    await storeAuthorizationFromSsoLogin();
 
     expect(localStorage.getItem(Authorization)).toBeNull();
     expect(window.location.search).toBe('?auth=beta-token');

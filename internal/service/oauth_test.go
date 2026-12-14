@@ -531,3 +531,49 @@ func TestVerifyIDTokenWithoutKIDUsesSoleSigningKey(t *testing.T) {
 		t.Fatalf("verifyIDToken without kid: %v", err)
 	}
 }
+
+// TestVerifyIDTokenKeyRotationWithWarmCache checks that a token signed by a
+// rotated key that reuses the kid, or carries none, verifies after one JWKS
+// refresh, and that the refresh stays rate-limited.
+func TestVerifyIDTokenKeyRotationWithWarmCache(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		omitKID bool
+	}{
+		{"reused kid", false},
+		{"absent kid", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetOIDCCaches(t)
+			m := newMockIdP(t)
+			m.omitKID = tc.omitKID
+			r := m.resolved(t)
+			if _, err := verifyIDToken(context.Background(), r, m.mintIDToken(t, m.signKey, "RS256", nil)); err != nil {
+				t.Fatalf("warm-up verify: %v", err)
+			}
+
+			rotated, err := rsa.GenerateKey(rand.Reader, 2048)
+			if err != nil {
+				t.Fatalf("generate rotated key: %v", err)
+			}
+			m.signKey = rotated
+			token := m.mintIDToken(t, rotated, "RS256", jwt.MapClaims{"sub": "rotated"})
+
+			if _, err := verifyIDToken(context.Background(), r, token); err == nil {
+				t.Fatal("expected rejection while the JWKS refresh is rate-limited")
+			}
+
+			jwksMu.Lock()
+			jwksCache[r.jwksURI].fetchedAt = time.Now().Add(-2 * time.Minute)
+			jwksMu.Unlock()
+
+			claims, err := verifyIDToken(context.Background(), r, token)
+			if err != nil {
+				t.Fatalf("verify after rotation: %v", err)
+			}
+			if claims["sub"] != "rotated" {
+				t.Errorf("sub = %v, want rotated", claims["sub"])
+			}
+		})
+	}
+}

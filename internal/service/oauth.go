@@ -489,23 +489,30 @@ func fetchUserInfo(ctx context.Context, r *resolvedProvider, tok *tokenResponse)
 	return user, nil
 }
 
+// verifyIDToken validates idToken against the cached JWKS. A key error (unknown
+// kid, or a signature that fails against a reused kid or the sole key of a
+// kid-less set) triggers one rate-limited JWKS refresh and a full re-validation,
+// so logins keep working after the IdP rotates its signing key.
 func verifyIDToken(ctx context.Context, r *resolvedProvider, idToken string) (jwt.MapClaims, error) {
 	set, err := fetchJWKS(ctx, r.jwksURI, false)
 	if err != nil {
 		return nil, err
 	}
+	claims, err := parseIDToken(r, idToken, set)
+	if err == nil || !(errors.Is(err, jwt.ErrTokenUnverifiable) || errors.Is(err, jwt.ErrTokenSignatureInvalid)) {
+		return claims, err
+	}
+	fresh, ferr := fetchJWKS(ctx, r.jwksURI, true)
+	if ferr != nil || fresh == set {
+		return nil, err
+	}
+	return parseIDToken(r, idToken, fresh)
+}
+
+func parseIDToken(r *resolvedProvider, idToken string, set *jose.JSONWebKeySet) (jwt.MapClaims, error) {
 	keyfunc := func(t *jwt.Token) (interface{}, error) {
 		kid, _ := t.Header["kid"].(string)
 		keys := signingKeys(set, kid)
-		if len(keys) == 0 {
-			// The kid may be new because the IdP rotated its signing key after we
-			// cached the JWKS. Force one rate-limited refresh and retry before
-			// failing, so logins survive key rotation instead of breaking for up
-			// to discoveryTTL.
-			if fresh, ferr := fetchJWKS(ctx, r.jwksURI, true); ferr == nil {
-				keys = signingKeys(fresh, kid)
-			}
-		}
 		if len(keys) == 0 {
 			return nil, fmt.Errorf("no unique signing key for kid %q", kid)
 		}
@@ -513,7 +520,7 @@ func verifyIDToken(ctx context.Context, r *resolvedProvider, idToken string) (jw
 	}
 
 	claims := jwt.MapClaims{}
-	_, err = jwt.ParseWithClaims(idToken, claims, keyfunc,
+	_, err := jwt.ParseWithClaims(idToken, claims, keyfunc,
 		jwt.WithValidMethods(r.signingAlgs),
 		jwt.WithAudience(r.provider.ClientID),
 		jwt.WithIssuer(r.issuer),
