@@ -256,6 +256,7 @@ func maybeDispatchVisionEnhancement(
 	// flip members.
 	var prompt string
 	var seed chatModelSeed
+	useDefaultSlidePrompt := false
 	vlmReady := false
 	var resolveErr error
 	if tenantID != "" {
@@ -269,6 +270,7 @@ func maybeDispatchVisionEnhancement(
 			if prompt == "" {
 				if isSlideFileType(fileType) {
 					prompt, err = buildSlideVisionPrompt(language)
+					useDefaultSlidePrompt = err == nil
 				} else {
 					prompt, err = figureVisionPromptBuilder(language)
 				}
@@ -457,10 +459,12 @@ func maybeDispatchVisionEnhancement(
 				return
 			}
 			answer := extractVisionAnswer(resp)
-			if isSlideFileType(fileType) && isSlideVisionNoOp(answer) {
-				decorative[slot] = true
-				descriptions[slot] = ""
-				return
+			if useDefaultSlidePrompt {
+				if skipText, dropMedia := classifySlideVisionNoOp(answer); skipText {
+					decorative[slot] = dropMedia
+					descriptions[slot] = ""
+					return
+				}
 			}
 			descriptions[slot] = answer
 			if strings.TrimSpace(descriptions[slot]) == "" {
@@ -598,11 +602,18 @@ func applySlideVisionContext(prompt, slideContext string) string {
 	return prompt + "\n\nNative slide context (already extracted, do not repeat):\n" + trimmed
 }
 
-func isSlideVisionNoOp(answer string) bool {
+func classifySlideVisionNoOp(answer string) (skipText, dropMedia bool) {
 	cleaned := strings.TrimSpace(answer)
 	cleaned = strings.Trim(cleaned, "`\"' ")
 	cleaned = strings.TrimRight(cleaned, ".!。！")
-	return strings.EqualFold(strings.TrimSpace(cleaned), "NONE")
+	switch strings.ToUpper(strings.TrimSpace(cleaned)) {
+	case "DECORATIVE":
+		return true, true
+	case "NONE":
+		return true, false
+	default:
+		return false, false
+	}
 }
 
 func buildVisionMessages(prompt, imageBase64 string) []modelModule.Message {

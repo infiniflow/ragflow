@@ -1445,7 +1445,8 @@ func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
 		t.Errorf("enhanced text = %q, want incremental VLM description", got)
 	}
 
-	// Case 2: VLM returns NONE for decorative graphic -> no text appended and no failure warning.
+	// Case 2: VLM returns NONE (substantive chart already covered by native text)
+	// -> no redundant text, no failure warning, and source image attachment is PRESERVED.
 	_, noopInv := makeInvoker("NONE.")
 	swapVisionGlobals(t, fakeResolver, noopInv, fakePrompt)
 	res2, modified2, err := maybeDispatchVisionEnhancement(
@@ -1458,7 +1459,7 @@ func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
 		t.Fatalf("NONE answer should not error: %v", err)
 	}
 	if modified2 {
-		t.Fatalf("NONE answer should not modify item")
+		t.Fatalf("NONE answer should not mark text modified")
 	}
 	if len(res2.Warnings) != 0 {
 		t.Fatalf("NONE answer should not emit failure warning: %v", res2.Warnings)
@@ -1466,10 +1467,48 @@ func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
 	if got := res2.JSON[0].ToMap()["text"]; got != "" {
 		t.Errorf("NONE answer text = %q, want empty", got)
 	}
-	if got := res2.JSON[0].ToMap()["image"]; got != nil && got != "" {
-		t.Errorf("NONE answer must strip decorative image payload, got %#v", got)
+	if got, _ := res2.JSON[0].ToMap()["image"].(string); got == "" {
+		t.Errorf("NONE answer must preserve image attachment, got empty")
 	}
-	if got := res2.JSON[0].ToMap()["media_ref"]; got != nil {
-		t.Errorf("NONE answer must strip decorative media_ref, got %#v", got)
+
+	// Case 3: VLM returns DECORATIVE -> no text, no failure warning, AND strips media_ref/image.
+	_, decoInv := makeInvoker("DECORATIVE.")
+	swapVisionGlobals(t, fakeResolver, decoInv, fakePrompt)
+	res3, modified3, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: items},
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{},
+	)
+	if err != nil || modified3 || len(res3.Warnings) != 0 {
+		t.Fatalf("DECORATIVE answer unexpected state: modified=%v warnings=%v err=%v", modified3, res3.Warnings, err)
+	}
+	if got := res3.JSON[0].ToMap()["text"]; got != "" {
+		t.Errorf("DECORATIVE answer text = %q, want empty", got)
+	}
+	if got := res3.JSON[0].ToMap()["image"]; got != nil && got != "" {
+		t.Errorf("DECORATIVE answer must strip image payload, got %#v", got)
+	}
+	if got := res3.JSON[0].ToMap()["media_ref"]; got != nil {
+		t.Errorf("DECORATIVE answer must strip media_ref, got %#v", got)
+	}
+
+	// Case 4: Custom vlm.system_prompt does not opt into built-in DECORATIVE/NONE sentinels.
+	_, customInv := makeInvoker("NONE")
+	swapVisionGlobals(t, fakeResolver, customInv, fakePrompt)
+	res4, modified4, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: items},
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{systemPrompt: "Custom slide instructions."}, progress.Window{},
+	)
+	if err != nil || !modified4 {
+		t.Fatalf("custom prompt NONE should be kept verbatim: modified=%v err=%v", modified4, err)
+	}
+	if got := res4.JSON[0].ToMap()["text"]; got != "NONE" {
+		t.Errorf("custom prompt text = %q, want NONE", got)
+	}
+	if got, _ := res4.JSON[0].ToMap()["image"].(string); got == "" {
+		t.Errorf("custom prompt must preserve image attachment")
 	}
 }

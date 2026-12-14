@@ -118,6 +118,15 @@ func buildPPTXJSONSections(irJSON string, sink *officeMediaSink) ([]map[string]a
 		}
 		emitElements(sec.Elements)
 		flushText()
+		if len(slideItems) == 0 && len(sec.Elements) > 0 && sink != nil && sink.err == nil && len(repeatedDigests) > 0 {
+			// Repeated-image filtering must never turn a visual-only slide into
+			// a blank slide; re-emit this slide without skipDigests so reused
+			// small diagrams on otherwise empty slides remain preserved.
+			sink.skipDigests = nil
+			emitElements(sec.Elements)
+			flushText()
+			sink.skipDigests = repeatedDigests
+		}
 		items = append(items, finalizeSlideItems(i+1, slideItems)...)
 	}
 	return items, nil

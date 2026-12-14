@@ -406,3 +406,39 @@ func TestBuildPPTXJSONSections_RepeatedSmallImageInNestedRunAndTableFiltered(t *
 		t.Errorf("filtered table logo must not be cached in officeMediaSink")
 	}
 }
+
+func TestBuildPPTXJSONSections_RepeatedSmallImageRetainedOnImageOnlySlide(t *testing.T) {
+	smallDiagram := officeTestPNG(t, 4)
+	diagB64 := base64.StdEncoding.EncodeToString(smallDiagram)
+
+	imageOnlySlide := `{"elements":[{"type":"image","data":"` + diagB64 + `"}]}`
+	textPlusLogoSlide := `{"elements":[` +
+		`{"type":"paragraph","content":[{"type":"text","text":"Slide with text"}]},` +
+		`{"type":"image","data":"` + diagB64 + `"}` +
+		`]}`
+	// 3 image-only slides + 1 text+logo slide sharing the same small PNG:
+	// the text slide filters the repeated small image, while the 3 image-only
+	// slides retain it so filtering never turns visual-only slides blank.
+	irJSON := `{"sections":[` + imageOnlySlide + `,` + imageOnlySlide + `,` + imageOnlySlide + `,` + textPlusLogoSlide + `]}`
+
+	sink, _ := officeMediaTestSink(t, officeMediaFormatPPTX)
+	items, err := buildPPTXJSONSections(irJSON, sink)
+	if err != nil {
+		t.Fatalf("buildPPTXJSONSections: %v", err)
+	}
+	imageSlides := make(map[int]int)
+	for _, it := range items {
+		if it["doc_type_kwd"] == "image" {
+			slideNum, _ := it["slide_number"].(int)
+			imageSlides[slideNum]++
+		}
+	}
+	for _, wantSlide := range []int{1, 2, 3} {
+		if imageSlides[wantSlide] != 1 {
+			t.Errorf("image-only slide %d image count = %d, want 1 (must not become blank)", wantSlide, imageSlides[wantSlide])
+		}
+	}
+	if imageSlides[4] != 0 {
+		t.Errorf("text+logo slide 4 image count = %d, want 0 (repeated small logo filtered)", imageSlides[4])
+	}
+}
