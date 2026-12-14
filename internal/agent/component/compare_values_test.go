@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/canvas"
+	"ragflow/internal/agent/runtime"
 )
 
 // modelOperand is one operand kind with its expected forms, written out by
@@ -78,7 +79,11 @@ func modelOperands() []modelOperand {
 		number("json 2^53", json.Number("9007199254740992"), "9007199254740992", "9007199254740992"),
 		{name: "true", value: true, field: "True", ref: "true", sw: "true", notNull: true},
 		{name: "false", value: false, field: "False", ref: "false", sw: "false", notNull: true},
-		{name: "list", value: []any{"a", "b"}, field: "[a b]", ref: "[a b]", sw: "[a b]", isList: true, notNull: true},
+		{name: "list", value: []any{"a", "b"}, field: "[a b]", ref: `["a","b"]`, sw: "[a b]", isList: true, notNull: true},
+		{name: "list 2^60", value: []any{p60}, field: "[1152921504606846976]", ref: "[1152921504606846976]", sw: "[1152921504606846976]", isList: true, notNull: true},
+		{name: "map 2^60", value: map[string]any{"id": p60, "r": 0.1}, field: "map[id:1152921504606846976 r:0.1]", ref: `{"id":1152921504606846976,"r":0.1}`, sw: "map[id:1152921504606846976 r:0.1]", isList: true, notNull: true},
+		str(`JSON list text`, `["a","b"]`, ""),
+		str(`JSON map text`, `{"id":1152921504606846976,"r":0.1}`, ""),
 		{name: "nil", value: nil},
 	}
 }
@@ -125,10 +130,12 @@ func modelFilter(f modelOperand, op, targetText, targetNum string) bool {
 }
 
 // filterTargetForms returns the expected text and exact value of target t
-// given literally or as a whole reference.
-func filterTargetForms(t modelOperand, ref bool) (string, string) {
+// given literally or as a whole reference, compared with field f.
+func filterTargetForms(t, f modelOperand, ref bool) (string, string) {
 	switch {
-	case ref && !t.isList:
+	case ref && t.isList && f.isList:
+		return t.field, t.num
+	case ref:
 		return t.ref, t.num
 	case t.isStr:
 		return t.value.(string), t.num
@@ -136,6 +143,30 @@ func filterTargetForms(t modelOperand, ref bool) (string, string) {
 		return t.field, t.num
 	}
 }
+
+// modelState returns a canvas state holding begin_0 outputs, optionally
+// saved and restored through the checkpoint JSON first. The model expects
+// the same result either way.
+func modelState(t *testing.T, outputs map[string]any, roundTrip bool) *canvas.CanvasState {
+	t.Helper()
+	state := canvas.NewCanvasState("run-model", "task-model")
+	state.Outputs["begin_0"] = outputs
+	if !roundTrip {
+		return state
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("marshal state: %v", err)
+	}
+	restored := canvas.NewCanvasState("", "")
+	if err := json.Unmarshal(data, restored); err != nil {
+		t.Fatalf("unmarshal state: %v", err)
+	}
+	return restored
+}
+
+var sourceNames = map[bool]string{false: "literal", true: "reference"}
+var stateNames = map[bool]string{false: "live", true: "restored"}
 
 // TestCompareModel_Filters runs every field kind against every target kind,
 // operator and source through ListOperations.Invoke and
@@ -149,65 +180,65 @@ func TestCompareModel_Filters(t *testing.T) {
 			t.Errorf(format, args...)
 		}
 	}
-	for _, f := range operands {
-		for _, tg := range operands {
-			// ListOperations: the filter value is a literal string.
-			if tg.isStr {
-				for _, op := range []string{"=", "≠", "contains", "start with", "end with"} {
-					text, num := filterTargetForms(tg, false)
-					want := modelFilter(f, op, text, num)
-					c, err := NewListOperationsComponent(map[string]any{
-						"query":      "begin_0@xs",
-						"operations": "filter",
-						"filter":     map[string]any{"operator": op, "value": tg.value},
-					})
-					if err != nil {
-						t.Fatalf("NewListOperationsComponent: %v", err)
-					}
-					state := canvas.NewCanvasState("run-model-l", "task-model-l")
-					state.Outputs["begin_0"] = map[string]any{"xs": []any{f.value}}
-					out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
-					if err != nil {
-						t.Fatalf("ListOperations Invoke: %v", err)
-					}
-					got := len(out["result"].([]any)) == 1
-					if got != want {
-						report("ListOperations item %s %s literal %s: got %v, want %v", f.name, op, tg.name, got, want)
+	for _, rt := range []bool{false, true} {
+		for _, f := range operands {
+			for _, tg := range operands {
+				// ListOperations: the filter value is a literal string.
+				if tg.isStr {
+					for _, op := range []string{"=", "≠", "contains", "start with", "end with"} {
+						text, num := filterTargetForms(tg, f, false)
+						want := modelFilter(f, op, text, num)
+						c, err := NewListOperationsComponent(map[string]any{
+							"query":      "begin_0@xs",
+							"operations": "filter",
+							"filter":     map[string]any{"operator": op, "value": tg.value},
+						})
+						if err != nil {
+							t.Fatalf("NewListOperationsComponent: %v", err)
+						}
+						state := modelState(t, map[string]any{"xs": []any{f.value}}, rt)
+						out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+						if err != nil {
+							t.Fatalf("ListOperations Invoke: %v", err)
+						}
+						got := len(out["result"].([]any)) == 1
+						if got != want {
+							report("%s ListOperations item %s %s literal %s: got %v, want %v", stateNames[rt], f.name, op, tg.name, got, want)
+						}
 					}
 				}
-			}
-			// DataOperations: literal rule value, and a whole reference.
-			for _, ref := range []bool{false, true} {
-				if !tg.notNull {
-					continue // a nil rule value is rejected as incomplete; nil cannot be referenced
-				}
-				for _, op := range []string{"=", "≠", "!=", "contains", "start with", "end with"} {
-					text, num := filterTargetForms(tg, ref)
-					want := modelFilter(f, op, text, num)
-					value := tg.value
-					if ref {
-						value = "{{begin_0@target}}"
+				// DataOperations: literal rule value, and a whole reference.
+				for _, ref := range []bool{false, true} {
+					if !tg.notNull {
+						continue // a nil rule value is rejected as incomplete; nil cannot be referenced
 					}
-					c, err := NewDataOperationsComponent(map[string]any{
-						"query":         []string{"begin_0@rows"},
-						"operations":    "filter_values",
-						"filter_values": []map[string]any{{"key": "f", "operator": op, "value": value}},
-					})
-					if err != nil {
-						t.Fatalf("NewDataOperationsComponent(%s %s %v): %v", f.name, op, value, err)
-					}
-					state := canvas.NewCanvasState("run-model-d", "task-model-d")
-					state.Outputs["begin_0"] = map[string]any{
-						"target": tg.value,
-						"rows":   []any{map[string]any{"f": f.value}},
-					}
-					out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
-					if err != nil {
-						t.Fatalf("DataOperations Invoke: %v", err)
-					}
-					got := len(out["result"].([]any)) == 1
-					if got != want {
-						report("DataOperations field %s %s %s %s: got %v, want %v", f.name, op, map[bool]string{false: "literal", true: "reference"}[ref], tg.name, got, want)
+					for _, op := range []string{"=", "≠", "!=", "contains", "start with", "end with"} {
+						text, num := filterTargetForms(tg, f, ref)
+						want := modelFilter(f, op, text, num)
+						value := tg.value
+						if ref {
+							value = "{{begin_0@target}}"
+						}
+						c, err := NewDataOperationsComponent(map[string]any{
+							"query":         []string{"begin_0@rows"},
+							"operations":    "filter_values",
+							"filter_values": []map[string]any{{"key": "f", "operator": op, "value": value}},
+						})
+						if err != nil {
+							t.Fatalf("NewDataOperationsComponent(%s %s %v): %v", f.name, op, value, err)
+						}
+						state := modelState(t, map[string]any{
+							"target": tg.value,
+							"rows":   []any{map[string]any{"f": f.value}},
+						}, rt)
+						out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+						if err != nil {
+							t.Fatalf("DataOperations Invoke: %v", err)
+						}
+						got := len(out["result"].([]any)) == 1
+						if got != want {
+							report("%s DataOperations field %s %s %s %s: got %v, want %v", stateNames[rt], f.name, op, sourceNames[ref], tg.name, got, want)
+						}
 					}
 				}
 			}
@@ -225,44 +256,45 @@ func TestCompareModel_Switch(t *testing.T) {
 	operands := modelOperands()
 	ops := []string{"==", "!=", ">", "<", ">=", "<=", "contains", "not contains", "start with", "end with"}
 	failures := 0
-	for _, l := range operands {
-		for _, ref := range []bool{false, true} {
-			if (!ref && !l.isStr) || (ref && !l.notNull) {
-				continue // a literal left is a string; nil cannot be referenced
-			}
-			// A whole reference to a bool renders as text, so it is a plain
-			// string on the left.
-			left := l
-			if ref && !l.isNum && !l.isStr && !l.isList {
-				left = modelOperand{name: l.name, value: l.ref, sw: l.ref, isStr: true, notNull: true}
-			}
-			for _, r := range operands {
-				for _, op := range ops {
-					want := modelSwitch(left, r, op)
-					leftText := l.sw
-					if ref {
-						leftText = "{{begin_0@left}}"
-					}
-					s, _ := NewSwitchComponent(nil)
-					state := canvas.NewCanvasState("run-model-s", "task-model-s")
-					state.Outputs["begin_0"] = map[string]any{"left": l.value}
-					inputs := map[string]any{
-						"conditions": []any{map[string]any{
-							"op": "and", "to": "match_route",
-							"clauses": []any{map[string]any{"left": leftText, "op": op, "right": r.value}},
-						}},
-						"default": "fallback",
-					}
-					out, err := s.Invoke(withStateForTest(t.Context(), state), nil, inputs)
-					if err != nil {
-						t.Fatalf("Switch Invoke: %v", err)
-					}
-					targets := nextTargets(out)
-					got := len(targets) == 1 && targets[0] == "match_route"
-					if got != want {
-						failures++
-						if failures <= 40 {
-							t.Errorf("Switch %s left %s %s %s: got %v, want %v", map[bool]string{false: "literal", true: "reference"}[ref], l.name, op, r.name, got, want)
+	for _, rt := range []bool{false, true} {
+		for _, l := range operands {
+			for _, ref := range []bool{false, true} {
+				if (!ref && !l.isStr) || (ref && !l.notNull) {
+					continue // a literal left is a string; nil cannot be referenced
+				}
+				// A whole reference to a bool renders as text, so it is a plain
+				// string on the left.
+				left := l
+				if ref && !l.isNum && !l.isStr && !l.isList {
+					left = modelOperand{name: l.name, value: l.ref, sw: l.ref, isStr: true, notNull: true}
+				}
+				for _, r := range operands {
+					for _, op := range ops {
+						want := modelSwitch(left, r, op)
+						leftText := l.sw
+						if ref {
+							leftText = "{{begin_0@left}}"
+						}
+						s, _ := NewSwitchComponent(nil)
+						state := modelState(t, map[string]any{"left": l.value}, rt)
+						inputs := map[string]any{
+							"conditions": []any{map[string]any{
+								"op": "and", "to": "match_route",
+								"clauses": []any{map[string]any{"left": leftText, "op": op, "right": r.value}},
+							}},
+							"default": "fallback",
+						}
+						out, err := s.Invoke(withStateForTest(t.Context(), state), nil, inputs)
+						if err != nil {
+							t.Fatalf("Switch Invoke: %v", err)
+						}
+						targets := nextTargets(out)
+						got := len(targets) == 1 && targets[0] == "match_route"
+						if got != want {
+							failures++
+							if failures <= 40 {
+								t.Errorf("%s Switch %s left %s %s %s: got %v, want %v", stateNames[rt], sourceNames[ref], l.name, op, r.name, got, want)
+							}
 						}
 					}
 				}
@@ -330,4 +362,99 @@ func modelSwitch(l, r modelOperand, op string) bool {
 		return strings.HasSuffix(ls, rs)
 	}
 	panic(fmt.Sprint("unknown op ", op))
+}
+
+// TestCompareModel_NestedValues checks, for every operand kind, live and
+// after a checkpoint round trip, that:
+//   - a list and a map holding the value render with the same text for the
+//     value as the scalar reference does;
+//   - append_or_update with a whole reference to a list or map holding the
+//     value, followed by filter_values with the same reference, keeps the
+//     row;
+//   - Switch == between a reference to [value] and itself matches.
+func TestCompareModel_NestedValues(t *testing.T) {
+	for _, rt := range []bool{false, true} {
+		for _, o := range modelOperands() {
+			if !o.notNull {
+				continue
+			}
+			state := modelState(t, map[string]any{
+				"v":    o.value,
+				"list": []any{o.value},
+				"obj":  map[string]any{"v": o.value},
+				"rows": []any{map[string]any{"id": "r1"}},
+			}, rt)
+			ctx := canvas.WithState(t.Context(), state)
+
+			scalar := runtime.FormatDisplayValue(mustGetVar(t, state, "begin_0@v"))
+			if o.isNum || o.isStr {
+				if want := o.ref; scalar != want {
+					t.Errorf("%s %s: scalar renders %q, want %q", stateNames[rt], o.name, scalar, want)
+				}
+			}
+			list := runtime.FormatDisplayValue(mustGetVar(t, state, "begin_0@list"))
+			obj := runtime.FormatDisplayValue(mustGetVar(t, state, "begin_0@obj"))
+			if o.isNum || o.isStr || !o.isList {
+				// A scalar inside a list or map uses its JSON form: strings
+				// quoted, numbers and bools as rendered.
+				inner := scalar
+				if o.isStr {
+					b, _ := json.Marshal(o.value)
+					inner = string(b)
+				}
+				if list != "["+inner+"]" || obj != `{"v":`+inner+"}" {
+					t.Errorf("%s %s: nested renders %s / %s, want element %s", stateNames[rt], o.name, list, obj, inner)
+				}
+			}
+
+			for _, key := range []string{"list", "obj"} {
+				update, _ := NewDataOperationsComponent(map[string]any{
+					"query":      []string{"begin_0@rows"},
+					"operations": "append_or_update",
+					"updates":    []map[string]any{{"key": "f", "value": "{{begin_0@" + key + "}}"}},
+				})
+				updated, err := update.Invoke(ctx, nil, nil)
+				if err != nil {
+					t.Fatalf("update Invoke: %v", err)
+				}
+				state.Outputs["update_0"] = updated
+				filter, _ := NewDataOperationsComponent(map[string]any{
+					"query":         []string{"update_0@result"},
+					"operations":    "filter_values",
+					"filter_values": []map[string]any{{"key": "f", "operator": "=", "value": "{{begin_0@" + key + "}}"}},
+				})
+				out, err := filter.Invoke(ctx, nil, nil)
+				if err != nil {
+					t.Fatalf("filter Invoke: %v", err)
+				}
+				if got, _ := out["result"].([]any); len(got) != 1 {
+					t.Errorf("%s %s: update then filter on %s kept %v", stateNames[rt], o.name, key, got)
+				}
+			}
+
+			s, _ := NewSwitchComponent(nil)
+			out, err := s.Invoke(withStateForTest(t.Context(), state), nil, map[string]any{
+				"conditions": []any{map[string]any{
+					"op": "and", "to": "match_route",
+					"clauses": []any{map[string]any{"left": "{{begin_0@list}}", "op": "==", "right": []any{o.value}}},
+				}},
+				"default": "fallback",
+			})
+			if err != nil {
+				t.Fatalf("Switch Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != "match_route" {
+				t.Errorf("%s %s: Switch [value] == [value] routed %v", stateNames[rt], o.name, targets)
+			}
+		}
+	}
+}
+
+func mustGetVar(t *testing.T, state *canvas.CanvasState, ref string) any {
+	t.Helper()
+	v, err := state.GetVar(ref)
+	if err != nil {
+		t.Fatalf("GetVar %s: %v", ref, err)
+	}
+	return v
 }

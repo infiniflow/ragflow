@@ -372,6 +372,7 @@ func TestResolveTemplate_RendersNonStringValuesAsJSON(t *testing.T) {
 	s := NewCanvasState("run-1", "task-1")
 	s.SetVar("begin_0", "order_id", float64(1234567))
 	s.SetVar("begin_0", "order_no", float64(1<<60))
+	s.SetVar("begin_0", "order", map[string]any{"id": float64(1 << 60), "ids": []any{float64(1 << 60), 0.1}})
 	s.SetVar("begin_0", "ratio", 0.25)
 	s.SetVar("begin_0", "ok", true)
 	s.SetVar("code_0", "result", map[string]any{"name": "Ada Lovelace", "count": float64(2)})
@@ -385,6 +386,9 @@ func TestResolveTemplate_RendersNonStringValuesAsJSON(t *testing.T) {
 		// 2^60 is exact as a float64; the shortest round-trip spelling
 		// 1152921504606847000 would query a different order.
 		{"SELECT * FROM orders WHERE order_no = '{{begin_0@order_no}}'", "SELECT * FROM orders WHERE order_no = '1152921504606846976'"},
+		{"order_no = ('{{begin_0@order}}'::json ->> 'id')", `order_no = ('{"id":1152921504606846976,"ids":[1152921504606846976,0.1]}'::json ->> 'id')`},
+		{"{{begin_0@order.ids}}", "[1152921504606846976,0.1]"},
+		{"{{begin_0@order.id}}", "1152921504606846976"},
 		{"r={{begin_0@ratio}} ok={{begin_0@ok}}", "r=0.25 ok=true"},
 		{"Data: {{code_0@result}}", `Data: {"count":2,"name":"Ada Lovelace"}`},
 		{"Tags: {{code_0@tags}}", `Tags: ["user: 1","b&c"]`},

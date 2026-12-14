@@ -43,3 +43,23 @@ func TestSafeJSONMarshalPreservesStandardJSONTypes(t *testing.T) {
 		t.Errorf("bytes = %v, want base64-encoded bytes", got["bytes"])
 	}
 }
+
+// TestSafeJSONMarshal_ExactWholeFloats: whole floats above 2^53 keep their
+// exact digits so a checkpoint restores the same integer; other numbers are
+// encoded as encoding/json does.
+func TestSafeJSONMarshal_ExactWholeFloats(t *testing.T) {
+	in := map[string]any{
+		"p53":  float64(1 << 53),
+		"p60":  float64(1 << 60),
+		"list": []any{float64(1 << 60), 0.1, float64(1234567)},
+		"p70":  float64(1<<60) * 1024,
+	}
+	got, err := SafeJSONMarshal(in)
+	if err != nil {
+		t.Fatalf("SafeJSONMarshal: %v", err)
+	}
+	want := `{"list":[1152921504606846976,0.1,1234567],"p53":9007199254740992,"p60":1152921504606846976,"p70":1.1805916207174113e+21}`
+	if string(got) != want {
+		t.Errorf("got %s\nwant %s", got, want)
+	}
+}

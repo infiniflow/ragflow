@@ -1143,3 +1143,49 @@ func TestSwitch_NumericTextOperatorsAndFloatFallback(t *testing.T) {
 		})
 	}
 }
+
+// TestSwitch_AfterStateRoundTrip: a canvas state saved and restored through
+// its checkpoint JSON routes the same way as the live state. 2^60 as a
+// float64 must not come back as the different integer 1152921504606847000.
+func TestSwitch_AfterStateRoundTrip(t *testing.T) {
+	live := canvas.NewCanvasState("run-rt", "task-rt")
+	live.Outputs["begin_0"] = map[string]any{"id": float64(1 << 60), "small": 0.1, "big": math.Ldexp(1, 70)}
+	data, err := json.Marshal(live)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	restored := canvas.NewCanvasState("", "")
+	if err := json.Unmarshal(data, restored); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, tc := range []struct {
+		left  string
+		op    string
+		right any
+	}{
+		{"{{begin_0@id}}", "==", "1152921504606846976"},
+		{"{{begin_0@id}}", "==", float64(1 << 60)},
+		{"{{begin_0@id}}", "contains", "1152921504606846976"},
+		{"{{begin_0@id}}", "<", "1152921504606846977"},
+		{"{{begin_0@small}}", "==", "0.1"},
+		{"{{begin_0@big}}", "==", math.Ldexp(1, 70)},
+	} {
+		for name, state := range map[string]*canvas.CanvasState{"live": live, "restored": restored} {
+			s, _ := NewSwitchComponent(nil)
+			inputs := map[string]any{
+				"conditions": []any{map[string]any{
+					"op": "and", "to": "match_route",
+					"clauses": []any{map[string]any{"left": tc.left, "op": tc.op, "right": tc.right}},
+				}},
+				"default": "fallback",
+			}
+			out, err := s.Invoke(withStateForTest(t.Context(), state), nil, inputs)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != "match_route" {
+				t.Errorf("%s %s %s %v: _next %v, want match_route", name, tc.left, tc.op, tc.right, targets)
+			}
+		}
+	}
+}

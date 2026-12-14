@@ -178,6 +178,7 @@ func stringifyDisplayValue(value any) string {
 	if text, ok := FormatNumber(value); ok {
 		return text
 	}
+	value = exactNumbersForJSON(value)
 
 	var buf strings.Builder
 	encoder := json.NewEncoder(&buf)
@@ -213,7 +214,7 @@ func FormatNumber(value any) (string, bool) {
 }
 
 func formatFloat(f float64, bitSize int) string {
-	if !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && math.Abs(f) < 1e21 {
+	if isExactDigitsFloat(f) {
 		return strconv.FormatFloat(f, 'f', 0, bitSize)
 	}
 	var v any = f
@@ -225,4 +226,65 @@ func formatFloat(f float64, bitSize int) string {
 		return fmt.Sprintf("%v", v)
 	}
 	return string(b)
+}
+
+// isExactDigitsFloat reports whether f is a finite whole number below 1e21,
+// the range where encoding/json writes plain digits. There it writes the
+// shortest round-trip digits, which for whole numbers above 2^53 name a
+// different integer (2^60 becomes 1152921504606847000). Above 1e21 it uses
+// exponent form, which parses back to the same float.
+func isExactDigitsFloat(f float64) bool {
+	return !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && math.Abs(f) < 1e21
+}
+
+// exactFloatNumber returns f as a json.Number with its exact digits when
+// encoding/json would otherwise round them (whole numbers above 2^53 and
+// below 1e21).
+func exactFloatNumber(f float64, bitSize int) (json.Number, bool) {
+	if isExactDigitsFloat(f) && math.Abs(f) > 1<<53 {
+		return json.Number(strconv.FormatFloat(f, 'f', 0, bitSize)), true
+	}
+	return "", false
+}
+
+// exactNumbersForJSON copies the maps and lists in v, replacing whole floats
+// that encoding/json would round with json.Number exact digits (see
+// exactFloatNumber), so a nested ID renders the same as the scalar. Values
+// without such floats are returned unchanged.
+func exactNumbersForJSON(v any) any {
+	switch x := v.(type) {
+	case float64:
+		if n, ok := exactFloatNumber(x, 64); ok {
+			return n
+		}
+	case float32:
+		if n, ok := exactFloatNumber(float64(x), 32); ok {
+			return n
+		}
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[k] = exactNumbersForJSON(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = exactNumbersForJSON(item)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = exactNumbersForJSON(item)
+		}
+		return out
+	case []float64:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = exactNumbersForJSON(item)
+		}
+		return out
+	}
+	return v
 }

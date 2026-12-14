@@ -563,6 +563,67 @@ func TestDataOperations_FilterValuesBoolReference(t *testing.T) {
 	}
 }
 
+// TestDataOperations_FilterAfterUpdateWithSameReference: append_or_update
+// writes a whole list or map reference as template text; a following
+// filter_values on the updated rows with the same reference must keep the
+// row. A row whose field is the list or map itself also matches.
+func TestDataOperations_FilterAfterUpdateWithSameReference(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"list", []any{"a", "b"}},
+		{"map", map[string]any{"k": "v", "n": float64(1 << 60)}},
+		{"list with 2^60", []any{float64(1 << 60)}},
+	} {
+		state := canvas.NewCanvasState("run-5u", "task-5u")
+		state.Outputs["begin_0"] = map[string]any{
+			"tags": tc.value,
+			"rows": []any{map[string]any{"id": float64(1)}, map[string]any{"id": float64(2), "tags": tc.value}},
+		}
+		ctx := canvas.WithState(t.Context(), state)
+
+		update, _ := NewDataOperationsComponent(map[string]any{
+			"query":      []string{"begin_0@rows"},
+			"operations": "append_or_update",
+			"updates":    []map[string]any{{"key": "tags", "value": "{{begin_0@tags}}"}},
+		})
+		updated, err := update.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: update Invoke: %v", tc.name, err)
+		}
+		state.Outputs["update_0"] = updated
+
+		filter, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{"update_0@result"},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "tags", "operator": "=", "value": "{{begin_0@tags}}"}},
+		})
+		out, err := filter.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: filter Invoke: %v", tc.name, err)
+		}
+		got, _ := out["result"].([]any)
+		if len(got) != 2 {
+			t.Errorf("%s: kept %v, want both updated rows", tc.name, got)
+		}
+
+		// The original rows: only the one holding the structured value.
+		filter2, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{"begin_0@rows"},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "tags", "operator": "=", "value": "{{begin_0@tags}}"}},
+		})
+		out, err = filter2.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: filter Invoke: %v", tc.name, err)
+		}
+		if got, _ := out["result"].([]any); len(got) != 1 || got[0].(map[string]any)["id"] != float64(2) {
+			t.Errorf("%s: original rows kept %v, want id 2", tc.name, got)
+		}
+	}
+}
+
 // TestDataOperations_AppendOrUpdate: applies updates and resolves
 // {{ref}} placeholders against state.
 func TestDataOperations_AppendOrUpdate(t *testing.T) {

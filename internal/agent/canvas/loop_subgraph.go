@@ -364,7 +364,9 @@ func snapshotLoopVariables(ctx context.Context, loopID string) ([]byte, error) {
 	if err != nil || state == nil {
 		return nil, err
 	}
-	return json.Marshal(state.Snapshot()[loopID])
+	// SafeJSONMarshal keeps the exact digits of whole floats above 2^53,
+	// so a restored loop variable is the same integer.
+	return runtime.SafeJSONMarshal(state.Snapshot()[loopID])
 }
 
 func restoreLoopVariables(ctx context.Context, loopID string, data []byte) error {

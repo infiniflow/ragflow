@@ -50,21 +50,30 @@ package component
 //     insert (1234567, 1152921504606846976, 0.1, -0,
 //     1.1805916207174113e+21 at 1e21 and above).
 //   - field text and literal non-string filter values: normValue (nil -> "",
-//     bools -> "True"/"False" as Python's str(), lists and maps -> %v).
-//   - whole-reference filter values: lists and maps -> normValue so they
-//     match an equal field; everything else -> template text (bools ->
-//     "true").
+//     bools -> "True"/"False" as Python's str(), lists and maps -> Go %v
+//     text with numbers written by FormatNumber, see structuredText).
+//   - whole-reference filter values: template text (bools -> "true", lists
+//     and maps -> JSON, as append_or_update writes them). A list or map
+//     reference also keeps its normValue text, used when the field itself
+//     is a list or map, so an equal structured field matches.
+//   - numbers nested in lists and maps: templates render them with the same
+//     exact digits as the scalar (runtime.FormatDisplayValue), and canvas
+//     checkpoints (CanvasState JSON, loop snapshots) store whole floats with
+//     their exact digits, so a restored value compares the same as the live
+//     one. Lists and maps are otherwise compared as text, never numerically.
 //   - Switch operands: switchText (nil -> "", numbers -> FormatNumber,
-//     everything else -> %v, so bools are "true").
+//     lists and maps -> structuredText, everything else -> %v, so bools are
+//     "true").
 //
 // Operators
 //
 //   - filter = / ≠ / != (filterTarget.equal): when the field is a number
 //     (not a string) and the target has an exact value, compare exactly;
-//     otherwise compare field text with target text. String fields always
-//     compare as text.
+//     otherwise compare field text with target text (the structured text
+//     when both are lists or maps). String fields always compare as text.
 //   - filter contains / start with / end with: field text against target
-//     text, case-sensitive.
+//     text (structured text for a list or map field and reference),
+//     case-sensitive.
 //   - Switch == / !=: nil equals only nil; then exact values when both sides
 //     have one (strings included, so "1" == 1); then the legacy float64 of
 //     each side's text (compareFloat); then case-insensitive switchText.
@@ -80,6 +89,7 @@ import (
 	"math"
 	"math/big"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -104,7 +114,64 @@ func normValue(v any) string {
 	if text, ok := runtime.FormatNumber(v); ok {
 		return text
 	}
-	return fmt.Sprintf("%v", v)
+	return structuredText(v)
+}
+
+// structuredText is Go's %v text with numbers written by
+// runtime.FormatNumber: [a b], map[id:1152921504606846976 r:0.1]. Plain %v
+// would print a float64 2^60 as 1.152921504606847e+18 but the same ID
+// restored from a checkpoint (a json.Number) as 1152921504606846976, so an
+// equal list or map would compare differently after a resume. Map keys are
+// sorted, as %v sorts them.
+func structuredText(v any) string {
+	var b strings.Builder
+	writeStructuredText(&b, v)
+	return b.String()
+}
+
+func writeStructuredText(b *strings.Builder, v any) {
+	if text, ok := runtime.FormatNumber(v); ok {
+		b.WriteString(text)
+		return
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteString("map[")
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(k)
+			b.WriteByte(':')
+			writeStructuredText(b, x[k])
+		}
+		b.WriteByte(']')
+	case []any:
+		b.WriteByte('[')
+		for i, item := range x {
+			if i > 0 {
+				b.WriteByte(' ')
+			}
+			writeStructuredText(b, item)
+		}
+		b.WriteByte(']')
+	case []map[string]any:
+		b.WriteByte('[')
+		for i, item := range x {
+			if i > 0 {
+				b.WriteByte(' ')
+			}
+			writeStructuredText(b, item)
+		}
+		b.WriteByte(']')
+	default:
+		fmt.Fprintf(b, "%v", v)
+	}
 }
 
 // switchText is the text of a Switch operand for the string operators and
@@ -113,17 +180,17 @@ func switchText(v any) string {
 	if v == nil {
 		return ""
 	}
-	if text, ok := runtime.FormatNumber(v); ok {
-		return text
-	}
-	return fmt.Sprintf("%v", v)
+	return structuredText(v)
 }
 
 // filterTarget is a filter value prepared once per filter call: its text,
-// and its exact numeric value when it has one.
+// its exact numeric value when it has one, and for a list or map reference
+// the normValue text compared against list and map fields.
 type filterTarget struct {
-	text  string
-	ratio *big.Rat
+	text       string
+	ratio      *big.Rat
+	structured bool
+	structText string
 }
 
 // newFilterTarget prepares a literal filter value, or one rendered from a
@@ -134,11 +201,20 @@ func newFilterTarget(v any) filterTarget {
 
 // newReferenceTarget prepares the value of a whole {{...}} reference.
 func newReferenceTarget(v any) filterTarget {
-	text := runtime.FormatDisplayValue(v)
+	t := filterTarget{text: runtime.FormatDisplayValue(v), ratio: numberRatio(v)}
 	if isStructuredValue(v) {
-		text = normValue(v)
+		t.structured = true
+		t.structText = normValue(v)
 	}
-	return filterTarget{text: text, ratio: numberRatio(v)}
+	return t
+}
+
+// textFor returns the target text to compare with field value raw.
+func (t filterTarget) textFor(raw any) string {
+	if t.structured && isStructuredValue(raw) {
+		return t.structText
+	}
+	return t.text
 }
 
 // equal reports whether a field value equals the target (see the model
@@ -151,19 +227,19 @@ func (t filterTarget) equal(raw any) bool {
 			}
 		}
 	}
-	return normValue(raw) == t.text
+	return normValue(raw) == t.textFor(raw)
 }
 
 // matchText evaluates a text operator on a field value.
 func (t filterTarget) matchText(raw any, op string) bool {
-	v := normValue(raw)
+	v, text := normValue(raw), t.textFor(raw)
 	switch op {
 	case "contains":
-		return strings.Contains(v, t.text)
+		return strings.Contains(v, text)
 	case "start with":
-		return strings.HasPrefix(v, t.text)
+		return strings.HasPrefix(v, text)
 	case "end with":
-		return strings.HasSuffix(v, t.text)
+		return strings.HasSuffix(v, text)
 	}
 	return false
 }

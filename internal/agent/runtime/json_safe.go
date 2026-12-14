@@ -57,6 +57,10 @@ func cleanForJSON(v any) any {
 		return v
 	}
 	switch val := v.(type) {
+	case float64, float32:
+		// Keep the exact digits of whole floats above 2^53 so a checkpoint
+		// restores the same integer (see exactNumbersForJSON).
+		return exactNumbersForJSON(val)
 	case map[string]any:
 		return cleanMap(val)
 	case map[string]map[string]any:

@@ -30,10 +30,15 @@ func TestLoopResumePreservesLargeVariable(t *testing.T) {
 	for _, tc := range []struct {
 		name, variable, operator string
 		value                    any
+		source                   any
+		want                     string
 	}{
-		{"scalar", "saved", ">", float64(0)},
-		{"list equality", "ids", "is", []any{float64(9007199254740992)}},
-		{"list contains", "ids", "contains", float64(9007199254740992)},
+		{"scalar", "saved", ">", float64(0), json.Number(searchID), searchID},
+		{"list equality", "ids", "is", []any{float64(9007199254740992)}, json.Number(searchID), searchID},
+		{"list contains", "ids", "contains", float64(9007199254740992), json.Number(searchID), searchID},
+		// 2^60 from a JSON Begin input is a float64. The loop snapshot must
+		// keep its exact digits, not the shortest form 1152921504606847000.
+		{"float64 2^60 source", "saved", ">", float64(0), float64(1 << 60), "1152921504606846976"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Canvas{
@@ -60,7 +65,7 @@ func TestLoopResumePreservesLargeVariable(t *testing.T) {
 			newContext := func() context.Context { return WithState(t.Context(), NewCanvasState("run-loop", "session-loop")) }
 			ctx := newContext()
 			state, _ := GetStateFromContext(ctx)
-			state.SetVar("search_0", "id", json.Number(searchID))
+			state.SetVar("search_0", "id", tc.source)
 			state.SetVar("search_0", "ids", []any{json.Number("9007199254740992")})
 			const checkpoint = "loop-large-id"
 			_, err = compiled.Workflow.Invoke(ctx, map[string]any{}, compose.WithCheckPointID(checkpoint))
@@ -78,8 +83,8 @@ func TestLoopResumePreservesLargeVariable(t *testing.T) {
 			}
 			// The consumer reads the loop snapshot after restore, not just the outer canvas state.
 			body, _ := out["loop"].(map[string]any)
-			if body["result"] != searchID+":answer" {
-				t.Fatalf("loop result = %#v, want %s:answer", out, searchID)
+			if body["result"] != tc.want+":answer" {
+				t.Fatalf("loop result = %#v, want %s:answer", out, tc.want)
 			}
 		})
 	}
