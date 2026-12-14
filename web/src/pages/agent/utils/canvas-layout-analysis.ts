@@ -174,9 +174,15 @@ export function analyzeFlow(
             (candidate.sourceHandle ?? '') === (edge.sourceHandle ?? ''),
         ).length > 1;
       if (sameHandle || !hasDistinctOutputOrder(switchId)) {
+        const myDepth = depth.get(switchId) ?? 0;
         const deeperOwns = switches.some((other) => {
           if (other === switchId) return false;
-          if ((depth.get(other) ?? 0) <= (depth.get(switchId) ?? 0)) {
+          const otherDepth = depth.get(other) ?? 0;
+          if (otherDepth < myDepth) return false;
+          if (
+            otherDepth === myDepth &&
+            (hasDistinctOutputOrder(switchId) || !hasDistinctOutputOrder(other))
+          ) {
             return false;
           }
           if (!hasDistinctOutputOrder(other)) return false;
@@ -347,12 +353,13 @@ function shiftBranchTree(
   analysis: FlowAnalysis,
   seen: Set<string>,
 ) {
-  if (Math.abs(dy) < 0.5 || seen.has(rootId)) return;
+  if (Math.abs(dy) < 0.5) return;
   seen.add(rootId);
   for (const [id, branch] of analysis.branchOf) {
-    if (branch.switchId !== rootId || !boxes.has(id)) continue;
+    if (branch.switchId !== rootId || seen.has(id)) continue;
     const box = boxes.get(id);
     if (!box) continue;
+    seen.add(id);
     boxes.set(id, { ...box, y: box.y + dy });
     shiftBranchTree(id, dy, boxes, analysis, seen);
   }
@@ -380,14 +387,40 @@ export function separateSwitchLanes(
     bySwitch.set(branch.switchId, lanes);
   }
 
-  for (const switchId of analysis.switches) {
+  const extentOf = (
+    id: string,
+    seen: Set<string>,
+  ): { top: number; bottom: number } | null => {
+    if (seen.has(id)) return null;
+    seen.add(id);
+    const box = boxes.get(id);
+    if (!box) return null;
+    let top = box.y;
+    let bottom = box.y + box.height;
+    for (const [childId, branch] of analysis.branchOf) {
+      if (branch.switchId !== id) continue;
+      const child = extentOf(childId, seen);
+      if (!child) continue;
+      top = Math.min(top, child.top);
+      bottom = Math.max(bottom, child.bottom);
+    }
+    return { top, bottom };
+  };
+
+  const deepestFirst = [...analysis.switches].sort(
+    (a, b) => (analysis.depth.get(b) ?? 0) - (analysis.depth.get(a) ?? 0),
+  );
+  for (const switchId of deepestFirst) {
     const lanes = bySwitch.get(switchId);
     const switchBox = boxes.get(switchId);
     if (!lanes || lanes.size === 0 || !switchBox) continue;
     const indexes = [...lanes.keys()].sort((a, b) => a - b);
     const heights = indexes.map((index) =>
       Math.max(
-        ...(lanes.get(index) ?? []).map((id) => boxes.get(id)?.height ?? 0),
+        ...(lanes.get(index) ?? []).map((id) => {
+          const span = extentOf(id, new Set());
+          return span ? span.bottom - span.top : (boxes.get(id)?.height ?? 0);
+        }),
         1,
       ),
     );

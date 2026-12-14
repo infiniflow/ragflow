@@ -1026,6 +1026,7 @@ export async function layoutCanvasNodes(input: {
       if (hitsStationary(contained, stationary)) continue;
       boxes = contained;
     }
+    const staged: Array<[string, CanvasLayoutUpdate]> = [];
     for (const [id, box] of boxes) {
       const node = byId.get(id);
       if (!node) continue;
@@ -1035,15 +1036,33 @@ export async function layoutCanvasNodes(input: {
         ...(frame ? { width: frame.width, height: frame.height } : {}),
       };
       if (!changed(node, update)) continue;
-      updates.set(id, update);
-      if (!resizeFrame) continue;
-      const root = owningRoot(parentId);
-      const dependents = frameResizeDependents.get(root) ?? [];
-      dependents.push(id);
-      frameResizeDependents.set(root, dependents);
+      if (!resizeFrame) {
+        updates.set(id, update);
+        continue;
+      }
+      staged.push([id, update]);
     }
     if (!resizeFrame) continue;
     const fitted = fitFrame(boxes);
+    const parent = byId.get(parentId);
+    const grand = parent?.parentId ? byId.get(parent.parentId) : undefined;
+    if (grand && parent && !scope.has(grand.id)) {
+      const local = boxFromPosition(parent, fitted);
+      const grandSize = nodeSize(grand);
+      const overflows =
+        local.x < -0.5 ||
+        local.y < -0.5 ||
+        local.x + local.width > grandSize.width + 0.5 ||
+        local.y + local.height > grandSize.height + 0.5;
+      if (overflows) continue;
+    }
+    const root = owningRoot(parentId);
+    const dependents = frameResizeDependents.get(root) ?? [];
+    for (const [id, update] of staged) {
+      updates.set(id, update);
+      dependents.push(id);
+    }
+    if (dependents.length > 0) frameResizeDependents.set(root, dependents);
     frameSize.set(parentId, fitted);
   }
 

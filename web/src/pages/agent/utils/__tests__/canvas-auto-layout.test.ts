@@ -747,6 +747,149 @@ describe('layoutCanvasNodes', () => {
     expect(yOf('a')).toBeLessThan(yOf('b'));
   });
 
+  it('keeps an outer lower card below a nested switch that stacks several rows', async () => {
+    const outer = node('outer', 200, 400, {
+      handles: [
+        { id: 'top', type: 'source', y: 20 },
+        { id: 'bottom', type: 'source', y: 80 },
+      ],
+    });
+    const inner = node('inner', 520, 400, {
+      handles: [
+        { id: 'top', type: 'source', y: 20 },
+        { id: 'bottom', type: 'source', y: 80 },
+      ],
+    });
+    const extras = ['e1', 'e2', 'e3', 'e4'].map((id, index) =>
+      node(id, 860, 80 + index * 24),
+    );
+    const cardA = node('a', 860, 200);
+    const cardB = node('b', 860, 40);
+    const cardC = node('c', 520, 640);
+    const nodes = [outer, inner, cardA, cardB, cardC, ...extras];
+    const edges = [
+      edge('outer', 'inner', 'top'),
+      edge('outer', 'a', 'top'),
+      edge('outer', 'b', 'top'),
+      ...extras.map((item) => edge('outer', item.id, 'top')),
+      edge('outer', 'c', 'bottom'),
+      edge('inner', 'a', 'top'),
+      ...extras.map((item) => edge('inner', item.id, 'top')),
+      edge('inner', 'b', 'bottom'),
+    ];
+    const next = await placed(nodes, await layoutCanvasNodes({ nodes, edges }));
+    const yOf = (id: string) =>
+      next.find((item) => item.id === id)?.position.y ?? 0;
+    expect(yOf('a')).toBeLessThan(yOf('b'));
+    expect(yOf('b')).toBeLessThan(yOf('c'));
+  });
+
+  it('lets a same-depth switch order beat an older fan-out', async () => {
+    const begin = node('begin', 0, 0);
+    const code = node('x', 280, 0);
+    const sw = node('sw', 280, 240, {
+      handles: [
+        { id: 'upper', type: 'source', y: 20 },
+        { id: 'lower', type: 'source', y: 60 },
+      ],
+    });
+    const cardA = node('a', 640, 280);
+    const cardB = node('b', 640, 40);
+    const nodes = [begin, code, sw, cardA, cardB];
+    const edges = [
+      edge('begin', 'x'),
+      edge('begin', 'sw'),
+      edge('x', 'a'),
+      edge('x', 'b'),
+      edge('sw', 'a', 'upper'),
+      edge('sw', 'b', 'lower'),
+    ];
+    const next = await placed(nodes, await layoutCanvasNodes({ nodes, edges }));
+    const yOf = (id: string) =>
+      next.find((item) => item.id === id)?.position.y ?? 0;
+    expect(yOf('a')).toBeLessThan(yOf('b'));
+  });
+
+  it('drops a nested frame resize that would overflow its fixed parent', async () => {
+    const outer = node('outer', 400, 40, {
+      type: 'iterationNode',
+      width: 720,
+      height: 360,
+      measured: { width: 720, height: 360 },
+    });
+    const inner = node('inner', 360, 40, {
+      type: 'iterationNode',
+      parentId: 'outer',
+      width: 500,
+      height: 240,
+      measured: { width: 500, height: 240 },
+    });
+    const start = node('start', 80, 40, {
+      parentId: 'inner',
+      width: 80,
+      height: 40,
+      measured: { width: 80, height: 40 },
+    });
+    const left = node('left', 220, 48, { parentId: 'inner' });
+    const right = node('right', 460, 48, { parentId: 'inner' });
+    const nodes = [outer, inner, start, left, right];
+    const updates = await layoutCanvasNodes({
+      nodes,
+      edges: [edge('start', 'left'), edge('start', 'right')],
+      selectedNodeIds: ['inner', 'start', 'left', 'right'],
+    });
+    expect(updates.get('inner')?.width).toBeUndefined();
+    expect(updates.get('inner')?.height).toBeUndefined();
+    expect(updates.has('start')).toBe(false);
+    expect(updates.has('left')).toBe(false);
+    expect(updates.has('right')).toBe(false);
+    expect(updates.has('outer')).toBe(false);
+    const next = await placed(nodes, updates);
+    expect(next.find((item) => item.id === 'left')?.position).toEqual({
+      x: 220,
+      y: 48,
+    });
+    expect(next.find((item) => item.id === 'right')?.position).toEqual({
+      x: 460,
+      y: 48,
+    });
+    expect(next.find((item) => item.id === 'inner')?.width).toBe(500);
+    expect(next.find((item) => item.id === 'inner')?.height).toBe(240);
+  });
+
+  it('resizes a nested frame when the fitted frame stays inside its parent', async () => {
+    const outer = node('outer', 700, 40, {
+      type: 'iterationNode',
+      width: 1400,
+      height: 800,
+      measured: { width: 1400, height: 800 },
+    });
+    const inner = node('inner', 500, 80, {
+      type: 'iterationNode',
+      parentId: 'outer',
+      width: 500,
+      height: 240,
+      measured: { width: 500, height: 240 },
+    });
+    const start = node('start', 80, 48, {
+      parentId: 'inner',
+      width: 80,
+      height: 40,
+      measured: { width: 80, height: 40 },
+    });
+    const step = node('step', 40, 40, { parentId: 'inner' });
+    const updates = await layoutCanvasNodes({
+      nodes: [outer, inner, start, step],
+      edges: [edge('start', 'step')],
+      selectedNodeIds: ['inner', 'start', 'step'],
+    });
+    expect(updates.has('start') || updates.has('step')).toBe(true);
+    const next = await placed([outer, inner, start, step], updates);
+    const nextInner = next.find((item) => item.id === 'inner')!;
+    expect(nextInner.width).toBeGreaterThanOrEqual(500);
+    expect(nextInner.height).toBeLessThanOrEqual(800);
+  });
+
   it('leaves an unselected tool in place when its agent is part of a selection', async () => {
     const agent = node('agent', 0, 0);
     const tool = node('tool', 40, 220);
