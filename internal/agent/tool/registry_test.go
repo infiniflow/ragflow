@@ -82,6 +82,7 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "TavilyExtract", wantToolName: "tavily_extract"},
 		{name: "TavilySearch", wantToolName: "tavily_search"},
 		{name: "TinyFishSearch", wantToolName: "tinyfish_search"},
+		{name: "tinyfish_search", wantToolName: "tinyfish_search"},
 		{name: "YahooFinance", wantToolName: "yahoo_finance"},
 		{name: "YouComSearch", wantToolName: "youcom_search"},
 	}

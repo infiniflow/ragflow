@@ -114,6 +114,7 @@ var canvasToolNames = map[string]string{
 	"tavilyextract":     "tavily_extract",
 	"tavilysearch":      "tavily",
 	"tinyfishsearch":    "tinyfish",
+	"tinyfish_search":   "tinyfish",
 	"yahoofinance":      "yahoo_finance",
 	"youcomsearch":      "youcom",
 }
