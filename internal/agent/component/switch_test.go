@@ -980,3 +980,51 @@ func TestSwitch_PreservedNumberAndLiteralText(t *testing.T) {
 		})
 	}
 }
+
+// TestSwitch_FloatOperandsCompareAsDecimals: a float reference and a float
+// right operand with the same value compare equal for every operator, even
+// though the reference renders as decimal text.
+func TestSwitch_FloatOperandsCompareAsDecimals(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		op    string
+		right any
+		want  string
+	}{
+		{"== float", "==", 0.1, "match_route"},
+		{">= float", ">=", 0.1, "match_route"},
+		{"<= float", "<=", 0.1, "match_route"},
+		{"< float", "<", 0.1, "fallback"},
+		{"> float", ">", 0.1, "fallback"},
+		{"< larger float", "<", 0.2, "match_route"},
+		{">= string", ">=", "0.1", "match_route"},
+		{"< string", "<", "0.1", "fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := NewSwitchComponent(nil)
+			state := canvas.NewCanvasState("run-float", "task-float")
+			state.Outputs["begin_0"] = map[string]any{"n": 0.1}
+			ctx := withStateForTest(t.Context(), state)
+
+			inputs := map[string]any{
+				"conditions": []any{
+					map[string]any{
+						"op": "and",
+						"to": "match_route",
+						"clauses": []any{
+							map[string]any{"left": "{{begin_0@n}}", "op": tc.op, "right": tc.right},
+						},
+					},
+				},
+				"default": "fallback",
+			}
+			out, err := s.Invoke(ctx, nil, inputs)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
+				t.Errorf("_next: got %v, want [%q]", targets, tc.want)
+			}
+		})
+	}
+}

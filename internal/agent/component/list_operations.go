@@ -41,6 +41,7 @@ import (
 	"ragflow/internal/common"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -586,17 +587,38 @@ func evalFilterValue(item any, op, target string) bool {
 
 // equalNormValue reports whether raw, whose normValue is norm, equals the
 // configured filter value target. When raw is a number (native, float or
-// json.Number) and target is a JSON number, they compare as exact rationals,
-// so 1234567 matches "1234567" and "1.234567e+06" (how %v used to print it)
-// while adjacent large IDs such as 9007199254740992 and 9007199254740993
-// stay distinct. Everything else compares the normalized text.
+// json.Number) and target is a JSON number, they compare as exact rationals
+// (see decimalRatio), so 1234567 matches "1234567" and "1.234567e+06" (how
+// %v used to print it), 0.1 matches "0.1", and adjacent large IDs such as
+// 9007199254740992 and 9007199254740993 stay distinct. Strings and other
+// values compare the normalized text.
 func equalNormValue(raw any, norm, target string) bool {
-	if n := runtime.ExactNumberRatio(raw); n != nil {
-		if t := runtime.ExactNumberRatio(json.Number(target)); t != nil {
-			return n.Cmp(t) == 0
+	if _, isString := raw.(string); !isString {
+		if n := decimalRatio(raw); n != nil {
+			if t := decimalRatio(target); t != nil {
+				return n.Cmp(t) == 0
+			}
 		}
 	}
 	return norm == target
+}
+
+// decimalRatio returns v as an exact rational for comparisons, or nil when v
+// is not a number. Integers and json.Number keep their exact value, so large
+// IDs are never rounded. Strings count when they hold a JSON number. Floats
+// use their shortest decimal form (strconv 'g', -1), the text they print as:
+// float64(0.1) is 1/10 here, not its binary value, so it equals "0.1" and
+// json.Number("0.1").
+func decimalRatio(v any) *big.Rat {
+	switch x := v.(type) {
+	case string:
+		return runtime.ExactNumberRatio(json.Number(x))
+	case float64:
+		return runtime.ExactNumberRatio(json.Number(strconv.FormatFloat(x, 'g', -1, 64)))
+	case float32:
+		return runtime.ExactNumberRatio(json.Number(strconv.FormatFloat(float64(x), 'g', -1, 32)))
+	}
+	return runtime.ExactNumberRatio(v)
 }
 
 // evalFilter evaluates a single filter rule.

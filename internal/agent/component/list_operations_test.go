@@ -549,6 +549,39 @@ func TestListOperations_FilterEqAdjacentIDs(t *testing.T) {
 	}
 }
 
+// TestListOperations_FilterEqDecimalFloat: a float item equals the decimal
+// filter value it prints as. float64(0.1) is not exactly 1/10, but it must
+// still match "0.1".
+func TestListOperations_FilterEqDecimalFloat(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		want []any
+	}{
+		{"=", []any{0.1}},
+		{"≠", []any{0.2, "0.10"}},
+	} {
+		c, err := NewListOperationsComponent(map[string]any{
+			"query":      "cpn_0@xs",
+			"operations": "filter",
+			"filter":     map[string]any{"operator": tc.op, "value": "0.1"},
+		})
+		if err != nil {
+			t.Fatalf("NewListOperationsComponent: %v", err)
+		}
+		state := canvas.NewCanvasState("run-fdec", "task-fdec")
+		state.Outputs["cpn_0"] = map[string]any{"xs": []any{0.1, 0.2, "0.10"}}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("op %q: Invoke: %v", tc.op, err)
+		}
+		if got := out["result"]; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("op %q: got %v, want %v", tc.op, got, tc.want)
+		}
+	}
+}
+
 // TestListOperations_UnknownOp_ReturnsError pins Change #1: the
 // defensive default: branch in Invoke() must surface an explicit
 // error for any operation name that bypasses the allowlist. We

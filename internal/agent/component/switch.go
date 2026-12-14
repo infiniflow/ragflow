@@ -551,14 +551,13 @@ func equalFoldValues(a, b any) bool {
 }
 
 // exactNumber returns v as an exact rational when it is a native number,
-// a json.Number, or a string holding a JSON number. Large integer IDs (for
-// example QueritSearch's json.search_id) then compare without float64
-// rounding. It returns nil otherwise; callers fall back to numericize.
+// a json.Number, or a string holding a JSON number (see decimalRatio).
+// Large integer IDs (for example QueritSearch's json.search_id) then compare
+// without float64 rounding, and a float compares as the decimal it prints
+// as, so float64(0.1) equals both the rendered "0.1" and a float 0.1. It
+// returns nil otherwise; callers fall back to numericize.
 func exactNumber(v any) *big.Rat {
-	if s, ok := v.(string); ok {
-		return runtime.ExactNumberRatio(json.Number(s))
-	}
-	return runtime.ExactNumberRatio(v)
+	return decimalRatio(v)
 }
 
 // isStructuredValue reports whether v is a list or map.

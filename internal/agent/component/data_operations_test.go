@@ -404,6 +404,44 @@ func TestDataOperations_FilterValuesReferenceWithLiteralSpaces(t *testing.T) {
 	}
 }
 
+// TestDataOperations_FilterValuesDecimalFloat: a float field equals the
+// decimal rule value it prints as, given literally or through a whole
+// reference to the same float.
+func TestDataOperations_FilterValuesDecimalFloat(t *testing.T) {
+	for _, tc := range []struct {
+		op, value, want string
+	}{
+		{"=", "0.1", "a"},
+		{"=", "{{begin_0@n}}", "a"},
+		{"≠", "0.1", "b"},
+		{"!=", "{{begin_0@n}}", "b"},
+	} {
+		c, _ := NewDataOperationsComponent(map[string]any{
+			"query":         []string{"begin_0@rows"},
+			"operations":    "filter_values",
+			"filter_values": []map[string]any{{"key": "score", "operator": tc.op, "value": tc.value}},
+		})
+		state := canvas.NewCanvasState("run-5d", "task-5d")
+		state.Outputs["begin_0"] = map[string]any{
+			"n": 0.1,
+			"rows": []any{
+				map[string]any{"name": "a", "score": 0.1},
+				map[string]any{"name": "b", "score": 0.2},
+			},
+		}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("%s %s: Invoke: %v", tc.op, tc.value, err)
+		}
+		got, _ := out["result"].([]any)
+		if len(got) != 1 || got[0].(map[string]any)["name"] != tc.want {
+			t.Errorf("%s %s: kept %v, want name=%s", tc.op, tc.value, got, tc.want)
+		}
+	}
+}
+
 // TestDataOperations_AppendOrUpdate: applies updates and resolves
 // {{ref}} placeholders against state.
 func TestDataOperations_AppendOrUpdate(t *testing.T) {
