@@ -613,3 +613,53 @@ func TestImageOCRFailureReachesProgressMessages(t *testing.T) {
 		t.Fatalf("failure lost attachment or substituted text: %+v", item)
 	}
 }
+
+// TestImageOCRUsesCredentialBaseURL is a regression guard: a supported cloud
+// driver whose instance has no base_url but whose credentials carry a provider
+// endpoint must send the request (and the API key) to that credential endpoint,
+// not to the catalog default. A non-empty apiConfig.BaseURL (as the old catalog
+// fallback produced) makes the driver skip the credential endpoint, so this
+// test fails unless the driver resolves its own endpoint.
+func TestImageOCRUsesCredentialBaseURL(t *testing.T) {
+	withSSRFBypass(t)
+	credentialHits := 0
+	credential := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		credentialHits++
+		if got := r.Header.Get("Authorization"); got != "Bearer sk-fixture" {
+			t.Errorf("authorization = %q, want credential API key", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"pages":[{"index":0,"markdown":"credential endpoint text"}]}`)
+	}))
+	t.Cleanup(credential.Close)
+
+	decoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unselected endpoint was called: %s", r.URL.Path)
+		http.Error(w, "wrong endpoint", http.StatusBadRequest)
+	}))
+	t.Cleanup(decoy.Close)
+
+	db := seedImageOCRDB(t, "Mistral", decoy.URL, decoy.URL)
+	apiKey := fmt.Sprintf(`{"api_key":"sk-fixture","mistral_ocr_base_url":%q}`, credential.URL+"/v1")
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Updates(map[string]any{
+		"extra":   "{}",
+		"api_key": apiKey,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	setups := imageSwitchSetups(t, true)
+	setups["image"]["parse_method"] = "paddleocr"
+	setups["image"]["layout_recognizer"] = "model-b"
+	res, handled, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
+		"invoice.png", picturePNG(t), map[string]any{"tenant_id": "tenant-1"}, setups, false, visionSettings{})
+	if err != nil || !handled {
+		t.Fatalf("handled=%v error=%v (credentialHits=%d)", handled, err, credentialHits)
+	}
+	if credentialHits != 1 {
+		t.Fatalf("credential endpoint hits=%d, want 1", credentialHits)
+	}
+	if got := res.JSON[0].ToMap()["text"]; strings.TrimSpace(fmt.Sprint(got)) != "credential endpoint text" {
+		t.Fatalf("text=%q warnings=%v", got, res.Warnings)
+	}
+}

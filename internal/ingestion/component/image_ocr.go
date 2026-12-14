@@ -107,21 +107,15 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 				}
 			}
 		}
-		// Non-PaddleOCR cloud drivers may rely on their catalog endpoint when
-		// the instance has no URL override. Resolve it from the provider row
-		// (same catalog lookup the driver factory uses) without touching the
-		// driver or the shared ModelDriver interface. A missing lookup keeps
-		// the original terminal error below.
-		if baseURL == "" && !isPaddleOCRDriver(target.driver) {
-			var providerRow entity.TenantModelProvider
-			if err := db.Where("id = ?", instance.ProviderID).Take(&providerRow).Error; err == nil {
-				catalogName := modelModule.CatalogProviderName(providerRow.ProviderName)
-				if providerInfo := dao.GetModelProviderManager().FindProvider(catalogName); providerInfo != nil {
-					baseURL = strings.TrimSpace(providerInfo.URL["default"])
-				}
-			}
-		}
-		if baseURL == "" {
+		// Non-PaddleOCR drivers resolve their own endpoint inside OCRFile from
+		// structured credentials (e.g. mistral_ocr_base_url) or their catalog
+		// URL map. Do not pre-fill apiConfig.BaseURL with the catalog default
+		// here: a non-empty BaseURL makes those drivers skip their credential
+		// endpoint and send the API key to the catalog host. Only PaddleOCR has
+		// endpoint resolution in this gate, so keep the terminal check scoped
+		// to it; other drivers fail explicitly in OCRFile if no endpoint can be
+		// resolved.
+		if baseURL == "" && isPaddleOCRDriver(target.driver) {
 			return nil, fmt.Errorf("selected image OCR instance has no base URL")
 		}
 		target.apiConfig.BaseURL = &baseURL
