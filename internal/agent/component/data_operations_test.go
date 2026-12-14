@@ -24,6 +24,7 @@ import (
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 )
 
 func TestDataOperations_GetInputForm(t *testing.T) {
@@ -729,6 +730,39 @@ func TestDataOperations_UpdatedObjectReadBackByPath(t *testing.T) {
 		}
 		if want := "id = '" + searchID + "'"; got != want {
 			t.Errorf("%s: got %q, want %q", tpl, got, want)
+		}
+	}
+}
+
+// TestDataOperations_FilterValuesBoundInputSpellings: chat inputs decoded the
+// way request binding decodes them keep the row when the target is the same
+// large integer written in exponent or decimal form.
+func TestDataOperations_FilterValuesBoundInputSpellings(t *testing.T) {
+	for _, wanted := range []string{"1152921504606847000", "1.152921504606847e+18", "1152921504606847000.0", "11529215046068470e2"} {
+		var inputs map[string]any
+		raw := `{"rows":[{"id":1152921504606847000},{"id":1152921504606846976}],"wanted":` + wanted + `}`
+		if err := common.UnmarshalJSONPreservingLargeInts([]byte(raw), &inputs); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		state := canvas.NewCanvasState("run-5w", "task-5w")
+		state.Outputs["begin_0"] = inputs
+		for _, tc := range []struct {
+			op   string
+			want any
+		}{{"=", json.Number("1152921504606847000")}, {"!=", json.Number("1152921504606846976")}} {
+			c, _ := NewDataOperationsComponent(map[string]any{
+				"query":         []string{"begin_0@rows"},
+				"operations":    "filter_values",
+				"filter_values": []map[string]any{{"key": "id", "operator": tc.op, "value": "{{begin_0@wanted}}"}},
+			})
+			out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			got, _ := out["result"].([]any)
+			if len(got) != 1 || got[0].(map[string]any)["id"] != tc.want {
+				t.Errorf("wanted %s %s: kept %v, want id %v", wanted, tc.op, got, tc.want)
+			}
 		}
 	}
 }

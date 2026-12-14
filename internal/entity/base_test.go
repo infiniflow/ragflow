@@ -41,6 +41,8 @@ func TestJSONMapScan(t *testing.T) {
 func TestJSONMapScanPreservesLargeIntegers(t *testing.T) {
 	for _, raw := range []string{
 		`{"right":1152921504606847000,"small":1.5,"n":7,"nested":[{"id":11099848653006015581}]}`,
+		`{"right":1.152921504606847e+18,"small":1.5,"n":7,"nested":[{"id":1.1099848653006015581E19}]}`,
+		`{"right":1152921504606847000.0,"small":1.5,"n":7,"nested":[{"id":11099848653006015581.00}]}`,
 		`"{\"right\":1152921504606847000,\"small\":1.5,\"n\":7,\"nested\":[{\"id\":11099848653006015581}]}"`,
 	} {
 		var j JSONMap

@@ -371,7 +371,7 @@ func recursiveEval(v any) any {
 		var parsed any
 		// Try JSON. If it fails, return the original string. Large integer
 		// tokens keep their digits as json.Number.
-		if err := common.UnmarshalJSONPreservingLargeInts([]byte(s), &parsed); err == nil {
+		if err := common.UnmarshalJSONKeepingLargeIntTokens([]byte(s), &parsed); err == nil {
 			return parsed
 		}
 		return x

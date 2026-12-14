@@ -2084,7 +2084,7 @@ func TestAgentChatCompletions_PreservesLargeIntegerInputs(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
-		strings.NewReader(`{"agent_id":"a1","query":"hello","inputs":{"order":{"id":1152921504606847000},"id":{"value":1152921504606846976},"small":1.5,"n":7}}`))
+		strings.NewReader(`{"agent_id":"a1","query":"hello","inputs":{"order":{"id":1152921504606847000},"id":{"value":1152921504606846976},"small":1.5,"n":7,"wanted":1.152921504606847e+18,"wanted_dec":1152921504606847000.0,"half":1152921504606847000.5}}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("user", &entity.User{ID: "u1"})
 	c.Set("user_id", "u1")
@@ -2108,5 +2108,15 @@ func TestAgentChatCompletions_PreservesLargeIntegerInputs(t *testing.T) {
 	}
 	if got := values["n"]; got != float64(7) {
 		t.Errorf("n = %#v, want float64 7", got)
+	}
+	// Integer-valued exponent and decimal spellings of the same large ID
+	// arrive as the same canonical digits; a non-integral value stays float64.
+	for _, key := range []string{"wanted", "wanted_dec"} {
+		if got := values[key]; got != json.Number("1152921504606847000") {
+			t.Errorf("%s = %#v, want json.Number 1152921504606847000", key, got)
+		}
+	}
+	if got, ok := values["half"].(float64); !ok {
+		t.Errorf("half = %#v, want float64", got)
 	}
 }

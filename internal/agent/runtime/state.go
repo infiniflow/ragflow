@@ -1130,7 +1130,7 @@ func step(cur any, key string) any {
 		// tokens keep their digits (a preserved ID written by
 		// append_or_update must read back unchanged).
 		var parsed any
-		if err := common.UnmarshalJSONPreservingLargeInts([]byte(v), &parsed); err == nil {
+		if err := common.UnmarshalJSONKeepingLargeIntTokens([]byte(v), &parsed); err == nil {
 			return step(parsed, key)
 		}
 		return nil

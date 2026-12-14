@@ -62,14 +62,22 @@ package component
 //
 // Precision boundaries
 //
-//   - integer tokens beyond 2^53 are kept as json.Number with their digits
-//     wherever JSON enters the agent (chat request inputs, stored DSL and
-//     other JSON columns, checkpoints, JSON text read back by path or
-//     literal_eval), via common.UnmarshalJSONPreservingLargeInts; checkpoint
-//     and parallel snapshot writers keep whole floats exact
-//     (runtime.ExactJSONValue). A float64 beyond 2^53 is compared as its
-//     exact binary value; the digits a client sent for it are only known if
-//     they were kept as json.Number at the boundary.
+//   - JSON from clients (chat request inputs, stored DSL and other JSON
+//     columns) is decoded by common.UnmarshalJSONPreservingLargeInts:
+//     integer values beyond 2^53 become json.Number with canonical digits in
+//     any spelling (1152921504606847000, 1.152921504606847e+18,
+//     1152921504606847000.0), within a 400-character / |exponent| <= 400
+//     bound; other numbers stay float64.
+//   - JSON written by this process (checkpoints, JSON text read back by path
+//     or literal_eval) is decoded by common.UnmarshalJSONKeepingLargeIntTokens:
+//     plain integer tokens beyond 2^53 stay json.Number, and exponent tokens
+//     read back as the float64 they were written from. The writers
+//     (CanvasState, loop and parallel snapshots, the template renderer) write
+//     whole floats between 2^53 and 1e21 with exact digits
+//     (runtime.ExactJSONValue), so a restored value is the live value.
+//   - A float64 beyond 2^53 is compared as its exact binary value; the digits
+//     a client sent for it are only known if they were kept as json.Number
+//     at the boundary.
 //
 // Operators
 //

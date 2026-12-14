@@ -1197,7 +1197,7 @@ func TestSwitch_AfterStateRoundTrip(t *testing.T) {
 // reloaded from the saved DSL keeps its digits.
 func TestSwitch_StructuredOperandsAndSavedThreshold(t *testing.T) {
 	var dsl entity.JSONMap
-	if err := dsl.Scan(`{"right":1152921504606847000}`); err != nil {
+	if err := dsl.Scan(`{"right":1152921504606847000,"right_exp":1.152921504606847e+18,"right_dec":1152921504606847000.0}`); err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
 	for _, tc := range []struct {
@@ -1214,6 +1214,9 @@ func TestSwitch_StructuredOperandsAndSavedThreshold(t *testing.T) {
 		{"stored JSON text != literal array", "{{update_0@result.0.tags}}", "!=", []any{"a", "b"}, "fallback"},
 		{"saved threshold == string id", "{{begin_0@id}}", "==", dsl["right"], "match_route"},
 		{"saved threshold == 2^60 string", "{{begin_0@exact}}", "==", dsl["right"], "fallback"},
+		{"saved exponent threshold == row id", "{{begin_0@rows.0.id}}", "==", dsl["right_exp"], "match_route"},
+		{"saved decimal threshold == row id", "{{begin_0@rows.0.id}}", "==", dsl["right_dec"], "match_route"},
+		{"saved exponent threshold == 2^60", "{{begin_0@exact}}", "==", dsl["right_exp"], "fallback"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := NewSwitchComponent(nil)
@@ -1222,6 +1225,7 @@ func TestSwitch_StructuredOperandsAndSavedThreshold(t *testing.T) {
 				"tags":  []any{"order", float64(1234567)},
 				"id":    "1152921504606847000",
 				"exact": "1152921504606846976",
+				"rows":  []any{map[string]any{"id": json.Number("1152921504606847000")}},
 			}
 			state.Outputs["update_0"] = map[string]any{"result": []any{map[string]any{"tags": `["a","b"]`}}}
 			inputs := map[string]any{

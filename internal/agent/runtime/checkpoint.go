@@ -23,7 +23,8 @@ import (
 // UnmarshalCheckpointJSON restores a checkpoint without rounding dynamic integer
 // IDs outside float64's safe range. Ordinary dynamic numbers remain float64;
 // statically typed fields keep the types selected by encoding/json. See
-// common.UnmarshalJSONPreservingLargeInts.
+// common.UnmarshalJSONKeepingLargeIntTokens: checkpoints are written by this
+// process, so an exponent token is a float64's round-trip form.
 func UnmarshalCheckpointJSON(data []byte, target any) error {
-	return common.UnmarshalJSONPreservingLargeInts(data, target)
+	return common.UnmarshalJSONKeepingLargeIntTokens(data, target)
 }
