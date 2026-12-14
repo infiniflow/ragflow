@@ -190,15 +190,36 @@ Binary: .../bin/ragflow-desktop, .../bin/ragflow-desktop-cli
 ## Run
 
 ```bash
-./bin/ragflow-desktop --data-dir ~/.ragflow/desktop --ui
+./bin/ragflow-desktop --ui
 ```
 
-`--data-dir` defaults to `RAGFLOW_DESKTOP_DATA_DIR`, then `~/.ragflow/desktop`; every backend keeps
-a subdirectory there, with the metadata store in `metadata.db`. `--ui` serves the embedded frontend
-on a loopback port and prints its URL; `--ui-ready-file` publishes that URL to a file, which is how
-the window shell in `desktop/` finds it.
+`--data-dir` defaults to `RAGFLOW_DESKTOP_DATA_DIR`, then the working directory saved in the desktop
+settings file, then `~/.ragflow`; every backend keeps a subdirectory there, with the metadata store
+in `metadata.db`. `--ui` serves the embedded frontend on a loopback port and prints its URL;
+`--ui-ready-file` publishes that URL to a file, which is how the window shell in `desktop/` finds it.
 
-`./bin/ragflow-desktop --help` lists the remaining options.
+### Working directory (desktop only)
+
+The working directory can be changed in the app: **Settings → Preferences → Working directory**.
+Saving only records the choice — the running process keeps the directory it opened, because SQLite,
+the object store, the cache and the logs are bound at start-up — and the next start uses the new one.
+Saving the same value shows nothing to do; saving a fresh path starts an empty data directory (the
+old one is left untouched, no migration).
+
+- Stored in `<platform config dir>/ragflow-desktop/settings.json` (`~/Library/Application Support` on
+  macOS, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `%AppData%` on Windows), so it can name a
+  directory that does not exist yet. The window shell passes `--settings-file` so both halves read
+  and write one path.
+- Served by `GET/PUT /api/v1/system/desktop-settings` (`desktop` build only; the deployed server has
+  neither the route nor the capability flag). `GET /api/v1/capabilities` reports `desktop: true`
+  there, which is what the settings page uses to show the block at all.
+- A first packaged launch seeds the file with the directory the app already used, so upgrading never
+  relocates an existing index. A direct `./bin/ragflow-desktop` launch defaults to `~/.ragflow`; if an
+  older `~/.ragflow/desktop/metadata.db` is present the startup log says so, and that directory can be
+  selected in Preferences to keep using it.
+
+`./bin/ragflow-desktop --help` lists the remaining options (`--settings-file` exists only in this
+build).
 
 ## Package the app
 

@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ThemeEnum } from '@/constants/common';
 import { TimezoneList } from '@/constants/setting';
+import { useDesktopSettings } from '@/hooks/use-desktop-settings';
+import { useCapabilities } from '@/hooks/use-local-source';
 import PreferencesPage from './index';
 import { usePreferences } from './hooks/use-preferences';
 
@@ -14,6 +16,15 @@ jest.mock('@/locales/config', () => ({
     { code: 'en', displayName: 'English' },
     { code: 'zh-Hans', displayName: '简体中文' },
   ],
+}));
+
+jest.mock('@/hooks/use-desktop-settings', () => ({
+  useDesktopSettings: jest.fn(),
+}));
+
+jest.mock('@/hooks/use-local-source', () => ({
+  useCapabilities: jest.fn(),
+  pickLocalFolder: jest.fn(),
 }));
 
 jest.mock('./hooks/use-preferences', () => ({
@@ -69,6 +80,39 @@ const renderPage = () => {
 describe('PreferencesPage', () => {
   beforeEach(() => {
     jest.mocked(usePreferences).mockReset();
+    jest.mocked(useCapabilities).mockReturnValue({
+      capabilities: { local_file_source: false, desktop: false },
+    });
+    jest.mocked(useDesktopSettings).mockReturnValue({
+      settings: undefined,
+      loading: false,
+      save: jest.fn(),
+      saving: false,
+    });
+  });
+
+  it('hides the working directory unless the build says desktop', () => {
+    renderPage();
+
+    expect(screen.queryByLabelText('workingDirectory')).not.toBeInTheDocument();
+  });
+
+  it('shows the desktop working directory with the running value', () => {
+    jest.mocked(useCapabilities).mockReturnValue({
+      capabilities: { local_file_source: true, desktop: true },
+    });
+    jest.mocked(useDesktopSettings).mockReturnValue({
+      settings: { data_dir: '/tmp/ragflow-working' },
+      loading: false,
+      save: jest.fn(),
+      saving: false,
+    });
+
+    renderPage();
+
+    expect(screen.getByLabelText('workingDirectory')).toHaveValue(
+      '/tmp/ragflow-working',
+    );
   });
 
   it('shows the current theme, time zone and display language', () => {

@@ -20,6 +20,9 @@ import { useQuery } from '@tanstack/react-query';
 
 export interface ICapabilities {
   local_file_source: boolean;
+  // True only for the desktop build: the settings page offers the working
+  // directory there, and the endpoint behind it exists only there.
+  desktop: boolean;
 }
 
 // The desktop binary answers true, the deployed one answers false, and a
@@ -39,13 +42,17 @@ export const useCapabilities = () => {
     staleTime: Infinity,
     queryFn: async () => {
       const { data } = await request.get(api.getCapabilities);
-      return (data?.data ?? { local_file_source: false }) as ICapabilities;
+      return (data?.data ?? {
+        local_file_source: false,
+        desktop: false,
+      }) as ICapabilities;
     },
   });
 
   const capabilities: ICapabilities = {
     local_file_source:
       DEV_FORCE_LOCAL_FILE_SOURCE || Boolean(data?.local_file_source),
+    desktop: Boolean(data?.desktop),
   };
   return { capabilities };
 };

@@ -384,6 +384,9 @@ const apiEndpoints = {
   listDocumentDirectories: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/documents/directories`,
   pickFolder: `${restAPIv1}/system/pick-folder`,
+  // Desktop build only: the working directory the next start uses.
+  getDesktopSettings: `${restAPIv1}/system/desktop-settings`,
+  updateDesktopSettings: `${restAPIv1}/system/desktop-settings`,
   browseFolders: `${restAPIv1}/system/browse-folders`,
   getSystemTokenList: `${restAPIv1}/system/keys`,
   createSystemToken: `${restAPIv1}/system/keys`,

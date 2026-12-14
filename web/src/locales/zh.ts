@@ -1952,6 +1952,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       profilePage: '个人资料',
       preferences: '偏好设置',
       displayLanguage: '显示语言',
+      workingDirectory: '工作目录',
+      workingDirectoryDescription:
+        'RAGFlow 在这里保存数据库、对象存储与日志。保存只是记录选择：重启应用后才会使用新目录。',
+      workingDirectoryNoMigration:
+        '现有数据不会自动迁移：新目录从空开始，旧目录保持不变。',
+      workingDirectoryPick: '选择…',
+      workingDirectorySave: '保存',
+      workingDirectorySaved: '工作目录已保存',
+      workingDirectorySaveFailed: '工作目录保存失败',
+      workingDirectoryRestart: '已保存。重启应用后将使用新的工作目录。',
       avatar: '头像',
       avatarTip: '这会在你的个人主页展示',
       profileDescription: '在此更新您的照片和个人详细信息。',

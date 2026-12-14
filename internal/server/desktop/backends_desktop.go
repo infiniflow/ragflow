@@ -20,17 +20,20 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"ragflow/internal/desktop"
 	"ragflow/internal/server/bootstrap"
 )
 
 // defaultDesktopDataDir is created under the user's home when neither
-// --data-dir nor RAGFLOW_DESKTOP_DATA_DIR is set.
-const defaultDesktopDataDir = ".ragflow/desktop"
+// --data-dir, RAGFLOW_DESKTOP_DATA_DIR nor the settings file names one.
+const defaultDesktopDataDir = ".ragflow"
 
 // startDesktopBackends boots the in-process document engine, cache, message
 // queue and object store under one data directory, repoints the parsed
@@ -41,10 +44,43 @@ const defaultDesktopDataDir = ".ragflow/desktop"
 // this before the configuration is read, so the tag decides which backends exist
 // rather than how the server starts.
 func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) (func(), error) {
-	dataDir, err := desktopDataDir(arguments.DataDir)
+	// The settings file is read before the data directory is known: it is what
+	// names it. A malformed file is reported and ignored, so a half-written
+	// editor save cannot stop the app from starting.
+	settingsFile, settingsErr := ResolveSettingsFile(arguments.DesktopSettingsFile)
+	if settingsErr != nil {
+		// Without a config directory the app still starts on its default or
+		// --data-dir; only the in-app setting is unavailable, and the handler
+		// says that explicitly.
+		fmt.Fprintf(os.Stderr, "Desktop settings are unavailable: %v\n", settingsErr)
+		settingsFile = ""
+	}
+	settings, loadErr := LoadDesktopSettings(settingsFile)
+	if loadErr != nil {
+		fmt.Fprintf(os.Stderr, "Ignoring the desktop settings in %s: %v\n", settingsFile, loadErr)
+	}
+	dataDir, source, err := desktopDataDir(arguments.DataDir, settings)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the data directory: %w", err)
 	}
+	// Say which directory this run owns and why: when the UI changed it, the
+	// next start is the only place the change becomes visible.
+	// A saved directory can disappear between runs (an external disk that is
+	// not mounted). Falling back keeps the app usable — and says why — instead
+	// of refusing to start with no window in which to fix the setting.
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		fallback, fallbackErr := defaultDesktopDataDirPath()
+		if fallbackErr != nil || fallback == dataDir {
+			return nil, fmt.Errorf("create the data directory %s: %w", dataDir, err)
+		}
+		fmt.Fprintf(os.Stderr, "Working directory %s is unusable (%v); falling back to %s\n", dataDir, err, fallback)
+		dataDir = fallback
+		if err := os.MkdirAll(dataDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create the data directory %s: %w", dataDir, err)
+		}
+		source = "the default (fallback)"
+	}
+	fmt.Fprintf(os.Stderr, "Desktop data directory: %s (from %s)\n", dataDir, source)
 
 	// A desktop installation keeps its configuration next to its data unless
 	// -f points elsewhere.
@@ -59,7 +95,10 @@ func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) 
 		if err := os.MkdirAll(dataDir, 0o755); err != nil {
 			return nil, fmt.Errorf("create desktop data directory: %w", err)
 		}
-		bootstrap.SetDesktopEndpoints(bootstrap.DesktopEndpoints{DataDir: dataDir})
+		bootstrap.SetDesktopEndpoints(bootstrap.DesktopEndpoints{
+			DataDir:      dataDir,
+			SettingsFile: settingsFile,
+		})
 		return func() {}, nil
 	}
 
@@ -78,6 +117,7 @@ func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) 
 		S3SecretKey:     runtime.S3SecretKey,
 		InfinityAddr:    runtime.InfinityAddr,
 		DataDir:         runtime.DataDir,
+		SettingsFile:    settingsFile,
 	})
 
 	return func() {
@@ -88,14 +128,36 @@ func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) 
 }
 
 // desktopDataDir resolves where the in-process backends keep their state:
-// --data-dir first, then RAGFLOW_DESKTOP_DATA_DIR, then ~/.ragflow/desktop.
-func desktopDataDir(flagValue *string) (string, error) {
-	if flagValue != nil && *flagValue != "" {
-		return *flagValue, nil
+// --data-dir first, then RAGFLOW_DESKTOP_DATA_DIR, then the working directory
+// the UI saved, then ~/.ragflow. The second return value names the source for
+// the startup log.
+func desktopDataDir(flagValue *string, settings DesktopSettings) (string, string, error) {
+	if flagValue != nil && strings.TrimSpace(*flagValue) != "" {
+		return strings.TrimSpace(*flagValue), "the --data-dir flag", nil
 	}
-	if env := os.Getenv("RAGFLOW_DESKTOP_DATA_DIR"); env != "" {
-		return env, nil
+	if env := strings.TrimSpace(os.Getenv("RAGFLOW_DESKTOP_DATA_DIR")); env != "" {
+		return env, "RAGFLOW_DESKTOP_DATA_DIR", nil
 	}
+	if settings.DataDir != "" {
+		return settings.DataDir, "the settings file", nil
+	}
+	dir, err := defaultDesktopDataDirPath()
+	if err != nil {
+		return "", "", err
+	}
+	// 0.24 kept its data one level deeper. Say so instead of starting empty and
+	// looking like the index was lost; the UI can point at the old directory.
+	if _, err := os.Stat(filepath.Join(dir, "metadata.db")); errors.Is(err, fs.ErrNotExist) {
+		legacy := filepath.Join(dir, "desktop")
+		if _, legacyErr := os.Stat(filepath.Join(legacy, "metadata.db")); legacyErr == nil {
+			fmt.Fprintf(os.Stderr, "Note: an older working directory exists at %s; choose it in Settings -> Preferences to keep using its data.\n", legacy)
+		}
+	}
+	return dir, "the default", nil
+}
+
+// defaultDesktopDataDirPath is ~/.ragflow on every platform.
+func defaultDesktopDataDirPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err

@@ -28,3 +28,7 @@ package capability
 // LocalFileSource reports whether a dataset may be created against a local
 // folder on this host.
 const LocalFileSource = true
+
+// Desktop reports that this binary is the desktop build: the settings page
+// offers the working directory only when it is set.
+const Desktop = true

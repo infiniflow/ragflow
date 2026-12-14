@@ -2331,6 +2331,17 @@ Example: Virtual Hosted Style`,
       profilePage: 'Profile',
       preferences: 'Preferences',
       displayLanguage: 'Display language',
+      workingDirectory: 'Working directory',
+      workingDirectoryDescription:
+        'Where RAGFlow keeps its database, object store and logs. Saving only records the choice: restart the app to use it.',
+      workingDirectoryNoMigration:
+        'Existing data is not moved. The new directory starts empty and the old one is left untouched.',
+      workingDirectoryPick: 'Choose…',
+      workingDirectorySave: 'Save',
+      workingDirectorySaved: 'Working directory saved',
+      workingDirectorySaveFailed: 'Could not save the working directory',
+      workingDirectoryRestart:
+        'Saved. Restart the app to use the new working directory.',
       avatar: 'Avatar',
       avatarTip: 'This will be displayed on your profile.',
       profileDescription: 'Update your photo and personal details here.',

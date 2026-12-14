@@ -23,3 +23,6 @@ package capability
 // folder on this host. The deployed build says no: its parse workers may run
 // on another host, where the path does not exist.
 const LocalFileSource = false
+
+// Desktop is false here: a deployed server has no working directory to pick.
+const Desktop = false

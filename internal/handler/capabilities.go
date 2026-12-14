@@ -29,5 +29,6 @@ import (
 func Capabilities(c *gin.Context) {
 	common.RespondSuccess(c, gin.H{
 		"local_file_source": capability.LocalFileSource,
+		"desktop":           capability.Desktop,
 	}, "")
 }

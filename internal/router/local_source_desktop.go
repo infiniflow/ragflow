@@ -43,4 +43,9 @@ func registerLocalSourceRoutes(v1 *gin.RouterGroup, datasets *gin.RouterGroup) {
 	// dialog (a sidecar started from a service window station, a headless
 	// host): the page walks the directories this process can read.
 	v1.GET("/system/browse-folders", handler.BrowseFolders)
+	// The working directory is this build's own setting: the routes live here
+	// so the deployed server has neither the endpoint nor the concept.
+	settings := handler.NewDesktopSettingsHandler()
+	v1.GET("/system/desktop-settings", settings.Get)
+	v1.PUT("/system/desktop-settings", settings.Update)
 }
