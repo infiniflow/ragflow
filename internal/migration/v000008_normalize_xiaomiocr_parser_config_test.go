@@ -58,7 +58,7 @@ func TestMigrateXiaomiOCRPDFConfigs(t *testing.T) {
 	if err := Migrate(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
-	if latest, initialized, err := readVersion(t.Context(), db); latest != 8 || !initialized || err != nil {
+	if latest, initialized, err := readVersion(t.Context(), db); latest != appDatabaseVersion || !initialized || err != nil {
 		t.Fatalf("migration version = %d, initialized = %t, err = %v", latest, initialized, err)
 	}
 

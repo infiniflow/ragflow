@@ -48,7 +48,7 @@ func isAccessDeniedOrHidden(err error) bool {
 }
 
 // setupServiceTestDB initializes an in-memory SQLite database for service tests.
-func setupServiceTestDB(t *testing.T) *gorm.DB {
+func setupServiceTestDB(t testing.TB) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
@@ -89,6 +89,8 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 		&entity.API4ConversationReference{},
 		&entity.ChatSession{},
 		&entity.ConversationMessage{},
+		&entity.ChatTurn{},
+		&entity.ChatTurnOperation{},
 		&entity.ConversationReference{},
 		// The metadata field types endpoint reads the recorded per-dataset rows.
 		&entity.DatasetMetadataField{},
@@ -100,7 +102,7 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 }
 
 // pushServiceDB swaps dao.DB for the test and restores after.
-func pushServiceDB(t *testing.T, testDB *gorm.DB) {
+func pushServiceDB(t testing.TB, testDB *gorm.DB) {
 	t.Helper()
 	orig := dao.DB
 	dao.DB = testDB
