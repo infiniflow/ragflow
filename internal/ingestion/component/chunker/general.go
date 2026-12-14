@@ -471,6 +471,7 @@ func (c *GeneralChunkerComponent) chunkDOCX(ctx context.Context, upstream schema
 		overlapSep = "\n"
 	}
 	units = applyGeneralOverlap(units, c.param.OverlappedPercent, overlapSep)
+	units = splitDocumentTables(units, c.param.ChunkTokenSize, upstream.DocID)
 	units = finalizeGeneralChunks(units, childrenPattern)
 	if len(units) == 0 {
 		return emptyOutputs(), nil
@@ -1213,6 +1214,7 @@ func (c *GeneralChunkerComponent) chunkGeneral(ctx context.Context, upstream sch
 	} else {
 		units = mergeGeneralUnits(units, c.param.ChunkTokenSize, c.param.OverlappedPercent, "")
 	}
+	units = splitDocumentTables(units, c.param.ChunkTokenSize, upstream.DocID)
 	units = finalizeGeneralChunks(units, childrenPattern)
 	if len(units) == 0 {
 		return emptyOutputs(), nil
