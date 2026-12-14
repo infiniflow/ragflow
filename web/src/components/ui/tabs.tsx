@@ -5,8 +5,23 @@ import * as React from 'react';
 import { useId } from 'react';
 
 import { cn } from '@/lib/utils';
+import { persianDirection } from '@/utils/persian-direction';
+import { useTranslation } from 'react-i18next';
 
-const Tabs = TabsPrimitive.Root;
+const Tabs = React.forwardRef<
+  React.ElementRef<typeof TabsPrimitive.Root>,
+  React.ComponentPropsWithoutRef<typeof TabsPrimitive.Root>
+>(({ dir, ...props }, ref) => {
+  const { i18n } = useTranslation();
+  return (
+    <TabsPrimitive.Root
+      ref={ref}
+      {...props}
+      dir={dir ?? persianDirection(i18n?.resolvedLanguage ?? i18n?.language)}
+    />
+  );
+});
+Tabs.displayName = TabsPrimitive.Root.displayName;
 
 const TabsList = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.List>,

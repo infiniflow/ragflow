@@ -5,15 +5,19 @@ import { CircleIcon } from 'lucide-react';
 import * as React from 'react';
 
 import { cn } from '@/lib/utils';
+import { persianDirection } from '@/utils/persian-direction';
+import { useTranslation } from 'react-i18next';
 
 const RadioGroup = React.forwardRef<
   React.ElementRef<typeof RadioGroupPrimitive.Root>,
   React.ComponentProps<typeof RadioGroupPrimitive.Root>
->(({ className, ...props }, ref) => {
+>(({ className, dir, ...props }, ref) => {
+  const { i18n } = useTranslation();
   return (
     <RadioGroupPrimitive.Root
       ref={ref}
       data-slot="radio-group"
+      dir={dir ?? persianDirection(i18n?.resolvedLanguage ?? i18n?.language)}
       className={cn('grid gap-3', className)}
       {...props}
     />
