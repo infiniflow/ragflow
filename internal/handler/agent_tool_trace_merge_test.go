@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"ragflow/internal/agent/canvas"
+	"ragflow/internal/agent/runlog"
 )
 
 type recordingAgentLogStore struct {
@@ -32,6 +33,53 @@ type recordingAgentLogStore struct {
 func (s *recordingAgentLogStore) Set(ctx context.Context, key, value string, ttl time.Duration) bool {
 	s.writes = append(s.writes, value)
 	return true
+}
+
+// memoryAgentLogStore keeps the written payload so a test can read it back the
+// way the get_agent_logs handler does.
+type memoryAgentLogStore struct {
+	values map[string]string
+	writes []string
+}
+
+func (s *memoryAgentLogStore) Set(ctx context.Context, key, value string, ttl time.Duration) bool {
+	s.values[key] = value
+	s.writes = append(s.writes, value)
+	return true
+}
+
+func (s *memoryAgentLogStore) Get(ctx context.Context, key string) (string, error) {
+	// kvrocks.Get reports a missing key as an empty payload, not as an error.
+	return s.values[key], nil
+}
+
+// TestPersistAgentToolInvocationsWritesTheFirstTraceOfANewRun covers a run
+// whose log does not exist yet: the getter answers a missing key with an empty
+// payload. Decoding that payload fails, so treating it as an unreadable log
+// would abort every first write and leave new runs without any tool trace.
+func TestPersistAgentToolInvocationsWritesTheFirstTraceOfANewRun(t *testing.T) {
+	store := &memoryAgentLogStore{values: map[string]string{}}
+	h := (&AgentHandler{}).WithRedisGetter(store.Get).WithRedisStore(store)
+
+	h.persistAgentToolInvocations(context.Background(), "canvas-1", canvas.RunEvent{
+		Type:      "node_finished",
+		MessageID: "message-1",
+		Data:      `{"component_id":"first","component_name":"First","outputs":{"tool_invocations":[{"tool_name":"added"}]}}`,
+	})
+
+	if len(store.writes) != 1 {
+		t.Fatalf("expected the first trace to be written, got %d writes", len(store.writes))
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(store.values[runlog.Key("canvas-1", "message-1")]), &entries); err != nil {
+		t.Fatalf("written payload is not a JSON array: %v", err)
+	}
+	if len(entries) != 1 || entries[0]["component_id"] != "first" {
+		t.Fatalf("unexpected readback: %v", entries)
+	}
+	if traces, ok := entries[0]["trace"].([]any); !ok || len(traces) != 1 {
+		t.Fatalf("expected one trace on the first component, got %v", entries[0]["trace"])
+	}
 }
 
 // TestPersistAgentToolInvocationsKeepsAnUndecodableLogIntact covers a stored

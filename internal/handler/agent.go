@@ -1525,7 +1525,10 @@ func (h *AgentHandler) persistAgentToolInvocations(ctx context.Context, canvasID
 	key := runlog.Key(canvasID, ev.MessageID)
 	var entries []map[string]any
 	if h.redisGet != nil {
-		if payload, err := h.redisGet(ctx, key); err == nil {
+		// A missing key reads as an empty payload (kvrocks.Get maps redis.Nil
+		// to "", nil). That is the first trace of a run, not a log this
+		// process cannot read, so it falls through to the first-write path.
+		if payload, err := h.redisGet(ctx, key); err == nil && payload != "" {
 			// The decoder fills entries before it reports trailing data, so a
 			// failed decode leaves a partial list behind. Merging into that
 			// list and writing it back would replace the stored traces of
