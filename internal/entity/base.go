@@ -188,7 +188,10 @@ func (j JSONMap) Value() (driver.Value, error) {
 	if j == nil {
 		return nil, nil
 	}
-	return json.Marshal(j)
+	// Whole floats between 2^53 and 1e21 are written with their exact
+	// digits (encoding/json would write 2^60 as 1152921504606847000), so
+	// runtime_state and other columns read back the value that was saved.
+	return json.Marshal(common.ExactJSONNumbers(map[string]any(j)))
 }
 
 // Scan implements sql.Scanner interface
@@ -214,10 +217,12 @@ func (j *JSONMap) Scan(value interface{}) error {
 	// string ("{...}"). Try parsing directly first, then unwrap one level.
 	// Decode into fresh maps: Unmarshal into a reused non-nil map keeps
 	// stale keys from a previous Scan.
-	// Integer tokens beyond 2^53 stay json.Number with their stored
-	// digits (common.UnmarshalJSONPreservingLargeInts); float64 would round
-	// them, e.g. a saved agent DSL threshold 1152921504606847000 would
-	// reload as 2^60. Other numbers stay float64.
+	// Integers beyond 2^53 stay json.Number with their stored digits
+	// (common.UnmarshalJSONPreservingLargeInts); float64 would round them,
+	// e.g. a saved agent DSL threshold 1152921504606847000 would reload as
+	// 2^60. Exponent tokens from 1e21 up, which is how encoding/json writes
+	// a float64 such as 2^70, read back as that float64. Other numbers stay
+	// float64.
 	var fresh JSONMap
 	if err := common.UnmarshalJSONPreservingLargeInts([]byte(raw), &fresh); err == nil {
 		*j = fresh

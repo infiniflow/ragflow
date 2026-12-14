@@ -1126,11 +1126,12 @@ func step(cur any, key string) any {
 	case map[string]any:
 		return v[key]
 	case string:
-		// Strings can be JSON-encoded dicts/lists; try once. Large integer
-		// tokens keep their digits (a preserved ID written by
-		// append_or_update must read back unchanged).
+		// Strings can be JSON-encoded dicts/lists; try once. Large integers
+		// keep their digits in any spelling below 1e21 (a preserved ID
+		// written by append_or_update, or an ID a client sent as
+		// 1.152921504606847e+18, must equal the bound value).
 		var parsed any
-		if err := common.UnmarshalJSONKeepingLargeIntTokens([]byte(v), &parsed); err == nil {
+		if err := common.UnmarshalJSONPreservingLargeInts([]byte(v), &parsed); err == nil {
 			return step(parsed, key)
 		}
 		return nil

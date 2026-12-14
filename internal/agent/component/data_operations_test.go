@@ -853,3 +853,49 @@ func TestDataOperations_Registered(t *testing.T) {
 		t.Errorf("Name()=%q, want DataOperations", c.Name())
 	}
 }
+
+// TestDataOperations_FilterValuesJSONTextSpellings: a large integer ID
+// read from JSON text, by path traversal or after literal_eval, equals the
+// row ID bound from the same request whatever the spelling, and the
+// adjacent float64 neighbour is not selected.
+func TestDataOperations_FilterValuesJSONTextSpellings(t *testing.T) {
+	for _, token := range []string{"1152921504606847000", "1.152921504606847e+18", "1152921504606847000.0", "11529215046068470e2"} {
+		raw := `{"rows":[{"id":` + token + `},{"id":1152921504606846976}],"lookup":{"payload":"{\"id\":` + token + `}"}}`
+		var inputs map[string]any
+		if err := common.UnmarshalJSONPreservingLargeInts([]byte(raw), &inputs); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		state := canvas.NewCanvasState("run-5j", "task-5j")
+		state.Outputs["begin_0"] = inputs
+		ctx := canvas.WithState(t.Context(), state)
+		eval, _ := NewDataOperationsComponent(map[string]any{
+			"query":      []string{"begin_0@lookup"},
+			"operations": "literal_eval",
+		})
+		evaluated, err := eval.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("literal_eval Invoke: %v", err)
+		}
+		state.Outputs["eval_0"] = evaluated
+		for _, ref := range []string{"{{begin_0@lookup.payload.id}}", "{{eval_0@result.0.payload.id}}"} {
+			for _, tc := range []struct {
+				op   string
+				want any
+			}{{"=", json.Number("1152921504606847000")}, {"!=", json.Number("1152921504606846976")}} {
+				c, _ := NewDataOperationsComponent(map[string]any{
+					"query":         []string{"begin_0@rows"},
+					"operations":    "filter_values",
+					"filter_values": []map[string]any{{"key": "id", "operator": tc.op, "value": ref}},
+				})
+				out, err := c.Invoke(ctx, nil, nil)
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				got, _ := out["result"].([]any)
+				if len(got) != 1 || got[0].(map[string]any)["id"] != tc.want {
+					t.Errorf("%s %s %s: kept %v, want id %v", token, ref, tc.op, got, tc.want)
+				}
+			}
+		}
+	}
+}

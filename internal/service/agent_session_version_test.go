@@ -17,6 +17,7 @@
 package service
 
 import (
+	"encoding/json"
 	"testing"
 
 	"ragflow/internal/common"
@@ -154,5 +155,62 @@ func TestAgentSessionRestoresConversationVariables(t *testing.T) {
 	globals, _ = saved.RuntimeState["globals"].(map[string]any)
 	if _, exists := globals["env.removed"]; exists {
 		t.Fatal("removed conversation variable was restored")
+	}
+}
+
+// TestAgentSessionKeepsLargeNumbersAcrossTurns: a variable multiplied to
+// exactly 2^70 and a large integer ID assigned to a variable initialized to
+// zero come back unchanged on the next turn of a draft and of a pinned
+// session. The DSL is decoded from raw JSON, so the numbers have the types
+// a saved agent has.
+func TestAgentSessionKeepsLargeNumbersAcrossTurns(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ctx := serviceTestContext(t, "owner", "owner")
+	var dsl entity.JSONMap
+	if err := dsl.Scan(`{
+		"globals": {"env.n": 34359738368, "env.id": 0},
+		"components": {
+			"begin": {"obj": {"component_name": "Begin", "params": {}}, "downstream": ["message"]},
+			"message": {"obj": {"component_name": "Message", "params": {"text": "{{env.n}}:{{env.id}}"}},
+				"upstream": ["begin"], "downstream": ["assign"]},
+			"assign": {"obj": {"component_name": "VariableAssigner", "params": {"variables": [
+				{"variable": "env.n", "operator": "*=", "parameter": 3.4359738368e10},
+				{"variable": "env.id", "operator": "set", "parameter": 1.152921504606847e+18}
+			]}}, "upstream": ["message"]}
+		}
+	}`); err != nil {
+		t.Fatal(err)
+	}
+	makeCanvasWithDSL(t, "agent", "owner", "owner", "saved", dsl)
+	svc := NewAgentService()
+	for _, tc := range []struct {
+		name    string
+		version *string
+	}{{"draft", nil}, {"pinned", new("saved")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, code, err := svc.CreateAgentSession(ctx, &CreateAgentSessionRequest{AgentID: "agent", AgentVersionID: tc.version})
+			if err != nil || code != common.CodeSuccess {
+				t.Fatalf("create session = %d, %v", code, err)
+			}
+			run := func(want string) {
+				t.Helper()
+				events, err := svc.RunAgent(ctx, "agent", session.ID, "", "question", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				messages, waiting, runErrors, _, done := drainAgentEvents(t, events)
+				if !done || len(waiting) != 0 || len(runErrors) != 0 || len(messages) != 1 || messages[0].Content != want {
+					t.Fatalf("run = %+v, %v, %v, %v; want %q", messages, waiting, runErrors, done, want)
+				}
+			}
+			run("34359738368:0")
+			saved := getAPIConversationForTest(t, db, session.ID)
+			globals, _ := saved.RuntimeState["globals"].(map[string]any)
+			if globals["env.n"] != float64(1<<70) || globals["env.id"] != json.Number("1152921504606847000") {
+				t.Fatalf("saved variables = %#v (%T, %T)", globals, globals["env.n"], globals["env.id"])
+			}
+			run("1.1805916207174113e+21:1152921504606847000")
+		})
 	}
 }

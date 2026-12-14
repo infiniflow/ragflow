@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/canvas"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 )
 
@@ -1243,5 +1244,58 @@ func TestSwitch_StructuredOperandsAndSavedThreshold(t *testing.T) {
 				t.Errorf("_next: got %v, want [%q]", targets, tc.want)
 			}
 		})
+	}
+}
+
+// TestSwitch_JSONTextIDAgainstSavedExponentThreshold: an ID read from JSON
+// text by path traversal or after literal_eval matches a saved threshold
+// written as 1.152921504606847e+18, and the adjacent 2^60 does not.
+func TestSwitch_JSONTextIDAgainstSavedExponentThreshold(t *testing.T) {
+	var dsl entity.JSONMap
+	if err := dsl.Scan(`{"right":1.152921504606847e+18}`); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	for _, tc := range []struct {
+		token string
+		want  string
+	}{
+		{"1.152921504606847e+18", "match_route"},
+		{"1152921504606847000.0", "match_route"},
+		{"1152921504606847000", "match_route"},
+		{"1152921504606846976", "fallback"},
+	} {
+		raw := `{"lookup":{"payload":"{\"id\":` + tc.token + `}"}}`
+		var inputs map[string]any
+		if err := common.UnmarshalJSONPreservingLargeInts([]byte(raw), &inputs); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		state := canvas.NewCanvasState("run-switch-text", "task-switch-text")
+		state.Outputs["begin_0"] = inputs
+		eval, _ := NewDataOperationsComponent(map[string]any{
+			"query":      []string{"begin_0@lookup"},
+			"operations": "literal_eval",
+		})
+		evaluated, err := eval.Invoke(withStateForTest(t.Context(), state), nil, nil)
+		if err != nil {
+			t.Fatalf("literal_eval Invoke: %v", err)
+		}
+		state.Outputs["eval_0"] = evaluated
+		for _, left := range []string{"{{begin_0@lookup.payload.id}}", "{{eval_0@result.0.payload.id}}"} {
+			s, _ := NewSwitchComponent(nil)
+			inputs := map[string]any{
+				"conditions": []any{map[string]any{
+					"op": "and", "to": "match_route",
+					"clauses": []any{map[string]any{"left": left, "op": "==", "right": dsl["right"]}},
+				}},
+				"default": "fallback",
+			}
+			out, err := s.Invoke(withStateForTest(t.Context(), state), nil, inputs)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
+				t.Errorf("%s via %s: _next %v, want [%q]", tc.token, left, targets, tc.want)
+			}
+		}
 	}
 }

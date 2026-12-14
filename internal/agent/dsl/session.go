@@ -18,6 +18,7 @@
 package dsl
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 )
@@ -72,8 +73,20 @@ func RestoreConversationState(dsl, state map[string]any) {
 		if initial == nil {
 			initial = definition["value"]
 		}
-		if initial == nil || value == nil || reflect.TypeOf(initial) == reflect.TypeOf(value) {
+		if initial == nil || value == nil || reflect.TypeOf(initial) == reflect.TypeOf(value) ||
+			isJSONNumber(initial) && isJSONNumber(value) {
 			globals[key] = value
 		}
 	}
+}
+
+// isJSONNumber reports whether v is a JSON number in any of the Go types
+// decoding produces: a large integer saved as json.Number is still a number
+// for a variable whose default decoded as float64.
+func isJSONNumber(v any) bool {
+	switch v.(type) {
+	case float64, float32, int, int32, int64, json.Number:
+		return true
+	}
+	return false
 }

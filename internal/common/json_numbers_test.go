@@ -22,8 +22,10 @@ import (
 )
 
 // TestUnmarshalJSONPreservingLargeInts_Spellings: every integer spelling
-// beyond 2^53 becomes the same canonical json.Number; fractional values,
-// small integers and tokens outside the bounds stay float64.
+// between 2^53 and 1e21 becomes the same canonical json.Number; plain
+// integer tokens beyond 2^53 keep their digits at any size; fractional
+// values, small integers, decimal or exponent tokens from 1e21 up and
+// tokens outside the bounds stay float64.
 func TestUnmarshalJSONPreservingLargeInts_Spellings(t *testing.T) {
 	for _, tc := range []struct {
 		token string
@@ -37,8 +39,15 @@ func TestUnmarshalJSONPreservingLargeInts_Spellings(t *testing.T) {
 		{"-1.152921504606847e+18", json.Number("-1152921504606847000")},
 		{"9007199254740993", json.Number("9007199254740993")},
 		{"9.007199254740993e15", json.Number("9007199254740993")},
-		{"1e400", json.Number("1" + zeros(400))},
-		{"1e300", json.Number("1" + zeros(300))},
+		{"9.99999999999999e20", json.Number("999999999999999000000")},
+		{"1180591620717411303424", json.Number("1180591620717411303424")},
+		{"1" + zeros(400), json.Number("1" + zeros(400))},
+		{"1e21", float64(1e21)},
+		{"1.1805916207174113e+21", float64(1<<60) * 1024},
+		{"-1.1805916207174113e+21", -float64(1<<60) * 1024},
+		{"1180591620717411303424.0", float64(1<<60) * 1024},
+		{"1e400", nil},
+		{"1e300", float64(1e300)},
 		{"1e401", nil}, // beyond the exponent bound: float64 overflow error, as encoding/json
 		{"9007199254740991", float64(9007199254740991)},
 		{"9.007199254740991e15", float64(9007199254740991)},
@@ -46,7 +55,7 @@ func TestUnmarshalJSONPreservingLargeInts_Spellings(t *testing.T) {
 		{"1.5", 1.5},
 		{"7", float64(7)},
 		{"7.0", float64(7)},
-		{"1.5e300", json.Number("15" + zeros(299))},
+		{"1.5e300", float64(1.5e300)},
 		{"1e-400", nil}, // beyond the exponent bound: plain float64 path
 		{"-0", float64(0)},
 	} {
@@ -79,26 +88,36 @@ func zeros(n int) string {
 	return string(b)
 }
 
-// TestUnmarshalJSONKeepingLargeIntTokens: JSON written by this process keeps
-// plain large integer tokens exact and reads exponent tokens back as the
-// float64 they encode (2^70 is written 1.1805916207174113e+21).
-func TestUnmarshalJSONKeepingLargeIntTokens(t *testing.T) {
+// TestUnmarshalJSONPreservingLargeInts_SelfWritten: JSON written through
+// ExactJSONNumbers reads back as the value that was written. Whole float64
+// values between 2^53 and 1e21 are written as their exact digits and come
+// back as those digits; from 1e21 up encoding/json writes the shortest
+// exponent form, which must come back as the same float64 (2^70 written as
+// 1.1805916207174113e+21 must not become 1180591620717411300000).
+func TestUnmarshalJSONPreservingLargeInts_SelfWritten(t *testing.T) {
 	for _, tc := range []struct {
-		token string
+		value any
 		want  any
 	}{
-		{"1152921504606846976", json.Number("1152921504606846976")},
-		{"1.1805916207174113e+21", float64(1<<60) * 1024},
-		{"1152921504606847000.0", float64(1152921504606847000)},
-		{"1.5", 1.5},
-		{"7", float64(7)},
+		{float64(1 << 60), json.Number("1152921504606846976")},
+		{float64(1<<60) * 1024, float64(1<<60) * 1024},
+		{float64(1e300), float64(1e300)},
+		{json.Number("1180591620717411303424"), json.Number("1180591620717411303424")},
+		{int64(1<<62 + 1), json.Number("4611686018427387905")},
+		{1.5, 1.5},
+		{float64(7), float64(7)},
 	} {
-		var got map[string]any
-		if err := UnmarshalJSONKeepingLargeIntTokens([]byte(`{"v":`+tc.token+`}`), &got); err != nil {
-			t.Fatalf("%s: %v", tc.token, err)
+		raw, err := json.Marshal(ExactJSONNumbers(map[string]any{"v": tc.value, "nested": []any{map[string]any{"v": tc.value}}}))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got["v"] != tc.want {
-			t.Errorf("%s: got %#v, want %#v", tc.token, got["v"], tc.want)
+		var got map[string]any
+		if err := UnmarshalJSONPreservingLargeInts(raw, &got); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		nested := got["nested"].([]any)[0].(map[string]any)
+		if got["v"] != tc.want || nested["v"] != tc.want {
+			t.Errorf("%s: got %#v / %#v, want %#v", raw, got["v"], nested["v"], tc.want)
 		}
 	}
 }

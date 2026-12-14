@@ -61,3 +61,36 @@ func TestJSONMapScanPreservesLargeIntegers(t *testing.T) {
 		}
 	}
 }
+
+// TestJSONMapRoundTripKeepsNumbers: a JSONMap written by Value reads back
+// with the same numbers. runtime_state holds VariableAssigner results, so a
+// float64 equal to 2^70 (written 1.1805916207174113e+21) must come back as
+// that float64, and a whole float64 below 1e21 or an exact integer must come
+// back with its digits.
+func TestJSONMapRoundTripKeepsNumbers(t *testing.T) {
+	in := JSONMap{"globals": map[string]any{
+		"env.n":     float64(1<<60) * 1024,
+		"env.big":   float64(1 << 60),
+		"env.id":    json.Number("1152921504606847000"),
+		"env.small": float64(34359738368),
+	}}
+	raw, err := in.Value()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out JSONMap
+	if err := out.Scan(raw); err != nil {
+		t.Fatal(err)
+	}
+	globals := out["globals"].(map[string]any)
+	for key, want := range map[string]any{
+		"env.n":     float64(1<<60) * 1024,
+		"env.big":   json.Number("1152921504606846976"),
+		"env.id":    json.Number("1152921504606847000"),
+		"env.small": float64(34359738368),
+	} {
+		if globals[key] != want {
+			t.Errorf("%s = %#v, want %#v (stored %s)", key, globals[key], want, raw)
+		}
+	}
+}

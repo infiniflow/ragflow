@@ -237,16 +237,6 @@ func isExactDigitsFloat(f float64) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && math.Abs(f) < 1e21
 }
 
-// exactFloatNumber returns f as a json.Number with its exact digits when
-// encoding/json would otherwise round them (whole numbers above 2^53 and
-// below 1e21).
-func exactFloatNumber(f float64, bitSize int) (json.Number, bool) {
-	if isExactDigitsFloat(f) && math.Abs(f) > 1<<53 {
-		return json.Number(strconv.FormatFloat(f, 'f', 0, bitSize)), true
-	}
-	return "", false
-}
-
 // ExactJSONValue is exactNumbersForJSON for snapshot writers outside this
 // package: encode its result with encoding/json and whole floats above 2^53
 // keep their exact digits.
@@ -256,42 +246,7 @@ func ExactJSONValue(v any) any {
 
 // exactNumbersForJSON copies the maps and lists in v, replacing whole floats
 // that encoding/json would round with json.Number exact digits (see
-// exactFloatNumber), so a nested ID renders the same as the scalar. Values
-// without such floats are returned unchanged.
+// common.ExactJSONNumbers), so a nested ID renders the same as the scalar.
 func exactNumbersForJSON(v any) any {
-	switch x := v.(type) {
-	case float64:
-		if n, ok := exactFloatNumber(x, 64); ok {
-			return n
-		}
-	case float32:
-		if n, ok := exactFloatNumber(float64(x), 32); ok {
-			return n
-		}
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, item := range x {
-			out[k] = exactNumbersForJSON(item)
-		}
-		return out
-	case []any:
-		out := make([]any, len(x))
-		for i, item := range x {
-			out[i] = exactNumbersForJSON(item)
-		}
-		return out
-	case []map[string]any:
-		out := make([]any, len(x))
-		for i, item := range x {
-			out[i] = exactNumbersForJSON(item)
-		}
-		return out
-	case []float64:
-		out := make([]any, len(x))
-		for i, item := range x {
-			out[i] = exactNumbersForJSON(item)
-		}
-		return out
-	}
-	return v
+	return common.ExactJSONNumbers(v)
 }
