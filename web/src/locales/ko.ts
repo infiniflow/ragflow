@@ -18,6 +18,7 @@ export default {
       total: '전체',
       top: '상위 {{top}}',
       rename: '이름 변경',
+      renameDescription: '이 항목의 새 이름을 입력하세요.',
       name: '이름',
       save: '저장',
       stop: '중지',
@@ -63,6 +64,21 @@ export default {
       download: '다운로드',
       close: '닫기',
       preview: '미리보기',
+      documentPreview: {
+        htmlTitle: 'HTML 문서 미리보기',
+        emailHtmlTitle: '이메일 HTML 미리보기',
+        decodeFailed: '문서 내용을 디코딩하지 못했습니다',
+        emailParseFallback:
+          '이 이메일을 파싱하지 못해 원본 소스를 대신 표시합니다.',
+        from: '보낸 사람',
+        to: '받는 사람',
+        cc: '참조',
+        date: '날짜',
+        noSubject: '(제목 없음)',
+        emptyEmailBody: '(본문 없음)',
+        attachments: '첨부 파일 ({{count}})',
+        unnamedAttachment: '이름 없는 첨부 파일',
+      },
       move: '이동',
       warn: '경고',
       action: '작업',
@@ -142,6 +158,15 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: '도움말',
+    },
+    home: {
+      banner: '주요 업데이트',
+      slide: '슬라이드 {{number}}',
+      recents: '최근 항목',
+      noRecents: '최근 사용한 애플리케이션이 없습니다',
+      templates: '템플릿',
+      loading: '템플릿을 불러오는 중...',
+      noTemplates: '사용할 수 있는 템플릿이 없습니다',
     },
     sidebar: {
       context: '컨텍스트',
@@ -506,6 +531,7 @@ export default {
         metadata: '메타데이터',
         values: '값 목록',
         value: '값',
+        valueRequired: '메타데이터 값은 비워 둘 수 없습니다',
         action: '작업',
         field: '필드',
         type: '타입',
@@ -595,6 +621,7 @@ export default {
           'chunk:tags': '태그 추출',
           'chunk:resume': '체크포인트 복구',
           'chunk:remaining': '정보 보완',
+          'image:crop': '이미지 자르기',
           'chunk:embed': 'Embedding',
           'chunk:claim': '주장 추출',
           'batch:generate': '배치 생성',
@@ -1094,7 +1121,10 @@ export default {
       top: '상위',
     },
     chunk: {
+      noChange: '변경된 내용이 없어 제출하지 않았습니다.',
+      processingTip: '제출되었습니다. 청크를 백그라운드에서 처리하고 있습니다.',
       type: '유형',
+      copyChunkId: '청크 ID 복사',
       docType: {
         image: '이미지',
         table: '표',
@@ -1522,6 +1552,7 @@ export default {
       dataSourceFieldFeedUrl: '피드 URL',
       dataSourceFieldSitemapUrl: '사이트맵 URL',
       dataSourceFieldUrlFilter: 'URL 필터(정규식)',
+      dataSourceFieldUrlExcludeFilter: 'URL 제외 필터(정규식)',
       dataSourceFieldFollowPdfLinks: 'PDF 링크 따라가기',
       dataSourceFieldRestrictPdfToDomain: 'PDF를 사이트맵 도메인으로 제한',
       dataSourceFieldUserAgent: 'User-Agent',
@@ -1580,6 +1611,25 @@ export default {
       dataSourceFieldZendeskDomain: 'Zendesk 도메인',
       dataSourceFieldZendeskEmail: 'Zendesk 이메일',
       dataSourceFieldZendeskToken: 'Zendesk 토큰',
+      dataSourceFieldTaskadeToken: '개인 액세스 토큰',
+      dataSourceFieldTaskadeTokenTip:
+        'Taskade의 Settings > API에서 개인 액세스 토큰을 만드세요. RAGFlow는 이 토큰으로 읽기만 합니다.',
+      dataSourceFieldTaskadeWorkspaceIds: '워크스페이스 ID',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        '선택 사항입니다. Taskade 워크스페이스 ID를 쉼표로 구분해 입력하세요. 비워 두면 토큰으로 읽을 수 있는 모든 워크스페이스를 동기화합니다.',
+      dataSourceFieldTaskadeIncludeNotes: '작업 메모 포함',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        '모든 작업의 메모를 읽습니다. 작업마다 API 요청이 하나씩 필요하므로 워크스페이스가 크면 동기화가 느려집니다.',
+      dataSourceFieldMaydayClientId: 'Client ID',
+      dataSourceFieldMaydayClientSecret: 'Client Secret',
+      dataSourceFieldMaydayBaseUrl: 'API 기본 URL',
+      dataSourceFieldMaydayTokenUrl: 'OAuth 토큰 URL',
+      dataSourceFieldMaydayCollections: '컬렉션',
+      dataSourceFieldMaydayCollectionsTip:
+        '선택 사항입니다. 컬렉션 ID 또는 이름을 쉼표로 구분해 입력하세요. 하위 컬렉션도 포함됩니다. 비워 두면 모든 컬렉션을 동기화합니다.',
+      dataSourceFieldMaydayLanguages: '언어',
+      dataSourceFieldMaydayLanguagesTip:
+        '선택 사항입니다. fr-fr, en-gb처럼 Mayday 로케일을 쉼표로 구분해 입력하세요. 비워 두면 게시된 문서가 있는 모든 언어를 동기화합니다.',
       dataSourceFieldContent: '콘텐츠',
       dataSourceFieldDatabase: '데이터베이스',
       dataSourceFieldSqlQuery: 'SQL 쿼리',
@@ -1605,6 +1655,10 @@ export default {
       dataSourceFieldApiKeyHeaderName: 'API Key 헤더 이름',
       dataSourceFieldApiKeyValue: 'API Key 값',
       dataSourceFieldBearerToken: 'Bearer 토큰',
+      dataSourceFieldTokenUrl: '토큰 URL',
+      dataSourceFieldScope: '범위(Scope)',
+      dataSourceFieldClientAuthMethod: '클라이언트 인증',
+      dataSourceFieldTokenParams: '추가 토큰 매개변수',
       dataSourceFieldContentFields: '콘텐츠 필드',
       dataSourceFieldMetadataFields: '메타데이터 필드',
       dataSourceFieldPaginationType: '페이지네이션 유형',
@@ -1685,6 +1739,9 @@ export default {
       dataSourceOptionApiKeyHeader: 'API Key(헤더)',
       dataSourceOptionBearerToken: 'Bearer 토큰',
       dataSourceOptionBasicAuth: 'Basic 인증',
+      dataSourceOptionOAuth2ClientCredentials: 'OAuth 2.0 클라이언트 자격 증명',
+      dataSourceOptionClientAuthBody: '요청 본문에 자격 증명 포함',
+      dataSourceOptionClientAuthBasic: 'HTTP Basic',
       dataSourceOptionPage: '페이지',
       dataSourceOptionOffset: 'Offset',
       dataSourceOptionCursor: 'Cursor',
@@ -1785,6 +1842,8 @@ export default {
         '동기화 중인 Drive 콘텐츠에 접근 권한이 있는 이메일 주소',
       zendeskDescription:
         'Zendesk를 연결하여 티켓, 기사 및 기타 콘텐츠를 동기화합니다.',
+      maydayDescription:
+        'Mayday 지식 베이스를 연결하여 고객 지원 문서와 컬렉션을 동기화합니다.',
       zoteroDescription:
         'Zotero 라이브러리를 연결하여 논문과 참고 문헌의 PDF 첨부 파일을 동기화합니다.',
       dataSourceFieldZoteroUserId: 'Zotero 사용자 ID',
@@ -1855,6 +1914,8 @@ export default {
         '크롤링할 sitemap.xml 또는 사이트맵 인덱스의 URL입니다(예: https://example.com/sitemap.xml). 사이트맵 인덱스는 최대 5단계까지 재귀적으로 따라갑니다.',
       sitemapUrlFilterTip:
         '선택 사항인 정규식입니다. 일치하는 URL만 인덱싱합니다. 예를 들어 ^https://example\\.com/docs/ 로 지정하면 사이트의 특정 영역만 동기화합니다.',
+      sitemapUrlExcludeFilterTip:
+        '선택 사항인 정규식입니다. 페이지 안에서 찾은 PDF 링크를 포함해 이 정규식과 일치하는 URL은 건너뜁니다. 예: 특정 섹션을 제외하려면 /(tags|archive)/',
       sitemapFollowPdfLinksTip:
         '크롤링한 HTML 페이지에 링크된 PDF 파일도 인덱싱합니다.',
       sitemapRestrictPdfToDomainTip:
@@ -1881,6 +1942,8 @@ export default {
         'GitLab을 연결하여 저장소, 이슈, 머지 리퀘스트 및 관련 문서를 동기화합니다.',
       asanaDescription:
         'Asana에 연결하여 지정된 워크스페이스의 파일을 동기화합니다.',
+      taskadeDescription:
+        'Taskade를 연결하여 프로젝트와 그 작업, 작업 메모를 Markdown 문서로 동기화합니다.',
       imapDescription:
         'IMAP 사서함에 연결하여 지식 검색을 위한 이메일을 동기화합니다.',
       dropboxAccessTokenTip:
@@ -2113,6 +2176,18 @@ export default {
         '인증 유형이 Basic Auth일 때 사용자 이름이 필요합니다.',
       restApiValidationBasicPasswordRequired:
         '인증 유형이 Basic Auth일 때 비밀번호가 필요합니다.',
+      restApiValidationTokenUrlRequired:
+        '인증 유형이 OAuth 2.0 클라이언트 자격 증명이면 토큰 URL이 필요합니다.',
+      restApiValidationClientIdRequired:
+        '인증 유형이 OAuth 2.0 클라이언트 자격 증명이면 Client ID가 필요합니다.',
+      restApiValidationClientSecretRequired:
+        '인증 유형이 OAuth 2.0 클라이언트 자격 증명이면 Client Secret이 필요합니다.',
+      restApiTokenUrlTip:
+        'OAuth 2.0 토큰 엔드포인트입니다. RAGFlow는 여기서 Client ID와 Secret을 액세스 토큰으로 교환하고, 토큰이 만료되기 전에 새 토큰을 요청합니다. 토큰 URL과 기본 URL은 HTTPS를 사용해야 합니다.',
+      restApiScopeTip:
+        '선택 사항입니다. 액세스 토큰과 함께 요청할 범위(scope)를 공백으로 구분해 입력하세요.',
+      restApiTokenParamsTip:
+        '선택 사항입니다. audience처럼 토큰 요청에 추가할 매개변수를 key=value 형식으로 한 줄에 하나씩 입력하세요.',
       restApiTestConnection: '연결 테스트',
       restApiTestSuccess: 'REST API 커넥터 유효성 검사 성공.',
       restApiTestFailed:
@@ -2180,9 +2255,13 @@ export default {
       save: '저장',
       search: '검색',
       availableModels: '사용 가능한 모델',
+      modelTypeFilter: '모델 유형으로 필터링',
       recommended: '추천',
       settings: '설정',
+      account: '계정',
       profile: '프로필',
+      profilePage: '프로필',
+      preferences: '환경 설정',
       displayLanguage: '표시 언어',
       avatar: '아바타',
       avatarTip: '프로필에 표시됩니다.',
@@ -2327,6 +2406,9 @@ export default {
       ttsModel: 'TTS',
       ttsModelTip:
         '기본 텍스트 음성 변환 모델입니다. 드롭다운에서 모델을 찾을 수 없으면 모델 공급자 페이지에서 모델 제공업체가 이 모델을 지원하는지 확인하세요.',
+      ocrModel: 'OCR',
+      ocrModelTip:
+        '기본 OCR 모델입니다. 드롭다운에서 모델을 찾을 수 없다면 모델 공급자 페이지에서 해당 공급자가 이 모델을 지원하는지 확인하세요.',
       workspace: '워크스페이스',
       upgrade: '업그레이드',
       addLlmTitle: 'LLM 추가',
@@ -2452,6 +2534,9 @@ export default {
       modelProvidersWarn: `먼저 <b>설정 > 모델 제공업체</b>에서 임베딩 모델과 LLM을 모두 추가하세요. 그런 다음 '기본 모델 설정'에서 설정하세요.`,
       apiVersion: 'API-Version',
       apiVersionMessage: 'API 버전을 입력해 주세요',
+      scalewayBaseUrlPlaceholder: 'https://api.scaleway.ai/<project_id>/v1',
+      scalewayBaseUrlTip:
+        '<project_id>를 Scaleway 프로젝트 ID로 바꾸거나, 전용 배포의 URL을 입력하세요.',
       add: '추가',
       updateDate: '날짜',
       role: '상태',
@@ -2613,6 +2698,8 @@ export default {
     },
     knowledgeCompilation: {
       addTemplateGroup: '템플릿 추가',
+      addTemplateGroupDescription:
+        '템플릿을 설정하고 저장하면 컴파일 템플릿 그룹이 만들어집니다.',
       editTemplateGroup: '템플릿 편집',
       deleteTemplateGroupTitle: '템플릿 그룹 삭제',
       deleteTemplateGroupDescription:
@@ -2683,6 +2770,22 @@ export default {
       topics: '주제',
       searchEntity: '엔티티 검색',
       graphEntityCount: '엔티티 {{returned}} / {{total}}',
+      expandGraph: '그래프 펼치기',
+      minimizeGraph: '그래프 최소화',
+      graphLegend: '그래프 범례',
+      graphNodeTypes: {
+        entity_one: '엔티티',
+        entity_other: '엔티티',
+        concept_one: '개념',
+        concept_other: '개념',
+        topic_one: '주제',
+        topic_other: '주제',
+        other_one: '기타',
+        other_other: '기타',
+      },
+      graphNodeCount: '{{type}} {{count}}개',
+      graphLinkCount_one: '링크 {{count}}개',
+      graphLinkCount_other: '링크 {{count}}개',
       sourceDocuments: '원본 문서',
       clearWikiTitle: '위키 지우기',
       clearWikiDescription:
@@ -2947,6 +3050,11 @@ export default {
         'DeepDoc은 로컬에서 실행되며 OCR, 레이아웃 분석, 표 구조 인식을 수행합니다. 외부 OCR 모델은 추가해 둔 PaddleOCR 모델을 사용하며 텍스트만 반환합니다. OCR을 끄면 이 선택은 유지되지만 OCR은 건너뛰며, SVG 텍스트는 직접 읽습니다.',
       imageOcrDeepDoc: 'DeepDoc',
       imageOcrDeepDocDescription: 'OCR + 레이아웃 분석 + 표 구조',
+      deepdocInstance: '추론 인스턴스',
+      deepdocInstanceTip:
+        '이 파일을 파싱할 DeepDoc 추론 백엔드를 고르세요. 시작 시 기본값, 내장 로컬 백엔드 또는 설정된 인스턴스를 사용할 수 있습니다.',
+      builtInInstance: '내장 인스턴스',
+      localInProcess: '로컬 인프로세스',
       imageOcrExternal: '외부 OCR 모델',
       imageOcrExternalDescription: '텍스트만, 표 구조 없음',
       imageOcrModelPlaceholder: 'OCR 모델 선택',
@@ -2954,6 +3062,9 @@ export default {
         'OCR 모델을 불러오지 못했습니다. 선택은 변경되지 않았습니다. 나중에 다시 시도하거나 로컬 OCR을 위해 DeepDoc을 선택하세요.',
       imageOcrNoModels:
         '추가된 PaddleOCR 모델이 없습니다. 로컬 OCR에는 DeepDoc을 사용하거나, 모델 설정에서 PaddleOCR 모델을 추가하세요.',
+      imageVisionModel: '이 이미지에 사용할 비전 모델',
+      imageVisionModelTip:
+        'OCR이 꺼져 있을 때만 이 이미지를 설명하는 데 사용합니다. 비워 두면 전역 비전 모델을 사용합니다. 이 선택은 전역 모델보다 우선하며, 둘 다 설정되지 않으면 테넌트 기본값을 사용합니다.',
       imageTextSourceRequired:
         '이미지에는 텍스트 소스가 필요합니다. OCR 또는 비전 보강 중 하나는 켜두세요.',
       visionEnhancementPromptTip:
@@ -3274,6 +3385,18 @@ export default {
       search1APICrawlUrl: 'URL',
       search1APICrawlUrlTip:
         '읽을 페이지의 HTTP 또는 HTTPS 절대 URL입니다. 에이전트 도구로 사용하면 에이전트가 URL을 제공합니다.',
+      searchApiSearch: 'SearchApi',
+      searchApiSearchDescription:
+        'SearchApi 기반의 Google 웹 검색 구성 요소입니다. 각 결과에는 제목, URL, 요약과 (알 수 있는 경우) 게시 날짜가 포함됩니다. API Key가 필요합니다.',
+      searchApiTimePeriod: '기간',
+      searchApiTimePeriodTip: '게시된 시점을 기준으로 결과를 제한합니다.',
+      searchApiTimePeriodAny: '전체 기간',
+      searchApiTimePeriodHour: '지난 1시간',
+      searchApiTimePeriodDay: '지난 1일',
+      searchApiTimePeriodWeek: '지난 1주',
+      searchApiTimePeriodMonth: '지난 1개월',
+      searchApiTimePeriodYear: '지난 1년',
+      searchApiApiKeyTip: '필수입니다. searchapi.io에서 API Key를 만드세요.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'SpecStream Search API로 실시간 웹을 검색하고 제목, URL, 스니펫이 포함된 순위별 결과를 반환합니다. API Key가 필요합니다.',
@@ -3311,6 +3434,18 @@ export default {
       anySearchLanguage: '언어',
       anySearchLanguageTip:
         '선호하는 결과 언어입니다(예: en, zh-CN). 비워두면 AnySearch 기본값을 사용합니다. 에이전트 도구로 사용하면 에이전트가 호출할 때마다 언어를 고를 수 있습니다.',
+      datacircle: 'Datacircle',
+      datacircleDescription:
+        'Datacircle로 최적의 GTM API를 찾습니다. 모든 API를 나열하고, 각 API에 가장 좋은 공급자를 확인하고, 모든 요금제를 검색할 수 있습니다. API Key가 필요하지 않습니다.',
+      datacircleApi: 'API',
+      datacircleApiTip:
+        '요금제를 나열할 API입니다(예: Employee email, email-finder). 이 값과 쿼리를 비워 두면 모든 API를 가장 좋은 요금제와 함께 나열합니다. 에이전트 도구로 사용하면 에이전트가 호출할 때마다 API를 고릅니다.',
+      datacircleSort: '정렬 기준',
+      datacircleSortTip:
+        '점수는 가장 좋은 요금제를 먼저, 가격은 1,000건당 가격이 가장 낮은 것을 먼저 보여 줍니다. 공급자는 이름순으로 정렬합니다. 에이전트 도구로 사용하면 에이전트가 호출할 때마다 순서를 바꿀 수 있습니다.',
+      datacircleSortScore: '점수',
+      datacircleSortPrice: '가격',
+      datacircleSortProvider: '공급자',
       docGenerator: 'Doc Generator',
       docGeneratorDescription: `Markdown 내용에서 파일을 생성합니다.`,
       subtitle: '자막',
@@ -3924,6 +4059,7 @@ export default {
       createPipeline: '수집 파이프라인',
       createIngestionPipeline: '수집 파이프라인 만들기',
       createWorkflow: '워크플로우 만들기',
+      createDialogDescription: '계속하려면 양식을 작성하세요.',
       createCompilationOperator: '컴파일 연산자 만들기',
       tabList: {
         ingestionPipeline: '수집 파이프라인',
@@ -4015,6 +4151,15 @@ export default {
       addRegularExpressions: '정규 표현식 추가',
       regularExpressions: '정규 표현식',
       overlappedPercent: '오버랩 비율 (%)',
+      tableRowsPerChunk: '청크당 행 수',
+      tableRowsPerChunkUnit: '행',
+      tableRowsPerChunkRangeMessage:
+        '{{min}}에서 {{max}} 사이의 정수를 입력하세요',
+      tableRowsPerChunkTip:
+        '각 청크에 묶을, 비어 있지 않은 데이터 행의 수입니다.',
+      tableChunkerIncludeHeader: '각 청크에 헤더와 캡션 포함',
+      tableChunkerIncludeHeaderDescription:
+        '표 헤더 행(병합된 다단계 헤더 유지)과 캡션을 모든 청크에 반복해 넣습니다. 끄면 청크에 데이터 행만 들어갑니다.',
       searchMethod: '검색 방법',
       searchMethodTip: `콘텐츠를 검색하는 방법(전문 검색, 임베딩 또는 둘 다)을 정의합니다.
 인덱서는 선택한 방법에 맞는 데이터 구조에 콘텐츠를 저장합니다.`,
@@ -4536,6 +4681,10 @@ Important structured information may include: names, dates, locations, events, k
       createFirstSession: '첫 번째 세션을 만들어 보세요',
       deleteSelectedConfirm: '선택한 {{count}}개의 세션을 삭제하시겠습니까?',
       batchDeleteSessions: '세션 삭제',
+      beginParametersRequired:
+        '이 에이전트를 실행하려면 매개변수 {{count}}개를 입력해야 합니다.',
+      fillBeginParameters: '입력하기',
+      beginParameters: '매개변수',
     },
   },
 };

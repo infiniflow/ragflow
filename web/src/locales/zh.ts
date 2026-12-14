@@ -1906,6 +1906,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       notConnected: '未关联助手或智能体',
       chatChannelAssistant: '聊天助手',
       chatChannelAgent: '智能体',
+      chatChannelChatTab: '聊天',
       chatChannelDesc: {
         clickclack: '连接 ClickClack 机器人',
         discord: '连接 Discord 机器人',
@@ -3037,6 +3038,17 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       searchApiTimePeriodMonth: '过去一月',
       searchApiTimePeriodYear: '过去一年',
       searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
+      octenSearch: 'Octen',
+      octenSearchDescription:
+        '使用 Octen Web Search API 搜索实时网页。每条结果包含标题、URL、与查询相关的摘录，以及（如已知）发布日期。需要配置 API Key。',
+      octenTimeRange: '时间范围',
+      octenTimeRangeTip: '只返回最近一段时间内的结果。',
+      octenTimeRangeAny: '不限',
+      octenTimeRangeDay: '过去一天',
+      octenTimeRangeWeek: '过去一周',
+      octenTimeRangeMonth: '过去一月',
+      octenTimeRangeYear: '过去一年',
+      octenApiKeyTip: '必填。请在 octen.ai 申请 API Key。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',
