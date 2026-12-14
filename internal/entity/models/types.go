@@ -329,19 +329,20 @@ type URLSuffix struct {
 }
 
 type ChatConfig struct {
-	Stream           *bool
-	Vision           *bool
-	Thinking         *bool
-	MaxTokens        *int
-	Temperature      *float64
-	TopP             *float64
-	PresencePenalty  *float64
-	FrequencyPenalty *float64
-	DoSample         *bool
-	Stop             *[]string
-	ModelClass       *string
-	Effort           *string
-	Verbosity        *string
+	Stream            *bool
+	Vision            *bool
+	Thinking          *bool
+	MaxTokens         *int
+	Temperature       *float64
+	TopP              *float64
+	PresencePenalty   *float64
+	FrequencyPenalty  *float64
+	RepetitionPenalty *float64
+	DoSample          *bool
+	Stop              *[]string
+	ModelClass        *string
+	Effort            *string
+	Verbosity         *string
 	// RequireThinkingOff distinguishes an explicit off request from the default
 	// false Thinking value supplied when no preference was given.
 	RequireThinkingOff bool `json:"-"`

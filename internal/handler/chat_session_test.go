@@ -121,6 +121,27 @@ func TestChatSessionHandlerChatCompletionsRejectsNonPositiveMaxTokens(t *testing
 	}
 }
 
+func TestChatSessionHandlerChatCompletionsRejectsNonPositiveRepetitionPenalty(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, value := range []string{"0", "-1.2"} {
+		t.Run(value, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(`{"repetition_penalty":`+value+`}`))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			(&ChatSessionHandler{}).ChatCompletions(ctx)
+
+			var body map[string]any
+			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response body: %v", err)
+			}
+			if body["code"] != float64(common.CodeBadRequest) || body["message"] != "`repetition_penalty` must be greater than 0." {
+				t.Fatalf("unexpected response: %#v", body)
+			}
+		})
+	}
+}
+
 func TestChatSessionHandlerChatCompletionsRejectsNonStringUserContent(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
