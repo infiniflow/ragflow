@@ -73,30 +73,34 @@ function InnerButtonEdge({
   const blocked = useStore((state) => {
     if (backwards || route === 'orthogonal') return false;
     const span = targetX - sourceX;
-    if (Math.abs(sourceY - targetY) < 12) return false;
-    if (span > 480) return true;
     const left = Math.min(sourceX, targetX) + 28;
     const right = Math.max(sourceX, targetX) - 28;
     const top = Math.min(sourceY, targetY);
     const bottom = Math.max(sourceY, targetY);
-    if (right - left < 64) return false;
-    for (const node of state.nodeLookup.values()) {
-      if (node.id === source || node.id === target) continue;
-      const width = node.measured?.width ?? node.width ?? 200;
-      const height = node.measured?.height ?? node.height ?? 80;
-      const origin = node.internals.positionAbsolute;
-      const x = origin.x;
-      const y = origin.y;
-      if (
-        x < right &&
-        x + width > left &&
-        y < bottom - 8 &&
-        y + height > top + 8
-      ) {
-        return true;
+    const sameRow = Math.abs(sourceY - targetY) < 12;
+    const lineY = (sourceY + targetY) / 2;
+    let crossesNode = false;
+    if (right - left >= 64) {
+      for (const node of state.nodeLookup.values()) {
+        if (node.id === source || node.id === target) continue;
+        const width = node.measured?.width ?? node.width ?? 200;
+        const height = node.measured?.height ?? node.height ?? 80;
+        const origin = node.internals.positionAbsolute;
+        const x = origin.x - width / 2;
+        const y = origin.y;
+        const hitsX = x < right && x + width > left;
+        const hitsY = sameRow
+          ? y < lineY && y + height > lineY
+          : y < bottom - 8 && y + height > top + 8;
+        if (hitsX && hitsY) {
+          crossesNode = true;
+          break;
+        }
       }
     }
-    return false;
+    if (sameRow) return crossesNode;
+    if (span > 480) return true;
+    return crossesNode;
   });
   const jogX = useStore((state) => {
     const span = Math.max(targetX - sourceX, 48);
@@ -111,7 +115,7 @@ function InnerButtonEdge({
         const width = node.measured?.width ?? node.width ?? 200;
         const height = node.measured?.height ?? node.height ?? 80;
         const origin = node.internals.positionAbsolute;
-        const left = origin.x;
+        const left = origin.x - width / 2;
         if (
           x > left + 8 &&
           x < left + width - 8 &&
