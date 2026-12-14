@@ -29,6 +29,7 @@ import (
 	"gorm.io/gorm/schema"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // TestTenantModelInstanceAPIKeyColumnIsBoundedVarchar pins the MySQL migration
@@ -75,7 +76,7 @@ func openMySQLSpecMock(t *testing.T) (*gorm.DB, sqlmock.Sqlmock) {
 		DSN:                       "test:test@tcp(localhost:3306)/test?parseTime=True",
 		Conn:                      shared,
 		SkipInitializeWithVersion: true,
-	}), &gorm.Config{})
+	}), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

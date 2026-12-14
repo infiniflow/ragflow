@@ -7,6 +7,7 @@ import { useClickDrawer } from '@/components/pdf-drawer/hooks';
 import { VirtualMessageList } from '@/components/virtual-message-list';
 import { AgentSessionSource } from '@/constants/agent';
 import { MessageType } from '@/constants/chat';
+import { useCanSendAgentSession } from '@/ee/pages/agent/use-can-send-agent-session';
 import { useUploadAgentFileWithProgress } from '@/hooks/use-agent-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IAgentLogResponse } from '@/interfaces/database/agent';
@@ -31,6 +32,7 @@ interface SessionInputState {
   sessionId?: string;
   isNew: boolean;
   isWaiting: boolean;
+  canSend: boolean;
 }
 
 function isSessionInputDisabled({
@@ -38,6 +40,7 @@ function isSessionInputDisabled({
   sessionId,
   isNew,
   isWaiting,
+  canSend,
 }: SessionInputState) {
   const isReadOnlySession =
     session?.id === sessionId &&
@@ -46,7 +49,7 @@ function isSessionInputDisabled({
   const isSessionDetailPending = Boolean(
     sessionId && !isNew && session?.id !== sessionId,
   );
-  return isWaiting || isReadOnlySession || isSessionDetailPending;
+  return isWaiting || !canSend || isReadOnlySession || isSessionDetailPending;
 }
 
 export function SessionChat({ session }: SessionChatProps) {
@@ -94,11 +97,13 @@ export function SessionChat({ session }: SessionChatProps) {
     derivedMessages,
     sendFormMessage,
   });
+  const canSend = useCanSendAgentSession(session, isNew === 'true');
   const inputDisabled = isSessionInputDisabled({
     session,
     sessionId,
     isNew: isNew === 'true',
     isWaiting,
+    canSend,
   });
   // An in-flight stream only renders a loading state on the session it
   // belongs to, not on whichever session the user switched to. Before the

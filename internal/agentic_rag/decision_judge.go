@@ -28,6 +28,7 @@ import (
 
 	"ragflow/internal/agentic_rag/decisionhead"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	"ragflow/internal/utility"
@@ -108,6 +109,11 @@ type decisionBackend struct {
 	// empty; call identity is resolved per request in usageForCall instead.
 	providerName string
 	instanceID   string
+	// memberID is the concrete tenant_model row this backend was built from
+	// when the configured reference is a gp- group. The failover loop uses it
+	// to retire exactly the member that failed; empty for a plain model ID or
+	// the env backend, both of which never flip.
+	memberID string
 	// breaker switches the gate off when the endpoint stops answering: past a
 	// few consecutive failures the verdicts are all "keep" anyway, so the only
 	// thing still being paid for is the timeout, per passage.
@@ -194,9 +200,22 @@ func (b *decisionBackend) usageForCall(ctx context.Context) *common.ModelUsage {
 	if tenantID == "" {
 		tenantID = permission.TenantIDFromContext(ctx)
 	}
+	// The decision driver is built directly (no factory/model info), so the
+	// usage template cannot supply the email. Resolve it best-effort from the
+	// caller identity so decision rows are attributable just like chat/embed.
+	userEmail := ""
+	// dao.DB is nil in unit tests that build a backend directly; the email is
+	// best-effort attribution, so skip the lookup rather than dereference a
+	// nil handle.
+	if userID != "" && dao.DB != nil {
+		if user, err := dao.NewUserDAO().GetByID(ctx, dao.DB, userID); err == nil {
+			userEmail = user.Email
+		}
+	}
 	return &common.ModelUsage{
 		UserID:       userID,
 		TenantID:     tenantID,
+		UserEmail:    userEmail,
 		ProviderName: b.providerName,
 		InstanceID:   b.instanceID,
 		APIKey:       b.key,
@@ -248,12 +267,29 @@ func (b *decisionBackend) splitWhole(text string, _ int) ([]string, string) {
 // a segment the model never ruled on must be kept, or a filter outage silently
 // deletes evidence.
 func (b *decisionBackend) judge(ctx context.Context, question string, segments []string) []decisionhead.Verdict {
+	out, _ := b.judgeBatches(ctx, question, segments, false)
+	return out
+}
+
+// judgeWithError is the failover-aware form of judge. It returns the same
+// keep-every-passage verdicts, but surfaces the first batch error so the group
+// failover can retire the member that produced it. On a later attempt the
+// verdicts are rebuilt from scratch, so a failed member's partial verdicts can
+// never leak into the result.
+func (b *decisionBackend) judgeWithError(ctx context.Context, question string, segments []string) ([]decisionhead.Verdict, error) {
+	return b.judgeBatches(ctx, question, segments, true)
+}
+
+// judgeBatches asks the endpoint about each segment in batches. returnOnError
+// selects the two callers' contracts: the plain judge degrades to keeping every
+// passage, while the failover form stops at the first failure and reports it.
+func (b *decisionBackend) judgeBatches(ctx context.Context, question string, segments []string, returnOnError bool) ([]decisionhead.Verdict, error) {
 	out := make([]decisionhead.Verdict, len(segments))
 	for i, segment := range segments {
 		out[i] = decisionhead.Verdict{Segment: segment, Useful: true}
 	}
 	if b == nil || strings.TrimSpace(question) == "" {
-		return out
+		return out, nil
 	}
 	intent := intentFrom(ctx)
 	// Passages are judged in batches: the endpoint takes several questions in
@@ -263,7 +299,7 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 	size := b.batchSize(intent)
 	for start := 0; start < len(out); start += size {
 		if ctx.Err() != nil {
-			break
+			return out, ctx.Err()
 		}
 		end := start + size
 		if end > len(out) {
@@ -290,6 +326,9 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 			common.InfoCtx(ctx, "agentic_rag: decision judge failed, passages kept",
 				zap.Int("passages", len(texts)),
 				zap.String("error", err.Error()))
+			if returnOnError {
+				return out, err
+			}
 			continue
 		}
 		b.breaker.success(ctx)
@@ -315,7 +354,7 @@ func (b *decisionBackend) judge(ctx context.Context, question string, segments [
 			out[i].Useful = res.probs[k] >= b.minProb
 		}
 	}
-	return out
+	return out, nil
 }
 
 // batchSize is how many passages go into one request.

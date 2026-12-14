@@ -19,6 +19,7 @@ import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
+import octenLogo from '@/assets/svg/octen.svg';
 import specstreamLogo from '@/assets/svg/specstream.svg';
 import anySearchLogo from '@/assets/anysearch.webp';
 import { EnterpriseOperatorIconMap } from '@/ee/components/operator-icon';
@@ -86,6 +87,7 @@ export const SVGIconMap = {
   [Operator.Search1APISearch]: 'search1api',
   [Operator.Search1APICrawl]: 'search1api',
   [Operator.SearchApiSearch]: 'searchapi',
+  [Operator.OctenSearch]: 'octen',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.AnySearchSearch]: 'anysearch',
@@ -186,6 +188,16 @@ const OperatorIcon = ({ name, className }: IProps) => {
     return (
       <img
         src={searchapiLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.OctenSearch) {
+    return (
+      <img
+        src={octenLogo}
         alt=""
         className={cn('size-5 object-contain', className)}
       />

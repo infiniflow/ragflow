@@ -29,7 +29,7 @@ if [ ! -f "$src" ]; then
 stage-sidecar: the engine binary is missing: $src
 
 Build it first, then retry:
-    bash build.sh --cpp && bash build.sh --desktop
+    bash build.sh --desktop
 
 Or point RAGFLOW_DESKTOP_BINARY at an existing ragflow-desktop.
 EOF

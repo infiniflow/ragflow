@@ -1888,21 +1888,61 @@ func (c *CLI) CommonListFeaturesCommand(commandCount int, cmd *Command) (Respons
 	return HandleCommonDataResponse(resp, "list features")
 }
 
+// getDatasetIDByName resolves a dataset name to its ID.
+//
+// The request carries the exact name so a match beyond the first page is still
+// found, and a name that matches more than one dataset is rejected. Dataset
+// names are unique per tenant only, while this list spans every tenant the user
+// belongs to: picking the first match would silently target the wrong dataset,
+// which matters because the caller may go on to rebuild or delete it.
 func (c *CLI) getDatasetIDByName(datasetName string) (string, error) {
-	response, err := c.APIListDatasetsCommand(1, nil)
+	httpClient, err := c.apiModeClient()
 	if err != nil {
 		return "", err
 	}
-	commonResponse, ok := response.(*CommonResponse)
-	if !ok {
-		return "", fmt.Errorf("invalid response")
-	}
-	for _, dataset := range commonResponse.Data {
-		if dataset["name"] == datasetName {
-			return dataset["id"].(string), nil
+	query := url.Values{}
+	query.Set("name", datasetName)
+	query.Set("page_size", strconv.Itoa(common.MaxPageSize))
+	var matches []string
+	for page := common.DefaultPage; ; page++ {
+		query.Set("page", strconv.Itoa(page))
+		resp, err := httpClient.Request(1, http.MethodGet, "/datasets?"+query.Encode(), httpClient.AuthKind(), nil, nil)
+		if err != nil {
+			return "", err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("failed to list datasets: HTTP %d", resp.StatusCode)
+		}
+		var result CommonResponse
+		if err := json.Unmarshal(resp.Body, &result); err != nil {
+			return "", fmt.Errorf("invalid response: %w", err)
+		}
+		if result.Code != 0 {
+			return "", fmt.Errorf("%s", result.Message)
+		}
+		for _, dataset := range result.Data {
+			if dataset["name"] != datasetName {
+				continue
+			}
+			id, ok := dataset["id"].(string)
+			if !ok || id == "" {
+				return "", fmt.Errorf("invalid dataset ID in response")
+			}
+			matches = append(matches, id)
+		}
+		if len(result.Data) < common.MaxPageSize {
+			break
 		}
 	}
-	return "", fmt.Errorf("dataset %s not found", datasetName)
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("dataset %q not found", datasetName)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("dataset name %q matches %d datasets (%s): the name is unique only within a tenant, so rename it or target one explicitly",
+			datasetName, len(matches), strings.Join(matches, ", "))
+	}
 }
 
 func (c *CLI) getAgentIDByName(agentName string) (string, error) {

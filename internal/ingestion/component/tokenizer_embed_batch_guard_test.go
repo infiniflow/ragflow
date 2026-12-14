@@ -75,7 +75,7 @@ func TestEmbedChunksNeverSendsEmptyInput(t *testing.T) {
 }
 
 // TestEmbedChunksKeepsVectorRequirementWhenTrimIsEmpty covers the consistency
-// CodeRabbit raised on #21439: validateTokenizerOutputs decides embeddability
+// CodeRabbit raised on #21439: exportAndClearTokenizerChunks decides embeddability
 // on the pre-trim text, so a chunk that has text must still end up with a
 // vector even when the trimmer returns nothing. Otherwise the guard would trade
 // the provider's 400 for "missing embedding vector".
@@ -96,17 +96,17 @@ func TestEmbedChunksKeepsVectorRequirementWhenTrimIsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
-	if !hasEmbeddingVector(out[0]) {
-		t.Fatal("chunk with pre-trim text carries no vector; validateTokenizerOutputs would fail with 'missing embedding vector'")
+	if !hasEmbeddingVector(out[0].ToMap()) {
+		t.Fatal("chunk with pre-trim text carries no vector; exportAndClearTokenizerChunks would fail with 'missing embedding vector'")
 	}
-	if err := validateTokenizerOutputs(out, []string{"embedding"}, tc.param.Fields, "kb"); err != nil {
-		t.Fatalf("validateTokenizerOutputs rejected the output: %v", err)
+	if _, err := exportAndClearTokenizerChunks(out, []string{"embedding"}, tc.param.Fields, "kb"); err != nil {
+		t.Fatalf("exportAndClearTokenizerChunks rejected the output: %v", err)
 	}
 	// Negative control: the assertion above only means something if validation
 	// actually demands a vector for this configuration. A chunk with the same
 	// text and no vector must be rejected.
-	if err := validateTokenizerOutputs([]schema.ChunkDoc{chunkWithID("c9", "text the pipeline produced")}, []string{"embedding"}, tc.param.Fields, "kb"); err == nil {
-		t.Fatal("validateTokenizerOutputs accepted a vector-less chunk; the positive assertion above would be vacuous")
+	if _, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{chunkWithID("c9", "text the pipeline produced")}, []string{"embedding"}, tc.param.Fields, "kb"); err == nil {
+		t.Fatal("exportAndClearTokenizerChunks accepted a vector-less chunk; the positive assertion above would be vacuous")
 	}
 }
 
@@ -134,10 +134,10 @@ func TestEmbedChunksMixedBatchKeepsResolvableChunks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
-	if !hasEmbeddingVector(out[0]) {
+	if !hasEmbeddingVector(out[0].ToMap()) {
 		t.Error("chunk[0] has text but no vector; a mixed batch must still embed the resolvable chunks")
 	}
-	if hasEmbeddingVector(out[1]) {
+	if hasEmbeddingVector(out[1].ToMap()) {
 		t.Error("chunk[1] is an empty table and must stay vector-less")
 	}
 	for _, in := range stub.callInputs {
@@ -177,7 +177,7 @@ func TestEmbedChunksSkipsEveryChunkWhenFieldsResolveToNothing(t *testing.T) {
 		t.Fatalf("returned %d chunks, want %d preserved", len(out), len(chunks))
 	}
 	for i, ck := range out {
-		if hasEmbeddingVector(ck) {
+		if hasEmbeddingVector(ck.ToMap()) {
 			t.Errorf("chunk[%d] unexpectedly carries a vector", i)
 		}
 	}

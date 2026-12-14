@@ -120,6 +120,10 @@ func TestMaybeDispatchImageOCRIndependentOfVision(t *testing.T) {
 			}
 			t.Cleanup(func() { resolveTenantModelByType = originalResolver })
 			imageSetup["ocr_enabled"] = tc.ocr
+			// NewParserComponent replaces params["image"] with a normalized
+			// map; rebind the original setup each iteration so the test drives
+			// the value it just set.
+			params["image"] = imageSetup
 			params["enable_vision_enhancement"] = tc.enabled
 			component, err := NewParserComponent(params)
 			if !tc.ocr && !tc.enabled {
@@ -182,7 +186,8 @@ func TestMaybeDispatchImage_ParseMethodModelDoesNotOverrideGlobalEnhancement(t *
 	}
 
 	setups := defaultSetups()
-	setups["image"]["parse_method"] = "custom-vlm@provider"
+	setups["image"]["ocr_enabled"] = false
+	setups["image"]["image_vision_model_id"] = "custom-vlm@provider"
 
 	res, dispatched, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(),
 		dao.DB,
@@ -241,7 +246,7 @@ func TestMaybeDispatchImage_OCRWithoutEnhancementSkipsVision(t *testing.T) {
 	}
 
 	setups := defaultSetups()
-	setups["image"]["parse_method"] = "ocr"
+	setups["image"]["ocr_enabled"] = true
 	res, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), dao.DB, utility.FileTypeVISUAL, "photo.png", picturePNG(t), map[string]any{"tenant_id": "t1"}, setups, false, visionSettings{})
 	if err != nil {
 		t.Fatalf("maybeDispatchImage: %v", err)
@@ -713,7 +718,8 @@ func TestMaybeDispatchImage_UsesConfiguredVLMModel(t *testing.T) {
 	}
 
 	setups := defaultSetups()
-	setups["image"]["parse_method"] = "custom-vlm@provider"
+	setups["image"]["ocr_enabled"] = false
+	setups["image"]["image_vision_model_id"] = "custom-vlm@provider"
 
 	_, dispatched, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(),
 		dao.DB,
@@ -846,15 +852,15 @@ func TestMaybeDispatchImageWithoutOCRTextKeepsImage(t *testing.T) {
 	t.Cleanup(func() { deepdoctype.NativeDocAnalyzerFactory = original })
 	for _, available := range []bool{false, true} {
 		deepdoctype.NativeDocAnalyzerFactory = func() (deepdoctype.DocAnalyzer, bool) { return &pictureOCRAnalyzer{empty: true}, available }
-		for _, method := range []string{"ocr", ""} {
+		for _, ocrOn := range []bool{true, false} {
 			setups := defaultSetups()
-			setups["image"]["parse_method"] = method
+			setups["image"]["ocr_enabled"] = ocrOn
 			result, handled, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), nil, utility.FileTypeVISUAL, "photo.png", picturePNG(t), nil, setups, false, visionSettings{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !handled || len(result.JSON) != 1 || result.JSON[0].ToMap()["text"] != "" || result.JSON[0].ToMap()["image"] == "" || len(result.Warnings) == 0 {
-				t.Fatalf("method %q, available %v: result = %+v, handled = %v", method, available, result, handled)
+				t.Fatalf("ocr %v, available %v: result = %+v, handled = %v", ocrOn, available, result, handled)
 			}
 		}
 	}
@@ -886,14 +892,15 @@ func TestMaybeDispatchImageUnhealthyOCRKeepsImage(t *testing.T) {
 }
 
 func TestMaybeDispatchImageRejectsUndecodableBytes(t *testing.T) {
-	for _, method := range []string{"ocr", "custom-vlm"} {
+	for _, ocrOn := range []bool{true, false} {
 		setups := defaultSetups()
-		setups["image"]["parse_method"] = method
+		setups["image"]["ocr_enabled"] = ocrOn
 		_, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), nil, utility.FileTypeVISUAL, "photo.png", []byte("bad image"), nil, setups, false, visionSettings{})
 		if err == nil || !strings.Contains(err.Error(), "decode") {
-			t.Fatalf("method %q: error = %v, want decode error", method, err)
+			t.Fatalf("ocr=%v: error = %v, want decode error", ocrOn, err)
 		}
 	}
+
 }
 
 func TestMaybeDispatchImageReleasesAdmissionAfterPanic(t *testing.T) {
@@ -932,13 +939,19 @@ func TestMaybeDispatchImageDecodesRasterOnlyForOCR(t *testing.T) {
 	resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		return &imagePromptCaptureDriver{}, "vision", "", &modelModule.APIConfig{}, 0, nil
 	}
-	for _, method := range []string{"custom-vlm", "ocr"} {
-		t.Run(method, func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		ocrOn bool
+	}{
+		{name: "vlm", ocrOn: false},
+		{name: "ocr", ocrOn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			setups := defaultSetups()
-			setups["image"]["parse_method"] = method
+			setups["image"]["ocr_enabled"] = tc.ocrOn
 			result, handled, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), nil, utility.FileTypeVISUAL,
-				"photo.png", []byte(magic), map[string]any{"tenant_id": "t1"}, setups, true, visionSettings{})
-			if method == "ocr" {
+				"photo.png", []byte(magic), map[string]any{"tenant_id": "t1"}, setups, true, visionSettings{modelID: "vlm@Provider"})
+			if tc.ocrOn {
 				if err == nil || !strings.Contains(err.Error(), "raster decoding requested") {
 					t.Fatalf("error = %v, want raster decode error", err)
 				}
@@ -1014,16 +1027,17 @@ func TestMaybeDispatchImageOCRSwitch(t *testing.T) {
 			t.Fatalf("text = %v, want captured (VLM only)", res.JSON[0].ToMap()["text"])
 		}
 	})
-	t.Run("switch-beats-stale-parse-method", func(t *testing.T) {
-		setups := defaultSetups() // image still carries parse_method:"ocr"
+	t.Run("switch-beats-stale-ocr-model-id", func(t *testing.T) {
+		setups := defaultSetups()
 		setups["image"]["ocr_enabled"] = false
+		setups["image"]["ocr_model_id"] = "stale-model@Provider" // retired key: dispatch must ignore it
 		res, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), nil, utility.FileTypeVISUAL, "photo.png", picturePNG(t),
 			map[string]any{"tenant_id": "t1"}, setups, false, visionSettings{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if res.JSON[0].ToMap()["text"] != "" {
-			t.Fatalf("ocr_enabled:false must override stale parse_method, got text %v", res.JSON[0].ToMap()["text"])
+			t.Fatalf("ocr_enabled:false must override a stale ocr_model_id, got text %v", res.JSON[0].ToMap()["text"])
 		}
 	})
 }

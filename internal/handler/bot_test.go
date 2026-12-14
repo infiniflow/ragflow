@@ -35,8 +35,10 @@ import (
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 	"ragflow/internal/storage"
 )
@@ -659,6 +661,22 @@ func TestAgentbotInputs_NotFound(t *testing.T) {
 
 // ----- DownloadAttachment tests (criteria 1-5, 28) -----
 
+func useAuthenticatedAgentReadContext(t *testing.T, r *gin.Engine) {
+	t.Helper()
+	db := setupHandlerAgentsTestDB(t)
+	previousDB := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = previousDB })
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-x", "tenant-x"); err != nil {
+		t.Fatalf("prepare agent attachment permission fixture: %v", err)
+	}
+	r.Use(func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: "tenant-x"})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "tenant-x", "tenant-x"))
+		c.Next()
+	})
+}
+
 // TestDownloadAttachment_OK covers criterion 1.
 func TestDownloadAttachment_OK(t *testing.T) {
 	// Build a custom engine: BotHandler routes don't matter here, we
@@ -666,10 +684,7 @@ func TestDownloadAttachment_OK(t *testing.T) {
 	// the existing /agents group.
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(func(c *gin.Context) {
-		c.Set("user", &entity.User{ID: "tenant-x"})
-		c.Next()
-	})
+	useAuthenticatedAgentReadContext(t, r)
 	// We can't pass nil fileService because the handler will deref
 	// it. Use a tiny fake.
 	h := &AgentHandler{fileService: &fakeFileService{blob: []byte("PDF-DATA")}}
@@ -697,10 +712,7 @@ func TestDownloadAttachment_OK(t *testing.T) {
 func TestDownloadAttachment_DefaultExt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(func(c *gin.Context) {
-		c.Set("user", &entity.User{ID: "tenant-x"})
-		c.Next()
-	})
+	useAuthenticatedAgentReadContext(t, r)
 	h := &AgentHandler{fileService: &fakeFileService{blob: []byte("MD")}}
 	g := r.Group("/api/v1/agents")
 	inlineRegisterAgentRoutes(g, h)
@@ -735,6 +747,7 @@ func TestDownloadAttachment_NotFound(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := gin.New()
+			useAuthenticatedAgentReadContext(t, r)
 			h := &AgentHandler{fileService: &fakeFileService{err: fmt.Errorf("download: %w", tt.err)}}
 			r.GET("/api/v1/agents/attachments/:attachment_id/download", h.DownloadAttachment)
 			w := doJSON(r, http.MethodGet, "/api/v1/agents/attachments/00000000-0000-0000-0000-000000000099/download", "")

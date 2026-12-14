@@ -29,8 +29,8 @@ func TestFindTableAnchors_SingleTable(t *testing.T) {
 	if len(anchors) != 1 {
 		t.Errorf("expected 1 anchor, got %d", len(anchors))
 	}
-	if anchors[0].pos != 1 {
-		t.Errorf("expected anchor at pos 1, got %d", anchors[0].pos)
+	if pos := anchors[0]; pos != 1 {
+		t.Errorf("expected anchor at pos 1, got %d", pos)
 	}
 }
 
@@ -92,8 +92,8 @@ func TestFindTableAnchors_AnchorAboveTable(t *testing.T) {
 	if len(anchors) != 1 {
 		t.Errorf("expected 1 anchor, got %d", len(anchors))
 	}
-	if anchors[0].pos != 1 {
-		t.Errorf("expected anchor at pos 1 (insert after above text), got %d", anchors[0].pos)
+	if pos := anchors[0]; pos != 1 {
+		t.Errorf("expected anchor at pos 1 (insert after above text), got %d", pos)
 	}
 }
 
@@ -115,8 +115,8 @@ func TestFindTableAnchors_DifferentPage(t *testing.T) {
 		t.Errorf("expected 1 anchor, got %d", len(anchors))
 	}
 	// The text box is above the table, so pos is incremented to 1
-	if anchors[0].pos != 1 {
-		t.Errorf("expected anchor at pos 1, got %d", anchors[0].pos)
+	if pos := anchors[0]; pos != 1 {
+		t.Errorf("expected anchor at pos 1, got %d", pos)
 	}
 }
 
@@ -330,6 +330,24 @@ func TestExtractTableAndReplace_Integration(t *testing.T) {
 	result := ExtractTableAndReplace(boxes, tables)
 	if len(result) != 3 {
 		t.Errorf("expected 3 boxes, got %d", len(result))
+	}
+}
+
+func TestExtractTableAndReplaceTablesSharingAnchorKeepOrder(t *testing.T) {
+	box := pdf.TextBox{Text: "table box", LayoutType: pdf.LayoutTypeTable, HasPageNumber: true,
+		X0: 10, X1: 150, Top: 20, Bottom: 40}
+
+	// Both tables replace the same box. Repeat to catch order changes caused
+	// by map iteration, which can produce the expected order by chance.
+	for range 64 {
+		tables := []pdf.TableItem{
+			previewTable([]string{"ID", "Name"}, []string{"1", "Alice"}),
+			previewTable([]string{"ID", "Name"}, []string{"2", "Bob"}),
+		}
+		got := ExtractTableAndReplace([]pdf.TextBox{box}, tables)
+		if len(got) != 2 || !strings.Contains(got[0].Text, "Alice") || !strings.Contains(got[1].Text, "Bob") {
+			t.Fatalf("tables sharing an anchor should follow their input order, got %+v", got)
+		}
 	}
 }
 

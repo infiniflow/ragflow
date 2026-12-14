@@ -112,7 +112,7 @@ func TestEmbedChunksAllSkippedWithCacheStoreSkipsTitleEncode(t *testing.T) {
 		t.Fatalf("embedding_token_consumption = %d, want 0", consumed)
 	}
 	for i, ck := range out {
-		if hasEmbeddingVector(ck) {
+		if hasEmbeddingVector(ck.ToMap()) {
 			t.Errorf("chunk[%d] unexpectedly carries a vector", i)
 		}
 	}
@@ -148,7 +148,7 @@ func TestEmbedChunksCacheHitOnlyBatchStillAttachesVectors(t *testing.T) {
 	if len(last) != 1 || last[0] != "doc.pdf" {
 		t.Fatalf("cached pass re-embedded content: last call inputs = %v, want the title only", last)
 	}
-	if !hasEmbeddingVector(out[0]) {
+	if !hasEmbeddingVector(out[0].ToMap()) {
 		t.Error("the cache-served chunk must still carry its vector")
 	}
 }

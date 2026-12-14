@@ -135,7 +135,10 @@ func main() {
 		}
 		version := match[1]
 		versions[version] = append(versions[version], file)
-		if !baseFiles[file] && version <= baseMax {
+		// The OSS PR can reserve the latest ID before the EE implementation lands.
+		completesBasePair := version == baseMax && expectedTag == "//go:build ee" &&
+			baseFiles[strings.TrimSuffix(file, "_ee.go")+"_ee_stub.go"]
+		if !baseFiles[file] && version <= baseMax && !completesBasePair {
 			fail("%s: new migration version must be greater than %s", file, baseMax)
 		}
 	}

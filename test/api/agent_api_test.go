@@ -426,7 +426,11 @@ func TestRESTAgentSupport(t *testing.T) {
 		})
 	}
 	restCode(t, restCall(t, TestConfig, http.MethodGet, "/agents/"+uniqueName("missing")+"/webhook/logs", nil, nil), http.StatusOK, 102)
-	for _, body := range []apiObject{{}, {"db_type": "mysql"}, {"db_type": "mysql", "host": "localhost", "port": 3306}} {
+	for _, body := range []apiObject{
+		{"canvas_id": id},
+		{"canvas_id": id, "db_type": "mysql"},
+		{"canvas_id": id, "db_type": "mysql", "host": "localhost", "port": 3306},
+	} {
 		result := restCall(t, TestConfig, http.MethodPost, "/agents/test-db-connection", body, nil)
 		restCode(t, result, http.StatusOK, 101)
 		if message, _ := result.JSON["message"].(string); !strings.Contains(message, "required argument are missing") {

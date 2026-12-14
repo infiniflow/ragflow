@@ -268,21 +268,15 @@ func resolveModelConfigByRef(ctx context.Context, db *gorm.DB, tenantID string, 
 	return resolveModelConfigByID(ctx, db, tenantID, modelType, modelRef)
 }
 
-// resolveModelConfigByID resolves an enrolled model within tenantID before
-// checking status or type or reading instance credentials. Missing and foreign
-// models share one public error; other database failures remain errors.
-// Query sessions preserve caller scopes without mutating the caller's Statement.
-// Instance/provider consistency and instance status are caller responsibilities.
-func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, modelID string) (*resolvedModelConfig, error) {
+func lookupTenantModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (*entity.TenantModel, *entity.TenantModelProvider, error) {
 	modelDAO := dao.NewTenantModelDAO()
-	instanceDAO := dao.NewTenantModelInstanceDAO()
 	providerDAO := dao.NewTenantModelProviderDAO()
 
 	// Scope the lookup itself so missing and foreign models are indistinguishable
 	// before exposing status, type, instance configuration, or driver details.
 	owner, err := dao.NewUserTenantDAO().GetOwnerByTenantID(ctx, db, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("resolve tenant owner for model lookup: %w", err)
+		return nil, nil, fmt.Errorf("resolve tenant owner for model lookup: %w", err)
 	}
 	providers := db.Session(&gorm.Session{}).Model(&entity.TenantModelProvider{}).
 		Select("id").Where("tenant_id = ? AND user_id = ?", tenantID, owner.UserID)
@@ -290,19 +284,29 @@ func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, m
 	modelObj, err := modelDAO.GetByID(ctx, scopedDB, modelID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("model not found or inaccessible")
+			return nil, nil, errors.New("model not found or inaccessible")
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	provider, err := providerDAO.GetByID(ctx, db, modelObj.ProviderID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("model not found or inaccessible")
+			return nil, nil, errors.New("model not found or inaccessible")
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if provider.TenantID != tenantID {
-		return nil, errors.New("model not found or inaccessible")
+		return nil, nil, errors.New("model not found or inaccessible")
+	}
+	return modelObj, provider, nil
+}
+
+// resolveModelConfigByID resolves an enrolled model within tenantID before
+// checking status or type or reading instance credentials.
+func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, modelID string) (*resolvedModelConfig, error) {
+	modelObj, provider, err := lookupTenantModelForDispatch(ctx, db, tenantID, modelID)
+	if err != nil {
+		return nil, err
 	}
 	if modelObj.Status != "active" {
 		return nil, fmt.Errorf("model %q is disabled", modelID)
@@ -310,7 +314,7 @@ func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, m
 	if !entity.ModelType(modelObj.ModelType).Has(modelType) {
 		return nil, fmt.Errorf("model %q cannot be used as %s model", modelID, modelType.String())
 	}
-	instance, err := instanceDAO.GetByID(ctx, db, modelObj.InstanceID)
+	instance, err := dao.NewTenantModelInstanceDAO().GetByID(ctx, db, modelObj.InstanceID)
 	if err != nil {
 		return nil, err
 	}
