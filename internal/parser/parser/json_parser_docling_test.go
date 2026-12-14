@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -231,4 +232,114 @@ func TestJSONParser_DoclingEmptyTableFallsBackToCaption(t *testing.T) {
 		t.Fatal(res.Err)
 	}
 	assertJSONTexts(t, res, "Table 2: Empty placeholder")
+}
+
+func TestJSONParser_DoclingPreservesPictures(t *testing.T) {
+	data := []byte(`{
+		"schema_name": "DoclingDocument",
+		"body": {"children": [
+			{"$ref": "#/texts/0"}, {"$ref": "#/pictures/0"}, {"$ref": "#/pictures/1"},
+			{"$ref": "#/pictures/2"}, {"$ref": "#/texts/3"}
+		]},
+		"texts": [
+			{"text": "Figure 1: Pipeline", "label": "caption"},
+			{"text": "Source: internal benchmark", "label": "footnote"},
+			{"text": "600 sec", "label": "text"},
+			{"text": "Done.", "label": "text"}
+		],
+		"pictures": [
+			{
+				"label": "picture",
+				"captions": [{"$ref": "#/texts/0"}],
+				"footnotes": [{"$ref": "#/texts/1"}],
+				"children": [{"$ref": "#/texts/0"}, {"$ref": "#/texts/2"}],
+				"prov": [{"page_no": 1, "bbox": {"l": 10, "t": 90, "r": 60, "b": 40, "coord_origin": "BOTTOMLEFT"}}]
+			},
+			{"label": "picture", "image": {"uri": "data:image/png;base64,iVBORw0KGgo="}},
+			{"label": "picture", "image": {"uri": "figures/fig3.png"}}
+		],
+		"pages": {"1": {"size": {"height": 100}}}
+	}`)
+
+	res := NewJSONParser().ParseWithResult(t.Context(), "figures.json", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	items := ItemsToMaps(res.JSON)
+	if len(items) != 4 {
+		t.Fatalf("expected figure, recognized text, embedded figure and paragraph, got %d: %#v", len(items), items)
+	}
+	figure := items[0]
+	if figure[DocTypeKey] != DocTypeImage || figure["layout"] != "figure" ||
+		figure["text"] != "Figure 1: Pipeline\nSource: internal benchmark" {
+		t.Fatalf("item[0] = %#v, want the picture with its caption and footnote", figure)
+	}
+	wantPos := [][]any{{1, 10.0, 60.0, 10.0, 60.0}}
+	if figure["page_number"] != 1 || !reflect.DeepEqual(figure["positions"], wantPos) ||
+		!reflect.DeepEqual(figure["_pdf_positions"], wantPos) {
+		t.Errorf("picture page positions = %#v", figure)
+	}
+	if items[1]["text"] != "600 sec\n" {
+		t.Errorf("item[1] = %#v, want the text recognized inside the picture", items[1])
+	}
+	if items[2][DocTypeKey] != DocTypeImage || items[2]["image"] != "data:image/png;base64,iVBORw0KGgo=" {
+		t.Errorf("item[2] = %#v, want the embedded image kept", items[2])
+	}
+	if items[3]["text"] != "Done.\n" {
+		t.Errorf("item[3] = %#v, want the trailing paragraph", items[3])
+	}
+}
+
+func TestJSONParser_DoclingInlineGroupsContentLayersAndOrig(t *testing.T) {
+	prov := func(left int) string {
+		return fmt.Sprintf(`"prov": [{"page_no": 1, "bbox": {"l": %d, "t": 100, "r": %d, "b": 115, "coord_origin": "TOPLEFT"}}]`, left, left+40)
+	}
+	data := []byte(`{
+		"schema_name": "DoclingDocument",
+		"body": {"children": [
+			{"$ref": "#/texts/6"}, {"$ref": "#/groups/0"}, {"$ref": "#/texts/7"}, {"$ref": "#/texts/8"}
+		]},
+		"groups": [
+			{"label": "inline", "children": [
+				{"$ref": "#/texts/0"}, {"$ref": "#/groups/1"}, {"$ref": "#/pictures/0"},
+				{"$ref": "#/texts/3"}, {"$ref": "#/texts/4"}, {"$ref": "#/texts/5"}
+			]},
+			{"label": "unspecified", "children": [{"$ref": "#/texts/1"}, {"$ref": "#/texts/2"}]}
+		],
+		"texts": [
+			{"text": "Energy is", "label": "text", ` + prov(72) + `},
+			{"text": "E = mc^2", "label": "formula", ` + prov(120) + `},
+			{"text": "exactly", "label": "text", ` + prov(170) + `},
+			{"text": "DRAFT", "label": "text", "content_layer": "furniture", ` + prov(220) + `},
+			{"text": "7", "label": "page_footer", ` + prov(270) + `},
+			{"text": "", "orig": "as shown.", "label": "text", ` + prov(320) + `},
+			{"text": "Running header", "label": "page_header"},
+			{"text": "Hidden note", "label": "text", "content_layer": "furniture"},
+			{"text": "", "orig": "Recovered from orig", "label": "text"},
+			{"text": "Figure 2: Inline diagram", "label": "caption"}
+		],
+		"pictures": [{"label": "picture", "captions": [{"$ref": "#/texts/9"}]}]
+	}`)
+
+	res := NewJSONParser().ParseWithResult(t.Context(), "inline.json", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	items := ItemsToMaps(res.JSON)
+	if len(items) != 3 {
+		t.Fatalf("expected paragraph, picture and recovered text, got %d: %#v", len(items), items)
+	}
+	if items[0]["text"] != "Energy is E = mc^2 exactly as shown.\n" {
+		t.Fatalf("item[0] = %#v, want one paragraph without furniture or footer", items[0])
+	}
+	rows, _ := ExtractPDFPositions(items[0])
+	if len(rows) != 4 {
+		t.Errorf("paragraph positions = %v, want one row per body fragment", rows)
+	}
+	if items[1][DocTypeKey] != DocTypeImage || items[1]["text"] != "Figure 2: Inline diagram" {
+		t.Errorf("item[1] = %#v, want the picture after the paragraph", items[1])
+	}
+	if items[2]["text"] != "Recovered from orig\n" {
+		t.Errorf("item[2] = %#v, want text recovered from orig", items[2])
+	}
 }
