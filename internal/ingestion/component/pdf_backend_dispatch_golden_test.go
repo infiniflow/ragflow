@@ -22,10 +22,10 @@ import (
 	"strings"
 	"testing"
 
-	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 
 	"gorm.io/gorm"
 )
@@ -38,14 +38,10 @@ type goldenRouteCapture struct {
 	modelRef string
 }
 
-type goldenSeams struct {
-	provider   func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error)
-	tenantProv func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error)
-	ocrProv    func(context.Context, *gorm.DB, string, string) string
-}
-
-// installGoldenSeams swaps every routing seam and restores it on cleanup.
-func installGoldenSeams(t *testing.T, cap *goldenRouteCapture, uuids map[string]string, ocrProviders map[string]string) *goldenSeams {
+// installGoldenSeams swaps every routing seam and the backend execution
+// adapters, restoring them on cleanup. Stubbing the adapters keeps golden
+// tests purely about routing decisions: no backend can reach the network.
+func installGoldenSeams(t *testing.T, cap *goldenRouteCapture, uuids map[string]string, ocrProviders map[string]string) {
 	t.Helper()
 	errProbe := errors.New("golden probe")
 	resolver := func(name string) func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
@@ -60,7 +56,7 @@ func installGoldenSeams(t *testing.T, cap *goldenRouteCapture, uuids map[string]
 	probe := func(name string) func(context.Context, *gorm.DB, string, string) bool {
 		return func(_ context.Context, _ *gorm.DB, _, selector string) bool { return selector == uuids[name] }
 	}
-	g := &goldenSeams{}
+	origBackends := dedicatedBackends
 	origMiners := resolveMinerUModelForDispatch
 	origPaddle := resolvePaddleOCRModelForDispatch
 	origSoMark := resolveSoMarkModelForDispatch
@@ -73,6 +69,7 @@ func installGoldenSeams(t *testing.T, cap *goldenRouteCapture, uuids map[string]
 		isUnlimitedOCRLayoutModelID, isMonkeyOCRLayoutModelID, isMonkeyOCRv2LayoutModelID,
 	}
 	t.Cleanup(func() {
+		dedicatedBackends = origBackends
 		resolveMinerUModelForDispatch, resolvePaddleOCRModelForDispatch = origMiners, origPaddle
 		resolveSoMarkModelForDispatch, resolveMonkeyOCRModelForDispatch = origSoMark, origMonkey
 		resolveModelConfig, resolveTenantOCRModelByProvider = origConfig, origTenant
@@ -84,34 +81,42 @@ func installGoldenSeams(t *testing.T, cap *goldenRouteCapture, uuids map[string]
 	resolvePaddleOCRModelForDispatch = resolver("paddleocr")
 	resolveSoMarkModelForDispatch = resolver("somark")
 	resolveMonkeyOCRModelForDispatch = resolver("monkeyocr")
-	g.provider = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		if cap.called == "" {
 			cap.called = "model-config"
 		}
 		return nil, "", "", nil, 0, errProbe
 	}
-	g.tenantProv = func(_ context.Context, _ *gorm.DB, _, provider string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+	resolveTenantOCRModelByProvider = func(_ context.Context, _ *gorm.DB, _, provider string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
 		if cap.called == "" {
 			cap.called = strings.ToLower(provider)
 		}
 		return nil, "", "", nil, 0, errProbe
 	}
-	resolveModelConfig, resolveTenantOCRModelByProvider = g.provider, g.tenantProv
 	isMinerULayoutModelID = probe("mineru")
 	isPaddleOCRLayoutModelID = probe("paddleocr")
 	isSoMarkLayoutModelID = probe("somark")
 	isUnlimitedOCRLayoutModelID = probe("unlimited-ocr-2")
 	isMonkeyOCRLayoutModelID = probe("monkeyocr")
 	isMonkeyOCRv2LayoutModelID = probe("monkeyocrv2")
-	g.ocrProv = func(_ context.Context, _ *gorm.DB, _, selector string) string { return ocrProviders[selector] }
-	selectedPDFOCRProvider = g.ocrProv
-	for _, name := range []string{
-		common.EnvMonkeyOCRv2ServerURL, common.EnvMonkeyOCRServerURL, common.EnvMonkeyOCRAPIServer,
-		common.EnvUnlimitedOCRServerURL, common.EnvUnlimitedOCRAPIServer,
-	} {
-		t.Setenv(name, "")
+	selectedPDFOCRProvider = func(_ context.Context, _ *gorm.DB, _, selector string) string { return ocrProviders[selector] }
+
+	// Replace every execution adapter with a stub that records which backend
+	// was selected and the modelRef it received, then returns a sentinel in
+	// Warnings. A soft backend (SoMark) reports handled=false to preserve its
+	// fall-through semantics; all others report handled=true.
+	stubbed := make([]pdfBackend, len(origBackends))
+	for i, backend := range origBackends {
+		name, soft := backend.name, backend.soft
+		stubbed[i] = backend
+		stubbed[i].dispatch = func(a dispatchArgs) (parser.ParseResult, bool, error) {
+			cap.called = name
+			cap.modelRef = a.modelRef
+			res := parser.ParseResult{Warnings: []string{"golden-dispatch-stub:" + name}}
+			return res, !soft, nil
+		}
 	}
-	return g
+	dedicatedBackends = stubbed
 }
 
 func allUUIDs() map[string]string {
@@ -121,24 +126,15 @@ func allUUIDs() map[string]string {
 	}
 }
 
-// goldenRoute derives the branch from the resolver that fired first, falling
-// back to the branch-specific error text the way the pre-existing parser-name
-// test does.
+// goldenRoute returns the backend recorded by the stubbed execution adapter.
+// No branch-specific error text is consulted: the route is read directly from
+// the adapter that actually ran.
 func goldenRoute(t *testing.T, tenantID, field, value string, uuids map[string]string, ocr map[string]string) (string, string, bool, error) {
 	t.Helper()
 	cap := &goldenRouteCapture{}
 	installGoldenSeams(t, cap, uuids, ocr)
 	_, handled, err := dispatchPDFBackend(t.Context(), nil, "s.pdf", []byte("%PDF-1.4"), tenantID, schema.ParserSetup{field: value})
-	route := cap.called
-	if err != nil {
-		switch {
-		case strings.Contains(err.Error(), "Unlimited-OCR-2"):
-			route = "unlimited-ocr-2"
-		case strings.Contains(err.Error(), "MonkeyOCRv2"):
-			route = "monkeyocrv2"
-		}
-	}
-	return route, cap.modelRef, handled, err
+	return cap.called, cap.modelRef, handled, err
 }
 
 // Locks the accepted name forms. The parser-named instance on a different
@@ -267,4 +263,22 @@ func TestGolden_PDFBackendVisionTail(t *testing.T) {
 			t.Fatalf("handled=%v err=%v, want VLM tenant error", handled, err)
 		}
 	})
+}
+
+// The golden fixture must never drive a real OCR call. With a stubbed
+// execution adapter, the captured result carries a sentinel from the stub
+// instead of a network error from the real Unlimited-OCR dispatch.
+func TestGolden_DispatchAdaptersAreStubbed(t *testing.T) {
+	cap := &goldenRouteCapture{}
+	installGoldenSeams(t, cap, allUUIDs(), nil)
+	res, handled, err := dispatchPDFBackend(t.Context(), nil, "s.pdf", []byte("%PDF-1.4"), "", schema.ParserSetup{keyParseMethod: "unlimited-ocr-2"})
+	if err != nil {
+		t.Fatalf("stubbed dispatch must not error, got %v", err)
+	}
+	if !handled {
+		t.Fatal("stubbed dispatch must report handled=true")
+	}
+	if len(res.Warnings) != 1 || res.Warnings[0] != "golden-dispatch-stub:unlimited-ocr-2" {
+		t.Fatalf("Warnings = %v, want [golden-dispatch-stub:unlimited-ocr-2]", res.Warnings)
+	}
 }

@@ -33,19 +33,19 @@ const (
 	keyPages            = "pages"
 )
 
-// PDFDispatchSetup is the normalized view of a parser setup used only by the
+// pdfDispatchSetup is the normalized view of a parser setup used only by the
 // routing layer. The original map is retained so the execution layer keeps
 // reading every backend-specific field unchanged.
-type PDFDispatchSetup struct {
+type pdfDispatchSetup struct {
 	raw                      schema.ParserSetup
 	Method, Layout           string
 	MethodLower, LayoutLower string
 }
 
-func resolvePDFDispatchSetup(setup schema.ParserSetup) PDFDispatchSetup {
+func resolvePDFDispatchSetup(setup schema.ParserSetup) pdfDispatchSetup {
 	method := getStringOr(setup, keyParseMethod, "")
 	layout := getStringOr(setup, keyLayoutRecognizer, "")
-	return PDFDispatchSetup{
+	return pdfDispatchSetup{
 		raw:         setup,
 		Method:      method,
 		Layout:      layout,
@@ -57,7 +57,7 @@ func resolvePDFDispatchSetup(setup schema.ParserSetup) PDFDispatchSetup {
 // backendSelector is the shared selector view: layout_recognizer takes
 // precedence over parse_method, with the latter as the legacy fallback.
 type backendSelector struct {
-	setup PDFDispatchSetup
+	setup pdfDispatchSetup
 }
 
 func newBackendSelector(setup schema.ParserSetup) backendSelector {

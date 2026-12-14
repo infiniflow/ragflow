@@ -176,14 +176,14 @@ var dedicatedBackends = []pdfBackend{
 	},
 }
 
-type DedicatedSelection struct {
+type dedicatedSelection struct {
 	backend  *pdfBackend
 	modelRef string
 }
 
 // selectDedicatedBackend is a pure routing decision: no HTTP, no result
 // production. It returns the first matching backend and its modelRef.
-func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, setup schema.ParserSetup) *DedicatedSelection {
+func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, setup schema.ParserSetup) *dedicatedSelection {
 	selector := newBackendSelector(setup)
 	for i := range dedicatedBackends {
 		backend := &dedicatedBackends[i]
@@ -204,7 +204,7 @@ func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, s
 				zap.String("layout_recognizer", selector.setup.Layout),
 				zap.String("tenant_id", tenantID))
 		}
-		return &DedicatedSelection{
+		return &dedicatedSelection{
 			backend:  backend,
 			modelRef: selector.modelRef(byUUID, backend.refMode == refUUIDOnly),
 		}
@@ -212,7 +212,7 @@ func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, s
 	return nil
 }
 
-func runDedicated(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup, sel *DedicatedSelection) (parser.ParseResult, bool, error) {
+func runDedicated(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup, sel *dedicatedSelection) (parser.ParseResult, bool, error) {
 	backend := sel.backend
 	if backend.tenantPolicy == tenantRequire && tenantID == "" {
 		return parser.ParseResult{}, true, fmt.Errorf("parser: %s requires tenant_id", backend.tenantLabel)
@@ -273,7 +273,7 @@ const (
 	visionGeneric
 )
 
-type VisionSelection struct {
+type visionSelection struct {
 	kind     visionKind
 	modelID  string
 	provider string
@@ -281,21 +281,21 @@ type VisionSelection struct {
 
 // resolveVisionBackend decides the generic leg only after no dedicated
 // backend handled the request. It is a decision, not an execution.
-func resolveVisionBackend(ctx context.Context, db *gorm.DB, tenantID string, setup schema.ParserSetup) *VisionSelection {
+func resolveVisionBackend(ctx context.Context, db *gorm.DB, tenantID string, setup schema.ParserSetup) *visionSelection {
 	modelID, useVision := resolvePDFVisionModelID(setup)
 	if !useVision {
 		return nil
 	}
 	if provider := selectedPDFOCRProvider(ctx, db, tenantID, modelID); provider != "" {
 		if provider == "XiaomiOCR" {
-			return &VisionSelection{kind: visionXiaomiBypass, modelID: modelID}
+			return &visionSelection{kind: visionXiaomiBypass, modelID: modelID}
 		}
-		return &VisionSelection{kind: visionSelectedOCR, modelID: modelID, provider: provider}
+		return &visionSelection{kind: visionSelectedOCR, modelID: modelID, provider: provider}
 	}
-	return &VisionSelection{kind: visionGeneric, modelID: modelID}
+	return &visionSelection{kind: visionGeneric, modelID: modelID}
 }
 
-func runVision(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup, sel *VisionSelection) (parser.ParseResult, bool, error) {
+func runVision(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup, sel *visionSelection) (parser.ParseResult, bool, error) {
 	switch sel.kind {
 	case visionXiaomiBypass:
 		return parser.ParseResult{}, false, nil
