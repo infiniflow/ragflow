@@ -139,7 +139,9 @@ func (s *MetadataService) SearchMetadata(ctx context.Context, kbID, tenantID str
 }
 
 // SearchMetadataByKBs searches each tenant's metadata store, with size as the
-// per-tenant limit and the KB filter scoped to that tenant.
+// per-tenant limit and the KB filter scoped to that tenant. A caller that needs
+// every row, rather than a bounded read whose cut it can observe, reads it with
+// AllMetadataByKBs.
 func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []string, size int) (*SearchMetadataResponse, error) {
 	if len(kbIDs) == 0 {
 		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
@@ -152,20 +154,85 @@ func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []strin
 
 	response := &SearchMetadataResponse{MetadataRecords: make([]map[string]interface{}, 0)}
 	for _, group := range groups {
-		searchReq := &types.SearchMetadataRequest{
+		searchResult, err := s.docEngine.SearchMetadata(ctx, &types.SearchMetadataRequest{
 			TenantID: group.TenantID,
 			Limit:    size,
-			Filter: map[string]interface{}{
-				"kb_id": group.KBIDs,
-			},
-		}
-		searchResult, err := s.docEngine.SearchMetadata(ctx, searchReq)
+			Filter:   map[string]interface{}{"kb_id": group.KBIDs},
+		})
 		if err != nil {
 			return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
 		}
 		response.MetadataRecords = append(response.MetadataRecords, searchResult.MetadataRecords...)
 	}
 	return response, nil
+}
+
+// AllMetadataByKBs returns the metadata rows of every document of the knowledge
+// bases, reading each tenant's metadata store. A single read is capped at the
+// engine's result window, which silently drops the documents past it, so the
+// rows are scanned instead.
+func (s *MetadataService) AllMetadataByKBs(ctx context.Context, kbIDs []string) (*SearchMetadataResponse, error) {
+	if len(kbIDs) == 0 {
+		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
+	}
+
+	groups, err := dao.GroupKBIDsByTenant(ctx, dao.DB, kbIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SearchMetadataResponse{MetadataRecords: make([]map[string]interface{}, 0)}
+	for _, group := range groups {
+		records, err := s.scanMetadata(ctx, group.TenantID, map[string]interface{}{"kb_id": group.KBIDs})
+		if err != nil {
+			return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
+		}
+		response.MetadataRecords = append(response.MetadataRecords, records...)
+	}
+	return response, nil
+}
+
+// metadataScanPage is the size of the first page scanMetadata reads.
+const metadataScanPage = 5000
+
+// scanMetadata reads every metadata row of a tenant that matches filter. The
+// rows are sorted on id so an engine can page past its result window:
+// Elasticsearch walks offsets past index.max_result_window with search_after,
+// which needs a sort, and walks again from the first row on every request.
+// So after the first page, the rest is read in one request sized by the
+// reported total, and the walk to the offset happens once instead of once per
+// page. Without a total, or when rows were added meanwhile, the scan goes on
+// page by page until a short page.
+func (s *MetadataService) scanMetadata(ctx context.Context, tenantID string, filter map[string]interface{}) ([]map[string]interface{}, error) {
+	records := []map[string]interface{}{}
+	page := metadataScanPage
+	if engine.Type(s.docEngine) == engine.EngineOpenGauss {
+		// No result window there: read the tenant's complete result in one
+		// repeatable-read snapshot.
+		page = math.MaxInt
+	}
+	offset, limit := 0, page
+	for {
+		searchResult, err := s.docEngine.SearchMetadata(ctx, &types.SearchMetadataRequest{
+			TenantID: tenantID,
+			Offset:   offset,
+			Limit:    limit,
+			Filter:   filter,
+			OrderBy:  (&types.OrderByExpr{}).Asc("id"),
+		})
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, searchResult.MetadataRecords...)
+		if len(searchResult.MetadataRecords) < limit {
+			return records, nil
+		}
+		offset += len(searchResult.MetadataRecords)
+		if total := int(searchResult.Total); total > 0 && offset >= total {
+			return records, nil
+		}
+		limit = max(int(searchResult.Total)-offset, page)
+	}
 }
 
 // MetadataForDocIDs returns doc_id → its metadata fields, reading ONLY the given documents
@@ -235,12 +302,7 @@ func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []strin
 		return make(common.MetaData), nil
 	}
 
-	limit := 10000
-	if engine.Type(s.docEngine) == engine.EngineOpenGauss {
-		// Read each tenant's complete result in one repeatable-read snapshot.
-		limit = math.MaxInt
-	}
-	result, err := s.SearchMetadataByKBs(ctx, kbIDs, limit)
+	result, err := s.AllMetadataByKBs(ctx, kbIDs)
 	if err != nil {
 		return nil, err
 	}
