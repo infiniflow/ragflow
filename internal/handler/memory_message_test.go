@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -113,54 +114,68 @@ func TestSearchMessageRejectsInvalidSimilarity(t *testing.T) {
 	}
 }
 
-func TestParseListMemoryFactsParamsPreservesZeroQuotas(t *testing.T) {
+// TestParseListMemoryFactsParamsRejectsExperimentKnobs pins the split between
+// the two retrieval paths. The ablation knobs (which arm ran, how the arms were
+// combined, how deep the pool went, how the page was allocated) are accepted
+// only on the internal retrieve endpoint. GET /facts names the offending knob
+// instead of dropping it: a silently ignored setting reads as "this knob has no
+// effect", which is the worst possible answer for an experiment.
+func TestParseListMemoryFactsParamsRejectsExperimentKnobs(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?raw_quota=0&topic_quota=0&entity_quota=0", nil)
-	_, params, ok := parseListMemoryFactsParams(c)
-	if !ok {
-		t.Fatalf("parseListMemoryFactsParams() rejected explicit 0 quotas: %s", w.Body.String())
-	}
-	for _, key := range []string{"raw_quota", "topic_quota", "entity_quota"} {
-		value, exists := params[key]
-		if !exists {
-			t.Fatalf("params[%q] omitted, explicit 0 must survive", key)
-		}
-		if value != 0 {
-			t.Fatalf("params[%q] = %#v, want 0", key, value)
-		}
-	}
-
-	wOmitted := httptest.NewRecorder()
-	cOmitted, _ := gin.CreateTestContext(wOmitted)
-	cOmitted.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?raw_quota=6", nil)
-	_, paramsOmitted, ok := parseListMemoryFactsParams(cOmitted)
-	if !ok {
-		t.Fatalf("parseListMemoryFactsParams() failed: %s", wOmitted.Body.String())
-	}
-	if paramsOmitted["raw_quota"] != 6 {
-		t.Fatalf("params[raw_quota] = %#v, want 6", paramsOmitted["raw_quota"])
-	}
-	if _, exists := paramsOmitted["topic_quota"]; exists {
-		t.Fatalf("omitted topic_quota unexpectedly populated: %#v", paramsOmitted["topic_quota"])
-	}
-
-	for _, query := range []string{"raw_quota=-1", "topic_quota=bad", "entity_quota=-3"} {
-		t.Run("reject_"+query, func(t *testing.T) {
-			wErr := httptest.NewRecorder()
-			cErr, _ := gin.CreateTestContext(wErr)
-			cErr.Params = gin.Params{{Key: "memory_id", Value: "mem-1"}}
-			cErr.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?"+query, nil)
-			(&MemoryHandler{}).ListMemoryFacts(cErr)
-			var payload struct{ Code int }
-			if err := json.Unmarshal(wErr.Body.Bytes(), &payload); err != nil {
+	for _, query := range []string{
+		"fusion=rrf",
+		"arms=semantic",
+		"boosts=none",
+		"pool=200",
+		"raw_quota=0",
+		"topic_quota=8",
+		"entity_quota=0",
+		"observation_quota=0.4",
+		"evidence_floor=0.1",
+		"superseded_last=on",
+		"topic_layout=sequence",
+	} {
+		t.Run(query, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodGet, "/memories/mem-1/facts?"+query, nil)
+			if _, _, ok := parseListMemoryFactsParams(context); ok {
+				t.Fatalf("%s was accepted on the public endpoint", query)
+			}
+			var payload struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
 				t.Fatal(err)
 			}
 			if payload.Code != int(common.CodeArgumentError) {
-				t.Fatalf("code = %d, want %d; body=%s", payload.Code, common.CodeArgumentError, wErr.Body.String())
+				t.Fatalf("code = %d, want %d", payload.Code, common.CodeArgumentError)
+			}
+			if !strings.Contains(payload.Message, "internal/memories") {
+				t.Fatalf("message does not point at the internal endpoint: %q", payload.Message)
 			}
 		})
+	}
+}
+
+// TestParseListMemoryFactsParamsKeepsProductParameters pins that the split did
+// not take the product parameters with it: a temporal filter and a page size
+// still parse on /facts.
+func TestParseListMemoryFactsParamsKeepsProductParameters(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest(http.MethodGet,
+		"/memories/mem-1/facts?as_of=2024-06-01T00:00:00&query_date=2024-06-02T00:00:00&limit=20", nil)
+	_, params, ok := parseListMemoryFactsParams(context)
+	if !ok {
+		t.Fatalf("product parameters were rejected: %s", recorder.Body.String())
+	}
+	if params["as_of"] != "2024-06-01T00:00:00" || params["query_date"] != "2024-06-02T00:00:00" {
+		t.Fatalf("temporal parameters = %v / %v", params["as_of"], params["query_date"])
+	}
+	if params["top_n"] != 20 {
+		t.Fatalf("top_n = %v, want 20", params["top_n"])
 	}
 }

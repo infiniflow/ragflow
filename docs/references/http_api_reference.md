@@ -6779,12 +6779,27 @@ Success
             "message_type": "semantic",
             "source_id": "a1b2c3d4e5f6",
             "status": true,
-            "valid_at": "2026-02-11 09:12:03"
+            "valid_at": "2026-02-11 09:12:03",
+            "score": 0.83,
+            "retrieval": "semantic,bm25",
+            "context": "Planning a move to Berlin",
+            "fact_kind": "event"
         }
     ],
     "message": "success"
 }
 ```
+
+Optional fields appear only when the row carries them:
+
+- `score`: `float`. The fused relevance of this row for the question. Omitted when the request had no `query`.
+- `rerank_score`: `float`. The reranker's own score, present only when a reranker is configured on the memory and it judged this row.
+- `retrieval`: `string`. Comma-separated names of the recall arms that surfaced the row (`semantic`, `bm25`, `graph`, `temporal`).
+- `conflict_of`: `string`. The id of the row this one contradicts, when the memory paired two opposing statements.
+- `sources`: `list[string]`. The message ids the row was extracted from.
+- `extraction_description`: `string`. The extractor's own note on the statement.
+- `context`: `string`. The scope the memory was written under (for example the project a preference belongs to). This is the memory's description at write time, not the surrounding conversation.
+- `fact_kind`: `string`. `event`, `preference`, or another extractor kind; distinguishes "an event with no date" from "a preference".
 
 Failure
 
@@ -6794,6 +6809,84 @@ Failure
     "message": "message_type 'facts' is not supported."
 }
 ```
+
+### Get Memory Status
+
+**GET** `/api/v1/memories/{memory_id}/status`
+
+Reports whether a memory has finished ingesting, without returning its rows. Poll this instead of fetching the whole memory view and inferring readiness from row counts: an extraction task that no worker has claimed yet leaves a memory with zero rows, which looks identical to a finished one.
+
+#### Request
+
+- Method: GET
+- URL: `/api/v1/memories/{memory_id}/status`
+- Headers:
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Response
+
+```json
+{
+    "code": 0,
+    "data": {
+        "memory_id": "6c8983badede11f083f184ba59bc53c7",
+        "rows": {"facts": 1140, "transcript": 181, "topics": 63, "observations": 819},
+        "tasks": {"outstanding": 0},
+        "consolidation": {"status": "idle", "attempt_count": 3, "failed_rows": 0, "last_error": ""},
+        "settled": true
+    },
+    "message": "success"
+}
+```
+
+- `rows`: `object`. Live row counts per family: extracted `facts`, the `transcript` channel, the `topics` channel, and merged `observations`.
+- `tasks.outstanding`: `int`. Extraction tasks that have not reached a terminal state.
+- `consolidation.status`: `string`. One of `idle`, `pending`, `running`, `waiting`, `exhausted`. `waiting` means a pass is parked because extraction still owns rows; `exhausted` means the pass failed often enough that it is no longer scheduled and needs `POST /memories/{memory_id}/consolidation` or new input.
+- `settled`: `bool`. The server's verdict: no outstanding task and no consolidation state above. Use this rather than recomputing the rule.
+
+### Retrieve Memory Facts
+
+**POST** `/api/v1/memories/{memory_id}/retrieve`
+
+The same recall as [List Memory Facts](#list-memory-facts), addressed as a request body. Prefer it when the query has structure (a list of row types, a validity window); `GET /facts` remains supported for simple calls.
+
+#### Request
+
+- Method: POST
+- URL: `/api/v1/memories/{memory_id}/retrieve`
+- Headers:
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+  - `'Content-Type: application/json'`
+
+##### Body
+
+```json
+{
+    "query": "where does the user live",
+    "limit": 20,
+    "offset": 0,
+    "types": ["memory_facts"],
+    "as_of": "2026-02-11T09:12:03",
+    "valid_at_from": "2026-01-01T00:00:00",
+    "valid_at_to": "2026-03-01T00:00:00",
+    "query_date": "2026-02-11T09:12:03",
+    "profile": "default",
+    "similarity_threshold": 0.2,
+    "keywords_similarity_weight": 0.7
+}
+```
+
+- `query`: `string`, *Optional*. A natural-language question. Empty lists facts newest first.
+- `limit`: `int`, *Optional*. Page size, default `20`. Values above `100` are clamped to `100` and never fail the request.
+- `offset`: `int`, *Optional*. Rows to skip. Default `0`.
+- `types`: `list[string]`, *Optional*. Row types to return: `memory_facts`, `memory_transcript`, `memory_topics`, `observation`. Defaults to the memory's fact types.
+- `as_of`, `valid_at_from`, `valid_at_to`, `query_date`: `timestamp`, *Optional*. Temporal filters, same semantics as [List Memory Facts](#list-memory-facts).
+- `profile`: `string`, *Optional*. A server-side retrieval preset. Selecting a name is the supported way to change retrieval behaviour.
+- `similarity_threshold`, `keywords_similarity_weight`: `float`, *Optional*. Hybrid retrieval knobs, defaults `0.2` and `0.7`.
+
+The response is the same row shape as [List Memory Facts](#list-memory-facts).
+
+> **Internal endpoint.** `POST /api/v1/internal/memories/{memory_id}/retrieve` accepts the same body plus an `overrides` object (`arms`, `boosts`, `fusion`, `pool`, `topic_quota`, `entity_quota`, `raw_quota`, `topic_layout`, `observation_quota`, `evidence_floor`, `superseded_last`). These are experiment controls, not API: their names, defaults and effects can change without notice, and a public request that names one is rejected with code `101`.
 
 ### Answer Memory
 

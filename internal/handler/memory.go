@@ -989,70 +989,21 @@ func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[str
 		"top_n":                      limit,
 		"offset":                     offset,
 	}
-	// arms restricts recall to a subset (semantic,lexical,graph,temporal). It
-	// exists for offline ablations; the service rejects unknown names.
-	for _, key := range []string{"as_of", "valid_at_from", "valid_at_to", "query_date", "arms", "boosts"} {
+	// The parameters a caller can reason about. Experiment controls (arms,
+	// boosts, fusion, pool, the channel quotas, the context cut-offs, the
+	// superseded-row policy) are not part of this endpoint: they live on
+	// POST /internal/memories/{memory_id}/retrieve as one `overrides` object.
+	// Naming one here is an error rather than a silent no-op — a dropped knob is
+	// how an experiment ends up reporting "no effect" for a setting it never set.
+	for _, key := range []string{"as_of", "valid_at_from", "valid_at_to", "query_date"} {
 		if value := strings.TrimSpace(c.Query(key)); value != "" {
 			params[key] = value
 		}
 	}
-	// fusion selects how the arms combine: "rrf" (default) fuses four arms in Go,
-	// "weighted_sum" keeps the pre-existing engine-side hybrid for an A/B.
-	if fusion := strings.ToLower(strings.TrimSpace(c.Query("fusion"))); fusion != "" {
-		if fusion != "rrf" && fusion != "weighted_sum" {
-			common.RespondError(c, common.CodeArgumentError, "fusion must be rrf or weighted_sum")
-			return nil, nil, false
-		}
-		params["fusion"] = fusion
-	}
-	// The context guards are optional cut-offs between fusion and the caller:
-	// evidence_floor (absolute dense score, 0 disables) and observation_quota
-	// (share of observation rows, 0..1). Both default to off so the ranking
-	// stays exactly as the arms produced it.
-	for _, key := range []string{"evidence_floor", "observation_quota"} {
-		if value := strings.TrimSpace(c.Query(key)); value != "" {
-			number, parseErr := strconv.ParseFloat(value, 64)
-			if parseErr != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number > 1 {
-				common.RespondError(c, common.CodeArgumentError, key+" must be a finite number between 0 and 1")
-				return nil, nil, false
-			}
-			params[key] = number
-		}
-	}
-	// pool pins the fused-list depth. It exists for offline ablations that have
-	// to hold the pool fixed while the page size varies; absent, the depth
-	// follows the page (offset + top_n x factor).
-	if value := strings.TrimSpace(c.Query("pool")); value != "" {
-		pool, parseErr := strconv.Atoi(value)
-		if parseErr != nil || pool <= 0 {
-			common.RespondError(c, common.CodeArgumentError, "pool must be a positive integer")
-			return nil, nil, false
-		}
-		params["pool"] = pool
-	}
-	// topic_quota, entity_quota, and raw_quota allocate page slots to non-fact
-	// channels. An omitted parameter keeps the channel's default policy, while
-	// an explicit 0 must survive to disable auto-selection on the service path.
-	for _, key := range []string{"topic_quota", "entity_quota", "raw_quota"} {
-		if value := strings.TrimSpace(c.Query(key)); value != "" {
-			quota, parseErr := strconv.Atoi(value)
-			if parseErr != nil || quota < 0 {
-				common.RespondError(c, common.CodeArgumentError, key+" must be a non-negative integer")
-				return nil, nil, false
-			}
-			params[key] = quota
-		}
-	}
-	// superseded_last=on puts the statements the memory closed (invalid_at)
-	// behind the ones still in force, so a point-value question is answered
-	// from the current value rather than from a superseded row that ranked
-	// higher on wording alone.
-	if value := strings.ToLower(strings.TrimSpace(c.Query("superseded_last"))); value != "" {
-		if value != "on" && value != "off" {
-			common.RespondError(c, common.CodeArgumentError, "superseded_last must be on or off")
-			return nil, nil, false
-		}
-		params["superseded_last"] = value
+	if override := memoryExperimentQueryOverride(c); override != "" {
+		common.RespondError(c, common.CodeArgumentError,
+			override+" is an experiment override: use POST /api/v1/internal/memories/{memory_id}/retrieve with an overrides object")
+		return nil, nil, false
 	}
 	if traceID := c.GetHeader(memoryFactTraceHeader); traceID != "" {
 		params["fact_trace_id"] = traceID
