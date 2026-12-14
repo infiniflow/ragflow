@@ -131,6 +131,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000008` | Normalize stored XiaomiOCR PDF selections onto `parse_method` and `layout_recognizer` | Explicit migration runner |
 | `000009` | Add nullable turn snapshots to chat messages | Explicit migration runner, column presence |
 | `000010` | Create turn and operation receipts with request and execution ownership indexes | Explicit migration runner, table and index presence |
+| `000011` | Add `sync_logs.fetch_retry_set`, the retry set a run hands to the next sync task | Explicit migration runner, column presence |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
 

@@ -62,7 +62,7 @@ func TestMigrateAddsTheFetchRetrySetToAVersionedDatabase(t *testing.T) {
 	if status != "DONE" {
 		t.Fatalf("existing row status = %q, want DONE", status)
 	}
-	if latest, initialized, err := readVersion(t.Context(), db); latest != 11 || !initialized || err != nil {
+	if latest, initialized, err := readVersion(t.Context(), db); latest != appDatabaseVersion || !initialized || err != nil {
 		t.Fatalf("migration version = %d, initialized = %t, err = %v", latest, initialized, err)
 	}
 	// A committed schema change can precede the recorded version, so the step
