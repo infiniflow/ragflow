@@ -982,6 +982,16 @@ export async function layoutCanvasNodes(input: {
     childrenByParent.set(node.parentId, children);
   }
 
+  const frameResizeDependents = new Map<string, string[]>();
+  const owningRoot = (frameId: string) => {
+    let current = frameId;
+    let parent = byId.get(current)?.parentId;
+    while (parent) {
+      current = parent;
+      parent = byId.get(current)?.parentId;
+    }
+    return current;
+  };
   const frameSize = new Map<string, Size>();
   const sizeWithFrame = (node: CanvasLayoutNode): Size =>
     frameSize.get(node.id) ?? nodeSize(node);
@@ -1024,7 +1034,13 @@ export async function layoutCanvasNodes(input: {
         ...positionFromBox(box),
         ...(frame ? { width: frame.width, height: frame.height } : {}),
       };
-      if (changed(node, update)) updates.set(id, update);
+      if (!changed(node, update)) continue;
+      updates.set(id, update);
+      if (!resizeFrame) continue;
+      const root = owningRoot(parentId);
+      const dependents = frameResizeDependents.get(root) ?? [];
+      dependents.push(id);
+      frameResizeDependents.set(root, dependents);
     }
     if (!resizeFrame) continue;
     const fitted = fitFrame(boxes);
@@ -1069,6 +1085,12 @@ export async function layoutCanvasNodes(input: {
         ...(frame ? { width: frame.width, height: frame.height } : {}),
       };
       if (changed(node, update)) updates.set(id, update);
+    }
+  } else {
+    for (const [rootId, ids] of frameResizeDependents) {
+      if (!scope.has(rootId)) continue;
+      for (const id of ids) updates.delete(id);
+      frameSize.delete(rootId);
     }
   }
 

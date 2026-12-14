@@ -651,6 +651,47 @@ describe('layoutCanvasNodes', () => {
     }
   });
 
+  it('rejects child moves when a selected frame cannot grow past a stationary card', async () => {
+    const group = node('group', 400, 80, {
+      type: 'iterationNode',
+      width: 500,
+      height: 240,
+      measured: { width: 500, height: 240 },
+    });
+    const start = node('start', 80, 40, {
+      parentId: 'group',
+      width: 80,
+      height: 40,
+      measured: { width: 80, height: 40 },
+    });
+    const left = node('left', 180, 80, { parentId: 'group' });
+    const right = node('right', 360, 80, { parentId: 'group' });
+    const held = node('held', 400, 340);
+    const sibling = node('sibling', 980, 80);
+    const nodes = [group, start, left, right, held, sibling];
+    const updates = await layoutCanvasNodes({
+      nodes,
+      edges: [],
+      selectedNodeIds: ['group', 'start', 'left', 'right', 'sibling'],
+    });
+    expect(updates.has('group')).toBe(false);
+    expect(updates.has('left')).toBe(false);
+    expect(updates.has('right')).toBe(false);
+    expect(updates.has('start')).toBe(false);
+    const next = await placed(nodes, updates);
+    const nextGroup = next.find((item) => item.id === 'group');
+    expect(nextGroup?.width).toBe(500);
+    expect(nextGroup?.height).toBe(240);
+    expect(next.find((item) => item.id === 'left')?.position).toEqual({
+      x: 180,
+      y: 80,
+    });
+    expect(next.find((item) => item.id === 'right')?.position).toEqual({
+      x: 360,
+      y: 80,
+    });
+  });
+
   it('places the upper switch output above the lower one when an earlier fan-out also reaches both cards', async () => {
     const begin = node('begin', 0, 80);
     const sw = node('sw', 300, 200, {
@@ -668,6 +709,37 @@ describe('layoutCanvasNodes', () => {
       edge('begin', 'b'),
       edge('sw', 'a', 'upper'),
       edge('sw', 'b', 'lower'),
+    ];
+    const next = await placed(nodes, await layoutCanvasNodes({ nodes, edges }));
+    const yOf = (id: string) =>
+      next.find((item) => item.id === id)?.position.y ?? 0;
+    expect(yOf('a')).toBeLessThan(yOf('b'));
+  });
+
+  it('keeps an inner switch order when one outer handle fans out to both of its cards', async () => {
+    const outer = node('outer', 200, 200, {
+      handles: [
+        { id: 'top', type: 'source', y: 20 },
+        { id: 'bottom', type: 'source', y: 80 },
+      ],
+    });
+    const inner = node('inner', 520, 180, {
+      handles: [
+        { id: 'top', type: 'source', y: 20 },
+        { id: 'bottom', type: 'source', y: 80 },
+      ],
+    });
+    const cardA = node('a', 860, 300);
+    const cardB = node('b', 860, 40);
+    const cardC = node('c', 520, 420);
+    const nodes = [outer, inner, cardA, cardB, cardC];
+    const edges = [
+      edge('outer', 'inner', 'top'),
+      edge('outer', 'a', 'top'),
+      edge('outer', 'b', 'top'),
+      edge('outer', 'c', 'bottom'),
+      edge('inner', 'a', 'top'),
+      edge('inner', 'b', 'bottom'),
     ];
     const next = await placed(nodes, await layoutCanvasNodes({ nodes, edges }));
     const yOf = (id: string) =>

@@ -165,9 +165,15 @@ export function analyzeFlow(
     const outs = byHandleOrder(switchId);
     outs.forEach((edge, index) => {
       if (edge.target === switchId || branchOf.has(edge.target)) return;
-      // A single-handle fan-out has no measured order of its own. A deeper
-      // switch that reaches the same card on a distinct output owns the lane.
-      if (!hasDistinctOutputOrder(switchId)) {
+      // One handle wired to several cards has no order of its own, even when
+      // another handle on the same switch does. A deeper switch that reaches
+      // the same card on a distinct output owns that lane.
+      const sameHandle =
+        (outgoing.get(switchId) ?? []).filter(
+          (candidate) =>
+            (candidate.sourceHandle ?? '') === (edge.sourceHandle ?? ''),
+        ).length > 1;
+      if (sameHandle || !hasDistinctOutputOrder(switchId)) {
         const deeperOwns = switches.some((other) => {
           if (other === switchId) return false;
           if ((depth.get(other) ?? 0) <= (depth.get(switchId) ?? 0)) {
