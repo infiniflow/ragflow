@@ -285,12 +285,13 @@ func (f *ModelFactory) NewDefaultTTSModel(ctx context.Context) (*modelModule.TTS
 func (f *ModelFactory) ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error) {
 	if modelType == entity.ModelTypeOCR {
 		modelName, instanceName, providerName := splitRightAnchoredModelName(modelRef)
-		if modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow" {
+		if (modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow") ||
+			strings.TrimSpace(modelRef) == "deepdoc" {
 			if err := f.authorize(ctx); err != nil {
 				return nil, err
 			}
 			return &modelModule.ModelInfo{
-				Name:         modelName,
+				Name:         strings.TrimSpace(modelName),
 				ProviderName: providerName,
 				InstanceName: instanceName,
 				ModelTypes:   []string{entity.ModelTypeOCR.String()},

@@ -89,6 +89,7 @@ const themeIcons = [
   LLMFactory.Perplexity,
   LLMFactory.Sarvam,
   LLMFactory.Scaleway,
+  LLMFactory.AMDTokenLab,
 ];
 
 const svgIcons = [
@@ -158,8 +159,10 @@ const svgIcons = [
   LLMFactory.UncensoredLabs,
   LLMFactory.Lunomi,
   LLMFactory.RuAPI,
+  LLMFactory.Vuto,
   LLMFactory.Infer,
   LLMFactory.AtmoRouter,
+  LLMFactory.AMDTokenLab,
 ];
 
 export const LlmIcon = ({
