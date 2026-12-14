@@ -47,6 +47,27 @@ export function layoutResultIsCurrent(
   );
 }
 
+const TOOL_HANDLES = new Set(['tool', 'agentBottom']);
+
+function withAttachedTools<T extends { source: string; target: string; sourceHandle?: string | null }>(
+  selected: Set<string>,
+  edges: T[],
+): Set<string> {
+  const next = new Set(selected);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const edge of edges) {
+      if (!TOOL_HANDLES.has(edge.sourceHandle ?? '')) continue;
+      if (next.has(edge.source) && !next.has(edge.target)) {
+        next.add(edge.target);
+        grew = true;
+      }
+    }
+  }
+  return next;
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -89,17 +110,23 @@ export function useCanvasAutoLayout(enabled = true): () => void {
           const revision = canvasGraphRevision(state);
           const lookup = flowStore.getState().nodeLookup;
           const selected = new Set(state.selectedNodeIds ?? []);
+          // A drag leaves one card selected. Tidy still lays out the
+          // whole canvas. Two or more selected cards lay out only that
+          // group, and each card keeps its tool.
+          const scope =
+            selected.size >= 2
+              ? withAttachedTools(selected, state.edges)
+              : new Set(state.nodes.map((node) => node.id));
           const partial =
-            selected.size > 0 &&
-            state.nodes.some((node) => !selected.has(node.id));
+            selected.size >= 2 &&
+            state.nodes.some((node) => !scope.has(node.id));
           const laidOut = autoLayout(
             partial
-              ? state.nodes.filter((node) => selected.has(node.id))
+              ? state.nodes.filter((node) => scope.has(node.id))
               : state.nodes,
             partial
               ? state.edges.filter(
-                  (edge) =>
-                    selected.has(edge.source) && selected.has(edge.target),
+                  (edge) => scope.has(edge.source) && scope.has(edge.target),
                 )
               : state.edges,
             (nodeId, handleId) => {
