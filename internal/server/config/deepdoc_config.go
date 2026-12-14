@@ -73,12 +73,6 @@ func (c *Config) SetDeepDocServerPort(port int) {
 	c.deepdoc.Port = port
 }
 
-// SetDeepDocModelDir overrides the resolved model directory. Used by embedded
-// callers and tests that construct the server without a config file.
-func (c *Config) SetDeepDocModelDir(dir string) {
-	c.deepdoc.ModelDir = strings.TrimSpace(dir)
-}
-
 // GetDeepDocDefaultInferenceURL returns the startup-configured default
 // inference URL (trimmed; empty means unconfigured).
 func (c *Config) GetDeepDocDefaultInferenceURL() string {
