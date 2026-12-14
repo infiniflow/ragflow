@@ -53,6 +53,11 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 		return fmt.Errorf("failed to add unique index on user.email: %w", err)
 	}
 
+	// Restore the SQL default on the legacy user.role_id column
+	if err := restoreLegacyUserRoleIDDefault(ctx, db); err != nil {
+		return fmt.Errorf("failed to restore default on user.role_id: %w", err)
+	}
+
 	// Add unique index on ingestion_task.document_id
 	if err := migrateIngestionTaskDocumentIDUnique(ctx, db); err != nil {
 		return fmt.Errorf("failed to add unique index on ingestion_task.document_id: %w", err)
@@ -1160,6 +1165,36 @@ func columnDefinition(ctx context.Context, db *gorm.DB, table, column string) (c
 		return "", false, false, err
 	}
 	return row.ColumnType, strings.EqualFold(row.IsNullable, "YES"), row.ColumnType != "", nil
+}
+
+// restoreLegacyUserRoleIDDefault restores DEFAULT 1 on the legacy, still NOT
+// NULL user.role_id column. Python created it with that default; Go releases
+// that declared the field without a default made GORM drop the stored default,
+// so inserts that omit the column failed with MySQL Error 1364. Fresh installs
+// have no role_id column and need no repair. SET DEFAULT is metadata-only on
+// MySQL and does not copy the table.
+func restoreLegacyUserRoleIDDefault(ctx context.Context, db *gorm.DB) error {
+	if db.Dialector.Name() == "sqlite" {
+		return nil
+	}
+	var row struct {
+		ColumnType    string
+		ColumnDefault *string
+	}
+	if err := db.WithContext(ctx).Raw(`
+		SELECT COLUMN_TYPE AS column_type, COLUMN_DEFAULT AS column_default
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+	`, "user", "role_id").Scan(&row).Error; err != nil {
+		return err
+	}
+	if row.ColumnType == "" {
+		return nil
+	}
+	if row.ColumnDefault != nil && strings.TrimSpace(*row.ColumnDefault) != "" {
+		return nil
+	}
+	return db.WithContext(ctx).Exec("ALTER TABLE user ALTER COLUMN role_id SET DEFAULT 1").Error
 }
 
 // isAutoIncrementColumn reports whether the column is declared AUTO_INCREMENT.
