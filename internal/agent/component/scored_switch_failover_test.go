@@ -59,6 +59,50 @@ func TestScoringFailoverCanRetry(t *testing.T) {
 	}
 }
 
+// statusErrPoster reproduces httpScoringPoster.Post's partial result: a
+// non-2xx status alongside a body-read error.
+type statusErrPoster struct {
+	status int
+	err    error
+}
+
+func (p statusErrPoster) Post(context.Context, scoringCall) ([]byte, int, error) {
+	return nil, p.status, p.err
+}
+
+func TestPostScoringCallKeepsStatusWhenBodyReadFails(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		wantRetry bool
+	}{
+		{"rejected payload with broken body", http.StatusBadRequest, false},
+		{"payload too large with broken body", http.StatusRequestEntityTooLarge, false},
+		{"unprocessable entity with broken body", http.StatusUnprocessableEntity, false},
+		{"unauthorized with broken body", http.StatusUnauthorized, true},
+		{"server error with broken body", http.StatusInternalServerError, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ScoredSwitchComponent{poster: statusErrPoster{status: tc.status, err: errors.New("body read failed")}}
+			_, err := c.postScoringCall(context.Background(), scoringCall{}, "")
+			if err == nil {
+				t.Fatal("expected wrapped request error")
+			}
+			var reqErr *scoringRequestError
+			if !errors.As(err, &reqErr) {
+				t.Fatalf("error type = %T, want *scoringRequestError", err)
+			}
+			if reqErr.status != tc.status {
+				t.Fatalf("status = %d, want %d", reqErr.status, tc.status)
+			}
+			if got := scoringFailoverCanRetry(err); got != tc.wantRetry {
+				t.Fatalf("scoringFailoverCanRetry = %v, want %v", got, tc.wantRetry)
+			}
+		})
+	}
+}
+
 func TestScoredSwitchNonGroupDoesNotRetry(t *testing.T) {
 	poster := &scriptPoster{status: http.StatusUnauthorized, body: []byte(`{"error":"unauthorized"}`)}
 	c := newTestSwitch(scoredSwitchParam{ModelID: "plain-scoring-model"}, poster)

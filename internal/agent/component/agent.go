@@ -891,45 +891,55 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	emittedVisible := false
 	var leadingWhitespace strings.Builder
 	emitting := false
-	emitContent := func(text string) error {
+	// emitContent reports whether anything was actually emitted. Hidden
+	// thinking, buffered whitespace, and structured-output deltas do not
+	// count: replaying them on another group member is still safe.
+	emitContent := func(text string) (bool, error) {
 		if text == "" {
-			return nil
+			return false, nil
 		}
 		if !emitting {
 			leadingWhitespace.WriteString(text)
 			if strings.TrimSpace(leadingWhitespace.String()) == "" {
-				return nil
+				return false, nil
 			}
 			text = leadingWhitespace.String()
 			emitting = true
 		}
 		emittedVisible = true
 		runtime.EmitAgentMessage(ctx, text, "")
-		return nil
+		return true, nil
 	}
 	streamFilter := newCitationMarkerStreamFilter(ids)
 	resp, _, err = streamChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, req,
-		func(delta string, isThink bool) error {
+		func(delta string, isThink bool) (bool, error) {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
 			if isThink || delta == "" {
-				return nil
+				return false, nil
 			}
 			// Structured output is normalized once after grounding. Streaming
 			// these deltas would duplicate that final emission, and the raw
 			// chunks would not match the cleaned content.
 			if len(p.OutputStructure) > 0 {
-				return nil
+				return false, nil
 			}
 			return emitContent(streamFilter.Push(delta))
 		},
 		// Non-streaming grounding never lived in the original code: the
 		// grounded answer is returned to the caller, not emitted. Keep emit a
 		// no-op and flush the marker filter once below for the streaming path.
-		func(_, _ string) error { return nil })
+		func(_, _ string) (bool, error) { return false, nil },
+		func() {
+			// A replayed attempt starts from a clean marker buffer.
+			streamFilter = newCitationMarkerStreamFilter(ids)
+			leadingWhitespace.Reset()
+			emitting = false
+			emittedVisible = false
+		})
 	if err == nil {
-		if flushErr := emitContent(streamFilter.Flush()); flushErr != nil {
+		if _, flushErr := emitContent(streamFilter.Flush()); flushErr != nil {
 			err = flushErr
 		}
 	}

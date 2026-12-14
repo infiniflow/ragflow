@@ -86,7 +86,12 @@ func (e *scoringRequestError) Unwrap() error { return e.err }
 func (c *ScoredSwitchComponent) postScoringCall(ctx context.Context, call scoringCall, apiKey string) ([]byte, error) {
 	body, status, err := c.posterOrDefault().Post(ctx, call)
 	if err != nil {
-		return nil, &scoringRequestError{err: fmt.Errorf("component: ScoredSwitch: model request failed: %w", err)}
+		// Keep the response status when the body read fails: a broken body on a
+		// 4xx is still a rejected payload and must not flip the group member.
+		return nil, &scoringRequestError{
+			err:    fmt.Errorf("component: ScoredSwitch: model request failed: %w", err),
+			status: status,
+		}
 	}
 	if status < 200 || status >= 300 {
 		return nil, &scoringRequestError{
