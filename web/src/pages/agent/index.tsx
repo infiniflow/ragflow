@@ -199,12 +199,9 @@ export default function Agent() {
         const stillOwned = graphBelongsToCanvas(id);
         const stillRestoring = isCanvasRestoring(id);
         if (!stillOwned && !stillRestoring) return undefined;
-        const base =
-          stillRestoring && stillOwned
-            ? buildDslData()
-            : stillOwned
-              ? captured
-              : (getRestoredDraftBase(id) ?? captured);
+        const base = stillOwned
+          ? buildDslData()
+          : (getRestoredDraftBase(id) ?? captured);
         if (!base) return undefined;
         noteWidgetSettings(id, widgetSettings);
         return saveAgent({

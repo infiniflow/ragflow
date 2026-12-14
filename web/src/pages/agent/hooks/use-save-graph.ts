@@ -11,7 +11,7 @@ import {
 } from '@/interfaces/database/agent';
 import {
   applyCanvasBackground,
-  useDraftCanvasBackground,
+  type CanvasBackgroundSetting,
 } from '@/components/canvas/canvas-background';
 import { formatDate } from '@/utils/date';
 import i18n from '@/locales/config';
@@ -79,6 +79,23 @@ export function enqueueCanvasDraft<T>(
   });
 }
 
+function graphSignature(
+  nodes: Array<{ id: string; position: { x: number; y: number } }>,
+  edges: Array<{
+    source: string;
+    target: string;
+    sourceHandle?: string | null;
+  }>,
+) {
+  const nodePart = nodes
+    .map((node) => `${node.id}:${node.position.x}:${node.position.y}`)
+    .join('|');
+  const edgePart = edges
+    .map((edge) => `${edge.source}:${edge.target}:${edge.sourceHandle ?? ''}`)
+    .join('|');
+  return `${nodePart}#${edgePart}`;
+}
+
 export const useSaveGraph = (
   showMessage: boolean = true,
   skipDetailRefresh: boolean = false,
@@ -94,13 +111,15 @@ export const useSaveGraph = (
   const { buildDslData } = useBuildDslData();
   const detailRef = useRef(data);
   detailRef.current = data;
+  const installedGraph = useRef('');
 
   // Draft saving is independent of run-readiness checks.
   const saveGraph = useCallback(
     (
       currentNodes?: RAGFlowNodeType[],
       otherParam?: {
-        globalVariables: Record<string, GlobalVariableType>;
+        globalVariables?: Record<string, GlobalVariableType>;
+        canvasBackground?: CanvasBackgroundSetting;
       },
       release?: boolean,
       autosave?: boolean,
@@ -135,16 +154,17 @@ export const useSaveGraph = (
             dsl: payload,
             ...extra,
           });
-          if (
-            response?.code === 0 &&
-            getGraphOwner() !== id &&
-            getActiveAgentId() === id
-          ) {
+          if (response?.code === 0 && getActiveAgentId() === id) {
             const graph = dslToGraph(payload);
+            const saved = graphSignature(graph.nodes, graph.edges);
             const store = useGraphStore.getState();
-            store.setNodes(graph.nodes);
-            store.setEdges(graph.edges);
-            setGraphOwner(id);
+            const current = graphSignature(store.nodes, store.edges);
+            if (getGraphOwner() !== id || current === installedGraph.current) {
+              store.setNodes(graph.nodes);
+              store.setEdges(graph.edges);
+              setGraphOwner(id);
+              installedGraph.current = saved;
+            }
           }
           return response;
         } catch (error) {
@@ -156,13 +176,12 @@ export const useSaveGraph = (
       const persist = (dsl: ReturnType<typeof buildDslData>) =>
         enqueueCanvasDraft(id, () => send(dsl));
 
-      const capturedBackground =
-        useDraftCanvasBackground.getState().settings[id];
+      const chosenBackground = otherParam?.canvasBackground;
 
       // A restore is already queued. Snapshotting now would capture the
       // pre-restore graph and overwrite the version when this write runs.
-      // The background is the one chosen for this call, not whatever is in
-      // the store when the queued rebuild actually runs.
+      // Only an explicit background choice is applied; other saves keep the
+      // background that is on the draft when they run.
       if (isCanvasRestoring(id)) {
         const previousVariables = detailRef.current?.dsl?.variables ?? {};
         return enqueueCanvasDraft(id, async () => {
@@ -175,8 +194,8 @@ export const useSaveGraph = (
               otherParam.globalVariables,
             );
           }
-          if (capturedBackground) {
-            dsl = applyCanvasBackground(dsl, capturedBackground);
+          if (chosenBackground) {
+            dsl = applyCanvasBackground(dsl, chosenBackground);
           }
           return send(dsl);
         });

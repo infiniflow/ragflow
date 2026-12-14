@@ -112,7 +112,7 @@ export function useCanvasBackground() {
         writeStoredCanvasBackground(id, confirmed);
       };
       return Promise.resolve(
-        saveGraph(undefined, undefined, undefined, true),
+        saveGraph(undefined, { canvasBackground: next }, undefined, true),
       ).then(
         (response) => {
           const latest = useDraftCanvasBackground.getState();
