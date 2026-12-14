@@ -239,7 +239,7 @@ func isMediaDocType(docType string) bool {
 // A generated preview can illustrate a chunk once it has text, but does
 // not constitute a standalone attachment.
 func hasMediaPayload(ck schema.ChunkDoc) bool {
-	return ck.Image != "" || ck.ImgID != "" || (ck.MediaRef != nil && !ck.MediaRef.Preview)
+	return ck.Image != "" || ck.ImgID != "" || (ck.MediaRef != nil && string(ck.Extra["media_preview"]) != "true")
 }
 
 // itemTextOrFallback returns the item's preferred text, or "".
@@ -437,12 +437,6 @@ func mediaChunkIdentity(image, imgID string, ref *entity.MediaRef) string {
 		return mediaChunkIDPrefix + hex.EncodeToString(sum[:])
 	}
 	if ref.Valid() {
-		if ref.Preview {
-			return ""
-		}
-		if ref.InlineSHA256 != "" {
-			return mediaChunkIDPrefix + ref.InlineSHA256
-		}
 		return mediaChunkIDPrefix + "sha256:" + ref.SHA256
 	}
 	if imgID != "" {

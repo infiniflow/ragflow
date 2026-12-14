@@ -75,7 +75,6 @@ func TestGeneralChunkerSkipsPDFStorageWithoutPendingCrops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref.Preview = true
 	comp, err := NewGeneralChunker(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +82,7 @@ func TestGeneralChunkerSkipsPDFStorageWithoutPendingCrops(t *testing.T) {
 	_, err = comp.Invoke(t.Context(), nil, map[string]any{
 		"file_type": "pdf", "name": "fig.pdf", "doc_id": "doc", "json": []map[string]any{
 			{"doc_type_kwd": "text", "text": "body"},
-			{"doc_type_kwd": "image", "text": "diagram", "media_ref": ref, "_pdf_positions": [][]int{{1, 10, 100, 10, 100}}},
+			{"doc_type_kwd": "image", "text": "diagram", "media_ref": ref, "media_preview": true, "_pdf_positions": [][]int{{1, 10, 100, 10, 100}}},
 		},
 	})
 	if err != nil {

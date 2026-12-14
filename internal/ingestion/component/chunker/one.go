@@ -148,13 +148,12 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 	if len(src) == 1 {
 		it := src[0]
 		docType := itemDocType(it)
-		text := itemTextOrFallback(it)
+		text := removeTag(itemTextOrFallback(it))
 		if strings.TrimSpace(text) == "" && !hasMediaPayload(it) {
 			return schema.ChunkDoc{}, "", false
 		}
 		out := schema.ChunkDoc{
-			// Strip parser coordinate tags (see emitOne).
-			Text:         removeTag(text),
+			Text:         text,
 			DocType:      docType,
 			Image:        it.Image,
 			ImgID:        it.ImgID,
@@ -184,7 +183,7 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 		if img == "" && it.Image != "" {
 			img = it.Image
 		}
-		if mediaRef == nil && it.MediaRef != nil && !it.MediaRef.Preview {
+		if mediaRef == nil && it.MediaRef != nil && hasMediaPayload(it) {
 			mediaRef = it.MediaRef
 		}
 		if mergePositions {

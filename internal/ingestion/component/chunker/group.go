@@ -325,31 +325,38 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		// A non-text group is a single atomic record (table/image): its text is
 		// taken verbatim — it emits records[0]["text"] unchanged instead of the
 		// group join, which would append a trailing newline.
+		first := g[0]
 		chunkText := removeTag(joinGroupText(g))
-		if !g[0].isText() {
-			chunkText = removeTag(g[0].text)
+		if !first.isText() {
+			chunkText = removeTag(first.text)
 		}
 		chunk := map[string]any{"text": chunkText}
+		// A generated preview belongs to the region. Its pixels do not
+		// determine the identity of the source item.
+		sourceRef := first.mediaRef
+		if preview, _ := first.parentMeta["media_preview"].(json.RawMessage); string(preview) == "true" {
+			chunk["media_preview"] = true
+			sourceRef = nil
+		}
 		mediaIdentity := ""
-		if !g[0].isText() && (g[0].contextAbove != "" || g[0].contextBelow != "") {
+		if !first.isText() && (first.contextAbove != "" || first.contextBelow != "") {
 			media := materializeMediaContext(schema.ChunkDoc{
-				Text: chunkText, ContextAbove: g[0].contextAbove, ContextBelow: g[0].contextBelow,
+				Text: chunkText, ContextAbove: first.contextAbove, ContextBelow: first.contextBelow,
 			})
 			chunk["text"] = media.Text
 			chunk["tk_nums"] = intValue(media.TKNums)
 			if chunkText == "" {
 				imgID := ""
-				if g[0].imgID != nil {
-					imgID = *g[0].imgID
+				if first.imgID != nil {
+					imgID = *first.imgID
 				}
-				mediaIdentity = mediaTextIdentity(mediaChunkIdentity(g[0].image, imgID, g[0].mediaRef), true, mergePositionMatrix(g[0].pdfPositions, g[0].positions))
+				mediaIdentity = mediaTextIdentity(mediaChunkIdentity(first.image, imgID, sourceRef), true, mergePositionMatrix(first.pdfPositions, first.positions))
 			}
 		}
-		if g[0].preserveOrder {
+		if first.preserveOrder {
 			chunk["_preserve_order"] = true
 		}
 		if !plain {
-			first := g[0]
 			if first.docType != "" {
 				chunk["doc_type_kwd"] = first.docType
 			}
@@ -393,9 +400,8 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		if m := mergePositionMatrix(posSrc...); m != nil {
 			chunk["positions"] = m
 		}
-		first := g[0]
 		if !plain && (first.docType == "image" || first.docType == "table") &&
-			chunkText == "" && first.image == "" && first.imgID == nil && (first.mediaRef == nil || first.mediaRef.InlineSHA256 == "") {
+			chunkText == "" && first.image == "" && first.imgID == nil {
 			if positions := mergePositionMatrix(first.pdfPositions, first.positions); positions != nil {
 				// Seed position-only media identity with coordinates so figures
 				// sharing a root heading stay distinct. The heading text is folded

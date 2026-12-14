@@ -806,8 +806,7 @@ func TestCropImageChunksCachedPDFFigures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref.Preview = true
-	figure := schema.ChunkDoc{DocType: "image", Text: "caption", MediaRef: &ref, PDFPositions: jsonPositions(t, []float64{1, 10, 100, 10, 100})}
+	figure := schema.ChunkDoc{DocType: "image", Text: "caption", MediaRef: &ref, Extra: map[string]json.RawMessage{"media_preview": json.RawMessage("true")}, PDFPositions: jsonPositions(t, []float64{1, 10, 100, 10, 100})}
 	empty := figure
 	empty.Text = ""
 	got := cropImageChunks(t.Context(), mockCropEngine{}, []schema.ChunkDoc{figure, empty})

@@ -114,11 +114,12 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 	seenPageIDs := make(map[string]int)
 	for _, ck := range chunks {
 		delete(ck, "media_omitted")
-		if ref := entity.MediaRefFromAny(ck["media_ref"]); ref != nil && ref.Preview {
+		if ck["media_preview"] == true {
 			if text, _ := ck["text"].(string); strings.TrimSpace(removeTag(text)) == "" {
 				delete(ck, "media_ref")
 			}
 		}
+		delete(ck, "media_preview")
 		if id, ok := ck["id"]; ok && id != "" {
 			continue
 		}

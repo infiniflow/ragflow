@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"image"
-	"math"
 	"sync"
 	"time"
 
@@ -33,7 +32,6 @@ import (
 	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 	"ragflow/internal/deepdoc/parser/pdf/util"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
-	"ragflow/internal/parser/parser"
 )
 
 // visionSourceFetcher and visionEngineOpener are the injection seams for the
@@ -46,12 +44,6 @@ var (
 )
 
 const visionPDFSourceBudget = 90 * time.Second
-
-type visionPageSizer interface {
-	PageSize(pageNum int) (float64, float64, error)
-}
-
-var _ visionPageSizer = (*deepdocpdf.PDFOxideEngine)(nil)
 
 func init() {
 	visionSourceFetcher = FetchBinary
@@ -89,38 +81,6 @@ func newVisionImageCropper(ctx context.Context, db *gorm.DB, inputs map[string]a
 		db:            db,
 		inputs:        inputs,
 	}, nil
-}
-
-// pdfSourcePositions returns the cropped positions when item requires the
-// source PDF: no inlined image but usable PDF positions. Prepare and Crop
-// share this predicate so a future condition change cannot make Prepare skip a
-// fetch that Crop then performs under image admission, silently reintroducing
-// the admission block.
-//
-// A page-only position (page number, no geometry) carries no crop region and
-// is skipped, so it never triggers a page render.
-func pdfSourcePositions(item map[string]any) ([]deepdoctype.Position, bool) {
-	if mediaRefPresent(item["media_ref"]) {
-		return nil, false
-	}
-	if img, _ := item["image"].(string); img != "" {
-		return nil, false
-	}
-	matrix, ok := parser.ExtractPDFPositions(item)
-	if !ok {
-		return nil, false
-	}
-	positions := util.PositionsFromMatrix(matrix)
-	regions := positions[:0]
-	for _, pos := range positions {
-		if pos.Right > pos.Left && pos.Bottom > pos.Top {
-			regions = append(regions, pos)
-		}
-	}
-	if len(regions) == 0 {
-		return nil, false
-	}
-	return regions, true
 }
 
 func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visionImage, error) {
@@ -174,7 +134,7 @@ func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visi
 	if len(single) == 0 {
 		return nil, nil
 	}
-	raster := util.CropSectionPositionsRasterLimited(positions, single, deepdoctype.DlaScale, maxVLMCropPixels)
+	raster := util.CropSectionPositionsRasterLimited(positions, single, deepdoctype.DlaScale, maxPDFCropPixels)
 	if raster == nil {
 		return nil, nil
 	}
@@ -192,42 +152,6 @@ func (c *visionPDFCropper) Prepare(ctx context.Context, item map[string]any) err
 		return err
 	}
 	return ctx.Err()
-}
-
-// pdfCropPages validates the combined raster size before rendering any page.
-func pdfCropPages(engine deepdoctype.PDFEngine, positions []deepdoctype.Position) map[int]struct{} {
-	pageNums := make(map[int]struct{}, len(positions))
-	for _, pos := range positions {
-		for _, pn := range pos.PageNumbers {
-			pageNums[pn] = struct{}{}
-		}
-	}
-	sizer, ok := engine.(visionPageSizer)
-	if !ok {
-		return nil
-	}
-	var totalPixels int64
-	for pageNum := range pageNums {
-		widthPoints, heightPoints, err := sizer.PageSize(pageNum)
-		if err != nil {
-			return nil
-		}
-		widthPixels := math.Ceil(widthPoints * deepdoctype.DlaScale)
-		heightPixels := math.Ceil(heightPoints * deepdoctype.DlaScale)
-		if math.IsNaN(widthPixels) || math.IsInf(widthPixels, 0) ||
-			math.IsNaN(heightPixels) || math.IsInf(heightPixels, 0) ||
-			widthPixels <= 0 || heightPixels <= 0 ||
-			widthPixels > maxVLMCropEdge || heightPixels > maxVLMCropEdge ||
-			widthPixels*heightPixels > float64(maxVLMCropPixels) {
-			return nil
-		}
-		pagePixels := int64(widthPixels * heightPixels)
-		if pagePixels > maxVLMCropPixels-totalPixels {
-			return nil
-		}
-		totalPixels += pagePixels
-	}
-	return pageNums
 }
 
 func (c *visionPDFCropper) ensureEngine() error {

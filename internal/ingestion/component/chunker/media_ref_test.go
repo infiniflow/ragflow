@@ -17,13 +17,14 @@ package chunker
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	medialib "ragflow/internal/parser/media"
@@ -431,26 +432,16 @@ func TestOneChunkerRejectsInvalidMediaRefRegardlessOfOrder(t *testing.T) {
 	}
 }
 
-func TestPDFMediaUploadParity(t *testing.T) {
+func TestPDFFigureUploads(t *testing.T) {
 	cache := &chunkerMediaCache{}
 	ctx := medialib.WithCache(t.Context(), cache)
-	data, err := base64.StdEncoding.DecodeString(pngBase64)
+	ref, err := cache.Put(ctx, "pdf", "image/png", []byte("figure"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	inline, err := cache.Put(ctx, "pdf", "image/png", data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	preview := inline
-	preview.Preview = true
-	sum := sha256.Sum256([]byte(pngBase64))
-	inline.InlineSHA256 = hex.EncodeToString(sum[:])
 	previous := ChunkImageUploader
 	t.Cleanup(func() { ChunkImageUploader = previous })
-	uploads := 0
 	ChunkImageUploader = func(_ context.Context, kb, id string, _ []byte) (string, error) {
-		uploads++
 		return kb + "-" + id, nil
 	}
 	components := titleFamilyComponents(t)
@@ -463,47 +454,43 @@ func TestPDFMediaUploadParity(t *testing.T) {
 	}
 	for _, tc := range components {
 		t.Run(tc.name, func(t *testing.T) {
-			run := func(text string, positioned bool, ref *entity.MediaRef, want int) any {
+			run := func(item map[string]any, want int) {
 				t.Helper()
-				item := map[string]any{"text": text, "doc_type_kwd": "image"}
-				if positioned {
-					item["_pdf_positions"] = [][]any{{1, 10, 100, 10, 100}}
-				}
-				if ref != nil {
-					item["media_ref"] = ref
-				} else {
-					item["image"] = pngBase64
-				}
-				uploads = 0
+				item["doc_type_kwd"], item["media_ref"] = "image", ref
+				cache.gets = 0
 				out, err := (&imageUploadDecorator{inner: tc.comp}).Invoke(ctx, nil, map[string]any{
 					"name": "fig.pdf", "kb_id": testKBID, "file_type": "pdf", "json": []map[string]any{item},
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if uploads != want {
-					t.Fatalf("text=%q positioned=%t ref=%+v: uploads=%d, want %d", text, positioned, ref, uploads, want)
-				}
-				if want == 0 {
-					return nil
-				}
 				chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
-				if len(chunks) != 1 || chunks[0]["media_ref"] != nil || chunks[0]["img_id"] == nil {
-					t.Fatalf("unexpected chunks: %v", chunks)
+				for _, ck := range chunks {
+					if ck["media_preview"] != nil || ck["media_ref"] != nil {
+						t.Fatalf("cache metadata leaked: %v", ck)
+					}
 				}
-				return chunks[0]["id"]
-			}
-			for _, positioned := range []bool{false, true} {
-				want := run("", positioned, nil, 1)
-				if got := run("", positioned, &inline, 1); got != want {
-					t.Fatalf("positioned=%t: id %v, want %v", positioned, got, want)
+				if cache.gets != want {
+					t.Fatalf("item=%v: cache reads=%d, want %d", item, cache.gets, want)
+				}
+				if want > 0 && len(uploadedMediaChunks(t, chunks)) != want {
+					t.Fatalf("missing image: %v", chunks)
+				}
+				if item["page_number"] == nil && item["_pdf_positions"] == nil {
+					if id := chunks[0]["id"]; id != common.ChunkID("", mediaChunkIDPrefix+"sha256:"+ref.SHA256) {
+						t.Fatalf("image ID %v does not match the content digest", id)
+					}
 				}
 			}
-			run("", true, &preview, 0)
-			run("caption", true, &preview, 1)
+			pos := [][]int{{1, 10, 100, 10, 100}}
+			run(map[string]any{"text": ""}, 1)
+			run(map[string]any{"text": "", "page_number": 2}, 1)
+			run(map[string]any{"text": "", "_pdf_positions": pos}, 1)
+			run(map[string]any{"text": "", "_pdf_positions": pos, "media_preview": true}, 0)
+			run(map[string]any{"text": "caption", "_pdf_positions": pos, "media_preview": true}, 1)
 		})
 	}
-	empty := schema.ChunkDoc{DocType: "image", MediaRef: &preview}
+	empty := schema.ChunkDoc{DocType: "image", MediaRef: &ref, Extra: map[string]json.RawMessage{"media_preview": json.RawMessage("true")}}
 	if _, _, ok := buildOneChunkFromItems([]schema.ChunkDoc{empty, empty}, nil, true); ok {
 		t.Error("empty regions produced a document chunk")
 	}

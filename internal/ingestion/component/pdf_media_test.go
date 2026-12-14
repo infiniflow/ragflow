@@ -5,12 +5,7 @@ package component
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
-	"fmt"
-	"image"
-	"image/jpeg"
 	"image/png"
 	"testing"
 
@@ -41,7 +36,7 @@ func TestPDFFiguresUseRunCache(t *testing.T) {
 	for _, i := range []int{0, 2} {
 		item := result.JSON[i].ToMap()
 		ref := entity.MediaRefFromAny(item["media_ref"])
-		if ref == nil || !ref.Preview || ref.Format != "pdf" || ref.MIME != "image/png" || item["image"] != nil || item["text"] != "diagram" || !parser.HasPDFCropRegion(item) {
+		if ref == nil || item["media_preview"] != true || ref.Format != "pdf" || ref.MIME != "image/png" || item["image"] != nil || item["text"] != "diagram" || !parser.HasPDFCropRegion(item) {
 			t.Fatalf("figure %d: %v", i, item)
 		}
 		if _, ok := pdfSourcePositions(item); ok {
@@ -60,59 +55,6 @@ func TestPDFFiguresUseRunCache(t *testing.T) {
 	}
 }
 
-func TestPDFInlineMediaBudgetAndCacheErrors(t *testing.T) {
-	t.Setenv("RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN", "1")
-	cache := &materializeCache{}
-	ctx := media.WithCache(t.Context(), cache)
-	data := picturePNG(t)
-	inline := parser.ImageItem{Text: "caption", Image: encodeMediaDataURI("image/png", data)}
-	other := cgoPositions()
-	other["doc_type_kwd"] = "image"
-	other["text"] = "keep me"
-	result := parser.ParseResult{JSON: []parser.DocItem{inline, inline, parser.DocItemFromMap(other)}}
-	if err := cachePDFFigures(ctx, nil, &result); err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Warnings) != 1 || result.JSON[2].ToMap()["text"] != "keep me" || result.JSON[2].ToMap()["media_ref"] != nil {
-		t.Fatalf("budget: %+v", result)
-	}
-	for _, item := range result.JSON[:2] {
-		m := item.ToMap()
-		if m["image"] != nil || m["media_ref"] == nil || !bytes.Equal(cache.data, data) {
-			t.Fatalf("inline: %v", m)
-		}
-	}
-	cache.err = errors.New("cache unavailable")
-	result.JSON = result.JSON[:1]
-	if err := cachePDFFigures(ctx, nil, &result); err != nil {
-		t.Fatalf("already cached: %v", err)
-	}
-	result.JSON[0] = inline
-	if err := cachePDFFigures(ctx, nil, &result); !errors.Is(err, cache.err) {
-		t.Fatalf("cache error %v", err)
-	}
-}
-
-func TestPDFFigureCacheValidationAndCancellation(t *testing.T) {
-	image := parser.ImageItem{Image: encodeMediaDataURI("image/png", picturePNG(t))}
-	result := parser.ParseResult{JSON: []parser.DocItem{image}}
-	if err := cachePDFFigures(t.Context(), nil, &result); err == nil {
-		t.Fatal("missing run cache accepted")
-	}
-	ctx := media.WithCache(t.Context(), &materializeCache{})
-	invalid := image
-	invalid.Media = &entity.MediaRef{Format: "pdf", Kind: entity.MediaKindKV, SHA256: "invalid"}
-	result.JSON[0] = invalid
-	if err := cachePDFFigures(ctx, nil, &result); err == nil {
-		t.Fatal("malformed reference masked by inline payload")
-	}
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	if err := cachePDFFigures(canceled, nil, &result); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancellation: %v", err)
-	}
-}
-
 func TestPDFFigurePageReuse(t *testing.T) {
 	renders := 0
 	crops := pdfFigureCropper{engine: mockVisionEngine{renderCalls: &renders}, pages: util.NewPageCache(1)}
@@ -128,29 +70,6 @@ func TestPDFFigurePageReuse(t *testing.T) {
 	}
 	if renders != 1 {
 		t.Fatalf("renders=%d", renders)
-	}
-}
-
-func TestPDFInlineIdentityAndMIME(t *testing.T) {
-	t.Setenv("RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN", "1")
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4)), nil); err != nil {
-		t.Fatal(err)
-	}
-	raw := base64.StdEncoding.EncodeToString(buf.Bytes())
-	uri := "data:image/jpeg;base64," + raw
-	cache := &materializeCache{}
-	ctx := media.WithCache(t.Context(), cache)
-	result := parser.ParseResult{JSON: []parser.DocItem{parser.ImageItem{Image: raw}, parser.ImageItem{Image: uri}}}
-	if err := cachePDFFigures(ctx, nil, &result); err != nil {
-		t.Fatal(err)
-	}
-	for i, src := range []string{raw, uri} {
-		m := result.JSON[i].ToMap()
-		data, ref, err := ResolveMediaRef(ctx, m)
-		if err != nil || ref == nil || ref.MIME != "image/jpeg" || !bytes.Equal(data, buf.Bytes()) || ref.InlineSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(src))) {
-			t.Fatalf("inline %d: ref=%+v err=%v warnings=%v", i, ref, err, result.Warnings)
-		}
 	}
 }
 

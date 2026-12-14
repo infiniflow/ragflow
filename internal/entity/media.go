@@ -56,12 +56,6 @@ type MediaRef struct {
 	MIME string `json:"mime,omitempty"`
 	// Size is the decoded image size in bytes.
 	Size int64 `json:"size,omitempty"`
-	// Preview identifies a generated region crop. Its source text determines
-	// whether the chunk is retrievable even when the crop is already cached.
-	Preview bool `json:"preview,omitempty"`
-	// InlineSHA256 preserves chunk identity when an inline payload is cached.
-	// SHA256 above always identifies the actual stored bytes.
-	InlineSHA256 string `json:"inline_sha256,omitempty"`
 }
 
 // Valid reports whether the reference carries the fields a resolver needs.
@@ -69,15 +63,13 @@ type MediaRef struct {
 // compares it as a string, so another spelling would turn a corrupt reference
 // into a silent lookup miss.
 func (r *MediaRef) Valid() bool {
-	return r != nil && r.Format != "" && r.Kind != "" && validMediaDigest(r.SHA256) &&
-		(r.InlineSHA256 == "" || (!r.Preview && validMediaDigest(r.InlineSHA256)))
-}
-
-func validMediaDigest(s string) bool {
-	if len(s) != sha256.Size*2 || strings.ToLower(s) != s {
+	if r == nil || r.Format == "" || r.Kind == "" || len(r.SHA256) != sha256.Size*2 {
 		return false
 	}
-	_, err := hex.DecodeString(s)
+	if strings.ToLower(r.SHA256) != r.SHA256 {
+		return false
+	}
+	_, err := hex.DecodeString(r.SHA256)
 	return err == nil
 }
 
@@ -85,7 +77,7 @@ func validMediaDigest(s string) bool {
 // decodes into a non-nil zero value; consumers normalize it back to nil so an
 // empty object keeps meaning "no reference".
 func (r *MediaRef) IsZero() bool {
-	return r == nil || (r.Format == "" && r.Kind == "" && r.Scope == "" && r.SHA256 == "" && r.MIME == "" && r.Size == 0 && !r.Preview && r.InlineSHA256 == "")
+	return r == nil || (r.Format == "" && r.Kind == "" && r.Scope == "" && r.SHA256 == "" && r.MIME == "" && r.Size == 0)
 }
 
 // MediaRefFromAny decodes a media_ref value from either its typed form or a

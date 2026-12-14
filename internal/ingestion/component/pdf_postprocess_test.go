@@ -4,7 +4,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"image"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -198,5 +202,84 @@ func TestStripBackendDescribedResultClearsMarker(t *testing.T) {
 	}
 	if text, _ := stripped.JSON[0].ToMap()["text"].(string); text != "t" {
 		t.Fatalf("text changed: %q", text)
+	}
+}
+
+func TestPDFInlineMediaBudgetAndCacheErrors(t *testing.T) {
+	t.Setenv("RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN", "1")
+	cache := &materializeCache{}
+	ctx := media.WithCache(t.Context(), cache)
+	data := picturePNG(t)
+	inline := parser.ImageItem{Text: "caption", Image: encodeMediaDataURI("image/png", data)}
+	other := parser.ImageItem{Text: "keep me", Image: visionTestPNGBase64(t)}
+	result := parser.ParseResult{JSON: []parser.DocItem{inline, inline, other}}
+	if err := cachePDFFigures(ctx, nil, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Warnings) != 1 || result.JSON[2].ToMap()["text"] != "keep me" || result.JSON[2].ToMap()["media_ref"] != nil {
+		t.Fatalf("budget: %+v", result)
+	}
+	for _, item := range result.JSON[:2] {
+		m := item.ToMap()
+		if m["image"] != nil || m["media_ref"] == nil || !bytes.Equal(cache.data, data) {
+			t.Fatalf("inline: %v", m)
+		}
+	}
+	cache.err = errors.New("cache unavailable")
+	result.JSON = result.JSON[:1]
+	if err := cachePDFFigures(ctx, nil, &result); err != nil {
+		t.Fatalf("already cached: %v", err)
+	}
+	result.JSON[0] = inline
+	if err := cachePDFFigures(ctx, nil, &result); !errors.Is(err, cache.err) {
+		t.Fatalf("cache error %v", err)
+	}
+}
+
+func TestPDFFigureCacheValidationAndCancellation(t *testing.T) {
+	image := parser.ImageItem{Image: encodeMediaDataURI("image/png", picturePNG(t))}
+	result := parser.ParseResult{JSON: []parser.DocItem{image}}
+	if err := cachePDFFigures(t.Context(), nil, &result); err == nil {
+		t.Fatal("missing run cache accepted")
+	}
+	ctx := media.WithCache(t.Context(), &materializeCache{})
+	invalid := image
+	invalid.Media = &entity.MediaRef{Format: "pdf", Kind: entity.MediaKindKV, SHA256: "invalid"}
+	result.JSON[0] = invalid
+	if err := cachePDFFigures(ctx, nil, &result); err == nil {
+		t.Fatal("malformed reference masked by inline payload")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := cachePDFFigures(canceled, nil, &result); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+func TestPDFInlineIdentityAndMIME(t *testing.T) {
+	t.Setenv("RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN", "1")
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4)), nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := base64.StdEncoding.EncodeToString(buf.Bytes())
+	uri := "data:image/jpeg;base64," + raw
+	cache := &materializeCache{}
+	ctx := media.WithCache(t.Context(), cache)
+	result := parser.ParseResult{JSON: []parser.DocItem{parser.ImageItem{Image: raw}, parser.ImageItem{Image: uri}}}
+	if err := cachePDFFigures(ctx, nil, &result); err != nil {
+		t.Fatal(err)
+	}
+	var first *entity.MediaRef
+	for i, item := range result.JSON {
+		m := item.ToMap()
+		data, ref, err := ResolveMediaRef(ctx, m)
+		if err != nil || ref == nil || ref.MIME != "image/jpeg" || !bytes.Equal(data, buf.Bytes()) || m["media_preview"] != nil {
+			t.Fatalf("inline %d: ref=%+v err=%v warnings=%v", i, ref, err, result.Warnings)
+		}
+		if first != nil && *first != *ref {
+			t.Fatal("equivalent encodings should share a media reference")
+		}
+		first = ref
 	}
 }

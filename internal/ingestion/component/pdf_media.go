@@ -45,7 +45,7 @@ func cachePDFFigures(ctx context.Context, source []byte, result *parser.ParseRes
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		m := result.JSON[i].ToMap()
+		m := maps.Clone(result.JSON[i].ToMap())
 		var ref *entity.MediaRef
 		var err error
 		payload, _ := m["image"].(string)
@@ -74,13 +74,12 @@ func cachePDFFigures(ctx context.Context, source []byte, result *parser.ParseRes
 				return "image/png", data, cropErr == nil
 			})
 			if ref != nil {
-				ref.Preview = true
+				m["media_preview"] = true
 			}
 		}
 		if err != nil {
 			return fmt.Errorf("PDF figure %d: %w", i, err)
 		}
-		m = maps.Clone(m)
 		delete(m, "image")
 		if ref != nil {
 			delete(m, "media_omitted")
@@ -101,7 +100,7 @@ func cachePDFInline(sink *media.Sink, payload string, result *parser.ParseResult
 		return nil, nil
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(encoded)))
-	ref, err := sink.Resolve(digest, media.Size(size), func() (string, []byte, bool) {
+	return sink.Resolve(digest, media.Size(size), func() (string, []byte, bool) {
 		data, decodeErr := base64.StdEncoding.DecodeString(encoded)
 		if decodeErr != nil {
 			return "", nil, false
@@ -115,15 +114,4 @@ func cachePDFInline(sink *media.Sink, payload string, result *parser.ParseResult
 		}
 		return mime, data, true
 	})
-	if ref != nil {
-		// Sink deduplicates by payload. Different wire encodings of that payload
-		// still have their own chunk identities.
-		inline := *ref
-		inline.InlineSHA256 = digest
-		if encoded != payload {
-			inline.InlineSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
-		}
-		ref = &inline
-	}
-	return ref, err
 }

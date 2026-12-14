@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"math"
 
 	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 	"ragflow/internal/deepdoc/parser/pdf/util"
@@ -68,4 +69,74 @@ func (c *pdfFigureCropper) crop(ctx context.Context, source []byte, positions []
 		return nil, fmt.Errorf("invalid or oversized crop")
 	}
 	return util.EncodePNG(crop)
+}
+
+// Bound the combined page raster before rendering for either caching or vision.
+const (
+	maxPDFCropPixels = 40_000_000
+	maxPDFCropEdge   = 12_000
+)
+
+type pdfPageSizer interface {
+	PageSize(pageNum int) (float64, float64, error)
+}
+
+var _ pdfPageSizer = (*deepdocpdf.PDFOxideEngine)(nil)
+
+// pdfCropPages validates the combined raster size before rendering any page.
+func pdfCropPages(engine deepdoctype.PDFEngine, positions []deepdoctype.Position) map[int]struct{} {
+	pageNums := make(map[int]struct{}, len(positions))
+	for _, pos := range positions {
+		for _, pn := range pos.PageNumbers {
+			pageNums[pn] = struct{}{}
+		}
+	}
+	sizer, ok := engine.(pdfPageSizer)
+	if !ok {
+		return nil
+	}
+	var totalPixels int64
+	for pageNum := range pageNums {
+		widthPoints, heightPoints, err := sizer.PageSize(pageNum)
+		if err != nil {
+			return nil
+		}
+		widthPixels := math.Ceil(widthPoints * deepdoctype.DlaScale)
+		heightPixels := math.Ceil(heightPoints * deepdoctype.DlaScale)
+		if math.IsNaN(widthPixels) || math.IsInf(widthPixels, 0) ||
+			math.IsNaN(heightPixels) || math.IsInf(heightPixels, 0) ||
+			widthPixels <= 0 || heightPixels <= 0 ||
+			widthPixels > maxPDFCropEdge || heightPixels > maxPDFCropEdge ||
+			widthPixels*heightPixels > float64(maxPDFCropPixels) {
+			return nil
+		}
+		pagePixels := int64(widthPixels * heightPixels)
+		if pagePixels > maxPDFCropPixels-totalPixels {
+			return nil
+		}
+		totalPixels += pagePixels
+	}
+	return pageNums
+}
+
+// pdfSourcePositions skips resolved images and page-only coordinates.
+func pdfSourcePositions(item map[string]any) ([]deepdoctype.Position, bool) {
+	if mediaRefPresent(item["media_ref"]) {
+		return nil, false
+	}
+	if img, _ := item["image"].(string); img != "" {
+		return nil, false
+	}
+	matrix, ok := parser.ExtractPDFPositions(item)
+	if !ok {
+		return nil, false
+	}
+	positions := util.PositionsFromMatrix(matrix)
+	regions := positions[:0]
+	for _, pos := range positions {
+		if pos.Right > pos.Left && pos.Bottom > pos.Top {
+			regions = append(regions, pos)
+		}
+	}
+	return regions, len(regions) > 0
 }
