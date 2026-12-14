@@ -500,6 +500,40 @@ func TestSendChannelAnswerDoesNotRetryAmbiguousWeComSend(t *testing.T) {
 	}
 }
 
+func TestWeComSendPreservesRetryabilityAfterRedactingTokenURL(t *testing.T) {
+	const secret = "TOKEN_FETCH_SECRET"
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	apiURL := server.URL
+	server.Close()
+	allowChannelURLForTest(t, apiURL)
+
+	encodingAESKey, _ := testWeComAESKey()
+	channel, err := newWeComChannel(wecomAccount{
+		AccountID:      "account-1",
+		ConnectionType: "webhook",
+		CorpID:         "corp-id",
+		AgentID:        1000001,
+		Secret:         secret,
+		Token:          "token",
+		AESKey:         encodingAESKey,
+		APIBaseURL:     apiURL,
+	})
+	if err != nil {
+		t.Fatalf("newWeComChannel() error = %v", err)
+	}
+
+	err = channel.Send(t.Context(), core.OutgoingMessage{ChatID: "user-1", Text: "answer"})
+	if err == nil {
+		t.Fatal("Send() succeeded with an unavailable token endpoint")
+	}
+	if !isRetryableChannelMessageError(err) {
+		t.Fatalf("token fetch failure lost its retry marker: %v", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("redacted error leaked corpsecret: %v", err)
+	}
+}
+
 func TestWeComWebSocketSubscribesHandlesAndSends(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	outgoing := make(chan map[string]any, 1)
@@ -1180,17 +1214,25 @@ func TestWeComWebhookRetriesAfterPreExecutionFailure(t *testing.T) {
 	}
 }
 
-func TestWeComWebhookKeepsCompletedTurnDeduplicatedAfterHandlerFailure(t *testing.T) {
+func TestWeComWebhookKeepsCompletedTurnDeduplicatedAfterFinalSendRetriesFail(t *testing.T) {
 	resetWeComDedupeForTest(t)
 	channel, aesKey := newWeComWebhookTestChannel(t, "account-completed")
 	server := &wecomWebhookServer{channels: map[string]*wecomChannel{"account-completed": channel}}
 
 	var calls atomic.Int32
 	called := make(chan struct{}, 2)
-	channel.SetMessageHandler(func(_ context.Context, _ core.IncomingMessage) error {
+	channel.SetMessageHandler(func(ctx context.Context, _ core.IncomingMessage) error {
 		calls.Add(1)
 		called <- struct{}{}
-		return errors.New("final reply delivery failed")
+		sender := &recordingChannel{
+			channelID: "wecom",
+			sendErrors: []error{
+				retryableChannelSendTestError{},
+				retryableChannelSendTestError{},
+				retryableChannelSendTestError{},
+			},
+		}
+		return sendChannelAnswer(ctx, sender, core.OutgoingMessage{ChatID: "user-1", Text: "answer"})
 	})
 
 	const messageID = "message-completed"
@@ -1206,7 +1248,7 @@ func TestWeComWebhookKeepsCompletedTurnDeduplicatedAfterHandlerFailure(t *testin
 		t.Fatal("timed out waiting for the handler")
 	}
 	if !waitForWeComDedupeState(t, dedupeKey, false, true) {
-		t.Fatal("completed turn must stay deduplicated after its final delivery fails")
+		t.Fatal("completed turn must stay deduplicated after final delivery retries fail")
 	}
 	if !waitForWeComWorkSlots(t, 0) {
 		t.Fatal("completed turn did not release its callback work slot")

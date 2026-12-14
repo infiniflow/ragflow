@@ -447,8 +447,22 @@ func sendChannelAnswer(ctx context.Context, ch core.Channel, msg core.OutgoingMe
 		}
 		delay *= 2
 	}
-	return fmt.Errorf("deliver WeCom answer after %d attempts: %w", attempts, err)
+	return &weComFinalSendError{attempts: attempts, err: err}
 }
+
+// weComFinalSendError marks an exhausted final-delivery retry. The turn has
+// already run, so callback redelivery must not execute it again.
+type weComFinalSendError struct {
+	attempts int
+	err      error
+}
+
+func (e *weComFinalSendError) Error() string {
+	return fmt.Sprintf("deliver WeCom answer after %d attempts: %v", e.attempts, e.err)
+}
+
+func (e *weComFinalSendError) Unwrap() error   { return e.err }
+func (e *weComFinalSendError) Retryable() bool { return false }
 
 // buildChannel constructs the platform-specific channel implementation for one chat_channel row.
 func buildChannel(accountID string, wanted desiredChannel) (core.Channel, error) {

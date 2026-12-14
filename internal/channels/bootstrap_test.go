@@ -252,6 +252,27 @@ func TestSendChannelAnswerRetriesWeComFinalDelivery(t *testing.T) {
 	}
 }
 
+func TestSendChannelAnswerMarksExhaustedRetriesNonRetryable(t *testing.T) {
+	ch := &recordingChannel{
+		channelID: "wecom",
+		sendErrors: []error{
+			retryableChannelSendTestError{},
+			retryableChannelSendTestError{},
+			retryableChannelSendTestError{},
+		},
+	}
+	err := sendChannelAnswer(t.Context(), ch, core.OutgoingMessage{ChatID: "user-1", Text: "answer"})
+	if err == nil {
+		t.Fatal("sendChannelAnswer() succeeded after every delivery attempt failed")
+	}
+	if isRetryableChannelMessageError(err) {
+		t.Fatalf("exhausted final delivery remained retryable: %v", err)
+	}
+	if ch.sendCalls != weComFinalSendAttempts {
+		t.Fatalf("send calls = %d, want %d", ch.sendCalls, weComFinalSendAttempts)
+	}
+}
+
 type retryableChannelSendTestError struct{}
 
 func (retryableChannelSendTestError) Error() string   { return "retryable send failure" }

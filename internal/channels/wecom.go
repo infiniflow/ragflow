@@ -342,7 +342,18 @@ func (c *wecomChannel) Send(ctx context.Context, msg core.OutgoingMessage) error
 	if c.account.ConnectionType == "websocket" {
 		return c.sendWebSocketMessage(msg)
 	}
-	return redactURLError(c.sendApplicationMessage(ctx, msg))
+	err := c.sendApplicationMessage(ctx, msg)
+	if err == nil {
+		return nil
+	}
+	// Rebuilding a *url.Error to remove credentials also drops the
+	// pre-dispatch retry marker used by the callback handler.
+	retryable := isRetryableChannelMessageError(err)
+	err = redactURLError(err)
+	if retryable && !isRetryableChannelMessageError(err) {
+		return &retryableWeComSendError{err: err}
+	}
+	return err
 }
 
 func (c *wecomChannel) runWebSocket(ctx context.Context) {
