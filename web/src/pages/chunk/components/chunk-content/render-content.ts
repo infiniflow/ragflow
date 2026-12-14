@@ -14,22 +14,15 @@
  *  limitations under the License.
  */
 
-import DOMPurify from 'dompurify';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import katex from 'katex';
 
 const MaxFormulaLength = 4096;
 const MaxFormulaCount = 256;
 const MaxMathLength = 32768;
 const MaxContentLength = 2_000_000;
-const LiteralElements = new Set([
-  'code',
-  'pre',
-  'script',
-  'style',
-  'textarea',
-  'title',
-  'noscript',
-]);
+const OpaqueElements = new Set(['script', 'style', 'textarea', 'title']);
+const LiteralElements = new Set(['code', 'pre', 'noscript', ...OpaqueElements]);
 
 type Formula = {
   source: string;
@@ -110,6 +103,20 @@ export function renderChunkContent(source: string, failureLabel: string) {
   let precedingBackslashes = 0;
 
   for (let i = 0; i < source.length;) {
+    const literal = literalStack.at(-1);
+    if (literal && OpaqueElements.has(literal)) {
+      // Raw-text/RCDATA bodies contain text, not nested tags or comments.
+      // Only their own closing tag can end this literal scope.
+      const closing = new RegExp(`</${literal}(?=[\\s/>])`, 'ig');
+      closing.lastIndex = i;
+      const match = closing.exec(source);
+      if (!match) {
+        protectedHtml += source.slice(i);
+        break;
+      }
+      protectedHtml += source.slice(i, match.index);
+      i = match.index;
+    }
     const tag = htmlToken(source, i);
     if (tag) {
       protectedHtml += source.slice(i, tag.end);
@@ -176,7 +183,10 @@ export function renderChunkContent(source: string, failureLabel: string) {
     // ambiguous currency/prose. Keep them literally; never join later dollars.
     const ambiguous =
       opener === '$' &&
-      (/^\s|\s$/.test(expression) || /^\d[\d.,\s]*$/.test(expression));
+      (/^\s|\s$/.test(expression) ||
+        /^\d[\d.,\s]*$/.test(expression) ||
+        (/^\d[\d.,]*\s*[-–—]\s*$/.test(expression) &&
+          /^\d/.test(source.slice(end + closer.length))));
     if (ambiguous) {
       // Even an incomplete tag-shaped '<y' can be consumed by HTML parsing.
       // Literal candidates need the same protection as renderable math.
@@ -201,12 +211,10 @@ export function renderChunkContent(source: string, failureLabel: string) {
     precedingBackslashes = 0;
   }
 
-  const root = DOMPurify.sanitize(protectedHtml, {
-    RETURN_DOM: true,
-  }) as HTMLElement;
-  root
-    .querySelectorAll('img')
-    .forEach((img) => img.replaceWith(document.createTextNode(img.outerHTML)));
+  const root = document.createElement('div');
+  // Preserve main's plain-text tag escaping and table-chunk policy. Math was
+  // protected first so HTML parsing cannot consume its comparison signs.
+  root.innerHTML = sanitizeChunkText(protectedHtml);
   // Keep the existing image-as-text policy, and do not allow other content to
   // fetch resources, apply styles, or open executable/remote nested documents.
   root

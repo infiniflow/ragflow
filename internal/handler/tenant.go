@@ -29,6 +29,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/server"
 	"ragflow/internal/service"
@@ -78,6 +79,9 @@ func (h *TenantHandler) setDefaultModels(c *gin.Context, wrapModels bool) {
 	}
 
 	common.SetOperationResource(c, "model_id", req.ModelID)
+	common.SetOperationResource(c, "model_provider", req.ModelProvider)
+	common.SetOperationResource(c, "model_instance", req.ModelInstance)
+	common.SetOperationResource(c, "model_name", req.ModelName)
 	common.SetOperationResource(c, "model_type", req.ModelType)
 	ctx := c.Request.Context()
 	code, err := h.userTenantService.SetModelSettings(ctx, &service.SetModelSettingsRequest{
@@ -348,20 +352,26 @@ func tenantSMTPConfig() (common.SMTPConfig, bool) {
 	return smtpCfg, true
 }
 
-func sendTenantInviteEmail(smtpCfg common.SMTPConfig, toEmail, recipientEmail, tenantID, inviter string) error {
+func sendTenantInviteEmail(smtpCfg common.SMTPConfig, toEmail, recipientEmail, tenantID, inviter string, joined bool) error {
 	from := mail.Address{
 		Name:    smtpCfg.MailFromName,
 		Address: smtpCfg.MailFromAddress,
 	}
 	to := mail.Address{Address: toEmail}
 	subject := "RAGFlow Invitation"
-	body := fmt.Sprintf(
-		"Hi %s,\n%s has invited you to join their team (ID: %s).\nClick the link below to complete your registration:\n%s\nIf you did not request this, please ignore this email.\n",
-		recipientEmail,
-		inviter,
-		tenantID,
-		smtpCfg.MailFrontendURL,
-	)
+	var body string
+	if joined {
+		subject = "You have been added to a RAGFlow team"
+		body = fmt.Sprintf(
+			"Hi %s,\n%s added you to their team (ID: %s).\nSign in to RAGFlow to access the team:\n%s\nIf you did not expect this, please contact the team owner.\n",
+			recipientEmail, inviter, tenantID, smtpCfg.MailFrontendURL,
+		)
+	} else {
+		body = fmt.Sprintf(
+			"Hi %s,\n%s has invited you to join their team (ID: %s).\nClick the link below to complete your registration:\n%s\nIf you did not request this, please ignore this email.\n",
+			recipientEmail, inviter, tenantID, smtpCfg.MailFrontendURL,
+		)
+	}
 	message := strings.Join([]string{
 		fmt.Sprintf("From: %s", from.String()),
 		fmt.Sprintf("To: %s", to.String()),
@@ -506,10 +516,10 @@ func (h *TenantHandler) AddTenantMember(c *gin.Context) {
 	if inviter == "" {
 		inviter = user.Email
 	}
-	// The member is already invited at this point; a missing or broken SMTP
-	// setup must not turn the whole invitation into a failure.
+	// A missing or broken SMTP setup must not roll back the member change.
 	if smtpCfg, ok := tenantSMTPConfig(); ok {
-		if err = sendTenantInviteEmail(smtpCfg, req.Email, req.Email, tenantID, inviter); err != nil {
+		joined := resp.Status == entity.TenantMembershipStatusJoined
+		if err = sendTenantInviteEmail(smtpCfg, req.Email, req.Email, tenantID, inviter, joined); err != nil {
 			common.Warn("failed to send tenant invite email",
 				zap.String("tenant_id", tenantID),
 				zap.String("email", req.Email),

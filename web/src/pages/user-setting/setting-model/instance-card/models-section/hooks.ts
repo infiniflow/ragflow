@@ -81,6 +81,25 @@ export const API_KEY_GATED_LIST_PROVIDERS: string[] = [
   LLMFactory.WorldRouter,
 ];
 
+/**
+ * Providers whose available-model list is served from the bundled provider
+ * catalog (`conf/models/*.json`). The backend's list-models endpoint returns
+ * those catalog models even when no api_key or base_url has been supplied
+ * yet (an unreachable upstream is not fatal while a static catalog exists),
+ * so opening the add-instance (draft) card can fetch the list immediately
+ * instead of gating on credentials.
+ *
+ * MonkeyOCR / MonkeyOCRv2 are local OCR providers whose model is declared
+ * statically in their catalog files; Nace ships its decision + NDI-OCR roster
+ * in `nace.json`. These names are not in {@link LLMFactory}, so they are
+ * matched by their catalog string values.
+ */
+export const STATIC_CATALOG_LIST_PROVIDERS: string[] = [
+  'MonkeyOCR',
+  'MonkeyOCRv2',
+  LLMFactory.Nace,
+];
+
 // ---------------------------------------------------------------------------
 // Pure helpers (no React state, easy to test)
 // ---------------------------------------------------------------------------
@@ -447,6 +466,13 @@ export function useModelsCatalog({
       typeof creds.apiKey === 'object' && creds.apiKey !== null
         ? (creds.apiKey as Record<string, unknown>)
         : undefined;
+    // Providers that serve their model list from the bundled catalog get the
+    // list on draft open without waiting for an api_key / base_url (see
+    // STATIC_CATALOG_LIST_PROVIDERS). Saved instances still wait for their
+    // details so the fetch can reuse the stored credentials.
+    const bypassCredentialGate =
+      instanceName === DRAFT_INSTANCE_SENTINEL &&
+      STATIC_CATALOG_LIST_PROVIDERS.includes(providerName);
     const requiresApiKey =
       API_KEY_GATED_LIST_PROVIDERS.includes(providerName) ||
       (providerName === LLMFactory.Bedrock &&
@@ -459,8 +485,9 @@ export function useModelsCatalog({
     const hasBaseUrlField = creds.baseUrl !== undefined;
     const ready =
       !waitingForInstanceDetails &&
-      (!requiresApiKey || hasApiKey) &&
-      (!hasBaseUrlField || !!creds.baseUrl);
+      (bypassCredentialGate ||
+        ((!requiresApiKey || hasApiKey) &&
+          (!hasBaseUrlField || !!creds.baseUrl)));
     if (!ready) return;
     const frame = requestAnimationFrame(() => {
       if (hasAutoFetchedRef.current) return;

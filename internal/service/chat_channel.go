@@ -104,7 +104,7 @@ func (s *ChatChannelService) CreateChatChannel(ctx context.Context, name, channe
 	if err != nil {
 		return nil, err
 	}
-	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "chat", permission.ActionWrite); err != nil {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "chat", permission.ActionRead); err != nil {
 		return nil, err
 	}
 	if allowed, err := billing.Get().APIAuthAllowed(ctx, tenantID); !allowed {

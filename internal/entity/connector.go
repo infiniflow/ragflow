@@ -143,6 +143,12 @@ func (Connector2Kb) TableName() string {
 
 // SyncLogs sync logs model
 type SyncLogs struct {
+	// Identity is captured at creation so history survives resource deletion.
+	ConnectorName        *string `gorm:"column:connector_name;size:128" json:"-"`
+	DatasetName          *string `gorm:"column:dataset_name;size:128" json:"-"`
+	OwnerUserID          *string `gorm:"column:owner_user_id;size:32" json:"-"`
+	OwnerNickname        *string `gorm:"column:owner_nickname;size:100" json:"-"`
+	OwnerEmail           *string `gorm:"column:owner_email;size:255" json:"-"`
 	ID                   string  `gorm:"column:id;primaryKey;size:32" json:"id"`
 	ConnectorID          string  `gorm:"column:connector_id;size:32;index" json:"connector_id"`
 	TaskType             string  `gorm:"column:task_type;size:32;not null;default:sync;index" json:"task_type"`

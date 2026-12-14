@@ -527,8 +527,8 @@ func getChunkText(chunk map[string]any) string {
 		parts = append(parts, strings.TrimSpace(v))
 	}
 
-	// 2. Extract important keywords if present (supports []string, []any, string)
-	if kwdRaw, exists := chunk["important_kwd"]; exists && kwdRaw != nil {
+	// 2. Extract keywords if present (supports []string, []any)
+	if kwdRaw, exists := chunk["keywords"]; exists && kwdRaw != nil {
 		switch kwds := kwdRaw.(type) {
 		case []string:
 			for _, k := range kwds {
@@ -543,10 +543,6 @@ func getChunkText(chunk map[string]any) string {
 						parts = append(parts, s)
 					}
 				}
-			}
-		case string:
-			if k := strings.TrimSpace(kwds); k != "" {
-				parts = append(parts, k)
 			}
 		}
 	}
@@ -827,7 +823,7 @@ func jsonRepairExtract(raw string) map[string]any {
 // set, the few-shot examples and topN also participate: none of them is derived
 // from the chunk, so a change in any of them yields different tags. chunkText is
 // the exact text fed to the model (getChunkText folds in the chunk body and
-// important_kwd): it participates in the key so a change to the chunk's keywords
+// keywords): it participates in the key so a change to the chunk's keywords
 // — which changes the tagging prompt — busts the cache instead of serving stale
 // tags for up to the cache TTL.
 func taggerCacheKey(modelID, chunkID, chunkText string, allTags map[string]float64, examples []schema.TaggedChunk, topN int) string {

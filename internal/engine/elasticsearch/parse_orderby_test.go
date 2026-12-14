@@ -32,6 +32,13 @@ func TestParseOrderByExprSkipsLogicalID(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "stored chunk id is sortable",
+			expr: (&types.OrderByExpr{}).AscStored("id"),
+			want: []map[string]interface{}{
+				{"id": map[string]interface{}{"order": "asc", "unmapped_type": "keyword"}},
+			},
+		},
+		{
 			name: "id mixed with other fields keeps the others, drops id",
 			expr: (&types.OrderByExpr{}).Asc("weight_flt").Asc("id"),
 			want: []map[string]interface{}{

@@ -26,14 +26,17 @@ func TestDatasetMetadataConfigPersistenceAndValidation(t *testing.T) {
 		apiObject{"key": "author", "type": "string", "description": "Author name"},
 		apiObject{"key": "tags", "type": "list", "description": "Tag list", "enum": []string{"foo", "bar"}},
 	}
-	body := apiObject{"metadata": fields, "built_in_metadata": []any{apiObject{"key": "size", "type": "number", "description": "File size"}}}
+	// A built-in field is written by the ingestion pipeline as text, so its type is
+	// string or time: file_name carries the document name and update_time the
+	// timestamp.
+	body := apiObject{"metadata": fields, "built_in_metadata": []any{apiObject{"key": "file_name", "type": "string", "description": "File name"}}}
 	expected := apiObject{
 		"enabled": false,
 		"metadata": []any{
 			apiObject{"key": "author", "type": "string", "description": "Author name", "enum": nil},
 			apiObject{"key": "tags", "type": "list", "description": "Tag list", "enum": []any{"foo", "bar"}},
 		},
-		"built_in_metadata": []any{apiObject{"key": "size", "type": "number", "description": "File size", "enum": nil}},
+		"built_in_metadata": []any{apiObject{"key": "file_name", "type": "string", "description": "File name", "enum": nil}},
 	}
 	for _, enabled := range []bool{false, true} {
 		if enabled {
@@ -50,6 +53,8 @@ func TestDatasetMetadataConfigPersistenceAndValidation(t *testing.T) {
 		{"metadata": []any{apiObject{"key": "author", "type": "unknown"}}},
 		{"metadata": "invalid"},
 		{"enabled": "true"},
+		{"built_in_metadata": []any{apiObject{"key": "file_name", "type": "number"}}},
+		{"built_in_metadata": []any{apiObject{"key": "update_time", "type": "list"}}},
 	} {
 		restCode(t, restCall(t, TestConfig, http.MethodPut, path, invalid, nil), 200, 102)
 		if got := read(); !reflect.DeepEqual(got, expected) {
@@ -94,7 +99,9 @@ func TestDatasetMetadataSummaryAndFlattenedIdentities(t *testing.T) {
 		tags    apiObject
 		authors apiObject
 	}{
-		{"all_documents", nil, apiObject{"foo": float64(2), "bar": float64(2), "baz": float64(1)}, apiObject{"alice": float64(1), "bob": float64(1), "": float64(1)}},
+		// A blank value clears the field: the third document was given "author": "",
+		// so it holds no author at all and the summary counts none for it.
+		{"all_documents", nil, apiObject{"foo": float64(2), "bar": float64(2), "baz": float64(1)}, apiObject{"alice": float64(1), "bob": float64(1)}},
 		{"explicit_documents", apiObject{"doc_ids": strings.Join(ids[:2], ",")}, apiObject{"foo": float64(2), "bar": float64(1)}, apiObject{"alice": float64(1), "bob": float64(1)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,6 +155,10 @@ func TestDatasetMetadataSummaryAndFlattenedIdentities(t *testing.T) {
 		tags := object(t, data["tags"])
 		if len(tags) != len(tc.expected) {
 			t.Fatalf("flattened tags contain unexpected values: %v", tags)
+		}
+		authors := object(t, data["author"])
+		if _, listed := authors[""]; listed {
+			t.Fatalf("flattened author lists the cleared empty value: %v", authors)
 		}
 		for value, expectedIDs := range tc.expected {
 			var actual []string

@@ -11,8 +11,10 @@ import { useCanCreateChat } from '@/ee/pages/next-chats/chat-session-access';
 import { useShowPrivilegeDialog } from '@/ee/pages/next-chats/use-show-privilege-dialog';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useGoToPreviousPageOnEmpty } from '@/hooks/logic-hooks';
-import { useFetchChatList } from '@/hooks/use-chat-request';
-import { buildOwnersFilter } from '@/utils/list-filter-util';
+import {
+  useFetchChatFilters,
+  useFetchChatList,
+} from '@/hooks/use-chat-request';
 import { pick } from 'lodash';
 import { Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo } from 'react';
@@ -21,6 +23,7 @@ import { useSearchParams } from 'react-router';
 import { ChatCard } from './chat-card';
 import { useCreateChatDialog } from './hooks/use-create-chat';
 import { useRenameChat } from './hooks/use-rename-chat';
+import { buildPermissionFilterCollection } from '@/ee/utils/permission-filter';
 
 export default function ChatList() {
   const canCreateChat = useCanCreateChat();
@@ -37,8 +40,16 @@ export default function ChatList() {
     loading,
   } = useFetchChatList();
   const { t } = useTranslation();
-  const owners = [
-    buildOwnersFilter(data?.chats ?? [], undefined, t('common.owner')),
+  const { data: filterData } = useFetchChatFilters();
+  const filters = [
+    {
+      field: 'owner',
+      list: filterData.filter.owner,
+      label: t('common.owner'),
+    },
+    ...buildPermissionFilterCollection(filterData.filter, t).filter(
+      (filter) => filter.list.length > 0,
+    ),
   ];
   const {
     initialChatName,
@@ -142,7 +153,7 @@ export default function ChatList() {
           <NavGroupListFilterBar
             onSearchChange={handleInputChange}
             searchString={searchString}
-            filters={owners}
+            filters={filters}
             value={filterValue}
             onChange={handleFilterSubmit}
           >

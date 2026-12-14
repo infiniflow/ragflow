@@ -1046,14 +1046,14 @@ func (c *CLI) CommonShowCurrentCommand(commandCount int, cmd *Command) (Response
 	return result, nil
 }
 
-func (c *CLI) CommonShowAdminServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowAdmin(commandCount int, cmd *Command) (ResponseIf, error) {
 	return c.GetAdminServerInfo()
 }
 
-func (c *CLI) CommonShowAPIServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["api_server_name"].(string)
+func (c *CLI) CommonShowAPI(commandCount int, cmd *Command) (ResponseIf, error) {
+	apiServerName, ok := cmd.Params["api_client_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("api_server_name not provided")
+		return nil, fmt.Errorf("api_client_name not provided")
 	}
 	result, err := c.GetAPIServerInfo(apiServerName)
 	if err != nil {
@@ -1063,9 +1063,9 @@ func (c *CLI) CommonShowAPIServerCommand(commandCount int, cmd *Command) (Respon
 }
 
 func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["ingestor_server_name"].(string)
+	apiServerName, ok := cmd.Params["ingestor_client_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("ingestor_server_name not provided")
+		return nil, fmt.Errorf("ingestor_client_name not provided")
 	}
 	result, err := c.GetIngestorServerInfo(apiServerName)
 	if err != nil {
@@ -1075,9 +1075,9 @@ func (c *CLI) CommonShowIngestorServerCommand(commandCount int, cmd *Command) (R
 }
 
 func (c *CLI) CommonShowSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["syncer_server_name"].(string)
+	apiServerName, ok := cmd.Params["syncer_client_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("syncer_server_name not provided")
+		return nil, fmt.Errorf("syncer_client_name not provided")
 	}
 	result, err := c.GetFileSyncerServerInfo(apiServerName)
 	if err != nil {
@@ -1087,9 +1087,9 @@ func (c *CLI) CommonShowSyncerServerCommand(commandCount int, cmd *Command) (Res
 }
 
 func (c *CLI) CommonShowFileSyncerServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	apiServerName, ok := cmd.Params["syncer_server_name"].(string)
+	apiServerName, ok := cmd.Params["syncer_client_name"].(string)
 	if !ok {
-		return nil, fmt.Errorf("syncer_server_name not provided")
+		return nil, fmt.Errorf("syncer_client_name not provided")
 	}
 	result, err := c.GetFileSyncerServerInfo(apiServerName)
 	if err != nil {
@@ -1172,7 +1172,7 @@ func (c *CLI) CommonShowDeployCommand(commandCount int, cmd *Command) (ResponseI
 	return &result, nil
 }
 
-func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonListAPIClients(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
@@ -1207,7 +1207,7 @@ func (c *CLI) CommonListAPIServersCommand(commandCount int, cmd *Command) (Respo
 	return &result, nil
 }
 
-func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonListIngestorClients(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
@@ -1243,7 +1243,7 @@ func (c *CLI) CommonListIngestorServersCommand(commandCount int, cmd *Command) (
 	return &result, nil
 }
 
-func (c *CLI) CommonListFileSyncerServersCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonListSyncerClients(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	var result CommonResponse
 	result.Data = make([]map[string]interface{}, 0)
@@ -1488,7 +1488,8 @@ func (c *CLI) GetAPIServerInfo(serverName string) (ResponseIf, error) {
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
-	if c.Config.APIClientConfig.APIServerMap == nil || c.Config.APIClientConfig.APIServerMap[serverName] == nil {
+	// Ingestor and syncer modes start without an API client config.
+	if c.Config.APIClientConfig == nil || c.Config.APIClientConfig.APIServerMap[serverName] == nil {
 		result.Data["api_server"] = "N/A"
 	} else {
 		result.Data["api_server"] = serverName
@@ -1887,21 +1888,61 @@ func (c *CLI) CommonListFeaturesCommand(commandCount int, cmd *Command) (Respons
 	return HandleCommonDataResponse(resp, "list features")
 }
 
+// getDatasetIDByName resolves a dataset name to its ID.
+//
+// The request carries the exact name so a match beyond the first page is still
+// found, and a name that matches more than one dataset is rejected. Dataset
+// names are unique per tenant only, while this list spans every tenant the user
+// belongs to: picking the first match would silently target the wrong dataset,
+// which matters because the caller may go on to rebuild or delete it.
 func (c *CLI) getDatasetIDByName(datasetName string) (string, error) {
-	response, err := c.APIListDatasetsCommand(1, nil)
+	httpClient, err := c.apiModeClient()
 	if err != nil {
 		return "", err
 	}
-	commonResponse, ok := response.(*CommonResponse)
-	if !ok {
-		return "", fmt.Errorf("invalid response")
-	}
-	for _, dataset := range commonResponse.Data {
-		if dataset["name"] == datasetName {
-			return dataset["id"].(string), nil
+	query := url.Values{}
+	query.Set("name", datasetName)
+	query.Set("page_size", strconv.Itoa(common.MaxPageSize))
+	var matches []string
+	for page := common.DefaultPage; ; page++ {
+		query.Set("page", strconv.Itoa(page))
+		resp, err := httpClient.Request(1, http.MethodGet, "/datasets?"+query.Encode(), httpClient.AuthKind(), nil, nil)
+		if err != nil {
+			return "", err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("failed to list datasets: HTTP %d", resp.StatusCode)
+		}
+		var result CommonResponse
+		if err := json.Unmarshal(resp.Body, &result); err != nil {
+			return "", fmt.Errorf("invalid response: %w", err)
+		}
+		if result.Code != 0 {
+			return "", fmt.Errorf("%s", result.Message)
+		}
+		for _, dataset := range result.Data {
+			if dataset["name"] != datasetName {
+				continue
+			}
+			id, ok := dataset["id"].(string)
+			if !ok || id == "" {
+				return "", fmt.Errorf("invalid dataset ID in response")
+			}
+			matches = append(matches, id)
+		}
+		if len(result.Data) < common.MaxPageSize {
+			break
 		}
 	}
-	return "", fmt.Errorf("dataset %s not found", datasetName)
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("dataset %q not found", datasetName)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("dataset name %q matches %d datasets (%s): the name is unique only within a tenant, so rename it or target one explicitly",
+			datasetName, len(matches), strings.Join(matches, ", "))
+	}
 }
 
 func (c *CLI) getAgentIDByName(agentName string) (string, error) {

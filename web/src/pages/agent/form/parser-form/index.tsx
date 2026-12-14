@@ -1,7 +1,6 @@
 import { Collapse } from '@/components/collapse';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
 import { BlockButton, Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -78,7 +77,7 @@ function ParserItem({ name, index, canRemove, onRemove }: ParserItemProps) {
   }, [onRemove, index]);
 
   return (
-    <Card as="section" className="bg-bg-card px-5 py-2.5 border-none">
+    <>
       {/* The file format has no visible input; keep it registered so it is
           still submitted with the form. */}
       <input type="hidden" {...form.register(`setups.${index}.fileFormat`)} />
@@ -104,7 +103,7 @@ function ParserItem({ name, index, canRemove, onRemove }: ParserItemProps) {
           </div>
         )}
       </Collapse>
-    </Card>
+    </>
   );
 }
 

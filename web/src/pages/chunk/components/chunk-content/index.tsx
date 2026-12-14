@@ -85,7 +85,10 @@ export default function ChunkContent({ content, textMode }: Props) {
         </p>
       )}
       {raw || !result ? (
-        <pre className={styles.original} data-chunk-original>
+        <pre
+          className={`${styles.original} ${!raw && !expanded ? styles.collapsed : ''}`}
+          data-chunk-original
+        >
           {content}
         </pre>
       ) : (

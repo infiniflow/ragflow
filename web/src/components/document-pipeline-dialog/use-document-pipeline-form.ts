@@ -30,14 +30,15 @@ import {
 } from '@/utils/pipeline-operator';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { isEqual } from 'lodash';
-import { useCallback, useMemo } from 'react';
+import type { DSLComponents } from '@/interfaces/database/agent';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 import { buildParserSelectValue } from '@/hooks/use-parser-options';
 import { useParserTreeData } from '../parser-tree-select/use-parser-tree-data';
 import { usePrefillLatestPipelineVersion } from '../parser-tree-select/use-prefill-latest-pipeline-version';
-import { addParserConfigIssues } from '../pipeline-operator-tabs/parser-config-validation';
+import { validateParserSelection } from '../pipeline-operator-tabs/parser-config-validation';
 export interface IDocumentPipelineDialogProps {
   parserId: string;
   pipelineId?: string;
@@ -47,6 +48,14 @@ export interface IDocumentPipelineDialogProps {
   parserConfig?: Record<string, any>;
 }
 
+const FormSchema = z.object({
+  parse_type: z.nativeEnum(ParseType),
+  parser_id: z.string().optional(),
+  pipeline_id: z.string().optional(),
+  pipeline_version_id: z.string().optional(),
+  parser_config: z.record(z.string(), z.any()).optional(),
+});
+
 export function useDocumentPipelineForm({
   parserId,
   pipelineId,
@@ -55,44 +64,18 @@ export function useDocumentPipelineForm({
 }: IDocumentPipelineDialogProps) {
   const { t } = useTranslation();
 
-  const FormSchema = useMemo(
-    () =>
-      z
-        .object({
-          parse_type: z.nativeEnum(ParseType),
-          // Optional because it is only populated in BuiltIn mode; in Pipeline
-          // mode the field's input unmounts and RHF reports it as undefined.
-          // The superRefine below enforces it when BuiltIn is selected.
-          parser_id: z.string().optional(),
-          pipeline_id: z.string().optional(),
-          pipeline_version_id: z.string().optional(),
-          parser_config: z.record(z.string(), z.any()).optional(),
-        })
-        .superRefine((data, ctx) => {
-          if (
-            data.parse_type === ParseType.BuiltIn &&
-            !(data.parser_id ?? '').trim()
-          ) {
-            ctx.addIssue({
-              path: ['parser_id'],
-              message: t('common.pleaseSelect'),
-              code: 'custom',
-            });
-          }
-          if (data.parse_type === ParseType.Pipeline && !data.pipeline_id) {
-            ctx.addIssue({
-              path: ['pipeline_id'],
-              message: t('common.pleaseSelect'),
-              code: 'custom',
-            });
-          }
-          addParserConfigIssues(data.parser_config, ctx, t);
-        }),
-    [t],
-  );
-
+  const validation = useRef<{ missing: boolean; components?: DSLComponents }>({
+    missing: false,
+  });
   const form = useForm<z.infer<typeof FormSchema>>({
-    resolver: zodResolver(FormSchema),
+    resolver: (...args) => {
+      const { missing, components } = validation.current;
+      return zodResolver(
+        FormSchema.transform((data, ctx) =>
+          validateParserSelection(data, ctx, t, missing, components),
+        ),
+      )(...args);
+    },
     defaultValues: {
       parse_type: pipelineId ? ParseType.Pipeline : ParseType.BuiltIn,
       parser_id: parserId || '',
@@ -129,15 +112,9 @@ export function useDocumentPipelineForm({
     pipelineVersionId: selectedVersionId,
   });
 
-  // The merged parser tree owns the option data; reusing its existence
-  // verdict (same React Query cache, no extra fetches) flags a saved parser
-  // or pinned pipeline version that has since been deleted. The verdict
-  // drives the dialog display and submit guard directly — it never enters
-  // RHF's error lifecycle, so it can never go stale after the user picks a
-  // valid option (programmatic setValue does not revalidate).
   const { selectedLeafExists, loading: parserOptionsLoading } =
     useParserTreeData({ value: parserSelectValue });
-  const parserOptionMissing =
+  const selectedOptionMissing =
     !!parserSelectValue && !parserOptionsLoading && !selectedLeafExists;
 
   const isPipelineMode = parseType === ParseType.Pipeline;
@@ -149,9 +126,10 @@ export function useDocumentPipelineForm({
   // *reactive* value: it resolves after mount and the adoption effect below
   // re-fires when it does. (Reading it from a static prop captured before the
   // fetch would freeze it at undefined.) versions is newest-first.
-  const { data: versions = [] } = useFetchPipelineVersionList(
-    isPipelineMode ? selectedDataFlowId : undefined,
-  );
+  const { data: versions = [], loading: versionsLoading } =
+    useFetchPipelineVersionList(
+      isPipelineMode ? selectedDataFlowId : undefined,
+    );
   const latestVersionId = versions[0]?.id;
   // Outdated = pinned to a non-latest version, shown as a hint bang on the
   // parser select. Gated on Pipeline mode: a BuiltIn selection carries no
@@ -182,15 +160,41 @@ export function useDocumentPipelineForm({
   const isSavedBindingSelected =
     !!selectedPipelineId &&
     selectedPipelineId === savedPipelineId &&
-    (selectedVersionId ?? '') === savedVersionId;
+    (!isPipelineMode ||
+      (selectedVersionId ?? '') === (savedVersionId || latestVersionId || ''));
 
-  const { operatorNodes, loading: operatorNodesLoading } =
-    usePipelineOperatorNodes({
-      pipelineId: selectedPipelineId,
-      versionId: isPipelineMode ? selectedVersionId : undefined,
-      savedParserConfig: isSavedBindingSelected ? parserConfig : undefined,
-      isBuiltin: !isPipelineMode,
-    });
+  const {
+    operatorNodes,
+    loading: operatorNodesLoading,
+    components,
+    definitionUnavailable,
+  } = usePipelineOperatorNodes({
+    pipelineId: selectedPipelineId,
+    versionId: isPipelineMode ? selectedVersionId : undefined,
+    savedParserConfig: isSavedBindingSelected ? parserConfig : undefined,
+    isBuiltin: !isPipelineMode,
+    versionPending: versionsLoading || (!!latestVersionId && !savedVersionId),
+  });
+
+  const parserOptionMissing = selectedOptionMissing || !!definitionUnavailable;
+  useLayoutEffect(() => {
+    validation.current = { missing: parserOptionMissing, components };
+    const field = isPipelineMode ? 'pipeline_id' : 'parser_id';
+    if (
+      parserSelectValue &&
+      !parserOptionMissing &&
+      (!isPipelineMode || components) &&
+      form.getFieldState(field).error
+    ) {
+      form.clearErrors(field);
+    }
+  }, [
+    components,
+    form,
+    isPipelineMode,
+    parserOptionMissing,
+    parserSelectValue,
+  ]);
 
   useResetParserConfigOnPipelineChange({
     form,
@@ -198,13 +202,18 @@ export function useDocumentPipelineForm({
     versionId: isPipelineMode ? selectedVersionId : undefined,
     savedPipelineId,
     savedVersionId: isPipelineMode ? savedVersionId : undefined,
+    savedParserConfig: isSavedBindingSelected ? parserConfig : undefined,
+    components,
     operatorNodes,
   });
 
   // The tabs' starting values, already in the shape the server stores. The
   // enterprise seam supplies them for the version diff it writes; the
   // open-source build gets undefined and the save carries no defaults at all.
-  const parserConfigDefaults = useParserConfigDefaults(operatorNodes);
+  const parserConfigDefaults = useParserConfigDefaults(
+    operatorNodes,
+    components,
+  );
 
   // Design section 8 (T37): an unpinned document still pre-selects the latest
   // concrete version once the version list resolves. The "switch pipeline
@@ -251,7 +260,7 @@ export function useDocumentPipelineForm({
           config ?? {},
         )) {
           transformed[operatorId] = transformFormConfigToApi(
-            getOperatorType(operatorId),
+            getOperatorType(operatorId, components),
             operatorConfig as Record<string, any>,
           );
         }
@@ -274,7 +283,7 @@ export function useDocumentPipelineForm({
         parse_type: data.parse_type,
       };
     },
-    [operatorNodes, parserConfigDefaults],
+    [components, parserConfigDefaults],
   );
 
   return {

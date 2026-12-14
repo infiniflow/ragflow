@@ -5,6 +5,7 @@
  * open-source build keeps no version history, so the save carries no defaults
  * at all.
  */
-export const useParserConfigDefaults = (
+export const useParserConfigDefaults: (
   _operatorNodes: unknown[],
-): Record<string, any> | undefined => undefined;
+  _components?: unknown,
+) => Record<string, any> | undefined = () => undefined;

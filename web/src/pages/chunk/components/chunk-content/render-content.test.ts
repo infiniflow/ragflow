@@ -78,7 +78,7 @@ describe('chunk content math and HTML boundaries', () => {
     'renders comparisons without consuming adjacent prose: %s',
     (source, math) => {
       const { root, failures } = render(
-        `before<table><tr><td>${source}</td></tr></table>after`,
+        `<table><tr><td>before${source}after</td></tr></table>`,
       );
       expect(root.querySelector('annotation')?.textContent).toBe(math);
       expect(root.querySelectorAll('td')).toHaveLength(1);
@@ -90,6 +90,10 @@ describe('chunk content math and HTML boundaries', () => {
 
   it.each([
     'Cost $10 and $20.',
+    'Price $10-$20',
+    'Price $1,000.50–$2,000.75',
+    'Price $10—$20',
+    'Price $10-$20-$30',
     '\\$x_1\\$',
     '$ 20 $',
     '$3.9$',
@@ -101,6 +105,50 @@ describe('chunk content math and HTML boundaries', () => {
     expect(root.textContent).toBe(
       source.replace('&lt;', '<').replace('&gt;', '>'),
     );
+  });
+
+  it('preserves a currency range beside valid math without losing either dollar', () => {
+    const { root, failures } = render(
+      'Price $10-$20; formula $x_1$ then $10-20$',
+    );
+    expect(root.textContent?.startsWith('Price $10-$20; formula ')).toBe(true);
+    expect(
+      Array.from(root.querySelectorAll('annotation'), (el) => el.textContent),
+    ).toEqual(['x_1', '10-20']);
+    expect(failures).toBe(0);
+  });
+
+  it.each(['textarea', 'title', 'script', 'style'])(
+    'keeps tag-like text opaque inside %s and renders math after its end',
+    (tag) => {
+      const { root, failures } = render(
+        `<table><tr><td><${tag}><code><!-- </pre>$z_0$</${tag.toUpperCase()}>$x_1$</td></tr></table>`,
+      );
+      expect(root.querySelectorAll('.katex')).toHaveLength(1);
+      expect(root.querySelector('annotation')?.textContent).toBe('x_1');
+      expect(failures).toBe(0);
+      expect(root.textContent).not.toMatch(/RAGMATH[0-9a-f]+Z/);
+    },
+  );
+
+  it('renders the formula after the exact textarea review example', () => {
+    const { root, failures } = render('<textarea><code></textarea>$x_1$');
+    expect(root.querySelectorAll('.katex')).toHaveLength(1);
+    expect(root.querySelector('annotation')?.textContent).toBe('x_1');
+    expect(failures).toBe(0);
+  });
+
+  it('retains main plain-text tag escaping and retrieval highlights', () => {
+    const { root, failures } = render(
+      '<<RF-SPLIT>> <custom>text</custom> <em>hit</em> $x_1$',
+    );
+    expect(
+      root.textContent?.startsWith('<<RF-SPLIT>> <custom>text</custom> hit '),
+    ).toBe(true);
+    expect(root.querySelector('custom')).toBeNull();
+    expect(root.querySelector('em')?.textContent).toBe('hit');
+    expect(root.querySelector('annotation')?.textContent).toBe('x_1');
+    expect(failures).toBe(0);
   });
 
   it('does not cross tags, cells, comments, code or pre', () => {
@@ -154,7 +202,9 @@ describe('chunk content math and HTML boundaries', () => {
     '<pre><code>$x_1$</code></pre>',
     '<code><b>$x_1$</b></code>',
   ])('keeps HTML code/pre contents literal: %s', (source) => {
-    const { root, failures } = render(source);
+    const { root, failures } = render(
+      `<table><tr><td>${source}</td></tr></table>`,
+    );
     expect(root.querySelector('.katex')).toBeNull();
     expect(root.textContent).toBe(source.replace(/<[^>]*>/g, ''));
     expect(failures).toBe(0);
@@ -162,7 +212,9 @@ describe('chunk content math and HTML boundaries', () => {
   });
 
   it('checks parsed DOM ancestors after HTML repairs literal-element nesting', () => {
-    const { root } = render('<code><pre></code>$x_1$</pre>after');
+    const { root } = render(
+      '<table><tr><td><code><pre></code>$x_1$</pre>after</td></tr></table>',
+    );
     expect(root.querySelector('pre')?.textContent).toContain('$x_1$');
     expect(root.querySelector('code .katex,pre .katex')).toBeNull();
     expect(root.textContent).toContain('after');
@@ -171,7 +223,7 @@ describe('chunk content math and HTML boundaries', () => {
 
   it('keeps neighbours, comments and attributes when math is inside one HTML scope', () => {
     const { root } = render(
-      'before<b title="$q_1$">$x_1$</b><!-- $z$ --><code>$y_2$</code>after',
+      '<table><tr><td>before<b title="$q_1$">$x_1$</b><!-- $z$ --><code>$y_2$</code>after</td></tr></table>',
     );
     expect(root.querySelector('annotation')?.textContent).toBe('x_1');
     expect(root.querySelector('b')?.title).toBe('$q_1$');
@@ -183,7 +235,7 @@ describe('chunk content math and HTML boundaries', () => {
   it('preserves table spans, neighbours, empty strings and adjacent expressions', () => {
     expect(render('').root.textContent).toBe('');
     const { root } = render(
-      'before<table><tr><td rowspan="2" colspan="3">$x_1$$y^2$</td></tr></table>after',
+      '<table><tr><td rowspan="2" colspan="3">before$x_1$$y^2$after</td></tr></table>',
     );
     expect(root.querySelector('td')?.rowSpan).toBe(2);
     expect(root.querySelector('td')?.colSpan).toBe(3);
@@ -241,7 +293,7 @@ describe('chunk content math and HTML boundaries', () => {
 
   it('sanitizes hostile HTML without second decoding, resources or marker injection', () => {
     const { root } = render(
-      '<script>alert(1)</script><img src="https://example.invalid/x" onerror="alert(1)"><iframe src="https://example.invalid"></iframe><table background="https://example.invalid/bg" style="background:url(https://example.invalid)"><tr><td>$x_1$</td></tr></table>&lt;img src=x onerror=alert(1)&gt;RAGMATHfakeZ0END<svg onload="alert(1)"></svg>',
+      '<table background="https://example.invalid/bg" style="background:url(https://example.invalid)"><tr><td><script>alert(1)</script><img src="https://example.invalid/x" onerror="alert(1)"><iframe src="https://example.invalid"></iframe>$x_1$</td></tr></table>&lt;img src=x onerror=alert(1)&gt;RAGMATHfakeZ0END<svg onload="alert(1)"></svg>',
     );
     expect(
       root.querySelectorAll('script,img,iframe,svg,[background],[onerror]'),

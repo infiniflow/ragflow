@@ -1,3 +1,5 @@
+import type { DSLComponents } from '@/interfaces/database/agent';
+import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
 import { Languages } from '@/components/cross-language-form-field';
 import { ParseDocumentType } from '@/components/layout-recognize-form-field';
 import { Operator } from '@/constants/agent';
@@ -16,12 +18,13 @@ export function normalizeParserConfigForComparison(
   config: Record<string, any> | undefined,
   operatorDefaults: Record<string, any>,
   t: TFunction,
+  components?: DSLComponents,
 ) {
   const entries = Object.entries({ ...operatorDefaults, ...config })
     .filter(([operatorId]) => operatorId.includes(':'))
     .map(([operatorId, values]) => {
-      const operatorType = getOperatorType(operatorId);
-      let normalized = normalizeOperatorForm(operatorId, values);
+      const operatorType = getOperatorType(operatorId, components);
+      let normalized = normalizeOperatorForm(operatorType, values);
 
       // Mirror initialization performed inside the operator forms, including
       // defaults that their mounted controls write back without user edits.
@@ -69,7 +72,9 @@ export function normalizeParserConfigForComparison(
           },
         );
       } else if (operatorType === Operator.Extractor) {
-        normalized = transformExtractorConfigToForm(normalized);
+        normalized = transformExtractorConfigToForm(
+          applyExtractorDefinition(normalized, operatorDefaults[operatorId]),
+        );
         for (const feature of ['keywords', 'questions', 'summary']) {
           normalized[feature] = {
             ...normalized[feature],

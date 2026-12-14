@@ -1,5 +1,6 @@
 import { FileType } from '@/constants/file';
 import { additionalParserGlobalOptions } from '@/ee/utils/parser-global-options';
+import { additionalParserSetupOptions } from '@/ee/utils/parser-setup-params';
 import i18n from '@/locales/config';
 import { z } from 'zod';
 
@@ -7,6 +8,8 @@ export const SetupSchema = z
   .object({
     fileFormat: z.string().nullish(),
     parse_method: z.string().optional(),
+    layout_recognizer: z.string().optional(),
+    image_vision_model_id: z.string().optional(),
     mineru_parse_method: z.string().optional(),
     mineru_lang: z.string().optional(),
     mineru_formula_enable: z.boolean().optional(),
@@ -19,7 +22,6 @@ export const SetupSchema = z
     // the new boolean contract. Legacy setups may still carry a parse_method
     // only; normalizeParserFormValues migrates them on load.
     ocr_enabled: z.boolean().optional(),
-    ocr_model_id: z.string().optional(),
     lang: z.string().optional(),
     fields: z.array(z.string()).optional(),
     // Per-setup vlm is only used by Audio (its ASR model); the vision model
@@ -54,6 +56,7 @@ export const SetupSchema = z
           }),
       )
       .optional(),
+    ...additionalParserSetupOptions.shape,
   })
   .superRefine((values, ctx) => {
     if (values.fileFormat === FileType.Email && !values.fields?.length) {
@@ -62,6 +65,42 @@ export const SetupSchema = z
         path: ['fields'],
         message: 'Fields is required',
       });
+    }
+    // Mirror the backend image normalizer's rejection rules so the frontend
+    // cannot persist a config the parser will refuse at construction time.
+    if (values.fileFormat === FileType.Image) {
+      const method = (values.parse_method ?? '').trim().toLowerCase();
+      const engineTokens = ['', 'ocr', 'deepdoc', 'paddleocr'];
+      if (
+        typeof values.ocr_enabled === 'boolean' &&
+        method !== '' &&
+        !engineTokens.includes(method)
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['parse_method'],
+          message: 'Invalid image parsing engine',
+        });
+      }
+      if (method === 'paddleocr' && !(values.layout_recognizer ?? '').trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['layout_recognizer'],
+          message: 'An external OCR model is required for paddleocr',
+        });
+      }
+      if (
+        typeof values.ocr_enabled !== 'boolean' &&
+        (method === 'deepdoc' || method === 'paddleocr') &&
+        ((values.layout_recognizer ?? '').trim() !== '' ||
+          (values.image_vision_model_id ?? '').trim() !== '')
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['ocr_enabled'],
+          message: 'ocr_enabled is required for the unified image contract',
+        });
+      }
     }
   });
 

@@ -155,6 +155,7 @@ describe('useManageValues - duplicate field name guard', () => {
 
     act(() => {
       result.current.handleChange('field', 'tag');
+      result.current.handleValueChange(0, 'blue', false);
     });
 
     expect(result.current.valueError.field).not.toBe('');
@@ -164,6 +165,75 @@ describe('useManageValues - duplicate field name guard', () => {
     });
 
     // Manage mode does not gate save on the field error, so the queue still runs.
+    expect(addUpdateValue).toHaveBeenCalled();
+  });
+
+  it.each([MetadataType.Manage, MetadataType.UpdateSingle])(
+    'refuses to write a blank value in document metadata (type %s)',
+    (type) => {
+      // A blank is read by the API as "drop this key", so an empty row would
+      // delete the field instead of editing it: the save has to be refused.
+      const addUpdateValue = jest.fn();
+      const onSave = jest.fn();
+      const props = makeProps({ type, addUpdateValue, onSave });
+
+      const { result } = renderHook(() => useManageValues(props));
+
+      act(() => {
+        result.current.handleChange('field', 'author');
+        result.current.handleValueChange(0, '   ', false);
+        result.current.handleSave();
+      });
+
+      expect(addUpdateValue).not.toHaveBeenCalled();
+      expect(onSave).not.toHaveBeenCalled();
+      // Explained on the line above Confirm, not as a toast.
+      expect(result.current.saveError).not.toBe('');
+    },
+  );
+
+  it.each([MetadataType.Manage, MetadataType.UpdateSingle])(
+    'drops the inline save error once the value is typed (type %s)',
+    (type) => {
+      const props = makeProps({
+        type,
+        addUpdateValue: jest.fn(),
+        onSave: jest.fn(),
+      });
+
+      const { result } = renderHook(() => useManageValues(props));
+
+      act(() => {
+        result.current.handleChange('field', 'author');
+        result.current.handleSave();
+      });
+
+      expect(result.current.saveError).not.toBe('');
+
+      act(() => {
+        result.current.handleValueChange(0, 'Alice', false);
+      });
+
+      expect(result.current.saveError).toBe('');
+    },
+  );
+
+  it('allows an empty value list in the field settings modes', () => {
+    // A declared field may have no preset values; only document metadata cannot
+    // hold a blank.
+    const addUpdateValue = jest.fn();
+    const props = makeProps({
+      type: MetadataType.Setting,
+      addUpdateValue,
+    });
+
+    const { result } = renderHook(() => useManageValues(props));
+
+    act(() => {
+      result.current.handleChange('field', 'author');
+      result.current.handleSave();
+    });
+
     expect(addUpdateValue).toHaveBeenCalled();
   });
 
@@ -518,5 +588,93 @@ describe('useManageValues - add value row', () => {
     });
 
     expect(result.current.tempValues).toEqual(['']);
+  });
+});
+
+describe('useManageValues - what the table receives', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('hands back the typed values, not the pre-blur ones', () => {
+    const onSave = jest.fn();
+    const props = makeProps({ onSave });
+    const { result } = renderHook(() => useManageValues(props));
+
+    act(() => {
+      result.current.handleChange('field', 'user_name');
+      result.current.handleValueChange(0, 'Employee', false);
+    });
+
+    expect(result.current.metaData.values).toEqual(['']);
+
+    act(() => {
+      result.current.handleSave();
+    });
+    // The write is deferred by a timer that only exists after the save state is
+    // committed, so it has to be advanced in a following act.
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0].values).toEqual(['Employee']);
+  });
+
+  it('saves once when the blur lands after the confirm', () => {
+    // The blur updates metaData, which the save effect depends on: without a
+    // proper cleanup that would schedule a second timer and hand the parent the
+    // same confirmation twice.
+    const onSave = jest.fn();
+    const props = makeProps({ onSave });
+    const { result } = renderHook(() => useManageValues(props));
+
+    act(() => {
+      result.current.handleChange('field', 'user_name');
+      result.current.handleValueChange(0, 'Employee', false);
+    });
+    act(() => {
+      result.current.handleSave();
+    });
+    act(() => {
+      result.current.handleValueBlur();
+    });
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0].values).toEqual(['Employee']);
+  });
+
+  it('deduplicates and trims the values it writes', () => {
+    const onSave = jest.fn();
+    const props = makeProps({ onSave });
+    const { result } = renderHook(() => useManageValues(props));
+
+    act(() => {
+      result.current.handleChange('field', 'user_name');
+      result.current.handleValueChange(0, ' Employee ', false);
+    });
+    act(() => {
+      result.current.handleAddValue();
+    });
+    act(() => {
+      result.current.handleValueChange(1, 'Employee', false);
+    });
+
+    act(() => {
+      result.current.handleSave();
+    });
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0].values).toEqual(['Employee']);
   });
 });

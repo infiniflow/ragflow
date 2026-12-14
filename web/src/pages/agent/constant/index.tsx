@@ -408,6 +408,31 @@ export const initialSearchApiValues = {
   },
 };
 
+export enum OctenTimeRange {
+  Any = 'any',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialOctenSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_range: OctenTimeRange.Any,
+  top_n: 5,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
 export const initialSpecStreamSearchValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
@@ -883,8 +908,8 @@ export const initialTavilyValues = {
 export const initialQueritValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
-  count: 10,
-  chunks_per_doc: 3,
+  count: undefined,
+  chunks_per_doc: undefined,
   site_include: [],
   site_exclude: [],
   time_range: '',
@@ -1054,6 +1079,7 @@ export const RestrictedUpstreamMap = {
   [Operator.Search1APISearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APICrawl]: [Operator.Begin],
   [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
@@ -1121,6 +1147,7 @@ export const NodeMap = {
   [Operator.Search1APISearch]: 'ragNode',
   [Operator.Search1APICrawl]: 'ragNode',
   [Operator.SearchApiSearch]: 'ragNode',
+  [Operator.OctenSearch]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',

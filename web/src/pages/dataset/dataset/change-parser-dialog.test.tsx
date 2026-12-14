@@ -10,6 +10,12 @@ import { useChangeDocumentParser } from './use-change-document-parser';
 const mockSave = jest.fn().mockResolvedValue(0);
 const mockRun = jest.fn().mockResolvedValue(0);
 const mockDsl = {
+  components: Object.fromEntries(
+    ['File', 'Parser:parse', 'Compiler:compile'].map((id) => [
+      id,
+      { obj: { component_name: id.split(':')[0], params: {} } },
+    ]),
+  ),
   graph: {
     nodes: [
       { id: 'File', data: { form: {} } },
@@ -58,31 +64,23 @@ jest.mock('@/hooks/use-agent-request', () => ({
       : (mockCustomDslByVersion[versionId ?? ''] ?? mockCustomDsl),
     loading: false,
   }),
-  // The mocked ParserTreeSelect below emits version-1 on every pipeline
-  // pick, so the canvas version list must contain it — otherwise the dialog
-  // treats the selection as missing and form validation rejects the save.
-  // An undefined canvas id models the hook's enabled gate (no fetch outside
-  // pipeline mode).
-  useFetchCanvasVersionList: (canvasId?: string) => ({
-    data: canvasId ? mockVersions : [],
-    loading: false,
-    isError: false,
-  }),
-  // The three hooks below back useParserTreeData, which the form hook now
-  // consults for the missing-option validation.
   useFetchBuiltinPipelines: () => ({
     options: [{ label: 'General', value: 'general' }],
     loading: false,
   }),
-  useFetchAgentList: () => ({
-    data: {
-      canvas: [{ id: 'pipeline', title: 'Pipeline', type: 'pipeline' }],
-      total: 1,
-    },
+}));
+jest.mock('@/hooks/use-pipeline-version-request', () => ({
+  useFetchPipelineVersionList: () => ({ data: mockVersions, loading: false }),
+  useFetchPipelineVersionCatalog: () => ({
+    data: [
+      {
+        id: 'pipeline',
+        name: 'Pipeline',
+        versions: mockVersions.map((v) => ({ ...v, name: v.title })),
+      },
+    ],
     loading: false,
   }),
-  useFetchCanvasVersions: (canvasIds: string[]) =>
-    canvasIds.map(() => ({ isSuccess: true, data: mockVersions })),
 }));
 jest.mock('@/hooks/use-document-request', () => ({
   DocumentKeys: { all: () => ['documents'] },
@@ -120,15 +118,7 @@ jest.mock('@/components/parser-tree-select', () => ({
   },
 }));
 jest.mock('@/routes', () => ({ Routes: {} }));
-// The real module drags the compilation-template graph (markdown editor →
-// mermaid/lexical ESM) into jsdom; these tests never exercise parser_config
-// validation.
-jest.mock(
-  '@/components/pipeline-operator-tabs/parser-config-validation',
-  () => ({
-    addParserConfigIssues: () => {},
-  }),
-);
+jest.mock('@/components/compilation-template-form-field', () => ({}));
 jest.mock('@/components/pipeline-operator-tabs/pipeline-operator-form', () => {
   const { useForm } = require('react-hook-form');
   const {
@@ -389,6 +379,10 @@ it('resets parser_config to the new version defaults after a version switch', as
   mockCustomDslByVersion = {
     'version-1': mockDsl,
     'version-2': {
+      components: {
+        File: mockDsl.components.File,
+        'Compiler:compile': mockDsl.components['Compiler:compile'],
+      },
       graph: {
         nodes: [
           { id: 'File', data: { form: {} } },

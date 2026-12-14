@@ -42,13 +42,25 @@ describe('Querit form contract', () => {
     },
   );
 
-  it.each([0, -1, 1.5])('rejects the invalid result count %p', (count) => {
+  it.each([0, -1, 1.5, 101])('rejects the invalid result count %p', (count) => {
     expect(
       QueritFormSchema.safeParse({
         ...validValues,
         count,
       }).success,
     ).toBe(false);
+  });
+
+  it('leaves cleared result and snippet counts out of the saved workflow', () => {
+    const values = validateQueritFormValuesForPersistence({
+      ...validValues,
+      count: '',
+      chunks_per_doc: '',
+    });
+    expect(values).toBeDefined();
+    const persisted = JSON.parse(JSON.stringify(values));
+    expect(persisted).not.toHaveProperty('count');
+    expect(persisted).not.toHaveProperty('chunks_per_doc');
   });
 
   it.each([0, 1.5, 4])(

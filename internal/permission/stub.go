@@ -40,3 +40,6 @@ func isTenantRoleID(ctx context.Context, db *gorm.DB, tenantID, roleValue string
 
 // WithRequestCache keeps the shared search call site edition-independent.
 func WithRequestCache(ctx context.Context) context.Context { return ctx }
+
+// ResourcePermissionFilterEnabled reports whether resource permission-bit filtering is available.
+func ResourcePermissionFilterEnabled() bool { return false }

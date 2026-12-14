@@ -227,6 +227,10 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenAPI, Value: ident}
 	case "APIS":
 		return Token{Type: TokenAPIS, Value: ident}
+	case "CLIENT":
+		return Token{Type: TokenClient, Value: ident}
+	case "CLIENTS":
+		return Token{Type: TokenClients, Value: ident}
 	case "ADD":
 		return Token{Type: TokenAdd, Value: ident}
 	case "LIVE":
@@ -581,6 +585,8 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenFatal, Value: ident}
 	case "PANIC":
 		return Token{Type: TokenPanic, Value: ident}
+	case "RESYNC":
+		return Token{Type: TokenResync, Value: ident}
 	case "GROUP":
 		return Token{Type: TokenGroup, Value: ident}
 	case "GROUPS":

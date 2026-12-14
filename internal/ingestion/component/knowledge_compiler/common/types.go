@@ -450,13 +450,13 @@ func MetaStringSlice(meta map[string]any, key string) []string {
 // them would be unstable across runs — such chunks are rejected with an error.
 func VectorFromChunkMap(m map[string]any, dim int) ([]float32, error) {
 	if dim > 0 {
-		if v, ok := m[appcommon.VectorColumnName(dim)]; ok {
+		if v, ok := m[appcommon.VectorColumnName(dim)]; ok && v != nil {
 			return toFloat32Slice(v), nil
 		}
 	}
 	var keys []string
-	for k := range m {
-		if appcommon.IsVectorColumn(k) {
+	for k, v := range m {
+		if v != nil && appcommon.IsVectorColumn(k) {
 			keys = append(keys, k)
 		}
 	}

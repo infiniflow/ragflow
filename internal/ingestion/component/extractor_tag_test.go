@@ -899,35 +899,27 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 			want: "parsed_title",
 		},
 		{
-			name: "important_kwd string slice",
+			name: "keywords string slice",
 			chunk: map[string]any{
-				"important_kwd": []string{"Bidding", "Tender"},
-				"text":          "body",
+				"keywords": []string{"Bidding", "Tender"},
+				"text":     "body",
 			},
 			want: "body Bidding Tender",
 		},
 		{
-			name: "important_kwd any slice",
+			name: "keywords any slice",
 			chunk: map[string]any{
-				"important_kwd": []any{"Alpha", "Beta"},
-				"text":          "body",
+				"keywords": []any{"Alpha", "Beta"},
+				"text":     "body",
 			},
 			want: "body Alpha Beta",
 		},
 		{
-			name: "important_kwd string",
-			chunk: map[string]any{
-				"important_kwd": "SingleKey",
-				"text":          "body",
-			},
-			want: "body SingleKey",
-		},
-		{
 			name: "all sources combined ignores title when content present",
 			chunk: map[string]any{
-				"docnm_kwd":     "Project_Tender_Specification.pdf",
-				"important_kwd": []string{"Procurement", "Compliance"},
-				"text":          "All bidders must follow instructions.",
+				"docnm_kwd": "Project_Tender_Specification.pdf",
+				"keywords":  []string{"Procurement", "Compliance"},
+				"text":      "All bidders must follow instructions.",
 			},
 			want: "All bidders must follow instructions. Procurement Compliance",
 		},
@@ -941,9 +933,9 @@ func TestGetChunkText_Enrichment(t *testing.T) {
 		{
 			name: "all fields empty or whitespace",
 			chunk: map[string]any{
-				"docnm_kwd":     "   ",
-				"important_kwd": []string{"  ", ""},
-				"text":          "   ",
+				"docnm_kwd": "   ",
+				"keywords":  []string{"  ", ""},
+				"text":      "   ",
 			},
 			want: "",
 		},
@@ -1269,11 +1261,11 @@ func TestGetChunkText_NoTitlePollution(t *testing.T) {
 		t.Errorf("getChunkText with text = %q, want %q", gotText, wantText)
 	}
 
-	// Case 3: When important_kwd is present alongside content, keywords are appended but title is ignored
+	// Case 3: When keywords are present alongside content, keywords are appended but title is ignored
 	chunkWithKwds := map[string]any{
-		"docnm_kwd":     "Internal_Guidelines.pdf",
-		"important_kwd": []string{"Security", "Compliance"},
-		"text":          "All employees must follow access protocols.",
+		"docnm_kwd": "Internal_Guidelines.pdf",
+		"keywords":  []string{"Security", "Compliance"},
+		"text":      "All employees must follow access protocols.",
 	}
 	gotKwds := getChunkText(chunkWithKwds)
 	wantKwds := "All employees must follow access protocols. Security Compliance"

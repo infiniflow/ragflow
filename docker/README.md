@@ -90,7 +90,7 @@ The [.env](./.env) file is the user-facing environment file for the Go deploymen
 ### Elasticsearch
 
 - `STACK_VERSION`
-  The version of Elasticsearch. Defaults to `8.11.3`
+  The version of Elasticsearch. Defaults to `8.19.4`
 - `ES_PORT`
   The port used to expose the Elasticsearch service to the host machine, allowing **external** access to the service running inside the Docker container.  Defaults to `1200`.
 - `ELASTIC_PASSWORD`
@@ -273,6 +273,9 @@ If you want your instance to be available under `https`, follow these steps:
 
    # CentOS/RHEL
    sudo yum install certbot
+
+   # openSUSE
+   sudo zypper install certbot
 
    # Obtain certificates (replace with your actual domain)
    sudo certbot certonly --standalone -d your-ragflow-domain.com

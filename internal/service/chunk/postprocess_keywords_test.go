@@ -18,16 +18,17 @@ package chunk
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component"
 )
 
-// TestProjectEngineRowToChunk_KeepsKeywordListsForExtractor is the RED test
-// for C8: the Extractor skips keyword generation when ck["important_kwd"]
-// exists. Projection must carry the list, not only the joined string, or a
-// content-only edit re-extracts and overwrites the user's keywords.
+// TestProjectEngineRowToChunk_KeepsKeywordListsForExtractor: the Extractor
+// skips keyword generation when ck["keywords"] exists. Projection must carry
+// the lists under the pipeline-internal keys, or a content-only edit
+// re-extracts and overwrites the user's keywords.
 func TestProjectEngineRowToChunk_KeepsKeywordListsForExtractor(t *testing.T) {
 	row := map[string]any{
 		"id":                  "c1",
@@ -36,22 +37,22 @@ func TestProjectEngineRowToChunk_KeepsKeywordListsForExtractor(t *testing.T) {
 		"question_kwd":        []interface{}{"kept question?"},
 	}
 	projected := ProjectEngineRowToChunk(row)
-	if _, ok := projected["important_kwd"]; !ok {
-		t.Fatal("important_kwd list must be present for Extractor skip check")
+	if got, _ := projected["keywords"].([]string); !slices.Equal(got, []string{"manual", "keywords"}) {
+		t.Fatalf("keywords = %v, want [manual keywords]", projected["keywords"])
 	}
-	if _, ok := projected["question_kwd"]; !ok {
-		t.Fatal("question_kwd list must be present for Extractor skip check")
+	if got, _ := projected["questions"].([]string); !slices.Equal(got, []string{"kept question?"}) {
+		t.Fatalf("questions = %v, want [kept question?]", projected["questions"])
 	}
-	// The joined strings are still needed by the Tokenizer.
-	if projected["keywords"] != "manual,keywords" {
-		t.Fatalf("keywords = %v, want manual,keywords", projected["keywords"])
+	for _, key := range []string{"important_kwd", "question_kwd"} {
+		if _, ok := projected[key]; ok {
+			t.Fatalf("%s must not be projected; the Tokenizer is the only writer", key)
+		}
 	}
 }
 
-// TestRunPostChunkNodes_GeneratedKeywordsReachTokenizer is the RED test for
-// C9: when the Extractor generates keywords on an empty-keyword row, the
-// Tokenizer must see them via the joined `keywords` string, so they are
-// tokenized and embedded.
+// TestRunPostChunkNodes_GeneratedKeywordsReachTokenizer: when the Extractor
+// generates keywords on an empty-keyword row, the Tokenizer must see them via
+// the pipeline-internal `keywords` list, so they are tokenized and embedded.
 func TestRunPostChunkNodes_GeneratedKeywordsReachTokenizer(t *testing.T) {
 	dsl := dslFromJSON(t, `{
 	  "components": {
@@ -61,21 +62,21 @@ func TestRunPostChunkNodes_GeneratedKeywordsReachTokenizer(t *testing.T) {
 	  }
 	}`)
 
-	var tokenizerSawKeywords string
+	var tokenizerSawKeywords []string
 	factory := func(name string, _ map[string]any) (runtime.Component, error) {
 		return &recordingComponent{name: name, seen: &[]string{}, invoke: func(in map[string]any) (map[string]any, error) {
 			chunks := chunkMapsFromInputs(t, in)
 			if name == "Tokenizer" {
-				tokenizerSawKeywords, _ = chunks[0]["keywords"].(string)
+				tokenizerSawKeywords, _ = chunks[0]["keywords"].([]string)
 				chunks[0]["content_ltks"] = "TOK"
 			}
 			return map[string]any{"chunks": chunks}, nil
 		}}, nil
 	}
 	direct := func(_ context.Context, req component.PostChunkDirectRequest) (map[string]any, error) {
-		// Simulate the Extractor generating keywords into the array field.
+		// Simulate the Extractor generating keywords into the list field.
 		for _, ck := range req.Chunks {
-			ck["important_kwd"] = []string{"generated", "terms"}
+			ck["keywords"] = []string{"generated", "terms"}
 		}
 		return map[string]any{"chunks": req.Chunks}, nil
 	}
@@ -88,7 +89,7 @@ func TestRunPostChunkNodes_GeneratedKeywordsReachTokenizer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runPostChunkNodes: %v", err)
 	}
-	if tokenizerSawKeywords != "generated,terms" {
-		t.Fatalf("Tokenizer saw keywords %q, want 'generated,terms' (extractor output not bridged)", tokenizerSawKeywords)
+	if !slices.Equal(tokenizerSawKeywords, []string{"generated", "terms"}) {
+		t.Fatalf("Tokenizer saw keywords %q, want [generated terms]", tokenizerSawKeywords)
 	}
 }

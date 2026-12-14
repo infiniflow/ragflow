@@ -42,6 +42,9 @@ func (h *AgentHandler) DownloadAgentFile(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "`id` is required.")
 		return
 	}
+	if !requireRoleAction(c, "agent", permission.ActionRead) {
+		return
+	}
 
 	ctx := c.Request.Context()
 	blob, err := h.fileService.DownloadAgentFile(ctx, fileID)

@@ -1103,10 +1103,6 @@ def test_development_docs_document_arm64_host_requirements():
         "__isoc23_strtoll",
         "GCC",
         "13",
-        "libsimde-dev",
-        "simde/x86/sse4.1.h",
-        "cmake",
-        "4.0",
         "lld",
         "20",
         "inittrace",
@@ -1247,7 +1243,7 @@ def test_deepdoc_ort_version_bash_missing_file(tmp_path):
 # (default ~/ragflow-native-libs, overridable via RAGFLOW_NATIVE_LIBS_DIR so CI
 # can mount the cache at a fixed host path instead of the build user's $HOME).
 # These tests pin that resolution contract (native_lib_version.sh) and the
-# sep-tests.yml wiring that mounts the cache into every BUILDER_CONTAINER.
+# sep-tests.yml wiring for the runner cache and Docker build context.
 
 
 def _sh_eval(func_call, env):
@@ -1292,10 +1288,9 @@ def test_native_libs_dir_empty_override_falls_back():
 SEP_TESTS_YML = os.path.join(native.REPO_ROOT, ".github", "workflows", "sep-tests.yml")
 
 
-def test_sep_tests_mounts_native_libs_cache():
-    # Slice 3 contract: the native static-lib user cache is mounted into every
-    # BUILDER_CONTAINER (4 docker runs) and exposed via RAGFLOW_NATIVE_LIBS_DIR,
-    # replacing the old /opt pre-bake. The YAML must also stay parseable.
+def test_sep_tests_passes_native_libs_cache_to_image_builds():
+    # Go builds use the runner's cache directly. Both integration images
+    # pass it into Docker as the named native-libs context.
     assert os.path.isfile(SEP_TESTS_YML), f"sep-tests.yml not found at {SEP_TESTS_YML}"
     with open(SEP_TESTS_YML, encoding="utf-8") as f:
         content = f.read()
@@ -1307,12 +1302,14 @@ def test_sep_tests_mounts_native_libs_cache():
         yaml.safe_load(content)
     except ImportError:
         pass
-    # The cache root is declared as a job env so runner and builder container agree.
-    assert "RAGFLOW_NATIVE_LIBS_DIR" in content
-    # Each of the 4 BUILDER_CONTAINER docker runs bind-mounts the cache.
-    assert content.count("${RAGFLOW_NATIVE_LIBS_DIR}:${RAGFLOW_NATIVE_LIBS_DIR}") >= 4
-    # A fail-fast guard catches a missing/partial mount before a cryptic cgo link error.
+    assert "RAGFLOW_NATIVE_LIBS_DIR:" in content
+    assert content.count('--build-context "native-libs=${NATIVE_LIBS_DIR}"') == 2
+    assert content.count("--build-arg NATIVE_LIBS_REQUIRED=1") == 2
     assert "native-lib cache not mounted" in content
+    with open(os.path.join(native.REPO_ROOT, "Dockerfile"), encoding="utf-8") as f:
+        dockerfile = f.read()
+    assert "from=native-libs,target=/ragflow/.native-libs,rw" in dockerfile
+    assert "export RAGFLOW_NATIVE_LIBS_DIR=/ragflow/.native-libs" in dockerfile
 
 
 # ── downloader root resolution must honour RAGFLOW_NATIVE_LIBS_DIR (P1#2) ─────

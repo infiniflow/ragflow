@@ -82,6 +82,9 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 	// convert keywords to small case
 	keywords = strings.ToLower(keywords)
 	if keywords == "true" {
+		if !h.requireModelProviderFeature(c) {
+			return
+		}
 		// list pool providers
 		providers, err := dao.GetModelProviderManager().ListProviders()
 		if err != nil {
@@ -168,6 +171,9 @@ func (h *ProviderHandler) ShowProvider(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
 		return
 	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
 
 	provider, err := dao.GetModelProviderManager().GetProviderByName(providerName)
 	if err != nil {
@@ -181,6 +187,9 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
+		return
+	}
+	if !h.requireModelProviderFeature(c) {
 		return
 	}
 
@@ -504,6 +513,9 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 	modelName := c.Param("model_name")
 	if modelName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Model name is required")
+		return
+	}
+	if !h.requireModelProviderFeature(c) {
 		return
 	}
 	model, err := dao.GetModelProviderManager().GetModelByName(providerName, modelName)

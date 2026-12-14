@@ -62,6 +62,9 @@ export interface IProviderInstance {
   status: string;
   /** Whether the current user owns this model instance. */
   is_owner?: boolean;
+  /** Owner of this instance, returned by the instance list endpoint. */
+  user_id?: string;
+  nickname?: string;
   operator_permission?: number;
   /** Whether the server has a credential configured for this instance. */
   api_key_configured?: boolean;
@@ -136,3 +139,10 @@ export interface IDefaultModel {
   model_type: string;
   tenant_id?: string;
 }
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * `IProviderInstance` now types the `user_id` / `nickname` owner fields the
+ * instance list endpoint already returns, so the instance cards can show the
+ * owner of shared instances. Preserve this when merging from upstream.
+ */

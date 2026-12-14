@@ -33,7 +33,11 @@ import {
   useDocumentResizeObserver,
   useDocxPreviewZoom,
 } from './hooks';
-import { normalizeDocxVml } from './docx-vml';
+import {
+  normalizeDocxDrawingShapes,
+  normalizeDocxPictureFills,
+  normalizeDocxVml,
+} from './docx-vml';
 
 interface DocPreviewerProps {
   className?: string;
@@ -139,7 +143,14 @@ const ensureDefaultLineSpacing = (stylesXml: string): string => {
 const normalizeDocxPreview = async (blob: Blob): Promise<Blob> => {
   try {
     const pkg = await parseDocx(await blob.arrayBuffer());
-    let changed = normalizeDocxVml(pkg);
+    // Run each pass explicitly (not short-circuiting): VML textboxes, picture
+    // fills and DrawingML preset shapes are independent fixes on the same part.
+    // Picture fills run before preset geometry so a callout that becomes a
+    // picture is no longer treated as a bare shape.
+    const vmlChanged = normalizeDocxVml(pkg);
+    const pictureChanged = normalizeDocxPictureFills(pkg);
+    const shapesChanged = normalizeDocxDrawingShapes(pkg);
+    let changed = vmlChanged || pictureChanged || shapesChanged;
     const stylesPart = pkg.parts.get('word/styles.xml');
     if (stylesPart) {
       const patched = ensureDefaultLineSpacing(stylesPart.content);

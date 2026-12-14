@@ -17,14 +17,6 @@ type ChatChannelExecutionContext struct {
 	ChatID    string `json:"chat_id"`
 }
 
-func agentSessionHistoryUserID(ctx context.Context, targetID, sessionID string) string {
-	if session, ok := ctx.Value(channelAgentSessionContextKey{}).(channelAgentSession); ok &&
-		session.sessionID == sessionID && session.targetID == targetID {
-		return session.userID
-	}
-	return permission.UserIDFromContext(ctx)
-}
-
 type channelChatSessionContextKey struct{}
 
 type channelAgentSessionContextKey struct{}
@@ -32,7 +24,6 @@ type channelAgentSessionContextKey struct{}
 type channelAgentSession struct {
 	sessionID string
 	targetID  string
-	userID    string
 }
 
 // PrepareChatChannelCompletion authorizes channel execution under the caller's identity.
@@ -67,14 +58,12 @@ func PrepareChatChannelCompletion(ctx context.Context, execution ChatChannelExec
 		if err != nil {
 			return ctx, "", err
 		}
-		ownerID := permission.UserIDFromContext(ctx)
 		if session != nil {
 			if session.Source == nil || *session.Source != string(entity.AgentSessionSourceChatChannel) {
 				return ctx, "", permission.ErrPermissionDenied
 			}
-			ownerID = session.UserID
 		}
-		ctx = context.WithValue(ctx, channelAgentSessionContextKey{}, channelAgentSession{sessionID: sessionID, targetID: targetID, userID: ownerID})
+		ctx = context.WithValue(ctx, channelAgentSessionContextKey{}, channelAgentSession{sessionID: sessionID, targetID: targetID})
 		ctx = WithAgentSessionID(ctx, sessionID)
 		ctx = context.WithValue(ctx, channelAgentRunContextKey{}, true)
 		return withAgentChannelName(ctx, channel.Name), sessionID, nil

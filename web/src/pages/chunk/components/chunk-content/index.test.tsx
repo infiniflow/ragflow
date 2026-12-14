@@ -18,11 +18,45 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { ChunkTextMode } from '../../constant';
 import ChunkContent from './index';
 
+jest.mock('./index.module.less', () => ({
+  container: 'container',
+  original: 'original',
+  collapsed: 'collapsed',
+  rendered: 'rendered',
+}));
+
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
 describe('ChunkContent views and lifecycle', () => {
+  it('collapses automatic fallback and expands it without changing the source', () => {
+    const source = '$' + 'x'.repeat(5000) + '$';
+    const { container, rerender } = render(
+      <ChunkContent content={source} textMode={ChunkTextMode.Ellipse} />,
+    );
+    const original = () => container.querySelector('[data-chunk-original]');
+    expect(screen.getByRole('status')).toHaveTextContent('chunk.contentFailed');
+    expect(original()).toHaveClass('collapsed');
+    expect(original()?.textContent).toBe(source);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'chunk.expandContent' }),
+    );
+    expect(original()).not.toHaveClass('collapsed');
+    expect(original()?.textContent).toBe(source);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'chunk.collapseContent' }),
+    );
+    expect(original()).toHaveClass('collapsed');
+    fireEvent.click(screen.getByRole('button', { name: 'chunk.originalView' }));
+    expect(original()).not.toHaveClass('collapsed');
+    fireEvent.click(screen.getByRole('button', { name: 'chunk.renderedView' }));
+    expect(original()).toHaveClass('collapsed');
+    rerender(<ChunkContent content={source} textMode={ChunkTextMode.Full} />);
+    expect(original()).not.toHaveClass('collapsed');
+    expect(original()?.textContent).toBe(source);
+  });
+
   it('returns a remounted virtual row to the rendered collapsed view', () => {
     const source = '$x_1$\n' + 'Synthetic text\n'.repeat(10);
     const first = render(

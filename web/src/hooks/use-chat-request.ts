@@ -17,6 +17,7 @@
 import { FileUploadProps } from '@/components/file-upload';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { ChatSearchParams } from '@/constants/chat';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import {
@@ -51,6 +52,7 @@ import { useSessionList } from './use-session-list';
 
 export const enum ChatApiAction {
   FetchChatList = 'fetchChatList',
+  FetchChatFilter = 'fetchChatFilter',
   DeleteChat = 'deleteChat',
   CreateChat = 'createChat',
   UpdateChat = 'updateChat',
@@ -125,6 +127,7 @@ export const useFetchChatList = () => {
             page_size: pagination.pageSize,
             page: pagination.current,
             owner_ids: filterValue.owner,
+            ...getPermissionListParams(filterValue),
           },
           data: {},
           paramsSerializer: { indexes: null },
@@ -158,6 +161,38 @@ export const useFetchChatList = () => {
   };
 };
 
+export interface ChatFiltersResponse {
+  filter: {
+    owner: Array<{ id: string; label: string; count: number }>;
+    permission?: Array<{ id: string; count: number }>;
+  };
+  total: number;
+}
+
+export const useFetchChatFilters = () => {
+  const {
+    data,
+    isFetching: loading,
+    isError,
+  } = useQuery<ChatFiltersResponse, Error>({
+    queryKey: [ChatApiAction.FetchChatFilter],
+    initialData: { filter: { owner: [], permission: [] }, total: 0 },
+    queryFn: async () => {
+      const { data } = await chatService.listChats(
+        {
+          params: { type: 'filter' },
+          data: {},
+          paramsSerializer: { indexes: null },
+        },
+        true,
+      );
+      return data?.data ?? { filter: { owner: [], permission: [] }, total: 0 };
+    },
+  });
+
+  return { data, loading, isError };
+};
+
 export const useDeleteChat = () => {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
@@ -173,6 +208,9 @@ export const useDeleteChat = () => {
       if (data.code === 0) {
         queryClient.invalidateQueries({
           queryKey: [ChatApiAction.FetchChatList],
+        });
+        queryClient.invalidateQueries({
+          queryKey: [ChatApiAction.FetchChatFilter],
         });
         markListItemsDeleted(ListDeletionKey.ChatList);
         message.success(t('message.deleted'));
@@ -201,9 +239,13 @@ export const useCreateChat = () => {
           exact: false,
           queryKey: [ChatApiAction.FetchChatList],
         });
+        queryClient.invalidateQueries({
+          queryKey: [ChatApiAction.FetchChatFilter],
+        });
         message.success(t('message.created'));
+        return data.data as IDialog;
       }
-      return data?.code;
+      return undefined;
     },
   });
 
