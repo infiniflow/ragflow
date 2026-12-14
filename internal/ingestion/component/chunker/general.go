@@ -294,14 +294,7 @@ func (c *GeneralChunkerComponent) chunkPDF(ctx context.Context, db *gorm.DB, ups
 		}
 	}
 	chunks = splitGeneralChildrenWithSources(chunks, chunkSources, childrenPattern)
-	engine, err := newPDFEngineFromUpstream(ctx, db, upstream)
-	if err != nil {
-		common.Warn("GeneralChunker: could not open PDF for on-demand cropping", zap.Error(err))
-	}
-	if engine != nil {
-		defer engine.Close()
-		chunks = cropImageChunks(ctx, engine, chunks)
-	}
+	chunks = cropPDFPreviews(ctx, db, upstream, chunks, "GeneralChunker")
 	chunks = finalizeGeneralChunks(chunks, nil)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("GeneralChunker: %w", err)

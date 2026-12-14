@@ -26,6 +26,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/ingestion/component"
+	"ragflow/internal/storage"
 )
 
 func TestGeneralChunkerPDFContinuesWhenStorageResolutionFails(t *testing.T) {
@@ -87,5 +88,56 @@ func TestGeneralChunkerSkipsPDFStorageWithoutPendingCrops(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPDFPreviewUsesMergedChunks(t *testing.T) {
+	store := storage.NewMemoryStorage()
+	if err := store.Put(t.Context(), "kb", "source.pdf", newGeneralPDFChildPreviewFixture(t)); err != nil {
+		t.Fatal(err)
+	}
+	prev := component.SetStorageFactoryOverride
+	reads := 0
+	component.SetStorageFactoryOverride = func() storage.Storage {
+		reads++
+		return store
+	}
+	t.Cleanup(func() { component.SetStorageFactoryOverride = prev })
+
+	components := titleFamilyComponents(t)
+	for _, name := range []string{ComponentNameGeneralChunker, ComponentNameTokenChunker, ComponentNameOneChunker} {
+		comp, err := newChunkerByName(name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		components = append(components, titleFamilyCase{name, comp})
+	}
+	for _, tc := range components {
+		t.Run(tc.name, func(t *testing.T) {
+			reads = 0
+			out, err := tc.comp.Invoke(t.Context(), nil, map[string]any{
+				"name": "source.pdf", "file_type": "pdf", "bucket": "kb", "path": "source.pdf",
+				"json": []map[string]any{
+					{"doc_type_kwd": "text", "text": "first"},
+					{"doc_type_kwd": "text", "text": "second", "img_id": "existing", "_pdf_positions": [][]int{{1, 90, 400, 200, 300}}},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chunks := outputChunks(t, out)
+			if len(chunks) != 1 || chunks[0]["_pdf_positions"] == nil {
+				t.Fatalf("expected a merged positioned chunk, got %v", chunks)
+			}
+			if chunks[0]["img_id"] == "existing" {
+				if reads != 0 {
+					t.Fatalf("reopened the PDF for a retained preview: %d reads", reads)
+				}
+				return
+			}
+			if img, _ := chunks[0]["image"].(string); img == "" || reads != 1 {
+				t.Fatalf("expected a new preview from one PDF read, got %d reads, image length %d", reads, len(img))
+			}
+		})
 	}
 }

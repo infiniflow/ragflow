@@ -121,7 +121,7 @@ func pdfCropPages(engine deepdoctype.PDFEngine, positions []deepdoctype.Position
 
 // pdfSourcePositions skips resolved images and page-only coordinates.
 func pdfSourcePositions(item map[string]any) ([]deepdoctype.Position, bool) {
-	if mediaRefPresent(item["media_ref"]) {
+	if item["media_omitted"] == true || mediaRefPresent(item["media_ref"]) {
 		return nil, false
 	}
 	if img, _ := item["image"].(string); img != "" {

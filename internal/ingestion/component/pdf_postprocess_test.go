@@ -283,3 +283,29 @@ func TestPDFInlineIdentityAndMIME(t *testing.T) {
 		first = ref
 	}
 }
+
+func TestPDFMonkeyOCRArchiveSVG(t *testing.T) {
+	const svg = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`
+	var buf bytes.Buffer
+	writer := zip.NewWriter(&buf)
+	layout, _ := writer.Create("sample/sample.json")
+	_, _ = layout.Write([]byte(`{"layouts":[{"label":"Picture","content":"![figure](images/figure.svg)"}]}`))
+	file, _ := writer.Create("sample/images/figure.svg")
+	_, _ = file.Write([]byte(svg))
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := media.WithCache(t.Context(), &materializeCache{})
+	result, err := monkeyOCRv2ParseArchive(ctx, "sample.pdf", buf.Bytes(), media.NewBudget())
+	if err != nil || len(result.JSON) != 1 {
+		t.Fatalf("archive: %v, %v", result.JSON, err)
+	}
+	if err := cachePDFFigures(ctx, nil, &result); err != nil {
+		t.Fatal(err)
+	}
+	item := result.JSON[0].ToMap()
+	data, ref, err := ResolveMediaRef(ctx, item)
+	if err != nil || ref == nil || ref.MIME != "image/svg+xml" || string(data) != svg || item["image"] != nil {
+		t.Fatalf("cached SVG: %v, %v, warnings=%v", item, err, result.Warnings)
+	}
+}

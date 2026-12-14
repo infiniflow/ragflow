@@ -45,14 +45,28 @@ import (
 	"gorm.io/gorm"
 )
 
+// Decide whether to read the PDF after merging and splitting. A new text
+// chunk can inherit coordinates without inheriting the input preview.
+func cropPDFPreviews(ctx context.Context, db *gorm.DB, up schema.ChunkerFromUpstream, chunks []schema.ChunkDoc, caller string) []schema.ChunkDoc {
+	if !slices.ContainsFunc(chunks, needsCrop) {
+		return chunks
+	}
+	engine, err := newPDFEngineFromUpstream(ctx, db, up)
+	if err != nil {
+		common.Warn(caller+": could not open PDF for on-demand cropping", zap.Error(err))
+	}
+	if engine == nil {
+		return chunks
+	}
+	defer engine.Close()
+	return cropImageChunks(ctx, engine, chunks)
+}
+
 // newPDFEngineFromUpstream re-acquires the source PDF from storage using the
 // same resolution the Parser uses, then opens a native engine. It returns
 // (nil, nil) when no storage reference is present or the bytes are not a PDF,
 // so callers can treat a nil engine as "no cropping".
 func newPDFEngineFromUpstream(ctx context.Context, db *gorm.DB, up schema.ChunkerFromUpstream) (deepdoctype.PDFEngine, error) {
-	if !slices.ContainsFunc(schema.PickChunks(up.Chunks, up.JSONResult), needsCrop) {
-		return nil, nil
-	}
 	var data []byte
 	var err error
 	switch {

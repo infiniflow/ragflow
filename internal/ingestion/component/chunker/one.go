@@ -31,11 +31,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
-	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 )
@@ -88,16 +86,8 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 		return emptyOutputs(), nil
 	}
 	chunks := []schema.ChunkDoc{out}
-	if isOneChunkPDFCandidate(upstream) && needsCrop(out) {
-		upstream.Chunks = chunks
-		engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
-		if engErr != nil {
-			common.Warn("OneChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
-		}
-		if engine != nil {
-			defer engine.Close()
-			chunks = cropImageChunks(ctx, engine, chunks)
-		}
+	if isOneChunkPDFCandidate(upstream) {
+		chunks = cropPDFPreviews(ctx, db, upstream, chunks, "OneChunker")
 	}
 	if chunks[0].Image == "" && chunks[0].ImgID == "" && fallbackImg != "" {
 		chunks[0].Image = fallbackImg

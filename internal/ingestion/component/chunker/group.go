@@ -197,17 +197,7 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 		zap.Bool("plain_text", false),
 	)
 
-	// On-demand PDF preview cropping for image/table/text chunks,
-	// mirroring the TokenChunker JSON path (token.go:513). Best-effort:
-	// a missing or unreadable PDF simply skips cropping.
-	engine, eErr := newPDFEngineFromUpstream(parentCtx, db, upstream)
-	if eErr != nil {
-		common.Warn("chunker: could not open PDF for on-demand cropping", zap.Error(eErr))
-	}
-	if engine != nil {
-		defer engine.Close()
-		chunks = cropTitleChunks(parentCtx, engine, chunks)
-	}
+	chunks = cropTitlePreviews(parentCtx, db, upstream, chunks, "chunker")
 
 	if len(chunks) == 0 {
 		return emptyOutputs(), nil

@@ -119,3 +119,19 @@ func TestPDFMultiPageFigure(t *testing.T) {
 		t.Fatalf("figure=%v warnings=%v", m, result.Warnings)
 	}
 }
+
+func TestPDFOmittedFigureDoesNotSpendBudget(t *testing.T) {
+	t.Setenv("RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN", "1")
+	ctx := media.WithCache(t.Context(), &materializeCache{})
+	result := parser.ParseResult{JSON: parser.MapsToItems([]map[string]any{
+		{"doc_type_kwd": "image", "text": "missing", "media_omitted": true, "_pdf_positions": [][]any{{1, 10, 100, 10, 100}}},
+		{"doc_type_kwd": "image", "text": "valid", "image": visionTestPNGBase64(t)},
+	})}
+	if err := cachePDFFigures(ctx, makeTestPDF(1), &result); err != nil {
+		t.Fatal(err)
+	}
+	first, last := result.JSON[0].ToMap(), result.JSON[1].ToMap()
+	if first["media_omitted"] != true || first["media_ref"] != nil || first["text"] != "missing" || !parser.HasPDFCropRegion(first) || last["media_ref"] == nil || len(result.Warnings) != 0 {
+		t.Fatalf("omitted region changed or displaced the image: %v, %v, %v", first, last, result.Warnings)
+	}
+}

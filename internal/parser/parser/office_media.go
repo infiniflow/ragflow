@@ -21,8 +21,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"net/http"
-	"strings"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/media"
@@ -104,7 +102,6 @@ func officeMediaSource(data []byte) string {
 var (
 	tiffLittleEndian = []byte("II*\x00")
 	tiffBigEndian    = []byte("MM\x00*")
-	utf8BOM          = []byte{0xEF, 0xBB, 0xBF}
 )
 
 // officeImageMIME identifies an embedded Office image from its bytes. The IR
@@ -122,33 +119,5 @@ func officeImageMIME(data []byte) string {
 	if mime := media.MetafileMIME(data); mime != "" {
 		return mime
 	}
-	if mime := http.DetectContentType(data); strings.HasPrefix(mime, "image/") {
-		return mime
-	}
-	if isSVGImage(data) {
-		return "image/svg+xml"
-	}
-	return ""
-}
-
-// isSVGImage matches an XML/SVG document without allocating a copy of the
-// payload: DetectContentType reports text for SVG, and the Office IR does not
-// carry the original extension.
-func isSVGImage(data []byte) bool {
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, utf8BOM))
-	if len(trimmed) > 1024 {
-		trimmed = trimmed[:1024]
-	}
-	if len(trimmed) >= 4 && bytes.EqualFold(trimmed[:4], []byte("<svg")) {
-		return true
-	}
-	if len(trimmed) < 5 || !bytes.EqualFold(trimmed[:5], []byte("<?xml")) {
-		return false
-	}
-	for i := 5; i+4 <= len(trimmed); i++ {
-		if trimmed[i] == '<' && bytes.EqualFold(trimmed[i:i+4], []byte("<svg")) {
-			return true
-		}
-	}
-	return false
+	return media.DetectImageMIME(data)
 }

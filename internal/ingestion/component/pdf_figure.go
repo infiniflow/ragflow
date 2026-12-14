@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
-	"net/http"
 	"strings"
 
 	"ragflow/internal/deepdoc/parser/pdf/util"
@@ -106,8 +105,8 @@ func cachePDFInline(sink *media.Sink, payload string, result *parser.ParseResult
 			return "", nil, false
 		}
 		if mime == "" {
-			mime = http.DetectContentType(data)
-			if !strings.HasPrefix(mime, "image/") {
+			mime = media.DetectImageMIME(data)
+			if mime == "" {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("PDF figure %d: unsupported inline image", i))
 				return "", nil, false
 			}
