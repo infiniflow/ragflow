@@ -10,7 +10,7 @@ sidebar_custom_props: {
 
 # Launch Service from Source
 
-Build and run the complete Go API, admin, ingestor, and syncer services on your host, with supporting services in Docker. Run all commands from the repository root unless a step says otherwise. The build is developed and tested on Ubuntu 24.04 x86_64, which is the supported platform. Native dependency archives are also published for darwin (amd64/arm64); a source build on macOS may work with the Homebrew toolchain in step 1, but macOS is not part of project CI and the steps are provided as-is.
+Build and run the complete Go API, admin, ingestor, and syncer services on your host, with supporting services in Docker. Run all commands from the repository root unless a step says otherwise. The build is developed and tested on Ubuntu 24.04 x86_64. Linux ARM64 and Apple Silicon macOS are also supported by the published `infinity-dev` analyzer packages; Intel macOS is not supported because no `infinity-dev` package is published for it. macOS is not part of project CI and the steps are provided as-is.
 
 :::note
 This page covers running the Go process directly on your host. The prebuilt Docker image targets Linux x86_64 only.
@@ -25,7 +25,7 @@ All long-running RAGFlow processes started below use `bin/ragflow_server`.
 - A recommended starting configuration of 4 CPU cores, 16 GB RAM, and 50 GB free disk space. Actual requirements depend on the selected document engine, local models, data volume, parsing workload, and concurrency.
 - Docker 24.0.0 or later and Docker Compose v2.26.1 or later.
 - Go 1.27 or later, as declared in `go.mod` (check `go version`).
-- Linux ARM64 or an x86-64-v3 CPU with AVX2 and FMA3 for the packaged Infinity analyzer.
+- Linux ARM64 or an x86-64-v3 CPU with AVX2 and FMA3, or an Apple Silicon Mac, for the packaged Infinity analyzer. Intel macOS is not supported.
 - A cgo toolchain and binutils, plus CMake 4.0 or later, Clang 20, and PCRE2 development headers. On Linux, LLD 20 is also required.
 - Node.js 18.20.4 or later and npm for the frontend.
 - Python 3.10 or later for `tools/scripts/download_dev_deps.py` and `deps/download_deps.py`, which download the native libraries and model resources required by the Go build.
@@ -55,7 +55,7 @@ Ubuntu's enabled repositories may not provide `clang-20` and `lld-20`. If APT ca
 
 Make `ld.lld` resolve to LLD 20 before building. Installing `lld-20` alone does not necessarily replace an older system default `ld.lld`. An older LLD can produce a binary that builds successfully but fails before the Go server starts. The `binutils` package supplies `objcopy` and `nm` for preparing the static archives.
 
-On macOS, contributors provide the toolchain with Homebrew:
+On Apple Silicon macOS, contributors provide the toolchain with Homebrew:
 
 ```bash
 brew install llvm@20 cmake simde pcre2
@@ -66,7 +66,7 @@ brew install llvm@20 cmake simde pcre2
 - `simde` supplies the x86 SSE/AVX headers used in ARM builds.
 - LLD is only required on Linux.
 
-Export before running `build.sh`, deriving the paths from the installed Homebrew prefix (`/opt/homebrew/opt/llvm@20` on Apple Silicon, `/usr/local/opt/llvm@20` on Intel):
+Export before running `build.sh`, deriving the paths from the Homebrew prefix (`/opt/homebrew/opt/llvm@20` on Apple Silicon):
 
 ```bash
 LLVM_PREFIX="$(brew --prefix llvm@20)"
@@ -74,8 +74,6 @@ export PATH="$LLVM_PREFIX/bin:$PATH"
 export CC="$LLVM_PREFIX/bin/clang"
 export CXX="$LLVM_PREFIX/bin/clang++"
 ```
-
-Known limitation: when `go env GOARCH` reports `amd64`, `bash build.sh --all` passes that value to CMake as `CMAKE_OSX_ARCHITECTURES`, while an x86_64 PCRE2 archive makes the architecture check fail. This affects Intel Macs and any macOS toolchain running under Rosetta; a native `arm64` toolchain does not hit it. A matching PCRE2 archive does not avoid the error. See [#22759](https://github.com/infiniflow/ragflow/issues/22759); until it is fixed, apply the architecture override in the build step below.
 
 macOS builds are not covered by project CI and are not independently verified by the maintainers; report build problems as issues.
 
@@ -85,20 +83,13 @@ Download the native static libraries and the runtime model / tokenizer resources
 uv run tools/scripts/download_dev_deps.py   # local-dev one-stop: native .a + cl100k, DeepDoc .ort, tokenizer assets
 ```
 
-`download_dev_deps.py` is the local-dev one-stop: it fetches the static libraries needed by `build.sh` (pdfium / pdf_oxide / office_oxide / onnxruntime → `~/ragflow-native-libs`) AND the runtime resources the backend loads at runtime — `det.ort`, `layout.ort`, `tsr.ort`, `rec.ort`, `ocr.res` into `internal/rag/res/deepdoc/` (required by the in-process Go DeepDoc backend) and `deps/cl100k_base.tiktoken` and the embedding tokenizer assets under `deps/huggingface.co/`. Run it once and the local environment is ready; already-present files are skipped on re-run. The image-facing `deps/download_deps.py` fetches the same runtime resources and skips the native `.a`; run it only when building the dependency image or in CI. Native archives are published for linux/darwin on amd64/arm64; the downloader selects the host platform (override with `RAGFLOW_TARGET_OS` / `RAGFLOW_TARGET_ARCH`). Keep the server's working directory at the repository root so it can find the DeepDoc models automatically; if you launch it elsewhere, set `DEEPDOC_MODEL_DIR` to the absolute path of `internal/rag/res/deepdoc`.
+`download_dev_deps.py` is the local-dev one-stop: it fetches the static libraries needed by `build.sh` (pdfium / pdf_oxide / office_oxide / onnxruntime → `~/ragflow-native-libs`) AND the runtime resources the backend loads at runtime — `det.ort`, `layout.ort`, `tsr.ort`, `rec.ort`, `ocr.res` into `internal/rag/res/deepdoc/` (required by the in-process Go DeepDoc backend) and `deps/cl100k_base.tiktoken` and the embedding tokenizer assets under `deps/huggingface.co/`. Run it once and the local environment is ready; already-present files are skipped on re-run. The image-facing `deps/download_deps.py` fetches the same runtime resources and skips the native `.a`; run it only when building the dependency image or in CI. The `infinity-dev` analyzer package is published for Linux x86-64-v3, Linux ARM64, and Apple Silicon; Intel macOS has no package, so the source build is not supported there. The downloader selects the host platform (override with `RAGFLOW_TARGET_OS` / `RAGFLOW_TARGET_ARCH`). Keep the server's working directory at the repository root so it can find the DeepDoc models automatically; if you launch it elsewhere, set `DEEPDOC_MODEL_DIR` to the absolute path of `internal/rag/res/deepdoc`.
 
 Skip either script if you have prepared the same resources by other means.
 
 Build the Go server and CLI. The build links the Rust analyzer from the pinned `infinity-dev` package cached by `download_dev_deps.py`.
 
 ```bash
-bash build.sh --all
-```
-
-On macOS only, when `go env GOARCH` reports `amd64`, export the architecture override before running the build so the PCRE2 architecture check passes (see [#22759](https://github.com/infiniflow/ragflow/issues/22759)); an `arm64` toolchain or a Linux build does not need it:
-
-```bash
-export RAGFLOW_CMAKE_ARGS=-DCMAKE_OSX_ARCHITECTURES=x86_64
 bash build.sh --all
 ```
 
@@ -156,12 +147,7 @@ If you publish Kvrocks on a non-default host port, set the same `host:port` in `
 
 ## 3. Launch the Go backend
 
-The analyzer needs dictionary files at startup. Clone the dictionary repository once and point `RAGFLOW_DICT_PATH` at it:
-
-```bash
-git clone --depth 1 https://github.com/infiniflow/resource.git "$HOME/ragflow-native-libs/resource"
-export RAGFLOW_DICT_PATH="$HOME/ragflow-native-libs/resource"
-```
+The analyzer needs dictionary files at startup. `download_dev_deps.py` installs them with the `infinity-dev` package, and `build.sh` links `bin/resource` to that tree, so no separate clone or environment variable is needed. To use another dictionary tree, set `RAGFLOW_RESOURCE_DIR` when building or `RAGFLOW_DICT_PATH` when running the binaries; the tree must contain `rag/huqie.trie`.
 
 Then start the server from the repository root:
 
@@ -188,7 +174,7 @@ Set worker and page concurrency with `ingestor.concurrent_workers` /
 Update `conf/service_conf.yaml` for host-run dependency ports and credentials.
 `kvrocks.host` is a single `host:port` value, defaulting to `localhost:6379`.
 
-If startup reports `no in-process DeepDoc backend serving`, check that all five model files above are in `internal/rag/res/deepdoc/`, then re-run the Go dependency downloader and rebuild if necessary. If startup fails while creating or loading the base analyzer, check that `RAGFLOW_DICT_PATH` points at the cloned `resource` directory above. If the tokenizer reports a missing `cl100k_base.tiktoken`, ensure the BPE table is in `deps/`.
+If startup reports `no in-process DeepDoc backend serving`, check that all five model files above are in `internal/rag/res/deepdoc/`, then re-run the Go dependency downloader and rebuild if necessary. If startup fails while creating or loading the base analyzer, check that `bin/resource` points at the `infinity-dev` resource tree, or that `RAGFLOW_DICT_PATH` / `RAGFLOW_RESOURCE_DIR` points at a complete tree containing `rag/huqie.trie`. If the tokenizer reports a missing `cl100k_base.tiktoken`, ensure the BPE table is in `deps/`.
 
 ## 4. Start the frontend
 
