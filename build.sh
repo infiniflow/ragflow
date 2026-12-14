@@ -1728,7 +1728,18 @@ ensure_infinity_embedded_staged() {
     link_flag="$(native_path "$INFINITY_EMBEDDED_LINK_FLAG")"
     case " ${CGO_LDFLAGS} " in
         *" ${link_flag} "*) ;;
-        *) export CGO_LDFLAGS="$CGO_LDFLAGS ${link_flag}" ;;
+        *)
+            export CGO_LDFLAGS="$CGO_LDFLAGS ${link_flag}"
+            # The engine archive carries C++ objects (RocksDB's Windows port), and
+            # GNU ld resolves an archive's undefined symbols only against the
+            # libraries that follow it. The C++ runtime group setup_cgo_env adds
+            # sits ahead of this archive, so repeat it here; a static archive is
+            # only pulled for symbols still undefined, so the second group costs
+            # nothing.
+            if [ "$TARGET_OS" = "windows" ]; then
+                export CGO_LDFLAGS="$CGO_LDFLAGS -static-libgcc -Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic"
+            fi
+            ;;
     esac
     # ld64 encodes compact unwind for at most three personality routines, and the
     # static engine is a third Rust archive in the link: each brings its own

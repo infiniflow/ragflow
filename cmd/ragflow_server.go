@@ -276,6 +276,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	globalConfig.SetLogLevel(resolvedLogLevel)
 
 	var port int
+	if arguments.Port != nil {
+		port = *arguments.Port
+	}
 	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI {
 		if arguments.Port != nil {
 			err = globalConfig.SetAPIServerHTTPPort(port)
@@ -285,7 +288,10 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		}
 	}
 
-	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAdmin {
+	// --port names the admin port only when the process serves the admin API
+	// alone. A standalone process runs both listeners, so applying the same
+	// value to each would make one of them fail to bind.
+	if serverType == common.ServerTypeAdmin {
 		if arguments.Port != nil {
 			err = globalConfig.SetAdminHTTPPort(port)
 			if err != nil {

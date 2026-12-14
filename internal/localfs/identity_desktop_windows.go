@@ -20,7 +20,8 @@ package localfs
 
 import (
 	"strings"
-	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 // rootIdentity returns the volume serial number Windows reports for the drive
@@ -32,12 +33,12 @@ func rootIdentity(path string) string {
 		return ""
 	}
 	root := volume[:2] + `\`
-	rootPtr, err := syscall.UTF16PtrFromString(root)
+	rootPtr, err := windows.UTF16PtrFromString(root)
 	if err != nil {
 		return ""
 	}
 	var serial, maxComponent, flags uint32
-	if err := syscall.GetVolumeInformation(rootPtr, nil, 0, &serial, &maxComponent, &flags, nil, 0); err != nil {
+	if err := windows.GetVolumeInformation(rootPtr, nil, 0, &serial, &maxComponent, &flags, nil, 0); err != nil {
 		return ""
 	}
 	return "v1:" + itoa(serial)
