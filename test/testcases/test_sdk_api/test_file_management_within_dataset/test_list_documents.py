@@ -91,6 +91,8 @@ class TestDocumentsList:
             documents = dataset.list_documents(**params)
             assert {document.id for document in documents} == {doc.id for doc in fixture_documents}
             values = [getattr(document, field) for document in documents]
+            if field in ("create_time", "update_time"):
+                assert all(value > 0 for value in values), values
             assert values == sorted(values, reverse=True), values
 
     @pytest.mark.p3
@@ -100,6 +102,7 @@ class TestDocumentsList:
         documents = dataset.list_documents(desc=desc)
         assert {document.id for document in documents} == {doc.id for doc in fixture_documents}
         create_times = [document.create_time for document in documents]
+        assert all(value > 0 for value in create_times), create_times
         assert create_times == sorted(create_times, reverse=desc), create_times
 
     @pytest.mark.p2
