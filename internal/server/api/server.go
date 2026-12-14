@@ -82,6 +82,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	chatChannelService := service.NewChatChannelService()
 	langfuseService := service.NewLangfuseService()
 	chatSessionService := service.NewChatSessionService()
+	chatSessionService.StartTurnControl(ctx)
 	openaiChatService := service.NewOpenAIChatService()
 	systemService := service.NewSystemService()
 	statsService := service.NewStatsService()

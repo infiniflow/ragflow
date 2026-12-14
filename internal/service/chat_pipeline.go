@@ -43,6 +43,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -51,23 +52,18 @@ import (
 	"go.uber.org/zap"
 )
 
-// rebindToolcallSession re-attaches the toolcall session from kwargs onto a
-// freshly resolved chat model. Phase 4 binds tools only to the originally
-// resolved instance, so without this a gp- group-failover retry would run a
-// new model without ToolConfig and silently lose the tool-call capability.
-func rebindToolcallSession(model *modelModule.ChatModel, kwargs map[string]interface{}) {
-	if model == nil {
-		return
+// bindToolSession validates the same binding on the initial model and on failover.
+func bindToolSession(model *modelModule.ChatModel, kwargs map[string]interface{}) error {
+	session, tools := kwargs["toolcall_session"], kwargs["tools"]
+	if model == nil || session == nil || tools == nil {
+		return nil
 	}
-	session, hasSession := kwargs["toolcall_session"]
-	tools, hasTools := kwargs["tools"]
-	if !hasSession || session == nil || !hasTools || tools == nil {
-		return
+	bound, ok := session.(modelModule.ToolCallSession)
+	if !ok {
+		return errors.New("invalid tool call session")
 	}
-	if ts, ok := session.(modelModule.ToolCallSession); ok {
-		common.Info("Bind ToolCall after failover re-resolve")
-		model.BindTools(ts, tools)
-	}
+	model.BindTools(bound, tools)
+	return nil
 }
 
 // Fields defined by the chat-completions message schema. Stored messages also
@@ -115,15 +111,23 @@ func NewChatPipelineService() *ChatPipelineService {
 // the driver already separates the two streams, so we surface them as
 // separate fields directly instead of merging-then-re-splitting.
 type AsyncChatResult struct {
-	Answer       string                 `json:"answer"`
-	Reasoning    string                 `json:"reasoning,omitempty"`
-	Reference    map[string]interface{} `json:"reference"`
-	AudioBinary  interface{}            `json:"audio_binary"`
-	Prompt       string                 `json:"prompt"`
-	CreatedAt    float64                `json:"created_at"`
-	Final        bool                   `json:"final"`
-	StartToThink bool                   `json:"start_to_think,omitempty"`
-	EndToThink   bool                   `json:"end_to_think,omitempty"`
+	// ReplayAnswer preserves model provenance before display citation rewriting.
+	ReplayAnswer  string                 `json:"-"`
+	FinalBlocks   []turnBlock            `json:"-"`
+	VisibleAnswer *string                `json:"-"`
+	Phase         string                 `json:"-"`
+	AttemptID     string                 `json:"-"`
+	BlockID       string                 `json:"-"`
+	DeltaKind     string                 `json:"-"`
+	Answer        string                 `json:"answer"`
+	Reasoning     string                 `json:"reasoning,omitempty"`
+	Reference     map[string]interface{} `json:"reference"`
+	AudioBinary   interface{}            `json:"audio_binary"`
+	Prompt        string                 `json:"prompt"`
+	CreatedAt     float64                `json:"created_at"`
+	Final         bool                   `json:"final"`
+	StartToThink  bool                   `json:"start_to_think,omitempty"`
+	EndToThink    bool                   `json:"end_to_think,omitempty"`
 	// ThinkEvent is one STRUCTURED reasoning step (the machine-readable twin of
 	// the think-block sentence), forwarded so a client can render steps —
 	// tool, status, counts, sources, duration — instead of paragraphs.
@@ -219,7 +223,8 @@ type AsyncChatResult struct {
 // The JSON tags below ARE the client contract; TestThinkEventWireKeys pins
 // them.
 type ThinkEvent struct {
-	Kind string `json:"kind"`
+	CallID string `json:"call_id,omitempty"`
+	Kind   string `json:"kind"`
 	// Stage is the bracketed tag the step belongs to ("Function tool",
 	// "RAGAgent", ...). It is the grouping key.
 	Stage string `json:"stage,omitempty"`
@@ -239,8 +244,10 @@ type ThinkEvent struct {
 	Documents int `json:"documents,omitempty"`
 	// Sources are the evidence anchors the step produced (capped).
 	Sources []string `json:"sources,omitempty"`
-	// DurationMS is the wall time of a tool call; 0 for a stage step.
-	DurationMS int64 `json:"duration_ms,omitempty"`
+	// DurationMS distinguishes a sub-millisecond call from an unreported duration.
+	DurationMS *int64 `json:"duration_ms,omitempty"`
+	// A command may finish without reporting a process exit code.
+	ExitCode *int `json:"exit_code,omitempty"`
 	// Summary is the human sentence for this step, exactly what the think
 	// block shows.
 	Summary string `json:"summary"`
@@ -256,8 +263,8 @@ type TurnUsage struct {
 	// CachedInputTokens is the part of PromptTokens the provider served from its
 	// prompt cache. Omitted when the backend does not report the split, rather
 	// than written as a zero that reads like "nothing was cached".
-	CachedInputTokens int `json:"cached_input_tokens,omitempty"`
-	LLMCalls          int `json:"llm_calls"`
+	CachedInputTokens *int `json:"cached_input_tokens,omitempty"`
+	LLMCalls          int  `json:"llm_calls"`
 	// LLMTurns is the per-call split the aggregate above sums up: one entry per
 	// LLM call (ReAct iteration, repair turn, audit pass, synthesis), with its
 	// input/output tokens, the model that served it and when it started. A
@@ -378,7 +385,7 @@ func (s *ChatPipelineService) AsyncChat(
 		if stream {
 			out <- AsyncChatResult{Answer: err.Error()}
 		}
-		out <- AsyncChatResult{Answer: err.Error(), Final: true}
+		out <- AsyncChatResult{Answer: err.Error(), Phase: turnRejected, Final: true}
 		close(out)
 		return out, nil
 	}
@@ -435,6 +442,9 @@ func (s *ChatPipelineService) AsyncChat(
 			selectedEngine = ""
 		}
 	}
+	if exec := currentExecution(ctx); exec != nil && selectedEngine != engineCodex {
+		exec.ready(kwargs["toolcall_session"] == nil)
+	}
 	switch selectedEngine {
 	case engineAgenticRAG:
 		// agenticRag reads the web-search provider from the context — upstream
@@ -459,13 +469,17 @@ func (s *ChatPipelineService) AsyncChat(
 	// Spawn goroutine for the async pipeline. All remaining phases run inside.
 	out := make(chan AsyncChatResult, 16)
 
-	go func() {
+	go func(ctx context.Context) {
 		defer close(out)
 
 		timer := common.NewTimer()
 		timer.Start()
 
+		blocks := pipelineBlocks(ctx)
 		sendResult := func(res AsyncChatResult) bool {
+			if blocks != nil {
+				blocks.identify(&res)
+			}
 			if ctx.Err() != nil {
 				return false
 			}
@@ -477,15 +491,33 @@ func (s *ChatPipelineService) AsyncChat(
 			}
 		}
 
+		if blocks != nil && kwargs["toolcall_session"] != nil {
+			var tools sync.Mutex
+			ctx = modelModule.WithToolProgress(ctx, func(id, name, status string, elapsed time.Duration) {
+				tools.Lock()
+				defer tools.Unlock()
+				kind := "tool_result"
+				duration := new(elapsed.Milliseconds())
+				if status == "running" {
+					kind = "tool_call"
+					duration = nil
+				}
+				if !ValidTurnID(name) {
+					name = "tool"
+				}
+				if !ValidTurnID(id) {
+					id = ""
+				}
+				sendResult(AsyncChatResult{ThinkEvent: &ThinkEvent{Kind: kind, Tool: name, CallID: id, Status: status, DurationMS: duration, Stage: "tool"}})
+			})
+		}
+
 		// === Phase 2: Resolve LLM Model Config + max_tokens ===
 		common.Info("Phase 2: Resolve LLM Model Config + max_tokens")
 		timer.Enter(common.PhaseCheckLLM)
 		llmModelConfig, _, _, _, err := s.getLLMModelConfig(ctx, chat)
 		if err != nil {
-			sendResult(AsyncChatResult{
-				Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
-				Final:  true,
-			})
+			sendResult(chatFailure(err))
 			return
 		}
 		modelMaxTokens := 8192
@@ -523,23 +555,13 @@ func (s *ChatPipelineService) AsyncChat(
 		timer.Enter(common.PhaseBindModels)
 		kbs, embModel, rerankModel, chatModel, ttsModel, err := s.getModels(ctx, chat)
 		if err != nil {
-			sendResult(AsyncChatResult{
-				Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
-				Final:  true,
-			})
+			sendResult(chatFailure(err))
 			return
 		}
 
-		// Toolcall binding
-		if toolcallSession, hasSession := kwargs["toolcall_session"]; hasSession && toolcallSession != nil {
-			if tools, hasTools := kwargs["tools"]; hasTools && tools != nil {
-				if chatModel != nil {
-					if ts, ok := toolcallSession.(modelModule.ToolCallSession); ok {
-						common.Info("Bind ToolCall")
-						chatModel.BindTools(ts, tools)
-					}
-				}
-			}
+		if err := bindToolSession(chatModel, kwargs); err != nil {
+			sendResult(chatFailure(err))
+			return
 		}
 		timer.Exit(common.PhaseBindModels)
 
@@ -616,7 +638,7 @@ func (s *ChatPipelineService) AsyncChat(
 			var images []string
 			textAttachmentsList, images, err = splitFileAttachments(ctx, files, modelType == entity.ModelTypeImage2Text.String())
 			if err != nil {
-				sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
+				sendResult(chatFailure(err))
 				return
 			}
 			imageFiles, hasImageAttachments = gateImageAttachments(chat.LLMID, modelType, images)
@@ -634,7 +656,7 @@ func (s *ChatPipelineService) AsyncChat(
 			if previous["role"] == "user" && previous["files"] != nil {
 				_, images, attachmentErr := s.splitChatAttachments(ctx, previous["files"])
 				if attachmentErr != nil {
-					sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", attachmentErr), Final: true})
+					sendResult(chatFailure(attachmentErr))
 					return
 				}
 				modelType, _ := llmModelConfig["model_type"].(string)
@@ -783,7 +805,7 @@ func (s *ChatPipelineService) AsyncChat(
 					// Required parameter missing => fail fast
 					sendResult(AsyncChatResult{
 						Answer: fmt.Sprintf("**ERROR**: Miss parameter: %s", key),
-						Final:  true,
+						Phase:  turnFailed, Final: true,
 					})
 					return
 				}
@@ -951,7 +973,19 @@ func (s *ChatPipelineService) AsyncChat(
 						attempt := *req
 						attempt.EmbeddingModel = emb
 						attempt.RerankModel = rerank
-						return nlp.NewRetrievalService(docEngine, documentDAO).Retrieval(ctx, &attempt)
+						if blocks == nil {
+							return nlp.NewRetrievalService(docEngine, documentDAO).Retrieval(ctx, &attempt)
+						}
+						id := common.GenerateToken()
+						started := time.Now()
+						sendResult(AsyncChatResult{ThinkEvent: &ThinkEvent{Kind: "tool_call", Tool: "retrieval", Stage: "retrieval", CallID: id, Status: "running"}})
+						result, err := nlp.NewRetrievalService(docEngine, documentDAO).Retrieval(ctx, &attempt)
+						status := "completed"
+						if err != nil {
+							status = "failed"
+						}
+						sendResult(AsyncChatResult{ThinkEvent: &ThinkEvent{Kind: "tool_result", Tool: "retrieval", Stage: "retrieval", CallID: id, Status: status, DurationMS: new(time.Since(started).Milliseconds())}})
+						return result, err
 					}
 
 					resetResult := func() {
@@ -1034,10 +1068,7 @@ func (s *ChatPipelineService) AsyncChat(
 				}
 				if err != nil {
 					common.Warn("Retrieval failed", zap.Error(err))
-					sendResult(AsyncChatResult{
-						Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
-						Final:  true,
-					})
+					sendResult(chatFailure(err))
 					return
 				}
 			}
@@ -1258,7 +1289,7 @@ func (s *ChatPipelineService) AsyncChat(
 		for i := range llmMessages[:len(llmMessages)-1] {
 			llmMessages[i], err = s.chatHistoryMessage(ctx, llmMessages[i], modelType, factoryName)
 			if err != nil {
-				sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
+				sendResult(chatFailure(err))
 				return
 			}
 		}
@@ -1293,7 +1324,7 @@ func (s *ChatPipelineService) AsyncChat(
 		if len(llmMessages) < 2 {
 			sendResult(AsyncChatResult{
 				Answer: "**ERROR**: message_fit_in has bug",
-				Final:  true,
+				Phase:  turnFailed, Final: true,
 			})
 			return
 		}
@@ -1313,10 +1344,7 @@ func (s *ChatPipelineService) AsyncChat(
 			citationTokens = graph.NumTokensFromString(prompt4citation)
 		}
 		if adjusted, ok, err := clampChatConfigMaxTokens(chatCfg, modelMaxTokens, usedTokenCount+citationTokens); err != nil {
-			sendResult(AsyncChatResult{
-				Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
-				Final:  true,
-			})
+			sendResult(chatFailure(err))
 			return
 		} else if ok {
 			common.Debug("Adjusted max_tokens", zap.Int("max_tokens in chat", adjusted))
@@ -1334,7 +1362,7 @@ func (s *ChatPipelineService) AsyncChat(
 		if chatDriver == nil {
 			sendResult(AsyncChatResult{
 				Answer: "**ERROR**: No chat model available for this chat.",
-				Final:  true,
+				Phase:  turnFailed, Final: true,
 			})
 			return
 		}
@@ -1416,11 +1444,11 @@ func (s *ChatPipelineService) AsyncChat(
 
 			// Tool routing: use tool-loop method when tools are bound.
 			var driverErr error
+			var inThink bool
 			onToolDelta := func(answerDelta *string, reason *string) error {
 				// Tool streaming path:
 				// Wraps reasoning in <think></think> markers.
 				// inThink tracks local state to route reasoning vs answer.
-				var inThink bool
 				if answerDelta == nil || *answerDelta == "" {
 					return nil
 				}
@@ -1561,9 +1589,10 @@ func (s *ChatPipelineService) AsyncChat(
 			driverErr = dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
 				func(context.Context) (*modelModule.ChatModel, error) { return chatDriver, nil },
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
+					blocks.retry()
 					fresh, rerr := s.ModelFactory.NewChatModel(permission.WithTenantID(ctx, chat.TenantID), chat.LLMID)
 					if rerr == nil {
-						rebindToolcallSession(fresh, kwargs)
+						rerr = bindToolSession(fresh, kwargs)
 					}
 					return fresh, rerr
 				},
@@ -1571,6 +1600,7 @@ func (s *ChatPipelineService) AsyncChat(
 					fullAnswer = ""
 					thinkState = &ThinkStreamState{}
 					if model.ToolConfig != nil {
+						inThink = false
 						_, err := model.ChatStreamlyWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg, onToolDelta)
 						return err
 					}
@@ -1582,10 +1612,7 @@ func (s *ChatPipelineService) AsyncChat(
 				if ctx.Err() != nil {
 					return
 				}
-				send(AsyncChatResult{
-					Answer: fmt.Sprintf("**ERROR**: %s", driverErr.Error()),
-					Final:  true,
-				})
+				send(chatFailure(driverErr))
 				return
 			}
 			timer.Exit(common.PhaseGenerateAnswer)
@@ -1654,9 +1681,10 @@ func (s *ChatPipelineService) AsyncChat(
 			err := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
 				func(context.Context) (*modelModule.ChatModel, error) { return chatDriver, nil },
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
+					blocks.retry()
 					fresh, rerr := s.ModelFactory.NewChatModel(permission.WithTenantID(ctx, chat.TenantID), chat.LLMID)
 					if rerr == nil {
-						rebindToolcallSession(fresh, kwargs)
+						rerr = bindToolSession(fresh, kwargs)
 					}
 					return fresh, rerr
 				},
@@ -1680,10 +1708,7 @@ func (s *ChatPipelineService) AsyncChat(
 			timer.Exit(common.PhaseGenerateAnswer)
 
 			if err != nil {
-				sendResult(AsyncChatResult{
-					Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
-					Final:  true,
-				})
+				sendResult(chatFailure(err))
 				return
 			}
 
@@ -1702,7 +1727,7 @@ func (s *ChatPipelineService) AsyncChat(
 			sendResult(final)
 		}
 		common.Info("AsyncChat completed", zap.String("chat_id", chat.ID))
-	}()
+	}(ctx)
 
 	return out, nil
 }
@@ -1769,7 +1794,11 @@ func (s *ChatPipelineService) AsyncChatSolo(
 		timer := common.NewTimer()
 		timer.Start()
 
+		blocks := pipelineBlocks(ctx)
 		sendResult := func(res AsyncChatResult) bool {
+			if blocks != nil {
+				blocks.identify(&res)
+			}
 			if ctx.Err() != nil {
 				return false
 			}
@@ -1817,7 +1846,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				var images []string
 				attachmentsStr, images, err = s.splitChatAttachments(ctx, files)
 				if err != nil {
-					sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
+					sendResult(chatFailure(err))
 					return
 				}
 				imageFiles, _ = gateImageAttachments(chat.LLMID, modelType, images)
@@ -1838,7 +1867,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			if i < len(messages)-1 {
 				m, err = s.chatHistoryMessage(ctx, m, modelType, factoryName)
 				if err != nil {
-					sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", err), Final: true})
+					sendResult(chatFailure(err))
 					return
 				}
 			}
@@ -1870,10 +1899,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				zap.String("tenant_id", chat.TenantID),
 				zap.String("llm_id", chat.LLMID),
 				zap.Error(err))
-			sendResult(AsyncChatResult{
-				Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
-				Final:  true,
-			})
+			sendResult(chatFailure(err))
 			return
 		}
 
@@ -2006,6 +2032,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			driverErr := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
 				func(context.Context) (*modelModule.ChatModel, error) { return chatModel, nil },
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
+					blocks.retry()
 					return s.ModelFactory.NewChatModel(modelCtx, chat.LLMID)
 				},
 				func(ctx context.Context, model *modelModule.ChatModel) error {
@@ -2019,10 +2046,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				if ctx.Err() != nil {
 					return
 				}
-				sendResult(AsyncChatResult{
-					Answer: fmt.Sprintf("**ERROR**: %s", driverErr.Error()),
-					Final:  true,
-				})
+				sendResult(chatFailure(driverErr))
 				return
 			}
 			if ctx.Err() != nil {
@@ -2089,6 +2113,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			err := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
 				func(context.Context) (*modelModule.ChatModel, error) { return chatModel, nil },
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
+					blocks.retry()
 					return s.ModelFactory.NewChatModel(modelCtx, chat.LLMID)
 				},
 				func(ctx context.Context, model *modelModule.ChatModel) error {
@@ -2104,10 +2129,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				func(m *modelModule.ChatModel) string { return m.ModelID },
 				nil)
 			if err != nil {
-				sendResult(AsyncChatResult{
-					Answer: fmt.Sprintf("**ERROR**: %s", err.Error()),
-					Final:  true,
-				})
+				sendResult(chatFailure(err))
 				return
 			}
 			answer := ""

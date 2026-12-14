@@ -1532,32 +1532,6 @@ func TestChatCompletionsModelIDOverrideUsesModelResolver(t *testing.T) {
 	}
 }
 
-func TestStructureAnswerWithConv_ParsesArrayMessages(t *testing.T) {
-	session := &entity.ChatSession{
-		ID:      "session-1",
-		Message: json.RawMessage(`[{"role":"assistant","content":"Welcome!"}]`),
-	}
-	svc := &ChatSessionService{}
-
-	ans := svc.structureAnswerWithConv(session, map[string]interface{}{
-		"answer":    "Final answer",
-		"reference": map[string]interface{}{"chunks": []interface{}{}},
-		"final":     true,
-	}, "msg-1", "session-1", []interface{}{map[string]interface{}{"chunks": []interface{}{}, "doc_aggs": []interface{}{}}})
-
-	if ans["id"] != "msg-1" || ans["session_id"] != "session-1" {
-		t.Fatalf("ans=%#v", ans)
-	}
-
-	got := parseMessages(session.Message)
-	if len(got) != 1 {
-		t.Fatalf("stored messages=%#v", got)
-	}
-	if got[0]["role"] != "assistant" || got[0]["content"] != "Final answer" || got[0]["id"] != "msg-1" {
-		t.Fatalf("stored assistant message=%#v", got[0])
-	}
-}
-
 func TestParseMessages_LegacyWrappedObject(t *testing.T) {
 	got := parseMessages(json.RawMessage(`{"messages":[{"role":"assistant","content":"legacy"}]}`))
 	if !reflect.DeepEqual(got, []map[string]interface{}{{"role": "assistant", "content": "legacy"}}) {
@@ -1567,7 +1541,7 @@ func TestParseMessages_LegacyWrappedObject(t *testing.T) {
 
 func TestBuildSessionPayload_EmptyCollectionsEncodeAsEmptyArrays(t *testing.T) {
 	svc := &ChatSessionService{}
-	payload := svc.buildSessionPayload(&entity.ChatSession{
+	payload := svc.buildSessionPayload(t.Context(), &entity.ChatSession{
 		ID:       "session-1",
 		DialogID: "chat-1",
 		Message:  nil,
@@ -1824,10 +1798,21 @@ func drainResults(events []AsyncChatResult) <-chan AsyncChatResult {
 	return ch
 }
 
+func collectTestAnswer(t *testing.T, results <-chan AsyncChatResult) map[string]any {
+	t.Helper()
+	writer := &completionWriter{ctx: t.Context()}
+	svc := ChatSessionService{pipeline: &fakePipeline{resultChan: results}}
+	answer, err := svc.runCompletion(writer, &entity.Chat{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
 func TestAccumulateNonStreamAnswer_MetadataFromFinalEventOnly(t *testing.T) {
 	// Intermediate events carry conflicting metadata; the response must
 	// reflect only the final event's values.
-	ans := accumulateNonStreamAnswer(drainResults([]AsyncChatResult{
+	ans := collectTestAnswer(t, drainResults([]AsyncChatResult{
 		{Answer: "partial ", AudioBinary: "intermediate-audio", Prompt: "intermediate-prompt", CreatedAt: 111},
 		{Answer: "answer", Final: true, AudioBinary: "final-audio", Prompt: "final-prompt", CreatedAt: 222},
 	}))
@@ -1848,7 +1833,7 @@ func TestAccumulateNonStreamAnswer_MetadataFromFinalEventOnly(t *testing.T) {
 func TestAccumulateNonStreamAnswer_FinalEventOmitsMetadata(t *testing.T) {
 	// The final event omits metadata; it must be assigned as-is (nil/zero)
 	// rather than leaking values from intermediate events.
-	ans := accumulateNonStreamAnswer(drainResults([]AsyncChatResult{
+	ans := collectTestAnswer(t, drainResults([]AsyncChatResult{
 		{Answer: "partial ", AudioBinary: "intermediate-audio", Prompt: "intermediate-prompt", CreatedAt: 111},
 		{Answer: "full answer", Final: true},
 	}))
@@ -1864,7 +1849,7 @@ func TestAccumulateNonStreamAnswer_FinalEventOmitsMetadata(t *testing.T) {
 }
 
 func TestAccumulateNonStreamAnswer_AccumulatesDeltasUntilFinal(t *testing.T) {
-	ans := accumulateNonStreamAnswer(drainResults([]AsyncChatResult{
+	ans := collectTestAnswer(t, drainResults([]AsyncChatResult{
 		{Answer: "Hello, "},
 		{Answer: "world"},
 	}))
@@ -2040,17 +2025,9 @@ func TestChatCompletions_CancelledNonStreamDoesNotPersistBlankTurn(t *testing.T)
 		false, false, nil,
 	)
 
-	// The initial user question is saved (1 update), but no assistant turn
-	// should be persisted via updateSessionMessages when context is cancelled.
-	if len(store.updateCalled) != 1 {
-		t.Fatalf("expected 1 updateByID call for user question, got %d", len(store.updateCalled))
-	}
-	for _, call := range store.updateCalled {
-		if hu, ok := call.updates["history_update"].(dao.ConversationHistoryUpdate); ok {
-			if hu.Message["role"] == "assistant" {
-				t.Fatalf("assistant message should not be persisted on cancelled context: %v", hu.Message)
-			}
-		}
+	messages := parseMessages(store.sessions["session-1"].Message)
+	if len(messages) != 2 || messages[1]["role"] != "user" {
+		t.Fatalf("unexpected messages after cancellation: %v", messages)
 	}
 }
 
