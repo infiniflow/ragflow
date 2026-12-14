@@ -989,6 +989,33 @@ func (h *Handler) HandleNoRoute(c *gin.Context) {
 	common.Respond(c, http.StatusNotFound, 404, nil, "The requested resource was not found")
 }
 
+// ConfirmChatTurnExits records an operator's verification that the listed executors have stopped.
+func (h *Handler) ConfirmChatTurnExits(c *gin.Context) {
+	common.StartOperationLog(c, "request_admin_chat_turn_confirm_exit")
+	defer common.FinishOperationLog(c)
+	var req struct {
+		IDs []string `json:"turn_ids" binding:"required,min=1,max=100,unique"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.RespondError(c, common.CodeBadRequest, "Supply 1 to 100 distinct turn IDs")
+		return
+	}
+	for _, id := range req.IDs {
+		if !service.ValidTurnID(id) {
+			common.RespondError(c, common.CodeBadRequest, "Invalid turn ID")
+			return
+		}
+	}
+	common.SetOperationResource(c, "chat_turn", strings.Join(req.IDs, ","))
+	confirmed, err := service.ConfirmChatTurnExits(c.Request.Context(), req.IDs)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "Could not record executor exits")
+		return
+	}
+	common.RespondSuccess(c, gin.H{"confirmed": confirmed}, "SUCCESS")
+}
+
 // GetLogLevel returns the current log level
 func (h *Handler) GetLogLevel(c *gin.Context) {
 	level := common.GetLogLevel()
