@@ -39,4 +39,8 @@ func registerLocalSourceRoutes(v1 *gin.RouterGroup, datasets *gin.RouterGroup) {
 	// the disk. It is a system route rather than a dataset one because the
 	// caller needs a path before a dataset exists.
 	v1.POST("/system/pick-folder", handler.PickFolder)
+	// The same choice without a window, for the sessions that cannot draw the
+	// dialog (a sidecar started from a service window station, a headless
+	// host): the page walks the directories this process can read.
+	v1.GET("/system/browse-folders", handler.BrowseFolders)
 }

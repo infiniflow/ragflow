@@ -54,6 +54,11 @@ var (
 // a plain request can open a dialog there. It exists only in the desktop build;
 // a deployed cluster has no business opening dialogs on a user's desktop.
 func PickFolder(c *gin.Context) {
+	// The dialog would appear on this machine's screen, so only this machine's
+	// page may ask for it.
+	if !hostLocalOnly(c) {
+		return
+	}
 	pickerMu.Lock()
 	if pickerInUse {
 		pickerMu.Unlock()
@@ -76,6 +81,13 @@ func PickFolder(c *gin.Context) {
 		common.RespondSuccess(c, gin.H{"cancelled": true}, "")
 		return
 	}
+	// A session without a desktop is not a request the user can retry: answer
+	// with the capability it lacks so the page can fall back to its own browser
+	// instead of showing an error for a button that can never work there.
+	if errors.Is(err, errNoInteractiveDesktop) {
+		common.RespondSuccess(c, gin.H{"unavailable": true, "reason": err.Error()}, "")
+		return
+	}
 	if err != nil {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
@@ -86,6 +98,16 @@ func PickFolder(c *gin.Context) {
 // errPickerCancelled reports that the user closed the dialog without choosing.
 var errPickerCancelled = errors.New("folder selection cancelled")
 
+// errNoInteractiveDesktop reports the one failure the user can act on: this
+// process has no desktop, so no dialog can appear and the path has to be typed.
+var errNoInteractiveDesktop = errors.New(
+	"this session cannot open a folder dialog (no interactive desktop); type the folder path instead")
+
+// pickerNoDesktopMarker is what the Windows script prints when it refuses to
+// open a dialog. The marker travels on stderr because the dialog never starts,
+// so nothing else can report the reason.
+const pickerNoDesktopMarker = "NO_INTERACTIVE_DESKTOP"
+
 // chooseFolder runs the platform's own dialog rather than reimplementing one:
 // each system already grants the permission the chosen folder needs.
 func chooseFolder(ctx context.Context) (string, error) {
@@ -94,7 +116,18 @@ func chooseFolder(ctx context.Context) (string, error) {
 		return runPicker(ctx, "osascript", "-e",
 			`POSIX path of (choose folder with prompt "Choose a folder to index")`)
 	case "windows":
-		const script = `Add-Type -AssemblyName System.Windows.Forms; ` +
+		// Two things the one-liner has to do besides drawing the dialog:
+		//
+		//   - answer with UTF-8. PowerShell writes its streams in the console
+		//     code page, so a chosen path holding non-ASCII characters (or a
+		//     .NET error message) would arrive as mojibake;
+		//   - refuse up front when the session has no window station to draw on
+		//     (a service, an ssh shell). WinForms would otherwise raise its own
+		//     "not running in UserInteractive mode ... ServiceNotification or
+		//     DefaultDesktopOnly" text, which never says what the user can do.
+		const script = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ` +
+			`if (-not [Environment]::UserInteractive) { [Console]::Error.WriteLine('` + pickerNoDesktopMarker + `'); exit 3 }; ` +
+			`Add-Type -AssemblyName System.Windows.Forms; ` +
 			`$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; ` +
 			`$dialog.Description = 'Choose a folder to index'; ` +
 			`if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`
@@ -127,6 +160,9 @@ func runPicker(ctx context.Context, name string, args ...string) (string, error)
 	command.Stderr = &stderr
 	output, err := command.Output()
 	if err != nil {
+		if strings.Contains(stderr.String(), pickerNoDesktopMarker) {
+			return "", errNoInteractiveDesktop
+		}
 		if pickerCancelled(name, err, stderr.String()) {
 			return "", errPickerCancelled
 		}

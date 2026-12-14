@@ -422,6 +422,15 @@ export default {
       pickFolder: '选择…',
       pickFolderUnavailable:
         '当前环境无法打开文件夹选择框，请直接输入绝对路径。',
+      folderBrowserTitle: '选择文件夹',
+      folderBrowserHint:
+        '在运行桌面后端的机器上浏览目录，原处索引所选文件夹，不复制文件。',
+      folderBrowserRoots: '磁盘',
+      folderBrowserUp: '上一级',
+      folderBrowserSelect: '选择此文件夹',
+      folderBrowserEmpty: '没有子文件夹',
+      folderBrowserLoading: '正在读取目录…',
+      folderBrowserFailed: '无法读取该目录。',
       attachFolderFailed:
         '数据集已创建，但文件夹关联失败；请进入数据集重新添加来源。',
       folderPathRequired: '请先选择本地文件夹',

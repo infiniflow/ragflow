@@ -1,4 +1,5 @@
 import { useDatasetCreatingParserConfig } from '@/ee/pages/datasets/use-dataset-creating-parser-config';
+import { FolderBrowserDialog } from '@/components/folder-browser-dialog';
 import { ParserTreeSelect } from '@/components/parser-tree-select';
 import { Button, ButtonLoading } from '@/components/ui/button';
 import {
@@ -27,7 +28,7 @@ import { useFetchDefaultModelDictionary } from '@/hooks/use-llm-request';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { omit } from 'lodash';
 import { FolderOpen } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
@@ -140,6 +141,8 @@ export function InputForm({ onOk, loading }: InputFormProps) {
     control: form.control,
     name: 'source_kind',
   });
+
+  const [browserOpen, setBrowserOpen] = useState(false);
 
   const { parserConfig, loading: parserConfigLoading } =
     useDatasetCreatingParserConfig({
@@ -272,15 +275,22 @@ export function InputForm({ onOk, loading }: InputFormProps) {
                       onClick={async () => {
                         try {
                           const picked = await pickLocalFolder();
-                          if (picked) {
-                            form.setValue('source_path', picked, {
+                          if (picked.path) {
+                            form.setValue('source_path', picked.path, {
                               shouldValidate: true,
                             });
+                            return;
+                          }
+                          if (picked.unavailable) {
+                            // The sidecar has no desktop to draw the dialog on
+                            // (a shell on a service window station, a headless
+                            // host). Browse the same filesystem in the page
+                            // instead of leaving the click unanswered.
+                            setBrowserOpen(true);
                           }
                         } catch {
-                          // No native dialog here (a server deployment, or a
-                          // desktop build without the system tools): say so
-                          // instead of leaving the click without an answer.
+                          // A server deployment has neither a dialog nor a
+                          // browser endpoint: say so.
                           form.setError('source_path', {
                             type: 'manual',
                             message: t('knowledgeList.pickFolderUnavailable'),
@@ -328,6 +338,15 @@ export function InputForm({ onOk, loading }: InputFormProps) {
           {t('common.save')}
         </ButtonLoading>
       </DialogFooter>
+      {browserOpen && (
+        <FolderBrowserDialog
+          onClose={() => setBrowserOpen(false)}
+          onSelect={(path) => {
+            form.setValue('source_path', path, { shouldValidate: true });
+            setBrowserOpen(false);
+          }}
+        />
+      )}
     </>
   );
 }

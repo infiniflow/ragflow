@@ -384,6 +384,7 @@ const apiEndpoints = {
   listDocumentDirectories: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/documents/directories`,
   pickFolder: `${restAPIv1}/system/pick-folder`,
+  browseFolders: `${restAPIv1}/system/browse-folders`,
   getSystemTokenList: `${restAPIv1}/system/keys`,
   createSystemToken: `${restAPIv1}/system/keys`,
   removeSystemToken: `${restAPIv1}/system/keys`,

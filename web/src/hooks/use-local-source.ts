@@ -71,15 +71,23 @@ export const removeLocalFolderSource = (datasetId: string) =>
   drop(api.localFolderSource(datasetId));
 
 // Picking a folder needs a native dialog, and only the process that owns the
-// disk can open one. Two paths, in order:
+// disk can open one. Three paths, in order:
 //
 //   1. a desktop shell bridge, when one is injected;
 //   2. the sidecar's own dialog endpoint — the page is served by that process,
-//      so a same-origin request can open the dialog on the host.
+//      so a same-origin request can open the dialog on the host;
+//   3. the page's own browser over /system/browse-folders, when that process
+//      has no desktop to draw a dialog on (a sidecar started from a shell on a
+//      service window station, or a headless host).
 //
-// A plain server deployment has neither, and the caller turns the failure into
-// "type the path instead" rather than leaving the click unanswered.
-export const pickLocalFolder = async (): Promise<string | undefined> => {
+// The sidecar says which case it is, so the caller never has to guess: an empty
+// result means the user closed the dialog, `unavailable` means switch to (3).
+export interface PickLocalFolderResult {
+  path?: string;
+  unavailable?: boolean;
+}
+
+export const pickLocalFolder = async (): Promise<PickLocalFolderResult> => {
   const bridge = (
     window as unknown as {
       ragflowDesktop?: { pickFolder?: () => Promise<string> | string };
@@ -88,16 +96,44 @@ export const pickLocalFolder = async (): Promise<string | undefined> => {
 
   if (bridge?.pickFolder) {
     const picked = await bridge.pickFolder();
-    return typeof picked === 'string' && picked.trim().length > 0
-      ? picked.trim()
-      : undefined;
+    const path = typeof picked === 'string' ? picked.trim() : '';
+    return path ? { path } : {};
   }
 
   const { data } = await post(api.pickFolder, {});
   const payload = data?.data ?? {};
+  if (payload.unavailable) {
+    return { unavailable: true };
+  }
   if (payload.cancelled) {
-    return undefined;
+    return {};
   }
   const path = typeof payload.path === 'string' ? payload.path.trim() : '';
-  return path || undefined;
+  return path ? { path } : {};
+};
+
+export interface FolderEntry {
+  name: string;
+  path: string;
+}
+
+export interface FolderListing {
+  path: string;
+  parent: string;
+  folders: FolderEntry[];
+  roots: FolderEntry[];
+}
+
+// browseFolders walks the host's directories through the sidecar. It is the
+// window-free counterpart of the native dialog: the same process, the same
+// filesystem, one level at a time.
+export const browseFolders = async (path: string): Promise<FolderListing> => {
+  const { data } = await request.get(api.browseFolders, { params: { path } });
+  const payload = data?.data ?? {};
+  return {
+    path: payload.path ?? '',
+    parent: payload.parent ?? '',
+    folders: payload.folders ?? [],
+    roots: payload.roots ?? [],
+  };
 };

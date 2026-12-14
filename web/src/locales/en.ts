@@ -467,6 +467,15 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       pickFolder: 'Choose…',
       pickFolderUnavailable:
         'The folder dialog is unavailable here; type the absolute path instead.',
+      folderBrowserTitle: 'Choose a folder',
+      folderBrowserHint:
+        'Browse the machine that runs the desktop backend and pick the folder to index in place.',
+      folderBrowserRoots: 'Volumes',
+      folderBrowserUp: 'Up',
+      folderBrowserSelect: 'Select this folder',
+      folderBrowserEmpty: 'No subfolders',
+      folderBrowserLoading: 'Reading folders…',
+      folderBrowserFailed: 'Could not read this folder.',
       attachFolderFailed:
         'The dataset was created but the folder could not be attached; open the dataset and add the source again.',
       folderPathRequired: 'Choose a local folder first',
