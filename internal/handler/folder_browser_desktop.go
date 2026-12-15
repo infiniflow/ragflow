@@ -78,7 +78,9 @@ func BrowseFolders(c *gin.Context) {
 	if !hostLocalOnly(c) {
 		return
 	}
-	current, parent, folders, err := readFolder(strings.TrimSpace(c.Query("path")))
+	includeHidden := strings.EqualFold(strings.TrimSpace(c.Query("include_hidden")), "1") ||
+		strings.EqualFold(strings.TrimSpace(c.Query("include_hidden")), "true")
+	current, parent, folders, err := readFolder(strings.TrimSpace(c.Query("path")), includeHidden)
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
@@ -94,7 +96,7 @@ func BrowseFolders(c *gin.Context) {
 // readFolder resolves one directory: its absolute path, the folder above it and
 // the folders it holds. An empty path lists nothing — the page starts on the
 // roots, so opening the browser costs no filesystem walk it does not need.
-func readFolder(path string) (string, string, []folderEntry, error) {
+func readFolder(path string, includeHidden bool) (string, string, []folderEntry, error) {
 	if path == "" {
 		return "", "", []folderEntry{}, nil
 	}
@@ -117,7 +119,8 @@ func readFolder(path string) (string, string, []folderEntry, error) {
 	for _, entry := range entries {
 		// Symlinks are skipped: a link loop would make the tree unbounded, and a
 		// folder reached through one is still reachable from its real path.
-		if !entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 || strings.HasPrefix(entry.Name(), ".") {
+		if !entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 ||
+			(!includeHidden && strings.HasPrefix(entry.Name(), ".")) {
 			continue
 		}
 		folders = append(folders, folderEntry{

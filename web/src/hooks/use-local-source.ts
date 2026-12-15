@@ -134,8 +134,12 @@ export interface FolderListing {
 // browseFolders walks the host's directories through the sidecar. It is the
 // window-free counterpart of the native dialog: the same process, the same
 // filesystem, one level at a time.
-export const browseFolders = async (path: string): Promise<FolderListing> => {
-  const { data } = await request.get(api.browseFolders, { params: { path } });
+export const browseFolders = async (
+  path: string,
+  includeHidden = false,
+): Promise<FolderListing> => {
+  const params = includeHidden ? { path, include_hidden: '1' } : { path };
+  const { data } = await request.get(api.browseFolders, { params });
   const payload = data?.data ?? {};
   return {
     path: payload.path ?? '',

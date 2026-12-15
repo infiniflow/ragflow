@@ -147,6 +147,13 @@ func ValidateDataDir(path string) (string, error) {
 	if trimmed == "" {
 		return "", errors.New("working directory is required")
 	}
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve home directory: %w", err)
+		}
+		trimmed = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(trimmed, "~"), "/"))
+	}
 	if !filepath.IsAbs(trimmed) {
 		return "", fmt.Errorf("%s is not an absolute path", trimmed)
 	}

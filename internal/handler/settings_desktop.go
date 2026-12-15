@@ -46,9 +46,16 @@ func (h *DesktopSettingsHandler) Get(c *gin.Context) {
 		return
 	}
 	endpoints := bootstrap.GetDesktopEndpoints()
+	savedDir := ""
+	if loaded, err := desktopruntime.LoadDesktopSettings(endpoints.SettingsFile); err == nil {
+		savedDir = loaded.DataDir
+	} else {
+		common.Warn("desktop settings: " + err.Error())
+	}
 	common.RespondSuccess(c, gin.H{
-		"data_dir":      endpoints.DataDir,
-		"settings_file": endpoints.SettingsFile,
+		"data_dir":       endpoints.DataDir,
+		"saved_data_dir": savedDir,
+		"settings_file":  endpoints.SettingsFile,
 	}, "")
 }
 
@@ -89,6 +96,7 @@ func (h *DesktopSettingsHandler) Update(c *gin.Context) {
 
 	common.RespondSuccess(c, gin.H{
 		"data_dir":         clean,
+		"saved_data_dir":   clean,
 		"settings_file":    endpoints.SettingsFile,
 		"restart_required": true,
 	}, "")

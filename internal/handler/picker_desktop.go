@@ -25,9 +25,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -133,6 +131,14 @@ func chooseFolder(ctx context.Context) (string, error) {
 			`if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }`
 		return runPicker(ctx, "powershell", "-NoProfile", "-STA", "-Command", script)
 	default:
+		// The sidecar may be started from a shell without a graphical session
+		// (an ssh login, a system service). Guessing a display from an X socket
+		// there would open the dialog where nobody can see it and leave the
+		// request waiting until the timeout; answer "unavailable" so the page
+		// can use its own folder browser instead.
+		if envValue(os.Environ(), "DISPLAY") == "" && envValue(os.Environ(), "WAYLAND_DISPLAY") == "" {
+			return "", errNoInteractiveDesktop
+		}
 		path, err := runPicker(ctx, "zenity", "--file-selection", "--directory",
 			"--title=Choose a folder to index")
 		if err == nil || errors.Is(err, errPickerCancelled) || !errors.Is(err, exec.ErrNotFound) {
@@ -160,7 +166,7 @@ func runPicker(ctx context.Context, name string, args ...string) (string, error)
 	command.Stderr = &stderr
 	output, err := command.Output()
 	if err != nil {
-		if strings.Contains(stderr.String(), pickerNoDesktopMarker) {
+		if strings.Contains(stderr.String(), pickerNoDesktopMarker) || pickerNoDisplay(stderr.String()) {
 			return "", errNoInteractiveDesktop
 		}
 		if pickerCancelled(name, err, stderr.String()) {
@@ -175,6 +181,17 @@ func runPicker(ctx context.Context, name string, args ...string) (string, error)
 	return path, nil
 }
 
+// pickerNoDisplay reports whether the dialog tool failed because there is no
+// display it can connect to. Those failures are passed back as "no interactive
+// desktop" so the page can fall back to the in-page folder browser.
+func pickerNoDisplay(stderr string) bool {
+	message := strings.ToLower(stderr)
+	return strings.Contains(message, "failed to open display") ||
+		strings.Contains(message, "cannot open display") ||
+		strings.Contains(message, "unable to init server") ||
+		strings.Contains(message, "cannot connect to x server")
+}
+
 // pickerCancelled reports whether the failed run is the user closing the panel
 // on purpose rather than the dialog failing to start.
 func pickerCancelled(name string, err error, stderr string) bool {
@@ -182,14 +199,19 @@ func pickerCancelled(name string, err error, stderr string) bool {
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 		return false
 	}
-	message := strings.TrimSpace(stderr)
-	if message == "" {
-		return true
+	if name == "osascript" {
+		// osascript is the one tool that explains a cancel on stderr; -128 is
+		// the "user canceled" code every AppleScript command returns.
+		message := strings.TrimSpace(stderr)
+		return message == "" ||
+			strings.Contains(message, "User canceled") ||
+			strings.Contains(message, "(-128)")
 	}
-	// osascript is the one tool that explains a cancel on stderr; -128 is the
-	// "user canceled" code every AppleScript command returns.
-	return name == "osascript" &&
-		(strings.Contains(message, "User canceled") || strings.Contains(message, "(-128)"))
+	// zenity and kdialog exit 1 when the user closes the dialog, and GTK may
+	// print harmless warnings on stderr even then ("GtkDialog mapped without a
+	// transient parent", dbus-launch notices). Entering the dialog means these
+	// warnings must not turn a cancel into an error toast.
+	return true
 }
 
 // pickerFailure describes why the dialog never appeared, quoting the tool's own
@@ -219,7 +241,6 @@ func dialogEnv() []string {
 	if runtime.GOOS != "linux" {
 		return env
 	}
-	env = withSessionDisplay(env)
 	appDir := os.Getenv("APPDIR")
 	kept := make([]string, 0, len(env))
 	for _, entry := range env {
@@ -248,41 +269,6 @@ func dialogEnv() []string {
 		kept = append(kept, entry)
 	}
 	return kept
-}
-
-// withSessionDisplay fills in the display the desktop session owns when the
-// process was started outside it — over ssh, from a service, from another tty.
-// The dialog is a GUI client of its own: without a display it exits before it
-// draws while the rest of the app keeps working, so the click looks unanswered.
-// An explicitly named display is never overridden, and nothing is added when the
-// host has no session to attach to.
-func withSessionDisplay(env []string) []string {
-	if envValue(env, "DISPLAY") != "" || envValue(env, "WAYLAND_DISPLAY") != "" {
-		return env
-	}
-	runtimeDir := fmt.Sprintf("/run/user/%d", os.Getuid())
-	name, value := discoverDisplay(runtimeDir, "/tmp/.X11-unix")
-	if name == "" {
-		return env
-	}
-	if name == "WAYLAND_DISPLAY" {
-		env = append(env, "XDG_RUNTIME_DIR="+runtimeDir)
-	}
-	return append(env, name+"="+value)
-}
-
-// discoverDisplay names the display a session on this host owns: a Wayland
-// compositor socket when one exists, otherwise the first X socket.
-func discoverDisplay(runtimeDir, x11Dir string) (string, string) {
-	if sockets, _ := filepath.Glob(filepath.Join(runtimeDir, "wayland-*")); len(sockets) > 0 {
-		sort.Strings(sockets)
-		return "WAYLAND_DISPLAY", filepath.Base(sockets[0])
-	}
-	if sockets, _ := filepath.Glob(filepath.Join(x11Dir, "X*")); len(sockets) > 0 {
-		sort.Strings(sockets)
-		return "DISPLAY", ":" + strings.TrimPrefix(filepath.Base(sockets[0]), "X")
-	}
-	return "", ""
 }
 
 // envValue returns the value an environment slice carries for name.

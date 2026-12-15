@@ -35,6 +35,9 @@ import { useTranslation } from 'react-i18next';
 interface FolderBrowserDialogProps {
   onClose: () => void;
   onSelect: (path: string) => void;
+  // Show dot-directories too. Choosing a working directory needs this: the
+  // default one is ~/.ragflow, which a hidden-folder filter would hide.
+  includeHidden?: boolean;
 }
 
 function failureMessage(err: unknown) {
@@ -53,6 +56,7 @@ function failureMessage(err: unknown) {
 export function FolderBrowserDialog({
   onClose,
   onSelect,
+  includeHidden = false,
 }: FolderBrowserDialogProps) {
   const { t } = useTranslation();
   const [listing, setListing] = useState<FolderListing>();
@@ -61,7 +65,7 @@ export function FolderBrowserDialog({
 
   useEffect(() => {
     let cancelled = false;
-    browseFolders('')
+    browseFolders('', includeHidden)
       .then((next) => {
         if (!cancelled) {
           setListing(next);
@@ -77,19 +81,22 @@ export function FolderBrowserDialog({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [includeHidden]);
 
-  const navigate = useCallback(async (path: string) => {
-    setLoading(true);
-    setError('');
-    try {
-      setListing(await browseFolders(path));
-    } catch (err) {
-      setError(failureMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const navigate = useCallback(
+    async (path: string) => {
+      setLoading(true);
+      setError('');
+      try {
+        setListing(await browseFolders(path, includeHidden));
+      } catch (err) {
+        setError(failureMessage(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [includeHidden],
+  );
 
   const path = listing?.path ?? '';
   // No directory entered yet means the browser is showing its volumes.

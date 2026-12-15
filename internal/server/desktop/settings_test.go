@@ -47,6 +47,23 @@ func TestValidateDataDirCreatesAndAccepts(t *testing.T) {
 	}
 }
 
+func TestValidateDataDirExpandsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	clean, err := ValidateDataDir("~/ragflow-data")
+	if err != nil {
+		t.Fatalf("validate ~ path: %v", err)
+	}
+	want := filepath.Join(home, "ragflow-data")
+	if clean != want {
+		t.Fatalf("clean = %q, want %q", clean, want)
+	}
+	if info, err := os.Stat(want); err != nil || !info.IsDir() {
+		t.Fatalf("expanded directory not created: %v", err)
+	}
+}
+
 func TestValidateDataDirRejects(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

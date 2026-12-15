@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { FolderBrowserDialog } from '@/components/folder-browser-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import message from '@/components/ui/message';
@@ -39,22 +40,32 @@ export function WorkingDirectoryField() {
   const { settings, save, saving } = useDesktopSettings();
 
   const runningDir = settings?.data_dir ?? '';
-  // null means "show what the process is using"; the first edit starts a draft.
+  const settingsSavedDir = (settings?.saved_data_dir ?? '').trim();
+  // What the next start will use: the persisted choice when one exists, else
+  // the directory this process started with.
+  const configuredDir = settingsSavedDir || runningDir;
+  // null means "show what the next start uses"; the first edit starts a draft.
   // Deriving it during render keeps the field in step with the async load
   // without a setState-in-effect.
   const [draft, setDraft] = useState<string | null>(null);
   const [savedPath, setSavedPath] = useState('');
-  const value = draft ?? runningDir;
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const persistedDir = savedPath || configuredDir;
+  const value = draft ?? persistedDir;
 
-  const dirty = value.trim() !== '' && value.trim() !== runningDir;
+  // Compare against what is persisted, not against the running directory:
+  // after saving another path, choosing the running directory again is a real
+  // change and must be saveable.
+  const dirty = value.trim() !== '' && value.trim() !== persistedDir;
 
   const handlePick = async () => {
     try {
       const picked = await pickLocalFolder();
-      // "Unavailable" is a real answer (no native dialog on this host), not a
-      // silent no-op: say so instead of leaving the click unanswered.
       if (picked.unavailable) {
-        message.error(tDefault('knowledgeList.pickFolderUnavailable'));
+        // The sidecar has no desktop to draw the native dialog on (an ssh
+        // login, a service, a headless host): browse the same filesystem in
+        // the page instead.
+        setBrowserOpen(true);
         return;
       }
       if (picked.path) {
@@ -103,10 +114,20 @@ export function WorkingDirectoryField() {
       <p className="mt-1 text-xs text-text-secondary">
         {t('workingDirectoryNoMigration')}
       </p>
-      {savedPath && savedPath !== runningDir && (
+      {persistedDir && persistedDir !== runningDir && (
         <p className="mt-2 text-xs text-state-success">
           {t('workingDirectoryRestart')}
         </p>
+      )}
+      {browserOpen && (
+        <FolderBrowserDialog
+          includeHidden
+          onClose={() => setBrowserOpen(false)}
+          onSelect={(path) => {
+            setDraft(path);
+            setBrowserOpen(false);
+          }}
+        />
       )}
     </AccountField>
   );

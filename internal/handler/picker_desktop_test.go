@@ -48,21 +48,25 @@ func pickerScript(t *testing.T, name, body string) string {
 // button answer nothing at all.
 func TestRunPickerDistinguishesCancelFromFailure(t *testing.T) {
 	cancel := pickerScript(t, "picker-cancel", "exit 1")
-	failed := pickerScript(t, "picker-failed", "echo 'Gtk-WARNING: Failed to open display' >&2; exit 1")
+	cancelWithGTKWarning := pickerScript(t, "picker-cancel-warning",
+		"echo 'Gtk-Message: GtkDialog mapped without a transient parent. This is discouraged.' >&2; exit 1")
+	noDisplay := pickerScript(t, "picker-no-display",
+		"echo 'Gtk-WARNING **: Failed to open display' >&2; exit 1")
 	broken := pickerScript(t, "picker-broken", "echo 'symbol lookup error' >&2; exit 127")
 	picked := pickerScript(t, "picker-picked", "echo /tmp/chosen")
 
-	if _, err := runPicker(context.Background(), cancel); !errors.Is(err, errPickerCancelled) {
-		t.Fatalf("exit 1 with no message must be a cancel, got %v", err)
+	for _, name := range []string{cancel, cancelWithGTKWarning} {
+		if _, err := runPicker(context.Background(), name); !errors.Is(err, errPickerCancelled) {
+			t.Fatalf("%s: a closed dialog must be a cancel even with GTK warnings, got %v", name, err)
+		}
 	}
-	for _, name := range []string{failed, broken} {
-		_, err := runPicker(context.Background(), name)
-		if err == nil || errors.Is(err, errPickerCancelled) {
-			t.Fatalf("%s: a tool that cannot run must not be reported as a cancel, got %v", name, err)
-		}
-		if !strings.Contains(err.Error(), "Gtk-WARNING") && !strings.Contains(err.Error(), "symbol lookup error") {
-			t.Fatalf("%s: the tool's own message must survive in %q", name, err.Error())
-		}
+	if _, err := runPicker(context.Background(), noDisplay); !errors.Is(err, errNoInteractiveDesktop) {
+		t.Fatalf("no display must map to errNoInteractiveDesktop, got %v", err)
+	}
+	if _, err := runPicker(context.Background(), broken); err == nil || errors.Is(err, errPickerCancelled) || errors.Is(err, errNoInteractiveDesktop) {
+		t.Fatalf("a broken tool must be reported as a failure, got %v", err)
+	} else if !strings.Contains(err.Error(), "symbol lookup error") {
+		t.Fatalf("the tool's own message must survive in %q", err.Error())
 	}
 	path, err := runPicker(context.Background(), picked)
 	if err != nil || path != "/tmp/chosen" {

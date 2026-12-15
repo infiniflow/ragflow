@@ -1,8 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ThemeEnum } from '@/constants/common';
 import { TimezoneList } from '@/constants/setting';
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
-import { useCapabilities } from '@/hooks/use-local-source';
+import { useCapabilities, pickLocalFolder } from '@/hooks/use-local-source';
 import PreferencesPage from './index';
 import { usePreferences } from './hooks/use-preferences';
 
@@ -25,6 +25,18 @@ jest.mock('@/hooks/use-desktop-settings', () => ({
 jest.mock('@/hooks/use-local-source', () => ({
   useCapabilities: jest.fn(),
   pickLocalFolder: jest.fn(),
+}));
+
+jest.mock('@/components/folder-browser-dialog', () => ({
+  FolderBrowserDialog: ({ onSelect }: { onSelect: (path: string) => void }) => (
+    <button
+      type="button"
+      data-testid="folder-browser"
+      onClick={() => onSelect('/picked')}
+    >
+      browser
+    </button>
+  ),
 }));
 
 jest.mock('./hooks/use-preferences', () => ({
@@ -160,5 +172,66 @@ describe('PreferencesPage', () => {
     });
 
     expect(changeLanguage).toHaveBeenCalledWith('en');
+  });
+
+  it('lets the user save the running directory again after saving another one', async () => {
+    jest.mocked(useCapabilities).mockReturnValue({
+      capabilities: { local_file_source: true, desktop: true },
+    });
+    const save = jest.fn().mockResolvedValue({
+      data_dir: '/tmp/other',
+      saved_data_dir: '/tmp/other',
+      restart_required: true,
+    });
+    jest.mocked(useDesktopSettings).mockReturnValue({
+      settings: {
+        data_dir: '/tmp/ragflow-working',
+        saved_data_dir: '/tmp/ragflow-working',
+      },
+      loading: false,
+      save,
+      saving: false,
+    });
+
+    renderPage();
+
+    const input = screen.getByLabelText('workingDirectory');
+    const saveButton = screen.getByRole('button', {
+      name: 'workingDirectorySave',
+    });
+    expect(saveButton).toBeDisabled();
+
+    fireEvent.change(input, { target: { value: '/tmp/other' } });
+    expect(saveButton).toBeEnabled();
+    fireEvent.click(saveButton);
+    await waitFor(() => expect(save).toHaveBeenCalledWith('/tmp/other'));
+    await waitFor(() => expect(saveButton).toBeDisabled());
+
+    // Switching back to the directory the process is running with is a real
+    // change now: the saved value is the other one.
+    fireEvent.change(input, { target: { value: '/tmp/ragflow-working' } });
+    expect(saveButton).toBeEnabled();
+  });
+
+  it('falls back to the in-page folder browser when the native dialog is unavailable', async () => {
+    jest.mocked(useCapabilities).mockReturnValue({
+      capabilities: { local_file_source: true, desktop: true },
+    });
+    jest.mocked(useDesktopSettings).mockReturnValue({
+      settings: { data_dir: '/tmp/ragflow-working' },
+      loading: false,
+      save: jest.fn(),
+      saving: false,
+    });
+    jest.mocked(pickLocalFolder).mockResolvedValue({ unavailable: true });
+
+    renderPage();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'workingDirectoryPick' }),
+    );
+    expect(await screen.findByTestId('folder-browser')).toBeVisible();
+    fireEvent.click(screen.getByTestId('folder-browser'));
+    expect(screen.getByLabelText('workingDirectory')).toHaveValue('/picked');
   });
 });
