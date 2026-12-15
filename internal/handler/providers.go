@@ -1076,6 +1076,22 @@ type ChatToModelRequest struct {
 	Verbosity    *string                  `json:"verbosity"`
 }
 
+// prepareChatToModelMessages validates and converts the caller's messages for a
+// stateless direct model call. Explicit question/query collapses to one user
+// turn; otherwise the full conversation (including tool-call fields) is kept.
+func prepareChatToModelMessages(req *ChatToModelRequest) ([]models.Message, error) {
+	if _, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages); err != nil {
+		return nil, err
+	}
+	rawMessages := service.CompletionMessages(req.Question, req.Query, req.Messages)
+	req.Messages = rawMessages
+	messages := make([]models.Message, len(rawMessages))
+	for i, msg := range rawMessages {
+		messages[i] = service.ModelMessageFromMap(msg)
+	}
+	return messages, nil
+}
+
 func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 	ctx := c.Request.Context()
 	var req ChatToModelRequest
@@ -1085,16 +1101,10 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		return
 	}
 
-	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
+	messages, err := prepareChatToModelMessages(&req)
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
-	}
-	if req.Question != "" || req.Query != "" {
-		req.Messages = []map[string]interface{}{{"role": "user", "content": question}}
-	}
-	if len(req.Messages) > 0 {
-		req.Messages = req.Messages[len(req.Messages)-1:]
 	}
 	if req.ModelID == nil {
 		if req.ProviderName == nil || *req.ProviderName == "" {
@@ -1189,14 +1199,6 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 			return nil
 		}
 
-		// Convert []map[string]interface{} to []models.Message
-		messages := make([]models.Message, len(req.Messages))
-		for i, msg := range req.Messages {
-			role, _ := msg["role"].(string)
-			content := msg["content"]
-			messages[i] = models.Message{Role: role, Content: content}
-		}
-
 		// Stream response using sender function (the best performance, no channel)
 		errorCode, err := h.modelCallService.ChatToModelStreamWithSender(
 			ctx,
@@ -1217,13 +1219,6 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 	var response *models.ChatResponse
 	var errorCode common.ErrorCode
 
-	// Convert []map[string]interface{} to []models.Message
-	messages := make([]models.Message, len(req.Messages))
-	for i, msg := range req.Messages {
-		role, _ := msg["role"].(string)
-		content := msg["content"]
-		messages[i] = models.Message{Role: role, Content: content}
-	}
 	response, errorCode, err = h.modelCallService.ChatToModelWithMessages(
 		ctx,
 		modelRef,

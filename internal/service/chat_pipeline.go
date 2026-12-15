@@ -327,7 +327,8 @@ type TurnUsage struct {
 //
 // Parameters:
 //   - chat: the chat/chat entity with KBs, prompt_config, etc.
-//   - messages: saved user/assistant history, or the full payload for non-storing model tests.
+//   - messages: saved user/assistant history, or the caller's full payload when
+//     there is no stored history (non-storing model tests, OpenAI-compatible calls).
 //   - stream: if true, yields content deltas as they arrive.
 //   - kwargs: extra parameters (doc_ids, knowledge, quote, etc.).
 func (s *ChatPipelineService) AsyncChat(
@@ -1939,7 +1940,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				}
 			}
 			m["content"] = content
-			chatMessages = append(chatMessages, modelMessageFromMap(m))
+			chatMessages = append(chatMessages, ModelMessageFromMap(m))
 		}
 
 		// 7. Drive the LLM: stream (per-delta with think markers) or non-stream (one-shot).
@@ -3194,7 +3195,7 @@ func (s *ChatPipelineService) buildChatMessages(systemContent string, messages [
 		if role == "" {
 			continue
 		}
-		result = append(result, modelMessageFromMap(m))
+		result = append(result, ModelMessageFromMap(m))
 	}
 	return result
 }
@@ -3227,7 +3228,9 @@ func normalizeLLMMessage(message map[string]interface{}) map[string]interface{} 
 	return normalized
 }
 
-func modelMessageFromMap(message map[string]interface{}) modelModule.Message {
+// ModelMessageFromMap converts a raw OpenAI-style message map into a typed model message,
+// preserving tool-call and auxiliary fields alongside role and content.
+func ModelMessageFromMap(message map[string]interface{}) modelModule.Message {
 	msg := modelModule.Message{Role: stringFromMap(message, "role"), Content: message["content"], Name: message["name"], FunctionCall: message["function_call"], Refusal: message["refusal"], Audio: message["audio"]}
 	msg.ToolCallID, _ = message["tool_call_id"].(string)
 	switch toolCalls := message["tool_calls"].(type) {
