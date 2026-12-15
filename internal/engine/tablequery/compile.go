@@ -34,6 +34,7 @@ const (
 	DialectOceanBase     Dialect = "oceanbase"
 	DialectInfinity      Dialect = "infinity"
 	DialectVastbase      Dialect = "vastbase"
+	DialectOpenGauss     Dialect = "opengauss"
 	DialectSereneDB      Dialect = "serenedb"
 )
 
@@ -526,7 +527,7 @@ func (c *compiler) systemColumn(col string) (string, error) {
 	switch c.dialect {
 	case DialectOceanBase:
 		return "`" + col + "`", nil
-	case DialectVastbase, DialectSereneDB:
+	case DialectVastbase, DialectOpenGauss, DialectSereneDB:
 		return `"` + col + `"`, nil
 	default:
 		return col, nil
@@ -540,7 +541,7 @@ func (c *compiler) quoteTable(name string) (string, error) {
 	switch c.dialect {
 	case DialectOceanBase:
 		return "`" + name + "`", nil
-	case DialectVastbase, DialectSereneDB:
+	case DialectVastbase, DialectOpenGauss, DialectSereneDB:
 		return `"` + name + `"`, nil
 	default:
 		return name, nil
@@ -573,7 +574,7 @@ func (c *compiler) fieldExpr(field string, numeric bool) (string, error) {
 			return "CAST(" + expr + " AS DOUBLE)", nil
 		}
 		return expr, nil
-	case DialectVastbase, DialectSereneDB:
+	case DialectVastbase, DialectOpenGauss, DialectSereneDB:
 		return quotePGColumn(field)
 	default:
 		return "", fmt.Errorf("tablequery: unsupported dialect %q", c.dialect)
@@ -636,7 +637,7 @@ func quotePGColumn(col string) (string, error) {
 
 func (c *compiler) likePattern(op FilterOp, raw string) string {
 	escaped := raw
-	if c.dialect == DialectOceanBase || c.dialect == DialectVastbase || c.dialect == DialectSereneDB {
+	if c.dialect == DialectOceanBase || c.dialect == DialectVastbase || c.dialect == DialectOpenGauss || c.dialect == DialectSereneDB {
 		escaped = strings.ReplaceAll(escaped, `\`, `\\`)
 		escaped = strings.ReplaceAll(escaped, `%`, `\%`)
 		escaped = strings.ReplaceAll(escaped, `_`, `\_`)
@@ -658,7 +659,7 @@ func (c *compiler) bindValue(v any) string {
 	case DialectOceanBase:
 		c.args = append(c.args, v)
 		return "?"
-	case DialectVastbase, DialectSereneDB:
+	case DialectVastbase, DialectOpenGauss, DialectSereneDB:
 		c.args = append(c.args, v)
 		return fmt.Sprintf("$%d", len(c.args))
 	default:
