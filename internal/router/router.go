@@ -20,6 +20,8 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/handler"
 	"ragflow/internal/mcp"
+	"ragflow/internal/openapi"
+	"ragflow/internal/service/document"
 
 	"github.com/gin-gonic/gin"
 )
@@ -58,6 +60,33 @@ type Router struct {
 	compilationTemplateHandler      *handler.CompilationTemplateHandler
 	compilationTemplateGroupHandler *handler.CompilationTemplateGroupHandler
 	datasetArtifactHandler          *handler.DatasetArtifactHandler
+
+	openapi          *openapi.Registry
+	contractedRoutes map[string]bool
+}
+
+func (r *Router) ensureOpenAPI() {
+	if r.openapi == nil {
+		r.openapi = openapi.NewRegistry("RAGFlow API", "1.0.0")
+	}
+	if r.contractedRoutes == nil {
+		r.contractedRoutes = make(map[string]bool)
+	}
+}
+
+// OpenAPI returns the router's OpenAPI specification registry.
+func (r *Router) OpenAPI() *openapi.Registry {
+	r.ensureOpenAPI()
+	return r.openapi
+}
+
+// ContractedRoutes returns a copy of the routes registered via RegisterTypedRoute.
+func (r *Router) ContractedRoutes() map[string]bool {
+	out := make(map[string]bool, len(r.contractedRoutes))
+	for k, v := range r.contractedRoutes {
+		out[k] = v
+	}
+	return out
 }
 
 // NewRouter create router
@@ -134,6 +163,9 @@ func NewRouter(
 
 // Setup setup routes
 func (r *Router) Setup(engine *gin.Engine) {
+	r.openapi = openapi.NewRegistry("RAGFlow API", "1.0.0")
+	r.contractedRoutes = make(map[string]bool)
+
 	engine.Use(requestBodyLimitMiddleware())
 	SetupEERouter(engine)
 
@@ -145,6 +177,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 	// Log all HTTP requests.
 	engine.Use(common.GinLogger())
+
+	// OpenAPI 3.0.3 specification and Swagger UI documentation endpoints.
+	r.openapi.Mount(engine)
 
 	// Read-only monitoring namespace. Mounted on the engine so it inherits the
 	// global middleware but can use its own authentication.
@@ -220,7 +255,15 @@ func (r *Router) Setup(engine *gin.Engine) {
 		apiBetaAuth.GET("/documents/images/:image_id", r.documentHandler.GetDocumentImage)
 		apiBetaAuth.GET("/thumbnails", r.documentHandler.GetThumbnail)
 
-		apiBetaAuth.POST("/agents/:canvas_id/upload", r.agentHandler.UploadAgentFile)
+		RegisterTypedRoute(r, apiBetaAuth, "POST", "/agents/:canvas_id/upload", TypedRouteConfig[handler.UploadAgentFileRequest, any]{
+			Summary:        "Upload Agent Files",
+			Description:    "Upload one or more files (or import from a URL on single-file uploads) to an agent canvas.",
+			Tags:           []string{"agents"},
+			Auth:           openapi.AuthBeta,
+			MaxBodyBytes:   handler.AgentUploadMaxBytes,
+			SuccessMessage: "success",
+			PreCheck:       r.agentHandler.PreCheckUploadAgentFile,
+		}, r.agentHandler.UploadAgentFile)
 		apiBetaAuth.GET("/agents/attachments/:attachment_id/download", r.agentHandler.DownloadAttachment)
 	}
 
@@ -291,7 +334,12 @@ func (r *Router) Setup(engine *gin.Engine) {
 				documents.POST("/upload", r.documentHandler.UploadInfo)
 				documents.GET("", r.documentHandler.ListDocuments)
 				documents.GET("/artifact/:filename", r.documentHandler.GetDocumentArtifact)
-				documents.GET("/:id", r.documentHandler.GetDocumentByID)
+				RegisterTypedRoute(r, documents, "GET", "/:id", TypedRouteConfig[handler.GetDocumentByIDRequest, *document.DocumentResponse]{
+					Summary:     "Get Document",
+					Description: "Get document metadata and status by document ID.",
+					Tags:        []string{"documents"},
+					Auth:        openapi.AuthBearer,
+				}, r.documentHandler.GetDocumentByID)
 				documents.PUT("/:id", r.documentHandler.UpdateDocument)
 				documents.DELETE("/:id", r.documentHandler.DeleteDocument)
 				documents.POST("/ingest", r.documentHandler.Ingest)

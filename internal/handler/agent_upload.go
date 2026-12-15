@@ -34,7 +34,7 @@ package handler
 
 import (
 	"errors"
-	"net/http"
+	"mime/multipart"
 
 	"github.com/gin-gonic/gin"
 
@@ -43,27 +43,29 @@ import (
 	"ragflow/internal/permission"
 )
 
-// uploadMaxBytes caps the multipart form body at 64 MB. Set it explicitly
+// AgentUploadMaxBytes caps the multipart form body at 64 MiB. Set it explicitly
 // so the cap is auditable and stable across test environments.
-const uploadMaxBytes int64 = 64 << 20 // 64 MiB
+const AgentUploadMaxBytes int64 = 64 << 20 // 64 MiB
 
 // canvasNoAccessMessage is the permission error returned when the caller
 // cannot access the agent. Keep it stable so clients can pattern-match the
 // message text.
 const canvasNoAccessMessage = "Make sure you have permission to access the agent."
 
-// UploadAgentFile POST /api/v1/agents/:canvas_id/upload
-func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
-	common.StartOperationLog(c, "upload_agent_files")
-	defer common.FinishOperationLog(c)
+// UploadAgentFileRequest defines the typed request contract for POST /api/v1/agents/:canvas_id/upload.
+type UploadAgentFileRequest struct {
+	CanvasID string                  `uri:"canvas_id" binding:"required" openapi:"description=Agent canvas ID"`
+	URL      string                  `query:"url" openapi:"description=Optional remote URL for single-file URL import"`
+	Files    []*multipart.FileHeader `form:"file" openapi:"description=One or more files to upload"`
+}
 
-	canvasID := c.Param("canvas_id")
-	if canvasID == "" {
-		common.RespondError(c, common.CodeArgumentError, "`canvas_id` is required.")
-		return
+// PreCheckUploadAgentFile validates role and canvas access before parsing the multipart upload body.
+func (h *AgentHandler) PreCheckUploadAgentFile(c *gin.Context, req *UploadAgentFileRequest) error {
+	if req == nil || req.CanvasID == "" {
+		return common.NewCodedError(common.CodeArgumentError, "`canvas_id` is required.")
 	}
 	if !requireRoleAction(c, "agent", permission.ActionRead) {
-		return
+		return nil
 	}
 
 	// Canvas access check: the canvas must be visible to the caller.
@@ -72,68 +74,43 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 	// IDOR mitigation; the user-visible envelope uses OPERATING_ERROR
 	// (103) with the permission message so existing clients can
 	// still pattern-match the text.
-	if _, err := h.loader.LoadCanvasByID(c.Request.Context(), canvasID); err != nil {
+	if _, err := h.loader.LoadCanvasByID(c.Request.Context(), req.CanvasID); err != nil {
 		if errors.Is(err, dao.ErrUserCanvasNotFound) {
-			common.RespondError(c, common.CodeOperatingError, canvasNoAccessMessage)
-			return
+			return common.NewCodedError(common.CodeOperatingError, canvasNoAccessMessage)
 		}
-		common.RespondError(c, common.CodeServerError, err.Error())
-		return
+		return common.NewCodedError(common.CodeServerError, err.Error())
 	}
+	return nil
+}
 
-	// Hard cap the body before any parsing (security review H3).
-	// Without MaxBytesReader, a 1 GB request body is fully drained
-	// into memory by ParseMultipartForm before any size check fires.
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, uploadMaxBytes)
-	if cl := c.Request.ContentLength; cl > uploadMaxBytes {
-		common.RespondError(c, common.CodeArgumentError, "request body too large.")
-		return
-	}
-	if err := c.Request.ParseMultipartForm(uploadMaxBytes); err != nil {
-		common.RespondError(c, common.CodeArgumentError, "invalid multipart form: "+err.Error())
-		return
-	}
-	defer func() {
-		if c.Request.MultipartForm != nil {
-			_ = c.Request.MultipartForm.RemoveAll()
-		}
-	}()
-	form := c.Request.MultipartForm
-	if form == nil {
-		common.RespondError(c, common.CodeArgumentError, "missing multipart form.")
-		return
-	}
-	files := form.File["file"]
+// UploadAgentFile handles POST /api/v1/agents/:canvas_id/upload.
+func (h *AgentHandler) UploadAgentFile(c *gin.Context, req *UploadAgentFileRequest) (any, error) {
+	common.StartOperationLog(c, "upload_agent_files")
+	defer common.FinishOperationLog(c)
 
-	// URL-import mode: the url query
-	// param is consulted ONLY on the single-file branch; for 0 or
-	// >1 files, the url is silently ignored and the request flows
-	// into the normal UploadInfos path. We replicate that with a
-	// guard that dispatches to UploadFromURL only when both
-	// conditions are met.
+	files := req.Files
+
+	// URL-import mode: the url query param is consulted ONLY on the single-file branch;
+	// for 0 or >1 files, the url is silently ignored and the request flows into UploadInfos.
 	ctx := c.Request.Context()
-	if url := c.Query("url"); url != "" && len(files) == 1 {
-		uploaded, err := h.fileService.UploadFromURL(ctx, url)
+	if req.URL != "" && len(files) == 1 {
+		uploaded, err := h.fileService.UploadFromURL(ctx, req.URL)
 		if err != nil {
-			common.RespondError(c, common.CodeServerError, err.Error())
-			return
+			return nil, common.NewCodedError(common.CodeServerError, err.Error())
 		}
 		if id, ok := uploaded["id"].(string); ok {
 			common.SetOperationResource(c, "result_ids", []string{id})
 		}
-		common.RespondSuccess(c, uploaded, "success")
-		return
+		return uploaded, nil
 	}
 
 	if len(files) == 0 {
-		common.RespondError(c, common.CodeArgumentError, "`file` field is required.")
-		return
+		return nil, common.NewCodedError(common.CodeArgumentError, "`file` field is required.")
 	}
 
 	results, err := h.fileService.UploadInfos(ctx, files)
 	if err != nil {
-		common.RespondError(c, common.CodeServerError, err.Error())
-		return
+		return nil, common.NewCodedError(common.CodeServerError, err.Error())
 	}
 
 	var resultIDs []string
@@ -143,12 +120,9 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		}
 	}
 	common.SetOperationResource(c, "result_ids", resultIDs)
-	// Python parity: 1 file → single dict; >1 → list.
-	var payload any
+	// Python parity: 1 file -> single dict; >1 -> list.
 	if len(results) == 1 {
-		payload = results[0]
-	} else {
-		payload = results
+		return results[0], nil
 	}
-	common.RespondSuccess(c, payload, "success")
+	return results, nil
 }

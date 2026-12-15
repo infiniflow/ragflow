@@ -29,10 +29,55 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 )
+
+func invokeUploadAgentFile(t *testing.T, h *AgentHandler, c *gin.Context) {
+	t.Helper()
+	req := &UploadAgentFileRequest{
+		CanvasID: c.Param("canvas_id"),
+		URL:      c.Query("url"),
+	}
+	if err := h.PreCheckUploadAgentFile(c, req); err != nil {
+		if !c.Writer.Written() {
+			var coded *common.CodedError
+			if errors.As(err, &coded) {
+				common.RespondError(c, coded.Code, coded.Message)
+				return
+			}
+			common.RespondError(c, common.CodeServerError, err.Error())
+		}
+		return
+	}
+	if c.Writer.Written() {
+		return
+	}
+	if err := c.Request.ParseMultipartForm(AgentUploadMaxBytes); err != nil {
+		common.RespondError(c, common.CodeArgumentError, "invalid multipart form: "+err.Error())
+		return
+	}
+	if c.Request.MultipartForm != nil {
+		defer c.Request.MultipartForm.RemoveAll()
+		req.Files = c.Request.MultipartForm.File["file"]
+	}
+	resp, err := h.UploadAgentFile(c, req)
+	if c.Writer.Written() {
+		return
+	}
+	if err != nil {
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			common.RespondError(c, coded.Code, coded.Message)
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, resp, "success")
+}
 
 // uploadFakes is a paired pair of fakes used by the upload-handler
 // tests. The canvasLoader fake grants/denies access per case; the
@@ -112,7 +157,7 @@ func TestUploadAgentFile_SingleFile(t *testing.T) {
 	h := &AgentHandler{loader: fu.loader, fileService: fu.fileSvc}
 
 	c, w := makeUploadCtx(t, 1)
-	h.UploadAgentFile(c)
+	invokeUploadAgentFile(t, h, c)
 
 	if w.Code != 200 {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
@@ -146,7 +191,7 @@ func TestUploadAgentFile_MultiFile(t *testing.T) {
 	h := &AgentHandler{loader: fu.loader, fileService: fu.fileSvc}
 
 	c, w := makeUploadCtx(t, 3)
-	h.UploadAgentFile(c)
+	invokeUploadAgentFile(t, h, c)
 
 	if w.Code != 200 {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
@@ -173,7 +218,7 @@ func TestUploadAgentFile_MissingFileField(t *testing.T) {
 	h := &AgentHandler{loader: loader, fileService: &fakeAgentFileService{}}
 
 	c, w := makeUploadCtxNoFile(t)
-	h.UploadAgentFile(c)
+	invokeUploadAgentFile(t, h, c)
 
 	code, msg := errBody(t, w.Body.Bytes())
 	if code != 101 { // CodeArgumentError
@@ -193,7 +238,7 @@ func TestUploadAgentFile_CannotAccessCanvas(t *testing.T) {
 	h := &AgentHandler{loader: loader, fileService: &fakeAgentFileService{}}
 
 	c, w := makeUploadCtx(t, 1)
-	h.UploadAgentFile(c)
+	invokeUploadAgentFile(t, h, c)
 
 	code, msg := errBody(t, w.Body.Bytes())
 	if code != 103 { // CodeOperatingError
@@ -217,7 +262,7 @@ func TestUploadAgentFile_URLImport(t *testing.T) {
 
 	c, w := makeUploadCtx(t, 1)
 	c.Request.URL.RawQuery = "url=https%3A%2F%2Fexample.com%2Ffile.bin"
-	h.UploadAgentFile(c)
+	invokeUploadAgentFile(t, h, c)
 
 	if w.Code != 200 {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
@@ -255,7 +300,7 @@ func TestUploadAgentFile_URLImport_IgnoredForMultiFile(t *testing.T) {
 
 	c, w := makeUploadCtx(t, 3)
 	c.Request.URL.RawQuery = "url=https%3A%2F%2Fexample.com%2Ffile.bin"
-	h.UploadAgentFile(c)
+	invokeUploadAgentFile(t, h, c)
 
 	if w.Code != 200 {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
@@ -290,7 +335,7 @@ func TestUploadAgentFile_URLImport_LoaderError(t *testing.T) {
 
 	c, w := makeUploadCtx(t, 1)
 	c.Request.URL.RawQuery = "url=https%3A%2F%2Finternal.example.com%2Fsecret"
-	h.UploadAgentFile(c)
+	invokeUploadAgentFile(t, h, c)
 
 	code, msg := errBody(t, w.Body.Bytes())
 	if code != 500 { // CodeServerError
@@ -308,7 +353,7 @@ func TestUploadAgentFile_LoaderError(t *testing.T) {
 	h := &AgentHandler{loader: loader, fileService: &fakeAgentFileService{}}
 
 	c, w := makeUploadCtx(t, 1)
-	h.UploadAgentFile(c)
+	invokeUploadAgentFile(t, h, c)
 
 	code, msg := errBody(t, w.Body.Bytes())
 	if code != 500 { // CodeServerError

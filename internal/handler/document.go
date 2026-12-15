@@ -115,38 +115,33 @@ func NewDocumentHandler(documentService documentServiceIface, datasetService *da
 	}
 }
 
-// GetDocumentByID get document by ID
-// @Summary Get Document Info
-// @Description Get document details by ID
-// @Tags documents
-// @Param id path int true "document ID"
-// @Success 200 {object} map[string]interface{}
-// @Router /api/v1/documents/{id} [get]
-func (h *DocumentHandler) GetDocumentByID(c *gin.Context) {
+// GetDocumentByIDRequest defines the typed request contract for GET /api/v1/documents/:id.
+type GetDocumentByIDRequest struct {
+	ID string `uri:"id" binding:"required" openapi:"description=Document ID"`
+}
 
-	id := c.Param("id")
-	if id == "" {
-		common.RespondError(c, common.CodeBadRequest, "invalid document id")
-		return
+// GetDocumentByID gets a document by ID.
+func (h *DocumentHandler) GetDocumentByID(c *gin.Context, req *GetDocumentByIDRequest) (*document.DocumentResponse, error) {
+	if req == nil || req.ID == "" {
+		return nil, common.NewCodedError(common.CodeBadRequest, "invalid document id")
 	}
 
 	ctx := c.Request.Context()
-	doc, err := h.documentService.GetDocumentByID(ctx, id)
+	doc, err := h.documentService.GetDocumentByID(ctx, req.ID)
 	if err != nil {
 		if dao.IsNotFoundErr(err) {
-			common.RespondError(c, common.CodeNotFound, "document not found")
-		} else {
-			jsonInternalError(c, err)
+			return nil, common.NewCodedError(common.CodeNotFound, "document not found")
 		}
-		return
+		jsonInternalError(c, err)
+		return nil, nil
 	}
 
 	if err := service.CheckDocumentAccess(ctx, doc.ID, doc.KbID, permission.OperationRead); err != nil {
-		respondPermissionError(c, err, false)
-		return
+		code, msg := permissionErrorResult(err, false)
+		return nil, common.NewCodedError(code, msg)
 	}
 
-	common.RespondSuccess(c, doc, "")
+	return doc, nil
 }
 
 // GetThumbnail Get thumbnails for documents.
