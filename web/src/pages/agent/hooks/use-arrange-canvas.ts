@@ -11,6 +11,11 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
 }
 
+function focusInDialog(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return target.closest('[role="dialog"], [role="alertdialog"]') !== null;
+}
+
 export function isTidyShortcut(
   event: KeyboardEvent,
   readOnly: boolean,
@@ -19,7 +24,8 @@ export function isTidyShortcut(
   if (!event.shiftKey || !event.altKey || event.ctrlKey || event.metaKey)
     return false;
   if (event.code !== 'KeyT') return false;
-  return !isTypingTarget(event.target);
+  if (isTypingTarget(event.target) || focusInDialog(event.target)) return false;
+  return true;
 }
 
 export function useArrangeCanvas(readOnly: boolean) {

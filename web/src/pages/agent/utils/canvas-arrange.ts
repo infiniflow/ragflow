@@ -5,26 +5,28 @@ import { NodeHandleId, Operator } from '../constant';
  * One left-to-right arrange. Dagre places the main flow. Switch and
  * Categorize outputs are stacked by handle order, deepest fan-out first,
  * and claimed nodes are not reordered by a shallower branch. A handle does
- * not absorb another handle's direct targets. Tool and agentBottom columns
- * reserve their height so the next card stays below them. Notes follow
- * cards they fully cover. Edges are not rewritten.
+ * not absorb another handle's direct targets, including members of a nested
+ * switch. Tool and agentBottom columns reserve their height so the next card
+ * stays below them, and those final positions count when a frame grows or
+ * rejects a child move. Selected cards shift down off stationary cards.
+ * Notes follow cards they fully cover. Edges are not rewritten.
  */
 
-const RANK_GAP = 80;
-const NODE_GAP = 40;
-const FRAME_PAD = 24;
-const DEFAULT_WIDTH = 200;
-const DEFAULT_HEIGHT = 100;
+const RankGap = 80;
+const NodeGap = 40;
+const FramePad = 24;
+const DefaultWidth = 200;
+const DefaultHeight = 100;
 
-const FANOUT_LABELS = new Set<string>([
+const FanoutLabels = new Set<string>([
   Operator.Switch,
   Operator.Categorize,
   Operator.ScoredSwitch,
 ]);
 
-const FRAME_LABELS = new Set<string>([Operator.Iteration, Operator.Loop]);
+const FrameLabels = new Set<string>([Operator.Iteration, Operator.Loop]);
 
-const ATTACHMENT_HANDLES = new Set<string>([
+const AttachmentHandles = new Set<string>([
   NodeHandleId.Tool,
   NodeHandleId.AgentBottom,
 ]);
@@ -105,12 +107,12 @@ function nodeSize(node: ArrangeNode): Size {
       positive(node.measured?.width) ??
       positive(node.width) ??
       styleNumber(node.style?.width) ??
-      DEFAULT_WIDTH,
+      DefaultWidth,
     height:
       positive(node.measured?.height) ??
       positive(node.height) ??
       styleNumber(node.style?.height) ??
-      DEFAULT_HEIGHT,
+      DefaultHeight,
   };
 }
 
@@ -129,7 +131,7 @@ function isPlaceholder(node: ArrangeNode): boolean {
 }
 
 function isAttachmentEdge(edge: ArrangeEdge): boolean {
-  return ATTACHMENT_HANDLES.has(edge.sourceHandle ?? '');
+  return AttachmentHandles.has(edge.sourceHandle ?? '');
 }
 
 function containerOf(node: ArrangeNode): string | undefined {
@@ -175,8 +177,8 @@ function absTopLeft(
   const parent = ctx.parentOf.get(id);
   const pos = positions.get(id) ?? { x: 0, y: 0 };
   const size = sizes.get(id) ?? {
-    width: DEFAULT_WIDTH,
-    height: DEFAULT_HEIGHT,
+    width: DefaultWidth,
+    height: DefaultHeight,
   };
   const localLeft = pos.x - size.width / 2;
   const localTop = pos.y;
@@ -193,8 +195,8 @@ function absPoint(
 ): Pos {
   const origin = absTopLeft(ctx, id, positions, sizes);
   const size = sizes.get(id) ?? {
-    width: DEFAULT_WIDTH,
-    height: DEFAULT_HEIGHT,
+    width: DefaultWidth,
+    height: DefaultHeight,
   };
   return { x: origin.left + size.width / 2, y: origin.top };
 }
@@ -220,7 +222,7 @@ function directChildren(
 function isFrame(ctx: Ctx, id: string): boolean {
   const node = ctx.byId.get(id);
   if (!node) return false;
-  if (FRAME_LABELS.has(labelOf(node))) return true;
+  if (FrameLabels.has(labelOf(node))) return true;
   return (ctx.children.get(id)?.length ?? 0) > 0;
 }
 
@@ -336,8 +338,8 @@ function layoutWithDagre(
   const graph = new dagre.graphlib.Graph();
   graph.setGraph({
     rankdir: 'LR',
-    nodesep: NODE_GAP,
-    ranksep: RANK_GAP,
+    nodesep: NodeGap,
+    ranksep: RankGap,
     marginx: 0,
     marginy: 0,
   });
@@ -413,7 +415,7 @@ function layoutWithDagre(
 }
 
 function sizeOf(ctx: Ctx, id: string): Size {
-  return ctx.size.get(id) ?? { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
+  return ctx.size.get(id) ?? { width: DefaultWidth, height: DefaultHeight };
 }
 
 function columnDepth(ctx: Ctx, id: string, seen = new Set<string>()): number {
@@ -423,7 +425,7 @@ function columnDepth(ctx: Ctx, id: string, seen = new Set<string>()): number {
   for (const edge of ctx.attachmentEdges) {
     if (edge.source !== id || !ctx.reposition.has(edge.target)) continue;
     depth +=
-      NODE_GAP +
+      NodeGap +
       sizeOf(ctx, edge.target).height +
       columnDepth(ctx, edge.target, seen);
   }
@@ -458,7 +460,7 @@ function separateAttachmentColumns(ctx: Ctx, positions: Map<string, Pos>) {
         const other = positions.get(otherId);
         if (!other) continue;
         if (other.y < pos.y + size.height - 0.5) continue;
-        if (other.y >= floor + NODE_GAP - 0.5) continue;
+        if (other.y >= floor + NodeGap - 0.5) continue;
         const otherSize = sizeOf(ctx, otherId);
         const otherLeft = other.x - otherSize.width / 2;
         if (
@@ -466,7 +468,7 @@ function separateAttachmentColumns(ctx: Ctx, positions: Map<string, Pos>) {
         ) {
           continue;
         }
-        const dy = floor + NODE_GAP - other.y;
+        const dy = floor + NodeGap - other.y;
         if (dy <= 0.5) continue;
         if (
           !shift ||
@@ -529,10 +531,10 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
 
   const blocks = new Map<string, Block>();
   const cardSize = (id: string): Size =>
-    ctx.size.get(id) ?? { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
+    ctx.size.get(id) ?? { width: DefaultWidth, height: DefaultHeight };
 
   const switches = [...universe]
-    .filter((id) => FANOUT_LABELS.has(labelOf(ctx.byId.get(id))))
+    .filter((id) => FanoutLabels.has(labelOf(ctx.byId.get(id))))
     .sort((a, b) => {
       const delta = (depth.get(b) ?? 0) - (depth.get(a) ?? 0);
       if (delta !== 0) return delta;
@@ -599,6 +601,37 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
       return owner === undefined || owner === handleId;
     };
 
+    const blockForHandle = (
+      blockId: string,
+      handleId: string,
+    ): Block | undefined => {
+      const block = blocks.get(blockId);
+      if (!block) return undefined;
+      let conflict = false;
+      for (const memberId of block.positions.keys()) {
+        if (memberId !== blockId && !ownedByHandle(memberId, handleId)) {
+          conflict = true;
+          break;
+        }
+      }
+      if (!conflict) return block;
+      const positions = new Map<string, Pos>();
+      for (const [memberId, pos] of block.positions) {
+        if (memberId !== blockId && !ownedByHandle(memberId, handleId)) {
+          continue;
+        }
+        positions.set(memberId, pos);
+      }
+      let width = 0;
+      let height = 0;
+      for (const [memberId, pos] of positions) {
+        const size = cardSize(memberId);
+        width = Math.max(width, pos.x + size.width / 2);
+        height = Math.max(height, pos.y + size.height);
+      }
+      return { width, height, positions };
+    };
+
     const membersFrom = (handleId: string, roots: string[]): string[] => {
       const members = new Set<string>();
       const queue = roots.flatMap((root) => {
@@ -638,7 +671,7 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
     for (const handle of handles) {
       for (const target of handle.targets) {
         if (
-          FANOUT_LABELS.has(labelOf(ctx.byId.get(target))) &&
+          FanoutLabels.has(labelOf(ctx.byId.get(target))) &&
           target !== switchId
         ) {
           layoutSwitch(target);
@@ -648,15 +681,20 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
         (id) => !claimed.has(id),
       );
       if (members.length === 0) continue;
-      const band = layoutWithDagre(members, edges, cardSize, blocks);
+      const bandBlocks = new Map<string, Block>();
+      for (const blockId of blocks.keys()) {
+        const filtered = blockForHandle(blockId, handle.id);
+        if (filtered) bandBlocks.set(blockId, filtered);
+      }
+      const band = layoutWithDagre(members, edges, cardSize, bandBlocks);
       separateAttachmentColumns(ctx, band.positions);
       band.height = occupiedHeight(ctx, band.positions);
       for (const id of band.positions.keys()) claimed.add(id);
       placed.push({ block: band, top: cursor });
       maxBandWidth = Math.max(maxBandWidth, band.width);
-      cursor += band.height + NODE_GAP;
+      cursor += band.height + NodeGap;
     }
-    if (placed.length > 0) cursor -= NODE_GAP;
+    if (placed.length > 0) cursor -= NodeGap;
 
     const switchSize = cardSize(switchId);
     const stackHeight = Math.max(cursor, switchSize.height);
@@ -665,7 +703,7 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
       x: switchSize.width / 2,
       y: Math.max(0, (stackHeight - switchSize.height) / 2),
     });
-    const bandLeft = switchSize.width + (maxBandWidth > 0 ? RANK_GAP : 0);
+    const bandLeft = switchSize.width + (maxBandWidth > 0 ? RankGap : 0);
     for (const band of placed) {
       for (const [id, pos] of band.block.positions) {
         positions.set(id, { x: bandLeft + pos.x, y: band.top + pos.y });
@@ -673,8 +711,7 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
     }
     separateAttachmentColumns(ctx, positions);
     blocks.set(switchId, {
-      width:
-        switchSize.width + (maxBandWidth > 0 ? RANK_GAP + maxBandWidth : 0),
+      width: switchSize.width + (maxBandWidth > 0 ? RankGap + maxBandWidth : 0),
       height: Math.max(stackHeight, occupiedHeight(ctx, positions)),
       positions,
     });
@@ -772,8 +809,8 @@ function placeColumn(
 ): number {
   const source = absPoint(ctx, sourceId, ctx.pos, ctx.size);
   const sourceSize = ctx.size.get(sourceId) ?? {
-    width: DEFAULT_WIDTH,
-    height: DEFAULT_HEIGHT,
+    width: DefaultWidth,
+    height: DefaultHeight,
   };
   if (seen.has(sourceId)) return source.y + sourceSize.height;
   seen.add(sourceId);
@@ -785,10 +822,10 @@ function placeColumn(
     .sort((a, b) => compareAttachments(ctx, a, b));
   for (const edge of kids) {
     const childSize = ctx.size.get(edge.target) ?? {
-      width: DEFAULT_WIDTH,
-      height: DEFAULT_HEIGHT,
+      width: DefaultWidth,
+      height: DefaultHeight,
     };
-    const top = bottom + NODE_GAP;
+    const top = bottom + NodeGap;
     setAbs(ctx, edge.target, source.x, top);
     const childBottom = placeColumn(ctx, edge.target, seen);
     bottom = Math.max(top + childSize.height, childBottom);
@@ -849,8 +886,8 @@ function proposedGrowth(ctx: Ctx, frameId: string): Size | null {
   }
   const current = ctx.size.get(frameId);
   if (!current) return null;
-  const width = Math.max(current.width, maxRight + FRAME_PAD);
-  const height = Math.max(current.height, maxBottom + FRAME_PAD);
+  const width = Math.max(current.width, maxRight + FramePad);
+  const height = Math.max(current.height, maxBottom + FramePad);
   if (width <= current.width + 0.5 && height <= current.height + 0.5)
     return null;
   return { width, height };
@@ -951,6 +988,128 @@ function layoutContainer(ctx: Ctx, containerId: string | undefined) {
     return;
   }
   applyFrameSize(ctx, containerId, growth);
+}
+
+function cardBox(ctx: Ctx, id: string): Box | null {
+  const pos = ctx.pos.get(id);
+  if (!pos) return null;
+  return boxOf(pos.x, pos.y, sizeOf(ctx, id));
+}
+
+function pushMovedBelow(
+  ctx: Ctx,
+  moved: ArrangeNode[],
+  stationary: ArrangeNode[],
+) {
+  const limit = moved.length * stationary.length + 1;
+  for (let pass = 0; pass < limit; pass += 1) {
+    let changed = false;
+    for (const card of moved) {
+      const pos = ctx.pos.get(card.id);
+      const box = cardBox(ctx, card.id);
+      if (!pos || !box) continue;
+      let dy = 0;
+      for (const other of stationary) {
+        const otherBox = cardBox(ctx, other.id);
+        if (!otherBox || !overlaps(box, otherBox)) continue;
+        dy = Math.max(dy, otherBox.bottom + NodeGap - box.top);
+      }
+      if (dy > 0.5) {
+        pos.y += dy;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+  }
+}
+
+function clearStationaryOverlaps(ctx: Ctx) {
+  const groups = new Map<string, ArrangeNode[]>();
+  for (const node of ctx.list) {
+    if (isNote(node) || isPlaceholder(node)) continue;
+    const parent = containerOf(node) ?? '';
+    const list = groups.get(parent) ?? [];
+    list.push(node);
+    groups.set(parent, list);
+  }
+  for (const group of groups.values()) {
+    const stationary = group.filter((node) => !ctx.reposition.has(node.id));
+    const moved = group.filter((node) => ctx.reposition.has(node.id));
+    if (stationary.length === 0 || moved.length === 0) continue;
+    pushMovedBelow(ctx, moved, stationary);
+  }
+}
+
+function restoreSubtree(ctx: Ctx, frameId: string) {
+  for (const id of subtreeIds(ctx, frameId)) {
+    const pos = ctx.original.get(id);
+    const size = ctx.originalSize.get(id);
+    if (pos) ctx.pos.set(id, { ...pos });
+    if (size) ctx.size.set(id, { ...size });
+  }
+}
+
+function layoutSignature(ctx: Ctx): Map<string, string> {
+  const signature = new Map<string, string>();
+  for (const node of ctx.list) {
+    const pos = ctx.pos.get(node.id);
+    const size = ctx.size.get(node.id);
+    signature.set(
+      node.id,
+      `${pos?.x ?? 0}|${pos?.y ?? 0}|${size?.width ?? 0}|${size?.height ?? 0}`,
+    );
+  }
+  return signature;
+}
+
+function subtreeChanged(
+  ctx: Ctx,
+  frameId: string,
+  before: Map<string, string>,
+): boolean {
+  for (const id of subtreeIds(ctx, frameId)) {
+    const pos = ctx.pos.get(id);
+    const size = ctx.size.get(id);
+    const next = `${pos?.x ?? 0}|${pos?.y ?? 0}|${size?.width ?? 0}|${size?.height ?? 0}`;
+    if (before.get(id) !== next) return true;
+  }
+  return false;
+}
+
+function refitFrames(ctx: Ctx, before: Map<string, string>) {
+  const frames: string[] = [];
+  const walk = (containerId: string | undefined) => {
+    for (const node of directChildren(ctx, containerId)) {
+      if (!isFrame(ctx, node.id)) continue;
+      walk(node.id);
+      frames.push(node.id);
+    }
+  };
+  walk(undefined);
+  for (const frameId of frames) {
+    if (!subtreeChanged(ctx, frameId, before)) continue;
+    if (
+      !ctx.full &&
+      !ctx.reposition.has(frameId) &&
+      !hasRepositionedDescendant(ctx, frameId)
+    ) {
+      continue;
+    }
+    if (!canResize(ctx, frameId)) {
+      if (!childrenFit(ctx, frameId)) restoreSubtree(ctx, frameId);
+      continue;
+    }
+    const growth = proposedGrowth(ctx, frameId);
+    if (!growth) {
+      if (!childrenFit(ctx, frameId)) restoreSubtree(ctx, frameId);
+      continue;
+    }
+    if (frameRejected(ctx, frameId, growth)) {
+      restoreSubtree(ctx, frameId);
+      continue;
+    }
+    applyFrameSize(ctx, frameId, growth);
+  }
 }
 
 function shiftNotes(ctx: Ctx) {
@@ -1084,7 +1243,10 @@ export function arrangeCanvas<T extends ArrangeNode>(
 
   buildScope(ctx);
   layoutContainer(ctx, undefined);
+  const settled = layoutSignature(ctx);
   placeAttachments(ctx);
+  clearStationaryOverlaps(ctx);
+  refitFrames(ctx, settled);
   shiftNotes(ctx);
 
   return nodes.map((node) => {
