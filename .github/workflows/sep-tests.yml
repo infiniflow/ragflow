@@ -73,21 +73,6 @@ jobs:
           fetch-tags: true
           allow-unsafe-pr-checkout: true
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Check database migration
-        env:
-          BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
-            go run ./tools/migrationcheck "$BASE_COMMIT"
-          else
-            go run ./tools/migrationcheck
-          fi
-
       - name: Check workflow duplication
         if: ${{ !cancelled() && !failure() }}
         run: |
@@ -224,6 +209,21 @@ jobs:
           echo "has_web_changes=${has_web}"       >> $GITHUB_OUTPUT
           echo "has_native_deepdoc_changes=${has_native_deepdoc}" >> $GITHUB_OUTPUT
           echo "Go: ${has_go}, Web: ${has_web}, Native DeepDoc: ${has_native_deepdoc}"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check database migration
+        env:
+          BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
+            go run ./tools/migrationcheck "$BASE_COMMIT"
+          else
+            go run ./tools/migrationcheck
+          fi
 
   ragflow_go_tests:
     name: ragflow_go_tests

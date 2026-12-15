@@ -25,10 +25,12 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"ragflow/internal/testutil"
 )
 
 func TestRDBMSOrderedLimit(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"))
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +85,7 @@ func TestRDBMSOrderedLimit(t *testing.T) {
 func TestRDBMSTimestampOnlyIncremental(t *testing.T) {
 	const query = "SELECT '2026-01-01' AS updated_at, 'hello' AS body; -- exported;"
 	openDB := func(string) (*sql.DB, error) {
-		db, err := gorm.Open(sqlite.Open(":memory:"))
+		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 		if err != nil {
 			return nil, err
 		}

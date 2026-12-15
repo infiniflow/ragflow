@@ -1047,6 +1047,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       processingTip: '已提交，后台正在处理。',
       chunk: '解析块',
       chunks: '个解析块',
+      copyChunkId: '复制解析块 ID',
       createChunk: '创建解析块',
       editChunk: '编辑解析块',
       bulk: '批量',
@@ -1156,6 +1157,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       modelTip: '大语言聊天模型',
       tokensSpent:
         '消耗 {{total}} tokens（输入 {{prompt}}, 输出 {{completion}}）',
+      cacheHit: '缓存命中 {{cached}}（{{percent}}%）',
       turnElapsed: '耗时 {{seconds}}s',
       decisionModel: '决策模型',
       decisionModelTip:
@@ -1199,6 +1201,45 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       thinkingDisabled: '关闭',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
+      turn: {
+        process: '查看过程',
+        reasoning: '思考过程',
+        starting: '正在连接',
+        running: '正在处理',
+        toolFailed: '失败',
+        stopping: '正在停止',
+        recovering: '正在核实上一轮是否已停止',
+        completed: '已完成',
+        interrupted: '已停止',
+        failed: '生成回答失败',
+        rejected: '请求被拒绝',
+        unsaved: '回答未保存',
+        attachment_unavailable: '附件已失效，请移除后重新上传',
+        unknown: '送达状态待核实',
+        elapsed: '已处理 {{seconds}} 秒',
+        tools: '调用工具 {{count}} 次',
+        commands: '运行 {{count}} 条命令',
+        command: '命令',
+        commandRunning: '正在运行 {{command}}',
+        commandCompleted: '已运行 {{command}}',
+        commandFailed: '运行 {{command}} 失败',
+        commandStopped: '已停止 {{command}}',
+        exitCode: '退出码 {{code}}',
+        truncated: '已省略 {{count}} 个步骤、{{bytes}} 字节',
+        queue: '加入队列',
+        localQueue: '仅本页排队 · {{count}} 条',
+        waiting: '等待上一轮结束',
+        sending: '正在发送',
+        changed: '对话设置已变更',
+        useSettings: '使用当前设置',
+        interrupt: '中断并发送',
+        interruptHint: '停止当前轮次，优先发送这条消息',
+        send: '发送',
+        sendHint: '立即发送这条消息',
+        not_found: '未查到请求',
+        check: '核实状态',
+        retry: '重试',
+      },
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic 模板',
@@ -1535,13 +1576,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '连接公开的 sitemap.xml，将其中列出的网页和 PDF 文档同步到知识库。',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL 过滤（正则）',
+      dataSourceFieldUrlExcludeFilter: 'URL 排除规则（正则）',
       dataSourceFieldFollowPdfLinks: '跟随 PDF 链接',
       dataSourceFieldRestrictPdfToDomain: '仅限 sitemap 所在域名的 PDF',
       dataSourceFieldUserAgent: 'User-Agent',
       sitemapUrlTip:
-        '要抓取的 sitemap.xml 或 sitemap 索引的 URL，例如 https://example.com/sitemap.xml。sitemap 索引会被递归跟随（最多 5 层）。',
+        '要抓取的 sitemap.xml 或 sitemap 索引的 URL，例如 https://example.com/sitemap.xml。支持 gzip 压缩的 .xml.gz 站点地图。sitemap 索引会被递归跟随（最多 5 层）。',
       sitemapUrlFilterTip:
         '可选的正则表达式。仅索引与之匹配的 URL，例如 ^https://example\\.com/docs/ 可将同步限制在站点的某个栏目。',
+      sitemapUrlExcludeFilterTip:
+        '可选的正则表达式。与之匹配的 URL（包括页面内发现的 PDF 链接）将被跳过，例如 /(tags|archive)/ 可排除指定栏目。',
       sitemapFollowPdfLinksTip: '同时索引已抓取 HTML 页面中链接的 PDF 文件。',
       sitemapRestrictPdfToDomainTip: '仅跟随与 sitemap 同域名下的 PDF 链接。',
       sitemapUserAgentTip:
@@ -1630,6 +1674,15 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceFieldZendeskDomain: 'Zendesk 域名',
       dataSourceFieldZendeskEmail: 'Zendesk 邮箱',
       dataSourceFieldZendeskToken: 'Zendesk 令牌',
+      dataSourceFieldTaskadeToken: '个人访问令牌',
+      dataSourceFieldTaskadeTokenTip:
+        '在 Taskade 的 Settings > API 中创建个人访问令牌。RAGFlow 仅使用它读取数据。',
+      dataSourceFieldTaskadeWorkspaceIds: '工作区 ID',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        '可选。以逗号分隔的 Taskade 工作区 ID。留空则同步该令牌可读取的所有工作区。',
+      dataSourceFieldTaskadeIncludeNotes: '包含任务备注',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        '读取每个任务的备注。每个任务需要一次 API 请求，因此大型工作区同步较慢。',
       dataSourceFieldMaydayClientId: '客户端 ID',
       dataSourceFieldMaydayClientSecret: '客户端密钥',
       dataSourceFieldMaydayBaseUrl: 'API 基础 URL',
@@ -1819,6 +1872,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       gitlabDescription:
         '连接 GitLab，同步仓库、Issue、合并请求（MR）及相关文档内容。',
       asanaDescription: '连接 Asana，同步工作区中的文件。',
+      taskadeDescription:
+        '连接 Taskade，将项目及其任务和任务备注同步为 Markdown 文档。',
       imapDescription:
         '连接你的 IMAP 邮箱，同步指定mailboxes中的邮件，用于知识检索与分析',
       r2Description: '连接你的 Cloudflare R2 存储桶以导入和同步文件。',
@@ -1875,6 +1930,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       notConnected: '未关联助手或智能体',
       chatChannelAssistant: '聊天助手',
       chatChannelAgent: '智能体',
+      chatChannelChatTab: '聊天',
       chatChannelDesc: {
         clickclack: '连接 ClickClack 机器人',
         discord: '连接 Discord 机器人',
@@ -2037,6 +2093,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ttsModel: 'TTS',
       ttsModelTip:
         '默认的tts模型会被用于在对话过程中请求语音生成时使用。如未显示可选模型，请前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
+      ocrModel: 'OCR',
+      ocrModelTip:
+        '默认的 OCR 模型。如未显示可选模型，请前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
       embeddingModel: 'Embedding',
       embeddingModelTip:
         '所有新创建的知识库使用的默认 Embedding 模型。如未显示可选模型，前往“模型供应商”页面，确认你的模型供应商是否提供该模型。',
@@ -3003,6 +3062,17 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       searchApiTimePeriodMonth: '过去一月',
       searchApiTimePeriodYear: '过去一年',
       searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
+      octenSearch: 'Octen',
+      octenSearchDescription:
+        '使用 Octen Web Search API 搜索实时网页。每条结果包含标题、URL、与查询相关的摘录，以及（如已知）发布日期。需要配置 API Key。',
+      octenTimeRange: '时间范围',
+      octenTimeRangeTip: '只返回最近一段时间内的结果。',
+      octenTimeRangeAny: '不限',
+      octenTimeRangeDay: '过去一天',
+      octenTimeRangeWeek: '过去一周',
+      octenTimeRangeMonth: '过去一月',
+      octenTimeRangeYear: '过去一年',
+      octenApiKeyTip: '必填。请在 octen.ai 申请 API Key。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',

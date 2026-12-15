@@ -1143,6 +1143,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       processingTip:
         'Submitted. The chunk is being processed in the background.',
       type: 'Type',
+      copyChunkId: 'Copy chunk ID',
       docType: {
         image: 'Image',
         table: 'Table',
@@ -1268,6 +1269,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       model: 'LLM Model',
       modelTip: 'Large language chat model',
       tokensSpent: '{{total}} tokens ({{prompt}} input, {{completion}} output)',
+      cacheHit: 'Cache hit {{cached}} ({{percent}}%)',
       turnElapsed: '{{seconds}}s',
       decisionModel: 'Decision model',
       decisionModelTip:
@@ -1310,6 +1312,46 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       thinkingDisabled: 'Disabled',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
+      turn: {
+        process: 'View work',
+        reasoning: 'Reasoning',
+        starting: 'Connecting',
+        running: 'Working',
+        stopping: 'Stopping',
+        recovering: 'Checking whether the previous request stopped',
+        completed: 'Completed',
+        interrupted: 'Stopped',
+        failed: 'Could not finish the answer',
+        toolFailed: 'Failed',
+        rejected: 'Request declined',
+        unsaved: 'Answer could not be saved',
+        attachment_unavailable:
+          'Attachment unavailable. Remove it and upload again.',
+        unknown: 'Delivery unconfirmed',
+        elapsed: 'Worked for {{seconds}}s',
+        tools: 'Tools · {{count}}',
+        commands: 'Commands · {{count}}',
+        command: 'command',
+        commandRunning: 'Running {{command}}',
+        commandCompleted: 'Ran {{command}}',
+        commandFailed: 'Failed to run {{command}}',
+        commandStopped: 'Stopped {{command}}',
+        exitCode: 'Exit code {{code}}',
+        truncated: '{{count}} steps and {{bytes}} bytes omitted',
+        queue: 'Add to queue',
+        localQueue: 'Queued in this tab · {{count}}',
+        waiting: 'Waiting for the previous turn',
+        sending: 'Sending',
+        changed: 'Chat settings changed',
+        useSettings: 'Use current settings',
+        interrupt: 'Interrupt & send',
+        interruptHint: 'Stop the current turn and send this message next',
+        send: 'Send',
+        sendHint: 'Send this message now',
+        not_found: 'Request not found',
+        check: 'Check status',
+        retry: 'Retry',
+      },
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic template',
@@ -1578,6 +1620,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldFeedUrl: 'Feed URL',
       dataSourceFieldSitemapUrl: 'Sitemap URL',
       dataSourceFieldUrlFilter: 'URL filter (regex)',
+      dataSourceFieldUrlExcludeFilter: 'URL exclude filter (regex)',
       dataSourceFieldFollowPdfLinks: 'Follow PDF links',
       dataSourceFieldRestrictPdfToDomain: 'Restrict PDFs to sitemap domain',
       dataSourceFieldUserAgent: 'User-Agent',
@@ -1636,6 +1679,15 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldZendeskDomain: 'Zendesk Domain',
       dataSourceFieldZendeskEmail: 'Zendesk Email',
       dataSourceFieldZendeskToken: 'Zendesk Token',
+      dataSourceFieldTaskadeToken: 'Personal access token',
+      dataSourceFieldTaskadeTokenTip:
+        'Create a personal access token in Taskade under Settings > API. RAGFlow only reads with it.',
+      dataSourceFieldTaskadeWorkspaceIds: 'Workspace IDs',
+      dataSourceFieldTaskadeWorkspaceIdsTip:
+        'Optional. Comma-separated Taskade workspace IDs. Leave blank to sync every workspace the token can read.',
+      dataSourceFieldTaskadeIncludeNotes: 'Include task notes',
+      dataSourceFieldTaskadeIncludeNotesTip:
+        'Reads the note of every task. This needs one API request for each task, so a large workspace syncs more slowly.',
       dataSourceFieldMaydayClientId: 'Client ID',
       dataSourceFieldMaydayClientSecret: 'Client secret',
       dataSourceFieldMaydayBaseUrl: 'API base URL',
@@ -1934,9 +1986,11 @@ Example: Virtual Hosted Style`,
       sitemapDescription:
         'Connect a public sitemap.xml to sync the listed web pages and PDF documents into your knowledge base.',
       sitemapUrlTip:
-        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Sitemap indexes are followed recursively (up to 5 levels).',
+        'URL of the sitemap.xml or sitemap index to crawl, e.g. https://example.com/sitemap.xml. Gzip-compressed .xml.gz sitemaps are supported. Sitemap indexes are followed recursively (up to 5 levels).',
       sitemapUrlFilterTip:
         'Optional regular expression. Only URLs matching it are indexed, e.g. ^https://example\\.com/docs/ to restrict the sync to a section of the site.',
+      sitemapUrlExcludeFilterTip:
+        'Optional regular expression. URLs matching it are skipped, including PDF links discovered inside pages, e.g. /(tags|archive)/ to exclude specific sections.',
       sitemapFollowPdfLinksTip:
         'Also index the PDF files linked from the crawled HTML pages.',
       sitemapRestrictPdfToDomainTip:
@@ -1965,6 +2019,8 @@ Example: Virtual Hosted Style`,
         'Connect GitLab to sync repositories, issues, merge requests, and related documentation.',
       asanaDescription:
         'Connect to Asana and synchronize files from a specified workspace.',
+      taskadeDescription:
+        'Connect Taskade to sync projects, with their tasks and task notes, as Markdown documents.',
       imapDescription:
         'Connect to your IMAP mailbox to sync emails for knowledge retrieval.',
       dropboxAccessTokenTip:
@@ -2253,6 +2309,7 @@ Example: Virtual Hosted Style`,
       notConnected: 'No assistant or Agent connected',
       chatChannelAssistant: 'Chat assistant',
       chatChannelAgent: 'Agent',
+      chatChannelChatTab: 'Chat',
       chatChannelDesc: {
         clickclack: 'Connect a ClickClack bot',
         discord: 'Connect a Discord bot',
@@ -2438,6 +2495,9 @@ Example: Virtual Hosted Style`,
       ttsModel: 'TTS',
       ttsModelTip:
         'The default text-to-speech model. If you cannot find a model from the dropdown, check the Model providers page to see if your model provider supports this model.',
+      ocrModel: 'OCR',
+      ocrModelTip:
+        'The default OCR model. If you cannot find a model from the dropdown, check the Model providers page to see if your model provider supports this model.',
       workspace: 'workspace',
       upgrade: 'Upgrade',
       addLlmTitle: 'Add LLM',
@@ -3439,6 +3499,17 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      octenSearch: 'Octen',
+      octenSearchDescription:
+        'Search the live web with the Octen Web Search API. Each result carries a title, URL, an excerpt relevant to the query and, when known, a publication date. Requires an API Key.',
+      octenTimeRange: 'Time range',
+      octenTimeRangeTip: 'Restrict results to a recent time window.',
+      octenTimeRangeAny: 'Any time',
+      octenTimeRangeDay: 'Past day',
+      octenTimeRangeWeek: 'Past week',
+      octenTimeRangeMonth: 'Past month',
+      octenTimeRangeYear: 'Past year',
+      octenApiKeyTip: 'Required. Create an API Key at octen.ai.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',

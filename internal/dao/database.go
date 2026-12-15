@@ -477,7 +477,10 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	case "compilation_template.config":
 		return "text", ""
 	case "compilation_template.is_builtin":
-		return "boolean", ""
+		// Older releases removed the DB default while the Go model declared
+		// default:false. The restore migration puts DEFAULT 0 back; adopting
+		// that literal keeps GORM from issuing a MODIFY on every start.
+		return "boolean", "0"
 	case "compilation_template.status":
 		return "char1", ""
 	// compilation_template_group.status: same default reconciliation as
@@ -1016,6 +1019,9 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		}
 		if err = migrateAgentSessionVersions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate agent session versions: %w", err)
+		}
+		if err = migrateLegacyLicense(ctx, db); err != nil {
+			return fmt.Errorf("failed to clean up legacy license: %w", err)
 		}
 		common.Info("Database schema migrated successfully")
 	}

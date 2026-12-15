@@ -1455,6 +1455,7 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	if err != nil {
 		return fmt.Errorf("load task context for %s: %w", ingestionTask.ID, err)
 	}
+	ctx = e.ingestionTaskSvc.EnrichIngestIdentity(ctx, e.deps.DB, ingestionTask, &docTaskCtx.Doc)
 
 	pipelineID := strings.TrimSpace(docTaskCtx.PipelineID)
 	parserID := strings.TrimSpace(docTaskCtx.Doc.ParserID)
@@ -1534,6 +1535,14 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	sink.Close()
 	if err != nil {
 		return err
+	}
+	if pipelineLogID != "" {
+		found, err := dao.NewPipelineOperationLogDAO().UpdateCompletedProgress(ctx, e.deps.DB, pipelineLogID, sink.progress.Percent())
+		if err != nil {
+			common.Warn(fmt.Sprintf("update completed progress for run %s: %v", pipelineLogID, err))
+		} else if !found {
+			common.Warn(fmt.Sprintf("completed progress refresh found no run %s", pipelineLogID))
+		}
 	}
 	e.stagePendingCompileEvent(ingestionTask.ID, docTaskCtx.Tenant.ID, result)
 	// The run closes the history for whoever queued it. This context is the

@@ -44,7 +44,7 @@ export function BeginDynamicOptions() {
               )}
             />
             <Button variant={'ghost'} onClick={() => remove(index)}>
-              <X className="text-text-sub-title-invert " />
+              <X className="text-text-secondary" />
             </Button>
           </div>
         );
