@@ -117,7 +117,14 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	tok := tokenizer.New(lang)
 	for _, pair := range qaPairs {
-		contentLTKS, _ := tok.Tokenize(pair.Question)
+		question := pair.Question
+		if pair.Labelled {
+			// The accumulator keeps the label so a leading article survives
+			// rmQAPrefix ("Answer: A mammal." -> "A mammal."). Strip it before
+			// tokenizing so it never reaches content_ltks.
+			question = rmQAPrefix(question)
+		}
+		contentLTKS, _ := tok.Tokenize(question)
 		contentSMLTKS, _ := tok.FineGrainedTokenize(contentLTKS)
 		answer := rmQAPrefix(pair.Answer)
 		// Text is the pipeline's canonical chunk carrier: ingestion hashes
@@ -170,6 +177,9 @@ type qaPair struct {
 	Positions    json.RawMessage
 	Sheet        string
 	SheetIndex   *int
+	// Labelled marks a pair read from labelled prose across source items. Its
+	// Question and Answer still carry the label that invoke strips once.
+	Labelled bool
 }
 
 // rmQAPrefixRe matches a leading question/answer label and its separator run,
@@ -194,6 +204,144 @@ func rmQAPrefix(txt string) string {
 
 func isCSV(name string) bool {
 	return strings.HasSuffix(strings.ToLower(name), ".csv")
+}
+
+// qaLabelRe reads the label that opens a line, using the same separator rules
+// as rmQAPrefixRe so label recognition and label removal cannot drift apart:
+// English labels need a colon or tab, while the Chinese labels also accept a
+// space.
+var qaLabelRe = regexp.MustCompile(`(?i)^(?:(问题|答案|回答|问|答)[\t:： ]+|(user|assistant|question|answer|q|a) *[\t:：][\t:： ]*)`)
+
+// qaAnswerLabels names the labels that open an answer instead of a question.
+// Every other label qaLabelRe matches opens a question.
+var qaAnswerLabels = map[string]bool{
+	"答案": true, "回答": true, "答": true,
+	"a": true, "assistant": true, "answer": true,
+}
+
+// qaLabel returns the label that opens a line, or "" when the line is prose.
+func qaLabel(line string) string {
+	m := qaLabelRe.FindStringSubmatch(strings.TrimSpace(line))
+	if m == nil {
+		return ""
+	}
+	if m[1] != "" {
+		return m[1]
+	}
+	return m[2]
+}
+
+// qaLabeledAccumulator pairs labelled prose that no delimiter walker can read.
+// A PDF parser emits one item per layout block, so a question and its answer
+// arrive as separate items and every per-item extractor returns zero pairs.
+// The accumulator holds the open question across items until the next question
+// label or the end of the payload closes it. Prose before the first label and
+// a question that never gets an answer stay out of the pair.
+type qaLabeledAccumulator struct {
+	question string
+	answer   string
+	answered bool
+	image    string
+	mediaRef *entity.MediaRef
+	pdfBoxes []json.RawMessage
+	boxes    []json.RawMessage
+	sheet    string
+	sheetIdx *int
+}
+
+// add consumes one item and returns the pairs it completed.
+func (a *qaLabeledAccumulator) add(item schema.ChunkDoc) []qaPair {
+	txt, _ := itemText(item)
+	if strings.TrimSpace(txt) == "" {
+		return nil
+	}
+	var pairs []qaPair
+	for _, line := range strings.Split(txt, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		label := qaLabel(line)
+		if label == "" {
+			// An unlabelled line continues the answer that is open; with no
+			// open question, or before its answer label, it is prose.
+			if a.question != "" && a.answered {
+				a.contribute(item)
+				a.answer += "\n" + line
+			}
+			continue
+		}
+		if qaAnswerLabels[strings.ToLower(label)] {
+			if a.question != "" {
+				a.contribute(item)
+				a.answer += "\n" + strings.TrimSpace(line)
+				a.answered = true
+			}
+			continue
+		}
+		pairs = append(pairs, a.close()...)
+		// Keep the label on the pair, like a delimited row keeps its first
+		// cell; invoke strips it once with rmQAPrefix so a leading article
+		// survives.
+		a.question = strings.TrimSpace(line)
+		a.answered = false
+		a.contribute(item)
+	}
+	return pairs
+}
+
+// flush returns the pair still open once every item has been consumed.
+func (a *qaLabeledAccumulator) flush() []qaPair { return a.close() }
+
+// open reports whether an answer is still being collected, so an unlabelled
+// block that follows one continues it instead of becoming a new row.
+func (a *qaLabeledAccumulator) open() bool {
+	return a.question != "" && a.answered
+}
+
+func (a *qaLabeledAccumulator) contribute(item schema.ChunkDoc) {
+	if len(item.PDFPositions) > 0 {
+		a.pdfBoxes = append(a.pdfBoxes, item.PDFPositions)
+	}
+	if len(item.Positions) > 0 {
+		a.boxes = append(a.boxes, item.Positions)
+	}
+	if a.image == "" {
+		a.image = item.Image
+	}
+	if a.mediaRef == nil {
+		a.mediaRef = item.MediaRef
+	}
+	if a.sheet == "" {
+		a.sheet = item.Sheet
+	}
+	if a.sheetIdx == nil {
+		a.sheetIdx = item.SheetIndex
+	}
+}
+
+func (a *qaLabeledAccumulator) close() []qaPair {
+	answer := strings.TrimSpace(a.answer)
+	// A label with no body behind it ("问题：" alone) is not a question: the
+	// pair would chunk to an empty question once invoke strips the label.
+	if rmQAPrefix(a.question) == "" || rmQAPrefix(answer) == "" {
+		*a = qaLabeledAccumulator{}
+		return nil
+	}
+	pair := qaPair{
+		Question:     a.question,
+		Answer:       answer,
+		RowNum:       -1,
+		Image:        a.image,
+		MediaRef:     a.mediaRef,
+		PDFPositions: mergeRawPositionMatrix(a.pdfBoxes...),
+		Positions:    mergeRawPositionMatrix(a.boxes...),
+		Sheet:        a.sheet,
+		SheetIndex:   a.sheetIdx,
+		Labelled:     true,
+	}
+	*a = qaLabeledAccumulator{}
+	return []qaPair{pair}
 }
 
 // ---------------------------------------------------------------------------
@@ -379,8 +527,56 @@ func detectDelimiter(text string) string {
 // JSON / structured QA extraction
 // ---------------------------------------------------------------------------
 
+// looksLikeLabelledProse reports whether a block is Q&A prose rather than a
+// delimited row. It runs ahead of the comma heuristic: "Answer: retrieval,
+// generation." holds a comma but is one answer, not a two-field row. Explicit
+// TAB rows and CSV files keep their own walkers.
+func looksLikeLabelledProse(text, fileType string) bool {
+	if isDelimitedBlock(text, fileType) || labelledRow(text) {
+		return false
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if qaLabel(line) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// labelledRow reports whether the block opens as one two-cell row whose second
+// cell starts with an answer label, e.g. "Question: first,Answer: one". The
+// comma walker owns that shape, so neither the prose routing nor an open answer
+// may absorb it.
+func labelledRow(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if qaLabel(line) == "" {
+			continue
+		}
+		cells := strings.SplitN(line, ",", 2)
+		return len(cells) == 2 && qaAnswerLabels[strings.ToLower(qaLabel(strings.TrimSpace(cells[1])))]
+	}
+	return false
+}
+
+// isDelimitedBlock reports whether the block is shaped for the TAB or CSV
+// walker, which own their own pairing.
+func isDelimitedBlock(text, fileType string) bool {
+	return strings.Contains(text, "\t") || strings.EqualFold(fileType, "csv")
+}
+
+// isFigureItem reports whether an item is a figure/caption rather than prose.
+// Its caption must neither continue an open answer nor start a new pair.
+func isFigureItem(item schema.ChunkDoc) bool {
+	return itemDocType(item) == "image"
+}
+
 func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 	var pairs []qaPair
+	// Labelled prose is paired across items: a PDF parser emits one item per
+	// layout block, so a question and its answer are separate items and no
+	// per-item extractor can pair them.
+	var labelled qaLabeledAccumulator
 	strictCSV := strings.EqualFold(fileType, "csv")
 	for _, item := range items {
 		var tmp []qaPair
@@ -411,9 +607,30 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 		}
 		if len(rows) > 0 {
 			tmp = qaPairsFromRows(rows, strictCSV, item.Positions, item.SheetIndex != nil || item.Sheet != "")
+		} else if isFigureItem(item) && !strings.Contains(txt, "\t") {
+			// A figure caption is not prose: it must neither continue an open
+			// answer nor start a pair. A TAB-delimited alt text is still a
+			// self-contained pair and keeps the existing image-item behavior.
+			continue
+		} else if looksLikeLabelledProse(txt, fileType) || (labelled.open() && !isDelimitedBlock(txt, fileType) && !labelledRow(txt)) {
+			pairs = append(pairs, labelled.add(item)...)
+			continue
 		} else {
 			tmp = extractQAText(txt)
+			if len(tmp) == 0 {
+				// A delimited block keeps its own contract even when it
+				// yields nothing: a single-field CSV record is not prose the
+				// accumulator may pair across items.
+				if !isDelimitedBlock(txt, fileType) {
+					pairs = append(pairs, labelled.add(item)...)
+				}
+				continue
+			}
 		}
+		// Close the open labelled pair before this item's own pairs, so the
+		// output stays in reading order when a table or a delimited block
+		// interrupts two prose blocks.
+		pairs = append(pairs, labelled.flush()...)
 		// Preserve the source item's image id and coordinates on each
 		// extracted pair. A row-aligned positions matrix already gave each
 		// pair its own tuple (R1: a row chunk must not carry the whole
@@ -430,7 +647,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 			pairs = append(pairs, p)
 		}
 	}
-	return pairs
+	return append(pairs, labelled.flush()...)
 }
 
 // extractQATable turns table markup from an HTML payload into Q&A pairs: the
