@@ -107,6 +107,11 @@ func cachePDFInline(sink *media.Sink, payload string, result *parser.ParseResult
 		if mime == "" {
 			mime = media.DetectImageMIME(data)
 			if mime == "" {
+				// WMF/EMF bytes are cached under their metafile type so the
+				// sink can hand them to the registered transcoder.
+				mime = media.MetafileMIME(data)
+			}
+			if mime == "" {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("PDF figure %d: unsupported inline image", i))
 				return "", nil, false
 			}
