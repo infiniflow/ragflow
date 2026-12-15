@@ -136,6 +136,9 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 		return ParseResult{Err: fmt.Errorf("csv parse: %w", err)}
 	}
 
+	// Normalize columns the spreadsheet reader drops before measuring
+	// record widths. Keep real short records distinct from padded cells.
+	records = trimTrailingEmptyColumns(cleanIllegalControlChars(records))
 	var widths []int
 	if p.QAPairs {
 		widths = make([]int, len(records))
@@ -143,8 +146,6 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 			widths[i] = len(record)
 		}
 	}
-	// Clean illegal control characters from all cells.
-	records = trimTrailingEmptyColumns(cleanIllegalControlChars(records))
 
 	dataRows := make([]int, len(records)-1)
 	for i := range dataRows {
@@ -203,7 +204,7 @@ func detectCSVDelimiter(text string, qaPairs bool) rune {
 	}
 	best, bestColumns := ',', 0
 	for _, delimiter := range csvDelimiters {
-		columns := consistentColumnCount(sample, delimiter, truncated, false)
+		columns := consistentColumnCount(sample, delimiter, truncated, false, qaPairs)
 		if qaPairs && columns == 2 {
 			return delimiter
 		}
@@ -218,7 +219,7 @@ func detectCSVDelimiter(text string, qaPairs bool) rune {
 	// only a two-field interpretation can preserve their pairs. If more
 	// than one candidate fits, retain the normal delimiter precedence.
 	for _, delimiter := range csvDelimiters {
-		if consistentColumnCount(sample, delimiter, truncated, true) == 2 {
+		if consistentColumnCount(sample, delimiter, truncated, true, true) == 2 {
 			return delimiter
 		}
 	}
@@ -242,7 +243,7 @@ func detectCSVDelimiter(text string, qaPairs bool) rune {
 // the shape of a Q&A continuation line, which must not hide the file's real
 // separator. A one-cell row before the first multi-cell row still counts, so a
 // genuinely single-column header is not silently reinterpreted.
-func consistentColumnCount(sample string, delimiter rune, truncated bool, skipContinuationRows bool) int {
+func consistentColumnCount(sample string, delimiter rune, truncated, skipContinuationRows, qaPairs bool) int {
 	reader := newCSVReader(sample, delimiter)
 	type sampledRow struct {
 		width int
@@ -259,6 +260,11 @@ func consistentColumnCount(sample string, delimiter rune, truncated bool, skipCo
 			continue
 		}
 		width := len(row)
+		// For Q&A, only columns beyond the pair can be empty padding.
+		// Keep the second field even when the answer is explicitly empty.
+		for qaPairs && width > 2 && strings.TrimSpace(row[width-1]) == "" {
+			width--
+		}
 		kept := !(skipContinuationRows && width == 1 && sawMultiCell)
 		rows = append(rows, sampledRow{width: width, kept: kept})
 		if width > 1 {

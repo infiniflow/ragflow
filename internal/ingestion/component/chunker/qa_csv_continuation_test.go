@@ -27,6 +27,9 @@ func TestCSVQAOneCellContinuationKeepsPairs(t *testing.T) {
 		{"consistent embedded semicolons", "q1,a1;x;y\ncontinued;x;y\nq2,a2;x;y\n", "a1;x;y\ncontinued;x;y", "a2;x;y"},
 		{"embedded commas", "q1;a1,x,y\ncontinued\nq2;a2,x,y\n", "a1,x,y\ncontinued", "a2,x,y"},
 		{"empty answer", "q1,a1\nempty question,\nq2,a2\n", "a1", "a2"},
+		{"trailing empty column", "q1,a1,\nempty question,,\nq2,a2,\n", "a1", "a2"},
+		{"trailing empty column with continuation", "q1;a1;\ncontinued\nq2;a2;\n", "a1\ncontinued", "a2"},
+		{"nonempty third field is not a continuation", "q1,a1\nnot a pair,x,y\nq2,a2\n", "a1", "a2"},
 		{"quoted multiline", "q1,\"a1\nmore\"\ncontinued\nq2,a2\n", "a1\nmore\ncontinued", "a2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
