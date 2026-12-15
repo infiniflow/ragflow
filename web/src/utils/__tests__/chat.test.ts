@@ -160,6 +160,14 @@ describe('decodeAngleBracketEntities', () => {
       'When U&lt;Ue and x&gt;3, see <b>note</b> and <img src="a.png" alt="a > b">.',
     );
 
+    for (const tag of [
+      '<input disabled type="text">',
+      '<a href="/report.csv" download>Download</a>',
+      '<a download>file</a>',
+    ]) {
+      expect(escapeUnmatchedAngleBrackets(tag)).toBe(tag);
+    }
+
     const link = 'See <a href="/x">link</a> tail.';
     expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(link))).toBe(link);
 

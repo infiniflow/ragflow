@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/knowledge_compile"
@@ -29,6 +30,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // DeleteUserResult result of delete user operation
@@ -543,19 +545,27 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 			return err
 		}
 	}
+	if len(conversationIDs) > 0 {
+		var locked []string
+		if err := tx.Model(&entity.ChatSession{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", conversationIDs).Order("id").Pluck("id", &locked).Error; err != nil {
+			return err
+		}
+		conversationIDs = locked
+	}
 	for _, child := range []struct {
 		label string
 		model interface{}
 		ids   []string
 	}{
 		{"conversation messages", &entity.ConversationMessage{}, conversationIDs},
-		{"conversation references", &entity.ConversationReference{}, conversationIDs},
 		{"API conversation messages", &entity.API4ConversationMessage{}, apiConversationIDs},
-		{"API conversation references", &entity.API4ConversationReference{}, apiConversationIDs},
 	} {
 		if err := removeIDs(child.label, child.model, "conversation_id", child.ids); err != nil {
 			return err
 		}
+	}
+	if err := dao.DeleteChatTurns(tx, conversationIDs); err != nil {
+		return err
 	}
 	if err := removeIDs("conversations", &entity.ChatSession{}, "id", conversationIDs); err != nil {
 		return err

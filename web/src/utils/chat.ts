@@ -232,40 +232,36 @@ const INLINE_PAIRED_TAGS = new Set([
 function parseHtmlTagEnd(
   content: string,
   start: number,
-): { end: number; hasAttrs: boolean; hasBareAttr: boolean } | null {
+): { end: number; hasAssignedAttr: boolean } | null {
   let pos = start;
   const len = content.length;
-  let hasAttrs = false;
-  let hasBareAttr = false;
+  let hasAssignedAttr = false;
 
   while (pos < len) {
     while (pos < len && /\s/.test(content[pos])) pos++;
     if (pos >= len) return null;
-    if (content[pos] === '>') return { end: pos + 1, hasAttrs, hasBareAttr };
+    if (content[pos] === '>') return { end: pos + 1, hasAssignedAttr };
     if (content[pos] === '/' && content[pos + 1] === '>') {
-      return { end: pos + 2, hasAttrs, hasBareAttr };
+      return { end: pos + 2, hasAssignedAttr };
     }
     const nameMatch = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*/.exec(content.slice(pos));
     if (!nameMatch) return null;
-    hasAttrs = true;
     pos += nameMatch[0].length;
     while (pos < len && /\s/.test(content[pos])) pos++;
-    if (content[pos] === '=') {
-      pos++;
-      while (pos < len && /\s/.test(content[pos])) pos++;
-      if (pos >= len) return null;
-      const quote = content[pos];
-      if (quote === '"' || quote === "'") {
-        const closeIdx = content.indexOf(quote, pos + 1);
-        if (closeIdx === -1) return null;
-        pos = closeIdx + 1;
-      } else {
-        const valMatch = /^[^\s"'=<>`]+/.exec(content.slice(pos));
-        if (!valMatch) return null;
-        pos += valMatch[0].length;
-      }
+    if (content[pos] !== '=') continue;
+    hasAssignedAttr = true;
+    pos++;
+    while (pos < len && /\s/.test(content[pos])) pos++;
+    if (pos >= len) return null;
+    const quote = content[pos];
+    if (quote === '"' || quote === "'") {
+      const closeIdx = content.indexOf(quote, pos + 1);
+      if (closeIdx === -1) return null;
+      pos = closeIdx + 1;
     } else {
-      hasBareAttr = true;
+      const valMatch = /^[^\s"'=<>`]+/.exec(content.slice(pos));
+      if (!valMatch) return null;
+      pos += valMatch[0].length;
     }
     if (
       pos < len &&
@@ -285,7 +281,7 @@ type ParsedTag = {
   name: string;
   isClose: boolean;
   isSelfClosing: boolean;
-  hasAttrs: boolean;
+  hasAssignedAttr: boolean;
 };
 
 /**
@@ -311,7 +307,7 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
           name: '!--',
           isClose: false,
           isSelfClosing: true,
-          hasAttrs: false,
+          hasAssignedAttr: false,
         });
         i = endComment + 3;
         continue;
@@ -331,7 +327,7 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
           name,
           isClose: true,
           isSelfClosing: false,
-          hasAttrs: false,
+          hasAssignedAttr: false,
         });
         i = end;
         continue;
@@ -350,7 +346,7 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
           content,
           start + 1 + openMatch[1].length,
         );
-        if (parsed && !(INLINE_PAIRED_TAGS.has(name) && parsed.hasBareAttr)) {
+        if (parsed) {
           const isSelfClosing =
             VOID_HTML_TAGS.has(name) ||
             content.slice(parsed.end - 2, parsed.end) === '/>';
@@ -360,7 +356,7 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
             name,
             isClose: false,
             isSelfClosing,
-            hasAttrs: parsed.hasAttrs,
+            hasAssignedAttr: parsed.hasAssignedAttr,
           });
           i = parsed.end;
           continue;
@@ -390,7 +386,7 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
       closeCounts.set(tag.name, (closeCounts.get(tag.name) || 1) - 1);
     } else if (!tag.isSelfClosing && INLINE_PAIRED_TAGS.has(tag.name)) {
       if (
-        tag.hasAttrs ||
+        tag.hasAssignedAttr ||
         (closeCounts.get(tag.name) || 0) > (openDepth.get(tag.name) || 0)
       ) {
         openDepth.set(tag.name, (openDepth.get(tag.name) || 0) + 1);

@@ -59,10 +59,15 @@ import agentService, {
 import { buildMessageListWithUuid } from '@/utils/chat';
 import { normalizeAgentTemplates } from '@/utils/agent-template';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import { get, isEmpty, set } from 'lodash';
-import { useCallback, useContext, useState } from 'react';
+import { useCallback, useContext, useMemo, useState } from 'react';
 import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import { useParams, useSearchParams } from 'react-router';
 import {
@@ -130,6 +135,12 @@ export const AgentKeys = {
       ? ([AgentApiAction.FetchAgentListByPage] as const)
       : ([AgentApiAction.FetchAgentListByPage, params] as const),
   all: () => [AgentApiAction.FetchAllAgentList] as const,
+  // Paginated picker list; shares the list/detail prefixes so the existing
+  // invalidations refresh it.
+  listPage: (keywords: string) =>
+    [AgentApiAction.FetchAgentListByPage, 'page', keywords] as const,
+  selectDetail: (agentId?: string) =>
+    [AgentApiAction.FetchAgentDetail, 'select', agentId] as const,
   listAll: (canvasCategory?: string) =>
     [AgentApiAction.FetchAgentList, canvasCategory] as const,
   filters: (canvasCategory?: string) =>
@@ -206,6 +217,8 @@ const buildAgentListParams = ({
 
   return params;
 };
+
+const PickerPageSize = 30;
 
 export const useFetchAgentListByPage = (canvasCategory?: string) => {
   const { searchString, setSearchString, handleInputChange } =
@@ -314,6 +327,79 @@ export function useFetchAllAgentList() {
 
   return { data, loading };
 }
+
+// Agents for pickers and other scroll-loaded views: only agent canvases, one
+// page at a time. Builtin pipelines and compilation groups never appear.
+export const useFetchAgentListInfinite = (keywords: string) => {
+  const { data, fetchNextPage, hasNextPage, isFetching } = useInfiniteQuery<{
+    agents: IFlow[];
+    total: number;
+  }>({
+    queryKey: AgentKeys.listPage(keywords),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const page = pageParam as number;
+      const { data } = await agentService.listAgents(
+        {
+          params: buildAgentListParams({
+            page,
+            pageSize: PickerPageSize,
+            keywords: keywords || undefined,
+            canvasCategory: AgentCategory.AgentCanvas,
+          }),
+        },
+        true,
+      );
+      const canvas = (data?.data?.canvas ?? []) as AgentListItem[];
+      return {
+        agents: canvas.filter((item): item is IFlow => 'title' in item),
+        total: data?.data?.total ?? 0,
+      };
+    },
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce(
+        (count, page) => count + page.agents.length,
+        0,
+      );
+      return loaded < lastPage.total ? allPages.length + 1 : undefined;
+    },
+  });
+
+  const agents = useMemo(
+    () => data?.pages.flatMap((page) => page.agents) ?? [],
+    [data],
+  );
+
+  return {
+    agents,
+    total: data?.pages[data.pages.length - 1]?.total ?? 0,
+    hasNextPage,
+    fetchNextPage,
+    isFetching,
+  };
+};
+
+// Resolve an agent by id for callers that only have a stored reference (e.g. a
+// selected value whose list page hasn't loaded).
+export const useFetchAgentById = (id?: string) => {
+  const { data, isFetching } = useQuery<IFlow | undefined>({
+    queryKey: AgentKeys.selectDetail(id),
+    enabled: !!id,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!id) {
+        return undefined;
+      }
+      const { data } = await agentService.getAgent(id);
+      return data?.data;
+    },
+  });
+
+  return { data, isFetching };
+};
 
 export const useUpdateAgentSetting = () => {
   const queryClient = useQueryClient();

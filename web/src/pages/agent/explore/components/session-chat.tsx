@@ -217,7 +217,7 @@ export function SessionChat({ session }: SessionChatProps) {
               </div>
             ) : (
               <VirtualMessageList
-                className="w-full pr-5"
+                className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
                 items={derivedMessages}
                 virtualizer={virtualizer}
                 renderItem={(message, i) => {
@@ -283,27 +283,29 @@ export function SessionChat({ session }: SessionChatProps) {
               session of this canvas, so the input stays disabled while any
               session is streaming: a second concurrent stream would
               interleave its frames into the same answer list. */}
-          {!isEmbedSession && beginInputs.length > 0 && (
-            <SessionParameterBar
-              beginInputs={beginInputs}
-              params={beginParams}
-              missing={isBeginParamsMissing}
-              onFill={openParameterDialog}
+          <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
+            {!isEmbedSession && beginInputs.length > 0 && (
+              <SessionParameterBar
+                beginInputs={beginInputs}
+                params={beginParams}
+                missing={isBeginParamsMissing}
+                onFill={openParameterDialog}
+              />
+            )}
+            <NextMessageInput
+              value={value}
+              sendLoading={sendLoading}
+              disabled={inputDisabled}
+              sendDisabled={sendLoading || inputDisabled}
+              isUploading={isUploading || isWaiting}
+              onPressEnter={handleSessionPressEnter}
+              onInputChange={handleInputChange}
+              stopOutputMessage={stopOutputMessage}
+              onUpload={handleUploadFile}
+              removeFile={removeFile}
+              conversationId=""
             />
-          )}
-          <NextMessageInput
-            value={value}
-            sendLoading={sendLoading}
-            disabled={inputDisabled}
-            sendDisabled={sendLoading || inputDisabled}
-            isUploading={isUploading || isWaiting}
-            onPressEnter={handleSessionPressEnter}
-            onInputChange={handleInputChange}
-            stopOutputMessage={stopOutputMessage}
-            onUpload={handleUploadFile}
-            removeFile={removeFile}
-            conversationId=""
-          />
+          </div>
         </section>
       </section>
 
