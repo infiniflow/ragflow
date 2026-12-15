@@ -135,6 +135,93 @@ func TestNotionConnectorOpenSyncUsesIncrementalWindowAndResume(t *testing.T) {
 	}
 }
 
+func TestNotionConnectorIncrementalRootSkipsOutOfWindowAttachments(t *testing.T) {
+	const oldURL = "https://files.example/old.pdf"
+	const nestedOldURL = "https://files.example/old-nested.pdf"
+	const currentURL = "https://files.example/current.pdf"
+	oldUnavailable := errors.New("old attachment unavailable")
+	currentUnavailable := errors.New("current attachment unavailable")
+
+	for _, tc := range []struct {
+		name        string
+		downloadErr error
+	}{
+		{name: "syncs the updated child"},
+		{name: "reports an updated child attachment failure", downloadErr: currentUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newTestNotionConnector(t)
+			connector.rootPageID = "root"
+			connector.fetchPage = func(_ context.Context, pageID string) (notionPage, error) {
+				switch pageID {
+				case "root":
+					return notionTestPage("root", "Root", "2026-01-01T00:00:00Z"), nil
+				case "child":
+					return notionTestPage("child", "Child", "2026-01-03T00:00:00Z"), nil
+				default:
+					t.Fatalf("unexpected page %q", pageID)
+					return notionPage{}, nil
+				}
+			}
+			connector.fetchChildBlocks = func(_ context.Context, blockID, _ string) (notionBlockPage, error) {
+				switch blockID {
+				case "root":
+					nested := notionTestTextBlock("nested", "toggle", "More")
+					nested.HasChildren = true
+					return notionBlockPage{Results: []notionBlock{
+						notionTestFileBlock("old-file", "old.pdf", oldURL), nested,
+					}}, nil
+				case "nested":
+					return notionBlockPage{Results: []notionBlock{
+						notionTestFileBlock("old-nested-file", "old-nested.pdf", nestedOldURL),
+						notionTestChildPageBlock("child"),
+					}}, nil
+				case "child":
+					return notionBlockPage{Results: []notionBlock{
+						notionTestTextBlock("text", "paragraph", "Updated content"),
+						notionTestFileBlock("current-file", "current.pdf", currentURL),
+					}}, nil
+				default:
+					t.Fatalf("unexpected block %q", blockID)
+					return notionBlockPage{}, nil
+				}
+			}
+			var downloads []string
+			connector.downloadFile = func(_ context.Context, rawURL string) ([]byte, error) {
+				downloads = append(downloads, rawURL)
+				if rawURL != currentURL {
+					return nil, oldUnavailable
+				}
+				return []byte("updated attachment"), tc.downloadErr
+			}
+
+			start := mustTime(t, "2026-01-02T00:00:00Z")
+			session, err := connector.OpenSync(t.Context(), SyncRequest{
+				WindowStart: &start,
+				WindowEnd:   mustTime(t, "2026-01-04T00:00:00Z"),
+			})
+			if err != nil {
+				t.Fatalf("OpenSync: %v", err)
+			}
+			batch, err := session.NextBatch(t.Context())
+			if !errors.Is(err, tc.downloadErr) {
+				t.Fatalf("NextBatch: %v, want %v (downloads: %v)", err, tc.downloadErr, downloads)
+			}
+			if len(downloads) != 1 || downloads[0] != currentURL {
+				t.Fatalf("downloads = %v, want only %s", downloads, currentURL)
+			}
+			if tc.downloadErr != nil {
+				return
+			}
+			docs := batch.Documents
+			if len(docs) != 2 || docs[0].SourceID != "child" || !strings.Contains(string(docs[0].Blob), "Updated content") ||
+				docs[1].SourceID != "current-file" || string(docs[1].Blob) != "updated attachment" {
+				t.Fatalf("documents = %+v, want the updated child and its attachment", docs)
+			}
+		})
+	}
+}
+
 func TestNotionConnectorResumeMissingCheckpointFails(t *testing.T) {
 	connector := newTestNotionConnector(t)
 	connector.searchPages = func(ctx context.Context, request notionSearchRequest) (notionSearchResponse, error) {
