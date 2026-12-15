@@ -426,3 +426,20 @@ func TestResolveTemplate_MissingRefStillErrors(t *testing.T) {
 		t.Fatalf("partial output: got %q want %q", got, want)
 	}
 }
+
+// TestResolveTemplateOperand_KeepsFmtFormatting pins that comparison operands
+// (DataOperations filter values, Switch left operands) keep fmt's %v
+// formatting, so filter and Switch behavior is unchanged by the JSON rendering.
+func TestResolveTemplateOperand_KeepsFmtFormatting(t *testing.T) {
+	s := NewCanvasState("run-1", "task-1")
+	s.SetVar("begin_0", "order_id", float64(1234567))
+	s.SetVar("code_0", "tags", []any{"a", "b"})
+
+	got, err := runtime.ResolveTemplateOperand("{{begin_0@order_id}} {{code_0@tags}}", s)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "1.234567e+06 [a b]"; got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
