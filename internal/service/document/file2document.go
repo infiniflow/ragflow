@@ -24,6 +24,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -50,6 +51,78 @@ var (
 // backends, not an expected duration, and is generous so large folder links are
 // not silently truncated after the HTTP response has already returned.
 const convertTimeout = 30 * time.Minute
+
+type fileConvertLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+var fileConvertLocks = struct {
+	sync.Mutex
+	locks map[string]*fileConvertLock
+}{
+	locks: make(map[string]*fileConvertLock),
+}
+
+// lockFiles acquires per-file conversion locks in sorted, deduplicated order so
+// concurrent conversions touching overlapping files serialize without deadlocking.
+// It respects ctx cancellation while waiting and releases any already-acquired
+// locks if waiting is interrupted.
+func lockFiles(ctx context.Context, fileIDs []string) (func(), error) {
+	ids := dedupeStrings(fileIDs)
+	if len(ids) == 0 {
+		return func() {}, nil
+	}
+	slices.Sort(ids)
+
+	type heldLock struct {
+		id   string
+		lock *fileConvertLock
+	}
+	held := make([]heldLock, 0, len(ids))
+	release := func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			h := held[i]
+			<-h.lock.sem
+			fileConvertLocks.Lock()
+			h.lock.refs--
+			if h.lock.refs == 0 {
+				delete(fileConvertLocks.locks, h.id)
+			}
+			fileConvertLocks.Unlock()
+		}
+	}
+
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			release()
+			return nil, err
+		}
+		fileConvertLocks.Lock()
+		lock := fileConvertLocks.locks[id]
+		if lock == nil {
+			lock = &fileConvertLock{sem: make(chan struct{}, 1)}
+			fileConvertLocks.locks[id] = lock
+		}
+		lock.refs++
+		fileConvertLocks.Unlock()
+
+		select {
+		case lock.sem <- struct{}{}:
+			held = append(held, heldLock{id: id, lock: lock})
+		case <-ctx.Done():
+			fileConvertLocks.Lock()
+			lock.refs--
+			if lock.refs == 0 {
+				delete(fileConvertLocks.locks, id)
+			}
+			fileConvertLocks.Unlock()
+			release()
+			return nil, ctx.Err()
+		}
+	}
+	return release, nil
+}
 
 // File2DocumentService handles linking files to datasets.
 type File2DocumentService struct {
@@ -228,6 +301,12 @@ type preparedConversion struct {
 // never leaves a file without its existing dataset links. Failures on one file
 // do not stop the others; all errors are returned joined.
 func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs []string, mode string) error {
+	unlock, err := lockFiles(ctx, fileIDs)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// The settings the created documents run under are recorded under the upload
 	// version each dataset allocates at the end: the sink holds them until then.
 	ctx = datasetversion.WithStateSink(ctx)
