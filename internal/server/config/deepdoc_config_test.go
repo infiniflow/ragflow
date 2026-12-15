@@ -277,8 +277,8 @@ func TestParseDeepDocConfigDefaultInferenceURL(t *testing.T) {
 		v := viper.New()
 		v.Set("general.default_inference_url", "http://ee:9388")
 		c := &Config{}
-		if err := c.ParseDeepDocConfig(v); err != nil {
-			t.Fatalf("ParseDeepDocConfig: %v", err)
+		if err := c.ParseGeneralConfig(v); err != nil {
+			t.Fatalf("ParseGeneralConfig: %v", err)
 		}
 		if got := c.GetDefaultInferenceURL(); got != "http://ee:9388" {
 			t.Errorf("default inference URL = %q, want http://ee:9388", got)
@@ -289,7 +289,7 @@ func TestParseDeepDocConfigDefaultInferenceURL(t *testing.T) {
 		v := viper.New()
 		v.Set("general.default_inference_url", "   ")
 		c := &Config{}
-		if err := c.ParseDeepDocConfig(v); err != nil {
+		if err := c.ParseGeneralConfig(v); err != nil {
 			t.Fatalf("ParseDeepDocConfig: %v", err)
 		}
 		if got := c.GetDefaultInferenceURL(); got != "" {
@@ -299,7 +299,7 @@ func TestParseDeepDocConfigDefaultInferenceURL(t *testing.T) {
 
 	t.Run("default is empty", func(t *testing.T) {
 		c := &Config{}
-		if err := c.ParseDeepDocConfig(viper.New()); err != nil {
+		if err := c.ParseGeneralConfig(viper.New()); err != nil {
 			t.Fatalf("ParseDeepDocConfig: %v", err)
 		}
 		if got := c.GetDefaultInferenceURL(); got != "" {
