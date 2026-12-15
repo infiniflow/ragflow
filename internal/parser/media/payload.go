@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"io"
 	"net/http"
 	"strings"
@@ -142,7 +143,8 @@ func isBase64Alphabet(c byte) bool {
 }
 
 // DetectImageMIME returns the image type recognized from the payload, or an
-// empty string for unknown data. HTTP sniffing misses TIFF and treats SVG as text.
+// empty string for unknown data. HTTP sniffing misses TIFF and AVIF, and
+// treats SVG as text.
 func DetectImageMIME(data []byte) string {
 	if bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*")) {
 		return "image/tiff"
@@ -153,24 +155,108 @@ func DetectImageMIME(data []byte) string {
 	if isSVGImage(data) {
 		return "image/svg+xml"
 	}
+	if isAVIFImage(data) {
+		return "image/avif"
+	}
 	return ""
 }
 
+// DetectImageOrMetafileMIME returns the image or Windows metafile MIME type
+// recognized from data, or an empty string for unknown data.
+func DetectImageOrMetafileMIME(data []byte) string {
+	if mime := DetectImageMIME(data); mime != "" {
+		return mime
+	}
+	return MetafileMIME(data)
+}
+
+// isAVIFImage recognizes an ISO base media file whose ftyp box lists the
+// "avif" or "avis" brand as its major or a compatible brand.
+func isAVIFImage(data []byte) bool {
+	if len(data) < 16 || string(data[4:8]) != "ftyp" {
+		return false
+	}
+	size := int(binary.BigEndian.Uint32(data[:4]))
+	if size == 1 || size < 16 {
+		return false
+	}
+	if size > len(data) {
+		size = len(data)
+	}
+	if isAVIFBrand(data[8:12]) {
+		return true
+	}
+	for i := 16; i+4 <= size; i += 4 {
+		if isAVIFBrand(data[i : i+4]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAVIFBrand(brand []byte) bool {
+	return string(brand) == "avif" || string(brand) == "avis"
+}
+
+const (
+	svgSniffWindow   = 1024
+	svgMaxPrologScan = 64 << 10
+)
+
 func isSVGImage(data []byte) bool {
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
-	if len(trimmed) > 1024 {
-		trimmed = trimmed[:1024]
+	trimmed := trimLeftXMLSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	// Bound total prolog + root-sniff scanning so huge non-SVG inputs stay bounded
+	// and allocation-free, while allowing leading comments longer than 1024 bytes.
+	if len(trimmed) > svgMaxPrologScan+svgSniffWindow {
+		trimmed = trimmed[:svgMaxPrologScan+svgSniffWindow]
+	}
+	hadXMLDecl := false
+	for {
+		if !hadXMLDecl && len(trimmed) >= 5 && bytes.EqualFold(trimmed[:5], []byte("<?xml")) {
+			end := bytes.Index(trimmed[5:], []byte("?>"))
+			if end < 0 {
+				return false
+			}
+			hadXMLDecl = true
+			trimmed = trimLeftXMLSpace(trimmed[5+end+2:])
+			continue
+		}
+		if bytes.HasPrefix(trimmed, []byte("<!--")) {
+			end := bytes.Index(trimmed[4:], []byte("-->"))
+			if end < 0 {
+				return false
+			}
+			trimmed = trimLeftXMLSpace(trimmed[4+end+3:])
+			continue
+		}
+		break
+	}
+	if len(trimmed) > svgSniffWindow {
+		trimmed = trimmed[:svgSniffWindow]
 	}
 	if len(trimmed) >= 4 && bytes.EqualFold(trimmed[:4], []byte("<svg")) {
 		return true
 	}
-	if len(trimmed) < 5 || !bytes.EqualFold(trimmed[:5], []byte("<?xml")) {
+	if !hadXMLDecl {
 		return false
 	}
-	for i := 5; i+4 <= len(trimmed); i++ {
+	for i := 0; i+4 <= len(trimmed); i++ {
 		if trimmed[i] == '<' && bytes.EqualFold(trimmed[i:i+4], []byte("<svg")) {
 			return true
 		}
 	}
 	return false
+}
+
+func trimLeftXMLSpace(b []byte) []byte {
+	i := 0
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return b[i:]
+		}
+	}
+	return b[i:]
 }

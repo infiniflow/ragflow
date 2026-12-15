@@ -918,7 +918,8 @@ func monkeyOCRv2ParseArchive(ctx context.Context, filename string, zipBytes []by
 	var documentMarkdown *zip.File
 	images := make(map[string]*zip.File)
 	for _, file := range reader.File {
-		if strings.HasPrefix(strings.ToLower(mime.TypeByExtension(path.Ext(file.Name))), "image/") {
+		ext := strings.ToLower(path.Ext(file.Name))
+		if strings.HasPrefix(strings.ToLower(mime.TypeByExtension(ext)), "image/") || media.MetafileMIMEForExtension(ext) != "" {
 			images[path.Base(file.Name)] = file
 		}
 		cleanName := strings.TrimPrefix(path.Clean(file.Name), "./")
