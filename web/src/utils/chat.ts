@@ -293,6 +293,7 @@ const KNOWN_HTML_TAGS = new Set([
   'slot',
   'small',
   'span',
+  'strike',
   'strong',
   'style',
   'sub',
@@ -310,6 +311,7 @@ const KNOWN_HTML_TAGS = new Set([
   'time',
   'title',
   'tr',
+  'tt',
   'u',
   'ul',
   'var',
@@ -317,6 +319,14 @@ const KNOWN_HTML_TAGS = new Set([
   // Custom pipeline tags handled by DOMPurify / section replacers
   'think',
   'retrieving',
+]);
+
+const TEXT_ONLY_TAGS = new Set([
+  'script',
+  'style',
+  'iframe',
+  'textarea',
+  'title',
 ]);
 
 // Inline tags whose names collide with common prose/code identifiers (e.g. a<b,
@@ -332,8 +342,10 @@ const INLINE_PAIRED_TAGS = new Set([
   'sub',
   'sup',
   'em',
+  'strike',
   'strong',
   'code',
+  'tt',
   'span',
   'del',
   'mark',
@@ -469,6 +481,12 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
           start + 1 + openMatch[1].length,
         );
         if (parsed) {
+          // Raw text and RCDATA cannot close an inline tag outside this element.
+          if (TEXT_ONLY_TAGS.has(name)) {
+            const close = new RegExp(`</${name}\\s*>`, 'ig');
+            close.lastIndex = parsed.end;
+            parsed.end = close.test(content) ? close.lastIndex : content.length;
+          }
           tags.push({
             start,
             end: parsed.end,

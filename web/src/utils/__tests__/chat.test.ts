@@ -182,6 +182,19 @@ describe('decodeAngleBracketEntities', () => {
 });
 
 describe('escapeUnmatchedAngleBrackets', () => {
+  it('preserves strike and teletype markup', () => {
+    const html = '<strike>old</strike> <tt>code</tt>';
+    expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
+  });
+
+  it.each(['script', 'style', 'textarea', 'title', 'iframe'])(
+    'ignores apparent inline closers inside %s',
+    (name) => {
+      const html = `<b><${name}>"</b>"</${name.toUpperCase()}>bold</b>`;
+      expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
+    },
+  );
+
   it('keeps a trailing slash in an unquoted attribute value', () => {
     const link = '<a href=/docs/>Read</a>';
     expect(escapeUnmatchedAngleBrackets(link)).toBe(link);
