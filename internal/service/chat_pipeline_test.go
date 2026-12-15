@@ -1614,6 +1614,36 @@ func TestUseSQLWithEngine_EndToEndFlows(t *testing.T) {
 		}
 	})
 
+	t.Run("filtered row-count question uses LLM planner instead of shortcut", func(t *testing.T) {
+		drv := &scriptedChatDriver{
+			responses: []string{
+				`{"aggregates": [{"fn": "count", "as": "cnt"}], "where": {"field": "category", "op": "eq", "value": "Phones"}}`,
+			},
+		}
+		cm := modelModule.NewChatModel(drv, &modelName, &modelModule.APIConfig{})
+		var seen []*tablequery.ValidatedQuery
+		eng := &sqlFakeEngine{
+			engineType: "elasticsearch",
+			execQuery: func(ctx context.Context, query *tablequery.ValidatedQuery) ([]map[string]interface{}, error) {
+				seen = append(seen, query)
+				return []map[string]interface{}{{"cnt": 2}}, nil
+			},
+		}
+		ans, err := s.useSQLWithEngine(t.Context(), eng, chat, kbs, "How many rows in this dataset have category Phones?", cm, fieldMap, true)
+		if err != nil {
+			t.Fatalf("useSQLWithEngine: %v", err)
+		}
+		if drv.calls != 1 {
+			t.Fatalf("expected 1 LLM call for filtered row-count question, got %d", drv.calls)
+		}
+		if len(seen) == 0 || !seen[0].HasWhere() {
+			t.Fatalf("expected planned query with WHERE clause, got %#v", seen)
+		}
+		if ans == nil || ans["answer"] != "2" {
+			t.Fatalf("ans = %#v, want answer=2", ans)
+		}
+	})
+
 	t.Run("infinity multi-KB rejects before calling LLM", func(t *testing.T) {
 		drv := &scriptedChatDriver{}
 		cm := modelModule.NewChatModel(drv, &modelName, &modelModule.APIConfig{})
@@ -1624,6 +1654,42 @@ func TestUseSQLWithEngine_EndToEndFlows(t *testing.T) {
 			t.Fatalf("expected fail-closed early exit before LLM, got ans=%#v err=%v calls=%d", ans, err, drv.calls)
 		}
 	})
+}
+
+func TestIsRowCountQuestion(t *testing.T) {
+	for _, q := range []string{
+		"how many rows in this dataset?",
+		"How many rows are in the table?",
+		"How many total rows are there in this spreadsheet?",
+		"How many rows does this dataset have?",
+		"What is the row count of this table?",
+		"What's the total number of rows in the excel file?",
+		"row count of this dataset",
+		"count all rows in the table",
+	} {
+		if !isRowCountQuestion(q) {
+			t.Errorf("isRowCountQuestion(%q) = false, want true", q)
+		}
+	}
+	for _, q := range []string{
+		"",
+		"How many rows in this dataset have category Phones?",
+		"How many rows where price > 100 in this dataset?",
+		"How many rows in this table have price > 100?",
+		"What is the number of rows in the table with status active?",
+		"Row count of this table by category",
+		"How many rows does this dataset have where category is Phones?",
+	} {
+		if isRowCountQuestion(q) {
+			t.Errorf("isRowCountQuestion(%q) = true, want false", q)
+		}
+	}
+}
+
+func TestTableQuerySysPromptDocumentsOffset(t *testing.T) {
+	if !strings.Contains(tableQuerySysPrompt, `"offset": 0`) {
+		t.Fatalf("tableQuerySysPrompt missing optional offset field in schema")
+	}
 }
 
 // --- BuildChatConfig unit tests (moved from openai_chat_test.go) ---

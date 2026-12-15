@@ -27,14 +27,24 @@ import (
 )
 
 func TestAssertSafePsqlSelect(t *testing.T) {
-	if err := assertSafePsqlSelect("SELECT doc_id, docnm FROM ragflow_t_kb LIMIT 10"); err != nil {
-		t.Fatalf("valid SELECT rejected: %v", err)
+	for _, good := range []string{
+		`SELECT doc_id, docnm FROM "ragflow_t_kb" LIMIT 10`,
+		`SELECT doc_id, docnm FROM "ragflow_t_kb" WHERE json_extract_string(chunk_data, '$.title') = 'a;b' LIMIT 10`,
+		`SELECT doc_id, docnm FROM "ragflow_t_kb" WHERE json_extract_string(chunk_data, '$.title') = 'it''s; ok' LIMIT 10`,
+		"SELECT doc_id, docnm FROM \"ragflow_t_kb\" WHERE json_extract_string(chunk_data, '$.note') = 'line1\nline2\r\nline3' LIMIT 10",
+	} {
+		if err := assertSafePsqlSelect(good); err != nil {
+			t.Fatalf("valid SELECT rejected (%q): %v", good, err)
+		}
 	}
 	for _, bad := range []string{
 		"",
 		"DELETE FROM ragflow_t_kb",
 		"SELECT 1; DROP TABLE ragflow_t_kb",
+		"SELECT 1 FROM \"ragflow_t_kb\" WHERE x = 'a'''; DROP TABLE ragflow_t_kb",
+		"SELECT 1 FROM \"ragflow_t_kb\" WHERE x = 'unterminated; DROP TABLE ragflow_t_kb",
 		"SELECT 1\n\\! id",
+		"SELECT 1\r\nFROM ragflow_t_kb",
 		`\copy ragflow_t_kb TO '/tmp/out'`,
 	} {
 		if err := assertSafePsqlSelect(bad); err == nil {

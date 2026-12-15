@@ -49,21 +49,41 @@ type psqlResult struct {
 }
 
 // assertSafePsqlSelect enforces defense-in-depth before invoking psql: only a
-// single-line SELECT statement without semicolons or psql meta-commands may be
-// executed.
+// single SELECT statement without semicolons or newlines outside single-quoted
+// SQL string literals and without psql meta-commands may be executed.
 func assertSafePsqlSelect(sqlText string) error {
 	trimmed := strings.TrimSpace(sqlText)
 	if trimmed == "" {
 		return fmt.Errorf("infinity ExecuteTableQuery: empty SQL")
 	}
+	if strings.HasPrefix(trimmed, `\`) {
+		return fmt.Errorf("infinity ExecuteTableQuery: psql meta-commands are not allowed")
+	}
 	if !strings.HasPrefix(strings.ToUpper(trimmed), "SELECT ") {
 		return fmt.Errorf("infinity ExecuteTableQuery: only SELECT statements are allowed")
 	}
-	if strings.ContainsAny(trimmed, ";\r\n") {
-		return fmt.Errorf("infinity ExecuteTableQuery: multi-statement or multiline SQL is not allowed")
+	inSingleQuote := false
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		if inSingleQuote {
+			if ch == '\'' {
+				if i+1 < len(trimmed) && trimmed[i+1] == '\'' {
+					i++ // escaped apostrophe ('') inside SQL string literal
+					continue
+				}
+				inSingleQuote = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inSingleQuote = true
+		case ';', '\r', '\n':
+			return fmt.Errorf("infinity ExecuteTableQuery: multi-statement or multiline SQL is not allowed")
+		}
 	}
-	if strings.HasPrefix(trimmed, `\`) {
-		return fmt.Errorf("infinity ExecuteTableQuery: psql meta-commands are not allowed")
+	if inSingleQuote {
+		return fmt.Errorf("infinity ExecuteTableQuery: unterminated string literal")
 	}
 	return nil
 }

@@ -83,8 +83,19 @@ type compiler struct {
 }
 
 func (c *compiler) compile() (CompiledSQL, error) {
-	if c.dialect == DialectInfinity && len(c.vq.scope.KBIDs) != 1 {
-		return CompiledSQL{}, fmt.Errorf("tablequery: infinity requires exactly one authorized kb_id, got %d", len(c.vq.scope.KBIDs))
+	if c.dialect == DialectInfinity {
+		if len(c.vq.scope.KBIDs) != 1 {
+			return CompiledSQL{}, fmt.Errorf("tablequery: infinity requires exactly one authorized kb_id, got %d", len(c.vq.scope.KBIDs))
+		}
+		kbID := c.vq.scope.KBIDs[0]
+		if c.vq.scope.TenantID != "" {
+			expectedTable := "ragflow_" + c.vq.scope.TenantID + "_" + kbID
+			if c.vq.scope.TableName != expectedTable {
+				return CompiledSQL{}, fmt.Errorf("tablequery: infinity table %q does not match authorized tenant/kb scope %q", c.vq.scope.TableName, expectedTable)
+			}
+		} else if !strings.HasSuffix(c.vq.scope.TableName, "_"+kbID) || len(c.vq.scope.TableName) <= len(kbID)+1 {
+			return CompiledSQL{}, fmt.Errorf("tablequery: infinity table %q does not belong to authorized kb_id %q", c.vq.scope.TableName, kbID)
+		}
 	}
 
 	tableExpr, err := c.quoteTable(c.vq.scope.TableName)
@@ -478,12 +489,10 @@ func (c *compiler) aggregateExpr(agg Aggregate) (string, error) {
 
 func (c *compiler) orderExpr(field string) (string, error) {
 	if agg, ok := c.vq.aggAliases[field]; ok {
-		if c.dialect == DialectElasticsearch || c.dialect == DialectOpenSearch {
-			return c.quoteAlias(agg.As), nil
-		}
 		return c.quoteAlias(agg.As), nil
 	}
-	return c.fieldExpr(field, false)
+	fieldMeta := c.vq.scope.Fields[field]
+	return c.fieldExpr(field, fieldMeta.Type == FieldNumber)
 }
 
 func (c *compiler) needsNumericCast(field Field, op FilterOp, val any) bool {
@@ -541,7 +550,7 @@ func (c *compiler) quoteTable(name string) (string, error) {
 	switch c.dialect {
 	case DialectOceanBase:
 		return "`" + name + "`", nil
-	case DialectVastbase, DialectOpenGauss, DialectSereneDB:
+	case DialectInfinity, DialectVastbase, DialectOpenGauss, DialectSereneDB:
 		return `"` + name + `"`, nil
 	default:
 		return name, nil
@@ -661,7 +670,11 @@ func (c *compiler) bindValue(v any) string {
 		return "?"
 	case DialectVastbase, DialectOpenGauss, DialectSereneDB:
 		c.args = append(c.args, v)
-		return fmt.Sprintf("$%d", len(c.args))
+		placeholder := fmt.Sprintf("$%d", len(c.args))
+		if _, isFloat := v.(float64); isFloat {
+			return placeholder + "::numeric"
+		}
+		return placeholder
 	default:
 		// Elasticsearch, OpenSearch, and Infinity accept literal SQL text only.
 		return formatSQLLiteral(v)

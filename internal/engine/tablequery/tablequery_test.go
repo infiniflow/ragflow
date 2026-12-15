@@ -101,6 +101,8 @@ func TestParseAndValidate_RejectsUnknownFieldsAndInjectionAttempts(t *testing.T)
 		{"empty in array", `{"select": ["category"], "where": {"field": "category", "op": "in", "value": []}}`},
 		{"object value in filter", `{"select": ["category"], "where": {"field": "category", "op": "eq", "value": {"subquery": "SELECT 1"}}}`},
 		{"reserved aggregate alias doc_id", `{"aggregates": [{"fn": "count", "as": "doc_id"}]}`},
+		{"aggregate alias collides with selected field", `{"select": ["category"], "aggregates": [{"fn": "count", "as": "category"}]}`},
+		{"aggregate alias collides with selected field case-insensitively", `{"select": ["category"], "aggregates": [{"fn": "count", "as": "Category"}]}`},
 		{"sql injection in aggregate alias", `{"aggregates": [{"fn": "count", "as": "x FROM other"}]}`},
 		{"unsupported aggregate function", `{"aggregates": [{"fn": "query_to_xml", "field": "category", "as": "x"}]}`},
 		{"sum without field", `{"aggregates": [{"fn": "sum", "as": "total"}]}`},
@@ -256,7 +258,36 @@ func TestCompile_InfinitySingleKBAndPreservesLikeWildcards(t *testing.T) {
 		t.Fatal("SECURITY: Infinity must reject multi-KB queries")
 	}
 
-	// Single-KB locks the physical per-dataset table and preserves LIKE '%...%'.
+	// Single-KB table mismatch must fail closed for Infinity.
+	for _, tc := range []struct {
+		name  string
+		scope Scope
+	}{
+		{"missing kb suffix", testScope("ragflow_tenant_a", testAllowedKB)},
+		{"wrong kb suffix", testScope("ragflow_tenant_a_"+testOtherKB, testAllowedKB)},
+		{"wrong tenant prefix", testScope("ragflow_tenant_b_"+testAllowedKB, testAllowedKB)},
+		{
+			"empty tenant without kb suffix",
+			Scope{
+				TableName: "ragflow_tenant_a",
+				KBIDs:     []string{testAllowedKB},
+				Fields:    testScope("ragflow_tenant_a").Fields,
+				MaxLimit:  DefaultMaxLimit,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badVQ, err := Validate(tc.scope, Query{Select: []string{"category"}}, true)
+			if err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+			if _, err := Compile(badVQ, DialectInfinity); err == nil {
+				t.Fatalf("SECURITY: Infinity must reject mismatched table %q for kb %v", tc.scope.TableName, tc.scope.KBIDs)
+			}
+		})
+	}
+
+	// Single-KB locks the physical per-dataset table, quotes it, and preserves LIKE '%...%'.
 	singleScope := testScope("ragflow_tenant_a_"+testAllowedKB, testAllowedKB)
 	vq, err := Validate(singleScope, Query{
 		Select: []string{"category"},
@@ -276,7 +307,7 @@ func TestCompile_InfinitySingleKBAndPreservesLikeWildcards(t *testing.T) {
 		t.Fatalf("Compile(infinity): %v", err)
 	}
 	wantSQL := `SELECT doc_id, docnm, json_extract_string(chunk_data, '$.category') AS "category" ` +
-		`FROM ragflow_tenant_a_` + testAllowedKB + ` ` +
+		`FROM "ragflow_tenant_a_` + testAllowedKB + `" ` +
 		`WHERE (json_extract_string(chunk_data, '$.category') LIKE '%Alice%') ` +
 		`AND (json_extract_isnull(chunk_data, '$.price_flt') = false) ` +
 		`LIMIT 5`
@@ -285,14 +316,61 @@ func TestCompile_InfinitySingleKBAndPreservesLikeWildcards(t *testing.T) {
 	}
 }
 
+func TestCompile_OrderByNumericCastOnJSONDialects(t *testing.T) {
+	obScope := testScope("ragflow_tenant_a", testAllowedKB)
+	obVQ, err := Validate(obScope, Query{
+		Select: []string{"category", "price_flt"},
+		OrderBy: []OrderSpec{
+			{Field: "price_flt", Desc: true},
+			{Field: "category", Desc: false},
+		},
+		Limit: 10,
+	}, false)
+	if err != nil {
+		t.Fatalf("Validate(oceanbase): %v", err)
+	}
+	obCompiled, err := Compile(obVQ, DialectOceanBase)
+	if err != nil {
+		t.Fatalf("Compile(oceanbase): %v", err)
+	}
+	wantOBOrder := "ORDER BY CAST(JSON_UNQUOTE(JSON_EXTRACT(`chunk_data`, '$.price_flt')) AS DOUBLE) DESC, " +
+		"JSON_UNQUOTE(JSON_EXTRACT(`chunk_data`, '$.category')) ASC"
+	if !strings.Contains(obCompiled.SQL, wantOBOrder) {
+		t.Fatalf("oceanbase ORDER BY mismatch:\n got: %s\nwant substring: %s", obCompiled.SQL, wantOBOrder)
+	}
+
+	infScope := testScope("ragflow_tenant_a_"+testAllowedKB, testAllowedKB)
+	infVQ, err := Validate(infScope, Query{
+		Select: []string{"category", "qty_int"},
+		OrderBy: []OrderSpec{
+			{Field: "qty_int", Desc: true},
+			{Field: "category", Desc: false},
+		},
+		Limit: 10,
+	}, false)
+	if err != nil {
+		t.Fatalf("Validate(infinity): %v", err)
+	}
+	infCompiled, err := Compile(infVQ, DialectInfinity)
+	if err != nil {
+		t.Fatalf("Compile(infinity): %v", err)
+	}
+	wantInfOrder := `ORDER BY CAST(json_extract_string(chunk_data, '$.qty_int') AS DOUBLE) DESC, ` +
+		`json_extract_string(chunk_data, '$.category') ASC`
+	if !strings.Contains(infCompiled.SQL, wantInfOrder) {
+		t.Fatalf("infinity ORDER BY mismatch:\n got: %s\nwant substring: %s", infCompiled.SQL, wantInfOrder)
+	}
+}
+
 func TestCompile_PostgresFamilyParameterized(t *testing.T) {
 	scope := testScope("ragflow_tenant_a", testAllowedKB)
 	vq, err := Validate(scope, Query{
 		Select: []string{"category", "price_flt"},
 		Where: &FilterNode{
-			Field: "category",
-			Op:    OpIn,
-			Value: []string{"books", "music"},
+			And: []FilterNode{
+				{Field: "category", Op: OpIn, Value: []string{"books", "music"}},
+				{Field: "qty_int", Op: OpGt, Value: 1.5},
+			},
 		},
 		Limit: 20,
 	}, true)
@@ -306,11 +384,11 @@ func TestCompile_PostgresFamilyParameterized(t *testing.T) {
 			t.Fatalf("Compile(%s): %v", dialect, err)
 		}
 		wantSQL := `SELECT "doc_id", "docnm_kwd", "category", "price_flt" FROM "ragflow_tenant_a" ` +
-			`WHERE ("category" IN ($1, $2)) AND ("kb_id" = $3) LIMIT 20`
+			`WHERE (("category" IN ($1, $2)) AND ("qty_int" > $3::numeric)) AND ("kb_id" = $4) LIMIT 20`
 		if compiled.SQL != wantSQL {
 			t.Fatalf("%s SQL mismatch:\n got: %s\nwant: %s", dialect, compiled.SQL, wantSQL)
 		}
-		if len(compiled.Args) != 3 || compiled.Args[0] != "books" || compiled.Args[1] != "music" || compiled.Args[2] != testAllowedKB {
+		if len(compiled.Args) != 4 || compiled.Args[0] != "books" || compiled.Args[1] != "music" || compiled.Args[2] != 1.5 || compiled.Args[3] != testAllowedKB {
 			t.Fatalf("%s args = %#v", dialect, compiled.Args)
 		}
 	}
