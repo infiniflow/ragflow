@@ -35,16 +35,8 @@ func (m *xiaomiOCRModel) NewInstance(urls map[string]string) ModelDriver {
 	return &xiaomiOCRModel{NewVllmModel(urls, m.baseModel.URLSuffix)}
 }
 
-// The shared OCR provisioner stores its configuration in the instance's API key column.
-func xiaomiOCRConfig(config *APIConfig) *APIConfig {
-	if url := ProviderJSONConfigValueFromAPIConfig(config, common.EnvXiaomiOCRServerURL); url != "" {
-		return &APIConfig{BaseURL: &url}
-	}
-	return config
-}
-
 func (m *xiaomiOCRModel) ListModels(ctx context.Context, config *APIConfig) ([]ListModelResponse, error) {
-	models, err := m.VllmModel.ListModels(ctx, xiaomiOCRConfig(config))
+	models, err := m.VllmModel.ListModels(ctx, config)
 	for i := range models {
 		models[i].ModelTypes = []string{"ocr"}
 	}
@@ -65,7 +57,6 @@ func (m *xiaomiOCRModel) OCRFile(ctx context.Context, model *string, content []b
 	if model == nil || strings.TrimSpace(*model) == "" {
 		return nil, fmt.Errorf("XiaomiOCR requires a served model name")
 	}
-	config = xiaomiOCRConfig(config)
 	endpoint, err := m.baseModel.EndpointURL(config, m.baseModel.URLSuffix.Chat)
 	if err != nil {
 		return nil, err

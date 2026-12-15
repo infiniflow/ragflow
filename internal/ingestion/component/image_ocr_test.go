@@ -658,10 +658,10 @@ func TestImageOCRUnlimitedWithoutURLFailsEarly(t *testing.T) {
 // images, so the image selector gate must admit them and route to their server.
 func TestImageOCRZhipuAndXiaomiSupported(t *testing.T) {
 	cases := []struct {
-		name, provider, path, response string
+		name, provider, path, response, wantText string
 	}{
-		{"zhipu", "ZHIPU-AI", "/layout_parsing", `{"md_results":"zhipu text"}`},
-		{"xiaomi", "XiaomiOCR", "/v1/chat/completions", `{"choices":[{"message":{"content":"xiaomi text"}}]}`},
+		{"zhipu", "ZHIPU-AI", "/layout_parsing", `{"md_results":"zhipu text"}`, "zhipu text"},
+		{"xiaomi", "XiaomiOCR", "/v1/chat/completions", `{"choices":[{"message":{"content":"xiaomi text"}}]}`, "xiaomi text"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -687,6 +687,9 @@ func TestImageOCRZhipuAndXiaomiSupported(t *testing.T) {
 			}
 			if len(res.JSON) == 0 {
 				t.Fatalf("%s produced no result", tc.name)
+			}
+			if got, _ := res.JSON[0].ToMap()["text"].(string); got != tc.wantText {
+				t.Fatalf("%s OCR text = %q, want %q", tc.name, got, tc.wantText)
 			}
 		})
 	}

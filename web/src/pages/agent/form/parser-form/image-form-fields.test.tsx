@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { FileType } from '@/constants/file';
 import message from '@/components/ui/message';
@@ -152,11 +152,13 @@ function ParserImageForm({
   ocrEnabled = true,
   engine = 'deepdoc',
   modelRef = '',
+  parseMethodError,
 }: {
   visionEnabled?: boolean;
   ocrEnabled?: boolean;
   engine?: string;
   modelRef?: string;
+  parseMethodError?: string;
 }) {
   const form = useForm({
     defaultValues: {
@@ -171,10 +173,25 @@ function ParserImageForm({
         },
       ],
     },
+    resolver: parseMethodError
+      ? async (values) =>
+          ({
+            values,
+            errors: {
+              setups: {
+                0: { parse_method: { type: 'validate', message: parseMethodError } },
+              },
+            },
+          }) as never
+      : undefined,
+    mode: 'onChange',
   });
   return (
     <FormProvider {...form}>
       <ImageFormFields prefix="setups.0" />
+      <button type="button" data-testid="validate" onClick={() => void form.trigger()}>
+        validate
+      </button>
       <pre data-testid="saved-values">{JSON.stringify(form.watch())}</pre>
     </FormProvider>
   );
@@ -278,20 +295,29 @@ describe('image OCR model tree', () => {
     expect(screen.getByTestId('image-ocr-model')).toHaveTextContent('Cloud B');
   });
 
-  it('moves focus between tree items with arrow keys', () => {
+  it('activates the focused model with Enter and persists the selection', () => {
     setModels(ocrModels);
     render(<ParserImageForm engine="paddleocr" modelRef="cloud-b" />);
 
     fireEvent.click(screen.getByTestId('image-ocr-model'));
     const selected = document.activeElement as HTMLElement;
     expect(selected.getAttribute('role')).toBe('treeitem');
-    fireEvent.keyDown(selected, { key: 'ArrowUp' });
+    // Walk to an adjacent leaf (DeepDoc Built-in). Branch rows are also
+    // treeitems, so move twice to skip the expanded DeepDoc provider row.
+    fireEvent.keyDown(selected, { key: 'ArrowDown' });
+    fireEvent.keyDown(document.activeElement as HTMLElement, {
+      key: 'ArrowDown',
+    });
     const moved = document.activeElement as HTMLElement;
     expect(moved).not.toBe(selected);
     expect(moved.getAttribute('role')).toBe('treeitem');
-    // A focused item can be activated with Enter/Space.
+    expect(moved).toHaveTextContent('DeepDoc Built-in');
+
+    // Enter must write the focused model through onChange -> form state.
     fireEvent.keyDown(moved, { key: 'Enter' });
-    expect(document.activeElement).toBeTruthy();
+    expect(screen.getByTestId('saved-values')).toHaveTextContent(
+      '"parse_method":"deepdoc","layout_recognizer":"inst-deepdoc"',
+    );
   });
 
   it('binds the tree to layout_recognizer so its validation error has a form item', () => {
@@ -346,7 +372,7 @@ describe('image OCR model tree', () => {
     setModels([
       ...ocrModels,
       addedModel({
-        model_id: 'deepdoc',
+        model_id: 'enrolled-deepdoc-token',
         name: 'Enrolled Built In',
         provider_name: 'DeepDoc',
         instance_name: 'Enrolled Built In',
@@ -359,6 +385,23 @@ describe('image OCR model tree', () => {
       screen.queryByText('flow.imageOcrBuiltInEngine'),
     ).not.toBeInTheDocument();
     expect(screen.getAllByText('Enrolled Built In').length).toBeGreaterThan(0);
+  });
+
+  it('shows the parse_method validation error next to the OCR selector', async () => {
+    setModels(ocrModels);
+    render(
+      <ParserImageForm
+        engine="invalid"
+        parseMethodError="Invalid image parsing engine"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('validate'));
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Invalid image parsing engine',
+      ),
+    );
   });
 
   it('shows the placeholder when no node is selected', () => {

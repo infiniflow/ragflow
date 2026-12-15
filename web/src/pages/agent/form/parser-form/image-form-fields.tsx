@@ -10,7 +10,7 @@ import { TreeSelect } from '@/components/tree-select';
 import message from '@/components/ui/message';
 import { Switch } from '@/components/ui/switch';
 import { useCallback, useMemo } from 'react';
-import { useFormContext, useWatch } from 'react-hook-form';
+import { useFormContext, useFormState, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useResourceTenantId } from '../../context';
 import { CommonProps } from './interface';
@@ -101,14 +101,13 @@ function ImageOcrModelFields({ prefix }: CommonProps) {
     const collapsed = collapseInstanceModels(modelTree, ImageOcrProviders);
     // Keep a working local engine selectable even when the model request
     // fails or the cache is empty. Dedupe against a synthesized DeepDoc node.
-    const containsDeepDoc = (nodes: typeof collapsed): boolean =>
-      nodes.some(
-        (node) =>
-          node.id === DeepDocBuiltIn ||
-          node.id === DeepDocInMemoryRef ||
-          (node.children?.length ? containsDeepDoc(node.children) : false),
-      );
-    const hasDeepDocNode = containsDeepDoc(collapsed);
+    // The tree's provider nodes are the top level and carry the provider name
+    // as their id (buildModelTree), so a configured DeepDoc provider appears as
+    // a top-level node with id === 'DeepDoc'. Matching the synthesized built-in
+    // id here would miss every real DeepDoc model (whose model id is a token).
+    const hasDeepDocNode = collapsed.some(
+      (node) => node.id === DeepDocProvider,
+    );
     const withDeepDoc = hasDeepDocNode
       ? collapsed
       : [
@@ -139,6 +138,19 @@ function ImageOcrModelFields({ prefix }: CommonProps) {
   );
 
   const parseMethodField = buildFieldNameWithPrefix('parse_method', prefix);
+  // Subscribe to the whole error map: RHF's name-scoped subscription does not
+  // track array-indexed field paths reliably, and parse_method lives under
+  // setups.<index>.parse_method.
+  const { errors } = useFormState({ control: form.control });
+  const parseMethodError = parseMethodField
+    .split('.')
+    .reduce<unknown>(
+      (node, key) =>
+        node && typeof node === 'object'
+          ? (node as Record<string, unknown>)[key]
+          : undefined,
+      errors,
+    ) as { message?: string } | undefined;
   const layoutField = buildFieldNameWithPrefix('layout_recognizer', prefix);
   const engine = form.watch(parseMethodField) as string | undefined;
   const selectedRef = (form.watch(layoutField) as string | undefined) ?? '';
@@ -231,9 +243,17 @@ function ImageOcrModelFields({ prefix }: CommonProps) {
     [allAddedModels, form, layoutField, parseMethodField],
   );
 
+  // parse_method is a derived, hidden token (useFormState subscription above).
+  // When a stored setup carries an invalid engine, schema validation attaches
+  // the error to that hidden field; surface it on the visible selector so the
+  // user can see why saving fails.
   const description = isError ? (
     <span role="alert" className="text-state-error">
       {t('flow.imageOcrModelsError')}
+    </span>
+  ) : parseMethodError?.message ? (
+    <span role="alert" className="text-state-error">
+      {parseMethodError.message}
     </span>
   ) : isFetched && ocrModels.length === 0 ? (
     <span role="status">{t('flow.imageOcrNoModels')}</span>
