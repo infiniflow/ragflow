@@ -2840,3 +2840,43 @@ func TestWebDAVBatchErrorContinuesLaterBatches(t *testing.T) {
 		t.Fatalf("task count = %d, want no next task scheduled after a failed batch", count)
 	}
 }
+
+func TestSyncCheckpointConfigRevisionRestartsSameWindow(t *testing.T) {
+	for _, exhausted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exhausted=%v", exhausted), func(t *testing.T) {
+			store := newMemorySyncCheckpointStore()
+			windowStart := time.Now().UTC().Add(-time.Hour)
+			windowEnd := windowStart.Add(30 * time.Minute)
+			state := syncerconnector.SyncCheckpointState{
+				Version: 1, TaskID: "task", ConnectorID: "connector", KBID: "kb", ConfigRevision: 1,
+				WindowStart: &windowStart, WindowEnd: windowEnd, NextCommitSeq: 4,
+				Checkpoint: &syncerconnector.SyncCheckpoint{SourceID: "old-anchor"}, Added: 3,
+			}
+			if exhausted {
+				state.RestartCount = 2
+			}
+			if err := store.SaveSyncCheckpoint(t.Context(), "task", state); err != nil {
+				t.Fatal(err)
+			}
+			runner := &SyncRunner{config: SyncRunnerConfig{MaxAnchorRestartCount: 2}, checkpoints: store}
+			taskContext := dao.SyncTaskContext{Task: entity.SyncLogs{ID: "task"}, Connector: entity.Connector{ID: "connector", ConfigRevision: 2}, Knowledgebase: entity.Knowledgebase{ID: "kb"}}
+			got, err := runner.prepareCheckpoint(t.Context(), taskContext, nil, time.Now().UTC())
+			if exhausted {
+				if err == nil {
+					t.Fatal("exhausted config revision restart was accepted")
+				}
+				return
+			}
+			if err != nil || got.Checkpoint != nil || got.Added != 0 || got.NextCommitSeq != 1 || got.ConfigRevision != 2 || got.RestartCount != 1 {
+				t.Fatalf("reset checkpoint=%+v, err=%v", got, err)
+			}
+			if got.WindowStart == nil || !got.WindowStart.Equal(windowStart) || !got.WindowEnd.Equal(windowEnd) {
+				t.Fatalf("config revision reset changed fixed window: %+v", got)
+			}
+			persisted, err := store.LoadSyncCheckpoint(t.Context(), "task")
+			if err != nil || persisted.ConfigRevision != 2 || persisted.Checkpoint != nil {
+				t.Fatalf("persisted checkpoint=%+v, err=%v", persisted, err)
+			}
+		})
+	}
+}

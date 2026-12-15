@@ -230,7 +230,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenResync:
 		return p.parseAPIResyncDataset()
 	default:
-		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
+		return p.parseEEUserCommand()
 	}
 }
 

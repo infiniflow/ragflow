@@ -33,6 +33,10 @@ import (
 	"gorm.io/gorm"
 )
 
+func syncPruneIdentityPolicy(ctx context.Context, _ SyncTaskContext) (SyncIdentityPolicy, error) {
+	return SyncIdentityPolicyFromContext(ctx), nil
+}
+
 func init() {
 	resolveModelListTenantForAccessUser = resolveCommunityModelListTenantForAccessUser
 }

@@ -42,6 +42,7 @@ type DocumentUpsertInput struct {
 	NewID          string
 	SourceDocument syncerconnector.SourceDocument
 	AutoParse      bool
+	IdentityPolicy SyncIdentityPolicy
 }
 
 // DocumentUpsertResult describes one sink write result.

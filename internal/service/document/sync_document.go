@@ -24,6 +24,8 @@ import (
 	"ragflow/internal/common"
 	"regexp"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -62,6 +64,18 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	tenantID := input.TaskContext.Connector.TenantID
 	// return normalized filename
 	filename := syncDocumentFilename(input.SourceDocument.SemanticIdentifier, input.SourceDocument.Extension, input.SourceDocument.SourceID)
+	displayName := filename
+	if name := input.SourceDocument.DisplayName; name != "" {
+		if len(name) > 255 || !utf8.ValidString(name) || strings.ContainsAny(name, "\\\x00") {
+			return service.DocumentUpsertResult{}, fmt.Errorf("source display name is invalid")
+		}
+		for _, segment := range strings.Split(name, "/") {
+			if segment == "" || segment == "." || segment == ".." {
+				return service.DocumentUpsertResult{}, fmt.Errorf("source display name contains an invalid path segment")
+			}
+		}
+		displayName = name
+	}
 	filetype := utility.FilenameType(filename)
 	if filetype == utility.FileTypeOTHER {
 		return service.DocumentUpsertResult{}, fmt.Errorf("document type %q is not supported", filename)
@@ -95,11 +109,17 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	if existing != nil && existing.ContentHash != nil && *existing.ContentHash == contentHash {
 		// Content is unchanged but the source may have renamed the document
 		// (a moved node, or a name that only now resolves), so re-align the name.
-		if existing.Name == nil || *existing.Name != filename {
-			if err := s.documentDAO.UpdateByID(ctx, dao.DB, existing.ID, map[string]any{"name": filename}); err != nil {
-				return service.DocumentUpsertResult{}, err
+		err := withSyncDocumentPublication(ctx, input, func(ctx context.Context, tx *gorm.DB) error {
+			if existing.Name == nil || *existing.Name != displayName {
+				if err := s.documentDAO.UpdateByID(ctx, tx, existing.ID, map[string]any{"name": displayName}); err != nil {
+					return err
+				}
+				existing.Name = &displayName
 			}
-			existing.Name = &filename
+			return nil
+		})
+		if err != nil {
+			return service.DocumentUpsertResult{}, err
 		}
 		if err := s.ensureSyncDocumentPostWrite(ctx, input, existing); err != nil {
 			return service.DocumentUpsertResult{}, err
@@ -160,14 +180,14 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 
 	// not existing, insert a new 'file'
 	if existing == nil {
-		result, insertErr := s.insertSyncDocument(ctx, input, filename, location, string(filetype), contentHash, tenantID, blobIntents)
+		result, insertErr := s.insertSyncDocument(ctx, input, filename, displayName, location, string(filetype), contentHash, tenantID, blobIntents)
 		if insertErr == nil {
 			cleanupLocation = false
 		}
 		return result, insertErr
 	}
 	// just update the file
-	result, updateErr := s.updateSyncDocument(ctx, input, existing, filename, location, string(filetype), contentHash, blobIntents)
+	result, updateErr := s.updateSyncDocument(ctx, input, existing, filename, displayName, location, string(filetype), contentHash, blobIntents)
 	if updateErr == nil {
 		cleanupLocation = false
 	}
@@ -176,7 +196,7 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 
 // insertSyncDocument inserts a new synced document and file-manager link, retiring
 // the intents of the object it names inside the same transaction.
-func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.DocumentUpsertInput, filename, location, filetype, contentHash, tenantID string, blobIntents []string) (service.DocumentUpsertResult, error) {
+func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.DocumentUpsertInput, filename, displayName, location, filetype, contentHash, tenantID string, blobIntents []string) (service.DocumentUpsertResult, error) {
 	// The settings and values the document is created with are recorded under the
 	// upload version this request allocates at the end (see InsertDocument and
 	// afterSyncDocumentUpsert): the sink holds them until the number exists.
@@ -195,6 +215,7 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 		doc.CreatedBy = ownerID
 	}
 	doc.ID = input.DocumentID
+	doc.Name = &displayName
 	// A fingerprint is acknowledged only after all dependent work succeeds.
 	doc.ContentHash = nil
 
@@ -203,7 +224,7 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 	// dataset's history should show that its content grew even when nobody
 	// uploaded it by hand, and a version that cannot be written must take the row
 	// with it rather than leave content no restore can reach.
-	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = withSyncDocumentPublication(ctx, input, func(ctx context.Context, tx *gorm.DB) error {
 		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
 			return err
 		}
@@ -240,29 +261,32 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 // updateSyncDocument updates an existing synced document and file-manager row. The
 // intents of the new object are retired by the transaction that publishes the
 // location, which is the commit that makes them true.
-func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, filename, location, filetype, contentHash string, blobIntents []string) (service.DocumentUpsertResult, error) {
+func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, filename, displayName, location, filetype, contentHash string, blobIntents []string) (service.DocumentUpsertResult, error) {
 	previousSource := *doc
 	suffix := strings.TrimPrefix(strings.ToLower(filepath.Ext(filename)), ".")
 	updates := map[string]any{
-		"name":        filename,
+		"name":        displayName,
 		"size":        int64(len(input.SourceDocument.Blob)),
 		"type":        filetype,
 		"suffix":      suffix,
 		"source_type": input.SourceType,
 	}
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, updates); err != nil {
+	if err := withSyncDocumentPublication(ctx, input, func(ctx context.Context, tx *gorm.DB) error {
+		if err := s.documentDAO.UpdateByID(ctx, tx, doc.ID, updates); err != nil {
+			return err
+		}
+		if err := s.publishSyncDocumentTx(ctx, tx, doc, location); err != nil {
+			return err
+		}
+		return blobIntentRecord(ctx, tx, blobIntents)
+	}); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
-
-	doc.Name = &filename
+	doc.Name = &displayName
 	doc.Size = int64(len(input.SourceDocument.Blob))
 	doc.Type = filetype
 	doc.Suffix = suffix
 	doc.SourceType = input.SourceType
-
-	if err := s.publishSyncDocument(ctx, doc, location, blobIntents); err != nil {
-		return service.DocumentUpsertResult{}, err
-	}
 	cleanupPreviewArtifacts(ctx, &previousSource)
 	// update new updated file
 	if err := s.updateSyncDocumentFile(ctx, input, doc); err != nil {
@@ -275,15 +299,25 @@ func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.
 	return service.DocumentUpsertResult{DocID: doc.ID, Action: service.DocumentActionUpdated}, nil
 }
 
-// publishSyncDocument publishes the staged object key after the document row exists.
-// The intents of the object are retired in the same commit, so the sweep never has to
-// guess which of the two a dead process got as far as.
-func (s *DocumentService) publishSyncDocument(ctx context.Context, doc *entity.Document, location string, blobIntents []string) error {
+func withSyncDocumentPublication(ctx context.Context, input service.DocumentUpsertInput, write func(context.Context, *gorm.DB) error) error {
+	if input.IdentityPolicy != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.publishSyncDocumentTx(ctx, tx, doc, location); err != nil {
+		if input.IdentityPolicy != nil {
+			if err := input.IdentityPolicy.GuardPublication(ctx, tx, input.SourceDocument.SourceID, input.DocumentID); err != nil {
+				return err
+			}
+		}
+		if err := write(ctx, tx); err != nil {
 			return err
 		}
-		return blobIntentRecord(ctx, tx, blobIntents)
+		if input.IdentityPolicy != nil {
+			return input.IdentityPolicy.BindPublication(ctx, tx, input.SourceDocument.SourceID, input.DocumentID)
+		}
+		return nil
 	})
 }
 

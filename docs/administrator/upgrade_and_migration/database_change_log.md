@@ -133,6 +133,8 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000009` | Add nullable turn snapshots to chat messages | Explicit migration runner, column presence |
 | `000010` | Create turn and operation receipts with request and execution ownership indexes | Explicit migration runner, table and index presence |
 | `000011` | Add `sync_logs.fetch_retry_set`, the retry set a run hands to the next sync task | Explicit migration runner, column presence |
+| `000012` | Fence connector publication, completion and pruning with `config_revision` | Explicit migration runner, column presence |
+| `000013` | Reserve the enterprise connector identity migration version | Explicit migration runner (no-op in OSS) |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither. The enterprise-only `v1.0.0.9` superuser provider step runs after the `user_id` backfill in `migratePermissions` (`v1.0.0-rc3.dev4`) and is tracked by its own marker, so a database already past the shared backfill still runs the clearing step once.
 

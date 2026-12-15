@@ -1151,6 +1151,7 @@ For more information, see documentation.
 
 func (c *CLI) printHelp() {
 	fmt.Print(helpText)
+	fmt.Print(eeUserHelp())
 }
 
 // Cleanup performs cleanup before exit

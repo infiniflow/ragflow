@@ -494,6 +494,15 @@ func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.Sync
 		return syncerconnector.SyncCheckpointState{}, err
 	}
 	if state != nil && !state.WindowEnd.IsZero() && state.TaskID == taskContext.Task.ID && state.ConnectorID == taskContext.Connector.ID && state.KBID == taskContext.Knowledgebase.ID {
+		if state.ConfigRevision != taskContext.Connector.ConfigRevision {
+			if state.RestartCount >= r.config.MaxAnchorRestartCount {
+				return syncerconnector.SyncCheckpointState{}, fmt.Errorf("connector configuration changed beyond checkpoint restart limit")
+			}
+			state.ConfigRevision = taskContext.Connector.ConfigRevision
+			if err := r.resetCheckpointForRestart(ctx, taskContext.Task.ID, state); err != nil {
+				return syncerconnector.SyncCheckpointState{}, err
+			}
+		}
 		if state.Version == 0 {
 			state.Version = 1
 		}
@@ -504,13 +513,14 @@ func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.Sync
 	}
 	// if checkpoint is not exist
 	initial := syncerconnector.SyncCheckpointState{
-		Version:       1,
-		TaskID:        taskContext.Task.ID,
-		ConnectorID:   taskContext.Connector.ID,
-		KBID:          taskContext.Knowledgebase.ID,
-		WindowStart:   windowStart,
-		WindowEnd:     windowEnd,
-		NextCommitSeq: 1,
+		Version:        1,
+		TaskID:         taskContext.Task.ID,
+		ConnectorID:    taskContext.Connector.ID,
+		ConfigRevision: taskContext.Connector.ConfigRevision,
+		KBID:           taskContext.Knowledgebase.ID,
+		WindowStart:    windowStart,
+		WindowEnd:      windowEnd,
+		NextCommitSeq:  1,
 	}
 	if err = r.checkpoints.SaveSyncCheckpoint(ctx, taskContext.Task.ID, initial); err != nil {
 		return syncerconnector.SyncCheckpointState{}, err
@@ -663,12 +673,18 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 		}
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file", message)
 	}()
-	resolved, err := r.idResolver.Resolve(ctx, taskContext.Knowledgebase.ID, taskContext.Connector.ID, sourceType, sourceDocument.SourceID)
+	identityPolicy := service.SyncIdentityPolicyFromContext(ctx)
+	var resolved service.ResolvedDocumentID
+	if identityPolicy != nil {
+		resolved, err = identityPolicy.Resolve(ctx, sourceDocument.SourceID)
+	} else {
+		resolved, err = r.idResolver.Resolve(ctx, taskContext.Knowledgebase.ID, taskContext.Connector.ID, sourceType, sourceDocument.SourceID)
+	}
 	if err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
 	docID = resolved.DocID
-	if sourceDocument.Fingerprint != "" && resolved.StoredFingerprint == sourceDocument.Fingerprint {
+	if identityPolicy == nil && sourceDocument.Fingerprint != "" && resolved.StoredFingerprint == sourceDocument.Fingerprint {
 		return service.DocumentUpsertResult{DocID: resolved.DocID, Action: service.DocumentActionSkipped}, nil
 	}
 
@@ -706,5 +722,6 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 		NewID:          resolved.NewID,
 		SourceDocument: sourceDocument,
 		AutoParse:      taskContext.Connector2Kb.AutoParse != "0",
+		IdentityPolicy: identityPolicy,
 	})
 }
