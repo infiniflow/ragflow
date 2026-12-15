@@ -182,3 +182,29 @@ func TestBuiltinOCRDefaultSaveAndListRoundTrip(t *testing.T) {
 		t.Fatalf("built-in OCR default did not round-trip: %+v", items)
 	}
 }
+
+// TestIsBuiltinOCRModelRef pins the extracted predicate shared by ResolveInfo
+// and the system role setter. Both must agree on these refs; a type mismatch or
+// an arbitrary string must not be treated as a built-in OCR backend.
+func TestIsBuiltinOCRModelRef(t *testing.T) {
+	cases := []struct {
+		name      string
+		modelType entity.ModelType
+		ref       string
+		want      bool
+	}{
+		{name: "bare engine ref", modelType: entity.ModelTypeOCR, ref: "deepdoc", want: true},
+		{name: "composite in-process ref", modelType: entity.ModelTypeOCR, ref: "deepdoc@default@infiniflow", want: true},
+		{name: "whitespace padded ref", modelType: entity.ModelTypeOCR, ref: "  deepdoc  ", want: true},
+		{name: "non-OCR type with OCR ref", modelType: entity.ModelTypeChat, ref: "deepdoc", want: false},
+		{name: "arbitrary ref", modelType: entity.ModelTypeOCR, ref: "not-a-builtin", want: false},
+		{name: "wrong provider", modelType: entity.ModelTypeOCR, ref: "deepdoc@default@other", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsBuiltinOCRModelRef(tc.modelType, tc.ref); got != tc.want {
+				t.Errorf("IsBuiltinOCRModelRef(%v, %q) = %v, want %v", tc.modelType, tc.ref, got, tc.want)
+			}
+		})
+	}
+}
