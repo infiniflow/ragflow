@@ -968,14 +968,11 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 			return fmt.Errorf("failed to migrate billing schema: %w", err)
 		}
 
-		// Split the conversation message and reference payloads out of their
-		// parent tables. It has to run after AutoMigrate, which unlike
-		// RunMigrations creates the child tables this backfill writes to.
+		// The backfill needs the new message schema, and must run before
+		// ingestion conversion advances the shared migration version.
 		if err = migrateConversationHistory(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate conversation history: %w", err)
 		}
-		// Run ingestion conversion after the conversation split. It invokes the
-		// dataset cleanup last because both use the same version marker.
 		if err = migrateIngestionParserConfigs(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate ingestion parser configs: %w", err)
 		}
@@ -1005,9 +1002,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		}
 		if err = BackfillDSLVersionBindings(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill DSL version bindings: %w", err)
-		}
-		if err = migrateConversationReferences(ctx, db); err != nil {
-			return fmt.Errorf("failed to move references into messages: %w", err)
 		}
 		if err = migrateResourceUserIDs(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill resource user IDs: %w", err)
