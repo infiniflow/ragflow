@@ -123,6 +123,62 @@ const isNoopEdit = (payload: any): boolean => {
   );
 };
 
+// Each editable field may arrive under its form field name or its GET-response
+// field name (isNoopEdit already normalizes both). Map both spellings to the
+// originalChunk field so a changed-detection works for either payload shape.
+const EDITABLE_FIELD_VARIANTS: Array<{
+  baseline: string;
+  keys: string[];
+  normalize?: (p: Record<string, unknown>) => unknown;
+}> = [
+  { baseline: 'content_with_weight', keys: ['content', 'content_with_weight'] },
+  { baseline: 'important_kwd', keys: ['important_keywords', 'important_kwd'] },
+  { baseline: 'question_kwd', keys: ['questions', 'question_kwd'] },
+  {
+    baseline: 'available_int',
+    keys: ['available', 'available_int'],
+    normalize: (p) =>
+      p.available_int ??
+      (p.available === undefined ? undefined : p.available ? 1 : 0),
+  },
+  { baseline: 'tag_kwd', keys: ['tag_kwd'] },
+  { baseline: 'tag_feas', keys: ['tag_feas'] },
+];
+
+const variantValue = (
+  payload: Record<string, unknown>,
+  v: (typeof EDITABLE_FIELD_VARIANTS)[number],
+): { present: boolean; value: unknown } => {
+  if (v.normalize) {
+    if (v.keys.some((k) => k in payload))
+      return { present: true, value: v.normalize(payload) };
+    return { present: false, value: undefined };
+  }
+  for (const k of v.keys) {
+    if (k in payload) return { present: true, value: payload[k] };
+  }
+  return { present: false, value: undefined };
+};
+
+// Return the payload keys that actually differ from originalChunk. A caller
+// that omits an unchanged field lets the backend preserve its stored value
+// (nil -> Keep) instead of freezing a stale value into the edit. Explicit
+// clears stay (isEqual distinguishes [] from the old list).
+const changedEditableKeys = (
+  payload: Record<string, unknown>,
+  original: Record<string, unknown>,
+): Set<string> => {
+  const changed = new Set<string>();
+  for (const v of EDITABLE_FIELD_VARIANTS) {
+    const { present, value } = variantValue(payload, v);
+    if (!present) continue;
+    if (!isEqual(original[v.baseline], value)) {
+      for (const k of v.keys) changed.add(k);
+    }
+  }
+  return changed;
+};
+
 export const useCreateChunk = () => {
   const { t } = useTranslation();
   const { knowledgeId } = useGetKnowledgeSearchParams();
@@ -143,8 +199,20 @@ export const useCreateChunk = () => {
       const datasetId = payload.kb_id || knowledgeId;
       // originalChunk was the baseline for the removed poll; never forward it
       // to the API, which only accepts editable fields.
-      const rest = { ...payload };
+      const rest: Record<string, unknown> = { ...payload };
       delete rest.originalChunk;
+      if (isEdit && payload.originalChunk) {
+        // Send only fields the user actually changed. Unchanged derived fields
+        // (keywords/questions/tags) must be omitted so the backend re-derives
+        // them from the new body instead of treating stale values as edits.
+        // Explicit clears stay (isEqual distinguishes [] from the old list).
+        const changed = changedEditableKeys(payload, payload.originalChunk);
+        for (const v of EDITABLE_FIELD_VARIANTS) {
+          for (const key of v.keys) {
+            if (!changed.has(key)) delete rest[key];
+          }
+        }
+      }
       const { data: resp } = await (
         isEdit ? kbService.setChunk : kbService.createChunk
       )({ ...rest, kb_id: datasetId });
