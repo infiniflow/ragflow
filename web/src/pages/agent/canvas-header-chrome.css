@@ -1,21 +1,23 @@
-/* Header sits on a transparent bar over the canvas. These classes keep
-   Save / Run / Publish readable on the chosen surface. */
+/* Header sits on a transparent bar over the canvas. Ink and button plates
+   use surface tokens that stay the same in light and dark app themes, so
+   Save / Run / Publish stay readable on the chosen canvas color. An image
+   background keeps --bg-base, and the header text follows the app theme. */
 .canvas-header-on-light,
 .canvas-header-on-light .text-text-primary,
 .canvas-header-on-light .text-text-secondary,
 .canvas-header-on-light svg {
-  color: #161618 !important;
+  color: rgb(var(--canvas-header-ink-on-light)) !important;
 }
 
 .canvas-header-on-light button,
 .canvas-header-on-light button:hover,
 .canvas-header-on-light button:focus-visible {
-  color: #161618 !important;
-  background-color: rgb(255 255 255 / 92%) !important;
+  color: rgb(var(--canvas-header-ink-on-light)) !important;
+  background-color: var(--canvas-header-plate-on-light) !important;
 }
 
 .canvas-header-on-light button:focus-visible {
-  outline: 2px solid #161618 !important;
+  outline: 2px solid rgb(var(--canvas-header-ink-on-light)) !important;
   outline-offset: 2px;
 }
 
@@ -23,18 +25,18 @@
 .canvas-header-on-dark .text-text-primary,
 .canvas-header-on-dark .text-text-secondary,
 .canvas-header-on-dark svg {
-  color: #f6f6f7 !important;
+  color: rgb(var(--canvas-header-ink-on-dark)) !important;
 }
 
 .canvas-header-on-dark button,
 .canvas-header-on-dark button:hover,
 .canvas-header-on-dark button:focus-visible {
-  color: #f6f6f7 !important;
-  background-color: rgb(0 0 0 / 55%) !important;
+  color: rgb(var(--canvas-header-ink-on-dark)) !important;
+  background-color: var(--canvas-header-plate-on-dark) !important;
 }
 
 .canvas-header-on-dark button:focus-visible {
-  outline: 2px solid #f6f6f7 !important;
+  outline: 2px solid rgb(var(--canvas-header-ink-on-dark)) !important;
   outline-offset: 2px;
 }
 

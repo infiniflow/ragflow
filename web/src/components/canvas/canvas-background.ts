@@ -23,6 +23,7 @@ const JpegDataUrl = /^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i;
 
 const LightHeaderChrome = 'canvas-header-on-light';
 const DarkHeaderChrome = 'canvas-header-on-dark';
+// Same sRGB pair as --canvas-header-ink-on-light / --canvas-header-ink-on-dark.
 const DarkHeaderText = '#161618';
 const LightHeaderText = '#f6f6f7';
 
