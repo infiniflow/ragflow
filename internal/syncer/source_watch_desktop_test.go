@@ -28,6 +28,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/localfs"
 )
 
 // A local source whose last scan failed must stay in the watch list. The watcher
@@ -51,11 +52,15 @@ func TestLocalSourceConnectorsIncludesFailedSources(t *testing.T) {
 		"conn-failed":   {status: dao.SyncStatusFail, source: "filesystem", root: "/data/failed"},
 		"conn-canceled": {status: dao.SyncStatusCancel, source: "filesystem", root: "/data/canceled"},
 	} {
-		if err := db.Model(&entity.Connector{}).Where("id = ?", id).Updates(map[string]any{
+		updates := map[string]any{
 			"source": row.source,
 			"status": row.status,
 			"config": entity.ConnectorConfig{"root": row.root},
-		}).Error; err != nil {
+		}
+		if id == "conn-healthy" {
+			updates["root_identity"] = "v1:test-volume"
+		}
+		if err := db.Model(&entity.Connector{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			t.Fatalf("prepare %s: %v", id, err)
 		}
 	}
@@ -65,11 +70,16 @@ func TestLocalSourceConnectorsIncludesFailedSources(t *testing.T) {
 		t.Fatalf("list local sources: %v", err)
 	}
 	roots := map[string]string{}
+	identities := map[string]string{}
 	for _, record := range records {
 		roots[record.id] = record.root
+		identities[record.id] = record.rootIdentity
 	}
 	if roots["conn-healthy"] != "/data/healthy" {
 		t.Fatalf("healthy source missing from the watch list: %v", roots)
+	}
+	if identities["conn-healthy"] != "v1:test-volume" {
+		t.Fatalf("root identity not read from connector column: %v", identities)
 	}
 	if roots["conn-failed"] != "/data/failed" {
 		t.Fatalf("failed source dropped from the watch list: %v", roots)
@@ -138,4 +148,48 @@ func TestObserveEventHonorsIgnoreAndRecursive(t *testing.T) {
 		timer.Stop()
 	}
 	state.mu.Unlock()
+}
+
+// Reconcile marks a source whose path now holds a different volume as replaced
+// and keeps that mark, while clearing transient unreachable/replaced marks once
+// the original volume is back.
+func TestReconcileTracksVolumeReplacementState(t *testing.T) {
+	db := setupSyncerDB(t)
+	root := t.TempDir()
+	identity := localfs.RootIdentity(root)
+	if identity == "" {
+		t.Skip("temporary directory has no identifiable volume")
+	}
+	status := dao.SyncStatusSchedule
+	for _, row := range []entity.Connector{
+		{ID: "conn-replaced", TenantID: "tenant-1", UserID: "user-1", Name: "replaced",
+			Source: "filesystem", InputType: "local", Status: status, RefreshFreq: 60,
+			Config: entity.ConnectorConfig{"root": root}, RootIdentity: "v1:other-volume"},
+		{ID: "conn-healthy", TenantID: "tenant-1", UserID: "user-1", Name: "healthy",
+			Source: "filesystem", InputType: "local", Status: status, RefreshFreq: 60,
+			Config: entity.ConnectorConfig{"root": root}, RootIdentity: identity,
+			SourceState: "unreachable"},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatalf("create %s: %v", row.ID, err)
+		}
+	}
+
+	state := newLocalSourceWatcherState()
+	state.reconcile(t.Context(), nil)
+
+	var replaced entity.Connector
+	if err := db.Where("id = ?", "conn-replaced").First(&replaced).Error; err != nil {
+		t.Fatal(err)
+	}
+	if replaced.SourceState != "replaced" {
+		t.Fatalf("mismatched volume state = %q, want replaced", replaced.SourceState)
+	}
+	var healthy entity.Connector
+	if err := db.Where("id = ?", "conn-healthy").First(&healthy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if healthy.SourceState != "" {
+		t.Fatalf("restored volume state = %q, want cleared", healthy.SourceState)
+	}
 }

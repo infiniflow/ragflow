@@ -34,7 +34,7 @@ func (fileSourceColumns) TableName() string { return "file" }
 
 type connectorSourceColumns struct {
 	ID           string `gorm:"column:id;size:32;primaryKey"`
-	RootIdentity string `gorm:"column:root_identity;size:128;not null;default:''"`
+	RootIdentity string `gorm:"column:root_identity;size:512;not null;default:''"`
 	SourceState  string `gorm:"column:source_state;size:16;not null;default:''"`
 }
 

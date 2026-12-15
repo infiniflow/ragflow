@@ -523,6 +523,9 @@ func loadFilesystemConnector(ctx context.Context, sourceType string) (*Filesyste
 	if err != nil {
 		return nil, err
 	}
+	// The connector column is the single source of the volume identity;
+	// config is user-editable form data and carries no duplicate copy.
+	config["root_identity"] = record.RootIdentity
 	return NewFilesystemConnector(config)
 }
 

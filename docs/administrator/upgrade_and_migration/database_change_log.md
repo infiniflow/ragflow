@@ -68,14 +68,15 @@ records its address in: `document.source_locator` / `source_revision` /
 `source_dir`, `file.source_identity` / `source_locator`,
 `connector.root_identity` / `source_state`, and `connector2kb.import_mode`.
 Every column is nullable or defaulted, so existing rows keep their meaning (a
-NULL locator is still "RAGFlow holds the copy"). `000012` only adds a column when
-it is missing, so rerunning it after a partially applied upgrade is a no-op;
-`000013` derives `source_dir` from `source_locator` for rows written before the
-column existed, which is what makes an upgraded store browsable by folder before
-the next sync. An existing store needs both: the SQLite path creates missing
-tables but never alters an existing one, so without them a server started against
-an older database keeps failing every document-list request with
-`no such column: source_dir`.
+NULL locator is still "RAGFlow holds the copy"); existing bindings default to
+`import_mode = 'copy'`. `000012` only adds a column when it is missing, so
+rerunning it after a partially applied upgrade is a no-op; `000013` derives
+`source_dir` from `source_locator` for rows that already have a locator (a no-op
+on an upgrade from upstream main, where no zero-copy rows exist yet; it repairs
+databases that ran an earlier draft of this branch). An existing store needs
+both: the SQLite path creates missing tables but never alters an existing one, so
+without them a server started against an older database keeps failing every
+document-list request with `no such column: source_dir`.
 
 Migration `000002` adds nullable connector name, dataset name, owner user ID,
 nickname, and email snapshots to `sync_logs`. New sync and prune tasks capture
@@ -640,7 +641,7 @@ separate required widening of `tenant_model_instance.api_key` is unchanged.
 | `user_canvas_version` | Adds `alias varchar(255) NULL` (free-text version alias for the version list filter; design A2/F1). |
 | `document` | Adds `source_locator longtext NULL`, `source_revision varchar(64) NULL` and `source_dir longtext NULL`: the address of a document whose bytes stay at a zero-copy source, its cheap change token, and the folder part of that address (longtext because a relative path has no length bound). NULL keeps the historical meaning "RAGFlow holds the copy at `location`", so no row is rewritten and every existing document keeps reading from object storage. |
 | `file` | Adds `source_identity longtext NULL` and `source_locator longtext NULL`: the identity and current path of a mirrored file/folder row (longtext because the path-based identity includes the relative path, which has no length bound). NULL for every row RAGFlow owns. |
-| `connector` | Adds `root_identity varchar(128) NOT NULL DEFAULT ''` (the volume a filesystem source lives on, so a different disk mounted at the same path is detected instead of silently re-pointing the index) and `source_state varchar(16) NOT NULL DEFAULT ''` (last observed availability: `unreachable`, `replaced`, or empty). Both are empty for every other source. |
+| `connector` | Adds `root_identity varchar(512) NOT NULL DEFAULT ''` (the volume a filesystem source lives on, so a different disk mounted at the same path is detected instead of silently re-pointing the index; 512 accommodates UNC share identities) and `source_state varchar(16) NOT NULL DEFAULT ''` (last observed availability: `unreachable`, `replaced`, or empty). Both are empty for every other source. |
 | `connector2kb` | Adds `import_mode varchar(16) NOT NULL DEFAULT 'copy'`: `reference` keeps source bytes in place. The default keeps every existing binding on the copy path. |
 
 `tenant_llm`, `llm` and `llm_factories` are no longer registered in

@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/localfs"
 	"ragflow/internal/service"
 	syncerconnector "ragflow/internal/syncer/connector"
 )
@@ -157,6 +158,15 @@ func (s *localSourceWatcherState) reconcile(ctx context.Context, watcher *fsnoti
 				setLocalSourceState(ctx, record.id, "unreachable")
 			}
 			continue
+		}
+		if record.rootIdentity != "" {
+			current := localfs.RootIdentity(record.root)
+			if current == "" || current != record.rootIdentity {
+				if record.state != "replaced" {
+					setLocalSourceState(ctx, record.id, "replaced")
+				}
+				continue
+			}
 		}
 		if record.state != "" {
 			setLocalSourceState(ctx, record.id, "")
@@ -311,12 +321,13 @@ func watchSourcePath(watcher *fsnotify.Watcher, walkRoot string, record localSou
 }
 
 type localSourceRecord struct {
-	id          string
-	root        string
-	state       string
-	recursive   bool
-	ignore      []string
-	refreshFreq int64
+	id           string
+	root         string
+	state        string
+	rootIdentity string
+	recursive    bool
+	ignore       []string
+	refreshFreq  int64
 }
 
 // localSourceConnectors lists every local source that still needs watching.
@@ -340,12 +351,13 @@ func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 		}
 		recursive, ignore := syncerconnector.FilesystemWatchOptions(config)
 		records = append(records, localSourceRecord{
-			id:          row.ID,
-			root:        root,
-			state:       row.SourceState,
-			recursive:   recursive,
-			ignore:      ignore,
-			refreshFreq: row.RefreshFreq,
+			id:           row.ID,
+			root:         root,
+			state:        row.SourceState,
+			rootIdentity: row.RootIdentity,
+			recursive:    recursive,
+			ignore:       ignore,
+			refreshFreq:  row.RefreshFreq,
 		})
 	}
 	return records, nil

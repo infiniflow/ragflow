@@ -42,7 +42,7 @@ type Connector struct {
 	// (fsid on unix). It detects "the same path now points at a different
 	// disk", which must not silently re-point an existing index. Empty for
 	// every other source.
-	RootIdentity string `gorm:"column:root_identity;size:128;not null;default:''" json:"root_identity,omitempty"`
+	RootIdentity string `gorm:"column:root_identity;size:512;not null;default:''" json:"root_identity,omitempty"`
 	// SourceState is the last observed availability of the source's bytes:
 	// empty (unknown/ok), "unreachable" (root missing or unreadable) or
 	// "replaced" (a different volume is mounted at the same path). It is

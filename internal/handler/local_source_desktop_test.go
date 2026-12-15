@@ -96,10 +96,8 @@ func seedLocalSource(t *testing.T, db *gorm.DB, kbID, connectorID, root string) 
 		ID: connectorID, TenantID: "tenant-1", UserID: "user-1", Name: "notes",
 		Source: "filesystem", InputType: "local", Status: "schedule",
 		RootIdentity: localfs.RootIdentity(root),
-		Config: entity.ConnectorConfig{
-			"root":          root,
-			"root_identity": localfs.RootIdentity(root),
-		},
+		SourceState:  "replaced",
+		Config:       entity.ConnectorConfig{"root": root},
 	}).Error; err != nil {
 		t.Fatalf("create connector: %v", err)
 	}
@@ -159,7 +157,10 @@ func TestLocalSourceGetRequiresReadAccess(t *testing.T) {
 	if err := json.Unmarshal(allowedRecorder.Body.Bytes(), &allowedBody); err != nil {
 		t.Fatalf("decode allowed body %q: %v", allowedRecorder.Body.String(), err)
 	}
-	if allowedBody.Code != int(common.CodeSuccess) || allowedBody.Data["root"] != root {
+	if allowedBody.Code != int(common.CodeSuccess) ||
+		allowedBody.Data["root"] != root ||
+		allowedBody.Data["root_identity"] != localfs.RootIdentity(root) ||
+		allowedBody.Data["source_state"] != "replaced" {
 		t.Fatalf("authorized read = %s", allowedRecorder.Body.String())
 	}
 }
@@ -221,5 +222,32 @@ func TestNormalizeLocalSourceRootCanonicalizesSymlink(t *testing.T) {
 	}
 	if got != canonical {
 		t.Fatalf("normalizeLocalSourceRoot(%q) = %q, want %q", link, got, canonical)
+	}
+}
+
+// A manual scan against the original volume clears a previous replaced mark.
+func TestLocalSourceScanClearsReplacedStateOnMatchingVolume(t *testing.T) {
+	db := setupLocalSourceHandlerDB(t)
+	root := t.TempDir()
+	seedLocalSource(t, db, "kb-1", "conn-1", root)
+	h := &LocalSourceHandler{documents: document.NewDocumentService()}
+
+	c, w := localSourceContext(t, http.MethodPost, "/api/v1/datasets/kb-1/local-source/scan", "user-1", "tenant-1")
+	h.Scan(c)
+	var body struct {
+		Code int `json:"code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode scan body %q: %v", w.Body.String(), err)
+	}
+	if body.Code != int(common.CodeSuccess) {
+		t.Fatalf("scan returned %s", w.Body.String())
+	}
+	var connector entity.Connector
+	if err := db.Where("id = ?", "conn-1").First(&connector).Error; err != nil {
+		t.Fatal(err)
+	}
+	if connector.SourceState != "" {
+		t.Fatalf("source_state = %q after matching volume scan, want empty", connector.SourceState)
 	}
 }

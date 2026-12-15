@@ -23,10 +23,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/localfs"
-	"strings"
+	"ragflow/internal/testutil"
 )
 
 func newFilesystemTestRoot(t *testing.T) string {
@@ -361,5 +367,46 @@ func TestFilesystemWatchOptionsAndIgnoreMatcher(t *testing.T) {
 	}
 	if FilesystemPathIgnored(ignore, "2024/report.md", "report.md") {
 		t.Fatal("ordinary path matched an ignore pattern")
+	}
+}
+
+// The connector row is the single source of the volume identity: loading a
+// source from the database fills the identity into the parsed config even when
+// the user-editable config has no copy.
+func TestLoadFilesystemConnectorUsesColumnRootIdentity(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{
+		Logger: testutil.NewDBLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	identity := localfs.RootIdentity(root)
+	if identity == "" {
+		t.Skip("temp directory has no identifiable volume")
+	}
+	if err := db.Create(&entity.Connector{
+		ID: "conn-db", TenantID: "tenant-1", UserID: "user-1", Name: "notes",
+		Source: "filesystem", InputType: "local", RootIdentity: identity,
+		Config: entity.ConnectorConfig{"root": root},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	original := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = original })
+
+	connector, err := loadFilesystemConnector(context.Background(), "filesystem/conn-db")
+	if err != nil {
+		t.Fatalf("load connector: %v", err)
+	}
+	if connector.rootIdentity != identity {
+		t.Fatalf("connector identity = %q, want column value %q", connector.rootIdentity, identity)
+	}
+	if err := connector.checkVolume(); err != nil {
+		t.Fatalf("check volume after column load: %v", err)
 	}
 }

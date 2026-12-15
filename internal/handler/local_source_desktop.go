@@ -179,7 +179,6 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 		RootIdentity: rootIdentity,
 		Config: entity.ConnectorConfig{
 			"root":               root,
-			"root_identity":      rootIdentity,
 			"recursive":          recursive,
 			"ignore":             ignore,
 			"size_threshold":     32 << 20,
@@ -247,8 +246,10 @@ func (h *LocalSourceHandler) Get(c *gin.Context) {
 	common.RespondSuccess(c, gin.H{
 		"connector_id":          connector.ID,
 		"root":                  root,
+		"root_identity":         connector.RootIdentity,
 		"import_mode":           mode,
 		"status":                connector.Status,
+		"source_state":          connector.SourceState,
 		"scan_interval_minutes": connector.RefreshFreq,
 	}, "")
 }
@@ -384,9 +385,6 @@ func checkLocalSourceVolume(ctx context.Context, connector *entity.Connector) er
 	}
 	root, _ := config["root"].(string)
 	stored := connector.RootIdentity
-	if stored == "" {
-		stored, _ = config["root_identity"].(string)
-	}
 	current := localfs.RootIdentity(root)
 	if stored == "" {
 		return fmt.Errorf("the source %s has no recorded volume identity; remove and re-add the folder", root)
@@ -395,6 +393,11 @@ func checkLocalSourceVolume(ctx context.Context, connector *entity.Connector) er
 		return fmt.Errorf("cannot identify the volume holding %s", root)
 	}
 	if stored == current {
+		if connector.SourceState == "replaced" {
+			if err := dao.NewConnectorDAO().UpdateByID(ctx, dao.DB, connector.ID, map[string]interface{}{"source_state": ""}); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	// Record the mismatch so the UI can explain why scanning stops.

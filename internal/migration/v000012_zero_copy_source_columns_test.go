@@ -2,9 +2,7 @@ package migration
 
 import (
 	"context"
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -36,12 +34,8 @@ type legacyConnector2KbRow struct {
 
 func (legacyConnector2KbRow) TableName() string { return "connector2kb" }
 
-func openLegacySchema(t *testing.T) *gorm.DB {
+func createLegacySchemaOn(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
 	for _, model := range []interface{}{
 		&legacyDocumentRow{}, &legacyFileRow{}, &legacyConnectorRow{}, &legacyConnector2KbRow{},
 	} {
@@ -49,6 +43,15 @@ func openLegacySchema(t *testing.T) *gorm.DB {
 			t.Fatalf("create %T: %v", model, err)
 		}
 	}
+}
+
+func openLegacySchema(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	createLegacySchemaOn(t, db)
 	return db
 }
 
@@ -114,91 +117,62 @@ func TestAddZeroCopySourceColumnsLeavesExistingRowsNull(t *testing.T) {
 	}
 }
 
-// An upgraded store must be browsable before the next scan: rows written before
-// the folder column existed get their folder derived from the locator.
-func TestBackfillSourceDirFillsExistingRows(t *testing.T) {
+// Non-null defaults on existing rows: every pre-existing source stays an active
+// copy-mode binding with an unknown volume and no availability mark.
+func TestAddZeroCopySourceColumnsDefaultsExistingRows(t *testing.T) {
 	db := openLegacySchema(t)
-	if err := addZeroCopySourceColumns(context.Background(), db); err != nil {
-		t.Fatalf("columns: %v", err)
-	}
-	seed := []struct {
-		id      string
-		locator string
-	}{
-		{"doc-root", "index.md"},
-		{"doc-nested", "folder/index.md"},
-		{"doc-deep", "folder/Q4/plan.md"},
-	}
-	for _, row := range seed {
-		if err := db.Exec("INSERT INTO document (id, source_locator) VALUES (?, ?)", row.id, row.locator).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if err := backfillSourceDir(context.Background(), db); err != nil {
-		t.Fatalf("backfill: %v", err)
-	}
-
-	for _, want := range []struct{ id, dir string }{
-		{"doc-root", ""},
-		{"doc-nested", "folder"},
-		{"doc-deep", "folder/Q4"},
+	for _, stmt := range []string{
+		"INSERT INTO document (id) VALUES ('doc-old')",
+		"INSERT INTO file (id) VALUES ('file-old')",
+		"INSERT INTO connector (id) VALUES ('conn-old')",
+		"INSERT INTO connector2kb (id) VALUES ('link-old')",
 	} {
-		var row struct{ Dir *string }
-		if err := db.Raw("SELECT source_dir AS dir FROM document WHERE id = ?", want.id).Scan(&row).Error; err != nil {
-			t.Fatal(err)
-		}
-		if row.Dir == nil || *row.Dir != want.dir {
-			t.Fatalf("%s source_dir = %v, want %q", want.id, row.Dir, want.dir)
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
 		}
 	}
-
-	// A second run must not disturb the rows it already filled.
-	if err := backfillSourceDir(context.Background(), db); err != nil {
-		t.Fatalf("second run: %v", err)
-	}
-}
-
-// More root documents than one batch: their backfilled source_dir is ”
-// (still matching the WHERE clause), so a page made only of root documents must
-// still advance. Without keyset pagination this loop reads the same page
-// forever.
-func TestBackfillSourceDirHandlesMoreRootRowsThanBatch(t *testing.T) {
-	db := openLegacySchema(t)
 	if err := addZeroCopySourceColumns(context.Background(), db); err != nil {
-		t.Fatalf("columns: %v", err)
-	}
-	total := 500 + 7 // more than one backfill page
-	for i := 0; i < total; i++ {
-		id := fmt.Sprintf("doc-root-%04d", i)
-		if err := db.Exec("INSERT INTO document (id, source_locator) VALUES (?, ?)", id, "index.md").Error; err != nil {
-			t.Fatal(err)
-		}
+		t.Fatalf("migrate: %v", err)
 	}
 
-	done := make(chan error, 1)
-	go func() { done <- backfillSourceDir(context.Background(), db) }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("backfill: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("backfill did not finish: a page of root rows is being revisited")
+	var doc struct {
+		SourceLocator  *string
+		SourceRevision *string
+		SourceDir      *string
 	}
-
-	var unset int64
-	if err := db.Raw("SELECT COUNT(*) FROM document WHERE source_dir IS NULL").Scan(&unset).Error; err != nil {
+	if err := db.Raw("SELECT source_locator, source_revision, source_dir FROM document WHERE id = 'doc-old'").Scan(&doc).Error; err != nil {
 		t.Fatal(err)
 	}
-	if unset != 0 {
-		t.Fatalf("rows still without source_dir = %d", unset)
+	if doc.SourceLocator != nil || doc.SourceRevision != nil || doc.SourceDir != nil {
+		t.Fatalf("existing document gained source columns: %+v", doc)
 	}
-	var nonEmpty int64
-	if err := db.Raw("SELECT COUNT(*) FROM document WHERE source_dir <> ''").Scan(&nonEmpty).Error; err != nil {
+	var fileRow struct {
+		SourceIdentity *string
+		SourceLocator  *string
+	}
+	if err := db.Raw("SELECT source_identity, source_locator FROM file WHERE id = 'file-old'").Scan(&fileRow).Error; err != nil {
 		t.Fatal(err)
 	}
-	if nonEmpty != 0 {
-		t.Fatalf("root rows got a non-empty source_dir: %d", nonEmpty)
+	if fileRow.SourceIdentity != nil || fileRow.SourceLocator != nil {
+		t.Fatalf("existing file gained source columns: %+v", fileRow)
+	}
+	var connector struct {
+		RootIdentity string
+		SourceState  string
+	}
+	if err := db.Raw("SELECT root_identity, source_state FROM connector WHERE id = 'conn-old'").Scan(&connector).Error; err != nil {
+		t.Fatal(err)
+	}
+	if connector.RootIdentity != "" || connector.SourceState != "" {
+		t.Fatalf("existing connector defaults = %+v, want empty strings", connector)
+	}
+	var binding struct {
+		ImportMode string
+	}
+	if err := db.Raw("SELECT import_mode FROM connector2kb WHERE id = 'link-old'").Scan(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	if binding.ImportMode != "copy" {
+		t.Fatalf("existing binding import_mode = %q, want copy", binding.ImportMode)
 	}
 }
