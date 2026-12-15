@@ -143,7 +143,7 @@ func TestGeneralChunkerDelimiterSplitPreservesMetadata(t *testing.T) {
 				"name": "document." + fileType, "file_type": fileType, "output_format": "json",
 				"json": []map[string]any{{
 					"text": "alpha;beta", "doc_type_kwd": "text",
-					"summary": "source summary", "keywords": "source keywords", "source_order": 3,
+					"summary": "source summary", "keywords": []string{"source keywords"}, "source_order": 3,
 				}},
 			})
 			if err != nil {
@@ -154,7 +154,7 @@ func TestGeneralChunkerDelimiterSplitPreservesMetadata(t *testing.T) {
 				t.Fatalf("chunks = %#v, want two chunks", chunks)
 			}
 			for _, chunk := range chunks {
-				if chunk["summary"] != "source summary" || chunk["keywords"] != "source keywords" || chunk["source_order"] != float64(3) {
+				if chunk["summary"] != "source summary" || !reflect.DeepEqual(chunk["keywords"], []any{"source keywords"}) || chunk["source_order"] != float64(3) {
 					t.Fatalf("split lost source metadata: %#v", chunk)
 				}
 			}

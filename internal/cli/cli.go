@@ -73,9 +73,11 @@ const (
 	IngestorMode            CommandLineMode = "ingestor" // If we want to access ingestor
 	SyncerMode              CommandLineMode = "syncer"   // If we want to access syncer
 	ChatterMode             CommandLineMode = "chatter"  // If we want to access chatter
+	DeepDocMode             CommandLineMode = "deepdoc"  // If we want to access deepdoc
 	DefaultAPIServer                        = "default"
 	DefaultIngestorServer                   = "default"
 	DefaultFileSyncerServer                 = "default"
+	DefaultDeepDocServer                    = "default"
 )
 
 type CommandLineConfig struct {
@@ -84,6 +86,7 @@ type CommandLineConfig struct {
 	APIClientConfig        *APIModeConfig
 	IngestorClientConfig   *IngestorModeConfig
 	FileSyncerClientConfig *FileSyncerModeConfig
+	DeepDocClientConfig    *DeepDocModeConfig
 	ShowHelp               bool
 	Verbose                bool
 	Interactive            bool
@@ -128,6 +131,18 @@ type FileSyncerServerConfig struct {
 type FileSyncerModeConfig struct {
 	CurrentFileSyncerServer string
 	SyncerServerMap         map[string]*FileSyncerServerConfig
+}
+
+type DeepDocServerConfig struct {
+	DeepDocHost   string
+	DeepDocPort   int
+	AdminName     *string
+	AdminPassword *string
+}
+
+type DeepDocModeConfig struct {
+	CurrentDeepDocServer string
+	DeepDocServerMap     map[string]*DeepDocServerConfig
 }
 
 func (c *CommandLineConfig) Print() {
@@ -253,6 +268,10 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			commandLineConfig.OutputFormat = OutputFormatTable
 		case "--syncer":
 			commandLineConfig.CLIMode = SyncerMode
+			commandLineConfig.Interactive = true
+			commandLineConfig.OutputFormat = OutputFormatTable
+		case "--deepdoc":
+			commandLineConfig.CLIMode = DeepDocMode
 			commandLineConfig.Interactive = true
 			commandLineConfig.OutputFormat = OutputFormatTable
 		case "--help", "-help":
@@ -497,7 +516,66 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			CurrentFileSyncerServer: DefaultFileSyncerServer,
 			SyncerServerMap:         map[string]*FileSyncerServerConfig{DefaultFileSyncerServer: SyncerConfig},
 		}
+	case DeepDocMode:
+		DeepDocConfig := &DeepDocServerConfig{
+			DeepDocHost: "127.0.0.1",
+			DeepDocPort: 9384,
+		}
 
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+
+			// Handle known global flags regardless of position
+			switch arg {
+			case "-o", "--output":
+				if i+1 < len(args) {
+					i++
+				}
+				continue
+			case "-v", "--verbose", "--ingestor", "--help", "-help", "--version", "-V":
+				continue
+			case "-t", "--token":
+				return nil, fmt.Errorf("token is invalid in ingestor mode")
+			case "-f", "--config":
+				return nil, fmt.Errorf("config is invalid in ingestor mode")
+			case "--admin", "--api", "--chatter":
+				return nil, fmt.Errorf("unexpected parameter: %s", arg)
+			}
+
+			switch arg {
+			case "-h", "--host":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					hostVal := args[i+1]
+					h, port, err := parseHostPort(hostVal)
+					if err != nil {
+						return nil, fmt.Errorf("invalid host format: %w", err)
+					}
+					DeepDocConfig.DeepDocHost = h
+					DeepDocConfig.DeepDocPort = port
+					i++
+				}
+			case "-u", "--user":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					DeepDocConfig.AdminName = &args[i+1]
+					i++
+				}
+			case "-p", "--password":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					DeepDocConfig.AdminPassword = &args[i+1]
+					i++
+				}
+			default:
+				// Non-flag argument (command)
+				if !strings.HasPrefix(arg, "-") {
+					commandArgs = append(commandArgs, arg)
+					foundCommand = true
+				}
+			}
+		}
+		commandLineConfig.DeepDocClientConfig = &DeepDocModeConfig{
+			CurrentDeepDocServer: DefaultDeepDocServer,
+			DeepDocServerMap:     map[string]*DeepDocServerConfig{DefaultDeepDocServer: DeepDocConfig},
+		}
 	default:
 		return nil, fmt.Errorf("invalid mode: %s", commandLineConfig.CLIMode)
 	}
@@ -736,6 +814,7 @@ type CLI struct {
 	APIServerClientMap        map[string]*HTTPClient
 	IngestorServerClientMap   map[string]*HTTPClient
 	FileSyncerServerClientMap map[string]*HTTPClient
+	DeepDocServerClientMap    map[string]*HTTPClient
 	AdminServerClient         *HTTPClient
 	PasswordPrompt            PasswordPromptFunc // Function for password input
 	ContextEngine             *filesystem.Engine // Context Engine for virtual filesystem
@@ -803,6 +882,23 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 		// Auto-login if user and password are provided (from config file)
 		if fileSyncerServerConfig.AdminName != nil && fileSyncerServerConfig.AdminPassword != nil {
 			if err := cli.LoginUserInteractive(*fileSyncerServerConfig.AdminName, *fileSyncerServerConfig.AdminPassword); err != nil {
+				line.Close()
+				return nil, fmt.Errorf("auto-login failed: %w", err)
+			}
+		}
+
+	case DeepDocMode:
+		deepDocServerConfig := commandLineConfig.DeepDocClientConfig.DeepDocServerMap[commandLineConfig.DeepDocClientConfig.CurrentDeepDocServer]
+		httpClient := NewHTTPClient()
+		httpClient.Host = deepDocServerConfig.DeepDocHost
+		httpClient.Port = deepDocServerConfig.DeepDocPort
+
+		cli.DeepDocServerClientMap = map[string]*HTTPClient{
+			cli.Config.DeepDocClientConfig.CurrentDeepDocServer: httpClient,
+		}
+		// Auto-login if user and password are provided (from config file)
+		if deepDocServerConfig.AdminName != nil && deepDocServerConfig.AdminPassword != nil {
+			if err := cli.LoginUserInteractive(*deepDocServerConfig.AdminName, *deepDocServerConfig.AdminPassword); err != nil {
 				line.Close()
 				return nil, fmt.Errorf("auto-login failed: %w", err)
 			}
@@ -1023,7 +1119,6 @@ Meta Commands:
 
 Commands (User Mode):
   LOGIN USER 'email';                                    - Login as user
-  LOGIN USER 'email' PASSWORD 'pwd';                     - Login as user with password
   REGISTER USER 'name' AS 'nickname' PASSWORD 'pwd';     - Register new user
   SHOW VERSION;                                          - Show version info
   PING;                                                  - Ping server
@@ -1053,8 +1148,10 @@ Commands (User Mode):
                                                            (run openai_chat -h for detailed options)
   CHAT COMPLETIONS 'question' [options] ;                - Chat completions via /api/v1/chat/completions
                                                            (run chat completions -h for detailed options)
+  RESYNC DATASET 'name';                                 - Rebuild a dataset's index by re-ingesting every document
 
 Commands (Admin Mode):
+  LOGIN ADMIN 'email';                                   - Login as admin
   LIST USERS;                                            - List the first page of users
   LIST USERS WITH keyword 'alice' status 'active' order 'create_time' sort 'asc' page 1 page_size 10;
                                                          - Search, filter, sort, and paginate users
@@ -1155,13 +1252,24 @@ func (c *CLI) prepareAuth() error {
 			return nil
 		}
 		return c.promptAndVerifyPassword(*adminConfig.AdminName)
-	case IngestorMode, SyncerMode:
-		// Neither server mounts a login endpoint (the Go tree serves only
-		// /admin/login and /auth/login), so a username supplied with -u cannot
-		// be verified here. Prompting for a password would fail every attempt
-		// with "invalid server type", so these modes start unauthenticated and
-		// report the server's own rejection.
-		return nil
+	case IngestorMode:
+		ingestorConfig := c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		if ingestorConfig.AdminName == nil || ingestorConfig.AdminPassword != nil {
+			return nil
+		}
+		return c.promptAndVerifyPassword(*ingestorConfig.AdminName)
+	case SyncerMode:
+		fileSyncerConfig := c.Config.FileSyncerClientConfig.SyncerServerMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		if fileSyncerConfig.AdminName == nil || fileSyncerConfig.AdminPassword != nil {
+			return nil
+		}
+		return c.promptAndVerifyPassword(*fileSyncerConfig.AdminName)
+	case DeepDocMode:
+		deepDocConfig := c.Config.DeepDocClientConfig.DeepDocServerMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+		if deepDocConfig.AdminName == nil || deepDocConfig.AdminPassword != nil {
+			return nil
+		}
+		return c.promptAndVerifyPassword(*deepDocConfig.AdminName)
 	default:
 		return fmt.Errorf("unexpected CLI mode: %s", c.Config.CLIMode)
 	}

@@ -21,6 +21,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/parser/parser"
 )
 
 // ChunkerFromUpstream is the shared upstream payload consumed by the chunker
@@ -75,6 +77,29 @@ type ChunkerFromUpstream struct {
 
 	// JSONResult is the parser-produced structured payload (alias "json").
 	JSONResult []ChunkDoc `json:"json,omitempty"`
+}
+
+// DecodeInputs reads a Canvas envelope into a fresh Chunker input.
+func (in *ChunkerFromUpstream) DecodeInputs(inputs map[string]any) error {
+	fields := chunkInputFields(inputs)
+	if items, ok := fields[KeyParseItems].([]parser.DocItem); ok && len(items) > 0 {
+		rows, _, err := ChunkDocsFromDocItem(items)
+		if err != nil {
+			return err
+		}
+		if hasChunkKeyAlias(fields, KeyParseItems) {
+			// Keep both spellings in the envelope for JSON's field resolution.
+			fields[KeyParseItems] = rows
+		} else {
+			// This projection belongs to the chunker. Normalize it in place.
+			if err := decodeChunkRows(rows, rows); err != nil {
+				return err
+			}
+			in.JSONResult = rows
+			delete(fields, KeyParseItems)
+		}
+	}
+	return decodeChunkInputs(fields, in, &in.Chunks, &in.JSONResult)
 }
 
 // Validate enforces the only required field in ChunkerFromUpstream: Name.
@@ -406,3 +431,37 @@ func (p *TitleChunkerParam) Validate() error {
 
 type GroupTitleChunkerParam = TitleChunkerParam
 type HierarchyTitleChunkerParam = TitleChunkerParam
+
+// ---------------------------------------------------------------------------
+// TableChunkerParam
+// ---------------------------------------------------------------------------
+
+// MaxTableChunkerRowsPerChunk is the upper bound for TableChunkerParam.RowsPerChunk.
+const MaxTableChunkerRowsPerChunk = 100
+
+type TableChunkerParam struct {
+	// RowsPerChunk is the number of non-empty data rows grouped into each
+	// emitted table chunk. Defaults to 1 (one chunk per data row); valid range
+	// is [1, MaxTableChunkerRowsPerChunk].
+	RowsPerChunk int `json:"rows_per_chunk"`
+	// IncludeHeader controls whether each emitted chunk carries the table's
+	// header rows and caption. Defaults to true; when false, all chunks emit
+	// data rows only.
+	IncludeHeader bool `json:"include_header"`
+}
+
+// Defaults returns the default TableChunkerParam.
+func (TableChunkerParam) Defaults() TableChunkerParam {
+	return TableChunkerParam{
+		RowsPerChunk:  1,
+		IncludeHeader: true,
+	}
+}
+
+// Validate enforces that RowsPerChunk is in [1, MaxTableChunkerRowsPerChunk].
+func (p *TableChunkerParam) Validate() error {
+	if p.RowsPerChunk < 1 || p.RowsPerChunk > MaxTableChunkerRowsPerChunk {
+		return errInvalidValue{Field: "rows_per_chunk", Value: fmt.Sprintf("%d", p.RowsPerChunk)}
+	}
+	return nil
+}

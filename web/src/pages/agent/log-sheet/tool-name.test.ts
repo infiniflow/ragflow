@@ -4,6 +4,9 @@ jest.mock('@/constants/agent', () => ({
     QueritSearch: 'QueritSearch',
     Search1APICrawl: 'Search1APICrawl',
     Search1APISearch: 'Search1APISearch',
+    SearchApiSearch: 'SearchApiSearch',
+    TinyFishSearch: 'TinyFishSearch',
+    OctenSearch: 'OctenSearch',
     SpecStreamExtract: 'SpecStreamExtract',
     SpecStreamSearch: 'SpecStreamSearch',
     AnySearchSearch: 'AnySearchSearch',
@@ -41,6 +44,27 @@ describe('getToolOperatorName', () => {
     'maps the Search1API crawl timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.Search1APICrawl);
+    },
+  );
+
+  it.each(['SearchApiSearch', 'searchapi_search'])(
+    'maps the SearchApi timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.SearchApiSearch);
+    },
+  );
+
+  it.each(['OctenSearch', 'octen_search'])(
+    'maps the Octen timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.OctenSearch);
+    },
+  );
+
+  it.each(['TinyFishSearch', 'tinyfish_search'])(
+    'maps the TinyFish timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.TinyFishSearch);
     },
   );
 

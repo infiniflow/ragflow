@@ -159,10 +159,10 @@ func newRecordingAuthServer(t *testing.T) (string, int, *int) {
 	return host, port, logins
 }
 
-// A LOGIN line carries its own credentials, so it must not trigger the
-// preparation step first: with a configured account that has no password, the
-// preparation prompted for that account and the supplied password was never
-// used for the prompt, which a non-interactive run cannot answer.
+// A LOGIN line prompts for the account it names, so the preparation step must
+// not run first: with a configured account that has no password, preparation
+// prompted for that account and the LOGIN prompt never got the credential,
+// which a non-interactive run cannot answer.
 func TestRunSingleCommandLoginSkipsPreparedAuth(t *testing.T) {
 	host, port, logins := newRecordingAuthServer(t)
 	configured := "bob"
@@ -190,18 +190,18 @@ func TestRunSingleCommandLoginSkipsPreparedAuth(t *testing.T) {
 		return "typed", nil
 	}
 
-	command := "LOGIN USER 'alice@example.com' PASSWORD 'pw'"
+	command := "LOGIN USER 'alice@example.com'"
 	if err := client.RunSingleCommand(&command); err != nil {
 		t.Fatalf("RunSingleCommand: %v", err)
 	}
-	if prompts != 0 {
-		t.Fatalf("authentication preparation prompted %d times for the configured account", prompts)
+	if prompts != 1 {
+		t.Fatalf("password prompts = %d, want 1 (the LOGIN prompt only)", prompts)
 	}
 	if *logins != 1 {
 		t.Fatalf("login requests = %d, want 1", *logins)
 	}
-	if got := client.Config.APIClientConfig.APIServerMap[DefaultAPIServer].UserPassword; got == nil || *got != "pw" {
-		t.Fatalf("the supplied password was replaced before the login: got %v, want pw", got)
+	if got := client.Config.APIClientConfig.APIServerMap[DefaultAPIServer].UserName; got == nil || *got != "alice@example.com" {
+		t.Fatalf("logged-in account = %v, want alice@example.com", got)
 	}
 	if token := client.APIServerClientMap[DefaultAPIServer].LoginToken; token == nil || *token != "token-1" {
 		t.Fatalf("login token = %v, want token-1", token)

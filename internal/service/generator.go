@@ -121,7 +121,7 @@ var (
 // CrossLanguages translates a question into multiple languages using LLM.
 // The model is fetched internally based on llmID:
 //   - If llmID is empty, fetches tenant's default chat model
-//   - If llmID is not empty, fetches the specified model (or image2text if type matches)
+//   - If llmID is not empty, fetches the specified model (or vlm if type matches)
 func CrossLanguages(ctx context.Context, tenantID string, llmID string, query string, languages []string) (string, error) {
 	common.Debug("CrossLanguages invoked",
 		zap.String("tenantID", tenantID),

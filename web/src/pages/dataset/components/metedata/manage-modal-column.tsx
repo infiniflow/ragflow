@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { DatePicker } from '@/components/ui/date-picker';
 import { Input } from '@/components/ui/input';
+import message from '@/components/ui/message';
 import { formatDate } from '@/utils/date';
 import { ColumnDef, Row, Table } from '@tanstack/react-table';
 import dayjs from 'dayjs';
@@ -10,6 +11,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   getMetadataValueTypeLabel,
+  isBlankMetadataValue,
   MetadataDeleteMap,
   MetadataType,
   metadataValueTypeEnum,
@@ -22,7 +24,6 @@ interface IUseMetadataColumns {
   handleDeleteSingleValue: (field: string, value: string) => void;
   handleDeleteSingleRow: (field: string) => void;
   handleEditValueRow: (data: IMetaDataTableData, index: number) => void;
-  showTypeColumn: boolean;
   isShowDescription: boolean;
   readOnly: boolean;
   setTableData: React.Dispatch<React.SetStateAction<IMetaDataTableData[]>>;
@@ -84,6 +85,14 @@ export const useMetadataColumns = ({
     }) => {
       const realValue = newValue || editingValue;
       if (realValue) {
+        // Clearing a value is the delete action, not an empty write: the API
+        // reads "" as "drop this key", so an emptied cell would delete the whole
+        // field (or one entry) instead of editing it.
+        if (isBlankMetadataValue(realValue.newValue)) {
+          message.warning(t('knowledgeDetails.metadata.valueRequired'));
+          setEditingValue(null);
+          return;
+        }
         setTableData((prev) => {
           return prev.map((row) => {
             if (row.field === realValue.field) {
@@ -107,7 +116,7 @@ export const useMetadataColumns = ({
         setShouldSave(true);
       }
     },
-    [editingValue, setTableData, setShouldSave, addUpdateValue],
+    [editingValue, setTableData, setShouldSave, addUpdateValue, t],
   );
 
   const cancelEditValue = () => {

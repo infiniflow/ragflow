@@ -18,6 +18,7 @@ import type { ProviderConfig } from '../types';
 import { GenericApiKeyConfig } from './generic-api-key-config';
 import { LocalLlmConfigs } from './local-llm-configs';
 import { ProviderConfigMap } from './provider-config-map';
+import { getEEProviderConfig } from '@/ee/pages/user-setting/setting-model/provider-config';
 
 /**
  * Get the configuration for the given factory
@@ -27,6 +28,13 @@ export function getProviderConfig(llmFactory: string): ProviderConfig {
   // Check whether it is a special factory (11 in ModalMap)
   // Among which AzureOpenAI/VolcEngine/GoogleCloud/TencentCloud/XunFeiSpark/BaiduYiYan/FishAudio are in ProviderConfigMap
   // Bedrock/MinerU/PaddleOCR/OpenDataLoader are out of the merge scope and use the original modal
+
+  // Additional provider configs (e.g. DeepDoc) may be supplied by the
+  // configured module; the default returns null and leaves the list unchanged.
+  const eeConfig = getEEProviderConfig(llmFactory);
+  if (eeConfig) {
+    return eeConfig;
+  }
 
   if (ProviderConfigMap[llmFactory]) {
     return ProviderConfigMap[llmFactory];

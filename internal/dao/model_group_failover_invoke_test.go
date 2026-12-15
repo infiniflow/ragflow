@@ -27,6 +27,7 @@ import (
 
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/testutil"
 )
 
 const failoverUnitGroupID = "88b17c7a88b17c7a88b17c7a88b17c7a"
@@ -48,7 +49,7 @@ var (
 // failoverUnitPrepareGroup via setupFailoverUnitMembers.
 func setupFailoverUnitTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

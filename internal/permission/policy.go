@@ -182,11 +182,10 @@ func (p *communityPolicy) QueryScope(ctx context.Context, query ScopeQuery) (Que
 	if query.Kind == ResourceKindMCPServer && query.Operation == OperationRead && query.Parent.ID == "" && query.Parent.Kind == "" && query.Entry == nil {
 		return p.mcpServerReadQueryScope(ctx, query.TenantID)
 	}
-	if query.Kind == ResourceKindDocument && query.Parent.Kind == ResourceKindDataset && strings.TrimSpace(query.Parent.ID) != "" && query.Entry == nil {
-		if err := p.CheckResource(ctx, query.Parent, OperationRead); err != nil {
-			return QueryScope{}, true, err
-		}
-		return QueryScope{}, false, nil
+	if query.Kind == ResourceKindDocument && query.Operation == OperationRead &&
+		query.Parent.Kind == ResourceKindDataset && strings.TrimSpace(query.Parent.ID) != "" && query.Entry == nil {
+		scope, err := p.documentReadScope(ctx, []string{query.Parent.ID})
+		return scope, true, err
 	}
 	if query.Kind != ResourceKindDataset || query.Operation != OperationRead || query.Parent.ID != "" || query.Parent.Kind != "" || query.Entry != nil {
 		return QueryScope{}, false, nil
@@ -210,6 +209,40 @@ func (p *communityPolicy) QueryScope(ctx context.Context, query ScopeQuery) (Que
 			Where("("+owner+" OR (knowledgebase.permission = ? AND EXISTS (?)))",
 				userID, userID, string(entity.TenantPermissionTeam), member)
 	}}, true, nil
+}
+
+// documentReadScope batches the parent dataset checks before allowing its
+// documents. Community documents inherit their dataset's visibility, so the
+// authorized dataset IDs are a complete SQL scope for readable documents.
+func (p *communityPolicy) documentReadScope(ctx context.Context, datasetIDs []string) (QueryScope, error) {
+	refs := make([]ResourceRef, 0, len(datasetIDs))
+	for _, id := range datasetIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		refs = append(refs, ResourceRef{Kind: ResourceKindDataset, ID: id})
+	}
+	if len(refs) == 0 {
+		return queryScopeForIDs(ResourceKindDocument, nil), nil
+	}
+	if err := CheckResources(ctx, p, refs, OperationRead); err != nil {
+		return QueryScope{}, err
+	}
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.ID)
+	}
+	userID := strings.TrimSpace(UserIDFromContext(ctx))
+	return QueryScope{apply: func(query *gorm.DB) *gorm.DB {
+		return query.
+			Where("document.kb_id IN ?", ids).
+			Where(`(EXISTS (
+				SELECT 1 FROM knowledgebase
+				WHERE knowledgebase.id = document.kb_id AND knowledgebase.permission = ?
+			) OR TRIM(document.user_id) = ? OR (NULLIF(TRIM(document.user_id), '') IS NULL AND TRIM(document.created_by) = ?))`,
+				string(entity.TenantPermissionTeam), userID, userID)
+	}}, nil
 }
 
 func (p *communityPolicy) modelQueryScope(ctx context.Context, query ScopeQuery) (QueryScope, bool, error) {

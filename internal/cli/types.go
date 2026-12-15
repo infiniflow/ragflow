@@ -43,6 +43,8 @@ const (
 	TokenInactive
 	TokenAdmin
 	TokenServer
+	TokenClient
+	TokenClients
 	TokenAPI
 	TokenAPIS
 	TokenAdd
@@ -184,6 +186,7 @@ const (
 	TokenIngestors
 	TokenSyncer
 	TokenSyncers
+	TokenDeepDoc
 	TokenStart
 	TokenStop
 	TokenIngestion
@@ -220,6 +223,7 @@ const (
 	TokenWarn
 	TokenError
 	TokenFatal
+	TokenResync
 	TokenPanic
 	TokenBy
 	TokenDate

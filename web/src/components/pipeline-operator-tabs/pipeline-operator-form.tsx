@@ -21,10 +21,10 @@ import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import CompilationForm from '@/pages/agent/form/compilation-form';
 import ExtractorForm from '@/pages/agent/form/extractor-form';
 import ParserForm from '@/pages/agent/form/parser-form';
+import TableChunkerForm from '@/pages/agent/form/table-chunker-form';
 import TitleChunkerForm from '@/pages/agent/form/title-chunker-form';
 import TokenChunkerForm from '@/pages/agent/form/token-chunker-form';
 import TokenizerForm from '@/pages/agent/form/tokenizer-form';
-import { getOperatorType } from '@/utils/pipeline-operator';
 import { memo, useCallback } from 'react';
 import { FieldErrors } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
@@ -52,9 +52,7 @@ const PipelineOperatorForm = ({
 }: PipelineOperatorFormProps) => {
   const { t } = useTranslation();
 
-  const operatorType = getOperatorType(
-    (node.data as Record<string, any>)?.operatorId || node.data?.label || '',
-  );
+  const operatorType = node.data.label;
 
   const handleValuesChange = useCallback(
     (values: any) => {
@@ -119,6 +117,7 @@ const PipelineOperatorForm = ({
     case Operator.Extractor:
       return (
         <ExtractorForm
+          fixedExtractionMode
           node={node}
           onValuesChange={handleValuesChange}
           hideOutputs
@@ -144,6 +143,14 @@ const PipelineOperatorForm = ({
         />
       );
     case Operator.TableChunker:
+      return (
+        <TableChunkerForm
+          node={node}
+          onValuesChange={handleValuesChange}
+          hideOutputs
+          externalErrors={externalErrors}
+        />
+      );
     case Operator.QAChunker:
     case Operator.OneChunker:
     case Operator.PageChunker:

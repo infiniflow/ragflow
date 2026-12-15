@@ -79,7 +79,7 @@ const JsonSchemaVisualizer: FC<JsonSchemaVisualizerProps> = ({
       )}
     >
       {showHeader && (
-        <div className="flex items-center justify-between bg-secondary/80 backdrop-blur-xs px-4 py-2 border-b shrink-0">
+        <div className="flex items-center justify-between bg-[color-mix(in_srgb,var(--bg-card)_80%,transparent)] backdrop-blur-xs px-4 py-2 border-b shrink-0">
           <div className="flex items-center gap-2">
             <FileJson size={18} />
             <span className="font-medium text-sm">{t.visualizerSource}</span>
@@ -87,7 +87,7 @@ const JsonSchemaVisualizer: FC<JsonSchemaVisualizerProps> = ({
           <button
             type="button"
             onClick={handleDownload}
-            className="p-1.5 hover:bg-secondary rounded-md transition-colors"
+            className="p-1.5 hover:bg-border-button rounded-md transition-colors"
             title={t.visualizerDownloadTitle}
           >
             <Download size={16} />
@@ -104,7 +104,7 @@ const JsonSchemaVisualizer: FC<JsonSchemaVisualizerProps> = ({
           onMount={handleEditorDidMount}
           className="monaco-editor-container w-full h-full"
           loading={
-            <div className="flex items-center justify-center h-full w-full bg-secondary/30">
+            <div className="flex items-center justify-center h-full w-full bg-[color-mix(in_srgb,var(--bg-card)_30%,transparent)]">
               <Loader2 className="h-6 w-6 animate-spin" />
             </div>
           }

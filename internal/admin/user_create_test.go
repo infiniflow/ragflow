@@ -11,7 +11,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
-	"ragflow/internal/utility"
 
 	"github.com/gin-gonic/gin"
 )
@@ -84,9 +83,8 @@ func TestCreateUserNickname(t *testing.T) {
 			if err := db.Where("id = ?", created.ID).Take(&tenant).Error; err != nil {
 				t.Fatal(err)
 			}
-			wantTenantName := utility.TruncateRunes(tt.want+"'s Kingdom", common.TenantNameLimit)
-			if tenant.Name == nil || *tenant.Name != wantTenantName {
-				t.Fatalf("tenant name = %v, want %q", tenant.Name, wantTenantName)
+			if tenant.Name == nil || *tenant.Name != tt.want {
+				t.Fatalf("tenant name = %v, want %q", tenant.Name, tt.want)
 			}
 		})
 	}

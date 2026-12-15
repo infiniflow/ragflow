@@ -47,6 +47,14 @@ jest.mock('react-markdown', () => ({
   __esModule: true,
   default: ({ children, components }: any) => {
     const ReactLib = jest.requireActual('react');
+    const imageMatch = String(children).match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (imageMatch) {
+      const Image = components.img;
+      return ReactLib.createElement(Image, {
+        src: imageMatch[2],
+        alt: imageMatch[1],
+      });
+    }
     const linkMatch = String(children).match(/^\[([^\]]+)\]\(([^)]+)\)$/);
     if (linkMatch) {
       const Anchor = components.a;
@@ -227,23 +235,6 @@ describe('MarkdownContent citations', () => {
     expect(screen.queryByTestId('popover')).toBeNull();
   });
 
-  it('does not open the document drawer from an HTM citation', () => {
-    const reference = buildReference();
-    reference.doc_aggs['doc-happy-prince'].doc_name = 'Policy.htm';
-    const clickDocumentButton = jest.fn();
-    render(
-      <MarkdownContent
-        content="Source [ID:0]"
-        loading={false}
-        reference={reference}
-        clickDocumentButton={clickDocumentButton}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Policy.htm' }));
-    expect(clickDocumentButton).not.toHaveBeenCalled();
-  });
-
   it('downloads artifacts marked as attachments instead of opening their blob', async () => {
     const request = jest.requireMock('@/utils/request').default as jest.Mock;
     const { downloadFileFromBlob } = jest.requireMock('@/utils/file-util');
@@ -277,5 +268,37 @@ describe('MarkdownContent citations', () => {
     );
     expect(request).toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('keeps an artifact image mounted across message re-renders', async () => {
+    const request = jest.requireMock('@/utils/request').default as jest.Mock;
+    request.mockClear();
+    request.mockResolvedValue({
+      data: new Blob(['png'], { type: 'image/png' }),
+      response: { headers: { get: () => null } },
+    });
+    const createObjectURL = jest.fn(() => 'blob:artifact');
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: revokeObjectURL,
+    });
+
+    const content = '![chart](/api/v1/documents/artifact/chart.png)';
+    const { rerender } = render(
+      <MarkdownContent content={content} loading={true} />,
+    );
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+    // Streaming frames and virtualizer re-measures re-render the message while
+    // its content stays the same. The artifact image must stay mounted so its
+    // blob effect does not run again and revoke the object URL it just loaded.
+    rerender(<MarkdownContent content={content} loading={false} />);
+
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });

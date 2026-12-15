@@ -8,7 +8,7 @@ import {
   listDataPipelineLogDocument,
 } from '@/services/knowledge-service';
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { LogTabs } from './dataset-common';
 import { IFileLogList, IOverviewTotal } from './interface';
@@ -47,17 +47,27 @@ const useFetchOverviewTotal = () => {
 };
 
 const useFetchFileLogList = () => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { searchString, handleInputChange } = useHandleSearchChange();
   const { pagination, setPagination } = useGetPaginationWithRouter();
   const { filterValue, setFilterValue, handleFilterSubmit } =
     useHandleFilterSubmit();
   const { id } = useParams();
-  const [active, setActive] = useState<(typeof LogTabs)[keyof typeof LogTabs]>(
-    LogTabs.FILE_LOGS,
+  const type = searchParams.get('type');
+  const active =
+    type === LogTabs.DATASET_LOGS || type === LogTabs.DATASOURCE_LOGS
+      ? type
+      : LogTabs.FILE_LOGS;
+  const setActive = useCallback(
+    (tab: LogTabs) => {
+      if (tab === active) return;
+      const params = new URLSearchParams(searchParams);
+      params.set('type', tab);
+      setSearchParams(params);
+    },
+    [active, searchParams, setSearchParams],
   );
   const knowledgeBaseId = searchParams.get('id') || id;
-  const logType = active === LogTabs.DATASET_LOGS ? 'dataset' : 'file';
   const isDataSourceLogs = active === LogTabs.DATASOURCE_LOGS;
   const { data } = useQuery<IFileLogList>({
     queryKey: DatasetOverviewKeys.logs(
@@ -84,7 +94,7 @@ const useFetchFileLogList = () => {
           page: pagination.current,
           page_size: pagination.pageSize,
           keywords: searchString,
-          log_type: logType,
+          log_type: active,
           ...filterValue,
         },
       );

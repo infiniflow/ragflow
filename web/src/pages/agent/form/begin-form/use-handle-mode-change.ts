@@ -14,6 +14,7 @@ const initialFormValuesMap = {
   methods: [WebhookMethod.Get],
   schema: {},
   'security.auth_type': WebhookSecurityAuthType.Basic,
+  'security.ip_whitelist': [],
   'security.rate_limit.per': WebhookRateLimitPer.Second,
   'security.rate_limit.limit': 10,
   'security.max_body_size': WebhookMaxBodySize[0],

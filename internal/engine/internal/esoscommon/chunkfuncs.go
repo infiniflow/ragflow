@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -204,70 +203,59 @@ func FormatOrderedTagFeas(v any) (json.RawMessage, bool) {
 			return json.RawMessage(b), true
 		}
 	}
-	type kv struct {
-		k string
-		v int
+	type tagWeight struct {
+		name  string
+		score float64
+		value any // Marshal the original number to preserve integer precision.
 	}
-	var kvs []kv
-	roundScore := func(f float64) int {
-		if f < 0 {
-			return int(f - 0.5)
-		}
-		return int(f + 0.5)
-	}
-
+	var weights []tagWeight
 	switch m := v.(type) {
 	case map[string]int:
-		kvs = make([]kv, 0, len(m))
-		for k, val := range m {
-			kvs = append(kvs, kv{k, val})
+		weights = make([]tagWeight, 0, len(m))
+		for name, value := range m {
+			weights = append(weights, tagWeight{name, float64(value), value})
 		}
 	case map[string]float64:
-		kvs = make([]kv, 0, len(m))
-		for k, val := range m {
-			kvs = append(kvs, kv{k, roundScore(val)})
+		weights = make([]tagWeight, 0, len(m))
+		for name, value := range m {
+			weights = append(weights, tagWeight{name, value, value})
 		}
 	case map[string]any:
-		kvs = make([]kv, 0, len(m))
-		for k, val := range m {
-			switch score := val.(type) {
-			case int:
-				kvs = append(kvs, kv{k, score})
-			case float64:
-				kvs = append(kvs, kv{k, roundScore(score)})
-			case int64:
-				kvs = append(kvs, kv{k, int(score)})
-			case json.Number:
-				if f, err := score.Float64(); err == nil {
-					kvs = append(kvs, kv{k, roundScore(f)})
+		weights = make([]tagWeight, 0, len(m))
+		for name, value := range m {
+			if n, ok := value.(json.Number); ok {
+				if score, err := n.Float64(); err == nil {
+					weights = append(weights, tagWeight{name, score, n})
 				}
+			} else if score, ok := ToFloat64(value); ok {
+				weights = append(weights, tagWeight{name, score, value})
 			}
 		}
 	default:
 		return nil, false
 	}
 
-	if len(kvs) == 0 {
-		return json.RawMessage("{}"), true
-	}
-
-	sort.Slice(kvs, func(i, j int) bool {
-		if kvs[i].v != kvs[j].v {
-			return kvs[i].v > kvs[j].v
+	sort.Slice(weights, func(i, j int) bool {
+		if weights[i].score != weights[j].score {
+			return weights[i].score > weights[j].score
 		}
-		return kvs[i].k < kvs[j].k
+		return weights[i].name < weights[j].name
 	})
 
 	var buf bytes.Buffer
 	buf.WriteByte('{')
-	for i, item := range kvs {
+	for i, weight := range weights {
 		if i > 0 {
 			buf.WriteByte(',')
 		}
-		kb, _ := json.Marshal(item.k)
-		buf.Write(kb)
+		key, _ := json.Marshal(weight.name)
+		value, err := json.Marshal(weight.value)
+		if err != nil {
+			return nil, false
+		}
+		buf.Write(key)
 		buf.WriteByte(':')
-		buf.WriteString(strconv.Itoa(item.v))
+		buf.Write(value)
 	}
 	buf.WriteByte('}')
 	return json.RawMessage(buf.Bytes()), true
@@ -767,13 +755,10 @@ func ParseOrderByExpr(orderBy *types.OrderByExpr) []map[string]interface{} {
 			direction = "desc"
 		}
 
-		// Skip id field (cannot order by text field). The logical "id" column is
-		// shimmed from the ES _id in the response path, but ordering on _id
-		// requires indices.id_field_data, which is disabled by default on the
-		// bundled Elasticsearch 8.x deployment and would make every id-ordered
-		// query fail at runtime. Callers that need deep pagination must supply a
-		// real stored, sortable field instead of relying on the logical id.
-		if field.Field == "id" {
+		// The logical id is supplied by _id, which Elasticsearch cannot sort
+		// on by default. The stored id can be sorted when the caller explicitly
+		// requests it for an index that maps id as a keyword.
+		if field.Field == "id" && !field.Stored {
 			continue
 		}
 

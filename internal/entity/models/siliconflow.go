@@ -289,7 +289,7 @@ func (s *SiliconflowModel) ListModels(ctx context.Context, apiConfig *APIConfig)
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 
-	return ParseListModel(modelList), nil
+	return decisionCatalogTypes(s.Name(), ParseListModel(modelList)), nil
 }
 
 type siliconflowBalanceResponse struct {
@@ -784,5 +784,5 @@ func (s *SiliconflowModel) ShowTask(ctx context.Context, taskID string, apiConfi
 }
 
 func (s *SiliconflowModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	return nil, fmt.Errorf("%s: no such method: Decide", s.Name())
+	return s.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, "systemone", false, 0)
 }

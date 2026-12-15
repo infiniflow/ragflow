@@ -324,7 +324,7 @@ const Login = () => {
               <img
                 src={'/logo.svg'}
                 alt="logo"
-                className="size-8 mr-[12] cursor-pointer"
+                className="mr-[12] size-8 cursor-pointer"
               />
             </div>
             <div className="text-xl font-bold self-center">RAGFlow</div>

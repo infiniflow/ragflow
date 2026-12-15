@@ -33,8 +33,10 @@ type EmbeddingCheckResult struct {
 
 // EmbeddingCheckResponse is the response wrapper for embedding checks.
 type EmbeddingCheckResponse struct {
-	Summary EmbeddingCheckSummary  `json:"summary"`
-	Results []EmbeddingCheckResult `json:"results"`
+	Summary            EmbeddingCheckSummary  `json:"summary"`
+	Results            []EmbeddingCheckResult `json:"results"`
+	CurrentDimension   int                    `json:"current_dimension,omitempty"`
+	CandidateDimension int                    `json:"candidate_dimension,omitempty"`
 }
 
 // SearchDatasetsRequest is the request structure for searching chunks across datasets.

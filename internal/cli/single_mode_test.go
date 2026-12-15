@@ -146,7 +146,6 @@ func TestParseSingleLoginUser(t *testing.T) {
 	}{
 		{"LOGIN USER 'alice@example.com'", "alice@example.com", ""},
 		{"LOGIN USER 'alice@example.com';", "alice@example.com", ""},
-		{"LOGIN USER 'alice@example.com' PASSWORD 'pw'", "alice@example.com", "pw"},
 	}
 	for _, tc := range cases {
 		cmd, err := NewParser(tc.stmt).Parse(CommandMode)

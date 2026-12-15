@@ -46,19 +46,7 @@ func (p *Parser) parseAPILoginUser() (*Command, error) {
 		return nil, err
 	}
 	cmd.Params["email"] = email
-
 	p.nextToken()
-	// Optional: PASSWORD 'password'
-	if p.curToken.Type == TokenPassword {
-		p.nextToken()
-		var password string
-		password, err = p.parseQuotedString()
-		if err != nil {
-			return nil, err
-		}
-		cmd.Params["password"] = password
-		p.nextToken()
-	}
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -871,17 +859,17 @@ func (p *Parser) parseAPIShowModel() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW ADMIN SERVER
+// SHOW ADMIN CLIENT
 func (p *Parser) parseAPIShowAdmin() (*Command, error) {
 	p.nextToken() // consume ADMIN
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("api_show_admin_server")
+		cmd = NewCommand("api_show_admin_client")
 	default:
-		return nil, fmt.Errorf("expected SERVER after ADMIN")
+		return nil, fmt.Errorf("expected CLIENT after ADMIN")
 	}
 
 	// Semicolon is optional
@@ -905,7 +893,7 @@ func (p *Parser) parseAPIShowAPI() (*Command, error) {
 		if err != nil {
 			return nil, fmt.Errorf("expected API server name: %w", err)
 		}
-		cmd.Params["api_server_name"] = serverName
+		cmd.Params["api_client_name"] = serverName
 		p.nextToken()
 
 	default:
@@ -1916,7 +1904,7 @@ optionsLoop:
 			p.nextToken()
 
 		case TokenVision:
-			modelTypes = append(modelTypes, "vision")
+			modelTypes = append(modelTypes, "vlm")
 			p.nextToken()
 
 		case TokenChat:
@@ -2419,7 +2407,7 @@ func (p *Parser) parseAPISetDefault() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:
@@ -2617,7 +2605,7 @@ func (p *Parser) parseAPIResetDefaultModel() (*Command, error) {
 	case TokenChat:
 		modelType = "chat"
 	case TokenVision:
-		modelType = "vision"
+		modelType = "vlm"
 	case TokenEmbedding:
 		modelType = "embedding"
 	case TokenRerank:
@@ -3370,21 +3358,19 @@ optionsLoop:
 				effort = "xhigh"
 			}
 			p.nextToken()
-			break optionsLoop
 		case TokenVerbosity:
 			p.nextToken() // pass VERBOSITY
 			switch p.curToken.Type {
 			case TokenLow:
 				verbosity = "low"
 			case TokenMedium:
-				verbosity = "median"
+				verbosity = "medium"
 			case TokenHigh:
 				verbosity = "high"
 			default:
 				return nil, fmt.Errorf("invalid verbosity level")
 			}
 			p.nextToken()
-			break optionsLoop
 		case TokenSemicolon:
 			p.nextToken()
 			break optionsLoop // done
@@ -3718,7 +3704,6 @@ func (p *Parser) parseAPITTS() (*Command, error) {
 				return nil, fmt.Errorf("expect quoted string after 'param'")
 			}
 			cmd.Params["param_str"] = strings.Trim(p.curToken.Value, "\"'")
-			p.nextToken()
 			p.nextToken()
 		case TokenSave:
 			p.nextToken()

@@ -27,10 +27,18 @@ interface NumberInputProps {
   precision?: number;
 }
 
+const MaxSafeInteger = Number.MAX_SAFE_INTEGER;
+
 // Truncate on the decimal string instead of `Math.trunc(v * 10 ** decimals)`,
 // which loses precision on values such as 0.29 (0.29 * 100 === 28.999...).
 function limitDecimals(value: number, decimals: number) {
-  const [integerPart, fractionPart = ''] = String(value).split('.');
+  const valueText = String(value);
+  // Exponent notation such as 2.666e+24 has no plain integer/fraction split;
+  // slicing its mantissa would turn a large number into 2.66.
+  if (/e/i.test(valueText)) {
+    return value;
+  }
+  const [integerPart, fractionPart = ''] = valueText.split('.');
   if (fractionPart.length <= decimals) {
     return value;
   }
@@ -77,6 +85,7 @@ const NumberInput = forwardRef<
     return initialValue ?? 0;
   });
 
+  const effectiveMax = integer ? Math.min(max, MaxSafeInteger) : max;
   const valueRef = useRef<number>();
 
   useEffect(() => {
@@ -98,7 +107,7 @@ const NumberInput = forwardRef<
       return;
     }
     const nextValue = roundToStepPrecision(value + step, step);
-    if (nextValue > max) {
+    if (nextValue > effectiveMax) {
       return;
     }
     setValue(nextValue);
@@ -128,7 +137,9 @@ const NumberInput = forwardRef<
 
     if (!isNaN(newValue)) {
       const limitedValue =
-        precision === undefined ? newValue : limitDecimals(newValue, precision);
+        integer || precision === undefined
+          ? newValue
+          : limitDecimals(newValue, precision);
 
       // The state below may not change when extra decimals are dropped
       // (0.12 -> 0.123 -> 0.12), so React would not re-render and the browser
@@ -147,7 +158,7 @@ const NumberInput = forwardRef<
       // never snaps back mid-edit. Out-of-range values are not propagated to
       // the form; handleBlur clamps them into range on focus loss.
       setValue(limitedValue);
-      if (limitedValue >= min && limitedValue <= max) {
+      if (limitedValue >= min && limitedValue <= effectiveMax) {
         onChange?.(limitedValue);
       }
     }
@@ -159,8 +170,8 @@ const NumberInput = forwardRef<
         let finalValue = value;
         if (value < min) {
           finalValue = min;
-        } else if (value > max) {
-          finalValue = max;
+        } else if (value > effectiveMax) {
+          finalValue = effectiveMax;
         }
         if (finalValue !== value) {
           setValue(finalValue);
@@ -171,8 +182,8 @@ const NumberInput = forwardRef<
         let finalValue = previousValue;
         if (previousValue < min) {
           finalValue = min;
-        } else if (previousValue > max) {
-          finalValue = max;
+        } else if (previousValue > effectiveMax) {
+          finalValue = effectiveMax;
         }
         setValue(finalValue);
         onChange?.(finalValue);
@@ -182,7 +193,7 @@ const NumberInput = forwardRef<
       // spread below cannot silently replace this handler.
       onBlurProp?.(e);
     },
-    [min, max, onChange, onBlurProp, value],
+    [effectiveMax, min, onChange, onBlurProp, value],
   );
 
   const style = useMemo(
@@ -237,6 +248,7 @@ const NumberInput = forwardRef<
           )}
           style={style}
           min={min}
+          max={Number.isFinite(effectiveMax) ? effectiveMax : undefined}
           step={step}
           ref={ref}
           {...omit(props, ['prefix', 'suffix'])}

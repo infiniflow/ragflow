@@ -61,8 +61,9 @@ const (
 	// defaultVisionChatTimeout is the fallback budget for a single VLM call
 	// when VISION_CHAT_TIMEOUT is unset or invalid, so a hung endpoint cannot
 	// occupy one of the concurrency slots indefinitely.
-	defaultVisionChatTimeout = 30 * time.Second
-	visionMediaItemBudget    = 10 * time.Second
+	defaultVisionChatTimeout     = 30 * time.Second
+	visionMediaItemBudget        = 10 * time.Second
+	slideVisionContextTokenLimit = 1024
 )
 
 // visionChatTimeout resolves the per-image VLM call budget from
@@ -237,6 +238,9 @@ func maybeDispatchVisionEnhancement(
 			continue
 		}
 		kd, _ := m["doc_type_kwd"].(string)
+		if kd == "image" && fileType == utility.FileTypePDF && m["media_omitted"] == true {
+			continue
+		}
 		if kd == "image" || kd == "table" {
 			// A page-only position carries no crop region, so it must not
 			// reach the cropper.
@@ -254,42 +258,31 @@ func maybeDispatchVisionEnhancement(
 	// retries re-resolve under visionChatWithFailover so gp- references can
 	// flip members.
 	var prompt string
-	var seed visionModelSeed
+	var seed chatModelSeed
+	useDefaultSlidePrompt := false
 	vlmReady := false
 	var resolveErr error
 	if tenantID != "" {
-		var err error
-		var gateDriver modelModule.ModelDriver
-		var gateModel string
-		var gateID string
-		var gateConfig *modelModule.APIConfig
-		seedFromGroup := false
-		if vision.modelID != "" {
-			gateDriver, gateModel, gateID, gateConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, vision.modelID)
-			if err != nil {
-				common.Warn("vision enhancement: per-call VLM resolve failed, falling back to tenant default",
-					zap.String("family", family), zap.String("modelRef", vision.modelID), zap.String("tenant", tenantID), zap.Error(err))
-				gateDriver, gateModel, gateID, gateConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
-			} else {
-				// The gate targeted the per-ref model successfully, so the
-				// seed is a genuine group member when the reference is a
-				// gp- group; a fallback below never is.
-				_, refIsGroup := common.ParseGroupModelRef(vision.modelID)
-				seedFromGroup = refIsGroup
-			}
-		} else {
-			gateDriver, gateModel, gateID, gateConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
-		}
+		gateTarget, err := resolveModelWithTenantFallback(
+			ctx, db, tenantID, entity.ModelTypeImage2Text, vision.modelID,
+			"vision enhancement: per-call VLM resolve failed, falling back to tenant default",
+			zap.String("family", family),
+		)
 		if err == nil {
 			prompt = strings.TrimSpace(vision.systemPrompt)
 			if prompt == "" {
-				prompt, err = figureVisionPromptBuilder(language)
+				if isSlideFileType(fileType) {
+					prompt, err = buildSlideVisionPrompt(language)
+					useDefaultSlidePrompt = err == nil
+				} else {
+					prompt, err = figureVisionPromptBuilder(language)
+				}
 			} else {
 				prompt += "\n\n" + visionResponseLanguageInstruction(language)
 			}
-			vlmReady = err == nil && gateDriver != nil
+			vlmReady = err == nil && gateTarget != nil && gateTarget.driver != nil
 			if vlmReady {
-				seed.store(gateDriver, gateModel, gateID, gateConfig, seedFromGroup)
+				seed.store(gateTarget.driver, gateTarget.modelName, gateTarget.modelID, gateTarget.apiConfig, gateTarget.fromGroup)
 			}
 		}
 		resolveErr = err
@@ -321,6 +314,7 @@ func maybeDispatchVisionEnhancement(
 	defer cropper.Close()
 	modified := false
 	descriptions := make([]string, len(items))
+	decorative := make([]bool, len(items))
 	failures := make([]string, len(items))
 	mediaFailures := make([]error, len(items))
 	var wg sync.WaitGroup
@@ -357,6 +351,14 @@ func maybeDispatchVisionEnhancement(
 						itemPrompt += fmt.Sprintf("\n\nDocument context (quoted source text): %q", snippet)
 					}
 				}
+			}
+			if isSlideFileType(fileType) {
+				local, _ := item[entity.SlideVisionContextKey].(string)
+				snippet := ""
+				if strings.TrimSpace(local) != "" {
+					snippet = tokenizer.TrimContentToTokenLimit(local, slideVisionContextTokenLimit)
+				}
+				itemPrompt = applySlideVisionContext(itemPrompt, snippet)
 			}
 			if err := cropper.Prepare(ctx, item); err != nil {
 				if ctx.Err() == nil {
@@ -459,7 +461,15 @@ func maybeDispatchVisionEnhancement(
 				failures[slot] = fmt.Sprintf("VLM request failed: %v", ierr)
 				return
 			}
-			descriptions[slot] = extractVisionAnswer(resp)
+			answer := extractVisionAnswer(resp)
+			if useDefaultSlidePrompt {
+				if skipText, dropMedia := classifySlideVisionNoOp(answer); skipText {
+					decorative[slot] = dropMedia
+					descriptions[slot] = ""
+					return
+				}
+			}
+			descriptions[slot] = answer
 			if strings.TrimSpace(descriptions[slot]) == "" {
 				failures[slot] = "VLM returned an empty description"
 			}
@@ -503,6 +513,7 @@ func maybeDispatchVisionEnhancement(
 	// item so it never reaches the chunker.
 	enhanced := make([]parser.DocItem, 0, len(dispatched.JSON)+len(items))
 	slot := 0
+	decorativeItems := 0
 	for itemIdx, item := range dispatched.JSON {
 		clean := item
 		if m := item.ToMap(); isBackendDescribed(m) {
@@ -515,8 +526,16 @@ func maybeDispatchVisionEnhancement(
 			continue
 		}
 		desc := strings.TrimSpace(descriptions[slot])
+		isDeco := decorative[slot]
 		slot++
 		if desc == "" {
+			if isDeco {
+				decorativeItems++
+				m := maps.Clone(clean.ToMap())
+				delete(m, "media_ref")
+				delete(m, "image")
+				clean = parser.DocItemFromMap(m)
+			}
 			enhanced = append(enhanced, clean)
 			continue
 		}
@@ -531,6 +550,10 @@ func maybeDispatchVisionEnhancement(
 			enhanced = append(enhanced, parser.DocItemFromMap(m))
 		}
 		modified = true
+	}
+	if decorativeItems > 0 {
+		common.Debug("vision enhancement: skipped decorative slide images",
+			zap.Int("skipped_items", decorativeItems))
 	}
 	dispatched.JSON = enhanced
 
@@ -552,6 +575,48 @@ func buildFigureVisionPrompt(language string) (string, error) {
 		return "", err
 	}
 	return renderFigureVisionLanguage(template, language), nil
+}
+
+func buildSlideVisionPrompt(language string) (string, error) {
+	template, err := (prompts.EmbeddedPromptLoader{}).Load("vision_llm_slide_describe_prompt")
+	if err != nil {
+		return "", err
+	}
+	return renderFigureVisionLanguage(template, language), nil
+}
+
+func isSlideFileType(fileType utility.FileType) bool {
+	return fileType == utility.FileTypePPTX || fileType == utility.FileTypePPT
+}
+
+func applySlideVisionContext(prompt, slideContext string) string {
+	trimmed := strings.TrimSpace(slideContext)
+	if strings.Contains(prompt, "{{ slide_context }}") || strings.Contains(prompt, "{{slide_context}}") {
+		value := trimmed
+		if value == "" {
+			value = "(none)"
+		}
+		out := strings.ReplaceAll(prompt, "{{ slide_context }}", value)
+		return strings.ReplaceAll(out, "{{slide_context}}", value)
+	}
+	if trimmed == "" {
+		return prompt
+	}
+	return prompt + "\n\nNative slide context (already extracted, do not repeat):\n" + trimmed
+}
+
+func classifySlideVisionNoOp(answer string) (skipText, dropMedia bool) {
+	cleaned := strings.TrimSpace(answer)
+	cleaned = strings.Trim(cleaned, "`\"' ")
+	cleaned = strings.TrimRight(cleaned, ".!。！")
+	switch strings.ToUpper(strings.TrimSpace(cleaned)) {
+	case "DECORATIVE":
+		return true, true
+	case "NONE":
+		return true, false
+	default:
+		return false, false
+	}
 }
 
 func buildVisionMessages(prompt, imageBase64 string) []modelModule.Message {
@@ -596,13 +661,70 @@ func defaultVisionChatInvoker(
 	return resp, err
 }
 
-// visionModelSeed memoizes the readiness-gate resolution so a run resolves
-// the model once for its first VLM invocation; later invocations and failover
+// resolvedModelTarget holds one resolved model endpoint along with whether
+// it came from a direct gp- model-group resolution (eligible for failover flip).
+type resolvedModelTarget struct {
+	driver    modelModule.ModelDriver
+	modelName string
+	// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
+	// group) the target resolved from; the flip retires exactly it.
+	modelID   string
+	apiConfig *modelModule.APIConfig
+	fromGroup bool
+}
+
+// resolveModelWithTenantFallback resolves modelRef (falling back to the
+// tenant's default model of modelType when modelRef is empty or resolution
+// fails). fromGroup is true only when modelRef resolved directly as a gp-
+// group member; a fallback to the tenant default never claims group membership.
+func resolveModelWithTenantFallback(
+	ctx context.Context,
+	db *gorm.DB,
+	tenantID string,
+	modelType entity.ModelType,
+	modelRef string,
+	warnMsg string,
+	extraFields ...zap.Field,
+) (*resolvedModelTarget, error) {
+	target := &resolvedModelTarget{}
+	var err error
+	primary := false
+	if modelRef != "" {
+		target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, modelType, modelRef)
+		if err == nil {
+			primary = true
+		} else {
+			fields := make([]zap.Field, 0, len(extraFields)+3)
+			fields = append(fields, extraFields...)
+			fields = append(fields, zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
+			common.Warn(warnMsg, fields...)
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, modelType)
+		}
+	} else {
+		target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, modelType)
+	}
+	if err == nil && target.driver == nil {
+		if modelType == entity.ModelTypeImage2Text {
+			err = fmt.Errorf("no usable vision model")
+		} else {
+			err = fmt.Errorf("no usable %s model", modelType)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, refIsGroup := common.ParseGroupModelRef(modelRef)
+	target.fromGroup = refIsGroup && primary
+	return target, nil
+}
+
+// chatModelSeed memoizes the readiness-gate resolution so a run resolves
+// the model once for its first invocation; later invocations and failover
 // retries re-resolve fresh so gp- references can flip members. fromGroup
 // records whether the seeded target came from a successful per-ref resolve
 // (a genuine gp- member); a gate that fell back to the tenant default seeds
 // fromGroup=false so its failures never flip a group member.
-type visionModelSeed struct {
+type chatModelSeed struct {
 	mu        sync.Mutex
 	ready     bool
 	driver    modelModule.ModelDriver
@@ -615,13 +737,13 @@ type visionModelSeed struct {
 	fromGroup bool
 }
 
-func (s *visionModelSeed) store(driver modelModule.ModelDriver, modelName, modelID string, apiConfig *modelModule.APIConfig, fromGroup bool) {
+func (s *chatModelSeed) store(driver modelModule.ModelDriver, modelName, modelID string, apiConfig *modelModule.APIConfig, fromGroup bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ready, s.driver, s.modelName, s.modelID, s.apiConfig, s.fromGroup = true, driver, modelName, modelID, apiConfig, fromGroup
 }
 
-func (s *visionModelSeed) take() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, bool, bool) {
+func (s *chatModelSeed) take() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, bool, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.ready {
@@ -644,61 +766,53 @@ func visionChatWithFailover(
 	modelRef string,
 	messages []modelModule.Message,
 	invoker func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error),
-	seed *visionModelSeed,
+	seed *chatModelSeed,
 ) (*modelModule.ChatResponse, error) {
-	type visionTarget struct {
-		driver    modelModule.ModelDriver
-		modelName string
-		// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
-		// group) the target resolved from; the flip retires exactly it.
-		modelID   string
-		apiConfig *modelModule.APIConfig
-		fromGroup bool
+	return chatWithModelFailover(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef, messages, invoker, seed)
+}
+
+// chatWithModelFailover wraps one model chat invocation with model-group
+// failover for the given modelType: resolution runs per attempt so a gp-
+// reference re-picks the current member, and only an invocation that actually
+// targeted a resolved gp- member flips it inactive and replays.
+func chatWithModelFailover(
+	ctx context.Context,
+	db *gorm.DB,
+	tenantID string,
+	modelType entity.ModelType,
+	modelRef string,
+	messages []modelModule.Message,
+	invoker func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error),
+	seed *chatModelSeed,
+) (*modelModule.ChatResponse, error) {
+	warnMsg := "model dispatch: per-call resolve failed, falling back to tenant default"
+	var warnFields []zap.Field
+	if modelType == entity.ModelTypeImage2Text {
+		warnMsg = "vision enhancement: per-call VLM resolve failed, falling back to tenant default"
+	} else {
+		warnFields = []zap.Field{zap.String("modelType", modelType.String())}
 	}
-	resolveTarget := func(ctx context.Context) (*visionTarget, error) {
+	resolveTarget := func(ctx context.Context) (*resolvedModelTarget, error) {
 		if seed != nil {
 			if driver, modelName, modelID, apiConfig, fromGroup, ok := seed.take(); ok {
 				// fromGroup is tracked at seed time: true only when the gate
 				// resolved the per-ref model itself, so a fallback to the
 				// tenant default can never claim to be a group member.
-				return &visionTarget{driver: driver, modelName: modelName, modelID: modelID, apiConfig: apiConfig, fromGroup: fromGroup}, nil
+				return &resolvedModelTarget{driver: driver, modelName: modelName, modelID: modelID, apiConfig: apiConfig, fromGroup: fromGroup}, nil
 			}
 		}
-		target := &visionTarget{}
-		var err error
-		primary := false
-		if modelRef != "" {
-			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
-			if err == nil {
-				primary = true
-			} else {
-				common.Warn("vision enhancement: per-call VLM resolve failed, falling back to tenant default",
-					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
-				target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
-			}
-		} else {
-			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
-		}
-		if err == nil && target.driver == nil {
-			err = fmt.Errorf("no usable vision model")
-		}
-		if err != nil {
-			return nil, err
-		}
-		_, refIsGroup := common.ParseGroupModelRef(modelRef)
-		target.fromGroup = refIsGroup && primary
-		return target, nil
+		return resolveModelWithTenantFallback(ctx, db, tenantID, modelType, modelRef, warnMsg, warnFields...)
 	}
-	var target *visionTarget
+	var target *resolvedModelTarget
 	var resp *modelModule.ChatResponse
-	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef,
+	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, modelType, modelRef,
 		resolveTarget,
-		func(ctx context.Context) (*visionTarget, error) {
+		func(ctx context.Context) (*resolvedModelTarget, error) {
 			// Re-resolve fresh: the seed (if any) was already consumed and a
 			// retry must pick the group's currently active member.
 			return resolveTarget(ctx)
 		},
-		func(ctx context.Context, t *visionTarget) error {
+		func(ctx context.Context, t *resolvedModelTarget) error {
 			target = t
 			r, invErr := invoker(ctx, t.driver, t.modelName, messages, t.apiConfig)
 			if invErr == nil {
@@ -706,7 +820,7 @@ func visionChatWithFailover(
 			}
 			return invErr
 		},
-		func(t *visionTarget) string { return t.modelID },
+		func(t *resolvedModelTarget) string { return t.modelID },
 		func(failErr error) bool {
 			return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
 		})

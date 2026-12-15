@@ -129,7 +129,7 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 	if hb := bootstrap.StartHeartbeat(
 		common.ServerTypeFileSyncer,
 		fmt.Sprintf("syncer-%s", fileSyncer.ID()[:8]),
-		0,
+		syncerPort,
 		globalConfig.GetHeartbeatInterval(),
 	); hb != nil {
 		defer hb.Wait()

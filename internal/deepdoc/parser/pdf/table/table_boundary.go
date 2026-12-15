@@ -1,0 +1,108 @@
+package table
+
+import (
+	"cmp"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+
+	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+)
+
+func pageEdgeTablesMatch(a, b pdf.Position, pageHeights, medianHeights map[int]float64) bool {
+	if !hasTableWidthOverlap(a, b) {
+		return false
+	}
+
+	page := a.PageNumbers[0]
+	lineHeight := medianHeights[page]
+	if lineHeight <= 0 {
+		lineHeight = 10
+	}
+	gap := max(0, b.Top)
+	if height := pageHeights[page]; height > 0 {
+		gap += max(0, height-a.Bottom)
+	}
+	return gap <= 23*lineHeight
+}
+
+func hasTableWidthOverlap(a, b pdf.Position) bool {
+	width := max(a.Right-a.Left, b.Right-b.Left)
+	overlap := min(a.Right, b.Right) - max(a.Left, b.Left)
+	return width > 0 && overlap >= .75*width
+}
+
+// A heading only blocks a link when it lies between the two table regions.
+func hasTableBoundary(boxes []pdf.TextBox, a, b pdf.Position) bool {
+	for _, box := range boxes {
+		if box.LayoutType == pdf.LayoutTypeHeader || box.LayoutType == pdf.LayoutTypeFooter {
+			continue
+		}
+		y := (box.Top + box.Bottom) / 2
+		between := (box.PageNumber == a.PageNumbers[0] && y > a.Bottom &&
+			box.X1 > a.Left && box.X0 < a.Right) ||
+			(box.PageNumber == b.PageNumbers[0] && y < b.Top &&
+				box.X1 > b.Left && box.X0 < b.Right)
+		if !between || isContinuationCaption(box.Text) {
+			continue
+		}
+		if box.LayoutType == pdf.LayoutTypeTitle || box.LayoutType == pdf.LayoutTypeReference ||
+			CaptionKind(pdf.Section{Text: box.Text, LayoutType: box.LayoutType}) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// A standalone marker or a delimited suffix can describe a continuation.
+var continuationMarker = regexp.MustCompile(`(?i)(?:^` + continuationPhrase +
+	`|` + parenthesizedContinuation + `|\p{Pd}\s*` + continuationPhrase + `)$`)
+
+func isContinuationCaption(text string) bool {
+	return continuationMarker.MatchString(strings.TrimSpace(text))
+}
+
+func pageColumnsMatch(a, b pdf.TableItem, ar, br pdf.Position) bool {
+	if a.RenderVH || len(a.Grid) == 0 || len(b.Grid) == 0 ||
+		a.RegionRight <= a.RegionLeft || b.RegionRight <= b.RegionLeft {
+		return true
+	}
+	left, right := pageColumnDividers(a, ar), pageColumnDividers(b, br)
+	if left == nil || right == nil {
+		return true
+	}
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if math.Abs(left[i]-right[i]) > .065 {
+			return false
+		}
+	}
+	return true
+}
+
+func pageColumnDividers(table pdf.TableItem, region pdf.Position) []float64 {
+	if table.Scale <= 0 {
+		return nil
+	}
+	var columns []pdf.TSRCell
+	for _, cell := range table.Cells {
+		if cell.Label == "table column" && cell.X1 > cell.X0 {
+			columns = append(columns, cell)
+		}
+	}
+	if len(columns) == 0 {
+		return nil
+	}
+	slices.SortFunc(columns, func(a, b pdf.TSRCell) int {
+		return cmp.Compare(a.X0, b.X0)
+	})
+	dividers := make([]float64, 0, max(0, len(columns)-1))
+	for i := 1; i < len(columns); i++ {
+		x := ((columns[i-1].X1+columns[i].X0)/2 + table.CropOffX) / table.Scale
+		dividers = append(dividers, (x-region.Left)/(region.Right-region.Left))
+	}
+	return dividers
+}

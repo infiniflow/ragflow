@@ -60,7 +60,6 @@ function AdminLogin() {
         const authorization = (headers as AxiosResponseHeaders)?.get(
           Authorization,
         );
-        const token = req.data.access_token;
 
         // Lift to global user info context
         setCurrentUserInfo({
@@ -70,7 +69,6 @@ function AdminLogin() {
 
         adminStorage.saveLoginCredentials({
           authorization: authorization as string,
-          token,
           userInfo: JSON.stringify({
             ...req.data,
             name: req.data.nickname,
@@ -136,7 +134,7 @@ function AdminLogin() {
 
         <div className="absolute top-3 left-0 w-full">
           <div className="absolute mt-12 ml-12 flex items-center">
-            <img className="size-8 mr-5" src="/logo.svg" alt="logo" />
+            <img className="mr-5 size-8" src="/logo.svg" alt="logo" />
             <span className="text-xl font-bold">RAGFlow</span>
           </div>
 

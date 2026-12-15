@@ -37,6 +37,33 @@ func TestSystemOneFactoryRegistration(t *testing.T) {
 	}
 }
 
+func TestSystemOneProviderConfig(t *testing.T) {
+	previous := GetProviderManager()
+	t.Cleanup(func() { setProviderManager(previous) })
+	dir, restore := setupProviderTestDir(t, "systemone.json")
+	defer restore()
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+
+	pm := GetProviderManager()
+	provider := pm.FindProvider("SystemOne")
+	if provider == nil {
+		t.Fatal("SystemOne provider not found")
+	}
+	const defaultURL = "https://maas.qianwenaiapi.com/compatible-mode/v1"
+	if got := provider.URL["default"]; got != defaultURL {
+		t.Errorf("url.default=%q, want %q", got, defaultURL)
+	}
+	model := pm.FindModel(provider, "decision-model-preview")
+	if model == nil {
+		t.Fatal("decision-model-preview not found")
+	}
+	if len(model.ModelTypes) != 1 || model.ModelTypes[0] != "decision" {
+		t.Errorf("model_types=%v, want [decision]", model.ModelTypes)
+	}
+}
+
 // A System One endpoint has no chat shape; answering with an empty ChatResponse
 // would look like a model that replied with nothing rather than a wrong choice.
 func TestSystemOneRefusesChat(t *testing.T) {

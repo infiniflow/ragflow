@@ -12,6 +12,7 @@ export interface MemoryListParams {
   orderby?: string;
   desc?: boolean;
   owner_ids?: string[];
+  permissions?: string;
 }
 export type MemoryType = 'raw' | 'semantic' | 'episodic' | 'procedural';
 export type StorageType = 'table' | 'graph';
@@ -53,6 +54,7 @@ export interface MemoryListResponse {
 export interface MemoryFiltersResponse {
   filter: {
     owner: Array<{ id: string; label: string; count: number }>;
+    permission?: Array<{ id: string; label: string; count: number }>;
     memory_type: Array<{ id: string; label: string; count: number }>;
     storage_type: Array<{ id: string; label: string; count: number }>;
   };

@@ -63,6 +63,19 @@ type ListSearchAppsResponse struct {
 	Total      int64                    `json:"total"`
 }
 
+type SearchPermissionFilter struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+}
+
+type SearchFiltersResponse struct {
+	Filter struct {
+		Owner      []*entity.SearchOwnerFilter `json:"owner"`
+		Permission []SearchPermissionFilter    `json:"permission,omitempty"`
+	} `json:"filter"`
+	Total int64 `json:"total"`
+}
+
 type SearchShareDetail struct {
 	ID           string                 `json:"id"`
 	Avatar       *string                `json:"avatar"`
@@ -75,11 +88,12 @@ type SearchShareDetail struct {
 }
 
 // ListSearches list search apps with advanced filtering (equivalent to list_search_app)
-func (s *SearchService) ListSearches(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string) (*ListSearchAppsResponse, error) {
+func (s *SearchService) ListSearches(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string, permissionFilter int32) (*ListSearchAppsResponse, error) {
 	checker := permission.NewDatabaseChecker(dao.DB)
 	scope, err := checker.QueryScope(ctx, permission.ScopeQuery{
-		Kind:      permission.ResourceKindSearchApp,
-		Operation: permission.OperationRead,
+		Kind:             permission.ResourceKindSearchApp,
+		Operation:        permission.OperationRead,
+		PermissionFilter: permissionFilter,
 	})
 	if err != nil {
 		return nil, err
@@ -120,6 +134,57 @@ func (s *SearchService) ListSearches(ctx context.Context, keywords string, page,
 	}, nil
 }
 
+func (s *SearchService) ListSearchFilters(ctx context.Context) (*SearchFiltersResponse, error) {
+	cachedCtx := permission.WithRequestCache(ctx)
+	checker := permission.NewDatabaseChecker(dao.DB)
+	scopeQuery := permission.ScopeQuery{
+		Kind:      permission.ResourceKindSearchApp,
+		Operation: permission.OperationRead,
+	}
+	scope, err := checker.QueryScope(cachedCtx, scopeQuery)
+	if err != nil {
+		return nil, err
+	}
+	var total int64
+	if err := scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})).Count(&total).Error; err != nil {
+		return nil, err
+	}
+	owners, err := s.searchDAO.GetOwnerFilterByQuery(cachedCtx, scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})))
+	if err != nil {
+		return nil, err
+	}
+	resp := &SearchFiltersResponse{Total: total}
+	resp.Filter.Owner = owners
+	resp.Filter.Permission = make([]SearchPermissionFilter, 0)
+	if !permission.ResourcePermissionFilterEnabled() {
+		return resp, nil
+	}
+	for _, option := range []struct {
+		id         string
+		permission int32
+	}{
+		{"read", permission.ResourcePermissionRead},
+		{"write", permission.ResourcePermissionWrite},
+		{"manage", permission.ResourcePermissionManage},
+		{"owner", permission.ResourcePermissionOwner},
+	} {
+		filterQuery := scopeQuery
+		filterQuery.PermissionFilter = option.permission
+		filterScope, err := checker.QueryScope(cachedCtx, filterQuery)
+		if err != nil {
+			return nil, err
+		}
+		var count int64
+		if err := filterScope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})).Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			resp.Filter.Permission = append(resp.Filter.Permission, SearchPermissionFilter{ID: option.id, Count: count})
+		}
+	}
+	return resp, nil
+}
+
 // toSearchAppResponse converts search model to response format
 func (s *SearchService) toSearchAppResponse(search *entity.SearchListItem) map[string]interface{} {
 	nickname := ""
@@ -154,14 +219,13 @@ func (s *SearchService) toSearchAppResponse(search *entity.SearchListItem) map[s
 }
 
 // CreateSearchResponse create search response
-// Reference: api/apps/restful_apis/search_api.py::create - returns {"search_id": req["id"]}
+// Returns {"search_id": <search id>}.
 type CreateSearchResponse struct {
 	SearchID string `json:"search_id"` // UUID format
 }
 
 // CreateSearch creates a new search app
-// Reference: api/apps/restful_apis/search_api.py::create
-// Python implementation steps:
+// Steps:
 // 1. Get JSON request body with name (required) and description (optional)
 // 2. Validate name is a string, non-empty, and at most 128 characters
 // 3. Generate unique name using duplicate_name(SearchService.query, name, tenant_id)
@@ -560,7 +624,6 @@ func BuildSearchConfigResponse(searchConfig map[string]interface{}) map[string]i
 }
 
 // UpdateSearchRequest update search request
-// Reference: api/apps/restful_apis/search_api.py::update
 // Required fields: name, search_config
 // Optional fields: description
 // Immutable fields: search_id, tenant_id, created_by, update_time, id (will be removed)

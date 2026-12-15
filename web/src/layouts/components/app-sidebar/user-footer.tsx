@@ -198,7 +198,7 @@ export function UserFooter() {
         title={collapseLabel}
         onClick={toggleCollapsed}
         className={cn(
-          'h-8 w-full shrink-0 bg-bg-card px-2 max-md:hidden',
+          'h-8 w-full shrink-0 px-2 hover:bg-bg-card focus-visible:bg-bg-card max-md:hidden',
           collapsed ? 'justify-center' : 'justify-end',
         )}
       >

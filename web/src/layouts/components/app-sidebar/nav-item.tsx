@@ -43,7 +43,7 @@ export function NavItemLink({ item }: { item: NavItem }) {
     <NavItemTooltip collapsed={collapsed} label={t(item.labelKey)}>
       <Button
         asLink
-        to={item.path}
+        to={`${item.path}${item.search ?? ''}`}
         block={!collapsed}
         variant="ghost"
         aria-label={t(item.labelKey)}
@@ -159,8 +159,10 @@ export function CollapsibleNavGroup({
         <ul
           id={id}
           className={cn(
-            'mt-1 flex flex-col gap-1',
-            collapsed ? 'items-center' : 'max-md:items-center md:ps-2.5',
+            'mt-1 flex flex-col gap-1 transition-[padding-inline-start] duration-300 ease-in-out',
+            collapsed
+              ? 'items-center md:ps-0'
+              : 'max-md:items-center md:ps-2.5',
           )}
         >
           {items.map((child) => {
@@ -179,12 +181,12 @@ export function CollapsibleNavGroup({
                     className={cn(
                       'h-9 justify-start gap-2.5 rounded-xl px-3 text-sm',
                       collapsed
-                        ? 'size-9 justify-center p-0'
-                        : 'max-md:size-9 max-md:justify-center max-md:p-0',
+                        ? 'size-10 justify-center p-0'
+                        : 'max-md:size-10 max-md:justify-center max-md:p-0',
                       isChildActive && 'bg-bg-card text-text-primary',
                     )}
                   >
-                    {ChildIcon && <ChildIcon className="size-4 shrink-0" />}
+                    {ChildIcon && <ChildIcon className="size-5 shrink-0" />}
                     <span
                       className={cn(
                         'hidden truncate',

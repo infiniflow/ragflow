@@ -707,7 +707,7 @@ func TestSharedParserUsesSmallestImageWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	overrides := map[string]any{"parse": map[string]any{"enable_vision_enhancement": true}}
-	got := pipe.imageContextOverrides(overrides)["parse"].(map[string]any)
+	got := pipe.componentOverrides(overrides)["parse"].(map[string]any)
 	if got["_docx_image_context_size"] != 2 || got["enable_vision_enhancement"] != true {
 		t.Fatalf("parser params = %v", got)
 	}

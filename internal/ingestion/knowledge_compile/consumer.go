@@ -1400,6 +1400,10 @@ type mergedWikiPageDeleter interface {
 	DeleteMergedWikiPages(ctx context.Context, tenant, kb string, ids []string) error
 }
 
+type mergedWikiPageLinkUpdater interface {
+	removeMergedWikiLinksToPages(ctx context.Context, tenant, kb string, pages []kccommon.Product) error
+}
+
 // deleteMissingScopedWikiPages removes the merged wiki pages whose contribution
 // was dropped by this batch (present in affectedKeys but no longer in current).
 // It takes the already-loaded merged pages (existingPages) so the merge step can
@@ -1418,6 +1422,7 @@ func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb,
 		}
 	}
 	ids := make([]string, 0)
+	deletedPagesByKey := make(map[string]kccommon.Product)
 	for _, page := range existingPages {
 		key := wikiPageMergeKey(page)
 		if _, scoped := affected[key]; !scoped {
@@ -1425,13 +1430,43 @@ func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb,
 		}
 		if _, remains := present[key]; !remains && page.ID != "" {
 			ids = append(ids, page.ID)
+			deletedPagesByKey[key] = page
 		}
 	}
-	if len(ids) == 0 {
+	// Keep link cleanup retryable if the page deletion succeeded but updating
+	// backlinks failed. The previous contribution snapshot still supplies each
+	// affected page identity on retry, even though the merged row is already gone.
+	for key := range affected {
+		if _, remains := present[key]; remains {
+			continue
+		}
+		if _, known := deletedPagesByKey[key]; known {
+			continue
+		}
+		pageType, slug, ok := strings.Cut(key, "\x00")
+		if !ok || pageType == "id" || slug == "" {
+			continue
+		}
+		deletedPagesByKey[key] = kccommon.Product{Meta: map[string]any{"page_type": pageType, "slug": slug}}
+	}
+	if len(deletedPagesByKey) == 0 {
 		return nil, nil
 	}
+	deletedPages := make([]kccommon.Product, 0, len(deletedPagesByKey))
+	for _, page := range deletedPagesByKey {
+		deletedPages = append(deletedPages, page)
+	}
 	if err := c.withWriteLock(ctx, kb, token, func() error {
-		return deleter.DeleteMergedWikiPages(ctx, tenant, kb, ids)
+		if len(ids) > 0 {
+			if err := deleter.DeleteMergedWikiPages(ctx, tenant, kb, ids); err != nil {
+				return err
+			}
+		}
+		updater, ok := c.writer.(mergedWikiPageLinkUpdater)
+		if !ok {
+			return fmt.Errorf("knowledge_compile: Wiki page link cleanup is unsupported")
+		}
+		return updater.removeMergedWikiLinksToPages(ctx, tenant, kb, deletedPages)
 	}); err != nil {
 		return nil, err
 	}

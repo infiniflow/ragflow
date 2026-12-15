@@ -32,6 +32,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AkmalOt/gomsg"
 	"go.uber.org/zap"
@@ -225,6 +226,41 @@ func decodeHeaderWord(val string) string {
 	return decoded
 }
 
+// encodedWordRe matches an RFC 2047 encoded-word. Its tokens are printable
+// ASCII other than "?", so a malformed word holding raw 8-bit bytes is not
+// matched and goes through charset conversion with the text around it.
+var encodedWordRe = regexp.MustCompile(`=\?[\x21-\x3E\x40-\x7E]+\?[BbQq]\?[\x21-\x3E\x40-\x7E]*\?=`)
+
+// decodeRawHeaderSpans converts the raw 8-bit text of a header value from
+// charset to UTF-8 and leaves its encoded-words as they are, so that
+// decodeHeaderWord can still find them. Converting the whole value would
+// turn an ASCII encoded-word into other text when the charset is not
+// ASCII-compatible, such as UTF-16. For the same reason, the ASCII linear
+// whitespace between two encoded-words is kept as it is, so that
+// decodeHeaderWord still joins the words (RFC 2047 section 6.2).
+func decodeRawHeaderSpans(v, charset string) string {
+	var out strings.Builder
+	last := 0
+	convert := func(span string) {
+		if span == "" {
+			return
+		}
+		decoded, _ := charsetlib.DecodeToUTF8([]byte(span), charset)
+		out.Write(decoded)
+	}
+	for i, loc := range encodedWordRe.FindAllStringIndex(v, -1) {
+		if gap := v[last:loc[0]]; i > 0 && strings.Trim(gap, " \t\r\n") == "" {
+			out.WriteString(gap)
+		} else {
+			convert(gap)
+		}
+		out.WriteString(v[loc[0]:loc[1]])
+		last = loc[1]
+	}
+	convert(v[last:])
+	return out.String()
+}
+
 // -- .eml parsing (RFC 5322 with multipart support) --
 
 func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
@@ -240,12 +276,34 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	// each value explicitly; otherwise a non-ASCII subject/from arrives as
 	// an unreadable "=?utf-8?B?...?=" blob that chunk delimiters then shred
 	// at the "?" characters.
+	//
+	// Older mail clients (common in Korea, China and Japan) write non-ASCII
+	// header text as raw 8-bit bytes in the message charset instead of as
+	// encoded-words. Such a value is not valid UTF-8; it is converted with
+	// the charset the message declares before encoded-words are decoded.
+	// Reading that charset may need the multipart part headers. Only the
+	// bytes read up to the first part that declares one are kept, and they
+	// are put back in front of the rest of the body for readMailBody.
+	var body io.Reader = msg.Body
+	headerCharset, headerCharsetRead := "", false
+	decodeHeaderValue := func(v string) string {
+		if !utf8.ValidString(v) {
+			if !headerCharsetRead {
+				var consumed bytes.Buffer
+				headerCharset = declaredMessageCharset(msg.Header.Get("Content-Type"), io.TeeReader(msg.Body, &consumed))
+				body = io.MultiReader(&consumed, msg.Body)
+				headerCharsetRead = true
+			}
+			v = decodeRawHeaderSpans(v, headerCharset)
+		}
+		return decodeHeaderWord(v)
+	}
 	meta := map[string]any{}
 	for key, vals := range msg.Header {
 		keyLower := strings.ToLower(key)
 		decoded := make([]string, len(vals))
 		for i, v := range vals {
-			decoded[i] = decodeHeaderWord(v)
+			decoded[i] = decodeHeaderValue(v)
 		}
 		val := strings.Join(decoded, ", ")
 		switch keyLower {
@@ -275,7 +333,7 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	if target["body"] || needAttachments {
 		contentType := msg.Header.Get("Content-Type")
 		cte := msg.Header.Get("Content-Transfer-Encoding")
-		bodyText, bodyHTML, attachments := readMailBody(msg.Body, contentType, cte, needAttachments)
+		bodyText, bodyHTML, attachments := readMailBody(body, contentType, cte, needAttachments)
 		// Always emit text/text_html when "body" is requested, to match the
 		// Python flow parser contract (rag/flow/parser/parser.py:_email),
 		// which sets both unconditionally (empty string for a missing part)
@@ -290,6 +348,35 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	}
 
 	return content, nil
+}
+
+// declaredMessageCharset returns the charset a message declares for its text:
+// the charset parameter of its Content-Type, or else that of the first part
+// (searched depth first through nested multiparts) that declares one. It
+// returns "" when nothing is declared. The body is read only when the
+// Content-Type itself declares no charset, and only up to the part that
+// does; nested multiparts are read through their part readers, not copied.
+func declaredMessageCharset(contentType string, body io.Reader) string {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return ""
+	}
+	if cs := params["charset"]; cs != "" {
+		return cs
+	}
+	if !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
+		return ""
+	}
+	mr := multipart.NewReader(body, params["boundary"])
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			return ""
+		}
+		if cs := declaredMessageCharset(part.Header.Get("Content-Type"), part); cs != "" {
+			return cs
+		}
+	}
 }
 
 // readMailBody reads the body of an email message, handling

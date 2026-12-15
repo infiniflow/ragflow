@@ -9,7 +9,6 @@ import {
   LucideServerCrash,
   LucideSquareUserRound,
   LucideUserCog,
-  LucideUserStar,
   LucideZap,
 } from 'lucide-react';
 
@@ -57,11 +56,6 @@ const AdminNavigationLayout = () => {
       ...(IS_ENTERPRISE
         ? [
             {
-              path: Routes.AdminWhitelist,
-              name: t('admin.registrationWhitelist'),
-              icon: <LucideUserStar className="size-[1em]" />,
-            },
-            {
               path: Routes.AdminRoles,
               name: t('admin.roles'),
               icon: <LucideSquareUserRound className="size-[1em]" />,
@@ -105,7 +99,7 @@ const AdminNavigationLayout = () => {
     <main className="w-screen h-screen flex flex-row px-6 pt-12 pb-6 dark:*:focus-visible:ring-white">
       <aside className="w-72 min-h-0 mr-6 flex flex-col gap-6">
         <div className="flex shrink-0 items-center mb-6">
-          <img className="size-8 mr-5" src="/logo.svg" alt="logo" />
+          <img className="mr-5 size-8" src="/logo.svg" alt="logo" />
           <span className="text-xl font-bold">{t('admin.title')}</span>
         </div>
 

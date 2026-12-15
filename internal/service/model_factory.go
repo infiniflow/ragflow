@@ -281,21 +281,31 @@ func (f *ModelFactory) NewDefaultTTSModel(ctx context.Context) (*modelModule.TTS
 	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
+// IsBuiltinOCRModelRef reports whether ref names a startup-configured or
+// in-process DeepDoc OCR backend. These references have no persisted model row,
+// so callers that validate model references must resolve them by value.
+func IsBuiltinOCRModelRef(modelType entity.ModelType, ref string) bool {
+	if modelType != entity.ModelTypeOCR {
+		return false
+	}
+	modelName, instanceName, providerName := splitRightAnchoredModelName(ref)
+	return (modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow") ||
+		strings.TrimSpace(ref) == "deepdoc"
+}
+
 // ResolveInfo returns model metadata without exposing API credentials or a driver.
 func (f *ModelFactory) ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error) {
-	if modelType == entity.ModelTypeOCR {
+	if IsBuiltinOCRModelRef(modelType, modelRef) {
 		modelName, instanceName, providerName := splitRightAnchoredModelName(modelRef)
-		if modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow" {
-			if err := f.authorize(ctx); err != nil {
-				return nil, err
-			}
-			return &modelModule.ModelInfo{
-				Name:         modelName,
-				ProviderName: providerName,
-				InstanceName: instanceName,
-				ModelTypes:   []string{entity.ModelTypeOCR.String()},
-			}, nil
+		if err := f.authorize(ctx); err != nil {
+			return nil, err
 		}
+		return &modelModule.ModelInfo{
+			Name:         strings.TrimSpace(modelName),
+			ProviderName: providerName,
+			InstanceName: instanceName,
+			ModelTypes:   []string{entity.ModelTypeOCR.String()},
+		}, nil
 	}
 	if err := f.authorize(ctx); err != nil {
 		return nil, err
@@ -490,9 +500,16 @@ func modelInfoWithTenantExtra(modelInfo *modelModule.Model, modelEntity *entity.
 		model.ContextLength = &contextLength
 	}
 	if modelEntity.ModelType == 0 && len(extra.ModelTypes) > 0 {
-		model.ModelTypes = append([]string(nil), extra.ModelTypes...)
-		model.ModelTypeMap = make(map[string]bool, len(extra.ModelTypes))
+		// Persisted rows may still carry the pre-Go "image2text" or the
+		// catalog "vision" spelling; collapse both to "vlm".
+		model.ModelTypes = make([]string, 0, len(extra.ModelTypes))
 		for _, modelType := range extra.ModelTypes {
+			if modelType = entity.CanonicalModelTypeName(modelType); modelType != "" {
+				model.ModelTypes = append(model.ModelTypes, modelType)
+			}
+		}
+		model.ModelTypeMap = make(map[string]bool, len(model.ModelTypes))
+		for _, modelType := range model.ModelTypes {
 			model.ModelTypeMap[modelType] = true
 		}
 		if documentParseSupported {
@@ -646,6 +663,10 @@ func (f *ModelFactory) DefaultModelRefPreservingGroup(ctx context.Context, model
 }
 
 func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
+	return f.defaultModelReferenceIn(ctx, dao.DB, modelType)
+}
+
+func (f *ModelFactory) defaultModelReferenceIn(ctx context.Context, db *gorm.DB, modelType entity.ModelType) (string, error) {
 	if modelType == 0 {
 		return "", fmt.Errorf("%w: model type is required", errModelConfigUnavailable)
 	}
@@ -654,17 +675,17 @@ func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType enti
 	var membership *entity.UserTenant
 	var err error
 	if userID == "" {
-		membership, err = f.tenantOwnerMembership(ctx, tenantID)
+		membership, err = f.userTenantDAO.GetOwnerByTenantID(ctx, db, tenantID)
 	} else {
-		membership, err = f.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
+		membership, err = f.userTenantDAO.FilterByUserIDAndTenantID(ctx, db, userID, tenantID)
 		if errors.Is(err, gorm.ErrRecordNotFound) && userID == tenantID {
-			membership, err = f.tenantOwnerMembership(ctx, tenantID)
+			membership, err = f.userTenantDAO.GetOwnerByTenantID(ctx, db, tenantID)
 		}
 	}
 	if err != nil {
 		return "", fmt.Errorf("failed to get user tenant model settings: %s type %s: %w", tenantID, modelType, err)
 	}
-	refs, err := defaultModelReferences(ctx, membership)
+	refs, err := defaultModelReferences(db.WithContext(ctx), membership)
 	if err != nil {
 		return "", err
 	}
@@ -674,9 +695,9 @@ func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType enti
 	return "", fmt.Errorf("no default %s model is set: %w", modelType, ErrNoDefaultModel)
 }
 
-func defaultModelReferences(ctx context.Context, membership *entity.UserTenant) (map[entity.ModelType]string, error) {
+func defaultModelReferences(db *gorm.DB, membership *entity.UserTenant) (map[entity.ModelType]string, error) {
 	refs := userDefaultModelReferences(membership)
-	if err := applyRoleDefaultModelReferences(ctx, membership, refs); err != nil {
+	if err := applyRoleDefaultModelReferences(db, membership, refs); err != nil {
 		return nil, err
 	}
 	return refs, nil

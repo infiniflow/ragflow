@@ -13,7 +13,7 @@ export function NextBanner() {
         <span className="font-normal text-text-primary">
           {t('header.welcome')}{' '}
         </span>
-        <span className="font-bold text-transparent bg-clip-text bg-gradient-to-l from-[#40EBE3] to-[#4A51FF]">
+        <span className="bg-accent-gradient bg-clip-text font-bold text-transparent">
           RAGFlow
         </span>
       </h1>

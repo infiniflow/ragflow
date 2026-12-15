@@ -205,11 +205,18 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 	// Print RAGFlow version
 	common.Info(fmt.Sprintf("RAGFlow ingestion service version: %s", common.GetRAGFlowVersion()))
 
+	// Allocate a unique instance name for the admin heartbeat. A failed
+	// allocation must stop startup instead of falling back to a random name.
+	name, err := nextIngestorName(ctx)
+	if err != nil {
+		return err
+	}
+
 	// Start heartbeat reporter to admin server
 	if hb := bootstrap.StartHeartbeat(
 		common.ServerTypeIngestion,
-		fmt.Sprintf("ingestor-%s", ingestor.ID()[:8]),
-		0,
+		name,
+		ingestorPort,
 		globalConfig.GetHeartbeatInterval(),
 	); hb != nil {
 		defer func() {

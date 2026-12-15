@@ -49,7 +49,7 @@ import MarkdownContent from './markdown-content';
 import MindMapSheet from './mindmap-sheet';
 import { RAGFlowLogo } from './ragflow-logo';
 import RetrievalDocuments from './retrieval-documents';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import classNames from 'classnames';
 
 export default function SearchingView({
@@ -259,7 +259,7 @@ export default function SearchingView({
                             )}
                             <div
                               dangerouslySetInnerHTML={{
-                                __html: sanitizeHtmlWithImagesAsText(
+                                __html: sanitizeChunkText(
                                   chunk.highlight || chunk.content,
                                 ).trim(),
                               }}
