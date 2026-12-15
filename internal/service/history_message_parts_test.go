@@ -73,7 +73,7 @@ func TestHistoryMessagePartsReachTheDriverStripped(t *testing.T) {
 	if _, err := driver.ChatWithMessages(
 		t.Context(),
 		"test-model",
-		[]modelModule.Message{modelMessageFromMap(message)},
+		[]modelModule.Message{ModelMessageFromMap(message)},
 		&modelModule.APIConfig{ApiKey: &apiKey},
 		nil,
 		usage,
