@@ -14,15 +14,28 @@
 //  limitations under the License.
 //
 
-package migration
+package dao
 
 import (
 	"context"
+	"fmt"
+
 	"gorm.io/gorm"
 )
 
-func init() {
-	register("Fence connector identity work against config changes", addConnectorConfigRevision)
+// ConnectorIdentitySchemaNeedsMigration checks the unnumbered connector schema upgrades without writing.
+func ConnectorIdentitySchemaNeedsMigration(ctx context.Context, db *gorm.DB) bool {
+	m := db.WithContext(ctx).Migrator()
+	return (m.HasTable("connector") && !m.HasColumn("connector", "config_revision")) ||
+		connectorIdentityBindingsNeedMigration(ctx, db)
+}
+
+// MigrateConnectorIdentitySchema applies the historical connector schema upgrades.
+func MigrateConnectorIdentitySchema(ctx context.Context, db *gorm.DB) error {
+	if err := migrateConnectorConfigRevision(ctx, db); err != nil {
+		return fmt.Errorf("add connector config revision: %w", err)
+	}
+	return migrateConnectorIdentityBindings(ctx, db)
 }
 
 type connectorConfigRevision struct {
@@ -30,7 +43,7 @@ type connectorConfigRevision struct {
 }
 
 func (connectorConfigRevision) TableName() string { return "connector" }
-func addConnectorConfigRevision(ctx context.Context, db *gorm.DB) error {
+func migrateConnectorConfigRevision(ctx context.Context, db *gorm.DB) error {
 	model := &connectorConfigRevision{}
 	migrator := db.WithContext(ctx).Migrator()
 	if !migrator.HasTable(model) || migrator.HasColumn(model, "ConfigRevision") {

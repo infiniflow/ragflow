@@ -122,4 +122,5 @@ func fileCommitDataModelsEE() []interface{} {
 	return nil
 }
 
-func MigrateConnectorIdentityBindings(context.Context, *gorm.DB) error { return nil }
+func migrateConnectorIdentityBindings(context.Context, *gorm.DB) error      { return nil }
+func connectorIdentityBindingsNeedMigration(context.Context, *gorm.DB) bool { return false }
