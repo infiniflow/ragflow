@@ -9,20 +9,36 @@ import {
 } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { Paintbrush } from 'lucide-react';
-import { ChangeEvent, useCallback, useState } from 'react';
+import {
+  ChangeEvent,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
+import { useParams } from 'react-router';
 import { usePersistCanvasBackground } from '../hooks/use-canvas-background';
 import useGraphStore from '../store';
 
 export function CanvasBackgroundControl() {
   const { t } = useTranslation();
+  const { id } = useParams();
   const setting = useGraphStore((state) => state.canvasBackground);
   const update = usePersistCanvasBackground();
-  const [imageError, setImageError] = useState(false);
+  const [imageError, setImageError] = useState<'size' | 'invalid' | null>(null);
+  const selectionRef = useRef(0);
+
+  useLayoutEffect(() => {
+    return () => {
+      selectionRef.current += 1;
+    };
+  }, [id]);
 
   const chooseColor = useCallback(
     (color: string) => {
-      setImageError(false);
+      selectionRef.current += 1;
+      setImageError(null);
       update({ mode: 'color', color });
     },
     [update],
@@ -33,19 +49,34 @@ export function CanvasBackgroundControl() {
       const file = event.target.files?.[0];
       event.target.value = '';
       if (!file) return;
-      setImageError(false);
+      const token = ++selectionRef.current;
+      const epoch = useGraphStore.getState().canvasLoadEpoch;
+      setImageError(null);
       try {
         const image = await readCanvasBackgroundImage(file);
-        update({ mode: 'image', image, color: setting.color });
-      } catch {
-        setImageError(true);
+        if (selectionRef.current !== token) return;
+        if (useGraphStore.getState().canvasLoadEpoch !== epoch) return;
+        update({
+          mode: 'image',
+          image,
+          color: useGraphStore.getState().canvasBackground.color,
+        });
+      } catch (error) {
+        if (selectionRef.current !== token) return;
+        if (useGraphStore.getState().canvasLoadEpoch !== epoch) return;
+        setImageError(
+          error instanceof Error && error.message === 'too-large'
+            ? 'size'
+            : 'invalid',
+        );
       }
     },
-    [setting.color, update],
+    [update],
   );
 
   const chooseDefault = useCallback(() => {
-    setImageError(false);
+    selectionRef.current += 1;
+    setImageError(null);
     update({ mode: 'default' });
   }, [update]);
 
@@ -118,7 +149,9 @@ export function CanvasBackgroundControl() {
           />
           {imageError ? (
             <p className="text-xs text-state-error">
-              {t('flow.canvasBackgroundImageError')}
+              {imageError === 'size'
+                ? t('flow.canvasBackgroundImageError')
+                : t('flow.canvasBackgroundImageInvalid')}
             </p>
           ) : null}
           {setting.mode !== 'default' ? (

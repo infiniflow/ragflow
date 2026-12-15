@@ -23,6 +23,13 @@ describe('canvasHeaderChrome', () => {
     expect(chrome.header).toBe('canvas-header-on-dark');
   });
 
+  it('uses dark text on a mid-gray where light text would lose contrast', () => {
+    const chrome = canvasHeaderChrome({ mode: 'color', color: '#aaaaaa' });
+
+    expect(chrome.plate).toBe('');
+    expect(chrome.header).toBe('canvas-header-on-light');
+  });
+
   it('puts header sections on a solid plate over an image', () => {
     const chrome = canvasHeaderChrome({
       mode: 'image',

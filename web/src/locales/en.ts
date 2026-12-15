@@ -3905,6 +3905,7 @@ Best for: Documents with flowing, contextually connected content — such as boo
       canvasBackgroundDefault: 'Default',
       canvasBackgroundClear: 'Clear',
       canvasBackgroundImageError: 'The image is too large',
+      canvasBackgroundImageInvalid: 'This image could not be used',
       noteDescription: 'Note',
       notePlaceholder: 'Please enter a note',
       invoke: 'HTTP request',

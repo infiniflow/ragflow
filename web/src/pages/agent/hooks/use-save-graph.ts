@@ -2,7 +2,11 @@ import message from '@/components/ui/message';
 import { ModelTypeMap } from '@/components/model-tree-select';
 import { useModelValidIds } from '@/hooks/use-llm-request';
 import { Operator } from '../constant';
-import { useFetchAgent, useSaveAgent } from '@/hooks/use-agent-request';
+import {
+  AgentApiAction,
+  useFetchAgent,
+  useSaveAgent,
+} from '@/hooks/use-agent-request';
 import { useFetchCanvasPresence } from '@/ee/hooks/use-agent-presence';
 import { useCanEditAgent } from '@/ee/pages/agent/can-edit-agent';
 import {
@@ -11,6 +15,7 @@ import {
 } from '@/interfaces/database/agent';
 import { formatDate } from '@/utils/date';
 import i18n from '@/locales/config';
+import { useQueryClient } from '@tanstack/react-query';
 import { useDebounceEffect } from 'ahooks';
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router';
@@ -167,6 +172,7 @@ export function shouldAutosaveCanvas({
 export const useWatchAgentChange = (chatDrawerVisible: boolean) => {
   const [time, setTime] = useState<string>();
   const { id } = useParams();
+  const queryClient = useQueryClient();
   const nodes = useGraphStore((state) => state.nodes);
   const edges = useGraphStore((state) => state.edges);
   const { saveGraph, canEdit } = useSaveGraph(false, true);
@@ -179,6 +185,29 @@ export const useWatchAgentChange = (chatDrawerVisible: boolean) => {
   useEffect(() => {
     setSaveTime(flowDetail?.update_time);
   }, [flowDetail, setSaveTime]);
+
+  // Background saves skip the detail refresh, so the label has to read the
+  // save response time. The response is not written back onto the graph.
+  useEffect(() => {
+    return queryClient.getMutationCache().subscribe((event) => {
+      if (event.type !== 'updated' || event.action?.type !== 'success') {
+        return;
+      }
+      const mutation = event.mutation;
+      if (mutation.options.mutationKey?.[0] !== AgentApiAction.SaveAgent) {
+        return;
+      }
+      const variables = mutation.state.variables as { id?: string } | undefined;
+      if (variables?.id !== id) return;
+      const body = mutation.state.data as
+        | { code?: number; data?: { update_time?: number } }
+        | undefined;
+      const updateTime = body?.data?.update_time;
+      if (body?.code === 0 && typeof updateTime === 'number') {
+        setSaveTime(updateTime);
+      }
+    });
+  }, [id, queryClient, setSaveTime]);
 
   const saveAgent = useCallback(async () => {
     if (

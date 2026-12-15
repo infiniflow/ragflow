@@ -16,11 +16,12 @@ export const CanvasBackgroundPresets = [
 ] as const;
 
 const MaxImageCharacters = 1_800_000;
-const LightSurfaceLuminance = 0.45;
 const JpegDataUrl = /^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i;
 
 const LightHeaderChrome = 'canvas-header-on-light';
 const DarkHeaderChrome = 'canvas-header-on-dark';
+const DarkHeaderText = '#161618';
+const LightHeaderText = '#f6f6f7';
 
 export const ImageHeaderPlate = 'canvas-header-plate';
 
@@ -90,6 +91,14 @@ export function relativeLuminance(hex: string): number {
   );
 }
 
+function contrastRatio(background: string, foreground: string): number {
+  const left = relativeLuminance(background);
+  const right = relativeLuminance(foreground);
+  const lighter = Math.max(left, right);
+  const darker = Math.min(left, right);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 export function canvasHeaderChrome(value: unknown): {
   header: string;
   plate: string;
@@ -99,11 +108,12 @@ export function canvasHeaderChrome(value: unknown): {
     return { header: '', plate: ImageHeaderPlate };
   }
   if (setting.mode === 'color' && setting.color) {
-    const header =
-      relativeLuminance(setting.color) >= LightSurfaceLuminance
-        ? LightHeaderChrome
-        : DarkHeaderChrome;
-    return { header, plate: '' };
+    const darkText = contrastRatio(setting.color, DarkHeaderText);
+    const lightText = contrastRatio(setting.color, LightHeaderText);
+    return {
+      header: darkText >= lightText ? LightHeaderChrome : DarkHeaderChrome,
+      plate: '',
+    };
   }
   return { header: '', plate: '' };
 }
@@ -120,7 +130,7 @@ function renderJpeg(
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d');
-  if (!context) throw new Error('too-large');
+  if (!context) throw new Error('invalid-image');
   context.fillStyle = '#ffffff';
   context.fillRect(0, 0, width, height);
   context.drawImage(bitmap, 0, 0, width, height);
@@ -129,9 +139,14 @@ function renderJpeg(
 
 export async function readCanvasBackgroundImage(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
-    throw new Error('too-large');
+    throw new Error('invalid-image');
   }
-  const bitmap = await createImageBitmap(file);
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error('invalid-image');
+  }
   try {
     const dataUrl = renderJpeg(bitmap, 1600, 0.82);
     if (dataUrl.length <= MaxImageCharacters) return dataUrl;

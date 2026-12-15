@@ -14,6 +14,11 @@
   background-color: rgb(255 255 255 / 92%) !important;
 }
 
+.canvas-header-on-light button:focus-visible {
+  outline: 2px solid #161618 !important;
+  outline-offset: 2px;
+}
+
 .canvas-header-on-dark,
 .canvas-header-on-dark .text-text-primary,
 .canvas-header-on-dark .text-text-secondary,
@@ -28,9 +33,13 @@
   background-color: rgb(0 0 0 / 55%) !important;
 }
 
+.canvas-header-on-dark button:focus-visible {
+  outline: 2px solid #f6f6f7 !important;
+  outline-offset: 2px;
+}
+
 .canvas-header-plate {
-  background-color: color-mix(in srgb, var(--bg-base) 90%, transparent);
-  backdrop-filter: blur(8px);
+  background-color: var(--bg-base);
   border-radius: 0.375rem;
   padding: 0.25rem 0.625rem;
 }

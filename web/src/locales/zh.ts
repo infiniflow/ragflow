@@ -3459,6 +3459,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       canvasBackgroundDefault: '默认',
       canvasBackgroundClear: '清除',
       canvasBackgroundImageError: '图片太大',
+      canvasBackgroundImageInvalid: '无法使用这张图片',
       noteDescription: '注释',
       notePlaceholder: '请输入注释',
       invoke: 'HTTP 请求',
