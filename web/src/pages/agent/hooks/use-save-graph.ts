@@ -1,26 +1,26 @@
-import message from "@/components/ui/message";
-import { ModelTypeMap } from "@/components/model-tree-select";
-import { useModelValidIds } from "@/hooks/use-llm-request";
-import { Operator } from "../constant";
-import { useFetchAgent, useSaveAgent } from "@/hooks/use-agent-request";
-import { useFetchCanvasPresence } from "@/ee/hooks/use-agent-presence";
-import { useCanEditAgent } from "@/ee/pages/agent/can-edit-agent";
+import message from '@/components/ui/message';
+import { ModelTypeMap } from '@/components/model-tree-select';
+import { useModelValidIds } from '@/hooks/use-llm-request';
+import { Operator } from '../constant';
+import { useFetchAgent, useSaveAgent } from '@/hooks/use-agent-request';
+import { useFetchCanvasPresence } from '@/ee/hooks/use-agent-presence';
+import { useCanEditAgent } from '@/ee/pages/agent/can-edit-agent';
 import {
   GlobalVariableType,
   RAGFlowNodeType,
-} from "@/interfaces/database/agent";
+} from '@/interfaces/database/agent';
 import {
   applyCanvasBackground,
   type CanvasBackgroundSetting,
-} from "@/components/canvas/canvas-background";
-import { formatDate } from "@/utils/date";
-import i18n from "@/locales/config";
-import { useDebounceEffect } from "ahooks";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "react-router";
-import useGraphStore from "../store";
-import { collectCanvasIssues } from "../utils/canvas-checklist";
-import { dslToGraph } from "../utils/dsl-bridge";
+} from '@/components/canvas/canvas-background';
+import { formatDate } from '@/utils/date';
+import i18n from '@/locales/config';
+import { useDebounceEffect } from 'ahooks';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useParams } from 'react-router';
+import useGraphStore from '../store';
+import { collectCanvasIssues } from '../utils/canvas-checklist';
+import { dslToGraph } from '../utils/dsl-bridge';
 import {
   beginDraftSave,
   endDraftSave,
@@ -35,8 +35,8 @@ import {
   readInstalledGraph,
   setGraphOwner,
   setRestoredDraftBase,
-} from "./draft-session";
-import { useBuildDslData } from "./use-build-dsl";
+} from './draft-session';
+import { useBuildDslData } from './use-build-dsl';
 
 function mergeVariableEdit<
   T extends {
@@ -100,13 +100,13 @@ function graphSignature(
     .map(
       (node) =>
         `${node.id}:${node.position.x}:${node.position.y}:${JSON.stringify(
-          "data" in node ? node.data : {},
+          'data' in node ? node.data : {},
         )}`,
     )
-    .join("|");
+    .join('|');
   const edgePart = edges
-    .map((edge) => `${edge.source}:${edge.target}:${edge.sourceHandle ?? ""}`)
-    .join("|");
+    .map((edge) => `${edge.source}:${edge.target}:${edge.sourceHandle ?? ''}`)
+    .join('|');
   return `${nodePart}#${edgePart}`;
 }
 
@@ -145,7 +145,7 @@ export const useSaveGraph = (
         message.error(
           error instanceof Error && error.message
             ? error.message
-            : i18n.t("message.requestError"),
+            : i18n.t('message.requestError'),
         );
       };
       const extra: {
@@ -153,7 +153,7 @@ export const useSaveGraph = (
         autosave?: boolean;
         alias?: string;
       } = {};
-      if (release) extra.release = "true";
+      if (release) extra.release = 'true';
       // autosave refreshes the live draft and never mints a version.
       if (autosave) extra.autosave = true;
       if (alias) extra.alias = alias;
@@ -189,10 +189,7 @@ export const useSaveGraph = (
               }
             }
             const latest = useGraphStore.getState();
-            noteInstalledGraph(
-              id,
-              graphSignature(latest.nodes, latest.edges),
-            );
+            noteInstalledGraph(id, graphSignature(latest.nodes, latest.edges));
           }
           return response;
         } catch (error) {
@@ -213,7 +210,7 @@ export const useSaveGraph = (
           ...base,
           variables: dsl.variables,
           globals: {
-            ...(typeof base.globals === "object" && base.globals
+            ...(typeof base.globals === 'object' && base.globals
               ? base.globals
               : {}),
             ...(dsl.globals ?? {}),
@@ -313,7 +310,7 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
             (issue) => issue.blocksRun,
           );
         } catch {
-          message.error(i18n.t("common.modelUnavailable"));
+          message.error(i18n.t('common.modelUnavailable'));
           return;
         }
       }

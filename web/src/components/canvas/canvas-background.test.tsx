@@ -20,6 +20,8 @@ import {
   applyCanvasBackground,
   canvasBackgroundFromDsl,
   canvasBackgroundFromGlobals,
+  canvasHeaderChromeClass,
+  canvasSurfaceIsLight,
   parseCanvasBackground,
   readStoredCanvasBackground,
   writeStoredCanvasBackground,
@@ -28,6 +30,26 @@ import {
 const jpeg = 'data:image/jpeg;base64,' + 'a'.repeat(8);
 
 describe('canvas background', () => {
+  it('picks header text that stays readable on the canvas color', () => {
+    expect(canvasSurfaceIsLight('#f8fafc')).toBe(true);
+    expect(canvasSurfaceIsLight('#fef3c7')).toBe(true);
+    expect(canvasSurfaceIsLight('#0b0f14')).toBe(false);
+    expect(canvasSurfaceIsLight('#1e293b')).toBe(false);
+    expect(
+      canvasHeaderChromeClass({ mode: 'color', color: '#f8fafc' }),
+    ).toContain('text-[#161618]');
+    expect(
+      canvasHeaderChromeClass({ mode: 'color', color: '#0b0f14' }),
+    ).toContain('text-[#f6f6f7]');
+    expect(canvasHeaderChromeClass({ mode: 'default' })).toBe('');
+    expect(
+      canvasHeaderChromeClass({
+        mode: 'image',
+        image: 'data:image/jpeg;base64,aaaa',
+      }),
+    ).toContain('bg-bg-base/90');
+  });
+
   it('keeps only a safe color or jpeg background', () => {
     expect(parseCanvasBackground(null)).toEqual({ mode: 'default' });
     expect(parseCanvasBackground({ mode: 'color', color: '#112233' })).toEqual({

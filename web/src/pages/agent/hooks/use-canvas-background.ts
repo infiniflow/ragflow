@@ -6,10 +6,10 @@ import {
   retireCanvasDraftRestore,
   useDraftCanvasBackground,
   writeStoredCanvasBackground,
-} from "@/components/canvas/canvas-background";
-import { useFetchAgent } from "@/hooks/use-agent-request";
-import { useCallback, useLayoutEffect } from "react";
-import { useParams } from "react-router";
+} from '@/components/canvas/canvas-background';
+import { useFetchAgent } from '@/hooks/use-agent-request';
+import { useCallback, useLayoutEffect } from 'react';
+import { useParams } from 'react-router';
 import {
   consumeInstalledRestoreBackground,
   consumeKeepLocalBackground,
@@ -22,8 +22,8 @@ import {
   noteConfirmedBackground,
   noteConfirmedDraft,
   readConfirmedBackground,
-} from "./draft-session";
-import { useSaveGraph } from "./use-save-graph";
+} from './draft-session';
+import { useSaveGraph } from './use-save-graph';
 
 function sameBackground(
   left: CanvasBackgroundSetting | null | undefined,
@@ -78,7 +78,7 @@ export function useCanvasBackground() {
   const setting =
     draftSetting ??
     readStoredCanvasBackground(id) ??
-    ({ mode: "default" } as const);
+    ({ mode: 'default' } as const);
 
   const update = useCallback(
     (next: CanvasBackgroundSetting) => {
@@ -119,13 +119,10 @@ export function useCanvasBackground() {
           if (response?.code === 0) {
             noteConfirmedBackground(id, next);
             const updateTime = response.data?.update_time;
-            if (typeof updateTime === "number") {
+            if (typeof updateTime === 'number') {
               noteConfirmedDraft(id, updateTime);
             }
-            if (
-              latest.held[id] === attempt &&
-              typeof updateTime === "number"
-            ) {
+            if (latest.held[id] === attempt && typeof updateTime === 'number') {
               latest.releaseHold(id);
             }
           } else if (response?.code !== 0) {
@@ -143,4 +140,12 @@ export function useCanvasBackground() {
   );
 
   return { setting, update };
+}
+
+export function useCanvasHeaderSetting(): CanvasBackgroundSetting {
+  const { id } = useParams();
+  const draftSetting = useDraftCanvasBackground((state) =>
+    id ? state.settings[id] : undefined,
+  );
+  return draftSetting ?? readStoredCanvasBackground(id) ?? { mode: 'default' };
 }

@@ -1,6 +1,6 @@
-import { CanvasBackgroundSetting } from "@/components/canvas/canvas-background";
+import { CanvasBackgroundSetting } from '@/components/canvas/canvas-background';
 
-export const WidgetSettingsGlobalKey = "sys.widget_settings";
+export const WidgetSettingsGlobalKey = 'sys.widget_settings';
 
 // undefined: ownership has not been tracked yet. null: the store was cleared.
 let graphOwnerId: string | null | undefined = undefined;
@@ -120,7 +120,7 @@ export function clearDraftVariables(canvasId: string): void {
 }
 
 export function readInstalledGraph(canvasId: string): string {
-  return installedGraphs.get(canvasId) ?? "";
+  return installedGraphs.get(canvasId) ?? '';
 }
 
 export function noteInstalledGraph(canvasId: string, signature: string): void {
@@ -135,7 +135,7 @@ export function readVariableBase(
     const drafted = draftVariables.get(canvasId);
     if (drafted) return drafted;
     const restored = restoredBase.get(canvasId)?.variables;
-    if (restored && typeof restored === "object") {
+    if (restored && typeof restored === 'object') {
       return restored as Record<string, unknown>;
     }
   }
@@ -231,7 +231,7 @@ export function isDetailOlderThanConfirmed(
   updateTime: unknown,
 ): boolean {
   const confirmed = confirmedUpdateTime.get(canvasId);
-  if (confirmed == null || typeof updateTime !== "number") return false;
+  if (confirmed == null || typeof updateTime !== 'number') return false;
   return updateTime < confirmed;
 }
 

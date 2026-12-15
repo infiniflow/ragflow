@@ -203,3 +203,30 @@ export async function readCanvasBackgroundImage(
   }
   return dataUrl;
 }
+
+function linearChannel(value: number): number {
+  return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+export function canvasSurfaceIsLight(color: string): boolean {
+  const match = /^#([0-9a-f]{6})$/i.exec(color);
+  if (!match) return false;
+  const hex = match[1];
+  const red = linearChannel(parseInt(hex.slice(0, 2), 16) / 255);
+  const green = linearChannel(parseInt(hex.slice(2, 4), 16) / 255);
+  const blue = linearChannel(parseInt(hex.slice(4, 6), 16) / 255);
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue >= 0.45;
+}
+
+export function canvasHeaderChromeClass(
+  setting: CanvasBackgroundSetting | null | undefined,
+): string {
+  if (setting?.mode === 'image') {
+    return '[&>section]:rounded-md [&>section]:bg-bg-base/90 [&>section]:px-2 [&>section]:backdrop-blur-md [&>div]:rounded-md [&>div]:bg-bg-base/90 [&>div]:px-2 [&>div]:py-1 [&>div]:text-text-primary [&>div]:backdrop-blur-md';
+  }
+  if (setting?.mode !== 'color' || !setting.color) return '';
+  if (canvasSurfaceIsLight(setting.color)) {
+    return 'text-[#161618] [&_button]:border-black/10 [&_button]:bg-white/92 [&_button]:text-[#161618] [&_button]:hover:bg-white [&_button]:hover:text-[#161618] [&_button]:focus-visible:bg-white [&_button]:focus-visible:text-[#161618]';
+  }
+  return 'text-[#f6f6f7] [&_button]:border-white/15 [&_button]:bg-black/55 [&_button]:text-[#f6f6f7] [&_button]:hover:bg-black/75 [&_button]:hover:text-[#f6f6f7] [&_button]:focus-visible:bg-black/75 [&_button]:focus-visible:text-[#f6f6f7]';
+}

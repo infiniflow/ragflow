@@ -4,8 +4,10 @@ import EmbedDialog, {
   type WidgetSettings,
 } from '@/components/embed-dialog';
 import { useShowEmbedModal } from '@/components/embed-dialog/use-show-embed-dialog';
+import { canvasHeaderChromeClass } from '@/components/canvas/canvas-background';
 import { PageFrame } from '@/components/page-frame';
 import { PageHeader } from '@/components/page-header';
+import { cn } from '@/lib/utils';
 import { Button, ButtonLoading } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -37,6 +39,7 @@ import { ComponentPropsWithoutRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import AgentCanvas from './canvas';
+import { useCanvasHeaderSetting } from './hooks/use-canvas-background';
 import { DropdownProvider } from './canvas/context';
 import { CanvasChecklist } from './components/canvas-checklist';
 import { PublishConfirmDialog } from './components/publish-confirm-dialog';
@@ -92,6 +95,8 @@ export default function Agent() {
     showModal: showChatDrawer,
   } = useSetModalState();
   const { t } = useTranslation();
+  const headerSetting = useCanvasHeaderSetting();
+  const headerChrome = canvasHeaderChromeClass(headerSetting);
   useAgentHistoryManager();
 
   const { handleExportJson } = useHandleExportJsonFile();
@@ -220,9 +225,21 @@ export default function Agent() {
   return (
     <section className="h-full" data-testid="agent-detail">
       <PageFrame className="relative">
-        <PageHeader className="absolute inset-x-0 top-0 z-10 bg-transparent pl-0">
+        <PageHeader
+          className={cn(
+            'absolute inset-x-0 top-0 z-10 bg-transparent pl-0',
+            headerChrome,
+          )}
+        >
           <section>
-            <div className="text-xs text-text-secondary pl-2.5">
+            <div
+              className={cn(
+                'text-xs pl-2.5',
+                headerSetting.mode === 'color'
+                  ? 'text-current'
+                  : 'text-text-secondary',
+              )}
+            >
               {t('flow.autosaved')} {time}
             </div>
           </section>
