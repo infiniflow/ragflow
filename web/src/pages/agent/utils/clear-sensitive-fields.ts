@@ -2,6 +2,11 @@ import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 import { isOctenOperator } from './octen-tool-name';
+import {
+  agentToolFunctionName,
+  isTinyFishOperator,
+  isTinyFishToolRecord,
+} from './tinyfish-tool-name';
 
 const apiKeyOperators = [
   Operator.TavilySearch,
@@ -92,6 +97,7 @@ function isNodeLabelApiKeyOperator(value: unknown) {
     isQueritOperator(value) ||
     isSearch1APIOperator(value) ||
     isSearchApiOperator(value) ||
+    isTinyFishOperator(value) ||
     isOctenOperator(value) ||
     isSpecStreamOperator(value) ||
     isAnySearchOperator(value) ||
@@ -122,6 +128,63 @@ function clearWebhookSecrets(value: Record<string, any>) {
   }
 }
 
+function normalizedToolKey(value: string) {
+  return value.trim().toLowerCase();
+}
+
+// Agent params may also carry per-tool settings in `tool_params`, keyed by the
+// tool name the Agent lists (BuildAll reads `tool_params[name]`). Blank the
+// TinyFish entries there, keyed by an alias or by a TinyFish tool's own name.
+function clearTinyFishToolParams(value: Record<string, any>) {
+  const toolParams = value.tool_params;
+  if (!isPlainObject(toolParams)) {
+    return;
+  }
+
+  const tinyFishNames = new Set<string>();
+  const tools = Array.isArray(value.tools) ? value.tools : [];
+  for (const tool of tools) {
+    if (typeof tool === 'string') {
+      if (isTinyFishOperator(tool)) {
+        tinyFishNames.add(normalizedToolKey(tool));
+      }
+    } else if (isTinyFishToolRecord(tool)) {
+      for (const name of [
+        agentToolFunctionName(tool),
+        embeddedToolName(tool),
+      ]) {
+        if (name) {
+          tinyFishNames.add(normalizedToolKey(name));
+        }
+      }
+    }
+  }
+
+  let changed = false;
+  const sanitized: Record<string, any> = { ...toolParams };
+  for (const [key, entry] of Object.entries(
+    toolParams as Record<string, any>,
+  )) {
+    if (!isPlainObject(entry) || !get(entry, 'api_key')) {
+      continue;
+    }
+    // An entry may name its own component; the Agent then builds the tool
+    // listed under this key from it, as BuildByName does for a function name.
+    // Otherwise the key or the tool it belongs to decides.
+    const buildsTinyFish = embeddedToolName(entry)
+      ? isTinyFishToolRecord({ ...entry, function_name: key })
+      : isTinyFishOperator(key) || tinyFishNames.has(normalizedToolKey(key));
+    if (buildsTinyFish) {
+      sanitized[key] = { ...entry, api_key: '' };
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    return { ...value, tool_params: sanitized };
+  }
+}
+
 /** Returns a copy of the DSL with recognized credentials removed. */
 export function clearSensitiveFields<T>(obj: T): T {
   return cloneDeepWith(obj, (value) => {
@@ -135,6 +198,7 @@ export function clearSensitiveFields<T>(obj: T): T {
         isSearch1APIOperator(value.component_name) ||
         isAnySearchOperator(embeddedToolName(value)) ||
         isPerplexityOperator(embeddedToolName(value)) ||
+        isTinyFishToolRecord(value) ||
         isSearchApiOperator(embeddedToolName(value)) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
@@ -157,6 +221,12 @@ export function clearSensitiveFields<T>(obj: T): T {
           },
         },
       };
+    }
+
+    const sanitizedToolParams = clearTinyFishToolParams(value);
+    if (sanitizedToolParams) {
+      // Keep sanitizing the rest of this object (its tools, forms, etc.).
+      return clearSensitiveFields(sanitizedToolParams);
     }
 
     const sanitizedWebhookForm = clearWebhookSecrets(value);
