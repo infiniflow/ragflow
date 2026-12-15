@@ -95,7 +95,14 @@ it('preserves rendered tables when a cell references an image', () => {
   render(
     <ChunkImages
       content="<table><tr><td>cell</td></tr></table>"
-      refs={[{ image_id: 'cell-image', text_offset: 12, parent_table_id: 't' }]}
+      refs={[
+        {
+          image_id: 'cell-image',
+          text_offset: 12,
+          row_index: 0,
+          column_index: 0,
+        },
+      ]}
       documentId="doc"
       chunkId="chunk"
     >

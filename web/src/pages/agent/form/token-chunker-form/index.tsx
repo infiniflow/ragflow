@@ -1,4 +1,4 @@
-import { ChunkerMediaOptions } from '@/components/chunker-media-options';
+import { ChunkerMediaOptions } from '@/components/chunker-image-options';
 import { DelimiterInput } from '@/components/delimiter-form-field';
 import { DelimiterListPreview } from '@/components/delimiter-preview';
 import { FormFieldType, RenderField } from '@/components/dynamic-form';

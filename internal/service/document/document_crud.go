@@ -691,7 +691,7 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 		return nil
 	}
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
-	imageRefs, imageErr := chunkversion.CollectImageRefs(ctx, s.docEngine, indexName, kbID, docID, nil)
+	imageRefs, imageErr := chunkversion.CollectImageRefs(ctx, s.docEngine, indexName, kbID, docID)
 	if imageErr != nil {
 		common.Warn("Could not collect document image references", zap.String("document_id", docID), zap.Error(imageErr))
 	}

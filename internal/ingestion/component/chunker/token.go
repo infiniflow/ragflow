@@ -75,6 +75,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -753,6 +754,21 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 				}
 			}
 		}
+		// A delimiter may consume the entire item carrying a figure.
+		if len(pieces) == 0 && len(items[i].Figures) > 0 {
+			flush()
+			if i+1 < len(perItem) && len(perItem[i+1]) > 0 && sameBodyPage(perItem[i+1][0], *items[i].Figures[0].Source) {
+				next := &perItem[i+1][0]
+				figures := slices.Clone(items[i].Figures)
+				for j := range figures {
+					figures[j].Offset = 0
+				}
+				next.Figures = append(figures, next.Figures...)
+			} else {
+				out = appendStandaloneFigures(out, items[i].Figures)
+			}
+			continue
+		}
 		matches := pattern.FindAllStringIndex(text, -1)
 		if len(matches) > 0 && strings.TrimSpace(text[:matches[0][0]]) == "" {
 			flush()
@@ -772,7 +788,7 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 				} else {
 					textBuilder.WriteString(separator)
 					if len(piece.Figures) > 0 {
-						pending.Figures = append(pending.Figures, shiftFigures(piece.Figures, visibleLength(textBuilder.String()))...)
+						pending.Figures = appendShiftedFigures(pending.Figures, piece.Figures, visibleLength(textBuilder.String()))
 					}
 					textBuilder.WriteString(piece.Text)
 					if len(piece.PDFPositions) > 0 {
@@ -1279,7 +1295,7 @@ func mergeUnits(units []schema.ChunkDoc, target int, overlapPct float64, joinSep
 			prev.Text = prev.Text + ck.Text
 		}
 		if len(ck.Figures) > 0 {
-			prev.Figures = append(prev.Figures, shiftFigures(ck.Figures, visibleLength(prev.Text)-visibleLength(ck.Text))...)
+			prev.Figures = appendShiftedFigures(prev.Figures, ck.Figures, visibleLength(prev.Text)-visibleLength(ck.Text))
 		}
 		prev.TKNums = intPtr(intValue(prev.TKNums) + tk)
 		prev.PDFPositions = extendRawJSONArray(prev.PDFPositions, ck.PDFPositions)
@@ -1836,6 +1852,7 @@ func splitByChildren(chunks []schema.ChunkDoc, pattern *regexp.Regexp, keepDelim
 			continue
 		}
 		mom := strings.TrimPrefix(ck.Text, "\n")
+		start := len(out)
 		parts := splitByDelim(ck.Text, pattern, keepDelim)
 		// Whitespace-only pieces from consecutive delimiters ("A\n\nB") must be
 		// folded into an adjacent child, not discarded — otherwise the repeated
@@ -1871,6 +1888,9 @@ func splitByChildren(chunks []schema.ChunkDoc, pattern *regexp.Regexp, keepDelim
 			}
 			cp.Mom = mom
 			out = append(out, cp)
+		}
+		if len(out) == start {
+			out = appendStandaloneFigures(out, ck.Figures)
 		}
 	}
 	return out

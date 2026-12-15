@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
 	servicepkg "ragflow/internal/service"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 	documentpkg "ragflow/internal/service/document"
 	"ragflow/internal/service/ingestprogress"
@@ -399,6 +400,7 @@ func (e *Ingestor) taskReconcileLoop() {
 			if err := e.reconcileStaleTasks(e.ctx); err != nil && !errors.Is(err, context.Canceled) {
 				common.Warn(fmt.Sprintf("reconcile stranded SCHEDULED tasks: %v", err))
 			}
+			chunkversion.RetryImageCleanup(e.ctx, e.deps.Engine, e.deps.KV)
 		}
 	}
 }

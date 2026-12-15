@@ -385,7 +385,7 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 		var previous []entity.ImageRefOwner
 		if doc := s.taskCtx.Doc; err == nil && doc.ChunkNum > 0 {
 			var collectErr error
-			previous, collectErr = chunkversion.CollectImageRefs(ctx, s.deps.Engine, "ragflow_"+s.taskCtx.Tenant.ID, doc.KbID, doc.ID, nil)
+			previous, collectErr = chunkversion.CollectImageRefs(ctx, s.deps.Engine, s.indexWriter.baseName, doc.KbID, doc.ID)
 			if collectErr != nil {
 				common.Warn("Could not collect previous chunk image references", zap.Error(collectErr))
 			}
@@ -1689,5 +1689,21 @@ func datasetSnapshotMeta(taskCtx *TaskContext) chunkversion.SnapshotMeta {
 	return chunkversion.SnapshotMeta{
 		EmbeddingID: taskCtx.KB.EmbdID,
 		Language:    datasetLanguage(taskCtx),
+	}
+}
+
+func (s *PipelineExecutor) finishImageRun(ctx context.Context, run *imageupload.Run, previous []entity.ImageRefOwner) {
+	doc := s.taskCtx.Doc
+	index := s.indexWriter.baseName
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	reclaim := func(refs []entity.ImageRefOwner) error {
+		return chunkversion.ReclaimImageRefs(cleanupCtx, s.deps.Engine, index, doc.KbID, doc.ID, refs)
+	}
+	if err := run.Settle(cleanupCtx, reclaim); err != nil {
+		common.Warn("Failed to settle chunk image uploads", zap.Error(err))
+	}
+	if err := reclaim(previous); err != nil {
+		common.Warn("Could not reclaim replaced chunk image references", zap.Error(err))
 	}
 }

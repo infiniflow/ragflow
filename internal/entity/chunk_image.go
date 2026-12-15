@@ -20,10 +20,8 @@ type ChunkImageRef struct {
 	Caption     string      `json:"caption,omitempty"`
 	Page        int         `json:"page,omitempty"`
 	Positions   [][]float64 `json:"positions,omitempty"`
-	TableID     string      `json:"parent_table_id,omitempty"`
 	RowIndex    *int        `json:"row_index,omitempty"`
 	ColumnIndex *int        `json:"column_index,omitempty"`
-	MediaOrder  int         `json:"media_order,omitempty"`
 }
 
 const ChunkImageRefsKey = "image_refs"

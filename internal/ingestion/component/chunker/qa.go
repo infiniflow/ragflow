@@ -102,7 +102,7 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	}
 	refs := c.param.prepareBody(ctx, &upstream)
 	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
-	pairs := extractQAJSON(items, fileType)
+	pairs := extractQAJSON(items, fileType, refs)
 	docs := c.qaChunks(pairs, lang)
 	if refs {
 		first := 0
@@ -126,7 +126,19 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 					docs = append(docs, *fig.Source)
 					continue
 				}
-				appendFigure(&docs[first+owner], fig)
+				doc := &docs[first+owner]
+				if _, inline := fig.Source.Extra["text_offset"]; inline && end-first == 1 {
+					// QA adds localized prefixes to both sides of the tab.
+					src, dst := item.Text, doc.Text
+					if q, _, ok := strings.Cut(src, "\t"); ok && fig.Offset <= visibleLength(q) {
+						src = q
+						dst, _, _ = strings.Cut(dst, "\t")
+					}
+					fig.Offset = max(0, fig.Offset+visibleLength(dst)-visibleLength(src))
+					doc.Figures = append(doc.Figures, fig)
+				} else {
+					appendFigure(doc, fig)
+				}
 			}
 			first = end
 		}
@@ -410,10 +422,13 @@ func detectDelimiter(text string) string {
 // JSON / structured QA extraction
 // ---------------------------------------------------------------------------
 
-func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
+func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []qaPair {
 	var pairs []qaPair
 	strictCSV := strings.EqualFold(fileType, "csv")
 	for i, item := range items {
+		if references && isDocumentFigure(item) {
+			continue
+		}
 		var tmp []qaPair
 		td := tableDataOf(item)
 		txt, _ := itemText(item)

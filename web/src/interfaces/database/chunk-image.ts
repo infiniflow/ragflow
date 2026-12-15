@@ -4,8 +4,6 @@ export interface IChunkImageRef {
   caption?: string;
   page?: number;
   positions?: number[][];
-  parent_table_id?: string;
   row_index?: number;
   column_index?: number;
-  media_order?: number;
 }

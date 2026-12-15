@@ -690,13 +690,13 @@ func TestMarkdownInlineImagesPreserveSourceOrder(t *testing.T) {
 		t.Fatal(result.Err)
 	}
 	items := ItemsToMaps(result.JSON)
-	want := []string{"A🙂", "first", "B", "second", "C"}
-	if len(items) != len(want) || len(cache.puts) != 1 {
-		t.Fatalf("items=%v, cache writes=%d", items, len(cache.puts))
+	if len(items) != 3 || len(cache.puts) != 1 || items[0]["text"] != "A🙂  B  C" {
+		t.Fatalf("paragraph=%v, cache writes=%d", items, len(cache.puts))
 	}
-	for i, item := range items {
-		if item["text"] != want[i] || (i%2 == 1 && item["alt"] != want[i]) ||
-			(entity.MediaRefFromAny(item["media_ref"]) != nil) != (i%2 == 1) {
+	for i, offset := range []int{3, 6} {
+		item := items[i+1]
+		got, ok := numericItemInt(item["text_offset"])
+		if item["alt"] != []string{"first", "second"}[i] || !ok || got != offset || entity.MediaRefFromAny(item["media_ref"]) == nil {
 			t.Errorf("item %d: %#v", i, item)
 		}
 	}

@@ -1,4 +1,4 @@
-import { ChunkerMediaOptions } from '@/components/chunker-media-options';
+import { ChunkerMediaOptions } from '@/components/chunker-image-options';
 import { extendChunkerImageSchema } from '@/components/chunker-image-schema';
 import { FormFieldType, RenderField } from '@/components/dynamic-form';
 import { SelectWithSearch } from '@/components/originui/select-with-search';

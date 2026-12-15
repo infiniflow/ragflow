@@ -1,5 +1,6 @@
 import {
   buildOperatorNode,
+  buildPipelineOperatorNodes,
   getOperatorType,
   mergePipelineOperatorForm,
   transformApiConfigToForm,
@@ -466,4 +467,36 @@ describe('TokenChunker media windows', () => {
       image_context_size: image,
     });
   });
+});
+
+it('checks spreadsheet image support after merging parser and chunker overrides', () => {
+  const parser = 'Parser:p',
+    table = 'TableChunker:t';
+  const dsl = {
+    graph: {
+      nodes: [
+        {
+          id: parser,
+          data: {
+            label: 'Parser',
+            form: {
+              setups: [{ fileFormat: 'spreadsheet', parse_method: 'DeepDOC' }],
+            },
+          },
+        },
+        { id: table, data: { label: 'TableChunker', form: {} } },
+      ],
+      edges: [
+        { source: 'File', target: parser },
+        { source: parser, target: table },
+      ],
+    },
+  } as any;
+  const form = (method: string) =>
+    buildPipelineOperatorNodes(dsl, {
+      [parser]: { spreadsheet: { parse_method: method } },
+      [table]: { image_strategy: 'references' },
+    })[1].data.form;
+  expect(form('DeepDOC')).toHaveProperty('image_strategy', 'references');
+  expect(form('TCADP Parser')).not.toHaveProperty('image_strategy');
 });

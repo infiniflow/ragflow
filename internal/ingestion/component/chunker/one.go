@@ -154,7 +154,7 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 		it := src[0]
 		docType := itemDocType(it)
 		text := removeTag(itemTextOrFallback(it))
-		if strings.TrimSpace(text) == "" && !hasMediaPayload(it) && len(it.Figures) == 0 {
+		if strings.TrimSpace(text) == "" && !hasMediaPayload(it) {
 			return schema.ChunkDoc{}, "", false
 		}
 		out := schema.ChunkDoc{
@@ -187,7 +187,7 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 		if len(parts) > 0 && t != "" {
 			end++
 		}
-		figures = append(figures, shiftFigures(it.Figures, end)...)
+		figures = appendShiftedFigures(figures, it.Figures, end)
 		if t != "" {
 			part := removeTag(t)
 			parts = append(parts, part)

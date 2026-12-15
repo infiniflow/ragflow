@@ -56,6 +56,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/engine"
+	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/knowledge_compile"
@@ -1653,7 +1654,7 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	if err != nil {
 		return chunkHistoryWriteError(ctx, "edit", req.DatasetID, req.DocumentID, req.ChunkID, err)
 	}
-	err = s.docEngine.UpdateChunks(ctx, condition, d, service.IndexName(kb.TenantID), req.DatasetID)
+	err = s.docEngine.UpdateChunks(ctx, condition, d, indexName, req.DatasetID)
 	if err != nil {
 		if finish != nil {
 			_ = finish(err)
@@ -1682,7 +1683,7 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	}
 	editVersion := int64(editVersionInt)
 	if req.Content != nil || req.Available != nil {
-		s.markWikiDirty(ctx, kb.TenantID, req.DatasetID, req.DocumentID, []string{req.ChunkID}, editVersion)
+		s.markWikiDirty(ctx, targetTenantID, req.DatasetID, req.DocumentID, []string{req.ChunkID}, editVersion)
 	}
 	// The dataset version beside the chunk's own history was written by
 	// beginChunkEditEE, in the same transaction as the chunk row it stamps: the
@@ -1717,6 +1718,7 @@ func chunkStringSlice(value interface{}) []string {
 }
 
 type chunkDeleteScope struct {
+	unlock func()
 	ids    []string
 	hidden int64
 	images []entity.ImageRefOwner
@@ -1728,7 +1730,7 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 	scope := chunkDeleteScope{ids: slices.Clone(ids)}
 	if len(ids) == 0 {
 		var err error
-		scope.images, err = chunkversion.CollectImageRefs(ctx, s.docEngine, index, kbID, docID, nil)
+		scope.images, err = chunkversion.CollectImageRefs(ctx, s.docEngine, index, kbID, docID)
 		return scope, err
 	}
 	selected := make(map[string]bool, len(ids))
@@ -1778,9 +1780,29 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 	if len(parents) == 0 {
 		return scope, nil
 	}
+	// Serialize the sibling check through the index deletion. Otherwise two
+	// concurrent removals can each leave the parent for the other child.
+	key := "chunk-image-delete:" + docID
+	local, err := acquireChunkEditLock(ctx, key)
+	if err != nil {
+		return scope, err
+	}
+	scope.unlock = func() { local.unlock(); releaseChunkEditLock(key) }
+	if lock := kvrocks.NewDistributedLock(key, "", 2*time.Minute, 0); lock != nil {
+		if err := lock.SpinAcquire(ctx); err != nil {
+			return scope, err
+		}
+		release := scope.unlock
+		scope.unlock = func() {
+			defer release()
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			lock.Release(cleanup)
+		}
+	}
 	req.Filter = map[string]any{"doc_id": docID, "mom_id": slices.Collect(maps.Keys(parents))}
 	req.SelectFields = []string{"id", "doc_id", "mom_id"}
-	err := engine.WalkRows(ctx, s.docEngine, req, func(rows []map[string]any) error {
+	err = engine.WalkRows(ctx, s.docEngine, req, func(rows []map[string]any) error {
 		for _, row := range rows {
 			parent := common.FirstEngineString(row["mom_id"])
 			if len(parents[parent]) == 0 || common.FirstEngineString(row["doc_id"]) != docID || selected[common.FirstEngineString(row["id"])] {
@@ -1848,6 +1870,9 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 
 	document.SweepChunkDeleteIntents(ctx, s.docEngine, req.DocID)
 	removal, err := s.resolveChunkDelete(ctx, indexName, doc.KbID, doc.ID, ids)
+	if removal.unlock != nil {
+		defer removal.unlock()
+	}
 	if err != nil {
 		return 0, err
 	}

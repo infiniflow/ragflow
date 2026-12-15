@@ -14,6 +14,8 @@
  *  limitations under the License.
  */
 
+import { withPipelineImageDefaults } from '@/components/chunker-image-schema';
+import { Operator } from '@/constants/agent';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { mergePipelineOperatorForm } from '@/utils/pipeline-operator';
@@ -61,24 +63,26 @@ const PipelineOperatorTabs = ({
     if (!operatorValues) {
       return nodes;
     }
-    return nodes.map((node) => {
-      const operatorId = getOperatorId(node);
-      const values = operatorValues[operatorId];
-      if (!values || typeof values !== 'object') {
-        return node;
-      }
-      return {
-        ...node,
-        data: {
-          ...node.data,
-          form: mergePipelineOperatorForm(
-            node.data.label,
-            node.data?.form,
-            values,
-          ),
-        },
-      };
-    });
+    return withPipelineImageDefaults(
+      nodes.map((node) => {
+        const operatorId = getOperatorId(node);
+        const values = operatorValues[operatorId];
+        if (!values || typeof values !== 'object') {
+          return node;
+        }
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            form: mergePipelineOperatorForm(
+              node.data.label,
+              node.data?.form,
+              values,
+            ),
+          },
+        };
+      }),
+    );
   }, [nodes, operatorValues, getOperatorId]);
 
   const getTabValue = useCallback(
@@ -91,8 +95,22 @@ const PipelineOperatorTabs = ({
   const handleValuesChange = useCallback(
     (node: RAGFlowNodeType) => (values: any) => {
       onOperatorValuesChange(getOperatorId(node), values);
+      if (node.data.label !== Operator.Parser) return;
+      // Inactive tabs are unmounted. Clear a now-invalid saved strategy even
+      // when the user saves directly from the parser tab.
+      const updated = mergedNodes.map((n) =>
+        n === node ? { ...n, data: { ...n.data, form: values } } : n,
+      );
+      withPipelineImageDefaults(updated).forEach((next, i) => {
+        if (
+          updated[i].data.form?.image_strategy &&
+          !next.data.form?.image_strategy
+        ) {
+          onOperatorValuesChange(getOperatorId(next), next.data.form);
+        }
+      });
     },
-    [getOperatorId, onOperatorValuesChange],
+    [getOperatorId, onOperatorValuesChange, mergedNodes],
   );
 
   return (

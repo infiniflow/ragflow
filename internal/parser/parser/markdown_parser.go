@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	markdownlib "github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/ast"
@@ -709,13 +710,12 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 	return unresolvedImages
 }
 
-// Keep inline formatting and unresolved sources on the existing text path.
+// Keep the paragraph intact. Each resolved image records its position in the
+// same text the ordinary Markdown path gives the chunker.
 func appendMarkdownParagraph(n ast.Node, out *[]map[string]any, state *htmlWalkState) {
 	var text bytes.Buffer
-	flush := func() {
-		appendHTMLTextItem(out, text.String(), "", true)
-		text.Reset()
-	}
+	var images []map[string]any
+	var offsets []int
 	var visit func(ast.Node)
 	visit = func(node ast.Node) {
 		if state.err != nil {
@@ -723,12 +723,12 @@ func appendMarkdownParagraph(n ast.Node, out *[]map[string]any, state *htmlWalkS
 		}
 		if img, ok := node.(*ast.Image); ok {
 			if _, ref, ok := state.imageSource(string(img.Destination)); ok && ref != nil {
-				flush()
 				var alt bytes.Buffer
 				for _, child := range img.GetChildren() {
 					walkLeaf(child, &alt)
 				}
-				appendHTMLImageItem(out, state, "", ref, alt.String(), "", 0, 0)
+				appendHTMLImageItem(&images, state, "", ref, alt.String(), "", 0, 0)
+				offsets = append(offsets, text.Len())
 				return
 			}
 		} else if _, ok := findBlockImage(node); ok {
@@ -742,7 +742,20 @@ func appendMarkdownParagraph(n ast.Node, out *[]map[string]any, state *htmlWalkS
 	for _, child := range n.GetChildren() {
 		visit(child)
 	}
-	flush()
+	raw := text.String()
+	body := strings.TrimSpace(raw)
+	if body != "" {
+		appendHTMLTextItem(out, body, "", false)
+		start := strings.Index(raw, body)
+		cursor, offset := start, 0
+		for i, pos := range offsets {
+			end := min(start+len(body), max(cursor, pos))
+			offset += utf8.RuneCountInString(raw[cursor:end])
+			images[i]["text_offset"] = offset
+			cursor = end
+		}
+	}
+	*out = append(*out, images...)
 }
 
 // markdownMediaResolver resolves one Markdown image source against the run

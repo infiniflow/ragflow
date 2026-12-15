@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/glebarez/sqlite"
@@ -3323,4 +3324,31 @@ func noOpDerivedFunc() func(context.Context, *entity.Document, *entity.Knowledge
 	return func(context.Context, *entity.Document, *entity.Knowledgebase, string, map[string]interface{}, map[string]interface{}) error {
 		return nil
 	}
+}
+
+func TestConcurrentSiblingDelete(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent := map[string]any{"id": "p", "doc_id": "doc", "chunk_order_int": common.ParentChunkOrderBase}
+		entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-figure"}})
+		eng := &familyDeleteEngine{rows: []map[string]any{parent, {"id": "b", "doc_id": "doc", "mom_id": "p"}, {"id": "a", "doc_id": "doc", "mom_id": "p"}}}
+		svc := &ChunkService{docEngine: eng}
+		remove := func(id string) chunkDeleteScope {
+			scope, err := svc.resolveChunkDelete(t.Context(), "idx", "kb", "doc", []string{id})
+			if err != nil {
+				t.Error(err)
+			}
+			return scope
+		}
+		first := remove("a")
+		second := make(chan chunkDeleteScope, 1)
+		go func() { second <- remove("b") }()
+		synctest.Wait()
+		eng.rows = eng.rows[:2]
+		first.unlock()
+		last := <-second
+		defer last.unlock()
+		if !slices.Equal(first.ids, []string{"a"}) || !slices.Equal(last.ids, []string{"b", "p"}) {
+			t.Errorf("delete scopes %v then %v", first.ids, last.ids)
+		}
+	})
 }

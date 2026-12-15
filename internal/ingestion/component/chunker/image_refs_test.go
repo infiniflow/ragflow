@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"maps"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/storage"
+	"ragflow/internal/utility"
 )
 
 func TestImageReferencesStayOnPageAcrossOverlap(t *testing.T) {
@@ -605,14 +607,14 @@ func TestOrderedChunkImageReferences(t *testing.T) {
 	t.Run("table ownership", func(t *testing.T) {
 		rows := invoke(ComponentNameTokenChunker, "docx", []map[string]any{
 			{"doc_type_kwd": "table", "text": "<table>cell</table>", "source_table_id": "t"},
-			{"doc_type_kwd": "image", "text": "cell picture", "parent_table_id": "t", "row_index": 0, "column_index": 1, "media_order": 2},
+			{"doc_type_kwd": "image", "text": "cell picture", "parent_table_id": "t", "row_index": 0, "column_index": 1},
 			text("after table"),
 		})
 		if len(rows) != 2 || len(entity.StoredChunkImageRefs(rows[1])) > 0 {
 			t.Fatalf("chunks: %v", rows)
 		}
 		refs := entity.StoredChunkImageRefs(rows[0])
-		if len(refs) != 1 || refs[0].TableID != "t" || refs[0].RowIndex == nil || *refs[0].RowIndex != 0 || refs[0].ColumnIndex == nil || *refs[0].ColumnIndex != 1 || refs[0].MediaOrder != 2 {
+		if len(refs) != 1 || refs[0].RowIndex == nil || *refs[0].RowIndex != 0 || refs[0].ColumnIndex == nil || *refs[0].ColumnIndex != 1 {
 			t.Fatalf("cell identity lost: %v", refs)
 		}
 	})
@@ -756,7 +758,7 @@ func TestTitleTableFigurePreservesContext(t *testing.T) {
 				t.Fatalf("table body changed: %v", got)
 			}
 			refs := entity.StoredChunkImageRefs(got[1])
-			if len(refs) != 1 || refs[0].TableID != "t" || refs[0].TextOffset != visibleLength("Alpha explains the table.\n"+renderedChunkText(t, items[1])) {
+			if len(refs) != 1 || refs[0].TextOffset != visibleLength("Alpha explains the table.\n"+renderedChunkText(t, items[1])) {
 				t.Fatalf("bad table offset: %v in %q", refs, got[1]["text"])
 			}
 		})
@@ -902,6 +904,109 @@ func TestTableChunkerSpreadsheetFigures(t *testing.T) {
 		if !reflect.DeepEqual(captions, []string{"Sheet1B4", "Sheet1C4", "OrdersC4"}) ||
 			!reflect.DeepEqual(standalone, []string{"Sheet1B1", "Sheet1B8"}) {
 			t.Fatalf("rows_per_chunk=%d: attached=%v standalone=%v", size, captions, standalone)
+		}
+	}
+}
+
+func TestInlineFigureBoundaries(t *testing.T) {
+	ctx := media.WithCache(imageReferenceContext(t), &chunkerMediaCache{})
+	run := func(t *testing.T, kind string, params, in map[string]any) []map[string]any {
+		t.Helper()
+		c, err := newChunkerByName(kind, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outputChunks(t, out)
+	}
+	refs := map[string]any{schema.ImageStrategyKey: schema.ImageReferences}
+	p, _, err := parser.GetParser(utility.FileTypeMarkdown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const image = "![diagram](data:image/png;base64," + pngBase64 + ")"
+	for _, tc := range []struct{ kind, source, want string }{
+		{ComponentNameTokenChunker, "**a🙂**" + image + "b", "a🙂b"},
+		{ComponentNameGeneralChunker, "**a🙂**" + image + "b", "a🙂b"},
+		{ComponentNameQAChunker, "What?\tFirst " + image + " final words", "First  final words"},
+		{ComponentNameQAChunker, "What?\t" + image + "final words", "final words"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			result := p.ParseWithResult(parser.WithInlineImages(ctx), "a.md", []byte(tc.source))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			rows := run(t, tc.kind, map[string]any{schema.ImageStrategyKey: schema.ImageReferences, "delimiters": []string{"`\n`"}}, map[string]any{"name": "a.md", "file_type": "md", "json": result.JSON})
+			if len(rows) != 1 || !strings.Contains(toString(rows[0]["text"]), tc.want) || len(entity.StoredChunkImageRefs(rows[0])) != 1 {
+				t.Fatalf("lost paragraph or figure: %v", rows)
+			}
+			text := toString(rows[0]["text"])
+			suffix := "b"
+			if tc.kind == ComponentNameQAChunker {
+				suffix = "final words"
+				if strings.Contains(tc.want, "First") {
+					suffix = " " + suffix
+				}
+			}
+			if offset := entity.StoredChunkImageRefs(rows[0])[0].TextOffset; offset != visibleLength(strings.TrimSuffix(text, suffix)) {
+				t.Errorf("figure at %d in %q, want before %q", offset, text, suffix)
+			}
+		})
+	}
+	t.Run("slide without text", func(t *testing.T) {
+		page := run(t, ComponentNamePageChunker, map[string]any{schema.ForwardImageSource: true}, map[string]any{"name": "a.pptx", "file_type": "pptx", "json": []map[string]any{
+			{"slide_number": 1, "doc_type_kwd": "image", "text": "diagram", "image": pngBase64},
+			{"slide_number": 2, "doc_type_kwd": "text", "text": "next slide"},
+		}})
+		rows := run(t, ComponentNameTokenChunker, refs, map[string]any{"name": "a.pptx", "file_type": "pptx", "chunks": page})
+		if len(rows) != 2 || len(entity.StoredChunkImageRefs(rows[0])) != 1 || !strings.Contains(toString(rows[0]["context_below"]), "diagram") || rows[1]["text"] != "next slide" {
+			t.Errorf("lost or merged slide: %v", rows)
+		}
+	})
+	t.Run("discarded delimiter", func(t *testing.T) {
+		rows := run(t, ComponentNameTokenChunker, map[string]any{schema.ImageStrategyKey: schema.ImageReferences, "delimiters": []string{"`###`"}}, map[string]any{"name": "a.docx", "file_type": "docx", "json": []map[string]any{
+			{"text": "alpha"}, {"text": "###"}, {"doc_type_kwd": "image", "text": "diagram", "image": pngBase64}, {"text": "beta"},
+		}})
+		if len(rows) != 2 || rows[0]["text"] != "alpha" || rows[1]["text"] != "beta" || len(entity.StoredChunkImageRefs(rows[1])) != 1 {
+			t.Errorf("lost figure at delimiter: %v", rows)
+		}
+	})
+	t.Run("standalone QA image", func(t *testing.T) {
+		rows := run(t, ComponentNameQAChunker, refs, map[string]any{"name": "a.docx", "file_type": "docx", "json": []map[string]any{{"doc_type_kwd": "image", "text": "x\ty", "image": pngBase64}}})
+		if len(rows) != 1 || rows[0]["text"] != "x\ty" {
+			t.Errorf("caption parsed as QA: %v", rows)
+		}
+	})
+}
+
+func TestDocumentFigure(t *testing.T) {
+	for _, tc := range []struct {
+		mime string
+		want bool
+	}{
+		{"image/svg+xml", false}, {"image/x-emf", false}, {"image/png", true}, {"image/tiff", true},
+	} {
+		item := schema.ChunkDoc{DocType: "image", MediaRef: &entity.MediaRef{MIME: tc.mime}}
+		if isDocumentFigure(item) != tc.want {
+			t.Errorf("reference eligibility for %s", tc.mime)
+		}
+	}
+}
+
+func TestDiscardedTextKeepsFigures(t *testing.T) {
+	image := schema.ChunkDoc{DocType: "image", Image: pngBase64}
+	items := []schema.ChunkDoc{{DocType: "text", Text: "###", Figures: []schema.ChunkFigure{{Source: &image}}}}
+	delimiter := regexp.MustCompile("###")
+	for name, docs := range map[string][]schema.ChunkDoc{
+		"general":  splitGeneralUnits(items, delimiter, false),
+		"markdown": splitMarkdownUnits(items, delimiter, false).chunks,
+		"children": splitByChildren(items, delimiter, false),
+	} {
+		if len(docs) != 1 || docs[0].Image != pngBase64 {
+			t.Errorf("%s lost standalone image", name)
 		}
 	}
 }

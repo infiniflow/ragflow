@@ -839,7 +839,15 @@ func splitMarkdownUnits(units []schema.ChunkDoc, pattern *regexp.Regexp, keepDel
 			result.shortHeadings = append(result.shortHeadings, shortHeading)
 			startsBlock = !keepDelimiter
 		}
-		splitFigures(unit, result.chunks[start:])
+		if len(result.chunks) == start {
+			result.chunks = appendStandaloneFigures(result.chunks, unit.Figures)
+			for range unit.Figures {
+				result.blockStarts = append(result.blockStarts, true)
+				result.shortHeadings = append(result.shortHeadings, false)
+			}
+		} else {
+			splitFigures(unit, result.chunks[start:])
+		}
 	}
 	return result
 }
@@ -906,7 +914,7 @@ func mergeMarkdownUnits(parts markdownSplit, target int, overlapPct float64) []s
 					table.Text = heading.Text + table.Text
 				}
 				if len(table.Figures)+len(heading.Figures) > 0 {
-					table.Figures = append(heading.Figures, shiftFigures(table.Figures, visibleLength(table.Text)-visibleLength(unit.Text))...)
+					table.Figures = appendShiftedFigures(heading.Figures, table.Figures, visibleLength(table.Text)-visibleLength(unit.Text))
 				}
 				table.TKNums = intPtr(currentTokens + generalUnitTokens(unit))
 				table.PDFPositions = mergeGeneralPositions(heading.PDFPositions, table.PDFPositions)
@@ -1334,7 +1342,7 @@ func mergeGeneralChunk(dst *schema.ChunkDoc, src schema.ChunkDoc, joinSep string
 		dst.Text += joinSep
 	}
 	if len(src.Figures) > 0 {
-		dst.Figures = append(dst.Figures, shiftFigures(src.Figures, visibleLength(dst.Text))...)
+		dst.Figures = appendShiftedFigures(dst.Figures, src.Figures, visibleLength(dst.Text))
 	}
 	dst.Text += src.Text
 	dst.TKNums = intPtr(intValue(dst.TKNums) + generalUnitTokens(src))
@@ -1558,7 +1566,7 @@ func normalizeGeneralNewlines(text string) string {
 func appendGeneralSplitPieces(out []schema.ChunkDoc, unit schema.ChunkDoc, parts []string, sources []pdfSourceSpan) []schema.ChunkDoc {
 	out = slices.Grow(out, len(parts))
 	if len(parts) == 0 {
-		return out
+		return appendStandaloneFigures(out, unit.Figures)
 	}
 	var pdfSliced, posSliced []json.RawMessage
 	cursor := 0

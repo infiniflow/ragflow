@@ -284,9 +284,11 @@ func groupRecords(records []lineRecord, secIDs []int, p *titleChunkerParam) [][]
 func joinGroupText(g []lineRecord, seen map[int]bool) (string, []schema.ChunkFigure) {
 	var figures []schema.ChunkFigure
 	var sb strings.Builder
+	cursor, offset := 0, 0
 	for _, r := range g {
 		if len(r.figures) > 0 {
-			offset := visibleLength(sb.String())
+			offset += visibleLength(sb.String()[cursor:])
+			cursor = sb.Len()
 			for _, f := range r.figures {
 				if !seen[f.Index] {
 					seen[f.Index] = true

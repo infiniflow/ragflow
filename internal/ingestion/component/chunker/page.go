@@ -151,10 +151,6 @@ type slideGroup struct {
 // mergeSlideItems collapses per-element presentation items sharing a
 // slide_number into one chunk per slide. Non-slide items (without slide_number)
 // are emitted in order alongside slide groups.
-func mergeSlideItems(items []schema.ChunkDoc, maxTokens int) []schema.ChunkDoc {
-	return buildSlideChunks(items, maxTokens, false)
-}
-
 func buildSlideChunks(items []schema.ChunkDoc, maxTokens int, references bool) []schema.ChunkDoc {
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxSlideChunkTokens
@@ -187,7 +183,7 @@ func buildSlideChunks(items []schema.ChunkDoc, maxTokens int, references bool) [
 		// largest browser-renderable MediaRef payload so a main figure/diagram
 		// wins over smaller graphics and unrenderable metafiles never emit
 		// broken img_id references, falling back to inline image).
-		if item.MediaRef != nil && isRenderableSlideImageMIME(item.MediaRef.MIME) {
+		if item.MediaRef != nil && isRenderableImageMIME(item.MediaRef.MIME, false) {
 			if g.mediaRef == nil || item.MediaRef.Size > g.mediaRef.Size {
 				refCopy := *item.MediaRef
 				g.mediaRef = &refCopy
@@ -247,7 +243,11 @@ func splitSlideUnits(slideNum int, units []slideUnit, maxTokens int, mediaRef *e
 	full := strings.Join(rendered, "\n")
 	fullTokens := tokenizeStr(full)
 	if fullTokens <= maxTokens {
-		doc := buildSlideChunkDoc(slideNum, full, "text", mediaRef, inlineImage)
+		kind := "text"
+		if len(rendered) == 0 {
+			kind = "image"
+		}
+		doc := buildSlideChunkDoc(slideNum, full, kind, mediaRef, inlineImage)
 		end := 0
 		for _, u := range units {
 			if u.figure != nil {
@@ -543,19 +543,6 @@ func splitNonEmptyLines(s string) []string {
 		}
 	}
 	return lines
-}
-
-func isRenderableSlideImageMIME(mime string) bool {
-	m := strings.ToLower(strings.TrimSpace(mime))
-	if semi := strings.IndexByte(m, ';'); semi >= 0 {
-		m = strings.TrimSpace(m[:semi])
-	}
-	switch m {
-	case "", "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp":
-		return true
-	default:
-		return false
-	}
 }
 
 func buildSlideChunkDoc(slideNum int, text, docType string, mediaRef *entity.MediaRef, inlineImage string) schema.ChunkDoc {

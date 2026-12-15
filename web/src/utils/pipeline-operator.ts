@@ -16,7 +16,7 @@
 
 import {
   chunkerImageValues,
-  withChunkerImageDefaults,
+  withPipelineImageDefaults,
 } from '@/components/chunker-image-schema';
 import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
 import { Operator } from '@/constants/agent';
@@ -661,17 +661,14 @@ export function buildPipelineOperatorNodes(
   }
 
   // Map ordered IDs to nodes, excluding File
-  return orderedIds
+  const orderedNodes = orderedIds
     .filter((id) => id !== FileNodeId)
     .map((id) => nodeById.get(id))
     .filter((node): node is RAGFlowNodeType => node !== undefined)
     .map((node) =>
-      buildOperatorNode(
-        withChunkerImageDefaults(node, nodes, edges) ?? node,
-        pipelineParserConfig,
-        dsl.components,
-      ),
+      buildOperatorNode(node, pipelineParserConfig, dsl.components),
     );
+  return withPipelineImageDefaults(orderedNodes);
 }
 
 /**

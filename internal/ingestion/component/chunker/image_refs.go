@@ -46,7 +46,29 @@ func (p chunkerImageParam) prepareBody(ctx context.Context, up *schema.ChunkerFr
 }
 
 func isDocumentFigure(item schema.ChunkDoc) bool {
-	return itemDocType(item) == "image" && (item.MediaRef != nil || item.Image != "")
+	if itemDocType(item) != "image" {
+		return false
+	}
+	if item.MediaRef != nil {
+		return isRenderableImageMIME(item.MediaRef.MIME, true)
+	}
+	if header, _, ok := strings.Cut(item.Image, ","); ok && strings.HasPrefix(header, "data:") {
+		return isRenderableImageMIME(header[5:], true)
+	}
+	return item.Image != ""
+}
+
+// The document image endpoint also converts TIFF to PNG for inline references.
+func isRenderableImageMIME(mime string, allowTIFF bool) bool {
+	mime, _, _ = strings.Cut(mime, ";")
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "", "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp":
+		return true
+	case "image/tiff", "image/tif":
+		return allowTIFF
+	default:
+		return false
+	}
 }
 
 // Take figures out of the text budget. Page boundaries constrain ownership,
@@ -82,7 +104,12 @@ func detachFigures(items []schema.ChunkDoc, pdf bool) []schema.ChunkDoc {
 				prev := &items[order[i-1]]
 				table, _ := prev.GetExtraString("source_table_id")
 				if parent != "" && table == parent && itemDocType(*prev) == "table" || parent == "" && sameBodyPage(*prev, *source) {
-					appendFigure(prev, fig)
+					if offset := nonNegativeIndex(source.Extra["text_offset"]); offset != nil {
+						fig.Offset = *offset
+						prev.Figures = append(prev.Figures, fig)
+					} else {
+						appendFigure(prev, fig)
+					}
 					attached[idx] = true
 					continue
 				}
@@ -112,6 +139,14 @@ func sameBodyPage(body, figure schema.ChunkDoc) bool {
 	return p == 0 || q == 0 || p == q
 }
 
+// A delimiter can consume all of the text associated with an image.
+func appendStandaloneFigures(out []schema.ChunkDoc, figures []schema.ChunkFigure) []schema.ChunkDoc {
+	for _, f := range figures {
+		out = append(out, *f.Source)
+	}
+	return out
+}
+
 func appendFigure(doc *schema.ChunkDoc, fig schema.ChunkFigure) {
 	fig.Offset = visibleLength(doc.Text)
 	doc.Figures = append(doc.Figures, fig)
@@ -123,11 +158,17 @@ func shiftFigures(figures []schema.ChunkFigure, n int) []schema.ChunkFigure {
 	if len(figures) == 0 || n == 0 {
 		return figures
 	}
-	shifted := slices.Clone(figures)
-	for i := range shifted {
-		shifted[i].Offset = max(0, shifted[i].Offset+n)
+	return appendShiftedFigures(nil, figures, n)
+}
+
+// Shift only the appended copies. The source may still be used by another split.
+func appendShiftedFigures(dst, src []schema.ChunkFigure, offset int) []schema.ChunkFigure {
+	start := len(dst)
+	dst = append(dst, src...)
+	for i := start; i < len(dst); i++ {
+		dst[i].Offset = max(0, dst[i].Offset+offset)
 	}
-	return shifted
+	return dst
 }
 
 // takeFigures removes the anchors in a completed piece from the remaining
@@ -150,6 +191,10 @@ func takeFigures(remaining *[]schema.ChunkFigure, start, size int, last bool) []
 // their offsets but never copy the previous piece's images.
 func splitFigures(src schema.ChunkDoc, parts []schema.ChunkDoc) {
 	if len(src.Figures) == 0 || len(parts) == 0 {
+		return
+	}
+	if len(parts) == 1 && parts[0].Text == src.Text {
+		parts[0].Figures = src.Figures
 		return
 	}
 	for i := range parts {
@@ -280,13 +325,11 @@ func figureRef(item schema.ChunkDoc) entity.ChunkImageRef {
 	}
 	ref := entity.ChunkImageRef{Page: imagePage(item), Positions: positions, Caption: strings.TrimSpace(removeTag(caption))}
 	if parent, _ := item.GetExtraString("parent_table_id"); parent != "" {
-		ref.TableID = parent
-		ref.RowIndex = cellIndex(item.Extra["row_index"])
-		ref.ColumnIndex = cellIndex(item.Extra["column_index"])
-		ref.MediaOrder, _ = strconv.Atoi(string(item.Extra["media_order"]))
+		ref.RowIndex = nonNegativeIndex(item.Extra["row_index"])
+		ref.ColumnIndex = nonNegativeIndex(item.Extra["column_index"])
 	} else if item.SheetIndex != nil {
-		ref.RowIndex = cellIndex(item.Extra["row_start"])
-		ref.ColumnIndex = cellIndex(item.Extra["col_start"])
+		ref.RowIndex = nonNegativeIndex(item.Extra["row_start"])
+		ref.ColumnIndex = nonNegativeIndex(item.Extra["col_start"])
 	}
 	return ref
 }
@@ -305,7 +348,7 @@ func imagePage(unit schema.ChunkDoc) int {
 	return 0
 }
 
-func cellIndex(raw []byte) *int {
+func nonNegativeIndex(raw []byte) *int {
 	index, err := strconv.Atoi(string(raw))
 	if err != nil || index < 0 {
 		return nil

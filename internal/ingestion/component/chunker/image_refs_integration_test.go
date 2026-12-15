@@ -123,7 +123,7 @@ func TestMarkdownImageReferencesLifecycle(t *testing.T) {
 	if err := run.Settle(ctx, reclaim); err != nil {
 		t.Fatal(err)
 	}
-	owners, err := chunkversion.CollectImageRefs(ctx, eng, index, kb, doc, nil)
+	owners, err := chunkversion.CollectImageRefs(ctx, eng, index, kb, doc)
 	if err != nil || len(owners) != 2 {
 		t.Fatalf("indexed owners: %v, error: %v", owners, err)
 	}

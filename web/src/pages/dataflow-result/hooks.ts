@@ -186,8 +186,6 @@ export const useTimelineDataFlow = (data: IPipelineFileLogDetail) => {
           tempType = TimelineNodeType.parser;
         } else if (name === TimelineNodeType.tokenizer) {
           tempType = TimelineNodeType.tokenizer;
-        } else if (node.component_name === Operator.GeneralChunker) {
-          tempType = TimelineNodeType.tokenChunker;
         } else if (
           name === TimelineNodeType.tokenChunker ||
           name === TimelineNodeType.titleChunker

@@ -2,11 +2,16 @@ package chunkversion
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
+	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/storage"
@@ -14,28 +19,30 @@ import (
 
 // CollectImageRefs reads inline images from active rows, including the
 // non-searchable parent rows used by parent-child chunking.
-func CollectImageRefs(ctx context.Context, eng engine.DocEngine, index, datasetID, docID string, chunkIDs []string) ([]entity.ImageRefOwner, error) {
-	return collectImages(ctx, eng, index, datasetID, docID, chunkIDs, false)
+func CollectImageRefs(ctx context.Context, eng engine.DocEngine, index, datasetID, docID string) ([]entity.ImageRefOwner, error) {
+	return collectImages(ctx, eng, index, datasetID, docID, nil)
 }
 
-func collectImages(ctx context.Context, eng engine.DocEngine, index, datasetID, docID string, chunkIDs []string, includePreview bool) ([]entity.ImageRefOwner, error) {
+func collectImages(ctx context.Context, eng engine.DocEngine, index, datasetID, docID string, liveIDs []string) ([]entity.ImageRefOwner, error) {
 	if eng == nil {
 		return nil, nil
 	}
 	filter := map[string]any{"doc_id": docID}
-	if len(chunkIDs) > 0 {
-		filter["id"] = chunkIDs
+	fields := []string{"id", "doc_id", "extra"}
+	if len(liveIDs) > 0 {
+		filter["id"] = liveIDs
+		fields = append(fields, "img_id")
 	}
 
 	var images []entity.ImageRefOwner
 	err := engine.WalkRows(ctx, eng, &types.SearchRequest{
 		IndexNames: []string{index}, KbIDs: []string{datasetID}, IncludeUnavailable: true,
-		SelectFields: []string{"id", "doc_id", "extra", "img_id"}, Filter: filter,
+		SelectFields: fields, Filter: filter,
 	}, func(rows []map[string]any) error {
 		for _, row := range rows {
 			if common.FirstEngineString(row["doc_id"]) == docID {
 				images = append(images, entity.ChunkImageOwners(row)...)
-				if preview := common.FirstEngineString(row["img_id"]); includePreview && preview != "" {
+				if preview := common.FirstEngineString(row["img_id"]); len(liveIDs) > 0 && preview != "" {
 					images = append(images, entity.ImageRefOwner{ChunkID: common.FirstEngineString(row["id"]), ImageID: preview})
 				}
 			}
@@ -54,23 +61,71 @@ func ReclaimImageRefs(ctx context.Context, eng engine.DocEngine, index, datasetI
 	if len(candidates) == 0 {
 		return nil
 	}
+	return (imageCleanup{Index: index, DatasetID: datasetID, DocID: docID, Images: candidates}).reclaim(ctx, eng, kvrocks.Get())
+}
+
+const pendingImages = "chunk-image-cleanup"
+
+type imageCleanup struct {
+	Index, DatasetID, DocID string
+	Images                  []entity.ImageRefOwner
+}
+
+// Once the index rows are gone, only a failed cleanup needs a durable record.
+func (job imageCleanup) reclaim(ctx context.Context, eng engine.DocEngine, kv *kvrocks.Client) error {
+	err := job.remove(ctx, eng)
+	if err == nil || kv == nil {
+		return err
+	}
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	data, encodeErr := json.Marshal(job)
+	if encodeErr != nil || !kv.SAdd(save, pendingImages, string(data)) {
+		return errors.Join(err, errors.New("could not queue chunk image cleanup"))
+	}
+	return err
+}
+
+// RetryImageCleanup runs on the ingestor's existing reconciliation tick.
+// Recheck ownership every time, including after a document is re-parsed.
+func RetryImageCleanup(ctx context.Context, eng engine.DocEngine, kv *kvrocks.Client) {
+	if eng == nil || kv == nil || kv.GetClient() == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	jobs, err := kv.GetClient().SRandMemberN(ctx, pendingImages, 8).Result()
+	if err != nil {
+		common.Warn(fmt.Sprintf("read pending chunk images: %v", err))
+		return
+	}
+	for _, raw := range jobs {
+		var job imageCleanup
+		if err := json.Unmarshal([]byte(raw), &job); err != nil {
+			common.Warn(fmt.Sprintf("decode pending chunk images: %v", err))
+			continue
+		}
+		if err := job.remove(ctx, eng); err != nil {
+			common.Warn(fmt.Sprintf("retry chunk image cleanup: %v", err))
+			continue
+		}
+		kv.SRem(ctx, pendingImages, raw)
+	}
+}
+
+func (job *imageCleanup) remove(ctx context.Context, eng engine.DocEngine) error {
 	impl := storage.GetStorageFactory().GetStorage()
 	if impl == nil || eng == nil {
 		return errors.New("image cleanup requires the index and storage")
 	}
 	chunks := make(map[string]struct{})
-	for _, candidate := range candidates {
+	for _, candidate := range job.Images {
 		chunks[candidate.ChunkID] = struct{}{}
 	}
-	ids := make([]string, 0, len(chunks))
-	for id := range chunks {
-		ids = append(ids, id)
-	}
+	ids := slices.Collect(maps.Keys(chunks))
 	protected := make(map[string]struct{})
-	const limit = 512
-	for start := 0; start < len(ids); start += limit {
-		batch := ids[start:min(start+limit, len(ids))]
-		live, err := collectImages(ctx, eng, index, datasetID, docID, batch, true)
+	for batch := range slices.Chunk(ids, 512) {
+		live, err := collectImages(ctx, eng, job.Index, job.DatasetID, job.DocID, batch)
 		if err != nil {
 			return err
 		}
@@ -78,18 +133,24 @@ func ReclaimImageRefs(ctx context.Context, eng engine.DocEngine, index, datasetI
 			protected[image.ImageID] = struct{}{}
 		}
 	}
-	for _, candidate := range candidates {
+	var failed []entity.ImageRefOwner
+	var firstErr error
+	for _, candidate := range job.Images {
 		if _, keep := protected[candidate.ImageID]; keep {
 			continue
 		}
-		key := entity.ChunkImageObjectKey(datasetID, candidate.ImageID)
+		key := entity.ChunkImageObjectKey(job.DatasetID, candidate.ImageID)
 		if key == "" {
 			continue
 		}
-		if err := impl.Remove(ctx, datasetID, key); err != nil {
-			return fmt.Errorf("remove chunk image %s: %w", candidate.ImageID, err)
+		if err := impl.Remove(ctx, job.DatasetID, key); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("remove chunk image %s: %w", candidate.ImageID, err)
+			}
+			failed = append(failed, candidate)
 		}
 		protected[candidate.ImageID] = struct{}{}
 	}
-	return nil
+	job.Images = failed
+	return firstErr
 }

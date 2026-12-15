@@ -26,7 +26,7 @@ export function chunkerImageValues(form: Record<string, any>) {
 export function withChunkerImageDefaults(
   node: RAGFlowNodeType | undefined,
   nodes: RAGFlowNodeType[],
-  edges: Edge[],
+  edges?: Edge[],
 ) {
   if (
     !node ||
@@ -44,19 +44,21 @@ export function withChunkerImageDefaults(
     ].some((operator) => operator === node.data.label)
   )
     return node;
-  const parent = (id: string) => {
-    const inputs = edges.filter((edge) => edge.target === id);
+  // Dataset tabs are already in pipeline order. Canvas nodes use explicit edges.
+  const parent = (target: RAGFlowNodeType) => {
+    if (!edges) return nodes[nodes.indexOf(target) - 1];
+    const inputs = edges.filter((edge) => edge.target === target.id);
     return inputs.length === 1
       ? nodes.find((n) => n.id === inputs[0].source)
       : undefined;
   };
   const table = node.data.label === Operator.TableChunker;
-  let parser = parent(node.id);
+  let parser = parent(node);
   if (!table && parser?.data.label === Operator.PageChunker) {
     const pageID = parser.id;
     parser =
-      edges.filter((edge) => edge.source === pageID).length === 1
-        ? parent(pageID)
+      !edges || edges.filter((edge) => edge.source === pageID).length === 1
+        ? parent(parser)
         : undefined;
   }
   const setups = parser?.data.form?.setups;
@@ -85,23 +87,25 @@ export function withChunkerImageDefaults(
         !['flowchart', 'mindmap', 'text', 'plain_text'].includes(method)
       );
     });
-  const intermediate = edges.some(
-    (edge) =>
-      edge.source === node.id &&
-      nodes.some(
-        (n) => n.id === edge.target && n.data.label?.endsWith('Chunker'),
-      ),
-  );
+  const intermediate = edges
+    ? edges.some(
+        (edge) =>
+          edge.source === node.id &&
+          nodes.some(
+            (n) => n.id === edge.target && n.data.label?.endsWith('Chunker'),
+          ),
+      )
+    : nodes[nodes.indexOf(node) + 1]?.data.label?.endsWith('Chunker');
   const form = { ...node.data.form };
   if (!supportsImages || intermediate) {
-    if (
-      (!intermediate && !Array.isArray(setups)) ||
-      form.image_strategy === ImageStrategy.References
-    )
-      return node;
+    if (!intermediate && !Array.isArray(setups)) return node;
     delete form.image_strategy;
   } else {
     form.image_strategy ??= ImageStrategy.Standard;
   }
   return { ...node, data: { ...node.data, form } } as RAGFlowNodeType;
+}
+
+export function withPipelineImageDefaults(nodes: RAGFlowNodeType[]) {
+  return nodes.map((node) => withChunkerImageDefaults(node, nodes) ?? node);
 }

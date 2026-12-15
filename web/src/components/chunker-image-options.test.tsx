@@ -152,6 +152,7 @@ it('offers row image references only to a TableChunker with spreadsheet input', 
       [{ id: 'pt', source: 'p', target: 't' }],
     )?.data.form;
   expect(setup()).toMatchObject({ image_strategy: 'standard' });
+  table.data.form.image_strategy = 'references';
   parser.data.form.setups[0].parse_method = 'TCADP Parser';
   expect(setup()).not.toHaveProperty('image_strategy');
   parser.data.form.setups = [{ fileFormat: 'pdf' }];

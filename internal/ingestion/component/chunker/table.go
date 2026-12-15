@@ -139,7 +139,7 @@ func (c *TableChunkerComponent) invoke(ctx context.Context, inputs map[string]an
 // Excel anchors use the original one-based worksheet and row numbers.
 func tableFigureRow(item schema.ChunkDoc) [2]int {
 	if item.SheetIndex != nil && *item.SheetIndex > 0 && isDocumentFigure(item) {
-		if row := cellIndex(item.Extra["row_start"]); row != nil && *row > 0 {
+		if row := nonNegativeIndex(item.Extra["row_start"]); row != nil && *row > 0 {
 			return [2]int{*item.SheetIndex, *row}
 		}
 	}

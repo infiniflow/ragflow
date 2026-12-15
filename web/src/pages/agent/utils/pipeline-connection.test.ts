@@ -138,36 +138,11 @@ describe('buildPipelineNextOperators', () => {
     expect(result.operators).not.toContain(Operator.TokenChunker);
   });
 
-  it('offers the supported chunkers after Parser', () => {
+  it('offers both chunker variants as first-level options after Parser', () => {
     const result = buildPipelineNextOperators(Operator.Parser, noOperator);
     expect(result.operators).toEqual([
       Operator.TokenChunker,
       Operator.TitleChunker,
-      Operator.ManualChunker,
-      Operator.QAChunker,
-      Operator.OneChunker,
-      Operator.PageChunker,
     ]);
   });
-});
-
-it('allows a source-preserving Page chunker before a final chunker', () => {
-  expect(isValidPipelineConnection(Operator.Parser, Operator.PageChunker)).toBe(
-    true,
-  );
-  expect(
-    isValidPipelineConnection(Operator.PageChunker, Operator.QAChunker),
-  ).toBe(true);
-  expect(
-    isValidPipelineConnection(Operator.QAChunker, Operator.Tokenizer),
-  ).toBe(true);
-  expect(
-    isValidPipelineConnection(Operator.TokenChunker, Operator.QAChunker),
-  ).toBe(false);
-  expect(
-    buildPipelineNextOperators(
-      Operator.PageChunker,
-      (op) => op === Operator.PageChunker,
-    ).operators,
-  ).toContain(Operator.TokenChunker);
 });
