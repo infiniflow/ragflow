@@ -3149,23 +3149,38 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 	}
 
 	if len(result) == 1 {
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), maxTokens)
+		result[0] = trimMessageStringContent(result[0], maxTokens)
 		return s.countAllTokens(result), result
 	}
 
 	if float64(ll)/float64(total) > 0.8 {
 		preservedLast := min(ll2, maxTokens)
-		result[len(result)-1]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), preservedLast)
+		result[len(result)-1] = trimMessageStringContent(result[len(result)-1], preservedLast)
 		remaining := max(0, maxTokens-preservedLast)
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), remaining)
+		result[0] = trimMessageStringContent(result[0], remaining)
 	} else {
 		preservedSystem := min(ll, maxTokens)
-		result[0]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[0]), preservedSystem)
+		result[0] = trimMessageStringContent(result[0], preservedSystem)
 		remaining := max(0, maxTokens-preservedSystem)
-		result[len(result)-1]["content"] = graph.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), remaining)
+		result[len(result)-1] = trimMessageStringContent(result[len(result)-1], remaining)
 	}
 
 	return s.countAllTokens(result), result
+}
+
+// trimMessageStringContent trims string content to limit on a cloned map and
+// leaves non-string structured/multimodal content untouched.
+func trimMessageStringContent(msg map[string]interface{}, limit int) map[string]interface{} {
+	content, ok := msg["content"].(string)
+	if !ok {
+		return msg
+	}
+	cloned := make(map[string]interface{}, len(msg))
+	for k, v := range msg {
+		cloned[k] = v
+	}
+	cloned["content"] = graph.TrimContentToTokenLimit(content, limit)
+	return cloned
 }
 
 // fitSoloMessages prepends systemPrompt (when non-empty) and fits the

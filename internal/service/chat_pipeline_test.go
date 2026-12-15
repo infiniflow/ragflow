@@ -1980,6 +1980,29 @@ func TestFitSoloMessages_PreservesUnderLimitAndPrunesOverLimit(t *testing.T) {
 		if content == "" || graph.NumTokensFromString(content) > 40 {
 			t.Fatalf("trimmed content tokens = %d (empty=%v), want non-empty within budget", graph.NumTokensFromString(content), content == "")
 		}
+		// Original caller map must not be mutated in place.
+		if single[0]["content"] == content {
+			t.Fatalf("caller message map was mutated in place")
+		}
+	})
+
+	t.Run("structured user content is preserved when system prompt reaches budget", func(t *testing.T) {
+		longSystem := strings.Repeat("system instruction ", 120)
+		structuredParts := []interface{}{
+			map[string]interface{}{"type": "text", "text": "Latest question?"},
+		}
+		msgs := []map[string]interface{}{
+			{"role": "user", "content": "Older turn"},
+			{"role": "assistant", "content": "Older answer"},
+			{"role": "user", "content": structuredParts},
+		}
+		got := svc.fitSoloMessages(longSystem, msgs, 60)
+		if len(got) != 2 {
+			t.Fatalf("len(fitted) = %d, want 2 (system + structured user)", len(got))
+		}
+		if !reflect.DeepEqual(got[1]["content"], structuredParts) {
+			t.Fatalf("structured user content = %#v, want %#v", got[1]["content"], structuredParts)
+		}
 	})
 }
 
