@@ -353,13 +353,6 @@ func (p *FileProvider) scanFolderPages(ctx stdctx.Context, parentID string, matc
 	}
 }
 
-// maxFileListingPages bounds one windowed listing. The files API exposes no
-// filter that excludes the hidden dataset folder, so the window and the total
-// can only be computed over the visible entries, which means reading every page.
-// The cap turns an unexpectedly large folder into a clear error instead of an
-// unbounded scan.
-const maxFileListingPages = 1000
-
 // listFilesByParentID lists files/folders by parent ID
 func (p *FileProvider) listFilesByParentID(ctx stdctx.Context, parentID string, parentPath string, opts *ListOptions) (*Result, error) {
 	pageSize := 100
@@ -373,34 +366,45 @@ func (p *FileProvider) listFilesByParentID(ctx stdctx.Context, parentID string, 
 	// them, so its offset would start every page that many entries too early and
 	// its total would overstate the listing; only a scan of the visible entries
 	// puts the window and the total on the rows a caller can actually see.
-	visible := make([]map[string]interface{}, 0, pageSize)
-	for page := 1; ; page++ {
-		if page > maxFileListingPages {
-			return nil, fmt.Errorf("listing of parent %q exceeded the %d-page scan limit", parentID, maxFileListingPages)
-		}
-		entries, total, err := p.requestFilesPage(ctx, parentID, pageSize, page)
-		if err != nil {
-			return nil, err
+	//
+	// The first response's total bounds the scan, so a folder of any size is
+	// listable and the traversal ends where the server says the listing ends.
+	// Only the requested window is retained, so a one-row request over a large
+	// folder costs the pages, not the rows.
+	entries, apiTotal, err := p.requestFilesPage(ctx, parentID, pageSize, 1)
+	if err != nil {
+		return nil, err
+	}
+	pages := 1
+	if apiTotal > pageSize {
+		pages = (apiTotal + pageSize - 1) / pageSize
+	}
+	visibleTotal := 0
+	window := make([]map[string]interface{}, 0, pageSize)
+	for page := 1; page <= pages; page++ {
+		if page > 1 {
+			if entries, _, err = p.requestFilesPage(ctx, parentID, pageSize, page); err != nil {
+				return nil, err
+			}
 		}
 		for _, entry := range entries {
 			if isHiddenFileEntry(entry) {
 				continue
 			}
-			visible = append(visible, entry)
+			visibleTotal++
+			if visibleTotal <= start {
+				continue
+			}
+			if limit > 0 && len(window) >= limit {
+				continue
+			}
+			window = append(window, entry)
 		}
-		if len(entries) == 0 || page*pageSize >= total {
+		if len(entries) == 0 {
+			// The listing shrank while it was being read; the pages the first
+			// response promised no longer exist.
 			break
 		}
-	}
-
-	window := visible
-	if start >= len(window) {
-		window = nil
-	} else {
-		window = window[start:]
-	}
-	if limit > 0 && len(window) > limit {
-		window = window[:limit]
 	}
 
 	nodes := make([]*Node, 0, len(window))
@@ -420,11 +424,11 @@ func (p *FileProvider) listFilesByParentID(ctx stdctx.Context, parentID string, 
 		}
 	}
 
-	// Total describes the same entries the window does: the visible ones. The
-	// scan above read every page, so this is the exact count.
+	// Total describes the same entries the window does: the visible ones, counted
+	// across every page the first response promised.
 	return &Result{
 		Nodes: nodes,
-		Total: len(visible),
+		Total: visibleTotal,
 	}, nil
 }
 

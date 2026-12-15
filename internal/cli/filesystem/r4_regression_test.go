@@ -374,3 +374,56 @@ func TestGetFolderIDByNameStopsAtTheFirstMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestListFilesScansLargeFolderBoundedByServerTotal(t *testing.T) {
+	// A folder far past the old page cap: the scan is bounded by the total the
+	// first response reports, so the listing stays finite without refusing to
+	// serve a one-row window.
+	client := &fakeHTTPClient{total: 100001}
+	engine := NewEngine()
+	engine.RegisterProvider(NewFileProvider(client))
+
+	res, err := engine.Execute(stdctx.Background(), &Command{
+		Type:   CommandList,
+		Path:   "files",
+		Params: map[string]interface{}{"limit": 1},
+	})
+	if err != nil {
+		t.Fatalf("ls files -n 1 over 100,001 children: %v", err)
+	}
+	if len(res.Nodes) != 1 {
+		t.Fatalf("window returned %d nodes, want 1", len(res.Nodes))
+	}
+	if res.Nodes[0].Name != "file-0.txt" {
+		t.Fatalf("first row = %s, want file-0.txt", res.Nodes[0].Name)
+	}
+	if res.Total != 100001 {
+		t.Fatalf("visible total = %d, want 100001", res.Total)
+	}
+	pageRequests := 0
+	for _, request := range client.requests {
+		if strings.Contains(request, "page=") {
+			pageRequests++
+		}
+	}
+	if wantPages := 1001; pageRequests != wantPages {
+		t.Fatalf("scan read %d pages, want %d (bounded by the first response's total)", pageRequests, wantPages)
+	}
+}
+
+func TestListFilesWindowRetainsOnlyTheRequestedRows(t *testing.T) {
+	client := &fakeHTTPClient{total: 100001}
+	p := NewFileProvider(client)
+
+	res, err := p.listFilesByParentID(stdctx.Background(), "x", "", &ListOptions{Limit: 2, Offset: 50000})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := nodeNames(res.Nodes); len(got) != 2 || got[0] != "file-50000.txt" || got[1] != "file-50001.txt" {
+		t.Fatalf("offset 50000 limit 2 = %v, want file-50000.txt and file-50001.txt", got)
+	}
+	if res.Total != 100001 {
+		t.Fatalf("visible total = %d, want 100001", res.Total)
+	}
+}
