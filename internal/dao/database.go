@@ -477,7 +477,10 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	case "compilation_template.config":
 		return "text", ""
 	case "compilation_template.is_builtin":
-		return "boolean", ""
+		// Older releases removed the DB default while the Go model declared
+		// default:false. The restore migration puts DEFAULT 0 back; adopting
+		// that literal keeps GORM from issuing a MODIFY on every start.
+		return "boolean", "0"
 	case "compilation_template.status":
 		return "char1", ""
 	// compilation_template_group.status: same default reconciliation as
@@ -817,6 +820,11 @@ func autoMigrateModels() []interface{} {
 		&entity.KnowledgeCompileBacklog{},
 		&entity.KnowledgeCompileInflight{},
 		&entity.WikiDocumentDirty{},
+		// The write intents (metadata, projection, blob) are enterprise tables:
+		// they exist to repair a change that straddles the metadata database and
+		// something without a transaction, which only that edition records. The
+		// community build compiles the same paths but opens no intent, so it
+		// carries neither the tables nor their sweeps.
 		// Knowledge-compile compilation templates and their groups. The Go
 		// KnowledgeCompilerComponent resolves a compilation_template (or group)
 		// from these tables at runtime, so the Go side must guarantee they exist.
@@ -830,6 +838,9 @@ func autoMigrateModels() []interface{} {
 	dataModels = append(dataModels, chunkVersionDataModelsEE()...)
 	dataModels = append(dataModels, fileCommitDataModelsEE()...)
 	dataModels = append(dataModels, datasetVersionDataModelsEE()...)
+	// The enterprise write-intent tables (metadata, projection, blob). The
+	// community build returns none here, and its paths open no intent.
+	dataModels = append(dataModels, intentDataModelsEE()...)
 	return dataModels
 }
 
@@ -1008,6 +1019,9 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		}
 		if err = migrateAgentSessionVersions(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate agent session versions: %w", err)
+		}
+		if err = migrateLegacyLicense(ctx, db); err != nil {
+			return fmt.Errorf("failed to clean up legacy license: %w", err)
 		}
 		common.Info("Database schema migrated successfully")
 	}

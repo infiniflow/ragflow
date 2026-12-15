@@ -28,6 +28,12 @@ describe('sanitizeChunkText', () => {
     ).toBe('<table><tbody><tr><th colspan="2">Name</th></tr></tbody></table>');
   });
 
+  it('renders a table that shares the chunk with surrounding prose', () => {
+    expect(
+      sanitizeChunkText('Sales below.<table><tr><td>A</td></tr></table>End.'),
+    ).toBe('Sales below.<table><tbody><tr><td>A</td></tr></tbody></table>End.');
+  });
+
   it('renders the tags inside a table chunk', () => {
     expect(
       sanitizeChunkText(

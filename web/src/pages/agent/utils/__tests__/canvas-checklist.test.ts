@@ -873,6 +873,8 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SofyaSearch', 'SofyaSearch:s1'],
     ['Search1APISearch', 'Search1API:s2'],
     ['SearchApiSearch', 'SearchApiSearch:s5'],
+    ['OctenSearch', 'OctenSearch:s6'],
+    [' octen ', 'OctenSearch:s7'],
     ['SpecStreamSearch', 'SpecStreamSearch:s3'],
     ['SpecStreamExtract', 'SpecStreamExtract:s4'],
     ['PerplexitySearch', 'PerplexitySearch:p1'],
@@ -899,6 +901,7 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SofyaSearch'],
     ['Search1APISearch'],
     ['SearchApiSearch'],
+    ['OctenSearch'],
     ['SpecStreamSearch'],
     ['SpecStreamExtract'],
     ['PerplexitySearch'],
@@ -944,6 +947,69 @@ describe('collectCanvasIssues: required tool API key', () => {
         messageKey: 'flow.apiKeyMissing',
       }),
     );
+  });
+
+  it.each([['OctenSearch'], ['octen'], ['octensearch'], [' octen_search ']])(
+    'flags an agent-embedded %s tool without an API key on the Tool node',
+    (componentName) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [
+          {
+            component_name: componentName,
+            id: 'tool-4',
+            name: 'Octen',
+            params: { api_key: '', top_n: 5 },
+          },
+        ],
+      });
+
+      const issues = collect({
+        nodes: [agent, makeNode('Tool:t1', 'Tool')],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-4',
+          nodeName: 'Agent:a1 / Octen',
+          operatorLabel: componentName,
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    },
+  );
+
+  it('treats a whitespace-only API key as missing, standalone and embedded', () => {
+    const agent = makeNode('Agent:a1', 'Agent', {
+      llm_id: 'model-1',
+      tools: [
+        {
+          component_name: 'OctenSearch',
+          name: 'Octen',
+          id: 'tool-1',
+          params: { api_key: '   ', top_n: 5 },
+        },
+      ],
+    });
+    const issues = collect({
+      nodes: [
+        makeNode('OctenSearch:w1', 'OctenSearch', { api_key: '  ' }),
+        agent,
+        makeNode('Tool:t1', 'Tool'),
+      ],
+      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+    });
+
+    const keyIssues = issues.filter(
+      (issue) => issue.messageKey === 'flow.apiKeyMissing',
+    );
+    expect(keyIssues.map((issue) => issue.nodeId).sort()).toEqual([
+      'OctenSearch:w1',
+      'Tool:t1',
+    ]);
   });
 
   it('flags an agent-embedded tool with no params object at all', () => {

@@ -148,6 +148,9 @@ func (dao *ChatSessionDAO) DeleteByID(ctx context.Context, db *gorm.DB, id strin
 		if err := deleteHistory(ctx, tx, []string{conversationMessageTable}, []string{id}); err != nil {
 			return err
 		}
+		if err := DeleteChatTurns(tx, []string{id}); err != nil {
+			return err
+		}
 		return tx.Where("id = ?", id).Delete(&entity.ChatSession{}).Error
 	})
 }
@@ -225,7 +228,10 @@ func (dao *ChatSessionDAO) DeleteByDialogIDs(ctx context.Context, db *gorm.DB, d
 		if err := deleteHistory(ctx, tx, []string{conversationMessageTable}, ids); err != nil {
 			return err
 		}
-		result := tx.Unscoped().Where("dialog_id IN ?", dialogIDs).Delete(&entity.ChatSession{})
+		if err := DeleteChatTurns(tx, ids); err != nil {
+			return err
+		}
+		result := tx.Unscoped().Where("id IN ?", ids).Delete(&entity.ChatSession{})
 		rowsAffected = result.RowsAffected
 		return result.Error
 	})

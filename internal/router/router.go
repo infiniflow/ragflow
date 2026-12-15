@@ -312,6 +312,11 @@ func (r *Router) Setup(engine *gin.Engine) {
 				chats.POST("/:chat_id/sessions", r.chatSessionHandler.CreateSession)
 				chats.DELETE("/:chat_id/sessions", r.chatSessionHandler.DeleteSessions)
 				chats.GET("/:chat_id/sessions/:session_id", r.chatSessionHandler.GetSession)
+				turns := chats.Group("/:chat_id/sessions/:session_id/turns")
+				turns.GET("", r.chatSessionHandler.GetChatTurn)
+				turns.GET("/:turn_id", r.chatSessionHandler.GetChatTurn)
+				turns.GET("/:turn_id/view", r.chatSessionHandler.GetChatTurnView)
+				turns.POST("/:turn_id/interrupt", r.chatSessionHandler.TurnAction("interrupt"))
 				chats.PATCH("/:chat_id/sessions/:session_id", r.chatSessionHandler.UpdateSession)
 				chats.DELETE("/:chat_id/sessions/:session_id/messages/:msg_id", r.chatSessionHandler.DeleteSessionMessage)
 				chats.PUT("/:chat_id/sessions/:session_id/messages/:msg_id/feedback", r.chatSessionHandler.UpdateMessageFeedback)
@@ -338,10 +343,12 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.GET("/:dataset_id/graph", r.datasetsHandler.GetKnowledgeGraph)
 				datasets.POST("/:dataset_id/embedding/check", r.datasetsHandler.CheckEmbedding)
 				datasets.POST("/:dataset_id/documents/batch-update-status", r.documentHandler.BatchUpdateDocumentStatus)
+				datasets.POST("/:dataset_id/documents/resync", r.documentHandler.ResyncDataset)
 				datasets.POST("/:dataset_id/documents/apply-parser-config", r.documentHandler.ApplyDatasetParserConfig)
 				// Scheduler compile-status contract; replaces the retired
 				// RunIndex/TraceIndex/DeleteIndex /index routes.
 				datasets.GET("/:dataset_id/compilation/status", r.datasetsHandler.GetCompilationStatus)
+				datasets.GET("/:dataset_id/compilation/presence", r.datasetArtifactHandler.GetCompilationPresence)
 
 				// Knowledge-compilation wiki artifacts
 				datasets.HEAD("/:dataset_id/artifacts", r.datasetArtifactHandler.AnyArtifact)

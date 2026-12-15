@@ -741,13 +741,19 @@ const metaPushdownMaxSize = 10000
 //	              push-down cap (caller should fall back to in-memory)
 //	[]string{} -> push-down succeeded but found 0 matching docs (empty result is definitive)
 func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB, kbIDs []string, conditions []map[string]interface{}, logic string) []string {
+	common.Debug("FilterDocIdsByMetaPushdown: called",
+		zap.Any("conditions", conditions),
+		zap.String("logic", logic),
+		zap.Strings("kbIDs", kbIDs),
+	)
 	if len(conditions) == 0 || len(kbIDs) == 0 {
 		return nil
 	}
 
 	// Check if push-down is supported
 	if !IsPushdownSupported(conditions) {
-		common.Debug("FilterDocIdsByMetaPushdown: push-down not supported for some filters")
+		common.Debug("FilterDocIdsByMetaPushdown: push-down not supported for some filters",
+			zap.Any("conditions", conditions))
 		return nil
 	}
 
@@ -760,9 +766,18 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 	// Build SQL WHERE clause using the full meta_filter logic
 	whereClause, err := BuildInfinityFilter(conditions, logic)
 	if err != nil {
-		common.Debug("FilterDocIdsByMetaPushdown: build filter failed", zap.String("error", err.Error()))
+		common.Debug("FilterDocIdsByMetaPushdown: build filter failed",
+			zap.String("error", err.Error()),
+			zap.Any("conditions", conditions),
+			zap.String("logic", logic),
+		)
 		return nil
 	}
+	common.Debug("FilterDocIdsByMetaPushdown: built whereClause",
+		zap.String("whereClause", whereClause),
+		zap.Any("conditions", conditions),
+		zap.String("logic", logic),
+	)
 
 	return collectMetadataDocIDs(groups, func(group dao.TenantKBIDs) []string {
 		return e.filterDocIDsByMetaInTenant(ctx, group.TenantID, group.KBIDs, whereClause)
@@ -823,7 +838,12 @@ func (e *Engine) filterDocIDsByMetaInTenant(ctx context.Context, tenantID string
 	// available in QueryResult.ExtraInfo so we can detect overflow and
 	// fall back to the in-memory meta_filter rather than silently
 	// returning a truncated slice (which the caller treats as definitive).
-	common.Debug("FilterDocIdsByMetaPushdown executing Infinity query", zap.String("whereClause", whereClause))
+	common.Debug("FilterDocIdsByMetaPushdown executing Infinity query",
+		zap.String("whereClause", whereClause),
+		zap.String("tenantID", tenantID),
+		zap.String("tableName", tableName),
+		zap.Strings("kbIDs", kbIDs),
+	)
 	queryTable := table.Output([]string{"id"}).Filter(whereClause)
 	queryTable = queryTable.Limit(metaPushdownMaxSize)
 	queryTable = queryTable.Option(map[string]interface{}{"total_hits_count": true})

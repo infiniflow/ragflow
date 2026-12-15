@@ -227,6 +227,8 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenLS, TokenCat, TokenSearch:
 		// For context engine
 		return p.parseFileSystemCommands()
+	case TokenResync:
+		return p.parseAPIResyncDataset()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}

@@ -1,7 +1,10 @@
 package parser
 
 import (
+	"bytes"
 	"encoding/base64"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 
@@ -322,5 +325,55 @@ func TestItemsFromPlainText(t *testing.T) {
 	items = itemsFromPlainText("   ")
 	if items == nil || len(items) != 0 {
 		t.Fatalf("items = %+v, want an empty non-nil slice", items)
+	}
+}
+
+func TestBuildPPTXJSONSections_RetainsReusedDiagramAcrossTitledSlides(t *testing.T) {
+	// A 250x250 PNG process diagram reused across 3 titled slides must be
+	// preserved on every slide (cached once in officeMediaSink by digest) so
+	// VLM enhancement can inspect it rather than dropping it by size heuristic.
+	diagImg := image.NewRGBA(image.Rect(0, 0, 250, 250))
+	var diagBuf bytes.Buffer
+	if err := png.Encode(&diagBuf, diagImg); err != nil {
+		t.Fatal(err)
+	}
+	diagB64 := base64.StdEncoding.EncodeToString(diagBuf.Bytes())
+
+	makeSlide := func(title string) string {
+		return `{"elements":[` +
+			`{"type":"paragraph","content":[{"type":"text","text":"` + title + `"}]},` +
+			`{"type":"image","data":"` + diagB64 + `"}` +
+			`]}`
+	}
+	irJSON := `{"sections":[` + makeSlide("Step 1") + `,` + makeSlide("Step 2") + `,` + makeSlide("Step 3") + `]}`
+
+	sink, _ := officeMediaTestSink(t, officeMediaFormatPPTX)
+	items, err := buildPPTXJSONSections(irJSON, sink)
+	if err != nil {
+		t.Fatalf("buildPPTXJSONSections: %v", err)
+	}
+	wantTitles := []string{"Step 1", "Step 2", "Step 3"}
+	imgIdx := 0
+	var firstSHA string
+	for _, it := range items {
+		if it["doc_type_kwd"] != "image" {
+			continue
+		}
+		ref := entity.MediaRefFromAny(it["media_ref"])
+		if ref == nil || ref.SHA256 == "" {
+			t.Fatalf("slide %d missing media_ref: %#v", imgIdx+1, it)
+		}
+		if firstSHA == "" {
+			firstSHA = ref.SHA256
+		} else if ref.SHA256 != firstSHA {
+			t.Errorf("slide %d sha256 = %q, want shared %q", imgIdx+1, ref.SHA256, firstSHA)
+		}
+		if got := it[entity.SlideVisionContextKey]; got != wantTitles[imgIdx] {
+			t.Errorf("slide %d context = %#v, want %q", imgIdx+1, got, wantTitles[imgIdx])
+		}
+		imgIdx++
+	}
+	if imgIdx != 3 {
+		t.Fatalf("image items = %d, want 3 (reused 250x250 diagram retained on all 3 titled slides)", imgIdx)
 	}
 }

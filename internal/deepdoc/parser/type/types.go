@@ -203,7 +203,6 @@ type TableItem struct {
 	// Positions grows.
 	RegionPositions                                  []Position
 	RegionLeft, RegionRight, RegionTop, RegionBottom float64
-	NoMerge                                          bool
 	Grid                                             [][]TSRCell
 	// HeaderRows is the number of leading header rows detected when the table
 	// was assembled. It is used by the cross-page merge guard to compare

@@ -32,6 +32,7 @@ type fakeMetadataService struct {
 	pushdown   []string
 	pushdownOK bool
 	docMeta    map[string]map[string]any
+	typeCalls  int
 }
 
 func (f *fakeMetadataService) FilterDocIDsByMetaPushdown(_ context.Context, _ []string, _ []map[string]any, _ string) ([]string, bool) {
@@ -48,6 +49,17 @@ func (f *fakeMetadataService) MetadataForDocIDs(_ context.Context, _ []string, _
 
 func (f *fakeMetadataService) DeclaredMetadataFields(_ context.Context, _ []string) ([]common.MetadataFieldDef, error) {
 	return f.fields, nil
+}
+
+func (f *fakeMetadataService) GetMetadataFieldTypeNames(_ context.Context, _ []string) (map[string]string, error) {
+	f.typeCalls++
+	out := make(map[string]string, len(f.fields))
+	for _, field := range f.fields {
+		if field.Key != "" && field.Type != "" {
+			out[field.Key] = field.Type
+		}
+	}
+	return out, nil
 }
 
 type msResult struct {
@@ -156,5 +168,164 @@ func TestMetadataSearchTool_ContextDocs(t *testing.T) {
 	}
 	if got, ok := r.Documents[0].Metadata["author"]; !ok || got != "Zhang San" {
 		t.Fatalf("want author=Zhang San in metadata, got %+v", r.Documents[0].Metadata)
+	}
+}
+
+// TestMetadataConditionsCarryFieldType pins that the in-memory fallback sees
+// the same field_type the push-down does: dropping it made the two paths
+// answer "01" differently for the same condition.
+func TestMetadataConditionsCarryFieldType(t *testing.T) {
+	got := metadataConditions([]map[string]any{
+		{"key": "year", "op": "=", "value": 2024, "field_type": "number"},
+		{"key": "code", "op": "in", "value": []any{"01"}},
+	})
+	if len(got) != 2 {
+		t.Fatalf("conditions = %d, want 2", len(got))
+	}
+	if got[0].FieldType != "number" {
+		t.Fatalf("field type = %q, want number", got[0].FieldType)
+	}
+	if got[1].FieldType != "" {
+		t.Fatalf("field type = %q, want empty for a condition without one", got[1].FieldType)
+	}
+}
+
+// TestMetadataSearchReadsFieldTypesOnce pins one type-table read per run: the
+// same map decides the known keys, the normalization and the push-down gate, and
+// reading it per gate made every search_metadata pay for the same table three
+// times.
+func TestMetadataSearchReadsFieldTypesOnce(t *testing.T) {
+	svc := &fakeMetadataService{
+		fields:     []common.MetadataFieldDef{{Key: "author", Type: "string"}},
+		pushdown:   []string{"doc1"},
+		pushdownOK: true,
+	}
+	r := runMetadataSearch(t, svc, `{"filters":[{"key":"author","op":"contains","value":"Zhang"}]}`)
+	if len(r.DocIDs) != 1 || r.DocIDs[0] != "doc1" {
+		t.Fatalf("want [doc1], got %v", r.DocIDs)
+	}
+	if svc.typeCalls != 1 {
+		t.Fatalf("field type reads = %d, want 1", svc.typeCalls)
+	}
+}
+
+// typedPushdownMetadataService records the types the tool hands to the push-down.
+type typedPushdownMetadataService struct {
+	fakeMetadataService
+	called   bool
+	gotTypes map[string]string
+}
+
+func (s *typedPushdownMetadataService) FilterDocIDsByMetaPushdownWithTypes(_ context.Context, _ []string, _ []map[string]any, _ string, fieldTypes map[string]string) ([]string, bool) {
+	s.called = true
+	s.gotTypes = fieldTypes
+	return []string{"doc1"}, true
+}
+
+// TestMetadataSearchTool_PassesResolvedTypesToPushdown pins the typed entry point:
+// a resolver that offers it is handed the types the run already resolved, so the
+// push-down does not read the table again.
+func TestMetadataSearchTool_PassesResolvedTypesToPushdown(t *testing.T) {
+	svc := &typedPushdownMetadataService{fakeMetadataService: fakeMetadataService{
+		fields: []common.MetadataFieldDef{{Key: "tags", Type: "list"}},
+	}}
+	r := runMetadataSearch(t, svc, `{"filters":[{"key":"tags","op":"not in","value":["a"]}]}`)
+	if len(r.DocIDs) != 1 || r.DocIDs[0] != "doc1" {
+		t.Fatalf("want [doc1], got %v", r.DocIDs)
+	}
+	if !svc.called {
+		t.Fatal("the typed push-down was not used")
+	}
+	if svc.gotTypes["tags"] != "list" {
+		t.Fatalf("push-down types = %v, want the resolved tags=list", svc.gotTypes)
+	}
+}
+
+// typedOnlyMetadataService reports a registered field type for a key that no
+// document currently has a value for.
+type typedOnlyMetadataService struct {
+	fakeMetadataService
+	types map[string]string
+}
+
+func (s *typedOnlyMetadataService) GetMetadataFieldTypeNames(context.Context, []string) (map[string]string, error) {
+	return s.types, nil
+}
+
+// TestMetadataKnownFieldsIncludesRegisteredTypes keeps a key whose values are
+// all empty from being rejected as non-existent: flattening drops blanks, so
+// the registered type table is the only place such a key still shows up.
+func TestMetadataKnownFieldsIncludesRegisteredTypes(t *testing.T) {
+	svc := &typedOnlyMetadataService{
+		fakeMetadataService: fakeMetadataService{metas: common.MetaData{}},
+		types:               map[string]string{"note": "string"},
+	}
+	res := runMetadataSearch(t, svc, `{"filters":[{"key":"note","op":"empty"}]}`)
+	if strings.Contains(res.Note, "do not exist") {
+		t.Fatalf("registered key was rejected as unknown: %q", res.Note)
+	}
+}
+
+// universeMetadataService implements metadataUniverseResolver so the fallback
+// can be observed asking for (or skipping) the document universe.
+type universeMetadataService struct {
+	fakeMetadataService
+	metasForFilter  common.MetaData
+	universe        []string
+	needDocUniverse *bool
+	universeCalls   int
+}
+
+func (s *universeMetadataService) GetFlattedMetaForFilter(_ context.Context, _ []string, needDocUniverse bool) (common.MetaData, []string, error) {
+	s.universeCalls++
+	if s.needDocUniverse != nil {
+		*s.needDocUniverse = needDocUniverse
+	}
+	return s.metasForFilter, s.universe, nil
+}
+
+// TestMetadataSearchEmptyConditionRequestsDocumentUniverse pins the universe
+// path of the fallback: `empty` is evaluated against the document universe, so
+// it must be requested and the document that has no metadata row must be
+// returned; a membership filter answers from the buckets and skips the
+// document-table read.
+func TestMetadataSearchEmptyConditionRequestsDocumentUniverse(t *testing.T) {
+	need := false
+	svc := &universeMetadataService{
+		fakeMetadataService: fakeMetadataService{
+			fields: []common.MetadataFieldDef{{Key: "note", Type: "string"}},
+			metas:  common.MetaData{"note": {"hello": {"doc1"}}},
+		},
+		metasForFilter:  common.MetaData{"note": {"hello": {"doc1"}}},
+		universe:        []string{"doc1", "doc2"},
+		needDocUniverse: &need,
+	}
+	r := runMetadataSearch(t, svc, `{"filters":[{"key":"note","op":"empty"}]}`)
+	if !need {
+		t.Fatal("empty condition must request the document universe")
+	}
+	if svc.universeCalls != 1 {
+		t.Fatalf("universe reads = %d, want 1", svc.universeCalls)
+	}
+	if len(r.DocIDs) != 1 || r.DocIDs[0] != "doc2" {
+		t.Fatalf("want [doc2] (the document without a metadata row), got %v", r.DocIDs)
+	}
+
+	need = true
+	svc2 := &universeMetadataService{
+		fakeMetadataService: fakeMetadataService{
+			fields: []common.MetadataFieldDef{{Key: "note", Type: "string"}},
+			metas:  common.MetaData{"note": {"hello": {"doc1"}}},
+		},
+		metasForFilter:  common.MetaData{"note": {"hello": {"doc1"}}},
+		universe:        []string{"doc1"},
+		needDocUniverse: &need,
+	}
+	r = runMetadataSearch(t, svc2, `{"filters":[{"key":"note","op":"=","value":"hello"}]}`)
+	if need {
+		t.Fatal("membership condition must not request the document universe")
+	}
+	if len(r.DocIDs) != 1 || r.DocIDs[0] != "doc1" {
+		t.Fatalf("want [doc1], got %v", r.DocIDs)
 	}
 }

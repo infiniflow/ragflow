@@ -16,7 +16,7 @@ A record of the schema and data changes the Go backend applies to a RAGFlow data
 
 - The marker is a row in `system_settings` with the key `mysql_migration.database.version`.
 - For version-gated steps, the marker prevents a migration step from running again after that step has completed successfully.
-- Go defines the versions as constants: `modelMigrationBaseVersion` and `modelMigrationTargetVersion` in [migration_version.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration_version.go), `conversationHistoryTargetVersion` in [conversation_history_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/conversation_history_migration.go), `knowledgebaseParserConfigTargetVersion` in [migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration.go), and `ingestionParserConfigTargetVersion` in [ingestion_parser_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_parser_config_migration.go). The two parser-config constants share `v1.0.0-rc2.dev1`. The DSL multi-version backfill is gated by `dslVersionTargetVersion` (`v1.0.0-rc3.dev6`) in [dsl_version_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/dsl_version_migration.go). Resource-owner IDs are backfilled through `resourceUserIDMigrationTargetVersion` (`v1.0.0.1`) in [resource_user_id_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/resource_user_id_migration.go). Legacy ingestion component params are normalized through `ingestionLegacyConfigTargetVersion` (`v1.0.0.2`) in [ingestion_legacy_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_legacy_config_migration.go).
+- Go defines the versions as constants: `modelMigrationBaseVersion` and `modelMigrationTargetVersion` in [migration_version.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration_version.go), `conversationHistoryTargetVersion` in [conversation_history_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/conversation_history_migration.go), `knowledgebaseParserConfigTargetVersion` in [migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration.go), and `ingestionParserConfigTargetVersion` in [ingestion_parser_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_parser_config_migration.go). The two parser-config constants share `v1.0.0-rc2.dev1`. The DSL multi-version backfill is gated by `dslVersionTargetVersion` (`v1.0.0-rc3.dev6`) in [dsl_version_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/dsl_version_migration.go). Resource-owner IDs are backfilled through `resourceUserIDMigrationTargetVersion` (`v1.0.0.1`) in [resource_user_id_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/resource_user_id_migration.go). Legacy ingestion component params are normalized through `ingestionLegacyConfigTargetVersion` (`v1.0.0.2`) in [ingestion_legacy_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_legacy_config_migration.go). Legacy `license` rows are handled through `licenseV1CleanupTargetVersion` (`v1.0.0.7`) and `licenseV2PreservedTargetVersion` (`v1.0.0.8`) in [license_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/license_migration.go).
 - The current permission migration targets `permissionMigrationTargetVersion` (`v1.0.0-rc3.dev4`) in [permission_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/permission_migration.go). Tenant default-model migration targets `tenantDefaultModelsTargetVersion` (`v1.0.0-rc3.dev5`) in [tenant_default_models_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/tenant_default_models_migration.go).
 - The compilation queue split records `knowledgeCompileQueueTargetVersion` (`v1.0.0-rc3.dev5`), defined in [knowledge_compile_queue_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/knowledge_compile_queue_migration.go), after both queues finish. Source-column presence controls the queue copy even when the marker already contains this or a newer version.
 - A version-gated step runs when the stored version is lower than the step's version. Versions are compared with Python PEP 440 semantics, where a `dev` prerelease sorts *before* the release it precedes (`v1.0.0-rc1.dev1` < `v1.0.0-rc1`). A missing or unparsable marker never skips a step.
@@ -32,6 +32,36 @@ upgrade below. Application startup requires the same version as the binary.
 The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
+
+After the historical baseline and steps through `000008`, `000009` adds
+`conversation_message.turn_view` if the column is missing. Older messages
+keep a null snapshot. `000010` creates `chat_turn` and `chat_turn_operation`
+and verifies the request, active session and heartbeat indexes. MySQL uses
+`utf8mb4_bin` on both tables for case-sensitive receipt IDs. Apply both
+steps before enabling the updated chat services. Active turns hold a unique
+session slot until they finish. Receipts follow the session lifetime.
+
+If an executor dies, verify that its process and any remote work have stopped
+and that its tool bindings have been revoked. A superuser can then submit 1–100
+distinct, verified turn IDs to `POST /api/v1/admin/chat-turns/confirm-exit` on
+the admin service with the usual `Authorization` header and a JSON body such as
+`{"turn_ids":["turn-a","turn-b"]}`. The `confirmed` count includes only newly
+confirmed active slots in `recovering` or `deleted` state. The next recovery
+scan fences and releases those slots. A count of zero can mean the scanner
+has yet to mark a stale turn as `recovering`. Check the receipt and retry
+the same verified IDs once recovery begins. Repeating the request is safe.
+
+Migrations `000004`, `000006` and `000008` rewrite stored `parser_config` in
+`knowledgebase` and `document`. `000004` normalizes the PDF family onto a `parse_method` engine
+token plus `layout_recognizer` instance. `000006` normalizes the image family
+onto the `ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`
+reference, and `image_vision_model_id` override; it consumes the retired
+`ocr_model_id` and `deepdoc_instance_id` keys. `000008` moves XiaomiOCR
+composite selectors into `layout_recognizer` and sets `parse_method` to
+`xiaomiocr`, including setups with a DeepDoc placeholder. The steps are
+idempotent. A row whose image setup has a wrong-typed legacy field is left
+untouched by `000006` and reports an explicit error at parser construction
+time. Apply these migrations before starting services that read these configs.
 
 Migration `000002` adds nullable connector name, dataset name, owner user ID,
 nickname, and email snapshots to `sync_logs`. New sync and prune tasks capture
@@ -65,6 +95,7 @@ The baseline runs from [the legacy migration wrapper](https://github.com/infinif
 14. `migrateResourceUserIDs` — backfills resource `user_id` values from their owner columns and records `v1.0.0.1`. `AutoMigrate` creates the columns before this step runs.
 15. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`.
 16. `migrateAgentSessionVersions` — restores live drafts for automatically pinned sessions, removes obsolete workflow storage, and records `v1.0.0.6`. Desktop SQLite runs this step after converging the schema.
+17. `migrateLegacyLicense` — decrypts each `license` row and deletes only V1 payloads, recording `v1.0.0.7` when a row was deleted and `v1.0.0.8` when every row is valid V2. This clears V1 license payloads that `DecodeLicenseV2` cannot parse while preserving valid V2 licenses; the admin creates a fresh V2 trial license on startup when the table is empty. A payload that cannot be classified leaves the whole step a no-op: no row is deleted and no version is recorded.
 
 The baseline also ensures `user.last_login_tenant`, adds conversation-list indexes, ensures `ingestion_task.pipeline_log_id`, and seeds system settings.
 
@@ -89,9 +120,17 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `v1.0.0.1` | Backfill resource-owner `user_id` values from `created_by` or `tenant_id` | `resourceUserIDMigrationTargetVersion` |
 | `v1.0.0.2` | Normalize legacy Extractor / TitleChunker / TokenChunker params in `knowledgebase`, `document`, `user_canvas`, and `user_canvas_version` | `ingestionLegacyConfigTargetVersion` |
 | `v1.0.0.6` | Restore live drafts for agent sessions and remove automatic draft snapshots and earlier checkpoint DSL storage | `agentSessionVersionTargetVersion` |
+| `v1.0.0.7` | Delete legacy V1 `license` rows so the Go admin can decode or recreate the license | `licenseV1CleanupTargetVersion` |
+| `v1.0.0.8` | Confirm remaining `license` rows use the current V2 format and preserve them | `licenseV2PreservedTargetVersion` |
 | Unversioned | Preserve the precision of existing MySQL `datetime` columns during `AutoMigrate` | Stored column type checked on each run; no version marker |
 | `000001`          | Delete the historical `mysql_migration.database.version` setting                                             | Highest applied `database_version.id` is below `1` |
 | `000002` | Preserve identity snapshots in `sync_logs` and fill existing rows from surviving resources | Explicit migration runner |
+| `000004` | Normalize stored PDF `parser_config` setups (`parse_method` engine token + `layout_recognizer` instance) | Explicit migration runner |
+| `000006` | Normalize stored image `parser_config` setups (`ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`, `image_vision_model_id`) | Explicit migration runner |
+| `000007` | Record the source documents for dataset-version pages in Enterprise | Explicit migration runner (no-op in OSS) |
+| `000008` | Normalize stored XiaomiOCR PDF selections onto `parse_method` and `layout_recognizer` | Explicit migration runner |
+| `000009` | Add nullable turn snapshots to chat messages | Explicit migration runner, column presence |
+| `000010` | Create turn and operation receipts with request and execution ownership indexes | Explicit migration runner, table and index presence |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
 
@@ -441,6 +480,21 @@ Older layouts can contain `api_4_conversation.dsl` and stored checkpoint workflo
 
 Paused draft sessions resume with the current draft. If an edit changes the graph expected by the checkpoint, the resume can fail. Explicitly pinned sessions resume with their saved version.
 
+---
+
+## v1.0.0.7 and v1.0.0.8
+
+Older SaaS deployments store a V1 license payload in `license`; `DecodeLicenseV2` fails on its string `version` field. Deployments that already installed a V2 license must keep it. `migrateLegacyLicense` in [license_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/license_migration.go) therefore has two versioned rules:
+
+- `v1.0.0.7` (`licenseV1CleanupTargetVersion`) applies when at least one row is V1. Those rows are deleted by `DELETE FROM license WHERE id = ?`, and the marker records `v1.0.0.7`.
+- `v1.0.0.8` (`licenseV2PreservedTargetVersion`) applies when every row decodes as V2, or when the table is absent or empty. No V2 row is deleted, and the marker advances to `v1.0.0.8`.
+
+Neither rule runs when a payload cannot be classified, which is what an OSS build reports for every row because it carries no license keys. Such a pass deletes nothing and leaves the marker where it was, so the step stays pending and a build that can classify the payloads applies it later.
+
+The two passes are idempotent: a marker already at `v1.0.0.8` or newer skips the migration. A V1-only database is cleaned on the first pass and reaches `v1.0.0.8` on the next startup; a V2 database goes directly to `v1.0.0.8`. The admin generates a new V2 trial license on startup when `license` is empty; install an official V2 license through `POST /system/license` as usual.
+
+Both versions follow `v1.0.0.6`, sort after the latest `saas_v0.26.4-x` tag, and sort before the expected `1.1.0-1-mt` release tag, so upgrades from that branch apply the correct rule once before the new release.
+
 ## Version-less steps
 
 These steps are not gated by the version marker. They use schema or data checks to make repeated execution safe. These steps run in the historical baseline during `ragflow_server --migrate`.
@@ -565,6 +619,7 @@ separate required widening of `tenant_model_instance.api_key` is unchanged.
 | `tenant_llm`                                                                               | Composite primary key `(tenant_id, llm_factory, llm_name)` is replaced by a surrogate auto-increment `id`; the legacy uniqueness is preserved by a unique index on the old key columns.                                                                                                                                                       |
 | `task`, `document`                                                                         | `process_duation` renamed to `process_duration`.                                                                                                                                                                                                                                                                                              |
 | `user`                                                                                     | Unique index on `email`.                                                                                                                                                                                                                                                                                                                      |
+| `user`                                                                                     | Restores `DEFAULT 1` on the legacy `role_id` column when it exists without a default. Older Go releases declared the field without a default, so GORM removed the stored default while keeping the column `NOT NULL` and user creation failed with MySQL Error 1364. Fresh installs have no `role_id` column and are untouched; `SET DEFAULT` is metadata-only. |
 | `ingestion_task`                                                                           | Unique index on `document_id`.                                                                                                                                                                                                                                                                                                                |
 | `knowledgebase`                                                                            | Adds the `VIRTUAL` generated column `name_ci` (`LOWER(name)` for `status='1'` rows, `NULL` otherwise) and the unique index `idx_kb_tenant_name_ci (tenant_id, name_ci)`, so soft-deleted rows never block name reuse.                                                                                                                         |
 | `user_canvas`                                                                              | Unique index `(user_id, canvas_category, title)`.                                                                                                                                                                                                                                                                                             |
