@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -145,7 +146,7 @@ func TestCompleteSyncTaskReusedScheduleKeepsConnectorDiscoverable(t *testing.T) 
 		t.Fatalf("seed reused schedule task: %v", err)
 	}
 	dao := NewSyncTaskDAO(db)
-	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), "", 1, 1, 0, "")
+	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), "", nil, 1, 1, 0, "")
 	if err != nil {
 		t.Fatalf("CompleteSyncTask: %v", err)
 	}
@@ -162,7 +163,7 @@ func TestCompleteSyncTaskKeepsConnectorDiscoverableWithPendingSibling(t *testing
 	db := setupSyncSettleTestDB(t)
 	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, true)
 	dao := NewSyncTaskDAO(db)
-	if _, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), "", 1, 1, 0, ""); err != nil {
+	if _, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), "", nil, 1, 1, 0, ""); err != nil {
 		t.Fatalf("CompleteSyncTask: %v", err)
 	}
 	_, connectorStatus := syncSettleStatuses(t, db, "task-1")
@@ -216,7 +217,7 @@ func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
 	dao := NewSyncTaskDAO(db)
 	windowEnd := time.Now().Truncate(time.Second)
 	retrySet := `[{"source_id":"file-1","failures":1}]`
-	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, windowEnd, retrySet, 0, 0, 0, "")
+	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, windowEnd, retrySet, nil, 0, 0, 0, "")
 	if err != nil {
 		t.Fatalf("CompleteSyncTask: %v", err)
 	}
@@ -249,4 +250,59 @@ func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
 	if replacement.PollRangeStart == nil || !replacement.PollRangeStart.Time().Equal(windowEnd) {
 		t.Fatalf("replacement watermark = %v, want %v", replacement.PollRangeStart, windowEnd)
 	}
+}
+
+// TestCompleteSyncTaskPreservesPendingRetriesItNeverProcessed covers a resumed
+// older scan completing while another scan's next task is already scheduled:
+// retries for sources the completing run never processed keep their entries
+// and failure counts, while entries it did process are governed by its result.
+func TestCompleteSyncTaskPreservesPendingRetriesItNeverProcessed(t *testing.T) {
+	db := setupSyncSettleTestDB(t)
+	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, false)
+	pending := entity.SyncLogs{
+		ID:            "task-reuse",
+		ConnectorID:   "conn-1",
+		KbID:          "kb-1",
+		TaskType:      TaskTypeSync,
+		Status:        SyncStatusSchedule,
+		FetchRetrySet: `[{"SourceID":"file-keep","Failures":2},{"SourceID":"file-done","Failures":1}]`,
+	}
+	if err := db.Create(&pending).Error; err != nil {
+		t.Fatalf("seed scheduled task: %v", err)
+	}
+	dao := NewSyncTaskDAO(db)
+	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, time.Now(), `[{"SourceID":"file-new","Failures":1}]`, map[string]struct{}{"file-done": {}}, 0, 0, 0, "")
+	if err != nil {
+		t.Fatalf("CompleteSyncTask: %v", err)
+	}
+	if nextTaskID != "task-reuse" {
+		t.Fatalf("next task = %s, want task-reuse", nextTaskID)
+	}
+	type retryEntry struct {
+		SourceID string
+		Failures int
+	}
+	assertRetries := func(label, raw string) {
+		t.Helper()
+		var entries []retryEntry
+		if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+			t.Fatalf("%s: decode retry set %q: %v", label, raw, err)
+		}
+		got := make(map[string]int, len(entries))
+		for _, entry := range entries {
+			got[entry.SourceID] = entry.Failures
+		}
+		if len(got) != 2 || got["file-keep"] != 2 || got["file-new"] != 1 {
+			t.Fatalf("%s: retry set = %v, want file-keep=2 and file-new=1 only", label, got)
+		}
+	}
+	var scheduled, completed entity.SyncLogs
+	if err := db.First(&scheduled, "id = ?", "task-reuse").Error; err != nil {
+		t.Fatalf("load scheduled task: %v", err)
+	}
+	assertRetries("scheduled task", scheduled.FetchRetrySet)
+	if err := db.First(&completed, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load completed task: %v", err)
+	}
+	assertRetries("completed task", completed.FetchRetrySet)
 }

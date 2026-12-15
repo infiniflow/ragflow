@@ -132,6 +132,22 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 	}
 	stats := statsFromCheckpointState(checkpointState) // count `add`, `updated`, `skipped`
 	pendingBatches := make([]pendingBatchResult, 0)
+	// processedSources records every source this run took ownership of: the
+	// retries it started with plus every document emitted in its batches. The
+	// completion merge keeps pending retries from a sibling scheduled row only
+	// for sources absent from this set, so a resumed older scan never erases
+	// another scan's obligation for a document it never visited.
+	processedSources := make(map[string]struct{})
+	if previous, parseErr := parseFetchRetrySet(taskContext.Task.FetchRetrySet); parseErr == nil {
+		for _, source := range previous {
+			processedSources[source.SourceID] = struct{}{}
+		}
+	}
+	// firstBatchErr keeps the first per-batch processing error across every
+	// drain. The runner still submits and drains later batches so a failure in
+	// one batch cannot strand the files behind it, freezes checkpoint and
+	// watermark advancement once it is set, and returns it after the scan.
+	var firstBatchErr error
 	// fetchSkipped collects documents whose fetch failed with
 	// ErrDocumentSkipped across every batch of this run, restarts included:
 	// the completion watermark is held behind the oldest of them so the next
@@ -154,7 +170,7 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 			if !errors.Is(nextErr, syncerconnector.ErrSyncResumeInvalid) || checkpointState.RestartCount >= r.config.MaxAnchorRestartCount {
 				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not read sync source batch")
 			}
-			if err = r.collectResults(ctx, taskContext.Task.ID, pendingBatches, &checkpointState, &stats, &fetchSkipped); err != nil {
+			if err = r.collectResults(ctx, taskContext.Task.ID, pendingBatches, &checkpointState, &stats, &fetchSkipped, &firstBatchErr); err != nil {
 				return "", err
 			}
 			if errors.Is(nextErr, syncerconnector.ErrSyncResumeInvalid) {
@@ -175,8 +191,11 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		}
 
 		// a batch, a syncJob
-		if pendingBatches, err = r.applyBatchBound(ctx, taskContext.Task.ID, session, pendingBatches, &checkpointState, &stats, &fetchSkipped); err != nil {
+		if pendingBatches, err = r.applyBatchBound(ctx, taskContext.Task.ID, session, pendingBatches, &checkpointState, &stats, &fetchSkipped, &firstBatchErr); err != nil {
 			return "", err
+		}
+		for _, doc := range batch.Documents {
+			processedSources[doc.SourceID] = struct{}{}
 		}
 		pending, err := r.submitBatch(ctx, taskContext, sourceType, session, batch)
 		if err != nil {
@@ -186,8 +205,11 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 		pendingBatches = append(pendingBatches, pending)
 	}
 
-	if err = r.collectResults(ctx, taskContext.Task.ID, pendingBatches, &checkpointState, &stats, &fetchSkipped); err != nil {
+	if err = r.collectResults(ctx, taskContext.Task.ID, pendingBatches, &checkpointState, &stats, &fetchSkipped, &firstBatchErr); err != nil {
 		return "", err
+	}
+	if firstBatchErr != nil {
+		return "", firstBatchErr
 	}
 
 	if err := checkTaskCanceled(r.taskDAO, ctx, taskContext.Task.ID); err != nil {
@@ -217,7 +239,7 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 			completeEnd = *oldest
 		}
 	}
-	nextTaskID, err := r.taskService.CompleteSync(ctx, taskContext, completeEnd, nextRetrySet, stats)
+	nextTaskID, err := r.taskService.CompleteSync(ctx, taskContext, completeEnd, nextRetrySet, processedSources, stats)
 	if err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not save sync completion")
 		return "", err
@@ -284,8 +306,7 @@ func (r *SyncRunner) resetCheckpointForRestart(ctx context.Context, taskID strin
 	return r.checkpoints.SaveSyncCheckpoint(ctx, taskID, *checkpointState)
 }
 
-func (r *SyncRunner) collectResults(ctx context.Context, taskID string, pendingBatches []pendingBatchResult, checkpointState *syncerconnector.SyncCheckpointState, stats *service.SyncStats, fetchSkipped *[]syncerconnector.SourceDocument) error {
-	var firstErr error
+func (r *SyncRunner) collectResults(ctx context.Context, taskID string, pendingBatches []pendingBatchResult, checkpointState *syncerconnector.SyncCheckpointState, stats *service.SyncStats, fetchSkipped *[]syncerconnector.SourceDocument, firstBatchErr *error) error {
 	for _, pending := range pendingBatches {
 		var jobResult syncJobResult
 		select {
@@ -297,15 +318,17 @@ func (r *SyncRunner) collectResults(ctx context.Context, taskID string, pendingB
 		// Move this batch's fetch skips into the run-wide ledger now so a
 		// later session restart, which drops the pending list, cannot lose it.
 		*fetchSkipped = append(*fetchSkipped, pending.fetchSkips.take()...)
-		if jobResult.err != nil && firstErr == nil {
-			firstErr = jobResult.err
+		if jobResult.err != nil && *firstBatchErr == nil {
+			*firstBatchErr = jobResult.err
 		}
 		// Hold the persisted anchor before the first fetch skip: the ledger
 		// lives only in memory, so a checkpoint saved past a skipped document
 		// would let a rescheduled run resume beyond it and age that document
 		// out of the window without ever retrying its fetch. Resuming from the
-		// earlier anchor relists it instead.
-		if firstErr == nil && jobResult.checkpoint != nil && len(*fetchSkipped) == 0 {
+		// earlier anchor relists it instead. Once any batch failed, later
+		// successful batches must not advance the anchor either: the retry has
+		// to re-list from before the failure.
+		if *firstBatchErr == nil && jobResult.checkpoint != nil && len(*fetchSkipped) == 0 {
 			checkpointState.Checkpoint = cloneSyncCheckpoint(jobResult.checkpoint)
 			checkpointState.NextCommitSeq++
 			applyStatsToCheckpointState(checkpointState, *stats)
@@ -314,9 +337,6 @@ func (r *SyncRunner) collectResults(ctx context.Context, taskID string, pendingB
 				return err
 			}
 		}
-	}
-	if firstErr != nil {
-		return firstErr
 	}
 	return nil
 }
@@ -333,10 +353,10 @@ func sessionBatchBound(session syncerconnector.SyncSession) int {
 // applyBatchBound drains the oldest pending batches until fewer than the
 // session's bound remain, so the next submission cannot push the source past
 // it. Draining head-first keeps the checkpoint commit order unchanged.
-func (r *SyncRunner) applyBatchBound(ctx context.Context, taskID string, session syncerconnector.SyncSession, pendingBatches []pendingBatchResult, checkpointState *syncerconnector.SyncCheckpointState, stats *service.SyncStats, fetchSkipped *[]syncerconnector.SourceDocument) ([]pendingBatchResult, error) {
+func (r *SyncRunner) applyBatchBound(ctx context.Context, taskID string, session syncerconnector.SyncSession, pendingBatches []pendingBatchResult, checkpointState *syncerconnector.SyncCheckpointState, stats *service.SyncStats, fetchSkipped *[]syncerconnector.SourceDocument, firstBatchErr *error) ([]pendingBatchResult, error) {
 	bound := sessionBatchBound(session)
 	for bound > 0 && len(pendingBatches) >= bound {
-		if err := r.collectResults(ctx, taskID, pendingBatches[:1], checkpointState, stats, fetchSkipped); err != nil {
+		if err := r.collectResults(ctx, taskID, pendingBatches[:1], checkpointState, stats, fetchSkipped, firstBatchErr); err != nil {
 			return pendingBatches, err
 		}
 		pendingBatches = append(pendingBatches[:0], pendingBatches[1:]...)

@@ -90,9 +90,9 @@ func (s *SyncTaskService) Claim(ctx context.Context, taskID string) (bool, error
 // CompleteSync commits a successful SYNC task and schedules the next one.
 // fetchRetrySet is the JSON list of documents this run failed to fetch; it is
 // stored on the next task row so the retry survives with the watermark.
-func (s *SyncTaskService) CompleteSync(ctx context.Context, taskContext SyncTaskContext, pollRangeEnd time.Time, fetchRetrySet string, stats SyncStats) (string, error) {
+func (s *SyncTaskService) CompleteSync(ctx context.Context, taskContext SyncTaskContext, pollRangeEnd time.Time, fetchRetrySet string, processedSources map[string]struct{}, stats SyncStats) (string, error) {
 	changed := stats.Added + stats.Updated
-	return s.taskDAO.CompleteSyncTask(ctx, taskContext, pollRangeEnd, fetchRetrySet, stats.Added, changed, stats.ErrorCount, stats.ErrorMsg)
+	return s.taskDAO.CompleteSyncTask(ctx, taskContext, pollRangeEnd, fetchRetrySet, processedSources, stats.Added, changed, stats.ErrorCount, stats.ErrorMsg)
 }
 
 // CompletePrune commits a successful PRUNE task and schedules the next one.

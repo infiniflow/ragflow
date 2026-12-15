@@ -91,3 +91,47 @@ func TestSyncLogFetchRetrySetAddColumnDDL(t *testing.T) {
 		t.Fatalf("mysql DDL = %q, want the stock migrator", stmt)
 	}
 }
+
+// TestMigrateAddsTheFetchRetrySetAtVersionTen covers the populated upgrade
+// from version 10, where only step 000011 runs before the version advances.
+func TestMigrateAddsTheFetchRetrySetAtVersionTen(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if err := db.AutoMigrate(&entity.DatabaseVersion{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TABLE sync_logs (
+		id varchar(32) PRIMARY KEY,
+		connector_id varchar(32),
+		kb_id varchar(32),
+		status varchar(32)
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO sync_logs (id, connector_id, kb_id, status) VALUES ('log-1', 'conn-1', 'kb-1', 'DONE')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := recordVersion(db, 10, "Add the chat turn view"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatalf("migrate a version 10 database: %v", err)
+	}
+
+	var retrySet, status string
+	if err := db.Raw(`SELECT fetch_retry_set, status FROM sync_logs WHERE id = 'log-1'`).Row().Scan(&retrySet, &status); err != nil {
+		t.Fatalf("read the upgraded row: %v", err)
+	}
+	if retrySet != "" {
+		t.Fatalf("existing row retry set = %q, want the empty set", retrySet)
+	}
+	if status != "DONE" {
+		t.Fatalf("existing row status = %q, want DONE", status)
+	}
+	if err := db.Exec(`INSERT INTO sync_logs (id, fetch_retry_set) VALUES ('log-2', NULL)`).Error; err == nil {
+		t.Fatal("fetch_retry_set accepts NULL")
+	}
+	if latest, initialized, err := readVersion(t.Context(), db); latest != appDatabaseVersion || !initialized || err != nil {
+		t.Fatalf("migration version = %d, initialized = %t, err = %v", latest, initialized, err)
+	}
+}

@@ -162,3 +162,45 @@ func TestMigrateSQLiteStoreKeepsAnAddedStringColumnText(t *testing.T) {
 		t.Fatalf("nickname = %q, want the leading zeros preserved", nickname)
 	}
 }
+
+// namedTestDialector reports a chosen dialect name over the SQLite engine so
+// tests can exercise dialect-gated migration helpers on real DDL.
+type namedTestDialector struct {
+	gorm.Dialector
+	name string
+}
+
+func (d namedTestDialector) Name() string { return d.name }
+
+// The historical baseline runs before versioned step 000011. On a populated
+// Vastbase database (reported as the postgres dialect) AutoMigrate would add
+// fetch_retry_set as NOT NULL without a default and fail, so the baseline
+// prepares the column with its default first.
+func TestEnsureSyncLogFetchRetrySetColumnOnPopulatedTable(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	db.Dialector = namedTestDialector{Dialector: db.Dialector, name: "postgres"}
+	ctx := context.Background()
+
+	if err := db.Exec(`CREATE TABLE sync_logs (id varchar(32) PRIMARY KEY)`).Error; err != nil {
+		t.Fatalf("seed table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO sync_logs (id) VALUES ('log-1')`).Error; err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := ensureSyncLogFetchRetrySetColumn(ctx, db); err != nil {
+		t.Fatalf("prepare fetch_retry_set: %v", err)
+	}
+	if err := ensureSyncLogFetchRetrySetColumn(ctx, db); err != nil {
+		t.Fatalf("second prepare pass: %v", err)
+	}
+	var retrySet string
+	if err := db.Raw(`SELECT fetch_retry_set FROM sync_logs WHERE id = 'log-1'`).Row().Scan(&retrySet); err != nil {
+		t.Fatalf("read existing row: %v", err)
+	}
+	if retrySet != "" {
+		t.Fatalf("existing row retry set = %q, want the empty string", retrySet)
+	}
+	if err := db.Exec(`INSERT INTO sync_logs (id, fetch_retry_set) VALUES ('log-2', NULL)`).Error; err == nil {
+		t.Fatal("fetch_retry_set accepts NULL")
+	}
+}

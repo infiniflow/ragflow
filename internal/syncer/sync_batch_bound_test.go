@@ -67,7 +67,8 @@ func TestApplyBatchBoundDrainsTheOldestBatchesBeforeSubmission(t *testing.T) {
 	skips := make([]syncerconnector.SourceDocument, 0)
 	state := &syncerconnector.SyncCheckpointState{}
 
-	kept, err := runner.applyBatchBound(t.Context(), "task-1", boundedTestSession{bound: 2}, pending, state, &stats, &skips)
+	var firstErr error
+	kept, err := runner.applyBatchBound(t.Context(), "task-1", boundedTestSession{bound: 2}, pending, state, &stats, &skips, &firstErr)
 	if err != nil {
 		t.Fatalf("applyBatchBound failed: %v", err)
 	}
@@ -96,7 +97,8 @@ func TestApplyBatchBoundLeavesAnUnboundedSessionAlone(t *testing.T) {
 	skips := make([]syncerconnector.SourceDocument, 0)
 	state := &syncerconnector.SyncCheckpointState{}
 
-	kept, err := runner.applyBatchBound(t.Context(), "task-1", unboundedTestSession{}, pending, state, &stats, &skips)
+	var firstErr error
+	kept, err := runner.applyBatchBound(t.Context(), "task-1", unboundedTestSession{}, pending, state, &stats, &skips, &firstErr)
 	if err != nil {
 		t.Fatalf("applyBatchBound failed: %v", err)
 	}

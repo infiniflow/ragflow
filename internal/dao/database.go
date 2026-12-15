@@ -771,6 +771,22 @@ func buildVastbaseMetaDSN(cfg config.VastbaseMetaConfig) string {
 	return strings.Join(parts, " ")
 }
 
+// ensureSyncLogFetchRetrySetColumn adds fetch_retry_set before AutoMigrate on
+// dialects whose ADD COLUMN rejects a NOT NULL column on a populated table.
+// Vastbase reports the postgres dialect and parses MySQL DDL verbatim in B
+// mode, matching the versioned step's DDL. MySQL fills an added NOT NULL text
+// column with an empty string itself, and SQLite goes through addSQLiteColumn.
+func ensureSyncLogFetchRetrySetColumn(ctx context.Context, db *gorm.DB) error {
+	if db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.SyncLogs{}) || migrator.HasColumn(&entity.SyncLogs{}, "fetch_retry_set") {
+		return nil
+	}
+	return db.WithContext(ctx).Exec("ALTER TABLE sync_logs ADD COLUMN fetch_retry_set longtext NOT NULL DEFAULT ''").Error
+}
+
 // autoMigrateModels lists every entity AutoMigrate converges, as one source
 // for InitDB and the dialect shape tests.
 func autoMigrateModels() []interface{} {
@@ -956,6 +972,13 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		}
 		if err = migrateUserTenantDuplicates(ctx, db); err != nil {
 			return fmt.Errorf("failed to deduplicate user_tenant memberships: %w", err)
+		}
+		// A database created before version tracking runs this baseline before
+		// versioned step 000011, so AutoMigrate would add fetch_retry_set as
+		// NOT NULL without a default on a populated sync_logs table. Prepare
+		// the column with its default first on dialects that need it.
+		if err = ensureSyncLogFetchRetrySetColumn(ctx, db); err != nil {
+			return fmt.Errorf("failed to prepare sync_logs.fetch_retry_set: %w", err)
 		}
 
 		common.Info("Migrating database schema...")
