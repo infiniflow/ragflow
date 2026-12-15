@@ -347,7 +347,7 @@ const INLINE_PAIRED_TAGS = new Set([
 function parseHtmlTagEnd(
   content: string,
   start: number,
-): { end: number; hasAssignedAttr: boolean } | null {
+): { end: number; hasAssignedAttr: boolean; selfClosing: boolean } | null {
   let pos = start;
   const len = content.length;
   let hasAssignedAttr = false;
@@ -355,9 +355,10 @@ function parseHtmlTagEnd(
   while (pos < len) {
     while (pos < len && /\s/.test(content[pos])) pos++;
     if (pos >= len) return null;
-    if (content[pos] === '>') return { end: pos + 1, hasAssignedAttr };
+    if (content[pos] === '>')
+      return { end: pos + 1, hasAssignedAttr, selfClosing: false };
     if (content[pos] === '/' && content[pos + 1] === '>') {
-      return { end: pos + 2, hasAssignedAttr };
+      return { end: pos + 2, hasAssignedAttr, selfClosing: true };
     }
     const nameMatch = /^[\p{L}_:][\p{L}\p{M}\p{N}_.:-]*/u.exec(
       content.slice(pos),
@@ -399,6 +400,7 @@ type ParsedTag = {
   isClose: boolean;
   isSelfClosing: boolean;
   hasAssignedAttr: boolean;
+  paired?: boolean;
 };
 
 /**
@@ -467,15 +469,12 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
           start + 1 + openMatch[1].length,
         );
         if (parsed) {
-          const isSelfClosing =
-            VOID_HTML_TAGS.has(name) ||
-            content.slice(parsed.end - 2, parsed.end) === '/>';
           tags.push({
             start,
             end: parsed.end,
             name,
             isClose: false,
-            isSelfClosing,
+            isSelfClosing: VOID_HTML_TAGS.has(name) || parsed.selfClosing,
             hasAssignedAttr: parsed.hasAssignedAttr,
           });
           i = parsed.end;
@@ -487,39 +486,31 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
     i = start + 1;
   }
 
-  const closeCounts = new Map<string, number>();
+  // Match from the inside out so a literal <b> cannot steal a later pair.
+  const pending = new Map<string, ParsedTag[]>();
   for (const tag of tags) {
+    if (tag.isSelfClosing || !INLINE_PAIRED_TAGS.has(tag.name)) continue;
+    const stack = pending.get(tag.name);
     if (tag.isClose) {
-      closeCounts.set(tag.name, (closeCounts.get(tag.name) || 0) + 1);
-    }
-  }
-
-  const activeTags: ParsedTag[] = [];
-  const openDepth = new Map<string, number>();
-  for (const tag of tags) {
-    if (tag.isClose) {
-      const depth = openDepth.get(tag.name) || 0;
-      if (depth > 0 || !INLINE_PAIRED_TAGS.has(tag.name)) {
-        if (depth > 0) openDepth.set(tag.name, depth - 1);
-        activeTags.push(tag);
-      }
-      closeCounts.set(tag.name, (closeCounts.get(tag.name) || 1) - 1);
-    } else if (!tag.isSelfClosing && INLINE_PAIRED_TAGS.has(tag.name)) {
-      if (
-        tag.hasAssignedAttr ||
-        (closeCounts.get(tag.name) || 0) > (openDepth.get(tag.name) || 0)
-      ) {
-        openDepth.set(tag.name, (openDepth.get(tag.name) || 0) + 1);
-        activeTags.push(tag);
-      }
+      const opener = stack?.pop();
+      if (opener) opener.paired = tag.paired = true;
+    } else if (stack) {
+      stack.push(tag);
     } else {
-      activeTags.push(tag);
+      pending.set(tag.name, [tag]);
     }
   }
 
   let result = '';
   let lastIndex = 0;
-  for (const tag of activeTags) {
+  for (const tag of tags) {
+    if (
+      INLINE_PAIRED_TAGS.has(tag.name) &&
+      !tag.isSelfClosing &&
+      !tag.hasAssignedAttr &&
+      !tag.paired
+    )
+      continue;
     result +=
       content
         .slice(lastIndex, tag.start)

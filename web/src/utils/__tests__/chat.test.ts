@@ -182,6 +182,20 @@ describe('decodeAngleBracketEntities', () => {
 });
 
 describe('escapeUnmatchedAngleBrackets', () => {
+  it('keeps a trailing slash in an unquoted attribute value', () => {
+    const link = '<a href=/docs/>Read</a>';
+    expect(escapeUnmatchedAngleBrackets(link)).toBe(link);
+  });
+
+  it('pairs a closer with the nearest matching opener', () => {
+    const text = 'Use <b> as a placeholder. <b class="x">bold</b>';
+    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(text))).toBe(
+      'Use &lt;b&gt; as a placeholder. <b class="x">bold</b>',
+    );
+    const nested = '<b>outer <b>inner</b></b>';
+    expect(escapeUnmatchedAngleBrackets(nested)).toBe(nested);
+  });
+
   it('preserves Unicode attribute names on known tags', () => {
     const html = '<b data-测试="值" 标题="a > b">bold</b>';
     expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
