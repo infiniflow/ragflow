@@ -59,20 +59,29 @@ func TestImageReferencesStayOnPageAcrossOverlap(t *testing.T) {
 	}
 }
 
-type pdfTestJournal struct {
+type testImageJournal struct {
 	chunkcache.Store
-	writes []string
+	writes int
 }
 
-func (j *pdfTestJournal) run(logID string) *component.ImageUploadRun {
+func (j *testImageJournal) run(logID string) *component.ImageUploadRun {
 	return component.NewImageUploadRun(&entity.IngestionTask{
 		ID: "task", DocumentID: "doc", DatasetID: "kb", PipelineLogID: &logID,
 	}, j)
 }
 
-func (j *pdfTestJournal) SAdd(_ context.Context, key, value string) bool {
-	j.writes = append(j.writes, key+":"+value)
+func (j *testImageJournal) SAdd(context.Context, string, string) bool {
+	j.writes++
 	return true
+}
+
+func useImageStorage(t *testing.T) storage.Storage {
+	t.Helper()
+	store := storage.NewMemoryStorage()
+	previous := component.SetStorageFactoryOverride
+	component.SetStorageFactoryOverride = func() storage.Storage { return store }
+	t.Cleanup(func() { component.SetStorageFactoryOverride = previous })
+	return store
 }
 
 func TestGeneralNoUsableFiguresKeepsStandardChunks(t *testing.T) {
@@ -104,17 +113,10 @@ func TestGeneralNoUsableFiguresKeepsStandardChunks(t *testing.T) {
 
 func TestImageReferencesCropAndParent(t *testing.T) {
 	ctx := withIngestionGlobals(t, "kb", "doc")
-	store := storage.NewMemoryStorage()
+	store := useImageStorage(t)
 	if err := store.Put(ctx, "kb", "sample.pdf", newGeneralPDFChildPreviewFixture(t)); err != nil {
 		t.Fatal(err)
 	}
-	previousStorage, previousUploader := component.SetStorageFactoryOverride, ChunkImageUploader
-	component.SetStorageFactoryOverride = func() storage.Storage { return store }
-	ChunkImageUploader = component.DefaultImageUploader
-	t.Cleanup(func() {
-		component.SetStorageFactoryOverride = previousStorage
-		ChunkImageUploader = previousUploader
-	})
 	block := func(text, kind string, top, bottom float64) map[string]any {
 		return map[string]any{"text": text, "doc_type_kwd": kind, "positions": [][]float64{{1, 90, 180, top, bottom}}}
 	}
@@ -151,7 +153,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		{"Page", NewPageChunker, "A1", "A2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			journal := &pdfTestJournal{}
+			journal := &testImageJournal{}
 			run := journal.run(t.Name())
 			c, err := tc.newChunker(map[string]any{schema.ImageStrategyKey: schema.ImageReferences})
 			if err != nil {
@@ -164,8 +166,8 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 				t.Fatal(err)
 			}
 			rows := outputChunks(t, out)
-			if len(rows) != 2 || len(journal.writes) != 2 {
-				t.Fatalf("got %d chunks and %d uploads", len(rows), len(journal.writes))
+			if len(rows) != 2 || journal.writes != 2 {
+				t.Fatalf("got %d chunks and %d uploads", len(rows), journal.writes)
 			}
 			for i, caption := range []string{"图 1 队列", "图 2 超时"} {
 				refs := entity.StoredChunkImageRefs(rows[i])
@@ -194,7 +196,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		delete(omitted, "image")
 		cached["media_ref"], cached["media_preview"] = ref, true
 		omitted["media_omitted"] = true
-		journal := &pdfTestJournal{}
+		journal := &testImageJournal{}
 		run := journal.run(t.Name())
 		c, err := NewGeneralChunker(map[string]any{schema.ImageStrategyKey: schema.ImageReferences})
 		if err != nil {
@@ -208,8 +210,8 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows := outputChunks(t, out)
-		if len(rows) != 2 || cache.gets != 1 || len(journal.writes) != 1 {
-			t.Fatalf("got %d chunks, %d cache reads and %d uploads", len(rows), cache.gets, len(journal.writes))
+		if len(rows) != 2 || cache.gets != 1 || journal.writes != 1 {
+			t.Fatalf("got %d chunks, %d cache reads and %d uploads", len(rows), cache.gets, journal.writes)
 		}
 		refs := entity.StoredChunkImageRefs(rows[0])
 		if len(refs) != 1 || refs[0].Caption != "图 1 队列" {
@@ -270,7 +272,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		{"parents", NewGeneralChunker, []string{"\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			journal := &pdfTestJournal{}
+			journal := &testImageJournal{}
 			run := journal.run(t.Name())
 			chunker, err := tc.newChunker(map[string]any{
 				schema.ImageStrategyKey: schema.ImageReferences,
@@ -316,8 +318,8 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 			} else if len(chunks) != 1 {
 				t.Fatalf("got %d chunks, want one text chunk", len(chunks))
 			}
-			if len(journal.writes) != 2 {
-				t.Fatalf("logged %d image writes, want 2", len(journal.writes))
+			if journal.writes != 2 {
+				t.Fatalf("logged %d image writes, want 2", journal.writes)
 			}
 			text := owner["content_with_weight"].(string)
 			if want := "段 A😊\n段 B\n段 C"; strings.TrimSuffix(text, "\n") != want {
@@ -345,10 +347,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 
 func TestPDFImageChunkerOwnership(t *testing.T) {
 	ctx := withIngestionGlobals(t, "kb", "doc")
-	store := storage.NewMemoryStorage()
-	previous := component.SetStorageFactoryOverride
-	component.SetStorageFactoryOverride = func() storage.Storage { return store }
-	t.Cleanup(func() { component.SetStorageFactoryOverride = previous })
+	useImageStorage(t)
 	text := func(s string, page int) map[string]any {
 		return map[string]any{"text": s, "doc_type_kwd": "text", "positions": [][]int{{page, 1, 10, 10, 20}}}
 	}
@@ -381,7 +380,7 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 		{"Page", NewPageChunker, pages, []int{2, 0, 0, 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			journal := &pdfTestJournal{}
+			journal := &testImageJournal{}
 			run := journal.run(t.Name())
 			c, err := tc.newChunker(map[string]any{schema.ImageStrategyKey: schema.ImageReferences, "hierarchy": 1, "levels": [][]string{{"^Chapter"}}})
 			if err != nil {
@@ -409,8 +408,8 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 					}
 				}
 			}
-			if len(journal.writes) != count {
-				t.Fatalf("registered %d, want %d", len(journal.writes), count)
+			if journal.writes != count {
+				t.Fatalf("registered %d, want %d", journal.writes, count)
 			}
 		})
 	}
@@ -418,11 +417,8 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 
 func imageReferenceContext(t *testing.T) context.Context {
 	t.Helper()
-	store := storage.NewMemoryStorage()
-	previous := component.SetStorageFactoryOverride
-	component.SetStorageFactoryOverride = func() storage.Storage { return store }
-	t.Cleanup(func() { component.SetStorageFactoryOverride = previous })
-	return component.WithImageUploadRun(withIngestionGlobals(t, "kb", "doc"), new(pdfTestJournal).run(t.Name()))
+	useImageStorage(t)
+	return component.WithImageUploadRun(withIngestionGlobals(t, "kb", "doc"), new(testImageJournal).run(t.Name()))
 }
 
 func TestPDFImageTokenBoundaries(t *testing.T) {
@@ -577,7 +573,7 @@ func TestOrderedChunkImageReferences(t *testing.T) {
 				item["media_ref"] = ref
 			}
 		}
-		journal := &pdfTestJournal{}
+		journal := &testImageJournal{}
 		run := journal.run(t.Name())
 		comp, err := newChunkerByName(kind, map[string]any{schema.ImageStrategyKey: schema.ImageReferences, "chunk_token_size": 512})
 		if err != nil {

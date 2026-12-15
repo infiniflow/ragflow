@@ -5,7 +5,7 @@ import {
 import { TableChunkPattern, sanitizeChunkText } from '@/utils/dom-util';
 import { Button } from '@/components/ui/button';
 import type { IReferenceChunk } from '@/interfaces/database/chat';
-import type { IChunkImageRef } from '@/interfaces/database/chunk-image';
+import type { IChunkImageRef } from '@/interfaces/database/dataset';
 import {
   Fragment,
   useEffect,

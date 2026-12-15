@@ -3,7 +3,6 @@
 
 import { IngestionTaskStatus, RunningStatus } from '@/constants/knowledge';
 import { DataSourceKey } from '@/pages/user-setting/data-source/constant';
-import type { IChunkImageRef } from './chunk-image';
 import { IngestionEventItem } from './ingestion';
 
 export interface IConnector {
@@ -153,6 +152,16 @@ export interface ITenantInfo {
 }
 
 export type ChunkDocType = 'image' | 'table' | 'text';
+
+export interface IChunkImageRef {
+  image_id: string;
+  text_offset: number;
+  caption?: string;
+  page?: number;
+  positions?: number[][];
+  row_index?: number;
+  column_index?: number;
+}
 
 export interface IChunk {
   available_int: number; // Whether to enable, 0: not enabled, 1: enabled

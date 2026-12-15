@@ -114,6 +114,13 @@ func setImageStrategyDefault(dsl map[string]any) {
 	}
 }
 
+func effectiveImageStrategy(params, overrides map[string]any) any {
+	if v, ok := overrides[schema.ImageStrategyKey]; ok {
+		return v
+	}
+	return params[schema.ImageStrategyKey]
+}
+
 func validateImageNodes(c *canvas.Canvas, raw map[string]any) (bool, error) {
 	enabled := false
 	for id, v := range raw {
@@ -123,14 +130,11 @@ func validateImageNodes(c *canvas.Canvas, raw map[string]any) (bool, error) {
 		}
 	}
 	for id, node := range c.Components {
-		strategy := node.Obj.Params[schema.ImageStrategyKey]
 		overrides, _ := raw[id].(map[string]any)
 		if node.Obj.Params[schema.ForwardImageSource] != nil || overrides[schema.ForwardImageSource] != nil {
 			return false, fmt.Errorf("%s: %s is reserved for pipeline execution", id, schema.ForwardImageSource)
 		}
-		if v, ok := overrides[schema.ImageStrategyKey]; ok {
-			strategy = v
-		}
+		strategy := effectiveImageStrategy(node.Obj.Params, overrides)
 		if strategy == nil {
 			continue
 		}
@@ -189,12 +193,8 @@ func (p *Pipeline) prepareImageNodes(overrides map[string]any) (bool, error) {
 			continue
 		}
 		target := node.Downstream[0]
-		strategy := p.canvas.Components[target].Obj.Params[schema.ImageStrategyKey]
 		child, _ := overrides[target].(map[string]any)
-		if value, ok := child[schema.ImageStrategyKey]; ok {
-			strategy = value
-		}
-		if strategy == schema.ImageReferences {
+		if effectiveImageStrategy(p.canvas.Components[target].Obj.Params, child) == schema.ImageReferences {
 			params, _ := overrides[id].(map[string]any)
 			params = cloneMapOrEmpty(params)
 			params[schema.ForwardImageSource] = true

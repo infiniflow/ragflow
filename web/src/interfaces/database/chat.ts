@@ -4,7 +4,7 @@ import {
   WebSearchProvider,
 } from '@/constants/chat';
 import { IAttachment } from '@/hooks/use-send-message';
-import type { IChunkImageRef } from './chunk-image';
+import type { IChunkImageRef } from './dataset';
 
 export interface IDocumentDownloadInfo {
   doc_id: string;

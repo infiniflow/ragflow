@@ -223,6 +223,16 @@ func dropFigureDelimiters(src *schema.ChunkDoc, text string, pattern *regexp.Reg
 	src.Text = body.String()
 }
 
+// A chunker may trim whitespace between pieces. Search only the unconsumed
+// text so repeated pieces keep their source order.
+func locateFigureText(cursor *string, text string, offset int) (start, size int) {
+	if before, after, ok := strings.Cut(*cursor, text); ok {
+		offset += visibleLength(before)
+		*cursor = after
+	}
+	return offset, visibleLength(text)
+}
+
 // A piece carries only its original figures. Overlap/heading copies shift
 // their offsets but never copy the previous piece's images.
 func splitFigures(src schema.ChunkDoc, parts []schema.ChunkDoc) {
@@ -237,21 +247,15 @@ func splitFigures(src schema.ChunkDoc, parts []schema.ChunkDoc) {
 		parts[i].Figures = nil
 	}
 	remaining := src.Figures
-	text := src.Text
-	start := 0
+	cursor, offset := src.Text, 0
 	for i := range parts {
 		if len(remaining) == 0 {
 			break
 		}
 		part := &parts[i]
-		// General may trim the whitespace surrounding each piece.
-		if skip := strings.Index(text, part.Text); skip >= 0 {
-			start += visibleLength(text[:skip])
-			text = text[skip+len(part.Text):]
-		}
-		size := visibleLength(part.Text)
+		start, size := locateFigureText(&cursor, part.Text, offset)
 		part.Figures = takeFigures(&remaining, start, size, i == len(parts)-1)
-		start += size
+		offset = start + size
 	}
 }
 
@@ -339,19 +343,15 @@ func uploadFigures(ctx context.Context, rows []map[string]any, kbID, docID strin
 // Assign retrieval context after the chunker has finalized the stored text.
 // Siblings share a single upload and keep offsets relative to the parent.
 func addFigureContext(rows []map[string]any, body string, figures []schema.ChunkFigure, refs []entity.ChunkImageRef) {
-	cursor, start := body, 0
+	cursor, offset := body, 0
 	for i, row := range rows {
 		last := i+1 == len(rows) || rows[i+1][schema.ParentImageIdentityKey] != row[schema.ParentImageIdentityKey]
 		own := figures
 		if !last {
 			text, _ := row["text"].(string)
-			if before, after, ok := strings.Cut(cursor, text); ok {
-				start += visibleLength(before)
-				cursor = after
-			}
-			size := visibleLength(text)
+			start, size := locateFigureText(&cursor, text, offset)
 			own = takeFigures(&figures, start, size, false)
-			start += size
+			offset = start + size
 		}
 		var contextText strings.Builder
 		for _, f := range own {

@@ -19,9 +19,6 @@ func TestImageConfigSave(t *testing.T) {
 		t.Fatalf("default config = %#v, %v", cfg, err)
 	}
 	override := map[string]any{chunker: map[string]any{schema.ImageStrategyKey: schema.ImageReferences}}
-	if _, err := BuildParserConfig([]byte(dsl), override); err != nil {
-		t.Fatal(err)
-	}
 	cfg, err = BuildParserConfig([]byte(dsl), override)
 	if err != nil || cfg[chunker].(map[string]any)[schema.ImageStrategyKey] != schema.ImageReferences {
 		t.Fatalf("saved config = %#v, %v", cfg, err)
@@ -43,7 +40,7 @@ func TestImageTemplateScope(t *testing.T) {
 			if err := json.Unmarshal([]byte(dsl), &data); err != nil {
 				t.Fatal(err)
 			}
-			want := name != "email" && name != "audio" && name != "picture" && name != "flowchart" && name != "mindmap" && name != "visio"
+			want := name != "email" && name != "audio" && name != "picture"
 			for id := range data["components"].(map[string]any) {
 				if !strings.Contains(id, "Chunker:") {
 					continue
