@@ -199,34 +199,149 @@ const LT_MARKER = '\u27E8LT\u27E9';
 const GT_MARKER = '\u27E8GT\u27E9';
 
 const VOID_HTML_TAGS = new Set([
-  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
-  'link', 'meta', 'param', 'source', 'track', 'wbr',
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
 ]);
 
 const KNOWN_HTML_TAGS = new Set([
   ...VOID_HTML_TAGS,
-  'a', 'abbr', 'address', 'article', 'aside', 'audio', 'b', 'bdi', 'bdo',
-  'blockquote', 'button', 'canvas', 'caption', 'cite', 'code', 'colgroup',
-  'data', 'datalist', 'dd', 'del', 'details', 'dfn', 'dialog', 'div', 'dl',
-  'dt', 'em', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1',
-  'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header', 'hgroup', 'i', 'iframe',
-  'ins', 'kbd', 'label', 'legend', 'li', 'main', 'map', 'mark', 'menu',
-  'meter', 'nav', 'noscript', 'object', 'ol', 'optgroup', 'option', 'output',
-  'p', 'picture', 'pre', 'progress', 'q', 'rp', 'rt', 'ruby', 's', 'samp',
-  'script', 'section', 'select', 'slot', 'small', 'span', 'strong', 'style',
-  'sub', 'summary', 'sup', 'svg', 'table', 'tbody', 'td', 'template',
-  'textarea', 'tfoot', 'th', 'thead', 'time', 'title', 'tr', 'u', 'ul',
-  'var', 'video',
+  'a',
+  'abbr',
+  'address',
+  'article',
+  'aside',
+  'audio',
+  'b',
+  'bdi',
+  'bdo',
+  'blockquote',
+  'button',
+  'canvas',
+  'caption',
+  'cite',
+  'code',
+  'colgroup',
+  'data',
+  'datalist',
+  'dd',
+  'del',
+  'details',
+  'dfn',
+  'dialog',
+  'div',
+  'dl',
+  'dt',
+  'em',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'head',
+  'header',
+  'hgroup',
+  'i',
+  'iframe',
+  'ins',
+  'kbd',
+  'label',
+  'legend',
+  'li',
+  'main',
+  'map',
+  'mark',
+  'menu',
+  'meter',
+  'nav',
+  'noscript',
+  'object',
+  'ol',
+  'optgroup',
+  'option',
+  'output',
+  'p',
+  'picture',
+  'pre',
+  'progress',
+  'q',
+  'rp',
+  'rt',
+  'ruby',
+  's',
+  'samp',
+  'script',
+  'section',
+  'select',
+  'slot',
+  'small',
+  'span',
+  'strong',
+  'style',
+  'sub',
+  'summary',
+  'sup',
+  'svg',
+  'table',
+  'tbody',
+  'td',
+  'template',
+  'textarea',
+  'tfoot',
+  'th',
+  'thead',
+  'time',
+  'title',
+  'tr',
+  'u',
+  'ul',
+  'var',
+  'video',
   // Custom pipeline tags handled by DOMPurify / section replacers
-  'think', 'retrieving',
+  'think',
+  'retrieving',
 ]);
 
 // Inline tags whose names collide with common prose/code identifiers (e.g. a<b,
 // i<n, x<a/b>, A<B and C>D). Bare instances without a matching closing tag or
 // key=value attribute are escaped as literal text.
 const INLINE_PAIRED_TAGS = new Set([
-  'a', 'b', 'i', 'q', 's', 'u', 'sub', 'sup', 'em', 'strong', 'code', 'span',
-  'del', 'mark', 'small', 'cite', 'kbd', 'var', 'samp',
+  'a',
+  'b',
+  'i',
+  'q',
+  's',
+  'u',
+  'sub',
+  'sup',
+  'em',
+  'strong',
+  'code',
+  'span',
+  'del',
+  'mark',
+  'small',
+  'cite',
+  'kbd',
+  'var',
+  'samp',
 ]);
 
 function parseHtmlTagEnd(
@@ -244,7 +359,9 @@ function parseHtmlTagEnd(
     if (content[pos] === '/' && content[pos + 1] === '>') {
       return { end: pos + 2, hasAssignedAttr };
     }
-    const nameMatch = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*/.exec(content.slice(pos));
+    const nameMatch = /^[\p{L}_:][\p{L}\p{M}\p{N}_.:-]*/u.exec(
+      content.slice(pos),
+    );
     if (!nameMatch) return null;
     pos += nameMatch[0].length;
     while (pos < len && /\s/.test(content[pos])) pos++;
@@ -293,12 +410,13 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
   if (!content) return content;
 
   const tags: ParsedTag[] = [];
+  let canCloseComment = true;
   let i = 0;
   while (i < content.length) {
     const start = content.indexOf('<', i);
     if (start === -1) break;
 
-    if (content.startsWith('<!--', start)) {
+    if (canCloseComment && content.startsWith('<!--', start)) {
       const endComment = content.indexOf('-->', start + 4);
       if (endComment !== -1) {
         tags.push({
@@ -312,6 +430,8 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
         i = endComment + 3;
         continue;
       }
+      // No later opener can have a terminator either.
+      canCloseComment = false;
     }
 
     const closeMatch = /^<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>/.exec(

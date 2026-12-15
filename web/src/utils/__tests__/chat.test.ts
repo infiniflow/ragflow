@@ -152,7 +152,8 @@ describe('decodeAngleBracketEntities', () => {
       '<think>Check whether U&lt;Ue holds first.</think>\n\nThe limit is 90 μm [ID:1].',
     );
 
-    const prose = 'When U<Ue and x>3, see <b>note</b> and <img src="a.png" alt="a > b">.';
+    const prose =
+      'When U<Ue and x>3, see <b>note</b> and <img src="a.png" alt="a > b">.';
     const proseEscaped = unescapeAngleBrackets(
       escapeUnmatchedAngleBrackets(prose),
     );
@@ -169,12 +170,28 @@ describe('decodeAngleBracketEntities', () => {
     }
 
     const link = 'See <a href="/x">link</a> tail.';
-    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(link))).toBe(link);
+    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(link))).toBe(
+      link,
+    );
 
     const generics = 'List<Map<String, Object>> list';
-    expect(
-      unescapeAngleBrackets(escapeUnmatchedAngleBrackets(generics)),
-    ).toBe('List&lt;Map&lt;String, Object&gt;&gt; list');
+    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(generics))).toBe(
+      'List&lt;Map&lt;String, Object&gt;&gt; list',
+    );
+  });
+});
+
+describe('escapeUnmatchedAngleBrackets', () => {
+  it('preserves Unicode attribute names on known tags', () => {
+    const html = '<b data-测试="值" 标题="a > b">bold</b>';
+    expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
+  });
+
+  it('keeps parsing tags after unterminated comments', () => {
+    const input = '<!--ok-->' + '<!--'.repeat(1000) + '!><b>text</b>';
+    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(input))).toBe(
+      '<!--ok-->' + '&lt;!--'.repeat(1000) + '!&gt;<b>text</b>',
+    );
   });
 });
 
