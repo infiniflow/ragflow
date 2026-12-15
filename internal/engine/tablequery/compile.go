@@ -496,7 +496,7 @@ func (c *compiler) orderExpr(field string) (string, error) {
 }
 
 func (c *compiler) needsNumericCast(field Field, op FilterOp, val any) bool {
-	if !c.usesJSONColumn() {
+	if !c.usesJSONColumn() && !c.isPostgresFamily() {
 		return false
 	}
 	switch op {
@@ -509,9 +509,12 @@ func (c *compiler) needsNumericCast(field Field, op FilterOp, val any) bool {
 		_, isNum := val.(float64)
 		return isNum
 	case OpIn, OpNotIn:
-		if slice, ok := val.([]any); ok && len(slice) > 0 {
-			_, isNum := slice[0].(float64)
-			return isNum
+		if slice, ok := val.([]any); ok {
+			for _, elem := range slice {
+				if _, isNum := elem.(float64); isNum {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -519,6 +522,10 @@ func (c *compiler) needsNumericCast(field Field, op FilterOp, val any) bool {
 
 func (c *compiler) usesJSONColumn() bool {
 	return c.dialect == DialectOceanBase || c.dialect == DialectInfinity
+}
+
+func (c *compiler) isPostgresFamily() bool {
+	return c.dialect == DialectVastbase || c.dialect == DialectOpenGauss || c.dialect == DialectSereneDB
 }
 
 func (c *compiler) needsExplicitAlias(field string) bool {
@@ -584,7 +591,18 @@ func (c *compiler) fieldExpr(field string, numeric bool) (string, error) {
 		}
 		return expr, nil
 	case DialectVastbase, DialectOpenGauss, DialectSereneDB:
-		return quotePGColumn(field)
+		col, err := quotePGColumn(field)
+		if err != nil {
+			return "", err
+		}
+		if numeric {
+			// Dynamic fields in Vastbase/openGauss are stored as text with ''
+			// default while static numeric fields use integer/double precision.
+			// Coercing through ::text + NULLIF(TRIM(...), '') handles both
+			// typed numeric columns and text columns (turning '' into NULL).
+			return "NULLIF(TRIM(" + col + "::text), '')::numeric", nil
+		}
+		return col, nil
 	default:
 		return "", fmt.Errorf("tablequery: unsupported dialect %q", c.dialect)
 	}
