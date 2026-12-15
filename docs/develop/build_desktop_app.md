@@ -27,29 +27,77 @@ a desktop binary is one file with no shared object to find at run time.
 
 ## Prerequisites
 
-- Go and the C/C++ toolchain listed in [Launch Service from Source](./launch_ragflow_from_source.md),
-  including the native static libraries from `uv run tools/scripts/download_dev_deps.py`.
-- The C++ tokenizer library, built once with `bash build.sh --cpp`. `--desktop` links it but does
-  not build it.
+- Go 1.27 or later, a cgo toolchain (with LLD 20 and `binutils` on Linux), and the native static
+  libraries from `uv run tools/scripts/download_dev_deps.py` — the same prerequisites as
+  [Launch Service from Source](./launch_ragflow_from_source.md). RAGFlow's analyzer, including the
+  tokenizer, is the Rust `librag_analyzer.a` from the `infinity-dev` package below.
+- `uv`, which downloads the pinned `infinity-dev` package on Linux and macOS when the cache lacks it.
 - Node.js 18 or later, or a prebuilt `web/dist` — see [Frontend bundle](#frontend-bundle).
-- Rust with `cargo`, only when the engine has to be compiled from a checkout: see
+- Rust with `cargo`, only when the engine has to be compiled from a source checkout: see
   [Prepare Infinity's embedded engine](#prepare-infinitys-embedded-engine).
 - `objcopy` (or `llvm-objcopy`) on Linux; macOS needs none.
 
 ## Prepare Infinity's embedded engine
 
 The desktop binaries link Infinity's embedded engine — the `crates/embedded-ffi` static library of
-the `rust_engine` workspace in [infiniflow/infinity](https://github.com/infiniflow/infinity). It is
-built from source, never downloaded, so a checkout is the input.
+the `rust_engine` workspace in [infiniflow/infinity](https://github.com/infiniflow/infinity). The
+link is always static, so a desktop binary loads no shared object at run time.
 
-`build.sh` looks for the engine in this order and stops at the first hit:
+### From the pinned `infinity-dev` package (Linux and macOS)
+
+On Linux and macOS the engine comes from the pinned `infinity-dev` release package, the same
+package that supplies `librag_analyzer.a` — the Rust analyzer and tokenizer the Go binary links.
+`build.sh` ensures the package with
+`uv run tools/scripts/download_dev_deps.py --infinity-only <tag> --target-os <os> --target-arch
+<arch>` when any of its files is missing, and caches it under:
+
+```text
+$RAGFLOW_NATIVE_LIBS_DIR/infinity-embedded/<version>/<os>-<arch>/usr/
+├── lib/libinfinity_embedded.a
+├── lib/librag_analyzer.a
+├── include/infinity/...
+└── share/infinity-dev/resource/   # analyzer dictionaries; becomes RAGFLOW_RESOURCE_DIR
+```
+
+The version is `RAGFLOW_INFINITY_VERSION` when set, otherwise the tag from
+`infinity_release_tag` in `tools/scripts/native_lib_version.sh`. Nothing has to be checked out and
+no Rust toolchain is needed for this path. The package targets x86-64-v3 (AVX2 and FMA3) on Linux
+x86_64 and Apple Silicon on macOS — there is no Intel macOS package. Because `librag_analyzer.a`
+comes from the same package, it is required even when the engine itself is built from a source
+checkout.
+
+`build.sh` resolves the engine in this order and stops at the first hit:
 
 1. `RAGFLOW_INFINITY_EMBEDDED_LIB` — a pre-built static archive, used as is.
-2. `$RAGFLOW_NATIVE_LIBS_DIR/infinity-embedded/lib/libinfinity_embedded.a` (default
-   `~/ragflow-native-libs`) — a cache to pre-seed, e.g. from CI.
-3. A source checkout: `RAGFLOW_INFINITY_DIR` first when it is set, then `../infinity`,
-   `~/codebase/workspace/infinity`, `~/codebase/infinity`, `~/infinity`. A checkout that already
-   holds a built archive wins over one that does not.
+2. On Linux and macOS with `RAGFLOW_INFINITY_DIR` unset: the `infinity-dev` package above.
+3. On Windows: `$RAGFLOW_NATIVE_LIBS_DIR/infinity-embedded/lib` — a pre-seeded archive; Windows
+   has no `infinity-dev` package.
+4. A source checkout: `RAGFLOW_INFINITY_DIR` when set, then `../infinity`,
+   `~/codebase/workspace/infinity`, `~/codebase/infinity`, `~/infinity`, compiled with cargo.
+
+Stage the resolved archive on its own — this runs no Go build, and it is the fastest way to see
+engine problems:
+
+```bash
+bash build.sh --infinity
+```
+
+Without overrides on Linux or macOS it downloads the `infinity-dev` package when missing and stages
+its `libinfinity_embedded.a`; with `RAGFLOW_INFINITY_DIR` it runs
+`cargo build --release -p embedded-ffi` in the checkout and stages the result. `--desktop`
+performs the same step, so the command is only needed to prepare the engine ahead of time, or to
+refresh it after changing the checkout or the pinned version.
+
+### Build it from a checkout
+
+Set `RAGFLOW_INFINITY_DIR` to build the engine from source instead of the `infinity-dev` package,
+or when no package exists (Windows). Clone the repository next to this one, or anywhere and point
+`RAGFLOW_INFINITY_DIR` at it:
+
+```bash
+git clone https://github.com/infiniflow/infinity.git ../infinity
+cd ../infinity && git checkout main
+```
 
 A checkout may be pointed at from any of these levels; all three resolve to the same workspace root:
 
@@ -59,29 +107,12 @@ infinity/rust_engine/         # workspace root
 infinity/rust_engine/crates/embedded-ffi
 ```
 
-### Build it from a checkout
-
-Clone the repository next to this one, or anywhere and point `RAGFLOW_INFINITY_DIR` at it:
-
-```bash
-git clone https://github.com/infiniflow/infinity.git ../infinity
-cd ../infinity && git checkout main
-```
-
 Nothing has to be installed for the build beyond Rust itself: `rust_engine/rust-toolchain.toml` pins
 the nightly toolchain, and rustup fetches it on the first build. Compiling the workspace and its
 dependencies takes several minutes and a large `target/` — tens of GB for a full workspace build.
-
-Build and stage the engine on its own — this runs no Go build, and it is the fastest way to see
-engine problems on their own:
-
-```bash
-bash build.sh --infinity
-```
-
-It runs `cargo build --release -p embedded-ffi` in the checkout and stages the resulting archive.
-`--desktop` performs the same step, so it is only needed to prepare the engine ahead of time, or to
-refresh it after updating the checkout.
+A checkout that already holds `target/release/libinfinity_embedded.a` wins over one that does not
+when the paths above are probed; on Windows the cargo target defaults to `x86_64-pc-windows-gnu`
+so the archive matches the MinGW cgo link.
 
 The checkout pins `sccache` as its `rustc-wrapper` in `.cargo/config.toml`. Cargo has no fallback
 for a wrapper it cannot execute, so a host without `sccache` would fail before compiling anything.
@@ -101,17 +132,18 @@ cd infinity/rust_engine && cargo build --release -p embedded-ffi
 # copy target/release/libinfinity_embedded.<a|lib>
 ```
 
-Then either set `RAGFLOW_INFINITY_EMBEDDED_LIB` to the file's absolute path, or place it at
-`$RAGFLOW_NATIVE_LIBS_DIR/infinity-embedded/lib/libinfinity_embedded.a` (default
-`~/ragflow-native-libs/infinity-embedded/lib/`, the library name on Windows is
-`infinity_embedded.lib`). Only a static archive is accepted — the engine is never loaded at run
-time.
+Then set `RAGFLOW_INFINITY_EMBEDDED_LIB` to the file's absolute path. On Windows it can also be
+placed at `$RAGFLOW_NATIVE_LIBS_DIR/infinity-embedded/lib/libinfinity_embedded.lib`. On Linux and
+macOS a pre-seeded archive belongs in the versioned `infinity-dev` package directory above, next
+to the package's other files; a cache missing any of them triggers the download. Only a static
+archive is accepted — the engine is never loaded at run time.
 
 ### Engine environment variables
 
 | Variable | Effect |
 | --- | --- |
-| `RAGFLOW_INFINITY_DIR` | Checkout to build from: repository root, `rust_engine/`, or `crates/embedded-ffi`. |
+| `RAGFLOW_INFINITY_VERSION` | `infinity-dev` release tag (Linux/macOS), e.g. `v0.7.6-dev4`. Defaults to the tag in `tools/scripts/native_lib_version.sh`. |
+| `RAGFLOW_INFINITY_DIR` | Checkout to build from: repository root, `rust_engine/`, or `crates/embedded-ffi`. Setting it selects the source path on Linux/macOS. |
 | `RAGFLOW_INFINITY_EMBEDDED_LIB` | Pre-built `libinfinity_embedded.a`. Wins over everything and skips both discovery and the build. |
 | `RAGFLOW_INFINITY_SKIP_BUILD=1` | Never invoke cargo; reuse the archive already in the checkout's `target/release`. Fails when there is none. |
 | `RAGFLOW_INFINITY_CARGO_JOBS` | `cargo --jobs`; defaults to the CPU count. |
@@ -148,6 +180,12 @@ The copy is not a plain `cp`:
 
 Each staged archive is about 190 MB and only the newest is kept.
 
+The analyzer archive `librag_analyzer.a` (Linux and macOS, always from the `infinity-dev` package)
+is staged the same way into
+`.cache/infinity-analyzer/<version>/<os>-<arch>/v1-<size>-<mtime>/librag_analyzer.a`: its LLVM
+sections are stripped on Linux, and on macOS its `rust_eh_personality` is renamed to
+`infanalyzer_rust_eh_personality` so the third Rust archive in the link does not clash.
+
 ## Frontend bundle
 
 The desktop binary embeds the frontend and serves it from `--ui`. `--desktop` copies `web/dist` into
@@ -162,21 +200,23 @@ cd web && npm run build && cd ..
 ## Analyzer resources
 
 The engine loads analyzer dictionaries (OpenCC, WordNet, spaCy models, CJK resources) from a tree
-next to the executable. `--desktop` links `bin/resource` to the tree it finds:
+next to the executable. On Linux and macOS `build.sh` uses the tree shipped in the `infinity-dev`
+package (`.../usr/share/infinity-dev/resource`) by setting `RAGFLOW_RESOURCE_DIR` when it is unset,
+so the package's `rag/huqie.trie`, OpenCC and WordNet files are used without extra setup. Override
+it with:
 
 ```bash
 RAGFLOW_RESOURCE_DIR=/path/to/resource bash build.sh --desktop
 ```
 
-Without `RAGFLOW_RESOURCE_DIR` it probes `resource/`, `../resource`, `../../resource`,
-`bin/resource`, `~/.ragflow/resource`, `/usr/share/infinity/resource` for `rag/huqie.trie`. When
-none matches, the build warns and prints the way to run the binaries with `RAGFLOW_DICT_PATH`
-instead.
+The build links `bin/resource` to the tree it finds. Without `RAGFLOW_RESOURCE_DIR` it probes
+`resource/`, `../resource`, `../../resource`, `bin/resource`, `~/.ragflow/resource`,
+`/usr/share/infinity/resource` for `rag/huqie.trie`. When none matches, the build warns and prints
+the way to run the binaries with `RAGFLOW_DICT_PATH` instead.
 
 ## Build
 
 ```bash
-bash build.sh --cpp        # once: the tokenizer library --desktop links
 bash build.sh --desktop
 ```
 
@@ -237,10 +277,12 @@ bash desktop/build.sh
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `no Infinity source checkout and no pre-built engine archive` | Nothing to build from. Clone the repository, set `RAGFLOW_INFINITY_DIR`, or provide `RAGFLOW_INFINITY_EMBEDDED_LIB`. |
+| `no Infinity source checkout and no pre-built engine archive` | Nothing to build from. Set `RAGFLOW_INFINITY_VERSION` (Linux/macOS `infinity-dev` package), `RAGFLOW_INFINITY_DIR`, or `RAGFLOW_INFINITY_EMBEDDED_LIB`. |
+| `Error: infinity-dev supports Apple Silicon on macOS. There is no Intel macOS package.` | The `infinity-dev` release is Apple Silicon only on macOS. Build on Apple Silicon or Linux, or set `RAGFLOW_INFINITY_DIR` / `RAGFLOW_INFINITY_EMBEDDED_LIB` for a source/prebuilt engine. |
+| `Error: invalid RAGFLOW_INFINITY_VERSION '...'` | Pin a full release tag such as `v0.7.6-dev4`, or unset it to use the tag in `tools/scripts/native_lib_version.sh`. |
+| `uv: command not found` while fetching `infinity-dev` | Install `uv`, pre-seed `$RAGFLOW_NATIVE_LIBS_DIR/infinity-embedded/<version>/<os>-<arch>/usr`, or set `RAGFLOW_INFINITY_EMBEDDED_LIB`. |
 | `could not execute process 'sccache'` | The checkout's pinned wrapper is not installed. `build.sh` warns and builds without it; install it with `cargo install sccache` for faster rebuilds. |
 | `error: failed to run custom build command` inside the checkout | A missing system library of the Rust workspace (RocksDB builds from source). Reproduce with `cd <checkout> && cargo build --release -p embedded-ffi` and read the failing build script. |
 | `cargo reported success but no engine library is in ...` | Cargo wrote to a different `CARGO_TARGET_DIR`. Unset it, or point `RAGFLOW_INFINITY_EMBEDDED_LIB` at the archive. |
 | `no symbols needing a rename were found` | The engine archive's layout changed. The staging step renames zstd and personality symbols and refuses an archive it cannot separate; update `_infinity_rename_pairs` in `build.sh`. |
 | `objcopy is required to prepare the static engine archive` | Install `binutils` (or `llvm-objcopy`) — Linux only. |
-| Link fails on a missing tokenizer archive | Build it first: `bash build.sh --cpp`. |

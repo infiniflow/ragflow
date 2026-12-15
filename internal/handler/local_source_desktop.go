@@ -180,6 +180,9 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 			"ignore":             ignore,
 			"size_threshold":     32 << 20,
 			"max_document_bytes": 128 << 20,
+			// Documents that leave the disk (or change identity) are removed
+			// by PRUNE; see dao.SyncDeletedFilesEnabled.
+			"sync_deleted_files": true,
 		},
 	}
 	if err := connectors.Create(ctx, dao.DB, connector); err != nil {

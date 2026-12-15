@@ -771,6 +771,99 @@ func (dao *FileDAO) AddMirroredFileTx(ctx context.Context, db *gorm.DB, doc *ent
 	return dao.addFileFromKB(ctx, db, doc, datasetFolderID, tenantID, ownerUserID, NewFile2DocumentDAO())
 }
 
+// IsMirrorRow reports whether a file-manager row was created to mirror a
+// zero-copy source entry (a document's file row or one of its folders). Such a
+// row owns no blob and carries the source path, which is what tells it apart
+// from a file that merely links into the dataset from the user's file space.
+func IsMirrorRow(file *entity.File) bool {
+	if file == nil || file.SourceLocator == nil || strings.TrimSpace(*file.SourceLocator) == "" {
+		return false
+	}
+	return file.Location == nil || strings.TrimSpace(*file.Location) == ""
+}
+
+// RemoveMirroredFile deletes a mirrored file row and then walks up the mirror
+// folders, deleting each parent that no longer holds any child. It stops at the
+// first folder that is not a mirror folder (the dataset folder) or still has
+// children, so a folder shared with another document survives until its last
+// document goes.
+func (dao *FileDAO) RemoveMirroredFile(ctx context.Context, db *gorm.DB, file *entity.File) error {
+	if !IsMirrorRow(file) {
+		return nil
+	}
+	if _, err := dao.DeleteByIDs(ctx, db, []string{file.ID}); err != nil {
+		return err
+	}
+	return dao.pruneEmptyMirrorAncestors(ctx, db, file.ParentID, file.SourceType)
+}
+
+// pruneEmptyMirrorAncestors walks up from a removed mirror row and deletes each
+// mirror folder that no longer holds a child. It stops at a folder with
+// children, at a folder owned by another source, or at the dataset folder.
+func (dao *FileDAO) pruneEmptyMirrorAncestors(ctx context.Context, db *gorm.DB, parentID, sourceType string) error {
+	for parentID != "" {
+		var folder entity.File
+		if err := db.WithContext(ctx).Where("id = ?", parentID).First(&folder).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if folder.Type != "folder" || folder.SourceType != sourceType || !IsMirrorRow(&folder) {
+			return nil
+		}
+		var children int64
+		if err := db.WithContext(ctx).Model(&entity.File{}).
+			Where("parent_id = ?", folder.ID).Count(&children).Error; err != nil {
+			return err
+		}
+		if children > 0 {
+			return nil
+		}
+		if _, err := dao.DeleteByIDs(ctx, db, []string{folder.ID}); err != nil {
+			return err
+		}
+		parentID = folder.ParentID
+	}
+	return nil
+}
+
+// PruneOrphanMirrorRows deletes mirrored file rows of one source type that no
+// document mapping references any more and then removes the folders they left
+// empty. It heals rows left behind by deletions made before the document
+// removal learned to clean its mirror view.
+func (dao *FileDAO) PruneOrphanMirrorRows(ctx context.Context, db *gorm.DB, sourceType string) (int64, error) {
+	var rows []entity.File
+	if err := db.WithContext(ctx).
+		Where("source_type = ? AND type <> ?", sourceType, "folder").
+		Find(&rows).Error; err != nil {
+		return 0, err
+	}
+	var removed int64
+	for i := range rows {
+		file := &rows[i]
+		if !IsMirrorRow(file) {
+			continue
+		}
+		var refs int64
+		if err := db.WithContext(ctx).Model(&entity.File2Document{}).
+			Where("file_id = ?", file.ID).Count(&refs).Error; err != nil {
+			return removed, err
+		}
+		if refs > 0 {
+			continue
+		}
+		if _, err := dao.DeleteByIDs(ctx, db, []string{file.ID}); err != nil {
+			return removed, err
+		}
+		removed++
+		if err := dao.pruneEmptyMirrorAncestors(ctx, db, file.ParentID, sourceType); err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
+}
+
 // MoveMirrorFile re-points a mirrored file row at the folder that mirrors its
 // new source path. It is the file-tree half of "a rename is not a re-parse".
 func (dao *FileDAO) MoveMirrorFile(ctx context.Context, db *gorm.DB, doc *entity.Document, datasetFolderID, tenantID, ownerUserID string) error {

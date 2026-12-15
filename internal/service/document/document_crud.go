@@ -821,7 +821,17 @@ func (s *DocumentService) cleanupDocumentFiles(ctx context.Context, kbID string,
 			continue
 		}
 		if entity.FileSource(file.SourceType) != entity.FileSourceKnowledgebase {
-			continue // linked from file management — unlink only, keep the file
+			// A mirrored row (zero-copy source) exists only as this document's
+			// view; it goes with the document, together with the empty folders
+			// that held it. A file linked from the user's file manager keeps its
+			// row: only the mapping was dropped.
+			if !dao.IsMirrorRow(file) {
+				continue
+			}
+			if err := fileDAO.RemoveMirroredFile(ctx, dao.DB, file); err != nil {
+				common.Warn("Document file cleanup: failed to remove mirrored file " + fileID + ": " + err.Error())
+			}
+			continue
 		}
 		if _, delErr := fileDAO.DeleteByIDs(ctx, dao.DB, []string{fileID}); delErr != nil {
 			common.Warn(fmt.Sprintf("Document file cleanup: failed to delete file %s: %v", fileID, delErr))

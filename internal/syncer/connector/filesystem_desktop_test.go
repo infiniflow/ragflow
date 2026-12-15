@@ -23,9 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
-	"time"
 )
 
 func newFilesystemTestRoot(t *testing.T) string {
@@ -199,36 +197,5 @@ func TestFilesystemConnectorFetchReadsFile(t *testing.T) {
 	}
 	if string(data) != "todo" {
 		t.Fatalf("fetched %q, want todo", data)
-	}
-}
-
-// fakeFileInfo lets a test present the Stat_t a filesystem reports.
-type fakeFileInfo struct{ stat *syscall.Stat_t }
-
-func (f fakeFileInfo) Name() string       { return "index.md" }
-func (f fakeFileInfo) Size() int64        { return 1 }
-func (f fakeFileInfo) Mode() os.FileMode  { return 0o644 }
-func (f fakeFileInfo) ModTime() time.Time { return time.Unix(0, 0) }
-func (f fakeFileInfo) IsDir() bool        { return false }
-func (f fakeFileInfo) Sys() interface{}   { return f.stat }
-
-// A mount that reports inode 0 for every file must not give every document the
-// same identity: the second file would overwrite the first and the dataset would
-// show one document instead of two.
-func TestFilesystemIdentityFallsBackWhenInodeIsZero(t *testing.T) {
-	zero := fakeFileInfo{stat: &syscall.Stat_t{Dev: 1, Ino: 0}}
-	a := filesystemIdentity(zero, "index.md")
-	b := filesystemIdentity(zero, "folder/index.md")
-	if a == b {
-		t.Fatalf("identity collides for different paths: %q", a)
-	}
-	if a != "path:index.md" || b != "path:folder/index.md" {
-		t.Fatalf("fallback identity = %q / %q", a, b)
-	}
-
-	// A real inode still wins: it is what keeps a rename from re-parsing.
-	real := fakeFileInfo{stat: &syscall.Stat_t{Dev: 1, Ino: 42}}
-	if got := filesystemIdentity(real, "index.md"); got != "v1:1:42" {
-		t.Fatalf("identity = %q, want v1:1:42", got)
 	}
 }

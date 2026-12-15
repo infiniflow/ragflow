@@ -21,7 +21,6 @@ import (
 	"errors"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/utility"
 	"sync"
 	"time"
 
@@ -272,7 +271,7 @@ func (s *Scheduler) taskDelay(task dao.ScheduledSyncTask, now time.Time) (time.D
 	case dao.TaskTypeSync:
 		freq = task.ConnectorRefreshFreq
 	case dao.TaskTypePrune:
-		if !utility.ConfigBool(task.ConnectorConfig, "sync_deleted_files") {
+		if !dao.SyncDeletedFilesEnabled(task.ConnectorSource, task.ConnectorConfig) {
 			return 0, false
 		}
 		freq = task.ConnectorPruneFreq

@@ -192,7 +192,7 @@ func (dao *ConnectorDAO) LinkDatasetConnectorsTx(ctx context.Context, tx *gorm.D
 		}
 		taskIDs = append(taskIDs, taskID)
 
-		if connectorConfigBool(fullConnector.Config, "sync_deleted_files") {
+		if SyncDeletedFilesEnabled(fullConnector.Source, fullConnector.Config) {
 			taskID, err = scheduleConnectorTask(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false, identity)
 			if err != nil {
 				return nil, err
@@ -302,7 +302,7 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB
 			if taskID != "" {
 				taskIDs = append(taskIDs, taskID)
 			}
-			if connectorConfigBool(connector.Config, "sync_deleted_files") {
+			if SyncDeletedFilesEnabled(connector.Source, connector.Config) {
 				taskID, err = scheduleConnectorTask(ctx, tx, connectorID, mapping.KbID, connectorTaskTypePrune, false, identity)
 				if err != nil {
 					return err
@@ -423,7 +423,7 @@ func (dao *ConnectorDAO) RebuildConnector(ctx context.Context, db *gorm.DB, conn
 			return err
 		}
 		taskIDs = append(taskIDs, taskID)
-		if syncDeletedFiles, _ := connector.Config["sync_deleted_files"].(bool); syncDeletedFiles {
+		if SyncDeletedFilesEnabled(connector.Source, connector.Config) {
 			taskID, err = createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false, identity)
 			if err != nil {
 				return err
@@ -582,6 +582,19 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 		ErrorMsg:         "",
 		TotalDocsIndexed: totalDocsIndexed,
 	}, identity)
+}
+
+// SyncDeletedFilesEnabled reports whether a source deletes documents that left
+// it. The filesystem source (desktop zero-copy) is always on: its documents
+// are keyed by inode, so an editor's atomic save, a rename on a platform
+// without file IDs, or a remount can produce a new document ID, and the old
+// row only leaves the dataset when the PRUNE task runs. Other connectors keep
+// their explicit setting (off unless configured).
+func SyncDeletedFilesEnabled(source string, config map[string]interface{}) bool {
+	if source == "filesystem" {
+		return true
+	}
+	return connectorConfigBool(config, "sync_deleted_files")
 }
 
 func connectorConfigBool(config map[string]interface{}, key string) bool {
