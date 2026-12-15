@@ -628,6 +628,7 @@ describe('arrangeCanvas', () => {
     ];
     const edges = [edge('agent', 'tool', NodeHandleId.Tool)];
     const arranged = arrangeCanvas(nodes, edges);
+    const frame = byId(arranged, 'frame');
     const a = byId(arranged, 'a');
     const b = byId(arranged, 'b');
     const c = byId(arranged, 'c');
@@ -640,6 +641,70 @@ describe('arrangeCanvas', () => {
     expect(covers(a, b)).toBe(false);
     expect(covers(a, c)).toBe(false);
     expect(covers(b, c)).toBe(false);
+    expect(frame.height).toBeGreaterThan(250);
+    expect(a.position.y).toBeGreaterThanOrEqual(
+      frame.position.y + (frame.height ?? 0),
+    );
+    expect(b.position.y).toBeGreaterThanOrEqual(
+      frame.position.y + (frame.height ?? 0),
+    );
+  });
+
+  it('places an earlier handle target when a later switch also reaches it', () => {
+    const nodes = [
+      card('outer', Operator.Switch, 100, 0),
+      card('inner', Operator.Switch, 400, 200),
+      card('x', Operator.Message, 800, -1000),
+    ];
+    const edges = [
+      edge('outer', 'x', 'upper'),
+      edge('outer', 'inner', 'lower'),
+      edge('inner', 'x', 'out'),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'upper' ? 10 : 90),
+    });
+    const x = byId(arranged, 'x');
+    const inner = byId(arranged, 'inner');
+    expect(x.position.x).toBeGreaterThan(byId(arranged, 'outer').position.x);
+    expect(bottom(x)).toBeLessThanOrEqual(inner.position.y);
+  });
+
+  it('keeps an arranged message when the tool will sit under the agent', () => {
+    const nodes = [
+      card('frame', Operator.Iteration, 250, 0, {
+        width: 500,
+        height: 500,
+        selected: true,
+      }),
+      card('agent', Operator.Agent, 100, 0, {
+        parentId: 'frame',
+        selected: true,
+      }),
+      card('tool', Operator.Tool, 395, 100, {
+        parentId: 'frame',
+        selected: true,
+      }),
+      card('message', Operator.Message, 100, 300, {
+        parentId: 'frame',
+        selected: true,
+      }),
+      card('sibling', Operator.Message, 610, 0),
+    ];
+    const edges = [
+      edge('agent', 'tool', NodeHandleId.Tool),
+      edge('agent', 'message'),
+    ];
+    const arranged = arrangeCanvas(nodes, edges);
+    const frame = byId(arranged, 'frame');
+    const message = byId(arranged, 'message');
+    const agent = byId(arranged, 'agent');
+    expect(byId(arranged, 'sibling').position).toEqual({ x: 610, y: 0 });
+    expect(message.position.x).toBeGreaterThan(agent.position.x);
+    expect(frame.width).toBeGreaterThan(500);
+    expect(
+      frame.position.x - frame.width / 2 + frame.width,
+    ).toBeLessThanOrEqual(510);
   });
 
   it('moves a sibling below a frame that grows to fit a tool', () => {

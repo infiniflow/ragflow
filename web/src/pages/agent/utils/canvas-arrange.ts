@@ -599,6 +599,18 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
       if (blocks.has(id)) return id;
       const owner = insideDeeper(id, switchId);
       if (owner) {
+        const ownHandle = directHandle.get(id);
+        const nestedHandle = directHandle.get(owner);
+        // This switch reaches the card on a different handle from the nested
+        // switch. Place the card in its own band instead of inside that block.
+        if (
+          ownHandle &&
+          nestedHandle &&
+          ownHandle !== nestedHandle &&
+          !claimed.has(id)
+        ) {
+          return id;
+        }
         // A nested block already placed by another handle does not own a
         // direct target that was filtered out of that placement.
         if (claimed.has(owner) && directHandle.has(id) && !claimed.has(id)) {
@@ -879,6 +891,34 @@ function childrenFit(ctx: Ctx, frameId: string): boolean {
   return true;
 }
 
+function predictedAttachmentPos(
+  ctx: Ctx,
+  id: string,
+  seen = new Set<string>(),
+): Pos | null {
+  if (seen.has(id)) return null;
+  if (!ctx.attachmentTargets.has(id) || !ctx.reposition.has(id)) return null;
+  const edge = ctx.attachmentEdges.find((item) => item.target === id);
+  if (!edge) return null;
+  seen.add(id);
+  const sourcePos =
+    predictedAttachmentPos(ctx, edge.source, seen) ?? ctx.pos.get(edge.source);
+  const sourceSize = ctx.size.get(edge.source);
+  if (!sourcePos || !sourceSize) return null;
+  const kids = ctx.attachmentEdges
+    .filter(
+      (item) => item.source === edge.source && ctx.reposition.has(item.target),
+    )
+    .sort((a, b) => compareAttachments(ctx, a, b));
+  let top = sourcePos.y + sourceSize.height;
+  for (const kid of kids) {
+    top += NodeGap;
+    if (kid.target === id) return { x: sourcePos.x, y: top };
+    top += sizeOf(ctx, kid.target).height;
+  }
+  return null;
+}
+
 function proposedGrowth(ctx: Ctx, frameId: string): Size | null {
   const children = (ctx.children.get(frameId) ?? []).filter(
     (node) => !isNote(node) && !isPlaceholder(node),
@@ -887,7 +927,7 @@ function proposedGrowth(ctx: Ctx, frameId: string): Size | null {
   let maxRight = 0;
   let maxBottom = 0;
   for (const child of children) {
-    const pos = ctx.pos.get(child.id);
+    const pos = predictedAttachmentPos(ctx, child.id) ?? ctx.pos.get(child.id);
     const size = ctx.size.get(child.id);
     if (!pos || !size) continue;
     maxRight = Math.max(maxRight, pos.x + size.width / 2);
