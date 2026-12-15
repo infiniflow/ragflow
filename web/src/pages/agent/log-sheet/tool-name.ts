@@ -22,6 +22,12 @@ export function getToolOperatorName(toolName?: string | null) {
   if (normalizedName === Operator.SearchApiSearch.toLowerCase()) {
     return Operator.SearchApiSearch;
   }
+  if (normalizedName === Operator.OctenSearch.toLowerCase()) {
+    return Operator.OctenSearch;
+  }
+  if (normalizedName === Operator.TinyFishSearch.toLowerCase()) {
+    return Operator.TinyFishSearch;
+  }
   if (normalizedName === Operator.SpecStreamSearch.toLowerCase()) {
     return Operator.SpecStreamSearch;
   }

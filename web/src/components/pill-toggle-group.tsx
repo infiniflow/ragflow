@@ -15,6 +15,7 @@
  */
 
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { cn } from '@/lib/utils';
 import { ReactNode, useCallback } from 'react';
 
 export interface PillToggleGroupOption {
@@ -52,7 +53,7 @@ export function PillToggleGroup({
       type="single"
       value={value}
       onValueChange={handleValueChange}
-      className={className ?? 'gap-3'}
+      className={cn('gap-3', className)}
     >
       {options.map((option) => (
         <ToggleGroupItem

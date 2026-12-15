@@ -746,30 +746,32 @@ func (c *LLMComponent) invokeStreamNow(ctx context.Context, db *gorm.DB, inputs 
 	}
 
 	resp, usedReq, err := streamChatWithGroupFailover(ctx, db, fo, inv, req,
-		func(delta string, isThink bool) error {
+		func(delta string, isThink bool) (bool, error) {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
-			if sink != nil {
-				if isThink {
-					sink("", delta)
-				} else {
-					sink(delta, "")
-				}
+			if sink == nil || delta == "" {
+				return false, nil
 			}
-			return nil
+			if isThink {
+				sink("", delta)
+			} else {
+				sink(delta, "")
+			}
+			return true, nil
 		},
-		func(thinking, content string) error {
-			if sink != nil {
-				if thinking != "" {
-					sink("", thinking)
-				}
-				if content != "" {
-					sink(content, "")
-				}
+		func(thinking, content string) (bool, error) {
+			if sink == nil {
+				return false, nil
 			}
-			return nil
-		})
+			if thinking != "" {
+				sink("", thinking)
+			}
+			if content != "" {
+				sink(content, "")
+			}
+			return thinking != "" || content != "", nil
+		}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("component: LLM.Invoke: %w", err)
 	}
@@ -1105,12 +1107,12 @@ func (c *LLMComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[strin
 		}
 
 		resp, _, err := streamChatWithGroupFailover(ctx, db, fo, inv, req,
-			func(delta string, isThink bool) error {
+			func(delta string, isThink bool) (bool, error) {
 				if ctx.Err() != nil {
-					return ctx.Err()
+					return false, ctx.Err()
 				}
 				if delta == "" {
-					return nil
+					return false, nil
 				}
 				chunk := map[string]any{}
 				if isThink {
@@ -1120,23 +1122,23 @@ func (c *LLMComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[strin
 				}
 				select {
 				case out <- chunk:
-					return nil
+					return true, nil
 				case <-ctx.Done():
-					return ctx.Err()
+					return false, ctx.Err()
 				}
 			},
-			func(thinking, content string) error {
+			func(thinking, content string) (bool, error) {
 				chunk := map[string]any{
 					"thinking": thinking,
 					"content":  content,
 				}
 				select {
 				case out <- chunk:
-					return nil
+					return thinking != "" || content != "", nil
 				case <-ctx.Done():
-					return ctx.Err()
+					return false, ctx.Err()
 				}
-			})
+			}, nil)
 
 		if err != nil {
 			select {

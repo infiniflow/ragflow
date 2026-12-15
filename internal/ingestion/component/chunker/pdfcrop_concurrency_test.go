@@ -6,13 +6,13 @@ import (
 	"context"
 	"image"
 	"image/color"
-	"math"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
+	"ragflow/internal/deepdoc/parser/pdf/util"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/ingestion/component/schema"
 )
@@ -207,8 +207,10 @@ func (unreadableImage) At(int, int) color.Color { panic("unreadable page bitmap"
 // page the crop acquired is released, so the shared cache can still evict it.
 func TestCropChunkPreview_PanicReleasesPages(t *testing.T) {
 	resetCropWorkerPoolForTest(t, 1)
-	cache := newLRUPageCache(64, math.MaxInt64)
-	render := func(int) (image.Image, bool) {
+	cache := util.NewPageCache(1)
+	seen := map[int]int{}
+	render := func(pn int) (image.Image, bool) {
+		seen[pn]++
 		return unreadableImage{image.NewRGBA(image.Rect(0, 0, 64, 64))}, true
 	}
 	positions := []deepdoctype.Position{{PageNumbers: []int{0, 1}, Left: 1, Right: 10, Top: 1, Bottom: 10}}
@@ -227,13 +229,14 @@ func TestCropChunkPreview_PanicReleasesPages(t *testing.T) {
 	if res.Err == nil || !strings.Contains(res.Err.Error(), "panic") {
 		t.Fatalf("crop job error = %v, want the recovered panic", res.Err)
 	}
+	// Evict the last unpinned page, then ensure both pages can be rendered again.
+	cache.Acquire(render, 2)
+	cache.Release(2)
 	for _, pn := range []int{0, 1} {
-		el, ok := cache.items[pn]
-		if !ok {
-			t.Fatalf("page %d was never acquired", pn)
-		}
-		if ref := el.Value.(pageCacheEntry).ref; ref != 0 {
-			t.Errorf("page %d ref = %d after the crop panicked, want 0", pn, ref)
+		cache.Acquire(render, pn)
+		cache.Release(pn)
+		if seen[pn] != 2 {
+			t.Fatalf("page %d rendered %d times; still pinned after panic", pn, seen[pn])
 		}
 	}
 }

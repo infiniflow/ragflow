@@ -13,7 +13,11 @@ export function ApiKeyField({ placeholder, required }: IApiKeyFieldProps) {
       label={t('flow.apiKey')}
       required={required}
     >
-      <Input type="password" placeholder={placeholder}></Input>
+      <Input
+        type="password"
+        placeholder={placeholder}
+        aria-required={required}
+      ></Input>
     </RAGFlowFormItem>
   );
 }

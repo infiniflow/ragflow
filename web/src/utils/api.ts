@@ -353,6 +353,8 @@ const apiEndpoints = {
   thumbup: (chatId: string, sessionId: string, msgId: string) =>
     `${restAPIv1}/chats/${chatId}/sessions/${sessionId}/messages/${msgId}/feedback`,
   completionUrl: `${restAPIv1}/chat/completions`,
+  chatTurns: (chatId: string, sessionId: string) =>
+    `${restAPIv1}/chats/${chatId}/sessions/${sessionId}/turns`,
   chatsTts: `${restAPIv1}/chat/audio/speech`,
   searchCompletion: (searchId: string) =>
     `${restAPIv1}/searches/${searchId}/completions`,
@@ -512,15 +514,16 @@ const apiEndpoints = {
   adminLogout: `${restAPIv1}/admin/logout`,
   adminListUsers: `${restAPIv1}/admin/users`,
   adminCreateUser: `${restAPIv1}/admin/users`,
-  adminSetSuperuser: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/admin`,
+  adminSetSuperuser: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}/admin`,
   adminGetUserDetails: (username: string) =>
     `${restAPIv1}/admin/users/${username}`,
-  adminUpdateUserStatus: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/activate`,
-  adminUpdateUserPassword: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/password`,
-  adminDeleteUser: (username: string) => `${restAPIv1}/admin/users/${username}`,
+  adminUpdateUserStatus: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}/status`,
+  adminUpdateUserPassword: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}/password`,
+  adminDeleteUser: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}`,
   adminListUserDatasets: (username: string) =>
     `${restAPIv1}/admin/users/${username}/datasets`,
   adminListUserAgents: (username: string) =>
