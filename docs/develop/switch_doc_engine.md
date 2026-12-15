@@ -55,7 +55,14 @@ OpenSearch is supported as an alternative to Elasticsearch. RAGFlow requires Ope
    so edits to the generated file won't survive a restart. When running the
    server directly on the host, edit **conf/service_conf.yaml** instead.
 
-   The `os` connection settings mirror the environment variables above:
+   In Docker Compose, keep the template's existing environment placeholders
+   for `hosts`, `username`, and `password`. Set their values in **docker/.env**
+   as shown above, and add only `index_settings` under the existing `os` block
+   if you need per-index settings. Do not replace the placeholders with the
+   host-only example below.
+
+   When running directly on a host, set the `os` connection details in YAML
+   to match your OpenSearch endpoint and credentials:
 
    ```yaml
    os:
@@ -71,7 +78,8 @@ OpenSearch is supported as an alternative to Elasticsearch. RAGFlow requires Ope
 
    Optional per-index shard and replica counts for newly created indices can
    be configured under `os.index_settings`. Omitted fields keep each mapping's
-   default. For a single node:
+   default. Merge this into the existing `os` block, rather than adding a second
+   `os` key. For a single node:
 
    ```yaml
    os:
