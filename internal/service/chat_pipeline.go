@@ -889,11 +889,11 @@ func (s *ChatPipelineService) AsyncChat(
 		//   - Knowledge graph retrieval (if use_kg is enabled).
 		// Populates kbinfos (chunks + doc_aggs) and knowledges.
 		// When false, the entire block is skipped.
+		searchQuestion := strings.Join(questions, " ")
 		if hasKnowledgeParam {
 			// Regular RAG mirroring Python's async_chat — native docStore
 			// retrieval, then the child chunk / web search / KG
 			// enhancements below.
-			searchQuestion := strings.Join(questions, " ")
 			if embModel != nil {
 				rankFeature := s.MetadataSvc.LabelQuestion(ctx, searchQuestion, kbs)
 				{
@@ -1125,10 +1125,12 @@ func (s *ChatPipelineService) AsyncChat(
 		systemTemplate, _ := promptConfig["system"].(string)
 		modelMaxOutput, _ := llmModelConfig["max_output"].(int)
 		reserve := completionReserve(chatCfg, modelMaxOutput, modelMaxTokens)
-		knowledges = s.kbPrompt(kbinfos, s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve))
+		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
+		compressionTokens, _ := chatConfigPositiveInt(promptConfig["knowledge_compression_tokens"])
+		knowledges = s.kbPrompt(kbinfos, budget, searchQuestion, compressionTokens)
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
-			zap.String("question", strings.Join(questions, " ")),
+			zap.String("question", searchQuestion),
 			zap.Strings("knowledges", knowledges))
 
 		// empty_response check
@@ -1176,9 +1178,9 @@ func (s *ChatPipelineService) AsyncChat(
 		// Format the system prompt with knowledge.
 		// Only overwrite kwargs["knowledge"] when retrieval produced something;
 		// otherwise preserve any caller-supplied value.
-		knowledge := strings.Join(knowledges, "\n\n------\n\n")
+		knowledge := strings.Join(knowledges, knowledgeSeparator)
 		if knowledge != "" {
-			kwargs["knowledge"] = "\n------\n" + knowledge
+			kwargs["knowledge"] = knowledgePrefix + knowledge
 		}
 		systemPrompt = ""
 		if sp, ok := promptConfig["system"].(string); ok {
@@ -3008,16 +3010,17 @@ func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbin
 	s.MetadataSvc.EnrichChunksWithDocMetadata(ctx, chunks, tenantID, fields)
 }
 
-// kbPrompt builds knowledge prompt blocks from retrieved chunks, keeping
-// blocks until their tokens, headers included, pass 97% of maxTokens. A
-// non-positive maxTokens leaves no room for any block.
-func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int) []string {
+// kbPrompt normally keeps whole blocks through the one crossing 97% of
+// maxTokens. An explicit compression budget instead fits verbatim excerpts
+// into the smaller of that budget and the room left in the model window.
+func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int, question string, compressionTokens int) []string {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 	if !ok || len(chunksRaw) == 0 || maxTokens <= 0 {
 		return nil
 	}
 
 	var result []string
+	var passages []knowledgePassage
 	usedTokenCount := 0
 	for i, ck := range chunksRaw {
 		c := getMapString(ck, "content_with_weight", "content")
@@ -3043,6 +3046,10 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 			}
 		}
 		cnt += "\n└── Content:\n"
+		if compressionTokens > 0 {
+			passages = append(passages, knowledgePassage{header: cnt, text: c})
+			continue
+		}
 		cnt += c
 		result = append(result, cnt)
 
@@ -3055,6 +3062,9 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 	}
 
+	if compressionTokens > 0 {
+		return compressKnowledge(passages, question, min(maxTokens, compressionTokens))
+	}
 	return result
 }
 

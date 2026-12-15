@@ -1087,6 +1087,13 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 }
 
 func validatePromptConfigParameters(promptConfig map[string]interface{}) error {
+	if value, exists := promptConfig["knowledge_compression_tokens"]; exists {
+		tokens, ok := common.ToIntNum(value)
+		number, _ := common.ToFloat(value)
+		if !ok || tokens < 0 || float64(tokens) != number {
+			return errors.New("`prompt_config.knowledge_compression_tokens` should be a non-negative integer")
+		}
+	}
 	for _, field := range []string{"empty_response", "prologue", "system"} {
 		if value, exists := promptConfig[field]; exists {
 			if _, ok := value.(string); !ok {

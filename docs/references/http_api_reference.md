@@ -2712,6 +2712,7 @@ curl --request POST \
     - All the variables in `"system"` should be curly bracketed.
   - `"empty_response"`: `string` If nothing is retrieved in the dataset for the user's question, this will be used as the response. To allow the LLM to improvise when nothing is found, leave this blank.
   - `"quote"`: `boolean` Whether the source of text should be displayed. Defaults to `true`.
+  - `"knowledge_compression_tokens"`: `integer` Omit or set to `0` to keep the default behavior. A positive value (for example, `1024`) caps the retrieved knowledge inserted into a standard chat prompt, including source headers, metadata, and separators. The model's remaining context can lower this limit. If the passages do not fit, the server selects contiguous excerpts near the question terms without calling another model. Citations still open the original chunks. A small limit can omit context or entire passages.
   - `"tts"`: `boolean`
   - `"refine_multiturn"`: `boolean`
   - `"reasoning"`: `boolean`

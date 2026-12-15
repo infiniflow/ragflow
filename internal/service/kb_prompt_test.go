@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"ragflow/internal/tokenizer"
 )
@@ -168,7 +169,7 @@ func TestKBPromptRendersPythonBlockShape(t *testing.T) {
 		},
 	}
 
-	blocks := svc.kbPrompt(map[string]interface{}{"chunks": chunks}, 8000)
+	blocks := svc.kbPrompt(map[string]interface{}{"chunks": chunks}, 8000, "", 0)
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %d, want 2", len(blocks))
 	}
@@ -191,5 +192,104 @@ func TestKBPromptRendersPythonBlockShape(t *testing.T) {
 	}
 	if strings.Contains(second, "\n标题.docx") || strings.Contains(second, "a\nb") {
 		t.Errorf("block 1 kept raw newlines in a single-line field: %q", second)
+	}
+}
+
+func TestKBPromptCompressionKeepsEvidenceAndPoolIDs(t *testing.T) {
+	early := strings.Repeat("The newsletter covers routine travel expenses. ", 60)
+	body := early + "The cobalt refund deadline is 42 days. " + early
+	chunks := []map[string]any{
+		{"id": "skip", "content_with_weight": ""},
+		{"id": "policy", "doc_id": "d1", "docnm_kwd": "Policy", "content_with_weight": body,
+			"document_metadata": map[string]any{"year": 2026}},
+		{"id": "exception", "doc_id": "d2", "content": "Exceptions require a signed receipt."},
+	}
+	info := map[string]any{"chunks": chunks}
+	svc := &ChatPipelineService{}
+	const question = "What is the COBALT refund deadline?"
+	for _, tc := range []struct {
+		name      string
+		room, cap int
+	}{{"configured limit", 8192, 100}, {"smaller model window", 100, 8192}} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks := svc.kbPrompt(info, tc.room, question, tc.cap)
+			prompt := "\n------\n" + strings.Join(blocks, "\n\n------\n\n")
+			if n := tokenizer.NumTokensFromString(prompt); n > 100 {
+				t.Fatalf("rendered knowledge uses %d tokens, want <= 100", n)
+			}
+			if len(blocks) != 2 || !strings.HasPrefix(blocks[0], "\nID: 1\n") || !strings.HasPrefix(blocks[1], "\nID: 2\n") {
+				t.Fatalf("lost pool positions: %q", blocks)
+			}
+			for _, want := range []string{"Title: Policy", "year: 2026", "The cobalt refund deadline is 42 days.", "Exceptions require a signed receipt."} {
+				if !strings.Contains(prompt, want) {
+					t.Fatalf("missing %q in %q", want, prompt)
+				}
+			}
+			refs := chunksFormat(chunksFromKBInfos(info))
+			if refs[1]["id"] != "policy" || refs[1]["content"] != body || refs[2]["id"] != "exception" {
+				t.Fatal("the citation no longer opens the complete original chunk")
+			}
+		})
+	}
+}
+
+func TestKBPromptCompressionDoesNotRewriteFittingBlocks(t *testing.T) {
+	info := map[string]any{"chunks": []map[string]any{
+		{"content": "An exact quote.\n\n  Preserve whitespace. ", "url": "https://example.org"},
+		{"content": "第二份材料。"},
+	}}
+	svc := &ChatPipelineService{}
+	full := svc.kbPrompt(info, 8192, "", 0)
+	original := strings.Join(full, "\n\n------\n\n")
+	limit := tokenizer.NumTokensFromString("\n------\n" + original)
+	got := svc.kbPrompt(info, 8192, "quote", limit)
+	if strings.Join(got, "\n\n------\n\n") != original {
+		t.Fatalf("changed content at exact fit: %q", got)
+	}
+	if got := svc.kbPrompt(info, 8192, "quote", 1); len(got) != 0 {
+		t.Fatal("a one-token budget should not emit a partial header")
+	}
+}
+
+func TestKBPromptCompressionUsesDistinctTermsAndValidText(t *testing.T) {
+	svc := &ChatPipelineService{}
+	for _, tc := range []struct{ name, query, filler, answer string }{
+		{"repeated term", "cobalt refund deadline", " refund", " The cobalt refund deadline is 42 days."},
+		{"field name", "rerank_candidates_count", " rerank candidates count", " rerank_candidates_count defaults to 64."},
+		{"multibyte boundaries", "退货期限", "🌻快递", "退货期限为七天。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filler := strings.Repeat(tc.filler, 90)
+			text := filler + tc.answer + filler
+			info := map[string]any{"chunks": []map[string]any{
+				{"docnm_kwd": strings.Repeat("expensive title ", 80), "content": "skip this header"},
+				{"content": text},
+			}}
+			got := svc.kbPrompt(info, 4096, tc.query, 80)
+			if len(got) != 1 || !strings.HasPrefix(got[0], "\nID: 1\n") {
+				t.Fatalf("lost source position after oversized header: %q", got)
+			}
+			_, excerpt, ok := strings.Cut(got[0], "└── Content:\n")
+			if !ok || !utf8.ValidString(excerpt) || !strings.Contains(text, excerpt) || !strings.Contains(excerpt, tc.answer) {
+				t.Fatalf("want a verbatim excerpt around %q, got %q", tc.answer, excerpt)
+			}
+			if n := tokenizer.NumTokensFromString("\n------\n" + got[0]); n > 80 {
+				t.Fatalf("used %d tokens, want <= 80", n)
+			}
+		})
+	}
+}
+
+func TestKnowledgeCompressionTokenSetting(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		valid bool
+	}{
+		{0, true}, {512.0, true}, {-1, false}, {2.5, false}, {"128", false}, {true, false}, {nil, false},
+	} {
+		err := validatePromptConfigParameters(map[string]any{"knowledge_compression_tokens": tc.value})
+		if (err == nil) != tc.valid {
+			t.Errorf("value %#v: valid = %t, got error %v", tc.value, tc.valid, err)
+		}
 	}
 }
