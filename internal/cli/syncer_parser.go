@@ -83,7 +83,7 @@ func (p *Parser) parseSyncerList() (*Command, error) {
 }
 
 func (p *Parser) parseSyncerListAPIs() (*Command, error) {
-	cmd := NewCommand("syncer_list_api_servers")
+	cmd := NewCommand("syncer_list_api_clients")
 	p.nextToken() // consume API
 
 	// Semicolon is optional
@@ -94,7 +94,7 @@ func (p *Parser) parseSyncerListAPIs() (*Command, error) {
 }
 
 func (p *Parser) parseSyncerListIngestors() (*Command, error) {
-	cmd := NewCommand("syncer_list_ingestor_servers")
+	cmd := NewCommand("syncer_list_ingestor_clients")
 	p.nextToken() // consume INGESTOR
 
 	// Semicolon is optional
@@ -105,8 +105,19 @@ func (p *Parser) parseSyncerListIngestors() (*Command, error) {
 }
 
 func (p *Parser) parseSyncerListSyncers() (*Command, error) {
-	cmd := NewCommand("syncer_list_syncer_servers")
+	cmd := NewCommand("syncer_list_syncer_clients")
 	p.nextToken() // consume DATASETS
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseSyncerListDeepDocs() (*Command, error) {
+	cmd := NewCommand("syncer_list_deepdoc_clients")
+	p.nextToken() // consume DEDOC_CLIENTS
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -186,25 +197,25 @@ func (p *Parser) parseSyncerShowAdmin() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW API SERVER <server_name>
+// SHOW API CLIENT <client_name>
 func (p *Parser) parseSyncerShowAPI() (*Command, error) {
 	p.nextToken() // consume API
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("syncer_show_api_server")
+		cmd = NewCommand("syncer_show_api_client")
 
 		serverName, err := p.parseQuotedString()
 		if err != nil {
-			return nil, fmt.Errorf("expected API server name: %w", err)
+			return nil, fmt.Errorf("expected API client name: %w", err)
 		}
 		cmd.Params["api_client_name"] = serverName
 		p.nextToken()
 
 	default:
-		return nil, fmt.Errorf("expected SERVER after API")
+		return nil, fmt.Errorf("expected CLIENT after API")
 	}
 
 	// Semicolon is optional
@@ -215,25 +226,25 @@ func (p *Parser) parseSyncerShowAPI() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW INGESTOR SERVER <server_name>
+// SHOW INGESTOR CLIENT <client_name>
 func (p *Parser) parseSyncerShowIngestor() (*Command, error) {
-	p.nextToken() // consume SYNCER
+	p.nextToken() // consume INGESTOR
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("syncer_show_ingestor_server")
+		cmd = NewCommand("syncer_show_ingestor_client")
 
-		serverName, err := p.parseQuotedString()
+		clientName, err := p.parseQuotedString()
 		if err != nil {
-			return nil, fmt.Errorf("expected Ingestor server name: %w", err)
+			return nil, fmt.Errorf("expected Ingestor client name: %w", err)
 		}
-		cmd.Params["ingestor_client_name"] = serverName
+		cmd.Params["ingestor_client_name"] = clientName
 		p.nextToken()
 
 	default:
-		return nil, fmt.Errorf("expected SERVER after INGESTOR")
+		return nil, fmt.Errorf("expected CLIENT after INGESTOR")
 	}
 
 	// Semicolon is optional
@@ -244,25 +255,25 @@ func (p *Parser) parseSyncerShowIngestor() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW SYNCER SERVER <server_name>
+// SHOW SYNCER CLIENT <client_name>
 func (p *Parser) parseSyncerShowSyncer() (*Command, error) {
 	p.nextToken() // consume SYNCER
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("syncer_show_syncer_server")
+		cmd = NewCommand("syncer_show_syncer_client")
 
-		serverName, err := p.parseQuotedString()
+		clientName, err := p.parseQuotedString()
 		if err != nil {
-			return nil, fmt.Errorf("expected Syncer server name: %w", err)
+			return nil, fmt.Errorf("expected Syncer client name: %w", err)
 		}
-		cmd.Params["syncer_client_name"] = serverName
+		cmd.Params["syncer_client_name"] = clientName
 		p.nextToken()
 
 	default:
-		return nil, fmt.Errorf("expected SERVER after SYNCER")
+		return nil, fmt.Errorf("expected CLIENT after SYNCER")
 	}
 
 	// Semicolon is optional
@@ -371,27 +382,29 @@ func (p *Parser) parseSyncerUse() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenAPI:
-		return p.parseSyncerUseAPIServer()
+		return p.parseSyncerUseAPI()
 	case TokenAdmin:
-		return p.parseSyncerUseAdminServer()
+		return p.parseSyncerUseAdmin()
 	case TokenIngestor:
 		return p.parseSyncerUseIngestor()
 	case TokenSyncer:
 		return p.parseSyncerUseSyncer()
+	case TokenDeepDoc:
+		return p.parseSyncerUseDeepDoc()
 	default:
 		return nil, fmt.Errorf("expected MODEL or SKILL after USE")
 	}
 }
 
-func (p *Parser) parseSyncerUseAPIServer() (*Command, error) {
-	p.nextToken() // consume Syncer
+func (p *Parser) parseSyncerUseAPI() (*Command, error) {
+	p.nextToken() // consume API
 
 	serverName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
 	p.nextToken()
-	cmd := NewCommand("syncer_use_syncer_server")
+	cmd := NewCommand("syncer_use_api_server")
 	cmd.Params["server_name"] = serverName
 
 	// Semicolon is optional
@@ -402,7 +415,7 @@ func (p *Parser) parseSyncerUseAPIServer() (*Command, error) {
 }
 
 func (p *Parser) parseSyncerUseIngestor() (*Command, error) {
-	p.nextToken() // consume Ingestor
+	p.nextToken() // consume INGESTOR
 
 	serverName, err := p.parseQuotedString()
 	if err != nil {
@@ -420,7 +433,7 @@ func (p *Parser) parseSyncerUseIngestor() (*Command, error) {
 }
 
 func (p *Parser) parseSyncerUseSyncer() (*Command, error) {
-	p.nextToken() // consume Syncer
+	p.nextToken() // consume SYNCER
 
 	serverName, err := p.parseQuotedString()
 	if err != nil {
@@ -437,7 +450,25 @@ func (p *Parser) parseSyncerUseSyncer() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseSyncerUseAdminServer() (*Command, error) {
+func (p *Parser) parseSyncerUseDeepDoc() (*Command, error) {
+	p.nextToken() // consume DEEPDOC
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+	cmd := NewCommand("syncer_use_deepdoc_server")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseSyncerUseAdmin() (*Command, error) {
 	p.nextToken() // consume ADMIN
 
 	cmd := NewCommand("syncer_use_admin_server")
