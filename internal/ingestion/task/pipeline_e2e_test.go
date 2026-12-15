@@ -19,10 +19,12 @@
 package task
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,28 +54,7 @@ func setupTestDocEngine(t *testing.T, engineType engine.EngineType, tenantID, da
 	switch engineType {
 	case engine.EngineElasticsearch:
 		t.Logf("Setting up Elasticsearch engine...")
-		esHost := common.GetEnv(common.EnvESHost)
-		if esHost == "" {
-			esHost = "localhost:1200"
-		}
-		if !startsWithHTTP(esHost) {
-			esHost = "http://" + esHost
-		}
-		esUser := common.GetEnv(common.EnvESUsername)
-		if esUser == "" {
-			esUser = "elastic"
-		}
-		esPassword := common.GetEnv(common.EnvESPassword)
-		if esPassword == "" {
-			esPassword = "infini_rag_flow"
-		}
-
-		cfg := config.ElasticsearchConfig{
-			Hosts:    esHost,
-			Username: esUser,
-			Password: esPassword,
-		}
-		docEngine, err = elasticsearch.NewEngine(t.Context(), cfg)
+		docEngine, err = elasticsearch.NewEngine(t.Context(), testElasticsearchConfig())
 		if err != nil {
 			t.Skipf("Could not create Elasticsearch engine: %v (skipping ES subtest)", err)
 			return nil, func() {}
@@ -133,8 +114,16 @@ func setupTestDocEngine(t *testing.T, engineType engine.EngineType, tenantID, da
 	return docEngine, cleanup
 }
 
-func startsWithHTTP(s string) bool {
-	return len(s) >= 4 && (s[:4] == "http" || s[:5] == "https")
+func testElasticsearchConfig() config.ElasticsearchConfig {
+	host := cmp.Or(common.GetEnv(common.EnvESHost), "localhost:1200")
+	if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
+		host = "http://" + host
+	}
+	return config.ElasticsearchConfig{
+		Hosts:    host,
+		Username: cmp.Or(common.GetEnv(common.EnvESUsername), "elastic"),
+		Password: cmp.Or(common.GetEnv(common.EnvESPassword), "infini_rag_flow"),
+	}
 }
 
 func toLowerSnakeCase(s string) string {

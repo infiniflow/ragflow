@@ -144,6 +144,9 @@ ingestor:
   # RAGFLOW_INGESTOR_PAGE_CONCURRENCY (highest precedence). Valid range [1, 16]. Default 2.
   page_concurrency: 2
   compiler_pool_size: 0
+  # Temporarily store embedding vectors outside the ingestor until indexing.
+  # Override with RAGFLOW_INGESTOR_ENABLE_VECTOR_STAGING.
+  enable_vector_staging: false
   # log:
     # type: file              # file | database
     # format: json            # text | json (reserved; text only today)

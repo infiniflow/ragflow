@@ -336,7 +336,7 @@ func TestInsertChunks_EmptyChunks(t *testing.T) {
 		},
 	)
 	ctx := t.Context()
-	err := svc.indexWriter.Write(ctx, nil)
+	_, err := svc.indexWriter.Write(ctx, nil, nil)
 	if err != nil {
 		t.Errorf("expected no error for nil chunks, got %v", err)
 	}
@@ -353,7 +353,7 @@ func TestInsertChunks_BaseNameAndDatasetID(t *testing.T) {
 	)
 	ctx := t.Context()
 	chunks := []map[string]any{{"text": "hello"}}
-	err := svc.indexWriter.Write(ctx, chunks)
+	_, err := svc.indexWriter.Write(ctx, chunks, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -17,12 +17,61 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
 
 	"ragflow/internal/common"
 )
+
+func TestParseIngestorConfigEnableVectorStaging(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		file    string
+		env     string
+		want    bool
+		wantErr bool
+	}{
+		{name: "default"},
+		{name: "disabled", file: "false"},
+		{name: "enabled", file: "true", want: true},
+		{name: "env only", env: "true", want: true},
+		{name: "env disables", file: "true", env: "false"},
+		{name: "env enables", file: "false", env: "true", want: true},
+		{name: "env ignores case and whitespace", env: " TRUE ", want: true},
+		{name: "invalid file value", file: "typo", wantErr: true},
+		{name: "invalid env overrides file", file: "true", env: "2", wantErr: true},
+		{name: "number", file: "1", wantErr: true},
+		{name: "list", file: "[true]", wantErr: true},
+		{name: "object", file: "{enabled: true}", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RAGFLOW_INGESTOR_ENABLE_VECTOR_STAGING", tc.env)
+			v := newEnvViper()
+			if tc.file != "" {
+				v.SetConfigType("yaml")
+				if err := v.ReadConfig(strings.NewReader("ingestor:\n  enable_vector_staging: " + tc.file)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var cfg Config
+			err := cfg.ParseIngestorConfig(v)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "ingestor.enable_vector_staging") {
+					t.Fatalf("expected an error naming ingestor.enable_vector_staging, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseIngestorConfig: %v", err)
+			}
+			if got := cfg.GetIngestorConfig().EnableVectorStaging; got != tc.want {
+				t.Fatalf("EnableVectorStaging = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestParseIngestorConfigReadsWorkerAndCompilerSettings(t *testing.T) {
 	v := viper.New()

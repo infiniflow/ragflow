@@ -714,10 +714,15 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 	return nil
 }
 
-// copyFields creates a shallow copy of a map
+// RefreshChunkIndex makes pending writes visible to rollback queries.
+func (e *Engine) RefreshChunkIndex(ctx context.Context, indexName string) error {
+	return esoscommon.RefreshChunkIndex(ctx, indexName, e.client.Perform)
+}
 
-// formatOrderedTagFeas formats tag_feas as json.RawMessage with keys ordered
-// strictly descending by score, preventing jsoniter map-key randomized output.
+// MissingChunkIDs confirms which rows are absent after a partial rollback.
+func (e *Engine) MissingChunkIDs(ctx context.Context, indexName string, ids []string) ([]string, error) {
+	return esoscommon.MissingChunkIDs(ctx, indexName, ids, e.client.Perform)
+}
 
 // DeleteChunks deletes chunks from a dataset index by condition
 func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {

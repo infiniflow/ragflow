@@ -870,8 +870,14 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
-		common.Warn(fmt.Sprintf("Table %s does not exist, skipping delete", tableName))
-		return 0, nil
+		var infinityErr *infinity.InfinityException
+		if errors.As(err, &infinityErr) && infinityErr.ErrorCode == int(infinity.ErrorCodeTableNotExist) {
+			return 0, nil
+		}
+		if isConnectionLevelError(err) {
+			e.client.dropConnectionFor(db, "DeleteChunks")
+		}
+		return 0, fmt.Errorf("failed to get table %s: %w", tableName, err)
 	}
 
 	// Get table columns for building filter

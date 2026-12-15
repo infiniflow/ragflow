@@ -123,6 +123,9 @@ ingestor:
   # RAGFLOW_INGESTOR_PAGE_CONCURRENCY (highest precedence). Valid range [1, 16]. Default 2.
   page_concurrency: 2
   compiler_pool_size: 0
+  # Temporarily store embedding vectors outside the ingestor until indexing.
+  # Override with RAGFLOW_INGESTOR_ENABLE_VECTOR_STAGING.
+  enable_vector_staging: false
   # DeepDoc in-process (Go) ONNX inference settings.
   # Max concurrent in-process DeepDoc ONNX inference Runs in this process (K).
   # Each Run opens with max(1, inference_cpu_cores / K) intra-op threads, so the

@@ -2,8 +2,11 @@ package esoscommon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -940,4 +943,80 @@ func TokenizeMemoryMessageContent(content string) string {
 		return tokenized
 	}
 	return fine
+}
+
+func doIndexRequest(req *http.Request, perform func(*http.Request) (*http.Response, error), result any) error {
+	resp, err := perform(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s %s: HTTP %d", req.Method, req.URL.Path, resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(result)
+}
+
+// RefreshChunkIndex publishes pending writes before a delete-by-query. The
+// refresh flag on the delete itself only refreshes after the query has run.
+func RefreshChunkIndex(ctx context.Context, indexName string, perform func(*http.Request) (*http.Response, error)) error {
+	if indexName == "" {
+		return fmt.Errorf("chunk index name is required")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/"+url.PathEscape(indexName)+"/_refresh", nil)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Shards struct {
+			Failed int `json:"failed"`
+		} `json:"_shards"`
+	}
+	if err := doIndexRequest(req, perform, &result); err != nil {
+		return err
+	}
+	if result.Shards.Failed != 0 {
+		return fmt.Errorf("refresh index %s: %d failed shards", indexName, result.Shards.Failed)
+	}
+	return nil
+}
+
+// MissingChunkIDs checks a rollback page by _id. A realtime multi-get sees
+// unrefreshed writes, unlike a search, and does not need to fetch the vectors.
+func MissingChunkIDs(ctx context.Context, indexName string, ids []string, perform func(*http.Request) (*http.Response, error)) ([]string, error) {
+	body, err := json.Marshal(map[string][]string{"ids": ids})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/"+url.PathEscape(indexName)+"/_mget?_source=false&realtime=true", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	var result struct {
+		Docs []struct {
+			ID    string `json:"_id"`
+			Found *bool  `json:"found"`
+		} `json:"docs"`
+	}
+	if err := doIndexRequest(req, perform, &result); err != nil {
+		return nil, err
+	}
+	// Multi-get preserves request order. An item error has no found field;
+	// it is not evidence of absence, even when the HTTP request succeeded.
+	var missing []string
+	verified := 0
+	for i, doc := range result.Docs {
+		if i >= len(ids) || doc.ID != ids[i] || doc.Found == nil {
+			continue
+		}
+		verified++
+		if !*doc.Found {
+			missing = append(missing, doc.ID)
+		}
+	}
+	if verified != len(ids) {
+		return missing, fmt.Errorf("verified %d of %d chunk IDs in %s", verified, len(ids), indexName)
+	}
+	return missing, nil
 }

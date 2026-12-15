@@ -29,6 +29,7 @@ import (
 
 	"ragflow/internal/engine"
 	kvrocks "ragflow/internal/engine/kvrocks"
+	"ragflow/internal/ingestion/vectorstage"
 
 	"gorm.io/gorm"
 )
@@ -51,6 +52,8 @@ type Deps struct {
 	MQ engine.MessageQueue
 	// KV is the Kvrocks client for HTML media, chunkcache, run trackers and memory ids.
 	KV *kvrocks.Client
+	// NewVectorStage is nil unless the ingestor opted into per-run staging.
+	NewVectorStage func() *vectorstage.Run
 }
 
 // Validate reports the required production ingestor dependencies that are missing.

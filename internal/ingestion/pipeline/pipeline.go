@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	kvrocks "ragflow/internal/engine/kvrocks"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/mediacache"
@@ -45,12 +46,13 @@ type Pipeline struct {
 	taskID     string
 	documentID string // owning document; numeric progress is mirrored back to
 	// the document table for existing status projections.
-	canvas  *canvas.Canvas
-	tracker *canvas.RunTracker       // optional injected; nil -> resolve at Run
-	kv      *kvrocks.Client          // optional; nil -> no tracker fallback (unit/test runs)
-	media   media.Cache              // optional injected run media cache
-	factory runtime.ComponentFactory // optional instance-scoped component factory
-	sink    ProgressSink             // optional progress sink; nil -> drop events (DB-independent)
+	canvas     *canvas.Canvas
+	tracker    *canvas.RunTracker // optional injected; nil -> resolve at Run
+	kv         *kvrocks.Client    // optional; nil -> no tracker fallback (unit/test runs)
+	media      media.Cache        // optional injected run media cache
+	vectorSink component.VectorSink
+	factory    runtime.ComponentFactory // optional instance-scoped component factory
+	sink       ProgressSink             // optional progress sink; nil -> drop events (DB-independent)
 }
 
 // PipelineOption mutates a Pipeline before Run. Used to inject test doubles
@@ -70,6 +72,11 @@ func WithRunTracker(t *canvas.RunTracker) PipelineOption {
 // rule). A nil client disables the RunTracker fallback.
 func WithKV(kv *kvrocks.Client) PipelineOption {
 	return func(p *Pipeline) { p.kv = kv }
+}
+
+// WithVectorSink stages weighted vectors only on a single chain ending in a tokenizer.
+func WithVectorSink(sink component.VectorSink) PipelineOption {
+	return func(p *Pipeline) { p.vectorSink = sink }
 }
 
 // WithDocumentID binds the pipeline's owning document so numeric progress can
@@ -138,6 +145,9 @@ func NewPipelineFromDSL(dsl []byte, taskID string, opts ...PipelineOption) (*Pip
 	}
 	for _, o := range opts {
 		o(p)
+	}
+	if p.vectorSink != nil && !p.canStageVectors(canvasDSL) {
+		p.vectorSink = nil
 	}
 	return p, nil
 }
@@ -234,6 +244,44 @@ func cloneMapOrEmpty(m map[string]any) map[string]any {
 // It matches the model-result cache TTL; media has its own one-day TTL.
 var defaultTrackerTTL = 7 * 24 * time.Hour
 
+// canStageVectors follows the scheduler's upstream edges from the output
+// selected by ExtractPayload. Every node must be on this chain: a failing
+// sibling could trigger cleanup while the tokenizer is still writing.
+func (p *Pipeline) canStageVectors(dsl map[string]any) bool {
+	terminals, err := terminalComponentIDs(dsl)
+	if err != nil || len(terminals) != 1 {
+		return false
+	}
+	id := terminals[0]
+	nodes := p.canvas.Components
+	node := nodes[id]
+	// Match the component registry's normalization before counting producers.
+	componentKey := func(node canvas.CanvasComponent) string {
+		return strings.ToLower(strings.TrimSpace(node.Obj.ComponentName))
+	}
+	tokenizerKey := strings.ToLower(schema.ComponentNameTokenizer)
+	if len(node.Downstream) != 0 || componentKey(node) != tokenizerKey {
+		return false
+	}
+	for i := 1; i < len(nodes); i++ {
+		if len(node.Upstream) != 1 {
+			return false
+		}
+		parentID := node.Upstream[0]
+		parent := nodes[parentID]
+		if len(parent.Downstream) != 1 || parent.Downstream[0] != id {
+			return false
+		}
+		// Only one producer may write. Compiler snapshots need inline vectors.
+		switch componentKey(parent) {
+		case tokenizerKey, strings.ToLower(schema.ComponentNameCompiler), "loop", "parallel":
+			return false
+		}
+		id, node = parentID, parent
+	}
+	return len(node.Upstream) == 0
+}
+
 // Run executes the full ingestion graph described by the canonical DSL.
 // There is no pipeline-layer partial resume entry point: execution always
 // starts from the graph entry and component-level replay decisions belong to
@@ -253,8 +301,27 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	}
 
 	compileCtx := ctx
-	if p.factory != nil {
-		compileCtx = canvas.WithComponentFactory(compileCtx, p.factory)
+	factory := p.factory
+	if p.vectorSink != nil {
+		// Configure only the tokenizer instance built for this canvas. Other
+		// components and child contexts cannot see the run's vectors.
+		base := factory
+		if base == nil {
+			base = runtime.DefaultFactory()
+		}
+		factory = func(name string, params map[string]any) (runtime.Component, error) {
+			comp, err := base(name, params)
+			if err != nil {
+				return nil, err
+			}
+			if tok, ok := comp.(*component.TokenizerComponent); ok {
+				tok.VectorSink = p.vectorSink
+			}
+			return comp, nil
+		}
+	}
+	if factory != nil {
+		compileCtx = canvas.WithComponentFactory(compileCtx, factory)
 	}
 
 	// Resolve the run tracker for progress mirroring (terminal

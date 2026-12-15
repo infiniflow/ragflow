@@ -2,6 +2,10 @@ package esoscommon_test
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
 	"ragflow/internal/engine/internal/esoscommon"
@@ -371,5 +375,55 @@ func TestGetMemoryMessageMapping(t *testing.T) {
 	m := esoscommon.GetMemoryMessageMapping(128, esoscommon.ESVectorField)
 	if m == nil {
 		t.Error("mapping must not be nil")
+	}
+}
+
+func TestRefreshChunkIndex(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		{200, `{"_shards":{"failed":0}}`, true},
+		{200, `{"_shards":{"failed":1}}`, false},
+		{503, `{"error":"unavailable"}`, false},
+		{200, `{`, false},
+	} {
+		err := esoscommon.RefreshChunkIndex(t.Context(), "ragflow_tenant", func(req *http.Request) (*http.Response, error) {
+			if req.Method != http.MethodPost || req.URL.Path != "/ragflow_tenant/_refresh" {
+				t.Fatalf("unexpected refresh request: %s %s", req.Method, req.URL)
+			}
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})
+		if (err == nil) != tc.ok {
+			t.Fatalf("status %d, body %s: %v", tc.status, tc.body, err)
+		}
+	}
+}
+
+func TestMissingChunkIDs(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []string
+		ok   bool
+	}{
+		{`{"docs":[{"_id":"a","found":true},{"_id":"b","found":false}]}`, []string{"b"}, true},
+		{`{"docs":[{"_id":"a","found":false},{"_id":"b","error":"unavailable"}]}`, []string{"a"}, false},
+		{`{"docs":[{"_id":"other","found":false}]}`, nil, false},
+	} {
+		ids := []string{"a", "b"}
+		got, err := esoscommon.MissingChunkIDs(t.Context(), "tenant", ids, func(req *http.Request) (*http.Response, error) {
+			if req.Method != http.MethodPost || req.URL.Path != "/tenant/_mget" || req.URL.Query().Get("realtime") != "true" || req.URL.Query().Get("_source") != "false" {
+				t.Fatalf("unexpected lookup: %s %s", req.Method, req.URL)
+			}
+			var body struct{ IDs []string }
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || !slices.Equal(body.IDs, ids) {
+				t.Fatalf("requested IDs=%v err=%v", body.IDs, err)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})
+		if (err == nil) != tc.ok || !slices.Equal(got, tc.want) {
+			t.Errorf("body %s: missing=%v err=%v", tc.body, got, err)
+		}
 	}
 }

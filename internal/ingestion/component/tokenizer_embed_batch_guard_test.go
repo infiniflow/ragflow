@@ -99,13 +99,14 @@ func TestEmbedChunksKeepsVectorRequirementWhenTrimIsEmpty(t *testing.T) {
 	if !hasEmbeddingVector(out[0].ToMap()) {
 		t.Fatal("chunk with pre-trim text carries no vector; exportAndClearTokenizerChunks would fail with 'missing embedding vector'")
 	}
-	if _, err := exportAndClearTokenizerChunks(out, []string{"embedding"}, tc.param.Fields, "kb"); err != nil {
+	if _, err := exportAndClearTokenizerChunks(out, []string{"embedding"}, tc.param.Fields, "kb", nil); err != nil {
 		t.Fatalf("exportAndClearTokenizerChunks rejected the output: %v", err)
 	}
 	// Negative control: the assertion above only means something if validation
 	// actually demands a vector for this configuration. A chunk with the same
 	// text and no vector must be rejected.
-	if _, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{chunkWithID("c9", "text the pipeline produced")}, []string{"embedding"}, tc.param.Fields, "kb"); err == nil {
+	withoutVector := []schema.ChunkDoc{chunkWithID("c9", "text the pipeline produced")}
+	if _, err := exportAndClearTokenizerChunks(withoutVector, []string{"embedding"}, tc.param.Fields, "kb", nil); err == nil {
 		t.Fatal("exportAndClearTokenizerChunks accepted a vector-less chunk; the positive assertion above would be vacuous")
 	}
 }
