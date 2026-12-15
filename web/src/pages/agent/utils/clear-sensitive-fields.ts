@@ -165,11 +165,16 @@ function clearTinyFishToolParams(value: Record<string, any>) {
   for (const [key, entry] of Object.entries(
     toolParams as Record<string, any>,
   )) {
-    if (
-      (isTinyFishOperator(key) || tinyFishNames.has(normalizedToolKey(key))) &&
-      isPlainObject(entry) &&
-      get(entry, 'api_key')
-    ) {
+    if (!isPlainObject(entry) || !get(entry, 'api_key')) {
+      continue;
+    }
+    // An entry may name its own component; the Agent then builds the tool
+    // listed under this key from it, as BuildByName does for a function name.
+    // Otherwise the key or the tool it belongs to decides.
+    const buildsTinyFish = embeddedToolName(entry)
+      ? isTinyFishToolRecord({ ...entry, function_name: key })
+      : isTinyFishOperator(key) || tinyFishNames.has(normalizedToolKey(key));
+    if (buildsTinyFish) {
       sanitized[key] = { ...entry, api_key: '' };
       changed = true;
     }

@@ -15,9 +15,19 @@ describe('downloadDsl', () => {
         component_name: 'TinyFishSearch',
         params: { api_key: 'sentinel-component-name' },
       },
+      {
+        component_name: 'Bing',
+        function_name: 'tinyfish',
+        params: { api_key: 'sentinel-ui-operator' },
+      },
+      'web_lookup',
     ];
     const toolParams = () => ({
       tinyfish_search: { api_key: 'sentinel-tool-params' },
+      web_lookup: {
+        component_name: 'TinyFishSearch',
+        api_key: 'sentinel-direct-entry',
+      },
     });
     const dsl = {
       graph: {
@@ -54,6 +64,7 @@ describe('downloadDsl', () => {
       (downloadJsonFile as jest.Mock).mock.calls[0][0],
     );
     expect(written).not.toContain('sentinel-');
+    expect(written).toContain('web_lookup');
     expect(JSON.stringify(dsl)).toContain('sentinel-function-name');
   });
 });

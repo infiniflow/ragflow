@@ -490,6 +490,38 @@ describe('clearSensitiveFields', () => {
     },
   );
 
+  it('clears a UI operator without a Go tool that builds TinyFish by function_name', () => {
+    const dsl = {
+      tools: [
+        {
+          component_name: 'Bing',
+          function_name: 'tinyfish',
+          params: { api_key: 'tinyfish-via-bing' },
+        },
+      ],
+    };
+
+    expect(clearSensitiveFields(dsl).tools[0].params.api_key).toBe('');
+  });
+
+  it('clears a tool_params entry that names the TinyFish component itself', () => {
+    const dsl = {
+      tools: ['web_lookup', 'kb_lookup'],
+      tool_params: {
+        web_lookup: { component_name: 'TinyFishSearch', api_key: 'direct-key' },
+        kb_lookup: { component_name: 'Retrieval', api_key: 'kept-setting' },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl);
+
+    expect(sanitized.tool_params.web_lookup).toEqual({
+      component_name: 'TinyFishSearch',
+      api_key: '',
+    });
+    expect(sanitized.tool_params.kb_lookup.api_key).toBe('kept-setting');
+  });
+
   it('leaves a registered component named tinyfish by function_name alone', () => {
     const dsl = {
       tools: [

@@ -205,23 +205,32 @@ func BuildAll(names []string, perToolParams map[string]map[string]any) ([]einoto
 	if len(names) == 0 {
 		return nil, nil
 	}
+	// Count how many listed tools resolve to each registry key, so a tool
+	// that shares its key with another listed tool keeps its own params.
+	canonicalCount := make(map[string]int, len(names))
+	for _, name := range names {
+		canonicalCount[normalizeToolName(name)]++
+	}
 	tools := make([]einotool.BaseTool, 0, len(names))
 	for _, name := range names {
 		var params map[string]any
 		if perToolParams != nil {
-			// An explicitly named instance keeps its own params: two tools
-			// such as function_name "tinyfish" and "tinyfish_search" share a
-			// canonical key but must not share a parameter map.
-			params = perToolParams[name]
-			if params == nil {
-				// Canvas DSL extraction currently keys object params by the
-				// lower-cased component name.
-				params = perToolParams[strings.ToLower(strings.TrimSpace(name))]
+			canonical := normalizeToolName(name)
+			lower := strings.ToLower(strings.TrimSpace(name))
+			// Canvas DSL extraction keys object params by the lower-cased
+			// component name, and callers may also key them by the Go
+			// registry name.
+			lookup := []string{canonical, lower, name}
+			if canonicalCount[canonical] > 1 {
+				// Two listed tools such as function_name "tinyfish" and
+				// "tinyfish_search" share a registry key: prefer each
+				// instance's own map so they do not share settings.
+				lookup = []string{name, lower, canonical}
 			}
-			if params == nil {
-				// Callers may also provide params using the Go registry name
-				// even when the tool list uses a Canvas name.
-				params = perToolParams[normalizeToolName(name)]
+			for _, key := range lookup {
+				if params = perToolParams[key]; params != nil {
+					break
+				}
 			}
 		}
 		t, err := BuildByName(name, params)
