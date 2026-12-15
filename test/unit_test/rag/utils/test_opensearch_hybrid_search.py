@@ -249,20 +249,37 @@ class TestHybridSearchDSL:
 class TestOpenSearchVectorScoreExtraction:
     def test_get_scores_keeps_nonzero_knn_scores(self):
         """Vector similarity in retrieval comes from get_scores(_score) in the
-        second knn pass; nonzero engine scores must survive unchanged."""
+        second knn pass; nonzero engine scores must survive, mapped from the
+        cosinesimil score (1 + cos) / 2 back to the cosine."""
         conn = _make_os_connection()
         res = {
             "hits": {
                 "hits": [
-                    {"_id": "chunk-1", "_score": 0.8123},
-                    {"_id": "chunk-2", "_score": 0.1034},
+                    {"_id": "chunk-1", "_score": 0.9},
+                    {"_id": "chunk-2", "_score": 0.55},
                 ]
             }
         }
 
         scores = conn.get_scores(res)
-        assert scores["chunk-1"] == pytest.approx(0.8123)
-        assert scores["chunk-2"] == pytest.approx(0.1034)
+        assert scores["chunk-1"] == pytest.approx(0.8)
+        assert scores["chunk-2"] == pytest.approx(0.1)
+
+    def test_get_scores_floors_negative_cosine_at_zero(self):
+        """The second pass has no similarity floor on OpenSearch, so an
+        orthogonal hit (0.5) or an opposed one (0.35, cos -0.3) is returned and
+        must read as 0, the same as Elasticsearch."""
+        conn = _make_os_connection()
+        res = {
+            "hits": {
+                "hits": [
+                    {"_id": "orthogonal", "_score": 0.5},
+                    {"_id": "opposed", "_score": 0.35},
+                ]
+            }
+        }
+
+        assert conn.get_scores(res) == {"orthogonal": 0.0, "opposed": 0.0}
 
 
 if __name__ == "__main__":
