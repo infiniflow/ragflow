@@ -64,6 +64,68 @@ func expectLexemeProbe(mock sqlmock.Sqlmock, query, rendered string) {
 		WillReturnRows(sqlmock.NewRows([]string{"lexemes"}).AddRow(rendered))
 }
 
+func TestGraphSearchTable(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+		compiled   bool
+		want, omit string
+	}{
+		{"without dynamic columns", compatPG, false, `to_tsvector('cn_tokenizer', "entity_kwd")`, `"name_kwd"`},
+		{"compiled names", compatPG, true, `to_tsvector('cn_tokenizer', "name_kwd")`, "@~@"},
+		{"indexed fields only", compatB, true, `"content_ltks" @~@`, `"entity_kwd"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var query string
+			matcher := sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+				query = actual
+				return sqlmock.QueryMatcherRegexp.Match(expected, actual)
+			})
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			engine := newEngineWithDB(config.VastbaseConfig{DBCompatibility: tc.mode}, db)
+			columns := map[string]columnMeta{"available_int": {}, "kb_id": {}, "knowledge_graph_kwd": {}, "entity_kwd": {}, "content_ltks": {}}
+			predicate := `"available_int" = $1 AND "kb_id" = $2 AND "knowledge_graph_kwd" = $3`
+			if tc.compiled {
+				columns["type_kwd"] = columnMeta{}
+				columns["name_kwd"] = columnMeta{}
+				predicate = `"available_int" = $1 AND "kb_id" = $2 AND ("type_kwd" IN ($3) OR "knowledge_graph_kwd" IN ($3))`
+			}
+			if tc.mode == compatPG {
+				expectLexemeProbe(mock, "orion", "'orion':1")
+			}
+			mock.ExpectQuery(regexp.QuoteMeta(predicate)).WillReturnRows(sqlmock.NewRows([]string{"id", "_score"}).AddRow("a", 0.85))
+			condition := map[string]any{"knowledge_graph_kwd": "entity", "kb_id": "kb", "available_int": 1}
+			text := &types.MatchTextExpr{Fields: []string{"name_kwd^10", "entity_kwd^10", "content_ltks^2"}, MatchingText: "orion"}
+			rows, total, err := engine.searchTable(t.Context(), "t1", "chunk", columns, []string{"id"},
+				condition, &types.SearchRequest{}, 0, 10, searchPlan{text: text})
+			if err != nil || total != 1 || len(rows) != 1 || rows[0]["id"] != "a" {
+				t.Fatalf("graph search = %v, total = %d, err = %v", rows, total, err)
+			}
+			if !strings.Contains(query, tc.want) || strings.Contains(query, tc.omit) ||
+				(strings.Contains(query, `"name_kwd"`) != (tc.compiled && tc.mode == compatPG)) {
+				t.Fatalf("unexpected graph fields in %s", query)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestGraphSearchWithoutSearchableFields(t *testing.T) {
+	engine := &Engine{dbCompatibility: compatPG}
+	condition := map[string]any{"knowledge_graph_kwd": "entity"}
+	text := &types.MatchTextExpr{Fields: []string{"name_kwd^10"}, MatchingText: "orion"}
+	rows, total, err := engine.searchTable(t.Context(), "t1", "chunk", map[string]columnMeta{"id": {}},
+		[]string{"id"}, condition, &types.SearchRequest{}, 0, 10, searchPlan{text: text})
+	if err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("missing fields must not give a filter-only scan: %v, total = %d, err = %v", rows, total, err)
+	}
+}
+
 // TestFullTextCTESingleColumnGolden pins the single-column bm25 CTE SQL.
 func TestFullTextCTESingleColumnGolden(t *testing.T) {
 	engine := &Engine{dbCompatibility: compatB}

@@ -64,13 +64,13 @@ func TestBuildEntitySearchRequest_Hybrid(t *testing.T) {
 	}
 	req := buildEntitySearchRequest([]string{"kb1"}, "test question", dense, 10)
 	if len(req.MatchExprs) != 3 {
-		t.Fatalf("expected 3 MatchExprs (dense + text + fusion), got %d", len(req.MatchExprs))
+		t.Fatalf("expected 3 MatchExprs (text + dense + fusion), got %d", len(req.MatchExprs))
 	}
-	if _, ok := req.MatchExprs[0].(*types.MatchDenseExpr); !ok {
-		t.Error("expected MatchDenseExpr at [0]")
+	if _, ok := req.MatchExprs[1].(*types.MatchDenseExpr); !ok {
+		t.Error("expected MatchDenseExpr at [1]")
 	}
-	if _, ok := req.MatchExprs[1].(*types.MatchTextExpr); !ok {
-		t.Error("expected MatchTextExpr at [1]")
+	if _, ok := req.MatchExprs[0].(*types.MatchTextExpr); !ok {
+		t.Error("expected MatchTextExpr at [0]")
 	}
 	fusion, ok := req.MatchExprs[2].(*types.FusionExpr)
 	if !ok {
@@ -125,7 +125,7 @@ func TestBuildRelationSearchRequest_Hybrid(t *testing.T) {
 	}
 	req := buildRelationSearchRequest([]string{"kb1"}, "test", dense, 5)
 	if len(req.MatchExprs) != 3 {
-		t.Fatalf("expected 3 MatchExprs (dense + text + fusion), got %d", len(req.MatchExprs))
+		t.Fatalf("expected 3 MatchExprs (text + dense + fusion), got %d", len(req.MatchExprs))
 	}
 }
 
@@ -182,6 +182,22 @@ func TestParseEntityChunks_List(t *testing.T) {
 	entities := ParseEntityChunks(chunks)
 	if len(entities) != 1 || entities[0].Name != "Elon Musk" {
 		t.Errorf("expected first list element, got %q", entities[0].Name)
+	}
+}
+
+func TestParseCompiledGraphFields(t *testing.T) {
+	entities := ParseEntityChunks([]map[string]any{
+		{"name_kwd": []any{"vega"}, "entity_kwd": "", "rank_flt": float32(0.5)},
+		{"name_kwd": "", "entity_kwd": "Rigel"},
+	})
+	if len(entities) != 2 || entities[0].Name != "vega" || entities[0].PageRank != 0.5 || entities[1].Name != "Rigel" {
+		t.Errorf("unexpected entities: %+v", entities)
+	}
+	relations := ParseRelationChunks([]map[string]any{
+		{"from_entity_kwd": []string{"Orion"}, "to_entity_kwd": []any{"Rigel"}, "weight_int": int32(2)},
+	})
+	if len(relations) != 1 || relations[0].From != "Orion" || relations[0].To != "Rigel" || relations[0].PageRank != 2 {
+		t.Errorf("unexpected relations: %+v", relations)
 	}
 }
 
@@ -358,7 +374,7 @@ func TestBuildKGDenseExpr_WithModel(t *testing.T) {
 		},
 		APIConfig: &modelModule.APIConfig{},
 	}
-	dense, err := buildDenseExpr(ctx, embModel, "test question", 10)
+	dense, err := buildDenseExpr(ctx, embModel, "test question", 10, defaultSimThreshold)
 	if err != nil {
 		t.Fatalf("buildDenseExpr failed: %v", err)
 	}
@@ -375,7 +391,7 @@ func TestBuildKGDenseExpr_WithModel(t *testing.T) {
 
 func TestBuildKGDenseExpr_NilModel(t *testing.T) {
 	ctx := t.Context()
-	dense, err := buildDenseExpr(ctx, nil, "test", 10)
+	dense, err := buildDenseExpr(ctx, nil, "test", 10, defaultSimThreshold)
 	if dense != nil || err != nil {
 		t.Errorf("expected nil,nil for nil model, got dense=%v err=%v", dense, err)
 	}
@@ -383,7 +399,7 @@ func TestBuildKGDenseExpr_NilModel(t *testing.T) {
 
 func TestBuildKGDenseExpr_EmptyQuestion(t *testing.T) {
 	ctx := t.Context()
-	dense, err := buildDenseExpr(ctx, &modelModule.EmbeddingModel{}, "", 10)
+	dense, err := buildDenseExpr(ctx, &modelModule.EmbeddingModel{}, "", 10, defaultSimThreshold)
 	if dense != nil || err != nil {
 		t.Errorf("expected nil,nil for empty question, got dense=%v err=%v", dense, err)
 	}

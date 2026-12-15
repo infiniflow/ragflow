@@ -1,9 +1,12 @@
 package graph
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
@@ -22,21 +25,9 @@ func Retrieval(
 	tenantIDs []string,
 	question string,
 ) (map[string]interface{}, error) {
-	p := &Pipeline{
-		docEngine:       docEngine,
-		chatModel:       chatModel,
-		embModel:        embModel,
-		kbIDs:           kbIDs,
-		idxnms:          makeIndexNames(tenantIDs),
-		question:        question,
-		entSimThreshold: defaultSimThreshold,
-		relSimThreshold: defaultSimThreshold,
-		denseTopK:       defaultDenseTopK,
-		entTopN:         6,
-		relTopN:         6,
-		commTopN:        1,
-		maxToken:        8196,
-	}
+	p := NewPipeline(docEngine, kbIDs, tenantIDs, question)
+	p.SetChatModel(chatModel)
+	p.SetEmbModel(embModel)
 	return p.Retrieval(ctx)
 }
 
@@ -56,70 +47,49 @@ func indexName(tenantID string) string {
 
 // searchTypeSamples searches for ty2ents data.
 func searchTypeSamples(ctx context.Context, docEngine engine.DocEngine, idxnms []string, kbIDs []string) (map[string][]string, error) {
-	req := &types.SearchRequest{
-		IndexNames:   idxnms,
-		KbIDs:        kbIDs,
-		SelectFields: []string{"content_with_weight"},
-		Limit:        10000,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "ty2ents"},
-	}
+	req := buildTypeSamplesSearchRequest(kbIDs)
+	req.IndexNames = idxnms
 	result, err := docEngine.Search(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	typeMap := make(map[string][]string)
-	for _, chunk := range result.Chunks {
-		content, ok := chunk["content_with_weight"].(string)
-		if !ok || content == "" {
-			continue
-		}
-		var parsed map[string][]string
-		if err := json.Unmarshal([]byte(content), &parsed); err != nil {
-			continue
-		}
-		for typ, entities := range parsed {
-			typeMap[typ] = append(typeMap[typ], entities...)
-		}
-	}
-	return typeMap, nil
+	return ParseTypeSamplesChunks(result.Chunks), nil
 }
 
 // searchCommunityContent searches for community reports and formats them.
 func searchCommunityContent(ctx context.Context, docEngine engine.DocEngine, idxnms []string, kbIDs []string, scoredEnts []ScoredEntity, topN int, maxToken *int) string {
-	if maxToken == nil || len(scoredEnts) == 0 || *maxToken <= 0 {
+	if maxToken == nil || len(scoredEnts) == 0 || *maxToken <= 0 || topN <= 0 {
 		return ""
 	}
-	entityNames := make([]string, len(scoredEnts))
-	for i, e := range scoredEnts {
-		entityNames[i] = e.Entity
-	}
-	req := &types.SearchRequest{
-		IndexNames:   idxnms,
-		KbIDs:        kbIDs,
-		SelectFields: []string{"docnm_kwd", "content_with_weight", "weight_flt", "entities_kwd"},
-		Limit:        topN,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "community_report"},
-		OrderBy:      (&types.OrderByExpr{}).Desc("weight_flt"),
-	}
-	if len(entityNames) > 0 {
-		filters := make([]interface{}, len(entityNames))
-		for i, name := range entityNames {
-			filters[i] = name
+	// A flat (KBs x names) filter would match reports from a different KB.
+	// Only query datasets represented in the final entity shortlist.
+	byKB := make(map[string][]string)
+	for _, e := range scoredEnts {
+		kb := e.KBID
+		if kb == "" && len(kbIDs) == 1 {
+			kb = kbIDs[0]
 		}
-		req.Filter["entities_kwd"] = filters
+		byKB[kb] = append(byKB[kb], e.Entity)
 	}
-	result, err := docEngine.Search(ctx, req)
-	if err != nil || len(result.Chunks) == 0 || *maxToken <= 0 {
-		return ""
-	}
-
-	var bld string
-	for idx, chunk := range result.Chunks {
-		title, _ := chunk["docnm_kwd"].(string)
-		raw, _ := chunk["content_with_weight"].(string)
-		if title == "" && raw == "" {
+	var reports []KGCommunityReport
+	for _, kb := range kbIDs {
+		names := byKB[kb]
+		if len(names) == 0 {
 			continue
 		}
+		req := buildCommunitySearchRequest([]string{kb}, names, topN)
+		req.IndexNames = idxnms
+		result, err := docEngine.Search(ctx, req)
+		if err == nil {
+			reports = append(reports, ParseCommunityReportChunks(result.Chunks)...)
+		}
+	}
+	slices.SortFunc(reports, func(a, b KGCommunityReport) int {
+		return cmp.Or(cmp.Compare(b.Weight, a.Weight), cmp.Compare(a.Title, b.Title), cmp.Compare(a.Content, b.Content))
+	})
+	var bld string
+	for idx, r := range reports[:min(topN, len(reports))] {
+		title, raw := r.Title, r.Content
 		report := raw
 		evidence := ""
 		var parsed map[string]interface{}
@@ -142,72 +112,53 @@ func searchCommunityContent(ctx context.Context, docEngine engine.DocEngine, idx
 	return bld
 }
 
+// Compiled entities are indexed by a lowercased name_kwd. Recover the
+// original spelling from the payload when it identifies the same entity.
+func entityName(chunk map[string]any) string {
+	name := strings.TrimSpace(common.FirstEngineString(chunk["name_kwd"]))
+	if name == "" {
+		return strings.TrimSpace(common.FirstEngineString(chunk["entity_kwd"]))
+	}
+	if raw, ok := chunk["content_with_weight"].(string); ok {
+		var payload map[string]any
+		if json.Unmarshal([]byte(raw), &payload) == nil {
+			original := common.GraphEntityName(payload)
+			if common.NormalizeGraphName(original) == common.NormalizeGraphName(name) {
+				return original
+			}
+		}
+	}
+	return name
+}
+
 // entityFromChunk parses a single entity chunk into a KGEntity.
 func entityFromChunk(name string, chunk map[string]interface{}) KGEntity {
-	e := KGEntity{}
-	if v, ok := chunk["_score"].(float64); ok {
-		e.Similarity = v
-	} else if v, ok := chunk["score"].(float64); ok {
-		e.Similarity = v
+	e := KGEntity{
+		KBID:       common.FirstEngineString(chunk["kb_id"]),
+		Name:       name,
+		Type:       common.FirstEngineString(chunk["entity_type_kwd"]),
+		Similarity: chunkScore(chunk),
 	}
-	if v, ok := chunk["rank_flt"].(float64); ok {
-		e.PageRank = v
-	}
+	e.PageRank, _ = common.ToFloat(chunk["rank_flt"])
 	e.Description, _ = chunk["content_with_weight"].(string)
 	if raw, ok := chunk["n_hop_with_weight"].(string); ok && raw != "" {
-		var nhopData []struct {
-			Path    []string  `json:"path"`
-			Weights []float64 `json:"weights"`
-		}
-		if err := json.Unmarshal([]byte(raw), &nhopData); err == nil {
-			for _, item := range nhopData {
-				e.NhopEnts = append(e.NhopEnts, NhopEntity{
-					Path:    item.Path,
-					Weights: item.Weights,
-				})
-			}
+		if err := json.Unmarshal([]byte(raw), &e.NhopEnts); err != nil {
+			e.NhopEnts = nil
 		}
 	}
 	return e
 }
 
-// relationFromChunk parses a single relation chunk into a KGRelation.
-func relationFromChunk(chunk map[string]interface{}) (Edge, KGRelation) {
-	r := KGRelation{}
+func relationFromChunk(chunk map[string]any) KGRelation {
+	r := KGRelation{
+		KBID: common.FirstEngineString(chunk["kb_id"]),
+		From: strings.TrimSpace(common.FirstEngineString(chunk["from_entity_kwd"])),
+		To:   strings.TrimSpace(common.FirstEngineString(chunk["to_entity_kwd"])),
+		Sim:  chunkScore(chunk),
+	}
 	r.Description, _ = chunk["content_with_weight"].(string)
-	if v, ok := chunk["_score"].(float64); ok {
-		r.Sim = v
-	} else if v, ok := chunk["score"].(float64); ok {
-		r.Sim = v
-	}
-	if v, ok := chunk["weight_int"].(float64); ok {
-		r.PageRank = float64(v)
-	} else if v, ok := chunk["weight_int"].(int); ok {
-		r.PageRank = float64(v)
-	}
-	from, _ := chunk["from_entity_kwd"].(string)
-	to, _ := chunk["to_entity_kwd"].(string)
-	return Edge{From: from, To: to}, r
-}
-
-// buildSearchExprs constructs MatchExprs for KG entity/relation search.
-// When embModel is nil, returns text-only match expression.
-// When embModel is non-nil, embeds the question and returns hybrid
-// (text + dense + fusion) expressions for vector+keyword search.
-func buildSearchExprs(ctx context.Context, embModel *modelModule.EmbeddingModel, matchText *types.MatchTextExpr, simThreshold float64, denseTopK int) []interface{} {
-	if embModel == nil || embModel.ModelDriver == nil {
-		return []interface{}{matchText}
-	}
-	embeddingConfig := &modelModule.EmbeddingConfig{Dimension: 0}
-	// Query: true — matchText is the search query (Python get_vector →
-	// encode_queries), not a document.
-	embeddings, err := embModel.Embed(ctx, modelModule.EmbedRequest{Texts: []string{matchText.MatchingText}, Query: true}, embeddingConfig, nil)
-	if err != nil || len(embeddings) == 0 {
-		return []interface{}{matchText}
-	}
-	denseExpr := buildMatchDenseExpr(embeddings[0].Embedding, denseTopK, simThreshold)
-	fusionExpr := buildFusionExpr(defaultTextWeight, defaultVectorWeight, matchText.TopN)
-	return []interface{}{matchText, denseExpr, fusionExpr}
+	r.PageRank, _ = common.ToFloat(chunk["weight_int"])
+	return r
 }
 
 // buildMatchDenseExpr constructs a MatchDenseExpr from an embedding vector.

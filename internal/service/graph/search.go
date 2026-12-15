@@ -2,9 +2,9 @@ package graph
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
-	"encoding/json"
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
@@ -16,10 +16,7 @@ func NhopEntityNames(nHopJSON string) []string {
 	if nHopJSON == "" {
 		return nil
 	}
-	var nhopData []struct {
-		Path    []string  `json:"path"`
-		Weights []float64 `json:"weights"`
-	}
+	var nhopData []NhopEntity
 	if err := json.Unmarshal([]byte(nHopJSON), &nhopData); err != nil {
 		return nil
 	}
@@ -38,7 +35,7 @@ func NhopEntityNames(nHopJSON string) []string {
 
 // SearchEntities searches for KG entities matching a question.
 func SearchEntities(ctx context.Context, docEngine engine.DocEngine, kbIDs []string, question string, embModel *modelModule.EmbeddingModel, topN int) ([]KGEntity, error) {
-	dense, err := buildDenseExpr(ctx, embModel, question, topN)
+	dense, err := buildDenseExpr(ctx, embModel, question, topN, defaultSimThreshold)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +59,7 @@ func SearchEntitiesByTypes(ctx context.Context, docEngine engine.DocEngine, kbID
 
 // SearchRelations searches for KG relations matching a question.
 func SearchRelations(ctx context.Context, docEngine engine.DocEngine, kbIDs []string, question string, embModel *modelModule.EmbeddingModel, topN int) ([]KGRelation, error) {
-	dense, err := buildDenseExpr(ctx, embModel, question, topN)
+	dense, err := buildDenseExpr(ctx, embModel, question, topN, defaultSimThreshold)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +81,7 @@ func SearchCommunityReports(ctx context.Context, docEngine engine.DocEngine, kbI
 	return ParseCommunityReportChunks(result.Chunks), nil
 }
 
-// SearchTypeSamples retrieves the typeu2192entities mapping from ES.
+// SearchTypeSamples retrieves the type-to-entities mapping from ES.
 func SearchTypeSamples(ctx context.Context, docEngine engine.DocEngine, kbIDs []string) (map[string][]string, error) {
 	searchReq := buildTypeSamplesSearchRequest(kbIDs)
 	result, err := docEngine.Search(ctx, searchReq)
@@ -95,8 +92,8 @@ func SearchTypeSamples(ctx context.Context, docEngine engine.DocEngine, kbIDs []
 }
 
 // buildDenseExpr computes the query vector and returns a MatchDenseExpr.
-func buildDenseExpr(ctx context.Context, embModel *modelModule.EmbeddingModel, question string, topN int) (*types.MatchDenseExpr, error) {
-	if embModel == nil || question == "" {
+func buildDenseExpr(ctx context.Context, embModel *modelModule.EmbeddingModel, question string, topN int, similarity float64) (*types.MatchDenseExpr, error) {
+	if embModel == nil || embModel.ModelDriver == nil || question == "" {
 		return nil, nil
 	}
 	embCfg := &modelModule.EmbeddingConfig{Dimension: 0}
@@ -109,41 +106,42 @@ func buildDenseExpr(ctx context.Context, embModel *modelModule.EmbeddingModel, q
 	if len(embeddings) == 0 || len(embeddings[0].Embedding) == 0 {
 		return nil, nil
 	}
-	vector := embeddings[0].Embedding
-	return &types.MatchDenseExpr{
-		VectorColumnName:  common.VectorColumnName(len(vector)),
-		EmbeddingData:     vector,
-		EmbeddingDataType: "float",
-		DistanceType:      "cosine",
-		TopN:              topN,
-		ExtraOptions:      map[string]interface{}{"similarity": 0.3},
-	}, nil
+	return buildMatchDenseExpr(embeddings[0].Embedding, topN, similarity), nil
 }
 
-// buildHybridExpr returns MatchExprs for hybrid search (dense + text + fusion).
+// buildHybridExpr returns MatchExprs for hybrid search (text + dense + fusion).
 func buildHybridExpr(dense *types.MatchDenseExpr, text *types.MatchTextExpr, topN int) []interface{} {
 	if dense == nil {
 		return []interface{}{text}
 	}
 	fusion := buildFusionExpr(defaultTextWeight, defaultVectorWeight, topN)
-	return []interface{}{dense, text, fusion}
+	return []interface{}{text, dense, fusion}
+}
+
+// All KG reads, including unscored type samples and reports, must respect
+// the same document availability constraint as ordinary chat retrieval.
+func graphFilter(role string) map[string]any {
+	return map[string]any{"knowledge_graph_kwd": role, "available_int": 1}
+}
+
+func entityTextExpr(question string, topN int) *types.MatchTextExpr {
+	return &types.MatchTextExpr{
+		Fields:       []string{"name_kwd^10", "entity_kwd^10", "content_ltks^2"},
+		MatchingText: question,
+		TopN:         topN,
+	}
 }
 
 // buildEntitySearchRequest constructs a SearchRequest for KG entities.
 func buildEntitySearchRequest(kbIDs []string, question string, dense *types.MatchDenseExpr, topN int) *types.SearchRequest {
 	req := &types.SearchRequest{
 		KbIDs:        kbIDs,
-		SelectFields: []string{"entity_kwd", "entity_type_kwd", "rank_flt", "content_with_weight", "n_hop_with_weight", "_score"},
+		SelectFields: []string{"kb_id", "name_kwd", "entity_kwd", "entity_type_kwd", "rank_flt", "content_with_weight", "n_hop_with_weight", "_score"},
 		Limit:        topN,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "entity"},
+		Filter:       graphFilter("entity"),
 	}
 	if question != "" {
-		textExpr := &types.MatchTextExpr{
-			Fields:       []string{"entity_kwd^10", "content_ltks^2"},
-			MatchingText: question,
-			TopN:         topN,
-		}
-		req.MatchExprs = buildHybridExpr(dense, textExpr, topN)
+		req.MatchExprs = buildHybridExpr(dense, entityTextExpr(question, topN), topN)
 	}
 	return req
 }
@@ -152,9 +150,9 @@ func buildEntitySearchRequest(kbIDs []string, question string, dense *types.Matc
 func buildEntityTypeSearchRequest(kbIDs []string, typeKeywords []string, topN int) *types.SearchRequest {
 	req := &types.SearchRequest{
 		KbIDs:        kbIDs,
-		SelectFields: []string{"entity_kwd", "entity_type_kwd"},
+		SelectFields: []string{"kb_id", "name_kwd", "entity_kwd", "entity_type_kwd"},
 		Limit:        topN,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "entity"},
+		Filter:       graphFilter("entity"),
 	}
 	if len(typeKeywords) > 0 {
 		filters := make([]interface{}, len(typeKeywords))
@@ -170,9 +168,9 @@ func buildEntityTypeSearchRequest(kbIDs []string, typeKeywords []string, topN in
 func buildRelationSearchRequest(kbIDs []string, question string, dense *types.MatchDenseExpr, topN int) *types.SearchRequest {
 	req := &types.SearchRequest{
 		KbIDs:        kbIDs,
-		SelectFields: []string{"from_entity_kwd", "to_entity_kwd", "weight_int", "content_with_weight", "_score"},
+		SelectFields: []string{"kb_id", "from_entity_kwd", "to_entity_kwd", "weight_int", "content_with_weight", "_score"},
 		Limit:        topN,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "relation"},
+		Filter:       graphFilter("relation"),
 	}
 	if question != "" {
 		textExpr := &types.MatchTextExpr{
@@ -191,7 +189,7 @@ func buildCommunitySearchRequest(kbIDs []string, entityNames []string, topN int)
 		KbIDs:        kbIDs,
 		SelectFields: []string{"docnm_kwd", "content_with_weight", "weight_flt", "entities_kwd"},
 		Limit:        topN,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "community_report"},
+		Filter:       graphFilter("community_report"),
 		OrderBy:      (&types.OrderByExpr{}).Desc("weight_flt"),
 	}
 	if len(entityNames) > 0 {
@@ -210,7 +208,7 @@ func buildTypeSamplesSearchRequest(kbIDs []string) *types.SearchRequest {
 		KbIDs:        kbIDs,
 		SelectFields: []string{"content_with_weight"},
 		Limit:        10000,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "ty2ents"},
+		Filter:       graphFilter("ty2ents"),
 	}
 }
 
@@ -218,27 +216,11 @@ func buildTypeSamplesSearchRequest(kbIDs []string) *types.SearchRequest {
 func ParseEntityChunks(chunks []map[string]interface{}) []KGEntity {
 	var entities []KGEntity
 	for _, chunk := range chunks {
-		name, _ := chunk["entity_kwd"].(string)
-		if name == "" {
-			// Try extracting from list
-			if list, ok := chunk["entity_kwd"].([]interface{}); ok && len(list) > 0 {
-				name, _ = list[0].(string)
-			}
-		}
+		name := entityName(chunk)
 		if name == "" {
 			continue
 		}
-		typ, _ := chunk["entity_type_kwd"].(string)
-		e := KGEntity{Name: name, Type: typ}
-		if v, ok := chunk["rank_flt"].(float64); ok {
-			e.PageRank = v
-		}
-		if v, ok := chunk["_score"].(float64); ok {
-			e.Similarity = v
-		} else if v, ok := chunk["score"].(float64); ok {
-			e.Similarity = v
-		}
-		e.Description, _ = chunk["content_with_weight"].(string)
+		e := entityFromChunk(name, chunk)
 		entities = append(entities, e)
 	}
 	return entities
@@ -248,23 +230,10 @@ func ParseEntityChunks(chunks []map[string]interface{}) []KGEntity {
 func ParseRelationChunks(chunks []map[string]interface{}) []KGRelation {
 	var relations []KGRelation
 	for _, chunk := range chunks {
-		from, _ := chunk["from_entity_kwd"].(string)
-		to, _ := chunk["to_entity_kwd"].(string)
-		if from == "" || to == "" {
+		r := relationFromChunk(chunk)
+		if r.From == "" || r.To == "" {
 			continue
 		}
-		r := KGRelation{From: from, To: to}
-		if v, ok := chunk["_score"].(float64); ok {
-			r.Sim = v
-		} else if v, ok := chunk["score"].(float64); ok {
-			r.Sim = v
-		}
-		if v, ok := chunk["weight_int"].(float64); ok {
-			r.PageRank = v
-		} else if v, ok := chunk["weight_int"].(int); ok {
-			r.PageRank = float64(v)
-		}
-		r.Description, _ = chunk["content_with_weight"].(string)
 		relations = append(relations, r)
 	}
 	return relations
@@ -280,16 +249,14 @@ func ParseCommunityReportChunks(chunks []map[string]interface{}) []KGCommunityRe
 			continue
 		}
 		r := KGCommunityReport{Title: title, Content: content}
-		if v, ok := chunk["weight_flt"].(float64); ok {
-			r.Weight = v
-		}
+		r.Weight, _ = common.ToFloat(chunk["weight_flt"])
 		r.Entities, _ = chunk["entities_kwd"].(string)
 		reports = append(reports, r)
 	}
 	return reports
 }
 
-// ParseTypeSamplesChunks converts raw search result chunks into a typeu2192entities map.
+// ParseTypeSamplesChunks converts raw search result chunks into a type-to-entities map.
 func ParseTypeSamplesChunks(chunks []map[string]interface{}) map[string][]string {
 	typeMap := make(map[string][]string)
 	for _, chunk := range chunks {

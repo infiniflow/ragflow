@@ -12,6 +12,7 @@ import (
 	"github.com/cespare/xxhash/v2"
 
 	"ragflow/internal/agent/runtime"
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/component/progress"
 )
@@ -207,7 +208,7 @@ func sameLogicalItem(a, b map[string]any) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	aName, bName := entityName(a), entityName(b)
+	aName, bName := appcommon.GraphEntityName(a), appcommon.GraphEntityName(b)
 	if aName != "" && bName != "" {
 		if aName == bName {
 			return true
@@ -635,7 +636,7 @@ func TestLLMMergeDeciderContracts(t *testing.T) {
 	if merged.ID != "row-alpha" {
 		t.Errorf("merged row must preserve the existing id, got %q", merged.ID)
 	}
-	if got := entityName(parsePayload(merged.Content)); got != "Alpha" {
+	if got := appcommon.GraphEntityName(parsePayload(merged.Content)); got != "Alpha" {
 		t.Errorf("merged canonical name = %q, want Alpha", got)
 	}
 	if ids := common.MetaStringSlice(merged.Meta, "source_chunk_ids"); len(ids) != 2 {

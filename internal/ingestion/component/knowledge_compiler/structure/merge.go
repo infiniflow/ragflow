@@ -230,12 +230,8 @@ func sameEntityName(existing, incoming common.Product) bool {
 	if kind, _ := incoming.Meta["kind"].(string); kind != "entity" {
 		return false
 	}
-	name := normalizedEntityName(entityNameValue(existing))
-	return name != "" && name == normalizedEntityName(entityNameValue(incoming))
-}
-
-func normalizedEntityName(name string) string {
-	return strings.ToLower(strings.Join(strings.Fields(name), " "))
+	name := appcommon.NormalizeGraphName(entityNameValue(existing))
+	return name != "" && name == appcommon.NormalizeGraphName(entityNameValue(incoming))
 }
 
 func preferredEntityType(existing, incoming string) string {
@@ -288,7 +284,7 @@ func (d *LLMMergeDecider) BuildReplacement(ctx context.Context, existing, incomi
 	if kind == "entity" {
 		oldName := entityNameValue(existing)
 		incomingName := entityNameValue(incoming)
-		canonical := entityName(merged)
+		canonical := appcommon.GraphEntityName(merged)
 		if canonical == "" {
 			canonical = oldName
 		}
@@ -698,7 +694,7 @@ func rewriteRelationPayload(payload map[string]any, aliases map[string]string, m
 // _struct_rebuild_doc_storage_doc).
 func refreshMetaFromPayload(meta map[string]any, kind string, payload map[string]any, memberFields ...string) {
 	if kind == "entity" {
-		if name := entityName(payload); name != "" {
+		if name := appcommon.GraphEntityName(payload); name != "" {
 			meta["name"] = name
 		} else {
 			delete(meta, "name")
@@ -737,7 +733,7 @@ func refreshMetaFromPayload(meta map[string]any, kind string, payload map[string
 // the meta stamp), mirroring _struct_entity_name.
 func entityNameValue(p common.Product) string {
 	if payload := parsePayload(p.Content); payload != nil {
-		if name := entityName(payload); name != "" {
+		if name := appcommon.GraphEntityName(payload); name != "" {
 			return name
 		}
 	}
@@ -848,7 +844,7 @@ func groupKey(row common.Product) string {
 	}
 	from, _ := row.Meta["from"].(string)
 	to, _ := row.Meta["to"].(string)
-	return "relation\x00" + normalizedEntityName(from) + "\x00" + normalizedEntityName(to)
+	return "relation\x00" + appcommon.NormalizeGraphName(from) + "\x00" + appcommon.NormalizeGraphName(to)
 }
 
 // Add folds one row into its endpoint bucket. Safe for concurrent use, but
@@ -869,7 +865,7 @@ func (g *GroupedDeduper) Add(ctx context.Context, row common.Product) error {
 	var err error
 	var candidateID string
 	if kind, _ := row.Meta["kind"].(string); kind == "entity" {
-		name := normalizedEntityName(entityNameValue(row))
+		name := appcommon.NormalizeGraphName(entityNameValue(row))
 		g.mu.Lock()
 		candidateID = g.entityByName[name]
 		g.mu.Unlock()
@@ -920,7 +916,7 @@ func (g *GroupedDeduper) Add(ctx context.Context, row common.Product) error {
 	}
 	g.mu.Lock()
 	if kind, _ := row.Meta["kind"].(string); kind == "entity" {
-		name := normalizedEntityName(entityNameValue(row))
+		name := appcommon.NormalizeGraphName(entityNameValue(row))
 		if candidateID != "" {
 			g.entityByName[name] = candidateID
 		} else if action == common.KeepAdd && row.ID != "" {

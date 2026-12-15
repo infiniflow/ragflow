@@ -42,13 +42,12 @@ type Pipeline struct {
 	question  string
 
 	// Configurable parameters (defaults match Python)
-	entSimThreshold float64
-	relSimThreshold float64
-	denseTopK       int
-	entTopN         int
-	relTopN         int
-	commTopN        int
-	maxToken        int
+	simThreshold float64
+	denseTopK    int
+	entTopN      int
+	relTopN      int
+	commTopN     int
+	maxToken     int
 }
 
 // Option configures a Pipeline.
@@ -57,7 +56,7 @@ type Option func(*Pipeline)
 // WithSimThreshold sets the similarity threshold for entity and relation search.
 // Default: 0.3 (matches Python ent_sim_threshold, rel_sim_threshold).
 func WithSimThreshold(v float64) Option {
-	return func(p *Pipeline) { p.entSimThreshold = v; p.relSimThreshold = v }
+	return func(p *Pipeline) { p.simThreshold = v }
 }
 
 // WithDenseTopK sets the TopK for dense vector search.
@@ -74,8 +73,7 @@ func WithDenseTopK(v int) Option {
 //	question:  user query string
 //	opts:      optional configuration (WithSimThreshold, WithDenseTopK)
 //
-// chatModel and embModel should be set via WithChatModel/WithEmbModel setters
-// or passed directly after construction.
+// Use SetChatModel and SetEmbModel to enable query rewriting and hybrid search.
 func NewPipeline(
 	docEngine engine.DocEngine,
 	kbIDs []string,
@@ -83,23 +81,18 @@ func NewPipeline(
 	question string,
 	opts ...Option,
 ) *Pipeline {
-	idxnms := make([]string, len(tenantIDs))
-	for i, tid := range tenantIDs {
-		idxnms[i] = indexName(tid)
-	}
 	p := &Pipeline{
 		docEngine: docEngine,
 		kbIDs:     kbIDs,
-		idxnms:    idxnms,
+		idxnms:    makeIndexNames(tenantIDs),
 		question:  question,
 
-		entSimThreshold: defaultSimThreshold,
-		relSimThreshold: defaultSimThreshold,
-		denseTopK:       defaultDenseTopK,
-		entTopN:         6,
-		relTopN:         6,
-		commTopN:        1,
-		maxToken:        8196,
+		simThreshold: defaultSimThreshold,
+		denseTopK:    defaultDenseTopK,
+		entTopN:      6,
+		relTopN:      6,
+		commTopN:     1,
+		maxToken:     8196,
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -119,7 +112,7 @@ func (p *Pipeline) SetEmbModel(embModel *modelModule.EmbeddingModel) {
 
 // Retrieval runs the full KG retrieval pipeline and returns a synthetic chunk.
 func (p *Pipeline) Retrieval(ctx context.Context) (map[string]interface{}, error) {
-	// 1. Query rewrite via LLM, or fall back to raw question
+	// Query rewrite via LLM, or fall back to raw question
 	ty2entsJSON := ""
 	if p.chatModel != nil {
 		typeSamples, err := searchTypeSamples(ctx, p.docEngine, p.idxnms, p.kbIDs)
@@ -134,47 +127,39 @@ func (p *Pipeline) Retrieval(ctx context.Context) (map[string]interface{}, error
 	}
 	typeKeywords, entities := queryRewrite(ctx, p.chatModel, p.question, ty2entsJSON)
 
-	// 2-4. Search entities, types, and relations in parallel (mutually independent)
+	// The entity and relation searches embed the same rewritten question.
+	// If embedding is unavailable, both fall back to keyword matching.
+	query := strings.Join(entities, " ")
+	dense, err := buildDenseExpr(ctx, p.embModel, query, p.denseTopK, p.simThreshold)
+	if err != nil {
+		common.Warn("KG embedding failed; using text search", zap.Error(err))
+	}
+
 	var (
-		entsFromQuery map[string]*KGEntity
-		entsFromTypes map[string]struct{}
-		relsFromText  map[Edge]*KGRelation
-		entsErr       error
+		entityHits   []KGEntity
+		relationHits []KGRelation
+		matches      typeHits
+		entsErr      error
 	)
 	var wg sync.WaitGroup
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		entsFromQuery, entsErr = p.searchEntities(ctx, entities)
-	}()
-	go func() {
-		defer wg.Done()
-		entsFromTypes = p.searchEntityTypes(ctx, typeKeywords)
-	}()
-	go func() {
-		defer wg.Done()
-		relsFromText = p.searchRelations(ctx, entities)
-	}()
+	wg.Go(func() { entityHits, entsErr = p.searchEntities(ctx, query, dense) })
+	wg.Go(func() { matches = p.searchEntityTypes(ctx, typeKeywords) })
+	wg.Go(func() { relationHits = p.searchRelations(ctx, query, dense) })
 	wg.Wait()
 	if entsErr != nil {
 		return nil, entsErr
-	} // 5. N-hop analysis + score fusion
-	nhopPathes := AnalyzeNHopPaths(entsFromQuery)
-	DoubleHitBoost(entsFromQuery, entsFromTypes)
-	FuseRelationScores(relsFromText, entsFromTypes, nhopPathes)
+	}
 
-	// 6. Sort and trim
-	scoredEnts := SortAndTrimEntities(entsFromQuery, p.entTopN)
-	scoredRels := SortAndTrimRelations(relsFromText, p.relTopN)
+	scoredEnts, scoredRels := rankGraph(entityHits, relationHits, matches, p.entTopN, p.relTopN)
 
-	// 7. Build KG content with token budget
+	// Build KG content with token budget
 	entsRelsContent := BuildContent(scoredEnts, scoredRels, p.maxToken)
 	used := NumTokensFromString(entsRelsContent)
 	remaining := p.maxToken - used
-	// 8. Search community reports with remaining token budget
+	// Search community reports with remaining token budget
 	communityContent := searchCommunityContent(ctx, p.docEngine, p.idxnms, p.kbIDs, scoredEnts, p.commTopN, &remaining)
 
-	// 9. Build synthetic chunk
+	// Build synthetic chunk
 	return map[string]interface{}{
 		"chunk_id":            "",
 		"content_ltks":        "",
@@ -192,96 +177,45 @@ func (p *Pipeline) Retrieval(ctx context.Context) (map[string]interface{}, error
 	}, nil
 }
 
-// searchEntities searches KG entities by keyword text and optional dense vector.
-func (p *Pipeline) searchEntities(ctx context.Context, entities []string) (map[string]*KGEntity, error) {
-	entsReq := &types.SearchRequest{
-		IndexNames:   p.idxnms,
-		KbIDs:        p.kbIDs,
-		SelectFields: []string{"entity_kwd", "entity_type_kwd", "rank_flt", "content_with_weight", "n_hop_with_weight"},
-		Limit:        50,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "entity"},
-	}
-	if len(entities) > 0 {
-		entsReq.MatchExprs = buildSearchExprs(ctx, p.embModel, &types.MatchTextExpr{
-			Fields:       []string{"entity_kwd^10", "content_ltks^2"},
-			MatchingText: strings.Join(entities, " "),
-			TopN:         50,
-		}, p.entSimThreshold, p.denseTopK)
-	}
-	entsResult, err := p.docEngine.Search(ctx, entsReq)
+func (p *Pipeline) searchEntities(ctx context.Context, query string, dense *types.MatchDenseExpr) ([]KGEntity, error) {
+	req := buildEntitySearchRequest(p.kbIDs, query, dense, 50)
+	req.IndexNames = p.idxnms
+	result, err := p.docEngine.Search(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("KG entity search failed: %w", err)
 	}
-	result := make(map[string]*KGEntity)
-	for _, chunk := range FilterChunksByScore(entsResult.Chunks, p.entSimThreshold) {
-		name, _ := chunk["entity_kwd"].(string)
-		if name == "" {
-			continue
-		}
-		e := entityFromChunk(name, chunk)
-		result[name] = &e
-	}
-	return result, nil
+	return ParseEntityChunks(FilterChunksByScore(result.Chunks, p.simThreshold)), nil
 }
 
 // searchEntityTypes searches KG entities by type keywords.
-func (p *Pipeline) searchEntityTypes(ctx context.Context, typeKeywords []string) map[string]struct{} {
-	typesReq := &types.SearchRequest{
-		IndexNames:   p.idxnms,
-		KbIDs:        p.kbIDs,
-		SelectFields: []string{"entity_kwd", "entity_type_kwd"},
-		Limit:        10000,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "entity"},
+func (p *Pipeline) searchEntityTypes(ctx context.Context, typeKeywords []string) typeHits {
+	// Without a type filter the lookup would boost every entity in the dataset.
+	if len(typeKeywords) == 0 {
+		return nil
 	}
-	if len(typeKeywords) > 0 {
-		typeFilters := make([]interface{}, len(typeKeywords))
-		for i, t := range typeKeywords {
-			typeFilters[i] = t
-		}
-		typesReq.Filter["entity_type_kwd"] = typeFilters
-	}
+	typesReq := buildEntityTypeSearchRequest(p.kbIDs, typeKeywords, 10000)
+	typesReq.IndexNames = p.idxnms
 	typesResult, err := p.docEngine.Search(ctx, typesReq)
-	result := make(map[string]struct{})
 	if err != nil {
-		common.Warn("KG types search failed", zap.String("kbIDs", fmt.Sprint(p.kbIDs)))
-	} else {
-		for _, chunk := range typesResult.Chunks {
-			if name, ok := chunk["entity_kwd"].(string); ok {
-				result[name] = struct{}{}
-			}
+		common.Warn("KG types search failed", zap.Error(err))
+		return nil
+	}
+	result := make(typeHits, len(typesResult.Chunks))
+	for _, chunk := range typesResult.Chunks {
+		if name := entityName(chunk); name != "" {
+			result[entityKey{common.FirstEngineString(chunk["kb_id"]), common.NormalizeGraphName(name)}] = struct{}{}
 		}
 	}
 	return result
 }
 
-// searchRelations searches KG relations by entity text and optional dense vector.
-func (p *Pipeline) searchRelations(ctx context.Context, entities []string) map[Edge]*KGRelation {
-	relsReq := &types.SearchRequest{
-		IndexNames:   p.idxnms,
-		KbIDs:        p.kbIDs,
-		SelectFields: []string{"from_entity_kwd", "to_entity_kwd", "weight_int", "content_with_weight"},
-		Limit:        50,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "relation"},
-	}
-	if len(entities) > 0 {
-		relsReq.MatchExprs = buildSearchExprs(ctx, p.embModel, &types.MatchTextExpr{
-			Fields:       []string{"content_ltks", "from_entity_kwd", "to_entity_kwd"},
-			MatchingText: strings.Join(entities, " "),
-			TopN:         50,
-		}, p.relSimThreshold, p.denseTopK)
-	}
-	relsResult, err := p.docEngine.Search(ctx, relsReq)
-	result := make(map[Edge]*KGRelation)
+func (p *Pipeline) searchRelations(ctx context.Context, query string, dense *types.MatchDenseExpr) []KGRelation {
+	req := buildRelationSearchRequest(p.kbIDs, query, dense, 50)
+	req.IndexNames = p.idxnms
+	result, err := p.docEngine.Search(ctx, req)
 	if err != nil {
-		common.Warn("KG relations search failed", zap.String("kbIDs", fmt.Sprint(p.kbIDs)))
-	} else {
-		for _, chunk := range FilterChunksByScore(relsResult.Chunks, p.relSimThreshold) {
-			edge, rel := relationFromChunk(chunk)
-			if edge.From == "" || edge.To == "" {
-				continue
-			}
-			result[edge] = &rel
-		}
+		common.Warn("KG relations search failed", zap.Error(err))
+		return nil
 	}
-	return result
+	return ParseRelationChunks(FilterChunksByScore(result.Chunks, p.simThreshold))
 }

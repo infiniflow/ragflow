@@ -3,6 +3,7 @@ package structure
 import (
 	"strings"
 
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -15,7 +16,7 @@ import (
 // graph-node shape (mention_count starts at 1; the row's filtered
 // source_chunk_ids column is authoritative for provenance).
 func graphEntity(payload map[string]any, sourceChunkIDs []string) map[string]any {
-	name := entityName(payload)
+	name := appcommon.GraphEntityName(payload)
 	if name == "" {
 		return nil
 	}
@@ -103,7 +104,7 @@ func mergeGraphEntities(entities []map[string]any) []map[string]any {
 	var out []map[string]any
 	for _, entity := range entities {
 		name, _ := entity["name"].(string)
-		k := key{name: normalizedEntityName(name)}
+		k := key{name: appcommon.NormalizeGraphName(name)}
 		idx, ok := merged[k]
 		if !ok {
 			merged[k] = len(out)

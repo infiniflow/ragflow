@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/server/config"
 	"ragflow/internal/service/datasetartifact"
+	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
@@ -441,5 +442,80 @@ func TestOpenGaussMetadataBeyondFirstPage(t *testing.T) {
 	result, err := svc.GetFlattedMetaByKBs(ctx, []string{"kb"})
 	if err != nil || len(result["key"]) != 10001 || len(result["key"]["10000"]) != 1 {
 		t.Fatalf("flattened %d rows, err %v", len(result["key"]), err)
+	}
+}
+
+func TestOpenGaussGraphRetrieval(t *testing.T) {
+	engine := openGaussTestEngine(t)
+	ctx := t.Context()
+	tenant := fmt.Sprintf("%032x", time.Now().UnixNano())
+	table := "ragflow_" + tenant
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := engine.DropChunkStore(cleanup, table, ""); err != nil {
+			t.Error(err)
+		}
+	})
+	insert := func(kb string, rows ...map[string]any) {
+		t.Helper()
+		if _, err := engine.InsertChunks(ctx, rows, table, kb, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(query string, want ...string) {
+		t.Helper()
+		row, err := graph.NewPipeline(engine, []string{"kb"}, []string{tenant}, query).Retrieval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		summary := row["content_with_weight"].(string)
+		for _, field := range want {
+			if !strings.Contains(summary, field) {
+				t.Errorf("%s: missing %q in %q", query, field, summary)
+			}
+		}
+		if strings.Contains(summary, ",0.00,") || strings.Contains(summary, "other dataset") || strings.Contains(summary, "disabled") {
+			t.Errorf("%s: unexpected graph summary %q", query, summary)
+		}
+	}
+	// No dynamic columns exist until the first compiled row is written.
+	insert("kb", map[string]any{
+		"id": "old", "knowledge_graph_kwd": "entity", "entity_kwd": "quartz", "content_ltks": "mineral",
+	})
+	check("quartz", "quartz,")
+	insert("kb",
+		map[string]any{
+			"id": "a", "type_kwd": "entity", "name_kwd": "orion", "content_ltks": "constellation",
+			"content_with_weight": `{"name":"Orion","description":"A constellation"}`,
+		},
+		map[string]any{
+			"id": "b", "type_kwd": "relation", "from_entity_kwd": "Orion", "to_entity_kwd": "Rigel",
+			"content_ltks": "orion rigel", "content_with_weight": `{"description":"Contains Rigel"}`,
+		},
+		map[string]any{
+			"id": "disabled-entity", "type_kwd": "entity", "name_kwd": "disabled", "content_ltks": "orion",
+			"available_int": 0, "content_with_weight": "disabled entity",
+		},
+		map[string]any{
+			"id": "disabled-relation", "knowledge_graph_kwd": "relation", "from_entity_kwd": "Orion", "to_entity_kwd": "Sirius",
+			"content_ltks": "orion", "available_int": 0, "content_with_weight": "disabled relation",
+		},
+	)
+	insert("other", map[string]any{
+		"id": "other", "type_kwd": "entity", "name_kwd": "orion", "content_ltks": "orion",
+		"content_with_weight": `{"entity_name":"Orion","description":"other dataset"}`,
+	})
+	check("orion", "Orion,", "A constellation", "Orion,Rigel,", "Contains Rigel")
+	check("quartz", "quartz,")
+
+	// A multi-dataset request must not deduplicate the two Orion rows.
+	row, err := graph.NewPipeline(engine, []string{"kb", "other"}, []string{tenant}, "orion").Retrieval(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := row["content_with_weight"].(string)
+	if !strings.Contains(summary, "A constellation") || !strings.Contains(summary, "other dataset") || strings.Contains(summary, "disabled") {
+		t.Errorf("unexpected multi-dataset graph summary %q", summary)
 	}
 }

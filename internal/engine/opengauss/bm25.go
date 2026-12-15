@@ -55,7 +55,10 @@ func (e *Engine) bm25Scan(ctx context.Context, table, kind string, output []stri
 		if kind == "memory" && field == "content" {
 			field = "tokenized_content_ltks"
 		}
-		if !slices.Contains(bm25Fields(kind), field) {
+		// name_kwd is a dynamic graph column, not part of the mandatory
+		// chunk indexes. Provision its BM25 index only when queried.
+		optionalName := kind == "chunk" && field == "name_kwd"
+		if !optionalName && !slices.Contains(bm25Fields(kind), field) {
 			return "", fmt.Errorf("opengauss: no BM25 index for %s field %q", kind, field)
 		}
 		fields[i] = field
