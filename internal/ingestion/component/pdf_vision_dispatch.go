@@ -2563,7 +2563,7 @@ func mineruContentItemToJSONBudget(item map[string]any, images map[string]*zip.F
 	// appending a second model description.
 	if typ == "image" || typ == "chart" {
 		if desc, _ := item["vlm_description"].(string); strings.TrimSpace(desc) != "" {
-			jsonItem[backendDescribedKey] = true
+			jsonItem["vlm_caption"] = mineruFigureCaption(item, typ)
 		}
 	}
 	// Page identity does not depend on geometry: it drives table placement and
@@ -2611,6 +2611,12 @@ func mineruZipOnlyFigureSkipped(item map[string]any, images map[string]*zip.File
 	return imgPath != "" && mineruZipImageFile(images, imgPath) != nil
 }
 
+func mineruFigureCaption(item map[string]any, typ string) string {
+	parts := append([]string(nil), stringSlice(item[typ+"_caption"])...)
+	parts = append(parts, stringSlice(item[typ+"_footnote"])...)
+	return strings.Join(parts, "\n")
+}
+
 // mineruItemText assembles the searchable text MinerU attaches to one
 // content_list item before it is converted into a parser JSON item.
 func mineruItemText(item map[string]any, typ string) string {
@@ -2622,15 +2628,8 @@ func mineruItemText(item map[string]any, typ string) string {
 		}
 		parts = append(parts, stringSlice(item["table_caption"])...)
 		parts = append(parts, stringSlice(item["table_footnote"])...)
-	case "image":
-		parts = append(parts, stringSlice(item["image_caption"])...)
-		parts = append(parts, stringSlice(item["image_footnote"])...)
-		if desc, ok := item["vlm_description"].(string); ok && strings.TrimSpace(desc) != "" {
-			parts = append(parts, desc)
-		}
-	case "chart":
-		parts = append(parts, stringSlice(item["chart_caption"])...)
-		parts = append(parts, stringSlice(item["chart_footnote"])...)
+	case "image", "chart":
+		parts = append(parts, mineruFigureCaption(item, typ))
 		if desc, ok := item["vlm_description"].(string); ok && strings.TrimSpace(desc) != "" {
 			parts = append(parts, desc)
 		}

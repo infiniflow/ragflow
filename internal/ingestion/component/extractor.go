@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -844,6 +845,14 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		}, nil
 	}
 
+	// Enrich the original rows in place. Image children are already model
+	// output and only need tokenization and embedding.
+	rows := in.chunks
+	isDescription := func(row map[string]any) bool { return entity.SourceImageID(row) != "" }
+	if slices.ContainsFunc(rows, isDescription) {
+		in.chunks = slices.DeleteFunc(slices.Clone(rows), isDescription)
+	}
+
 	exclusiveOn := c.exclusive != nil
 	keywordsOn := c.Param.Keywords.Enabled
 	tagsOn := c.Param.Tags.Enabled
@@ -890,7 +899,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		zap.Int("output_chunks", len(in.chunks)),
 	)
 	return map[string]any{
-		"chunks": in.chunks,
+		"chunks": rows,
 	}, nil
 }
 

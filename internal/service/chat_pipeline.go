@@ -2961,6 +2961,7 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 	}
 
 	var result []string
+	var evidence [][]string
 	usedTokenCount := 0
 	for i, ck := range chunksRaw {
 		c := getMapString(ck, "content_with_weight", "content")
@@ -2987,9 +2988,16 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 		cnt += "\n└── Content:\n"
 		cnt += c
+<<<<<<< HEAD
 		result = append(result, cnt)
 
 		usedTokenCount += tokenizer.NumTokensFromString(cnt)
+=======
+		usedTokenCount += graph.NumTokensFromString(cnt)
+		descriptions, _ := ck["matched_image_descriptions"].([]string)
+		result = append(result, cnt)
+		evidence = append(evidence, descriptions)
+>>>>>>> 88158ef590 (feat(ingestion): index VLM image descriptions as searchable child chunks)
 		if float64(maxTokens)*0.97 < float64(usedTokenCount) {
 			common.Warn("Not all the retrieval into prompt",
 				zap.Int("kept", len(result)),
@@ -2998,6 +3006,7 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 	}
 
+	appendImageEvidence(result, evidence, int(float64(maxTokens)*0.97)-usedTokenCount)
 	return result
 }
 

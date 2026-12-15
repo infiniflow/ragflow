@@ -1985,6 +1985,12 @@ func TestRemoveChunksParentScope(t *testing.T) {
 		ids, want []string
 		children  int64
 	}{
+		{"visible owner", []string{"direct"}, []string{"direct", "figure"}, 2},
+		{"description only", []string{"figure"}, []string{"figure"}, 1},
+		{"visible owner and child", []string{"direct", "figure"}, []string{"direct", "figure"}, 2},
+		{"body leaves only image descriptions", []string{"body"}, nil, 0},
+		{"description alone", []string{"desc"}, []string{"desc"}, 1},
+		{"whole image group", []string{"body", "desc"}, []string{"body", "desc", "group"}, 2},
 		{"parent alone", []string{"p"}, nil, 0},
 		{"incomplete family", []string{"p", "a"}, nil, 0},
 		{"edited parent with a surviving child", []string{"a"}, []string{"a"}, 1},
@@ -2010,6 +2016,11 @@ func TestRemoveChunksParentScope(t *testing.T) {
 			setChunkTestStats(t, "doc-1", "kb-1", 30, 3, 40, 4)
 			eng := &familyDeleteEngine{rows: []map[string]any{
 				{"id": "p", "doc_id": "doc-1", "available_int": 0, "chunk_order_int": common.ParentChunkOrderBase, "content_with_weight": "first\nsecond (edited)"},
+				{"id": "direct", "doc_id": "doc-1", "chunk_order_int": 2},
+				{"id": "figure", "doc_id": "doc-1", "mom_id": "direct", "extra": `{"source_image_id":"kb-1-figure"}`},
+				{"id": "group", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 5, "available_int": 0},
+				{"id": "body", "doc_id": "doc-1", "mom_id": "group"},
+				{"id": "desc", "doc_id": "doc-1", "mom_id": "group", "extra": `{"source_image_id":"kb-1-figure"}`},
 				{"id": "owner", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 2, "available_int": 0},
 				{"id": "only", "doc_id": "doc-1", "mom_id": "owner"},
 				{"id": unnumbered, "doc_id": "doc-1", "available_int": 0, "content_with_weight": "unmarked"},
@@ -2027,7 +2038,7 @@ func TestRemoveChunksParentScope(t *testing.T) {
 			}}
 			for _, row := range eng.rows {
 				switch row["id"] {
-				case "p", "owner", "isolated":
+				case "p", "owner", "isolated", "group", "direct":
 					entity.SetChunkImageRefs(row, []entity.ChunkImageRef{{ImageID: "kb-1-figure"}})
 				}
 			}
