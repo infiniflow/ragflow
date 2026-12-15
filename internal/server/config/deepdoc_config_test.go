@@ -17,6 +17,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -308,61 +309,13 @@ func TestParseDeepDocConfigDefaultInferenceURL(t *testing.T) {
 	})
 }
 
-// TestParseDeepDocConfigModelDir pins that deepdoc.model_dir is parsed as a
-// shared config key. Viper's AutomaticEnv (prefix RAGFLOW, "." -> "_") makes
-// RAGFLOW_DEEPDOC_MODEL_DIR the canonical env form, which overrides YAML.
-func TestParseDeepDocConfigModelDir(t *testing.T) {
-	newViper := func() *viper.Viper {
-		v := viper.New()
-		v.SetEnvPrefix("RAGFLOW")
-		v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-		v.AutomaticEnv()
-		return v
+// TestDeepDocConfigHasNoModelDirField pins that the shared config surface does
+// not carry a model-dir field. The standalone server's weight directory is a
+// deployment-specific concern resolved in the edition-specific config module,
+// so a shared field would be an unused surface with no production reader.
+func TestDeepDocConfigHasNoModelDirField(t *testing.T) {
+	typ := reflect.TypeOf(DeepDocConfig{})
+	if _, ok := typ.FieldByName("ModelDir"); ok {
+		t.Fatalf("DeepDocConfig still has a ModelDir field; the shared config must not expose a deployment-specific model dir")
 	}
-
-	t.Run("from yaml", func(t *testing.T) {
-		// Isolate from a developer's exported env; Viper ignores an empty env.
-		// Clear both the leaf key and its parent: AutomaticEnv also lets the
-		// parent RAGFLOW_DEEPDOC shadow deepdoc.model_dir.
-		t.Setenv("RAGFLOW_DEEPDOC_MODEL_DIR", "")
-		t.Setenv("RAGFLOW_DEEPDOC", "")
-		v := newViper()
-		v.MergeConfigMap(map[string]any{"deepdoc": map[string]any{"model_dir": "/models/yaml"}})
-		c := &Config{}
-		if err := c.ParseDeepDocConfig(v); err != nil {
-			t.Fatalf("ParseDeepDocConfig: %v", err)
-		}
-		if got := c.GetDeepDocServerConfig().ModelDir; got != "/models/yaml" {
-			t.Errorf("model dir = %q, want /models/yaml", got)
-		}
-	})
-
-	t.Run("env overrides yaml", func(t *testing.T) {
-		t.Setenv("RAGFLOW_DEEPDOC_MODEL_DIR", "/models/env")
-		v := newViper()
-		v.MergeConfigMap(map[string]any{"deepdoc": map[string]any{"model_dir": "/models/yaml"}})
-		c := &Config{}
-		if err := c.ParseDeepDocConfig(v); err != nil {
-			t.Fatalf("ParseDeepDocConfig: %v", err)
-		}
-		if got := c.GetDeepDocServerConfig().ModelDir; got != "/models/env" {
-			t.Errorf("model dir = %q, want /models/env (env must win over YAML)", got)
-		}
-	})
-
-	t.Run("blank is unconfigured", func(t *testing.T) {
-		// Isolate from a developer's exported env; Viper ignores an empty env.
-		// Clear both the leaf key and its parent (see "from yaml" above).
-		t.Setenv("RAGFLOW_DEEPDOC_MODEL_DIR", "")
-		t.Setenv("RAGFLOW_DEEPDOC", "")
-		v := newViper()
-		v.MergeConfigMap(map[string]any{"deepdoc": map[string]any{"model_dir": "  "}})
-		c := &Config{}
-		if err := c.ParseDeepDocConfig(v); err != nil {
-			t.Fatalf("ParseDeepDocConfig: %v", err)
-		}
-		if got := c.GetDeepDocServerConfig().ModelDir; got != "" {
-			t.Errorf("model dir = %q, want empty for blank YAML", got)
-		}
-	})
 }

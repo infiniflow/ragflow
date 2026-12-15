@@ -130,6 +130,8 @@ func TestDeepDocKEnvConstants(t *testing.T) {
 		{"per-run VRAM", EnvDeepDocKPerRunMB, "RAGFLOW_DEEPDOC_K_VRAM_PER_RUN_MB"},
 		{"weights override", EnvDeepDocKWeightsMB, "RAGFLOW_DEEPDOC_K_WEIGHTS_MB"},
 		{"max K", EnvDeepDocKMax, "RAGFLOW_DEEPDOC_K_MAX"},
+		{"k mode", EnvDeepDocKMode, "RAGFLOW_DEEPDOC_K_MODE"},
+		{"gpu mem limit", EnvDeepDocGPUMemLimitMB, "RAGFLOW_DEEPDOC_GPU_MEM_LIMIT_MB"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {
