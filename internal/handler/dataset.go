@@ -1075,8 +1075,13 @@ func (h *DatasetsHandler) ListMetadataFlattened(c *gin.Context) {
 		respondPermissionError(c, err, false)
 		return
 	}
+	documentIDs, err := permission.ListReadableDocumentIDs(ctx, dao.DB, datasetIDs, nil)
+	if err != nil {
+		respondPermissionError(c, err, false)
+		return
+	}
 
-	flattenedMeta, err := h.metadataService.GetFlattedMetaByKBs(ctx, datasetIDs)
+	flattenedMeta, err := h.metadataService.GetFlattedMetaByKBsForDocuments(ctx, datasetIDs, documentIDs)
 	if err != nil {
 		common.RespondError(c, common.CodeServerError, "Failed to get metadata: "+err.Error())
 		return
