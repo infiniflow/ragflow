@@ -72,6 +72,12 @@ func NewFilesystemConnector(config map[string]any) (*FilesystemConnector, error)
 	if err != nil {
 		return nil, fmt.Errorf("resolve root folder %q: %w", root, err)
 	}
+	// WalkDir does not descend into a symlinked root, and a root symlink would
+	// also let the root identity and containers disagree about the path. Store
+	// and scan the target directory instead.
+	if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
+		abs = resolved
+	}
 	sizeThreshold := int64(configInt(config["size_threshold"], int(filesystemDefaultSizeThreshold)))
 	if sizeThreshold <= 0 {
 		sizeThreshold = filesystemDefaultSizeThreshold
@@ -103,8 +109,11 @@ func (c *FilesystemConnector) Validate(ctx context.Context) error {
 	if !info.IsDir() {
 		return fmt.Errorf("root folder %s is not a directory", c.root)
 	}
-	if err := c.checkVolume(); err != nil {
-		return err
+	// Validation runs on an unsaved form that has no stored identity yet, so
+	// here only the path's current volume must be identifiable. Runtime scans
+	// use checkVolume and compare the stored identity.
+	if localfs.RootIdentity(c.root) == "" {
+		return fmt.Errorf("cannot identify the volume holding %s", c.root)
 	}
 	entries, err := os.ReadDir(c.root)
 	if err != nil {
@@ -119,8 +128,11 @@ func (c *FilesystemConnector) Validate(ctx context.Context) error {
 // would look like "everything was deleted and replaced".
 func (c *FilesystemConnector) checkVolume() error {
 	current := localfs.RootIdentity(c.root)
-	if c.rootIdentity == "" || current == "" {
-		return nil
+	if current == "" {
+		return fmt.Errorf("cannot identify the volume holding %s; the source cannot be scanned safely", c.root)
+	}
+	if c.rootIdentity == "" {
+		return fmt.Errorf("the source %s has no recorded volume identity; remove and re-add the folder before scanning", c.root)
 	}
 	if c.rootIdentity != current {
 		return fmt.Errorf("the volume at %s changed since this source was indexed (was %s, now %s); rebuild the source before scanning", c.root, c.rootIdentity, current)
@@ -181,18 +193,22 @@ func (c *FilesystemConnector) Fetch(ctx context.Context, ref FetchReference) ([]
 	if err := decodeFetchReference(ref.Key, &payload); err != nil {
 		return nil, err
 	}
-	absolute, err := c.absolutePath(payload.Path)
+	file, info, clean, err := c.openWithinRoot(payload.Path)
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(absolute)
-	if err != nil {
-		return nil, err
-	}
+	defer func() { _ = file.Close() }()
 	if info.Size() > c.sizeThreshold {
-		return nil, fmt.Errorf("%s exceeds size threshold of %d", payload.Path, c.sizeThreshold)
+		return nil, fmt.Errorf("%s exceeds size threshold of %d", clean, c.sizeThreshold)
 	}
-	return os.ReadFile(absolute)
+	data, err := io.ReadAll(io.LimitReader(file, c.sizeThreshold+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > c.sizeThreshold {
+		return nil, fmt.Errorf("%s exceeds size threshold of %d", clean, c.sizeThreshold)
+	}
+	return data, nil
 }
 
 // filesystemFetchReference is the JSON payload a FetchReference carries.
@@ -269,7 +285,18 @@ func (c *FilesystemConnector) scan(ctx context.Context) ([]filesystemEntry, erro
 
 // ignored reports whether a path is excluded by the configured patterns.
 func (c *FilesystemConnector) ignored(rel, name string) bool {
-	for _, pattern := range c.ignore {
+	return filesystemPathIgnored(c.ignore, rel, name)
+}
+
+// FilesystemPathIgnored reports whether a path is excluded by a filesystem
+// source's ignore patterns. It is the same matcher scan uses, exported so the
+// desktop watcher skips the same subtrees instead of watching ignored trees.
+func FilesystemPathIgnored(ignore []string, rel, name string) bool {
+	return filesystemPathIgnored(ignore, rel, name)
+}
+
+func filesystemPathIgnored(ignore []string, rel, name string) bool {
+	for _, pattern := range ignore {
 		if pattern == name {
 			return true
 		}
@@ -283,20 +310,74 @@ func (c *FilesystemConnector) ignored(rel, name string) bool {
 	return false
 }
 
-// absolutePath joins a source locator onto the root and refuses anything that
-// escapes it. The locator comes from the database, which a user can edit, so it
-// is validated rather than trusted.
-func (c *FilesystemConnector) absolutePath(locator string) (string, error) {
-	clean := path.Clean(strings.TrimSpace(locator))
-	if clean == "" || clean == "." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {
+// FilesystemWatchOptions returns the traversal options stored in a filesystem
+// connector config, parsed with the same defaults the scanner uses.
+func FilesystemWatchOptions(config map[string]any) (bool, []string) {
+	return configBoolDefault(config["recursive"], true), configStringList(config["ignore"])
+}
+
+// cleanLocator validates a source locator without rewriting it: leading or
+// trailing spaces are part of the file name. Only an actually empty value is
+// missing; "." and ".." and absolute or volume-qualified paths are invalid.
+func (c *FilesystemConnector) cleanLocator(locator string) (string, error) {
+	if locator == "" {
 		return "", fmt.Errorf("invalid source locator %q", locator)
 	}
-	absolute := filepath.Join(c.root, filepath.FromSlash(clean))
+	clean := path.Clean(locator)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {
+		return "", fmt.Errorf("invalid source locator %q", locator)
+	}
+	local := filepath.FromSlash(clean)
+	if filepath.IsAbs(local) || filepath.VolumeName(local) != "" {
+		return "", fmt.Errorf("invalid source locator %q", locator)
+	}
+	absolute := filepath.Join(c.root, local)
 	rel, err := filepath.Rel(c.root, absolute)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("source locator %q escapes the root folder", locator)
 	}
-	return absolute, nil
+	return clean, nil
+}
+
+// absolutePath joins a source locator onto the root and refuses anything that
+// escapes it lexically. The locator comes from the database, which a user can
+// edit, so it is validated rather than trusted.
+func (c *FilesystemConnector) absolutePath(locator string) (string, error) {
+	clean, err := c.cleanLocator(locator)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(c.root, filepath.FromSlash(clean)), nil
+}
+
+// openWithinRoot opens one locator under the root. os.Root refuses symbolic
+// links and junctions that escape the directory at open time on every
+// platform, which the lexical check alone cannot do when a component is
+// replaced by a link after a scan.
+func (c *FilesystemConnector) openWithinRoot(locator string) (*os.File, os.FileInfo, string, error) {
+	clean, err := c.cleanLocator(locator)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	root, err := os.OpenRoot(c.root)
+	if err != nil {
+		return nil, nil, clean, fmt.Errorf("open root %s: %w", c.root, err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.FromSlash(clean))
+	if err != nil {
+		return nil, nil, clean, fmt.Errorf("open %s: %w", clean, err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, clean, fmt.Errorf("stat %s: %w", clean, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, nil, clean, fmt.Errorf("%s is not a regular file", clean)
+	}
+	return file, info, clean, nil
 }
 
 // filesystemEntry is one regular file in the snapshot.
@@ -416,26 +497,13 @@ func (filesystemReader) OpenLocator(ctx context.Context, sourceType, locator str
 	if err := connector.checkVolume(); err != nil {
 		return nil, 0, err
 	}
-	absolute, err := connector.absolutePath(locator)
+	file, info, clean, err := connector.openWithinRoot(locator)
 	if err != nil {
 		return nil, 0, err
 	}
-	file, err := os.Open(absolute)
-	if err != nil {
-		return nil, 0, fmt.Errorf("open %s: %w", absolute, err)
-	}
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, 0, fmt.Errorf("stat %s: %w", absolute, err)
-	}
-	if !info.Mode().IsRegular() {
-		_ = file.Close()
-		return nil, 0, fmt.Errorf("%s is not a regular file", absolute)
-	}
 	if connector.maxDocument > 0 && info.Size() > connector.maxDocument {
 		_ = file.Close()
-		return nil, 0, fmt.Errorf("%s is %d bytes, which exceeds the %d-byte limit for this source", absolute, info.Size(), connector.maxDocument)
+		return nil, 0, fmt.Errorf("%s is %d bytes, which exceeds the %d-byte limit for this source", clean, info.Size(), connector.maxDocument)
 	}
 	return file, info.Size(), nil
 }

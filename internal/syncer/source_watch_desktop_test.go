@@ -19,7 +19,12 @@
 package syncer
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -72,4 +77,65 @@ func TestLocalSourceConnectorsIncludesFailedSources(t *testing.T) {
 	if _, ok := roots["conn-canceled"]; ok {
 		t.Fatalf("a canceled source must not be retried: %v", roots)
 	}
+}
+
+// A scheduled task that is still waiting for its interval is not due; a task
+// whose interval has elapsed (and therefore may have missed its publication)
+// is due and will be published again.
+func TestLocalSourceScheduledTaskDueFollowsRefreshInterval(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-watch", "kb-watch", "task-watch", dao.TaskTypeSync)
+
+	record := localSourceRecord{id: "conn-watch", refreshFreq: 1}
+	exists, due := localSourceScheduledTaskDue(t.Context(), record)
+	if !exists || !due {
+		t.Fatalf("hour-old scheduled task: exists=%v due=%v, want true/true", exists, due)
+	}
+
+	now := time.Now()
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-watch").Update("update_date", now).Error; err != nil {
+		t.Fatal(err)
+	}
+	record.refreshFreq = 60
+	exists, due = localSourceScheduledTaskDue(t.Context(), record)
+	if !exists || due {
+		t.Fatalf("fresh scheduled task with 60m interval: exists=%v due=%v, want true/false", exists, due)
+	}
+
+	if err := db.Where("id = ?", "task-watch").Delete(&entity.SyncLogs{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if exists, due := localSourceScheduledTaskDue(t.Context(), record); exists || due {
+		t.Fatalf("missing scheduled task: exists=%v due=%v, want false/false", exists, due)
+	}
+}
+
+// Ignored paths and descendants of a non-recursive source must not produce a
+// debounced scan.
+func TestObserveEventHonorsIgnoreAndRecursive(t *testing.T) {
+	root := t.TempDir()
+	state := newLocalSourceWatcherState()
+	state.sources["conn"] = localSourceRecord{
+		id:        "conn",
+		root:      root,
+		recursive: false,
+		ignore:    []string{".git", "*.tmp"},
+	}
+	ctx := context.Background()
+
+	state.observeEvent(ctx, nil, fsnotify.Event{Name: filepath.Join(root, "sub", "a.md"), Op: fsnotify.Write})
+	state.observeEvent(ctx, nil, fsnotify.Event{Name: filepath.Join(root, "scratch.tmp"), Op: fsnotify.Write})
+	if len(state.pending) != 0 {
+		t.Fatalf("ignored or non-recursive events scheduled work: %v", state.pending)
+	}
+
+	state.observeEvent(ctx, nil, fsnotify.Event{Name: filepath.Join(root, "a.md"), Op: fsnotify.Write})
+	if _, ok := state.pending["conn"]; !ok {
+		t.Fatalf("event in the source root did not schedule work: %v", state.pending)
+	}
+	state.mu.Lock()
+	for _, timer := range state.timers {
+		timer.Stop()
+	}
+	state.mu.Unlock()
 }

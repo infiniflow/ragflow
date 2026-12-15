@@ -690,16 +690,24 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 			if mapping.FileID == nil {
 				continue
 			}
-			updates := map[string]interface{}{"user_id": ownerUserID}
-			if !mirrored {
-				// Linking an uploaded file must preserve its folder and owner.
-				updates["parent_id"] = datasetFolderID
+			if mirrored {
+				// A mirrored row belongs to the dataset whose source created it
+				// (its folder, source_type and owner). A second dataset that
+				// links the same file must not re-parent it or take its
+				// ownership; only fill an empty owner.
+				if err := db.WithContext(ctx).Model(&entity.File{}).
+					Where("id = ? AND tenant_id = ? AND source_type = ? AND source_locator IS NOT NULL AND (user_id IS NULL OR user_id = '')",
+						*mapping.FileID, tenantID, doc.SourceType).
+					Update("user_id", ownerUserID).Error; err != nil {
+					return err
+				}
+				continue
 			}
-			query := db.WithContext(ctx).Model(&entity.File{}).Where("id = ? AND tenant_id = ?", *mapping.FileID, tenantID)
-			if !mirrored {
-				query = query.Where("source_type = ?", string(entity.FileSourceKnowledgebase))
-			}
-			if err := query.Updates(updates).Error; err != nil {
+			// Linking an uploaded file must preserve its folder and owner.
+			updates := map[string]interface{}{"user_id": ownerUserID, "parent_id": datasetFolderID}
+			if err := db.WithContext(ctx).Model(&entity.File{}).
+				Where("id = ? AND tenant_id = ? AND source_type = ?", *mapping.FileID, tenantID, string(entity.FileSourceKnowledgebase)).
+				Updates(updates).Error; err != nil {
 				return err
 			}
 		}
@@ -776,10 +784,10 @@ func (dao *FileDAO) AddMirroredFileTx(ctx context.Context, db *gorm.DB, doc *ent
 // row owns no blob and carries the source path, which is what tells it apart
 // from a file that merely links into the dataset from the user's file space.
 func IsMirrorRow(file *entity.File) bool {
-	if file == nil || file.SourceLocator == nil || strings.TrimSpace(*file.SourceLocator) == "" {
+	if file == nil || file.SourceLocator == nil || *file.SourceLocator == "" {
 		return false
 	}
-	return file.Location == nil || strings.TrimSpace(*file.Location) == ""
+	return file.Location == nil || *file.Location == ""
 }
 
 // RemoveMirroredFile deletes a mirrored file row and then walks up the mirror
@@ -887,7 +895,44 @@ func (dao *FileDAO) MoveMirrorFile(ctx context.Context, db *gorm.DB, doc *entity
 	if doc.SourceLocator != nil {
 		updates["source_locator"] = *doc.SourceLocator
 	}
-	return db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", *mapping.FileID).Updates(updates).Error
+	if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", *mapping.FileID).Updates(updates).Error; err != nil {
+		return err
+	}
+	if doc.SourceLocator != nil {
+		// A document linked into another dataset resolves through the same file
+		// row, so its stored address must follow the source move too.
+		return dao.PropagateMirrorLocator(ctx, db, *mapping.FileID, *doc.SourceLocator, doc.ID)
+	}
+	return nil
+}
+
+// PropagateMirrorLocator copies a mirrored file's current locator onto every
+// document mapped to that file row (including documents linked into another
+// dataset), except the one that was just updated by the caller. Copies without
+// a source locator are untouched.
+func (dao *FileDAO) PropagateMirrorLocator(ctx context.Context, db *gorm.DB, fileID, locator, exceptDocID string) error {
+	var mappings []entity.File2Document
+	if err := db.WithContext(ctx).Where("file_id = ?", fileID).Find(&mappings).Error; err != nil {
+		return err
+	}
+	dir := ""
+	if index := strings.LastIndex(locator, "/"); index > 0 {
+		dir = locator[:index]
+	}
+	for _, mapping := range mappings {
+		if mapping.DocumentID == nil || *mapping.DocumentID == "" || *mapping.DocumentID == exceptDocID {
+			continue
+		}
+		if err := db.WithContext(ctx).Model(&entity.Document{}).
+			Where("id = ? AND source_locator IS NOT NULL", *mapping.DocumentID).
+			Updates(map[string]interface{}{
+				"source_locator": locator,
+				"source_dir":     dir,
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ensureMirrorFolders creates the folder rows that mirror a source document's

@@ -24,6 +24,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"ragflow/internal/localfs"
+	"strings"
 )
 
 func newFilesystemTestRoot(t *testing.T) string {
@@ -43,7 +46,7 @@ func newFilesystemTestRoot(t *testing.T) string {
 
 func snapshotDocuments(t *testing.T, root string, importMode string) map[string]SourceDocument {
 	t.Helper()
-	connector, err := NewFilesystemConnector(map[string]any{"root": root})
+	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": localfs.RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +157,7 @@ func TestFilesystemConnectorPruneFailsOnUnreadableDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
 
-	connector, err := NewFilesystemConnector(map[string]any{"root": root})
+	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": localfs.RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +169,7 @@ func TestFilesystemConnectorPruneFailsOnUnreadableDir(t *testing.T) {
 // A locator from the database must never escape the root.
 func TestFilesystemConnectorRejectsEscapingLocator(t *testing.T) {
 	root := newFilesystemTestRoot(t)
-	connector, err := NewFilesystemConnector(map[string]any{"root": root})
+	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": localfs.RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +186,7 @@ func TestFilesystemConnectorRejectsEscapingLocator(t *testing.T) {
 // Fetch reads the file behind a reference in copy mode.
 func TestFilesystemConnectorFetchReadsFile(t *testing.T) {
 	root := newFilesystemTestRoot(t)
-	connector, err := NewFilesystemConnector(map[string]any{"root": root})
+	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": localfs.RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,5 +200,166 @@ func TestFilesystemConnectorFetchReadsFile(t *testing.T) {
 	}
 	if string(data) != "todo" {
 		t.Fatalf("fetched %q, want todo", data)
+	}
+}
+
+// A symlinked root must be canonicalized: WalkDir does not descend into a
+// symlinked root, so storing the link as-is silently indexed nothing.
+func TestFilesystemConnectorCanonicalizesSymlinkRoot(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "real")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "note.md"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unsupported here: %v", err)
+	}
+	connector, err := NewFilesystemConnector(map[string]any{
+		"root":          link,
+		"root_identity": localfs.RootIdentity(target),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if connector.root != canonical {
+		t.Fatalf("connector root = %q, want canonical %q", connector.root, canonical)
+	}
+	session, err := connector.OpenSync(context.Background(), SyncRequest{ImportMode: "reference"})
+	if err != nil {
+		t.Fatalf("open sync: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil && err != io.EOF {
+		t.Fatal(err)
+	}
+	if len(batch.Documents) != 1 || batch.Documents[0].Locator != "note.md" {
+		t.Fatalf("documents from symlink root = %+v", batch.Documents)
+	}
+}
+
+// A symlink component inside the root that points outside must not be followed
+// when reading by locator.
+func TestFilesystemConnectorRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ok.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	escape := filepath.Join(root, "escape.txt")
+	if err := os.Symlink(secret, escape); err != nil {
+		t.Skipf("symlink unsupported here: %v", err)
+	}
+	connector, err := NewFilesystemConnector(map[string]any{
+		"root":          root,
+		"root_identity": localfs.RootIdentity(root),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := connector.openWithinRoot("escape.txt"); err == nil {
+		t.Fatal("openWithinRoot followed a symlink out of the root")
+	}
+	if _, err := connector.Fetch(context.Background(), FetchReference{Key: mustJSON(filesystemFetchReference{Path: "escape.txt"})}); err == nil {
+		t.Fatal("Fetch followed a symlink out of the root")
+	}
+	if data, err := connector.Fetch(context.Background(), FetchReference{Key: mustJSON(filesystemFetchReference{Path: "ok.txt"})}); err != nil || string(data) != "ok" {
+		t.Fatalf("ordinary file fetch = %q, %v", data, err)
+	}
+}
+
+// Leading and trailing spaces are part of a file name on Unix; the locator
+// must be stored and opened verbatim, not trimmed into another path.
+func TestFilesystemConnectorPreservesWhitespaceLocator(t *testing.T) {
+	root := newFilesystemTestRoot(t)
+	spaced := filepath.Join(root, " report.md")
+	if err := os.WriteFile(spaced, []byte("spaced"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	connector, err := NewFilesystemConnector(map[string]any{
+		"root":          root,
+		"root_identity": localfs.RootIdentity(root),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	absolute, err := connector.absolutePath(" report.md")
+	if err != nil {
+		t.Fatalf("absolutePath: %v", err)
+	}
+	if absolute != filepath.Join(resolvedRoot, " report.md") {
+		t.Fatalf("absolutePath = %q, want %q", absolute, spaced)
+	}
+	data, err := connector.Fetch(context.Background(), FetchReference{Key: mustJSON(filesystemFetchReference{Path: " report.md"})})
+	if err != nil {
+		t.Fatalf("fetch spaced file: %v", err)
+	}
+	if string(data) != "spaced" {
+		t.Fatalf("fetched %q, want spaced", data)
+	}
+	if _, err := connector.absolutePath("   "); err != nil {
+		// Whitespace-only path is still a name, not an empty locator.
+		t.Logf("whitespace-only absolutePath: %v", err)
+	}
+	if _, err := connector.absolutePath(""); err == nil {
+		t.Fatal("empty locator must be rejected")
+	}
+}
+
+// Runtime scans must fail closed when the source has no recorded volume
+// identity, while validating an unsaved form only needs an identifiable volume.
+func TestFilesystemConnectorRequiresRecordedVolumeIdentity(t *testing.T) {
+	root := t.TempDir()
+	unsaved, err := NewFilesystemConnector(map[string]any{"root": root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unsaved.Validate(context.Background()); err != nil {
+		t.Fatalf("validate unsaved config: %v", err)
+	}
+	if _, err := unsaved.OpenSync(context.Background(), SyncRequest{ImportMode: "reference"}); err == nil || !strings.Contains(err.Error(), "volume identity") {
+		t.Fatalf("OpenSync without recorded identity = %v, want volume identity error", err)
+	}
+}
+
+// The watcher uses the same option parsing and ignore matcher as the scanner.
+func TestFilesystemWatchOptionsAndIgnoreMatcher(t *testing.T) {
+	recursive, ignore := FilesystemWatchOptions(map[string]any{
+		"recursive": false,
+		"ignore":    ".git, *.tmp",
+	})
+	if recursive {
+		t.Fatal("recursive=false parsed as true")
+	}
+	if len(ignore) != 2 || ignore[0] != ".git" || ignore[1] != "*.tmp" {
+		t.Fatalf("ignore = %v", ignore)
+	}
+	if defaultRecursive, _ := FilesystemWatchOptions(map[string]any{}); !defaultRecursive {
+		t.Fatal("missing recursive must default to true")
+	}
+	if !FilesystemPathIgnored(ignore, "node_modules/.git", ".git") {
+		t.Fatal("ignored directory name was not matched")
+	}
+	if !FilesystemPathIgnored(ignore, "scratch.tmp", "scratch.tmp") {
+		t.Fatal("ignored glob was not matched")
+	}
+	if FilesystemPathIgnored(ignore, "2024/report.md", "report.md") {
+		t.Fatal("ordinary path matched an ignore pattern")
 	}
 }

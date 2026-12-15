@@ -3,6 +3,7 @@ package document
 import (
 	"testing"
 
+	"errors"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
@@ -223,5 +224,210 @@ func TestListSourceDirectoriesFollowsLocator(t *testing.T) {
 	}
 	if total != 1 || len(docs) != 1 || docs[0].ID != "doc-fs" {
 		t.Fatalf("2024 listing = %d docs (total %d), want only doc-fs", len(docs), total)
+	}
+}
+
+func fileRowOfDocument(t *testing.T, docID string) *entity.File {
+	t.Helper()
+	mappings, err := dao.NewFile2DocumentDAO().GetByDocumentID(t.Context(), dao.DB, docID)
+	if err != nil {
+		t.Fatalf("mappings: %v", err)
+	}
+	if len(mappings) == 0 || mappings[0].FileID == nil {
+		t.Fatalf("document %s has no file row", docID)
+	}
+	file, err := dao.NewFileDAO().GetByID(t.Context(), dao.DB, *mappings[0].FileID)
+	if err != nil {
+		t.Fatalf("file row: %v", err)
+	}
+	return file
+}
+
+// An unacknowledged revision (source_revision stored, content_hash still empty
+// because file maintenance or parse preparation failed) must be processed
+// again, not skipped as unchanged.
+func TestReferenceUnackedRevisionIsRetried(t *testing.T) {
+	svc, _, kb := setupReferenceSyncTest(t)
+	input := referenceUpsertInput(kb, "2024/report.md", "1000:11")
+	if _, err := svc.Upsert(t.Context(), input); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := dao.DB.Model(&entity.Document{}).Where("id = ?", "doc-fs").Update("content_hash", "").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := svc.Upsert(t.Context(), input)
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if again.Action != service.DocumentActionUpdated {
+		t.Fatalf("action = %q, want updated for an unacknowledged revision", again.Action)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), dao.DB, "doc-fs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.ContentHash == nil || *doc.ContentHash != "1000:11" || doc.SourceRevision == nil || *doc.SourceRevision != "1000:11" {
+		t.Fatalf("acknowledgement not restored: content_hash=%v source_revision=%v", doc.ContentHash, doc.SourceRevision)
+	}
+}
+
+// A changed revision that also lands in another directory must move the file
+// manager's mirror row into the folder matching the new path.
+func TestReferenceContentChangeInNewDirectoryMovesMirror(t *testing.T) {
+	svc, _, kb := setupReferenceSyncTest(t)
+	first := referenceUpsertInput(kb, "2024/Q4/report.md", "1000:11")
+	first.SourceDocument.SemanticIdentifier = "report.md"
+	if _, err := svc.Upsert(t.Context(), first); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	second := referenceUpsertInput(kb, "2025/report.md", "2000:12")
+	second.SourceDocument.SemanticIdentifier = "report.md"
+	if _, err := svc.Upsert(t.Context(), second); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	file := fileRowOfDocument(t, "doc-fs")
+	if file.ParentID == folderOfDataset(t, kb.ID) {
+		t.Fatalf("mirror row stayed at the dataset root; locator=%v", file.SourceLocator)
+	}
+	var parent entity.File
+	if err := dao.DB.Where("id = ?", file.ParentID).First(&parent).Error; err != nil {
+		t.Fatalf("parent folder: %v", err)
+	}
+	if parent.Name != "2025" {
+		t.Fatalf("mirror parent = %q, want 2025", parent.Name)
+	}
+	if file.SourceLocator == nil || *file.SourceLocator != "2025/report.md" {
+		t.Fatalf("mirror locator = %v", file.SourceLocator)
+	}
+}
+
+// A pure move updates the document and its mirror row together.
+func TestReferencePureMoveMovesMirrorRow(t *testing.T) {
+	svc, _, kb := setupReferenceSyncTest(t)
+	first := referenceUpsertInput(kb, "2024/report.md", "1000:11")
+	first.SourceDocument.SemanticIdentifier = "report.md"
+	if _, err := svc.Upsert(t.Context(), first); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	moved := referenceUpsertInput(kb, "archive/report.md", "1000:11")
+	moved.SourceDocument.SemanticIdentifier = "report.md"
+	if _, err := svc.Upsert(t.Context(), moved); err != nil {
+		t.Fatalf("move: %v", err)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), dao.DB, "doc-fs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.SourceLocator == nil || *doc.SourceLocator != "archive/report.md" || doc.SourceDir == nil || *doc.SourceDir != "archive" {
+		t.Fatalf("document address after move = %v / %v", doc.SourceLocator, doc.SourceDir)
+	}
+	file := fileRowOfDocument(t, "doc-fs")
+	var parent entity.File
+	if err := dao.DB.Where("id = ?", file.ParentID).First(&parent).Error; err != nil {
+		t.Fatalf("parent folder: %v", err)
+	}
+	if parent.Name != "archive" {
+		t.Fatalf("mirror parent = %q, want archive", parent.Name)
+	}
+}
+
+// A file linked into a second dataset shares the mirror row; a source move in
+// the owning dataset must update the linked document's address as well.
+func TestReferenceMovePropagatesToLinkedDocument(t *testing.T) {
+	svc, _, kb := setupReferenceSyncTest(t)
+	if _, err := svc.Upsert(t.Context(), referenceUpsertInput(kb, "2024/report.md", "1000:11")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	mappings, err := dao.NewFile2DocumentDAO().GetByDocumentID(t.Context(), dao.DB, "doc-fs")
+	if err != nil || len(mappings) == 0 || mappings[0].FileID == nil {
+		t.Fatalf("seed mapping: %v (%d)", err, len(mappings))
+	}
+	fileID := *mappings[0].FileID
+
+	insertTestKB(t, "kb-b", "tenant-1", 0, 0, 0)
+	locator := "2024/report.md"
+	name := "report.md"
+	linked := &entity.Document{
+		ID:            "doc-linked",
+		KbID:          "kb-b",
+		UserID:        "user-1",
+		ParserID:      "naive",
+		ParserConfig:  entity.JSONMap{},
+		SourceType:    "filesystem/connector-1",
+		SourceLocator: &locator,
+		Type:          "md",
+		CreatedBy:     "user-1",
+		Name:          &name,
+		Suffix:        "md",
+	}
+	if err := dao.DB.Create(linked).Error; err != nil {
+		t.Fatalf("create linked doc: %v", err)
+	}
+	if err := dao.NewFile2DocumentDAO().Create(t.Context(), dao.DB, &entity.File2Document{
+		ID:         "f2d-linked",
+		FileID:     &fileID,
+		DocumentID: &linked.ID,
+	}); err != nil {
+		t.Fatalf("link doc: %v", err)
+	}
+
+	if _, err := svc.Upsert(t.Context(), referenceUpsertInput(kb, "2025/report.md", "1000:11")); err != nil {
+		t.Fatalf("move: %v", err)
+	}
+	got, err := dao.NewDocumentDAO().GetByID(t.Context(), dao.DB, "doc-linked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SourceLocator == nil || *got.SourceLocator != "2025/report.md" {
+		t.Fatalf("linked document locator = %v, want 2025/report.md", got.SourceLocator)
+	}
+	if got.SourceDir == nil || *got.SourceDir != "2025" {
+		t.Fatalf("linked document source_dir = %v, want 2025", got.SourceDir)
+	}
+}
+
+// Reference admission rejects a file the filesystem connector's
+// max_document_bytes limit refuses instead of reporting import success and
+// letting the read path fail later.
+func TestReferenceAdmissionRejectsOversizedSource(t *testing.T) {
+	svc, _, kb := setupReferenceSyncTest(t)
+	input := referenceUpsertInput(kb, "2024/big.md", "1000:11")
+	input.SourceDocument.SizeBytes = (128 << 20) + 1
+	if _, err := svc.Upsert(t.Context(), input); !errors.Is(err, service.ErrSourceDocumentTooLarge) {
+		t.Fatalf("oversized reference error = %v, want ErrSourceDocumentTooLarge", err)
+	}
+	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), dao.DB, "doc-fs"); err == nil {
+		t.Fatal("oversized reference file must not create a document row")
+	}
+
+	smallLimit := referenceUpsertInput(kb, "2024/small-limit.md", "2000:12")
+	smallLimit.TaskContext.Connector.Config = entity.ConnectorConfig{"max_document_bytes": 4}
+	smallLimit.SourceDocument.SizeBytes = 5
+	if _, err := svc.Upsert(t.Context(), smallLimit); !errors.Is(err, service.ErrSourceDocumentTooLarge) {
+		t.Fatalf("configured limit error = %v, want ErrSourceDocumentTooLarge", err)
+	}
+}
+
+// A leading space is part of the file name; the locator must be stored exactly
+// as the scanner reported it.
+func TestReferenceLocatorKeepsWhitespace(t *testing.T) {
+	svc, _, kb := setupReferenceSyncTest(t)
+	input := referenceUpsertInput(kb, " report.md", "1000:11")
+	input.SourceDocument.SemanticIdentifier = "report.md"
+	if _, err := svc.Upsert(t.Context(), input); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), dao.DB, "doc-fs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.SourceLocator == nil || *doc.SourceLocator != " report.md" {
+		got := "<nil>"
+		if doc.SourceLocator != nil {
+			got = *doc.SourceLocator
+		}
+		t.Fatalf("locator = %q, want %q", got, " report.md")
 	}
 }

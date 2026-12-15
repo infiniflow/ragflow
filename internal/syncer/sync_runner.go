@@ -390,6 +390,12 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 					"[WARN] Skipped unsupported file "+sourceDocumentName(sourceDocument)+": "+err.Error())
 				continue
 			}
+			if errors.Is(err, service.ErrSourceDocumentTooLarge) {
+				stats.Skipped++
+				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file",
+					"[WARN] Skipped oversized file "+sourceDocumentName(sourceDocument)+": "+err.Error())
+				continue
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -478,7 +484,11 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 	if stored == "" {
 		stored = resolved.StoredFingerprint
 	}
-	if sourceDocument.Fingerprint != "" && stored == sourceDocument.Fingerprint && resolved.StoredLocator == sourceDocument.Locator {
+	if sourceDocument.Fingerprint != "" && stored == sourceDocument.Fingerprint && resolved.StoredLocator == sourceDocument.Locator &&
+		(resolved.StoredRevision == "" || resolved.StoredFingerprint == resolved.StoredRevision) {
+		// For a reference document the revision matches the source but the
+		// fingerprint column is the acknowledgement that file maintenance and
+		// parse preparation finished. A crash before that must not skip the sink.
 		return service.DocumentUpsertResult{DocID: resolved.DocID, Action: service.DocumentActionSkipped}, nil
 	}
 

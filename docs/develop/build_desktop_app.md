@@ -25,16 +25,23 @@ external backend runs inside the process.
 Every listener binds `127.0.0.1` on an ephemeral port. The engine archive is linked statically, so
 a desktop binary is one file with no shared object to find at run time.
 
+These binaries are inputs to the installable app: macOS `.app`/`.dmg`, Linux `.deb`/AppImage, and a
+Windows NSIS installer. To build the package for a platform, see [Package the app](#package-the-app).
+
 ## Prerequisites
 
 - Go 1.27 or later, a cgo toolchain (with LLD 20 and `binutils` on Linux), and the native static
   libraries from `uv run tools/scripts/download_dev_deps.py` — the same prerequisites as
-  [Launch Service from Source](./launch_ragflow_from_source.md). RAGFlow's analyzer, including the
-  tokenizer, is the Rust `librag_analyzer.a` from the `infinity-dev` package below.
+  [Launch Service from Source](./launch_ragflow_from_source.md). On Linux and macOS RAGFlow's
+  analyzer, including the tokenizer, is the Rust `librag_analyzer.a` from the `infinity-dev`
+  package below.
 - `uv`, which downloads the pinned `infinity-dev` package on Linux and macOS when the cache lacks it.
 - Node.js 18 or later, or a prebuilt `web/dist` — see [Frontend bundle](#frontend-bundle).
-- Rust with `cargo`, only when the engine has to be compiled from a source checkout: see
-  [Prepare Infinity's embedded engine](#prepare-infinitys-embedded-engine).
+- Rust with `cargo` to package the app with Tauri, and to build the engine from a source checkout:
+  see [Prepare Infinity's embedded engine](#prepare-infinitys-embedded-engine). With the
+  `infinity-dev` package in place, the bare `--desktop` binaries need no Rust.
+- Tauri CLI and the platform's WebView / packaging packages when building the installable app —
+  see [Package the app](#package-the-app).
 - `objcopy` (or `llvm-objcopy`) on Linux; macOS needs none.
 
 ## Prepare Infinity's embedded engine
@@ -263,15 +270,115 @@ build).
 
 ## Package the app
 
-`desktop/build.sh` builds the engine, stages the bundle inputs, and packages the platform artifact
-(`.app`/`.dmg`, `.deb`, `.AppImage`, `.exe`) with Tauri:
+`desktop/build.sh` turns the desktop binaries into the platform installer / app bundle. It rebuilds
+the engine (`bash build.sh --desktop`), updates the icon set, stages the bundle inputs, then runs
+`cargo tauri build` with the platform config:
+
+| Platform | Config merged by Tauri | Targets | Artifacts under `desktop/src-tauri/target/release/bundle/` |
+| --- | --- | --- | --- |
+| macOS | `tauri.macos.conf.json` | `app`, `dmg` | `macos/*.app`, `dmg/*.dmg` |
+| Linux | `tauri.linux.conf.json` | `deb`, `appimage` | `deb/*.deb`, `appimage/*.AppImage` |
+| Windows | `tauri.windows.conf.json` | `nsis` | `nsis/*.exe` |
+
+Each platform config bundles the staged sidecar (`binaries/ragflow-desktop`, on Windows with
+`office_oxide.dll`, `onnxruntime.dll`, `pdfium.dll` and `librag_tokenizer_c_api.dll` beside it),
+`resource/`, `conf/`, `deepdoc/` and `deps/`. `desktop/build.sh` prints the size and path of every
+artifact it produced.
+
+### Common steps
+
+On every platform the packaging run needs the desktop build prerequisites above plus:
+
+- `cargo install tauri-cli --version "^2" --locked` — the Tauri CLI, installed once.
+- `uv run tools/scripts/download_dev_deps.py` — populates `internal/rag/res/deepdoc/` (the `.ort`
+  models and `ocr.res`) and `deps/` (the cl100k table and embedding tokenizer assets) that
+  `desktop/stage-resources.sh` copies into the bundle, and the native static libraries for the
+  engine. A missing `deepdoc/` or `deps/` makes the packaged app unusable at start-up.
+
+Then from the repository root:
 
 ```bash
-cargo install tauri-cli --version "^2" --locked    # once
 bash desktop/build.sh
 ```
 
-`--no-engine` reuses the binaries already in `bin/`, and `--dev` runs `tauri dev` against them.
+Options of `desktop/build.sh`:
+
+- `--no-engine` reuses `bin/ragflow-desktop` as is instead of rebuilding it. Use it after
+  `build.sh --desktop` when only the bundle changed.
+- `--dev` runs `cargo tauri dev` instead of packaging, with `bin/ragflow-desktop` and
+  `bin/resource` exported for the dev window.
+- `--icons` only regenerates `desktop/src-tauri/icons/` from `desktop/app-icon.png`.
+- Any other argument is forwarded to `cargo tauri build`, for example `--bundles app` to build
+  only the macOS `.app`, or `--bundles dmg`.
+
+`RAGFLOW_DESKTOP_BINARY` overrides which engine binary `desktop/stage-sidecar.sh` copies into
+`src-tauri/binaries/`. `RAGFLOW_RESOURCE_DIR` picks the analyzer tree to stage, and
+`RAGFLOW_RESOURCE_INCLUDE` widens the staged subset (default `rag wordnet opencc`; add `jieba`,
+`ik`, `mecab` or `spacy` only if the build needs those analyzers).
+
+### macOS (Apple Silicon)
+
+Prerequisites: Xcode Command Line Tools (clang, `make`, `hdiutil`) and Rust; no other system
+packages. The macOS package is Apple Silicon only, because the `infinity-dev` package does not
+exist for Intel macOS.
+
+```bash
+cargo install tauri-cli --version "^2" --locked
+uv run tools/scripts/download_dev_deps.py
+bash desktop/build.sh
+```
+
+The run produces `desktop/src-tauri/target/release/bundle/macos/RAGFlow.app` and
+`desktop/src-tauri/target/release/bundle/dmg/RAGFlow_<version>_aarch64.dmg` (version from
+`desktop/src-tauri/tauri.conf.json`, currently `0.1.0`). The bundle is unsigned, so a copy
+downloaded elsewhere is blocked by Gatekeeper until it is allowed in System Settings or stripped
+of the quarantine attribute (`xattr -dr com.apple.quarantine RAGFlow.app`).
+
+### Linux
+
+Tauri needs the WebKitGTK development packages and the AppImage tooling; on Debian/Ubuntu:
+
+```bash
+sudo apt install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev \
+  libssl-dev libayatana-appindicator3-dev librsvg2-dev
+cargo install tauri-cli --version "^2" --locked
+uv run tools/scripts/download_dev_deps.py
+bash desktop/build.sh
+```
+
+The run produces `bundle/deb/*.deb` and `bundle/appimage/*.AppImage` for the host architecture
+(x86_64 or aarch64). AppImage packaging needs the AppImage type-2 runtime, which `appimagetool`
+otherwise downloads from GitHub on every build. `desktop/build.sh` caches it in
+`${XDG_CACHE_HOME:-$HOME/.cache}/ragflow-desktop/runtime-<arch>`, fetching it once or lifting it
+from the `linuxdeploy-*-<arch>.AppImage` the Tauri CLI already caches, and passes it through
+`LDAI_RUNTIME_FILE`. For an offline build, pre-seed that file or set `LDAI_RUNTIME_FILE` yourself;
+the Tauri CLI's `linuxdeploy` AppImage and plugins still have to be cached in `~/.cache/tauri`.
+
+### Windows (NSIS installer)
+
+Run from Git Bash (or an MSYS2 MinGW64 shell): every build script in this repository is bash.
+Prerequisites besides the common steps: Go with MinGW-w64 (GCC, whose binutils supply the
+`objcopy` and `nm` the engine staging uses) for cgo, Rust (with the `x86_64-pc-windows-gnu` target
+when the Infinity engine is built from a source checkout), CMake for the tokenizer DLL, `uv`, and
+Node.js 18+ for the frontend. Tauri's NSIS installer installs the WebView2 runtime on the target
+when it is missing (its default mode downloads the bootstrapper during installation).
+
+The engine for Windows has no `infinity-dev` package: use a pre-built
+`$RAGFLOW_NATIVE_LIBS_DIR/infinity-embedded/lib/infinity_embedded.lib` or a source checkout via
+`RAGFLOW_INFINITY_DIR` (see [Prepare Infinity's embedded engine](#prepare-infinitys-embedded-engine)).
+
+```bash
+cargo install tauri-cli --version "^2" --locked
+uv run tools/scripts/download_dev_deps.py
+bash desktop/build.sh
+```
+
+The run produces `desktop/src-tauri/target/release/bundle/nsis/*.exe`. `build.sh --desktop` stages
+`office_oxide.dll`, `pdfium.dll` and `onnxruntime.dll` next to `bin/ragflow-desktop.exe`;
+`desktop/stage-sidecar.sh` copies every DLL beside the binary, together with
+`librag_tokenizer_c_api.dll` (written to `bin/` by the Windows tokenizer build), into
+`src-tauri/binaries/`, which is what Tauri bundles beside the sidecar. Tauri downloads the NSIS
+toolchain on the first packaging run, so that run needs network access.
 
 ## Troubleshooting
 
@@ -286,3 +393,6 @@ bash desktop/build.sh
 | `cargo reported success but no engine library is in ...` | Cargo wrote to a different `CARGO_TARGET_DIR`. Unset it, or point `RAGFLOW_INFINITY_EMBEDDED_LIB` at the archive. |
 | `no symbols needing a rename were found` | The engine archive's layout changed. The staging step renames zstd and personality symbols and refuses an archive it cannot separate; update `_infinity_rename_pairs` in `build.sh`. |
 | `objcopy is required to prepare the static engine archive` | Install `binutils` (or `llvm-objcopy`) — Linux only. |
+| `tauri-cli is missing` | Install it once: `cargo install tauri-cli --version "^2" --locked`. |
+| `stage-sidecar: the engine binary is missing` | Run `bash build.sh --desktop` first (or drop `--no-engine`), or point `RAGFLOW_DESKTOP_BINARY` at an existing `ragflow-desktop` binary. |
+| `stage-resources: no analyzer resource tree found` | Let `build.sh --desktop` provide `bin/resource` (from `infinity-dev` on Linux/macOS, or from a checkout), set `RAGFLOW_RESOURCE_DIR`, or clone the resource tree into `./resource`. |

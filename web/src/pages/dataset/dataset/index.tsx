@@ -223,6 +223,7 @@ export default function Dataset() {
           <DatasetDirectoryBar
             parentPath={parentPath}
             onChange={(path) => {
+              clearRowSelection();
               setParentPath(path);
               setPagination({ page: 1 });
             }}
@@ -230,6 +231,7 @@ export default function Dataset() {
           <DatasetTable
             folders={folders}
             onEnterFolder={(path) => {
+              clearRowSelection();
               setParentPath(path);
               setPagination({ page: 1 });
             }}

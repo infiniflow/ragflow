@@ -39,6 +39,13 @@ const (
 // stops at the same file.
 var ErrUnsupportedDocumentType = errors.New("unsupported document type")
 
+// ErrSourceDocumentTooLarge reports a reference document the filesystem
+// source's max_document_bytes limit refuses at admission. Like an unsupported
+// type it describes one file, not the sync: the file is skipped and the rest of
+// the tree still indexes. Files that grow past the limit after the scan are
+// still rejected by the read path.
+var ErrSourceDocumentTooLarge = errors.New("source document exceeds the size limit")
+
 // DocumentUpsertInput describes one normalized source document write.
 type DocumentUpsertInput struct {
 	TaskContext    SyncTaskContext

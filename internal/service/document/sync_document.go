@@ -18,11 +18,13 @@ package document
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"ragflow/internal/common"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"ragflow/internal/dao"
@@ -94,6 +96,12 @@ func syncDocumentUnchanged(doc *entity.Document, w syncWrite) bool {
 		if doc.SourceLocator == nil || *doc.SourceLocator != w.locator {
 			return false
 		}
+		// source_revision records the source side; content_hash is the
+		// acknowledgement that file maintenance and parse preparation finished.
+		// A crash between them must be retried, not skipped as unchanged.
+		if doc.ContentHash == nil || *doc.ContentHash != w.fingerprint {
+			return false
+		}
 		return doc.SourceRevision != nil && *doc.SourceRevision == w.fingerprint
 	}
 	return doc.ContentHash != nil && *doc.ContentHash == w.fingerprint
@@ -106,6 +114,9 @@ func syncDocumentMoved(doc *entity.Document, w syncWrite) bool {
 	if doc == nil || !w.reference {
 		return false
 	}
+	if doc.ContentHash == nil || *doc.ContentHash != w.fingerprint {
+		return false
+	}
 	if doc.SourceRevision == nil || *doc.SourceRevision != w.fingerprint {
 		return false
 	}
@@ -116,24 +127,32 @@ func syncDocumentMoved(doc *entity.Document, w syncWrite) bool {
 // file-manager row follows: it moves into the folder that mirrors the new path,
 // so the tree the user browses is the tree on disk.
 func (s *DocumentService) applySyncDocumentMove(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, filename string, w syncWrite) error {
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]any{
-		"name":           filename,
-		"source_locator": w.locator,
-		"source_dir":     w.dir,
-	}); err != nil {
-		return err
-	}
-	doc.Name = &filename
-	doc.SourceLocator = &w.locator
-	if err := s.updateSyncDocumentFile(ctx, input, doc); err != nil {
-		return err
-	}
 	kb := &input.TaskContext.Knowledgebase
 	kbFolder, err := s.ensureKBFolder(ctx, kb, input.TaskContext.Connector.TenantID)
 	if err != nil {
 		return err
 	}
-	return s.fileDAO.MoveMirrorFile(ctx, dao.DB, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID)
+	// The document address and its file-manager row commit together: a crash
+	// between them would leave the next scan seeing the new address as already
+	// current and never move the mirror row.
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.documentDAO.UpdateByID(ctx, tx, doc.ID, map[string]any{
+			"name":           filename,
+			"source_locator": w.locator,
+			"source_dir":     w.dir,
+		}); err != nil {
+			return err
+		}
+		doc.Name = &filename
+		locator := w.locator
+		dir := w.dir
+		doc.SourceLocator = &locator
+		doc.SourceDir = &dir
+		if err := s.updateSyncDocumentFileTx(ctx, tx, input, doc); err != nil {
+			return err
+		}
+		return s.fileDAO.MoveMirrorFile(ctx, tx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID)
+	})
 }
 
 // Upsert stores one normalized source document.
@@ -159,10 +178,23 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	}
 	w.reference = input.ImportMode == entity.ImportModeReference
 	if w.reference {
-		w.locator = strings.TrimSpace(input.SourceDocument.Locator)
+		// The locator is the path itself: trimming it would collapse
+		// " report.md" into "report.md" and read another file. Only an actually
+		// empty value is missing.
+		w.locator = input.SourceDocument.Locator
 		w.dir = syncDocumentSourceDir(w.locator)
 		if w.locator == "" {
 			return service.DocumentUpsertResult{}, fmt.Errorf("reference import needs a source locator for %s", input.DocumentID)
+		}
+	}
+
+	if w.reference {
+		// Admission uses the size the scanner reported; a file that grows after
+		// scanning is still stopped by the read-side limit in OpenLocator.
+		if size := syncDocumentSize(input); size > 0 {
+			if limit := syncDocumentMaxBytes(input.TaskContext.Connector.Config); limit > 0 && size > limit {
+				return service.DocumentUpsertResult{}, fmt.Errorf("%w: %s is %d bytes (limit %d)", service.ErrSourceDocumentTooLarge, w.locator, size, limit)
+			}
 		}
 	}
 
@@ -391,6 +423,19 @@ func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.
 	if err := s.updateSyncDocumentFile(ctx, input, doc); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
+	// A changed revision can also change the directory. The file-manager row
+	// mirrors the source path, so it must follow the move here too, not only on
+	// the pure-rename branch.
+	if w.reference && (previousSource.SourceLocator == nil || *previousSource.SourceLocator != w.locator) {
+		kb := &input.TaskContext.Knowledgebase
+		kbFolder, folderErr := s.ensureKBFolder(ctx, kb, input.TaskContext.Connector.TenantID)
+		if folderErr != nil {
+			return service.DocumentUpsertResult{}, folderErr
+		}
+		if err := s.fileDAO.MoveMirrorFile(ctx, dao.DB, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
+			return service.DocumentUpsertResult{}, err
+		}
+	}
 	// write metadata and do `auto_parse`
 	if err := s.afterSyncDocumentUpsert(ctx, input, doc, true, contentHash, w); err != nil {
 		return service.DocumentUpsertResult{}, err
@@ -422,8 +467,11 @@ func (s *DocumentService) publishSyncDocumentTx(ctx context.Context, tx *gorm.DB
 	if w.reference {
 		updates["source_locator"] = w.locator
 		updates["source_dir"] = w.dir
-		updates["source_revision"] = w.fingerprint
 		updates["location"] = nil
+		// source_revision is the completion acknowledgement written by
+		// afterSyncDocumentUpsert after file maintenance and parse preparation.
+		// Writing it here would make a failed later step look unchanged to the
+		// next scan, so that step would never be retried.
 	} else {
 		updates["location"] = w.location
 	}
@@ -434,10 +482,8 @@ func (s *DocumentService) publishSyncDocumentTx(ctx context.Context, tx *gorm.DB
 	if w.reference {
 		locator := w.locator
 		dir := w.dir
-		revision := w.fingerprint
 		doc.SourceLocator = &locator
 		doc.SourceDir = &dir
-		doc.SourceRevision = &revision
 		doc.Location = nil
 	} else {
 		location := w.location
@@ -548,7 +594,11 @@ func (s *DocumentService) ensureSyncDocumentPostWrite(ctx context.Context, input
 
 // updateSyncDocumentFile updates the file-manager row linked to a synced document.
 func (s *DocumentService) updateSyncDocumentFile(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document) error {
-	mappings, err := s.file2DocumentDAO.GetByDocumentID(ctx, dao.DB, doc.ID)
+	return s.updateSyncDocumentFileTx(ctx, dao.DB, input, doc)
+}
+
+func (s *DocumentService) updateSyncDocumentFileTx(ctx context.Context, db *gorm.DB, input service.DocumentUpsertInput, doc *entity.Document) error {
+	mappings, err := s.file2DocumentDAO.GetByDocumentID(ctx, db, doc.ID)
 	if err != nil {
 		return err
 	}
@@ -559,7 +609,7 @@ func (s *DocumentService) updateSyncDocumentFile(ctx context.Context, input serv
 		if folderErr != nil {
 			return folderErr
 		}
-		return s.addFileFromKB(ctx, doc, kbFolder.ID, input.TaskContext.Knowledgebase.TenantID, kbFolder.UserID)
+		return s.addFileFromKBTx(ctx, db, doc, kbFolder.ID, input.TaskContext.Knowledgebase.TenantID, kbFolder.UserID)
 	}
 
 	name := ""
@@ -578,11 +628,49 @@ func (s *DocumentService) updateSyncDocumentFile(ctx context.Context, input serv
 		updates["location"] = *doc.Location
 	}
 	if doc.SourceLocator != nil {
-		// The file row mirrors the path only; the folder column is a document
-		// query dimension and has no counterpart on files.
 		updates["source_locator"] = *doc.SourceLocator
 	}
-	return s.fileDAO.UpdateByID(ctx, dao.DB, *mappings[0].FileID, updates)
+	if err := s.fileDAO.UpdateByID(ctx, db, *mappings[0].FileID, updates); err != nil {
+		return err
+	}
+	if doc.SourceLocator != nil {
+		return s.fileDAO.PropagateMirrorLocator(ctx, db, *mappings[0].FileID, *doc.SourceLocator, doc.ID)
+	}
+	return nil
+}
+
+// syncDocumentMaxBytes reads the source's max_document_bytes setting, which is
+// what the filesystem reader enforces. Missing or invalid values use the
+// connector default (128 MiB).
+func syncDocumentMaxBytes(config entity.ConnectorConfig) int64 {
+	const defaultMax = 128 << 20
+	value, ok := config["max_document_bytes"]
+	if !ok {
+		return defaultMax
+	}
+	var parsed int64
+	switch typed := value.(type) {
+	case int:
+		parsed = int64(typed)
+	case int64:
+		parsed = typed
+	case float64:
+		parsed = int64(typed)
+	case json.Number:
+		if v, err := typed.Int64(); err == nil {
+			parsed = v
+		}
+	case string:
+		if v, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64); err == nil {
+			parsed = v
+		}
+	default:
+		return defaultMax
+	}
+	if parsed <= 0 {
+		return defaultMax
+	}
+	return parsed
 }
 
 // syncDocumentFilename returns a bounded filename for a synced source document.

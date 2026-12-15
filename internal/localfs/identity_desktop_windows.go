@@ -24,24 +24,73 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// rootIdentity returns the volume serial number Windows reports for the drive
-// that holds path. The call takes a drive root ("C:\"), not a directory, so the
-// path is reduced to its volume first.
+// rootIdentity returns a stable identity for the volume or file share that
+// holds path. A drive letter uses its volume serial number; a UNC share uses
+// the share name (lower-cased) because serial numbers are not unique across
+// servers and may not be reported for a network share at all. An empty value
+// means the path is not a volume or share root this platform can identify.
 func rootIdentity(path string) string {
-	volume := strings.TrimSpace(path)
-	if len(volume) < 2 || volume[1] != ':' {
+	root, isUNC := volumeRoot(path)
+	if root == "" {
 		return ""
 	}
-	root := volume[:2] + `\`
-	rootPtr, err := windows.UTF16PtrFromString(root)
-	if err != nil {
-		return ""
+	if isUNC {
+		// The share itself is the stable object: two servers can expose the
+		// same serial, and GetVolumeInformation may fail for a share. Include
+		// the queried serial when the system reports one.
+		identity := "v2:" + strings.ToLower(strings.TrimSuffix(root, `\`))
+		if serial, ok := volumeSerial(root); ok {
+			identity += ":" + itoa(serial)
+		}
+		return identity
 	}
-	var serial, maxComponent, flags uint32
-	if err := windows.GetVolumeInformation(rootPtr, nil, 0, &serial, &maxComponent, &flags, nil, 0); err != nil {
+	serial, ok := volumeSerial(root)
+	if !ok {
 		return ""
 	}
 	return "v1:" + itoa(serial)
+}
+
+// volumeRoot normalizes an absolute Windows path to the root that
+// GetVolumeInformation accepts and reports whether it is a UNC share.
+func volumeRoot(path string) (string, bool) {
+	cleaned := strings.TrimSpace(path)
+	if cleaned == "" {
+		return "", false
+	}
+	// Accept the extended-length forms: \\?\C:\dir and \\?\UNC\server\share\dir.
+	if strings.HasPrefix(cleaned, `\\?\UNC\`) {
+		cleaned = `\\` + cleaned[len(`\\?\UNC\`):]
+	} else if strings.HasPrefix(cleaned, `\\?\`) {
+		cleaned = cleaned[len(`\\?\`):]
+	}
+	if strings.HasPrefix(cleaned, `\\`) {
+		rest := strings.TrimPrefix(cleaned, `\\`)
+		parts := strings.SplitN(rest, `\`, 3)
+		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+			return "", false
+		}
+		return `\\` + parts[0] + `\` + parts[1] + `\`, true
+	}
+	if len(cleaned) >= 2 && cleaned[1] == ':' {
+		drive := cleaned[0]
+		if (drive >= 'a' && drive <= 'z') || (drive >= 'A' && drive <= 'Z') {
+			return cleaned[:2] + `\`, false
+		}
+	}
+	return "", false
+}
+
+func volumeSerial(root string) (uint32, bool) {
+	rootPtr, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return 0, false
+	}
+	var serial, maxComponent, flags uint32
+	if err := windows.GetVolumeInformation(rootPtr, nil, 0, &serial, &maxComponent, &flags, nil, 0); err != nil {
+		return 0, false
+	}
+	return serial, true
 }
 
 func itoa(value uint32) string {

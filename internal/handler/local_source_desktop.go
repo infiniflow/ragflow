@@ -162,6 +162,10 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 		ownerID = user.ID
 	}
 	rootIdentity := localfs.RootIdentity(root)
+	if rootIdentity == "" {
+		common.RespondError(c, common.CodeDataError, "cannot identify the volume holding "+root+"; only local drives and UNC shares are supported")
+		return
+	}
 	connector := &entity.Connector{
 		ID:           common.GenerateUUID(),
 		UserID:       ownerID,
@@ -190,11 +194,11 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 		return
 	}
 
-	taskIDs, err := connectors.LinkDatasetConnectors(ctx, dao.DB, datasetID, []dao.DatasetConnectorLink{{
+	taskIDs, err := connectors.LinkDatasetConnector(ctx, dao.DB, datasetID, dao.DatasetConnectorLink{
 		ID:         connector.ID,
 		AutoParse:  autoParse,
 		ImportMode: importMode,
-	}})
+	})
 	if err != nil {
 		_ = connectors.DeleteByID(ctx, dao.DB, connector.ID)
 		common.RespondError(c, common.CodeServerError, err.Error())
@@ -224,6 +228,11 @@ func (h *LocalSourceHandler) Get(c *gin.Context) {
 		return
 	}
 	datasetID := h.datasetID(c)
+	if err := checkDatasetReadAccess(ctx, datasetID); err != nil {
+		code, message := permissionResponse(err)
+		common.RespondError(c, code, message)
+		return
+	}
 	connector, mode, err := loadDatasetLocalSource(ctx, datasetID)
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
@@ -296,27 +305,43 @@ func (h *LocalSourceHandler) Delete(c *gin.Context) {
 	}
 
 	connectors := dao.NewConnectorDAO()
-	if _, err := connectors.LinkDatasetConnectors(ctx, dao.DB, datasetID, nil); err != nil {
+	// Stop this source's tasks and park the connector before touching its
+	// documents, so a scan running in parallel cannot put back what the cleanup
+	// removes. The connector and its binding stay until every document is gone:
+	// a failed removal has to remain visible and retryable.
+	if err := connectors.UpdateByID(ctx, dao.DB, connector.ID, map[string]interface{}{
+		"status": string(entity.TaskStatusCancel),
+	}); err != nil {
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	if err := connectors.CancelConnectorTasks(ctx, dao.DB, connector.ID, datasetID); err != nil {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
 	}
 
-	if h.documents != nil {
-		sourceType := localSourceTypePrefix + connector.ID
-		documents, err := connectors.ListDocumentsByKBAndSourceType(ctx, dao.DB, datasetID, sourceType)
-		if err == nil {
-			for _, doc := range documents {
-				if doc == nil {
-					continue
-				}
-				if delErr := h.documents.DeleteDocument(ctx, doc.ID); delErr != nil {
-					common.Warn(fmt.Sprintf("local source: delete document %s failed: %v", doc.ID, delErr))
-				}
-			}
+	sourceType := localSourceTypePrefix + connector.ID
+	documents, err := connectors.ListDocumentsBySourceType(ctx, dao.DB, sourceType)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "list the source documents: "+err.Error())
+		return
+	}
+	if len(documents) > 0 && h.documents == nil {
+		common.RespondError(c, common.CodeServerError, "document service is not configured")
+		return
+	}
+	for _, doc := range documents {
+		if doc == nil {
+			continue
+		}
+		if delErr := h.documents.DeleteDocument(ctx, doc.ID); delErr != nil {
+			common.Warn(fmt.Sprintf("local source: delete document %s failed: %v", doc.ID, delErr))
+			common.RespondError(c, common.CodeServerError, fmt.Sprintf("delete document %s: %v", doc.ID, delErr))
+			return
 		}
 	}
 
-	if err := connectors.DeleteByID(ctx, dao.DB, connector.ID); err != nil {
+	if err := connectors.RemoveDatasetConnector(ctx, dao.DB, datasetID, connector.ID); err != nil {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
 	}
@@ -363,7 +388,13 @@ func checkLocalSourceVolume(ctx context.Context, connector *entity.Connector) er
 		stored, _ = config["root_identity"].(string)
 	}
 	current := localfs.RootIdentity(root)
-	if stored == "" || current == "" || stored == current {
+	if stored == "" {
+		return fmt.Errorf("the source %s has no recorded volume identity; remove and re-add the folder", root)
+	}
+	if current == "" {
+		return fmt.Errorf("cannot identify the volume holding %s", root)
+	}
+	if stored == current {
 		return nil
 	}
 	// Record the mismatch so the UI can explain why scanning stops.
@@ -379,6 +410,12 @@ func checkDatasetWriteAccess(ctx context.Context, datasetID string) error {
 	return permission.NewDatabaseChecker(dao.DB).CheckResource(ctx,
 		permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
 		permission.OperationUpdate)
+}
+
+func checkDatasetReadAccess(ctx context.Context, datasetID string) error {
+	return permission.NewDatabaseChecker(dao.DB).CheckResource(ctx,
+		permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID},
+		permission.OperationRead)
 }
 
 // normalizeLocalSourceRoot expands "~", makes the path absolute and checks that
@@ -406,10 +443,16 @@ func normalizeLocalSourceRoot(raw string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("%s is not a directory", absolute)
 	}
-	if _, err := os.ReadDir(absolute); err != nil {
-		return "", fmt.Errorf("read %s: %w", absolute, err)
+	// Store the target, not a symlink to it: WalkDir does not descend into a
+	// symlinked root, and the volume guard should compare the real directory.
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return "", fmt.Errorf("resolve path %s: %w", absolute, err)
 	}
-	return absolute, nil
+	if _, err := os.ReadDir(resolved); err != nil {
+		return "", fmt.Errorf("read %s: %w", resolved, err)
+	}
+	return resolved, nil
 }
 
 // ensureNoOverlappingRoot refuses a folder that overlaps one another dataset
