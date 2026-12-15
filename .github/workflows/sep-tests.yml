@@ -799,9 +799,18 @@ jobs:
             else
               echo "::warning::Failed to copy ragflow logs to ${LOG_DEST}; continuing"
             fi
-            echo "ragflow log" && sudo tail -n 200 docker/ragflow-logs/ragflow_server.log || true
           else
-            echo "No docker/ragflow-logs directory found; skipping log collection"
+            echo "No mounted RAGFlow log directory found"
+          fi
+          LOG_FILE=docker/ragflow-logs/ragflow_standalone.log
+          echo "RAGFlow log"
+          if sudo test -s "${LOG_FILE}"; then
+            sudo tail -n 200 "${LOG_FILE}" || true
+          elif [[ -n "${RAGFLOW_CONTAINER:-}" ]]; then
+            sudo docker logs --tail 200 "${RAGFLOW_CONTAINER}" 2>&1 | tee "${ARTIFACTS_DIR}/ragflow-container.log" ||
+              echo "::warning::Failed to collect RAGFlow container logs"
+          else
+            echo "No RAGFlow server log or container available"
           fi
           sudo rm -rf docker/ragflow-logs || true
 
@@ -1298,9 +1307,18 @@ jobs:
             else
               echo "::warning::Failed to copy ragflow logs to ${LOG_DEST}; continuing"
             fi
-            echo "ragflow log" && sudo tail -n 200 docker/ragflow-logs/ragflow_server.log || true
           else
-            echo "No docker/ragflow-logs directory found; skipping log collection"
+            echo "No mounted RAGFlow log directory found"
+          fi
+          LOG_FILE=docker/ragflow-logs/ragflow_standalone.log
+          echo "RAGFlow log"
+          if sudo test -s "${LOG_FILE}"; then
+            sudo tail -n 200 "${LOG_FILE}" || true
+          elif [[ -n "${RAGFLOW_CONTAINER:-}" ]]; then
+            sudo docker logs --tail 200 "${RAGFLOW_CONTAINER}" 2>&1 | tee "${ARTIFACTS_DIR}/ragflow-container.log" ||
+              echo "::warning::Failed to collect RAGFlow container logs"
+          else
+            echo "No RAGFlow server log or container available"
           fi
           sudo rm -rf docker/ragflow-logs || true
 
