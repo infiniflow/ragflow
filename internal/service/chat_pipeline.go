@@ -1818,11 +1818,15 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			systemPrompt = strings.ReplaceAll(sp, "{date}", time.Now().UTC().Format(time.RFC3339))
 		}
 
-		// 1b. Resolve LLM model config (needed early for model_type dispatch).
+		// 1b. Resolve LLM model config (needed early for model_type dispatch and context fitting).
 		llmModelConfig, _, _, _, err := s.getLLMModelConfig(ctx, chat)
 		factoryName := ""
+		modelMaxTokens := 8192
 		if err == nil && llmModelConfig != nil {
 			factoryName, _ = llmModelConfig["llm_factory"].(string)
+			if mt, ok := llmModelConfig["max_tokens"].(int); ok && mt > 0 {
+				modelMaxTokens = mt
+			}
 		}
 		if factoryName == "" {
 			factoryName = factoryFromLLMID(chat.LLMID)
@@ -1918,19 +1922,15 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			}
 		}
 
-		// 6. Build messages for driver. Convert last user msg to multimodal if images present.
-		var chatMessages []modelModule.Message
-		if systemPrompt != "" {
-			chatMessages = append(chatMessages, modelModule.Message{
-				Role:    "system",
-				Content: systemPrompt,
-			})
-		}
-		for i, m := range msg {
+		// 6. Fit messages within the model context budget, then convert to
+		// driver messages (including multimodal conversion on the last user turn).
+		fittedMessages := s.fitSoloMessages(systemPrompt, msg, modelMaxTokens)
+		chatMessages := make([]modelModule.Message, 0, len(fittedMessages))
+		for i, m := range fittedMessages {
 			role, _ := m["role"].(string)
 			content := m["content"]
 			// Multimodal conversion for the last user message.
-			if i == len(msg)-1 && role == "user" && len(imageFiles) > 0 {
+			if i == len(fittedMessages)-1 && role == "user" && len(imageFiles) > 0 {
 				if converted, err := common.ConvertLastUserMsgToMultimodal(
 					map[string]interface{}{"role": role, "content": content},
 					imageFiles,
@@ -3131,7 +3131,7 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 			result = append(result, m)
 		}
 	}
-	if len(messages) > 1 {
+	if len(messages) > 1 || (len(result) == 0 && len(messages) > 0) {
 		result = append(result, messages[len(messages)-1])
 	}
 
@@ -3166,6 +3166,31 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 	}
 
 	return s.countAllTokens(result), result
+}
+
+// fitSoloMessages prepends systemPrompt (when non-empty) and fits the
+// conversation history to 95% of modelMaxTokens using messageFitIn.
+func (s *ChatPipelineService) fitSoloMessages(
+	systemPrompt string,
+	messages []map[string]interface{},
+	modelMaxTokens int,
+) []map[string]interface{} {
+	llmMessages := make([]map[string]interface{}, 0, len(messages)+1)
+	if systemPrompt != "" {
+		llmMessages = append(llmMessages, map[string]interface{}{
+			"role":    "system",
+			"content": systemPrompt,
+		})
+	}
+	llmMessages = append(llmMessages, messages...)
+	if len(llmMessages) == 0 {
+		return llmMessages
+	}
+	if modelMaxTokens <= 0 {
+		modelMaxTokens = 8192
+	}
+	_, fitted := s.messageFitIn(llmMessages, int(float64(modelMaxTokens)*0.95))
+	return fitted
 }
 
 // countAllTokens returns the total token count across all messages.

@@ -3084,6 +3084,35 @@ func TestOpenAICompatPriorHistoryPreservesConversation(t *testing.T) {
 	}
 }
 
+func TestOpenAICompatPriorHistoryPreservesToolCallsAndToolResults(t *testing.T) {
+	toolCall := map[string]interface{}{
+		"id":   "call_1",
+		"type": "function",
+		"function": map[string]interface{}{
+			"name":      "get_weather",
+			"arguments": `{"city":"Tokyo"}`,
+		},
+	}
+	messages := []map[string]interface{}{
+		{"role": "user", "content": "Weather in Tokyo?"},
+		{"role": "assistant", "content": nil, "tool_calls": []interface{}{toolCall}},
+		{"role": "tool", "tool_call_id": "call_1", "name": "get_weather", "content": "22C sunny"},
+		{"role": "assistant", "content": "It is 22C and sunny in Tokyo."},
+		{"role": "user", "content": "Should I bring a coat?"},
+	}
+
+	history := openAICompatPriorHistory(messages)
+	want := []map[string]any{
+		{"role": "user", "content": "Weather in Tokyo?"},
+		{"role": "assistant", "content": "", "tool_calls": []map[string]any{toolCall}},
+		{"role": "tool", "content": "22C sunny", "tool_call_id": "call_1", "name": "get_weather"},
+		{"role": "assistant", "content": "It is 22C and sunny in Tokyo."},
+	}
+	if !reflect.DeepEqual(history, want) {
+		t.Fatalf("prior history = %#v, want %#v", history, want)
+	}
+}
+
 func TestOpenAICompatSeedHistory(t *testing.T) {
 	storedTurns := func() []map[string]any {
 		return []map[string]any{

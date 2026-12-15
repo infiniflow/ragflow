@@ -3233,15 +3233,54 @@ func openAICompatPriorHistory(messages []map[string]interface{}) []map[string]an
 	for _, message := range messages[:lastUser] {
 		role, _ := message["role"].(string)
 		content, err := NormalizeOpenAIMessageContent(message["content"])
-		if err != nil || role == "" || content == "" {
+		if err != nil || role == "" {
 			continue
 		}
-		history = append(history, map[string]any{
+		toolCalls := extractOpenAIToolCalls(message["tool_calls"])
+		toolCallID, _ := message["tool_call_id"].(string)
+		name, _ := message["name"].(string)
+		if content == "" && len(toolCalls) == 0 && (role != "tool" || toolCallID == "") {
+			continue
+		}
+		entry := map[string]any{
 			"role":    role,
 			"content": content,
-		})
+		}
+		if len(toolCalls) > 0 {
+			entry["tool_calls"] = toolCalls
+		}
+		if toolCallID != "" {
+			entry["tool_call_id"] = toolCallID
+		}
+		if name != "" {
+			entry["name"] = name
+		}
+		history = append(history, entry)
 	}
 	return history
+}
+
+func extractOpenAIToolCalls(raw any) []map[string]any {
+	switch calls := raw.(type) {
+	case []map[string]any:
+		if len(calls) == 0 {
+			return nil
+		}
+		return calls
+	case []any:
+		out := make([]map[string]any, 0, len(calls))
+		for _, item := range calls {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 // openAICompatSeedHistory picks the history a run starts from. The client's
