@@ -33,6 +33,24 @@ The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
 
+After the historical baseline and steps through `000008`, `000009` adds
+`conversation_message.turn_view` if the column is missing. Older messages
+keep a null snapshot. `000010` creates `chat_turn` and `chat_turn_operation`
+and verifies the request, active session and heartbeat indexes. MySQL uses
+`utf8mb4_bin` on both tables for case-sensitive receipt IDs. Apply both
+steps before enabling the updated chat services. Active turns hold a unique
+session slot until they finish. Receipts follow the session lifetime.
+
+If an executor dies, verify that its process and any remote work have stopped
+and that its tool bindings have been revoked. A superuser can then submit 1–100
+distinct, verified turn IDs to `POST /api/v1/admin/chat-turns/confirm-exit` on
+the admin service with the usual `Authorization` header and a JSON body such as
+`{"turn_ids":["turn-a","turn-b"]}`. The `confirmed` count includes only newly
+confirmed active slots in `recovering` or `deleted` state. The next recovery
+scan fences and releases those slots. A count of zero can mean the scanner
+has yet to mark a stale turn as `recovering`. Check the receipt and retry
+the same verified IDs once recovery begins. Repeating the request is safe.
+
 Migrations `000004`, `000006` and `000008` rewrite stored `parser_config` in
 `knowledgebase` and `document`. `000004` normalizes the PDF family onto a `parse_method` engine
 token plus `layout_recognizer` instance. `000006` normalizes the image family
@@ -111,6 +129,8 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000006` | Normalize stored image `parser_config` setups (`ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`, `image_vision_model_id`) | Explicit migration runner |
 | `000007` | Record the source documents for dataset-version pages in Enterprise | Explicit migration runner (no-op in OSS) |
 | `000008` | Normalize stored XiaomiOCR PDF selections onto `parse_method` and `layout_recognizer` | Explicit migration runner |
+| `000009` | Add nullable turn snapshots to chat messages | Explicit migration runner, column presence |
+| `000010` | Create turn and operation receipts with request and execution ownership indexes | Explicit migration runner, table and index presence |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
 
@@ -599,6 +619,7 @@ separate required widening of `tenant_model_instance.api_key` is unchanged.
 | `tenant_llm`                                                                               | Composite primary key `(tenant_id, llm_factory, llm_name)` is replaced by a surrogate auto-increment `id`; the legacy uniqueness is preserved by a unique index on the old key columns.                                                                                                                                                       |
 | `task`, `document`                                                                         | `process_duation` renamed to `process_duration`.                                                                                                                                                                                                                                                                                              |
 | `user`                                                                                     | Unique index on `email`.                                                                                                                                                                                                                                                                                                                      |
+| `user`                                                                                     | Restores `DEFAULT 1` on the legacy `role_id` column when it exists without a default. Older Go releases declared the field without a default, so GORM removed the stored default while keeping the column `NOT NULL` and user creation failed with MySQL Error 1364. Fresh installs have no `role_id` column and are untouched; `SET DEFAULT` is metadata-only. |
 | `ingestion_task`                                                                           | Unique index on `document_id`.                                                                                                                                                                                                                                                                                                                |
 | `knowledgebase`                                                                            | Adds the `VIRTUAL` generated column `name_ci` (`LOWER(name)` for `status='1'` rows, `NULL` otherwise) and the unique index `idx_kb_tenant_name_ci (tenant_id, name_ci)`, so soft-deleted rows never block name reuse.                                                                                                                         |
 | `user_canvas`                                                                              | Unique index `(user_id, canvas_category, title)`.                                                                                                                                                                                                                                                                                             |

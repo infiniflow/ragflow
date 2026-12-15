@@ -261,10 +261,14 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewLunomiModel(baseURL, urlSuffix), nil
 	case "ruapi":
 		return NewRuAPIModel(baseURL, urlSuffix), nil
+	case "vuto":
+		return NewVutoModel(baseURL, urlSuffix), nil
 	case "infer":
 		return NewInferModel(baseURL, urlSuffix), nil
 	case "atmorouter":
 		return NewAtmoRouterModel(baseURL, urlSuffix), nil
+	case "amd token lab":
+		return NewAMDTokenLabModel(baseURL, urlSuffix), nil
 	case "iteracompute":
 		return NewIteraComputeModel(baseURL, urlSuffix), nil
 	default:

@@ -33,6 +33,7 @@ import {
 const mockListProviderModels = jest.fn();
 const mockUpdateProviderInstance = jest.fn();
 const mockVerifyProviderConnection = jest.fn();
+const mockAddInstanceModel = jest.fn();
 const mockPatchInstanceModel = jest.fn();
 function mockInstanceModelsKey(providerName: string, instanceName: string) {
   return ['addedProviders', providerName, instanceName, 'models'];
@@ -40,7 +41,7 @@ function mockInstanceModelsKey(providerName: string, instanceName: string) {
 
 jest.mock('@/hooks/use-llm-request', () => ({
   LlmKeys: { instanceModels: mockInstanceModelsKey },
-  useAddInstanceModel: () => ({ addInstanceModel: jest.fn() }),
+  useAddInstanceModel: () => ({ addInstanceModel: mockAddInstanceModel }),
   useDeleteInstanceModels: () => ({ deleteInstanceModels: jest.fn() }),
   useListProviderModels: () => ({
     listProviderModels: mockListProviderModels,
@@ -795,5 +796,59 @@ describe('model name matching', () => {
       'embedding-1',
     ]);
     expect(result.current.isModelAdded('gpt-4o')).toBe(true);
+  });
+});
+
+
+describe('useModelMutations handleAddModel tool support', () => {
+  beforeEach(() => {
+    mockAddInstanceModel.mockReset().mockResolvedValue({ code: 0 });
+  });
+
+  const renderMutations = () =>
+    renderHook(() =>
+      useModelMutations({
+        providerName: 'IteraCompute',
+        instanceName: 'saved-instance',
+        isDraftInstance: false,
+        filteredModels: [],
+        instanceItems: [],
+        isModelAdded: () => false,
+        clearCatalogOverride: jest.fn(),
+        updateCatalogModel: jest.fn(),
+      }),
+    );
+
+  it('maps static catalog tools="supported" to extra.is_tools=true when features are absent', async () => {
+    const { result } = renderMutations();
+    await act(async () => {
+      await result.current.handleAddModel({
+        name: 'deepseek/deepseek-v4.1-flash',
+        model_types: ['chat'],
+        max_tokens: 1048576,
+        features: null,
+        tools: 'supported',
+      });
+    });
+    expect(mockAddInstanceModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_name: 'deepseek/deepseek-v4.1-flash',
+        extra: { is_tools: true },
+      }),
+    );
+  });
+
+  it('omits extra.is_tools when both features and tools support are unknown', async () => {
+    const { result } = renderMutations();
+    await act(async () => {
+      await result.current.handleAddModel({
+        name: 'remote-only-model',
+        model_types: ['chat'],
+        max_tokens: 128000,
+        features: null,
+      });
+    });
+    const call = mockAddInstanceModel.mock.calls[0][0];
+    expect(call.extra).toBeUndefined();
   });
 });

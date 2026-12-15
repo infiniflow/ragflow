@@ -125,3 +125,89 @@ func TestIteraComputeListModelsAndCheckConnection(t *testing.T) {
 		t.Fatalf("CheckConnection: %v", err)
 	}
 }
+
+func TestIteraComputeListModelsParsesDeclaredCapabilitiesAndExcludesMediaOnly(t *testing.T) {
+	withSSRFBypass(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{
+					"id":                "z-ai/glm-5.3-flash",
+					"context_window":    1048576,
+					"max_output_tokens": 131072,
+					"model_disclosure": map[string]any{
+						"request_contract": map[string]any{
+							"gateway_endpoints": []string{"/v1/chat/completions", "/v1/responses", "/v1/messages"},
+						},
+						"model_parameters": map[string]any{
+							"features": map[string]any{"vision": true, "tools": true},
+						},
+					},
+				},
+				{
+					"id": "kling/kling-3.0",
+					"model_disclosure": map[string]any{
+						"request_contract": map[string]any{
+							"gateway_endpoints": []string{"/v1/videos", "/v1/videos/{video_id}"},
+						},
+					},
+				},
+				{
+					"id": "minimax/speech-2.8-hd",
+					"model_disclosure": map[string]any{
+						"request_contract": map[string]any{
+							"gateway_endpoints": []string{"/v1/audio/speech"},
+						},
+					},
+				},
+				{
+					"id": "openai/gpt-image-2.6-flare",
+					"model_disclosure": map[string]any{
+						"request_contract": map[string]any{
+							"gateway_endpoints": []string{"/v1/images/generations"},
+						},
+					},
+				},
+				{
+					"id": "qwen/qwen3.8-omni-flash-realtime",
+					"model_disclosure": map[string]any{
+						"request_contract": map[string]any{
+							"gateway_endpoints": []string{"/v1/realtime"},
+						},
+					},
+				},
+				{
+					"id":                "moonshotai/kimi-k3",
+					"context_window":    1048576,
+					"max_output_tokens": 1048576,
+					"model_disclosure": map[string]any{
+						"model_parameters": map[string]any{
+							"features": map[string]any{"vision": true, "tools": true},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	list, err := newIteraComputeForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("got %d models (%v), want 2 chat models", len(list), list)
+	}
+	if list[0].Name != "z-ai/glm-5.3-flash" || list[0].ModelTypesInferred {
+		t.Fatalf("unexpected first model: %+v", list[0])
+	}
+	if len(list[0].ModelTypes) != 2 || list[0].ModelTypes[0] != modelTypeChat || list[0].ModelTypes[1] != modelTypeVision {
+		t.Fatalf("z-ai/glm-5.3-flash ModelTypes=%v, want [chat vision]", list[0].ModelTypes)
+	}
+	if list[0].MaxOutput == nil || *list[0].MaxOutput != 131072 {
+		t.Fatalf("z-ai/glm-5.3-flash MaxOutput=%v, want 131072", list[0].MaxOutput)
+	}
+	if list[1].Name != "moonshotai/kimi-k3" || len(list[1].ModelTypes) != 2 || list[1].ModelTypes[1] != modelTypeVision {
+		t.Fatalf("unexpected second model: %+v", list[1])
+	}
+}

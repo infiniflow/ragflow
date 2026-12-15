@@ -22,9 +22,18 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
 )
+
+type toolProgressKey struct{}
+
+// WithToolProgress observes concurrent calls without exposing their payloads.
+func WithToolProgress(ctx context.Context, report func(id, name, status string, elapsed time.Duration)) context.Context {
+	return context.WithValue(ctx, toolProgressKey{}, report)
+}
 
 // recordCallUsage feeds ONE chat call's token split to the context-level run sink (if
 // installed). The caller passes the numbers it already holds: the ChatModel is shared
@@ -105,6 +114,9 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 		if err == nil {
 			return answer, tokens, nil
 		}
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
 	}
 	return "", 0, fmt.Errorf("ChatWithTools failed after %d retries", maxRetries)
 }
@@ -175,7 +187,10 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		// runs another round (chat_model.py:692-704).
 		var hit bool
 		var toolAnswer string
-		history, toolAnswer, hit = appendToolResults(history, resp.ToolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), false)
+		history, toolAnswer, hit = appendToolResults(ctx, history, resp.ToolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), false)
+		if err := ctx.Err(); err != nil {
+			return "", totalTokens, err
+		}
 		if hit {
 			// This round's usage was already folded in by addRoundUsage above
 			// (it accumulates into aggUsage and forwards a per-round delta to the
@@ -260,6 +275,9 @@ func (cm *ChatModel) ChatStreamlyWithTools(ctx context.Context, system string, h
 		totalTokens, err := runStreamToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds, sender)
 		if err == nil {
 			return totalTokens, nil
+		}
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
 		}
 	}
 	return 0, fmt.Errorf("ChatStreamlyWithTools failed after %d retries", maxRetries)
@@ -386,7 +404,10 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		// buy an extra model round whose output the mux drops.
 		var termAnswer string
 		var termHit bool
-		history, termAnswer, termHit = appendToolResults(history, toolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), true)
+		history, termAnswer, termHit = appendToolResults(ctx, history, toolCalls, cm.ToolConfig.ToolCallSession, terminalSet(cm), true)
+		if err := ctx.Err(); err != nil {
+			return totalTokens, err
+		}
 		if termHit {
 			if err := sendTerminal(sender, &termAnswer); err != nil {
 				return totalTokens, err
@@ -469,7 +490,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 //
 // When terminal is empty or no terminal tool fired, it returns
 // (history, "", false) either way.
-func appendToolResults(history []Message, toolCalls []map[string]interface{}, session ToolCallSession, terminal map[string]struct{}, emptyTerminalIsHit bool) ([]Message, string, bool) {
+func appendToolResults(ctx context.Context, history []Message, toolCalls []map[string]interface{}, session ToolCallSession, terminal map[string]struct{}, emptyTerminalIsHit bool) ([]Message, string, bool) {
 	if session == nil {
 		history = append(history, Message{
 			Role:      "assistant",
@@ -496,6 +517,7 @@ func appendToolResults(history []Message, toolCalls []map[string]interface{}, se
 		content string
 	}
 	results := make([]toolResult, len(toolCalls))
+	report, _ := ctx.Value(toolProgressKey{}).(func(string, string, string, time.Duration))
 
 	for i, tc := range toolCalls {
 		wg.Add(1)
@@ -520,7 +542,24 @@ func appendToolResults(history []Message, toolCalls []map[string]interface{}, se
 				args = map[string]interface{}{"raw_arguments": argsStr}
 			}
 
-			res, err := session.ToolCall(name, args)
+			callCtx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+			defer cancel()
+			started := time.Now()
+			progressID := result.tcID
+			if report != nil {
+				if progressID == "" {
+					progressID = common.GenerateToken()
+				}
+				report(progressID, name, "running", 0)
+			}
+			res, err := session.ToolCall(callCtx, name, args)
+			if report != nil {
+				status := "completed"
+				if err != nil {
+					status = "failed"
+				}
+				report(progressID, name, status, time.Since(started))
+			}
 			if err != nil {
 				result.err = err
 				// Surface only the exception type to the model; the full message is

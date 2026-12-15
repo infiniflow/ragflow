@@ -79,6 +79,7 @@ export const API_KEY_GATED_LIST_PROVIDERS: string[] = [
   LLMFactory.RadeonCloud,
   LLMFactory.DemonRoute,
   LLMFactory.WorldRouter,
+  LLMFactory.AMDTokenLab,
 ];
 
 /**
@@ -110,6 +111,35 @@ export const hasToolFeature = (
 ): boolean =>
   Array.isArray(features) &&
   features.some((f) => TOOL_FEATURE_KEYS.includes(f));
+
+/**
+ * Resolve explicit tool-calling support from a provider model item.
+ * Returns `undefined` when neither `extra.is_tools`, `features`, nor `tools`
+ * declares tool support so callers can omit `is_tools` and preserve
+ * backend catalog defaults.
+ */
+export const resolveModelToolSupport = (
+  model: Pick<IProviderModelItem, 'features' | 'tools' | 'extra'>,
+): boolean | undefined => {
+  if (typeof model.extra?.is_tools === 'boolean') {
+    return model.extra.is_tools;
+  }
+  if (Array.isArray(model.features)) {
+    return hasToolFeature(model.features);
+  }
+  if (model.tools === 'supported' || model.tools === true) {
+    return true;
+  }
+  if (model.tools === 'unsupported' || model.tools === false) {
+    return false;
+  }
+  if (model.tools && typeof model.tools === 'object') {
+    if (typeof model.tools.support === 'boolean') {
+      return model.tools.support;
+    }
+  }
+  return undefined;
+};
 
 /**
  * Normalize the assorted shapes returned by the backend for a model's
@@ -567,8 +597,14 @@ export function useModelsDerived({
   const catalogFeatures = useMemo(() => {
     const map = new Map<string, string[]>();
     catalog.forEach((m) => {
-      if (Array.isArray(m.features) && m.features.length > 0) {
-        map.set(modelNameKey(m.name), m.features);
+      const baseFeats = Array.isArray(m.features) ? m.features : [];
+      const toolSupport = resolveModelToolSupport(m);
+      const merged =
+        toolSupport === true && !hasToolFeature(baseFeats)
+          ? [...baseFeats, 'is_tools']
+          : baseFeats;
+      if (merged.length > 0) {
+        map.set(modelNameKey(m.name), merged);
       }
     });
     return map;
@@ -995,6 +1031,14 @@ export function useModelMutations({
       clearCatalogOverride(model.name);
       return;
     }
+    const toolSupport = resolveModelToolSupport(model);
+    const extra =
+      toolSupport !== undefined || model.extra
+        ? {
+            ...(toolSupport !== undefined ? { is_tools: toolSupport } : {}),
+            ...(model.extra ?? {}),
+          }
+        : undefined;
     await addInstanceModel({
       provider_name: providerName,
       instance_name: instanceName,
@@ -1003,10 +1047,7 @@ export function useModelMutations({
       model_name: model.name,
       model_type: model.model_types ?? [],
       max_tokens: model.max_tokens ?? 0,
-      extra: {
-        is_tools: hasToolFeature(model.features),
-        ...(model.extra ?? {}),
-      },
+      ...(extra ? { extra } : {}),
     });
     clearCatalogOverride(model.name);
   };

@@ -285,12 +285,13 @@ func (f *ModelFactory) NewDefaultTTSModel(ctx context.Context) (*modelModule.TTS
 func (f *ModelFactory) ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error) {
 	if modelType == entity.ModelTypeOCR {
 		modelName, instanceName, providerName := splitRightAnchoredModelName(modelRef)
-		if modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow" {
+		if (modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow") ||
+			strings.TrimSpace(modelRef) == "deepdoc" {
 			if err := f.authorize(ctx); err != nil {
 				return nil, err
 			}
 			return &modelModule.ModelInfo{
-				Name:         modelName,
+				Name:         strings.TrimSpace(modelName),
 				ProviderName: providerName,
 				InstanceName: instanceName,
 				ModelTypes:   []string{entity.ModelTypeOCR.String()},
@@ -653,6 +654,10 @@ func (f *ModelFactory) DefaultModelRefPreservingGroup(ctx context.Context, model
 }
 
 func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
+	return f.defaultModelReferenceIn(ctx, dao.DB, modelType)
+}
+
+func (f *ModelFactory) defaultModelReferenceIn(ctx context.Context, db *gorm.DB, modelType entity.ModelType) (string, error) {
 	if modelType == 0 {
 		return "", fmt.Errorf("%w: model type is required", errModelConfigUnavailable)
 	}
@@ -661,17 +666,17 @@ func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType enti
 	var membership *entity.UserTenant
 	var err error
 	if userID == "" {
-		membership, err = f.tenantOwnerMembership(ctx, tenantID)
+		membership, err = f.userTenantDAO.GetOwnerByTenantID(ctx, db, tenantID)
 	} else {
-		membership, err = f.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
+		membership, err = f.userTenantDAO.FilterByUserIDAndTenantID(ctx, db, userID, tenantID)
 		if errors.Is(err, gorm.ErrRecordNotFound) && userID == tenantID {
-			membership, err = f.tenantOwnerMembership(ctx, tenantID)
+			membership, err = f.userTenantDAO.GetOwnerByTenantID(ctx, db, tenantID)
 		}
 	}
 	if err != nil {
 		return "", fmt.Errorf("failed to get user tenant model settings: %s type %s: %w", tenantID, modelType, err)
 	}
-	refs, err := defaultModelReferences(ctx, membership)
+	refs, err := defaultModelReferences(db.WithContext(ctx), membership)
 	if err != nil {
 		return "", err
 	}
@@ -681,9 +686,9 @@ func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType enti
 	return "", fmt.Errorf("no default %s model is set: %w", modelType, ErrNoDefaultModel)
 }
 
-func defaultModelReferences(ctx context.Context, membership *entity.UserTenant) (map[entity.ModelType]string, error) {
+func defaultModelReferences(db *gorm.DB, membership *entity.UserTenant) (map[entity.ModelType]string, error) {
 	refs := userDefaultModelReferences(membership)
-	if err := applyRoleDefaultModelReferences(ctx, membership, refs); err != nil {
+	if err := applyRoleDefaultModelReferences(db, membership, refs); err != nil {
 		return nil, err
 	}
 	return refs, nil

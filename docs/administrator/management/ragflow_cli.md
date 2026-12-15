@@ -111,7 +111,7 @@ Avoid passing a real password with `--password`: command-line arguments can be v
 
 | Option                        | Description                                                                                           |
 |-------------------------------|-------------------------------------------------------------------------------------------------------|
-| `--admin`, `-admin`           | Start in Admin mode.                                                                                  |
+| `--admin`                     | Start in Admin mode.                                                                                  |
 | `-h`, `--host <host:port>`    | Admin Service address. The default is `127.0.0.1:9381`; use the actual published host port when it differs. |
 | `-u`, `--user <email>`        | Administrator email address.                                                                          |
 | `-p`, `--password <password>` | Administrator password. Prefer the interactive prompt to avoid exposing it in command-line arguments. |

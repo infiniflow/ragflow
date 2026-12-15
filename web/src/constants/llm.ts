@@ -146,7 +146,9 @@ export enum LLMFactory {
   UncensoredLabs = 'UncensoredLabs',
   Lunomi = 'Lunomi',
   RuAPI = 'RuAPI',
+  Vuto = 'Vuto',
   Infer = 'Infer',
+  AMDTokenLab = 'AMD Token Lab',
 }
 
 // Please lowercase the file name
@@ -273,7 +275,9 @@ export const IconMap = {
   [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
   [LLMFactory.Lunomi]: 'lunomi',
   [LLMFactory.RuAPI]: 'ruapi',
+  [LLMFactory.Vuto]: 'vuto',
   [LLMFactory.Infer]: 'infer',
+  [LLMFactory.AMDTokenLab]: 'amd-tokenlab',
 };
 
 /**
@@ -349,7 +353,9 @@ export const APIMapUrl = {
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
   [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
   [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
+  [LLMFactory.Vuto]: 'https://vuto.ai/console/keys',
   [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
+  [LLMFactory.AMDTokenLab]: 'https://notebooks.amd.com/tokenlab',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

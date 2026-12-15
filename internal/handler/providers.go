@@ -439,6 +439,18 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil {
 				m["max_tokens"] = maxTokens
 			}
+			if m["max_output"] == nil {
+				if maxOutput, ok := existing["max_output"]; ok && maxOutput != nil {
+					m["max_output"] = maxOutput
+				}
+			}
+			for _, field := range []string{"tools", "features", "thinking"} {
+				if m[field] == nil {
+					if val, ok := existing[field]; ok && val != nil {
+						m[field] = val
+					}
+				}
+			}
 			if existingName, ok := existing["name"].(string); ok {
 				name = existingName
 			}

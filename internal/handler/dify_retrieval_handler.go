@@ -57,9 +57,17 @@ type ModelCreator interface {
 
 // MetadataServiceIface abstracts MetadataService for the Dify handler.
 type MetadataServiceIface interface {
+	// GetFlattedMetaByKBs is the bounded sample read (one request, no universe).
+	// Filtering uses metadataDocUniverseProvider below, whose read is complete.
 	GetFlattedMetaByKBs(ctx context.Context, kbIDs []string) (common.MetaData, error)
 	SearchMetadataByKBs(ctx context.Context, kbIDs []string, size int) (*service.SearchMetadataResponse, error)
 	LabelQuestion(ctx context.Context, question string, kbs []*entity.Knowledgebase) map[string]float64
+}
+
+// metadataDocUniverseProvider is implemented by the real MetadataService;
+// test doubles that only implement MetadataServiceIface keep working.
+type metadataDocUniverseProvider interface {
+	GetFlattedMetaForFilter(ctx context.Context, kbIDs []string, needDocUniverse bool) (common.MetaData, []string, error)
 }
 
 // RetrievalServiceIface abstracts RetrievalService for the Dify handler.
@@ -273,14 +281,47 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 	// the same as the dataset retrieval path. Only conditions that were
 	// actually supplied, and matched nothing, narrow the search to the
 	// no-match sentinel.
-	metas, metaErr := h.metadataSvc.GetFlattedMetaByKBs(ctx, []string{req.KnowledgeID})
+	hasConditions := req.MetadataCondition != nil && len(req.MetadataCondition.Conditions) > 0
+	var metas common.MetaData
+	var universe []string
+	var conditions []service.MetaFilterCondition
+	if hasConditions {
+		// Validate and normalize before reading the store: an invalid condition
+		// is answered with a 400 and needs no metadata read at all.
+		normalized, normErr := service.NormalizeMetaFilterConditions(ctx, []string{req.KnowledgeID}, req.MetadataCondition.toMetaFilterConditions())
+		if normErr != nil {
+			common.Respond(c, http.StatusBadRequest, common.CodeDataError, nil, "invalid metadata_condition: "+normErr.Error())
+			return
+		}
+		conditions = normalized
+		// Only `empty` / `not empty` are evaluated against the document
+		// universe (the documents that have no metadata row at all); every
+		// other operator is answered from the metadata buckets, so the
+		// document-table read is skipped when no such condition is present.
+		needUniverse := service.MetaFilterConditionsNeedDocUniverse(conditions)
+		var metaErr error
+		if provider, ok := h.metadataSvc.(metadataDocUniverseProvider); ok {
+			metas, universe, metaErr = provider.GetFlattedMetaForFilter(ctx, []string{req.KnowledgeID}, needUniverse)
+		} else {
+			metas, metaErr = h.metadataSvc.GetFlattedMetaByKBs(ctx, []string{req.KnowledgeID})
+			universe = metas.DocIDs()
+		}
+		// Supplied conditions cannot be skipped when the store is unreadable:
+		// answering unfiltered would return the documents the caller asked to
+		// exclude. Fail the request instead (Python raises here too).
+		if metaErr != nil {
+			common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil,
+				fmt.Sprintf("failed to load document metadata: %v", metaErr))
+			return
+		}
+	}
 	var docIDs []string
-	if metaErr == nil && req.MetadataCondition != nil && len(req.MetadataCondition.Conditions) > 0 {
+	if hasConditions {
 		logic := req.MetadataCondition.Logic
 		if logic == "" {
 			logic = "and"
 		}
-		filteredIDs := service.ApplyMetaFilter(metas, req.MetadataCondition.toMetaFilterConditions(), logic)
+		filteredIDs := service.ApplyMetaFilterWithDocUniverse(metas, conditions, logic, universe)
 		docIDs = append(docIDs, filteredIDs...)
 		if len(docIDs) == 0 {
 			docIDs = []string{service.NoMatchDocIDSentinel}

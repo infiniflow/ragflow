@@ -39,9 +39,9 @@ type Message struct {
 	ReasoningContent string `json:"-"`
 }
 
-// ToolCallSession mirrors Python's common.mcp_tool_call_conn.ToolCallSession protocol.
+// ToolCallSession executes tools within the calling turn deadline.
 type ToolCallSession interface {
-	ToolCall(name string, arguments map[string]interface{}) (string, error)
+	ToolCall(ctx context.Context, name string, arguments map[string]interface{}) (string, error)
 }
 
 // ModelDriver interface for model functionality

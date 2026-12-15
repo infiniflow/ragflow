@@ -40,28 +40,33 @@ describe('SettingsFormLayout', () => {
     const layout = screen.getByTestId('settings-layout');
     const header = screen.getByText('Settings title');
     const content = screen.getByTestId('settings-content');
-    const scrollContainer = content.parentElement;
+    const contentColumn = content.parentElement;
+    const scrollContainer = contentColumn?.parentElement;
     const saveButton = screen.getByRole('button', { name: 'Save' });
     const footer = saveButton.closest('footer');
 
-    expect(layout).toHaveClass(
+    expect(layout).toHaveClass('w-full', 'flex-1', 'custom-layout');
+    expect(layout).toHaveAttribute('aria-label', 'Settings');
+    expect(contentColumn).toHaveClass(
       'mx-auto',
       'w-full',
-      'max-w-5xl',
-      'custom-layout',
+      'max-w-[780px]',
+      'flex',
+      'min-h-full',
+      'flex-col',
     );
-    expect(layout).toHaveAttribute('aria-label', 'Settings');
-    expect(header.parentElement).toHaveClass('shrink-0', 'px-5');
+    expect(header.parentElement).toHaveClass('shrink-0', 'max-w-[780px]');
     expect(scrollContainer).toHaveClass(
       'min-h-0',
+      'w-full',
       'flex-1',
-      'flex-col',
       'overflow-y-auto',
       'scrollbar-auto',
+      '[scrollbar-gutter:stable_both-edges]',
     );
     expect(scrollContainerRef.current).toBe(scrollContainer);
     expect(scrollContainer).not.toContainElement(header);
-    expect(footer).toHaveClass('shrink-0', 'p-5');
+    expect(footer).toHaveClass('shrink-0', 'py-5');
     expect(scrollContainer).not.toContainElement(saveButton);
     expect(screen.getByTestId('settings-form')).toContainElement(footer);
   });
@@ -74,8 +79,8 @@ describe('SettingsFormLayout', () => {
     );
 
     expect(container.querySelector('footer')).not.toBeInTheDocument();
-    expect(screen.getByText('Form fields').parentElement).toHaveClass(
-      'overflow-y-auto',
-    );
+    expect(
+      screen.getByText('Form fields').parentElement?.parentElement,
+    ).toHaveClass('overflow-y-auto');
   });
 });

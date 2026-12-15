@@ -94,13 +94,22 @@ func ProcessChunksForPipeline(
 		}
 
 		cleanupConsumedChunkFields(ck)
-		// The spreadsheet identity is keyed off fields the strip is about to
-		// remove, so it must be read before it.
+		// The spreadsheet identity and page/slide number are keyed off fields
+		// the strip is about to remove, so they must be read before it.
 		spreadsheet := isSpreadsheetChunk(ck)
+		pageNum := 0
+		if !spreadsheet {
+			pageNum = extractChunkPageNumber(ck)
+		}
 		stripPipelineOnlyFields(ck)
 		metadata = mergeChunkMetadata(metadata, ck)
 		RenameTextToContentWithWeight(ck)
 		processChunkPositions(ck, spreadsheet)
+		if pageNum > 0 {
+			if _, exists := ck["page_num_int"]; !exists {
+				ck["page_num_int"] = []int{pageNum}
+			}
+		}
 	}
 	return metadata, nil
 }
@@ -163,10 +172,22 @@ func cleanupConsumedChunkFields(ck map[string]any) {
 // the index.
 var pipelineOnlyFields = []string{
 	"tk_nums", "layout", "layout_type", "layoutno", "image", "media_ref",
-	"context_above", "context_below", entity.DOCXCellContextKey, "page_number", "_preserve_order",
+	"context_above", "context_below", entity.DOCXCellContextKey, entity.SlideVisionContextKey,
+	"page_number", "slide_number", "media_order", "_preserve_order",
 	"table_id", "sheet", "sheet_index", "headers", "cells",
 	"row_start", "row_end", "col_start", "col_end",
 	"embedding_text", "_managed_metadata_keys",
+}
+
+func extractChunkPageNumber(ck map[string]any) int {
+	for _, key := range []string{"page_number", "slide_number"} {
+		if raw, ok := ck[key]; ok {
+			if n, ok := positionNumber(raw); ok && int(n) > 0 {
+				return int(n)
+			}
+		}
+	}
+	return 0
 }
 
 // stripPipelineOnlyFields drops those bookkeeping keys at the index boundary,

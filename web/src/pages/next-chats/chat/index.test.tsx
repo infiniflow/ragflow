@@ -4,6 +4,16 @@ import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
 import Chat from './index';
 
 const mockAddTemporaryConversation = jest.fn();
+jest.mock('@/ee/pages/next-chats/chat-session-access', () => ({
+  useChatSessionAccess: () => ({
+    canRead: true,
+    canAccessChatSettings: true,
+    canManageAll: true,
+    canCreateSession: true,
+    canDeleteOwnSession: true,
+    canManageAllSessions: true,
+  }),
+}));
 const mockRemoveTemporaryConversation = jest.fn();
 const mockHandleConversationCardClick = jest.fn();
 const mockSetConversationBoth = jest.fn();
