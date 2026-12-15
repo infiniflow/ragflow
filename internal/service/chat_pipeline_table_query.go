@@ -25,10 +25,12 @@ import (
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/tablequery"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
 )
@@ -143,7 +145,7 @@ func (s *ChatPipelineService) useSQLWithEngine(
 		common.Debug("Table retrieval: using deterministic row-count query")
 	} else {
 		var planErr error
-		vq, planErr = generateAndValidateTableQuery(ctx, chatModel, scope, question, fieldMap, quote)
+		vq, planErr = s.generateAndValidateTableQuery(ctx, chatModel, scope, question, chat.TenantID, fieldMap, quote)
 		if planErr != nil {
 			if errors.Is(planErr, tablequery.ErrUnsupported) {
 				common.Debug("Table retrieval: question marked unsupported; falling back to vector search")
@@ -157,7 +159,7 @@ func (s *ChatPipelineService) useSQLWithEngine(
 	rows, execErr := docEngine.ExecuteTableQuery(ctx, vq)
 	if execErr != nil {
 		common.Debug("Table retrieval: initial execution failed, attempting repair", zap.Error(execErr))
-		repairedVQ, repairErr := repairTableQuery(ctx, chatModel, scope, question, execErr.Error(), fieldMap, quote)
+		repairedVQ, repairErr := s.repairTableQuery(ctx, chatModel, scope, question, execErr.Error(), chat.TenantID, fieldMap, quote)
 		if repairErr != nil {
 			common.Warn("Table retrieval: repair failed; falling back", zap.Error(repairErr))
 			return nil, nil
@@ -264,10 +266,10 @@ func buildTableQueryRepairPrompt(question, errMsg string, fieldMap map[string]in
 	return fmt.Sprintf(tableQueryRepairPromptTemplate, formatFieldBullets(fieldMap), question, errMsg)
 }
 
-func chatForTableQueryJSON(
+func (s *ChatPipelineService) chatForTableQueryJSON(
 	ctx context.Context,
 	chatModel *modelModule.ChatModel,
-	sysPrompt, userPrompt, errPrefix string,
+	sysPrompt, userPrompt, errPrefix, tenantID string,
 ) (string, error) {
 	if chatModel == nil || chatModel.ModelDriver == nil {
 		return "", fmt.Errorf("nil chat model")
@@ -280,26 +282,52 @@ func chatForTableQueryJSON(
 		{Role: "system", Content: sysPrompt},
 		{Role: "user", Content: userPrompt},
 	}
-	resp, err := chatModel.ChatWithMessages(ctx, msgs, cfg, nil)
+	call := func(c context.Context, m *modelModule.ChatModel) (string, error) {
+		resp, err := m.ChatWithMessages(c, msgs, cfg, nil)
+		if err != nil {
+			return "", err
+		}
+		if resp == nil || resp.Answer == nil || strings.TrimSpace(*resp.Answer) == "" {
+			return "", fmt.Errorf("%s: empty response", errPrefix)
+		}
+		return *resp.Answer, nil
+	}
+	ref := ""
+	if info := chatModel.Info(); info != nil && info.GroupID != "" {
+		ref = common.GroupModelRefPrefix + info.GroupID
+	}
+	if ref == "" || s == nil || s.ModelFactory == nil || tenantID == "" {
+		return call(ctx, chatModel)
+	}
+	mc := permission.WithTenantID(ctx, tenantID)
+	var out string
+	err := dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeChat, ref,
+		func(context.Context) (*modelModule.ChatModel, error) {
+			return s.ModelFactory.NewChatModel(mc, ref)
+		}, nil,
+		func(c context.Context, m *modelModule.ChatModel) error {
+			var e error
+			out, e = call(c, m)
+			return e
+		},
+		func(m *modelModule.ChatModel) string { return m.ModelID },
+		AuxChatFailoverCanRetry)
 	if err != nil {
 		return "", err
 	}
-	if resp == nil || resp.Answer == nil || strings.TrimSpace(*resp.Answer) == "" {
-		return "", fmt.Errorf("%s: empty response", errPrefix)
-	}
-	return *resp.Answer, nil
+	return out, nil
 }
 
-func generateAndValidateTableQuery(
+func (s *ChatPipelineService) generateAndValidateTableQuery(
 	ctx context.Context,
 	chatModel *modelModule.ChatModel,
 	scope tablequery.Scope,
-	question string,
+	question, tenantID string,
 	fieldMap map[string]interface{},
 	includeCitations bool,
 ) (*tablequery.ValidatedQuery, error) {
 	userPrompt := buildTableQueryUserPrompt(question, fieldMap)
-	raw, err := chatForTableQueryJSON(ctx, chatModel, tableQuerySysPrompt, userPrompt, "table query generation")
+	raw, err := s.chatForTableQueryJSON(ctx, chatModel, tableQuerySysPrompt, userPrompt, "table query generation", tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -309,19 +337,19 @@ func generateAndValidateTableQuery(
 	}
 	// One deterministic schema-validation repair attempt.
 	common.Debug("Table retrieval: initial JSON failed validation, attempting repair", zap.Error(valErr))
-	return repairTableQuery(ctx, chatModel, scope, question, valErr.Error(), fieldMap, includeCitations)
+	return s.repairTableQuery(ctx, chatModel, scope, question, valErr.Error(), tenantID, fieldMap, includeCitations)
 }
 
-func repairTableQuery(
+func (s *ChatPipelineService) repairTableQuery(
 	ctx context.Context,
 	chatModel *modelModule.ChatModel,
 	scope tablequery.Scope,
-	question, errMsg string,
+	question, errMsg, tenantID string,
 	fieldMap map[string]interface{},
 	includeCitations bool,
 ) (*tablequery.ValidatedQuery, error) {
 	repairPrompt := buildTableQueryRepairPrompt(question, errMsg, fieldMap)
-	raw, err := chatForTableQueryJSON(ctx, chatModel, tableQuerySysPrompt, repairPrompt, "table query repair")
+	raw, err := s.chatForTableQueryJSON(ctx, chatModel, tableQuerySysPrompt, repairPrompt, "table query repair", tenantID)
 	if err != nil {
 		return nil, err
 	}

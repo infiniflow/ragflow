@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/opengauss"
+	"ragflow/internal/engine/tablequery"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
@@ -87,25 +88,35 @@ func TestOpenGaussAggregateReferences(t *testing.T) {
 	if _, err := engine.InsertChunks(ctx, []map[string]any{{"id": "other", "doc_id": "other", "docnm_kwd": "Other"}}, table, scopeAllowedKB, ""); err != nil {
 		t.Fatal(err)
 	}
-	kbs := []*entity.Knowledgebase{{ID: scopeAllowedKB, TenantID: tenant}}
-	report, ok := scopeChatSQL("SELECT docnm_kwd, count(*) AS n FROM "+table+" WHERE available_int=1 AND lower(docnm_kwd)='notes' GROUP BY docnm_kwd", engine, kbs)
+	fieldMap := map[string]interface{}{"available_int": "Available (int)", "docnm_kwd": "Document"}
+	scope, ok := buildTableQueryScope(tenant, []*entity.Knowledgebase{{ID: scopeAllowedKB, TenantID: tenant}}, engine, fieldMap)
 	if !ok {
-		t.Fatal("authorized report was rejected")
+		t.Fatal("authorized scope was rejected")
 	}
-	rows, err := engine.RunSQL(ctx, report, "json")
+	vq, err := tablequery.Validate(scope, tablequery.Query{
+		Select:     []string{"docnm_kwd"},
+		Aggregates: []tablequery.Aggregate{{Fn: tablequery.AggCount, As: "n"}},
+		Where: &tablequery.FilterNode{And: []tablequery.FilterNode{
+			{Field: "available_int", Op: tablequery.OpEq, Value: 1},
+			{Field: "docnm_kwd", Op: tablequery.OpEq, Value: "Notes"},
+		}},
+		GroupBy: []string{"docnm_kwd"},
+	}, true)
+	if err != nil {
+		t.Fatalf("tablequery.Validate: %v", err)
+	}
+	rows, err := engine.ExecuteTableQuery(ctx, vq)
 	if err != nil || len(rows) != 1 || rows[0]["n"] != int64(1) {
 		t.Fatalf("aggregate report: %v, %v", rows, err)
 	}
 	s := new(ChatPipelineService)
-	_, ref := s.buildSQLReference(ctx, engine, table, report, rows, "", engine.GetType(), kbs, nil, true)
+	_, ref := s.buildSQLReference(ctx, engine, vq, rows, fieldMap, true)
 	chunks, _ := ref["chunks"].([]map[string]interface{})
 	if len(chunks) != 1 || chunks[0]["document_id"] != scopeAllowedKB || chunks[0]["dataset_id"] != scopeAllowedKB {
 		t.Fatalf("aggregate citations: %v", chunks)
 	}
-	kbs[0].TenantID = ""
-	chunks, _ = s.fetchAggregateChunks(ctx, engine, table, report, "docnm_kwd", kbs)
-	if len(chunks) != 0 {
-		t.Fatalf("citations without a tenant: %v", chunks)
+	if _, ok := buildTableQueryScope("", []*entity.Knowledgebase{{ID: scopeAllowedKB}}, engine, fieldMap); ok {
+		t.Fatal("expected scope without a tenant to be rejected")
 	}
 }
 

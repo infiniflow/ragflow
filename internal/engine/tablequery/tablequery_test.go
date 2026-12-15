@@ -300,7 +300,7 @@ func TestCompile_PostgresFamilyParameterized(t *testing.T) {
 		t.Fatalf("Validate: %v", err)
 	}
 
-	for _, dialect := range []Dialect{DialectVastbase, DialectSereneDB} {
+	for _, dialect := range []Dialect{DialectVastbase, DialectOpenGauss, DialectSereneDB} {
 		compiled, err := Compile(vq, dialect)
 		if err != nil {
 			t.Fatalf("Compile(%s): %v", dialect, err)
