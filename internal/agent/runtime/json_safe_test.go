@@ -63,3 +63,32 @@ func TestSafeJSONMarshal_ExactWholeFloats(t *testing.T) {
 		t.Errorf("got %s\nwant %s", got, want)
 	}
 }
+
+// TestSafeJSONMarshal_CanonicalJSONNumbers: a preserved json.Number spelling
+// of an integer beyond 2^53 is written as its canonical digits, the same
+// text FormatNumber renders, so a state clone renders it unchanged.
+func TestSafeJSONMarshal_CanonicalJSONNumbers(t *testing.T) {
+	in := map[string]any{
+		"exp":   json.Number("1.1805916207174113e+21"),
+		"dec":   json.Number("1180591620717411300000.0"),
+		"small": json.Number("1.5"),
+		"list":  []any{json.Number("1.152921504606847e+18")},
+	}
+	got, err := SafeJSONMarshal(in)
+	if err != nil {
+		t.Fatalf("SafeJSONMarshal: %v", err)
+	}
+	want := `{"dec":1180591620717411300000,"exp":1180591620717411300000,"list":[1152921504606847000],"small":1.5}`
+	if string(got) != want {
+		t.Errorf("got %s\nwant %s", got, want)
+	}
+	for token, want := range map[string]string{
+		"1.1805916207174113e+21":   "1180591620717411300000",
+		"1180591620717411300000.0": "1180591620717411300000",
+		"1.5":                      "1.5",
+	} {
+		if text, ok := FormatNumber(json.Number(token)); !ok || text != want {
+			t.Errorf("FormatNumber(%s) = %q, %v; want %q", token, text, ok, want)
+		}
+	}
+}

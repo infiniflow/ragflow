@@ -568,7 +568,10 @@ func TestDataOperations_FilterValuesBoolReference(t *testing.T) {
 // TestDataOperations_FilterAfterUpdateWithSameReference: append_or_update
 // writes a whole list or map reference as template text; a following
 // filter_values on the updated rows with the same reference must keep the
-// row. A row whose field is the list or map itself also matches.
+// row. A row whose field is the list or map itself also matches. The canvas
+// state goes through a JSON round trip between the two calls, as Iteration
+// and Loop clone it, so a preserved json.Number spelling such as
+// 1.1805916207174113e+21 must render the same digits before and after.
 func TestDataOperations_FilterAfterUpdateWithSameReference(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -577,6 +580,7 @@ func TestDataOperations_FilterAfterUpdateWithSameReference(t *testing.T) {
 		{"list", []any{"a", "b"}},
 		{"map", map[string]any{"k": "v", "n": float64(1 << 60)}},
 		{"list with 2^60", []any{float64(1 << 60)}},
+		{"map with preserved exponent above 1e21", map[string]any{"id": json.Number("1.1805916207174113e+21")}},
 	} {
 		state := canvas.NewCanvasState("run-5u", "task-5u")
 		state.Outputs["begin_0"] = map[string]any{
@@ -595,6 +599,16 @@ func TestDataOperations_FilterAfterUpdateWithSameReference(t *testing.T) {
 			t.Fatalf("%s: update Invoke: %v", tc.name, err)
 		}
 		state.Outputs["update_0"] = updated
+
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatalf("%s: marshal state: %v", tc.name, err)
+		}
+		state = canvas.NewCanvasState("run-5u", "task-5u")
+		if err := json.Unmarshal(raw, state); err != nil {
+			t.Fatalf("%s: unmarshal state: %v", tc.name, err)
+		}
+		ctx = canvas.WithState(t.Context(), state)
 
 		filter, _ := NewDataOperationsComponent(map[string]any{
 			"query":         []string{"update_0@result"},

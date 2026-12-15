@@ -191,7 +191,9 @@ func stringifyDisplayValue(value any) string {
 
 // FormatNumber renders a scalar number the way templates insert it, and
 // reports false for anything else. Integers and json.Number keep their
-// digits. A finite whole float64 or float32 is written with its exact
+// digits; a json.Number spelling of an integer beyond 2^53
+// (1.1805916207174113e+21) is written as its canonical digits, as
+// SafeJSONMarshal and JSONMap.Value write it. A finite whole float64 or float32 is written with its exact
 // digits: JSON's shortest round-trip form would write 2^60 as
 // 1152921504606847000, a different ID, and 2^70 as 1.1805916207174113e+21,
 // while the same value read back from stored JSON is the json.Number
@@ -199,6 +201,9 @@ func stringifyDisplayValue(value any) string {
 func FormatNumber(value any) (string, bool) {
 	switch x := value.(type) {
 	case json.Number:
+		if n, ok := exactNumbersForJSON(x).(json.Number); ok {
+			return n.String(), true
+		}
 		return x.String(), true
 	case int:
 		return strconv.FormatInt(int64(x), 10), true
