@@ -24,11 +24,17 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
 
 // atlaraCatalogueSuffix is Atlara's public model catalogue. It needs no key
 // and declares each model's capabilities and context window.
 const atlaraCatalogueSuffix = "model-catalogue"
+
+// atlaraCatalogueTimeout bounds the catalogue read. ListModels falls back to
+// the bundled list when it fails, so a stalled catalogue must not hold the
+// provider-list request past the HTTP server's write timeout.
+const atlaraCatalogueTimeout = 10 * time.Second
 
 // AtlaraModel drives Atlara (https://api.atlara.ai/v1), an OpenAI-compatible
 // API, so the embedded OpenAIAPICompatibleModel covers chat. Only model
@@ -141,7 +147,7 @@ func (m *AtlaraModel) fetchCatalogue(ctx context.Context, apiConfig *APIConfig) 
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, atlaraCatalogueTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
