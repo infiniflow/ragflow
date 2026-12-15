@@ -14,7 +14,10 @@
  *  limitations under the License.
  */
 
-import { withPipelineImageDefaults } from '@/components/chunker-image-schema';
+import {
+  ImageStrategy,
+  withPipelineImageDefaults,
+} from '@/components/chunker-image-schema';
 import { Operator } from '@/constants/agent';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
@@ -94,7 +97,19 @@ const PipelineOperatorTabs = ({
 
   const handleValuesChange = useCallback(
     (node: RAGFlowNodeType) => (values: any) => {
-      onOperatorValuesChange(getOperatorId(node), values);
+      // Omitting the key restores the template default, even on an inactive tab.
+      const save = (target: RAGFlowNodeType, form: Record<string, any>) => {
+        const id = getOperatorId(target);
+        const template = nodes.find((n) => getOperatorId(n) === id);
+        const reset =
+          template?.data.form?.image_strategy === ImageStrategy.References &&
+          form?.image_strategy === undefined;
+        onOperatorValuesChange(
+          id,
+          reset ? { ...form, image_strategy: ImageStrategy.Standard } : form,
+        );
+      };
+      save(node, values);
       if (node.data.label !== Operator.Parser) return;
       // Inactive tabs are unmounted. Clear a now-invalid saved strategy even
       // when the user saves directly from the parser tab.
@@ -106,11 +121,11 @@ const PipelineOperatorTabs = ({
           updated[i].data.form?.image_strategy &&
           !next.data.form?.image_strategy
         ) {
-          onOperatorValuesChange(getOperatorId(next), next.data.form);
+          save(next, next.data.form);
         }
       });
     },
-    [getOperatorId, onOperatorValuesChange, mergedNodes],
+    [getOperatorId, onOperatorValuesChange, mergedNodes, nodes],
   );
 
   return (

@@ -55,6 +55,17 @@ func collectImages(ctx context.Context, eng engine.DocEngine, index, datasetID, 
 	return images, err
 }
 
+// RefreshImageOwners is only needed after an interrupted batch. Engines
+// without deferred indexing already expose the rows to the cleanup query.
+func RefreshImageOwners(ctx context.Context, eng engine.DocEngine, index string) error {
+	if bulk, ok := eng.(interface {
+		RefreshChunkIndex(context.Context, string) error
+	}); ok {
+		return bulk.RefreshChunkIndex(ctx, index)
+	}
+	return nil
+}
+
 // ReclaimImageRefs removes candidates after checking current rows and
 // preview images. Object keys are immutable and scoped to a chunk and run.
 func ReclaimImageRefs(ctx context.Context, eng engine.DocEngine, index, datasetID, docID string, candidates []entity.ImageRefOwner) error {

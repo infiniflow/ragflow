@@ -56,6 +56,7 @@ const FormSheet = ({
   const operatorName: Operator = node?.data.label as Operator;
   const { clickedToolId, getAgentToolById, nodes, edges } = useGraphStore();
 
+  const formNode = withChunkerImageDefaults(node, nodes, edges);
   const currentFormMap = FormConfigMap[operatorName];
   const OperatorForm = currentFormMap?.component ?? EnterpriseOperatorForm;
   const isMcp = useIsMcp(operatorName);
@@ -148,8 +149,12 @@ const FormSheet = ({
               <AgentFormContext.Provider value={node}>
                 <ParserFormContent node={node}>
                   <OperatorForm
-                    node={withChunkerImageDefaults(node, nodes, edges)}
-                    key={node?.id}
+                    node={formNode}
+                    key={
+                      formNode?.data.form?.image_strategy === undefined
+                        ? node?.id
+                        : node?.id + '-images'
+                    }
                   ></OperatorForm>
                 </ParserFormContent>
               </AgentFormContext.Provider>

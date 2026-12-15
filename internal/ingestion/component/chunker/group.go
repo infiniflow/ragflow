@@ -718,19 +718,21 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 		plainText := itemDocType(it) == "text" && !isStructuralLayout(it.Layout)
 		unpositioned := len(it.PDFPositions) == 0 && len(it.Positions) == 0
 		if plainText && unpositioned && strings.Contains(text, "\n") {
-			start := len(out)
-			for _, line := range strings.Split(normalizeGeneralNewlines(text), "\n") {
+			remaining := it.Figures
+			cursor := 0
+			lines := strings.Split(normalizeGeneralNewlines(text), "\n")
+			for len(lines) > 0 && trim(lines[len(lines)-1]) == "" {
+				lines = lines[:len(lines)-1]
+			}
+			for i, line := range lines {
 				if trim(line) != "" {
 					appendRecord(line, "")
+					if len(it.Figures) > 0 {
+						out[len(out)-1].figures = takeFigures(&remaining, cursor, visibleLength(line), i == len(lines)-1)
+					}
 				}
-			}
-			if len(it.Figures) > 0 {
-				remaining := it.Figures
-				cursor := 0
-				for i := start; i < len(out); i++ {
-					size := visibleLength(out[i].text)
-					out[i].figures = takeFigures(&remaining, cursor, size, i == len(out)-1)
-					cursor += size + 1
+				if len(remaining) > 0 {
+					cursor += visibleLength(line) + 1
 				}
 			}
 			continue

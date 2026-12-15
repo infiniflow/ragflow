@@ -547,7 +547,11 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 					// _split_text_by_pattern. Bare delimiters are retained losslessly.
 					perItem[i] = chunkFromItem(items[i], delimPattern, !customDelim)
 				}
-				splitFigures(items[i], perItem[i])
+				src := items[i]
+				if customDelim && itemDocType(src) == "text" {
+					dropFigureDelimiters(&src, src.Text, delimPattern)
+				}
+				splitFigures(src, perItem[i])
 			}
 		}(lane.start, lane.end)
 	}
@@ -749,7 +753,9 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 					item := items[i]
 					setChunkText(&item, text)
 					pieces = chunkFromItem(item, pattern, false)
-					splitFigures(items[i], pieces)
+					src := items[i]
+					dropFigureDelimiters(&src, text, pattern)
+					splitFigures(src, pieces)
 					break
 				}
 			}

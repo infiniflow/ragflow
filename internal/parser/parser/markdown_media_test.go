@@ -701,3 +701,26 @@ func TestMarkdownInlineImagesPreserveSourceOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownInlineImageContainers(t *testing.T) {
+	const img = "![D](" + markdownMediaDataURI + ")"
+	for _, tc := range []struct {
+		source, body string
+		first        int
+	}{
+		{"- Alpha " + img + " Beta " + img + " Gamma", "- Alpha  Beta  Gamma", 8},
+		{"> Alpha " + img + " Beta " + img + " Gamma", "Alpha  Beta  Gamma", 6},
+		{"Before [" + img + "](manual.pdf) after " + img, "Before [D](manual.pdf) after", 8},
+	} {
+		ctx, _ := recordingMediaContext()
+		res := markdownIngestionParser(t).ParseWithResult(WithInlineImages(ctx), "a.md", []byte(tc.source))
+		items := ItemsToMaps(res.JSON)
+		if res.Err != nil || len(items) != 3 || items[0]["text"] != tc.body {
+			t.Errorf("items=%v err=%v", items, res.Err)
+			continue
+		}
+		if got, ok := numericItemInt(items[1]["text_offset"]); !ok || got != tc.first {
+			t.Errorf("offset=%v in %v", got, tc.body)
+		}
+	}
+}

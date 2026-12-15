@@ -4,9 +4,31 @@ import {
 } from '@/utils/pipeline-operator';
 import { withChunkerImageDefaults } from './chunker-image-schema';
 import { Operator } from '@/constants/agent';
-import { act, render, renderHook, screen } from '@testing-library/react';
+import PipelineOperatorTabs from './pipeline-operator-tabs';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
-import { ChunkerImageOptions } from './chunker-image-options';
+import { ChunkerImageForm, ChunkerImageOptions } from './chunker-image-options';
+
+jest.mock('./pipeline-operator-tabs/pipeline-operator-form', () => ({
+  __esModule: true,
+  default: ({ onValuesChange }: any) => (
+    <button
+      onClick={() =>
+        onValuesChange({
+          setups: [{ fileFormat: 'spreadsheet', parse_method: 'TCADP Parser' }],
+        })
+      }
+    >
+      Change parser
+    </button>
+  ),
+}));
 
 jest.mock('react-i18next', () => ({
   ...jest.requireActual('react-i18next'),
@@ -157,4 +179,52 @@ it('offers row image references only to a TableChunker with spreadsheet input', 
   expect(setup()).not.toHaveProperty('image_strategy');
   parser.data.form.setups = [{ fileFormat: 'pdf' }];
   expect(setup()).not.toHaveProperty('image_strategy');
+});
+
+it('preserves the other dataset settings in the standalone image form', () => {
+  const onValuesChange = jest.fn();
+  const form = { image_strategy: 'references', custom: true };
+  const node = { id: 'q', data: { form, label: Operator.QAChunker } } as any;
+  render(<ChunkerImageForm node={node} onValuesChange={onValuesChange} />);
+  expect(screen.getByRole('combobox')).toHaveTextContent(
+    'knowledgeConfiguration.imageReferences',
+  );
+  expect(onValuesChange).toHaveBeenCalledWith(form);
+});
+
+it('overrides a saved template default when the parser loses row positions', () => {
+  const nodes = [
+    {
+      id: '',
+      data: {
+        operatorId: 'Parser:p',
+        label: Operator.Parser,
+        form: {
+          setups: [{ fileFormat: 'spreadsheet', parse_method: 'DeepDOC' }],
+        },
+      },
+    },
+    {
+      id: '',
+      data: {
+        operatorId: 'TableChunker:t',
+        label: Operator.TableChunker,
+        form: { image_strategy: 'references', rows_per_chunk: 3 },
+      },
+    },
+  ] as any;
+  const save = jest.fn();
+  render(
+    <PipelineOperatorTabs
+      nodes={nodes}
+      activeTab="Parser:p"
+      onTabChange={jest.fn()}
+      onOperatorValuesChange={save}
+    />,
+  );
+  fireEvent.click(screen.getByText('Change parser'));
+  expect(save).toHaveBeenCalledWith('TableChunker:t', {
+    image_strategy: 'standard',
+    rows_per_chunk: 3,
+  });
 });

@@ -144,3 +144,41 @@ it.each([
     expect(screen.queryByText('unused')).toBeNull();
   },
 );
+
+it('shows an unavailable figure when the browser cannot decode the response', () => {
+  jest
+    .mocked(useAuthenticatedImageUrl)
+    .mockReturnValue({ src: 'blob:invalid', status: 'ready' });
+  render(
+    <ChunkImages
+      content="body"
+      refs={[{ image_id: 'bad', text_offset: 0 }]}
+      documentId="doc"
+      chunkId="chunk"
+    />,
+  );
+  fireEvent.error(screen.getByRole('img'));
+  expect(screen.getByText('chunk.figureUnavailable')).toBeTruthy();
+  expect(screen.queryByRole('img')).toBeNull();
+});
+
+it('keeps the expanded table in a scroll container', () => {
+  jest
+    .mocked(useAuthenticatedImageUrl)
+    .mockReturnValue({ src: '/image', status: 'ready' });
+  render(
+    <ChunkImages
+      showExcerpt
+      content="<table><tr><td>data</td></tr></table>"
+      refs={[{ image_id: 'fig', text_offset: 0 }]}
+      documentId="doc"
+      chunkId="chunk"
+    />,
+  );
+  const details = screen
+    .getByText('chunk.fullFigureContent')
+    .closest('details')!;
+  details.open = true;
+  fireEvent(details, new Event('toggle'));
+  expect(screen.getByRole('table').closest('.overflow-x-auto')).not.toBeNull();
+});

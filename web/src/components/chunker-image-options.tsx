@@ -1,10 +1,18 @@
+import { useSyncExternalFormErrors } from './pipeline-operator-tabs/use-sync-external-form-errors';
+import { Form } from './ui/form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { useEffect, type ReactNode } from 'react';
+import { useForm, useWatch, type FieldErrors } from 'react-hook-form';
+import type { RAGFlowNodeType } from '@/interfaces/database/agent';
+import { z } from 'zod';
 import { SliderInputFormField } from '@/components/slider-input-form-field';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
-import type { ReactNode } from 'react';
-import { useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { ImageStrategy } from './chunker-image-schema';
+import {
+  ImageStrategy,
+  extendChunkerImageSchema,
+} from './chunker-image-schema';
 
 export function ChunkerImageOptions({
   children,
@@ -73,5 +81,47 @@ export function ChunkerMediaOptions() {
         />
       </ChunkerImageOptions>
     </>
+  );
+}
+
+const Schema = extendChunkerImageSchema(z.object({})).passthrough();
+
+export function ChunkerImageForm({
+  node,
+  onValuesChange,
+  externalErrors,
+  children,
+}: {
+  node?: RAGFlowNodeType;
+  onValuesChange?: (values: Record<string, unknown>) => void;
+  externalErrors?: FieldErrors;
+  children?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const form = useForm({
+    defaultValues: node?.data.form ?? {},
+    resolver: zodResolver(Schema),
+    mode: 'onChange',
+  });
+  useSyncExternalFormErrors(form, externalErrors);
+  const values = useWatch({ control: form.control, disabled: !onValuesChange });
+  useEffect(() => {
+    onValuesChange?.(form.getValues());
+  }, [form, onValuesChange, values]);
+  return (
+    <Form {...form}>
+      <div className="min-w-0 p-4">
+        {children}
+        <ChunkerImageOptions
+          fallback={
+            <div className="break-words text-sm text-text-secondary">
+              {t('knowledgeConfiguration.noConfigChunkerHint', {
+                name: String(node?.data.name ?? '').replace(/\s*Chunker$/, ''),
+              })}
+            </div>
+          }
+        />
+      </div>
+    </Form>
   );
 }

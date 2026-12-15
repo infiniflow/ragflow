@@ -575,6 +575,7 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		}
 		defer func() { htmlState.resolveImage = previousResolver }()
 	}
+	inlineImages := htmlState.refOnly && ctx.Value(inlineImagesKey{}) == true
 	for _, child := range doc.GetChildren() {
 		if htmlState.err != nil {
 			break
@@ -601,11 +602,8 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 				walkHTMLBlocksWithState(doc, out, htmlState)
 				continue
 			}
-			if htmlState.refOnly && ctx.Value(inlineImagesKey{}) == true {
-				if _, ok := findBlockImage(n); ok {
-					appendMarkdownParagraph(n, out, htmlState)
-					continue
-				}
+			if inlineImages && appendMarkdownInlineImages(n, out, htmlState, "", "") {
+				continue
 			}
 			txt = leafText(n)
 			docTypeKwd = "text"
@@ -626,9 +624,13 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 					}
 					continue
 				}
+				marker := markdownListMarker(n, i, entry)
+				if inlineImages && appendMarkdownInlineImages(entry, out, htmlState, marker, "list") {
+					continue
+				}
 				text := strings.TrimSpace(leafText(entry))
 				if text != "" {
-					*out = append(*out, map[string]any{"text": markdownListMarker(n, i, entry) + text, "doc_type_kwd": "text", "layout": "list"})
+					*out = append(*out, map[string]any{"text": marker + text, "doc_type_kwd": "text", "layout": "list"})
 				}
 			}
 
@@ -636,6 +638,9 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		case *ast.BlockQuote:
 			if containsMarkdownTable(n) {
 				unresolvedImages += walkMarkdownBlocksWithImages(ctx, n, out, fetchRemoteImages, htmlState)
+				continue
+			}
+			if inlineImages && appendMarkdownInlineImages(n, out, htmlState, "", "") {
 				continue
 			}
 			txt = leafText(n)
@@ -710,14 +715,16 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 	return unresolvedImages
 }
 
-// Keep the paragraph intact. Each resolved image records its position in the
-// same text the ordinary Markdown path gives the chunker.
-func appendMarkdownParagraph(n ast.Node, out *[]map[string]any, state *htmlWalkState) {
+// Keep each block intact and anchor resolved images in its visible text.
+func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWalkState, prefix, layout string) bool {
+	if _, ok := findBlockImage(n); !ok {
+		return false
+	}
 	var text bytes.Buffer
 	var images []map[string]any
 	var offsets []int
-	var visit func(ast.Node)
-	visit = func(node ast.Node) {
+	var visit func(ast.Node, bool)
+	visit = func(node ast.Node, linked bool) {
 		if state.err != nil {
 			return
 		}
@@ -729,25 +736,41 @@ func appendMarkdownParagraph(n ast.Node, out *[]map[string]any, state *htmlWalkS
 				}
 				appendHTMLImageItem(&images, state, "", ref, alt.String(), "", 0, 0)
 				offsets = append(offsets, text.Len())
+				if linked {
+					text.Write(alt.Bytes())
+				}
 				return
 			}
 		} else if _, ok := findBlockImage(node); ok {
-			for _, child := range node.GetChildren() {
-				visit(child)
+			link, isLink := node.(*ast.Link)
+			if isLink {
+				text.WriteByte('[')
+			}
+			for i, child := range node.GetChildren() {
+				if i > 0 {
+					switch node.(type) {
+					case *ast.List, *ast.ListItem, *ast.BlockQuote:
+						text.WriteByte('\n')
+					}
+				}
+				visit(child, linked || isLink)
+			}
+			if isLink {
+				text.WriteString("](")
+				text.Write(link.Destination)
+				text.WriteByte(')')
 			}
 			return
 		}
 		walkLeaf(node, &text)
 	}
-	for _, child := range n.GetChildren() {
-		visit(child)
-	}
+	visit(n, false)
 	raw := text.String()
 	body := strings.TrimSpace(raw)
 	if body != "" {
-		appendHTMLTextItem(out, body, "", false)
+		appendHTMLTextItem(out, prefix+body, layout, false)
 		start := strings.Index(raw, body)
-		cursor, offset := start, 0
+		cursor, offset := start, utf8.RuneCountInString(prefix)
 		for i, pos := range offsets {
 			end := min(start+len(body), max(cursor, pos))
 			offset += utf8.RuneCountInString(raw[cursor:end])
@@ -756,6 +779,7 @@ func appendMarkdownParagraph(n ast.Node, out *[]map[string]any, state *htmlWalkS
 		}
 	}
 	*out = append(*out, images...)
+	return true
 }
 
 // markdownMediaResolver resolves one Markdown image source against the run

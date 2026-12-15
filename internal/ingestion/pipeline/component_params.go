@@ -31,17 +31,22 @@ func ExtractAllComponentParams(dslJSON []byte) ([]ComponentParamsSchema, error) 
 }
 
 func extractComponentParams(dslJSON []byte, overrides map[string]any) ([]ComponentParamsSchema, error) {
-	var dsl struct {
-		Components map[string]canvas.CanvasComponent `json:"components"`
-	}
-	if err := json.Unmarshal(dslJSON, &dsl); err != nil {
+	var raw map[string]any
+	if err := json.Unmarshal(dslJSON, &raw); err != nil {
 		return nil, fmt.Errorf("ExtractAllComponentParams: decode DSL: %w", err)
 	}
-	if dsl.Components == nil {
+	components, ok := raw["components"].(map[string]any)
+	if !ok {
 		return nil, fmt.Errorf("ExtractAllComponentParams: DSL has no components")
 	}
-
-	if _, err := validateImageNodes(&canvas.Canvas{Components: dsl.Components}, overrides); err != nil {
+	if len(components) == 0 && len(overrides) == 0 {
+		return []ComponentParamsSchema{}, nil
+	}
+	dsl, err := canvas.DecodeFromDSL(raw)
+	if err != nil {
+		return nil, fmt.Errorf("ExtractAllComponentParams: %w", err)
+	}
+	if _, err := validateImageNodes(dsl, overrides); err != nil {
 		return nil, err
 	}
 	extractorCount := 0

@@ -769,6 +769,7 @@ func (c *GeneralChunkerComponent) chunkMarkdown(ctx context.Context, upstream sc
 		attachGeneralMediaContext(units, c.param.TableContextSize, c.param.ImageContextSize, primaryPattern)
 	}
 	parts := splitMarkdownUnits(units, primaryPattern, !customDelimiter)
+	parts.standaloneImages = c.param.references(ctx)
 	if customDelimiter {
 		attachGeneralMediaContext(parts.chunks, c.param.TableContextSize, c.param.ImageContextSize, primaryPattern)
 	}
@@ -783,9 +784,10 @@ func (c *GeneralChunkerComponent) chunkMarkdown(ctx context.Context, upstream sc
 
 // markdownSplit keeps each fragment's parser block boundary beside its chunk.
 type markdownSplit struct {
-	chunks        []schema.ChunkDoc
-	blockStarts   []bool
-	shortHeadings []bool // Classified from the complete source heading.
+	standaloneImages bool
+	chunks           []schema.ChunkDoc
+	blockStarts      []bool
+	shortHeadings    []bool // Classified from the complete source heading.
 }
 
 // splitMarkdownUnits expands only text units while retaining the semantic
@@ -846,6 +848,9 @@ func splitMarkdownUnits(units []schema.ChunkDoc, pattern *regexp.Regexp, keepDel
 				result.shortHeadings = append(result.shortHeadings, false)
 			}
 		} else {
+			if !keepDelimiter {
+				dropFigureDelimiters(&unit, unit.Text, pattern)
+			}
 			splitFigures(unit, result.chunks[start:])
 		}
 	}
@@ -934,7 +939,7 @@ func mergeMarkdownUnits(parts markdownSplit, target int, overlapPct float64) []s
 			continue
 		}
 
-		if itemDocType(unit) == "image" && markdownImageUnitHasMediaContext(unit) {
+		if itemDocType(unit) == "image" && (parts.standaloneImages && isDocumentFigure(unit) || markdownImageUnitHasMediaContext(unit)) {
 			if current >= 0 {
 				current = -1
 				currentTokens = 0
@@ -1505,6 +1510,7 @@ func splitGeneralUnitsDroppingRecordPrefix(units []schema.ChunkDoc, pattern *reg
 			}
 			filtered = append(filtered, part)
 		}
+		dropFigureDelimiters(&unit, rest, pattern)
 		result = appendGeneralSplitPieces(result, unit, filtered, nil)
 	}
 	return result
@@ -1547,6 +1553,7 @@ func splitGeneralUnits(units []schema.ChunkDoc, pattern *regexp.Regexp, keepDeli
 			parts = foldWhitespaceSegments(parts)
 		} else {
 			parts = slices.DeleteFunc(parts, func(part string) bool { return strings.TrimSpace(part) == "" })
+			dropFigureDelimiters(&unit, unit.Text, pattern)
 		}
 		result = appendGeneralSplitPieces(result, unit, parts, nil)
 	}

@@ -1131,7 +1131,7 @@ func (s *AgentService) CreateAgent(ctx context.Context, req *CreateAgentRequest)
 	title = uniqueTitle
 	req.Title = &title
 
-	if err := validateCanvasParameters(req.DSL); err != nil {
+	if err := validateCanvasParameters(req.DSL, true); err != nil {
 		return nil, common.CodeArgumentError, fmt.Errorf("create agent: %w", err)
 	}
 	if err := component.ValidateDraftDynamicEntries(req.DSL); err != nil {
@@ -1405,7 +1405,7 @@ func (s *AgentService) UpdateAgent(ctx context.Context, canvasID string, patch m
 				return fmt.Errorf("update agent %s: dsl must be an object", canvasID)
 			}
 		}
-		if err := validateCanvasParameters(dslMap); err != nil {
+		if err := validateCanvasParameters(dslMap, !release); err != nil {
 			return fmt.Errorf("update agent %s: %w", canvasID, err)
 		}
 		validateEntries := component.ValidateDraftDynamicEntries
@@ -1419,6 +1419,10 @@ func (s *AgentService) UpdateAgent(ctx context.Context, canvasID string, patch m
 			return err
 		}
 		updates["dsl"] = entity.JSONMap(dslpkg.NormalizeForCanvas(dslMap))
+	} else if release {
+		if err := pipeline.ValidateCanvasOptions(canvasInstance.DSL, false); err != nil {
+			return fmt.Errorf("update agent %s: %w", canvasID, err)
+		}
 	}
 
 	// Build the version options up front so the canvas row update and the
@@ -1572,7 +1576,7 @@ func (s *AgentService) PublishAgent(ctx context.Context, canvasID string, req *P
 	var alias *string
 	if req != nil {
 		if req.DSL != nil {
-			if err := validateCanvasParameters(req.DSL); err != nil {
+			if err := component.ValidateIntegerParameters(req.DSL); err != nil {
 				return nil, fmt.Errorf("publish agent %s: %w", canvasID, err)
 			}
 			dsl = dslpkg.NormalizeForCanvas(req.DSL)
@@ -1601,6 +1605,9 @@ func (s *AgentService) PublishAgent(ctx context.Context, canvasID string, req *P
 		}
 	}
 
+	if err := pipeline.ValidateCanvasOptions(dsl, false); err != nil {
+		return nil, fmt.Errorf("publish agent %s: %w", canvasID, err)
+	}
 	if err := validateAgentChatModels(ctx, canvasInstance.EffectiveTenantID(), dsl); err != nil {
 		return nil, err
 	}
@@ -3469,9 +3476,9 @@ func (s *AgentService) CancelSessionRun(ctx context.Context, sessionID string) e
 	return nil
 }
 
-func validateCanvasParameters(dsl map[string]any) error {
+func validateCanvasParameters(dsl map[string]any, draft bool) error {
 	if err := component.ValidateIntegerParameters(dsl); err != nil {
 		return err
 	}
-	return pipeline.ValidateCanvasOptions(dsl)
+	return pipeline.ValidateCanvasOptions(dsl, draft)
 }

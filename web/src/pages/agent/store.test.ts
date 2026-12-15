@@ -331,3 +331,20 @@ describe('useGraphStore.toggleBottomCollapse', () => {
     expect(useGraphStore.getState().collapsedBottomHandles).toEqual({});
   });
 });
+
+it('clears a saved image strategy when the parser loses image support', () => {
+  const parser = baseNode('p', Operator.Parser);
+  const chunker = baseNode('c', Operator.TokenChunker);
+  parser.data.form = { setups: [{ fileFormat: 'pdf' }] };
+  chunker.data.form = { image_strategy: 'references', chunk_token_size: 512 };
+  useGraphStore.setState({
+    nodes: [parser, chunker],
+    edges: [createEdge('e', 'p', 'c')],
+  });
+  useGraphStore
+    .getState()
+    .updateNodeForm('p', { setups: [{ fileFormat: 'email' }] });
+  expect(useGraphStore.getState().nodes[1].data.form).toEqual({
+    chunk_token_size: 512,
+  });
+});

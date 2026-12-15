@@ -2,8 +2,11 @@ package esoscommon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -966,4 +969,39 @@ func TokenizeMemoryMessageContent(content string) string {
 		return tokenized
 	}
 	return fine
+}
+
+// RefreshChunkIndex makes earlier no-refresh bulk writes visible before
+// recovery searches or deletes their owners.
+func RefreshChunkIndex(ctx context.Context, perform func(*http.Request) (*http.Response, error), index string) error {
+	if index == "" {
+		return fmt.Errorf("missing chunk index")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/"+url.PathEscape(index)+"/_refresh", nil)
+	if err != nil {
+		return err
+	}
+	res, err := perform(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	var result struct {
+		Shards *struct {
+			Failed int `json:"failed"`
+		} `json:"_shards"`
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return fmt.Errorf("refresh chunk index %s: %w", index, err)
+	}
+	if res.StatusCode == http.StatusNotFound && result.Error.Type == "index_not_found_exception" {
+		return nil
+	}
+	if res.StatusCode != http.StatusOK || result.Shards == nil || result.Shards.Failed != 0 {
+		return fmt.Errorf("incomplete refresh of chunk index %s (HTTP %d)", index, res.StatusCode)
+	}
+	return nil
 }

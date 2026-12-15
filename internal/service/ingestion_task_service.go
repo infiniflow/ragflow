@@ -1780,6 +1780,10 @@ func (*IngestionTaskService) SettleImageUploads(ctx context.Context, task *entit
 		if err != nil {
 			return err
 		}
-		return chunkversion.ReclaimImageRefs(ctx, engine.Get(), IndexName(tenantID), task.DatasetID, task.DocumentID, refs)
+		eng, index := engine.Get(), IndexName(tenantID)
+		if err := chunkversion.RefreshImageOwners(ctx, eng, index); err != nil {
+			return err
+		}
+		return chunkversion.ReclaimImageRefs(ctx, eng, index, task.DatasetID, task.DocumentID, refs)
 	})
 }

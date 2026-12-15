@@ -3,6 +3,7 @@ package chunker
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -106,6 +107,7 @@ func detachFigures(items []schema.ChunkDoc, pdf bool) []schema.ChunkDoc {
 				if parent != "" && table == parent && itemDocType(*prev) == "table" || parent == "" && sameBodyPage(*prev, *source) {
 					if offset := nonNegativeIndex(source.Extra["text_offset"]); offset != nil {
 						fig.Offset = *offset
+						fig.Leading = *offset == 0
 						prev.Figures = append(prev.Figures, fig)
 					} else {
 						appendFigure(prev, fig)
@@ -116,6 +118,7 @@ func detachFigures(items []schema.ChunkDoc, pdf bool) []schema.ChunkDoc {
 			}
 			if parent == "" && end < len(items) && sameBodyPage(items[order[end]], *source) {
 				next := &items[order[end]]
+				fig.Leading = true
 				next.Figures = append(next.Figures, fig)
 				attached[idx] = true
 			}
@@ -177,7 +180,7 @@ func takeFigures(remaining *[]schema.ChunkFigure, start, size int, last bool) []
 	var own []schema.ChunkFigure
 	for len(*remaining) > 0 {
 		f := (*remaining)[0]
-		if !last && f.Offset > start+size {
+		if !last && (f.Offset > start+size || f.Leading && f.Offset == start+size) {
 			break
 		}
 		*remaining = (*remaining)[1:]
@@ -185,6 +188,39 @@ func takeFigures(remaining *[]schema.ChunkFigure, start, size int, last bool) []
 		own = append(own, f)
 	}
 	return own
+}
+
+// Project anchors onto the surviving text before splitting. A delimiter may
+// itself contain the same text as a piece, so matching pieces in the original
+// source cannot identify the correct occurrence.
+func dropFigureDelimiters(src *schema.ChunkDoc, text string, pattern *regexp.Regexp) {
+	if len(src.Figures) == 0 || pattern == nil {
+		return
+	}
+	matches := pattern.FindAllStringIndex(text, -1)
+	if len(matches) == 0 && text == src.Text {
+		return
+	}
+	var body strings.Builder
+	remaining := src.Figures
+	src.Figures = nil
+	cursor, start, kept := 0, visibleLength(src.Text)-visibleLength(text), 0
+	for _, span := range splitDroppedDelimiterRanges(len(text), matches) {
+		part := text[span[0]:span[1]]
+		start += visibleLength(text[cursor:span[0]])
+		size := visibleLength(part)
+		own := takeFigures(&remaining, start, size, false)
+		src.Figures = appendShiftedFigures(src.Figures, own, kept)
+		body.WriteString(part)
+		cursor = span[1]
+		start += size
+		kept += size
+	}
+	for _, f := range remaining {
+		f.Offset = kept
+		src.Figures = append(src.Figures, f)
+	}
+	src.Text = body.String()
 }
 
 // A piece carries only its original figures. Overlap/heading copies shift
@@ -208,7 +244,7 @@ func splitFigures(src schema.ChunkDoc, parts []schema.ChunkDoc) {
 			break
 		}
 		part := &parts[i]
-		// A custom delimiter or a trimmed prefix may have been discarded.
+		// General may trim the whitespace surrounding each piece.
 		if skip := strings.Index(text, part.Text); skip >= 0 {
 			start += visibleLength(text[:skip])
 			text = text[skip+len(part.Text):]

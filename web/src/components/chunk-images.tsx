@@ -41,6 +41,7 @@ function ChunkImage({
   showCaption?: boolean;
 }) {
   const target = useRef<HTMLSpanElement>(null);
+  const [failedSrc, setFailedSrc] = useState<string>();
   const [visible, setVisible] = useState(
     () => typeof IntersectionObserver === 'undefined',
   );
@@ -63,15 +64,14 @@ function ChunkImage({
   const label = caption || t('chunk.documentFigure');
   if (!visible)
     return <span ref={target} aria-hidden className="inline-block size-28" />;
-  if (!src) {
-    return status === 'error' ? (
+  if (status === 'error' || (src && failedSrc === src)) {
+    return (
       <span className="text-sm text-text-secondary">
         {t('chunk.figureUnavailable')}
       </span>
-    ) : (
-      <span aria-hidden className="inline-block size-28" />
     );
   }
+  if (!src) return <span aria-hidden className="inline-block size-28" />;
 
   return (
     <figure className="min-w-0 max-w-full">
@@ -86,6 +86,7 @@ function ChunkImage({
           <img
             src={src}
             alt={label}
+            onError={() => setFailedSrc(src)}
             loading="lazy"
             className="max-h-28 max-w-full rounded object-contain"
           />
@@ -205,6 +206,7 @@ export function ChunkImages({
       <>
         {showExcerpt || !children ? (
           <div
+            className="max-w-full overflow-x-auto"
             dangerouslySetInnerHTML={{ __html: sanitizeChunkText(content) }}
           />
         ) : (

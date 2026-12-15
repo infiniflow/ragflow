@@ -155,6 +155,10 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	return e.insertChunks(ctx, chunks, baseName, datasetID, language, "wait_for")
 }
 
+func (e *Engine) RefreshChunkIndex(ctx context.Context, index string) error {
+	return esoscommon.RefreshChunkIndex(ctx, e.client.Perform, index)
+}
+
 // InsertChunksNoRefresh inserts chunks without waiting for an index refresh:
 // they become visible on the index's normal refresh cycle (the KB index ships
 // with refresh_interval=1000ms), so the difference is at most a second of

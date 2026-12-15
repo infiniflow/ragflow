@@ -48,7 +48,11 @@ func supportsImageReferences(c *canvas.Canvas, id string, raw map[string]any) bo
 	overrides, _ := raw[parserID].(map[string]any)
 	overrides = schema.FlattenLegacyParserSetups(overrides)
 	for _, family := range families {
-		v := params[family]
+		// Parser overrides for undeclared families are dropped by cleanComponentParams.
+		v, declared := params[family]
+		if !declared {
+			continue
+		}
 		if override, ok := overrides[family]; ok {
 			v = override
 		}
@@ -143,21 +147,33 @@ func validateImageNodes(c *canvas.Canvas, raw map[string]any) (bool, error) {
 	return enabled, nil
 }
 
-// ValidateCanvasOptions also runs for unrelated agent drafts, which may
-// contain incomplete nodes. Only validate canvases using the image option.
-func ValidateCanvasOptions(dsl map[string]any) error {
+// ValidateCanvasOptions allows disconnected draft nodes while validating their option values.
+func ValidateCanvasOptions(dsl map[string]any, draft bool) error {
 	components, _ := dsl["components"].(map[string]any)
-	for _, v := range components {
+	for id, v := range components {
 		node, _ := v.(map[string]any)
 		obj, _ := node["obj"].(map[string]any)
 		params, _ := obj["params"].(map[string]any)
-		if params[schema.ImageStrategyKey] != nil || params[schema.ForwardImageSource] != nil {
+		if params == nil {
+			params, _ = node["params"].(map[string]any)
+		}
+		if params[schema.ForwardImageSource] != nil {
+			return fmt.Errorf("%s: %s is reserved for pipeline execution", id, schema.ForwardImageSource)
+		}
+		strategy := params[schema.ImageStrategyKey]
+		if strategy == nil {
+			continue
+		}
+		if !draft {
 			c, err := canvas.DecodeFromDSL(dsl)
 			if err != nil {
 				return err
 			}
 			_, err = validateImageNodes(c, nil)
 			return err
+		}
+		if err := schema.ValidateImageStrategy(strategy); err != nil {
+			return fmt.Errorf("%s: %w", id, err)
 		}
 	}
 	return nil

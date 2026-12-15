@@ -444,9 +444,10 @@ func TestPDFImageTokenBoundaries(t *testing.T) {
 			hits := 0
 			rows := outputChunks(t, out)
 			for _, row := range rows {
-				if len(entity.StoredChunkImageRefs(row)) == 1 {
+				for _, ref := range entity.StoredChunkImageRefs(row) {
 					hits++
-					if !strings.HasSuffix(strings.TrimSpace(string([]rune(toString(row["text"]))[:entity.StoredChunkImageRefs(row)[0].TextOffset])), "finish") {
+					body := []rune(toString(row["text"]))
+					if ref.TextOffset < 0 || ref.TextOffset > len(body) || !strings.HasSuffix(strings.TrimSpace(string(body[:ref.TextOffset])), "finish") {
 						t.Fatalf("bad image owner: %v", row)
 					}
 				}
@@ -604,6 +605,20 @@ func TestOrderedChunkImageReferences(t *testing.T) {
 			})
 		}
 	}
+	t.Run("QA standalone and leading figures", func(t *testing.T) {
+		first, second := image("diagram"), image("leading")
+		first["page_number"], second["page_number"] = 1, 2
+		rows := invoke(ComponentNameQAChunker, "docx", []map[string]any{
+			first, second, {"text": "Q1\tA1", "page_number": 2}, {"text": "Q2\tA2", "page_number": 3},
+		})
+		if len(rows) != 3 || rows[0]["text"] != "diagram" {
+			t.Fatalf("QA order %v", rows)
+		}
+		refs := entity.StoredChunkImageRefs(rows[1])
+		if len(refs) != 1 || refs[0].TextOffset != 0 {
+			t.Errorf("QA leading image %v", refs)
+		}
+	})
 	t.Run("table ownership", func(t *testing.T) {
 		rows := invoke(ComponentNameTokenChunker, "docx", []map[string]any{
 			{"doc_type_kwd": "table", "text": "<table>cell</table>", "source_table_id": "t"},
@@ -1008,5 +1023,105 @@ func TestDiscardedTextKeepsFigures(t *testing.T) {
 		if len(docs) != 1 || docs[0].Image != pngBase64 {
 			t.Errorf("%s lost standalone image", name)
 		}
+	}
+}
+
+func TestTypedChunkKeepsFigures(t *testing.T) {
+	source := &schema.ChunkDoc{DocType: "image", Image: pngBase64}
+	row := schema.ChunkDoc{Text: "body", Figures: []schema.ChunkFigure{{Offset: 2, Source: source}}}
+	up, err := decodeChunkerFromUpstream(map[string]any{"name": "typed.pptx", "chunks": []schema.ChunkDoc{row}})
+	if err != nil || len(up.Chunks) != 1 || !reflect.DeepEqual(up.Chunks[0].Figures, row.Figures) {
+		t.Fatalf("typed figures: %v %v", up.Chunks, err)
+	}
+}
+
+func TestTitleFigureSourceBoundaries(t *testing.T) {
+	image := schema.ChunkDoc{DocType: "image", Image: pngBase64, PageNumber: intPtr(2)}
+	text := "Alpha\n\n\nBeta\nGamma"
+	row := schema.ChunkDoc{Text: text, DocType: "text", Figures: []schema.ChunkFigure{{Source: &image, Offset: 12}}}
+	body, figs := joinGroupText(recordsFromStructured([]schema.ChunkDoc{row}), map[int]bool{})
+	if len(figs) != 1 || figs[0].Offset != 10 {
+		t.Errorf("blank lines: %q %v", body, figs)
+	}
+	first := strings.Repeat("hello ", 85) + "end.\n"
+	second := strings.Repeat("world ", 82) + "end.\n"
+	rows := []schema.ChunkDoc{{Text: first, PageNumber: intPtr(1)}, image, {Text: second, PageNumber: intPtr(2)}}
+	linked := detachFigures(rows, false)
+	if len(linked) != 2 || len(linked[1].Figures) != 1 {
+		t.Fatal("no leading page figure")
+	}
+	chunk := map[string]any{"text": first + second, schema.ChunkFiguresKey: shiftFigures(linked[1].Figures, visibleLength(first))}
+	pieces := splitTitleChunkByCap(chunk, "", 128)
+	if len(pieces) != 2 || pieces[0][schema.ChunkFiguresKey] != nil || pieces[1][schema.ChunkFiguresKey] == nil {
+		t.Errorf("leading page image assigned to previous chunk")
+	}
+}
+
+func TestImageOwnerWithRepeatedDelimiterText(t *testing.T) {
+	c, err := newChunkerByName(ComponentNameGeneralChunker, map[string]any{schema.ImageStrategyKey: schema.ImageReferences, "delimiters": []string{"`z aX`", "`\nB`"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := (&imageUploadDecorator{inner: c}).Invoke(imageReferenceContext(t), nil, map[string]any{
+		"name": "a.docx", "file_type": "docx", "json": []map[string]any{
+			{"text": "z aX a"}, {"doc_type_kwd": "image", "image": pngBase64}, {"text": "BC"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := outputChunks(t, out)
+	if len(docs) != 2 || docs[0]["text"] != "a" || docs[1]["text"] != "C" || len(entity.StoredChunkImageRefs(docs[0])) != 1 || len(entity.StoredChunkImageRefs(docs[1])) != 0 {
+		t.Fatalf("delimiter owner %v", docs)
+	}
+}
+
+func TestQAInlineFieldOffsets(t *testing.T) {
+	ctx := imageReferenceContext(t)
+	for _, sep := range []string{",", "\t"} {
+		q, a := "before  after", "前  后"
+		body := q + sep + a
+		c, err := newChunkerByName(ComponentNameQAChunker, map[string]any{schema.ImageStrategyKey: schema.ImageReferences})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, map[string]any{
+			"name": "a.md", "file_type": "md", "lang": "english", "json": []map[string]any{
+				{"text": body}, {"doc_type_kwd": "image", "image": pngBase64, "text_offset": 7},
+				{"doc_type_kwd": "image", "image": pngBase64, "text_offset": visibleLength(q + sep + "前 ")},
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := outputChunks(t, out)
+		refs := entity.StoredChunkImageRefs(rows[0])
+		if len(refs) != 2 || refs[0].TextOffset != 17 || refs[1].TextOffset != visibleLength("Question: "+q+"\tAnswer: 前 ") {
+			t.Errorf("sep %q: %v %v", sep, rows[0]["text"], refs)
+		}
+	}
+}
+
+func TestMarkdownDelimiterOnlyFigures(t *testing.T) {
+	cache := &chunkerMediaCache{}
+	ctx := media.WithCache(imageReferenceContext(t), cache)
+	items := []map[string]any{{"text": "CUT"}}
+	for _, s := range []string{"first", "second"} {
+		ref, err := cache.Put(ctx, "markdown", "image/png", []byte(s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, map[string]any{"text": s, "doc_type_kwd": "image", "media_ref": ref, "text_offset": 3})
+	}
+	c, err := newChunkerByName(ComponentNameGeneralChunker, map[string]any{schema.ImageStrategyKey: schema.ImageReferences, "delimiters": []string{"`CUT`"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, map[string]any{"name": "a.md", "file_type": "md", "json": items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := outputChunks(t, out)
+	if len(rows) != 2 || toString(rows[0]["img_id"]) == "" || toString(rows[1]["img_id"]) == "" || rows[0]["img_id"] == rows[1]["img_id"] {
+		t.Fatalf("lost figures: %v", rows)
 	}
 }

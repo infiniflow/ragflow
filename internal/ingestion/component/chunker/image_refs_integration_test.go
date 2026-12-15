@@ -42,11 +42,11 @@ func TestMarkdownImageReferencesLifecycle(t *testing.T) {
 	const doc = "ordered"
 	ctx, cancel := context.WithTimeout(withIngestionGlobals(t, kb, doc), time.Minute)
 	defer cancel()
-	if err := kvrocks.Init(ctx); err != nil {
+	kv, err := kvrocks.Dial(ctx, server.GetConfig().GetKvrocksConfig())
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer kvrocks.Close()
-	kv := kvrocks.Get()
+	defer kv.GetClient().Close()
 	store, err := storage.NewMinioStorage(server.GetConfig().GetMinioConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +71,23 @@ func TestMarkdownImageReferencesLifecycle(t *testing.T) {
 	}}
 	ctx = imageupload.WithRun(media.WithCache(ctx, mediacache.New(kv, kb)), run)
 	defer mediacache.PurgeTask(context.Background(), kv, kb)
-	reclaim := func(refs []entity.ImageRefOwner) error {
-		return chunkversion.ReclaimImageRefs(ctx, eng, index, kb, doc, refs)
+	pending := 0
+	settle := func(ctx context.Context) error {
+		return run.Settle(ctx, func(images []entity.ImageRefOwner) error {
+			pending = len(images)
+			if err := chunkversion.RefreshImageOwners(ctx, eng, index); err != nil {
+				return err
+			}
+			return chunkversion.ReclaimImageRefs(ctx, eng, index, kb, doc, images)
+		})
 	}
-	defer run.Settle(ctx, reclaim)
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer stop()
+		if err := settle(cleanup); err != nil {
+			t.Error(err)
+		}
+	}()
 	p, _, err := parser.GetParser(utility.FileTypeMarkdown, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -113,15 +126,18 @@ func TestMarkdownImageReferencesLifecycle(t *testing.T) {
 			t.Fatalf("anchor %d in %q does not point to %q", offset, body, caption)
 		}
 	}
-	if _, err := eng.InsertChunks(ctx, rows, index, kb, "English"); err != nil {
+	if _, err := eng.InsertChunksNoRefresh(ctx, rows, index, kb, "English"); err != nil {
 		t.Fatal(err)
 	}
 	if err := mediacache.PurgeTask(ctx, kv, kb); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate an interruption between publishing the row and acknowledging it.
-	if err := run.Settle(ctx, reclaim); err != nil {
+	if err := settle(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if pending != 2 {
+		t.Fatalf("settled %d uploads, want 2", pending)
 	}
 	owners, err := chunkversion.CollectImageRefs(ctx, eng, index, kb, doc)
 	if err != nil || len(owners) != 2 {
@@ -140,7 +156,7 @@ func TestMarkdownImageReferencesLifecycle(t *testing.T) {
 	if _, err := eng.DeleteChunks(ctx, map[string]any{"doc_id": doc}, index, kb); err != nil {
 		t.Fatal(err)
 	}
-	if err := reclaim(owners); err != nil {
+	if err := chunkversion.ReclaimImageRefs(ctx, eng, index, kb, doc, owners); err != nil {
 		t.Fatal(err)
 	}
 	for _, ref := range refs {

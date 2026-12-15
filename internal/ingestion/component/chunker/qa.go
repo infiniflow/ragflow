@@ -105,6 +105,8 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	pairs := extractQAJSON(items, fileType, refs)
 	docs := c.qaChunks(pairs, lang)
 	if refs {
+		paired := docs
+		docs = make([]schema.ChunkDoc, 0, len(paired))
 		first := 0
 		for i, item := range items {
 			end := first
@@ -114,6 +116,7 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 			if isDocumentFigure(item) {
 				docs = append(docs, item)
 			}
+			var trailing []schema.ChunkDoc
 			for _, fig := range item.Figures {
 				owner := 0
 				if end-first != 1 {
@@ -123,23 +126,39 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 					}
 				}
 				if parent, _ := fig.Source.GetExtraString("parent_table_id"); owner < 0 || parent != "" {
-					docs = append(docs, *fig.Source)
+					if fig.Leading {
+						docs = append(docs, *fig.Source)
+					} else {
+						trailing = append(trailing, *fig.Source)
+					}
 					continue
 				}
-				doc := &docs[first+owner]
-				if _, inline := fig.Source.Extra["text_offset"]; inline && end-first == 1 {
-					// QA adds localized prefixes to both sides of the tab.
-					src, dst := item.Text, doc.Text
-					if q, _, ok := strings.Cut(src, "\t"); ok && fig.Offset <= visibleLength(q) {
-						src = q
-						dst, _, _ = strings.Cut(dst, "\t")
+				doc := &paired[first+owner]
+				if fig.Leading {
+					doc.Figures = append(doc.Figures, fig)
+				} else if _, inline := fig.Source.Extra["text_offset"]; inline && end-first == 1 {
+					// Anchor in the parsed field, independent of the source separator
+					// and of the localized labels added by qaChunks.
+					pair := pairs[first]
+					answer := rmQAPrefix(pair.Answer)
+					start := strings.LastIndex(item.Text, answer)
+					if start >= 0 && fig.Offset >= visibleLength(item.Text[:start]) {
+						fig.Offset += visibleLength(doc.Text) - visibleLength(answer) - visibleLength(item.Text[:start])
+					} else {
+						question := rmQAPrefix(pair.Question)
+						rendered, _, _ := strings.Cut(doc.Text, "\t")
+						if start := strings.Index(item.Text, question); start >= 0 {
+							fig.Offset += visibleLength(rendered) - visibleLength(question) - visibleLength(item.Text[:start])
+						}
 					}
-					fig.Offset = max(0, fig.Offset+visibleLength(dst)-visibleLength(src))
+					fig.Offset = max(0, fig.Offset)
 					doc.Figures = append(doc.Figures, fig)
 				} else {
 					appendFigure(doc, fig)
 				}
 			}
+			docs = append(docs, paired[first:end]...)
+			docs = append(docs, trailing...)
 			first = end
 		}
 	}

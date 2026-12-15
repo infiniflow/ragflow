@@ -86,9 +86,10 @@ func (m ChunkerFileMeta) MarshalJSON() ([]byte, error) {
 // ChunkFigure is a transient occurrence anchored to a Unicode offset in the
 // visible body. It exists only between parser output and image upload.
 type ChunkFigure struct {
-	Source *ChunkDoc `json:"-"`
-	Index  int
-	Offset int
+	Source  *ChunkDoc `json:"-"`
+	Index   int
+	Offset  int
+	Leading bool // At a split boundary, this figure belongs to the following text.
 }
 
 const ChunkFiguresKey = "_chunk_figures"

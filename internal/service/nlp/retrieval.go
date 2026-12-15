@@ -1265,9 +1265,15 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	// Fetch parent chunks and aggregate
 	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
 	vectorSize := 1024
+	var parentFields []string
+	if engine.Type(docEngine) == engine.EngineInfinity {
+		// Infinity's default projection omits extra, where parent images live.
+		parentFields = []string{"id", "content_with_weight", "doc_id", "docnm_kwd", "kb_id", "img_id", "position_int", "doc_type_kwd", "extra"}
+	}
 	for key, childList := range momChunks {
 		momID := key.momID
 		parentResult, err := docEngine.Search(ctx, &types.SearchRequest{
+			SelectFields:       parentFields,
 			IndexNames:         indexNames,
 			KbIDs:              []string{key.kbID},
 			Limit:              1,

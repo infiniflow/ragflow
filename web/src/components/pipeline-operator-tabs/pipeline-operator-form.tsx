@@ -27,7 +27,7 @@ import TokenChunkerForm from '@/pages/agent/form/token-chunker-form';
 import TokenizerForm from '@/pages/agent/form/tokenizer-form';
 import { memo, useCallback } from 'react';
 import { FieldErrors } from 'react-hook-form';
-import { ChunkerImageForm } from '@/pages/agent/form/chunker-image-form';
+import { ChunkerImageForm } from '@/components/chunker-image-options';
 
 type PipelineOperatorFormProps = {
   node: RAGFlowNodeType;

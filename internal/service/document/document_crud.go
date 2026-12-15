@@ -691,7 +691,9 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 		return nil
 	}
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
-	imageRefs, imageErr := chunkversion.CollectImageRefs(ctx, s.docEngine, indexName, kbID, docID)
+	collectCtx, stopCollect := context.WithTimeout(ctx, cleanupBatchTimeout)
+	imageRefs, imageErr := chunkversion.CollectImageRefs(collectCtx, s.docEngine, indexName, kbID, docID)
+	stopCollect()
 	if imageErr != nil {
 		common.Warn("Could not collect document image references", zap.String("document_id", docID), zap.Error(imageErr))
 	}
@@ -709,7 +711,9 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 		common.Warn(fmt.Sprintf("deleteDocEngineData: failed to delete chunks for %s: %v", docID, delErr))
 		return fmt.Errorf("delete chunks for document %s: %w", docID, delErr)
 	}
-	if err := chunkversion.ReclaimImageRefs(ctx, s.docEngine, indexName, kbID, docID, imageRefs); err != nil {
+	reclaimCtx, stopReclaim := context.WithTimeout(ctx, cleanupBatchTimeout)
+	defer stopReclaim()
+	if err := chunkversion.ReclaimImageRefs(reclaimCtx, s.docEngine, indexName, kbID, docID, imageRefs); err != nil {
 		common.Warn("Could not reclaim document image references", zap.String("document_id", docID), zap.Error(err))
 	}
 	// The chunk history is deliberately kept: a content version recorded before

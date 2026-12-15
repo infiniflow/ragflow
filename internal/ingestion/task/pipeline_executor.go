@@ -660,6 +660,11 @@ func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunk
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	started := time.Now()
+	if run := imageupload.FromContext(ctx); run != nil && run.Enabled {
+		if err := chunkversion.RefreshImageOwners(cleanupCtx, s.deps.Engine, s.indexWriter.baseName); err != nil {
+			return err
+		}
+	}
 	finish := agentruntime.TrackIO(ctx, "Indexer", "Delete partial write", fmt.Sprintf("count=%d", len(ids)))
 	_, err := s.deleteChunksFunc(
 		cleanupCtx,

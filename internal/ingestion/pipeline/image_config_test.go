@@ -146,3 +146,34 @@ func TestImageStrategyRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestImageDraftAndEffectiveOptions(t *testing.T) {
+	const id = "QAChunker:q"
+	params := map[string]any{schema.ImageStrategyKey: schema.ImageReferences}
+	dsl := map[string]any{"components": map[string]any{id: map[string]any{"name": "QAChunker", "params": params}}}
+	if err := ValidateCanvasOptions(dsl, true); err != nil {
+		t.Fatalf("disconnected draft: %v", err)
+	}
+	if ValidateCanvasOptions(dsl, false) == nil {
+		t.Error("published disconnected chunker")
+	}
+	params[schema.ImageStrategyKey] = "unknown"
+	if ValidateCanvasOptions(dsl, true) == nil {
+		t.Error("invalid flat draft")
+	}
+	delete(params, schema.ImageStrategyKey)
+	params[schema.ForwardImageSource] = true
+	if ValidateCanvasOptions(dsl, true) == nil {
+		t.Error("runtime flag in draft")
+	}
+	const graph = `{"components":{"Parser:p":{"name":"Parser","params":{"text&code":{}},"downstream":["QAChunker:q"]},"QAChunker:q":{"name":"QAChunker","params":{},"upstream":["Parser:p"]}}}`
+	raw := map[string]any{"Parser:p": map[string]any{"pdf": map[string]any{}}, id: map[string]any{schema.ImageStrategyKey: schema.ImageReferences}}
+	if _, err := BuildParserConfig([]byte(graph), raw); err == nil {
+		t.Error("accepted an image strategy using a discarded parser override")
+	}
+	allowed := strings.Replace(graph, "text&code", "pdf", 1)
+	cfg, err := BuildParserConfig([]byte(allowed), raw)
+	if err != nil || cfg[id].(map[string]any)[schema.ImageStrategyKey] != schema.ImageReferences {
+		t.Fatalf("flat config %v: %v", cfg, err)
+	}
+}
