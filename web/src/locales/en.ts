@@ -3899,6 +3899,7 @@ Best for: Documents with flowing, contextually connected content — such as boo
       endDate: 'End date',
       keyword: 'Keyword',
       note: 'Note',
+      tidyUp: 'Tidy up (Shift+Alt+T)',
       noteDescription: 'Note',
       notePlaceholder: 'Please enter a note',
       invoke: 'HTTP request',

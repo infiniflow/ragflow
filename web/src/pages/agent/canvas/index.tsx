@@ -16,7 +16,7 @@ import {
   ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { NotebookPen } from 'lucide-react';
+import { AlignHorizontalSpaceAround, NotebookPen } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatSheet } from '../chat/chat-sheet';
@@ -33,6 +33,7 @@ import { useIsPipeline } from '../hooks/use-is-pipeline';
 import { hasPipelineNextOperators } from '../utils/pipeline-connection';
 import { useSelectCanvasData, useValidateConnection } from '../hooks';
 import { useAddNode } from '../hooks/use-add-node';
+import { useArrangeCanvas } from '../hooks/use-arrange-canvas';
 import { useBeforeDelete } from '../hooks/use-before-delete';
 import { useCacheChatLog } from '../hooks/use-cache-chat-log';
 import { useConnectionDrag } from '../hooks/use-connection-drag';
@@ -118,6 +119,22 @@ export const nodeTypes: NodeTypes = {
 const edgeTypes = {
   buttonEdge: ButtonEdge,
 };
+
+function CanvasTidyButton({ readOnly }: { readOnly: boolean }) {
+  const { t } = useTranslation();
+  const tidy = useArrangeCanvas(readOnly);
+  if (readOnly) return null;
+  return (
+    <ControlButton onClick={tidy} aria-label={t('flow.tidyUp')}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <AlignHorizontalSpaceAround className="!fill-none" />
+        </TooltipTrigger>
+        <TooltipContent>{t('flow.tidyUp')}</TooltipContent>
+      </Tooltip>
+    </ControlButton>
+  );
+}
 
 // ReadonlyEdgeTypes swaps ButtonEdge for ReadonlyEdge on the read-only canvas.
 // The mapping covers both the persisted edge `type: 'buttonEdge'` in DSL graph
@@ -419,6 +436,7 @@ function AgentCanvas({
                   </Tooltip>
                 </ControlButton>
               )}
+              <CanvasTidyButton readOnly={readOnly} />
             </Controls>
           </ReactFlow>
           {!readOnly && visible && (
