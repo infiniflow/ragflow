@@ -2,7 +2,10 @@ import { DefaultCanvasBackground } from '@/components/canvas/canvas-background';
 import { CanvasBackgroundMode } from '@/interfaces/database/agent';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
-import { usePersistCanvasBackground } from './use-canvas-background';
+import {
+  resetDepartingBackgroundForTests,
+  usePersistCanvasBackground,
+} from './use-canvas-background';
 import useGraphStore from '../store';
 
 const mockSaveGraph = jest.fn();
@@ -19,6 +22,11 @@ const freshDsl = {
 
 jest.mock('./use-save-graph', () => ({
   useSaveGraph: () => ({ saveGraph: mockSaveGraph }),
+}));
+
+jest.mock('@/components/ui/message', () => ({
+  __esModule: true,
+  default: { error: jest.fn(), success: jest.fn() },
 }));
 
 jest.mock('./canvas-background-detail', () => ({
@@ -46,6 +54,7 @@ describe('usePersistCanvasBackground', () => {
     mockSaveGraph.mockResolvedValue({ code: 0 });
     mockLoadDepartingCanvasDsl.mockReset();
     mockLoadDepartingCanvasDsl.mockResolvedValue(freshDsl);
+    resetDepartingBackgroundForTests();
     mockRouteId = 'agent-a';
     useGraphStore.setState({
       nodes: [{ id: 'begin:1' } as never],
@@ -168,6 +177,71 @@ describe('usePersistCanvasBackground', () => {
 
     expect(mockLoadDepartingCanvasDsl).toHaveBeenCalledWith('agent-a');
     expect(mockSaveGraph).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1000);
+    });
+    expect(mockSaveGraph).not.toHaveBeenCalled();
+    expect(mockLoadDepartingCanvasDsl.mock.calls.length).toBeGreaterThan(1);
     expect(useGraphStore.getState().nodes).toEqual([{ id: 'other' }]);
+  });
+
+  it('does not let a departing flush replace a newer edit after returning', async () => {
+    let releaseRead: (dsl: typeof freshDsl) => void = () => {};
+    mockLoadDepartingCanvasDsl.mockImplementation(
+      () =>
+        new Promise<typeof freshDsl>((resolve) => {
+          releaseRead = resolve;
+        }),
+    );
+    const original = [{ id: 'begin:1' } as never];
+    useGraphStore.setState({ nodes: original, edges: [{ id: 'e1' } as never] });
+    const { result, rerender } = renderHook(
+      () => usePersistCanvasBackground(),
+      { wrapper: wrapper as never },
+    );
+
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#f4f4f5' });
+    });
+    mockRouteId = 'agent-b';
+    rerender();
+    useGraphStore.setState({
+      nodes: [{ id: 'other' } as never],
+      edges: [],
+      canvasLoadEpoch: 9,
+      canvasAppliedEpoch: 0,
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(200);
+    });
+
+    const edited = [{ id: 'begin:1' } as never, { id: 'added' } as never];
+    mockRouteId = 'agent-a';
+    rerender();
+    useGraphStore.setState({
+      nodes: edited,
+      edges: [{ id: 'e1' } as never],
+      canvasLoadEpoch: 10,
+      canvasAppliedEpoch: 10,
+    });
+    await act(async () => {
+      releaseRead(freshDsl);
+      await Promise.resolve();
+    });
+
+    expect(mockSaveGraph).not.toHaveBeenCalledWith(
+      original,
+      undefined,
+      undefined,
+      true,
+      undefined,
+      expect.anything(),
+    );
+    expect(useGraphStore.getState().nodes).toEqual(edited);
+    expect(useGraphStore.getState().canvasBackground).toEqual({
+      mode: CanvasBackgroundMode.Color,
+      color: '#f4f4f5',
+    });
   });
 });

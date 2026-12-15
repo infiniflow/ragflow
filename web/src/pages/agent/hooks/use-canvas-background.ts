@@ -1,6 +1,8 @@
 import { canvasBackgroundKey } from '@/components/canvas/canvas-background';
+import message from '@/components/ui/message';
 import { AgentApiAction, AgentKeys } from '@/hooks/use-agent-request';
-import { CanvasBackgroundSetting } from '@/interfaces/database/agent';
+import { CanvasBackgroundSetting, DSL } from '@/interfaces/database/agent';
+import i18n from '@/locales/config';
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { useParams } from 'react-router';
@@ -11,6 +13,16 @@ import {
   detailRefreshFailed,
 } from './canvas-background-persist';
 import { useSaveGraph } from './use-save-graph';
+
+const DepartureReadAttempts = 4;
+const DepartureRetryDelay = 250;
+
+// A failed leave keeps the chosen background until that canvas is opened again.
+const unfinishedDeparture = new Map<string, CanvasBackgroundSetting>();
+
+export function resetDepartingBackgroundForTests() {
+  unfinishedDeparture.clear();
+}
 
 const delay = (ms: number) =>
   new Promise<void>((resolve) => {
@@ -172,13 +184,23 @@ export function usePersistCanvasBackground() {
 
   // Declared before the ref update so cleanup still sees the previous canvas.
   useLayoutEffect(() => {
+    const agentId = id;
+    const remembered = agentId ? unfinishedDeparture.get(agentId) : undefined;
+    if (agentId && remembered) {
+      unfinishedDeparture.delete(agentId);
+      pendingCanvasRef.current = agentId;
+      pendingEpochRef.current = useGraphStore.getState().canvasLoadEpoch;
+      useGraphStore.getState().setCanvasBackground(remembered);
+      pendingRef.current = true;
+      void persist();
+    }
     return () => {
       window.clearTimeout(timerRef.current);
       detailRetryRef.current?.();
       detailRetryRef.current = undefined;
       if (!pendingRef.current) return;
       const client = queryClientRef.current;
-      const agentId = idRef.current;
+      const leavingId = idRef.current;
       const live = useGraphStore.getState();
       if (
         !canvasGraphIsApplied(live.canvasLoadEpoch, live.canvasAppliedEpoch)
@@ -198,15 +220,44 @@ export function usePersistCanvasBackground() {
       const save = saveRef.current;
       pendingRef.current = false;
       if (runningRef.current) abandonRef.current = true;
+      const backOnCanvas = () => idRef.current === leavingId;
+      const restoreOnReturn = () => {
+        if (!leavingId || !backOnCanvas()) return;
+        unfinishedDeparture.delete(leavingId);
+        pendingCanvasRef.current = leavingId;
+        pendingEpochRef.current = useGraphStore.getState().canvasLoadEpoch;
+        useGraphStore.getState().setCanvasBackground(canvasBackground);
+        pendingRef.current = true;
+        void persist();
+      };
       void (async () => {
-        await waitForSettledSaves(client, agentId);
-        // gcTime is 0, so a settled refetch is not proof the fresh DSL is
-        // still in the cache once this editor has no observers. Read that
-        // canvas and hand it to the same save. A failed read must not fall
-        // back to the DSL this render closed over.
-        if (!agentId) return;
-        const dsl = await loadDepartingCanvasDsl(agentId);
-        if (!dsl) return;
+        await waitForSettledSaves(client, leavingId);
+        // Returning to this canvas makes the captured graph stale. The live
+        // session saves the current editor instead of the snapshot from leave.
+        if (!leavingId || backOnCanvas()) {
+          restoreOnReturn();
+          return;
+        }
+        let dsl: DSL | undefined;
+        for (let attempt = 0; attempt < DepartureReadAttempts; attempt += 1) {
+          if (attempt > 0) await delay(DepartureRetryDelay);
+          if (backOnCanvas()) {
+            restoreOnReturn();
+            return;
+          }
+          dsl = await loadDepartingCanvasDsl(leavingId);
+          if (dsl) break;
+        }
+        if (backOnCanvas()) {
+          restoreOnReturn();
+          return;
+        }
+        if (!dsl) {
+          unfinishedDeparture.set(leavingId, canvasBackground);
+          message.error(i18n.t('flow.canvasBackgroundSaveFailed'));
+          return;
+        }
+        unfinishedDeparture.delete(leavingId);
         await save(nodes, undefined, undefined, true, undefined, {
           edges,
           canvasBackground,
