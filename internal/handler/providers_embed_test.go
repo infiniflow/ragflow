@@ -37,12 +37,14 @@ func TestProviderHandlerEmbedTextCustomInstanceModelHasOptionalDimension(t *test
 	db := setupProviderHandlerTestDB(t)
 	useProviderHandlerTestDB(t, db)
 	activeStatus := "1"
+	// Use an uncatalogued fixture name so the local mock does not need a model tokenizer asset.
+	const modelName = "fixture-custom-embed"
 	rows := []interface{}{
 		&entity.User{ID: "user-1", Nickname: "user", Email: "user-1@test.local", IsAuthenticated: "1", IsActive: "1", IsAnonymous: "0"},
 		&entity.UserTenant{ID: "user-tenant-1", UserID: "user-1", TenantID: "tenant-1", Role: "owner", InvitedBy: "user-1", Status: &activeStatus},
 		&entity.TenantModelProvider{ID: "provider-vllm", UserID: "user-1", TenantID: "tenant-1", ProviderName: "OpenAI-API-Compatible"},
 		&entity.TenantModelInstance{ID: "instance-vllm", ProviderID: "provider-vllm", InstanceName: "default", APIKey: "sk-test", Status: "active", Extra: `{"base_url":"` + server.URL + `/v1"}`},
-		&entity.TenantModel{ID: "model-bge-m3", ProviderID: "provider-vllm", InstanceID: "instance-vllm", ModelName: "bge-m3", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: `{"max_tokens":8192}`},
+		&entity.TenantModel{ID: "model-custom-embed", ProviderID: "provider-vllm", InstanceID: "instance-vllm", ModelName: modelName, ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: `{"max_tokens":8192}`},
 	}
 	for _, row := range rows {
 		if err := db.Create(row).Error; err != nil {
@@ -74,7 +76,7 @@ func TestProviderHandlerEmbedTextCustomInstanceModelHasOptionalDimension(t *test
 		response := embedText(t, map[string]interface{}{
 			"provider_name": "OpenAI-API-Compatible",
 			"instance_name": "default",
-			"model_name":    "bge-m3",
+			"model_name":    modelName,
 			"texts":         []string{"hello"},
 		})
 		if common.ErrorCode(response["code"].(float64)) != common.CodeSuccess {
@@ -89,20 +91,21 @@ func TestProviderHandlerEmbedTextCustomInstanceModelHasOptionalDimension(t *test
 	})
 
 	t.Run("explicit dimension without catalog limit", func(t *testing.T) {
+		before := len(requests)
 		response := embedText(t, map[string]interface{}{
 			"provider_name": "OpenAI-API-Compatible",
 			"instance_name": "default",
-			"model_name":    "bge-m3",
+			"model_name":    modelName,
 			"texts":         []string{"hello"},
 			"dimension":     1024,
 		})
 		if common.ErrorCode(response["code"].(float64)) != common.CodeSuccess {
 			t.Fatalf("response = %v, want success", response)
 		}
-		if len(requests) != 2 {
-			t.Fatalf("requests = %d, want 2", len(requests))
+		if count := len(requests) - before; count != 1 {
+			t.Fatalf("explicit-dimension requests = %d, want 1", count)
 		}
-		if got := requests[1]["dimensions"]; got != float64(1024) {
+		if got := requests[before]["dimensions"]; got != float64(1024) {
 			t.Fatalf("request dimensions = %#v, want 1024", got)
 		}
 	})
