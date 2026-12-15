@@ -195,6 +195,36 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 			t.Fatalf("summary = %+v, inputs = %q", result.Summary, inputs)
 		}
 	})
+	t.Run("find five valid chunks within the candidate budget", func(t *testing.T) {
+		engine := &embeddingCheckCandidateEngine{}
+		for i := range 105 {
+			stored := maps.Clone(row)
+			stored["id"] = fmt.Sprintf("candidate-%d", i)
+			if i < 95 {
+				switch i % 3 {
+				case 0:
+					stored["type_kwd"] = "wiki_page"
+				case 1:
+					delete(stored, "q_3_vec")
+				case 2:
+					stored["content_with_weight"] = "<table><td></td></table>"
+				}
+			}
+			engine.rows = append(engine.rows, stored)
+		}
+		svc.docEngine = engine
+		inputs = nil
+		result, code, err := svc.CheckEmbedding(ctx, datasetID, &service.CheckEmbeddingRequest{EmbeddingID: modelID})
+		if err != nil || code != common.CodeSuccess {
+			t.Fatalf("CheckEmbedding = %+v, code %v, err %v", result, code, err)
+		}
+		if result.Summary.Sampled != 5 || result.Summary.Valid != 5 || result.Summary.AvgCosSim != 1 || len(inputs) != 10 {
+			t.Fatalf("summary = %+v, provider calls = %d", result.Summary, len(inputs))
+		}
+		if engine.searchHits != 1 || engine.limit != 100 || engine.chunkReads > 100 {
+			t.Fatalf("searches = %d, row limit = %d, chunk reads = %d", engine.searchHits, engine.limit, engine.chunkReads)
+		}
+	})
 	for _, tc := range []struct {
 		name  string
 		chunk map[string]any
@@ -216,6 +246,30 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 			}
 		})
 	}
+}
+
+type embeddingCheckCandidateEngine struct {
+	fakeChatDocEngine
+	rows       []map[string]any
+	limit      int
+	searchHits int
+	chunkReads int
+}
+
+func (e *embeddingCheckCandidateEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.searchHits++
+	e.limit = req.Limit
+	return &types.SearchResult{Total: int64(len(e.rows)), Chunks: e.rows[req.Offset:min(req.Offset+req.Limit, len(e.rows))]}, nil
+}
+
+func (e *embeddingCheckCandidateEngine) GetChunk(_ context.Context, _, id string, _ []string) (interface{}, error) {
+	e.chunkReads++
+	for _, row := range e.rows {
+		if row["id"] == id {
+			return row, nil
+		}
+	}
+	return nil, nil
 }
 
 // switchProbeEngine answers the two calls the dimension check makes: a one-hit

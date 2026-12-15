@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
-	"sort"
 	"strings"
 
 	"ragflow/internal/common"
@@ -32,8 +31,9 @@ type embeddingCheckSample struct {
 	DocName     string
 	VectorField string
 	Vector      []float64
-	Chunk       schema.ChunkDoc
-	Input       *enginetypes.ChunkEmbeddingInput
+	Content     string
+	Title       string
+	TitleWeight float64
 }
 
 var errNoEmbeddingCheckSamples = errors.New("No embedded chunks are available to compare.")
@@ -109,23 +109,7 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 		}
 		encoder := task.NewEmbeddingEncoder(embeddingModel)
 		for _, sample := range samples {
-			if len(sample.Vector) == 0 {
-				continue
-			}
-			// For older vectors the stored body is available, but the title
-			// and field selection used to build the vector are unknown.
-			content := sample.Chunk.Text
-			var title string
-			var titleWeight float64
-			if input := sample.Input; input != nil {
-				var ok bool
-				content, ok = component.GetStoredChunkEmbeddingText(sample.Chunk, input.Fields)
-				if !ok {
-					continue
-				}
-				title, titleWeight = input.Title, input.TitleWeight
-			}
-			_, vector, err := component.EmbedChunkText(ctx, encoder, title, content, titleWeight)
+			_, vector, err := component.EmbedChunkText(ctx, encoder, sample.Title, sample.Content, sample.TitleWeight)
 			if err != nil {
 				return run, common.CodeServerError, err
 			}
@@ -139,7 +123,7 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 				return run, common.CodeDataError, fmt.Errorf("Embedding failure. The dimension (%d) of given embedding model is different from the original (%d)", len(vector), len(sample.Vector))
 			}
 
-			if titleWeight != 0 && strings.TrimSpace(title) != "" {
+			if sample.TitleWeight != 0 && strings.TrimSpace(sample.Title) != "" {
 				run.sawTitleAndContent = true
 			}
 			sim := datasetRoundFloat(datasetCosSim(vector, sample.Vector), 6)
@@ -365,24 +349,31 @@ func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, da
 }
 
 func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tenantID, datasetID string, n int) ([]embeddingCheckSample, error) {
+	const maxEmbeddingSamples = 32
+	const maxCandidateRows = 100
+	if n < 0 {
+		return nil, fmt.Errorf("invalid sample size: %d", n)
+	}
+	n = min(n, maxEmbeddingSamples)
+
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
-	totalResult, err := d.docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames: []string{indexName},
-		KbIDs:      []string{datasetID},
-		Offset:     0,
-		Limit:      1,
-		Filter: map[string]interface{}{
-			"kb_id":         datasetID,
-			"available_int": 1,
-		},
+	filter := knowledgeCompilationFilter(new(false), "")
+	filter["kb_id"] = datasetID
+	filter["available_int"] = 1
+	candidates, err := d.docEngine.Search(ctx, &enginetypes.SearchRequest{
+		IndexNames:   []string{indexName},
+		KbIDs:        []string{datasetID},
+		Limit:        maxCandidateRows,
+		SelectFields: []string{"id"},
+		Filter:       filter,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to count chunks for dataset %s: %w", datasetID, err)
+		return nil, fmt.Errorf("failed to find source chunks for dataset %s: %w", datasetID, err)
 	}
-	if totalResult == nil {
+	if candidates == nil {
 		return nil, fmt.Errorf("chunk search returned no result for dataset %s", datasetID)
 	}
-	if totalResult.Total <= 0 {
+	if candidates.Total <= 0 {
 		all, err := d.docEngine.Search(ctx, &enginetypes.SearchRequest{
 			IndexNames: []string{indexName}, KbIDs: []string{datasetID}, Limit: 1,
 			Filter: map[string]any{"kb_id": datasetID}, IncludeUnavailable: true,
@@ -399,53 +390,17 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 		return nil, nil
 	}
 
-	total := int(totalResult.Total)
-	// Each sampled offset costs an engine Search + GetChunk plus up to two
-	// provider calls, so bound the client-controlled sample count server-side.
-	const maxEmbeddingSamples = 32
-	if n < 0 {
-		return nil, fmt.Errorf("invalid sample size: %d", n)
-	}
-	if n > maxEmbeddingSamples {
-		n = maxEmbeddingSamples
-	}
-	if n > total {
-		n = total
-	}
-	limit := total
-	if limit > 1000 {
-		limit = 1000
-	}
-	if n > limit {
-		n = limit
-	}
-	offsets := rand.Perm(limit)
-	offsets = offsets[:n]
-	sort.Ints(offsets)
-
-	baseFields := []string{"docnm_kwd", "doc_id", "content_with_weight", "page_num_int", "position_int", "top_int"}
+	// Check candidates in random order and stop before making provider calls
+	// for more than the requested number of comparable chunks.
+	candidateCount := min(len(candidates.Chunks), maxCandidateRows)
+	n = min(n, candidateCount)
 	samples := make([]embeddingCheckSample, 0, n)
 	var lastSampleErr error
-	for _, offset := range offsets {
-		searchResult, err := d.docEngine.Search(ctx, &enginetypes.SearchRequest{
-			IndexNames:   []string{indexName},
-			KbIDs:        []string{datasetID},
-			Offset:       offset,
-			Limit:        1,
-			SelectFields: baseFields,
-			Filter: map[string]interface{}{
-				"kb_id":         datasetID,
-				"available_int": 1,
-			},
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to sample chunk at offset %d for dataset %s: %w", offset, datasetID, err)
+	for _, offset := range rand.Perm(candidateCount) {
+		if len(samples) == n {
+			break
 		}
-		if searchResult == nil || len(searchResult.Chunks) == 0 {
-			lastSampleErr = fmt.Errorf("chunk search returned no result at offset %d for dataset %s", offset, datasetID)
-			continue
-		}
-		chunkID := datasetChunkID(searchResult.Chunks[0])
+		chunkID := datasetChunkID(candidates.Chunks[offset])
 		if chunkID == "" {
 			lastSampleErr = fmt.Errorf("sampled chunk at offset %d for dataset %s is missing an ID", offset, datasetID)
 			continue
@@ -464,9 +419,27 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 		}
 		vectorField := datasetGuessVecField(chunkMap)
 		vector := datasetAsFloatVec(chunkMap[vectorField])
+		if len(vector) == 0 {
+			continue
+		}
 		input, err := enginetypes.ReadChunkEmbeddingInput(chunkMap["extra"])
 		if err != nil {
 			return nil, fmt.Errorf("failed to read embedding input for chunk %s: %w", chunkID, err)
+		}
+		// Older chunks lack recorded inputs. Compare their stored body text.
+		fields := []string{"text"}
+		var title string
+		var titleWeight float64
+		if input != nil {
+			fields, title, titleWeight = input.Fields, input.Title, input.TitleWeight
+		}
+		content, ok := component.GetStoredChunkEmbeddingText(schema.ChunkDoc{
+			Text:      datasetString(chunkMap["content_with_weight"]),
+			Questions: datasetStringSlice(chunkMap["question_kwd"]),
+			Keywords:  datasetStringSlice(chunkMap["important_kwd"]),
+		}, fields)
+		if !ok {
+			continue
 		}
 		samples = append(samples, embeddingCheckSample{
 			ChunkID:     chunkID,
@@ -474,12 +447,9 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 			DocName:     datasetString(chunkMap["docnm_kwd"]),
 			VectorField: vectorField,
 			Vector:      vector,
-			Input:       input,
-			Chunk: schema.ChunkDoc{
-				Text:      datasetString(chunkMap["content_with_weight"]),
-				Questions: datasetStringSlice(chunkMap["question_kwd"]),
-				Keywords:  datasetStringSlice(chunkMap["important_kwd"]),
-			},
+			Content:     content,
+			Title:       title,
+			TitleWeight: titleWeight,
 		})
 	}
 

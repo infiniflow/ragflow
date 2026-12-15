@@ -26,8 +26,8 @@ import (
 )
 
 // GetStoredChunkEmbeddingText reconstructs the tokenizer input from a stored
-// chunk's original text and terms. Other pipeline fields may be discarded
-// before indexing, so a chunk that used them cannot be compared reliably.
+// chunk's original text and terms. It reports whether the input can be rebuilt
+// and contains text that the tokenizer would embed.
 func GetStoredChunkEmbeddingText(chunk schema.ChunkDoc, fields []string) (string, bool) {
 	for _, field := range fields {
 		switch field {
@@ -36,7 +36,8 @@ func GetStoredChunkEmbeddingText(chunk schema.ChunkDoc, fields []string) (string
 			return "", false
 		}
 	}
-	return concatFields(chunk, fields), true
+	content := concatFields(chunk, fields)
+	return content, cleanEmbedText(content) != ""
 }
 
 // EmbedChunkText computes the embedding of a single chunk the way the
