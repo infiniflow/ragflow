@@ -655,29 +655,6 @@ func anyToInt(v any) int {
 // only check relative ordering.
 const bodyLevel = 1<<31 - 1
 
-// lineRecords mirrors extract_line_records' markdown/text/html
-// branch. Returns one record per non-empty input line.
-func lineRecordsFromText(text string) []lineRecord {
-	if text == "" {
-		return nil
-	}
-	out := make([]lineRecord, 0)
-	for _, ln := range strings.Split(text, "\n") {
-		if trim(ln) == "" {
-			continue
-		}
-		out = append(out, lineRecord{
-			text:         ln,
-			docType:      "text",
-			imgID:        nil,
-			layout:       "",
-			pdfPositions: nil,
-			positions:    nil,
-		})
-	}
-	return out
-}
-
 // lineRecord is the internal common shape — same fields as
 // extract_line_records yields. Used by Group/Hierarchy
 // chunk-builders.
