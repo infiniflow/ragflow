@@ -1,9 +1,27 @@
-import { render, waitFor } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 
 import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { SingleChatBox } from './single-chat-box';
+import { useChatStreamStore } from '../../chat-stream/store';
+import {
+  fetchTurn,
+  fetchSessionHistory,
+} from '@/services/chat-completion-stream';
 
 const mockHydrateFromServer = jest.fn();
+jest.mock('../../chat-stream/turn-view', () => ({ ChatTurnView: () => null }));
+jest.mock('../../chat-stream/queue', () => ({ ChatQueue: () => null }));
+jest.mock('@/services/chat-completion-stream', () => ({
+  fetchTurn: jest.fn(),
+  fetchSessionHistory: jest.fn(),
+}));
+jest.mock('@/ee/pages/next-chats/chat-session-access', () => ({
+  useChatSessionAccess: () => ({
+    canSend: true,
+    canFeedback: true,
+    canDeleteMessages: true,
+  }),
+}));
 const mockUseGetChatSearchParams = jest.fn();
 const mockNextMessageInput = jest.fn<null, [props: Record<string, unknown>]>(
   () => null,
@@ -50,9 +68,10 @@ jest.mock('@/hooks/use-chat-request', () => ({
   useGetChatSearchParams: () => mockUseGetChatSearchParams(),
 }));
 jest.mock('@/hooks/use-user-setting-request', () => ({
-  useFetchUserInfo: () => ({ data: { nickname: '', avatar: '' } }),
+  useFetchUserInfo: () => ({ data: { id: 'user', nickname: '', avatar: '' } }),
 }));
 jest.mock('@/utils/chat', () => ({
+  buildMessageListWithUuid: (messages: unknown) => messages,
   buildMessageUuidWithRole: () => 'message-key',
 }));
 jest.mock('../../hooks/use-button-disabled', () => ({
@@ -113,10 +132,49 @@ function buildConversation(id: string, source = ChatSessionSource.Normal) {
 
 describe('SingleChatBox conversation hydration', () => {
   beforeEach(() => {
+    useChatStreamStore.setState({ sessions: {} });
     mockHydrateFromServer.mockClear();
     mockUseGetChatSearchParams.mockReset();
     mockNextMessageInput.mockClear();
     mockMessageItem.mockClear();
+  });
+
+  it('checks a restored turn until release and loads the saved reply', async () => {
+    jest.useFakeTimers();
+    try {
+      const id = 'restored';
+      const conversation = { ...buildConversation(id), active_turn_id: 'turn' };
+      mockUseGetChatSearchParams.mockReturnValue({ conversationId: id });
+      const state = useChatStreamStore.getState();
+      state.ensureSession(id, 'chat-id');
+      state.patchSession(id, {
+        messages: [{ ...conversation.messages[0], turn_id: 'turn' }],
+      });
+      jest
+        .mocked(fetchTurn)
+        .mockResolvedValueOnce({ phase: 'running', turn_id: 'turn' })
+        .mockResolvedValueOnce({
+          phase: 'completed',
+          turn_id: 'turn',
+          released: true,
+          saved: true,
+        });
+      jest
+        .mocked(fetchSessionHistory)
+        .mockResolvedValueOnce([
+          { role: MessageType.Assistant, id: 'answer', content: 'done' },
+        ]);
+      render(<SingleChatBox conversation={conversation} />);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(2100);
+      });
+      expect(fetchTurn).toHaveBeenCalledTimes(2);
+      expect(
+        useChatStreamStore.getState().sessions[id].messages.at(-1)?.content,
+      ).toBe('done');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('ignores stale messages while the URL points to a new conversation', () => {

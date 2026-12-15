@@ -60,6 +60,7 @@ import {
 import { Separator } from '../ui/separator';
 
 export type NextMessageInputOnPressEnterParameter = {
+  immediate?: boolean;
   enableThinking?: string;
   enableInternet?: boolean;
   storeHistoryMessages?: boolean;
@@ -71,6 +72,9 @@ interface NextMessageInputProps {
   value: string;
   sendDisabled: boolean;
   sendLoading: boolean;
+  allowQueue?: boolean;
+  allowDraft?: boolean;
+  onSendQueued?(): void;
   conversationId?: string;
   uploadMethod?: string;
   isShared?: boolean;
@@ -101,6 +105,9 @@ export function NextMessageInput({
   value,
   sendDisabled,
   sendLoading,
+  allowQueue = false,
+  allowDraft = false,
+  onSendQueued,
   disabled,
   showFileUpload = true,
   showUploadIcon = true,
@@ -116,6 +123,7 @@ export function NextMessageInput({
   showInternet = false,
 }: NextMessageInputProps) {
   const { t } = useTranslation();
+  const busy = sendLoading && !allowQueue;
   const [files, setFiles] = React.useState<File[]>([]);
   const [audioInputValue, setAudioInputValue] = React.useState<string | null>(
     null,
@@ -204,12 +212,16 @@ export function NextMessageInput({
     setEnableInternet(false);
   }, []);
 
-  const pressEnter = useCallback(() => {
-    onPressEnter({
-      enableThinking,
-      enableInternet: showInternet ? enableInternet : false,
-    });
-  }, [onPressEnter, enableThinking, enableInternet, showInternet]);
+  const pressEnter = useCallback(
+    (immediate = false) => {
+      onPressEnter({
+        ...(immediate ? { immediate } : {}),
+        enableThinking,
+        enableInternet: showInternet ? enableInternet : false,
+      });
+    },
+    [onPressEnter, enableThinking, enableInternet, showInternet],
+  );
 
   useEffect(() => {
     if (audioInputValue !== null) {
@@ -238,20 +250,31 @@ export function NextMessageInput({
     });
   }, []);
 
-  const submit = React.useCallback(() => {
-    // Mirror the send button's disabled condition so pressing Enter with an
-    // empty message does nothing — previously it cleared the uploaded file
-    // list without sending anything.
-    if (disabled || sendDisabled || isUploading || sendLoading || !value.trim())
-      return;
-    pressEnter();
-    setFiles([]);
-  }, [disabled, sendDisabled, isUploading, sendLoading, value, pressEnter]);
+  const submit = React.useCallback(
+    (immediate = false) => {
+      // Mirror the send button's disabled condition so pressing Enter with an
+      // empty message does nothing — previously it cleared the uploaded file
+      // list without sending anything.
+      if (disabled || sendDisabled || isUploading || busy || !value.trim())
+        return;
+      pressEnter(immediate);
+      setFiles([]);
+    },
+    [disabled, sendDisabled, isUploading, busy, value, pressEnter],
+  );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229)
+      return;
+    const immediate = e.metaKey || e.ctrlKey;
+    if (e.shiftKey) {
+      if (immediate && onSendQueued && !disabled && !busy && !isUploading) {
+        e.preventDefault();
+        if (!e.repeat) onSendQueued();
+      }
+    } else {
       e.preventDefault();
-      submit();
+      if (!e.repeat) submit(immediate);
     }
   };
 
@@ -323,9 +346,7 @@ export function NextMessageInput({
                 size="icon-lg"
                 variant="transparent"
                 className="rounded-full border-0"
-                disabled={
-                  disabled || ((isUploading || sendLoading) && !showInternet)
-                }
+                disabled={disabled || ((isUploading || busy) && !showInternet)}
                 data-testid="chat-detail-add-menu"
               >
                 <Plus className="size-5" />
@@ -342,7 +363,7 @@ export function NextMessageInput({
                 <FileUploadTrigger asChild>
                   <DropdownMenuItem
                     justifyBetween={false}
-                    disabled={disabled || isUploading || sendLoading}
+                    disabled={disabled || isUploading || busy}
                     data-testid="chat-detail-attach"
                     className="items-center justify-start gap-2 px-3 py-2"
                   >
@@ -401,7 +422,7 @@ export function NextMessageInput({
               min-h-10 max-h-[400px] w-full min-w-0 flex-1 px-0 py-2 overflow-auto
               !outline-none !border-transparent !bg-transparent !shadow-none !ring-transparent !ring-offset-transparent
             "
-          disabled={isUploading || disabled || sendLoading}
+          disabled={isUploading || disabled || (busy && !allowDraft)}
           onKeyDown={handleKeyDown}
           resize={resize === 'vertical' ? 'none' : resize}
           autoSize={isManualMode ? undefined : { minRows: 1, maxRows: 8 }}
@@ -422,17 +443,19 @@ export function NextMessageInput({
             </>
           )}
 
-          {sendLoading && stopOutputMessage ? (
+          {sendLoading && stopOutputMessage && (
             <Button
               type="button"
               data-testid="chat-stream-status"
+              aria-label={t('common.stop')}
               onClick={stopOutputMessage}
               size="icon-lg"
               className="rounded-full"
             >
               <CircleStop className="size-5" />
             </Button>
-          ) : (
+          )}
+          {(!sendLoading || allowQueue) && (
             <>
               {showAudio && (
                 <fieldset disabled={disabled} className="contents">
@@ -447,18 +470,20 @@ export function NextMessageInput({
                 type="submit"
                 size="icon-lg"
                 className="rounded-full"
-                loading={sendLoading}
+                loading={busy}
                 disabled={
                   disabled ||
                   sendDisabled ||
                   isUploading ||
-                  sendLoading ||
+                  busy ||
                   !value.trim()
                 }
                 data-testid="chat-detail-send"
               >
-                {!sendLoading && <ArrowUp className="size-5" />}
-                <span className="sr-only">Send message</span>
+                {!busy && <ArrowUp className="size-5" />}
+                <span className="sr-only">
+                  {t(allowQueue ? 'chat.turn.queue' : 'chat.send')}
+                </span>
               </Button>
             </>
           )}
