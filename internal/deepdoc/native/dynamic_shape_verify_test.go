@@ -35,9 +35,12 @@ func TestDynamicShapeSameSession(t *testing.T) {
 	if err := InitORT(); err != nil {
 		t.Fatalf("InitORT: %v", err)
 	}
-	modelDir := os.Getenv("MODEL_DIR")
+	modelDir := os.Getenv("EE_MODEL_DIR")
 	if modelDir == "" {
-		t.Skip("set MODEL_DIR to run the dynamic-shape verification")
+		modelDir = os.Getenv("MODEL_DIR")
+	}
+	if modelDir == "" {
+		t.Skip("no model dir")
 	}
 	modelFile := os.Getenv("DET_MODEL_FILE")
 	if modelFile == "" {

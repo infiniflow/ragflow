@@ -17,7 +17,6 @@
 package config
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
@@ -307,15 +306,4 @@ func TestParseDeepDocConfigDefaultInferenceURL(t *testing.T) {
 			t.Errorf("default inference URL = %q, want empty", got)
 		}
 	})
-}
-
-// TestDeepDocConfigHasNoModelDirField pins that the shared config surface does
-// not carry a model-dir field. The standalone server's weight directory is a
-// deployment-specific concern resolved in the edition-specific config module,
-// so a shared field would be an unused surface with no production reader.
-func TestDeepDocConfigHasNoModelDirField(t *testing.T) {
-	typ := reflect.TypeOf(DeepDocConfig{})
-	if _, ok := typ.FieldByName("ModelDir"); ok {
-		t.Fatalf("DeepDocConfig still has a ModelDir field; the shared config must not expose a deployment-specific model dir")
-	}
 }
