@@ -5,6 +5,7 @@ package chunker
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"image/png"
 	"sync/atomic"
@@ -12,13 +13,18 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/ingestion/component"
+	"ragflow/internal/parser/media"
 	"ragflow/internal/storage"
 )
 
 func TestGeneralPDFContextOnlyMedia(t *testing.T) {
 	data := newGeneralPDFChildPreviewFixture(t)
 	for _, kind := range []string{"image", "table"} {
-		for _, scenario := range []string{"crop", "retry upload", "no context", "no source", "missing source", "invalid pdf", "missing page"} {
+		scenarios := []string{"crop", "retry upload", "no context", "no source", "missing source", "invalid pdf", "missing page"}
+		if kind == "image" {
+			scenarios = append(scenarios, "cached preview")
+		}
+		for _, scenario := range scenarios {
 			t.Run(kind+"/"+scenario, func(t *testing.T) {
 				ctx := withIngestionGlobals(t, "context-test", "doc-1")
 				store := storage.NewMemoryStorage()
@@ -49,7 +55,20 @@ func TestGeneralPDFContextOnlyMedia(t *testing.T) {
 						{"text": "", "doc_type_kwd": kind, "positions": [][]int{{page, 90, 400, 200, 300}}},
 					},
 				}
-				if scenario != "no source" {
+				if scenario == "cached preview" {
+					cache := &chunkerMediaCache{}
+					ctx = media.WithCache(ctx, cache)
+					pngData, err := base64.StdEncoding.DecodeString(pngBase64)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ref, err := cache.Put(ctx, "pdf", "image/png", pngData)
+					if err != nil {
+						t.Fatal(err)
+					}
+					item := inputs["json"].([]map[string]any)[1]
+					item["media_ref"], item["media_preview"] = ref, true
+				} else if scenario != "no source" {
 					inputs["bucket"], inputs["path"] = "context-test", "source.pdf"
 					if scenario != "missing source" {
 						pdf := data
@@ -75,7 +94,7 @@ func TestGeneralPDFContextOnlyMedia(t *testing.T) {
 				}
 				chunks := outputChunks(t, out)
 				want := 1
-				if scenario == "crop" || scenario == "retry upload" {
+				if scenario == "crop" || scenario == "retry upload" || scenario == "cached preview" {
 					want = 2
 				}
 				if len(chunks) != want {
