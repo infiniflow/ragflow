@@ -420,3 +420,10 @@ func (p mistralOCRPage) resolvedMarkdown(tables map[string]string) string {
 	})
 	return strings.TrimSpace(mistralOCRBlankLines.ReplaceAllString(md, "\n\n"))
 }
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver: a credential
+// endpoint wins; a bare key falls back to the catalog URL map.
+func (m *MistralModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	resolved := mistralOCRCredentials(apiConfig)
+	return m.baseModel.GetBaseURL(resolved)
+}

@@ -302,7 +302,8 @@ func jsonListFilterConditions(fieldName string, value interface{}, tableColumns 
 			if err != nil {
 				continue
 			}
-			conditions = append(conditions, fmt.Sprintf("json_contains(%s, '%s')",
+			// Infinity requires an explicit boolean comparison for json_contains filters.
+			conditions = append(conditions, fmt.Sprintf("json_contains(%s, '%s') = true",
 				fieldName, strings.ReplaceAll(string(literal), "'", "''")))
 		case strings.Contains(columnType, "char"):
 			text, ok := item.(string)

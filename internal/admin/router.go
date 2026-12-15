@@ -62,6 +62,7 @@ func (r *Router) Setup(engine *gin.Engine) http.Handler {
 			protected.POST("/logout", r.handler.Logout)
 			// Auth
 			protected.GET("/auth", r.handler.AuthCheck)
+			protected.POST("/chat-turns/confirm-exit", r.handler.ConfirmChatTurnExits)
 
 			// User management
 			protected.GET("/users", r.handler.ListUsers)
