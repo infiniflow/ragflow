@@ -68,6 +68,34 @@ func TestImageTemplateScope(t *testing.T) {
 	}
 }
 
+func TestPlainTextPDFImageStrategy(t *testing.T) {
+	dsl := []byte(`{"components":{
+		"Parser:p":{"name":"Parser","params":{"pdf":{"parse_method":"Plain Text"}},"downstream":["TokenChunker:c"]},
+		"TokenChunker:c":{"name":"TokenChunker","params":{"image_strategy":"references"},"upstream":["Parser:p"]}
+	}}`)
+	var graph map[string]any
+	if err := json.Unmarshal(dsl, &graph); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateCanvasOptions(graph, false); err == nil {
+		t.Error("published image references for a plain-text PDF parser")
+	}
+	for _, method := range []string{"plain_text", "Plain Text", "  PLAINtext ", "DeepDOC"} {
+		override := map[string]any{"Parser:p": map[string]any{"pdf": map[string]any{"parse_method": method}}}
+		if _, err := BuildParserConfig(dsl, override); (err == nil) != (method == "DeepDOC") {
+			t.Errorf("unexpected image strategy validation for PDF override %q: %v", method, err)
+		}
+	}
+	standard := map[string]any{"TokenChunker:c": map[string]any{schema.ImageStrategyKey: schema.ImageStandard}}
+	if _, err := BuildParserConfig(dsl, standard); err != nil {
+		t.Fatalf("standard strategy: %v", err)
+	}
+	mixed := strings.Replace(string(dsl), `"pdf":`, `"docx":{},"pdf":`, 1)
+	if _, err := BuildParserConfig([]byte(mixed), nil); err != nil {
+		t.Fatalf("DOCX still supplies images: %v", err)
+	}
+}
+
 func TestTableImageStrategyRequiresRowPositions(t *testing.T) {
 	const dsl = `{"components":{
 		"Parser:p":{"obj":{"component_name":"Parser","params":{"spreadsheet":{"parse_method":"DeepDOC"}}},"downstream":["TableChunker:t"]},

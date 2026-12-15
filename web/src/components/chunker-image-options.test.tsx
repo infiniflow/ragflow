@@ -137,22 +137,25 @@ it('exposes the final chunker on supported canvases', () => {
     { source: 'p', target: 'page' },
     { source: 'page', target: 'qa' },
   ] as any;
+  const qaForm = () => withChunkerImageDefaults(qa, nodes, edges)?.data.form;
   expect(
     withChunkerImageDefaults(page, nodes, edges)?.data.form,
   ).not.toHaveProperty('image_strategy');
-  expect(withChunkerImageDefaults(qa, nodes, edges)?.data.form).toMatchObject({
-    image_strategy: 'standard',
-  });
+  expect(qaForm()).toHaveProperty('image_strategy', 'standard');
   for (const fileFormat of ['docx', 'html', 'markdown', 'slides']) {
     parser.data.form.setups = [{ fileFormat }];
-    expect(withChunkerImageDefaults(qa, nodes, edges)?.data.form).toMatchObject(
-      { image_strategy: 'standard' },
-    );
+    expect(qaForm()).toHaveProperty('image_strategy', 'standard');
   }
   parser.data.form.setups = [{ fileFormat: 'email' }];
-  expect(
-    withChunkerImageDefaults(qa, nodes, edges)?.data.form,
-  ).not.toHaveProperty('image_strategy');
+  expect(qaForm()).not.toHaveProperty('image_strategy');
+
+  qa.data.form.image_strategy = 'references';
+  for (const method of ['plain_text', 'Plain Text', '  PLAINtext ']) {
+    parser.data.form.setups = [{ fileFormat: 'pdf', parse_method: method }];
+    expect(qaForm()).not.toHaveProperty('image_strategy');
+    parser.data.form.setups.push({ fileFormat: 'docx' });
+    expect(qaForm()).toHaveProperty('image_strategy', 'references');
+  }
 });
 
 it('offers row image references only to a TableChunker with spreadsheet input', () => {

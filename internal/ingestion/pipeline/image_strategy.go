@@ -7,6 +7,7 @@ import (
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 )
 
 // An intermediate PageChunker carries figure offsets through slide grouping.
@@ -65,6 +66,9 @@ func supportsImageReferences(c *canvas.Canvas, id string, raw map[string]any) bo
 		if family == "spreadsheet" {
 			// Only the local XLSX parser supplies worksheet and row anchors.
 			return method == "" || method == "deepdoc" || method == "deepdoc parser" || method == "excelize"
+		}
+		if family == "pdf" && parser.IsPlainTextPDFMethod(method) {
+			continue
 		}
 		switch method {
 		case "flowchart", "mindmap", "text", "plain_text":

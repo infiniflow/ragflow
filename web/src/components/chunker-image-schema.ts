@@ -82,6 +82,12 @@ export function withChunkerImageDefaults(
           ['', 'deepdoc', 'deepdoc parser', 'excelize'].includes(method)
         );
       }
+      if (
+        s.fileFormat === FileType.PDF &&
+        ['plain text', 'plaintext'].includes(method)
+      ) {
+        return false;
+      }
       return (
         formats.includes(s.fileFormat) &&
         !['flowchart', 'mindmap', 'text', 'plain_text'].includes(method)
