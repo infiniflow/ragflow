@@ -349,7 +349,7 @@ export const APIMapUrl = {
   [LLMFactory.Straitly]: 'https://straitly.ai/app/keys',
   [LLMFactory.Sarvam]: 'https://dashboard.sarvam.ai',
   [LLMFactory.AtmoRouter]: 'https://atmorouter.dev/dashboard',
-  [LLMFactory.AtlasCloud]: 'https://console.atlascloud.ai/api-keys',
+  [LLMFactory.AtlasCloud]: 'https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=ragflow',
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
   [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
   [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
