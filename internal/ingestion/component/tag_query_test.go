@@ -180,38 +180,28 @@ func TestMatchTagQueryMatchesRelevantTags(t *testing.T) {
 	}
 }
 
-// Python rounds the raw score before flooring it at 1
-// (search.py::tag_query: max(1, round(0.1*(c+1)/(cnt+S)/max(1e-6, all_tags[t])))).
-// A matched tag of the index above has c=1, cnt=2 and all_tags[t]=2/1004, so
-// the raw score is 0.1001996..., which Python rounds down to 0 and then floors
-// at 1. Go must land on the same integral weight instead of returning the raw
-// fraction.
-func TestMatchTagQueryWeightMatchesPythonRounding(t *testing.T) {
+func TestMatchTagQueryRanksBeforeFloor(t *testing.T) {
 	idx := newTagQueryTestIndex(t)
-
-	got := idx.MatchTagQuery("kubernetes cluster orchestration", 3)
-	for _, tag := range []string{"K8s", "Container"} {
-		weight, ok := got[tag]
-		if !ok {
-			t.Fatalf("expected tag %q in result, got %v", tag, got)
-		}
-		if weight != 1.0 {
-			t.Errorf("weight[%q] = %v, want 1 (Python: max(1, round(0.1001996)))", tag, weight)
-		}
+	// Container occurs more often in the corpus. Both weights are below 1,
+	// but K8s is more specific and must win despite sorting after Container.
+	idx.tagCounts["Container"]++
+	idx.tagTotal++
+	got := idx.MatchTagQuery("kubernetes cluster orchestration", 1)
+	if len(got) != 1 || got["K8s"] != 1 {
+		t.Fatalf("got %v, want only K8s with minimum weight 1", got)
 	}
 }
 
-// Python's round() yields an integer, so every returned weight is integral.
-func TestMatchTagQueryWeightsAreIntegral(t *testing.T) {
+func TestMatchTagQueryPreservesFractionalWeight(t *testing.T) {
 	idx := newTagQueryTestIndex(t)
-
-	got := idx.MatchTagQuery("kubernetes cluster container orchestration pod scheduling", 3)
-	if len(got) == 0 {
-		t.Fatal("expected a non-empty tag distribution")
-	}
-	for tag, weight := range got {
-		if weight != math.Trunc(weight) {
-			t.Errorf("weight[%q] = %v, want an integral value", tag, weight)
+	idx.tagCounts["Other"] = 11996
+	idx.tagTotal = 12000
+	got := idx.MatchTagQuery("kubernetes cluster orchestration", 2)
+	// Each tag occurs once among two matched tags and once in the corpus.
+	want := 0.1 * 2 / 1002 / (2.0 / 13000)
+	for _, tag := range []string{"Container", "K8s"} {
+		if math.Abs(got[tag]-want) > 1e-12 {
+			t.Errorf("weight[%q] = %v, want %v", tag, got[tag], want)
 		}
 	}
 }

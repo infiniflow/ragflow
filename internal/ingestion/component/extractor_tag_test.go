@@ -327,7 +327,7 @@ func TestParseTaggerResponse(t *testing.T) {
 		t.Fatalf("expected 2 (top-2), got %d: %v", len(result), result)
 	}
 	if result["RAG"] != 8 {
-		t.Fatalf("expected RAG=8, got %d", result["RAG"])
+		t.Fatalf("expected RAG=8, got %v", result["RAG"])
 	}
 	if _, ok := result["open"]; ok {
 		t.Fatal("open should be trimmed (not top-2)")
@@ -465,7 +465,7 @@ func TestLlmtagChunk_MessageFit(t *testing.T) {
 	longText := longChunkText()
 	chunk := map[string]any{"text": longText}
 	allTags := map[string]float64{"RAG": 1, "database": 1, "AI": 1}
-	examples := []schema.TaggedChunk{{Content: "example one", TagWeights: map[string]int{"AI": 5}}}
+	examples := []schema.TaggedChunk{{Content: "example one", TagWeights: map[string]float64{"AI": 5}}}
 
 	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, nil)
 
@@ -488,7 +488,7 @@ func TestLlmtagChunk_NoContextLength_SkipsFit(t *testing.T) {
 	longText := longChunkText()
 	chunk := map[string]any{"text": longText}
 	allTags := map[string]float64{"RAG": 1}
-	examples := []schema.TaggedChunk{{Content: "example", TagWeights: map[string]int{"AI": 5}}}
+	examples := []schema.TaggedChunk{{Content: "example", TagWeights: map[string]float64{"AI": 5}}}
 
 	llmTagChunk(t.Context(), nil, capt, chunk, allTags, examples, nil, "test@test", "test@test", "", "test_driver", "test_model", "test_key", "", 3, nil)
 
@@ -751,13 +751,13 @@ func TestParseTaggerResponse_DotSanitization(t *testing.T) {
 		t.Fatal("expected non-nil result")
 	}
 	if result["model_v1_0"] != 8 {
-		t.Fatalf("expected model_v1_0=8, got %d", result["model_v1_0"])
+		t.Fatalf("expected model_v1_0=8, got %v", result["model_v1_0"])
 	}
 	if result["rag_tech"] != 6 {
-		t.Fatalf("expected rag_tech=6, got %d", result["rag_tech"])
+		t.Fatalf("expected rag_tech=6, got %v", result["rag_tech"])
 	}
 	if result["rag_db_v2"] != 4 {
-		t.Fatalf("expected rag_db_v2=4, got %d", result["rag_db_v2"])
+		t.Fatalf("expected rag_db_v2=4, got %v", result["rag_db_v2"])
 	}
 	for k := range result {
 		if strings.Contains(k, ".") {
@@ -769,10 +769,10 @@ func TestParseTaggerResponse_DotSanitization(t *testing.T) {
 	collisionRaw := `{"model.v1.0": 3, "model_v1_0": 9, "tag.a": 8, "tag_a": 4}`
 	collisionResult := parseTaggerResponse(collisionRaw, 5)
 	if collisionResult["model_v1_0"] != 9 {
-		t.Fatalf("expected highest score 9 for model_v1_0 collision, got %d", collisionResult["model_v1_0"])
+		t.Fatalf("expected highest score 9 for model_v1_0 collision, got %v", collisionResult["model_v1_0"])
 	}
 	if collisionResult["tag_a"] != 8 {
-		t.Fatalf("expected highest score 8 for tag_a collision, got %d", collisionResult["tag_a"])
+		t.Fatalf("expected highest score 8 for tag_a collision, got %v", collisionResult["tag_a"])
 	}
 }
 
@@ -1130,18 +1130,18 @@ func TestMatchAndTagChunk_ChunkTFSaliencyGradient(t *testing.T) {
 		t.Fatalf("expected both TopicA and TopicB in tag results, got: %v", feas)
 	}
 
-	t.Logf("Chunk TF Saliency Gradient Results: TopicA=%d, TopicB=%d (all tags: %v)", scoreA, scoreB, feas)
+	t.Logf("Chunk TF Saliency Gradient Results: TopicA=%v, TopicB=%v (all tags: %v)", scoreA, scoreB, feas)
 
 	// Topic A should receive a substantially higher score (7~9) than Topic B (4~5),
 	// confirming that chunk-side TF salience / multi-hit accumulation breaks score ties.
 	if scoreA < 7 || scoreA > 9 {
-		t.Errorf("expected TopicA score in range [7, 9], got %d", scoreA)
+		t.Errorf("expected TopicA score in range [7, 9], got %v", scoreA)
 	}
 	if scoreB < 4 || scoreB > 5 {
-		t.Errorf("expected TopicB score in range [4, 5], got %d", scoreB)
+		t.Errorf("expected TopicB score in range [4, 5], got %v", scoreB)
 	}
 	if scoreA <= scoreB {
-		t.Errorf("expected TopicA score (%d) to be substantially higher than TopicB score (%d)", scoreA, scoreB)
+		t.Errorf("expected TopicA score (%v) to be substantially higher than TopicB score (%v)", scoreA, scoreB)
 	}
 }
 
@@ -1210,30 +1210,28 @@ func TestMatchAndTagChunk_RankDecayScoreDistribution(t *testing.T) {
 	}
 
 	// Verify all scores are within [1, 10]
-	scores := make(map[string]int)
 	for tag, score := range feas {
 		if score < 1 || score > 10 {
-			t.Errorf("tag %q score %d out of bounds [1, 10]", tag, score)
+			t.Errorf("tag %q score %v out of bounds [1, 10]", tag, score)
 		}
-		scores[tag] = score
 	}
 
 	t.Logf("RankDecayScoreDistribution Scored Tags: %v", feas)
 
 	// Rare tag with high lift and high coverage should reach top band (>= 8)
-	rareScore, hasRare := scores["RareRAG"]
+	rareScore, hasRare := feas["RareRAG"]
 	if !hasRare {
 		t.Fatal("expected RareRAG in scored tags")
 	}
 	if rareScore < 8 || rareScore > 10 {
-		t.Errorf("expected RareRAG score in top band [8, 10], got %d", rareScore)
+		t.Errorf("expected RareRAG score in top band [8, 10], got %v", rareScore)
 	}
 
 	// Verify active score gradients across [1, 10]:
 	// Medium-frequency tag should receive a lower score than RareRAG
-	if dbScore, hasDB := scores["Database"]; hasDB {
+	if dbScore, hasDB := feas["Database"]; hasDB {
 		if dbScore >= rareScore {
-			t.Errorf("expected Database score (%d) to be lower than RareRAG (%d)", dbScore, rareScore)
+			t.Errorf("expected Database score (%v) to be lower than RareRAG (%v)", dbScore, rareScore)
 		}
 	}
 }
@@ -1330,7 +1328,7 @@ func TestProbabilityMassConservation_MultiTag(t *testing.T) {
 		t.Fatalf("expected TagA, TagB, TagC to be present in %v", feas)
 	}
 	if scoreA != scoreB || scoreB != scoreC {
-		t.Errorf("expected equal scores across multi-tag example: TagA=%d, TagB=%d, TagC=%d", scoreA, scoreB, scoreC)
+		t.Errorf("expected equal scores across multi-tag example: TagA=%v, TagB=%v, TagC=%v", scoreA, scoreB, scoreC)
 	}
 }
 
@@ -1393,13 +1391,13 @@ func TestSampleWithoutReplacement(t *testing.T) {
 func TestTaggerCacheKey_IncludesFewShot(t *testing.T) {
 	allTags := map[string]float64{"TagA": 0.5, "TagB": 0.5}
 	ex1 := []schema.TaggedChunk{
-		{Content: "sample one", TagWeights: map[string]int{"TagA": 8}},
+		{Content: "sample one", TagWeights: map[string]float64{"TagA": 8}},
 	}
 	ex2 := []schema.TaggedChunk{
-		{Content: "sample two", TagWeights: map[string]int{"TagB": 7}},
+		{Content: "sample two", TagWeights: map[string]float64{"TagB": 7}},
 	}
 	ex3 := []schema.TaggedChunk{
-		{Content: "sample one", TagWeights: map[string]int{"TagA": 5}},
+		{Content: "sample one", TagWeights: map[string]float64{"TagA": 5}},
 	}
 
 	k1 := taggerCacheKey("llm-1", "test text", "body", allTags, ex1, 3)
@@ -1517,18 +1515,18 @@ func TestDetectCSVDelimiterBytes_QuoteAware(t *testing.T) {
 func TestIsHighConfidenceMatch_Phase1Isolation(t *testing.T) {
 	lowConf := &schema.TaggedChunk{
 		Content:    "low confidence sample",
-		TagWeights: OrderedTagWeights{"tag1": 3, "tag2": 5},
+		TagWeights: OrderedTagWeights{"tag1": 3, "tag2": 5.49},
 	}
 	if isHighConfidenceMatch(lowConf) {
-		t.Fatal("expected isHighConfidenceMatch to be false for scores < 6")
+		t.Fatal("expected isHighConfidenceMatch to be false for scores < 5.5")
 	}
 
 	highConf := &schema.TaggedChunk{
 		Content:    "high confidence sample",
-		TagWeights: OrderedTagWeights{"tag1": 4, "tag2": 6},
+		TagWeights: OrderedTagWeights{"tag1": 4, "tag2": 5.5},
 	}
 	if !isHighConfidenceMatch(highConf) {
-		t.Fatal("expected isHighConfidenceMatch to be true for score >= 6")
+		t.Fatal("expected isHighConfidenceMatch to be true for score >= 5.5")
 	}
 
 	if isHighConfidenceMatch(nil) {
@@ -1613,7 +1611,7 @@ func TestMatchAndTagChunk_RankDecaySalienceBoost(t *testing.T) {
 
 	weights := chunk[common.TAG_FLD].(OrderedTagWeights)
 	if weights["Indexing"] <= weights["Storage"] {
-		t.Fatalf("expected Indexing score (%d) > Storage score (%d) due to TF boost", weights["Indexing"], weights["Storage"])
+		t.Fatalf("expected Indexing score (%v) > Storage score (%v) due to TF boost", weights["Indexing"], weights["Storage"])
 	}
 }
 
@@ -1688,22 +1686,22 @@ func TestMatchAndTagChunk_RankDecayGradientScores(t *testing.T) {
 	dbScore := weights["Database"]
 	cloudScore := weights["CloudInfra"]
 
-	t.Logf("Scores: DeepLearning=%d, Database=%d, CloudInfra=%d, All=%v", dlScore, dbScore, cloudScore, weights)
+	t.Logf("Scores: DeepLearning=%v, Database=%v, CloudInfra=%v, All=%v", dlScore, dbScore, cloudScore, weights)
 
 	if dlScore < 8 {
-		t.Errorf("expected high-prominence DeepLearning score >= 8, got %d", dlScore)
+		t.Errorf("expected high-prominence DeepLearning score >= 8, got %v", dlScore)
 	}
-	if dbScore < 5 || dbScore > 7 {
-		t.Errorf("expected secondary Database score in 5~7 range, got %d", dbScore)
+	if dbScore < 4.5 || dbScore >= 5 {
+		t.Errorf("expected unrounded secondary Database score in [4.5, 5), got %v", dbScore)
 	}
 	if cloudScore < 3 || cloudScore > 5 {
-		t.Errorf("expected peripheral CloudInfra score in 3~5 range, got %d", cloudScore)
+		t.Errorf("expected peripheral CloudInfra score in 3~5 range, got %v", cloudScore)
 	}
 	if dlScore <= dbScore {
-		t.Errorf("expected primary DeepLearning (%d) > secondary Database (%d)", dlScore, dbScore)
+		t.Errorf("expected primary DeepLearning (%v) > secondary Database (%v)", dlScore, dbScore)
 	}
 	if dbScore <= cloudScore {
-		t.Errorf("expected secondary Database (%d) > peripheral CloudInfra (%d)", dbScore, cloudScore)
+		t.Errorf("expected secondary Database (%v) > peripheral CloudInfra (%v)", dbScore, cloudScore)
 	}
 }
 
@@ -1751,29 +1749,26 @@ func TestTagSourceFileRowCacheEvictsOldest(t *testing.T) {
 	}
 }
 
-// roundInt must match Python's round(), which is round-half-to-even:
-// round(0.5) == 0, round(1.5) == 2, round(2.5) == 2, round(3.5) == 4. The old
-// int(f+0.5) form rounded halves away from zero and returned 3 for 2.5.
-func TestRoundIntIsHalfToEvenLikePython(t *testing.T) {
-	cases := []struct {
-		in   float64
-		want int
-	}{
-		{0.4, 0},
-		{0.5, 0},
-		{0.6, 1},
-		{1.5, 2},
-		{2.5, 2},
-		{3.5, 4},
-		{4.5, 4},
-		{-0.5, 0},
-		{-1.5, -2},
-		{-2.5, -2},
-		{9.0, 9},
+func TestParseTaggerResponseValidatesScale(t *testing.T) {
+	got := parseTaggerResponse(`{"a":0.25,"b":10.1,"c":0,"d":-1,"e":"3","f":1,"g":10}`, 5)
+	if !reflect.DeepEqual(got, OrderedTagWeights{"f": 1, "g": 10}) {
+		t.Fatalf("unexpected tag weights %v", got)
 	}
-	for _, c := range cases {
-		if got := roundInt(c.in); got != c.want {
-			t.Errorf("roundInt(%v) = %d, want %d", c.in, got, c.want)
-		}
+}
+
+func TestParseTaggerResponsePreservesFractionalRanking(t *testing.T) {
+	got := parseTaggerResponse(`{"a":8.1,"z":8.9,"a.b":8.25,"a_b":8.5}`, 2)
+	data, err := json.Marshal(got)
+	if err != nil || string(data) != `{"z":8.9,"a_b":8.5}` {
+		t.Fatalf("unexpected tag weights %s, err = %v", data, err)
+	}
+}
+
+func TestMatchAndTagChunkPreservesFractionalWeight(t *testing.T) {
+	idx := newTagQueryTestIndex(t)
+	chunk := map[string]any{"text": "kubernetes cluster container orchestration pod scheduling"}
+	match := matchAndTagChunk(chunk, idx, idx.tok, 2)
+	if match == nil || match.TagWeights["K8s"] != 8.5 {
+		t.Fatalf("expected a full match to score 8.5, got %+v", match)
 	}
 }

@@ -437,7 +437,7 @@ func TestTaggerLLMCache_RoundTripsUnderSharedTTL(t *testing.T) {
 	store := newFakeCacheStore()
 	ctx := cacheTaskCtx("task-9")
 	allTags := map[string]float64{"a": 1}
-	want := map[string]int{"a": 4}
+	want := OrderedTagWeights{"a": 4.25}
 
 	setTaggerLLMCache(ctx, store, "llm-1", "chunk-1", "the body", allTags, nil, 3, want)
 
@@ -449,7 +449,7 @@ func TestTaggerLLMCache_RoundTripsUnderSharedTTL(t *testing.T) {
 		t.Errorf("manifest = %v, want [%s]", members, key)
 	}
 	got := getTaggerLLMCache(ctx, store, "llm-1", "chunk-1", "the body", allTags, nil, 3)
-	if got == nil || got["a"] != 4 {
+	if got == nil || got["a"] != want["a"] {
 		t.Errorf("getTaggerLLMCache = %v, want %v", got, want)
 	}
 	if other := getTaggerLLMCache(ctx, store, "llm-1", "chunk-2", "the body", allTags, nil, 3); other != nil {
