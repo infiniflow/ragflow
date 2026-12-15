@@ -514,15 +514,16 @@ const apiEndpoints = {
   adminLogout: `${restAPIv1}/admin/logout`,
   adminListUsers: `${restAPIv1}/admin/users`,
   adminCreateUser: `${restAPIv1}/admin/users`,
-  adminSetSuperuser: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/admin`,
+  adminSetSuperuser: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}/admin`,
   adminGetUserDetails: (username: string) =>
     `${restAPIv1}/admin/users/${username}`,
-  adminUpdateUserStatus: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/activate`,
-  adminUpdateUserPassword: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/password`,
-  adminDeleteUser: (username: string) => `${restAPIv1}/admin/users/${username}`,
+  adminUpdateUserStatus: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}/status`,
+  adminUpdateUserPassword: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}/password`,
+  adminDeleteUser: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}`,
   adminListUserDatasets: (username: string) =>
     `${restAPIv1}/admin/users/${username}/datasets`,
   adminListUserAgents: (username: string) =>
