@@ -4,6 +4,7 @@ import { PageFrame } from '@/components/page-frame';
 import { Button } from '@/components/ui/button';
 import { CardContent } from '@/components/ui/card';
 import { SharedFrom } from '@/constants/chat';
+import { ChatEvaluationButton } from '@/ee/pages/next-chats/chat/evaluation-button';
 import { useSetModalState } from '@/hooks/common-hooks';
 import {
   useFetchSessionManually,
@@ -100,6 +101,7 @@ export default function Chat() {
             <PageFrame>
               {!settingsVisible && (
                 <header className="flex shrink-0 justify-end p-5">
+                  <ChatEvaluationButton />
                   <Button
                     variant="ghost"
                     onClick={showEmbedModal}
