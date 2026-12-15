@@ -1,0 +1,25 @@
+{
+  "name": "Nodecode",
+  "url": {
+    "default": "https://api.nodecode.ai/v1"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "class": "nodecode",
+  "models": [
+    {
+      "name": "nodecode-cyber-v1",
+      "context_length": 1048576,
+      "max_output": 131072,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    }
+  ]
+}
