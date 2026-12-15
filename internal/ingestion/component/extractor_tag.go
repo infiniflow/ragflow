@@ -75,7 +75,7 @@ Add tags (labels) to a given piece of text content based on the examples and the
 ## Requirements
 - The tags MUST be from the tag set.
 - The output MUST be in JSON format only, the key is tag and the value is its relevance score.
-- The relevance score must be a number from 1 to 10. Decimals are allowed.
+- The relevance score must be greater than 0 and at most 10. Decimals are allowed.
 - Output keywords ONLY.
 
 # TAG SET
@@ -104,6 +104,10 @@ type OrderedTagWeights map[string]float64
 type tagScore struct {
 	name  string
 	score float64
+}
+
+func validTagScore(score float64) bool {
+	return score > 0 && score <= 10
 }
 
 func sortTagScores(scores []tagScore) {
@@ -327,7 +331,12 @@ func matchAndTagChunk(
 		rankBase := max(rankDecayBaseMin, rankDecayBaseMax-rankDecayStep*float64(effectiveRank))
 		relWeight := c.weightedC / maxWeightedC
 		raw := rankBase * covFactor * math.Pow(relWeight, rankDecayWeightPower)
-		scored = append(scored, tagScore{name: c.name, score: raw})
+		if validTagScore(raw) {
+			scored = append(scored, tagScore{name: c.name, score: raw})
+		}
+	}
+	if len(scored) == 0 {
+		return nil
 	}
 
 	sortTagScores(scored)
@@ -338,7 +347,7 @@ func matchAndTagChunk(
 	tagWeights := make(OrderedTagWeights, len(scored))
 	matchedTags := make([]string, 0, len(scored))
 	for _, ts := range scored {
-		tagWeights[ts.name] = min(10, max(1, ts.score))
+		tagWeights[ts.name] = ts.score
 		matchedTags = append(matchedTags, ts.name)
 	}
 
@@ -356,7 +365,6 @@ func isHighConfidenceMatch(matched *schema.TaggedChunk) bool {
 		return false
 	}
 	for _, score := range matched.TagWeights {
-		// The top half of the 1–10 scale qualifies for few-shot examples.
 		if score >= 5.5 {
 			return true
 		}
@@ -787,7 +795,7 @@ func parseTaggerResponse(raw string, topN int) OrderedTagWeights {
 	result := make(OrderedTagWeights, len(obj))
 	for k, v := range obj {
 		score, ok := v.(float64)
-		if !ok || score < 1 || score > 10 {
+		if !ok || !validTagScore(score) {
 			continue
 		}
 		cleanKey := strings.ReplaceAll(strings.TrimSpace(k), ".", "_")

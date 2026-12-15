@@ -437,7 +437,7 @@ func TestTaggerLLMCache_RoundTripsUnderSharedTTL(t *testing.T) {
 	store := newFakeCacheStore()
 	ctx := cacheTaskCtx("task-9")
 	allTags := map[string]float64{"a": 1}
-	want := OrderedTagWeights{"a": 4.25}
+	want := OrderedTagWeights{"a": 0.25}
 
 	setTaggerLLMCache(ctx, store, "llm-1", "chunk-1", "the body", allTags, nil, 3, want)
 

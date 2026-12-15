@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -1209,10 +1210,10 @@ func TestMatchAndTagChunk_RankDecayScoreDistribution(t *testing.T) {
 		t.Fatalf("expected at least 1 scored tag, got %d (%v)", len(feas), chunk[common.TAG_FLD])
 	}
 
-	// Verify all scores are within [1, 10]
+	// Verify all scores are within (0, 10]
 	for tag, score := range feas {
-		if score < 1 || score > 10 {
-			t.Errorf("tag %q score %v out of bounds [1, 10]", tag, score)
+		if score <= 0 || score > 10 {
+			t.Errorf("tag %q score %v out of bounds (0, 10]", tag, score)
 		}
 	}
 
@@ -1227,7 +1228,7 @@ func TestMatchAndTagChunk_RankDecayScoreDistribution(t *testing.T) {
 		t.Errorf("expected RareRAG score in top band [8, 10], got %v", rareScore)
 	}
 
-	// Verify active score gradients across [1, 10]:
+	// Verify active score gradients across (0, 10]:
 	// Medium-frequency tag should receive a lower score than RareRAG
 	if dbScore, hasDB := feas["Database"]; hasDB {
 		if dbScore >= rareScore {
@@ -1749,9 +1750,17 @@ func TestTagSourceFileRowCacheEvictsOldest(t *testing.T) {
 	}
 }
 
+func TestValidTagScoreRejectsNonFiniteValues(t *testing.T) {
+	for _, score := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if validTagScore(score) {
+			t.Errorf("accepted non-finite score %v", score)
+		}
+	}
+}
+
 func TestParseTaggerResponseValidatesScale(t *testing.T) {
 	got := parseTaggerResponse(`{"a":0.25,"b":10.1,"c":0,"d":-1,"e":"3","f":1,"g":10}`, 5)
-	if !reflect.DeepEqual(got, OrderedTagWeights{"f": 1, "g": 10}) {
+	if !reflect.DeepEqual(got, OrderedTagWeights{"a": 0.25, "f": 1, "g": 10}) {
 		t.Fatalf("unexpected tag weights %v", got)
 	}
 }
@@ -1761,6 +1770,35 @@ func TestParseTaggerResponsePreservesFractionalRanking(t *testing.T) {
 	data, err := json.Marshal(got)
 	if err != nil || string(data) != `{"z":8.9,"a_b":8.5}` {
 		t.Fatalf("unexpected tag weights %s, err = %v", data, err)
+	}
+}
+
+func TestMatchAndTagChunkPreservesWeightsBelowOne(t *testing.T) {
+	tokenizer.SetEngineType("infinity")
+	t.Cleanup(func() { tokenizer.SetEngineType("") })
+	tok := tokenizer.New("English")
+	// Four full matches split their weights over progressively more tags.
+	// The last tier has rank base 3 and relative weight 1/32.
+	const content = "finance insurance"
+	var labels []schema.TagLabel
+	for _, size := range []int{1, 2, 4, 32} {
+		tags := make([]string, size)
+		for i := range tags {
+			tags[i] = fmt.Sprintf("group%d_tag%d", size, i)
+		}
+		labels = append(labels, schema.TagLabel{Content: content, Tags: tags})
+	}
+	idx := buildMemoryTagIndex(labels, tok)
+	chunk := map[string]any{"text": content}
+	match := matchAndTagChunk(chunk, idx, tok, 8)
+	if match == nil || len(match.Tags) != 8 {
+		t.Fatalf("expected eight tags, got %+v", match)
+	}
+	// 3 * (1/32)^0.4 = 0.75.
+	const weakTag = "group32_tag0"
+	weights, ok := chunk[common.TAG_FLD].(OrderedTagWeights)
+	if !ok || match.Tags[7] != weakTag || math.Abs(weights[weakTag]-0.75) > 1e-12 {
+		t.Fatalf("expected %s with weight 0.75 in last place, got %v", weakTag, weights)
 	}
 }
 

@@ -225,7 +225,7 @@ func (idx *MemoryTagIndex) TagProportions(smoothing float64) map[string]float64 
 //
 //	0.1 * (count+1) / (total + S) / max(1e-6, all_tags[tag])
 //
-// returning the top-n tags (dots normalized to underscores, floored at 1).
+// returning the top-n tags with dots normalized to underscores.
 //
 // The question is tokenized with the analyzer the index itself was built with
 // (idx.tok), so records and question can never be analyzed differently: a
@@ -306,11 +306,10 @@ func (idx *MemoryTagIndex) MatchTagQuery(question string, topnTags int) map[stri
 		raw := 0.1 * float64(c+1) / (float64(total) + tagQueryProportionSmoothing) / math.Max(1e-6, background)
 		scored = append(scored, tagScore{name: t, score: raw})
 	}
-	// Apply the minimum only after selecting the most specific tags.
 	sortTagScores(scored)
 	for i := 0; i < topnTags && i < len(scored); i++ {
 		name := strings.ReplaceAll(scored[i].name, ".", "_")
-		value := math.Max(1.0, scored[i].score)
+		value := scored[i].score
 		if existing, ok := out[name]; !ok || value > existing {
 			out[name] = value
 		}
