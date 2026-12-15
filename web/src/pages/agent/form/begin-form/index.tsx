@@ -160,11 +160,14 @@ function BeginForm({ node }: INextOperatorForm) {
                 </Button>
               }
             >
-              <QueryTable
-                data={inputs ?? []}
-                showModal={showModal}
-                deleteRecord={handleDeleteRecord}
-              ></QueryTable>
+              {/* Bleed past the Collapse card padding so the table fills it. */}
+              <div className="-mx-2.5 -mb-2.5">
+                <QueryTable
+                  data={inputs ?? []}
+                  showModal={showModal}
+                  deleteRecord={handleDeleteRecord}
+                ></QueryTable>
+              </div>
             </Collapse>
             {visible && (
               <ParameterDialog

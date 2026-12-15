@@ -41,6 +41,11 @@ const InvalidFormData: SearchSettingFormData = {
 };
 
 describe('buildSearchSettingFormSchema', () => {
+  it('accepts valid form data', () => {
+    const formSchema = buildSearchSettingFormSchema((key) => key);
+    expect(formSchema.safeParse(ValidFormData).success).toBe(true);
+  });
+
   it.each([
     ['Chinese', zh.translation],
     ['English', en.translation],
@@ -48,7 +53,6 @@ describe('buildSearchSettingFormSchema', () => {
     const formSchema = buildSearchSettingFormSchema(
       (key) => get(translation, key) as string,
     );
-
     const result = formSchema.safeParse(InvalidFormData);
 
     expect(result.success).toBe(false);

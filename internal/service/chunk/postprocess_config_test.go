@@ -63,8 +63,11 @@ func TestDeriveFieldsFromDSL_ClearsStaleVector(t *testing.T) {
 	if err := svc.deriveFieldsFromDSL(context.Background(), doc, kb, "English", d, existing); err != nil {
 		t.Fatalf("deriveFieldsFromDSL: %v", err)
 	}
-	if _, ok := d["q_3_vec"]; ok {
-		t.Fatalf("stale vector q_3_vec was not cleared: %v", d["q_3_vec"])
+	// Stale vector must be explicitly cleared with null (not by omission):
+	// ES rejects [] for dense_vector but accepts null; omitting the key would
+	// leave the engine's old vector intact on a partial update.
+	if v, ok := d["q_3_vec"]; !ok || v != nil {
+		t.Fatalf("stale vector q_3_vec = %#v (present=%v), want explicit nil clear", v, ok)
 	}
 }
 

@@ -17,7 +17,6 @@
 package config
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
@@ -276,46 +275,35 @@ func strPtr(s string) *string { return &s }
 func TestParseDeepDocConfigDefaultInferenceURL(t *testing.T) {
 	t.Run("from yaml", func(t *testing.T) {
 		v := viper.New()
-		v.Set("deepdoc.default_inference_url", "http://ee:9388")
+		v.Set("general.default_inference_url", "http://ee:9388")
 		c := &Config{}
-		if err := c.ParseDeepDocConfig(v); err != nil {
-			t.Fatalf("ParseDeepDocConfig: %v", err)
+		if err := c.ParseGeneralConfig(v); err != nil {
+			t.Fatalf("ParseGeneralConfig: %v", err)
 		}
-		if got := c.GetDeepDocDefaultInferenceURL(); got != "http://ee:9388" {
+		if got := c.GetDefaultInferenceURL(); got != "http://ee:9388" {
 			t.Errorf("default inference URL = %q, want http://ee:9388", got)
 		}
 	})
 
 	t.Run("blank is treated as unconfigured", func(t *testing.T) {
 		v := viper.New()
-		v.Set("deepdoc.default_inference_url", "   ")
+		v.Set("general.default_inference_url", "   ")
 		c := &Config{}
-		if err := c.ParseDeepDocConfig(v); err != nil {
+		if err := c.ParseGeneralConfig(v); err != nil {
 			t.Fatalf("ParseDeepDocConfig: %v", err)
 		}
-		if got := c.GetDeepDocDefaultInferenceURL(); got != "" {
+		if got := c.GetDefaultInferenceURL(); got != "" {
 			t.Errorf("default inference URL = %q, want empty for blank input", got)
 		}
 	})
 
 	t.Run("default is empty", func(t *testing.T) {
 		c := &Config{}
-		if err := c.ParseDeepDocConfig(viper.New()); err != nil {
+		if err := c.ParseGeneralConfig(viper.New()); err != nil {
 			t.Fatalf("ParseDeepDocConfig: %v", err)
 		}
-		if got := c.GetDeepDocDefaultInferenceURL(); got != "" {
+		if got := c.GetDefaultInferenceURL(); got != "" {
 			t.Errorf("default inference URL = %q, want empty", got)
 		}
 	})
-}
-
-// TestDeepDocConfigHasNoModelDirField pins that the shared config surface does
-// not carry a model-dir field. The standalone server's weight directory is a
-// deployment-specific concern resolved in the edition-specific config module,
-// so a shared field would be an unused surface with no production reader.
-func TestDeepDocConfigHasNoModelDirField(t *testing.T) {
-	typ := reflect.TypeOf(DeepDocConfig{})
-	if _, ok := typ.FieldByName("ModelDir"); ok {
-		t.Fatalf("DeepDocConfig still has a ModelDir field; the shared config must not expose a deployment-specific model dir")
-	}
 }

@@ -34,6 +34,8 @@ func (c *CLI) ExecuteCommand(commandCount int, cmd *Command) (ResponseIf, error)
 		return c.ExecuteIngestorCommand(commandCount, cmd)
 	case SyncerMode:
 		return c.ExecuteFileSyncerCommand(commandCount, cmd)
+	case DeepDocMode:
+		return c.ExecuteDeepDocCommand(commandCount, cmd)
 	case CommandMode:
 		// Command mode: execute command with user privileges
 		return c.ExecuteSingleCommand(commandCount, cmd)
@@ -686,6 +688,51 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 	case "syncer_use_ingestor_server":
 		return c.CommonUseIngestorServerCommand(commandCount, cmd)
 	case "syncer_use_syncer_server":
+		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	default:
+		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
+	}
+}
+
+func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+	switch cmd.Type {
+	case "deepdoc_login_user":
+		return c.LoginUserByCommand(commandCount, cmd)
+	case "deepdoc_logout":
+		return c.Logout()
+	case "deepdoc_ping_server":
+		return c.PingServerByCommand(commandCount, cmd)
+	case "deepdoc_show_version_command":
+		return c.DeepDocShowVersionCommand(commandCount, cmd)
+	case "deepdoc_set_log_level":
+		return c.DeepDocSetLogLevelCommand(commandCount, cmd)
+	case "deepdoc_show_current_server":
+		return c.CommonShowCurrentCommand(commandCount, cmd)
+	case "deepdoc_show_admin_client":
+		return c.CommonShowAdmin(commandCount, cmd)
+	case "deepdoc_list_api_servers":
+		return c.CommonListAPIClients(commandCount, cmd)
+	case "deepdoc_show_api_server":
+		return c.CommonShowAPI(commandCount, cmd)
+	case "deepdoc_list_ingestor_servers":
+		return c.CommonListIngestorClients(commandCount, cmd)
+	case "deepdoc_list_syncer_servers":
+		return c.CommonListSyncerClients(commandCount, cmd)
+	case "deepdoc_show_syncer_server":
+		return c.CommonShowSyncerServerCommand(commandCount, cmd)
+	case "deepdoc_show_ingestor_server":
+		return c.CommonShowIngestorServerCommand(commandCount, cmd)
+	case "deepdoc_show_log_level":
+		return c.DeepDocShowLogLevelCommand(commandCount, cmd)
+	case "deepdoc_show_hardware":
+		return c.CommonShowHardwareCommand(commandCount, cmd)
+	case "deepdoc_use_api_server":
+		return c.CommonUseAPIServerCommand(commandCount, cmd)
+	case "deepdoc_use_admin_server":
+		return c.CommonUseAdminServerCommand(commandCount, cmd)
+	case "deepdoc_use_ingestor_server":
+		return c.CommonUseIngestorServerCommand(commandCount, cmd)
+	case "deepdoc_use_syncer_server":
 		return c.CommonUseSyncerServerCommand(commandCount, cmd)
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)

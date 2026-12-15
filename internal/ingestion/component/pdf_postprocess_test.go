@@ -290,6 +290,7 @@ func TestPDFInlineIdentityAndMIME(t *testing.T) {
 }
 
 func TestPDFMonkeyOCRArchiveImages(t *testing.T) {
+	withSVGTranscoderForTest(t, nil)
 	const svg = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`
 	var encoded bytes.Buffer
 	if err := tiff.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 4, 4)), nil); err != nil {

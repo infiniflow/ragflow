@@ -135,13 +135,11 @@ export function QueryTable({ data = [], deleteRecord, showModal }: IProps) {
   });
 
   return (
-    <div className="rounded-md border w-full">
-      <DataTable
-        table={table}
-        columnsLength={columns.length}
-        rootClassName="rounded-md"
-        applyColumnCellClassName
-      />
-    </div>
+    <DataTable
+      table={table}
+      columnsLength={columns.length}
+      rootClassName="rounded-none [&_thead]:bg-transparent"
+      applyColumnCellClassName
+    />
   );
 }
