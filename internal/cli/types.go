@@ -186,6 +186,7 @@ const (
 	TokenIngestors
 	TokenSyncer
 	TokenSyncers
+	TokenDeepDoc
 	TokenStart
 	TokenStop
 	TokenIngestion

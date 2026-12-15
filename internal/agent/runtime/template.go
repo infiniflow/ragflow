@@ -75,7 +75,24 @@ func ExtractRefs(s string) []string {
 //
 // Supported forms match GetVar (cpn_id@param[.path], sys.x[.path], env.x[.path],
 // item, index).
+//
+// Strings are inserted as-is and every other value as JSON, the same as
+// ResolveTemplateForDisplay. %v would write a map as map[k:v], a list as
+// [a b] and a whole-number float64 such as 1234567 as 1.234567e+06, and the
+// result is sent to LLM prompts and SQL statements.
 func ResolveTemplate(s string, state *CanvasState) (string, error) {
+	return resolveTemplate(s, state, stringifyDisplayValue)
+}
+
+// ResolveTemplateOperand resolves s like ResolveTemplate but writes non-string
+// values with fmt's %v. The DataOperations filter and Switch use it for
+// comparison operands, which are matched against values formatted the same
+// way, so their comparison behavior does not depend on the JSON rendering.
+func ResolveTemplateOperand(s string, state *CanvasState) (string, error) {
+	return resolveTemplate(s, state, func(v any) string { return fmt.Sprintf("%v", v) })
+}
+
+func resolveTemplate(s string, state *CanvasState, render func(any) string) (string, error) {
 	if !VarRefPattern.MatchString(s) {
 		return s, nil
 	}
@@ -101,7 +118,7 @@ func ResolveTemplate(s string, state *CanvasState) (string, error) {
 			}
 			return ""
 		}
-		return fmt.Sprintf("%v", v)
+		return render(v)
 	})
 	return out, firstErr
 }

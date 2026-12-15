@@ -1,4 +1,9 @@
 import EditTag from '@/components/edit-tag';
+import { TagFeatureItem } from '@/components/tag-feature-item';
+import {
+  transformTagFeaturesArrayToObject,
+  transformTagFeaturesObjectToArray,
+} from '@/components/tag-feature-item/utils';
 import Divider from '@/components/ui/divider';
 import {
   Form,
@@ -24,11 +29,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { FieldValues, FormProvider, useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useDeleteChunkByIds } from '../../hooks';
-import {
-  transformTagFeaturesArrayToObject,
-  transformTagFeaturesObjectToArray,
-} from '../../utils';
-import { TagFeatureItem } from './tag-feature-item';
 
 interface kFProps {
   doc_id: string;
