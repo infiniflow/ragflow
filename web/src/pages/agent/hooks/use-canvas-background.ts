@@ -71,6 +71,7 @@ export function usePersistCanvasBackground() {
   const detailRetryRef = useRef<(() => void) | undefined>(undefined);
   const mountedRef = useRef(false);
   const sessionRef = useRef(0);
+  const canvasRevisionRef = useRef(new Map<string, number>());
 
   const persist = useCallback(async function persistBackground() {
     if (runningRef.current) {
@@ -164,7 +165,10 @@ export function usePersistCanvasBackground() {
           true,
         );
         if (result?.code !== 0) {
-          if (revisionRef.current === revision) pendingRef.current = true;
+          if (revisionRef.current === revision && agentId) {
+            pendingRef.current = true;
+            unfinishedDeparture.set(agentId, live.canvasBackground);
+          }
           return;
         }
         if (agentId) unfinishedDeparture.delete(agentId);
@@ -190,14 +194,14 @@ export function usePersistCanvasBackground() {
     const session = ++sessionRef.current;
     idRef.current = id;
     mountedRef.current = true;
-    const revisionAtEntry = revisionRef.current;
+    const revisionAtEntry = canvasRevisionRef.current.get(id ?? '') ?? 0;
     if (id && unfinishedDeparture.has(id)) {
       window.setTimeout(() => {
         if (
           !mountedRef.current ||
           idRef.current !== id ||
           sessionRef.current !== session ||
-          revisionRef.current !== revisionAtEntry ||
+          (canvasRevisionRef.current.get(id) ?? 0) !== revisionAtEntry ||
           !unfinishedDeparture.has(id)
         ) {
           return;
@@ -220,11 +224,18 @@ export function usePersistCanvasBackground() {
       const client = queryClientRef.current;
       const leavingId = idRef.current;
       const sessionAtLeave = session;
-      const revisionAtLeave = revisionRef.current;
+      const revisionAtLeave = leavingId
+        ? (canvasRevisionRef.current.get(leavingId) ?? 0)
+        : 0;
       const live = useGraphStore.getState();
       if (
         !canvasGraphIsApplied(live.canvasLoadEpoch, live.canvasAppliedEpoch)
       ) {
+        // The graph is still the empty placeholder. Do not save it, but keep
+        // the color so the next open of this canvas can write it.
+        if (leavingId) {
+          unfinishedDeparture.set(leavingId, { ...live.canvasBackground });
+        }
         pendingRef.current = false;
         if (runningRef.current) abandonRef.current = true;
         return;
@@ -248,7 +259,13 @@ export function usePersistCanvasBackground() {
         sessionRef.current !== sessionAtLeave;
       const restoreOnReturn = () => {
         if (!leavingId || !returnedToCanvas()) return;
-        if (revisionRef.current !== revisionAtLeave) return;
+        // Only a newer choice on this canvas blocks restoration. A choice on
+        // another canvas uses its own revision and must not drop this one.
+        if (
+          (canvasRevisionRef.current.get(leavingId) ?? 0) !== revisionAtLeave
+        ) {
+          return;
+        }
         pendingCanvasRef.current = leavingId;
         pendingEpochRef.current = useGraphStore.getState().canvasLoadEpoch;
         useGraphStore.getState().setCanvasBackground(canvasBackground);
@@ -281,11 +298,24 @@ export function usePersistCanvasBackground() {
           message.error(i18n.t('flow.canvasBackgroundSaveFailed'));
           return;
         }
-        await save(nodes, undefined, undefined, true, undefined, {
-          edges,
-          canvasBackground,
-          dsl,
-        });
+        const result = await save(
+          nodes,
+          undefined,
+          undefined,
+          true,
+          undefined,
+          {
+            edges,
+            canvasBackground,
+            dsl,
+          },
+        );
+        if (!result || result.code !== 0) {
+          unfinishedDeparture.set(leavingId, canvasBackground);
+          message.error(i18n.t('flow.canvasBackgroundSaveFailed'));
+          return;
+        }
+        unfinishedDeparture.delete(leavingId);
       })();
     };
   }, [id, persist]);
@@ -299,6 +329,10 @@ export function usePersistCanvasBackground() {
   return useCallback(
     (next: CanvasBackgroundSetting) => {
       revisionRef.current += 1;
+      if (idRef.current) {
+        const previous = canvasRevisionRef.current.get(idRef.current) ?? 0;
+        canvasRevisionRef.current.set(idRef.current, previous + 1);
+      }
       pendingCanvasRef.current = idRef.current;
       pendingEpochRef.current = useGraphStore.getState().canvasLoadEpoch;
       useGraphStore.getState().setCanvasBackground(next);

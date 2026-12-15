@@ -386,4 +386,190 @@ describe('usePersistCanvasBackground', () => {
     });
     expect(useGraphStore.getState().nodes).toEqual([{ id: 'begin:1' }]);
   });
+
+  it('does not drop a pending background because another canvas changed color', async () => {
+    let releaseRead: (dsl: typeof freshDsl) => void = () => {};
+    mockLoadDepartingCanvasDsl.mockImplementation(
+      () =>
+        new Promise<typeof freshDsl>((resolve) => {
+          releaseRead = resolve;
+        }),
+    );
+    const { result, rerender } = renderHook(
+      () => usePersistCanvasBackground(),
+      { wrapper: wrapper as never },
+    );
+
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#ff0000' });
+    });
+    mockRouteId = 'agent-b';
+    rerender();
+    useGraphStore.setState({
+      nodes: [{ id: 'b' } as never],
+      edges: [],
+      canvasLoadEpoch: 20,
+      canvasAppliedEpoch: 20,
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(200);
+    });
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#00ff00' });
+    });
+
+    mockRouteId = 'agent-a';
+    rerender();
+    useGraphStore.setState({
+      nodes: [{ id: 'begin:1' } as never],
+      edges: [],
+      canvasLoadEpoch: 21,
+      canvasAppliedEpoch: 21,
+    });
+    await act(async () => {
+      releaseRead(freshDsl);
+      await Promise.resolve();
+    });
+
+    expect(useGraphStore.getState().canvasBackground).toEqual({
+      mode: CanvasBackgroundMode.Color,
+      color: '#ff0000',
+    });
+  });
+
+  it('remembers a color chosen before the graph has loaded', async () => {
+    useGraphStore.setState({ canvasLoadEpoch: 6, canvasAppliedEpoch: 5 });
+    const { result, rerender } = renderHook(
+      () => usePersistCanvasBackground(),
+      { wrapper: wrapper as never },
+    );
+
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#111111' });
+    });
+    mockRouteId = 'agent-b';
+    rerender();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400);
+    });
+    expect(mockSaveGraph).not.toHaveBeenCalled();
+
+    mockRouteId = 'agent-a';
+    useGraphStore.setState({
+      nodes: [{ id: 'begin:1' } as never],
+      edges: [],
+      canvasLoadEpoch: 7,
+      canvasAppliedEpoch: 7,
+      canvasBackground: DefaultCanvasBackground,
+    });
+    rerender();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400);
+    });
+
+    expect(useGraphStore.getState().canvasBackground).toEqual({
+      mode: CanvasBackgroundMode.Color,
+      color: '#111111',
+    });
+    expect(mockSaveGraph).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+  });
+
+  it('keeps a saved color instead of restoring an older remembered one', async () => {
+    mockLoadDepartingCanvasDsl.mockResolvedValue(undefined);
+    const { result, rerender } = renderHook(
+      () => usePersistCanvasBackground(),
+      { wrapper: wrapper as never },
+    );
+
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#ff0000' });
+    });
+    mockRouteId = 'agent-b';
+    rerender();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1200);
+    });
+
+    mockLoadDepartingCanvasDsl.mockResolvedValue(freshDsl);
+    mockRouteId = 'agent-a';
+    useGraphStore.setState({
+      nodes: [{ id: 'begin:1' } as never],
+      edges: [{ id: 'e1' } as never],
+      canvasLoadEpoch: 30,
+      canvasAppliedEpoch: 30,
+    });
+    rerender();
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#0000ff' });
+    });
+    mockRouteId = 'agent-b';
+    rerender();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400);
+    });
+
+    mockRouteId = 'agent-a';
+    useGraphStore.setState({
+      nodes: [{ id: 'begin:1' } as never],
+      edges: [],
+      canvasLoadEpoch: 31,
+      canvasAppliedEpoch: 31,
+      canvasBackground: {
+        mode: CanvasBackgroundMode.Color,
+        color: '#0000ff',
+      },
+    });
+    rerender();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400);
+    });
+
+    expect(useGraphStore.getState().canvasBackground).toEqual({
+      mode: CanvasBackgroundMode.Color,
+      color: '#0000ff',
+    });
+  });
+
+  it('remembers the color when the departure save fails', async () => {
+    mockSaveGraph.mockResolvedValue({ code: 1 });
+    const nodes = [{ id: 'begin:1' } as never];
+    useGraphStore.setState({ nodes, edges: [{ id: 'e1' } as never] });
+    const { result, unmount } = renderHook(() => usePersistCanvasBackground(), {
+      wrapper: wrapper as never,
+    });
+
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#f4f4f5' });
+    });
+    unmount();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(200);
+    });
+
+    mockSaveGraph.mockResolvedValue({ code: 0 });
+    mockRouteId = 'agent-a';
+    useGraphStore.setState({
+      nodes,
+      edges: [],
+      canvasLoadEpoch: 40,
+      canvasAppliedEpoch: 40,
+      canvasBackground: DefaultCanvasBackground,
+    });
+    renderHook(() => usePersistCanvasBackground(), {
+      wrapper: wrapper as never,
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400);
+    });
+
+    expect(useGraphStore.getState().canvasBackground).toEqual({
+      mode: CanvasBackgroundMode.Color,
+      color: '#f4f4f5',
+    });
+  });
 });
