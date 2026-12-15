@@ -44,6 +44,7 @@ import { usePlaceholderManager } from '../hooks/use-placeholder-manager';
 import { useDropdownManager } from './context';
 
 import { AgentBackground } from '@/components/canvas/background';
+import { CanvasBackgroundControl } from './canvas-background-control';
 import Spotlight from '@/components/spotlight';
 import { useNodeFocusRequest } from '../hooks/use-node-focus-request';
 import { useNodeLoading } from '../hooks/use-node-loading';
@@ -207,6 +208,7 @@ function AgentCanvas({
   const { ref, showImage, hideImage, imgVisible, mouse } = useMoveNote();
 
   const { theme } = useTheme();
+  const canvasBackground = useGraphStore((state) => state.canvasBackground);
 
   useEffect(() => {
     if (!chatVisible) {
@@ -402,7 +404,7 @@ function AgentCanvas({
             onBeforeDelete={handleBeforeDelete}
             panActivationKeyCode={null}
           >
-            <AgentBackground></AgentBackground>
+            <AgentBackground setting={canvasBackground}></AgentBackground>
             <Spotlight className="z-0" opcity={0.7} coverage={70} />
             <Controls
               position={'bottom-center'}
@@ -419,6 +421,7 @@ function AgentCanvas({
                   </Tooltip>
                 </ControlButton>
               )}
+              {!readOnly && <CanvasBackgroundControl />}
             </Controls>
           </ReactFlow>
           {!readOnly && visible && (

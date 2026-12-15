@@ -1,5 +1,13 @@
+import {
+  canvasBackgroundKey,
+  DefaultCanvasBackground,
+  parseCanvasBackground,
+} from '@/components/canvas/canvas-background';
 import type { IAgentForm } from '@/interfaces/database/agent';
-import { RAGFlowNodeType } from '@/interfaces/database/agent';
+import {
+  CanvasBackgroundSetting,
+  RAGFlowNodeType,
+} from '@/interfaces/database/agent';
 import type {} from '@redux-devtools/extension';
 import {
   Connection,
@@ -230,6 +238,17 @@ export type RFState = {
   // never blocks a save the user did not cause.
   editedNodeFormIds: string[];
   markNodeFormEdited: (nodeId: string) => void;
+  canvasBackground: CanvasBackgroundSetting;
+  // Last background applied from a fetched DSL. A detail refresh adopts the
+  // server value only while the editor still matches it, so a newer local
+  // choice is not painted over.
+  canvasBackgroundServer: CanvasBackgroundSetting;
+  // Bumped when the canvas id changes and the store is emptied. An in-flight
+  // background save from the previous canvas must not PUT that empty store.
+  canvasLoadEpoch: number;
+  setCanvasBackground: (next: CanvasBackgroundSetting) => void;
+  resetCanvasBackground: () => void;
+  adoptServerCanvasBackground: (next: CanvasBackgroundSetting) => void;
 };
 
 // this is our useStore hook that we can use in our components to get parts of the store and call actions
@@ -244,6 +263,32 @@ const useGraphStore = create<RFState>()(
       clickedNodeId: '',
       clickedToolId: '',
       editedNodeFormIds: [] as string[],
+      canvasBackground: DefaultCanvasBackground,
+      canvasBackgroundServer: DefaultCanvasBackground,
+      canvasLoadEpoch: 0,
+      setCanvasBackground: (next: CanvasBackgroundSetting) => {
+        set({ canvasBackground: parseCanvasBackground(next) });
+      },
+      resetCanvasBackground: () => {
+        set((state) => {
+          state.canvasBackground = DefaultCanvasBackground;
+          state.canvasBackgroundServer = DefaultCanvasBackground;
+          state.canvasLoadEpoch += 1;
+        });
+      },
+      adoptServerCanvasBackground: (next: CanvasBackgroundSetting) => {
+        const parsed = parseCanvasBackground(next);
+        const current = get().canvasBackground;
+        const server = get().canvasBackgroundServer;
+        if (canvasBackgroundKey(current) === canvasBackgroundKey(server)) {
+          set({
+            canvasBackground: parsed,
+            canvasBackgroundServer: parsed,
+          });
+          return;
+        }
+        set({ canvasBackgroundServer: parsed });
+      },
       markNodeFormEdited: (nodeId: string) => {
         if (get().editedNodeFormIds.includes(nodeId)) {
           return;

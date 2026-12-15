@@ -1,15 +1,39 @@
-import { IGraph } from '@/interfaces/database/agent';
+import { CanvasBackgroundSetting, IGraph } from '@/interfaces/database/agent';
 import { useCallback } from 'react';
 import useGraphStore from '../store';
 
+export type GraphLoad = IGraph & {
+  canvasBackground?: CanvasBackgroundSetting;
+  replaceCanvasBackground?: boolean;
+};
+
 export const useSetGraphInfo = () => {
-  const { setEdges, setNodes } = useGraphStore((state) => state);
+  const setEdges = useGraphStore((state) => state.setEdges);
+  const setNodes = useGraphStore((state) => state.setNodes);
+  const resetCanvasBackground = useGraphStore(
+    (state) => state.resetCanvasBackground,
+  );
+  const adoptServerCanvasBackground = useGraphStore(
+    (state) => state.adoptServerCanvasBackground,
+  );
   const setGraphInfo = useCallback(
-    ({ nodes = [], edges = [] }: IGraph) => {
+    ({
+      nodes = [],
+      edges = [],
+      canvasBackground,
+      replaceCanvasBackground,
+    }: GraphLoad) => {
       setNodes(nodes);
       setEdges(edges);
+      if (replaceCanvasBackground) {
+        resetCanvasBackground();
+        return;
+      }
+      if (canvasBackground !== undefined) {
+        adoptServerCanvasBackground(canvasBackground);
+      }
     },
-    [setEdges, setNodes],
+    [adoptServerCanvasBackground, resetCanvasBackground, setEdges, setNodes],
   );
   return setGraphInfo;
 };

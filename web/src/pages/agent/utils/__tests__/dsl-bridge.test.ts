@@ -452,3 +452,49 @@ describe('dsl-bridge round-trip stability', () => {
     ).toBe('iterationNode');
   });
 });
+
+describe('graphToDsl canvasBackground', () => {
+  const globals = {
+    'sys.query': 'keep',
+    'sys.widget_settings': { theme: 'dark' },
+  };
+  const variables = { city: { type: 'line', value: 'Ankara' } };
+  const oldDsl = {
+    globals,
+    variables,
+    canvasBackground: { mode: 'color', color: '#111111' },
+    components: {},
+    history: [],
+    retrieval: [],
+  };
+
+  it('lets the live background replace a stale dsl value without touching globals or variables', () => {
+    const live = { mode: 'color' as const, color: '#f4f4f5' };
+    const saved = bridge.graphToDsl([], [], oldDsl as any, undefined, live);
+
+    expect(saved.canvasBackground).toEqual(live);
+    expect(saved.globals).toBe(globals);
+    expect(saved.variables).toEqual(variables);
+    expect(saved.globals).not.toHaveProperty('canvasBackground');
+  });
+
+  it('keeps the live background on a variable-save build', () => {
+    const live = {
+      mode: 'image' as const,
+      image: 'data:image/jpeg;base64,aaaa',
+    };
+    const nextVariables = { topic: { type: 'line', value: 'tax' } };
+    const saved = bridge.graphToDsl(
+      [],
+      [],
+      oldDsl as any,
+      nextVariables as any,
+      live,
+    );
+
+    expect(saved.canvasBackground).toEqual(live);
+    expect(saved.variables).toEqual(nextVariables);
+    expect(saved.globals).toEqual(globals);
+    expect(saved.globals).not.toHaveProperty('canvasBackground');
+  });
+});

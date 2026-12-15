@@ -37,6 +37,14 @@ import { ICompilationTemplateGroup } from './compilation-template';
 
 export type DSLComponents = Record<string, IOperator>;
 
+// Editor-only surface. A sibling of graph/components/globals so a session
+// reset can wipe sys.* globals without deleting the chosen background.
+export interface CanvasBackgroundSetting {
+  mode: 'default' | 'color' | 'image';
+  color?: string;
+  image?: string;
+}
+
 export interface DSL {
   components: DSLComponents;
   history: any[];
@@ -48,6 +56,7 @@ export interface DSL {
   globals: Record<string, any>;
   variables: Record<string, GlobalVariableType>;
   retrieval: IReference[];
+  canvasBackground?: CanvasBackgroundSetting;
 }
 
 export interface IOperator {

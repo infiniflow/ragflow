@@ -1,0 +1,36 @@
+/* Header sits on a transparent bar over the canvas. These classes keep
+   Save / Run / Publish readable on the chosen surface. */
+.canvas-header-on-light,
+.canvas-header-on-light .text-text-primary,
+.canvas-header-on-light .text-text-secondary,
+.canvas-header-on-light svg {
+  color: #161618 !important;
+}
+
+.canvas-header-on-light button,
+.canvas-header-on-light button:hover,
+.canvas-header-on-light button:focus-visible {
+  color: #161618 !important;
+  background-color: rgb(255 255 255 / 92%) !important;
+}
+
+.canvas-header-on-dark,
+.canvas-header-on-dark .text-text-primary,
+.canvas-header-on-dark .text-text-secondary,
+.canvas-header-on-dark svg {
+  color: #f6f6f7 !important;
+}
+
+.canvas-header-on-dark button,
+.canvas-header-on-dark button:hover,
+.canvas-header-on-dark button:focus-visible {
+  color: #f6f6f7 !important;
+  background-color: rgb(0 0 0 / 55%) !important;
+}
+
+.canvas-header-plate {
+  background-color: color-mix(in srgb, var(--bg-base) 90%, transparent);
+  backdrop-filter: blur(8px);
+  border-radius: 0.375rem;
+  padding: 0.25rem 0.625rem;
+}
