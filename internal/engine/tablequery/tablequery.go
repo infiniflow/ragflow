@@ -346,6 +346,7 @@ func Validate(scope Scope, q Query, includeCitations bool) (*ValidatedQuery, err
 	// Validate select fields against the whitelist.
 	selectFields := make([]string, 0, len(q.Select))
 	seenSelect := make(map[string]bool, len(q.Select))
+	seenSelectLower := make(map[string]bool, len(q.Select))
 	for _, f := range q.Select {
 		resolved, ok := resolveFieldName(normScope.Fields, f)
 		if !ok {
@@ -353,6 +354,7 @@ func Validate(scope Scope, q Query, includeCitations bool) (*ValidatedQuery, err
 		}
 		if !seenSelect[resolved] {
 			seenSelect[resolved] = true
+			seenSelectLower[strings.ToLower(resolved)] = true
 			selectFields = append(selectFields, resolved)
 		}
 	}
@@ -400,6 +402,9 @@ func Validate(scope Scope, q Query, includeCitations bool) (*ValidatedQuery, err
 		}
 		if reservedAliases[strings.ToLower(alias)] {
 			return nil, fmt.Errorf("tablequery: aggregate alias %q collides with reserved citation column", alias)
+		}
+		if seenSelectLower[strings.ToLower(alias)] {
+			return nil, fmt.Errorf("tablequery: aggregate alias %q collides with selected field", alias)
 		}
 		if _, dup := aggAliases[alias]; dup {
 			return nil, fmt.Errorf("tablequery: duplicate aggregate alias %q", alias)

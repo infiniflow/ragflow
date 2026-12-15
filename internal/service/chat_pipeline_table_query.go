@@ -47,7 +47,8 @@ Output ONLY valid JSON matching this schema (no markdown fences, no commentary):
   "group_by": ["field_name"],
   "having": <FilterNode>,
   "order_by": [{"field": "field_or_aggregate_alias", "desc": true}],
-  "limit": 50
+  "limit": 50,
+  "offset": 0
 }
 
 FilterNode is one of:
@@ -62,7 +63,8 @@ RULES:
 3. For is_null / is_not_null, omit "value". For in / not_in, "value" must be a non-empty JSON array.
 4. For COUNT(*), use {"fn": "count", "as": "total_rows"} with no "field".
 5. When the question asks to display specific columns, add {"field": "<col>", "op": "is_not_null"} if appropriate.
-6. If the question cannot be answered with this single-table JSON schema (e.g., unstructured narrative question or unsupported calculation), return {"unsupported": true}.
+6. "offset" is optional (default 0 for the first page) and works with "order_by" and "limit" for pagination or Nth-row queries (e.g., 2nd highest: order_by desc, limit 1, offset 1).
+7. If the question cannot be answered with this single-table JSON schema (e.g., unstructured narrative question or unsupported calculation), return {"unsupported": true}.
 
 Examples:
 - Question: "Show top 5 products in Phones ordered by price descending"
@@ -356,15 +358,24 @@ func (s *ChatPipelineService) repairTableQuery(
 	return tablequery.ParseAndValidate(raw, scope, includeCitations)
 }
 
-var rowCountPhraseRe = regexp.MustCompile(`(?i)\b(how many rows|number of rows|row count)\b`)
-var rowCountSubjectRe = regexp.MustCompile(`(?i)\b(dataset|table|spreadsheet|excel)\b`)
+var wholeDatasetRowCountPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)^how many (?:total )?rows (?:are (?:there )?)?(?:in|of) (?:this|the) (?:dataset|table|spreadsheet|excel)(?: file)?\s*[?.!]*$`),
+	regexp.MustCompile(`(?i)^how many (?:total )?rows does (?:this|the) (?:dataset|table|spreadsheet|excel)(?: file)? have\s*[?.!]*$`),
+	regexp.MustCompile(`(?i)^(?:what(?:'s| is) (?:the )?)?(?:total )?(?:number of rows|row count) (?:in|of|for) (?:this|the) (?:dataset|table|spreadsheet|excel)(?: file)?\s*[?.!]*$`),
+	regexp.MustCompile(`(?i)^count (?:all )?(?:the )?rows (?:in|of) (?:this|the) (?:dataset|table|spreadsheet|excel)(?: file)?\s*[?.!]*$`),
+}
 
 func isRowCountQuestion(q string) bool {
-	q = strings.TrimSpace(q)
+	q = strings.Join(strings.Fields(q), " ")
 	if q == "" {
 		return false
 	}
-	return rowCountPhraseRe.MatchString(q) && rowCountSubjectRe.MatchString(q)
+	for _, re := range wholeDatasetRowCountPatterns {
+		if re.MatchString(q) {
+			return true
+		}
+	}
+	return false
 }
 
 func sortedFieldNames(fieldMap map[string]interface{}) []string {
