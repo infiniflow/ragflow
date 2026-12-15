@@ -63,12 +63,18 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string)
 		orderedIDs = append(orderedIDs, datasetID)
 	}
 
-	// Authorize and load every dataset before reading any document config, so
-	// nothing belonging to an inaccessible dataset is fetched.
-	loadedKBs, loadErr := service.LoadAuthorizedKBs(ctx, dao.DB, permission.NewDatabaseChecker(dao.DB), d.kbDAO, orderedIDs, permission.OperationRead)
-	if loadErr != nil {
-		code, permissionErr := permissionresponse.Normalize(loadErr)
+	// Resolve readable documents first. This both authorizes each dataset and
+	// applies the document boundary, so loading datasets afterward must not
+	// repeat the same permission check.
+	readableDocumentIDs, err := permission.ListReadableDocumentIDs(ctx, dao.DB, orderedIDs, nil)
+	if err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
 		return nil, code, permissionErr
+	}
+	loadedKBs, err := service.LoadKBsInOrder(ctx, dao.DB, d.kbDAO, orderedIDs)
+	if err != nil {
+		code, loadErr := permissionresponse.Normalize(err)
+		return nil, code, loadErr
 	}
 	type authorizedDataset struct {
 		id     string
@@ -85,7 +91,7 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string)
 		})
 	}
 
-	docConfigs, err := d.documentDAO.ListParserConfigsByKBIDs(ctx, dao.DB, orderedIDs)
+	docConfigs, err := d.documentDAO.ListParserConfigsByKBIDs(ctx, dao.DB, orderedIDs, readableDocumentIDs)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Database operation failed: %w", err)
 	}

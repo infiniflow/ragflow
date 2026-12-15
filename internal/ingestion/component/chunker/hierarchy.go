@@ -283,17 +283,7 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 		zap.Bool("plain_text", false),
 	)
 
-	// On-demand PDF preview cropping for image/table/text chunks,
-	// mirroring the TokenChunker JSON path (token.go:513). Best-effort:
-	// a missing or unreadable PDF simply skips cropping.
-	engine, eErr := newPDFEngineFromUpstream(parentCtx, db, upstream)
-	if eErr != nil {
-		common.Warn("HierarchyTitleChunker: could not open PDF for on-demand cropping", zap.Error(eErr))
-	}
-	if engine != nil {
-		defer engine.Close()
-		chunks = cropTitleChunks(parentCtx, engine, chunks)
-	}
+	chunks = cropTitlePreviews(parentCtx, db, upstream, chunks, "HierarchyTitleChunker")
 
 	if len(chunks) == 0 {
 		return emptyOutputs(), nil

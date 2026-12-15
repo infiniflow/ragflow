@@ -19,7 +19,6 @@ package parser
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -38,12 +37,8 @@ func isRemoteImageSource(src string) bool {
 // that does not identify as an image keeps an opaque label so the image is
 // still cached and uploaded rather than silently dropped.
 func remoteImageMIME(data []byte) string {
-	mime := http.DetectContentType(data)
-	if strings.HasPrefix(mime, "image/") {
+	if mime := media.DetectImageMIME(data); mime != "" {
 		return mime
-	}
-	if isSVGImage(data) {
-		return "image/svg+xml"
 	}
 	return "image/octet-stream"
 }
