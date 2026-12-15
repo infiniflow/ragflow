@@ -49,19 +49,46 @@ function TagForm({
 it.each([0.25, 1, 4.75, 10])('submits weight %s unchanged', async (weight) => {
   const save = jest.fn();
   render(<TagForm save={save} />);
-  const input = screen.getByRole('spinbutton');
+  const input = screen.getByPlaceholderText('knowledgeConfiguration.frequency');
   fireEvent.change(input, { target: { value: String(weight) } });
   expect(input).toBeValid();
   fireEvent.click(screen.getByText('Save'));
   await waitFor(() => expect(save).toHaveBeenCalledWith({ finance: weight }));
 });
 
-it.each([-1, 0, 10.1])('rejects weight %s', async (weight) => {
-  const save = jest.fn();
-  render(<TagForm save={save} />);
-  const input = screen.getByRole('spinbutton');
-  fireEvent.change(input, { target: { value: String(weight) } });
-  fireEvent.click(screen.getByText('Save'));
-  await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'));
-  expect(save).not.toHaveBeenCalled();
-});
+it.each(['0.25', '4.75', '.25', '0.005'])(
+  'preserves each keystroke when entering %s',
+  async (text) => {
+    const save = jest.fn();
+    render(<TagForm save={save} />);
+    const input = screen.getByPlaceholderText<HTMLInputElement>(
+      'knowledgeConfiguration.frequency',
+    );
+    fireEvent.input(input, { target: { value: '' } });
+    expect(input.value).toBe('');
+    for (const digit of text) {
+      const next = input.value + digit;
+      fireEvent.input(input, { target: { value: next } });
+      expect(input.value).toBe(next);
+    }
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({ finance: Number(text) }),
+    );
+  },
+);
+
+it.each(['', '.', '-1', '0', '10.1', '0x2', '1.2.3'])(
+  'rejects weight %s',
+  async (weight) => {
+    const save = jest.fn();
+    render(<TagForm save={save} />);
+    const input = screen.getByPlaceholderText(
+      'knowledgeConfiguration.frequency',
+    );
+    fireEvent.change(input, { target: { value: String(weight) } });
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'));
+    expect(save).not.toHaveBeenCalled();
+  },
+);

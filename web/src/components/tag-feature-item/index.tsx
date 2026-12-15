@@ -7,7 +7,7 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form';
-import { NumberInput } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import {
   useFetchKnowledgeBaseConfiguration,
   useFetchTagListByKnowledgeIds,
@@ -19,6 +19,15 @@ import { useTranslation } from 'react-i18next';
 import type { FormListItem } from './utils';
 
 const FieldKey = 'tag_feas';
+
+function isPositiveDecimal(value: string) {
+  const score = Number(value);
+  return (
+    /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) &&
+    Number.isFinite(score) &&
+    score > 0
+  );
+}
 
 export const TagFeatureItem = () => {
   const { t } = useTranslation();
@@ -102,8 +111,8 @@ export const TagFeatureItem = () => {
                       control={form.control}
                       name={`${FieldKey}.${name}.frequency`}
                       rules={{
-                        validate: (value: number) =>
-                          (Number.isFinite(value) && value > 0) ||
+                        validate: (value: string) =>
+                          isPositiveDecimal(value) ||
                           t('knowledgeConfiguration.frequencyPositiveMessage'),
                         max: {
                           value: 10,
@@ -116,15 +125,12 @@ export const TagFeatureItem = () => {
                       render={({ field }) => (
                         <FormItem>
                           <FormControl>
-                            <NumberInput
-                              value={field.value}
-                              onChange={field.onChange}
+                            <Input
+                              {...field}
+                              inputMode="decimal"
                               placeholder={t(
                                 'knowledgeConfiguration.frequency',
                               )}
-                              max={10}
-                              min={0}
-                              step="any"
                             />
                           </FormControl>
                           <FormMessage />
@@ -143,7 +149,7 @@ export const TagFeatureItem = () => {
               type="button"
               variant="dashed"
               className="w-full flex items-center justify-center gap-2"
-              onClick={() => append({ tag: '', frequency: 1 })}
+              onClick={() => append({ tag: '', frequency: '1' })}
             >
               <Plus size={16} />
               {t('knowledgeConfiguration.addTag')}
