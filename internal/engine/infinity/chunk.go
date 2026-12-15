@@ -1087,10 +1087,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 
 	orderBy := req.OrderBy
 	mergeMemoryOrder := isMemoryIndex && !hasTextMatch && !hasVectorMatch && orderBy != nil && len(orderBy.Fields) > 0
-	var rankFeature map[string]float64
-	if req.RankFeature != nil {
-		rankFeature = req.RankFeature
-	}
+	rankFeatures := formatRankFeatures(req.RankFeature)
 
 	var fusionExpr *types.FusionExpr
 	if len(req.MatchExprs) > 2 {
@@ -1257,14 +1254,8 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 					extraOptions["filter"] = filterStr
 				}
 
-				if rankFeature != nil {
-					var rankFeaturesList []string
-					for featureName, weight := range rankFeature {
-						rankFeaturesList = append(rankFeaturesList, fmt.Sprintf("%s^%s^%.0f", common.TAG_FLD, featureName, weight))
-					}
-					if len(rankFeaturesList) > 0 {
-						extraOptions["rank_features"] = strings.Join(rankFeaturesList, ",")
-					}
+				if rankFeatures != "" {
+					extraOptions["rank_features"] = rankFeatures
 				}
 
 				if originalQuery != "" {
@@ -1525,6 +1516,14 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		Chunks: allResults,
 		Total:  totalHits,
 	}, nil
+}
+
+func formatRankFeatures(features map[string]float64) string {
+	parts := make([]string, 0, len(features))
+	for name, weight := range features {
+		parts = append(parts, common.TAG_FLD+"^"+name+"^"+strconv.FormatFloat(weight, 'f', -1, 64))
+	}
+	return strings.Join(parts, ",")
 }
 
 func shouldDefaultAvailableFilter(req *types.SearchRequest, isSkillIndex bool) bool {
