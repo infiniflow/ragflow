@@ -621,12 +621,8 @@ func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseR
 	}
 	applyPDFPostProcess(&processed, opts)
 	defer processed.Close()
-	// NOTE: PDF media (figure/table) is intentionally NOT cropped here under
-	// cgo. The parser no longer inlines base64 images — that is what bounded
-	// the parser-phase memory peak. Image/table sections keep only their PDF
-	// positions; the chunker re-acquires the source PDF and crops on demand at
-	// index time, and the VLM path crops on demand when it needs to describe a
-	// figure/table.
+	// Keep geometry here. The ingestion parser caches figures after all PDF
+	// backends have normalized their results. Table previews remain on demand.
 
 	items := pdflayout.SectionsToJSON(processed.Sections)
 	if len(items) == 0 {
