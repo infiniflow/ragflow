@@ -17,11 +17,48 @@ import { useSaveGraph } from './use-save-graph';
 const DepartureReadAttempts = 4;
 const DepartureRetryDelay = 250;
 
+type RememberedDeparture = {
+  setting: CanvasBackgroundSetting;
+  generation: number;
+};
+
 // A failed leave keeps the chosen background until that canvas is opened again.
-const unfinishedDeparture = new Map<string, CanvasBackgroundSetting>();
+// Each write bumps a per-canvas generation so an older save cannot erase it.
+const unfinishedDeparture = new Map<string, RememberedDeparture>();
+const departureGeneration = new Map<string, number>();
+
+function currentDepartureGeneration(canvasId: string) {
+  return departureGeneration.get(canvasId) ?? 0;
+}
+
+function bumpDepartureGeneration(canvasId: string) {
+  const generation = currentDepartureGeneration(canvasId) + 1;
+  departureGeneration.set(canvasId, generation);
+  return generation;
+}
+
+function rememberDeparture(canvasId: string, setting: CanvasBackgroundSetting) {
+  const generation = bumpDepartureGeneration(canvasId);
+  unfinishedDeparture.set(canvasId, { setting: { ...setting }, generation });
+}
+
+function finishDeparture(
+  canvasId: string,
+  generation: number,
+  setting: CanvasBackgroundSetting,
+  saved: boolean,
+) {
+  if (currentDepartureGeneration(canvasId) !== generation) return;
+  if (saved) {
+    unfinishedDeparture.delete(canvasId);
+    return;
+  }
+  unfinishedDeparture.set(canvasId, { setting: { ...setting }, generation });
+}
 
 export function resetDepartingBackgroundForTests() {
   unfinishedDeparture.clear();
+  departureGeneration.clear();
 }
 
 const delay = (ms: number) =>
@@ -157,6 +194,9 @@ export function usePersistCanvasBackground() {
           return;
         }
         const seen = canvasBackgroundKey(live.canvasBackground);
+        const ownedGeneration = agentId
+          ? currentDepartureGeneration(agentId)
+          : 0;
         pendingRef.current = false;
         const result = await saveRef.current(
           undefined,
@@ -165,13 +205,25 @@ export function usePersistCanvasBackground() {
           true,
         );
         if (result?.code !== 0) {
-          if (revisionRef.current === revision && agentId) {
+          if (
+            revisionRef.current === revision &&
+            agentId &&
+            currentDepartureGeneration(agentId) === ownedGeneration
+          ) {
             pendingRef.current = true;
-            unfinishedDeparture.set(agentId, live.canvasBackground);
+            unfinishedDeparture.set(agentId, {
+              setting: { ...live.canvasBackground },
+              generation: ownedGeneration,
+            });
           }
           return;
         }
-        if (agentId) unfinishedDeparture.delete(agentId);
+        if (
+          agentId &&
+          currentDepartureGeneration(agentId) === ownedGeneration
+        ) {
+          unfinishedDeparture.delete(agentId);
+        }
         const after = useGraphStore.getState();
         if (
           after.canvasLoadEpoch === epoch &&
@@ -210,7 +262,7 @@ export function usePersistCanvasBackground() {
         if (!remembered) return;
         pendingCanvasRef.current = id;
         pendingEpochRef.current = useGraphStore.getState().canvasLoadEpoch;
-        useGraphStore.getState().setCanvasBackground(remembered);
+        useGraphStore.getState().setCanvasBackground(remembered.setting);
         pendingRef.current = true;
         void persist();
       }, 0);
@@ -234,7 +286,7 @@ export function usePersistCanvasBackground() {
         // The graph is still the empty placeholder. Do not save it, but keep
         // the color so the next open of this canvas can write it.
         if (leavingId) {
-          unfinishedDeparture.set(leavingId, { ...live.canvasBackground });
+          rememberDeparture(leavingId, live.canvasBackground);
         }
         pendingRef.current = false;
         if (runningRef.current) abandonRef.current = true;
@@ -249,6 +301,7 @@ export function usePersistCanvasBackground() {
         ...live.canvasBackground,
       };
       const save = saveRef.current;
+      const generation = leavingId ? bumpDepartureGeneration(leavingId) : 0;
       pendingRef.current = false;
       if (runningRef.current) abandonRef.current = true;
       // A new mounted session of this same canvas. Unmount leaves the ref
@@ -294,7 +347,7 @@ export function usePersistCanvasBackground() {
           return;
         }
         if (!dsl) {
-          unfinishedDeparture.set(leavingId, canvasBackground);
+          finishDeparture(leavingId, generation, canvasBackground, false);
           message.error(i18n.t('flow.canvasBackgroundSaveFailed'));
           return;
         }
@@ -310,12 +363,9 @@ export function usePersistCanvasBackground() {
             dsl,
           },
         );
-        if (!result || result.code !== 0) {
-          unfinishedDeparture.set(leavingId, canvasBackground);
-          message.error(i18n.t('flow.canvasBackgroundSaveFailed'));
-          return;
-        }
-        unfinishedDeparture.delete(leavingId);
+        const saved = !!result && result.code === 0;
+        finishDeparture(leavingId, generation, canvasBackground, saved);
+        if (!saved) message.error(i18n.t('flow.canvasBackgroundSaveFailed'));
       })();
     };
   }, [id, persist]);
