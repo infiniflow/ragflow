@@ -722,6 +722,63 @@ func TestValidateEmbeddingSwitchCountsVectorOfDisabledChunk(t *testing.T) {
 	}
 }
 
+// cursorProbeEngine answers the scan through the engine cursor capability, so
+// the test can tell a cursor walk from offset paging.
+type cursorProbeEngine struct {
+	*switchProbeEngine
+	pages     [][]map[string]interface{}
+	walkCalls int
+}
+
+func (e *cursorProbeEngine) Walk(_ context.Context, req *types.SearchRequest, visit func([]map[string]interface{}) error) error {
+	e.walkCalls++
+	e.includeUnavailable = req.IncludeUnavailable
+	for _, page := range e.pages {
+		if err := visit(page); err != nil {
+			if errors.Is(err, types.ErrStopWalk) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// Offset paging cannot prove absence: with no total order, a replica serving a
+// later page with a different tie order can return a row the previous page
+// already handed back and skip the vector-bearing row behind it. The scan must
+// take the engine cursor when one is offered.
+func TestValidateEmbeddingSwitchScansThroughTheEngineCursor(t *testing.T) {
+	first := vectorlessChunks(3)
+	vector := chunkWithVector(384)
+	vector["id"] = "chunk-vector"
+	second := []map[string]interface{}{vector}
+	all := append(append([]map[string]interface{}{}, first...), second...)
+	probe := &cursorProbeEngine{
+		switchProbeEngine: &switchProbeEngine{chunks: all},
+		pages:             [][]map[string]interface{}{first, second},
+	}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: probe}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(all))), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the 384-dimension vectors to block the switch", code, err)
+	}
+	if !strings.Contains(err.Error(), "384-dimensional") {
+		t.Fatalf("error %q does not name the stored dimension", err)
+	}
+	if probe.walkCalls != 1 {
+		t.Fatalf("walk calls = %d, want 1", probe.walkCalls)
+	}
+	if probe.searchHits != 0 {
+		t.Fatalf("offset searches = %d, want 0 when the engine offers a cursor", probe.searchHits)
+	}
+	if !probe.includeUnavailable {
+		t.Fatal("the walk must ask the engine for disabled rows")
+	}
+}
+
 // A chunk the scan listed but the engine cannot read back must abort the proof
 // instead of counting as vectorless. Infinity answers a failed table query with
 // an empty result, so the vector such a chunk may hold would otherwise go

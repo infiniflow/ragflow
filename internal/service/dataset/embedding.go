@@ -9,6 +9,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component"
@@ -358,67 +359,86 @@ const (
 // the check has to fail closed on both.
 func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, datasetID string) (int, string, error) {
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
-	scanned := 0
-	for {
-		found, err := d.docEngine.Search(ctx, &enginetypes.SearchRequest{
-			IndexNames: []string{indexName},
-			KbIDs:      []string{datasetID},
-			Offset:     scanned,
-			Limit:      vectorScanPageSize,
-			// A disabled chunk keeps its vector. SwitchChunks re-enables chunks
-			// without re-embedding them, so a vector that only sits in a
-			// disabled row returns to the index in the old space once that row
-			// is enabled again. The proof of absence must therefore cover every
-			// row, not just the retrievable ones.
-			IncludeUnavailable: true,
-			Filter: map[string]interface{}{
-				"kb_id": datasetID,
-			},
-		})
-		if err != nil {
-			return 0, "", fmt.Errorf("failed to sample a chunk: %w", err)
-		}
-		if found == nil || len(found.Chunks) == 0 {
-			// The dataset is exhausted without a vector: proven vectorless.
-			return 0, "", nil
-		}
+	// Offset paging cannot prove absence: a filter-only request carries no
+	// total order, so an Elasticsearch replica serving a later page with a
+	// different tie order can return a row the previous page already handed
+	// back and skip the vector-bearing row behind it. WalkRows uses a scroll
+	// cursor where the engine offers one (Elasticsearch, Infinity), which
+	// enumerates the set without an offset or a sort, and falls back to offset
+	// paging only for engines without a cursor.
+	req := &enginetypes.SearchRequest{
+		IndexNames: []string{indexName},
+		KbIDs:      []string{datasetID},
+		Limit:      vectorScanPageSize,
+		// A disabled chunk keeps its vector. SwitchChunks re-enables chunks
+		// without re-embedding them, so a vector that only sits in a disabled
+		// row returns to the index in the old space once that row is enabled
+		// again. The proof of absence must therefore cover every row, not just
+		// the retrievable ones.
+		IncludeUnavailable: true,
+		Filter: map[string]interface{}{
+			"kb_id": datasetID,
+		},
+	}
 
-		// The search returns the projected fields only, so the vector column is
-		// read from the chunk itself.
-		for _, row := range found.Chunks {
+	// errScanDone ends the walk once the answer is known. It is a local
+	// sentinel rather than types.ErrStopWalk because the offset fallback in
+	// engine.WalkRows propagates visitor errors unchanged.
+	errScanDone := errors.New("vector scan finished")
+	scanned := 0
+	truncated := false
+	dim, field := 0, ""
+	err := engine.WalkRows(ctx, d.docEngine, req, func(page []map[string]interface{}) error {
+		for _, row := range page {
+			if scanned >= vectorScanRows {
+				// The bound is reached without a vector: the dataset is not
+				// proven vectorless, and the walk stops here rather than read
+				// a multi-million-row set.
+				truncated = true
+				return errScanDone
+			}
+			scanned++
+
+			// The search returns the projected fields only, so the vector
+			// column is read from the chunk itself.
 			chunkID := datasetChunkID(row)
 			if chunkID == "" {
 				continue
 			}
 			raw, err := d.docEngine.GetChunk(ctx, indexName, chunkID, []string{datasetID})
 			if err != nil {
-				return 0, "", fmt.Errorf("failed to load chunk %s: %w", chunkID, err)
+				return fmt.Errorf("failed to load chunk %s: %w", chunkID, err)
 			}
 			if raw == nil {
 				// Some engines answer a failed read with an empty result instead
 				// of an error, so a missing row here does not mean the chunk is
 				// gone. Reading it as vectorless would let a vector-bearing
 				// chunk pass the absence proof and be stranded by the switch.
-				return 0, "", fmt.Errorf(
+				return fmt.Errorf(
 					"failed to load chunk %s: the engine returned no row for a chunk the scan just listed", chunkID)
 			}
 			chunk := datasetMap(raw)
 			if chunk == nil {
-				return 0, "", fmt.Errorf("failed to load chunk %s: unexpected stored row type %T", chunkID, raw)
+				return fmt.Errorf("failed to load chunk %s: unexpected stored row type %T", chunkID, raw)
 			}
-			if dim, field := datasetFirstStoredVector(chunk); dim > 0 {
-				return dim, field, nil
+			if foundDim, foundField := datasetFirstStoredVector(chunk); foundDim > 0 {
+				dim, field = foundDim, foundField
+				return errScanDone
 			}
 		}
-
-		scanned += len(found.Chunks)
-		if total := int(found.Total); total > 0 && scanned >= total {
-			return 0, "", nil
-		}
-		if scanned >= vectorScanRows {
-			return 0, "", errVectorsNotProven
-		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errScanDone) {
+		return 0, "", fmt.Errorf("failed to sample a chunk: %w", err)
 	}
+	if dim > 0 {
+		return dim, field, nil
+	}
+	if truncated {
+		return 0, "", errVectorsNotProven
+	}
+	// The walk exhausted the set without a vector: proven vectorless.
+	return 0, "", nil
 }
 
 func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tenantID, datasetID string, n int) ([]embeddingCheckSample, error) {
