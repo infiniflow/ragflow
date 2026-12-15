@@ -613,6 +613,35 @@ describe('arrangeCanvas', () => {
     );
   });
 
+  it('keeps a shifted card clear of a stationary sibling', () => {
+    const nodes = [
+      card('frame', Operator.Iteration, 250, 0, {
+        width: 500,
+        height: 250,
+        selected: true,
+      }),
+      card('agent', Operator.Agent, 200, 100, { parentId: 'frame' }),
+      card('tool', Operator.Tool, 200, 0, { parentId: 'frame' }),
+      card('a', Operator.Message, 250, 290, { selected: true }),
+      card('b', Operator.Message, 250, 430, { selected: true }),
+      card('c', Operator.Message, 250, 570),
+    ];
+    const edges = [edge('agent', 'tool', NodeHandleId.Tool)];
+    const arranged = arrangeCanvas(nodes, edges);
+    const a = byId(arranged, 'a');
+    const b = byId(arranged, 'b');
+    const c = byId(arranged, 'c');
+    const covers = (left: ArrangeNode, right: ArrangeNode) =>
+      Math.abs(left.position.x - right.position.x) <
+        ((left.width ?? 200) + (right.width ?? 200)) / 2 &&
+      left.position.y < right.position.y + (right.height ?? 100) &&
+      right.position.y < left.position.y + (left.height ?? 100);
+    expect(c.position).toEqual({ x: 250, y: 570 });
+    expect(covers(a, b)).toBe(false);
+    expect(covers(a, c)).toBe(false);
+    expect(covers(b, c)).toBe(false);
+  });
+
   it('moves a sibling below a frame that grows to fit a tool', () => {
     const nodes = [
       card('frame', Operator.Iteration, 250, 0, { width: 500, height: 250 }),

@@ -1109,7 +1109,16 @@ function pushRepositionedSiblingsBelow(ctx: Ctx, frameId: string) {
     }
     if (!changed) break;
   }
-  if (siblings.length > 1) pushMovedBelow(ctx, siblings, []);
+  const stationary = directChildren(ctx, parent).filter(
+    (node) =>
+      node.id !== frameId &&
+      !isNote(node) &&
+      !isPlaceholder(node) &&
+      !ctx.reposition.has(node.id),
+  );
+  if (siblings.length > 0 && (siblings.length > 1 || stationary.length > 0)) {
+    pushMovedBelow(ctx, siblings, stationary);
+  }
 }
 
 function clearStationaryOverlaps(ctx: Ctx) {
