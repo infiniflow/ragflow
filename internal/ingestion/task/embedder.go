@@ -72,6 +72,11 @@ type embedder struct {
 	resolve  func(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error)
 }
 
+// NewEmbeddingEncoder uses ingestion's encoder for an already resolved model.
+func NewEmbeddingEncoder(model *models.EmbeddingModel) componentpkg.Embedder {
+	return &embedder{model: model}
+}
+
 func (e *embedder) MaxTokens() int {
 	if e == nil || e.model == nil {
 		return 0

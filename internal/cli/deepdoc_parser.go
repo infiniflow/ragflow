@@ -77,6 +77,8 @@ func (p *Parser) parseDeepDocListCommands() (*Command, error) {
 		return p.parseDeepDocListIngestors()
 	case TokenSyncers:
 		return p.parseDeepDocListSyncers()
+	case TokenDeepDocs:
+		return p.parseDeepDocListDeepDocs()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -107,6 +109,17 @@ func (p *Parser) parseDeepDocListIngestors() (*Command, error) {
 func (p *Parser) parseDeepDocListSyncers() (*Command, error) {
 	cmd := NewCommand("deepdoc_list_syncer_servers")
 	p.nextToken() // consume DATASETS
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseDeepDocListDeepDocs() (*Command, error) {
+	cmd := NewCommand("deepdoc_list_deepdoc_servers")
+	p.nextToken() // consume DEEPDOCS
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -174,7 +187,7 @@ func (p *Parser) parseDeepDocShowAdmin() (*Command, error) {
 	switch p.curToken.Type {
 	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("ingestor_show_admin_client")
+		cmd = NewCommand("deepdoc_show_admin_client")
 	default:
 		return nil, fmt.Errorf("expected CLIENT after ADMIN")
 	}
@@ -186,25 +199,25 @@ func (p *Parser) parseDeepDocShowAdmin() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW API SERVER <server_name>
+// SHOW API CLIENT <client_name>
 func (p *Parser) parseDeepDocShowAPI() (*Command, error) {
 	p.nextToken() // consume API
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("deepdoc_show_api_server")
+		cmd = NewCommand("deepdoc_show_api_client")
 
-		serverName, err := p.parseQuotedString()
+		clientName, err := p.parseQuotedString()
 		if err != nil {
-			return nil, fmt.Errorf("expected API server name: %w", err)
+			return nil, fmt.Errorf("expected API client name: %w", err)
 		}
-		cmd.Params["api_client_name"] = serverName
+		cmd.Params["api_client_name"] = clientName
 		p.nextToken()
 
 	default:
-		return nil, fmt.Errorf("expected SERVER after API")
+		return nil, fmt.Errorf("expected CLIENT after API")
 	}
 
 	// Semicolon is optional
@@ -215,25 +228,25 @@ func (p *Parser) parseDeepDocShowAPI() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW INGESTOR SERVER <server_name>
+// SHOW INGESTOR CLIENT <client_name>
 func (p *Parser) parseDeepDocShowIngestor() (*Command, error) {
 	p.nextToken() // consume Ingestor
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("deepdoc_show_ingestor_server")
+		cmd = NewCommand("deepdoc_show_ingestor_client")
 
-		serverName, err := p.parseQuotedString()
+		clientName, err := p.parseQuotedString()
 		if err != nil {
-			return nil, fmt.Errorf("expected DeepDoc server name: %w", err)
+			return nil, fmt.Errorf("expected Ingestor client name: %w", err)
 		}
-		cmd.Params["ingestor_client_name"] = serverName
+		cmd.Params["ingestor_client_name"] = clientName
 		p.nextToken()
 
 	default:
-		return nil, fmt.Errorf("expected SERVER after Ingestor")
+		return nil, fmt.Errorf("expected CLIENT after Ingestor")
 	}
 
 	// Semicolon is optional
@@ -244,25 +257,54 @@ func (p *Parser) parseDeepDocShowIngestor() (*Command, error) {
 	return cmd, nil
 }
 
-// SHOW SYNCER SERVER <server_name>
+// SHOW SYNCER CLIENT <client_name>
 func (p *Parser) parseDeepDocShowSyncer() (*Command, error) {
 	p.nextToken() // consume Syncer
 
 	var cmd *Command
 	switch p.curToken.Type {
-	case TokenServer:
+	case TokenClient:
 		p.nextToken()
-		cmd = NewCommand("deepdoc_show_syncer_server")
+		cmd = NewCommand("deepdoc_show_syncer_client")
 
-		serverName, err := p.parseQuotedString()
+		clientName, err := p.parseQuotedString()
 		if err != nil {
-			return nil, fmt.Errorf("expected Syncer server name: %w", err)
+			return nil, fmt.Errorf("expected Syncer client name: %w", err)
 		}
-		cmd.Params["syncer_client_name"] = serverName
+		cmd.Params["syncer_client_name"] = clientName
 		p.nextToken()
 
 	default:
-		return nil, fmt.Errorf("expected SERVER after Syncer")
+		return nil, fmt.Errorf("expected CLIENT after Syncer")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW DEEPDOC CLIENT <client_name>
+func (p *Parser) parseDeepDocShowDeepDoc() (*Command, error) {
+	p.nextToken() // consume DeepDoc
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenClient:
+		p.nextToken()
+		cmd = NewCommand("deepdoc_show_deepdoc_client")
+
+		clientName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected DeepDoc client name: %w", err)
+		}
+		cmd.Params["deepdoc_client_name"] = clientName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected CLIENT after DeepDoc")
 	}
 
 	// Semicolon is optional
@@ -371,27 +413,27 @@ func (p *Parser) parseDeepDocUseCommands() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenAPI:
-		return p.parseIngestorUseAPIServer()
+		return p.parseDeepDocUseAPI()
 	case TokenAdmin:
-		return p.parseIngestorUseAdminServer()
+		return p.parseDeepDocUseAdmin()
 	case TokenIngestor:
-		return p.parseIngestorUseIngestorServer()
+		return p.parseDeepDocUseIngestor()
 	case TokenSyncer:
-		return p.parseIngestorUseSyncerServer()
+		return p.parseDeepDocUseSyncer()
 	default:
 		return nil, fmt.Errorf("expected MODEL or SKILL after USE")
 	}
 }
 
-func (p *Parser) parseDeepDocUseAPIServer() (*Command, error) {
-	p.nextToken() // consume Ingestor
+func (p *Parser) parseDeepDocUseAPI() (*Command, error) {
+	p.nextToken() // consume API
 
 	serverName, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
 	p.nextToken()
-	cmd := NewCommand("ingestor_use_ingestor_server")
+	cmd := NewCommand("deepdoc_use_api_server")
 	cmd.Params["server_name"] = serverName
 
 	// Semicolon is optional
@@ -401,7 +443,7 @@ func (p *Parser) parseDeepDocUseAPIServer() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseDeepDocUseIngestorServer() (*Command, error) {
+func (p *Parser) parseDeepDocUseIngestor() (*Command, error) {
 	p.nextToken() // consume Ingestor
 
 	serverName, err := p.parseQuotedString()
@@ -419,7 +461,7 @@ func (p *Parser) parseDeepDocUseIngestorServer() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseDeepDocUseSyncerServer() (*Command, error) {
+func (p *Parser) parseDeepDocUseSyncer() (*Command, error) {
 	p.nextToken() // consume Syncer
 
 	serverName, err := p.parseQuotedString()
@@ -427,7 +469,7 @@ func (p *Parser) parseDeepDocUseSyncerServer() (*Command, error) {
 		return nil, err
 	}
 	p.nextToken()
-	cmd := NewCommand("ingestor_use_syncer_server")
+	cmd := NewCommand("deepdoc_use_syncer_server")
 	cmd.Params["server_name"] = serverName
 
 	// Semicolon is optional
@@ -437,7 +479,25 @@ func (p *Parser) parseDeepDocUseSyncerServer() (*Command, error) {
 	return cmd, nil
 }
 
-func (p *Parser) parseDeepDocUseAdminServer() (*Command, error) {
+func (p *Parser) parseDeepDocUseDeepDoc() (*Command, error) {
+	p.nextToken() // consume DeepDoc
+
+	serverName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+	cmd := NewCommand("deepdoc_use_deepdoc_server")
+	cmd.Params["server_name"] = serverName
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseDeepDocUseAdmin() (*Command, error) {
 	p.nextToken() // consume ADMIN
 
 	cmd := NewCommand("deepdoc_use_admin_server")

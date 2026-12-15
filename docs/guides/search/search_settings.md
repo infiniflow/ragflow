@@ -76,8 +76,8 @@ Enable it if search accuracy is the priority. Leave it disabled if response spee
 
 Select an available LLM under **Model** below **Rerank model**. Search requires this model for **Cross-language search**, **AI summary**, **Enable related search**, and **Show query mindmap**. The embedding and rerank models are configured separately.
 
-1. Add and verify an available LLM in **User settings > Model providers**.
-2. Open the Search's **Search settings** panel and select that model under **Model**.
+1. Add and verify an available LLM in **Integrations > Models**.
+2. Select **Configuration** in the left sidebar and choose the model under **Model**.
 3. Choose the search features you need and click **Save**.
 4. Submit a representative query and review the results and any generated content.
 
