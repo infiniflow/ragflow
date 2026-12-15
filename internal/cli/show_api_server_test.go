@@ -45,7 +45,7 @@ func TestShowAPIServerInServiceModes(t *testing.T) {
 			if !ok {
 				t.Fatalf("got %T response, want *CommonDataResponse", response)
 			}
-			want := map[string]interface{}{"api_client": "N/A"}
+			want := map[string]interface{}{"api_server": "N/A"}
 			if !reflect.DeepEqual(result.Data, want) {
 				t.Errorf("data = %#v, want %#v", result.Data, want)
 			}

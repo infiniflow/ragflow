@@ -943,15 +943,15 @@ func (p *Parser) parseAdminShowAPI() (*Command, error) {
 		p.nextToken()
 		cmd = NewCommand("admin_show_api_client")
 
-		serverName, err := p.parseQuotedString()
+		clientName, err := p.parseQuotedString()
 		if err != nil {
-			return nil, fmt.Errorf("expected API server name: %w", err)
+			return nil, fmt.Errorf("expected API client name: %w", err)
 		}
-		cmd.Params["api_client_name"] = serverName
+		cmd.Params["api_client_name"] = clientName
 		p.nextToken()
 
 	default:
-		return nil, fmt.Errorf("expected SERVER after API")
+		return nil, fmt.Errorf("expected CLIENT after API")
 	}
 
 	// Semicolon is optional
