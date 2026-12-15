@@ -123,6 +123,8 @@ class RAGFlow:
             raise Exception(res["message"])
 
     def get_dataset(self, name: str):
+        if not name or name.isspace():
+            raise ValueError("Dataset name must not be blank")
         _list = self.list_datasets(name=name)
         if len(_list) > 0:
             return _list[0]
