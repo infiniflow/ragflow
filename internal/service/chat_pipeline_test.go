@@ -1992,6 +1992,23 @@ func TestAsyncChatEmptyResponseQuoteDisabled(t *testing.T) {
 	}
 }
 
+func TestTurnUsageCacheHit(t *testing.T) {
+	for _, cached := range []*int{nil, new(0), new(48)} {
+		raw, err := json.Marshal(TurnUsage{PromptTokens: 64, CachedInputTokens: cached})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var usage map[string]int
+		if err := json.Unmarshal(raw, &usage); err != nil {
+			t.Fatal(err)
+		}
+		value, reported := usage["cached_input_tokens"]
+		if reported != (cached != nil) || cached != nil && value != *cached {
+			t.Fatalf("unexpected cache count in %s", raw)
+		}
+	}
+}
+
 // TestThinkEventWireKeys pins the JSON keys of a fully populated step: they ARE
 // the client contract (the SSE `think_event` field), so renaming or dropping a tag
 // breaks every client while neither the compiler nor any Go caller notices.
@@ -2004,6 +2021,7 @@ func TestThinkEventWireKeys(t *testing.T) {
 	// Every field populated: with `omitempty` on all but Kind and Summary, that is
 	// what makes the whole key set appear.
 	full := ThinkEvent{
+		CallID:     "c1",
 		Kind:       "tool_result",
 		Stage:      "Function tool",
 		Tool:       "retrieve",
@@ -2014,11 +2032,12 @@ func TestThinkEventWireKeys(t *testing.T) {
 		Results:    3,
 		Documents:  2,
 		Sources:    []string{"c1", "c2"},
-		DurationMS: 12,
+		DurationMS: new(int64(12)),
+		ExitCode:   new(0),
 		Summary:    "The retrieve tool returned 3 results from 2 documents.",
 	}
 	want := []string{
-		"args", "cause", "documents", "duration_ms", "kind", "reason",
+		"args", "call_id", "cause", "documents", "duration_ms", "exit_code", "kind", "reason",
 		"results", "sources", "stage", "status", "summary", "tool",
 	}
 	if got := thinkEventWireKeys(t, full); strings.Join(got, ",") != strings.Join(want, ",") {

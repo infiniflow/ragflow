@@ -66,12 +66,9 @@ func (c *ScoredSwitchComponent) invokeFields(ctx context.Context, p scoredSwitch
 	if err != nil {
 		return nil, err
 	}
-	body, status, err := c.posterOrDefault().Post(ctx, call)
+	body, err := c.postScoringCall(ctx, call, p.APIKey)
 	if err != nil {
-		return nil, fmt.Errorf("component: ScoredSwitch: model request failed: %w", err)
-	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("component: ScoredSwitch: %w", statusError(status, body, p.APIKey))
+		return nil, err
 	}
 	answers, err := parseFieldsAnswers(body)
 	if err != nil {

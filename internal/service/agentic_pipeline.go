@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/cloudwego/eino/schema"
@@ -110,7 +111,7 @@ func (s *ChatPipelineService) agenticRag(
 	go func() {
 		defer close(out)
 
-		runCtx, cancel := context.WithTimeoutCause(ctx, agenticRunTimeout, fmt.Errorf("agentic run timed out after %s", agenticRunTimeout))
+		runCtx, cancel := context.WithTimeoutCause(agentic_rag.WithTurnContext(ctx), agenticRunTimeout, fmt.Errorf("agentic run timed out after %s", agenticRunTimeout))
 		defer cancel()
 		// The run's evidence registry: every tool result stamps its passages with
 		// the [ID:n] handle the model cites, and buildAgenticReference resolves
@@ -155,7 +156,16 @@ func (s *ChatPipelineService) agenticRag(
 		// answer the run had just built and shipped an empty reply. Delivery is
 		// tried first and unconditionally, because out is buffered and the
 		// consumer always drains it.
+		blocks := pipelineBlocks(ctx)
+		var transcript turnTranscript
+		var switched atomic.Bool
+		if blocks != nil {
+			runCtx = modelModule.WithModelRetry(runCtx, func() { switched.Store(true) })
+		}
 		sendResult := func(result AsyncChatResult) bool {
+			if blocks != nil && !result.Final {
+				transcript.add(result)
+			}
 			select {
 			case out <- result:
 				return true
@@ -169,21 +179,34 @@ func (s *ChatPipelineService) agenticRag(
 			}
 		}
 		var answerFilter, reasoningFilter citationStreamFilter
+		var previous AsyncChatResult
 		emitResult := func(result AsyncChatResult) bool {
+			retry := switched.Swap(false)
+			if retry {
+				blocks.retry()
+			}
+			if blocks != nil {
+				blocks.identify(&result)
+			}
 			if !quote {
 				// Flush before a boundary so buffered text stays in its section.
-				if result.StartToThink || result.EndToThink || result.Final {
+				if retry || result.StartToThink || result.EndToThink || result.Final || result.ThinkEvent != nil || result.BlockID != previous.BlockID {
 					if text := reasoningFilter.flush(); text != "" {
-						if !sendResult(AsyncChatResult{Reasoning: text}) {
+						tail := previous
+						tail.Reasoning = text
+						if !sendResult(tail) {
 							return false
 						}
 					}
 					if text := answerFilter.flush(); text != "" {
-						if !sendResult(AsyncChatResult{Answer: text}) {
+						tail := previous
+						tail.Answer = text
+						if !sendResult(tail) {
 							return false
 						}
 					}
 				}
+				previous = AsyncChatResult{AttemptID: result.AttemptID, BlockID: result.BlockID, DeltaKind: result.DeltaKind}
 				if !result.Final && (result.Answer != "" || result.Reasoning != "") {
 					result.Answer = answerFilter.write(result.Answer)
 					result.Reasoning = reasoningFilter.write(result.Reasoning)
@@ -198,7 +221,7 @@ func (s *ChatPipelineService) agenticRag(
 		chain, chainFlipGroups, chainErr := s.agenticModelChain(runCtx, chat)
 		if chainErr != nil {
 			common.ErrorCtx(runCtx, "agentic_rag: resolve chat model", chainErr)
-			emitResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", chainErr.Error()), Final: true})
+			emitResult(chatFailure(chainErr))
 			return
 		}
 		// A chain entry that failed a provider-wide failure reports its
@@ -226,7 +249,7 @@ func (s *ChatPipelineService) agenticRag(
 		}
 		agentMessages, attachmentErr := s.convertMessagesToEino(runCtx, modelType, messages)
 		if attachmentErr != nil {
-			sendResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", attachmentErr), Final: true})
+			emitResult(chatFailure(attachmentErr))
 			return
 		}
 		// Image-bearing turns cannot fail over to a text-only model.
@@ -262,23 +285,39 @@ func (s *ChatPipelineService) agenticRag(
 		model, chainErr := modelModule.NewFailoverEinoChatModelWithFlip(chain, nil, chatCfg, onMemberFailure)
 		if chainErr != nil {
 			common.ErrorCtx(runCtx, "agentic_rag: build chat model", chainErr)
-			emitResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", chainErr.Error()), Final: true})
+			emitResult(chatFailure(chainErr))
 			return
 		}
 		synth, synthErr := modelModule.NewFailoverEinoChatModelWithFlip(chain, nil, chatCfg, onMemberFailure)
 		if synthErr != nil {
 			common.ErrorCtx(runCtx, "agentic_rag: build synthesis model", synthErr)
-			emitResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", synthErr.Error()), Final: true})
+			emitResult(chatFailure(synthErr))
 			return
 		}
 
-		// Per-turn tool accounting, logged (not shipped on the result: the
-		// channel contract here is the naive pipeline's answer/reference one).
+		// The same counters feed the turn log and the final event.
 		toolCounts := map[string]int{}
 		toolErrors := map[string]int{}
 
 		var reasoning strings.Builder
 		onDelta, closeThinking := newAgenticOnDelta(emitResult, &reasoning)
+		var onTool func(string, string, string)
+		if blocks != nil {
+			started := map[string]time.Time{}
+			onTool = func(id, name, status string) {
+				step := &ThinkEvent{Kind: "tool_result", Stage: "retrieval", CallID: id, Tool: name, Status: status, Summary: name}
+				if status == "running" {
+					step.Kind = "tool_call"
+					if id != "" {
+						started[id] = time.Now()
+					}
+				} else if start, ok := started[id]; ok {
+					step.DurationMS = new(time.Since(start).Milliseconds())
+					delete(started, id)
+				}
+				emitResult(AsyncChatResult{ThinkEvent: step})
+			}
+		}
 		final, runErr := agentic_rag.Run(runCtx, agentic_rag.Input{
 			Model:           model,
 			SynthModel:      synth,
@@ -294,6 +333,7 @@ func (s *ChatPipelineService) agenticRag(
 			ToolCallCounts:  toolCounts,
 			ToolCallErrors:  toolErrors,
 			OnDelta:         onDelta,
+			OnTool:          onTool,
 		})
 		closeThinking()
 		usageFields := agenticUsageFields(runCtx, tokenizer.GetRunUsage(runCtx))
@@ -310,7 +350,7 @@ func (s *ChatPipelineService) agenticRag(
 				zap.Any("tool_errors", toolErrors),
 				zap.String("error", runErr.Error()),
 			}, usageFields...)...)
-			emitResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", runtime.MarkdownSafeErrorText(runErr)), Final: true})
+			emitResult(AsyncChatResult{Answer: fmt.Sprintf("**ERROR**: %s", runtime.MarkdownSafeErrorText(runErr)), Phase: turnFailed, Final: true})
 			return
 		}
 		common.InfoCtx(ctx, "agentic turn done", append([]zap.Field{
@@ -325,19 +365,30 @@ func (s *ChatPipelineService) agenticRag(
 		// Citations off means neither the [ID:N] markers nor the reference
 		// payload, matching what the regular pipeline ships when quote is
 		// false.
-		answer := final
-		if reasoning.Len() > 0 {
-			answer = agentSessionMessageContent("\n\n"+final, reasoning.String())
+		transcript.closeText()
+		draft := agenticDraft{answer: final, blocks: transcript.blocks}
+		if n := len(draft.blocks); n > 0 && draft.blocks[n-1].Kind == "answer" {
+			draft.blocks = draft.blocks[:n-1]
 		}
-		reference := map[string]interface{}{}
-		if quote {
-			reference, answer = s.buildAgenticReference(ctx, chatDatasetIDs(chat), docIDs, answer, registry)
-		} else {
-			if len(agentic_rag.CitedIDsFromMarkers(answer, registry)) > 0 || len(agentic_rag.ExtractCitedChunkIDs(answer)) > 0 {
-				common.InfoCtx(ctx, "agentic citations suppressed by quote=false")
+		if blocks == nil && reasoning.Len() > 0 {
+			draft.blocks = []turnBlock{{Kind: "reasoning", Text: reasoning.String()}}
+		}
+		if blocks != nil && final != "" && len(draft.blocks) > 0 {
+			last := &draft.blocks[len(draft.blocks)-1]
+			if last.Kind == "reasoning" && strings.HasSuffix(last.Text, final) {
+				last.Text = strings.TrimSuffix(last.Text, final)
+				if strings.TrimSpace(last.Text) == "" {
+					draft.blocks = draft.blocks[:len(draft.blocks)-1]
+				}
 			}
-			answer = stripCitations(answer)
 		}
+		reference := map[string]any{}
+		if quote {
+			reference = s.buildAgenticReference(ctx, chatDatasetIDs(chat), docIDs, &draft, registry)
+		} else {
+			draft.rewrite(stripCitations)
+		}
+		answer := draft.content()
 		// What the turn cost, on the wire for the same reason the log line
 		// exists: nothing else tells the client. The chat page renders it under
 		// the answer, and a caller comparing runs reads it instead of grepping
@@ -351,6 +402,8 @@ func (s *ChatPipelineService) agenticRag(
 			Reference:             reference,
 			Final:                 true,
 			AnswerIsAuthoritative: true,
+			VisibleAnswer:         &draft.answer, FinalBlocks: draft.blocks,
+			ToolCallCounts: toolCounts, ToolCallErrors: toolErrors,
 			Usage: &TurnUsage{
 				PromptTokens:     promptTokens,
 				CompletionTokens: completionTokens,

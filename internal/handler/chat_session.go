@@ -129,6 +129,7 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 }
 
 type ChatCompletionsRequest struct {
+	service.TurnOptions
 	ChannelContext   *service.ChatChannelExecutionContext `json:"channel_context,omitempty"`
 	ChatID           string                               `json:"chat_id,omitempty"`
 	SessionID        string                               `json:"session_id,omitempty"`
@@ -189,6 +190,13 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 
 	if req.Question == "" {
 		req.Question = req.Query
+	}
+	if req.Version != 0 || req.ClientMessageID != "" || req.ConfigVersion != "" {
+		if req.Version != 1 || req.Legacy || req.ChannelContext != nil || req.SessionID == "" || req.ChatID == "" || (req.StoreHistoryMessages != nil && !*req.StoreHistoryMessages) || !service.ValidTurnID(req.ClientMessageID) {
+			common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, gin.H{"creation": "rejected", "error_code": "invalid_turn"}, "Invalid chat turn request")
+			return
+		}
+		c.Request = c.Request.WithContext(service.WithTurnOptions(c.Request.Context(), req.TurnOptions))
 	}
 
 	// Normalize session_id / conversation_id
@@ -254,6 +262,7 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 
 	// Remove known keys from rawBody; what remains is passthrough kwargs
 	knownKeys := []string{
+		"turn_view_version", "client_message_id", "config_version",
 		"chat_id", "session_id", "conversation_id", "channel_context",
 		"messages", "question", "query", "files",
 		"llm_id",
@@ -325,6 +334,10 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 			false, nil,
 		)
 		if err != nil {
+			if req.Version == 1 && result != nil {
+				common.Respond(c, http.StatusOK, common.CodeDataError, result, err.Error())
+				return
+			}
 			var codedErr *common.CodedError
 			if errors.As(err, &codedErr) {
 				common.RespondError(c, codedErr.Code, codedErr.Message)

@@ -475,6 +475,33 @@ func TestSyncDocumentAcknowledgesParseEnqueueAfterCancellation(t *testing.T) {
 	}
 }
 
+func TestSyncDocumentReparseRespectsExecutionContext(t *testing.T) {
+	svc, _, _, input := setupSyncDocumentTest(t, true)
+	input.AutoParse = true
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+
+	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	svc.docEngine = &rerunDeleteDocEngine{
+		afterSourceDelete: func(deleteCtx context.Context) error {
+			if got, ok := deleteCtx.Deadline(); !ok || !got.Equal(deadline) {
+				t.Errorf("source deletion deadline = %v, want %v", got, deadline)
+			}
+			cancel()
+			return deleteCtx.Err()
+		},
+	}
+
+	if _, err := svc.Upsert(ctx, input); !errors.Is(err, context.Canceled) {
+		t.Errorf("Upsert error = %v, want connector context cancellation", err)
+	}
+	if len(publisher.messages) != 0 {
+		t.Fatalf("parse publications = %d, want none", len(publisher.messages))
+	}
+}
+
 func TestSyncDocumentAutoParseRejectsMissingConnectorOwner(t *testing.T) {
 	svc, db, _, input := setupSyncDocumentTest(t, false)
 	input.AutoParse = true

@@ -101,6 +101,7 @@ export enum LLMFactory {
   FuturMix = 'FuturMix',
   SiliconflowIntl = 'siliconflow_intl',
   Xiaomi = 'Xiaomi',
+  XiaomiOCR = 'XiaomiOCR',
   HuaweiCloud = 'HuaweiCloud',
   OrcaRouter = 'OrcaRouter',
   Qiniu = 'Qiniu',
@@ -144,7 +145,9 @@ export enum LLMFactory {
   UncensoredLabs = 'UncensoredLabs',
   Lunomi = 'Lunomi',
   RuAPI = 'RuAPI',
+  Vuto = 'Vuto',
   Infer = 'Infer',
+  AMDTokenLab = 'AMD Token Lab',
 }
 
 // Please lowercase the file name
@@ -225,6 +228,7 @@ export const IconMap = {
   [LLMFactory.FuturMix]: 'futurmix',
   [LLMFactory.SiliconflowIntl]: 'siliconflow',
   [LLMFactory.Xiaomi]: 'xiaomi',
+  [LLMFactory.XiaomiOCR]: 'xiaomi',
   [LLMFactory.HuaweiCloud]: 'huaweicloud',
   [LLMFactory.OrcaRouter]: 'orcarouter',
   [LLMFactory.Qiniu]: 'qiniu',
@@ -269,7 +273,9 @@ export const IconMap = {
   [LLMFactory.UncensoredLabs]: 'uncensoredlabs',
   [LLMFactory.Lunomi]: 'lunomi',
   [LLMFactory.RuAPI]: 'ruapi',
+  [LLMFactory.Vuto]: 'vuto',
   [LLMFactory.Infer]: 'infer',
+  [LLMFactory.AMDTokenLab]: 'amd-tokenlab',
 };
 
 /**
@@ -291,6 +297,7 @@ export const ModelTypeToField: Record<string, string> = {
   asr: 'asr_id',
   rerank: 'rerank_id',
   tts: 'tts_id',
+  ocr: 'ocr_id',
 };
 
 export const FieldToModelType: Record<string, string> = {
@@ -302,6 +309,7 @@ export const FieldToModelType: Record<string, string> = {
   asr_id: 'asr',
   rerank_id: 'rerank',
   tts_id: 'tts',
+  ocr_id: 'ocr',
 };
 
 export const APIMapUrl = {
@@ -342,7 +350,9 @@ export const APIMapUrl = {
   [LLMFactory.UncensoredLabs]: 'https://uncensoredlabs.dev/dashboard/keys',
   [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
   [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
+  [LLMFactory.Vuto]: 'https://vuto.ai/console/keys',
   [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
+  [LLMFactory.AMDTokenLab]: 'https://notebooks.amd.com/tokenlab',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

@@ -3,7 +3,6 @@ import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access'
 import MessageItem from '@/components/message-item';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
-import { SettingsFormContainer } from '@/components/settings-form-container';
 import { VirtualMessageList } from '@/components/virtual-message-list';
 import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
@@ -19,17 +18,27 @@ import { useSendMessage } from '../../hooks/use-send-chat-message';
 import { useMessageReferences } from '../../hooks/use-message-references';
 import { EmptyReference } from '../../utils';
 import { useShowInternet } from '../use-show-internet';
+import { ChatTurnView } from '../../chat-stream/turn-view';
+import { ChatQueue } from '../../chat-stream/queue';
+import { useChatStreamStore } from '../../chat-stream/store';
+import {
+  fetchSessionHistory,
+  fetchTurn,
+} from '@/services/chat-completion-stream';
+import { buildMessageListWithUuid } from '@/utils/chat';
 
 interface IProps {
   conversation: IClientConversation;
 }
 
 export function SingleChatBox({ conversation }: IProps) {
+  const { data: userInfo } = useFetchUserInfo();
   const {
     value,
     virtualizer,
     messageContainerRef,
     sendLoading,
+    restoring,
     messages,
     isUploading,
     handleInputChange,
@@ -40,10 +49,15 @@ export function SingleChatBox({ conversation }: IProps) {
     removeFile,
     hydrateFromServer,
     stopOutputMessage,
-  } = useSendMessage();
-  const { data: userInfo } = useFetchUserInfo();
+    sendQueuedMessage,
+  } = useSendMessage(userInfo.id, conversation.active_turn_id);
   const { data: currentDialog } = useFetchChat();
   const { conversationId, isNew } = useGetChatSearchParams();
+  const hasQueue = useChatStreamStore(
+    (state) => !!state.sessions[conversationId]?.queue?.length,
+  );
+  const queueReady =
+    !!currentDialog.tenant_id && !!currentDialog.config_version;
   const sessionAccess = useChatSessionAccess(
     currentDialog,
     userInfo.id,
@@ -63,6 +77,99 @@ export function SingleChatBox({ conversation }: IProps) {
   const showInternet = useShowInternet();
 
   const messageReferences = useMessageReferences(messages);
+  const canSend =
+    !!userInfo.id &&
+    !disabled &&
+    !isReadOnlyConversation &&
+    sessionAccess.canSend;
+
+  useEffect(() => {
+    const state = useChatStreamStore.getState();
+    if (!userInfo.id) return;
+    const stale = Object.entries(state.sessions)
+      .filter(([, entry]) => entry.ownerId && entry.ownerId !== userInfo.id)
+      .map(([id]) => id);
+    if (stale.length) state.removeSessions(stale);
+    if (conversation.id !== conversationId) return;
+    if (!canSend) {
+      state.patchSession(conversationId, {
+        queue: [],
+        paused: true,
+        expanded: {},
+      });
+      return;
+    }
+    state.patchSession(conversationId, { ownerId: userInfo.id });
+    const active = conversation.active_turn_id;
+    if (!active || sendLoading) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const pending = () => {
+      const entry = useChatStreamStore.getState().sessions[conversationId];
+      const last = entry?.messages.at(-1);
+      if (
+        !cancelled &&
+        !entry?.isStreaming &&
+        entry?.ownerId === userInfo.id &&
+        last?.turn_id === active &&
+        !last.released &&
+        last.role === MessageType.User
+      )
+        return entry;
+    };
+    const poll = async () => {
+      if (!pending()) return;
+      state.patchSession(conversationId, { paused: true });
+      try {
+        const turn = await fetchTurn(
+          conversation.chat_id,
+          conversationId,
+          active,
+        );
+        const entry = pending();
+        if (!entry) return;
+        if (
+          turn.released ||
+          turn.creation === 'deleted' ||
+          turn.creation === 'not_found'
+        ) {
+          const messages = await fetchSessionHistory(
+            conversation.chat_id,
+            conversationId,
+          );
+          if (pending())
+            state.patchSession(conversationId, {
+              messages: buildMessageListWithUuid(messages),
+              paused: true,
+              priority: undefined,
+              dispatchBlocked: turn.creation === 'created' && !turn.saved,
+            });
+          return;
+        }
+        const next = entry.messages.slice();
+        next[next.length - 1] = { ...next[next.length - 1], ...turn };
+        state.patchSession(conversationId, { messages: next, paused: true });
+      } catch {
+        if (!pending()) return;
+      }
+      timer = setTimeout(poll, 2000);
+    };
+    // Let the history effect below install the question before the first lookup.
+    timer = setTimeout(poll, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    conversation.id,
+    conversation.chat_id,
+    conversation.active_turn_id,
+    conversation.messages,
+    conversationId,
+    canSend,
+    userInfo.id,
+    sendLoading,
+  ]);
 
   useEffect(() => {
     // Skip when the conversation prop is stale — its id doesn't match the
@@ -88,17 +195,33 @@ export function SingleChatBox({ conversation }: IProps) {
   ]);
 
   return (
-    <SettingsFormContainer className="flex h-full flex-col gap-4">
+    <section className="flex h-full min-w-0 flex-col gap-4">
       <div
         ref={messageContainerRef}
         className="p-5 flex-1 overflow-auto min-h-0 scrollbar-auto"
       >
         <VirtualMessageList
-          className="w-full pr-5"
+          className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
           items={messages ?? []}
           virtualizer={virtualizer}
           renderItem={(message, i) => (
             <MessageItem
+              processView={
+                message.turn_id &&
+                (message.role === MessageType.Assistant ||
+                  messages[i + 1]?.turn_id !== message.turn_id) ? (
+                  <ChatTurnView
+                    key={`${userInfo.id}/${conversationId}/${message.turn_id}/${canSend}`}
+                    item={message}
+                    chatId={currentDialog.id}
+                    sessionId={conversationId}
+                    userId={userInfo.id}
+                    reference={messageReferences.get(message) ?? EmptyReference}
+                    clickDocumentButton={clickDocumentButton}
+                    canSend={canSend}
+                  />
+                ) : undefined
+              }
               loading={
                 message.role === MessageType.Assistant &&
                 sendLoading &&
@@ -122,7 +245,7 @@ export function SingleChatBox({ conversation }: IProps) {
               }
               deleteDisabled={message.awaitingServerId}
               regenerateMessage={
-                isReadOnlyConversation || !sessionAccess.canSend
+                !canSend || hasQueue || restoring
                   ? undefined
                   : regenerateMessage
               }
@@ -133,29 +256,50 @@ export function SingleChatBox({ conversation }: IProps) {
       </div>
 
       <div className="p-5 pt-0">
-        <NextMessageInput
-          disabled={
-            disabled || isReadOnlyConversation || !sessionAccess.canSend
-          }
-          sendDisabled={
-            sendDisabled || isReadOnlyConversation || !sessionAccess.canSend
-          }
-          sendLoading={sendLoading}
-          value={value}
-          resize="vertical"
-          onInputChange={handleInputChange}
-          onPressEnter={handlePressEnter}
-          conversationId={conversationId}
-          createConversationBeforeUploadDocument={
-            createConversationBeforeUploadDocument
-          }
-          stopOutputMessage={stopOutputMessage}
-          onUpload={handleUploadFile}
-          isUploading={isUploading}
-          removeFile={removeFile}
-          showReasoning
-          showInternet={showInternet}
-        />
+        <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
+          {canSend && (
+            <ChatQueue
+              key={conversationId}
+              sessionId={conversationId}
+              chat={currentDialog}
+              restoring={restoring}
+              userId={userInfo.id}
+            />
+          )}
+          <NextMessageInput
+            allowDraft
+            allowQueue={
+              queueReady &&
+              (sendLoading
+                ? messages.at(-1)?.turn_view_version === 1 &&
+                  messages.at(-1)?.queue_enabled !== false
+                : hasQueue)
+            }
+            disabled={!canSend}
+            sendDisabled={
+              sendDisabled ||
+              !!restoring ||
+              !canSend ||
+              (hasQueue && !queueReady)
+            }
+            sendLoading={sendLoading}
+            value={value}
+            resize="vertical"
+            onInputChange={handleInputChange}
+            onPressEnter={handlePressEnter}
+            onSendQueued={restoring ? undefined : sendQueuedMessage}
+            conversationId={conversationId}
+            createConversationBeforeUploadDocument={
+              createConversationBeforeUploadDocument
+            }
+            stopOutputMessage={stopOutputMessage}
+            onUpload={handleUploadFile}
+            isUploading={isUploading}
+            removeFile={removeFile}
+            showReasoning
+            showInternet={showInternet}
+          />
+        </div>
         {visible && (
           <PdfSheet
             visible={visible}
@@ -165,6 +309,6 @@ export function SingleChatBox({ conversation }: IProps) {
           ></PdfSheet>
         )}
       </div>
-    </SettingsFormContainer>
+    </section>
   );
 }
