@@ -64,4 +64,22 @@ OpenSearch is supported as an alternative to Elasticsearch. RAGFlow requires Ope
    system trust store. Set `insecure_skip_verify: true` only for a development
    cluster with a self-signed certificate.
 
+   Optional per-index shard and replica counts for newly created indices can
+   be configured under `os.index_settings`. Omitted fields keep each mapping's
+   default. For a single node:
+
+   ```yaml
+   os:
+     index_settings:
+       chunk: {number_of_shards: 2, number_of_replicas: 0}
+       doc_meta: {number_of_shards: 2, number_of_replicas: 0}
+       skill: {number_of_shards: 1, number_of_replicas: 0}
+       memory: {number_of_shards: 1, number_of_replicas: 0}
+   ```
+
+   For a multi-zone cluster, set `number_of_replicas` to `1` (or more) on each
+   index type. These settings apply only to new indices; existing indices keep
+   their current settings. Shard counts cannot be changed in place, and replica
+   counts can be updated separately on existing indices.
+
 3. Start the deployment and reindex the documents, as in the Infinity steps above. The index template in **conf/os_mapping.json** declares `knn_vector` fields for the common embedding dimensions (128–10240); an embedding model whose dimension is not listed there cannot be indexed until a matching template is added.

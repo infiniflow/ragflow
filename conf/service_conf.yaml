@@ -55,6 +55,14 @@ os:
   hosts: 'http://localhost:1201'
   username: 'admin'
   password: 'infini_rag_flow_OS_01'
+  # Optional settings for newly created indices; omitted fields keep each
+  # mapping's defaults. Single-node example:
+  # index_settings:
+  #   chunk: {number_of_shards: 2, number_of_replicas: 0}
+  #   doc_meta: {number_of_shards: 2, number_of_replicas: 0}
+  #   skill: {number_of_shards: 1, number_of_replicas: 0}
+  #   memory: {number_of_shards: 1, number_of_replicas: 0}
+  # Multi-zone example: set number_of_replicas to 1 (or more) per index type.
 infinity:
   uri: 'localhost:23817'
   postgres_port: 5432

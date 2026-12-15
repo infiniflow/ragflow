@@ -81,9 +81,12 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 
 	// Load mapping based on index type
 	var mapping map[string]interface{}
+	indexType := indexTypeChunk
 	if strings.HasPrefix(baseName, "memory_") {
+		indexType = indexTypeMemory
 		mapping = esoscommon.GetMemoryMessageMapping(vectorSize, esoscommon.OSVectorField)
 	} else if datasetID == "skill" {
+		indexType = indexTypeSkill
 		// Load skill-specific mapping
 		skillMapping, err := esoscommon.LoadSkillMapping("conf/skill_os_mapping.json", esoscommon.OSVectorField)
 		if err != nil {
@@ -103,6 +106,9 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 			return fmt.Errorf("failed to load os mapping: %w", err)
 		}
 		mapping = osMapping
+	}
+	if err := e.applyIndexSettings(indexType, mapping); err != nil {
+		return err
 	}
 
 	// Prepare request body
