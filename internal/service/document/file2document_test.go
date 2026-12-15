@@ -579,3 +579,98 @@ func TestDeleteDocEngineData_BoundsMetadataDeleteTimeout(t *testing.T) {
 		t.Fatalf("expected metadata deadline within (0, %v], got %v", cleanupBatchTimeout, engine.metaRemaining)
 	}
 }
+
+func TestConvertFiles_ConcurrentReplaceSerialized(t *testing.T) {
+	svc, ctx, userID, fileID, kb1ID := setupFile2DocumentTestEnv(t)
+	kb2 := createFile2DocumentTestKB(t, userID, userID, "kb-f2d-2")
+
+	// Start with file linked to kb1 (A).
+	if err := svc.convertFiles(ctx, []string{fileID}, []string{kb1ID}, "add"); err != nil {
+		t.Fatalf("initial add failed: %v", err)
+	}
+
+	// Pause Worker 1 (A -> B) right after it commits B and just before it deletes A.
+	reachedRemove := make(chan struct{})
+	releaseWorker1 := make(chan struct{})
+	var pauseOnce sync.Once
+
+	cbName := "test:pause_worker1_before_remove"
+	if err := dao.DB.Callback().Delete().Before("gorm:delete").Register(cbName, func(db *gorm.DB) {
+		if db.Statement.Table == "document" {
+			pauseOnce.Do(func() {
+				close(reachedRemove)
+				<-releaseWorker1
+			})
+		}
+	}); err != nil {
+		t.Fatalf("register callback: %v", err)
+	}
+	t.Cleanup(func() { _ = dao.DB.Callback().Delete().Remove(cbName) })
+
+	worker1Err := make(chan error, 1)
+	go func() {
+		worker1Err <- svc.convertFiles(ctx, []string{fileID}, []string{kb2.ID}, "replace")
+	}()
+
+	<-reachedRemove
+
+	// Launch Worker 2 (B -> A) while Worker 1 is paused between commit and remove.
+	// Without per-file serialization, Worker 2 would see both A and B, remove B,
+	// and then Worker 1 would resume and remove A, leaving 0 links.
+	worker2Err := make(chan error, 1)
+	go func() {
+		worker2Err <- svc.convertFiles(ctx, []string{fileID}, []string{kb1ID}, "replace")
+	}()
+
+	select {
+	case err := <-worker2Err:
+		close(releaseWorker1)
+		t.Fatalf("worker 2 completed before worker 1 released file lock (err=%v)", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseWorker1)
+
+	if err := <-worker1Err; err != nil {
+		t.Fatalf("worker 1 failed: %v", err)
+	}
+	if err := <-worker2Err; err != nil {
+		t.Fatalf("worker 2 failed: %v", err)
+	}
+
+	_ = dao.DB.Callback().Delete().Remove(cbName)
+
+	var kb1Docs, kb2Docs, mappingCount int64
+	dao.DB.Model(&entity.Document{}).Where("kb_id = ?", kb1ID).Count(&kb1Docs)
+	dao.DB.Model(&entity.Document{}).Where("kb_id = ?", kb2.ID).Count(&kb2Docs)
+	dao.DB.Model(&entity.File2Document{}).Where("file_id = ?", fileID).Count(&mappingCount)
+	if kb1Docs != 1 || kb2Docs != 0 || mappingCount != 1 {
+		t.Fatalf("expected kb1=1, kb2=0, mappings=1 after serialized A->B then B->A, got kb1=%d, kb2=%d, mappings=%d",
+			kb1Docs, kb2Docs, mappingCount)
+	}
+}
+
+func TestLockFiles_ContextCancelCleansUp(t *testing.T) {
+	unlock, err := lockFiles(t.Context(), []string{"lock-file-1"})
+	if err != nil {
+		t.Fatalf("first lockFiles failed: %v", err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+
+	if _, err := lockFiles(waitCtx, []string{"lock-file-2", "lock-file-1"}); !errors.Is(err, context.DeadlineExceeded) {
+		unlock()
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+
+	unlock()
+
+	fileConvertLocks.Lock()
+	_, exists1 := fileConvertLocks.locks["lock-file-1"]
+	_, exists2 := fileConvertLocks.locks["lock-file-2"]
+	fileConvertLocks.Unlock()
+	if exists1 || exists2 {
+		t.Fatalf("expected lock map entries to be cleaned up, got exists1=%v exists2=%v", exists1, exists2)
+	}
+}
