@@ -370,7 +370,12 @@ func TestCompile_PostgresFamilyParameterized(t *testing.T) {
 			And: []FilterNode{
 				{Field: "category", Op: OpIn, Value: []string{"books", "music"}},
 				{Field: "qty_int", Op: OpGt, Value: 1.5},
+				{Field: "price_flt", Op: OpEq, Value: 10},
 			},
+		},
+		OrderBy: []OrderSpec{
+			{Field: "price_flt", Desc: true},
+			{Field: "category", Desc: false},
 		},
 		Limit: 20,
 	}, true)
@@ -384,11 +389,58 @@ func TestCompile_PostgresFamilyParameterized(t *testing.T) {
 			t.Fatalf("Compile(%s): %v", dialect, err)
 		}
 		wantSQL := `SELECT "doc_id", "docnm_kwd", "category", "price_flt" FROM "ragflow_tenant_a" ` +
-			`WHERE (("category" IN ($1, $2)) AND ("qty_int" > $3::numeric)) AND ("kb_id" = $4) LIMIT 20`
+			`WHERE (("category" IN ($1, $2)) AND (NULLIF(TRIM("qty_int"::text), '')::numeric > $3::numeric) ` +
+			`AND (NULLIF(TRIM("price_flt"::text), '')::numeric = $4::numeric)) AND ("kb_id" = $5) ` +
+			`ORDER BY NULLIF(TRIM("price_flt"::text), '')::numeric DESC, "category" ASC LIMIT 20`
 		if compiled.SQL != wantSQL {
 			t.Fatalf("%s SQL mismatch:\n got: %s\nwant: %s", dialect, compiled.SQL, wantSQL)
 		}
-		if len(compiled.Args) != 4 || compiled.Args[0] != "books" || compiled.Args[1] != "music" || compiled.Args[2] != 1.5 || compiled.Args[3] != testAllowedKB {
+		if len(compiled.Args) != 5 || compiled.Args[0] != "books" || compiled.Args[1] != "music" ||
+			compiled.Args[2] != 1.5 || compiled.Args[3] != float64(10) || compiled.Args[4] != testAllowedKB {
+			t.Fatalf("%s args = %#v", dialect, compiled.Args)
+		}
+	}
+}
+
+func TestCompile_PostgresFamilyNumericAggregatesAndInList(t *testing.T) {
+	scope := testScope("ragflow_tenant_a", testAllowedKB)
+	vq, err := Validate(scope, Query{
+		Select: []string{"category"},
+		Aggregates: []Aggregate{
+			{Fn: AggSum, Field: "price_flt", As: "total_price"},
+			{Fn: AggMin, Field: "qty_int", As: "min_qty"},
+		},
+		Where: &FilterNode{
+			Field: "price_flt",
+			Op:    OpIn,
+			Value: []float64{1.5, 10},
+		},
+		GroupBy: []string{"category"},
+		Having:  &FilterNode{Field: "total_price", Op: OpGte, Value: 25.5},
+		OrderBy: []OrderSpec{{Field: "total_price", Desc: true}},
+		Limit:   10,
+	}, false)
+	if err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	for _, dialect := range []Dialect{DialectVastbase, DialectOpenGauss, DialectSereneDB} {
+		compiled, err := Compile(vq, dialect)
+		if err != nil {
+			t.Fatalf("Compile(%s): %v", dialect, err)
+		}
+		wantSQL := `SELECT "category", SUM(NULLIF(TRIM("price_flt"::text), '')::numeric) AS "total_price", ` +
+			`MIN(NULLIF(TRIM("qty_int"::text), '')::numeric) AS "min_qty" ` +
+			`FROM "ragflow_tenant_a" ` +
+			`WHERE (NULLIF(TRIM("price_flt"::text), '')::numeric IN ($1::numeric, $2::numeric)) AND ("kb_id" = $3) ` +
+			`GROUP BY "category" ` +
+			`HAVING SUM(NULLIF(TRIM("price_flt"::text), '')::numeric) >= $4::numeric ` +
+			`ORDER BY "total_price" DESC LIMIT 10`
+		if compiled.SQL != wantSQL {
+			t.Fatalf("%s SQL mismatch:\n got: %s\nwant: %s", dialect, compiled.SQL, wantSQL)
+		}
+		if len(compiled.Args) != 4 || compiled.Args[0] != 1.5 || compiled.Args[1] != float64(10) ||
+			compiled.Args[2] != testAllowedKB || compiled.Args[3] != 25.5 {
 			t.Fatalf("%s args = %#v", dialect, compiled.Args)
 		}
 	}
