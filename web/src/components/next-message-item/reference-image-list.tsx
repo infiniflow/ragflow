@@ -93,12 +93,12 @@ function ImagePhotoView({
         variant="secondary"
         title={documentName}
         onClick={handlePreviewClick}
-        // className="mt-2 flex w-full min-w-0 items-center gap-1 text-left text-[11px] leading-tight text-text-secondary "
+        className="mt-2 h-auto w-full min-w-0 justify-start whitespace-normal text-left leading-tight"
       >
         <span className="shrink-0 [&>img]:h-4 [&>img]:w-4 [&>svg]:h-4 [&>svg]:w-4">
           <FileIcon id={documentId} name={documentName} width={14}></FileIcon>
         </span>
-        <span className="min-w-0 flex-1 truncate">
+        <span className="min-w-0 flex-1 break-all">
           {middleEllipsis(documentName, 10, 6)}
         </span>
       </Button>

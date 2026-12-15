@@ -534,6 +534,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 
 	var pollRangeStart *time.Time
 	var totalDocsIndexed int64
+	var fetchRetrySet string
 	if taskType == connectorTaskTypeSync {
 		var latest entity.SyncLogs
 		err := tx.WithContext(ctx).Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, string(entity.TaskStatusDone)).
@@ -544,6 +545,10 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 		}
 		if err == nil {
 			totalDocsIndexed = latest.TotalDocsIndexed
+			// A reschedule cancels the pending task, so the retry set it carried
+			// is only reachable through the completed row it came from. Copying
+			// it here keeps a failed fetch from being dropped by the reschedule.
+			fetchRetrySet = latest.FetchRetrySet
 			if latest.PollRangeEnd != nil {
 				pollRangeEnd := latest.PollRangeEnd.Time()
 				pollRangeStart = &pollRangeEnd
@@ -567,6 +572,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 		PollRangeStart:   entity.NewFlexibleTime(pollRangeStart),
 		TimeStarted:      &now,
 		ErrorMsg:         "",
+		FetchRetrySet:    fetchRetrySet,
 		TotalDocsIndexed: totalDocsIndexed,
 	}, identity)
 }

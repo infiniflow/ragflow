@@ -586,6 +586,16 @@ func declaredChunkColumns(mappingFileName string) (map[string]bool, error) {
 
 // UpdateChunks updates chunks in a dataset
 // Table name format: {baseName}_{datasetID}
+// chunkUpdateDeleteFields are pipeline-only / transformed fields stripped from
+// the engine update dict at the write boundary. This list must match the
+// ingestion delete list (infinity_conn.py); "summary" is pipeline-only and has
+// no column in Infinity's default table (only summary_with_weight exists).
+var chunkUpdateDeleteFields = []string{
+	"docnm_kwd", "title_tks", "title_sm_tks", "important_kwd", "important_tks",
+	"content_with_weight", "content_ltks", "content_sm_ltks", "authors_tks", "authors_sm_ltks",
+	"question_kwd", "question_tks", "summary",
+}
+
 func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, baseName string, datasetID string) error {
 	tableName := buildChunkTableName(baseName, datasetID)
 	common.Info("InfinityConnection.UpdateChunks called", zap.String("tableName", tableName), zap.Any("condition", condition))
@@ -670,9 +680,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	// Remove original fields that were transformed (they're now in transformed with new names/types)
 	// Also remove intermediate token fields that shouldn't be stored in Infinity
 	// This must match Python's delete list in infinity_conn.py
-	for _, key := range []string{"docnm_kwd", "title_tks", "title_sm_tks", "important_kwd", "important_tks",
-		"content_with_weight", "content_ltks", "content_sm_ltks", "authors_tks", "authors_sm_tks",
-		"question_kwd", "question_tks"} {
+	for _, key := range chunkUpdateDeleteFields {
 		delete(newValue, key)
 	}
 
@@ -742,7 +750,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	}
 
 	// Execute the main update
-	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s, newValue=%v", tableName, filter, newValue))
+	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s", tableName, filter))
 	_, err = table.Update(filter, newValue)
 	if err != nil {
 		common.Warn("Infinity update failed",
@@ -1087,10 +1095,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 
 	orderBy := req.OrderBy
 	mergeMemoryOrder := isMemoryIndex && !hasTextMatch && !hasVectorMatch && orderBy != nil && len(orderBy.Fields) > 0
-	var rankFeature map[string]float64
-	if req.RankFeature != nil {
-		rankFeature = req.RankFeature
-	}
+	rankFeatures := formatRankFeatures(req.RankFeature)
 
 	var fusionExpr *types.FusionExpr
 	if len(req.MatchExprs) > 2 {
@@ -1257,14 +1262,8 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 					extraOptions["filter"] = filterStr
 				}
 
-				if rankFeature != nil {
-					var rankFeaturesList []string
-					for featureName, weight := range rankFeature {
-						rankFeaturesList = append(rankFeaturesList, fmt.Sprintf("%s^%s^%.0f", common.TAG_FLD, featureName, weight))
-					}
-					if len(rankFeaturesList) > 0 {
-						extraOptions["rank_features"] = strings.Join(rankFeaturesList, ",")
-					}
+				if rankFeatures != "" {
+					extraOptions["rank_features"] = rankFeatures
 				}
 
 				if originalQuery != "" {
@@ -1525,6 +1524,14 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		Chunks: allResults,
 		Total:  totalHits,
 	}, nil
+}
+
+func formatRankFeatures(features map[string]float64) string {
+	parts := make([]string, 0, len(features))
+	for name, weight := range features {
+		parts = append(parts, common.TAG_FLD+"^"+name+"^"+strconv.FormatFloat(weight, 'f', -1, 64))
+	}
+	return strings.Join(parts, ",")
 }
 
 func shouldDefaultAvailableFilter(req *types.SearchRequest, isSkillIndex bool) bool {

@@ -74,9 +74,7 @@ func vectorMappingServer(t *testing.T, indexExists bool, existing map[string]int
 
 func newVectorMappingEngine(t *testing.T, server *httptest.Server) *Engine {
 	t.Helper()
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
 	if err != nil {
 		t.Fatalf("new elasticsearch client: %v", err)

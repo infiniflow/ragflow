@@ -36,3 +36,7 @@ func authorizeResolvedAgentModelUse(_ context.Context, _ *gorm.DB, tenantID stri
 	}
 	return fmt.Errorf("tenant %s has no access to model id %s", tenantID, ref.ID)
 }
+
+func authorizeAgentModelGroupUse(context.Context, *gorm.DB, string, string, entity.ModelType) error {
+	return nil
+}
