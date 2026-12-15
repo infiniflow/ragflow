@@ -3,6 +3,7 @@
 
 import { IngestionTaskStatus, RunningStatus } from '@/constants/knowledge';
 import { DataSourceKey } from '@/pages/user-setting/data-source/constant';
+import type { IChunkImageRef } from './chunk-image';
 import { IngestionEventItem } from './ingestion';
 
 export interface IConnector {
@@ -165,6 +166,7 @@ export interface IChunk {
   doc_type_kwd?: ChunkDocType;
   document_url?: string;
   image_id: string;
+  image_refs?: IChunkImageRef[];
   important_kwd?: string[];
   question_kwd?: string[]; // keywords
   tag_kwd?: string[];
@@ -179,6 +181,7 @@ export interface ITestingChunk {
   document_id: string;
   document_keyword: string;
   image_id: string;
+  image_refs?: IChunkImageRef[];
   important_keywords: any[];
   questions?: any[];
   dataset_id: string;

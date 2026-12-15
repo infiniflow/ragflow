@@ -384,7 +384,7 @@ func TestTitleMediaContextCaptionlessIDs(t *testing.T) {
 func TestTitleMediaContextStampedCropID(t *testing.T) {
 	ck := schema.ChunkDoc{
 		ID: "source-scoped-media-id", Text: "Context-only body.", DocType: "image",
-		Extra: map[string]json.RawMessage{titleMediaContextIDKey: json.RawMessage("true")},
+		Extra: map[string]json.RawMessage{finalChunkIDKey: json.RawMessage("true")},
 	}
 	if got := canonicalChunkID("doc", ck); got != ck.ID {
 		t.Fatalf("crop replaced stamped identity: %s", got)
@@ -402,7 +402,7 @@ func TestTitleMediaContextCropIDRejectsUpstreamID(t *testing.T) {
 					ContextAbove: "Source explanation.\n",
 				}
 				if marker != "" {
-					ck.Extra = map[string]json.RawMessage{titleMediaContextIDKey: json.RawMessage(marker)}
+					ck.Extra = map[string]json.RawMessage{finalChunkIDKey: json.RawMessage(marker)}
 				}
 				want := common.ChunkID("doc", chunkIDSource(ck))
 				if got := canonicalChunkID("doc", ck); got != want {

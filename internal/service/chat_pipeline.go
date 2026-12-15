@@ -5622,12 +5622,15 @@ func chunksFormat(chunksRaw []map[string]interface{}) []map[string]interface{} {
 			"image_id":          getChunkValue(chunk, "image_id", "img_id"),
 			"positions":         getChunkValue(chunk, "positions", "position_int"),
 			"url":               chunk["url"],
-			"similarity":        chunk["similarity"],
-			"vector_similarity": chunk["vector_similarity"],
-			"term_similarity":   chunk["term_similarity"],
+			"similarity":        sanitizeJSONFloats(chunk["similarity"]),
+			"vector_similarity": sanitizeJSONFloats(chunk["vector_similarity"]),
+			"term_similarity":   sanitizeJSONFloats(chunk["term_similarity"]),
 			"row_id":            chunk["row_id"],
 			"doc_type":          getChunkValue(chunk, "doc_type_kwd", "doc_type"),
 			"document_metadata": chunk["document_metadata"],
+		}
+		if refs := entity.DecodeChunkImageRefs(chunk); len(refs) > 0 {
+			formatted[entity.ChunkImageRefsKey] = refs
 		}
 		result = append(result, formatted)
 	}

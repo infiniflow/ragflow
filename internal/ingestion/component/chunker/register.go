@@ -74,6 +74,14 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 	if err != nil {
 		return nil, err
 	}
+	if forwardImageSource(ctx, d.inner) && out["_ERROR"] == nil {
+		for _, key := range []string{"name", "file_type", "bucket", "path", "doc_id", "file", "lang"} {
+			if v, ok := inputs[key]; ok {
+				out[key] = v
+			}
+		}
+		return out, nil
+	}
 	// Chunkers report input-shape failures through _ERROR instead of a Go
 	// error (the legacy flow contract). This decorator is the pipeline-facing
 	// component, so promote that envelope to a real error: otherwise the run

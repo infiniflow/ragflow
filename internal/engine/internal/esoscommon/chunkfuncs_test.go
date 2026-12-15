@@ -65,6 +65,23 @@ func TestCopyFields(t *testing.T) {
 	}
 }
 
+func TestChunkExtraTextEncoding(t *testing.T) {
+	const encoded = `{"image_refs":[],"producer":"pdf"}`
+	row := map[string]any{"extra": map[string]any{"producer": "pdf", "image_refs": []any{}}}
+	for _, input := range []map[string]any{row, {"extra": encoded}} {
+		doc, err := esoscommon.CopyChunkFields(input)
+		if err != nil || doc["extra"] != encoded {
+			t.Fatalf("extra = %#v, err = %v", doc["extra"], err)
+		}
+	}
+	if _, ok := row["extra"].(map[string]any); !ok {
+		t.Fatal("encoding mutated the original chunk")
+	}
+	if _, err := esoscommon.CopyChunkFields(map[string]any{"extra": map[string]any{"bad": make(chan int)}}); err == nil {
+		t.Fatal("unencodable extra must fail the write")
+	}
+}
+
 func TestSortValuesEqual(t *testing.T) {
 	if esoscommon.SortValuesEqual([]interface{}{1, 2}, []interface{}{2, 1}) {
 		t.Error("order-dependent: [1,2] vs [2,1] must be false")

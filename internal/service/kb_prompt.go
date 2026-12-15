@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"ragflow/internal/entity"
 	"ragflow/internal/tokenizer"
 )
 
@@ -48,6 +49,9 @@ func ChunksFormat(chunks []SourcedChunk) []map[string]interface{} {
 			"row_id":            ck.ID, // row_id == ID for consistency with Python
 			"doc_type":          ck.DocType,
 			"document_metadata": ck.DocumentMetadata,
+		}
+		if len(ck.ImageRefs) > 0 {
+			out[i][entity.ChunkImageRefsKey] = ck.ImageRefs
 		}
 	}
 	return out

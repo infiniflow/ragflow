@@ -537,6 +537,11 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 		// every model would collapse onto one key and served vectors could come
 		// from a different model.
 		trunc := trimForEmbedding(embedder, txt)
+		if priority, _ := ck.GetExtraString(schema.EmbeddingTextKey); trunc != txt && priority != "" {
+			if input := trimForEmbedding(embedder, cleanEmbedText(priority)); strings.TrimSpace(input) != "" {
+				trunc = input
+			}
+		}
 		// A provider rejects the WHOLE batch when any input carries no content
 		// token — vLLM answers 400 "Input validation error: `inputs` cannot be
 		// empty" — so an empty input must never reach the batch. The
@@ -1085,6 +1090,7 @@ func exportAndClearTokenizerChunks(chunks []schema.ChunkDoc, searchMethods, fiel
 		if err := exportTerms(ck); err != nil {
 			return nil, fmt.Errorf("tokenizer: chunk[%d] terms: %w", i, err)
 		}
+		delete(ck.Extra, schema.EmbeddingTextKey)
 		rows[i] = ck.ToMap()
 		if wantVector && !hasEmbeddingVector(rows[i]) {
 			return nil, fmt.Errorf("tokenizer: chunk[%d] missing embedding vector", i)

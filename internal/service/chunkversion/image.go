@@ -16,15 +16,14 @@
 
 package chunkversion
 
-import "strings"
+import "ragflow/internal/entity"
 
 // ImageObjectName is the object key a chunk's picture is stored under: the image
 // id without the "<dataset>-" prefix, when it carries one. The prefix names the
 // dataset the picture belongs to, and the object lives in that dataset's bucket.
 func ImageObjectName(bucket, imageID string) string {
-	prefix := bucket + "-"
-	if strings.HasPrefix(imageID, prefix) && len(imageID) > len(prefix) {
-		return strings.TrimPrefix(imageID, prefix)
+	if key := entity.ChunkImageObjectKey(bucket, imageID); key != "" {
+		return key
 	}
 	return imageID
 }

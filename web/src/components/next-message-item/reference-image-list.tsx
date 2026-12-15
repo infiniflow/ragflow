@@ -24,6 +24,7 @@ import {
   CarouselNext,
   CarouselPrevious,
 } from '@/components/ui/carousel';
+import { ChunkReferenceImages } from '@/components/chunk-images';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { IReferenceChunk } from '@/interfaces/database/chat';
 import { buildCitationDisplayMap, resolveCitationChunk } from '@/utils/chat';
@@ -214,13 +215,14 @@ export function ReferenceImageList({
 
   const imageCount = images?.length || 0;
 
-  if (imageCount === 0) {
-    return <></>;
-  }
-
   return (
-    <section className="@container w-full">
-      <ImageCarousel images={images} />
-    </section>
+    <>
+      {imageCount > 0 && (
+        <section className="@container w-full">
+          <ImageCarousel images={images} />
+        </section>
+      )}
+      <ChunkReferenceImages chunks={referenceChunks} />
+    </>
   );
 }

@@ -191,6 +191,20 @@ func CopyFields(m map[string]interface{}) map[string]interface{} {
 	return result
 }
 
+// CopyChunkFields keeps extra as JSON text so the first producer (e.g. CAD
+// or PDF) cannot give this shared field a conflicting dynamic mapping.
+func CopyChunkFields(fields map[string]any) (map[string]any, error) {
+	doc := CopyFields(fields)
+	if extra, ok := doc["extra"].(map[string]any); ok {
+		raw, err := json.Marshal(extra)
+		if err != nil {
+			return nil, fmt.Errorf("encode chunk extra: %w", err)
+		}
+		doc["extra"] = string(raw)
+	}
+	return doc, nil
+}
+
 func FormatOrderedTagFeas(v any) (json.RawMessage, bool) {
 	if v == nil {
 		return nil, false

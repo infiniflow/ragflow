@@ -1,0 +1,98 @@
+import { Operator } from '@/constants/agent';
+import { FileType } from '@/constants/file';
+import type { RAGFlowNodeType } from '@/interfaces/database/agent';
+import type { Edge } from '@xyflow/react';
+import { z } from 'zod';
+
+export enum ImageStrategy {
+  Standard = 'standard',
+  References = 'references',
+}
+
+export function extendChunkerImageSchema<T extends z.ZodRawShape>(
+  schema: z.ZodObject<T>,
+) {
+  return schema.extend({
+    image_strategy: z.nativeEnum(ImageStrategy).optional(),
+  });
+}
+
+export function chunkerImageValues(form: Record<string, any>) {
+  return form.image_strategy === undefined
+    ? {}
+    : { image_strategy: form.image_strategy };
+}
+
+export function withChunkerImageDefaults(
+  node: RAGFlowNodeType | undefined,
+  nodes: RAGFlowNodeType[],
+  edges: Edge[],
+) {
+  if (
+    !node ||
+    ![
+      Operator.TokenChunker,
+      Operator.GeneralChunker,
+      Operator.TitleChunker,
+      Operator.GroupTitleChunker,
+      Operator.HierarchyTitleChunker,
+      Operator.ManualChunker,
+      Operator.QAChunker,
+      Operator.OneChunker,
+      Operator.PageChunker,
+    ].some((operator) => operator === node.data.label)
+  )
+    return node;
+  const parent = (id: string) => {
+    const inputs = edges.filter((edge) => edge.target === id);
+    return inputs.length === 1
+      ? nodes.find((n) => n.id === inputs[0].source)
+      : undefined;
+  };
+  let parser = parent(node.id);
+  if (parser?.data.label === Operator.PageChunker) {
+    const pageID = parser.id;
+    parser =
+      edges.filter((edge) => edge.source === pageID).length === 1
+        ? parent(pageID)
+        : undefined;
+  }
+  const setups = parser?.data.form?.setups;
+  const supportsImages =
+    parser?.data.label === Operator.Parser &&
+    Array.isArray(setups) &&
+    setups.some(
+      (s: { fileFormat: FileType; parse_method?: string }) =>
+        [
+          FileType.PDF,
+          FileType.Doc,
+          FileType.Docx,
+          FileType.Html,
+          FileType.TextMarkdown,
+          FileType.PowerPoint,
+          'epub',
+        ].includes(s.fileFormat) &&
+        !['flowchart', 'mindmap', 'text', 'plain_text'].includes(
+          s.parse_method?.toLowerCase() ?? '',
+        ),
+    );
+  const intermediate = edges.some(
+    (edge) =>
+      edge.source === node.id &&
+      nodes.some(
+        (n) => n.id === edge.target && n.data.label?.endsWith('Chunker'),
+      ),
+  );
+  const form = { ...node.data.form };
+  if (!supportsImages || intermediate) {
+    if (
+      (!intermediate && !Array.isArray(setups)) ||
+      form.image_strategy === ImageStrategy.References
+    )
+      return node;
+    delete form.image_strategy;
+  } else {
+    form.image_strategy ??= ImageStrategy.Standard;
+  }
+  return { ...node, data: { ...node.data, form } } as RAGFlowNodeType;
+}

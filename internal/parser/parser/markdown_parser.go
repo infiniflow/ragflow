@@ -36,6 +36,14 @@ import (
 	"ragflow/internal/parser/media"
 )
 
+type inlineImagesKey struct{}
+
+// WithInlineImages keeps the original text and figure order for chunkers
+// that associate multiple images with a single text span.
+func WithInlineImages(ctx context.Context) context.Context {
+	return context.WithValue(ctx, inlineImagesKey{}, true)
+}
+
 // dataURIPrefix is the MIME prefix for data URI images.
 const dataURIPrefix = "data:image/"
 
@@ -592,6 +600,12 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 				walkHTMLBlocksWithState(doc, out, htmlState)
 				continue
 			}
+			if htmlState.refOnly && ctx.Value(inlineImagesKey{}) == true {
+				if _, ok := findBlockImage(n); ok {
+					appendMarkdownParagraph(n, out, htmlState)
+					continue
+				}
+			}
 			txt = leafText(n)
 			docTypeKwd = "text"
 		case *ast.List:
@@ -693,6 +707,42 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		*out = append(*out, item)
 	}
 	return unresolvedImages
+}
+
+// Keep inline formatting and unresolved sources on the existing text path.
+func appendMarkdownParagraph(n ast.Node, out *[]map[string]any, state *htmlWalkState) {
+	var text bytes.Buffer
+	flush := func() {
+		appendHTMLTextItem(out, text.String(), "", true)
+		text.Reset()
+	}
+	var visit func(ast.Node)
+	visit = func(node ast.Node) {
+		if state.err != nil {
+			return
+		}
+		if img, ok := node.(*ast.Image); ok {
+			if _, ref, ok := state.imageSource(string(img.Destination)); ok && ref != nil {
+				flush()
+				var alt bytes.Buffer
+				for _, child := range img.GetChildren() {
+					walkLeaf(child, &alt)
+				}
+				appendHTMLImageItem(out, state, "", ref, alt.String(), "", 0, 0)
+				return
+			}
+		} else if _, ok := findBlockImage(node); ok {
+			for _, child := range node.GetChildren() {
+				visit(child)
+			}
+			return
+		}
+		walkLeaf(node, &text)
+	}
+	for _, child := range n.GetChildren() {
+		visit(child)
+	}
+	flush()
 }
 
 // markdownMediaResolver resolves one Markdown image source against the run

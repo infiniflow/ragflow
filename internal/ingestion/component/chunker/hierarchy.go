@@ -150,7 +150,7 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	if len(records) == 0 {
 		return emptyOutputs(), nil
 	}
-	attachTitleMediaContext(records, p.TableContextSize, p.ImageContextSize)
+	records, images := p.prepareTitleRecords(parentCtx, upstream, records)
 	ctx := newLevelContext(records, outlineFromUpstream(upstream), p)
 	levels := ctx.Levels()
 	// Count heading level distribution for debugging.
@@ -273,6 +273,9 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	// build_chunks and BEFORE the on-demand crop, mirroring
 	// invoke() order (build -> cap -> set_chunks). prefixes re-attaches each
 	// chunk's ancestor heading chain to every piece the cap splits off.
+	if len(images) > 0 {
+		return images.publish(parentCtx, db, upstream, recordGroups, chunks, prefixes, p.ChunkTokenCap)
+	}
 	if p.ChunkTokenCap > 0 {
 		chunks = enforceTitleTokenCap(chunks, prefixes, p.ChunkTokenCap)
 	}

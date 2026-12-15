@@ -37,20 +37,24 @@ import (
 	"regexp"
 	"strings"
 
-	"gorm.io/gorm"
-
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
+
+	"gorm.io/gorm"
 )
 
 type qaChunkerParam struct {
+	chunkerImageParam
 	Lang string `json:"lang,omitempty"`
 }
 
 func (p *qaChunkerParam) Update(conf map[string]any) {
+	p.updateImageOptions(conf)
+
 	if v, ok := conf["lang"]; ok {
 		if s, ok := v.(string); ok {
 			p.Lang = s
@@ -83,11 +87,6 @@ func (c *QAChunkerComponent) Inputs() map[string]string { return ChunkerInputs }
 func (c *QAChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
 
 func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	return c.invoke(ctx, inputs)
-}
-
-// invoke extracts question-answer pairs from the decoded upstream payload.
-func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
@@ -97,6 +96,17 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	}
 
 	lang, _ := inputs["lang"].(string)
+	if items := c.param.imageItems(ctx, upstream); len(items) > 0 {
+		return publishImageBlocks(ctx, db, upstream, c.qaImageBlocks(items, lang, upstream.FileType), nil)
+	}
+	fileType := upstream.FileType
+	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
+		fileType = "csv"
+	}
+	return chunkOutputs(c.qaChunks(extractQAJSON(schema.PickChunks(upstream.Chunks, upstream.JSONResult), fileType), lang)), nil
+}
+
+func (c *QAChunkerComponent) qaChunks(qaPairs []qaPair, lang string) []schema.ChunkDoc {
 	qPrefix, aPrefix := "问题：", "回答："
 	// The component's lang wins, else the dataset language (as Python's
 	// qa.chunk(lang=...)); Chinese when neither is set.
@@ -107,12 +117,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	if strings.EqualFold(prefixLang, "english") {
 		qPrefix, aPrefix = "Question: ", "Answer: "
 	}
-
-	fileType := upstream.FileType
-	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
-		fileType = "csv"
-	}
-	qaPairs := extractQAJSON(schema.PickChunks(upstream.Chunks, upstream.JSONResult), fileType)
 
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	tok := tokenizer.New(lang)
@@ -133,8 +137,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 			Sheet:         pair.Sheet,
 			SheetIndex:    pair.SheetIndex,
 		}
-		//
-		// index), image id + coordinates carried from the source item.
 		if pair.RowNum >= 0 {
 			chunk.TopInt = []int{pair.RowNum}
 		}
@@ -152,7 +154,7 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		chunks = append(chunks, chunk)
 	}
 
-	return chunkOutputs(chunks), nil
+	return chunks
 }
 
 type qaPair struct {
@@ -499,4 +501,119 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 
 func init() {
 	MustRegisterChunker(ComponentNameQAChunker)
+}
+
+var questionLabel = regexp.MustCompile("(?i)^(问题|问|question|q|user) *[:：]")
+var answerLabel = regexp.MustCompile("(?i)^(回答|答案|答|answer|a|assistant) *[:：]")
+
+// A single page box cannot distinguish several pairs. Accept a row only
+// when the source has one ordered box per pair and it contains the figure.
+func qaFigureRow(rows [][]float64, figure schema.ChunkDoc) int {
+	box, ok := firstPositionRow(lineRecord{pdfPositions: figure.PDFPositions, positions: figure.Positions})
+	if !ok || box[4] <= box[3] || box[2] <= box[1] {
+		return -1
+	}
+	match := -1
+	for i, row := range rows {
+		if i > 0 {
+			prev := rows[i-1]
+			if row[0] < prev[0] || row[0] == prev[0] && row[3] < prev[4] {
+				return -1
+			}
+		}
+		if box[0] == row[0] && box[1] >= row[1] && box[2] <= row[2] && box[3] >= row[3] && box[4] <= row[4] {
+			match = i
+		}
+	}
+	return match
+}
+
+func (c *QAChunkerComponent) qaImageBlocks(items []schema.ChunkDoc, lang, fileType string) []imageBlock {
+	var blocks []imageBlock
+	var pairs []qaPair
+	var owners []int
+	addPair := func(pair qaPair) {
+		owners = append(owners, len(blocks))
+		pairs = append(pairs, pair)
+		blocks = append(blocks, imageBlock{})
+	}
+	var pairRows [][]float64
+	owner, page := -1, 0
+	for i := 0; i < len(items); i++ {
+		item := items[i]
+		if next := imagePage(item); next > 0 {
+			if page > 0 && page != next {
+				owner = -1
+			}
+			page = next
+		}
+		if itemDocType(item) == "image" {
+			if len(pairRows) > 0 {
+				owner = -1
+				if row := qaFigureRow(pairRows, item); row >= 0 {
+					owner = owners[len(owners)-len(pairRows)+row]
+				}
+			}
+			if parent, _ := item.GetExtraString("parent_table_id"); owner < 0 || parent != "" {
+				// A table cell does not establish ownership of any nearby answer.
+				blocks = append(blocks, imageBlock{chunk: item})
+				continue
+			}
+			b := &blocks[owner]
+			b.images = append(b.images, imageAttachment{figure: &items[i], occurrence: i, offset: -1})
+			continue
+		}
+		owner = -1
+		pairRows = nil
+		extracted := extractQAJSON(items[i:i+1], fileType)
+		if len(extracted) == 0 && questionLabel.MatchString(strings.TrimSpace(item.Text)) {
+			// Explicit labels allow question figures even when the answer starts on another page.
+			j := i + 1
+			for j < len(items) && itemDocType(items[j]) == "image" {
+				j++
+			}
+			if j < len(items) && answerLabel.MatchString(strings.TrimSpace(items[j].Text)) {
+				answer := items[j]
+				owner = len(blocks)
+				addPair(qaPair{Question: item.Text, Answer: answer.Text, RowNum: 0, PDFPositions: mergeRawPositionMatrix(item.PDFPositions, answer.PDFPositions), Positions: mergeRawPositionMatrix(item.Positions, answer.Positions)})
+				for k := i + 1; k < j; k++ {
+					blocks[owner].images = append(blocks[owner].images, imageAttachment{figure: &items[k], occurrence: k})
+				}
+				i = j
+				page = imagePage(answer)
+				continue
+			}
+		}
+		if len(extracted) == 1 {
+			owner = len(blocks)
+		} else if len(extracted) > 1 {
+			rows := parser.PDFPositionRowsFromJSON(item.PDFPositions)
+			if len(rows) == len(extracted) {
+				pairRows = rows
+			}
+		}
+		for _, pair := range extracted {
+			if len(extracted) > 1 {
+				pair.Image = ""
+				pair.MediaRef = nil
+			}
+			addPair(pair)
+		}
+		if len(extracted) > 1 && hasMediaPayload(item) {
+			blocks = append(blocks, imageBlock{chunk: item})
+		}
+	}
+	for i, chunk := range c.qaChunks(pairs, lang) {
+		block := &blocks[owners[i]]
+		block.chunk = chunk
+		for j := range block.images {
+			image := &block.images[j]
+			if image.offset < 0 {
+				image.offset = len(chunk.Text)
+			} else {
+				image.offset = strings.IndexByte(chunk.Text, '\t')
+			}
+		}
+	}
+	return blocks
 }

@@ -264,7 +264,10 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		buf.WriteByte('\n')
 
 		// Document line: work with a copy to avoid mutating the original
-		docCopy := esoscommon.CopyFields(doc)
+		docCopy, err := esoscommon.CopyChunkFields(doc)
+		if err != nil {
+			return nil, err
+		}
 		docCopy["kb_id"] = datasetID
 		if !isMemoryIndex && docCopy["available_int"] == nil {
 			docCopy["available_int"] = 1
@@ -467,7 +470,10 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 		return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, chunkID)
 	}
 
-	doc := esoscommon.CopyFields(newValue)
+	doc, err := esoscommon.CopyChunkFields(newValue)
+	if err != nil {
+		return err
+	}
 	delete(doc, "id")
 
 	removeValue, _ := doc["remove"]

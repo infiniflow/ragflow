@@ -17,6 +17,7 @@ import (
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
 	"ragflow/internal/service/billing"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 	"ragflow/internal/storage"
 
@@ -690,6 +691,10 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 		return nil
 	}
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
+	imageRefs, imageErr := chunkversion.CollectImageRefs(ctx, s.docEngine, indexName, kbID, docID, nil)
+	if imageErr != nil {
+		common.Warn("Could not collect document image references", zap.String("document_id", docID), zap.Error(imageErr))
+	}
 	deleteCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
 	_, delErr := s.docEngine.DeleteChunks(deleteCtx, map[string]interface{}{"doc_id": docID}, indexName, kbID)
 	if delErr != nil && deleteCtx.Err() == nil {
@@ -703,6 +708,9 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 	if delErr != nil {
 		common.Warn(fmt.Sprintf("deleteDocEngineData: failed to delete chunks for %s: %v", docID, delErr))
 		return fmt.Errorf("delete chunks for document %s: %w", docID, delErr)
+	}
+	if err := chunkversion.ReclaimImageRefs(ctx, s.docEngine, indexName, kbID, docID, imageRefs); err != nil {
+		common.Warn("Could not reclaim document image references", zap.String("document_id", docID), zap.Error(err))
 	}
 	// The chunk history is deliberately kept: a content version recorded before
 	// this delete can put the document back, and the chunks it restores are read

@@ -39,6 +39,7 @@ import (
 	"ragflow/internal/ingestion/component"
 	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/imageupload"
 	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/ingestion/mediacache"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
@@ -370,6 +371,11 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 		ctx, savePreview = component.PrepareDocumentPreview(ctx, s.deps.DB, s.taskCtx.Doc)
 	}
 
+	ctx, finishImages, err := s.prepareImageRun(ctx, dsl)
+	if err != nil {
+		return nil, err
+	}
+	defer finishImages()
 	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(ctx, dsl)
 	if err != nil {
 		return nil, err
@@ -511,10 +517,12 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	agentruntime.ReportIOProgress(ctx, "Indexer", indexMessage)
 	if indexWriteErr != nil {
 		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks); cleanupErr != nil {
+			imageupload.FromContext(ctx).DeferSettlement()
 			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", indexWriteErr, cleanupErr)
 		}
 		return nil, fmt.Errorf("write chunks: %w", indexWriteErr)
 	}
+	imageupload.FromContext(ctx).MarkPublished(indexChunks)
 	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
 		return nil, err
 	}

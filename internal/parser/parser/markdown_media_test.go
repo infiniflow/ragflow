@@ -681,3 +681,23 @@ func TestMarkdownParserIngestionTranscodesInlineAndRemoteSVG(t *testing.T) {
 		t.Fatalf("warnings = %v, want none", res.Warnings)
 	}
 }
+
+func TestMarkdownInlineImagesPreserveSourceOrder(t *testing.T) {
+	ctx, cache := recordingMediaContext()
+	source := "A🙂 ![first](" + markdownMediaDataURI + ") **B** ![second](" + markdownMediaDataURI + ") C"
+	result := markdownIngestionParser(t).ParseWithResult(WithInlineImages(ctx), "ordered.md", []byte(source))
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	items := ItemsToMaps(result.JSON)
+	want := []string{"A🙂", "first", "B", "second", "C"}
+	if len(items) != len(want) || len(cache.puts) != 1 {
+		t.Fatalf("items=%v, cache writes=%d", items, len(cache.puts))
+	}
+	for i, item := range items {
+		if item["text"] != want[i] || (i%2 == 1 && item["alt"] != want[i]) ||
+			(entity.MediaRefFromAny(item["media_ref"]) != nil) != (i%2 == 1) {
+			t.Errorf("item %d: %#v", i, item)
+		}
+	}
+}

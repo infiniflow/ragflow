@@ -38,9 +38,11 @@ import (
 	"ragflow/internal/ingestion/component/schema"
 )
 
-type oneChunkerParam struct{}
+type oneChunkerParam struct{ chunkerImageParam }
 
-func (p *oneChunkerParam) Update(conf map[string]any) {}
+func (p *oneChunkerParam) Update(conf map[string]any) {
+	p.updateImageOptions(conf)
+}
 
 func (oneChunkerParam) Defaults() oneChunkerParam { return oneChunkerParam{} }
 
@@ -62,6 +64,7 @@ func NewOneChunker(params map[string]any) (runtime.Component, error) {
 		param: p,
 	}, nil
 }
+
 func (c *OneChunkerComponent) Inputs() map[string]string { return ChunkerInputs }
 
 func (c *OneChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
@@ -81,12 +84,16 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 		return inputErrorOutput(err), nil
 	}
 
-	out, fallbackImg, ok := buildOneChunkFromItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), nil, isOneChunkPDFCandidate(upstream))
+	if items := c.param.imageItems(ctx, upstream); len(items) > 0 {
+		return publishImageBlocks(ctx, db, upstream, []imageBlock{oneImageBlock(items)}, nil)
+	}
+
+	out, fallbackImg, ok := buildOneChunkFromItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), nil, isPDFSource(upstream))
 	if !ok {
 		return emptyOutputs(), nil
 	}
 	chunks := []schema.ChunkDoc{out}
-	if isOneChunkPDFCandidate(upstream) {
+	if isPDFSource(upstream) {
 		chunks = cropPDFPreviews(ctx, db, upstream, chunks, "OneChunker")
 	}
 	if chunks[0].Image == "" && chunks[0].ImgID == "" && fallbackImg != "" {
@@ -232,7 +239,7 @@ func hasOneChunkSpreadsheetItems(items []schema.ChunkDoc) bool {
 	return false
 }
 
-func isOneChunkPDFCandidate(upstream schema.ChunkerFromUpstream) bool {
+func isPDFSource(upstream schema.ChunkerFromUpstream) bool {
 	ft := strings.ToLower(strings.TrimSpace(upstream.FileType))
 	if ft == "" {
 		ft = inferGeneralFileType(upstream)
@@ -242,4 +249,29 @@ func isOneChunkPDFCandidate(upstream schema.ChunkerFromUpstream) bool {
 
 func init() {
 	MustRegisterChunker(ComponentNameOneChunker)
+}
+
+// One keeps a single owner even when the document contains only figures.
+func oneImageBlock(items []schema.ChunkDoc) imageBlock {
+	block := imageBlock{}
+	var body []schema.ChunkDoc
+	offset := 0
+	for i, item := range items {
+		if itemDocType(item) == "image" {
+			block.images = append(block.images, imageAttachment{figure: &items[i], occurrence: i, offset: offset})
+			continue
+		}
+		item.Text = removeTag(itemTextOrFallback(item))
+		if item.Text == "" {
+			continue
+		}
+		if len(body) > 0 {
+			offset++
+		}
+		body = append(body, item)
+		offset += len(item.Text)
+	}
+	block.chunk, _, _ = buildOneChunkFromItems(body, nil, true)
+	block.chunk.DocType = "text"
+	return block
 }

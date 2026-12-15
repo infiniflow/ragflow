@@ -290,6 +290,8 @@ type failingDeleteDocEngine struct {
 }
 
 type generatedCleanupDocEngine struct {
+	sourceScans     int
+	scanAfterDelete bool
 	fakeChatDocEngine
 	deleteCalls      int
 	generatedDeleted bool
@@ -301,6 +303,10 @@ func (e *generatedCleanupDocEngine) ChunkStoreExists(context.Context, string, st
 }
 
 func (e *generatedCleanupDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if slices.Contains(req.SelectFields, "img_id") || slices.Contains(req.SelectFields, "extra") {
+		e.sourceScans++
+		e.scanAfterDelete = e.generatedDeleted
+	}
 	if req.Offset > 0 {
 		return &types.SearchResult{Chunks: nil, Total: 1}, nil
 	}
@@ -3875,7 +3881,8 @@ func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 	t.Cleanup(func() { factory.SetStorage(previousStore) })
 
 	svc := testDocumentService(t)
-	svc.docEngine = &generatedCleanupDocEngine{}
+	eng := &generatedCleanupDocEngine{}
+	svc.docEngine = eng
 	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
 	if err != nil {
 		t.Fatalf("load document: %v", err)
@@ -3883,6 +3890,9 @@ func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 
 	if err := svc.clearDocumentParseResults(t.Context(), doc, "tenant-1", taskTerminalMessageSuperseded); err != nil {
 		t.Fatalf("clearDocumentParseResults failed: %v", err)
+	}
+	if eng.sourceScans != 1 || eng.scanAfterDelete {
+		t.Fatalf("source scans=%d, after parent deletion=%t", eng.sourceScans, eng.scanAfterDelete)
 	}
 	if imageStore.ObjExist(t.Context(), "kb-1", "image-001") {
 		t.Fatal("source chunk image still exists after cleanup")
@@ -5402,7 +5412,7 @@ func TestGetDocumentImageForDocumentAllowsIndexedSharedBucketImage(t *testing.T)
 	svc := NewDocumentService()
 	svc.docEngine = engine
 
-	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID)
+	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "")
 	if err != nil {
 		t.Fatalf("GetDocumentImageForDocument() error = %v", err)
 	}

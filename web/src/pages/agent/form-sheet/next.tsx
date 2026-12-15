@@ -1,3 +1,4 @@
+import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import { Button } from '@/components/ui/button';
 import { EnterpriseOperatorForm } from '@/ee/pages/agent/form/enterprise-operator-form';
 import { ParserFormContent } from '@/ee/components/pipeline-operator-content';
@@ -53,7 +54,7 @@ const FormSheet = ({
   readOnly = false,
 }: IModalProps<any> & IProps) => {
   const operatorName: Operator = node?.data.label as Operator;
-  const { clickedToolId, getAgentToolById } = useGraphStore();
+  const { clickedToolId, getAgentToolById, nodes, edges } = useGraphStore();
 
   const currentFormMap = FormConfigMap[operatorName];
   const OperatorForm = currentFormMap?.component ?? EnterpriseOperatorForm;
@@ -146,7 +147,10 @@ const FormSheet = ({
             >
               <AgentFormContext.Provider value={node}>
                 <ParserFormContent node={node}>
-                  <OperatorForm node={node} key={node?.id}></OperatorForm>
+                  <OperatorForm
+                    node={withChunkerImageDefaults(node, nodes, edges)}
+                    key={node?.id}
+                  ></OperatorForm>
                 </ParserFormContent>
               </AgentFormContext.Provider>
             </fieldset>

@@ -46,6 +46,7 @@ import (
 	"ragflow/internal/compliance"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/pipeline"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
@@ -1130,7 +1131,7 @@ func (s *AgentService) CreateAgent(ctx context.Context, req *CreateAgentRequest)
 	title = uniqueTitle
 	req.Title = &title
 
-	if err := component.ValidateIntegerParameters(req.DSL); err != nil {
+	if err := validateCanvasParameters(req.DSL); err != nil {
 		return nil, common.CodeArgumentError, fmt.Errorf("create agent: %w", err)
 	}
 	if err := component.ValidateDraftDynamicEntries(req.DSL); err != nil {
@@ -1404,7 +1405,7 @@ func (s *AgentService) UpdateAgent(ctx context.Context, canvasID string, patch m
 				return fmt.Errorf("update agent %s: dsl must be an object", canvasID)
 			}
 		}
-		if err := component.ValidateIntegerParameters(dslMap); err != nil {
+		if err := validateCanvasParameters(dslMap); err != nil {
 			return fmt.Errorf("update agent %s: %w", canvasID, err)
 		}
 		validateEntries := component.ValidateDraftDynamicEntries
@@ -1571,7 +1572,7 @@ func (s *AgentService) PublishAgent(ctx context.Context, canvasID string, req *P
 	var alias *string
 	if req != nil {
 		if req.DSL != nil {
-			if err := component.ValidateIntegerParameters(req.DSL); err != nil {
+			if err := validateCanvasParameters(req.DSL); err != nil {
 				return nil, fmt.Errorf("publish agent %s: %w", canvasID, err)
 			}
 			dsl = dslpkg.NormalizeForCanvas(req.DSL)
@@ -3466,4 +3467,11 @@ func (s *AgentService) CancelSessionRun(ctx context.Context, sessionID string) e
 	// an idempotent no-op. Publishing a session-scoped marker here would race
 	// completed-run cleanup and could cancel a later run that reuses sessionID.
 	return nil
+}
+
+func validateCanvasParameters(dsl map[string]any) error {
+	if err := component.ValidateIntegerParameters(dsl); err != nil {
+		return err
+	}
+	return pipeline.ValidateCanvasOptions(dsl)
 }

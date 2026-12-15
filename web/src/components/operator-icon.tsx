@@ -111,6 +111,10 @@ export const LucideIconMap = {
   [Operator.GeneralChunker]: LucideBlocks,
   [Operator.TokenChunker]: LucideBlocks,
   [Operator.TitleChunker]: LucideHeading,
+  [Operator.ManualChunker]: LucideHeading,
+  [Operator.QAChunker]: LucideBlocks,
+  [Operator.OneChunker]: LucideFile,
+  [Operator.PageChunker]: LucideFileStack,
   [Operator.Extractor]: LucideFileStack,
 };
 

@@ -35,9 +35,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go.uber.org/zap"
-	"gorm.io/gorm"
-
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -46,11 +43,15 @@ import (
 	"ragflow/internal/parser/chunk"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
+
+	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 var contextSentencePattern = regexp.MustCompile(`([。!?？；！\n]|\. )`)
 
 type generalChunkerParam struct {
+	chunkerImageParam
 	ChunkTokenSize     int
 	Delimiters         []string
 	OverlappedPercent  float64
@@ -68,6 +69,7 @@ func (generalChunkerParam) Defaults() generalChunkerParam {
 }
 
 func (p *generalChunkerParam) Update(conf map[string]any) {
+	p.updateImageOptions(conf)
 	if value, ok := schema.NumericFromAny(conf["chunk_token_size"]); ok {
 		p.ChunkTokenSize = int(value)
 	}
@@ -123,6 +125,9 @@ type GeneralChunkerComponent struct {
 }
 
 func NewGeneralChunker(params map[string]any) (runtime.Component, error) {
+	if err := schema.ValidateImageStrategy(params[schema.ImageStrategyKey]); err != nil {
+		return nil, err
+	}
 	param := generalChunkerParam{}.Defaults()
 	param.Update(params)
 	if err := param.Validate(); err != nil {
@@ -162,9 +167,10 @@ func (c *GeneralChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, input
 		common.Debug("GeneralChunker: unknown file_type; using text fallback", zap.String("file_type", fileType))
 	}
 
+	if enhanced := c.param.enabled(ctx, upstream); enhanced || strategy == generalStrategyPDF {
+		return c.chunkStructured(ctx, db, upstream, enhanced)
+	}
 	switch strategy {
-	case generalStrategyPDF:
-		return c.chunkPDF(ctx, db, upstream)
 	case generalStrategyDOCX:
 		return c.chunkDOCX(ctx, upstream)
 	case generalStrategyMarkdown:
@@ -221,7 +227,7 @@ func isKnownGeneralFileType(fileType string) bool {
 	}
 }
 
-func (c *GeneralChunkerComponent) chunkPDF(ctx context.Context, db *gorm.DB, upstream schema.ChunkerFromUpstream) (map[string]any, error) {
+func (c *GeneralChunkerComponent) chunkStructured(ctx context.Context, db *gorm.DB, upstream schema.ChunkerFromUpstream, enhanced bool) (map[string]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("GeneralChunker: %w", err)
 	}
@@ -240,16 +246,47 @@ func (c *GeneralChunkerComponent) chunkPDF(ctx context.Context, db *gorm.DB, ups
 	if customDelimiter {
 		units, unitSources = splitPDFUnits(units, unitSources, primaryPattern, false)
 	}
-	if unitSources != nil {
+	if isPDFSource(upstream) {
 		units, unitSources = sortPDFUnitsWithSources(units, unitSources)
-	} else {
-		units = sortPDFUnits(units)
 	}
 	if hasPDFPositions(units) && hasUnpositionedPDFMedia(units) {
 		common.Warn("GeneralChunker: PDF media is missing position metadata; using degraded context/order fallback")
 	}
-	attachGeneralMediaContext(units, c.param.TableContextSize, c.param.ImageContextSize, primaryPattern)
 
+	var chunks []schema.ChunkDoc
+	if enhanced {
+		attachGeneralMediaContext(units, c.param.TableContextSize, 0, primaryPattern)
+		blocks := splitImageBlocks(units, unitSources, func(body []schema.ChunkDoc, sources [][]pdfSourceSpan) ([]schema.ChunkDoc, [][]pdfSourceSpan) {
+			return c.mergePDFBody(body, sources, primaryPattern, customDelimiter)
+		})
+		var err error
+		chunks, err = chunkImageBlocks(ctx, db, upstream, blocks, func(block *imageBlock) []schema.ChunkDoc {
+			return splitGeneralChildrenWithSources([]schema.ChunkDoc{block.chunk}, [][]pdfSourceSpan{block.sources}, childrenPattern)
+		})
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		attachGeneralMediaContext(units, c.param.TableContextSize, c.param.ImageContextSize, primaryPattern)
+		chunks = c.chunkPDFUnits(units, unitSources, primaryPattern, childrenPattern, customDelimiter)
+		chunks = cropPDFPreviews(ctx, db, upstream, chunks, "GeneralChunker")
+	}
+	chunks = finalizeGeneralChunks(chunks, nil)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("GeneralChunker: %w", err)
+	}
+	if len(chunks) == 0 {
+		return emptyOutputs(), nil
+	}
+	// General chunking is synchronous and its output count is unknown until
+	// the final split, so report a single terminal position rather than a
+	// synthetic in-flight progress bar.
+	runtime.ReportProgressDetail(ctx, progress.UnitChunkFinal, uint32(len(chunks)), uint32(len(chunks)))
+	attachPDFOutline(chunks, upstream.File)
+	return chunkOutputs(chunks), nil
+}
+
+func (c *GeneralChunkerComponent) chunkPDFUnits(units []schema.ChunkDoc, unitSources [][]pdfSourceSpan, primaryPattern, childrenPattern *regexp.Regexp, customDelimiter bool) []schema.ChunkDoc {
 	chunks := make([]schema.ChunkDoc, 0, len(units))
 	body := make([]schema.ChunkDoc, 0, len(units))
 	var chunkSources, bodySources [][]pdfSourceSpan
@@ -257,13 +294,7 @@ func (c *GeneralChunkerComponent) chunkPDF(ctx context.Context, db *gorm.DB, ups
 		if len(body) == 0 {
 			return
 		}
-		joinSep := "\n"
-		if !customDelimiter {
-			body = separateGeneralTextBlocks(body, true)
-			body, bodySources = splitPDFUnits(body, bodySources, primaryPattern, true)
-			joinSep = ""
-		}
-		merged, mergedSources := mergeGeneralUnitsWithSources(body, bodySources, c.param.ChunkTokenSize, c.param.OverlappedPercent, joinSep)
+		merged, mergedSources := c.mergePDFBody(body, bodySources, primaryPattern, customDelimiter)
 		chunks = append(chunks, merged...)
 		chunkSources = append(chunkSources, mergedSources...)
 		body = body[:0]
@@ -293,21 +324,17 @@ func (c *GeneralChunkerComponent) chunkPDF(ctx context.Context, db *gorm.DB, ups
 			chunks[i].Text = removeTag(chunks[i].Text)
 		}
 	}
-	chunks = splitGeneralChildrenWithSources(chunks, chunkSources, childrenPattern)
-	chunks = cropPDFPreviews(ctx, db, upstream, chunks, "GeneralChunker")
-	chunks = finalizeGeneralChunks(chunks, nil)
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("GeneralChunker: %w", err)
+	return splitGeneralChildrenWithSources(chunks, chunkSources, childrenPattern)
+}
+
+func (c *GeneralChunkerComponent) mergePDFBody(body []schema.ChunkDoc, sources [][]pdfSourceSpan, pattern *regexp.Regexp, customDelimiter bool) ([]schema.ChunkDoc, [][]pdfSourceSpan) {
+	joinSep := "\n"
+	if !customDelimiter {
+		body = separateGeneralTextBlocks(body, true)
+		body, sources = splitPDFUnits(body, sources, pattern, true)
+		joinSep = ""
 	}
-	if len(chunks) == 0 {
-		return emptyOutputs(), nil
-	}
-	// General chunking is synchronous and its output count is unknown until
-	// the final split, so report a single terminal position rather than a
-	// synthetic in-flight progress bar.
-	runtime.ReportProgressDetail(ctx, progress.UnitChunkFinal, uint32(len(chunks)), uint32(len(chunks)))
-	attachPDFOutline(chunks, upstream.File)
-	return chunkOutputs(chunks), nil
+	return mergeGeneralUnitsWithSources(body, sources, c.param.ChunkTokenSize, c.param.OverlappedPercent, joinSep)
 }
 
 // sortPDFUnits orders each contiguous positioned run by physical reading
@@ -1408,6 +1435,9 @@ func applyGeneralOverlapWithSources(chunks []schema.ChunkDoc, sources [][]pdfSou
 					} else {
 						start := len(previousVisible) - len(prefix)
 						spans := slicePDFSourceSpans(sources[previousText], previousVisible, start, len(previousVisible))
+						for i := range spans {
+							spans[i].overlap = true
+						}
 						joined := joinGeneralOverlapText(prefix, current.Text, joinSep)
 						offset := len(removeTag(joined)) - len(removeTag(current.Text))
 						for _, span := range sources[i] {

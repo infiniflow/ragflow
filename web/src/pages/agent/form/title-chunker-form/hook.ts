@@ -1,3 +1,4 @@
+import { chunkerImageValues } from '@/components/chunker-image-schema';
 import { cloneDeep, isNil } from 'lodash';
 import { useMemo } from 'react';
 import { UseFormReturn, useWatch } from 'react-hook-form';
@@ -145,6 +146,7 @@ function transformApiResponseToForm(
   );
 
   return {
+    ...chunkerImageValues(apiData),
     method,
     hierarchyHierarchy,
     hierarchyGroup,

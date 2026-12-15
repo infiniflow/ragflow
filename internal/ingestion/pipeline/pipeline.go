@@ -192,6 +192,14 @@ func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
 			}
 			v := child.Obj.Params["image_context_size"]
 			childOverride, _ := overrides[target].(map[string]any)
+			strategy := child.Obj.Params[schema.ImageStrategyKey]
+			if selected, ok := childOverride[schema.ImageStrategyKey]; ok {
+				strategy = selected
+			}
+			if strategy == schema.ImageReferences {
+				budget = 0
+				break
+			}
 			if n, ok := childOverride["image_context_size"]; ok {
 				v = n
 			}
@@ -268,7 +276,11 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	var compileOpts []canvas.CompileOption
 	// Run-level setups (keyed by cpnID) override the DSL-baked component
 	// setups at compile time (higher priority; see canvas.WithOverrideParams).
-	if effective := p.componentOverrides(overrideParams); len(effective) > 0 {
+	effective := p.componentOverrides(overrideParams)
+	if err := p.prepareImageNodes(effective); err != nil {
+		return nil, err
+	}
+	if len(effective) > 0 {
 		compileOpts = append(compileOpts, canvas.WithOverrideParams(effective))
 	}
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)

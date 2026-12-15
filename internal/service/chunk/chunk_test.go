@@ -1954,6 +1954,106 @@ func TestRemoveChunksRejectsInvalidDatasetBeforeMutation(t *testing.T) {
 	}
 }
 
+type familyDeleteEngine struct {
+	parseTestDocEngine
+	rows []map[string]any
+}
+
+func (e *familyDeleteEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	var rows []map[string]any
+	for _, row := range e.rows {
+		if !req.IncludeUnavailable && row["available_int"] == 0 {
+			continue
+		}
+		match := true
+		for k, v := range req.Filter {
+			switch val := v.(type) {
+			case []string:
+				match = match && slices.Contains(val, common.FirstEngineString(row[k]))
+			case string:
+				match = match && row[k] == val
+			}
+		}
+		if match {
+			rows = append(rows, row)
+		}
+	}
+	return &types.SearchResult{Chunks: rows, Total: int64(len(rows))}, nil
+}
+
+func TestRemoveChunksParentScope(t *testing.T) {
+	unnumbered := common.ParentChunkID("kb-1", "doc-1", "unmarked", "")
+	for _, tc := range []struct {
+		name      string
+		ids, want []string
+		children  int64
+	}{
+		{"parent alone", []string{"p"}, nil, 0},
+		{"incomplete family", []string{"p", "a"}, nil, 0},
+		{"edited parent with a surviving child", []string{"a"}, nil, 0},
+		{"missing parent", []string{"orphan"}, []string{"orphan"}, 1},
+		{"disabled source is not a parent", []string{"badlink"}, []string{"badlink"}, 1},
+		{"parent in another document", []string{"foreign"}, []string{"foreign"}, 1},
+		{"isolated parent", []string{"isolated"}, []string{"isolated"}, 0},
+		{"unordered duplicate children", []string{"x"}, nil, 0},
+		{"disabled first source", []string{"dangling"}, []string{"dangling"}, 1},
+		{"unnumbered parent", []string{"child"}, []string{"child", unnumbered}, 1},
+		{"last child", []string{"only"}, []string{"only", "owner"}, 1},
+		{"unordered family", []string{"x", "y", "z", "u"}, []string{"x", "y", "z", "u"}, 3},
+		{"all children", []string{"a", "b"}, []string{"a", "b", "p"}, 2},
+		{"explicit family", []string{"a", "b", "p"}, []string{"a", "b", "p"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupChunkTestDB(t)
+			pushChunkTestDB(t, db)
+			insertChunkTestUserTenant(t, "user-1", "tenant-1")
+			insertChunkTestKB(t, "kb-1", "tenant-1")
+			insertChunkTestDoc(t, "doc-1", "kb-1")
+			setChunkTestStats(t, "doc-1", "kb-1", 30, 3, 40, 4)
+			eng := &familyDeleteEngine{rows: []map[string]any{
+				{"id": "p", "doc_id": "doc-1", "available_int": 0, "chunk_order_int": common.ParentChunkOrderBase, "content_with_weight": "first\nsecond (edited)"},
+				{"id": "owner", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 2, "available_int": 0},
+				{"id": "only", "doc_id": "doc-1", "mom_id": "owner"},
+				{"id": unnumbered, "doc_id": "doc-1", "available_int": 0, "content_with_weight": "unmarked"},
+				{"id": "child", "doc_id": "doc-1", "mom_id": unnumbered},
+				{"id": "dangling", "doc_id": "doc-1", "mom_id": "zero"},
+				{"id": "zero", "doc_id": "doc-1", "chunk_order_int": 0, "available_int": 0, "content_with_weight": "ordinary"},
+				{"id": "a", "doc_id": "doc-1", "mom_id": "p", "chunk_order_int": 0, "content_with_weight": "first\n"},
+				{"id": "b", "doc_id": "doc-1", "mom_id": "p", "chunk_order_int": 1, "available_int": 0, "content_with_weight": "second"},
+				{"id": "c", "doc_id": "doc-2", "mom_id": "p"},
+				{"id": "orphan", "doc_id": "doc-1", "mom_id": "missing"},
+				{"id": "badlink", "doc_id": "doc-1", "mom_id": "disabled"},
+				{"id": "disabled", "doc_id": "doc-1", "chunk_order_int": 12, "available_int": 0},
+				{"id": "foreign", "doc_id": "doc-1", "mom_id": "c"},
+				{"id": "isolated", "doc_id": "doc-1", "available_int": 0, "chunk_order_int": common.ParentChunkOrderBase + 1},
+			}}
+			unordered := map[string]any{"id": "u", "doc_id": "doc-1", "available_int": 0, "content_with_weight": "one\ntwo\ntwo\n"}
+			entity.SetChunkImageRefs(unordered, []entity.ChunkImageRef{{ImageID: "kb-1-figure", TextOffset: 8}})
+			eng.rows = append(eng.rows, unordered,
+				map[string]any{"id": "x", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "one\n"},
+				map[string]any{"id": "z", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "two\n"},
+				map[string]any{"id": "y", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "two\n"})
+			eng.deleteChunksCount = int64(len(tc.want))
+			svc := &ChunkService{docEngine: eng, kbDAO: dao.NewKnowledgebaseDAO()}
+			ctx := chunkTestContext(t, "user-1", "tenant-1")
+			_, err := svc.RemoveChunks(ctx, &service.RemoveChunksRequest{DatasetID: "kb-1", DocID: "doc-1", ChunkIDs: tc.ids})
+			if tc.want == nil {
+				if !errors.Is(err, service.ErrChunkHasChildren) || eng.deleteChunksCalls != 0 {
+					t.Fatalf("parent with surviving children was removed: %v, %d", err, eng.deleteChunksCalls)
+				}
+				return
+			}
+			if err != nil || fmt.Sprint(eng.deleteChunksCondition["id"]) != fmt.Sprint(tc.want) {
+				t.Fatalf("delete = %v, want %v, err=%v", eng.deleteChunksCondition, tc.want, err)
+			}
+			doc, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
+			if err != nil || doc.ChunkNum != 3-tc.children {
+				t.Fatalf("wrong source count after removal: %v %v", doc, err)
+			}
+		})
+	}
+}
+
 func TestRemoveChunksDecrementsStatsAfterDelete(t *testing.T) {
 	db := setupChunkTestDB(t)
 	pushChunkTestDB(t, db)

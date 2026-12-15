@@ -352,16 +352,15 @@ func canonicalChunkText(ck schema.ChunkDoc) string {
 // keeps the source from colliding with ordinary chunk text.
 const mediaChunkIDPrefix = "\x00media:"
 
+const finalChunkIDKey = "_final_chunk_id"
+
 // canonicalChunkID derives the crop/upload key from the canonical chunk source.
 // The decorator in register.go reuses stamped IDs or derives the same identity
 // from finalized text, media payloads and crop regions for chunks without a stamp.
 // Title-family media IDs also retain source identity when context or headings
 // give distinct captionless media the same text.
 func canonicalChunkID(docID string, ck schema.ChunkDoc) string {
-	// A title-family captionless image can already carry a source/payload/body
-	// identity. Only the title crop bridge marks these finalized IDs; other
-	// chunkers may carry upstream IDs whose text they have since rewritten.
-	if ck.ID != "" && string(ck.Extra[titleMediaContextIDKey]) == "true" {
+	if ck.ID != "" && string(ck.Extra[finalChunkIDKey]) == "true" {
 		return ck.ID
 	}
 	return common.ChunkID(docID, chunkIDSource(ck))

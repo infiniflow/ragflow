@@ -379,6 +379,16 @@ func ChunkDocsToMaps(in []ChunkDoc) []map[string]any {
 	return out
 }
 
+// Transient parent metadata consumed when materializing hidden rows.
+const (
+	ParentImageIdentityKey = "_parent_image_identity"
+	ParentImageRefsKey     = "_parent_image_refs"
+)
+
+// EmbeddingTextKey carries alternate input for chunks whose full text exceeds
+// the embedding window. The tokenizer removes it before emitting index rows.
+const EmbeddingTextKey = "_embedding_text"
+
 // ContextualText joins a chunk's body with its surrounding media context in
 // the order materializes it:
 // context_above, text, context_below, concatenated as they are. No separator
@@ -464,4 +474,21 @@ func decodeStructuredValue(raw json.RawMessage) any {
 		return generic
 	}
 	return nil
+}
+
+const (
+	ForwardImageSource = "_forward_image_source"
+	ImageStrategyKey   = "image_strategy"
+	ImageStandard      = "standard"
+	ImageReferences    = "references"
+)
+
+// ValidateImageStrategy is used when saving configuration and when running the chunker.
+func ValidateImageStrategy(value any) error {
+	switch value {
+	case nil, ImageStandard, ImageReferences:
+		return nil
+	default:
+		return errors.New("invalid chunk image strategy")
+	}
 }

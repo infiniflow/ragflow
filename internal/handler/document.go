@@ -65,7 +65,7 @@ type documentServiceIface interface {
 	GetDocumentsByAuthorID(ctx context.Context, authorID, page, pageSize int) ([]*document.DocumentResponse, int64, error)
 	GetThumbnails(ctx context.Context, docIDs []string) (map[string]string, error)
 	GetDocumentImage(ctx context.Context, imageID string) ([]byte, error)
-	GetDocumentImageForDocument(ctx context.Context, docID, imageID string) ([]byte, error)
+	GetDocumentImageForDocument(ctx context.Context, docID, imageID, chunkID string) ([]byte, error)
 	GetDocumentThumbnail(ctx context.Context, docID string) ([]byte, error)
 	GetMetadataSummary(ctx context.Context, kbID string, docIDs []string) (map[string]interface{}, error)
 	GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]interface{}, error)
@@ -217,7 +217,22 @@ func (h *DocumentHandler) GetDocumentImageForDocument(c *gin.Context) {
 		common.RespondError(c, errorCode, errorMessage)
 		return
 	}
-	data, err := h.documentService.GetDocumentImageForDocument(c.Request.Context(), c.Param("id"), c.Param("image_id"))
+	chunkID, scoped := c.GetQuery("chunk_id")
+	if scoped && strings.TrimSpace(chunkID) == "" {
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "chunk_id cannot be empty")
+		return
+	}
+	data, err := h.documentService.GetDocumentImageForDocument(c.Request.Context(), c.Param("id"), c.Param("image_id"), chunkID)
+	if scoped {
+		if errors.Is(err, document.ErrDocumentImageNotFound) || err == nil && documentImageContentType(data) == "" {
+			common.Respond(c, http.StatusNotFound, common.CodeNotFound, nil, "Image not found")
+			return
+		}
+		if err != nil {
+			common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, "Could not read image")
+			return
+		}
+	}
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, "Image not found: "+err.Error())
 		return

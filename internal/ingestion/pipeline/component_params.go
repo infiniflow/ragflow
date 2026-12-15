@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
 	"ragflow/internal/ingestion/component/schema"
 )
@@ -26,13 +27,12 @@ type ComponentParamsSchema struct {
 // present in the DSL JSON. It excludes the internal "outputs" key from each
 // component's params — those are wire-format definitions, not user-configurable.
 func ExtractAllComponentParams(dslJSON []byte) ([]ComponentParamsSchema, error) {
+	return extractComponentParams(dslJSON, nil)
+}
+
+func extractComponentParams(dslJSON []byte, overrides map[string]any) ([]ComponentParamsSchema, error) {
 	var dsl struct {
-		Components map[string]struct {
-			Obj struct {
-				ComponentName string         `json:"component_name"`
-				Params        map[string]any `json:"params"`
-			} `json:"obj"`
-		} `json:"components"`
+		Components map[string]canvas.CanvasComponent `json:"components"`
 	}
 	if err := json.Unmarshal(dslJSON, &dsl); err != nil {
 		return nil, fmt.Errorf("ExtractAllComponentParams: decode DSL: %w", err)
@@ -41,6 +41,9 @@ func ExtractAllComponentParams(dslJSON []byte) ([]ComponentParamsSchema, error) 
 		return nil, fmt.Errorf("ExtractAllComponentParams: DSL has no components")
 	}
 
+	if _, err := validateImageNodes(&canvas.Canvas{Components: dsl.Components}, overrides); err != nil {
+		return nil, err
+	}
 	extractorCount := 0
 	for cpnID, comp := range dsl.Components {
 		if cpnID != common.ComponentNameFile && !common.IsComponentKey(cpnID) {

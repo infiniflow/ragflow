@@ -233,8 +233,8 @@ export const useInitializeOperatorParams = () => {
       // with pinMethodGroup) and initial values, like normalizeOperatorForm.
       [Operator.ManualChunker]: initialTitleChunkerValues,
       [Operator.TableChunker]: initialTableChunkerValues,
-      // Parser-internal chunkers are never added through the canvas; these
-      // entries only keep the map exhaustive over Operator.
+      [Operator.GroupTitleChunker]: {},
+      [Operator.HierarchyTitleChunker]: {},
       [Operator.QAChunker]: {},
       [Operator.OneChunker]: {},
       [Operator.PageChunker]: {},

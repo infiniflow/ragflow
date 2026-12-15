@@ -19,18 +19,20 @@ export interface PipelineNextOperators {
   operators: Operator[];
 }
 
+const AfterChunker = [
+  Operator.Extractor,
+  Operator.Compiler,
+  Operator.Tokenizer,
+];
 const pipelineNextOperators: Partial<Record<Operator, Operator[]>> = {
   [Operator.File]: [Operator.Parser],
   [Operator.Parser]: ChunkerOperators,
-  [Operator.TokenChunker]: [
-    Operator.Extractor,
-    Operator.Compiler,
-    Operator.Tokenizer,
-  ],
-  [Operator.TitleChunker]: [
-    Operator.Extractor,
-    Operator.Compiler,
-    Operator.Tokenizer,
+  ...Object.fromEntries(
+    ChunkerOperators.map((operator) => [operator, AfterChunker]),
+  ),
+  [Operator.PageChunker]: [
+    ...ChunkerOperators.filter((op) => op !== Operator.PageChunker),
+    ...AfterChunker,
   ],
   [Operator.Extractor]: [Operator.Compiler, Operator.Tokenizer],
   [Operator.Compiler]: [Operator.Tokenizer],
@@ -47,7 +49,9 @@ export function buildPipelineNextOperators(
   const allowedOperators = source
     ? (pipelineNextOperators[source] ?? [])
     : [Operator.Parser];
-  const chunkerSlotTaken = ChunkerOperators.some(hasOperator);
+  const chunkerSlotTaken = ChunkerOperators.some(
+    (op) => hasOperator(op) && op !== source,
+  );
   const operators = allowedOperators.filter(
     (operator) =>
       !hasOperator(operator) &&
