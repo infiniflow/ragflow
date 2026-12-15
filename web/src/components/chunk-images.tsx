@@ -225,8 +225,12 @@ export function ChunkImages({
     <PhotoProvider>
       {showExcerpt ? (
         <>
-          {children}
-          <Thumbnails refs={refs} imageUrl={resolveURL} />
+          {(!table || !expanded) && (
+            <>
+              {children}
+              <Thumbnails refs={refs} imageUrl={resolveURL} />
+            </>
+          )}
           <details onToggle={handleToggle}>
             <summary
               className="cursor-pointer text-sm text-text-secondary"

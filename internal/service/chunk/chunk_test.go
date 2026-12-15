@@ -3332,8 +3332,8 @@ func TestConcurrentSiblingDelete(t *testing.T) {
 		entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-figure"}})
 		eng := &familyDeleteEngine{rows: []map[string]any{parent, {"id": "b", "doc_id": "doc", "mom_id": "p"}, {"id": "a", "doc_id": "doc", "mom_id": "p"}}}
 		svc := &ChunkService{docEngine: eng}
-		remove := func(id string) chunkDeleteScope {
-			scope, err := svc.resolveChunkDelete(t.Context(), "idx", "kb", "doc", []string{id})
+		remove := func(ids ...string) chunkDeleteScope {
+			scope, err := svc.resolveChunkDelete(t.Context(), "idx", "kb", "doc", ids)
 			if err != nil {
 				t.Error(err)
 			}
@@ -3346,9 +3346,23 @@ func TestConcurrentSiblingDelete(t *testing.T) {
 		eng.rows = eng.rows[:2]
 		first.unlock()
 		last := <-second
-		defer last.unlock()
+		last.unlock()
 		if !slices.Equal(first.ids, []string{"a"}) || !slices.Equal(last.ids, []string{"b", "p"}) {
 			t.Errorf("delete scopes %v then %v", first.ids, last.ids)
+		}
+
+		// A second request also deletes an unrelated visible chunk. Only
+		// the first request may subtract the hidden parent from its count.
+		eng.rows = []map[string]any{parent, {"id": "a", "doc_id": "doc", "mom_id": "p"}, {"id": "c", "doc_id": "doc"}}
+		first = remove("a")
+		go func() { second <- remove("a", "c") }()
+		synctest.Wait()
+		eng.rows = eng.rows[2:]
+		first.unlock()
+		last = <-second
+		defer last.unlock()
+		if first.hidden != 1 || last.hidden != 0 || slices.Contains(last.ids, "p") {
+			t.Errorf("overlapping deletes counted hidden parents %d then %d, remaining ids %v", first.hidden, last.hidden, last.ids)
 		}
 	})
 }

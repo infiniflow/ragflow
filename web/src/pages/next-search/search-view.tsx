@@ -251,7 +251,14 @@ export default function SearchingView({
                     return (
                       <div key={index}>
                         <div className="w-full flex flex-col">
-                          <div className="w-full">
+                          <div
+                            className={classNames(
+                              'w-full',
+                              '[&_table]:w-full [&_table]:min-w-max [&_table]:border-collapse [&_table]:text-sm',
+                              '[&_th]:border [&_th]:border-border-button [&_th]:bg-bg-card [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
+                              '[&_td]:border [&_td]:border-border-button [&_td]:px-2 [&_td]:py-1 [&_td]:whitespace-nowrap',
+                            )}
+                          >
                             {chunk.image_id && (
                               <ImageWithPopover
                                 id={chunk.image_id}
@@ -275,9 +282,6 @@ export default function SearchingView({
                                   // Keep whitespaces?
                                   'text-wrap break-words whitespace-pre text-base overflow-x-auto scrollbar-thin',
                                   '[&_em]:text-accent-primary [&_em]:not-italic',
-                                  '[&_table]:w-full [&_table]:min-w-max [&_table]:border-collapse [&_table]:text-sm',
-                                  '[&_th]:border [&_th]:border-border-button [&_th]:bg-bg-card [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
-                                  '[&_td]:border [&_td]:border-border-button [&_td]:px-2 [&_td]:py-1 [&_td]:whitespace-nowrap',
                                 )}
                               />
                             </ChunkImages>

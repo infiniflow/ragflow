@@ -287,11 +287,12 @@ func imageOwnerID(docID, text string, figures []schema.ChunkFigure) string {
 	return common.ChunkID(docID, text+"\x00figure:"+strconv.Itoa(figures[0].Index))
 }
 
-func uploadFigures(ctx context.Context, row map[string]any, kbID, docID string, figures []schema.ChunkFigure) error {
+func uploadFigures(ctx context.Context, rows []map[string]any, kbID, docID string, figures []schema.ChunkFigure) error {
 	run := imageupload.FromContext(ctx)
 	if run == nil || run.Task == nil || run.Task.DatasetID != kbID || run.Task.DocumentID != docID {
 		return fmt.Errorf("chunk image references require a matching ingestion task")
 	}
+	row := rows[0]
 	body, _ := row["text"].(string)
 	mom, _ := row["mom"].(string)
 	ownerID := imageOwnerID(docID, body, figures)
@@ -300,11 +301,11 @@ func uploadFigures(ctx context.Context, row map[string]any, kbID, docID string, 
 		ownerID = common.ParentChunkID(kbID, docID, mom, identity)
 		body = mom
 	} else {
+		rows = rows[:1]
 		row["id"] = ownerID
 	}
 	size := utf8.RuneCountInString(body)
 	refs := make([]entity.ChunkImageRef, 0, len(figures))
-	var contextText strings.Builder
 	for i, f := range figures {
 		data, err := readChunkImage(ctx, *f.Source)
 		if err != nil {
@@ -325,26 +326,54 @@ func uploadFigures(ctx context.Context, row map[string]any, kbID, docID string, 
 		ref.ImageID = imageID
 		ref.TextOffset = min(f.Offset, size)
 		refs = append(refs, ref)
-		text := strings.TrimSpace(removeTag(f.Source.Text))
-		if text == "" {
-			text = ref.Caption
-		}
-		if text != "" && !strings.Contains(body, text) {
-			contextText.WriteByte('\n')
-			contextText.WriteString(text)
-		}
 	}
-	// The existing tokenizer consumes context without changing the stored body.
-	if contextText.Len() > 0 {
-		below, _ := row["context_below"].(string)
-		row["context_below"] = below + contextText.String()
-	}
+	addFigureContext(rows, body, figures, refs)
 	if mom != "" {
 		row[schema.ParentImageRefsKey] = refs
 	} else {
 		entity.SetChunkImageRefs(row, refs)
 	}
 	return nil
+}
+
+// Assign retrieval context after the chunker has finalized the stored text.
+// Siblings share a single upload and keep offsets relative to the parent.
+func addFigureContext(rows []map[string]any, body string, figures []schema.ChunkFigure, refs []entity.ChunkImageRef) {
+	cursor, start := body, 0
+	for i, row := range rows {
+		last := i+1 == len(rows) || rows[i+1][schema.ParentImageIdentityKey] != row[schema.ParentImageIdentityKey]
+		own := figures
+		if !last {
+			text, _ := row["text"].(string)
+			if before, after, ok := strings.Cut(cursor, text); ok {
+				start += visibleLength(before)
+				cursor = after
+			}
+			size := visibleLength(text)
+			own = takeFigures(&figures, start, size, false)
+			start += size
+		}
+		var contextText strings.Builder
+		for _, f := range own {
+			ref := refs[0]
+			refs = refs[1:]
+			text := strings.TrimSpace(removeTag(f.Source.Text))
+			if text == "" {
+				text = ref.Caption
+			}
+			if text != "" && !strings.Contains(body, text) {
+				contextText.WriteByte('\n')
+				contextText.WriteString(text)
+			}
+		}
+		if contextText.Len() > 0 {
+			below, _ := row["context_below"].(string)
+			row["context_below"] = below + contextText.String()
+		}
+		if last || len(figures) == 0 {
+			return
+		}
+	}
 }
 
 func figureRef(item schema.ChunkDoc) entity.ChunkImageRef {

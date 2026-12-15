@@ -114,11 +114,20 @@ func RetryImageCleanup(ctx context.Context, eng engine.DocEngine, kv *kvrocks.Cl
 		var job imageCleanup
 		if err := json.Unmarshal([]byte(raw), &job); err != nil {
 			common.Warn(fmt.Sprintf("decode pending chunk images: %v", err))
+			kv.SRem(ctx, pendingImages, raw)
 			continue
 		}
+		count := len(job.Images)
 		if err := job.remove(ctx, eng); err != nil {
 			common.Warn(fmt.Sprintf("retry chunk image cleanup: %v", err))
-			continue
+			if len(job.Images) == count {
+				continue
+			}
+			// Persist the remaining work before dropping the original member.
+			remaining, err := json.Marshal(job)
+			if err != nil || !kv.SAdd(ctx, pendingImages, string(remaining)) {
+				continue
+			}
 		}
 		kv.SRem(ctx, pendingImages, raw)
 	}

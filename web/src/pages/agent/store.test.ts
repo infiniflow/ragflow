@@ -1,6 +1,7 @@
 import { Edge } from '@xyflow/react';
 import { NodeHandleId, Operator } from './constant';
 import useGraphStore from './store';
+import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
 
 function baseNode(id: string, label: Operator) {
   return {
@@ -347,4 +348,30 @@ it('clears a saved image strategy when the parser loses image support', () => {
   expect(useGraphStore.getState().nodes[1].data.form).toEqual({
     chunk_token_size: 512,
   });
+});
+
+it('preserves draft image settings and drops them after incompatible reconnection', () => {
+  const parser = baseNode('Parser:p', Operator.Parser);
+  const chunker = baseNode('TokenChunker:c', Operator.TokenChunker);
+  parser.data.form = { setups: [{ fileFormat: 'pdf' }] };
+  chunker.data.form = { image_strategy: 'references', chunk_token_size: 512 };
+  const edge = createEdge('e', parser.id, chunker.id);
+  useGraphStore.setState({ nodes: [parser, chunker], edges: [edge] });
+  const check = (strategy?: string) => {
+    const { nodes, edges } = useGraphStore.getState();
+    const saved = graphToDsl(nodes, edges, initialEmptyDsl(false));
+    expect(saved.graph?.nodes[1].data.form?.image_strategy).toBe(strategy);
+    expect(saved.components[chunker.id].obj.params.image_strategy).toBe(
+      strategy,
+    );
+  };
+  const { onEdgesChange, replaceNodeForm } = useGraphStore.getState();
+  check('references');
+  onEdgesChange([{ type: 'remove', id: edge.id }]);
+  replaceNodeForm(parser.id, { setups: [{ fileFormat: 'email' }] });
+  check('references');
+  onEdgesChange([{ type: 'add', item: edge }]);
+  check();
+  replaceNodeForm(parser.id, { setups: [{ fileFormat: 'pdf' }] });
+  check('references');
 });

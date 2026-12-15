@@ -83,12 +83,17 @@ func TestRetryImageCleanup(t *testing.T) {
 		t.Fatal("failed removal blocked another removal or deleted a live image")
 	}
 	// An unavailable index leaves ownership unknown until the retry.
-	job.Images = job.Images[2:]
+	job.Images = job.Images[:2]
 	if err := job.reclaim(ctx, nil, kv); err == nil {
 		t.Fatal("expected an unavailable index")
 	}
 	if pending, err := kv.SMembers(ctx, pendingImages); err != nil || len(pending) != 2 {
 		t.Fatalf("pending %v, error %v", pending, err)
+	}
+	kv.SAdd(ctx, pendingImages, "{")
+	RetryImageCleanup(ctx, imageCursor{}, kv)
+	if pending, err := kv.SMembers(ctx, pendingImages); err != nil || len(pending) != 1 {
+		t.Fatalf("only the failed image should remain: %v, error %v", pending, err)
 	}
 	factory.SetStorage(store)
 	RetryImageCleanup(ctx, imageCursor{}, kv)

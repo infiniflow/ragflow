@@ -173,12 +173,26 @@ it('keeps the expanded table in a scroll container', () => {
       refs={[{ image_id: 'fig', text_offset: 0 }]}
       documentId="doc"
       chunkId="chunk"
-    />,
+    >
+      <table>
+        <tbody>
+          <tr>
+            <td>excerpt</td>
+          </tr>
+        </tbody>
+      </table>
+    </ChunkImages>,
   );
+  expect(screen.getByRole('cell').textContent).toBe('excerpt');
   const details = screen
     .getByText('chunk.fullFigureContent')
     .closest('details')!;
   details.open = true;
   fireEvent(details, new Event('toggle'));
   expect(screen.getByRole('table').closest('.overflow-x-auto')).not.toBeNull();
+  expect(screen.getByRole('cell').textContent).toBe('data');
+  expect(screen.getAllByRole('img')).toHaveLength(1);
+  details.open = false;
+  fireEvent(details, new Event('toggle'));
+  expect(screen.getByRole('cell').textContent).toBe('excerpt');
 });

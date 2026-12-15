@@ -9,6 +9,7 @@ import (
 
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 )
 
 func TestIsASCIILetter(t *testing.T) {
@@ -71,7 +72,7 @@ func TestCopyFields(t *testing.T) {
 func TestChunkExtraTextEncoding(t *testing.T) {
 	const encoded = `{"image_refs":[],"producer":"pdf"}`
 	row := map[string]any{"extra": map[string]any{"producer": "pdf", "image_refs": []any{}}}
-	for _, input := range []map[string]any{row, {"extra": encoded}} {
+	for _, input := range []map[string]any{row, {"extra": entity.JSONMap{"producer": "pdf", "image_refs": []any{}}}, {"extra": encoded}} {
 		doc, err := esoscommon.CopyChunkFields(input)
 		if err != nil || doc["extra"] != encoded {
 			t.Fatalf("extra = %#v, err = %v", doc["extra"], err)

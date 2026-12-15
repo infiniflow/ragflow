@@ -124,11 +124,11 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 	// Keep IDs assigned by streamed crop uploads or title-family processing.
 	// Assign the rest before upload so the index and object storage use the same ID.
 	seenPageIDs := make(map[string]int)
-	for _, ck := range chunks {
+	for i, ck := range chunks {
 		figures, _ := ck[schema.ChunkFiguresKey].([]schema.ChunkFigure)
 		delete(ck, schema.ChunkFiguresKey)
 		if len(figures) > 0 {
-			if err := uploadFigures(ctx, ck, kbID, docID, figures); err != nil {
+			if err := uploadFigures(ctx, chunks[i:], kbID, docID, figures); err != nil {
 				return nil, err
 			}
 		}

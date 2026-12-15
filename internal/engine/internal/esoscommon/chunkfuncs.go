@@ -18,6 +18,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 	"ragflow/internal/tokenizer"
 
 	"go.uber.org/zap"
@@ -198,7 +199,8 @@ func CopyFields(m map[string]interface{}) map[string]interface{} {
 // or PDF) cannot give this shared field a conflicting dynamic mapping.
 func CopyChunkFields(fields map[string]any) (map[string]any, error) {
 	doc := CopyFields(fields)
-	if extra, ok := doc["extra"].(map[string]any); ok {
+	switch extra := doc["extra"].(type) {
+	case map[string]any, entity.JSONMap:
 		raw, err := json.Marshal(extra)
 		if err != nil {
 			return nil, fmt.Errorf("encode chunk extra: %w", err)

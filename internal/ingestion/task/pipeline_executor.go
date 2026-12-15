@@ -387,7 +387,8 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 			var collectErr error
 			previous, collectErr = chunkversion.CollectImageRefs(ctx, s.deps.Engine, s.indexWriter.baseName, doc.KbID, doc.ID)
 			if collectErr != nil {
-				common.Warn("Could not collect previous chunk image references", zap.Error(collectErr))
+				s.finishImageRun(ctx, run, nil)
+				return nil, fmt.Errorf("collect previous chunk image references: %w", collectErr)
 			}
 		}
 		defer s.finishImageRun(ctx, run, previous)

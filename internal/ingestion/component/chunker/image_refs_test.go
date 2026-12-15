@@ -282,6 +282,16 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 				t.Fatal(err)
 			}
 			chunks := outputChunks(t, output)
+			if len(tc.children) > 0 {
+				if len(chunks) != 3 {
+					t.Fatalf("got %d children, want 3", len(chunks))
+				}
+				for i, want := range []string{"图 1 队列", "图 2 超时\n视觉描述", ""} {
+					if got := strings.TrimSpace(toString(chunks[i]["context_below"])); got != want {
+						t.Errorf("child %d context = %q, want %q", i, got, want)
+					}
+				}
+			}
 			if _, err := indexdoc.ProcessChunksForPipeline(chunks, "doc", "sample.pdf", time.Now()); err != nil {
 				t.Fatal(err)
 			}
@@ -291,7 +301,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 				t.Errorf("missing text preview for %s", chunks[0]["id"])
 			}
 			if len(tc.children) > 0 {
-				if len(parents) != 1 || len(chunks) != 3 {
+				if len(parents) != 1 {
 					t.Fatalf("rows: %d parents, %d children", len(parents), len(chunks))
 				}
 				owner = parents[0]

@@ -1728,8 +1728,28 @@ type chunkDeleteScope struct {
 // Individual children can be deleted until the last one releases the parent.
 func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docID string, ids []string) (chunkDeleteScope, error) {
 	scope := chunkDeleteScope{ids: slices.Clone(ids)}
+	// Read ownership under the deletion lock. An overlapping delete may
+	// have already removed a hidden parent and counted it.
+	key := "chunk-image-delete:" + docID
+	local, err := acquireChunkEditLock(ctx, key)
+	if err != nil {
+		return scope, err
+	}
+	scope.unlock = func() { local.unlock(); releaseChunkEditLock(key) }
+	if lock := kvrocks.NewDistributedLock(key, "", 2*time.Minute, 0); lock != nil {
+		if err := lock.SpinAcquire(ctx); err != nil {
+			return scope, err
+		}
+		release := scope.unlock
+		scope.unlock = func() {
+			defer release()
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			lock.Release(cleanup)
+		}
+	}
+
 	if len(ids) == 0 {
-		var err error
 		scope.images, err = chunkversion.CollectImageRefs(ctx, s.docEngine, index, kbID, docID)
 		return scope, err
 	}
@@ -1779,26 +1799,6 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 	}
 	if len(parents) == 0 {
 		return scope, nil
-	}
-	// Serialize the sibling check through the index deletion. Otherwise two
-	// concurrent removals can each leave the parent for the other child.
-	key := "chunk-image-delete:" + docID
-	local, err := acquireChunkEditLock(ctx, key)
-	if err != nil {
-		return scope, err
-	}
-	scope.unlock = func() { local.unlock(); releaseChunkEditLock(key) }
-	if lock := kvrocks.NewDistributedLock(key, "", 2*time.Minute, 0); lock != nil {
-		if err := lock.SpinAcquire(ctx); err != nil {
-			return scope, err
-		}
-		release := scope.unlock
-		scope.unlock = func() {
-			defer release()
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer cancel()
-			lock.Release(cleanup)
-		}
 	}
 	req.Filter = map[string]any{"doc_id": docID, "mom_id": slices.Collect(maps.Keys(parents))}
 	req.SelectFields = []string{"id", "doc_id", "mom_id"}
@@ -1876,6 +1876,14 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	if err != nil {
 		return 0, err
 	}
+	if req.DeleteAll {
+		// A concurrent deletion may have changed the visible count while we
+		// waited for the lock. The engine count also includes hidden rows.
+		doc, err = docDAO.GetByID(ctx, dao.DB, req.DocID)
+		if err != nil || doc == nil || doc.KbID != req.DatasetID {
+			return 0, fmt.Errorf("document not found")
+		}
+	}
 	ids = removal.ids
 	condition := map[string]any{"doc_id": doc.ID}
 	if !req.DeleteAll {
@@ -1910,6 +1918,13 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	}
 
 	deletedCount, err := s.docEngine.DeleteChunks(ctx, condition, indexName, doc.KbID)
+	if len(removal.images) > 0 && (deletedCount > 0 || err != nil) {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := chunkversion.ReclaimImageRefs(cleanupCtx, s.docEngine, indexName, doc.KbID, doc.ID, removal.images); err != nil {
+			common.Warn("Could not reclaim deleted chunk images", zap.Error(err))
+		}
+	}
 	if err != nil {
 		// The engine may have removed part of the scope before refusing, so the note
 		// stays: the sweep finishes the removal the caller asked for instead of
@@ -1925,11 +1940,6 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		return 0, nil
 	}
 
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	if err := chunkversion.ReclaimImageRefs(cleanupCtx, s.docEngine, indexName, doc.KbID, doc.ID, removal.images); err != nil {
-		common.Warn("Could not reclaim deleted chunk images", zap.Error(err))
-	}
 	sourceCount := max(0, deletedCount-removal.hidden)
 	if req.DeleteAll {
 		sourceCount = min(sourceCount, doc.ChunkNum)

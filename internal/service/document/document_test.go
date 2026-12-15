@@ -290,8 +290,11 @@ type failingDeleteDocEngine struct {
 }
 
 type generatedCleanupDocEngine struct {
-	sourceScans     int
-	scanAfterDelete bool
+	collectErr       error
+	failSourceDelete bool
+	scanDeadline     time.Time
+	sourceScans      int
+	scanAfterDelete  bool
 	fakeChatDocEngine
 	deleteCalls      int
 	generatedDeleted bool
@@ -302,10 +305,22 @@ func (e *generatedCleanupDocEngine) ChunkStoreExists(context.Context, string, st
 	return true, nil
 }
 
-func (e *generatedCleanupDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+func (e *generatedCleanupDocEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	if slices.Contains(req.SelectFields, "img_id") || slices.Contains(req.SelectFields, "extra") {
 		e.sourceScans++
 		e.scanAfterDelete = e.generatedDeleted
+		if e.collectErr != nil {
+			return nil, e.collectErr
+		}
+		if e.failSourceDelete {
+			if e.generatedDeleted {
+				return &types.SearchResult{}, nil
+			}
+			e.scanDeadline, _ = ctx.Deadline()
+			parent := map[string]any{"id": "p", "doc_id": "doc-1"}
+			entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-1-figure"}})
+			return &types.SearchResult{Chunks: []map[string]any{parent, {"id": "child"}}, Total: 2}, nil
+		}
 	}
 	if req.Offset > 0 {
 		return &types.SearchResult{Chunks: nil, Total: 1}, nil
@@ -318,6 +333,8 @@ func (e *generatedCleanupDocEngine) DeleteChunks(_ context.Context, condition ma
 	if available, ok := condition["available_int"].(int); ok && available == 0 {
 		e.generatedDeleted = true
 		e.generatedCond = condition
+	} else if e.failSourceDelete {
+		return 0, errors.New("source delete failed")
 	}
 	return 1, nil
 }
@@ -979,6 +996,22 @@ func TestDeleteDocumentFullRemovesTheRowEvenWhenChunkDeletionFails(t *testing.T)
 	}
 	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err == nil {
 		t.Fatal("document row must be gone: the engine cleanup does not decide whether the removal happened")
+	}
+}
+
+func TestDocumentRemovalKeepsRowOnImageCollectionFailure(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	svc := testDocumentService(t)
+	eng := &generatedCleanupDocEngine{collectErr: context.DeadlineExceeded}
+	svc.docEngine = eng
+	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); !errors.Is(err, eng.collectErr) {
+		t.Fatalf("expected collection failure, got %v", err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil || eng.deleteCalls != 0 {
+		t.Fatalf("document or index removed before collection: %v, deletes=%d", err, eng.deleteCalls)
 	}
 }
 
@@ -3862,6 +3895,36 @@ func TestClearDocumentParseResultsDeletesDocumentGeneratedChunks(t *testing.T) {
 	}
 	if engine.generatedCond["doc_id"] != "doc-1" || engine.generatedCond["kb_id"] != "kb-1" {
 		t.Fatalf("generated cleanup condition = %#v, want document and dataset scope", engine.generatedCond)
+	}
+}
+
+func TestReparseReclaimsDeletedParentsOnSourceFailure(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 0, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	store := storage.NewMemoryStorage()
+	factory := storage.GetStorageFactory()
+	defer factory.SetStorage(factory.GetStorage())
+	factory.SetStorage(store)
+	if err := store.Put(t.Context(), "kb-1", "figure", []byte("png")); err != nil {
+		t.Fatal(err)
+	}
+	svc := testDocumentService(t)
+	eng := &generatedCleanupDocEngine{failSourceDelete: true}
+	svc.docEngine = eng
+	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := svc.clearDocumentParseResults(ctx, doc, "tenant-1", taskTerminalMessageSuperseded); err == nil || eng.deleteCalls != 2 {
+		t.Fatalf("expected source deletion failure after parent removal, got %v (%d calls)", err, eng.deleteCalls)
+	}
+	if !eng.scanDeadline.Equal(deadline) || store.ObjExist(ctx, "kb-1", "figure") {
+		t.Fatalf("walk deadline %v, want %v, parent image retained=%v", eng.scanDeadline, deadline, store.ObjExist(ctx, "kb-1", "figure"))
 	}
 }
 

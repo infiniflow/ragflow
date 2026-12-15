@@ -403,22 +403,16 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 	}
 	// The generated-row delete also matches hidden parents. Collect their
 	// image references before deleting any rows, then reclaim after deletion.
-	collectCtx, stopCollect := context.WithTimeout(ctx, cleanupBatchTimeout)
-	ids, imageRefs, err := s.cleanSourceImages(collectCtx, indexName, doc.KbID, doc.ID)
-	stopCollect()
+	ids, imageRefs, err := s.cleanSourceImages(ctx, indexName, doc.KbID, doc.ID)
 	if err != nil {
 		return fmt.Errorf("clean source images for document %s: %w", doc.ID, err)
 	}
+	defer s.reclaimDocumentImages(ctx, indexName, doc.KbID, doc.ID, imageRefs)
 	if err := s.deleteDocumentGeneratedChunks(ctx, tenantID, doc.KbID, doc.ID); err != nil {
 		return fmt.Errorf("delete generated products for document %s: %w", doc.ID, err)
 	}
 	if err = s.deleteSourceChunks(ctx, indexName, doc.KbID, ids); err != nil {
 		return err
-	}
-	reclaimCtx, stopReclaim := context.WithTimeout(ctx, cleanupBatchTimeout)
-	defer stopReclaim()
-	if err := chunkversion.ReclaimImageRefs(reclaimCtx, s.docEngine, indexName, doc.KbID, doc.ID, imageRefs); err != nil {
-		common.Warn(fmt.Sprintf("could not reclaim image references for re-parsed document %s: %v", doc.ID, err))
 	}
 	// The counters are cleared only once the rows are gone. Clearing them first -
 	// the old order - turned a failed removal into a document that reports zero
