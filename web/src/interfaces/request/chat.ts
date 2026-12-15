@@ -1,3 +1,11 @@
+export interface TurnOperation {
+  attempt_id: string;
+  operation_id: string;
+  text?: string;
+  answers?: Record<string, { answers: string[] }>;
+  decline?: boolean;
+}
+
 export interface IFeedbackRequestBody {
   messageId?: string;
   thumbup?: boolean;

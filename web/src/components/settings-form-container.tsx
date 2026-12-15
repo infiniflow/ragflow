@@ -25,7 +25,7 @@ export function SettingsFormContainer({
 }: SettingsFormContainerProps) {
   return (
     <section
-      className={cn('mx-auto w-full max-w-3xl min-w-0', className)}
+      className={cn('mx-auto w-full max-w-[780px] min-w-0', className)}
       {...props}
     />
   );

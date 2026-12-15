@@ -28,7 +28,7 @@ func git(args ...string) []string {
 
 func isVersionFile(file string) bool {
 	name := path.Base(file)
-	return path.Dir(file)+"/" == migrationDir && len(name) > 1 &&
+	return path.Dir(file)+"/" == migrationDir && !strings.HasSuffix(name, "_test.go") && len(name) > 1 &&
 		name[0] == 'v' && name[1] >= '0' && name[1] <= '9'
 }
 

@@ -249,7 +249,7 @@ const SourceDetailPage = () => {
   return (
     <div className="h-full pt-2.5">
       <PageFrame>
-        <SettingsFormContainer className="flex min-h-0 flex-1 flex-col">
+        <SettingsFormContainer className="flex min-h-0 flex-1 flex-col max-w-none">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 p-5 shrink-0">
             <CardTitle className="text-2xl text-text-primary flex gap-1 items-center font-normal">
               <Button
@@ -268,7 +268,7 @@ const SourceDetailPage = () => {
           </CardHeader>
           <CardContent className="px-5 py-0 flex-1 min-h-0 overflow-y-auto scrollbar-auto">
             <div className="flex min-h-full flex-col gap-10">
-              <div className="shrink-0">
+              <div className="shrink-0 w-full max-w-3xl">
                 <DynamicForm.Root
                   ref={formRef}
                   fields={fields}
@@ -276,7 +276,7 @@ const SourceDetailPage = () => {
                   defaultValues={defaultValues}
                 />
               </div>
-              <div className="flex shrink-0 justify-between gap-2">
+              <div className="flex shrink-0 justify-between gap-2 w-full max-w-3xl">
                 <Button
                   type="button"
                   variant="outline"

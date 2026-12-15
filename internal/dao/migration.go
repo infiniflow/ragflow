@@ -58,6 +58,13 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 		return fmt.Errorf("failed to restore default on user.role_id: %w", err)
 	}
 
+	// Restore other business defaults that older Go releases removed while
+	// preserving the stored column shape. SET DEFAULT is metadata-only on MySQL.
+	if err := restoreLegacyColumnDefaults(ctx, db,
+		append(append([]legacyColumnDefault{}, legacyColumnDefaults...), legacyColumnDefaultsEE()...)); err != nil {
+		return fmt.Errorf("failed to restore legacy column defaults: %w", err)
+	}
+
 	// Add unique index on ingestion_task.document_id
 	if err := migrateIngestionTaskDocumentIDUnique(ctx, db); err != nil {
 		return fmt.Errorf("failed to add unique index on ingestion_task.document_id: %w", err)
@@ -1195,6 +1202,61 @@ func restoreLegacyUserRoleIDDefault(ctx context.Context, db *gorm.DB) error {
 		return nil
 	}
 	return db.WithContext(ctx).Exec("ALTER TABLE user ALTER COLUMN role_id SET DEFAULT 1").Error
+}
+
+// legacyColumnDefault describes a NOT NULL column whose SQL default must be
+// restored because the Go model declares one and older releases removed it.
+// literal is the exact SQL literal used by SET DEFAULT.
+type legacyColumnDefault struct {
+	table   string
+	column  string
+	literal string
+}
+
+// legacyColumnDefaults holds the shared schema's business defaults. The EE
+// billing defaults are supplied by legacyColumnDefaultsEE in database_ee.go.
+// Every entry is a compatibility repair for stored columns whose default was
+// removed by an earlier Go migration; fresh installs already have the default.
+var legacyColumnDefaults = []legacyColumnDefault{
+	{"tenant", "credit", "512"},
+	{"file", "source_type", "''"},
+	{"user_canvas", "tags", "''"},
+	{"user_canvas", "release", "0"},
+	{"user_canvas_version", "release", "0"},
+	{"compilation_template", "is_builtin", "0"},
+	{"user", "color_schema", "'Bright'"},
+}
+
+// restoreLegacyColumnDefaults restores missing SQL defaults in place. On MySQL,
+// ALTER COLUMN ... SET DEFAULT is a metadata-only operation and does not copy
+// the table. Columns that are missing (fresh installs or edition-specific
+// tables) and columns that already have a default are left untouched.
+func restoreLegacyColumnDefaults(ctx context.Context, db *gorm.DB, specs []legacyColumnDefault) error {
+	if db.Dialector.Name() != "mysql" {
+		return nil
+	}
+	for _, spec := range specs {
+		var row struct {
+			ColumnType    string
+			ColumnDefault *string
+		}
+		if err := db.WithContext(ctx).Raw(`
+			SELECT COLUMN_TYPE AS column_type, COLUMN_DEFAULT AS column_default
+			FROM INFORMATION_SCHEMA.COLUMNS
+			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+		`, spec.table, spec.column).Scan(&row).Error; err != nil {
+			return fmt.Errorf("inspect %s.%s: %w", spec.table, spec.column, err)
+		}
+		if row.ColumnType == "" || row.ColumnDefault != nil {
+			continue
+		}
+		statement := fmt.Sprintf("ALTER TABLE `%s` ALTER COLUMN `%s` SET DEFAULT %s",
+			spec.table, spec.column, spec.literal)
+		if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
+			return fmt.Errorf("restore default on %s.%s: %w", spec.table, spec.column, err)
+		}
+	}
+	return nil
 }
 
 // isAutoIncrementColumn reports whether the column is declared AUTO_INCREMENT.
