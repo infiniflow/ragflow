@@ -3144,23 +3144,15 @@ Best for: Documents with flowing, contextually connected content — such as boo
       imageOcr: 'OCR',
       imageOcrTip:
         'Extract text from images. DeepDoc parses an image as a one-page document, so it includes layout analysis and table structure; an external OCR model returns text only. Vision enhancement adds descriptions independently of this switch.',
-      imageOcrParsingMethod: 'Parsing method',
+      imageOcrParsingMethod: 'OCR model',
       imageOcrParsingMethodTip:
-        'DeepDoc runs locally and performs OCR, layout analysis, and table structure recognition. An external OCR model uses an added PaddleOCR model and returns text only. Turning OCR off keeps this choice but skips OCR; SVG text is read directly.',
-      imageOcrDeepDoc: 'DeepDoc',
-      imageOcrDeepDocDescription: 'OCR + layout analysis + table structure',
-      deepdocInstance: 'Inference instance',
-      deepdocInstanceTip:
-        'Choose which DeepDoc inference backend parses this file. Use the startup default, the built-in local backend, or a configured instance.',
-      builtInInstance: 'Built In Instance',
-      localInProcess: 'Local in-process',
-      imageOcrExternal: 'External OCR model',
-      imageOcrExternalDescription: 'Text only; no table structure',
+        'Choose a configured OCR model instance. DeepDoc runs locally and includes layout analysis and table structure; external OCR models return text only.',
+      imageOcrBuiltInEngine: 'DeepDoc (built-in)',
       imageOcrModelPlaceholder: 'Select an OCR model',
       imageOcrModelsError:
-        'Could not load OCR models. Your selection is unchanged. Try again later, or choose DeepDoc for local OCR.',
+        'Could not load OCR models. Your selection is unchanged. Try again later.',
       imageOcrNoModels:
-        'No PaddleOCR models added. Use DeepDoc for local OCR, or add a PaddleOCR model in model settings.',
+        'No supported OCR models added. Add one in model settings, or keep OCR off with vision enhancement on.',
       imageVisionModel: 'Vision model for this image',
       imageVisionModelTip:
         'Used only when OCR is off to describe this image. Leave empty to use the global vision model; this choice overrides the global model and falls back to the tenant default when neither is set.',
@@ -3481,6 +3473,22 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'The default search service for the selected channel. As an agent tool, the agent can pick another service the channel supports for each call.',
       search1APIApiKeyTip: 'Required. Create an API Key at app.s1.dev.',
       search1APICrawl: 'Search1API crawl',
+      tinyFishSearch: 'TinyFish',
+      tinyFishSearchDescription:
+        'Search the web, news or research papers with the TinyFish Search API. Each result carries a title, URL and snippet. Requires an API Key.',
+      tinyFishDomainType: 'Domain type',
+      tinyFishDomainTypeTip:
+        'What to search. As an agent tool, the agent can choose per call.',
+      tinyFishDomainTypeWeb: 'Web',
+      tinyFishDomainTypeNews: 'News',
+      tinyFishDomainTypeResearchPaper: 'Research papers',
+      tinyFishLocation: 'Location',
+      tinyFishLocationTip:
+        'Country code for geo-targeted results, such as US, GB or DE. Leave empty to follow the language.',
+      tinyFishLanguage: 'Language',
+      tinyFishLanguageTip:
+        'Result language code, such as en, fr or de. Leave empty to follow the location.',
+      tinyFishApiKeyTip: 'Required. Create an API Key at agent.tinyfish.ai.',
       search1APICrawlDescription:
         'Read a web page with Search1API and return its title and full content. An API Key is required.',
       search1APICrawlUrl: 'URL',

@@ -117,9 +117,9 @@ type Value = string | readonly string[] | number | undefined;
 
 export const BlurTextarea = forwardRef<
   HTMLTextAreaElement,
-  ComponentProps<'textarea'> & {
+  Omit<ComponentProps<'textarea'>, 'value' | 'onChange'> & {
     value: Value;
-    onChange(value: Value): void;
+    onChange(value: string): void;
   }
 >(function BlurTextarea({ value, onChange, ...props }, ref) {
   const [val, setVal] = useState<Value>();

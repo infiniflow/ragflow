@@ -16,7 +16,7 @@ A record of the schema and data changes the Go backend applies to a RAGFlow data
 
 - The marker is a row in `system_settings` with the key `mysql_migration.database.version`.
 - For version-gated steps, the marker prevents a migration step from running again after that step has completed successfully.
-- Go defines the versions as constants: `modelMigrationBaseVersion` and `modelMigrationTargetVersion` in [migration_version.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration_version.go), `conversationHistoryTargetVersion` in [conversation_history_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/conversation_history_migration.go), `knowledgebaseParserConfigTargetVersion` in [migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration.go), and `ingestionParserConfigTargetVersion` in [ingestion_parser_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_parser_config_migration.go). The two parser-config constants share `v1.0.0-rc2.dev1`. The DSL multi-version backfill is gated by `dslVersionTargetVersion` (`v1.0.0-rc3.dev6`) in [dsl_version_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/dsl_version_migration.go). Resource-owner IDs are backfilled through `resourceUserIDMigrationTargetVersion` (`v1.0.0.1`) in [resource_user_id_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/resource_user_id_migration.go). Legacy ingestion component params are normalized through `ingestionLegacyConfigTargetVersion` (`v1.0.0.2`) in [ingestion_legacy_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_legacy_config_migration.go). Legacy `license` rows are handled through `licenseV1CleanupTargetVersion` (`v1.0.0.7`) and `licenseV2PreservedTargetVersion` (`v1.0.0.8`) in [license_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/license_migration.go).
+- Go defines the versions as constants: `modelMigrationBaseVersion` and `modelMigrationTargetVersion` in [migration_version.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration_version.go), `conversationHistoryTargetVersion` in [conversation_history_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/conversation_history_migration.go), `knowledgebaseParserConfigTargetVersion` in [migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration.go), and `ingestionParserConfigTargetVersion` in [ingestion_parser_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_parser_config_migration.go). The two parser-config constants share `v1.0.0-rc2.dev1`. The DSL multi-version backfill is gated by `dslVersionTargetVersion` (`v1.0.0-rc3.dev6`) in [dsl_version_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/dsl_version_migration.go). Resource-owner IDs are backfilled through `resourceUserIDMigrationTargetVersion` (`v1.0.0.1`) in [resource_user_id_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/resource_user_id_migration.go). Legacy ingestion component params are normalized through `ingestionLegacyConfigTargetVersion` (`v1.0.0.2`) in [ingestion_legacy_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_legacy_config_migration.go). Legacy `license` rows are handled through `licenseV1CleanupTargetVersion` (`v1.0.0.7`) and `licenseV2PreservedTargetVersion` (`v1.0.0.8`) in [license_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/license_migration.go). The enterprise-only step that converts superuser-configured provider rows to system providers is gated by `superuserModelProviderScopeTargetVersion` (`v1.0.0.9`) in [superuser_model_provider_migration_ee.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/superuser_model_provider_migration_ee.go); it uses the separate marker `mysql_migration.enterprise.superuser_provider.version`.
 - The current permission migration targets `permissionMigrationTargetVersion` (`v1.0.0-rc3.dev4`) in [permission_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/permission_migration.go). Tenant default-model migration targets `tenantDefaultModelsTargetVersion` (`v1.0.0-rc3.dev5`) in [tenant_default_models_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/tenant_default_models_migration.go).
 - The compilation queue split records `knowledgeCompileQueueTargetVersion` (`v1.0.0-rc3.dev5`), defined in [knowledge_compile_queue_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/knowledge_compile_queue_migration.go), after both queues finish. Source-column presence controls the queue copy even when the marker already contains this or a newer version.
 - A version-gated step runs when the stored version is lower than the step's version. Versions are compared with Python PEP 440 semantics, where a `dev` prerelease sorts *before* the release it precedes (`v1.0.0-rc1.dev1` < `v1.0.0-rc1`). A missing or unparsable marker never skips a step.
@@ -83,19 +83,19 @@ The baseline runs from [the legacy migration wrapper](https://github.com/infinif
 2. `migrateIngestionLogRunIdentity` — ingestion log columns and indexes.
 3. `migrateUserTenantDuplicates` — deduplicates memberships before `AutoMigrate` creates their unique index.
 4. `AutoMigrate` — converges every ORM model, including the compilation queue tables. Existing MySQL `datetime` columns retain their stored fractional-second precision.
-5. `migrateConversationHistory` — runs *after* `AutoMigrate`, which creates the child tables it backfills.
-6. `migrateIngestionParserConfigs` — converts ingestion settings on datasets and documents, then invokes the existing `migrateKnowledgebaseParserConfig` cleanup. Both run after the conversation split so the shared marker cannot skip that split.
+5. `migrateConversationHistory` — writes parent payloads directly to the message tables created by `AutoMigrate`. It also copies and drops any reference tables left by an earlier migration.
+6. `migrateIngestionParserConfigs` — converts ingestion settings on datasets and documents, then invokes the existing `migrateKnowledgebaseParserConfig` cleanup. Both run after the conversation backfill because they advance the shared marker.
 7. `migrateTenantModelMaxTokens` — backfills model context windows before advancing the marker to its target.
 8. `migratePermissions` — applies the cumulative permission migration through `v1.0.0-rc3.dev4`. The enterprise hook runs before the shared version check.
 9. `migrateTenantDefaultModels` — moves tenant-wide model selections to owner memberships, drops the tenant columns, and records `v1.0.0-rc3.dev5`.
 10. `migrateTenantModelProviderUserUniqueIndex` — reconciles provider ownership indexes.
 11. `migrateKnowledgeCompileQueues` — copies the existing compilation queues and drops their source columns, then records `v1.0.0-rc3.dev5` if the marker is older. It runs after tenant default-model migration so the queue split cannot make that step skip its data changes. Queue copying remains gated on source-column presence even when the preceding step has already recorded `dev5`.
 12. `MigrateDSLVersionColumns` and `BackfillDSLVersionBindings` — add pipeline version columns and bind existing dataflow canvases, then record `v1.0.0-rc3.dev6`.
-13. `migrateConversationReferences` — move answer references into message rows and record `v1.0.0-rc3.dev7`.
-14. `migrateResourceUserIDs` — backfills resource `user_id` values from their owner columns and records `v1.0.0.1`. `AutoMigrate` creates the columns before this step runs.
-15. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`.
-16. `migrateAgentSessionVersions` — restores live drafts for automatically pinned sessions, removes obsolete workflow storage, and records `v1.0.0.6`. Desktop SQLite runs this step after converging the schema.
-17. `migrateLegacyLicense` — decrypts each `license` row and deletes only V1 payloads, recording `v1.0.0.7` when a row was deleted and `v1.0.0.8` when every row is valid V2. This clears V1 license payloads that `DecodeLicenseV2` cannot parse while preserving valid V2 licenses; the admin creates a fresh V2 trial license on startup when the table is empty. A payload that cannot be classified leaves the whole step a no-op: no row is deleted and no version is recorded.
+13. `migrateResourceUserIDs` — backfills resource `user_id` values from their owner columns and records `v1.0.0.1`. `AutoMigrate` creates the columns before this step runs.
+14. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`.
+15. `migrateAgentSessionVersions` — restores live drafts for automatically pinned sessions, removes obsolete workflow storage, and records `v1.0.0.6`. Desktop SQLite runs this step after converging the schema.
+16. `migrateLegacyLicense` — decrypts each `license` row and deletes only V1 payloads, recording `v1.0.0.7` when a row was deleted and `v1.0.0.8` when every row is valid V2. This clears V1 license payloads that `DecodeLicenseV2` cannot parse while preserving valid V2 licenses; the admin creates a fresh V2 trial license on startup when the table is empty. A payload that cannot be classified leaves the whole step a no-op: no row is deleted and no version is recorded.
+17. `migrateSuperuserModelProviderScope` (enterprise only) — reads users with `is_superuser = 1` and clears `tenant_id` and `user_id` on their `tenant_model_provider` rows, then records `v1.0.0.9` in `mysql_migration.enterprise.superuser_provider.version`. Superusers configure providers through the admin API where providers are system scoped, so the tenant-scoped rows copied from legacy `tenant_llm` data are not reachable for them. The stage runs after the tenant model data migration and the `user_id` backfill in `migratePermissions`. If a system provider with the same `provider_name` already exists, the duplicate tenant-scoped row is removed and its `tenant_model_instance` / `tenant_model` references are repointed to the system row so the user-scoped unique index stays valid. The community build runs a no-op stub: providers there are always user-scoped.
 
 The baseline also ensures `user.last_login_tenant`, adds conversation-list indexes, ensures `ingestion_task.pipeline_log_id`, and seeds system settings.
 
@@ -107,7 +107,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 |-------------------|--------------------------------------------------------------------------------------------------------------|------------------------------------|
 | `v0.26.0`         | Rebuild the tenant model tables from `tenant_llm` and normalize stored model ids                             | `modelMigrationBaseVersion`        |
 | `v0.27.2`         | Seed factory-declared models, merge `model_type` into an integer bitmask, populate the `tenant_*_id` columns | `modelMigrationTargetVersion`      |
-| `v1.0.0-rc1`      | Split conversation message and reference payloads into child tables                                          | `conversationHistoryTargetVersion` |
+| `v1.0.0-rc1`      | Backfill messages and references directly into message rows for databases with parent payloads                | `conversationHistoryTargetVersion` |
 | `v1.0.0-rc2.dev1` | Convert Python ingestion settings in dataset/document `parser_config` onto pipeline components, then remove retired dataset `raptor` / `graphrag` sections | `ingestionParserConfigTargetVersion` / `knowledgebaseParserConfigTargetVersion` |
 | `v1.0.0-rc3.dev1` | Permission ownership columns, nullable inviters, and unique tenant memberships | Historical permission target; included in the current cumulative permission migration |
 | `v1.0.0-rc3.dev2` | No standalone community migration is defined in the checked-in code or its history | No separate community gate |
@@ -116,12 +116,13 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `v1.0.0-rc3.dev5` | Move tenant default-model selections to owner memberships and drop the tenant columns | `tenantDefaultModelsTargetVersion` |
 | `v1.0.0-rc3.dev5` | Split compilation queues into `knowledge_compile_docs_backlog` and `knowledge_compile_docs_inflight`, then drop their source columns | `knowledgeCompileQueueTargetVersion`; source-column presence controls copying |
 | `v1.0.0-rc3.dev6` | Lock existing dataflow-canvas dataset/document bindings to the canvas latest version (the `pipeline_version_id` columns are added by the version-less step below) | `dslVersionTargetVersion` |
-| `v1.0.0-rc3.dev7` | Store conversation references in each assistant message | `conversationReferenceTargetVersion` |
+| `v1.0.0-rc3.dev7` | Historical marker for storing references in assistant messages | `conversationReferenceVersion`; current baseline uses the marker and source-table presence to decide whether cleanup is needed |
 | `v1.0.0.1` | Backfill resource-owner `user_id` values from `created_by` or `tenant_id` | `resourceUserIDMigrationTargetVersion` |
 | `v1.0.0.2` | Normalize legacy Extractor / TitleChunker / TokenChunker params in `knowledgebase`, `document`, `user_canvas`, and `user_canvas_version` | `ingestionLegacyConfigTargetVersion` |
 | `v1.0.0.6` | Restore live drafts for agent sessions and remove automatic draft snapshots and earlier checkpoint DSL storage | `agentSessionVersionTargetVersion` |
 | `v1.0.0.7` | Delete legacy V1 `license` rows so the Go admin can decode or recreate the license | `licenseV1CleanupTargetVersion` |
 | `v1.0.0.8` | Confirm remaining `license` rows use the current V2 format and preserve them | `licenseV2PreservedTargetVersion` |
+| `v1.0.0.9` (EE, `mysql_migration.enterprise.superuser_provider.version`) | Clear `tenant_id` and `user_id` on model providers belonging to superusers | `superuserModelProviderScopeTargetVersion` |
 | Unversioned | Preserve the precision of existing MySQL `datetime` columns during `AutoMigrate` | Stored column type checked on each run; no version marker |
 | `000001`          | Delete the historical `mysql_migration.database.version` setting                                             | Highest applied `database_version.id` is below `1` |
 | `000002` | Preserve identity snapshots in `sync_logs` and fill existing rows from surviving resources | Explicit migration runner |
@@ -131,8 +132,9 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000008` | Normalize stored XiaomiOCR PDF selections onto `parse_method` and `layout_recognizer` | Explicit migration runner |
 | `000009` | Add nullable turn snapshots to chat messages | Explicit migration runner, column presence |
 | `000010` | Create turn and operation receipts with request and execution ownership indexes | Explicit migration runner, table and index presence |
+| `000011` | Add `sync_logs.fetch_retry_set`, the retry set a run hands to the next sync task | Explicit migration runner, column presence |
 
-The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
+The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither. The enterprise-only `v1.0.0.9` superuser provider step runs after the `user_id` backfill in `migratePermissions` (`v1.0.0-rc3.dev4`) and is tracked by its own marker, so a database already past the shared backfill still runs the clearing step once.
 
 The `dev1`–`dev4` permission entries below describe the development history. They are consolidated into the current `migratePermissions` body targeting `dev4`; they are not four independent migration functions. The two `dev5` changes run in the order listed above and share the database version marker. A `dev5` marker alone does not prove that the compilation queue columns have been removed.
 
@@ -192,32 +194,20 @@ On success the step writes `v0.27.2` into the version marker.
 
 ## v1.0.0-rc1
 
-This step only prepares the schema owned by `v1.0.0-rc1`; dropping the legacy payload columns is out of its scope.
+For upgrades from versions older than `v1.0.0-rc1`, the baseline reads the
+`message` and `reference` payloads from `conversation` and `api_4_conversation`.
+It inserts directly into `conversation_message` and `api_4_conversation_message`
+with references stored on the corresponding assistant rows. Message positions
+come from their array indexes. References follow assistant order after the first
+user message. A saved inline reference object takes precedence over the matching
+parent entry.
 
-### Schema changes
-
-| Table                                | Change                                                                                                                                                                                                                                                                                                                                               |
-|--------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `conversation_message`               | Created by `AutoMigrate`. Composite PK `(conversation_id, position)`; columns `message_id`, `role`, `content`, `content_type`, `status`, `thumb_up`, `feedback`, `created_at`, `metadata`; composite index `message_lookup (conversation_id, message_id, role, position)`; foreign key `conversation_id → conversation.id` with `ON DELETE CASCADE`. |
-| `conversation_reference`             | Created by `AutoMigrate`. Composite PK `(conversation_id, position)`; columns `reference` (longtext), `message_position`; foreign key `conversation_id → conversation.id` with `ON DELETE CASCADE`.                                                                                                                                                  |
-| `api_4_conversation_message`         | Same shape as `conversation_message`, parented by `api_4_conversation`.                                                                                                                                                                                                                                                                              |
-| `api_4_conversation_reference`       | Same shape as `conversation_reference`, parented by `api_4_conversation`.                                                                                                                                                                                                                                                                            |
-| `conversation`, `api_4_conversation` | Unchanged by this step: the legacy `message` and `reference` payload columns stay in place. The Go schema marks both `gorm:"-"`, so only a probe model can still read them.                                                                                                                                                                          |
-
-### Data migration
-
-| Table                                                    | Change                                                                                                                                                                                                                                                                        |
-|----------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `conversation_message`, `api_4_conversation_message`     | Each element of the parent row's `message` JSON array becomes one row, `position` being its index in the array.                                                                                                                                                               |
-| `conversation_reference`, `api_4_conversation_reference` | Each entry of the parent row's `reference` JSON array becomes one row, `position` being its index in the array. `message_position` stays `NULL`: the payload carries no message binding, and only references written together with a message by the current code path set it. |
-
-Execution details:
-
-- Conversations are processed in cursor-ordered batches of 100, each batch in its own transaction, so an interrupted run resumes from the last committed batch.
-- A conversation that already has rows in either child table is left untouched: rows written after the split took effect win over the payload, so a rerun neither duplicates nor clobbers them.
-- Parent tables without `message` and `reference` columns are skipped.
-
-On success the step writes `v1.0.0-rc1` into the version marker.
+The backfill checks which payload columns exist on each parent table. It reads
+up to 100 conversations in ID order and writes each batch in one transaction.
+On retry, the query excludes conversations with existing message rows or rows
+in a historical reference table before fetching their payloads. The parent
+tables retain the original payload columns. The baseline records `v1.0.0-rc1`
+after both parent tables have been processed.
 
 ---
 
@@ -364,8 +354,8 @@ Adds a nullable `reference` LONGTEXT column to `conversation_message` and
 reference object directly on their message row.
 
 Run `ragflow_server --migrate` with writers stopped before starting the new
-services. The migration copies `conversation_reference` and
-`api_4_conversation_reference` into the corresponding assistant messages. It
+services. If an earlier upgrade created reference tables, the baseline copies
+`conversation_reference` and `api_4_conversation_reference` into the corresponding assistant messages. It
 uses `message_position` when present; older array entries follow assistant
 order after the first user message, excluding the prologue. Rows are read in
 batches of 100 and written in transactions. Reruns preserve reference objects
@@ -383,9 +373,9 @@ warning. These include references left behind by deleted messages, empty histori
 and unsuccessful turns. They are removed with the source tables and are never
 attached to another answer. Invalid JSON or a copy error stops the migration before
 either source table is dropped. Resolve the reported issue and rerun it. Completed
-batches are safe to retry. The marker advances to `v1.0.0-rc3.dev7` only after both
-copies and table drops finish. A failed table drop can be retried even if the
-other source table has already been dropped.
+batches are safe to retry. A failed table drop can be retried even if the other
+source table has already been dropped. The baseline proceeds to the remaining
+versioned steps after the conversation migration completes.
 
 Session responses return `reference` within each answer, with no session-level
 reference array when `include_reference=true`. Clients must read

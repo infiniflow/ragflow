@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"image"
-	"math"
 	"sync"
 	"time"
 
@@ -33,7 +32,6 @@ import (
 	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 	"ragflow/internal/deepdoc/parser/pdf/util"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
-	"ragflow/internal/parser/parser"
 )
 
 // visionSourceFetcher and visionEngineOpener are the injection seams for the
@@ -47,24 +45,13 @@ var (
 
 const visionPDFSourceBudget = 90 * time.Second
 
-type visionPageSizer interface {
-	PageSize(pageNum int) (float64, float64, error)
-}
-
-var _ visionPageSizer = (*deepdocpdf.PDFOxideEngine)(nil)
-
 func init() {
 	visionSourceFetcher = FetchBinary
 	visionEngineOpener = deepdocpdf.NewEngine
 }
 
-// visionPDFCropper crops section images on demand from the source PDF. Parser
-// output for PDF no longer carries an inlined base64 image (that is what this
-// change removes to bound parser-phase memory); instead each item carries PDF
-// positions, and the VLM path re-acquires the source bytes, opens a fresh
-// engine, renders the spanned page(s), and crops the region — exactly what the
-// chunker does at index time. The engine is opened lazily and at most once per
-// vision-enhancement call, then released via Close.
+// visionPDFCropper opens the source only for regions without cached media,
+// such as table previews. A parser-supplied MediaRef is materialized instead.
 type visionPDFCropper struct {
 	invocationCtx context.Context
 	sourceCtx     context.Context
@@ -94,35 +81,6 @@ func newVisionImageCropper(ctx context.Context, db *gorm.DB, inputs map[string]a
 		db:            db,
 		inputs:        inputs,
 	}, nil
-}
-
-// pdfSourcePositions returns the cropped positions when item requires the
-// source PDF: no inlined image but usable PDF positions. Prepare and Crop
-// share this predicate so a future condition change cannot make Prepare skip a
-// fetch that Crop then performs under image admission, silently reintroducing
-// the admission block.
-//
-// A page-only position (page number, no geometry) carries no crop region and
-// is skipped, so it never triggers a page render.
-func pdfSourcePositions(item map[string]any) ([]deepdoctype.Position, bool) {
-	if img, _ := item["image"].(string); img != "" {
-		return nil, false
-	}
-	matrix, ok := parser.ExtractPDFPositions(item)
-	if !ok {
-		return nil, false
-	}
-	positions := util.PositionsFromMatrix(matrix)
-	regions := positions[:0]
-	for _, pos := range positions {
-		if pos.Right > pos.Left && pos.Bottom > pos.Top {
-			regions = append(regions, pos)
-		}
-	}
-	if len(regions) == 0 {
-		return nil, false
-	}
-	return regions, true
 }
 
 func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visionImage, error) {
@@ -158,16 +116,8 @@ func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visi
 	if c.engine == nil {
 		return nil, nil
 	}
-	// Render each distinct page the positions span (1-based → 0-based is
-	// handled by PositionsFromMatrix). Reuse the chunker's sliding-window
-	// idea but scope it to this single item: typically one page.
-	pages := make(map[int]struct{}, len(positions))
-	for _, pos := range positions {
-		for _, pn := range pos.PageNumbers {
-			pages[pn] = struct{}{}
-		}
-	}
-	if !pdfPagesRasterWithinVisionLimits(c.engine, pages) {
+	pages := pdfCropPages(c.engine, positions)
+	if len(pages) == 0 {
 		return nil, nil
 	}
 	single := make(map[int]image.Image, len(pages))
@@ -184,7 +134,7 @@ func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visi
 	if len(single) == 0 {
 		return nil, nil
 	}
-	raster := util.CropSectionPositionsRasterLimited(positions, single, deepdoctype.DlaScale, maxVLMCropPixels)
+	raster := util.CropSectionPositionsRasterLimited(positions, single, deepdoctype.DlaScale, maxPDFCropPixels)
 	if raster == nil {
 		return nil, nil
 	}
@@ -202,35 +152,6 @@ func (c *visionPDFCropper) Prepare(ctx context.Context, item map[string]any) err
 		return err
 	}
 	return ctx.Err()
-}
-
-func pdfPagesRasterWithinVisionLimits(engine deepdoctype.PDFEngine, pageNums map[int]struct{}) bool {
-	sizer, ok := engine.(visionPageSizer)
-	if !ok {
-		return false
-	}
-	var totalPixels int64
-	for pageNum := range pageNums {
-		widthPoints, heightPoints, err := sizer.PageSize(pageNum)
-		if err != nil {
-			return false
-		}
-		widthPixels := math.Ceil(widthPoints * deepdoctype.DlaScale)
-		heightPixels := math.Ceil(heightPoints * deepdoctype.DlaScale)
-		if math.IsNaN(widthPixels) || math.IsInf(widthPixels, 0) ||
-			math.IsNaN(heightPixels) || math.IsInf(heightPixels, 0) ||
-			widthPixels <= 0 || heightPixels <= 0 ||
-			widthPixels > maxVLMCropEdge || heightPixels > maxVLMCropEdge ||
-			widthPixels*heightPixels > float64(maxVLMCropPixels) {
-			return false
-		}
-		pagePixels := int64(widthPixels * heightPixels)
-		if pagePixels > maxVLMCropPixels-totalPixels {
-			return false
-		}
-		totalPixels += pagePixels
-	}
-	return true
 }
 
 func (c *visionPDFCropper) ensureEngine() error {

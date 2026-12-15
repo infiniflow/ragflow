@@ -168,6 +168,7 @@ var toolComponentRegistrations = []struct {
 	{componentName: "SpecStreamSearch", toolName: "specstream"},
 	{componentName: "TavilySearch", toolName: "tavily"},
 	{componentName: "TavilyExtract", toolName: "tavily_extract"},
+	{componentName: "TinyFishSearch", toolName: "tinyfish"},
 	{componentName: "WenCai", toolName: "wencai"},
 	{componentName: "Wikipedia", toolName: "wikipedia"},
 	{componentName: "YahooFinance", toolName: "yahoo_finance"},

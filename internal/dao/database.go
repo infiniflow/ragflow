@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -770,6 +771,22 @@ func buildVastbaseMetaDSN(cfg config.VastbaseMetaConfig) string {
 	return strings.Join(parts, " ")
 }
 
+// ensureSyncLogFetchRetrySetColumn adds fetch_retry_set before AutoMigrate on
+// dialects whose ADD COLUMN rejects a NOT NULL column on a populated table.
+// Vastbase reports the postgres dialect and parses MySQL DDL verbatim in B
+// mode, matching the versioned step's DDL. MySQL fills an added NOT NULL text
+// column with an empty string itself, and SQLite goes through addSQLiteColumn.
+func ensureSyncLogFetchRetrySetColumn(ctx context.Context, db *gorm.DB) error {
+	if db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.SyncLogs{}) || migrator.HasColumn(&entity.SyncLogs{}, "fetch_retry_set") {
+		return nil
+	}
+	return db.WithContext(ctx).Exec("ALTER TABLE sync_logs ADD COLUMN fetch_retry_set longtext NOT NULL DEFAULT ''").Error
+}
+
 // autoMigrateModels lists every entity AutoMigrate converges, as one source
 // for InitDB and the dialect shape tests.
 func autoMigrateModels() []interface{} {
@@ -956,6 +973,13 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		if err = migrateUserTenantDuplicates(ctx, db); err != nil {
 			return fmt.Errorf("failed to deduplicate user_tenant memberships: %w", err)
 		}
+		// A database created before version tracking runs this baseline before
+		// versioned step 000011, so AutoMigrate would add fetch_retry_set as
+		// NOT NULL without a default on a populated sync_logs table. Prepare
+		// the column with its default first on dialects that need it.
+		if err = ensureSyncLogFetchRetrySetColumn(ctx, db); err != nil {
+			return fmt.Errorf("failed to prepare sync_logs.fetch_retry_set: %w", err)
+		}
 
 		common.Info("Migrating database schema...")
 		for _, m := range dataModels {
@@ -968,14 +992,11 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 			return fmt.Errorf("failed to migrate billing schema: %w", err)
 		}
 
-		// Split the conversation message and reference payloads out of their
-		// parent tables. It has to run after AutoMigrate, which unlike
-		// RunMigrations creates the child tables this backfill writes to.
+		// The backfill needs the new message schema, and must run before
+		// ingestion conversion advances the shared migration version.
 		if err = migrateConversationHistory(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate conversation history: %w", err)
 		}
-		// Run ingestion conversion after the conversation split. It invokes the
-		// dataset cleanup last because both use the same version marker.
 		if err = migrateIngestionParserConfigs(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate ingestion parser configs: %w", err)
 		}
@@ -1006,9 +1027,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		if err = BackfillDSLVersionBindings(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill DSL version bindings: %w", err)
 		}
-		if err = migrateConversationReferences(ctx, db); err != nil {
-			return fmt.Errorf("failed to move references into messages: %w", err)
-		}
 		if err = migrateResourceUserIDs(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill resource user IDs: %w", err)
 		}
@@ -1022,6 +1040,9 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		}
 		if err = migrateLegacyLicense(ctx, db); err != nil {
 			return fmt.Errorf("failed to clean up legacy license: %w", err)
+		}
+		if err = migrateSuperuserModelProviderScope(ctx, db); err != nil {
+			return fmt.Errorf("failed to clear superuser model provider scope: %w", err)
 		}
 		common.Info("Database schema migrated successfully")
 	}
@@ -1094,12 +1115,45 @@ func migrateSQLiteStore(ctx context.Context, db *gorm.DB, models []interface{}) 
 			if migrator.HasColumn(m, field.DBName) {
 				continue
 			}
-			if err := migrator.AddColumn(m, field.DBName); err != nil {
+			if err := addSQLiteColumn(db, stmt, m, field); err != nil {
 				return fmt.Errorf("failed to add %T.%s: %w", m, field.DBName, err)
 			}
 		}
 	}
 	return nil
+}
+
+// addSQLiteColumn adds one missing column. SQLite refuses to add a NOT NULL
+// column to a table that already holds rows unless the statement carries a
+// default, and it cannot add the constraint afterwards. Such a column therefore
+// gets its type's zero value as the default, which is what MySQL fills existing
+// rows with; a column that declares its own default is added by GORM as usual.
+//
+// The type has to come from the dialect: field.DataType is GORM's abstract name
+// ("string"), and SQLite gives STRING NUMERIC affinity, so a nickname such as
+// "00123" would be stored and read back as 123.
+func addSQLiteColumn(db *gorm.DB, stmt *gorm.Statement, model interface{}, field *schema.Field) error {
+	if !field.NotNull || field.HasDefaultValue {
+		return db.Migrator().AddColumn(model, field.DBName)
+	}
+	ddl := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s DEFAULT %s",
+		stmt.Quote(stmt.Table), stmt.Quote(field.DBName),
+		db.Migrator().FullDataTypeOf(field).SQL, sqliteZeroValue(field))
+	return db.Exec(ddl).Error
+}
+
+// sqliteZeroValue renders the SQL literal an existing row takes for a newly
+// added NOT NULL column, matching the Go zero value the readers expect.
+func sqliteZeroValue(field *schema.Field) string {
+	switch field.FieldType.Kind() {
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return "0"
+	default:
+		return "''"
+	}
 }
 
 func autoMigrateSafely(ctx context.Context, db *gorm.DB, model interface{}) error {

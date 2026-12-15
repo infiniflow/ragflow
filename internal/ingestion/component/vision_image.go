@@ -40,18 +40,6 @@ var (
 	maxVLMEncodedBytes  = (maxVisionImageBytes+2)/3*4 + 256
 )
 
-const (
-	// maxVLMCropPixels and maxVLMCropEdge bound the raster of PDF page crops
-	// rendered for the vision model (see vision_enhancement_cgo.go). They are a
-	// pixel budget for the VLM crop path and are intentionally separate from
-	// the file/inline image parser, which now uses the opt-in raster-byte limit
-	// (RAGFLOW_IMAGE_RASTER_MAX_BYTES, default 0 = unlimited). These keep their
-	// historical values because a 0-byte ceiling would map to a 0-pixel crop
-	// budget and reject every VLM crop.
-	maxVLMCropPixels = 40_000_000
-	maxVLMCropEdge   = 12_000
-)
-
 func materializeInlineVisionImage(raw string) (*visionImage, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

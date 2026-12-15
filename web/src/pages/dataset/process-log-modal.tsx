@@ -6,12 +6,15 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { RunningStatusMap } from '@/constants/knowledge';
+import {
+  RunningStatus,
+  RunningStatusMap,
+  RunningStatusOld,
+} from '@/constants/knowledge';
 import { useTranslate } from '@/hooks/common-hooks';
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import reactStringReplace from 'react-string-replace';
-import { RunningStatus } from './dataset/constant';
 import { IngestionEventItem } from '@/interfaces/database/ingestion';
 import { formatTime } from '@/utils/date';
 import {
@@ -26,11 +29,13 @@ export interface ILogInfo {
   chunkNumber?: number;
 
   taskId?: string;
-  fileName: string;
+  fileName?: string;
+  dataset?: string;
   fileSize?: string;
   source?: string;
   task?: string;
-  status?: RunningStatus;
+  status?: RunningStatus | RunningStatusOld;
+  startDate?: string;
   startTime?: string;
   endTime?: string;
   duration?: string;
@@ -47,6 +52,7 @@ interface ProcessLogModalProps {
   logInfo: ILogInfo;
   title: string;
   translateKey?: string;
+  detailsLabel?: string;
   datasetId?: string;
   logId?: string;
 }
@@ -113,6 +119,7 @@ export const ProcessLogContent: React.FC<ProcessLogContentProps> = ({
   visible,
   logInfo: initData,
   translateKey,
+  detailsLabel,
   datasetId,
   logId,
 }) => {

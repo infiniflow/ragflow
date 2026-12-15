@@ -256,7 +256,29 @@ describe('ParsingStatusCell', () => {
     );
   });
 
-  it.each([undefined, 'parser_error', 'license_required'])(
+  it.each(['vsdx', 'dwg', 'doc'])(
+    'shows License required for a license failure on a %s file and opens its log',
+    (suffix) => {
+      renderCell({
+        suffix,
+        ingestion_status: IngestionTaskStatus.FAILED,
+        latest_ingestion_event: { error_code: 'license_required' },
+      });
+
+      expect(
+        screen.getByText('knowledgeDetails.licenseRequired'),
+      ).toBeVisible();
+      expect(
+        screen.queryByText('knowledgeDetails.viewError'),
+      ).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('document-view-error'));
+      expect(mockShowLog).toHaveBeenCalledWith(
+        expect.objectContaining({ suffix }),
+      );
+    },
+  );
+
+  it.each([undefined, 'parser_error'])(
     'keeps View error for an unclassified failure (%s)',
     (errorCode) => {
       renderCell({
