@@ -33,7 +33,7 @@ func TestShowAPIServerInServiceModes(t *testing.T) {
 			}
 			t.Cleanup(func() { c.line.Close() })
 
-			cmd, err := NewParser("SHOW API SERVER 'default';").Parse(c.Config.CLIMode)
+			cmd, err := NewParser("SHOW API CLIENT 'default';").Parse(c.Config.CLIMode)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -45,7 +45,7 @@ func TestShowAPIServerInServiceModes(t *testing.T) {
 			if !ok {
 				t.Fatalf("got %T response, want *CommonDataResponse", response)
 			}
-			want := map[string]interface{}{"api_server": "N/A"}
+			want := map[string]interface{}{"api_client": "N/A"}
 			if !reflect.DeepEqual(result.Data, want) {
 				t.Errorf("data = %#v, want %#v", result.Data, want)
 			}
