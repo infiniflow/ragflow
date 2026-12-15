@@ -37,9 +37,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
+
 	"regexp"
-	"slices"
+
 	"sort"
 	"strings"
 
@@ -119,7 +119,7 @@ func invokeGroup(parentCtx context.Context, db *gorm.DB, inputs map[string]any, 
 	if err != nil {
 		return inputErrorOutput(err), nil
 	}
-	records := extractLineRecords(upstream)
+	records := p.titleRecords(parentCtx, upstream, false)
 	common.Debug("chunker stage",
 		zap.String("component", "Chunker"),
 		zap.String("variant", "group"),
@@ -131,14 +131,17 @@ func invokeGroup(parentCtx context.Context, db *gorm.DB, inputs map[string]any, 
 	return chunkFromRecords(parentCtx, db, upstream, p, records, p.ChunkTokenCap)
 }
 
-func (p *titleChunkerParam) prepareTitleRecords(ctx context.Context, up schema.ChunkerFromUpstream, records []lineRecord) ([]lineRecord, titleFigures) {
-	records, images := p.titleFigures(ctx, up, records)
+func (p *titleChunkerParam) titleRecords(ctx context.Context, up schema.ChunkerFromUpstream, manual bool) []lineRecord {
 	window := p.ImageContextSize
-	if images != nil {
+	if p.prepareBody(ctx, &up) {
 		window = 0
 	}
+	records := extractLineRecords(up)
+	if manual && hasPdfPositions(records) {
+		sortRecordsByPosition(records)
+	}
 	attachTitleMediaContext(records, p.TableContextSize, window)
-	return records, images
+	return records
 }
 
 // chunkFromRecords runs the shared GroupTitle / Manual grouping pipeline over
@@ -156,7 +159,7 @@ func (p *titleChunkerParam) prepareTitleRecords(ctx context.Context, up schema.C
 // p.ChunkTokenCap. The cap is applied right after build_chunks and BEFORE the
 // on-demand crop, mirroring invoke() order (build -> cap -> set_chunks)
 func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.ChunkerFromUpstream, p *titleChunkerParam, records []lineRecord, tokenCap int) (map[string]any, error) {
-	records, images := p.prepareTitleRecords(parentCtx, upstream, records)
+
 	ctx := newLevelContext(records, outlineFromUpstream(upstream), p)
 	levels := ctx.Levels()
 	// Count heading level distribution for debugging.
@@ -199,9 +202,6 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 	// build_chunks and BEFORE the on-demand crop, mirroring
 	// invoke() order (build -> cap -> set_chunks). ManualChunker passes
 	// tokenCap=0, so this is a no-op there.
-	if len(images) > 0 {
-		return images.publish(parentCtx, db, upstream, groups, chunks, nil, tokenCap)
-	}
 	if tokenCap > 0 {
 		chunks = enforceTitleTokenCap(chunks, nil, tokenCap)
 	}
@@ -281,13 +281,24 @@ func groupRecords(records []lineRecord, secIDs []int, p *titleChunkerParam) [][]
 // joinGroupText mirrors `"".join(record["text"] + "\n" for
 // record in records)` — every record's text followed by a newline
 // (including the last), matching the text join exactly
-func joinGroupText(g []lineRecord) string {
+func joinGroupText(g []lineRecord, seen map[int]bool) (string, []schema.ChunkFigure) {
+	var figures []schema.ChunkFigure
 	var sb strings.Builder
 	for _, r := range g {
+		if len(r.figures) > 0 {
+			offset := visibleLength(sb.String())
+			for _, f := range r.figures {
+				if !seen[f.Index] {
+					seen[f.Index] = true
+					f.Offset += offset
+					figures = append(figures, f)
+				}
+			}
+		}
 		sb.WriteString(r.text)
 		sb.WriteByte('\n')
 	}
-	return sb.String()
+	return sb.String(), figures
 }
 
 // "text"-only payload branch (markdown, text, or html). Plain payloads
@@ -321,6 +332,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 	if prefixes != nil {
 		outPrefixes = make([]string, 0, len(groups))
 	}
+	seen := map[int]bool{}
 	for i, g := range groups {
 		if len(g) == 0 {
 			continue
@@ -331,7 +343,8 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		// taken verbatim — it emits records[0]["text"] unchanged instead of the
 		// group join, which would append a trailing newline.
 		first := g[0]
-		chunkText := removeTag(joinGroupText(g))
+		joined, figures := joinGroupText(g, seen)
+		chunkText := removeTag(joined)
 		if !first.isText() {
 			chunkText = removeTag(first.text)
 		}
@@ -357,6 +370,9 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 				}
 				mediaIdentity = mediaTextIdentity(mediaChunkIdentity(first.image, imgID, sourceRef), true, mergePositionMatrix(first.pdfPositions, first.positions))
 			}
+		}
+		if len(figures) > 0 {
+			chunk[schema.ChunkFiguresKey] = shiftFigures(figures, visibleLength(first.contextAbove))
 		}
 		if first.preserveOrder {
 			chunk["_preserve_order"] = true
@@ -426,6 +442,18 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 	if p.RootChunkAsHeading && len(chunks) > 1 {
 		rootText := toString(chunks[0]["text"])
 		for i := 1; i < len(chunks); i++ {
+			figures, _ := chunks[i][schema.ChunkFiguresKey].([]schema.ChunkFigure)
+			if len(figures) > 0 {
+				figures = shiftFigures(figures, visibleLength(rootText)+1)
+			}
+			if i == 1 {
+				if root, ok := chunks[0][schema.ChunkFiguresKey].([]schema.ChunkFigure); ok {
+					figures = append(root, figures...)
+				}
+			}
+			if len(figures) > 0 {
+				chunks[i][schema.ChunkFiguresKey] = figures
+			}
 			chunks[i]["text"] = rootText + "\n" + toString(chunks[i]["text"])
 			if _, contextual := chunks[i]["tk_nums"]; contextual {
 				chunks[i]["tk_nums"] = tokenizeStr(toString(chunks[i]["text"]))
@@ -644,7 +672,7 @@ func extractLineRecords(upstream schema.ChunkerFromUpstream) []lineRecord {
 // is dropped.
 func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 	out := make([]lineRecord, 0, len(items))
-	for index, it := range items {
+	for _, it := range items {
 		text := itemTextOrFallback(it)
 		// A structured table arrives with Text already rendered from TableData
 		// (materializeTableText); an image item legitimately carries no text —
@@ -677,7 +705,7 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 				preserveOrder: it.PreserveOrder,
 				sheet:         it.Sheet,
 				sheetIndex:    it.SheetIndex,
-				sourceIndex:   index,
+				figures:       it.Figures,
 			})
 		}
 		// TextParser intentionally emits one coordinate-free text item for the
@@ -688,9 +716,19 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 		plainText := itemDocType(it) == "text" && !isStructuralLayout(it.Layout)
 		unpositioned := len(it.PDFPositions) == 0 && len(it.Positions) == 0
 		if plainText && unpositioned && strings.Contains(text, "\n") {
+			start := len(out)
 			for _, line := range strings.Split(normalizeGeneralNewlines(text), "\n") {
 				if trim(line) != "" {
 					appendRecord(line, "")
+				}
+			}
+			if len(it.Figures) > 0 {
+				remaining := it.Figures
+				cursor := 0
+				for i := start; i < len(out); i++ {
+					size := visibleLength(out[i].text)
+					out[i].figures = takeFigures(&remaining, cursor, size, i == len(out)-1)
+					cursor += size + 1
 				}
 			}
 			continue
@@ -766,150 +804,4 @@ func (c *GroupTitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 // init registers GroupTitleChunker under CategoryIngestion.
 func init() {
 	MustRegisterChunker(ComponentNameGroupTitleChunker)
-}
-
-// Key by retained line, since one parser item can span several sections.
-// Only the first copy of a repeated heading consumes its figures.
-type titleFigures map[int][]imageAttachment
-
-func (p chunkerImageParam) titleFigures(ctx context.Context, up schema.ChunkerFromUpstream, records []lineRecord) ([]lineRecord, titleFigures) {
-	if !p.enabled(ctx, up) {
-		return records, nil
-	}
-	if !slices.ContainsFunc(records, func(record lineRecord) bool { return record.docType == "image" }) {
-		return records, nil
-	}
-	if isPDFSource(up) {
-		sortRecordsByPosition(records)
-	}
-	items := schema.PickChunks(up.Chunks, up.JSONResult)
-	images := titleFigures{}
-	kept := records[:0]
-	for i := 0; i < len(records); {
-		rec := records[i]
-		if rec.docType != "image" {
-			kept = append(kept, rec)
-			i++
-			continue
-		}
-		if parent, _ := items[rec.sourceIndex].GetExtraString("parent_table_id"); parent != "" {
-			owner := len(kept) - 1
-			if owner >= 0 && kept[owner].docType == "table" {
-				if id, _ := items[kept[owner].sourceIndex].GetExtraString("source_table_id"); id == parent {
-					images[owner] = append(images[owner], imageAttachment{figure: &items[rec.sourceIndex], occurrence: rec.sourceIndex, offset: -1})
-					i++
-					continue
-				}
-			}
-			kept = append(kept, rec)
-			i++
-			continue
-		}
-		page := imagePage(items[rec.sourceIndex])
-		end := i + 1
-		for end < len(records) && records[end].docType == "image" && imagePage(items[records[end].sourceIndex]) == page && len(records[end].extra["parent_table_id"]) == 0 {
-			end++
-		}
-		owner := -1
-		for _, j := range []int{i - 1, end} {
-			if j < 0 || j >= len(records) || !records[j].isText() {
-				continue
-			}
-			other := imagePage(items[records[j].sourceIndex])
-			if page > 0 && other > 0 && page != other {
-				continue
-			}
-			owner = len(kept)
-			if j < i {
-				owner--
-			}
-			break
-		}
-		if owner < 0 {
-			kept = append(kept, records[i:end]...)
-		} else {
-			for _, figure := range records[i:end] {
-				id := figure.sourceIndex
-				offset := -1
-				if owner == len(kept) {
-					offset = 0
-				}
-				images[owner] = append(images[owner], imageAttachment{figure: &items[id], occurrence: id, offset: offset})
-			}
-		}
-		i = end
-	}
-	for i := range kept {
-		kept[i].sourceIndex = i
-	}
-	return kept, images
-}
-
-func (images titleFigures) publish(ctx context.Context, db *gorm.DB, up schema.ChunkerFromUpstream, groups [][]lineRecord, chunks []map[string]any, prefixes []string, cap int) (map[string]any, error) {
-	var blocks []imageBlock
-	// Root-as-heading removes the first group and prefixes it to the rest.
-	root := len(groups) - len(chunks)
-	for i, row := range chunks {
-		prefix := ""
-		if prefixes != nil {
-			prefix = prefixes[i]
-		}
-		text := toString(row["text"])
-		group := groups[i+root]
-		var anchors []imageAttachment
-		offset := 0
-		collect := func(records []lineRecord) {
-			for _, record := range records {
-				end := offset + len(removeTag(record.text))
-
-				for _, image := range images[record.sourceIndex] {
-					if image.offset < 0 {
-						image.offset = end
-					} else {
-						image.offset = offset
-					}
-					anchors = append(anchors, image)
-				}
-				delete(images, record.sourceIndex)
-				offset = end + 1
-			}
-		}
-		if root == 1 {
-			collect(groups[0])
-			offset++
-		}
-		collect(group)
-		parts := enforceTitleTokenCap([]map[string]any{row}, []string{prefix}, cap)
-		if len(parts) < 2 || !strings.HasPrefix(text, prefix) || titleTokenCount(prefix) > cap/2 {
-			prefix = ""
-		}
-		cursor := 0
-		for j, part := range parts {
-			chunk, err := schema.ChunkDocFromMap(part)
-			if err != nil {
-				return nil, err
-			}
-			block := imageBlock{chunk: chunk}
-			repeat := 0
-			if j > 0 {
-				repeat = len(prefix)
-			}
-			end := cursor + len(chunk.Text) - repeat
-			for len(anchors) > 0 && (anchors[0].offset <= end || j == len(parts)-1) {
-				img := anchors[0]
-				anchors = anchors[1:]
-				img.offset = min(len(chunk.Text), max(0, img.offset-cursor+repeat))
-				block.images = append(block.images, img)
-			}
-			blocks = append(blocks, block)
-			cursor = end
-		}
-	}
-	// A hierarchy can omit ancestor body lines. Keep their figures independent.
-	for _, index := range slices.Sorted(maps.Keys(images)) {
-		for _, image := range images[index] {
-			blocks = append(blocks, imageBlock{chunk: *image.figure})
-		}
-	}
-	return publishImageBlocks(ctx, db, up, blocks, nil)
 }

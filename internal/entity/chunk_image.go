@@ -41,12 +41,6 @@ func StoredChunkImageRefs(row map[string]any) []ChunkImageRef {
 	return decodeChunkImageRefs(decodeChunkExtra(row["extra"])[ChunkImageRefsKey])
 }
 
-// HasChunkImageRefs also recognizes an explicitly cleared image list.
-func HasChunkImageRefs(row map[string]any) bool {
-	_, ok := decodeChunkExtra(row["extra"])[ChunkImageRefsKey]
-	return ok
-}
-
 // SetChunkImageRefs writes an explicit empty array on removal. Search engines
 // merge partial updates, so omitting the field would keep the previous images.
 func SetChunkImageRefs(row map[string]any, refs []ChunkImageRef) {

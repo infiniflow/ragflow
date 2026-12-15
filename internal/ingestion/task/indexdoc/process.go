@@ -22,7 +22,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
-	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/utility"
 )
 
@@ -172,7 +171,6 @@ func cleanupConsumedChunkFields(ck map[string]any) {
 // consumed by the upload pass; a chunk that still carries one must not reach
 // the index.
 var pipelineOnlyFields = []string{
-	schema.EmbeddingTextKey,
 	"tk_nums", "layout", "layout_type", "layoutno", "image", "media_ref",
 	"context_above", "context_below", entity.DOCXCellContextKey, entity.SlideVisionContextKey,
 	"page_number", "slide_number", "media_order", "_preserve_order",

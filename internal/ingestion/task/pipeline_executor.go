@@ -371,12 +371,27 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 		ctx, savePreview = component.PrepareDocumentPreview(ctx, s.deps.DB, s.taskCtx.Doc)
 	}
 
-	ctx, finishImages, err := s.prepareImageRun(ctx, dsl)
-	if err != nil {
-		return nil, err
+	run := &imageupload.Run{Task: s.taskCtx.IngestionTask}
+	pipelineCtx := ctx
+	if !s.taskCtx.IsDebug() {
+		if s.deps.KV != nil {
+			run.Cache = s.deps.KV
+		}
+		pipelineCtx = imageupload.WithRun(ctx, run)
 	}
-	defer finishImages()
-	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(ctx, dsl)
+	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(pipelineCtx, dsl)
+	if run.Enabled {
+		ctx = pipelineCtx
+		var previous []entity.ImageRefOwner
+		if doc := s.taskCtx.Doc; err == nil && doc.ChunkNum > 0 {
+			var collectErr error
+			previous, collectErr = chunkversion.CollectImageRefs(ctx, s.deps.Engine, "ragflow_"+s.taskCtx.Tenant.ID, doc.KbID, doc.ID, nil)
+			if collectErr != nil {
+				common.Warn("Could not collect previous chunk image references", zap.Error(collectErr))
+			}
+		}
+		defer s.finishImageRun(ctx, run, previous)
+	}
 	if err != nil {
 		return nil, err
 	}

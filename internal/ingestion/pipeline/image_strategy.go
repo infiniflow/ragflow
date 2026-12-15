@@ -9,7 +9,7 @@ import (
 	"ragflow/internal/ingestion/component/schema"
 )
 
-// An intermediate PageChunker forwards the original parser items unchanged.
+// An intermediate PageChunker carries figure offsets through slide grouping.
 // Other chunkers may discard the source boundaries needed for inline figures.
 func supportsImageReferences(c *canvas.Canvas, id string, raw map[string]any) bool {
 	node := c.Components[id]
@@ -102,16 +102,6 @@ func setImageStrategyDefault(dsl map[string]any) {
 	}
 }
 
-// ImageReferences checks the strategy using the original, unfiltered overrides.
-// Missing optional parameters in older canvases may still be set on save.
-func ImageReferences(dsl, raw map[string]any) (bool, error) {
-	c, err := canvas.DecodeFromDSL(dsl)
-	if err != nil {
-		return false, err
-	}
-	return validateImageNodes(c, raw)
-}
-
 func validateImageNodes(c *canvas.Canvas, raw map[string]any) (bool, error) {
 	enabled := false
 	for id, v := range raw {
@@ -154,17 +144,21 @@ func ValidateCanvasOptions(dsl map[string]any) error {
 		obj, _ := node["obj"].(map[string]any)
 		params, _ := obj["params"].(map[string]any)
 		if params[schema.ImageStrategyKey] != nil || params[schema.ForwardImageSource] != nil {
-			_, err := ImageReferences(dsl, nil)
+			c, err := canvas.DecodeFromDSL(dsl)
+			if err != nil {
+				return err
+			}
+			_, err = validateImageNodes(c, nil)
 			return err
 		}
 	}
 	return nil
 }
 
-func (p *Pipeline) prepareImageNodes(overrides map[string]any) error {
+func (p *Pipeline) prepareImageNodes(overrides map[string]any) (bool, error) {
 	enabled, err := validateImageNodes(p.canvas, overrides)
 	if err != nil || !enabled {
-		return err
+		return false, err
 	}
 	for id, node := range p.canvas.Components {
 		if node.Obj.ComponentName != common.ComponentNamePageChunker || len(node.Downstream) != 1 {
@@ -183,5 +177,5 @@ func (p *Pipeline) prepareImageNodes(overrides map[string]any) error {
 			overrides[id] = params
 		}
 	}
-	return nil
+	return true, nil
 }

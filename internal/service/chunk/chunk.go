@@ -1722,8 +1722,8 @@ type chunkDeleteScope struct {
 	images []entity.ImageRefOwner
 }
 
-// A parent can have independent edits. A partial removal cannot reconstruct
-// those edits from the remaining children, so require one complete group.
+// Only a parent holding image references needs ownership protection.
+// Individual children can be deleted until the last one releases the parent.
 func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docID string, ids []string) (chunkDeleteScope, error) {
 	scope := chunkDeleteScope{ids: slices.Clone(ids)}
 	if len(ids) == 0 {
@@ -1736,45 +1736,30 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 		selected[id] = true
 	}
 
-	// The reserved range identifies generated rows. For unnumbered pipelines
-	// confirm the document-scoped parent hash before expanding the deletion.
-	parents := map[string]bool{}
+	// MaterializeParentChunks numbers every image owner in the parent range,
+	// even for pipelines without a tokenizer.
 	missing := map[string]bool{}
-	req := &types.SearchRequest{IndexNames: []string{index}, KbIDs: []string{kbID}, IncludeUnavailable: true}
+	parents := map[string][]entity.ImageRefOwner{}
+	req := &types.SearchRequest{IndexNames: []string{index}, KbIDs: []string{kbID}, IncludeUnavailable: true,
+		SelectFields: []string{"id", "doc_id", "mom_id", "chunk_order_int", "extra"}}
 	read := func(targets map[string]bool) error {
-		req.Filter = map[string]any{"doc_id": docID, "id": slices.Sorted(maps.Keys(targets))}
-		req.SelectFields = []string{"id", "doc_id", "mom_id", "chunk_order_int", "extra"}
-		if len(missing) > 0 {
-			req.SelectFields = append(req.SelectFields, "content_with_weight")
-		}
+		req.Filter = map[string]any{"doc_id": docID, "id": slices.Collect(maps.Keys(targets))}
 		return engine.WalkRows(ctx, s.docEngine, req, func(rows []map[string]any) error {
 			for _, row := range rows {
 				id := common.FirstEngineString(row["id"])
 				if !targets[id] || common.FirstEngineString(row["doc_id"]) != docID {
 					continue
 				}
-				parent := common.FirstEngineString(row["mom_id"])
-				order, _ := common.GetInt(row["chunk_order_int"])
-				if !selected[id] {
-					if parent != "" {
-						continue
-					}
-					if order < common.ParentChunkOrderBase && (order != 0 || id != common.ParentChunkID(kbID, docID, chunkStoredContent(row), "")) {
-						// An edited unnumbered parent cannot be distinguished from
-						// a source row. Check its siblings, but never auto-delete it.
-						parents[id] = false
-						continue
-					}
-					scope.ids = append(scope.ids, id)
-					parents[id] = true
-				} else if parent != "" {
-					if !selected[parent] {
-						missing[parent] = true
-					}
-				} else if order == 0 || order >= common.ParentChunkOrderBase {
-					parents[id] = order >= common.ParentChunkOrderBase
+				if parent := common.FirstEngineString(row["mom_id"]); selected[id] && parent != "" && !selected[parent] {
+					missing[parent] = true
 				}
-				scope.images = append(scope.images, entity.ChunkImageOwners(row)...)
+				refs := entity.ChunkImageOwners(row)
+				order, _ := common.GetInt(row["chunk_order_int"])
+				if len(refs) > 0 && order >= common.ParentChunkOrderBase {
+					parents[id] = refs
+				} else if selected[id] {
+					scope.images = append(scope.images, refs...)
+				}
 			}
 			return nil
 		})
@@ -1789,35 +1774,36 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 		if err := read(missing); err != nil {
 			return scope, err
 		}
-		slices.Sort(scope.ids[len(ids):])
 	}
 	if len(parents) == 0 {
 		return scope, nil
 	}
-
-	req.Filter = map[string]any{"doc_id": docID, "mom_id": slices.Sorted(maps.Keys(parents))}
+	req.Filter = map[string]any{"doc_id": docID, "mom_id": slices.Collect(maps.Keys(parents))}
 	req.SelectFields = []string{"id", "doc_id", "mom_id"}
 	err := engine.WalkRows(ctx, s.docEngine, req, func(rows []map[string]any) error {
 		for _, row := range rows {
 			parent := common.FirstEngineString(row["mom_id"])
-			if _, ok := parents[parent]; !ok || common.FirstEngineString(row["doc_id"]) != docID {
+			if len(parents[parent]) == 0 || common.FirstEngineString(row["doc_id"]) != docID || selected[common.FirstEngineString(row["id"])] {
 				continue
 			}
-			if !selected[common.FirstEngineString(row["id"])] {
+			if selected[parent] {
 				return service.ErrChunkHasChildren
 			}
-			if selected[parent] {
-				parents[parent] = true
-			}
+			delete(parents, parent)
 		}
 		return nil
 	})
-	for _, hidden := range parents {
-		if hidden {
-			scope.hidden++
-		}
+	if err != nil {
+		return scope, err
 	}
-	return scope, err
+	for _, id := range slices.Sorted(maps.Keys(parents)) {
+		if !selected[id] {
+			scope.ids = append(scope.ids, id)
+		}
+		scope.images = append(scope.images, parents[id]...)
+		scope.hidden++
+	}
+	return scope, nil
 }
 
 func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChunksRequest) (int64, error) {

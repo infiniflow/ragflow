@@ -1990,14 +1990,15 @@ func TestRemoveChunksParentScope(t *testing.T) {
 	}{
 		{"parent alone", []string{"p"}, nil, 0},
 		{"incomplete family", []string{"p", "a"}, nil, 0},
-		{"edited parent with a surviving child", []string{"a"}, nil, 0},
+		{"edited parent with a surviving child", []string{"a"}, []string{"a"}, 1},
 		{"missing parent", []string{"orphan"}, []string{"orphan"}, 1},
 		{"disabled source is not a parent", []string{"badlink"}, []string{"badlink"}, 1},
 		{"parent in another document", []string{"foreign"}, []string{"foreign"}, 1},
 		{"isolated parent", []string{"isolated"}, []string{"isolated"}, 0},
-		{"unordered duplicate children", []string{"x"}, nil, 0},
+		{"unordered duplicate children", []string{"x"}, []string{"x"}, 1},
 		{"disabled first source", []string{"dangling"}, []string{"dangling"}, 1},
-		{"unnumbered parent", []string{"child"}, []string{"child", unnumbered}, 1},
+		{"unnumbered parent", []string{"child"}, []string{"child"}, 1},
+		{"ordinary parent", []string{unnumbered}, []string{unnumbered}, 1},
 		{"last child", []string{"only"}, []string{"only", "owner"}, 1},
 		{"unordered family", []string{"x", "y", "z", "u"}, []string{"x", "y", "z", "u"}, 3},
 		{"all children", []string{"a", "b"}, []string{"a", "b", "p"}, 2},
@@ -2027,7 +2028,13 @@ func TestRemoveChunksParentScope(t *testing.T) {
 				{"id": "foreign", "doc_id": "doc-1", "mom_id": "c"},
 				{"id": "isolated", "doc_id": "doc-1", "available_int": 0, "chunk_order_int": common.ParentChunkOrderBase + 1},
 			}}
-			unordered := map[string]any{"id": "u", "doc_id": "doc-1", "available_int": 0, "content_with_weight": "one\ntwo\ntwo\n"}
+			for _, row := range eng.rows {
+				switch row["id"] {
+				case "p", "owner", "isolated":
+					entity.SetChunkImageRefs(row, []entity.ChunkImageRef{{ImageID: "kb-1-figure"}})
+				}
+			}
+			unordered := map[string]any{"id": "u", "chunk_order_int": common.ParentChunkOrderBase + 3, "doc_id": "doc-1", "available_int": 0, "content_with_weight": "one\ntwo\ntwo\n"}
 			entity.SetChunkImageRefs(unordered, []entity.ChunkImageRef{{ImageID: "kb-1-figure", TextOffset: 8}})
 			eng.rows = append(eng.rows, unordered,
 				map[string]any{"id": "x", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "one\n"},

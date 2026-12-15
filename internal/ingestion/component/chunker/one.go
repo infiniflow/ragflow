@@ -30,6 +30,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -84,11 +85,18 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 		return inputErrorOutput(err), nil
 	}
 
-	if items := c.param.imageItems(ctx, upstream); len(items) > 0 {
-		return publishImageBlocks(ctx, db, upstream, []imageBlock{oneImageBlock(items)}, nil)
+	references := c.param.prepareBody(ctx, &upstream)
+	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
+	if references {
+		// One keeps a single owner even when the document contains only figures.
+		for i := range items {
+			if isDocumentFigure(items[i]) {
+				source := items[i]
+				items[i] = schema.ChunkDoc{Figures: []schema.ChunkFigure{{Source: &source, Index: i}}}
+			}
+		}
 	}
-
-	out, fallbackImg, ok := buildOneChunkFromItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), nil, isPDFSource(upstream))
+	out, fallbackImg, ok := buildOneChunkFromItems(items, nil, isPDFSource(upstream))
 	if !ok {
 		return emptyOutputs(), nil
 	}
@@ -146,11 +154,11 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 		it := src[0]
 		docType := itemDocType(it)
 		text := removeTag(itemTextOrFallback(it))
-		if strings.TrimSpace(text) == "" && !hasMediaPayload(it) {
+		if strings.TrimSpace(text) == "" && !hasMediaPayload(it) && len(it.Figures) == 0 {
 			return schema.ChunkDoc{}, "", false
 		}
 		out := schema.ChunkDoc{
-			Text:         text,
+			Text: text, Figures: it.Figures,
 			DocType:      docType,
 			Image:        it.Image,
 			ImgID:        it.ImgID,
@@ -167,15 +175,23 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 	}
 
 	var parts []string
+	var figures []schema.ChunkFigure
+	end := 0
 	var img string
 	var mediaRef *entity.MediaRef
 	mergePositions := pdfCandidate && !hasOneChunkSpreadsheetItems(src)
 	pdfSources := make([]json.RawMessage, 0, len(src))
 	posSources := make([]json.RawMessage, 0, len(src))
 	for _, it := range src {
-		if t := itemTextOrFallback(it); t != "" {
-			// Strip parser coordinate tags before joining (see emitOne).
-			parts = append(parts, removeTag(t))
+		t := itemTextOrFallback(it)
+		if len(parts) > 0 && t != "" {
+			end++
+		}
+		figures = append(figures, shiftFigures(it.Figures, end)...)
+		if t != "" {
+			part := removeTag(t)
+			parts = append(parts, part)
+			end += utf8.RuneCountInString(part)
 		}
 		if img == "" && it.Image != "" {
 			img = it.Image
@@ -193,11 +209,11 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 		}
 	}
 	merged := strings.Join(parts, "\n")
-	if strings.TrimSpace(merged) == "" && img == "" && mediaRef == nil {
+	if strings.TrimSpace(merged) == "" && img == "" && mediaRef == nil && len(figures) == 0 {
 		return schema.ChunkDoc{}, "", false
 	}
 	out := schema.ChunkDoc{
-		Text:     merged,
+		Text: merged, Figures: figures,
 		DocType:  "text",
 		MediaRef: mediaRef,
 	}
@@ -249,29 +265,4 @@ func isPDFSource(upstream schema.ChunkerFromUpstream) bool {
 
 func init() {
 	MustRegisterChunker(ComponentNameOneChunker)
-}
-
-// One keeps a single owner even when the document contains only figures.
-func oneImageBlock(items []schema.ChunkDoc) imageBlock {
-	block := imageBlock{}
-	var body []schema.ChunkDoc
-	offset := 0
-	for i, item := range items {
-		if itemDocType(item) == "image" {
-			block.images = append(block.images, imageAttachment{figure: &items[i], occurrence: i, offset: offset})
-			continue
-		}
-		item.Text = removeTag(itemTextOrFallback(item))
-		if item.Text == "" {
-			continue
-		}
-		if len(body) > 0 {
-			offset++
-		}
-		body = append(body, item)
-		offset += len(item.Text)
-	}
-	block.chunk, _, _ = buildOneChunkFromItems(body, nil, true)
-	block.chunk.DocType = "text"
-	return block
 }

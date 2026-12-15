@@ -14,6 +14,7 @@ import (
 type runKey struct{}
 
 type Run struct {
+	Enabled         bool // Set after validating the effective pipeline configuration.
 	deferSettlement bool
 	Task            *entity.IngestionTask
 	Cache           chunkcache.Store

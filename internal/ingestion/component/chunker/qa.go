@@ -96,14 +96,42 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	}
 
 	lang, _ := inputs["lang"].(string)
-	if items := c.param.imageItems(ctx, upstream); len(items) > 0 {
-		return publishImageBlocks(ctx, db, upstream, c.qaImageBlocks(items, lang, upstream.FileType), nil)
-	}
 	fileType := upstream.FileType
 	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
 		fileType = "csv"
 	}
-	return chunkOutputs(c.qaChunks(extractQAJSON(schema.PickChunks(upstream.Chunks, upstream.JSONResult), fileType), lang)), nil
+	refs := c.param.prepareBody(ctx, &upstream)
+	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
+	pairs := extractQAJSON(items, fileType)
+	docs := c.qaChunks(pairs, lang)
+	if refs {
+		first := 0
+		for i, item := range items {
+			end := first
+			for end < len(pairs) && pairs[end].source == i {
+				end++
+			}
+			if isDocumentFigure(item) {
+				docs = append(docs, item)
+			}
+			for _, fig := range item.Figures {
+				owner := 0
+				if end-first != 1 {
+					owner = -1
+					if rows := parser.PDFPositionRowsFromJSON(item.PDFPositions); len(rows) == end-first {
+						owner = qaFigureRow(rows, *fig.Source)
+					}
+				}
+				if parent, _ := fig.Source.GetExtraString("parent_table_id"); owner < 0 || parent != "" {
+					docs = append(docs, *fig.Source)
+					continue
+				}
+				appendFigure(&docs[first+owner], fig)
+			}
+			first = end
+		}
+	}
+	return chunkOutputs(docs), nil
 }
 
 func (c *QAChunkerComponent) qaChunks(qaPairs []qaPair, lang string) []schema.ChunkDoc {
@@ -158,6 +186,7 @@ func (c *QAChunkerComponent) qaChunks(qaPairs []qaPair, lang string) []schema.Ch
 }
 
 type qaPair struct {
+	source   int
 	Question string
 	Answer   string
 	// RowNum is the 0-based source line/record index, mapped to
@@ -384,7 +413,7 @@ func detectDelimiter(text string) string {
 func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 	var pairs []qaPair
 	strictCSV := strings.EqualFold(fileType, "csv")
-	for _, item := range items {
+	for i, item := range items {
 		var tmp []qaPair
 		td := tableDataOf(item)
 		txt, _ := itemText(item)
@@ -421,6 +450,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 		// pair its own tuple (R1: a row chunk must not carry the whole
 		// table's matrix in positions[0]).
 		for _, p := range tmp {
+			p.source = i
 			p.Sheet = item.Sheet
 			p.SheetIndex = item.SheetIndex
 			p.Image = item.Image
@@ -503,9 +533,6 @@ func init() {
 	MustRegisterChunker(ComponentNameQAChunker)
 }
 
-var questionLabel = regexp.MustCompile("(?i)^(问题|问|question|q|user) *[:：]")
-var answerLabel = regexp.MustCompile("(?i)^(回答|答案|答|answer|a|assistant) *[:：]")
-
 // A single page box cannot distinguish several pairs. Accept a row only
 // when the source has one ordered box per pair and it contains the figure.
 func qaFigureRow(rows [][]float64, figure schema.ChunkDoc) int {
@@ -526,94 +553,4 @@ func qaFigureRow(rows [][]float64, figure schema.ChunkDoc) int {
 		}
 	}
 	return match
-}
-
-func (c *QAChunkerComponent) qaImageBlocks(items []schema.ChunkDoc, lang, fileType string) []imageBlock {
-	var blocks []imageBlock
-	var pairs []qaPair
-	var owners []int
-	addPair := func(pair qaPair) {
-		owners = append(owners, len(blocks))
-		pairs = append(pairs, pair)
-		blocks = append(blocks, imageBlock{})
-	}
-	var pairRows [][]float64
-	owner, page := -1, 0
-	for i := 0; i < len(items); i++ {
-		item := items[i]
-		if next := imagePage(item); next > 0 {
-			if page > 0 && page != next {
-				owner = -1
-			}
-			page = next
-		}
-		if itemDocType(item) == "image" {
-			if len(pairRows) > 0 {
-				owner = -1
-				if row := qaFigureRow(pairRows, item); row >= 0 {
-					owner = owners[len(owners)-len(pairRows)+row]
-				}
-			}
-			if parent, _ := item.GetExtraString("parent_table_id"); owner < 0 || parent != "" {
-				// A table cell does not establish ownership of any nearby answer.
-				blocks = append(blocks, imageBlock{chunk: item})
-				continue
-			}
-			b := &blocks[owner]
-			b.images = append(b.images, imageAttachment{figure: &items[i], occurrence: i, offset: -1})
-			continue
-		}
-		owner = -1
-		pairRows = nil
-		extracted := extractQAJSON(items[i:i+1], fileType)
-		if len(extracted) == 0 && questionLabel.MatchString(strings.TrimSpace(item.Text)) {
-			// Explicit labels allow question figures even when the answer starts on another page.
-			j := i + 1
-			for j < len(items) && itemDocType(items[j]) == "image" {
-				j++
-			}
-			if j < len(items) && answerLabel.MatchString(strings.TrimSpace(items[j].Text)) {
-				answer := items[j]
-				owner = len(blocks)
-				addPair(qaPair{Question: item.Text, Answer: answer.Text, RowNum: 0, PDFPositions: mergeRawPositionMatrix(item.PDFPositions, answer.PDFPositions), Positions: mergeRawPositionMatrix(item.Positions, answer.Positions)})
-				for k := i + 1; k < j; k++ {
-					blocks[owner].images = append(blocks[owner].images, imageAttachment{figure: &items[k], occurrence: k})
-				}
-				i = j
-				page = imagePage(answer)
-				continue
-			}
-		}
-		if len(extracted) == 1 {
-			owner = len(blocks)
-		} else if len(extracted) > 1 {
-			rows := parser.PDFPositionRowsFromJSON(item.PDFPositions)
-			if len(rows) == len(extracted) {
-				pairRows = rows
-			}
-		}
-		for _, pair := range extracted {
-			if len(extracted) > 1 {
-				pair.Image = ""
-				pair.MediaRef = nil
-			}
-			addPair(pair)
-		}
-		if len(extracted) > 1 && hasMediaPayload(item) {
-			blocks = append(blocks, imageBlock{chunk: item})
-		}
-	}
-	for i, chunk := range c.qaChunks(pairs, lang) {
-		block := &blocks[owners[i]]
-		block.chunk = chunk
-		for j := range block.images {
-			image := &block.images[j]
-			if image.offset < 0 {
-				image.offset = len(chunk.Text)
-			} else {
-				image.offset = strings.IndexByte(chunk.Text, '\t')
-			}
-		}
-	}
-	return blocks
 }

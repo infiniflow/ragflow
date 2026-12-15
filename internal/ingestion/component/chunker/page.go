@@ -37,7 +37,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/ingestion/imageupload"
+
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
 
@@ -96,28 +96,14 @@ func (c *PageChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs m
 	if len(items) == 0 {
 		return emptyOutputs(), nil
 	}
-	if c.param.forwardImage && imageupload.FromContext(ctx) != nil {
-		return chunkOutputs(items), nil
-	}
+
 	if hasSlideNumberItems(items) {
-		if c.param.enabled(ctx, upstream) {
-			images := make(map[int][]imageAttachment)
-			docs := buildSlideChunks(items, defaultMaxSlideChunkTokens, images)
-			blocks := make([]imageBlock, len(docs))
-			for i, doc := range docs {
-				blocks[i] = imageBlock{chunk: doc, images: images[i]}
-			}
-			return publishImageBlocks(ctx, db, upstream, blocks, nil)
-		}
-		items = mergeSlideItems(items, defaultMaxSlideChunkTokens)
+		items = buildSlideChunks(items, defaultMaxSlideChunkTokens, c.param.references(ctx))
 		if len(items) == 0 {
 			return emptyOutputs(), nil
 		}
-	} else if items := c.param.imageItems(ctx, upstream); len(items) > 0 {
-		blocks := splitImageBlocks(items, nil, func(body []schema.ChunkDoc, sources [][]pdfSourceSpan) ([]schema.ChunkDoc, [][]pdfSourceSpan) {
-			return body, sources
-		})
-		return publishImageBlocks(ctx, db, upstream, blocks, nil)
+	} else if c.param.prepareBody(ctx, &upstream) {
+		items = schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 	}
 	return chunkOutputs(items), nil
 }
@@ -150,7 +136,7 @@ func slideNumberOf(doc schema.ChunkDoc) (int, bool) {
 }
 
 type slideUnit struct {
-	figure *imageAttachment
+	figure *schema.ChunkFigure
 	text   string
 	table  *entity.TableData
 }
@@ -166,10 +152,10 @@ type slideGroup struct {
 // slide_number into one chunk per slide. Non-slide items (without slide_number)
 // are emitted in order alongside slide groups.
 func mergeSlideItems(items []schema.ChunkDoc, maxTokens int) []schema.ChunkDoc {
-	return buildSlideChunks(items, maxTokens, nil)
+	return buildSlideChunks(items, maxTokens, false)
 }
 
-func buildSlideChunks(items []schema.ChunkDoc, maxTokens int, images map[int][]imageAttachment) []schema.ChunkDoc {
+func buildSlideChunks(items []schema.ChunkDoc, maxTokens int, references bool) []schema.ChunkDoc {
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxSlideChunkTokens
 	}
@@ -193,6 +179,10 @@ func buildSlideChunks(items []schema.ChunkDoc, maxTokens int, images map[int][]i
 			slots = append(slots, slot{group: g})
 		}
 
+		if references && isDocumentFigure(item) {
+			g.units = append(g.units, slideUnit{figure: &schema.ChunkFigure{Source: &items[index], Index: index}})
+			continue
+		}
 		// Pick the primary visual attachment for the slide (preferring the
 		// largest browser-renderable MediaRef payload so a main figure/diagram
 		// wins over smaller graphics and unrenderable metafiles never emit
@@ -207,10 +197,6 @@ func buildSlideChunks(items []schema.ChunkDoc, maxTokens int, images map[int][]i
 			g.inlineImage = item.Image
 		}
 
-		if images != nil && isDocumentFigure(item) {
-			g.units = append(g.units, slideUnit{figure: &imageAttachment{figure: &items[index], occurrence: index}})
-			continue
-		}
 		text := strings.TrimSpace(item.Text)
 		if item.TableData != nil && len(item.TableData.Grid) > 0 {
 			// decodeChunkerFromUpstream materializes table HTML into item.Text;
@@ -242,48 +228,52 @@ func buildSlideChunks(items []schema.ChunkDoc, maxTokens int, images map[int][]i
 			out = append(out, buildSlideChunkDoc(g.slideNum, "", "image", g.mediaRef, g.inlineImage))
 			continue
 		}
-		out = append(out, splitSlideUnits(g.slideNum, g.units, maxTokens, g.mediaRef, g.inlineImage, images, len(out))...)
+		out = append(out, splitSlideUnits(g.slideNum, g.units, maxTokens, g.mediaRef, g.inlineImage)...)
 	}
 	return out
 }
 
-func splitSlideUnits(slideNum int, units []slideUnit, maxTokens int, mediaRef *entity.MediaRef, inlineImage string, images map[int][]imageAttachment, base int) []schema.ChunkDoc {
-	attach := func(i, offset int, fig *imageAttachment) {
-		a := *fig
-		a.offset = offset
-		images[base+i] = append(images[base+i], a)
-	}
+func splitSlideUnits(slideNum int, units []slideUnit, maxTokens int, mediaRef *entity.MediaRef, inlineImage string) []schema.ChunkDoc {
+	var figures []schema.ChunkFigure
 	rendered := make([]string, 0, len(units))
 	for _, u := range units {
 		if u.text != "" {
 			rendered = append(rendered, u.text)
 		}
 	}
-	if len(rendered) == 0 && images == nil {
+	if len(units) == 0 {
 		return nil
 	}
 	full := strings.Join(rendered, "\n")
 	fullTokens := tokenizeStr(full)
 	if fullTokens <= maxTokens {
-		if images != nil {
-			end := 0
-			for _, u := range units {
-				if u.figure != nil {
-					attach(0, end, u.figure)
-					continue
-				}
-				if end > 0 {
-					end++
-				}
-				end += len(u.text)
+		doc := buildSlideChunkDoc(slideNum, full, "text", mediaRef, inlineImage)
+		end := 0
+		for _, u := range units {
+			if u.figure != nil {
+				u.figure.Offset = end
+				doc.Figures = append(doc.Figures, *u.figure)
+				continue
 			}
+			if end > 0 {
+				end++
+			}
+			end += visibleLength(u.text)
 		}
-		return []schema.ChunkDoc{buildSlideChunkDoc(slideNum, full, "text", mediaRef, inlineImage)}
+		return []schema.ChunkDoc{doc}
 	}
 
 	heading := ""
-	if units[0].table == nil && len(rendered) > 0 {
-		heading = extractSlideHeading(rendered[0])
+	if len(rendered) > 0 {
+		for _, unit := range units {
+			if unit.figure != nil {
+				continue
+			}
+			if unit.table == nil {
+				heading = extractSlideHeading(rendered[0])
+			}
+			break
+		}
 	}
 	headingOverhead := 0
 	if heading != "" {
@@ -302,14 +292,21 @@ func splitSlideUnits(slideNum int, units []slideUnit, maxTokens int, mediaRef *e
 		return body
 	}
 
-	var subTexts []string
+	var subTexts []schema.ChunkDoc
 	var current []string
 
 	flush := func() {
 		if len(current) == 0 {
 			return
 		}
-		subTexts = append(subTexts, assemble(len(subTexts), current))
+		if len(subTexts) > 0 {
+			mediaRef = nil
+			inlineImage = ""
+		}
+		doc := buildSlideChunkDoc(slideNum, assemble(len(subTexts), current), "text", mediaRef, inlineImage)
+		doc.Figures = figures
+		figures = nil
+		subTexts = append(subTexts, doc)
 		current = nil
 	}
 
@@ -349,7 +346,8 @@ func splitSlideUnits(slideNum int, units []slideUnit, maxTokens int, mediaRef *e
 
 	for _, u := range units {
 		if u.figure != nil {
-			attach(len(subTexts), len(assemble(len(subTexts), current)), u.figure)
+			u.figure.Offset = visibleLength(assemble(len(subTexts), current))
+			figures = append(figures, *u.figure)
 			continue
 		}
 		if u.table != nil {
@@ -370,17 +368,7 @@ func splitSlideUnits(slideNum int, units []slideUnit, maxTokens int, mediaRef *e
 		zap.Int("max_tokens", maxTokens),
 		zap.Int("sub_chunks", len(subTexts)))
 
-	out := make([]schema.ChunkDoc, 0, len(subTexts))
-	for i, text := range subTexts {
-		var ref *entity.MediaRef
-		var img string
-		if i == 0 {
-			ref = mediaRef
-			img = inlineImage
-		}
-		out = append(out, buildSlideChunkDoc(slideNum, text, "text", ref, img))
-	}
-	return out
+	return subTexts
 }
 
 func splitOversizedSlideTable(td *entity.TableData, full string, budget int) []string {

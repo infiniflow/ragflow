@@ -87,8 +87,8 @@ func TestImageCanvasOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	effective := p.componentOverrides(cfg)
-	if err := p.prepareImageNodes(effective); err != nil {
-		t.Fatal(err)
+	if enabled, err := p.prepareImageNodes(effective); err != nil || !enabled {
+		t.Fatalf("expected image references enabled, got %v %v", enabled, err)
 	}
 	page, _ := effective["PageChunker:a"].(map[string]any)
 	if page[schema.ForwardImageSource] != true {

@@ -352,15 +352,19 @@ func canonicalChunkText(ck schema.ChunkDoc) string {
 // keeps the source from colliding with ordinary chunk text.
 const mediaChunkIDPrefix = "\x00media:"
 
-const finalChunkIDKey = "_final_chunk_id"
-
 // canonicalChunkID derives the crop/upload key from the canonical chunk source.
 // The decorator in register.go reuses stamped IDs or derives the same identity
 // from finalized text, media payloads and crop regions for chunks without a stamp.
 // Title-family media IDs also retain source identity when context or headings
 // give distinct captionless media the same text.
 func canonicalChunkID(docID string, ck schema.ChunkDoc) string {
-	if ck.ID != "" && string(ck.Extra[finalChunkIDKey]) == "true" {
+	if ck.ID != "" && ck.Extra[schema.ParentImageIdentityKey] != nil {
+		return ck.ID
+	}
+	if len(ck.Figures) > 0 {
+		return imageOwnerID(docID, canonicalChunkText(ck), ck.Figures)
+	}
+	if ck.ID != "" && string(ck.Extra[titleMediaContextIDKey]) == "true" {
 		return ck.ID
 	}
 	return common.ChunkID(docID, chunkIDSource(ck))
@@ -464,6 +468,9 @@ func mediaChunkIdentity(image, imgID string, ref *entity.MediaRef) string {
 func materializeMediaContext(ck schema.ChunkDoc) schema.ChunkDoc {
 	if ck.ContextAbove == "" && ck.ContextBelow == "" {
 		return ck
+	}
+	if len(ck.Figures) > 0 {
+		ck.Figures = shiftFigures(ck.Figures, visibleLength(ck.ContextAbove))
 	}
 	setChunkText(&ck, removeTag(schema.ContextualText(ck)))
 	ck.ContextAbove = ""

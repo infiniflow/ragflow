@@ -2,6 +2,7 @@ import {
   buildDocumentImageUrl,
   useAuthenticatedImageUrl,
 } from '@/components/image';
+import { TableChunkPattern, sanitizeChunkText } from '@/utils/dom-util';
 import { Button } from '@/components/ui/button';
 import type { IReferenceChunk } from '@/interfaces/database/chat';
 import type { IChunkImageRef } from '@/interfaces/database/chunk-image';
@@ -160,7 +161,11 @@ function AnchoredImages({
           <Fragment key={ref.image_id}>
             {before}
             <div className="my-2 whitespace-normal">
-              <ChunkImage url={ref.src} caption={ref.caption} />
+              <ChunkImage
+                url={ref.src}
+                caption={ref.caption}
+                showCaption={!!ref.caption && !content.includes(ref.caption)}
+              />
             </div>
           </Fragment>
         );
@@ -191,12 +196,28 @@ export function ChunkImages({
     setExpanded(event.currentTarget.open);
   }
 
-  const inline = (!showExcerpt || expanded) && (
-    <AnchoredImages
-      content={content}
-      refs={refs.map((ref) => ({ ...ref, src: resolveURL(ref) }))}
-    />
-  );
+  // A text offset can land inside a tag. Let the normal table renderer
+  // handle the complete markup and place its figures after it.
+  const table = TableChunkPattern.test(content);
+  const inline =
+    (!showExcerpt || expanded) &&
+    (table ? (
+      <>
+        {showExcerpt || !children ? (
+          <div
+            dangerouslySetInnerHTML={{ __html: sanitizeChunkText(content) }}
+          />
+        ) : (
+          children
+        )}
+        <Thumbnails refs={refs} imageUrl={resolveURL} showCaption />
+      </>
+    ) : (
+      <AnchoredImages
+        content={content}
+        refs={refs.map((ref) => ({ ...ref, src: resolveURL(ref) }))}
+      />
+    ));
 
   return (
     <PhotoProvider>

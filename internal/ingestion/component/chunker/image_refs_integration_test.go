@@ -109,7 +109,7 @@ func TestMarkdownImageReferencesLifecycle(t *testing.T) {
 	body := []rune(rows[0]["content_with_weight"].(string))
 	for i, caption := range []string{"first", "second"} {
 		offset := refs[i].TextOffset
-		if refs[i].Caption != caption || offset < 0 || offset >= len(body) || !strings.HasPrefix(string(body[offset:]), caption) {
+		if refs[i].Caption != caption || offset < 0 || offset >= len(body) || !strings.HasSuffix(strings.TrimSpace(string(body[:offset])), []string{"A🙂", "B"}[i]) || strings.Contains(string(body), caption) {
 			t.Fatalf("anchor %d in %q does not point to %q", offset, body, caption)
 		}
 	}

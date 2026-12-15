@@ -12,23 +12,17 @@ import (
 
 type pdfSourceSpan struct {
 	start, end              int
-	unit                    int
-	overlap                 bool
 	pdfPositions, positions json.RawMessage
 }
 
 func pdfUnitSources(units []schema.ChunkDoc) [][]pdfSourceSpan {
 	sources := make([][]pdfSourceSpan, len(units))
 	for index, unit := range units {
-		sources[index] = []pdfSourceSpan{pdfUnitSource(unit)}
+		text := removeTag(normalizeGeneralNewlines(unit.Text))
+		start := len(text) - len(strings.TrimLeftFunc(text, unicode.IsSpace))
+		sources[index] = []pdfSourceSpan{{start: start, end: start + len(strings.TrimSpace(text)), pdfPositions: unit.PDFPositions, positions: unit.Positions}}
 	}
 	return sources
-}
-
-func pdfUnitSource(unit schema.ChunkDoc) pdfSourceSpan {
-	text := removeTag(normalizeGeneralNewlines(unit.Text))
-	start := len(text) - len(strings.TrimLeftFunc(text, unicode.IsSpace))
-	return pdfSourceSpan{start: start, end: start + len(strings.TrimSpace(text)), pdfPositions: unit.PDFPositions, positions: unit.Positions}
 }
 
 func splitPDFUnits(units []schema.ChunkDoc, sources [][]pdfSourceSpan, pattern *regexp.Regexp, keepDelimiter bool) ([]schema.ChunkDoc, [][]pdfSourceSpan) {

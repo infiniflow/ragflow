@@ -19,11 +19,11 @@ The custom pipeline's connection menu offers **Token Chunker** and **Title Chunk
 Choose **Image strategy** on the chunker that produces the final chunks. The setting appears when the parser can supply individual figures in reading order. Supported inputs include PDF, Word, HTML, Markdown, slides and EPUB. A text-only parse or a page screenshot alone cannot supply inline figures.
 
 - **Standard** (default) uses the chunker's usual handling of images and previews.
-- **Image references** keeps each image with its surrounding text. For example, if a single chunk contains a description, two diagrams and a conclusion, retrieving the conclusion also returns both diagrams in reading order. Text overlap does not duplicate images. An image without a reliable owner, such as one between ambiguous Q&A pairs, can remain separate.
+- **Image references** uses the chunker's usual text splitting rules, then places each figure at its original position in the resulting text. Image captions do not count toward the chunk size. For example, if a single chunk contains a description, two diagrams and a conclusion, retrieving the conclusion also returns both diagrams in reading order. Text overlap does not duplicate images. An image without a reliable owner, such as one between ambiguous Q&A pairs, can remain separate.
 
 Image references work without a vision model. The **Image context window** is hidden in this mode. Its value is retained for switching back to Standard. The **Table context window** still applies where available. Reparse existing documents after changing the strategy.
 
-In a custom pipeline, connect the parser directly to the chunker. In a pipeline with an intermediate Page Chunker that forwards the original items, set the strategy only on the final chunker. In `parser_config`, use the actual component ID as the key.
+In a custom pipeline, connect the parser directly to the chunker. In a pipeline with an intermediate Page Chunker that groups slides, set the strategy only on the final chunker. In `parser_config`, use the actual component ID as the key.
 
 ```json
 {

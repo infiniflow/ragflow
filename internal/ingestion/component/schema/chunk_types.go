@@ -83,10 +83,21 @@ func (m ChunkerFileMeta) MarshalJSON() ([]byte, error) {
 	return json.Marshal(raw)
 }
 
+// ChunkFigure is a transient occurrence anchored to a Unicode offset in the
+// visible body. It exists only between parser output and image upload.
+type ChunkFigure struct {
+	Source *ChunkDoc `json:"-"`
+	Index  int
+	Offset int
+}
+
+const ChunkFiguresKey = "_chunk_figures"
+
 // ChunkDoc is the typed chunk item shared by chunker/tokenizer
 // boundaries. Common fields are explicit; dynamic enrichments are
 // preserved in Extra for forward compatibility.
 type ChunkDoc struct {
+	Figures       []ChunkFigure   `json:"-"`
 	Text          string          `json:"text,omitempty"`
 	DocType       string          `json:"doc_type_kwd,omitempty"`
 	TKNums        *int            `json:"tk_nums,omitempty"`
@@ -271,9 +282,13 @@ func ChunkDocFromMap(in map[string]any) (ChunkDoc, error) {
 	// owned storage. Let JSON normalize invalid UTF-8 as usual.
 	body, share := in["text"].(string)
 	share = share && utf8.ValidString(body)
-	if share {
+	figures, _ := in[ChunkFiguresKey].([]ChunkFigure)
+	if _, ok := in[ChunkFiguresKey]; share || ok {
 		in = maps.Clone(in)
-		delete(in, "text")
+		delete(in, ChunkFiguresKey)
+		if share {
+			delete(in, "text")
+		}
 	}
 	b, err := json.Marshal(in)
 	if err != nil {
@@ -286,6 +301,7 @@ func ChunkDocFromMap(in map[string]any) (ChunkDoc, error) {
 	if share {
 		doc.Text = body
 	}
+	doc.Figures = figures
 	return doc, nil
 }
 
@@ -367,7 +383,11 @@ func chunkDocFromDocItem(it parser.DocItem) (ChunkDoc, error) {
 // ToMap converts a typed chunk back to the generic map form used by
 // runtime.Component boundaries.
 func (d ChunkDoc) ToMap() map[string]any {
-	return d.wireMap()
+	m := d.wireMap()
+	if len(d.Figures) > 0 {
+		m[ChunkFiguresKey] = d.Figures
+	}
+	return m
 }
 
 // ChunkDocsToMaps converts a typed chunk slice to the generic map form.
@@ -384,10 +404,6 @@ const (
 	ParentImageIdentityKey = "_parent_image_identity"
 	ParentImageRefsKey     = "_parent_image_refs"
 )
-
-// EmbeddingTextKey carries alternate input for chunks whose full text exceeds
-// the embedding window. The tokenizer removes it before emitting index rows.
-const EmbeddingTextKey = "_embedding_text"
 
 // ContextualText joins a chunk's body with its surrounding media context in
 // the order materializes it:

@@ -697,7 +697,7 @@ type lineRecord struct {
 	preserveOrder bool
 	sheet         string
 	sheetIndex    *int
-	sourceIndex   int
+	figures       []schema.ChunkFigure
 	contextAbove  string
 	contextBelow  string
 }

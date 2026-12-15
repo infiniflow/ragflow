@@ -31,8 +31,10 @@ import (
 	kvrocks "ragflow/internal/engine/kvrocks"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/ingestion/imageupload"
 	"ragflow/internal/ingestion/mediacache"
 	"ragflow/internal/parser/media"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
@@ -277,8 +279,13 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	// Run-level setups (keyed by cpnID) override the DSL-baked component
 	// setups at compile time (higher priority; see canvas.WithOverrideParams).
 	effective := p.componentOverrides(overrideParams)
-	if err := p.prepareImageNodes(effective); err != nil {
+	enabled, err := p.prepareImageNodes(effective)
+	if err != nil {
 		return nil, err
+	}
+	if run := imageupload.FromContext(ctx); enabled && run != nil {
+		run.Enabled = true
+		ctx = parser.WithInlineImages(ctx)
 	}
 	if len(effective) > 0 {
 		compileOpts = append(compileOpts, canvas.WithOverrideParams(effective))

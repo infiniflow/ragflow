@@ -4,21 +4,15 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/imageupload"
 	"ragflow/internal/parser/parser"
-
-	"github.com/cespare/xxhash/v2"
-	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 type chunkerImageParam struct {
@@ -28,227 +22,270 @@ type chunkerImageParam struct {
 
 func (p *chunkerImageParam) updateImageOptions(params map[string]any) {
 	p.forwardImage, _ = params[schema.ForwardImageSource].(bool)
-	p.imageStrategy = schema.ImageStandard
-	if v := params[schema.ImageStrategyKey]; v != nil {
-		p.imageStrategy, _ = v.(string)
+	p.imageStrategy, _ = params[schema.ImageStrategyKey].(string)
+}
+
+func (p chunkerImageParam) references(ctx context.Context) bool {
+	return (p.imageStrategy == schema.ImageReferences || p.forwardImage) && imageupload.FromContext(ctx) != nil
+}
+
+// prepareBody keeps the chunker's existing splitting rules. A downstream
+// chunker can receive figures already positioned by PageChunker.
+func (p chunkerImageParam) prepareBody(ctx context.Context, up *schema.ChunkerFromUpstream) bool {
+	if !p.references(ctx) {
+		return false
 	}
-}
-
-type imageAttachment struct {
-	figure     *schema.ChunkDoc
-	occurrence int
-	offset     int
-	ref        entity.ChunkImageRef
-}
-
-type imageBlock struct {
-	chunk   schema.ChunkDoc
-	sources []pdfSourceSpan
-	images  []imageAttachment
-}
-
-func renderImageBlocks(ctx context.Context, run *imageupload.Run, blocks []imageBlock, split func(*imageBlock) []schema.ChunkDoc) ([]schema.ChunkDoc, error) {
-	kbID, docID := resolveImageUploadContext(ctx, nil)
-	if run.Task == nil || run.Task.DatasetID != kbID || run.Task.DocumentID != docID {
-		return nil, fmt.Errorf("chunk image references require a matching ingestion task")
+	items := schema.PickChunks(up.Chunks, up.JSONResult)
+	if !slices.ContainsFunc(items, isDocumentFigure) {
+		return slices.ContainsFunc(items, func(item schema.ChunkDoc) bool { return len(item.Figures) > 0 })
 	}
-	var chunks []schema.ChunkDoc
-	var missingImages int
-	for _, block := range blocks {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+
+	up.Chunks = detachFigures(items, isPDFSource(*up))
+	up.JSONResult = nil
+	return true
+}
+
+func isDocumentFigure(item schema.ChunkDoc) bool {
+	return itemDocType(item) == "image" && (item.MediaRef != nil || item.Image != "")
+}
+
+// Take figures out of the text budget. Page boundaries constrain ownership,
+// never the chunker's choice of where to split. Unowned figures stay standalone.
+func detachFigures(items []schema.ChunkDoc, pdf bool) []schema.ChunkDoc {
+	// Use PDF coordinates only to locate images. Preserve parser order for
+	// the original chunker (including parsers that emit figures at the end).
+	var order []int
+	if pdf {
+		order = pdfReadingOrder(items)
+	} else {
+		order = make([]int, len(items))
+		for i := range order {
+			order[i] = i
 		}
-		if len(block.images) == 0 {
-			if itemDocType(block.chunk) == "text" {
-				block.chunk.ID = ""
-			}
-			chunks = append(chunks, split(&block)...)
+	}
+	attached := make([]bool, len(items))
+	for i := 0; i < len(items); {
+		if !isDocumentFigure(items[order[i]]) {
+			i++
 			continue
 		}
-
-		children, ownerID, err := block.split(kbID, docID, split)
-		if err != nil {
-			return nil, err
+		end := i + 1
+		for end < len(items) && isDocumentFigure(items[order[end]]) {
+			end++
 		}
-		missing, err := block.attachImages(ctx, run, &children[0], ownerID)
-		if err != nil {
-			return nil, err
-		}
-		missingImages += missing
-		chunks = append(chunks, children...)
-	}
-	if missingImages > 0 {
-		common.Warn("Figures without image material", zap.Int("figures", missingImages))
-	}
-	return chunks, nil
-}
-
-func (block *imageBlock) split(kbID, docID string, split func(*imageBlock) []schema.ChunkDoc) ([]schema.ChunkDoc, string, error) {
-	originalText := block.chunk.Text
-	figureText := assembleImageBlock(block)
-	source := xxhash.New()
-	for _, image := range block.images {
-		fmt.Fprintf(source, "%d:%s:%s\x00", image.occurrence, image.figure.PDFPositions, image.figure.Positions)
-	}
-	identity := fmt.Sprintf("%016x", source.Sum64())
-	children := split(block)
-	if len(children) == 0 {
-		return nil, "", fmt.Errorf("child split discarded the image owner")
-	}
-	if children[0].Mom == "" {
-		ownerID := common.ChunkID(docID, block.chunk.Text+"\x00"+identity)
-		children[0].ID = ownerID
-		if figureText != "" {
-			if err := children[0].SetExtraValue(schema.EmbeddingTextKey, figureText+"\n"+originalText); err != nil {
-				return nil, "", err
-			}
-		}
-		return children, ownerID, nil
-	}
-	ownerID := common.ParentChunkID(kbID, docID, block.chunk.Text, identity)
-	for i := range children {
-		children[i].Mom = block.chunk.Text
-		children[i].ID = common.ChunkID(docID, ownerID+"\x00"+strconv.Itoa(i)+"\x00"+children[i].Text)
-		if err := children[i].SetExtraValue(schema.ParentImageIdentityKey, identity); err != nil {
-			return nil, "", err
-		}
-	}
-	return children, ownerID, nil
-}
-
-func (block *imageBlock) attachImages(ctx context.Context, run *imageupload.Run, first *schema.ChunkDoc, ownerID string) (int, error) {
-	missingImages := 0
-	var refs []entity.ChunkImageRef
-	for i, image := range block.images {
-		data, err := readChunkImage(ctx, *image.figure)
-		if err != nil {
-			return 0, fmt.Errorf("read figure %d: %w", image.occurrence, err)
-		}
-		if len(data) == 0 {
-			missingImages++
-			continue
-		}
-		key, err := run.Register(ctx, ownerID, i, data)
-		if err != nil {
-			return 0, err
-		}
-		imageID, err := uploadOneImage(ctx, ChunkImageUploader, run.Task.DatasetID, key, data)
-		if err != nil {
-			return 0, err
-		}
-		image.ref.ImageID = imageID
-		refs = append(refs, image.ref)
-	}
-
-	if first.Mom != "" {
-		return missingImages, first.SetExtraValue(schema.ParentImageRefsKey, refs)
-	}
-	row := map[string]any{"extra": first.Extra["extra"]}
-	entity.SetChunkImageRefs(row, refs)
-	return missingImages, first.SetExtraValue("extra", row["extra"])
-}
-
-type mergeImageBody func([]schema.ChunkDoc, [][]pdfSourceSpan) ([]schema.ChunkDoc, [][]pdfSourceSpan)
-
-// Tables and page boundaries separate runs so figures cannot borrow text
-// from another page. Only the body text counts towards the merge budget.
-func splitImageBlocks(units []schema.ChunkDoc, unitSources [][]pdfSourceSpan, merge mergeImageBody) []imageBlock {
-	var blocks []imageBlock
-	start, page := 0, 0
-	for i, unit := range units {
-		if parent, ok := unit.GetExtraString("parent_table_id"); ok && parent != "" && itemDocType(unit) == "image" {
-			// A cell image can only belong to its own table, never to the next paragraph.
-			if len(blocks) > 0 && start == i {
-				table := &blocks[len(blocks)-1]
-				if id, _ := table.chunk.GetExtraString("source_table_id"); id == parent {
-					table.images = append(table.images, imageAttachment{figure: &units[i], occurrence: i, offset: len(table.chunk.Text)})
-					start++
+		for j := i; j < end; j++ {
+			idx := order[j]
+			source := &items[idx]
+			fig := schema.ChunkFigure{Source: source, Index: idx}
+			parent, _ := source.GetExtraString("parent_table_id")
+			if i > 0 {
+				prev := &items[order[i-1]]
+				table, _ := prev.GetExtraString("source_table_id")
+				if parent != "" && table == parent && itemDocType(*prev) == "table" || parent == "" && sameBodyPage(*prev, *source) {
+					appendFigure(prev, fig)
+					attached[idx] = true
 					continue
 				}
 			}
-			blocks = append(blocks, mergeImageRun(units[start:i], unitSources, start, merge)...)
-			blocks = append(blocks, imageBlock{chunk: unit})
-			start, page = i+1, 0
-			continue
-		}
-		if itemDocType(unit) == "table" {
-			blocks = append(blocks, mergeImageRun(units[start:i], unitSources, start, merge)...)
-			blocks = append(blocks, imageBlock{chunk: unit, sources: []pdfSourceSpan{{unit: i}}})
-			start, page = i+1, 0
-			continue
-		}
-		if next := imagePage(unit); next > 0 {
-			if page > 0 && next != page {
-				blocks = append(blocks, mergeImageRun(units[start:i], unitSources, start, merge)...)
-				start = i
+			if parent == "" && end < len(items) && sameBodyPage(items[order[end]], *source) {
+				next := &items[order[end]]
+				next.Figures = append(next.Figures, fig)
+				attached[idx] = true
 			}
-			page = next
+		}
+		i = end
+	}
+	body := make([]schema.ChunkDoc, 0, len(items))
+	for i, item := range items {
+		if !attached[i] {
+			body = append(body, item)
 		}
 	}
-	return append(blocks, mergeImageRun(units[start:], unitSources, start, merge)...)
+	return body
 }
 
-func mergeImageRun(units []schema.ChunkDoc, unitSources [][]pdfSourceSpan, base int, merge mergeImageBody) []imageBlock {
-	var body []schema.ChunkDoc
-	var sources [][]pdfSourceSpan
-	var figures []imageAttachment
-	for i, unit := range units {
-		unit.Text = removeTag(normalizeGeneralNewlines(unit.Text))
-		if itemDocType(unit) == "image" {
-			figures = append(figures, imageAttachment{figure: &units[i], occurrence: base + i})
+func sameBodyPage(body, figure schema.ChunkDoc) bool {
+	if itemDocType(body) != "text" || strings.TrimSpace(body.Text) == "" {
+		return false
+	}
+	p, q := imagePage(body), imagePage(figure)
+	return p == 0 || q == 0 || p == q
+}
+
+func appendFigure(doc *schema.ChunkDoc, fig schema.ChunkFigure) {
+	fig.Offset = visibleLength(doc.Text)
+	doc.Figures = append(doc.Figures, fig)
+}
+
+func visibleLength(text string) int { return utf8.RuneCountInString(removeTag(text)) }
+
+func shiftFigures(figures []schema.ChunkFigure, n int) []schema.ChunkFigure {
+	if len(figures) == 0 || n == 0 {
+		return figures
+	}
+	shifted := slices.Clone(figures)
+	for i := range shifted {
+		shifted[i].Offset = max(0, shifted[i].Offset+n)
+	}
+	return shifted
+}
+
+// takeFigures removes the anchors in a completed piece from the remaining
+// source anchors. Repeated headings contribute to size, but not to start.
+func takeFigures(remaining *[]schema.ChunkFigure, start, size int, last bool) []schema.ChunkFigure {
+	var own []schema.ChunkFigure
+	for len(*remaining) > 0 {
+		f := (*remaining)[0]
+		if !last && f.Offset > start+size {
+			break
+		}
+		*remaining = (*remaining)[1:]
+		f.Offset = min(size, max(0, f.Offset-start))
+		own = append(own, f)
+	}
+	return own
+}
+
+// A piece carries only its original figures. Overlap/heading copies shift
+// their offsets but never copy the previous piece's images.
+func splitFigures(src schema.ChunkDoc, parts []schema.ChunkDoc) {
+	if len(src.Figures) == 0 || len(parts) == 0 {
+		return
+	}
+	for i := range parts {
+		parts[i].Figures = nil
+	}
+	remaining := src.Figures
+	text := src.Text
+	start := 0
+	for i := range parts {
+		if len(remaining) == 0 {
+			break
+		}
+		part := &parts[i]
+		// A custom delimiter or a trimmed prefix may have been discarded.
+		if skip := strings.Index(text, part.Text); skip >= 0 {
+			start += visibleLength(text[:skip])
+			text = text[skip+len(part.Text):]
+		}
+		size := visibleLength(part.Text)
+		part.Figures = takeFigures(&remaining, start, size, i == len(parts)-1)
+		start += size
+	}
+}
+
+// The parent owns the full-text offsets. Carry its references once and
+// disambiguate identical parent text using the first occurrence in the document.
+func prepareParents(ctx context.Context, docs []schema.ChunkDoc) {
+	run := imageupload.FromContext(ctx)
+	if run == nil || run.Task == nil {
+		return
+	}
+	kbID, docID := run.Task.DatasetID, run.Task.DocumentID
+	last, index := -1, 0
+	for i := range docs {
+		child := &docs[i]
+		if child.Mom == "" || len(child.Figures) == 0 {
 			continue
 		}
-		if strings.TrimSpace(unit.Text) == "" {
-			continue
+		first := child.Figures[0].Index
+		identity := strconv.Itoa(first)
+		if first != last {
+			last, index = first, 0
+		} else {
+			child.Figures = nil
 		}
-		var spans []pdfSourceSpan
-		if unitSources != nil {
-			spans = unitSources[base+i]
+		_ = child.SetExtraValue(schema.ParentImageIdentityKey, identity)
+		owner := common.ParentChunkID(kbID, docID, child.Mom, identity)
+		child.ID = common.ChunkID(docID, owner+"\x00"+strconv.Itoa(index)+"\x00"+child.Text)
+		index++
+	}
+}
+
+func imageOwnerID(docID, text string, figures []schema.ChunkFigure) string {
+	return common.ChunkID(docID, text+"\x00figure:"+strconv.Itoa(figures[0].Index))
+}
+
+func uploadFigures(ctx context.Context, row map[string]any, kbID, docID string, figures []schema.ChunkFigure) error {
+	run := imageupload.FromContext(ctx)
+	if run == nil || run.Task == nil || run.Task.DatasetID != kbID || run.Task.DocumentID != docID {
+		return fmt.Errorf("chunk image references require a matching ingestion task")
+	}
+	body, _ := row["text"].(string)
+	mom, _ := row["mom"].(string)
+	ownerID := imageOwnerID(docID, body, figures)
+	if mom != "" {
+		identity, _ := row[schema.ParentImageIdentityKey].(string)
+		ownerID = common.ParentChunkID(kbID, docID, mom, identity)
+		body = mom
+	} else {
+		row["id"] = ownerID
+	}
+	size := utf8.RuneCountInString(body)
+	refs := make([]entity.ChunkImageRef, 0, len(figures))
+	var contextText strings.Builder
+	for i, f := range figures {
+		data, err := readChunkImage(ctx, *f.Source)
+		if err != nil {
+			return fmt.Errorf("read figure %d: %w", f.Index, err)
 		}
-		if len(spans) == 0 {
-			spans = []pdfSourceSpan{pdfUnitSource(unit)}
+		if len(data) == 0 {
+			return fmt.Errorf("empty figure %d", f.Index)
 		}
-		// Attachment follows sorted reading order, including delimiter splits.
-		for j := range spans {
-			spans[j].unit = base + i
+		key, err := run.Register(ctx, ownerID, i, data)
+		if err != nil {
+			return err
 		}
-		body = append(body, unit)
-		sources = append(sources, spans)
-	}
-	merged, mergedSources := merge(body, sources)
-	blocks := make([]imageBlock, len(merged))
-	// The spans and figures are both in reading order. Attach each figure
-	// to the preceding non-overlap span, or the first span for leading figures.
-	owner, offset := -1, 0
-	attach := func() {
-		figure := figures[0]
-		figures = figures[1:]
-		figure.offset = offset
-		blocks[owner].images = append(blocks[owner].images, figure)
-	}
-	for i, chunk := range merged {
-		blocks[i] = imageBlock{chunk: chunk, sources: mergedSources[i]}
-		for _, span := range mergedSources[i] {
-			if span.overlap {
-				continue
-			}
-			if owner < 0 {
-				owner, offset = i, span.start
-			}
-			for len(figures) > 0 && figures[0].occurrence < span.unit {
-				attach()
-			}
-			owner, offset = i, span.end
+		imageID, err := uploadOneImage(ctx, ChunkImageUploader, kbID, key, data)
+		if err != nil {
+			return err
+		}
+		ref := figureRef(*f.Source)
+		ref.ImageID = imageID
+		ref.TextOffset = min(f.Offset, size)
+		refs = append(refs, ref)
+		text := strings.TrimSpace(removeTag(f.Source.Text))
+		if text == "" {
+			text = ref.Caption
+		}
+		if text != "" && !strings.Contains(body, text) {
+			contextText.WriteByte('\n')
+			contextText.WriteString(text)
 		}
 	}
-	for len(figures) > 0 && owner >= 0 {
-		attach()
+	// The existing tokenizer consumes context without changing the stored body.
+	if contextText.Len() > 0 {
+		below, _ := row["context_below"].(string)
+		row["context_below"] = below + contextText.String()
 	}
-	// A page without body text keeps standalone figure chunks.
-	for _, figure := range figures {
-		blocks = append(blocks, imageBlock{chunk: *figure.figure})
+	if mom != "" {
+		row[schema.ParentImageRefsKey] = refs
+	} else {
+		entity.SetChunkImageRefs(row, refs)
 	}
-	return blocks
+	return nil
+}
+
+func figureRef(item schema.ChunkDoc) entity.ChunkImageRef {
+	caption, _ := item.GetExtraString("figure_caption")
+	if caption == "" {
+		caption, _ = item.GetExtraString("alt")
+	}
+	if caption == "" {
+		caption = item.Text
+	}
+	positions := parser.PDFPositionRowsFromJSON(item.PDFPositions)
+	if len(positions) == 0 {
+		positions = parser.PDFPositionRowsFromJSON(item.Positions)
+	}
+	ref := entity.ChunkImageRef{Page: imagePage(item), Positions: positions, Caption: strings.TrimSpace(removeTag(caption))}
+	if parent, _ := item.GetExtraString("parent_table_id"); parent != "" {
+		ref.TableID = parent
+		ref.RowIndex = cellIndex(item.Extra["row_index"])
+		ref.ColumnIndex = cellIndex(item.Extra["column_index"])
+		ref.MediaOrder, _ = strconv.Atoi(string(item.Extra["media_order"]))
+	}
+	return ref
 }
 
 func imagePage(unit schema.ChunkDoc) int {
@@ -263,131 +300,6 @@ func imagePage(unit schema.ChunkDoc) int {
 		return int(row[0])
 	}
 	return 0
-}
-
-func assembleImageBlock(block *imageBlock) string {
-	type insertion struct{ offset, totalBytes int }
-	insertions := make([]insertion, 0, len(block.images))
-	var result strings.Builder
-	var figureTexts []string
-	var addedSources []pdfSourceSpan
-	body := block.chunk.Text
-	cursor, runeOffset := 0, 0
-	for i := range block.images {
-		image := &block.images[i]
-		part := body[cursor:image.offset]
-		result.WriteString(part)
-		runeOffset += utf8.RuneCountInString(part)
-		cursor = image.offset
-		imageText := strings.TrimSpace(removeTag(normalizeGeneralNewlines(image.figure.Text)))
-		caption, _ := image.figure.GetExtraString("figure_caption")
-		if caption != "" && strings.HasPrefix(strings.TrimSpace(body[cursor:]), caption) {
-			imageText = strings.TrimSpace(strings.TrimPrefix(imageText, caption))
-		}
-		if imageText != "" && result.Len() > 0 && !strings.HasSuffix(result.String(), "\n") {
-			result.WriteByte('\n')
-			runeOffset++
-		}
-		if caption == "" {
-			caption, _ = image.figure.GetExtraString("alt")
-		}
-		positions := parser.PDFPositionRowsFromJSON(image.figure.PDFPositions)
-		if len(positions) == 0 {
-			positions = parser.PDFPositionRowsFromJSON(image.figure.Positions)
-		}
-		image.ref = entity.ChunkImageRef{
-			TextOffset: runeOffset,
-			Caption:    strings.TrimSpace(removeTag(caption)),
-			Page:       imagePage(*image.figure),
-			Positions:  positions,
-		}
-		if parent, ok := image.figure.GetExtraString("parent_table_id"); ok && parent != "" {
-			image.ref.TableID = parent
-			image.ref.RowIndex = cellIndex(image.figure.Extra["row_index"])
-			image.ref.ColumnIndex = cellIndex(image.figure.Extra["column_index"])
-			image.ref.MediaOrder, _ = strconv.Atoi(string(image.figure.Extra["media_order"]))
-		}
-		if imageText != "" {
-			start := result.Len()
-			result.WriteString(imageText)
-			addedSources = append(addedSources, pdfSourceSpan{start: start, end: result.Len(), pdfPositions: image.figure.PDFPositions, positions: image.figure.Positions})
-			figureTexts = append(figureTexts, imageText)
-			runeOffset += utf8.RuneCountInString(imageText)
-			if cursor < len(body) && body[cursor] != '\n' {
-				result.WriteByte('\n')
-				runeOffset++
-			}
-		}
-		insertions = append(insertions, insertion{offset: cursor, totalBytes: result.Len() - cursor})
-	}
-	result.WriteString(body[cursor:])
-	setChunkText(&block.chunk, result.String())
-	for i := range block.sources {
-		span := &block.sources[i]
-		if j := sort.Search(len(insertions), func(j int) bool { return insertions[j].offset > span.start }); j > 0 {
-			span.start += insertions[j-1].totalBytes
-		}
-		if j := sort.Search(len(insertions), func(j int) bool { return insertions[j].offset >= span.end }); j > 0 {
-			span.end += insertions[j-1].totalBytes
-		}
-	}
-	block.sources = append(block.sources, addedSources...)
-	sort.SliceStable(block.sources, func(i, j int) bool { return block.sources[i].start < block.sources[j].start })
-	return strings.Join(figureTexts, "\n")
-}
-
-func (p chunkerImageParam) enabled(ctx context.Context, up schema.ChunkerFromUpstream) bool {
-	if p.imageStrategy != schema.ImageReferences || imageupload.FromContext(ctx) == nil {
-		return false
-	}
-	return slices.ContainsFunc(schema.PickChunks(up.Chunks, up.JSONResult), isDocumentFigure)
-}
-
-func isDocumentFigure(item schema.ChunkDoc) bool {
-	if itemDocType(item) != "image" {
-		return false
-	}
-	return item.MediaRef != nil || item.Image != ""
-}
-
-// Only PDF coordinates supersede the order supplied by the parser.
-func (p chunkerImageParam) imageItems(ctx context.Context, up schema.ChunkerFromUpstream) []schema.ChunkDoc {
-	if !p.enabled(ctx, up) {
-		return nil
-	}
-	items := schema.PickChunks(up.Chunks, up.JSONResult)
-	if isPDFSource(up) {
-		return sortPDFUnits(items)
-	}
-	return items
-}
-
-func publishImageBlocks(ctx context.Context, db *gorm.DB, up schema.ChunkerFromUpstream, blocks []imageBlock, split func(*imageBlock) []schema.ChunkDoc) (map[string]any, error) {
-	chunks, err := chunkImageBlocks(ctx, db, up, blocks, split)
-	if err != nil {
-		return nil, err
-	}
-	return chunkOutputs(chunks), nil
-}
-
-func chunkImageBlocks(ctx context.Context, db *gorm.DB, up schema.ChunkerFromUpstream, blocks []imageBlock, split func(*imageBlock) []schema.ChunkDoc) ([]schema.ChunkDoc, error) {
-	run := imageupload.FromContext(ctx)
-	if split == nil {
-		split = func(b *imageBlock) []schema.ChunkDoc { return []schema.ChunkDoc{b.chunk} }
-	}
-	chunks, err := renderImageBlocks(ctx, run, blocks, split)
-	if err != nil || !isPDFSource(up) {
-		return chunks, err
-	}
-	chunks = cropWithFinalIDs(chunks, func(docs []schema.ChunkDoc) []schema.ChunkDoc {
-		return cropPDFPreviews(ctx, db, up, docs, "Chunk image references")
-	})
-	return chunks, nil
-}
-
-func forwardImageSource(ctx context.Context, c runtime.Component) bool {
-	page, ok := c.(*PageChunkerComponent)
-	return ok && page.param.forwardImage && imageupload.FromContext(ctx) != nil
 }
 
 func cellIndex(raw []byte) *int {

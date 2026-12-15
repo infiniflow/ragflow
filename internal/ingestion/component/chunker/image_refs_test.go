@@ -39,25 +39,18 @@ func TestImageReferencesStayOnPageAcrossOverlap(t *testing.T) {
 		{Text: "isolated figure", DocType: "image", PageNumber: &pageTwo},
 		{Text: "next page body", DocType: "text", PageNumber: &pageThree},
 	}
-	pattern := compileDelimPattern(c.param.Delimiters)
-	blocks := splitImageBlocks(units, nil, func(body []schema.ChunkDoc, sources [][]pdfSourceSpan) ([]schema.ChunkDoc, [][]pdfSourceSpan) {
-		return c.mergePDFBody(body, sources, pattern, false)
-	})
-	if len(blocks) != 5 {
-		t.Fatalf("blocks = %d, want 5", len(blocks))
+	for i := range units {
+		if units[i].DocType == "image" {
+			units[i].Image = "data"
+		}
 	}
-	if len(blocks[0].images) != 2 || len(blocks[1].images) != 0 {
-		t.Fatalf("figure ownership crossed the overlap: %#v", blocks)
+	chunks := mergeGeneralUnits(detachFigures(units, false), c.param.ChunkTokenSize, c.param.OverlappedPercent, "\n")
+	if len(chunks) != 5 || len(chunks[0].Figures) != 2 || len(chunks[1].Figures) != 0 || chunks[2].DocType != "table" || chunks[3].DocType != "image" {
+		t.Fatalf("unexpected ownership: %#v", chunks)
 	}
-	assembleImageBlock(&blocks[0])
-	refs := blocks[0].images
-	if refs[0].ref.TextOffset != 0 || refs[0].figure.Text != "opening figure" ||
-		!strings.HasPrefix(string([]rune(blocks[0].chunk.Text)[refs[1].ref.TextOffset:]), "boundary figure") {
-		t.Fatalf("page front or boundary anchor changed: %#v", refs)
-	}
-	if blocks[2].chunk.DocType != "table" || blocks[3].chunk.DocType != "image" ||
-		len(blocks[4].images) != 0 {
-		t.Fatalf("table and orphan figure must keep their place: %#v", blocks[2:])
+	refs := chunks[0].Figures
+	if refs[0].Offset != 0 || refs[1].Offset != visibleLength(chunks[0].Text) {
+		t.Fatalf("anchors: %#v", refs)
 	}
 }
 
@@ -165,7 +158,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 			}
 			for i, caption := range []string{"图 1 队列", "图 2 超时"} {
 				refs := entity.StoredChunkImageRefs(rows[i])
-				if len(refs) != 1 || refs[0].Caption != caption || !strings.HasPrefix(string([]rune(rows[i]["text"].(string))[refs[0].TextOffset:]), caption) {
+				if len(refs) != 1 || refs[0].Caption != caption || refs[0].TextOffset != visibleLength(rows[i]["text"].(string)) {
 					t.Fatalf("chunk %d: %v", i, refs)
 				}
 				data, err := store.Get(ctx, "kb", entity.ChunkImageObjectKey("kb", refs[0].ImageID))
@@ -197,7 +190,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := c.Invoke(imageupload.WithRun(media.WithCache(ctx, cache), run), nil, map[string]any{
+		out, err := (&imageUploadDecorator{inner: c}).Invoke(imageupload.WithRun(media.WithCache(ctx, cache), run), nil, map[string]any{
 			"name": "missing.pdf", "file_type": "pdf", "bucket": "kb", "path": "missing.pdf",
 			"json": []map[string]any{{"text": "body", "doc_type_kwd": "text", "page_number": 1}, cached, omitted},
 		})
@@ -205,7 +198,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows := outputChunks(t, out)
-		if len(rows) != 1 || cache.gets != 1 || len(journal.writes) != 1 {
+		if len(rows) != 2 || cache.gets != 1 || len(journal.writes) != 1 {
 			t.Fatalf("got %d chunks, %d cache reads and %d uploads", len(rows), cache.gets, len(journal.writes))
 		}
 		refs := entity.StoredChunkImageRefs(rows[0])
@@ -222,7 +215,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := c.Invoke(imageupload.WithRun(ctx, &imageupload.Run{}), nil, input)
+		out, err := (&imageUploadDecorator{inner: c}).Invoke(imageupload.WithRun(ctx, &imageupload.Run{}), nil, input)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +224,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 			t.Fatal("missing standard chunks")
 		}
 		for _, row := range rows {
-			if entity.HasChunkImageRefs(row) || row[schema.ParentImageIdentityKey] != nil {
+			if len(entity.StoredChunkImageRefs(row)) > 0 || row[schema.ParentImageIdentityKey] != nil {
 				t.Fatal("standard chunk has enhanced metadata")
 			}
 		}
@@ -247,7 +240,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		run := &imageupload.Run{Task: &entity.IngestionTask{DocumentID: "doc", DatasetID: "kb"}}
 		in := maps.Clone(input)
 		in["json"] = []map[string]any{block("text", "text", 210, 228), missing}
-		if _, err := c.Invoke(imageupload.WithRun(ctx, run), nil, in); err == nil {
+		if _, err := (&imageUploadDecorator{inner: c}).Invoke(imageupload.WithRun(ctx, run), nil, in); err == nil {
 			t.Fatal("missing cached images must fail without re-cropping the PDF")
 		}
 	})
@@ -292,7 +285,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 				t.Errorf("missing text preview for %s", chunks[0]["id"])
 			}
 			if len(tc.children) > 0 {
-				if len(parents) != 1 || len(chunks) != 6 {
+				if len(parents) != 1 || len(chunks) != 3 {
 					t.Fatalf("rows: %d parents, %d children", len(parents), len(chunks))
 				}
 				owner = parents[0]
@@ -308,7 +301,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 				t.Fatalf("logged %d image writes, want 2", len(journal.writes))
 			}
 			text := owner["content_with_weight"].(string)
-			if want := "段 A😊\n图 1 队列\n段 B\n图 2 超时\n视觉描述\n段 C"; strings.TrimSuffix(text, "\n") != want {
+			if want := "段 A😊\n段 B\n段 C"; strings.TrimSuffix(text, "\n") != want {
 				t.Fatalf("content = %q, want %q", text, want)
 			}
 			refs := entity.StoredChunkImageRefs(owner)
@@ -316,7 +309,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 				t.Fatalf("refs = %#v", refs)
 			}
 			for i, ref := range refs {
-				if !strings.HasPrefix(string([]rune(text)[ref.TextOffset:]), ref.Caption) || ref.Page != 1 {
+				if !strings.HasSuffix(strings.TrimSpace(string([]rune(text)[:ref.TextOffset])), []string{"段 A😊", "段 B"}[i]) || ref.Page != 1 {
 					t.Fatalf("ref %d uses incorrect Unicode anchor: %#v", i, ref)
 				}
 				data, err := store.Get(ctx, "kb", entity.ChunkImageObjectKey("kb", ref.ImageID))
@@ -362,7 +355,7 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 		{"Hierarchy", NewHierarchyTitleChunker, items, []int{2}},
 		{"Manual", NewManualChunker, items, []int{2}},
 		{"QA", NewQAChunker, qa, []int{2, 1}},
-		{"QA separate", NewQAChunker, []map[string]any{text("问题：如何配置？", 1), figure("图1", 1), text("回答：打开设置", 2), figure("图2", 2)}, []int{2}},
+		{"QA separate", NewQAChunker, []map[string]any{text("问题：如何配置？", 1), figure("图1", 1), text("回答：打开设置", 2), figure("图2", 2)}, []int{0, 0}},
 		{"QA ambiguous", NewQAChunker, []map[string]any{text("Q1\tA1\nQ2\tA2", 1), figure("图1", 1)}, []int{0, 0, 0}},
 		{"One", NewOneChunker, pages, []int{3}},
 		{"One figures only", NewOneChunker, []map[string]any{figure("图1", 1), figure("图2", 2)}, []int{2}},
@@ -376,7 +369,7 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 				t.Fatal(err)
 			}
 			input := map[string]any{"name": "a.pdf", "file_type": "pdf", "json": tc.items}
-			out, err := c.Invoke(imageupload.WithRun(ctx, run), nil, input)
+			out, err := (&imageUploadDecorator{inner: c}).Invoke(imageupload.WithRun(ctx, run), nil, input)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -392,7 +385,7 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 				}
 				for _, ref := range refs {
 					count++
-					if ref.Caption != "图"+string(rune('0'+count)) || !strings.HasPrefix(string([]rune(row["text"].(string))[ref.TextOffset:]), ref.Caption) {
+					if ref.Caption != "图"+string(rune('0'+count)) || ref.TextOffset > visibleLength(toString(row["text"])) || strings.Contains(toString(row["text"]), ref.Caption) {
 						t.Fatalf("bad anchor %v in %v", ref, row["text"])
 					}
 				}
@@ -438,7 +431,7 @@ func TestPDFImageTokenBoundaries(t *testing.T) {
 			input := map[string]any{"name": "paper.pdf", "file_type": "pdf", "json": []map[string]any{
 				{"text": first, "doc_type_kwd": "text"}, {"text": "only caption", "doc_type_kwd": "image", "image": img}, {"text": "second paragraph", "doc_type_kwd": "text"},
 			}}
-			out, err := c.Invoke(ctx, nil, input)
+			out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, input)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -447,7 +440,7 @@ func TestPDFImageTokenBoundaries(t *testing.T) {
 			for _, row := range rows {
 				if len(entity.StoredChunkImageRefs(row)) == 1 {
 					hits++
-					if !strings.Contains(row["text"].(string), "finish\nonly caption") {
+					if !strings.HasSuffix(strings.TrimSpace(string([]rune(toString(row["text"]))[:entity.StoredChunkImageRefs(row)[0].TextOffset])), "finish") {
 						t.Fatalf("bad image owner: %v", row)
 					}
 				}
@@ -478,7 +471,7 @@ func TestPDFImagePageForwardsSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := outputChunks(t, intermediate)
-	if len(rows) != 2 || rows[1]["id"] != nil || rows[1]["image"] == nil || intermediate["name"] != "slides.pdf" || intermediate["lang"] != "english" {
+	if len(rows) != 1 || rows[0]["id"] != nil || rows[0][schema.ChunkFiguresKey] == nil || intermediate["name"] != "slides.pdf" || intermediate["lang"] != "english" {
 		t.Fatal("intermediate Page lost source data or claimed image ownership")
 	}
 	out, err := (&imageUploadDecorator{inner: token}).Invoke(ctx, nil, intermediate)
@@ -501,7 +494,7 @@ func TestPDFImageTitleMultilineOwner(t *testing.T) {
 		{"text": "Chapter A\n" + strings.Repeat("first ", 80) + "\nChapter B\n" + strings.Repeat("middle ", 310) + "last", "doc_type_kwd": "text"},
 		{"text": "caption", "doc_type_kwd": "image", "image": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="},
 	}}
-	out, err := c.Invoke(ctx, nil, input)
+	out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +503,7 @@ func TestPDFImageTitleMultilineOwner(t *testing.T) {
 	for _, row := range rows {
 		if len(entity.StoredChunkImageRefs(row)) == 1 {
 			hits++
-			if !strings.Contains(row["text"].(string), "last\ncaption") {
+			if !strings.HasSuffix(strings.TrimSpace(string([]rune(toString(row["text"]))[:entity.StoredChunkImageRefs(row)[0].TextOffset])), "last") {
 				t.Errorf("wrong title owner: %v", row["text"])
 			}
 		}
@@ -524,19 +517,22 @@ func TestPDFImageQAPairPositions(t *testing.T) {
 	c := &QAChunkerComponent{}
 	questions := schema.ChunkDoc{DocType: "text", Text: "one\tfirst answer\ntwo\tsecond answer", PDFPositions: []byte("[[1,0,100,10,40],[1,0,100,50,90]]")}
 	figure := schema.ChunkDoc{DocType: "image", Text: "figure", PDFPositions: []byte("[[1,5,20,60,70]]")}
-	blocks := c.qaImageBlocks([]schema.ChunkDoc{questions, figure}, "english", "pdf")
-	if len(blocks) != 2 || len(blocks[0].images) != 0 || len(blocks[1].images) != 1 {
-		t.Fatal("figure should belong to the second pair only")
+	c.param.imageStrategy = schema.ImageReferences
+	ctx := imageReferenceContext(t)
+	figure.Image = "YWJj"
+	run := func() []map[string]any {
+		out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, map[string]any{"name": "doc.pdf", "file_type": "pdf", "lang": "english", "json": []map[string]any{questions.ToMap(), figure.ToMap()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outputChunks(t, out)
 	}
-	expected := c.qaChunks(extractQAJSON([]schema.ChunkDoc{questions}, "pdf"), "english")
-	assembleImageBlock(&blocks[1])
-	got := blocks[1].chunk
-	if got.Text != "Question: two\tAnswer: second answer\nfigure" || got.ContentLtks != expected[1].ContentLtks || got.ContentSmLtks != expected[1].ContentSmLtks {
-		t.Errorf("QA format or question tokens changed: %v", got)
+	rows := run()
+	if len(rows) != 2 || len(entity.StoredChunkImageRefs(rows[0])) != 0 || len(entity.StoredChunkImageRefs(rows[1])) != 1 || rows[1]["text"] != "Question: two\tAnswer: second answer" {
+		t.Fatalf("unexpected QA output: %v", rows)
 	}
 	figure.PDFPositions = nil
-	blocks = c.qaImageBlocks([]schema.ChunkDoc{questions, figure}, "english", "pdf")
-	if len(blocks) != 3 || blocks[2].chunk.DocType != "image" {
+	if rows = run(); len(rows) != 3 || rows[2]["doc_type_kwd"] != "image" {
 		t.Fatal("unlocated figure must stay separate")
 	}
 }
@@ -570,7 +566,7 @@ func TestOrderedChunkImageReferences(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		output, err := comp.Invoke(imageupload.WithRun(ctx, run), nil, map[string]any{"name": "sample." + format, "file_type": format, "json": items})
+		output, err := (&imageUploadDecorator{inner: comp}).Invoke(imageupload.WithRun(ctx, run), nil, map[string]any{"name": "sample." + format, "file_type": format, "json": items})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -583,22 +579,21 @@ func TestOrderedChunkImageReferences(t *testing.T) {
 		for _, kind := range []string{ComponentNameTokenChunker, ComponentNameGeneralChunker, ComponentNameOneChunker} {
 			t.Run(kind+"/"+format, func(t *testing.T) {
 				rows := invoke(kind, format, []map[string]any{text("A🙂"), image("图一"), text("B"), image("图二"), text("C")})
-				if len(rows) != 1 {
-					t.Fatalf("chunks: %#v", rows)
-				}
-				refs := entity.StoredChunkImageRefs(rows[0])
-				body := rows[0]["text"].(string)
-				if len(refs) != 2 || refs[0].ImageID == refs[1].ImageID || rows[0]["media_ref"] != nil || rows[0]["image"] != nil {
-					t.Fatalf("chunk: %#v", rows[0])
-				}
-				for i, caption := range []string{"图一", "图二"} {
-					offset := refs[i].TextOffset
-					if offset < 0 || offset >= len([]rune(body)) || !strings.HasPrefix(string([]rune(body)[offset:]), caption) || strings.Count(body, caption) != 1 {
-						t.Fatalf("body %q, references %#v", body, refs)
+				count := 0
+				for _, row := range rows {
+					body := toString(row["text"])
+					if row["media_ref"] != nil || row["image"] != nil || strings.Contains(body, "图") {
+						t.Fatalf("chunk: %#v", row)
+					}
+					for _, ref := range entity.StoredChunkImageRefs(row) {
+						if count >= 2 || ref.Caption != []string{"图一", "图二"}[count] || !strings.HasSuffix(strings.TrimSpace(string([]rune(body)[:ref.TextOffset])), []string{"A🙂", "B"}[count]) {
+							t.Fatalf("body %q, ref %#v", body, ref)
+						}
+						count++
 					}
 				}
-				if a, b, c := strings.Index(body, "图一"), strings.Index(body, "B"), strings.Index(body, "图二"); a < 0 || a >= b || b >= c {
-					t.Fatalf("source order changed: %q", body)
+				if count != 2 {
+					t.Fatalf("expected two refs: %v", rows)
 				}
 			})
 		}
@@ -609,7 +604,7 @@ func TestOrderedChunkImageReferences(t *testing.T) {
 			{"doc_type_kwd": "image", "text": "cell picture", "parent_table_id": "t", "row_index": 0, "column_index": 1, "media_order": 2},
 			text("after table"),
 		})
-		if len(rows) != 2 || entity.HasChunkImageRefs(rows[1]) {
+		if len(rows) != 2 || len(entity.StoredChunkImageRefs(rows[1])) > 0 {
 			t.Fatalf("chunks: %v", rows)
 		}
 		refs := entity.StoredChunkImageRefs(rows[0])
@@ -662,14 +657,137 @@ func TestLongSlideAttachesFiguresOnce(t *testing.T) {
 		}
 		items = append(items, item)
 	}
-	refs := make(map[int][]imageAttachment)
-	chunks := buildSlideChunks(items, 40, refs)
-	if len(chunks) < 2 || len(refs) != 2 || len(refs[0]) != 1 || len(refs[len(chunks)-1]) != 1 {
-		t.Fatalf("%d chunks, images: %#v", len(chunks), refs)
+	chunks := buildSlideChunks(items, 40, true)
+	if len(chunks) < 2 {
+		t.Fatal("expected a split slide")
 	}
-	for i, images := range refs {
-		if images[0].offset > len(chunks[i].Text) {
-			t.Fatalf("offset outside chunk %d", i)
+	for i, ch := range chunks {
+		want := 0
+		if i == 0 || i == len(chunks)-1 {
+			want = 1
 		}
+		if len(ch.Figures) != want || want == 1 && ch.Figures[0].Offset != visibleLength(ch.Text) && !(i == 0 && ch.Figures[0].Offset == 7) {
+			t.Fatalf("unexpected slide chunk %d: %v", i, ch)
+		}
+	}
+}
+
+func TestReferencesPreserveBody(t *testing.T) {
+	ctx := imageReferenceContext(t)
+	for _, tc := range []struct {
+		name, kind, format string
+		left, right        string
+		page               int
+		params             map[string]any
+	}{
+		{"token children", ComponentNameTokenChunker, "pdf", "alpha", "beta", 1, map[string]any{"children_delimiters": []string{"。"}}},
+		{"general children", ComponentNameGeneralChunker, "pdf", "alpha", "beta", 1, map[string]any{"children_delimiters": []string{"。"}}},
+		{"token pages", ComponentNameTokenChunker, "pdf", "alpha", "beta", 2, nil},
+		{"general pages", ComponentNameGeneralChunker, "pdf", "alpha", "beta", 2, nil},
+		{"docx records", ComponentNameGeneralChunker, "docx", "## a", "## b", 1, map[string]any{"delimiters": []string{"`##`"}}},
+		{"position tags", ComponentNameTokenChunker, "pdf", "alpha@@1\t0\t1\t2\t3##", "beta", 1, nil},
+		{"markdown", ComponentNameGeneralChunker, "md", "alpha", "beta", 1, nil},
+		{"title", ComponentNameTitleChunker, "docx", "alpha", "beta", 1, map[string]any{"levels": [][]string{{"^Chapter"}}, "hierarchy": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(references bool) []map[string]any {
+				params := map[string]any{"chunk_token_size": 512}
+				maps.Copy(params, tc.params)
+				items := []map[string]any{{"text": tc.left, "doc_type_kwd": "text", "page_number": 1}}
+				if references {
+					params[schema.ImageStrategyKey] = schema.ImageReferences
+					items = append(items, map[string]any{"text": "示意图。说明。", "doc_type_kwd": "image", "image": "YWJj", "page_number": 1})
+				}
+				items = append(items, map[string]any{"text": tc.right, "doc_type_kwd": "text", "page_number": tc.page})
+				c, err := newChunkerByName(tc.kind, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, map[string]any{"name": "a." + tc.format, "file_type": tc.format, "json": items})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return outputChunks(t, out)
+			}
+			want, got := run(false), run(true)
+			if len(got) != len(want) {
+				t.Fatalf("got %d chunks, want %d", len(got), len(want))
+			}
+			count := 0
+			for i, row := range got {
+				for _, key := range []string{"text", "mom", "tk_nums", "positions", "_pdf_positions", "page_number"} {
+					if !reflect.DeepEqual(row[key], want[i][key]) {
+						t.Errorf("chunk %d %s = %#v, want %#v", i, key, row[key], want[i][key])
+					}
+				}
+				count += len(entity.StoredChunkImageRefs(row))
+				if row[schema.ParentImageRefsKey] != nil {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("got %d image owners", count)
+			}
+		})
+	}
+}
+
+func TestTitleTableFigurePreservesContext(t *testing.T) {
+	ctx := imageReferenceContext(t)
+	for _, tc := range mediaContextComponents(t, map[string]any{"table_context_size": 1, schema.ImageStrategyKey: schema.ImageReferences}) {
+		t.Run(tc.name, func(t *testing.T) {
+			items := titleContextFixture(t)[:3]
+			items[1]["source_table_id"] = "t"
+			run := func(input []map[string]any) []map[string]any {
+				out, err := (&imageUploadDecorator{inner: tc.comp}).Invoke(ctx, nil, map[string]any{"name": "test.docx", "json": input})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return outputChunks(t, out)
+			}
+			want := run(items)
+			fig := map[string]any{"doc_type_kwd": "image", "image": pngBase64, "text": "cell description", "parent_table_id": "t", "row_index": 0, "column_index": 1}
+			got := run([]map[string]any{items[0], items[1], fig, items[2]})
+			if len(got) != 3 || len(want) != 3 || got[1]["text"] != want[1]["text"] {
+				t.Fatalf("table body changed: %v", got)
+			}
+			refs := entity.StoredChunkImageRefs(got[1])
+			if len(refs) != 1 || refs[0].TableID != "t" || refs[0].TextOffset != visibleLength("Alpha explains the table.\n"+renderedChunkText(t, items[1])) {
+				t.Fatalf("bad table offset: %v in %q", refs, got[1]["text"])
+			}
+		})
+	}
+}
+
+func TestPageGroupsSlidesBeforeTokenReferences(t *testing.T) {
+	ctx := imageReferenceContext(t)
+	page, err := NewPageChunker(map[string]any{schema.ForwardImageSource: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := NewTokenChunker(map[string]any{schema.ImageStrategyKey: schema.ImageReferences})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := (&imageUploadDecorator{inner: page}).Invoke(ctx, nil, map[string]any{"name": "slides.pptx", "file_type": "pptx", "json": []map[string]any{
+		{"text": "slide A🙂", "slide_number": 1, "doc_type_kwd": "text"},
+		{"text": "figure", "slide_number": 1, "doc_type_kwd": "image", "image": pngBase64},
+		{"text": "slide B", "slide_number": 1, "doc_type_kwd": "text"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := outputChunks(t, out)
+	if len(rows) != 1 || rows[0]["text"] != "slide A🙂\nslide B" || rows[0]["img_id"] != nil {
+		t.Fatalf("page grouping: %v", rows)
+	}
+	out, err = (&imageUploadDecorator{inner: token}).Invoke(ctx, nil, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = outputChunks(t, out)
+	refs := entity.StoredChunkImageRefs(rows[0])
+	if len(rows) != 1 || len(refs) != 1 || refs[0].TextOffset != 8 || rows[0][schema.ChunkFiguresKey] != nil || rows[0]["text"] != "slide A🙂\nslide B" {
+		t.Fatalf("token output: %v", rows)
 	}
 }
