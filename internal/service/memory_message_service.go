@@ -778,7 +778,11 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 	// A session batch travels with the task: the worker extracts the turns as one
 	// conversation, which is what lets a later turn refine an earlier one instead
 	// of producing two unrelated facts.
-	if turns := msg.turns(); len(turns) > 1 {
+	// Any turn list travels as `turns`, including a one-element messages array:
+	// for that payload shape the top-level user_input / agent_response are
+	// empty, so requiring more than one turn dropped the only turn the caller
+	// sent and extraction saw an empty conversation.
+	if turns := msg.turns(); len(turns) > 0 {
 		encoded := make([]map[string]any, 0, len(turns))
 		for _, turn := range turns {
 			encoded = append(encoded, map[string]any{

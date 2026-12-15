@@ -658,7 +658,15 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 			"memory_id":    []string{mem.ID},
 			"message_type": consolidationSourceTypes(),
 			"status":       1,
-			"must_not":     map[string]interface{}{"exists": "consolidated_at"},
+			// Each exclusion is independent: already-merged rows, rows a pass
+			// gave up on (they would otherwise fill the batch window and starve
+			// every later row), and forgotten rows (consolidating one would
+			// resurrect its statement as an observation).
+			"must_not": []interface{}{
+				map[string]interface{}{"exists": "consolidated_at"},
+				map[string]interface{}{"exists": "consolidation_failed_at"},
+				map[string]interface{}{"exists": "forget_at"},
+			},
 		},
 		MatchExprs: []interface{}{},
 		OrderBy:    (&enginetypes.OrderByExpr{}).Asc("message_id"),
@@ -753,7 +761,11 @@ func (s *MemoryService) hasUnconsolidatedRows(ctx context.Context, mem *CreateMe
 			"memory_id":    []string{mem.ID},
 			"message_type": consolidationSourceTypes(),
 			"status":       1,
-			"must_not":     map[string]interface{}{"exists": "consolidated_at"},
+			"must_not": []interface{}{
+				map[string]interface{}{"exists": "consolidated_at"},
+				map[string]interface{}{"exists": "consolidation_failed_at"},
+				map[string]interface{}{"exists": "forget_at"},
+			},
 		},
 		MatchExprs: []interface{}{},
 		OrderBy:    (&enginetypes.OrderByExpr{}).Asc("message_id"),
@@ -788,6 +800,11 @@ func (s *MemoryService) loadObservations(ctx context.Context, mem *CreateMemoryR
 			"memory_id":    []string{mem.ID},
 			"message_type": []string{memoryObservationType},
 			"status":       1,
+			// A forgotten observation is gone: it must not be offered as a merge
+			// target nor rewritten back into the page.
+			"must_not": []interface{}{
+				map[string]interface{}{"exists": "forget_at"},
+			},
 		},
 		MatchExprs: []interface{}{},
 		OrderBy:    (&enginetypes.OrderByExpr{}).Desc("valid_at").Desc("message_id"),
@@ -985,6 +1002,7 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 	batchContext := consolidationRowsContext(rows)
 
 	assigned := make(map[string]string, len(rows)) // source doc id -> observation doc id
+	skipped := make(map[string]struct{})           // rows an explicit skip action disposed of
 	applied := 0
 	for _, action := range actions {
 		sourceDocIDs, sourceMessages := resolveActionRows(action.SourceMessageIDs, rowByDocID)
@@ -1103,22 +1121,27 @@ func (s *MemoryMessageService) applyConsolidation(ctx context.Context, mem *Crea
 			applied++
 
 		case consolidationActionSkip:
-			// Nothing to write: the rows are stamped below as considered.
+			// Nothing to write: these rows are stamped consolidated below.
+			for _, docID := range sourceDocIDs {
+				skipped[docID] = struct{}{}
+			}
 		}
 	}
 
 	if err := s.stampObservationRows(ctx, mem, indexName, rowByDocID, assigned, stamp); err != nil {
 		return applied, err
 	}
-	// Chatter and rows the model left out of every action were still shown to
-	// it, so stamping them stops them from being re-sent every pass.
-	unassigned := make([]consolidationSourceRow, 0, len(rows))
+	// Only rows an explicit skip action disposed of are stamped. A row the reply
+	// never mentioned is a partial reply, not a decision: stamping it here would
+	// drop its statement from consolidation forever. Leaving it unconsolidated
+	// means the next pass reads it again.
+	skippedRows := make([]consolidationSourceRow, 0, len(skipped))
 	for _, row := range rows {
-		if _, ok := assigned[row.ID]; !ok {
-			unassigned = append(unassigned, row)
+		if _, ok := skipped[row.ID]; ok {
+			skippedRows = append(skippedRows, row)
 		}
 	}
-	if err := s.markRowsConsolidated(ctx, mem, unassigned, now); err != nil {
+	if err := s.markRowsConsolidated(ctx, mem, skippedRows, now); err != nil {
 		return applied, err
 	}
 
@@ -1230,20 +1253,22 @@ func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *Creat
 	meta := observationMeta(key, group, sourceMessages, nil)
 	meta.Context = context
 	message := map[string]any{
-		"id":              docID,
-		"message_id":      messageID,
-		"message_type":    memoryObservationType,
-		"fact_type":       memoryFactTypeObservation,
-		"source_id":       0,
-		"memory_id":       mem.ID,
-		"user_id":         mem.Memory.UserID,
-		"agent_id":        "",
-		"session_id":      "",
-		"content":         text,
-		"valid_at":        validAt,
-		"mentioned_at":    mentionedAt,
-		"invalid_at":      nil,
-		"forget_at":       nil,
+		"id":           docID,
+		"message_id":   messageID,
+		"message_type": memoryObservationType,
+		"fact_type":    memoryFactTypeObservation,
+		"source_id":    0,
+		"memory_id":    mem.ID,
+		"user_id":      mem.Memory.UserID,
+		"agent_id":     "",
+		"session_id":   "",
+		"content":      text,
+		"valid_at":     validAt,
+		"mentioned_at": mentionedAt,
+		"invalid_at":   nil,
+		// forget_at is deliberately absent: a fresh observation must not carry a
+		// tombstone column at all, and writing it (even as nil) turned a
+		// forgotten row's mark into something the writer could clear.
 		"status":          true,
 		"meta":            encodeMemoryRowMeta(meta),
 		"consolidated_at": stamp,
@@ -1895,15 +1920,19 @@ func (s *MemoryService) ResetConsolidation(ctx context.Context, memoryID string)
 	}
 	// Clearing the mark is the whole reset: this column is the only failure
 	// signal (see memoryRowFailed), so the rows become mergeable again at once.
+	// The document stores remove the field: `exists` is the predicate both the
+	// skip and the failed-row count use, and an empty string still exists there.
+	// Column-backed engines store empty as not-set (their exists checks length).
+	clearing := map[string]interface{}{"consolidation_failed_at": ""}
+	if engineType := s.docEngine.GetType(); engineType == "elasticsearch" || engineType == "opensearch" {
+		clearing = map[string]interface{}{"remove": "consolidation_failed_at"}
+	}
 	if err := s.docEngine.UpdateChunks(ctx,
 		map[string]interface{}{
 			"memory_id": []string{mem.ID},
 			"exists":    "consolidation_failed_at",
 		},
-		// "" rather than nil: the mark is a string column and every engine
-		// and mapper handles an empty string; a nil value is what
-		// update-by-query backends can reject, which leaves rows unmergeable.
-		map[string]interface{}{"consolidation_failed_at": ""},
+		clearing,
 		indexNames[0], mem.ID); err != nil {
 		return nil, fmt.Errorf("memory: reset consolidation failures for %s: %w", mem.ID, err)
 	}

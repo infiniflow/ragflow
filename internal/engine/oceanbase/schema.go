@@ -186,7 +186,26 @@ var chunkExtraColumns = selectColumnDefinitions(chunkColumns,
 	"n_hop_with_weight",
 )
 
-var memoryColumns = []columnDefinition{
+// memoryExtraColumns are the row fields extraction, consolidation and the
+// validity/occurrence filters read. Appended to fresh memory tables and ensured
+// on existing ones by CreateChunkStore; normalizeMemory drops undeclared fields,
+// so their absence lost meta, fact_type, occurrence windows and consolidation
+// marks on every write.
+var memoryExtraColumns = []columnDefinition{
+	{"mentioned_at", "VARCHAR(64) NULL"},
+	{"occurred_start", "VARCHAR(64) NULL"},
+	{"occurred_end", "VARCHAR(64) NULL"},
+	{"occurred_start_flt", "DOUBLE NULL"},
+	{"occurred_end_flt", "DOUBLE NULL"},
+	{"valid_at_flt", "DOUBLE NULL"},
+	{"invalid_at_flt", "DOUBLE NULL"},
+	{"meta", "LONGTEXT NULL"},
+	{"fact_type_kwd", "VARCHAR(64) NULL"},
+	{"consolidated_at", "VARCHAR(64) NULL"},
+	{"consolidation_failed_at", "VARCHAR(64) NULL"},
+}
+
+var memoryColumns = append([]columnDefinition{
 	{"id", "VARCHAR(256) NOT NULL PRIMARY KEY"},
 	{"message_id", "VARCHAR(256) NOT NULL"},
 	{"message_type_kwd", "VARCHAR(64) NULL"},
@@ -202,7 +221,7 @@ var memoryColumns = []columnDefinition{
 	{"status_int", "INTEGER NOT NULL DEFAULT 1"},
 	{"content_ltks", "LONGTEXT NULL"},
 	{"tokenized_content_ltks", "LONGTEXT NULL"},
-}
+}, memoryExtraColumns...)
 
 var metadataColumns = []columnDefinition{
 	{"id", "VARCHAR(256) NOT NULL PRIMARY KEY"},
@@ -257,6 +276,13 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 	case strings.HasPrefix(baseName, "memory_"):
 		if err := e.ensureTable(ctx, baseName, memoryColumns, "ob_memory_"); err != nil {
 			return err
+		}
+		// Existing memory tables predate the consolidation/occurrence columns;
+		// add each missing one so upgraded tables stop dropping those fields.
+		for _, column := range memoryExtraColumns {
+			if err := e.ensureColumn(ctx, baseName, column, "ob_memory_"); err != nil {
+				return err
+			}
 		}
 		for _, field := range memoryIndexColumns {
 			if err := e.ensureRegularIndex(ctx, baseName, field, "ob_memory_"); err != nil {

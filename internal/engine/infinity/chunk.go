@@ -341,6 +341,11 @@ var memoryRowExtraColumns = []struct {
 	// mentioned_at is when the conversation said the row, as opposed to
 	// valid_at, which is when it happened.
 	{Name: "mentioned_at", Type: "varchar", Default: ""},
+	// The validity companions: existing memory tables predate them (new ones
+	// get them from message_infinity_mapping.json), and an as-of / window
+	// filter over a missing column matches nothing.
+	{Name: "valid_at_flt", Type: "float", Default: 0.0},
+	{Name: "invalid_at_flt", Type: "float", Default: 0.0},
 	// occurred_start/occurred_end are the event's own window; valid_at and
 	// invalid_at answer "is this still the current state" instead. The _flt
 	// companions make a "what happened between X and Y" question a range.

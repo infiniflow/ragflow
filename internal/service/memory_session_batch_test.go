@@ -134,3 +134,36 @@ func containsProbePart(probe, part string) bool {
 	}
 	return false
 }
+
+// TestSingleTurnMessagesPayloadKeepsItsTurn pins the fix for a one-element
+// messages array: the top-level user_input/agent_response are empty for that
+// shape, so encoding turns only when there was more than one dropped the sole
+// turn and extraction saw an empty conversation.
+func TestSingleTurnMessagesPayloadKeepsItsTurn(t *testing.T) {
+	at := "2026-03-01 10:00:00"
+	msg := MemoryMessage{
+		UserID:    "user-1",
+		AgentID:   "agent-1",
+		SessionID: "s-1",
+		CreatedAt: at,
+		Turns: []MemoryTurn{
+			{UserInput: "where should I go?", AgentResponse: "Lisbon.", CreatedAt: at},
+		},
+	}
+	_, task := buildMemoryTaskRecords(7, "mem-1", msg)
+	raw, ok := task.Input["turns"]
+	if !ok {
+		t.Fatal("single-turn messages payload was not encoded as turns")
+	}
+	encoded, ok := raw.([]map[string]any)
+	if !ok || len(encoded) != 1 {
+		t.Fatalf("turns = %#v, want one encoded turn", raw)
+	}
+	decoded, err := memoryMessageFromTaskInput(task.Input)
+	if err != nil {
+		t.Fatalf("decode task input: %v", err)
+	}
+	if got := renderTranscript(decoded.turns()); !strings.Contains(got, "Lisbon.") {
+		t.Fatalf("transcript lost the turn: %q", got)
+	}
+}
