@@ -17,6 +17,8 @@
 import json
 import logging
 
+import requests
+
 from .base import Base
 
 logger = logging.getLogger(__name__)
@@ -104,6 +106,18 @@ class Session(Base):
             raise Exception(f"Unknown session type: {self.__session_type}")
 
         if stream:
+            if res.status_code >= 400:
+                with res:
+                    # Keep the API error message when the server returns JSON instead of SSE.
+                    if res.headers.get("Content-Type", "").partition(";")[0].strip().lower() == "application/json":
+                        try:
+                            error = res.json()
+                        except ValueError:
+                            error = None
+                        if isinstance(error, dict) and error.get("code", 0) != 0 and error.get("message"):
+                            raise requests.HTTPError(error["message"], response=res)
+                    res.raise_for_status()
+
             for line in res.iter_lines(decode_unicode=True):
                 if not line:
                     continue  # Skip empty lines
