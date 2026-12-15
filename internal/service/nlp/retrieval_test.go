@@ -447,7 +447,7 @@ func TestRetrievalRerankCandidatesGuardPrecedesPaginationGuard(t *testing.T) {
 	_, err := service.Retrieval(t.Context(), &RetrievalRequest{
 		Question:               "alpha",
 		TenantIDs:              []string{"tenant-1"},
-		Page:                   7,
+		Page:                   8,
 		PageSize:               10,
 		RerankModel:            modelModule.NewRerankModel(&captureDriver{}, nil, nil, 0),
 		KNNTopK:                &top,
