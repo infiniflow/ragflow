@@ -71,15 +71,6 @@ func (e KCCompileEvent) Subject() string {
 // Marshal serializes the event to JSON.
 func (e KCCompileEvent) Marshal() ([]byte, error) { return json.Marshal(e) }
 
-// ParseEvent deserializes a KCCompileEvent from raw message bytes.
-func ParseEvent(data []byte) (KCCompileEvent, error) {
-	var e KCCompileEvent
-	if err := json.Unmarshal(data, &e); err != nil {
-		return KCCompileEvent{}, err
-	}
-	return e, nil
-}
-
 // defaultPublisher is the package-level Publisher used by the publishing path
 // (PublishCompleted / PublishDeleted). It is installed by Provision (called
 // once by the owning Ingestor at startup). Until then, publishing is a no-op.
