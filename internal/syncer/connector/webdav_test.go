@@ -270,8 +270,12 @@ func TestWebDAVConnectorOpenSyncWaitsForSlowDownloadBody(t *testing.T) {
 	if len(batch.Documents) != 1 {
 		t.Fatalf("batch len = %d, want 1", len(batch.Documents))
 	}
-	if string(batch.Documents[0].Blob) != "slow body" {
-		t.Fatalf("blob = %q, want %q", string(batch.Documents[0].Blob), "slow body")
+	blob, err := session.(Fetcher).Fetch(context.Background(), *batch.Documents[0].FetchRef)
+	if err != nil {
+		t.Fatalf("Fetch failed on a body that arrives after the header budget: %v", err)
+	}
+	if string(blob) != "slow body" {
+		t.Fatalf("blob = %q, want %q", string(blob), "slow body")
 	}
 }
 
@@ -290,8 +294,15 @@ func TestWebDAVConnectorOpenSyncBoundsDownloadHeaderWait(t *testing.T) {
 		t.Fatalf("OpenSync failed: %v", err)
 	}
 	defer session.Close()
-	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
-		t.Fatalf("NextBatch = %v, want EOF", err)
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 1 {
+		t.Fatalf("batch len = %d, want 1", len(batch.Documents))
+	}
+	if _, err := session.(Fetcher).Fetch(context.Background(), *batch.Documents[0].FetchRef); err == nil {
+		t.Fatal("Fetch succeeded despite response headers arriving past the header budget")
 	}
 	if len(*getRequests) != 1 {
 		t.Fatalf("download requests = %d, want 1", len(*getRequests))
