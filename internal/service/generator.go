@@ -115,7 +115,7 @@ func KeywordExtraction(ctx context.Context, chatModel *modelModule.ChatModel, co
 
 var (
 	outputPrefixRe = regexp.MustCompile(`(?i)^output:\s*`)
-	newlineRunRe   = regexp.MustCompile(`\n+`)
+	newlineRunRe   = regexp.MustCompile(`[\r\n]+`)
 )
 
 // CrossLanguages translates a question into multiple languages using LLM.
@@ -207,7 +207,7 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 
 	// Parse response
 	result = outputPrefixRe.ReplaceAllString(result, "")
-	result = newlineRunRe.ReplaceAllString(result, "")
+	result = newlineRunRe.ReplaceAllString(result, " ")
 
 	parts := strings.Split(result, "===")
 	var translations []string

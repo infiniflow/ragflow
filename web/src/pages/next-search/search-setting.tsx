@@ -154,11 +154,12 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
 
   const { updateSearch } = useUpdateSearch();
   const [formSubmitLoading, setFormSubmitLoading] = useState(false);
+  const saveDisabled = formSubmitLoading || (llmRequired && !modelsFetched);
   const { data: systemSetting } = useFetchTenantInfo();
   const onSubmit = async (
     formData: IUpdateSearchProps & { tenant_id: string },
   ) => {
-    if (!canEdit) return;
+    if (!canEdit || saveDisabled) return;
     try {
       setFormSubmitLoading(true);
       const {
@@ -234,7 +235,7 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
         <Button
           data-testid="search-settings-save"
           type="submit"
-          disabled={formSubmitLoading}
+          disabled={saveDisabled}
         >
           {formSubmitLoading && (
             <div className="size-4">

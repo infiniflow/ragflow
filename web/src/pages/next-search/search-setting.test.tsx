@@ -1,9 +1,16 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { SearchSetting } from './search-setting';
 
 const mockUpdateSearch = jest.fn();
 const mockCanManageSearch = jest.fn(() => true);
+const mockModelsSettled = jest.fn(() => true);
 
 beforeAll(() => {
   global.ResizeObserver = class {
@@ -32,7 +39,10 @@ jest.mock('@/hooks/use-llm-request', () => {
   return {
     ModelResourceAccessUserIdContext: createContext(null),
     ModelResourceTenantIdContext: createContext(null),
-    useModelValidIds: () => ({ validIds: new Set(['model']), isSettled: true }),
+    useModelValidIds: () => ({
+      validIds: new Set(['model']),
+      isSettled: mockModelsSettled(),
+    }),
   };
 });
 jest.mock('@/hooks/use-stale-dataset-validation', () => ({
@@ -86,6 +96,34 @@ function searchSettings(crossLanguages?: unknown) {
 beforeEach(() => {
   mockUpdateSearch.mockClear();
   mockCanManageSearch.mockReturnValue(true);
+  mockModelsSettled.mockReturnValue(true);
+});
+
+it('blocks button and form submission until cross-language model validation settles', async () => {
+  mockModelsSettled.mockReturnValue(false);
+  const settings = searchSettings(['English']);
+  const { rerender } = render(settings);
+  await screen.findByText('language.english');
+  const save = screen.getByTestId('search-settings-save');
+  await act(async () => {
+    fireEvent.submit(save.closest('form')!);
+  });
+  expect(mockUpdateSearch).not.toHaveBeenCalled();
+  expect(save).toBeDisabled();
+
+  mockModelsSettled.mockReturnValue(true);
+  rerender(searchSettings(['English']));
+  expect(save).toBeEnabled();
+  fireEvent.click(save);
+  await waitFor(() => expect(mockUpdateSearch).toHaveBeenCalledTimes(1));
+});
+
+it('allows saving without LLM features while model validation is pending', async () => {
+  mockModelsSettled.mockReturnValue(false);
+  render(searchSettings([]));
+  await screen.findByText('chat.crossLanguagePlaceholder');
+  fireEvent.click(screen.getByTestId('search-settings-save'));
+  await waitFor(() => expect(mockUpdateSearch).toHaveBeenCalledTimes(1));
 });
 
 it.each([undefined, 'English'])(

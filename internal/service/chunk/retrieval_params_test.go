@@ -81,7 +81,7 @@ func testSearchAppCrossLanguages(t *testing.T, datasetTenantID, userID string) {
 			t.Error("unexpected duplicate translation")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"example===Beispiel"}}]}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"What is\r\nRAG?\n===\nWas ist\nRAG?"}}]}`)
 	}))
 	defer llm.Close()
 	valid := string(entity.StatusValid)
@@ -190,6 +190,17 @@ func testSearchAppCrossLanguages(t *testing.T, datasetTenantID, userID string) {
 				Question: "example", Datasets: []string{"kb"}, SearchID: &app.ID,
 			})
 			checkTranslation(t, tc.want, err)
+		})
+	}
+	if datasetTenantID == app.TenantID {
+		t.Run("multiline translations", func(t *testing.T) {
+			got, err := service.CrossLanguages(ctx, app.TenantID, "team-model", "What is RAG?", []string{"English", "German"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != "What is RAG?\nWas ist RAG?" {
+				t.Errorf("unexpected translated question: %q", got)
+			}
 		})
 	}
 }
