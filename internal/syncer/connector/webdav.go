@@ -253,7 +253,7 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 	}
 	sort.Slice(documents, func(i, j int) bool { return documents[i].SourceID < documents[j].SourceID })
 
-	session := &webdavSyncSession{documents: documents, batchSize: c.batchSize, download: c.downloadFile}
+	session := &webdavSyncSession{documents: documents, batchSize: c.batchSize, download: c.downloadFile, retries: retrySources}
 	if err := session.applyResume(request.Resume); err != nil {
 		return nil, err
 	}
@@ -334,6 +334,10 @@ type webdavSyncSession struct {
 	batchSize int
 	index     int
 	download  func(ctx context.Context, fileURL string) ([]byte, error)
+	// retries holds the source ids selected from SyncRequest.RetrySources.
+	// applyResume keeps them even when they sort at or before the anchor: the
+	// retry set can be attached to a task after its checkpoint was saved.
+	retries   map[string]struct{}
 	slotsOnce sync.Once
 	slots     chan struct{}
 }
@@ -405,6 +409,9 @@ func (s *webdavSyncSession) Fetch(ctx context.Context, ref FetchReference) ([]by
 }
 
 // applyResume advances past the last committed WebDAV document when retrying a task.
+// Retry sources stay in the session even when they sort at or before the anchor:
+// another run may attach them to a task whose checkpoint already passed them, and
+// dropping them would commit an empty retry set while they stay unfetched.
 func (s *webdavSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	if checkpoint == nil {
 		return nil
@@ -413,13 +420,28 @@ func (s *webdavSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	if sourceID == "" {
 		return fmt.Errorf("webdav sync checkpoint has no source anchor: %w", ErrSyncResumeInvalid)
 	}
+	anchor := -1
 	for index, doc := range s.documents {
 		if doc.SourceID == sourceID {
-			s.index = index + 1
-			return nil
+			anchor = index
+			break
 		}
 	}
-	return fmt.Errorf("webdav resume anchor %q was not found in the current listing: %w", sourceID, ErrSyncResumeInvalid)
+	if anchor < 0 {
+		return fmt.Errorf("webdav resume anchor %q was not found in the current listing: %w", sourceID, ErrSyncResumeInvalid)
+	}
+	kept := make([]SourceDocument, 0, len(s.documents)-anchor)
+	for index, doc := range s.documents {
+		if index <= anchor {
+			if _, retry := s.retries[doc.SourceID]; !retry {
+				continue
+			}
+		}
+		kept = append(kept, doc)
+	}
+	s.documents = kept
+	s.index = 0
+	return nil
 }
 
 // webdavSyncCheckpoint returns a resume point after a committed WebDAV document.

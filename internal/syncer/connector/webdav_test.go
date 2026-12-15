@@ -847,6 +847,47 @@ func TestWebDAVConnectorOpenSyncResumesAfterCheckpoint(t *testing.T) {
 	}
 }
 
+// TestWebDAVConnectorOpenSyncResumeKeepsRetryBeforeCheckpoint verifies a retry
+// source sorting at or before the saved anchor is still visited: another run
+// can attach the retry set to a task whose checkpoint already passed it, and
+// dropping it would complete with an empty retry set while the file stays
+// unfetched.
+func TestWebDAVConnectorOpenSyncResumeKeepsRetryBeforeCheckpoint(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
+	server, _, _ := newWebDAVTestServer(t, webDAVTestTree())
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+
+	anchor := connector.sourceID(server.URL + "/docs/gamma.pdf")
+	session, err := connector.OpenSync(t.Context(), SyncRequest{
+		FromBeginning: true,
+		WindowEnd:     mustTime(t, "2026-01-07T00:00:00Z"),
+		Resume:        &SyncCheckpoint{SourceID: anchor, Cursor: anchor},
+		RetrySources: []RetrySource{{
+			SourceID:  connector.sourceID(server.URL + "/docs/alpha.txt"),
+			Failures:  1,
+			UpdatedAt: mustTime(t, "2026-01-02T00:00:00Z"),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("resume OpenSync failed: %v", err)
+	}
+	defer session.Close()
+
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("resume NextBatch failed: %v", err)
+	}
+	want := []string{"docs / alpha.txt", "notes / alpha.txt", "beta.md"}
+	if len(batch.Documents) != len(want) {
+		t.Fatalf("resume documents = %+v, want %v", batch.Documents, want)
+	}
+	for i, identifier := range want {
+		if batch.Documents[i].SemanticIdentifier != identifier {
+			t.Fatalf("resume document[%d] = %q, want %q", i, batch.Documents[i].SemanticIdentifier, identifier)
+		}
+	}
+}
+
 func TestWebDAVConnectorOpenSyncResumeRejectsMissingCheckpoint(t *testing.T) {
 	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
 	server, _, _ := newWebDAVTestServer(t, webDAVTestTree())
