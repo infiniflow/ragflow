@@ -359,7 +359,7 @@ const INLINE_PAIRED_TAGS = new Set([
 function parseHtmlTagEnd(
   content: string,
   start: number,
-): { end: number; hasAssignedAttr: boolean; selfClosing: boolean } | null {
+): { end: number; hasAssignedAttr: boolean } | null {
   let pos = start;
   const len = content.length;
   let hasAssignedAttr = false;
@@ -367,10 +367,9 @@ function parseHtmlTagEnd(
   while (pos < len) {
     while (pos < len && /\s/.test(content[pos])) pos++;
     if (pos >= len) return null;
-    if (content[pos] === '>')
-      return { end: pos + 1, hasAssignedAttr, selfClosing: false };
+    if (content[pos] === '>') return { end: pos + 1, hasAssignedAttr };
     if (content[pos] === '/' && content[pos + 1] === '>') {
-      return { end: pos + 2, hasAssignedAttr, selfClosing: true };
+      return { end: pos + 2, hasAssignedAttr };
     }
     const nameMatch = /^[\p{L}_:][\p{L}\p{M}\p{N}_.:-]*/u.exec(
       content.slice(pos),
@@ -410,7 +409,6 @@ type ParsedTag = {
   end: number;
   name: string;
   isClose: boolean;
-  isSelfClosing: boolean;
   hasAssignedAttr: boolean;
   paired?: boolean;
 };
@@ -438,7 +436,6 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
           end: endComment + 3,
           name: '!--',
           isClose: false,
-          isSelfClosing: true,
           hasAssignedAttr: false,
         });
         i = endComment + 3;
@@ -460,7 +457,6 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
           end,
           name,
           isClose: true,
-          isSelfClosing: false,
           hasAssignedAttr: false,
         });
         i = end;
@@ -492,7 +488,6 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
             end: parsed.end,
             name,
             isClose: false,
-            isSelfClosing: VOID_HTML_TAGS.has(name) || parsed.selfClosing,
             hasAssignedAttr: parsed.hasAssignedAttr,
           });
           i = parsed.end;
@@ -504,10 +499,10 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
     i = start + 1;
   }
 
-  // Match from the inside out so a literal <b> cannot steal a later pair.
+  // HTML ignores a trailing slash on non-void elements, so <b/> still pairs with </b>.
   const pending = new Map<string, ParsedTag[]>();
   for (const tag of tags) {
-    if (tag.isSelfClosing || !INLINE_PAIRED_TAGS.has(tag.name)) continue;
+    if (!INLINE_PAIRED_TAGS.has(tag.name)) continue;
     const stack = pending.get(tag.name);
     if (tag.isClose) {
       const opener = stack?.pop();
@@ -522,12 +517,7 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
   let result = '';
   let lastIndex = 0;
   for (const tag of tags) {
-    if (
-      INLINE_PAIRED_TAGS.has(tag.name) &&
-      !tag.isSelfClosing &&
-      !tag.hasAssignedAttr &&
-      !tag.paired
-    )
+    if (INLINE_PAIRED_TAGS.has(tag.name) && !tag.hasAssignedAttr && !tag.paired)
       continue;
     result +=
       content

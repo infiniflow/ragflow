@@ -182,6 +182,14 @@ describe('decodeAngleBracketEntities', () => {
 });
 
 describe('escapeUnmatchedAngleBrackets', () => {
+  it.each([
+    '<b/>text</b>',
+    '<span />text</span>',
+    '<b><br/>text<img src="/x"/></b>',
+  ])('pairs non-void elements in %s', (html) => {
+    expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
+  });
+
   it('preserves strike and teletype markup', () => {
     const html = '<strike>old</strike> <tt>code</tt>';
     expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
