@@ -1,11 +1,11 @@
-import { useTheme } from "@/components/theme-provider";
+import { useTheme } from '@/components/theme-provider';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { useSetModalState } from "@/hooks/common-hooks";
-import { cn } from "@/lib/utils";
+} from '@/components/ui/tooltip';
+import { useSetModalState } from '@/hooks/common-hooks';
+import { cn } from '@/lib/utils';
 import {
   ConnectionMode,
   ControlButton,
@@ -14,75 +14,75 @@ import {
   Position,
   ReactFlow,
   ReactFlowInstance,
-} from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
-import { AlignHorizontalSpaceAround, NotebookPen } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { useTranslation } from "react-i18next";
-import { ChatSheet } from "../chat/chat-sheet";
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import { AlignHorizontalSpaceAround, NotebookPen } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { ChatSheet } from '../chat/chat-sheet';
 import {
   AgentChatContext,
   AgentChatLogContext,
   AgentInstanceContext,
   CanvasReadonlyContext,
   HandleContext,
-} from "../context";
+} from '../context';
 
-import FormSheet from "../form-sheet/next";
-import { useIsPipeline } from "../hooks/use-is-pipeline";
-import { useCanvasAutoLayout } from "../hooks/use-canvas-auto-layout";
-import { hasPipelineNextOperators } from "../utils/pipeline-connection";
-import { useSelectCanvasData, useValidateConnection } from "../hooks";
-import { useAddNode } from "../hooks/use-add-node";
-import { useBeforeDelete } from "../hooks/use-before-delete";
-import { useCacheChatLog } from "../hooks/use-cache-chat-log";
-import { useConnectionDrag } from "../hooks/use-connection-drag";
-import { Operator } from "../constant";
-import { useDropdownPosition } from "../hooks/use-dropdown-position";
-import useGraphStore from "../store";
-import { useMoveNote } from "../hooks/use-move-note";
-import { usePlaceholderManager } from "../hooks/use-placeholder-manager";
-import { useDropdownManager } from "./context";
-import { AgentBackground } from "@/components/canvas/background";
-import Spotlight from "@/components/spotlight";
-import { useNodeFocusRequest } from "../hooks/use-node-focus-request";
-import { useNodeLoading } from "../hooks/use-node-loading";
+import FormSheet from '../form-sheet/next';
+import { useIsPipeline } from '../hooks/use-is-pipeline';
+import { useCanvasAutoLayout } from '../hooks/use-canvas-auto-layout';
+import { hasPipelineNextOperators } from '../utils/pipeline-connection';
+import { useSelectCanvasData, useValidateConnection } from '../hooks';
+import { useAddNode } from '../hooks/use-add-node';
+import { useBeforeDelete } from '../hooks/use-before-delete';
+import { useCacheChatLog } from '../hooks/use-cache-chat-log';
+import { useConnectionDrag } from '../hooks/use-connection-drag';
+import { Operator } from '../constant';
+import { useDropdownPosition } from '../hooks/use-dropdown-position';
+import useGraphStore from '../store';
+import { useMoveNote } from '../hooks/use-move-note';
+import { usePlaceholderManager } from '../hooks/use-placeholder-manager';
+import { useDropdownManager } from './context';
+import { AgentBackground } from '@/components/canvas/background';
+import Spotlight from '@/components/spotlight';
+import { useNodeFocusRequest } from '../hooks/use-node-focus-request';
+import { useNodeLoading } from '../hooks/use-node-loading';
 import {
   useHideFormSheetOnNodeDeletion,
   useShowDrawer,
-} from "../hooks/use-show-drawer";
-import { useStopMessageUnmount } from "../hooks/use-stop-message";
-import { LogSheet } from "../log-sheet";
-import RunSheet from "../run-sheet";
-import { ButtonEdge } from "./edge";
-import { ReadonlyEdge } from "./edge/readonly-edge";
-import styles from "./index.module.less";
-import { RagNode } from "./node";
-import { AgentNode } from "./node/agent-node";
-import { BeginNode } from "./node/begin-node";
-import { CategorizeNode } from "./node/categorize-node";
-import { ChunkerNode } from "./node/chunker-node";
-import { CompilationNode } from "./node/compilation-node";
-import { DataOperationsNode } from "./node/data-operations-node";
-import { NextStepDropdown } from "./node/dropdown/next-step-dropdown";
-import { ExitLoopNode } from "./node/exit-loop-node";
-import { ExtractorNode } from "./node/extractor-node";
-import { FileNode } from "./node/file-node";
-import { IterationNode, IterationStartNode } from "./node/iteration-node";
-import { KeywordNode } from "./node/keyword-node";
-import { ListOperationsNode } from "./node/list-operations-node";
-import { LoopNode, LoopStartNode } from "./node/loop-node";
-import { MessageNode } from "./node/message-node";
-import NoteNode from "./node/note-node";
-import ParserNode from "./node/parser-node";
-import { PlaceholderNode } from "./node/placeholder-node";
-import { RetrievalNode } from "./node/retrieval-node";
-import { ScoredSwitchNode } from "./node/scored-switch-node";
-import { SwitchNode } from "./node/switch-node";
-import TokenizerNode from "./node/tokenizer-node";
-import { ToolNode } from "./node/tool-node";
-import { VariableAggregatorNode } from "./node/variable-aggregator-node";
-import { VariableAssignerNode } from "./node/variable-assigner-node";
+} from '../hooks/use-show-drawer';
+import { useStopMessageUnmount } from '../hooks/use-stop-message';
+import { LogSheet } from '../log-sheet';
+import RunSheet from '../run-sheet';
+import { ButtonEdge } from './edge';
+import { ReadonlyEdge } from './edge/readonly-edge';
+import styles from './index.module.less';
+import { RagNode } from './node';
+import { AgentNode } from './node/agent-node';
+import { BeginNode } from './node/begin-node';
+import { CategorizeNode } from './node/categorize-node';
+import { ChunkerNode } from './node/chunker-node';
+import { CompilationNode } from './node/compilation-node';
+import { DataOperationsNode } from './node/data-operations-node';
+import { NextStepDropdown } from './node/dropdown/next-step-dropdown';
+import { ExitLoopNode } from './node/exit-loop-node';
+import { ExtractorNode } from './node/extractor-node';
+import { FileNode } from './node/file-node';
+import { IterationNode, IterationStartNode } from './node/iteration-node';
+import { KeywordNode } from './node/keyword-node';
+import { ListOperationsNode } from './node/list-operations-node';
+import { LoopNode, LoopStartNode } from './node/loop-node';
+import { MessageNode } from './node/message-node';
+import NoteNode from './node/note-node';
+import ParserNode from './node/parser-node';
+import { PlaceholderNode } from './node/placeholder-node';
+import { RetrievalNode } from './node/retrieval-node';
+import { ScoredSwitchNode } from './node/scored-switch-node';
+import { SwitchNode } from './node/switch-node';
+import TokenizerNode from './node/tokenizer-node';
+import { ToolNode } from './node/tool-node';
+import { VariableAggregatorNode } from './node/variable-aggregator-node';
+import { VariableAssignerNode } from './node/variable-assigner-node';
 
 export const nodeTypes: NodeTypes = {
   ragNode: RagNode,
@@ -334,10 +334,10 @@ function AgentCanvas({
       currentEventListWithoutMessageById,
     });
   return (
-    <div className={cn(styles.canvasWrapper, "h-[calc(100%-64px)]", className)}>
+    <div className={cn(styles.canvasWrapper, 'h-[calc(100%-64px)]', className)}>
       <svg
         xmlns="http://www.w3.org/2000/svg"
-        style={{ position: "absolute", top: 10, left: 0 }}
+        style={{ position: 'absolute', top: 10, left: 0 }}
       >
         <defs>
           <marker
@@ -402,27 +402,27 @@ function AgentCanvas({
             className="h-full"
             colorMode={theme}
             defaultEdgeOptions={{
-              type: "buttonEdge",
-              markerEnd: "logo",
+              type: 'buttonEdge',
+              markerEnd: 'logo',
               zIndex: 1001, // https://github.com/xyflow/xyflow/discussions/3498
             }}
             nodesDraggable={!readOnly}
             nodesConnectable={!readOnly}
-            deleteKeyCode={readOnly ? null : ["Delete", "Backspace"]}
+            deleteKeyCode={readOnly ? null : ['Delete', 'Backspace']}
             onBeforeDelete={handleBeforeDelete}
             panActivationKeyCode={null}
           >
             <AgentBackground></AgentBackground>
             <Spotlight className="z-0" opcity={0.7} coverage={70} />
             <Controls
-              position={"bottom-center"}
+              position={'bottom-center'}
               orientation="horizontal"
               className="bg-bg-base px-4 py-2 h-auto w-auto gap-2.5 rounded-md [&>button]:!grid [&>button]:!size-4 [&>button]:!place-items-center [&>button]:!border-0 [&>button]:!bg-transparent [&>button]:!p-0 [&>button]:text-text-primary [&>button]:hover:bg-bg-base-hover [&>button]:hover:text-text-primary [&>button]:active:bg-bg-base-active [&_svg]:!block [&_svg]:!size-3 [&_svg]:!max-h-none [&_svg]:!max-w-none [&_svg]:shrink-0"
             >
               {!readOnly && (
                 <ControlButton
                   onClick={arrangeNodes}
-                  aria-label={t("flow.tidyUp")}
+                  aria-label={t('flow.tidyUp')}
                 >
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -431,17 +431,17 @@ function AgentCanvas({
                         strokeWidth={1.5}
                       />
                     </TooltipTrigger>
-                    <TooltipContent>{t("flow.tidyUp")}</TooltipContent>
+                    <TooltipContent>{t('flow.tidyUp')}</TooltipContent>
                   </Tooltip>
                 </ControlButton>
               )}
               {!readOnly && (
-                <ControlButton onClick={showImage} aria-label={t("flow.note")}>
+                <ControlButton onClick={showImage} aria-label={t('flow.note')}>
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <NotebookPen className="!fill-none" strokeWidth={1.5} />
                     </TooltipTrigger>
-                    <TooltipContent>{t("flow.note")}</TooltipContent>
+                    <TooltipContent>{t('flow.note')}</TooltipContent>
                   </Tooltip>
                 </ControlButton>
               )}
@@ -451,9 +451,9 @@ function AgentCanvas({
             <HandleContext.Provider
               value={
                 getConnectionStartContext() || {
-                  nodeId: "",
-                  id: "",
-                  type: "source",
+                  nodeId: '',
+                  id: '',
+                  type: 'source',
                   position: Position.Right,
                   isFromConnectionDrag: true,
                 }
@@ -475,7 +475,7 @@ function AgentCanvas({
           )}
         </AgentInstanceContext.Provider>
         <NotebookPen
-          className={cn("hidden absolute size-6", { block: imgVisible })}
+          className={cn('hidden absolute size-6', { block: imgVisible })}
           ref={ref}
         ></NotebookPen>
         {formDrawerVisible && (

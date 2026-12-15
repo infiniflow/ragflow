@@ -46,7 +46,11 @@ export function wireCrossesNode(
   );
 }
 
-function rounded(points: Point[]): { path: string; labelX: number; labelY: number } {
+function rounded(points: Point[]): {
+  path: string;
+  labelX: number;
+  labelY: number;
+} {
   const radius = 14;
   let path = `M${points[0].x},${points[0].y}`;
   for (let index = 1; index < points.length - 1; index += 1) {
@@ -86,10 +90,10 @@ export function describeClearPath(
     );
     if (blockers.length > 0) {
       const left = Math.min(...blockers.map((box) => box.x)) - GAP;
-      const right =
-        Math.max(...blockers.map((box) => box.x + box.width)) + GAP;
+      const right = Math.max(...blockers.map((box) => box.x + box.width)) + GAP;
       const midX = (source.x + target.x) / 2;
-      const lane = Math.abs(left - midX) <= Math.abs(right - midX) ? left : right;
+      const lane =
+        Math.abs(left - midX) <= Math.abs(right - midX) ? left : right;
       const down = dy >= 0 ? 1 : -1;
       const y1 = source.y + down * GAP;
       const y2 = target.y - down * GAP;
@@ -112,8 +116,7 @@ export function describeClearPath(
   );
   if (blockers.length > 0) {
     const above = Math.min(...blockers.map((box) => box.y)) - GAP;
-    const below =
-      Math.max(...blockers.map((box) => box.y + box.height)) + GAP;
+    const below = Math.max(...blockers.map((box) => box.y + box.height)) + GAP;
     const mid = (source.y + target.y) / 2;
     const lane = Math.abs(above - mid) <= Math.abs(below - mid) ? above : below;
     const sign = dx >= 0 ? 1 : -1;

@@ -7,23 +7,23 @@ import {
   getSmoothStepPath,
   Position,
   useStore,
-} from "@xyflow/react";
-import { memo, useMemo } from "react";
-import useGraphStore from "../../store";
+} from '@xyflow/react';
+import { memo, useMemo } from 'react';
+import useGraphStore from '../../store';
 
-import { useFetchAgent } from "@/hooks/use-agent-request";
-import { cn } from "@/lib/utils";
-import { isEmpty } from "lodash";
-import { PointerEvent as ReactPointerEvent } from "react";
-import { NodeHandleId, Operator } from "../../constant";
+import { useFetchAgent } from '@/hooks/use-agent-request';
+import { cn } from '@/lib/utils';
+import { isEmpty } from 'lodash';
+import { PointerEvent as ReactPointerEvent } from 'react';
+import { NodeHandleId, Operator } from '../../constant';
 import {
   describeOrthogonalEdge,
   useCanvasEdgeRoute,
-} from "../../utils/canvas-edge-route";
+} from '../../utils/canvas-edge-route';
 import {
   describeClearPath,
   wireCrossesNode,
-} from "../../utils/canvas-wire-lane";
+} from '../../utils/canvas-wire-lane';
 
 function InnerButtonEdge({
   id,
@@ -76,7 +76,7 @@ function InnerButtonEdge({
     : null;
   const elbow = useStore(
     (state) => {
-      if (backwards || route === "orthogonal") return null;
+      if (backwards || route === 'orthogonal') return null;
       const boxes: Array<{
         x: number;
         y: number;
@@ -116,10 +116,10 @@ function InnerButtonEdge({
           : nearTarget;
       return describeClearPath(sourcePoint, targetPoint, boxes, jogX);
     },
-    (left, right) => (left?.path ?? "") === (right?.path ?? ""),
+    (left, right) => (left?.path ?? '') === (right?.path ?? ''),
   );
   const orthogonal =
-    !backward && !elbow && route === "orthogonal"
+    !backward && !elbow && route === 'orthogonal'
       ? describeOrthogonalEdge(
           { x: sourceX, y: sourceY },
           { x: targetX, y: targetY },
@@ -140,7 +140,7 @@ function InnerButtonEdge({
           targetPosition,
         });
   const edgePaths = backward?.paths ?? [
-    elbow?.path ?? orthogonal?.path ?? plain?.[0] ?? "",
+    elbow?.path ?? orthogonal?.path ?? plain?.[0] ?? '',
   ];
   const labelX =
     backward?.labelX ?? elbow?.labelX ?? orthogonal?.labelX ?? plain?.[1] ?? 0;
@@ -148,7 +148,7 @@ function InnerButtonEdge({
     backward?.labelY ?? elbow?.labelY ?? orthogonal?.labelY ?? plain?.[2] ?? 0;
   const selectedStyle = useMemo(() => {
     return selected
-      ? { strokeWidth: 1, stroke: "rgb(var(--accent-primary))" }
+      ? { strokeWidth: 1, stroke: 'rgb(var(--accent-primary))' }
       : {};
   }, [selected]);
 
@@ -159,7 +159,7 @@ function InnerButtonEdge({
   const placeholderHighlightStyle = useMemo(() => {
     const isHighlighted = isTargetPlaceholder;
     return isHighlighted
-      ? { strokeWidth: 2, stroke: "rgb(var(--accent-primary))" }
+      ? { strokeWidth: 2, stroke: 'rgb(var(--accent-primary))' }
       : {};
   }, [isTargetPlaceholder]);
 
@@ -180,7 +180,7 @@ function InnerButtonEdge({
       let index = idx - 1;
       while (index >= 0) {
         if (path[index] === source) {
-          return { strokeWidth: 1, stroke: "rgb(var(--accent-primary))" };
+          return { strokeWidth: 1, stroke: 'rgb(var(--accent-primary))' };
         }
         index--;
       }
@@ -201,7 +201,7 @@ function InnerButtonEdge({
 
   const activeMarkerEnd =
     selected || !isEmpty(showHighlight) || isTargetPlaceholder
-      ? "url(#selected-marker)"
+      ? 'url(#selected-marker)'
       : markerEnd;
 
   return (
@@ -219,7 +219,7 @@ function InnerButtonEdge({
             ...showHighlight,
             ...placeholderHighlightStyle,
           }}
-          className={cn("text-text-disabled")}
+          className={cn('text-text-disabled')}
         />
       ))}
 
@@ -227,10 +227,10 @@ function InnerButtonEdge({
         <EdgeLabelRenderer>
           <div
             style={{
-              position: "absolute",
+              position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
               fontSize: 12,
-              pointerEvents: "auto",
+              pointerEvents: 'auto',
               zIndex: 1002,
             }}
             className="nodrag nopan"

@@ -10,8 +10,8 @@
  *
  * Stored positions use nodeOrigin [0.5, 0]: x is the horizontal center, y the top.
  */
-import dagre from "@dagrejs/dagre";
-import type { Edge, Node } from "@xyflow/react";
+import dagre from '@dagrejs/dagre';
+import type { Edge, Node } from '@xyflow/react';
 
 const GRID_SIZE = 16;
 const NODE_X_SPACING = GRID_SIZE * 8;
@@ -21,7 +21,7 @@ const AI_Y_SPACING = GRID_SIZE * 8;
 const SUBGRAPH_SPACING = GRID_SIZE * 8;
 const GROUP_PADDING = { top: 64, right: 48, bottom: 48, left: 48 };
 const DEFAULT_SIZE = { width: 200, height: 100 };
-const SUB_HANDLES = new Set(["tool", "agentBottom"]);
+const SUB_HANDLES = new Set(['tool', 'agentBottom']);
 
 export type HandleY = (nodeId: string, handleId?: string | null) => number;
 
@@ -42,10 +42,10 @@ const sizeOf = (node: Node): Size => ({
 
 function ignored(node: Node): boolean {
   return (
-    node.type === "noteNode" ||
-    node.type === "placeholderNode" ||
-    node.data?.label === "Note" ||
-    node.data?.label === "Placeholder"
+    node.type === 'noteNode' ||
+    node.type === 'placeholderNode' ||
+    node.data?.label === 'Note' ||
+    node.data?.label === 'Placeholder'
   );
 }
 
@@ -124,10 +124,10 @@ function placeWithDagre(
       edge.source !== edge.target,
   );
   const subEdges = local.filter((edge) =>
-    SUB_HANDLES.has(edge.sourceHandle ?? ""),
+    SUB_HANDLES.has(edge.sourceHandle ?? ''),
   );
   const mainEdges = local.filter(
-    (edge) => !SUB_HANDLES.has(edge.sourceHandle ?? ""),
+    (edge) => !SUB_HANDLES.has(edge.sourceHandle ?? ''),
   );
   const incomingMain = new Set(mainEdges.map((edge) => edge.target));
   const subOnly = new Set(
@@ -192,7 +192,7 @@ function placeWithDagre(
   const subgraphs = components.map((nodeIds) => {
     const subgraph = new dagre.graphlib.Graph();
     subgraph.setGraph({
-      rankdir: "LR",
+      rankdir: 'LR',
       edgesep: NODE_Y_SPACING,
       nodesep: NODE_Y_SPACING,
       ranksep: NODE_X_SPACING,
@@ -264,7 +264,7 @@ function placeWithDagre(
       const aiIds = new Set([parentId, ...tools]);
       const aiGraph = new dagre.graphlib.Graph();
       aiGraph.setGraph({
-        rankdir: "TB",
+        rankdir: 'TB',
         edgesep: AI_X_SPACING,
         nodesep: AI_X_SPACING,
         ranksep: AI_Y_SPACING,
@@ -295,8 +295,8 @@ function placeWithDagre(
 
   const stack = new dagre.graphlib.Graph();
   stack.setGraph({
-    rankdir: "TB",
-    align: "UL",
+    rankdir: 'TB',
+    align: 'UL',
     edgesep: SUBGRAPH_SPACING,
     nodesep: SUBGRAPH_SPACING,
     ranksep: SUBGRAPH_SPACING,
@@ -423,7 +423,7 @@ function toolIds(subEdges: Edge[], root: string, placed: Map<string, Box>) {
     const id = queue.shift();
     if (!id) continue;
     for (const edge of subEdges) {
-      if (edge.source !== id || !SUB_HANDLES.has(edge.sourceHandle ?? ""))
+      if (edge.source !== id || !SUB_HANDLES.has(edge.sourceHandle ?? ''))
         continue;
       if (seen.has(edge.target) || !placed.has(edge.target)) continue;
       seen.add(edge.target);

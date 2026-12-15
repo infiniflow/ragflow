@@ -49,10 +49,9 @@ export function layoutResultIsCurrent(
 
 const TOOL_HANDLES = new Set(['tool', 'agentBottom']);
 
-function withAttachedTools<T extends { source: string; target: string; sourceHandle?: string | null }>(
-  selected: Set<string>,
-  edges: T[],
-): Set<string> {
+function withAttachedTools<
+  T extends { source: string; target: string; sourceHandle?: string | null },
+>(selected: Set<string>, edges: T[]): Set<string> {
   const next = new Set(selected);
   let grew = true;
   while (grew) {
