@@ -750,7 +750,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	}
 
 	// Execute the main update
-	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s, newValue=%v", tableName, filter, newValue))
+	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s", tableName, filter))
 	_, err = table.Update(filter, newValue)
 	if err != nil {
 		common.Warn("Infinity update failed",
