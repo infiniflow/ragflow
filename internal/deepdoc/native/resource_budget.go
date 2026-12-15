@@ -225,15 +225,16 @@ func computeAdaptiveK(totalMB, weightsMB int, budgetRatio float64, perRunMB, kMi
 
 // detectedWeightsMB sums the on-disk model files in the model directory.
 // The caller passes the platform-specific file names (OSS *.ort vs EE
-// *.ee.cpu.ort / *.ee.gpu.ort), keeping this shared machinery EE-agnostic.
-func detectedWeightsMB(files []string) int {
-	dir := strings.TrimSpace(os.Getenv("EE_MODEL_DIR"))
+// *.ee.cpu.ort / *.ee.gpu.ort) AND the config-resolved model directory, keeping
+// this shared machinery EE-agnostic and free of env reads.
+func detectedWeightsMB(files []string, modelDir string) int {
+	dir := strings.TrimSpace(modelDir)
 	if dir == "" {
 		return 0
 	}
 	var total int64
 	for _, f := range files {
-		info, err := os.Stat(dir + "/" + f)
+		info, err := os.Stat(filepath.Join(dir, f))
 		if err == nil {
 			total += info.Size()
 		}
