@@ -244,4 +244,146 @@ describe('usePersistCanvasBackground', () => {
       color: '#f4f4f5',
     });
   });
+
+  it('saves the captured graph when the editor unmounts', async () => {
+    const nodes = [{ id: 'begin:1' } as never];
+    useGraphStore.setState({ nodes, edges: [{ id: 'e1' } as never] });
+    const { result, unmount } = renderHook(() => usePersistCanvasBackground(), {
+      wrapper: wrapper as never,
+    });
+
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#f4f4f5' });
+    });
+    unmount();
+    useGraphStore.setState({
+      nodes: [{ id: 'canvas-c' } as never],
+      edges: [],
+      canvasBackground: DefaultCanvasBackground,
+      canvasLoadEpoch: 4,
+      canvasAppliedEpoch: 4,
+    });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(200);
+    });
+
+    expect(mockSaveGraph).toHaveBeenCalledWith(
+      nodes,
+      undefined,
+      undefined,
+      true,
+      undefined,
+      expect.objectContaining({
+        canvasBackground: {
+          mode: CanvasBackgroundMode.Color,
+          color: '#f4f4f5',
+        },
+        dsl: freshDsl,
+      }),
+    );
+    expect(useGraphStore.getState().nodes).toEqual([{ id: 'canvas-c' }]);
+    expect(useGraphStore.getState().canvasBackground).toEqual(
+      DefaultCanvasBackground,
+    );
+  });
+
+  it('keeps a newer background chosen after returning', async () => {
+    let releaseRead: (dsl: typeof freshDsl) => void = () => {};
+    mockLoadDepartingCanvasDsl.mockImplementation(
+      () =>
+        new Promise<typeof freshDsl>((resolve) => {
+          releaseRead = resolve;
+        }),
+    );
+    const { result, rerender } = renderHook(
+      () => usePersistCanvasBackground(),
+      { wrapper: wrapper as never },
+    );
+
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#ff0000' });
+    });
+    mockRouteId = 'agent-b';
+    rerender();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(200);
+    });
+
+    mockRouteId = 'agent-a';
+    rerender();
+    useGraphStore.setState({
+      nodes: [{ id: 'begin:1' } as never],
+      edges: [],
+      canvasLoadEpoch: 11,
+      canvasAppliedEpoch: 11,
+    });
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#0000ff' });
+    });
+    await act(async () => {
+      releaseRead(freshDsl);
+      await Promise.resolve();
+    });
+
+    expect(useGraphStore.getState().canvasBackground).toEqual({
+      mode: CanvasBackgroundMode.Color,
+      color: '#0000ff',
+    });
+    expect(mockSaveGraph).not.toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      undefined,
+      true,
+      undefined,
+      expect.objectContaining({
+        canvasBackground: {
+          mode: CanvasBackgroundMode.Color,
+          color: '#ff0000',
+        },
+      }),
+    );
+  });
+
+  it('saves a remembered background after the canvas is current again', async () => {
+    mockLoadDepartingCanvasDsl.mockResolvedValue(undefined);
+    const { result, rerender } = renderHook(
+      () => usePersistCanvasBackground(),
+      { wrapper: wrapper as never },
+    );
+
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#f4f4f5' });
+    });
+    mockRouteId = 'agent-b';
+    rerender();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1200);
+    });
+    expect(mockSaveGraph).not.toHaveBeenCalled();
+
+    mockRouteId = 'agent-a';
+    useGraphStore.setState({
+      nodes: [{ id: 'begin:1' } as never],
+      edges: [],
+      canvasLoadEpoch: 12,
+      canvasAppliedEpoch: 12,
+    });
+    rerender();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400);
+    });
+
+    expect(mockSaveGraph).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(useGraphStore.getState().canvasBackground).toEqual({
+      mode: CanvasBackgroundMode.Color,
+      color: '#f4f4f5',
+    });
+    expect(useGraphStore.getState().nodes).toEqual([{ id: 'begin:1' }]);
+  });
 });

@@ -69,6 +69,8 @@ export function usePersistCanvasBackground() {
   const pendingEpochRef = useRef(0);
   const timerRef = useRef<number | undefined>(undefined);
   const detailRetryRef = useRef<(() => void) | undefined>(undefined);
+  const mountedRef = useRef(false);
+  const sessionRef = useRef(0);
 
   const persist = useCallback(async function persistBackground() {
     if (runningRef.current) {
@@ -165,6 +167,7 @@ export function usePersistCanvasBackground() {
           if (revisionRef.current === revision) pendingRef.current = true;
           return;
         }
+        if (agentId) unfinishedDeparture.delete(agentId);
         const after = useGraphStore.getState();
         if (
           after.canvasLoadEpoch === epoch &&
@@ -184,23 +187,40 @@ export function usePersistCanvasBackground() {
 
   // Declared before the ref update so cleanup still sees the previous canvas.
   useLayoutEffect(() => {
-    const agentId = id;
-    const remembered = agentId ? unfinishedDeparture.get(agentId) : undefined;
-    if (agentId && remembered) {
-      unfinishedDeparture.delete(agentId);
-      pendingCanvasRef.current = agentId;
-      pendingEpochRef.current = useGraphStore.getState().canvasLoadEpoch;
-      useGraphStore.getState().setCanvasBackground(remembered);
-      pendingRef.current = true;
-      void persist();
+    const session = ++sessionRef.current;
+    idRef.current = id;
+    mountedRef.current = true;
+    const revisionAtEntry = revisionRef.current;
+    if (id && unfinishedDeparture.has(id)) {
+      window.setTimeout(() => {
+        if (
+          !mountedRef.current ||
+          idRef.current !== id ||
+          sessionRef.current !== session ||
+          revisionRef.current !== revisionAtEntry ||
+          !unfinishedDeparture.has(id)
+        ) {
+          return;
+        }
+        const remembered = unfinishedDeparture.get(id);
+        if (!remembered) return;
+        pendingCanvasRef.current = id;
+        pendingEpochRef.current = useGraphStore.getState().canvasLoadEpoch;
+        useGraphStore.getState().setCanvasBackground(remembered);
+        pendingRef.current = true;
+        void persist();
+      }, 0);
     }
     return () => {
+      mountedRef.current = false;
       window.clearTimeout(timerRef.current);
       detailRetryRef.current?.();
       detailRetryRef.current = undefined;
       if (!pendingRef.current) return;
       const client = queryClientRef.current;
       const leavingId = idRef.current;
+      const sessionAtLeave = session;
+      const revisionAtLeave = revisionRef.current;
       const live = useGraphStore.getState();
       if (
         !canvasGraphIsApplied(live.canvasLoadEpoch, live.canvasAppliedEpoch)
@@ -220,10 +240,15 @@ export function usePersistCanvasBackground() {
       const save = saveRef.current;
       pendingRef.current = false;
       if (runningRef.current) abandonRef.current = true;
-      const backOnCanvas = () => idRef.current === leavingId;
+      // A new mounted session of this same canvas. Unmount leaves the ref
+      // pointing here too, so a mounted session is required.
+      const returnedToCanvas = () =>
+        mountedRef.current &&
+        idRef.current === leavingId &&
+        sessionRef.current !== sessionAtLeave;
       const restoreOnReturn = () => {
-        if (!leavingId || !backOnCanvas()) return;
-        unfinishedDeparture.delete(leavingId);
+        if (!leavingId || !returnedToCanvas()) return;
+        if (revisionRef.current !== revisionAtLeave) return;
         pendingCanvasRef.current = leavingId;
         pendingEpochRef.current = useGraphStore.getState().canvasLoadEpoch;
         useGraphStore.getState().setCanvasBackground(canvasBackground);
@@ -232,23 +257,22 @@ export function usePersistCanvasBackground() {
       };
       void (async () => {
         await waitForSettledSaves(client, leavingId);
-        // Returning to this canvas makes the captured graph stale. The live
-        // session saves the current editor instead of the snapshot from leave.
-        if (!leavingId || backOnCanvas()) {
+        if (!leavingId) return;
+        if (returnedToCanvas()) {
           restoreOnReturn();
           return;
         }
         let dsl: DSL | undefined;
         for (let attempt = 0; attempt < DepartureReadAttempts; attempt += 1) {
           if (attempt > 0) await delay(DepartureRetryDelay);
-          if (backOnCanvas()) {
+          if (returnedToCanvas()) {
             restoreOnReturn();
             return;
           }
           dsl = await loadDepartingCanvasDsl(leavingId);
           if (dsl) break;
         }
-        if (backOnCanvas()) {
+        if (returnedToCanvas()) {
           restoreOnReturn();
           return;
         }
@@ -257,7 +281,6 @@ export function usePersistCanvasBackground() {
           message.error(i18n.t('flow.canvasBackgroundSaveFailed'));
           return;
         }
-        unfinishedDeparture.delete(leavingId);
         await save(nodes, undefined, undefined, true, undefined, {
           edges,
           canvasBackground,
