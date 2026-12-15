@@ -8,7 +8,9 @@ import { NodeHandleId, Operator } from '../constant';
  * not absorb another handle's direct targets, including members of a nested
  * switch. Tool and agentBottom columns reserve their height so the next card
  * stays below them, and those final positions count when a frame grows or
- * rejects a child move. Selected cards shift down off stationary cards.
+ * rejects a child move. Selected cards shift down off stationary cards and
+ * off each other, taking their attachment column with them. A frame that
+ * grows after tools are placed pushes the siblings it would cover.
  * Notes follow cards they fully cover. Edges are not rewritten.
  */
 
@@ -563,15 +565,6 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
     building.add(switchId);
     const claimed = new Set<string>();
 
-    const resolve = (id: string): string | null => {
-      if (!id || id === switchId || claimed.has(id)) return null;
-      if (blocks.has(id)) return id;
-      const owner = insideDeeper(id, switchId);
-      if (owner) return claimed.has(owner) ? null : owner;
-      if (!universe.has(id)) return null;
-      return id;
-    };
-
     const grouped = new Map<string, string[]>();
     for (const edge of edges) {
       if (edge.source !== switchId) continue;
@@ -599,6 +592,22 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
     const ownedByHandle = (id: string, handleId: string) => {
       const owner = directHandle.get(id);
       return owner === undefined || owner === handleId;
+    };
+
+    const resolve = (id: string): string | null => {
+      if (!id || id === switchId || claimed.has(id)) return null;
+      if (blocks.has(id)) return id;
+      const owner = insideDeeper(id, switchId);
+      if (owner) {
+        // A nested block already placed by another handle does not own a
+        // direct target that was filtered out of that placement.
+        if (claimed.has(owner) && directHandle.has(id) && !claimed.has(id)) {
+          return id;
+        }
+        return claimed.has(owner) ? null : owner;
+      }
+      if (!universe.has(id)) return null;
+      return id;
     };
 
     const blockForHandle = (
@@ -996,26 +1005,100 @@ function cardBox(ctx: Ctx, id: string): Box | null {
   return boxOf(pos.x, pos.y, sizeOf(ctx, id));
 }
 
+function followersOf(ctx: Ctx, id: string): string[] {
+  const followers: string[] = [];
+  const stack = [id];
+  const seen = new Set<string>([id]);
+  while (stack.length > 0) {
+    const current = stack.pop() as string;
+    for (const edge of ctx.attachmentEdges) {
+      if (edge.source !== current || seen.has(edge.target)) continue;
+      if (!ctx.reposition.has(edge.target)) continue;
+      seen.add(edge.target);
+      followers.push(edge.target);
+      stack.push(edge.target);
+    }
+  }
+  return followers;
+}
+
+function shiftDown(ctx: Ctx, id: string, dy: number) {
+  const pos = ctx.pos.get(id);
+  if (pos) pos.y += dy;
+  for (const follower of followersOf(ctx, id)) {
+    const child = ctx.pos.get(follower);
+    if (child) child.y += dy;
+  }
+}
+
+function columnBoxes(ctx: Ctx, id: string): Box[] {
+  const boxes: Box[] = [];
+  const main = cardBox(ctx, id);
+  if (main) boxes.push(main);
+  for (const follower of followersOf(ctx, id)) {
+    const box = cardBox(ctx, follower);
+    if (box) boxes.push(box);
+  }
+  return boxes;
+}
+
 function pushMovedBelow(
   ctx: Ctx,
   moved: ArrangeNode[],
   stationary: ArrangeNode[],
 ) {
-  const limit = moved.length * stationary.length + 1;
+  const covered = new Set<string>();
+  for (const card of moved) {
+    for (const follower of followersOf(ctx, card.id)) covered.add(follower);
+  }
+  const roots = moved.filter((card) => !covered.has(card.id));
+  const obstacles = [...stationary, ...roots];
+  const limit = roots.length * Math.max(obstacles.length, 1) + 1;
   for (let pass = 0; pass < limit; pass += 1) {
     let changed = false;
-    for (const card of moved) {
-      const pos = ctx.pos.get(card.id);
-      const box = cardBox(ctx, card.id);
-      if (!pos || !box) continue;
+    for (const card of roots) {
+      const boxes = columnBoxes(ctx, card.id);
       let dy = 0;
-      for (const other of stationary) {
-        const otherBox = cardBox(ctx, other.id);
-        if (!otherBox || !overlaps(box, otherBox)) continue;
-        dy = Math.max(dy, otherBox.bottom + NodeGap - box.top);
+      for (const other of obstacles) {
+        if (other.id === card.id) continue;
+        for (const otherBox of columnBoxes(ctx, other.id)) {
+          for (const box of boxes) {
+            if (!overlaps(box, otherBox)) continue;
+            dy = Math.max(dy, otherBox.bottom + NodeGap - box.top);
+          }
+        }
       }
       if (dy > 0.5) {
-        pos.y += dy;
+        shiftDown(ctx, card.id, dy);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+  }
+}
+
+function pushRepositionedSiblingsBelow(ctx: Ctx, frameId: string) {
+  const frameBox = cardBox(ctx, frameId);
+  if (!frameBox) return;
+  const parent = ctx.parentOf.get(frameId);
+  const siblings = directChildren(ctx, parent).filter(
+    (node) =>
+      node.id !== frameId &&
+      !isNote(node) &&
+      !isPlaceholder(node) &&
+      ctx.reposition.has(node.id),
+  );
+  const limit = siblings.length + 1;
+  for (let pass = 0; pass < limit; pass += 1) {
+    let changed = false;
+    for (const sibling of siblings) {
+      let dy = 0;
+      for (const box of columnBoxes(ctx, sibling.id)) {
+        if (!overlaps(frameBox, box)) continue;
+        dy = Math.max(dy, frameBox.bottom + NodeGap - box.top);
+      }
+      if (dy > 0.5) {
+        shiftDown(ctx, sibling.id, dy);
         changed = true;
       }
     }
@@ -1109,6 +1192,7 @@ function refitFrames(ctx: Ctx, before: Map<string, string>) {
       continue;
     }
     applyFrameSize(ctx, frameId, growth);
+    pushRepositionedSiblingsBelow(ctx, frameId);
   }
 }
 

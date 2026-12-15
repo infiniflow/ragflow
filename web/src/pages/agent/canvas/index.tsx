@@ -1,4 +1,5 @@
 import { useTheme } from '@/components/theme-provider';
+import { Button } from '@/components/ui/button';
 import {
   RAGFlowTooltip,
   Tooltip,
@@ -18,13 +19,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { AlignHorizontalSpaceAround, NotebookPen } from 'lucide-react';
-import {
-  forwardRef,
-  useCallback,
-  useEffect,
-  useState,
-  type ComponentPropsWithoutRef,
-} from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChatSheet } from '../chat/chat-sheet';
 import {
@@ -127,34 +122,22 @@ const edgeTypes = {
   buttonEdge: ButtonEdge,
 };
 
-const TidyControlButton = forwardRef<
-  HTMLButtonElement,
-  ComponentPropsWithoutRef<'button'>
->(function TidyControlButton({ children, className, ...props }, ref) {
-  return (
-    <button
-      ref={ref}
-      type="button"
-      className={cn(
-        'react-flow__controls-button border-0 bg-transparent p-0 size-4 text-text-primary hover:bg-bg-base-hover hover:text-text-primary active:bg-bg-base-active',
-        className,
-      )}
-      {...props}
-    >
-      {children}
-    </button>
-  );
-});
-
 function CanvasTidyButton({ readOnly }: { readOnly: boolean }) {
   const { t } = useTranslation();
   const tidy = useArrangeCanvas(readOnly);
   if (readOnly) return null;
   return (
     <RAGFlowTooltip tooltip={t('flow.tidyUp')} asChild>
-      <TidyControlButton onClick={tidy} aria-label={t('flow.tidyUp')}>
+      <Button
+        variant="static"
+        size="auto"
+        type="button"
+        className="react-flow__controls-button border-0 bg-transparent p-0 size-4 text-text-primary hover:bg-bg-base-hover hover:text-text-primary active:bg-bg-base-active"
+        onClick={tidy}
+        aria-label={t('flow.tidyUp')}
+      >
         <AlignHorizontalSpaceAround className="!fill-none" />
-      </TidyControlButton>
+      </Button>
     </RAGFlowTooltip>
   );
 }

@@ -517,6 +517,86 @@ describe('arrangeCanvas', () => {
     expect(bottom(kept)).toBeLessThanOrEqual(x.position.y);
   });
 
+  it('places a filtered direct target in its owning band', () => {
+    const nodes = [
+      card('outer', Operator.Switch, 100, 0),
+      card('inner', Operator.Switch, 400, 0),
+      card('kept', Operator.Message, 800, 40),
+      card('x', Operator.Message, 800, -1000),
+      card('y', Operator.Message, 800, 360),
+    ];
+    const edges = [
+      edge('outer', 'inner', 'upper'),
+      edge('outer', 'x', 'lower'),
+      edge('outer', 'y', 'lower'),
+      edge('inner', 'kept', 'out'),
+      edge('inner', 'x', 'out'),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'lower' ? 90 : 10),
+    });
+    const inner = byId(arranged, 'inner');
+    const x = byId(arranged, 'x');
+    expect(x.position.y).not.toBe(-1000);
+    expect(x.position.y).toBeGreaterThanOrEqual(bottom(inner));
+    expect(bottom(byId(arranged, 'kept'))).toBeLessThanOrEqual(x.position.y);
+  });
+
+  it('does not land a selected card on another selected card', () => {
+    const nodes = [
+      card('a', Operator.Message, 100, 300, { selected: true }),
+      card('b', Operator.Message, 1000, 0, { selected: true }),
+      card('c', Operator.Message, 100, 0),
+    ];
+    const arranged = arrangeCanvas(nodes, []);
+    const a = byId(arranged, 'a');
+    const b = byId(arranged, 'b');
+    const c = byId(arranged, 'c');
+    expect(c.position).toEqual({ x: 100, y: 0 });
+    const overlap =
+      Math.abs(a.position.x - b.position.x) <
+        ((a.width ?? 200) + (b.width ?? 200)) / 2 &&
+      a.position.y < b.position.y + (b.height ?? 100) &&
+      b.position.y < a.position.y + (a.height ?? 100);
+    expect(overlap).toBe(false);
+  });
+
+  it('keeps a tool under its agent when that agent shifts off another card', () => {
+    const nodes = [
+      card('agent', Operator.Agent, 100, 300, { selected: true }),
+      card('tool', Operator.Tool, 400, 300, { selected: true }),
+      card('block', Operator.Message, 100, 0),
+      card('other', Operator.Message, 1000, 0, { selected: true }),
+    ];
+    const edges = [edge('agent', 'tool', NodeHandleId.Tool)];
+    const arranged = arrangeCanvas(nodes, edges);
+    const agent = byId(arranged, 'agent');
+    const tool = byId(arranged, 'tool');
+    expect(byId(arranged, 'block').position).toEqual({ x: 100, y: 0 });
+    expect(tool.position.x).toBe(agent.position.x);
+    expect(tool.position.y).toBeGreaterThanOrEqual(bottom(agent));
+  });
+
+  it('moves a sibling below a frame that grows to fit a tool', () => {
+    const nodes = [
+      card('frame', Operator.Iteration, 250, 0, { width: 500, height: 250 }),
+      card('agent', Operator.Agent, 200, 100, { parentId: 'frame' }),
+      card('tool', Operator.Tool, 200, 0, { parentId: 'frame' }),
+      card('message', Operator.Message, 900, 400),
+    ];
+    const edges = [edge('agent', 'tool', NodeHandleId.Tool)];
+    const arranged = arrangeCanvas(nodes, edges);
+    const frame = byId(arranged, 'frame');
+    const message = byId(arranged, 'message');
+    const tool = byId(arranged, 'tool');
+    const agent = byId(arranged, 'agent');
+    expect(frame.height).toBeGreaterThan(250);
+    expect(tool.position.y).toBeGreaterThanOrEqual(bottom(agent));
+    expect(message.position.y).toBeGreaterThanOrEqual(
+      frame.position.y + (frame.height ?? 0),
+    );
+  });
+
   it('shifts a selected card below an unselected card it would cover', () => {
     const nodes = [
       card('a', Operator.Message, 100, 0, { selected: true }),
