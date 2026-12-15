@@ -1916,6 +1916,69 @@ func TestBuildChatConfigIgnoresNonPositiveMaxTokens(t *testing.T) {
 	}
 }
 
+func TestFitSoloMessages_PreservesUnderLimitAndPrunesOverLimit(t *testing.T) {
+	svc := NewChatPipelineService()
+	systemPrompt := "You are a helpful assistant."
+	history := []map[string]interface{}{
+		{"role": "user", "content": "First question: " + strings.Repeat("alpha ", 60)},
+		{"role": "assistant", "content": "First answer: " + strings.Repeat("beta ", 60)},
+		{"role": "user", "content": "Latest question?"},
+	}
+
+	t.Run("under limit preserves full history", func(t *testing.T) {
+		got := svc.fitSoloMessages(systemPrompt, history, 4096)
+		if len(got) != 4 {
+			t.Fatalf("len(fitted) = %d, want 4 (system + 3 turns)", len(got))
+		}
+		if got[0]["role"] != "system" || got[0]["content"] != systemPrompt {
+			t.Fatalf("got[0] = %#v, want system prompt", got[0])
+		}
+		if got[1]["content"] != history[0]["content"] || got[2]["content"] != history[1]["content"] {
+			t.Fatalf("earlier turns were unexpectedly modified: %#v", got[1:3])
+		}
+		if got[3]["content"] != "Latest question?" {
+			t.Fatalf("got[3] = %#v, want latest user turn", got[3])
+		}
+	})
+
+	t.Run("over limit prunes older turns and keeps system plus latest user", func(t *testing.T) {
+		got := svc.fitSoloMessages(systemPrompt, history, 80)
+		if len(got) != 2 {
+			t.Fatalf("len(fitted) = %d, want 2 (system + latest user)", len(got))
+		}
+		if got[0]["role"] != "system" || got[0]["content"] != systemPrompt {
+			t.Fatalf("got[0] = %#v, want system prompt intact", got[0])
+		}
+		if got[1]["role"] != "user" || got[1]["content"] != "Latest question?" {
+			t.Fatalf("got[1] = %#v, want latest user turn intact", got[1])
+		}
+	})
+
+	t.Run("over limit without system prompt keeps latest user turn", func(t *testing.T) {
+		got := svc.fitSoloMessages("", history, 80)
+		if len(got) != 1 {
+			t.Fatalf("len(fitted) = %d, want 1 (latest user)", len(got))
+		}
+		if got[0]["role"] != "user" || got[0]["content"] != "Latest question?" {
+			t.Fatalf("got[0] = %#v, want latest user turn intact", got[0])
+		}
+	})
+
+	t.Run("oversized single user message without system prompt is trimmed instead of dropped", func(t *testing.T) {
+		single := []map[string]interface{}{
+			{"role": "user", "content": strings.Repeat("word ", 200)},
+		}
+		got := svc.fitSoloMessages("", single, 40)
+		if len(got) != 1 {
+			t.Fatalf("len(fitted) = %d, want 1 trimmed user message", len(got))
+		}
+		content, _ := got[0]["content"].(string)
+		if content == "" || graph.NumTokensFromString(content) > 40 {
+			t.Fatalf("trimmed content tokens = %d (empty=%v), want non-empty within budget", graph.NumTokensFromString(content), content == "")
+		}
+	})
+}
+
 func TestClampChatConfigMaxTokensRejectsNonPositive(t *testing.T) {
 	for _, value := range []int{0, -1} {
 		cfg := &modelModule.ChatConfig{MaxTokens: &value}
