@@ -28,15 +28,23 @@ func backfillSourceDir(ctx context.Context, db *gorm.DB) error {
 		return nil
 	}
 	const batchSize = 500
+	// Keyset over the primary key: a root document is backfilled to source_dir
+	// '' which still matches the WHERE clause (it is the correct value for the
+	// root), so relying on the predicate alone to make the page stable would
+	// read those rows again forever once a page holds only root documents.
+	lastID := ""
 	for {
 		var rows []struct {
 			ID      string
 			Locator string
 		}
-		if err := db.WithContext(ctx).Table("document").
+		query := db.WithContext(ctx).Table("document").
 			Select("id, source_locator AS locator").
-			Where("source_locator IS NOT NULL AND source_locator <> '' AND (source_dir IS NULL OR source_dir = '')").
-			Order("id").Limit(batchSize).
+			Where("source_locator IS NOT NULL AND source_locator <> '' AND (source_dir IS NULL OR source_dir = '')")
+		if lastID != "" {
+			query = query.Where("id > ?", lastID)
+		}
+		if err := query.Order("id").Limit(batchSize).
 			Scan(&rows).Error; err != nil {
 			return fmt.Errorf("read mirrored documents: %w", err)
 		}
@@ -53,11 +61,7 @@ func backfillSourceDir(ctx context.Context, db *gorm.DB) error {
 				Update("source_dir", dir).Error; err != nil {
 				return fmt.Errorf("backfill document %s: %w", row.ID, err)
 			}
-		}
-		// The WHERE clause no longer matches the rows just updated, so the page
-		// is stable without advancing the offset.
-		if len(rows) < batchSize {
-			return nil
+			lastID = row.ID
 		}
 	}
 }

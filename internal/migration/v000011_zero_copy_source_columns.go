@@ -19,14 +19,14 @@ type documentSourceColumns struct {
 	ID             string  `gorm:"column:id;size:32;primaryKey"`
 	SourceLocator  *string `gorm:"column:source_locator;type:longtext"`
 	SourceRevision *string `gorm:"column:source_revision;size:64"`
-	SourceDir      *string `gorm:"column:source_dir;size:512"`
+	SourceDir      *string `gorm:"column:source_dir;type:longtext"`
 }
 
 func (documentSourceColumns) TableName() string { return "document" }
 
 type fileSourceColumns struct {
 	ID             string  `gorm:"column:id;size:32;primaryKey"`
-	SourceIdentity *string `gorm:"column:source_identity;size:96"`
+	SourceIdentity *string `gorm:"column:source_identity;type:longtext"`
 	SourceLocator  *string `gorm:"column:source_locator;type:longtext"`
 }
 

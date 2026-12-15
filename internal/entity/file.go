@@ -29,7 +29,7 @@ type File struct {
 	// zero-copy source (inode key on unix). Folder rows have no document of
 	// their own, so this is the only way a rescan recognises the same directory
 	// after it has been renamed. NULL for every row RAGFlow owns.
-	SourceIdentity *string `gorm:"column:source_identity;size:96" json:"source_identity,omitempty"`
+	SourceIdentity *string `gorm:"column:source_identity;type:longtext" json:"source_identity,omitempty"`
 	// SourceLocator is the mirrored entry's current path relative to the
 	// source root. It is a mutable attribute: a rename updates it in place.
 	SourceLocator *string `gorm:"column:source_locator;type:longtext" json:"source_locator,omitempty"`

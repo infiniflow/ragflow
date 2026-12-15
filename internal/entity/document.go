@@ -52,7 +52,7 @@ type Document struct {
 	// SourceDir is the parent directory of SourceLocator, stored so the dataset
 	// list can filter by folder without SQL string surgery. NULL or empty means
 	// the source root (and every uploaded document).
-	SourceDir       *string    `gorm:"column:source_dir;size:512" json:"source_dir,omitempty"`
+	SourceDir       *string    `gorm:"column:source_dir;type:longtext" json:"source_dir,omitempty"`
 	Size            int64      `gorm:"column:size;default:0;index" json:"size"`
 	TokenNum        int64      `gorm:"column:token_num;default:0;index" json:"token_num"`
 	ChunkNum        int64      `gorm:"column:chunk_num;default:0;index" json:"chunk_num"`

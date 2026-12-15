@@ -2,7 +2,9 @@ package migration
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -154,5 +156,49 @@ func TestBackfillSourceDirFillsExistingRows(t *testing.T) {
 	// A second run must not disturb the rows it already filled.
 	if err := backfillSourceDir(context.Background(), db); err != nil {
 		t.Fatalf("second run: %v", err)
+	}
+}
+
+// More root documents than one batch: their backfilled source_dir is ”
+// (still matching the WHERE clause), so a page made only of root documents must
+// still advance. Without keyset pagination this loop reads the same page
+// forever.
+func TestBackfillSourceDirHandlesMoreRootRowsThanBatch(t *testing.T) {
+	db := openLegacySchema(t)
+	if err := addZeroCopySourceColumns(context.Background(), db); err != nil {
+		t.Fatalf("columns: %v", err)
+	}
+	total := 500 + 7 // more than one backfill page
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("doc-root-%04d", i)
+		if err := db.Exec("INSERT INTO document (id, source_locator) VALUES (?, ?)", id, "index.md").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- backfillSourceDir(context.Background(), db) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("backfill: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("backfill did not finish: a page of root rows is being revisited")
+	}
+
+	var unset int64
+	if err := db.Raw("SELECT COUNT(*) FROM document WHERE source_dir IS NULL").Scan(&unset).Error; err != nil {
+		t.Fatal(err)
+	}
+	if unset != 0 {
+		t.Fatalf("rows still without source_dir = %d", unset)
+	}
+	var nonEmpty int64
+	if err := db.Raw("SELECT COUNT(*) FROM document WHERE source_dir <> ''").Scan(&nonEmpty).Error; err != nil {
+		t.Fatal(err)
+	}
+	if nonEmpty != 0 {
+		t.Fatalf("root rows got a non-empty source_dir: %d", nonEmpty)
 	}
 }
