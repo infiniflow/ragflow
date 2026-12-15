@@ -39,9 +39,7 @@ import (
 //
 // Runs against a real Infinity (RAGFLOW_INFINITY_URI, default localhost:23817).
 func TestInsertChunksUpsertNoDuplicateRows(t *testing.T) {
-	if err := common.InitLogger("error", common.FileOutput{}, "infinity_upsert_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("error", common.FileOutput{}, "infinity_upsert_test")
 	uri := os.Getenv("RAGFLOW_INFINITY_URI")
 	if uri == "" {
 		uri = "localhost:23817"
@@ -68,7 +66,7 @@ func TestInsertChunksUpsertNoDuplicateRows(t *testing.T) {
 			"docnm_kwd":           "upsert.txt",
 			"content_with_weight": content,
 			"content_ltks":        content,
-			"content_sm_tks":      content,
+			"content_sm_ltks":     content,
 			"available_int":       1,
 			"q_2_vec":             []float64{0.1, 0.2},
 		}
@@ -89,7 +87,7 @@ func TestInsertChunksUpsertNoDuplicateRows(t *testing.T) {
 		Limit:        10,
 		SelectFields: []string{"id", "content_with_weight"},
 		MatchExprs: []interface{}{&types.MatchTextExpr{
-			Fields:       []string{"content_ltks", "content_sm_tks", "docnm_kwd"},
+			Fields:       []string{"content_ltks", "content_sm_ltks", "docnm_kwd"},
 			MatchingText: "content",
 			TopN:         10,
 		}},
