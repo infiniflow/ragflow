@@ -163,6 +163,7 @@ const svgIcons = [
   LLMFactory.Infer,
   LLMFactory.AtmoRouter,
   LLMFactory.AMDTokenLab,
+  LLMFactory.BF16,
 ];
 
 export const LlmIcon = ({

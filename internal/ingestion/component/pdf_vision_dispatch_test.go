@@ -1373,7 +1373,7 @@ func TestMonkeyOCRv2PositionedPicturesWithoutReferences(t *testing.T) {
 	}
 	for i, wantText := range []string{"plain caption", ""} {
 		item := res.JSON[i].ToMap()
-		if item["text"] != wantText || item["page_number"] != i+2 || item["doc_type_kwd"] != "image" || item["media_omitted"] != true || !parser.HasPDFCropRegion(item) {
+		if item["text"] != wantText || item["page_number"] != i+2 || item["doc_type_kwd"] != "image" || item["media_omitted"] != nil || !parser.HasPDFCropRegion(item) {
 			t.Fatalf("item %d lost its caption or crop: %#v", i, item)
 		}
 	}

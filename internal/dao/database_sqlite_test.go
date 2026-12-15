@@ -74,3 +74,133 @@ func TestMigrateSQLiteStoreAddsMissingColumns(t *testing.T) {
 		t.Fatal("create_date column was not added")
 	}
 }
+
+// A populated desktop file has to accept the NOT NULL columns the model gained
+// after it was created. SQLite refuses to add such a column unless the
+// statement carries a default, so the added column takes its type's zero value
+// instead of failing the whole upgrade.
+func TestMigrateSQLiteStoreAddsNotNullColumnsToAPopulatedFile(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	ctx := context.Background()
+
+	if err := db.Exec(`CREATE TABLE user (id text primary key)`).Error; err != nil {
+		t.Fatalf("seed table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO user (id) VALUES ('u1')`).Error; err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := migrateSQLiteStore(ctx, db, []interface{}{&entity.User{}}); err != nil {
+		t.Fatalf("migrate a populated file: %v", err)
+	}
+
+	var nickname, email string
+	if err := db.Raw(`SELECT nickname, email FROM user WHERE id = 'u1'`).Row().Scan(&nickname, &email); err != nil {
+		t.Fatalf("read the added columns: %v", err)
+	}
+	if nickname != "" || email != "" {
+		t.Fatalf("added NOT NULL columns = (%q, %q), want the empty string", nickname, email)
+	}
+	// The column keeps the constraint the model declares; only the default was
+	// added to make the ALTER legal on SQLite.
+	if err := db.Exec(`INSERT INTO user (id, nickname) VALUES ('u2', NULL)`).Error; err == nil {
+		t.Fatal("nickname still accepts NULL")
+	}
+}
+
+// sync_logs gained fetch_retry_set after desktop files were already populated,
+// and the column is NOT NULL with no DDL default (MySQL rejects one on LONGTEXT).
+// The upgrade has to give existing rows the empty list the readers expect, so a
+// retry set is never read out of a NULL column.
+func TestMigrateSQLiteStoreAddsTheSyncLogRetrySet(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	ctx := context.Background()
+
+	if err := db.Exec(`CREATE TABLE sync_logs (id varchar(32) PRIMARY KEY)`).Error; err != nil {
+		t.Fatalf("seed table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO sync_logs (id) VALUES ('log-1')`).Error; err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := migrateSQLiteStore(ctx, db, []interface{}{&entity.SyncLogs{}}); err != nil {
+		t.Fatalf("migrate a populated file: %v", err)
+	}
+
+	var retrySet string
+	if err := db.Raw(`SELECT fetch_retry_set FROM sync_logs WHERE id = 'log-1'`).Row().Scan(&retrySet); err != nil {
+		t.Fatalf("read the added column: %v", err)
+	}
+	if retrySet != "" {
+		t.Fatalf("existing row retry set = %q, want the empty string", retrySet)
+	}
+}
+
+// An added column must keep the type the dialect would have created: SQLite
+// gives STRING NUMERIC affinity, so a nickname written as "00123" would come
+// back as 123 once the upgrade had added it with GORM's abstract type name.
+func TestMigrateSQLiteStoreKeepsAnAddedStringColumnText(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	ctx := context.Background()
+
+	if err := db.Exec(`CREATE TABLE user (id text primary key)`).Error; err != nil {
+		t.Fatalf("seed table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO user (id) VALUES ('u1')`).Error; err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := migrateSQLiteStore(ctx, db, []interface{}{&entity.User{}}); err != nil {
+		t.Fatalf("migrate a populated file: %v", err)
+	}
+
+	if err := db.Exec(`UPDATE user SET nickname = '00123' WHERE id = 'u1'`).Error; err != nil {
+		t.Fatalf("write the nickname: %v", err)
+	}
+	var nickname string
+	if err := db.Raw(`SELECT nickname FROM user WHERE id = 'u1'`).Row().Scan(&nickname); err != nil {
+		t.Fatalf("read the nickname: %v", err)
+	}
+	if nickname != "00123" {
+		t.Fatalf("nickname = %q, want the leading zeros preserved", nickname)
+	}
+}
+
+// namedTestDialector reports a chosen dialect name over the SQLite engine so
+// tests can exercise dialect-gated migration helpers on real DDL.
+type namedTestDialector struct {
+	gorm.Dialector
+	name string
+}
+
+func (d namedTestDialector) Name() string { return d.name }
+
+// The historical baseline runs before versioned step 000011. On a populated
+// Vastbase database (reported as the postgres dialect) AutoMigrate would add
+// fetch_retry_set as NOT NULL without a default and fail, so the baseline
+// prepares the column with its default first.
+func TestEnsureSyncLogFetchRetrySetColumnOnPopulatedTable(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	db.Dialector = namedTestDialector{Dialector: db.Dialector, name: "postgres"}
+	ctx := context.Background()
+
+	if err := db.Exec(`CREATE TABLE sync_logs (id varchar(32) PRIMARY KEY)`).Error; err != nil {
+		t.Fatalf("seed table: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO sync_logs (id) VALUES ('log-1')`).Error; err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := ensureSyncLogFetchRetrySetColumn(ctx, db); err != nil {
+		t.Fatalf("prepare fetch_retry_set: %v", err)
+	}
+	if err := ensureSyncLogFetchRetrySetColumn(ctx, db); err != nil {
+		t.Fatalf("second prepare pass: %v", err)
+	}
+	var retrySet string
+	if err := db.Raw(`SELECT fetch_retry_set FROM sync_logs WHERE id = 'log-1'`).Row().Scan(&retrySet); err != nil {
+		t.Fatalf("read existing row: %v", err)
+	}
+	if retrySet != "" {
+		t.Fatalf("existing row retry set = %q, want the empty string", retrySet)
+	}
+	if err := db.Exec(`INSERT INTO sync_logs (id, fetch_retry_set) VALUES ('log-2', NULL)`).Error; err == nil {
+		t.Fatal("fetch_retry_set accepts NULL")
+	}
+}

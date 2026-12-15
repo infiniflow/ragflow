@@ -602,12 +602,32 @@ func TestBuildFilterFromConditionJSONListMembership(t *testing.T) {
 		"source_doc_ids": {Type: "Json", Default: "[]"},
 	}
 	condition := map[string]interface{}{"source_doc_ids": []string{"doc-1", "doc-2"}}
-	want := `(json_contains(source_doc_ids, '"doc-1"') OR json_contains(source_doc_ids, '"doc-2"'))`
+	want := `(json_contains(source_doc_ids, '"doc-1"') = true OR json_contains(source_doc_ids, '"doc-2"') = true)`
 	if got := buildFilterFromCondition(condition, jsonColumns); got != want {
 		t.Errorf("JSON-list condition = %q, want %q", got, want)
 	}
 	if got := equivalentConditionToStr(condition, jsonColumns); got != want {
 		t.Errorf("JSON-list search condition = %q, want %q", got, want)
+	}
+}
+
+func TestGraphTemplateBucketFilterUsesBooleanJSONMembership(t *testing.T) {
+	// Regression: graph bucket filters use json_contains as a boolean predicate.
+	columns := map[string]struct {
+		Type    string
+		Default interface{}
+	}{
+		"compilation_template_ids": {Type: "Json", Default: "[]"},
+	}
+	condition := map[string]interface{}{
+		"compilation_template_ids": []string{"tpl-1"},
+		"doc_id":                   []string{"doc-1"},
+		"knowledge_graph_kwd":      []string{"entity", "relation"},
+	}
+	got := equivalentConditionToStr(condition, columns)
+	want := `(json_contains(compilation_template_ids, '"tpl-1"') = true) AND doc_id='doc-1' AND ((filter_fulltext('type_kwd', 'entity') OR knowledge_graph_kwd='entity') OR (filter_fulltext('type_kwd', 'relation') OR knowledge_graph_kwd='relation'))`
+	if got != want {
+		t.Fatalf("graph bucket filter = %q, want %q", got, want)
 	}
 }
 

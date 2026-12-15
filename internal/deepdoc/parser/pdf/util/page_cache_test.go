@@ -1,4 +1,4 @@
-package chunker
+package util
 
 import (
 	"image"
@@ -33,7 +33,7 @@ func renderCountingFake(rendered *map[int]int, mu *sync.Mutex) func(int) (image.
 }
 
 func TestLRUPageCache_BasicMissThenHit(t *testing.T) {
-	c := newLRUPageCache(2, math.MaxInt64)
+	c := newPageCache(2, math.MaxInt64)
 	rendered := make(map[int]int)
 	var mu sync.Mutex
 	r := renderCountingFake(&rendered, &mu)
@@ -57,7 +57,7 @@ func TestLRUPageCache_BasicMissThenHit(t *testing.T) {
 }
 
 func TestLRUPageCache_EvictsLeastRecent(t *testing.T) {
-	c := newLRUPageCache(2, math.MaxInt64)
+	c := newPageCache(2, math.MaxInt64)
 	rendered := make(map[int]int)
 	var mu sync.Mutex
 	r := renderCountingFake(&rendered, &mu)
@@ -88,7 +88,7 @@ func TestLRUPageCache_EvictsLeastRecent(t *testing.T) {
 }
 
 func TestLRUPageCache_GetRefreshesRecency(t *testing.T) {
-	c := newLRUPageCache(2, math.MaxInt64)
+	c := newPageCache(2, math.MaxInt64)
 	rendered := make(map[int]int)
 	var mu sync.Mutex
 	r := renderCountingFake(&rendered, &mu)
@@ -107,7 +107,7 @@ func TestLRUPageCache_GetRefreshesRecency(t *testing.T) {
 }
 
 func TestLRUPageCache_CapacityClampedTo1(t *testing.T) {
-	c := newLRUPageCache(0, math.MaxInt64)
+	c := newPageCache(0, math.MaxInt64)
 	rendered := make(map[int]int)
 	var mu sync.Mutex
 	r := renderCountingFake(&rendered, &mu)
@@ -127,7 +127,7 @@ func TestLRUPageCache_CapacityClampedTo1(t *testing.T) {
 // be evicted under the LRU cap, so the worker never loses the bitmap it is
 // still cropping from and never re-renders it.
 func TestLRUPageCache_InFlightPageNotEvicted(t *testing.T) {
-	c := newLRUPageCache(2, math.MaxInt64)
+	c := newPageCache(2, math.MaxInt64)
 	rendered := make(map[int]int)
 	var mu sync.Mutex
 	r := renderCountingFake(&rendered, &mu)
@@ -150,7 +150,7 @@ func TestLRUPageCache_InFlightPageNotEvicted(t *testing.T) {
 }
 
 func TestLRUPageCache_ReleasedPageBecomesEvictable(t *testing.T) {
-	c := newLRUPageCache(2, math.MaxInt64)
+	c := newPageCache(2, math.MaxInt64)
 	rendered := make(map[int]int)
 	var mu sync.Mutex
 	r := renderCountingFake(&rendered, &mu)
@@ -172,7 +172,7 @@ func TestLRUPageCache_ReleasedPageBecomesEvictable(t *testing.T) {
 }
 
 func TestLRUPageCache_ConcurrentSafe(t *testing.T) {
-	c := newLRUPageCache(8, math.MaxInt64)
+	c := newPageCache(8, math.MaxInt64)
 	var wg sync.WaitGroup
 	for g := 0; g < 32; g++ {
 		wg.Add(1)
@@ -210,7 +210,7 @@ func TestLRUPageCache_ConcurrentSamePageRendersOnce(t *testing.T) {
 		workers = 8
 		pn      = 7
 	)
-	c := newLRUPageCache(4, math.MaxInt64)
+	c := newPageCache(4, math.MaxInt64)
 
 	var (
 		mu      sync.Mutex
@@ -297,7 +297,7 @@ func TestLRUPageCache_ConcurrentSamePageRendersOnce(t *testing.T) {
 // not take the page-load stripe. Pages 7 and 71 share a stripe (71%64 == 7);
 // rendering page 71 must not delay a hit on page 7.
 func TestLRUPageCache_HitDoesNotWaitForSameStripeRender(t *testing.T) {
-	c := newLRUPageCache(4, math.MaxInt64)
+	c := newPageCache(4, math.MaxInt64)
 	if _, ok := c.Acquire(func(int) (image.Image, bool) { return fakeImg(7), true }, 7); !ok {
 		t.Fatal("prime page 7")
 	}
@@ -392,7 +392,7 @@ func sizedRender(widths map[int]int, rendered map[int]int) func(int) (image.Imag
 // pages even when the page cap has room: three 400-byte pages under an
 // 800-byte budget keep only the two most recent.
 func TestLRUPageCache_ByteBudgetEvictsLeastRecent(t *testing.T) {
-	c := newLRUPageCache(64, 800)
+	c := newPageCache(64, 800)
 	rendered := make(map[int]int)
 	r := sizedRender(map[int]int{1: 10, 2: 10, 3: 10}, rendered)
 	for _, pn := range []int{1, 2, 3} {
@@ -421,7 +421,7 @@ func TestLRUPageCache_ByteBudgetEvictsLeastRecent(t *testing.T) {
 // whole byte budget is still served to its holder, is not evicted while held,
 // and is dropped as soon as it is released.
 func TestLRUPageCache_OversizedPageServedThenDropped(t *testing.T) {
-	c := newLRUPageCache(64, 800)
+	c := newPageCache(64, 800)
 	rendered := make(map[int]int)
 	r := sizedRender(map[int]int{1: 10, 9: 20}, rendered) // 400 and 1600 bytes
 	c.Acquire(r, 1)

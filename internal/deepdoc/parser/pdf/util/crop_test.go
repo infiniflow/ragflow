@@ -358,8 +358,8 @@ func TestCropMediaSectionPositionsLimitedRejectsOversizedStitchBeforeCopy(t *tes
 	page := &accessCountingImage{bounds: image.Rect(0, 0, 400, 400)}
 	positions := []pdf.Position{{PageNumbers: []int{0}, Left: 0, Right: 200, Top: 0, Bottom: 100}}
 	got := cropMediaSectionPositionsLimited(positions, map[int]image.Image{0: page}, 1, 5_000)
-	if got != "" {
-		t.Fatalf("limited media crop = %q, want empty string when stitched pixels exceed limit", got)
+	if got != nil {
+		t.Fatalf("limited media crop = %v, want nil when stitched pixels exceed limit", got)
 	}
 	if page.reads != 0 {
 		t.Fatalf("source pixel reads = %d, want 0 before rejecting oversized media stitch", page.reads)
