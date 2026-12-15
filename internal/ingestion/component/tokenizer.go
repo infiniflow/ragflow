@@ -272,6 +272,15 @@ func NewTokenizerComponentWithResolver(params map[string]any, resolver EmbedderR
 }
 
 func newTokenizerComponent(params map[string]any, resolver EmbedderResolver) (runtime.Component, error) {
+	p := ParseTokenizerParams(params)
+	if err := p.Validate(); err != nil {
+		return nil, fmt.Errorf("tokenizer: param check: %w", err)
+	}
+	return &TokenizerComponent{param: p, resolver: resolver}, nil
+}
+
+// ParseTokenizerParams applies the tokenizer's defaults and decodes its DSL parameters.
+func ParseTokenizerParams(params map[string]any) schema.TokenizerParam {
 	p := schema.TokenizerParam{}.Defaults()
 	if params != nil {
 		if v, ok := params["search_method"]; ok {
@@ -329,10 +338,7 @@ func newTokenizerComponent(params map[string]any, resolver EmbedderResolver) (ru
 			}
 		}
 	}
-	if err := p.Validate(); err != nil {
-		return nil, fmt.Errorf("tokenizer: param check: %w", err)
-	}
-	return &TokenizerComponent{param: p, resolver: resolver}, nil
+	return p
 }
 
 // Inputs returns the parameter metadata.

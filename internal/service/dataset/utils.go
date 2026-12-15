@@ -365,27 +365,6 @@ func datasetEncodeEmbedding(ctx context.Context, embeddingModel *modelModule.Emb
 	return vectors, nil
 }
 
-func datasetMixVectors(titleVector, contentVector []float64, titleWeight float64) []float64 {
-	if len(titleVector) == 0 && len(contentVector) == 0 {
-		return nil
-	}
-	if len(titleVector) == 0 {
-		return contentVector
-	}
-	if len(contentVector) == 0 {
-		return titleVector
-	}
-	minLen := len(titleVector)
-	if len(contentVector) < minLen {
-		minLen = len(contentVector)
-	}
-	mixed := make([]float64, minLen)
-	for i := 0; i < minLen; i++ {
-		mixed[i] = titleWeight*titleVector[i] + (1-titleWeight)*contentVector[i]
-	}
-	return mixed
-}
-
 func datasetEmbeddingCheckSummary(datasetID, embeddingID string, sampled int, similarities []float64, matchMode string) service.EmbeddingCheckSummary {
 	if len(similarities) == 0 {
 		return service.EmbeddingCheckSummary{

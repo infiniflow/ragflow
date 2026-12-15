@@ -18,18 +18,121 @@ package dataset
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component"
+	"ragflow/internal/ingestion/task"
+	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/service"
 
 	"ragflow/internal/engine/types"
 )
+
+type embeddingCheckRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f embeddingCheckRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	const (
+		tenantID  = "tenant-1"
+		datasetID = "kb-1"
+		modelID   = "aabbccdd11223344aabbccdd11223344"
+		name      = "钟楼里的地图.md"
+		content   = "钟楼里的地图\n\n失踪的铃声\n钟楼突然不再报时。"
+	)
+	insertDatasetUpdateKB(t, datasetID, tenantID, "Map")
+	insertDatasetUpdateModelProvider(t, "provider-1", tenantID, "SILICONFLOW")
+	insertDatasetUpdateModelInstance(t, "instance-1", "provider-1", "test")
+	insertDatasetUpdateTenantModel(t, modelID, "provider-1", "instance-1", "test-embedding", int(entity.ModelTypeEmbedding))
+
+	params := map[string]any{
+		"search_method": []string{"embedding"}, "fields": "text", "filename_embd_weight": 0.75,
+	}
+	doc := &entity.Document{
+		ID: "doc-1", KbID: datasetID, Name: sptr(name),
+		ParserConfig: entity.JSONMap{"Tokenizer:Map": params},
+	}
+	if err := db.Create(doc).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	client := common.GetSSRFHTTPClient()
+	originalTransport := client.Transport
+	t.Cleanup(func() { client.Transport = originalTransport })
+	var inputs [][]string
+	client.Transport = embeddingCheckRoundTripper(func(req *http.Request) (*http.Response, error) {
+		var payload struct {
+			Input []string `json:"input"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		inputs = append(inputs, payload.Input)
+		vector := "[0,0,1]"
+		if reflect.DeepEqual(payload.Input, []string{name}) {
+			vector = "[1,0,0]"
+		} else if reflect.DeepEqual(payload.Input, []string{content}) {
+			vector = "[0,1,0]"
+		}
+		body := fmt.Sprintf(`{"data":[{"embedding":%s,"index":0}]}`, vector)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+
+	ctx := withDatasetTestContext(t.Context(), tenantID, tenantID)
+	model, err := service.NewModelFactory().NewEmbeddingModel(ctx, modelID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenizer, err := component.NewTokenizerComponentWithResolver(params, func(context.Context, string, string) (component.Embedder, string, error) {
+		return task.NewEmbeddingEncoder(model), modelID, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := tokenizer.Invoke(ctx, db, map[string]any{
+		"name": name, "tenant_id": tenantID, "kb_id": datasetID,
+		"chunks": []map[string]any{{"text": content, "questions": []string{"铃声在哪？"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := out["chunks"].([]map[string]any)
+	if _, err := indexdoc.ProcessChunksForPipeline(rows, doc.ID, name, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	row := rows[0]
+	row["title_tks"] = "钟楼 里 的 地图"
+	row["content_ltks"] = "钟楼 里 的 地图 失踪 的 铃声 钟楼 突然 不再 报时"
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = &switchProbeEngine{chunk: row}
+
+	result, code, err := svc.CheckEmbedding(ctx, datasetID, &service.CheckEmbeddingRequest{EmbeddingID: modelID})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("CheckEmbedding = %+v, code %v, err %v", result, code, err)
+	}
+	want := [][]string{{name}, {content}, {name}, {content}}
+	if !reflect.DeepEqual(inputs, want) {
+		t.Fatalf("embedding inputs = %q, want %q", inputs, want)
+	}
+	if result.Summary.Valid != 1 || result.Summary.AvgCosSim != 1 || result.Summary.MatchMode != "title_and_content" {
+		t.Fatalf("embedding check summary = %+v", result.Summary)
+	}
+}
 
 // switchProbeEngine answers the two calls the dimension check makes: a one-hit
 // search and the chunk read that follows it.

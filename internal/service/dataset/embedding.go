@@ -12,6 +12,9 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/ingestion/component"
+	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/ingestion/task"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
@@ -24,23 +27,13 @@ import (
 // embeddingCheckSample is one sampled chunk with its stored vector, used by the
 // embedding availability check.
 type embeddingCheckSample struct {
-	ChunkID           string
-	KbID              string
-	DocID             string
-	DocName           string
-	VectorField       string
-	Vector            []float64
-	PageNum           interface{}
-	Position          interface{}
-	Top               interface{}
-	ContentWithWeight string
-	QuestionKeywords  []string
+	ChunkID     string
+	DocID       string
+	DocName     string
+	VectorField string
+	Vector      []float64
+	Chunk       schema.ChunkDoc
 }
-
-// errEmbeddingCheckEngineSide marks a failure of the document engine or the
-// sampled chunk data during CheckEmbedding: it says nothing about the
-// embedding model's health, so the gp- failover must not flip a member for it.
-var errEmbeddingCheckEngineSide = errors.New("embedding check: engine-side failure")
 
 // CheckEmbedding verifies that a candidate embedding model is compatible with a
 // dataset's existing vectors (the standard "switch embedding model" validation).
@@ -93,9 +86,12 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 		}, common.CodeSuccess, nil
 	}
 
-	// runCheck samples stored chunks and encodes them with the resolved
-	// model. Only engine/encode failures are invocation failures; the
-	// dimension mismatch below is a client-side verdict and never retries.
+	paramsByDoc, err := d.loadEmbeddingCheckParams(ctx, datasetID, samples)
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+
+	// The same stored text and vector are used for every model group attempt.
 	type embeddingCheckRun struct {
 		results            []service.EmbeddingCheckResult
 		sims               []float64
@@ -105,73 +101,37 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 	}
 	runCheck := func(ctx context.Context, embeddingModel *modelModule.EmbeddingModel) (embeddingCheckRun, common.ErrorCode, error) {
 		run := embeddingCheckRun{
-			results:            make([]service.EmbeddingCheckResult, 0, len(samples)),
-			sims:               make([]float64, 0, len(samples)),
-			sawTitleAndContent: false,
+			results: make([]service.EmbeddingCheckResult, 0, len(samples)),
+			sims:    make([]float64, 0, len(samples)),
 		}
+		encoder := task.NewEmbeddingEncoder(embeddingModel)
 		for _, sample := range samples {
-			if sample.Vector == nil || len(sample.Vector) == 0 {
+			params, ok := paramsByDoc[sample.DocID]
+			if !ok || len(sample.Vector) == 0 {
 				continue
 			}
-
-			rawChunk, err := d.docEngine.GetChunk(ctx, fmt.Sprintf("ragflow_%s", kb.TenantID), sample.ChunkID, []string{datasetID})
+			content, ok := component.GetStoredChunkEmbeddingText(sample.Chunk, params.Fields)
+			if !ok {
+				continue
+			}
+			_, vector, err := component.EmbedChunkText(ctx, encoder, sample.DocName, content, params.FilenameEmbdWeight)
 			if err != nil {
-				return run, common.CodeServerError, fmt.Errorf("failed to get sampled chunk %s: %w (%w)", sample.ChunkID, err, errEmbeddingCheckEngineSide)
+				return run, common.CodeServerError, err
 			}
-			chunkMap := datasetMap(rawChunk)
-			if len(chunkMap) == 0 {
-				return run, common.CodeServerError, fmt.Errorf("sampled chunk %s was not found (%w)", sample.ChunkID, errEmbeddingCheckEngineSide)
-			}
-
-			title := datasetString(chunkMap["title_tks"])
-			content := datasetString(chunkMap["content_ltks"])
-
-			var titleVector [][]float64
-			if title != "" {
-				titleVector, err = datasetEncodeEmbedding(ctx, embeddingModel, []string{title})
-				if err != nil {
-					return run, common.CodeServerError, err
-				}
-			}
-			var contentVector [][]float64
-			if content != "" {
-				contentVector, err = datasetEncodeEmbedding(ctx, embeddingModel, []string{content})
-				if err != nil {
-					return run, common.CodeServerError, err
-				}
-			}
-
-			var vectors [][]float64
-			if len(titleVector) > 0 && len(contentVector) > 0 {
-				vectors = [][]float64{titleVector[0], contentVector[0]}
-				run.sawTitleAndContent = true
-			} else if len(titleVector) > 0 {
-				vectors = titleVector
-			} else if len(contentVector) > 0 {
-				vectors = contentVector
-			} else {
+			if len(vector) == 0 {
 				continue
 			}
 
-			if len(vectors[0]) != len(sample.Vector) {
+			if len(vector) != len(sample.Vector) {
 				run.currentDimension = len(sample.Vector)
-				run.candidateDimension = len(vectors[0])
-				return run, common.CodeDataError, fmt.Errorf("Embedding failure. The dimension (%d) of given embedding model is different from the original (%d)", len(vectors[0]), len(sample.Vector))
+				run.candidateDimension = len(vector)
+				return run, common.CodeDataError, fmt.Errorf("Embedding failure. The dimension (%d) of given embedding model is different from the original (%d)", len(vector), len(sample.Vector))
 			}
 
-			var sim float64
-			if len(vectors) == 2 {
-				simContent := datasetCosSim(vectors[1], sample.Vector)
-				simMix := datasetCosSim(datasetMixVectors(vectors[0], vectors[1], 0.1), sample.Vector)
-				sim = simContent
-				if simMix > sim {
-					sim = simMix
-					run.sawTitleAndContent = true
-				}
-			} else {
-				sim = datasetCosSim(vectors[0], sample.Vector)
+			if params.FilenameEmbdWeight != 0 && strings.TrimSpace(sample.DocName) != "" {
+				run.sawTitleAndContent = true
 			}
-			sim = datasetRoundFloat(sim, 6)
+			sim := datasetRoundFloat(datasetCosSim(vector, sample.Vector), 6)
 
 			run.sims = append(run.sims, sim)
 			run.results = append(run.results, service.EmbeddingCheckResult{
@@ -206,11 +166,9 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 			return nil
 		},
 		func(m *modelModule.EmbeddingModel) string { return m.ModelID },
-		func(err error) bool {
-			// Flip only on embedding-provider failures: engine-side failures
-			// (document engine outage, missing sampled chunk) say nothing
-			// about the model member's health.
-			return lastCode == common.CodeServerError && !errors.Is(err, errEmbeddingCheckEngineSide)
+		func(error) bool {
+			// A model with a different dimension is a compatibility verdict.
+			return lastCode == common.CodeServerError
 		})
 	if err != nil {
 		if run.currentDimension > 0 {
@@ -474,20 +432,22 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 			lastSampleErr = fmt.Errorf("sampled chunk %s was not found in dataset %s", chunkID, datasetID)
 			continue
 		}
+		if enginetypes.IsCompilationRow(chunkMap) {
+			continue
+		}
 		vectorField := datasetGuessVecField(chunkMap)
 		vector := datasetAsFloatVec(chunkMap[vectorField])
 		samples = append(samples, embeddingCheckSample{
-			ChunkID:           chunkID,
-			KbID:              datasetID,
-			DocID:             datasetString(chunkMap["doc_id"]),
-			DocName:           datasetString(chunkMap["docnm_kwd"]),
-			VectorField:       vectorField,
-			Vector:            vector,
-			PageNum:           chunkMap["page_num_int"],
-			Position:          chunkMap["position_int"],
-			Top:               chunkMap["top_int"],
-			ContentWithWeight: datasetString(chunkMap["content_with_weight"]),
-			QuestionKeywords:  datasetStringSlice(chunkMap["question_kwd"]),
+			ChunkID:     chunkID,
+			DocID:       datasetString(chunkMap["doc_id"]),
+			DocName:     datasetString(chunkMap["docnm_kwd"]),
+			VectorField: vectorField,
+			Vector:      vector,
+			Chunk: schema.ChunkDoc{
+				Text:      datasetString(chunkMap["content_with_weight"]),
+				Questions: datasetStringSlice(chunkMap["question_kwd"]),
+				Keywords:  datasetStringSlice(chunkMap["important_kwd"]),
+			},
 		})
 	}
 
@@ -495,6 +455,50 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 		return nil, lastSampleErr
 	}
 	return samples, nil
+}
+
+func (d *DatasetService) loadEmbeddingCheckParams(ctx context.Context, datasetID string, samples []embeddingCheckSample) (map[string]schema.TokenizerParam, error) {
+	docIDs := make([]string, 0, len(samples))
+	for _, sample := range samples {
+		if sample.DocID != "" && len(sample.Vector) > 0 {
+			docIDs = append(docIDs, sample.DocID)
+		}
+	}
+	docs, err := d.documentDAO.GetByIDs(ctx, dao.DB, common.Deduplicate(docIDs))
+	if err != nil {
+		return nil, fmt.Errorf("failed to load documents for embedding check: %w", err)
+	}
+	paramsByDoc := make(map[string]schema.TokenizerParam, len(docs))
+	for _, doc := range docs {
+		if doc.KbID != datasetID {
+			continue
+		}
+		tokenizerParams, count := findTokenizerParams(doc.ParserConfig)
+		if count == 0 && (doc.ParserID != "" || doc.PipelineID != nil) {
+			config, err := service.ResolveComponentParamsDefaults(ctx, doc.ParserID, doc.PipelineID, doc.PipelineVersionID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to resolve tokenizer settings for document %s: %w", doc.ID, err)
+			}
+			tokenizerParams, count = findTokenizerParams(config)
+		}
+		// A stored chunk does not identify which of several tokenizers produced its vector.
+		if count <= 1 {
+			paramsByDoc[doc.ID] = component.ParseTokenizerParams(tokenizerParams)
+		}
+	}
+	return paramsByDoc, nil
+}
+
+func findTokenizerParams(config entity.JSONMap) (map[string]any, int) {
+	var params map[string]any
+	count := 0
+	for id, value := range config {
+		if id == component.ComponentNameTokenizer || strings.HasPrefix(id, component.ComponentNameTokenizer+":") {
+			params, _ = value.(map[string]any)
+			count++
+		}
+	}
+	return params, count
 }
 
 func (d *DatasetService) verifyEmbeddingAvailability(ctx context.Context, embdID, tenantID string) (bool, string) {
