@@ -46,7 +46,7 @@ const AdminCredentialKeys: CredentialKeys = {
 
 type LoginCredentials = {
   authorization: string;
-  token: string;
+  token?: string;
   userInfo: string;
 };
 
@@ -62,7 +62,11 @@ const createCredentialStorage = (keys: CredentialKeys) => ({
   },
   saveLoginCredentials: (credentials: LoginCredentials) => {
     localStorage.setItem(keys.authorization, credentials.authorization);
-    localStorage.setItem(keys.token, credentials.token);
+    if (credentials.token === undefined) {
+      localStorage.removeItem(keys.token);
+    } else {
+      localStorage.setItem(keys.token, credentials.token);
+    }
     localStorage.setItem(keys.userInfo, credentials.userInfo);
   },
   removeAll: () => {

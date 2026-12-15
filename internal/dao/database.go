@@ -1041,6 +1041,9 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		if err = migrateLegacyLicense(ctx, db); err != nil {
 			return fmt.Errorf("failed to clean up legacy license: %w", err)
 		}
+		if err = migrateSuperuserModelProviderScope(ctx, db); err != nil {
+			return fmt.Errorf("failed to clear superuser model provider scope: %w", err)
+		}
 		common.Info("Database schema migrated successfully")
 	}
 	if err = ensureLastLoginTenantColumn(ctx, db); err != nil {

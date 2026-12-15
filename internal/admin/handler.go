@@ -121,10 +121,11 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
-	// Set Authorization header with access_token
 	c.Header("Authorization", authToken)
 
-	common.RespondSuccess(c, user, "Welcome back!")
+	profile := *user
+	profile.AccessToken = nil
+	common.RespondSuccess(c, profile, "Welcome back!")
 }
 
 // Logout handle logout
@@ -305,6 +306,9 @@ func (h *Handler) CreateUser(c *gin.Context) {
 func getUserName(c *gin.Context) (string, error) {
 	username := c.Param("username")
 	if username == "" {
+		username = c.Param("user")
+	}
+	if username == "" {
 		err := errors.New("username is required")
 		common.RespondError(c, common.CodeBadRequest, err.Error())
 		return "", err
@@ -332,20 +336,49 @@ func (h *Handler) GetUser(c *gin.Context) {
 	common.RespondSuccessList(c, []map[string]interface{}{userDetails}, "")
 }
 
+func getTargetUserIdentifier(c *gin.Context) string {
+	identifier := strings.TrimSpace(c.Param("user_id"))
+	if identifier == "" {
+		identifier = strings.TrimSpace(c.Param("user"))
+	}
+	if strings.Contains(identifier, "@") {
+		common.SetOperationResource(c, "target_username", identifier)
+	} else {
+		common.SetOperationResource(c, "target_user_id", identifier)
+	}
+	if identifier == "" {
+		common.RespondError(c, common.CodeBadRequest, "user_id is required")
+		return ""
+	}
+	return identifier
+}
+
+func respondUserMutationError(c *gin.Context, err error, code common.ErrorCode) {
+	if errors.Is(err, common.ErrUserNotFound) {
+		common.RespondError(c, common.CodeNotFound, "User not found")
+		return
+	}
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		common.RespondError(c, coded.Code, coded.Message)
+		return
+	}
+	common.RespondError(c, code, err.Error())
+}
+
 // DeleteUser handle delete user
 func (h *Handler) DeleteUser(c *gin.Context) {
 	common.StartOperationLog(c, "delete_admin_user")
 	defer common.FinishOperationLog(c)
 
-	common.SetOperationResource(c, "target_username", c.Param("username"))
-	username, err := getUserName(c)
-	if err != nil {
+	identifier := getTargetUserIdentifier(c)
+	if identifier == "" {
 		return
 	}
 
-	result, err := h.service.DeleteUser(c.Request.Context(), username)
+	result, err := h.service.DeleteUser(c.Request.Context(), identifier)
 	if err != nil {
-		common.RespondError(c, common.CodeServerError, err.Error())
+		respondUserMutationError(c, err, common.CodeServerError)
 		return
 	}
 
@@ -367,21 +400,20 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 	common.StartOperationLog(c, "update_admin_user_password")
 	defer common.FinishOperationLog(c)
 
-	common.SetOperationResource(c, "target_username", c.Param("username"))
-	username, err := getUserName(c)
-	if err != nil {
+	identifier := getTargetUserIdentifier(c)
+	if identifier == "" {
 		return
 	}
 
 	var req ChangePasswordHTTPRequest
-	if err = c.ShouldBindJSON(&req); err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		common.RespondError(c, common.CodeBadRequest, "New password is required: "+err.Error())
 		return
 	}
 
 	ctx := c.Request.Context()
-	if err = h.service.ChangePassword(ctx, c.GetString("user_id"), username, req.NewPassword); err != nil {
-		common.RespondError(c, passwordChangeErrorCode(err), err.Error())
+	if err := h.service.ChangePassword(ctx, c.GetString("user_id"), identifier, req.NewPassword); err != nil {
+		respondUserMutationError(c, err, passwordChangeErrorCode(err))
 		return
 	}
 
@@ -390,35 +422,30 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 
 // UpdateActivateStatusHTTPRequest update activate status request
 type UpdateActivateStatusHTTPRequest struct {
-	ActivateStatus string `json:"activate_status" binding:"required"`
+	Enabled *bool `json:"enabled" binding:"required"`
 }
 
 // UpdateUserActivateStatus handle update user activate status
 func (h *Handler) UpdateUserActivateStatus(c *gin.Context) {
+	// Bind before starting the audit to keep submitted values out of the audit record.
+	var req UpdateActivateStatusHTTPRequest
+	bindErr := c.ShouldBindJSON(&req)
 	common.StartOperationLog(c, "update_admin_user_status")
 	defer common.FinishOperationLog(c)
 
-	common.SetOperationResource(c, "target_username", c.Param("username"))
-	username, err := getUserName(c)
-	if err != nil {
+	identifier := getTargetUserIdentifier(c)
+	if identifier == "" {
 		return
 	}
 
-	var req UpdateActivateStatusHTTPRequest
-	if err = c.ShouldBindJSON(&req); err != nil {
-		common.RespondError(c, common.CodeBadRequest, "Activation status is required: "+err.Error())
+	if bindErr != nil {
+		common.RespondError(c, common.CodeBadRequest, "enabled is required and must be a boolean")
 		return
 	}
 
-	if req.ActivateStatus != "on" && req.ActivateStatus != "off" {
-		common.RespondError(c, common.CodeBadRequest, "Activation status must be 'on' or 'off'")
-		return
-	}
-
-	isActive := req.ActivateStatus == "on"
 	ctx := c.Request.Context()
-	if err = h.service.UpdateUserActivateStatus(ctx, username, isActive); err != nil {
-		common.RespondError(c, common.CodeServerError, err.Error())
+	if err := h.service.UpdateUserActivateStatus(ctx, identifier, *req.Enabled); err != nil {
+		respondUserMutationError(c, err, common.CodeServerError)
 		return
 	}
 
@@ -430,22 +457,14 @@ func (h *Handler) GrantAdmin(c *gin.Context) {
 	common.StartOperationLog(c, "grant_admin")
 	defer common.FinishOperationLog(c)
 
-	common.SetOperationResource(c, "target_username", c.Param("username"))
-	username, err := getUserName(c)
-	if err != nil {
-		return
-	}
-
-	// Get current user email from context
-	email, _ := c.Get("email")
-	if email != nil && email.(string) == username {
-		common.RespondError(c, common.CodeConflict, "can't grant current user: "+username)
+	identifier := getTargetUserIdentifier(c)
+	if identifier == "" {
 		return
 	}
 
 	ctx := c.Request.Context()
-	if err = h.service.GrantAdmin(ctx, username); err != nil {
-		common.RespondError(c, common.CodeServerError, err.Error())
+	if err := h.service.GrantAdmin(ctx, c.GetString("user_id"), identifier); err != nil {
+		respondUserMutationError(c, err, common.CodeServerError)
 		return
 	}
 
@@ -457,22 +476,14 @@ func (h *Handler) RevokeAdmin(c *gin.Context) {
 	common.StartOperationLog(c, "revoke_admin")
 	defer common.FinishOperationLog(c)
 
-	common.SetOperationResource(c, "target_username", c.Param("username"))
-	username, err := getUserName(c)
-	if err != nil {
-		return
-	}
-
-	// Get current user email from context
-	email, _ := c.Get("email")
-	if email != nil && email.(string) == username {
-		common.RespondError(c, common.CodeConflict, "can't revoke current user: "+username)
+	identifier := getTargetUserIdentifier(c)
+	if identifier == "" {
 		return
 	}
 
 	ctx := c.Request.Context()
-	if err = h.service.RevokeAdmin(ctx, username); err != nil {
-		common.RespondError(c, common.CodeServerError, err.Error())
+	if err := h.service.RevokeAdmin(ctx, c.GetString("user_id"), identifier); err != nil {
+		respondUserMutationError(c, err, common.CodeServerError)
 		return
 	}
 
@@ -526,7 +537,7 @@ func (h *Handler) DeleteUserAPIToken(c *gin.Context) {
 	common.StartOperationLog(c, "delete_admin_user_api_token")
 	defer common.FinishOperationLog(c)
 
-	common.SetOperationResource(c, "target_username", c.Param("username"))
+	common.SetOperationResource(c, "target_username", c.Param("user"))
 	username, err := getUserName(c)
 	if err != nil {
 		return
