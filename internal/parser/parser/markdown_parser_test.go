@@ -39,6 +39,24 @@ func TestMarkdownParser_ParseWithResult_Basic(t *testing.T) {
 	}
 }
 
+func TestMarkdownParser_HeadingKeepsInlineSpacing(t *testing.T) {
+	p, err := NewMarkdownParser(GoMarkdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := "### Prepare the SSH `known_hosts` file\n\n## Use **one** [key](keys.md) per `user`.\n"
+	res := p.ParseWithResult(t.Context(), "guide.md", []byte(md))
+	want := []string{"### Prepare the SSH known_hosts file", "## Use one [key](keys.md) per user."}
+	if res.Err != nil || len(res.JSON) != len(want) {
+		t.Fatalf("got %d items, err = %v", len(res.JSON), res.Err)
+	}
+	for i, heading := range want {
+		if got := res.JSON[i].ToMap()["text"]; got != heading {
+			t.Errorf("heading = %q, want %q", got, heading)
+		}
+	}
+}
+
 func TestMarkdownParser_BlockquoteKeepsItsBlocksApart(t *testing.T) {
 	p, err := NewMarkdownParser(GoMarkdown)
 	if err != nil {

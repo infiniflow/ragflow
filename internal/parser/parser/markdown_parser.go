@@ -806,11 +806,7 @@ func resolveImageURL(ctx context.Context, imageURL string, budget *media.Budget)
 // for GeneralChunker and downstream LLM prompts; layout alone does not carry
 // the heading level.
 func headingText(h *ast.Heading) string {
-	var buf bytes.Buffer
-	for _, c := range h.GetChildren() {
-		buf.WriteString(leafText(c))
-	}
-	text := strings.TrimSpace(buf.String())
+	text := leafText(h)
 	if h.Level <= 0 {
 		return text
 	}
