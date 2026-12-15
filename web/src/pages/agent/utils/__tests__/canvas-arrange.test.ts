@@ -288,6 +288,184 @@ describe('arrangeCanvas', () => {
     expect(next.position).not.toEqual({ x: 100, y: 500 });
   });
 
+  it('keeps a lower switch target below an upper target that also links to it', () => {
+    const nodes = [
+      card('switch', Operator.Switch, 100, 0),
+      card('a', Operator.Message, 500, 300),
+      card('b', Operator.Message, 500, 0),
+    ];
+    const edges = [
+      edge('switch', 'a', 'upper'),
+      edge('switch', 'b', 'lower'),
+      edge('a', 'b'),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'upper' ? 10 : 90),
+    });
+    const a = byId(arranged, 'a');
+    const b = byId(arranged, 'b');
+    expect(a.position.y).toBeLessThan(b.position.y);
+    expect(bottom(a)).toBeLessThanOrEqual(b.position.y);
+  });
+
+  it('keeps an inner switch order when the outer handle also reaches those cards', () => {
+    const codes = [1, 2, 3, 4].map((index) =>
+      card(`code-${index}`, Operator.Code, 1400, index * 40, { height: 80 }),
+    );
+    const nodes = [
+      card('outer', Operator.Switch, 100, 0, { height: 80 }),
+      card('inner', Operator.Switch, 500, 0, { height: 80 }),
+      card('a', Operator.Message, 900, 400, { height: 80 }),
+      card('b', Operator.Message, 900, 40, { height: 80 }),
+      card('c', Operator.Message, 500, 160, { height: 80 }),
+      ...codes,
+    ];
+    const edges = [
+      edge('outer', 'inner', 'top'),
+      edge('outer', 'a', 'top'),
+      edge('outer', 'b', 'top'),
+      edge('outer', 'c', 'bottom'),
+      edge('inner', 'a', 'upper'),
+      edge('inner', 'b', 'lower'),
+      ...codes.map((node) => edge('inner', node.id, 'upper')),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) =>
+        handleId === 'top' || handleId === 'upper' ? 20 : 120,
+    });
+    const a = byId(arranged, 'a');
+    const b = byId(arranged, 'b');
+    const c = byId(arranged, 'c');
+    expect(a.position.y).toBeLessThan(b.position.y);
+    expect(bottom(b)).toBeLessThanOrEqual(c.position.y);
+    expect(c.position.y).toBeGreaterThanOrEqual(
+      Math.max(...codes.map((node) => bottom(byId(arranged, node.id)))),
+    );
+  });
+
+  it('places the next switch output below an agent tool column', () => {
+    const nodes = [
+      card('switch', Operator.Switch, 100, 0),
+      card('agent', Operator.Agent, 500, 0),
+      card('tool', Operator.Tool, 80, 900),
+      card('lower', Operator.Message, 500, 40),
+    ];
+    const edges = [
+      edge('switch', 'agent', 'upper'),
+      edge('switch', 'lower', 'lower'),
+      edge('agent', 'tool', NodeHandleId.Tool),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'upper' ? 10 : 90),
+    });
+    const agent = byId(arranged, 'agent');
+    const tool = byId(arranged, 'tool');
+    const lower = byId(arranged, 'lower');
+    expect(tool.position.x).toBe(agent.position.x);
+    expect(tool.position.y).toBeGreaterThanOrEqual(bottom(agent));
+    expect(lower.position.y).toBeGreaterThanOrEqual(bottom(tool));
+  });
+
+  it('places the next switch output below a sub-agent tool column', () => {
+    const nodes = [
+      card('switch', Operator.Switch, 100, 0),
+      card('agent', Operator.Agent, 500, 0),
+      card('sub', Operator.Agent, 900, 700),
+      card('tool', Operator.Tool, 40, 1200),
+      card('lower', Operator.Message, 500, 40),
+    ];
+    const edges = [
+      edge('switch', 'agent', 'upper'),
+      edge('switch', 'lower', 'lower'),
+      edge('agent', 'sub', NodeHandleId.AgentBottom),
+      edge('sub', 'tool', NodeHandleId.Tool),
+    ];
+    const arranged = arrangeCanvas(nodes, edges, {
+      handleY: (_nodeId, handleId) => (handleId === 'upper' ? 10 : 90),
+    });
+    const agent = byId(arranged, 'agent');
+    const sub = byId(arranged, 'sub');
+    const tool = byId(arranged, 'tool');
+    const lower = byId(arranged, 'lower');
+    expect(sub.position.x).toBe(agent.position.x);
+    expect(sub.position.y).toBeGreaterThanOrEqual(bottom(agent));
+    expect(tool.position.x).toBe(sub.position.x);
+    expect(tool.position.y).toBeGreaterThanOrEqual(bottom(sub));
+    expect(lower.position.y).toBeGreaterThanOrEqual(bottom(tool));
+  });
+
+  it('keeps a sibling branch clear of a tool on a plain fan-out', () => {
+    const nodes = [
+      card('begin', Operator.Begin, 0, 0),
+      card('agent', Operator.Agent, 400, 0),
+      card('tool', Operator.Tool, 40, 800),
+      card('other', Operator.Message, 400, 20),
+    ];
+    const edges = [
+      edge('begin', 'agent'),
+      edge('begin', 'other'),
+      edge('agent', 'tool', NodeHandleId.Tool),
+    ];
+    const arranged = arrangeCanvas(nodes, edges);
+    const agent = byId(arranged, 'agent');
+    const tool = byId(arranged, 'tool');
+    const other = byId(arranged, 'other');
+    expect(tool.position.x).toBe(agent.position.x);
+    expect(tool.position.y).toBeGreaterThanOrEqual(bottom(agent));
+    const toolBottom = bottom(tool);
+    const otherBottom = bottom(other);
+    const separated =
+      tool.position.y >= otherBottom || other.position.y >= toolBottom;
+    const sideBySide =
+      Math.abs(tool.position.x - other.position.x) >=
+      ((tool.width ?? 200) + (other.width ?? 200)) / 2;
+    expect(separated || sideBySide).toBe(true);
+  });
+
+  it('moves a tool with its agent when the enclosing frame moves', () => {
+    const nodes = [
+      card('begin', Operator.Begin, 0, 200),
+      card('iter', Operator.Iteration, 800, 0, { width: 700, height: 400 }),
+      card('agent', Operator.Agent, 200, 80, { parentId: 'iter' }),
+      card('tool', Operator.Tool, 40, 1600),
+    ];
+    const edges = [
+      edge('begin', 'iter'),
+      edge('agent', 'tool', NodeHandleId.Tool),
+    ];
+    const arranged = arrangeCanvas(nodes, edges);
+    const iter = byId(arranged, 'iter');
+    const agent = byId(arranged, 'agent');
+    const tool = byId(arranged, 'tool');
+    const parentLeft = iter.position.x - (iter.width ?? 700) / 2;
+    const agentAbsX = parentLeft + agent.position.x;
+    const agentAbsBottom =
+      iter.position.y + agent.position.y + (agent.height ?? 100);
+    expect(iter.position.x).not.toBe(800);
+    expect(Math.abs(tool.position.x - agentAbsX)).toBeLessThanOrEqual(1);
+    expect(tool.position.y).toBeGreaterThanOrEqual(agentAbsBottom - 1);
+    expect(tool.position).not.toEqual({ x: 40, y: 1600 });
+  });
+
+  it('drops child moves when a fixed frame cannot contain them', () => {
+    const nodes = [
+      card('iter', Operator.Iteration, 160, 0, { width: 320, height: 360 }),
+      card('left', Operator.Message, 160, 40, {
+        parentId: 'iter',
+        selected: true,
+      }),
+      card('right', Operator.Message, 160, 200, {
+        parentId: 'iter',
+        selected: true,
+      }),
+    ];
+    const edges = [edge('left', 'right')];
+    const arranged = arrangeCanvas(nodes, edges);
+    expect(byId(arranged, 'left').position).toEqual({ x: 160, y: 40 });
+    expect(byId(arranged, 'right').position).toEqual({ x: 160, y: 200 });
+    expect(byId(arranged, 'iter').width).toBe(320);
+  });
+
   it('does not move an unselected third card when two cards in a chain are selected', () => {
     const nodes = [
       card('a', Operator.Message, 100, 0, { selected: true }),

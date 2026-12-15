@@ -4,9 +4,10 @@ import { NodeHandleId, Operator } from '../constant';
 /**
  * One left-to-right arrange. Dagre places the main flow. Switch and
  * Categorize outputs are stacked by handle order, deepest fan-out first,
- * and claimed nodes are not reordered by a shallower branch. Tool and
- * agentBottom targets are columns under their parent. Notes follow cards
- * they fully cover. Edges are not rewritten.
+ * and claimed nodes are not reordered by a shallower branch. A handle does
+ * not absorb another handle's direct targets. Tool and agentBottom columns
+ * reserve their height so the next card stays below them. Notes follow
+ * cards they fully cover. Edges are not rewritten.
  */
 
 const RANK_GAP = 80;
@@ -411,6 +412,90 @@ function layoutWithDagre(
   };
 }
 
+function sizeOf(ctx: Ctx, id: string): Size {
+  return ctx.size.get(id) ?? { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
+}
+
+function columnDepth(ctx: Ctx, id: string, seen = new Set<string>()): number {
+  if (seen.has(id)) return 0;
+  seen.add(id);
+  let depth = 0;
+  for (const edge of ctx.attachmentEdges) {
+    if (edge.source !== id || !ctx.reposition.has(edge.target)) continue;
+    depth +=
+      NODE_GAP +
+      sizeOf(ctx, edge.target).height +
+      columnDepth(ctx, edge.target, seen);
+  }
+  return depth;
+}
+
+function rangesOverlap(
+  left: number,
+  right: number,
+  otherLeft: number,
+  otherRight: number,
+): boolean {
+  return left < otherRight - 0.5 && right > otherLeft + 0.5;
+}
+
+function separateAttachmentColumns(ctx: Ctx, positions: Map<string, Pos>) {
+  const ids = [...positions.keys()];
+  const limit = ids.length * ids.length + 1;
+  for (let pass = 0; pass < limit; pass += 1) {
+    let shift: { y: number; dy: number } | null = null;
+    for (const id of ids) {
+      const pos = positions.get(id);
+      if (!pos) continue;
+      const size = sizeOf(ctx, id);
+      const depth = columnDepth(ctx, id);
+      if (depth <= 0) continue;
+      const left = pos.x - size.width / 2;
+      const right = left + size.width;
+      const floor = pos.y + size.height + depth;
+      for (const otherId of ids) {
+        if (otherId === id) continue;
+        const other = positions.get(otherId);
+        if (!other) continue;
+        if (other.y < pos.y + size.height - 0.5) continue;
+        if (other.y >= floor + NODE_GAP - 0.5) continue;
+        const otherSize = sizeOf(ctx, otherId);
+        const otherLeft = other.x - otherSize.width / 2;
+        if (
+          !rangesOverlap(left, right, otherLeft, otherLeft + otherSize.width)
+        ) {
+          continue;
+        }
+        const dy = floor + NODE_GAP - other.y;
+        if (dy <= 0.5) continue;
+        if (
+          !shift ||
+          other.y < shift.y - 0.5 ||
+          (Math.abs(other.y - shift.y) <= 0.5 && dy > shift.dy)
+        ) {
+          shift = { y: other.y, dy };
+        }
+      }
+    }
+    if (!shift) return;
+    for (const id of ids) {
+      const pos = positions.get(id);
+      if (pos && pos.y >= shift.y - 0.5) pos.y += shift.dy;
+    }
+  }
+}
+
+function occupiedHeight(ctx: Ctx, positions: Map<string, Pos>): number {
+  let height = 0;
+  for (const [id, pos] of positions) {
+    height = Math.max(
+      height,
+      pos.y + sizeOf(ctx, id).height + columnDepth(ctx, id),
+    );
+  }
+  return height;
+}
+
 function layoutFlow(ctx: Ctx, containerId: string | undefined) {
   const universe = new Set(
     directChildren(ctx, containerId)
@@ -485,33 +570,6 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
       return id;
     };
 
-    const membersFrom = (roots: string[]): string[] => {
-      const members = new Set<string>();
-      const queue = roots.flatMap((root) => {
-        const resolved = resolve(root);
-        return resolved ? [resolved] : [];
-      });
-      while (queue.length > 0) {
-        const id = queue.shift() as string;
-        if (members.has(id) || id === switchId) continue;
-        members.add(id);
-        const contained = blocks.get(id);
-        for (const edge of edges) {
-          const sourceIn =
-            edge.source === id ||
-            (contained?.positions.has(edge.source) ?? false);
-          if (!sourceIn) continue;
-          const targetIn =
-            edge.target === id ||
-            (contained?.positions.has(edge.target) ?? false);
-          if (contained && targetIn) continue;
-          const next = resolve(edge.target);
-          if (next && !members.has(next)) queue.push(next);
-        }
-      }
-      return [...members];
-    };
-
     const grouped = new Map<string, string[]>();
     for (const edge of edges) {
       if (edge.source !== switchId) continue;
@@ -530,6 +588,50 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
       }))
       .sort((a, b) => compareHandles(ctx, switchId, a, b));
 
+    const directHandle = new Map<string, string>();
+    for (const handle of handles) {
+      for (const target of handle.targets) {
+        if (!directHandle.has(target)) directHandle.set(target, handle.id);
+      }
+    }
+    const ownedByHandle = (id: string, handleId: string) => {
+      const owner = directHandle.get(id);
+      return owner === undefined || owner === handleId;
+    };
+
+    const membersFrom = (handleId: string, roots: string[]): string[] => {
+      const members = new Set<string>();
+      const queue = roots.flatMap((root) => {
+        if (!ownedByHandle(root, handleId)) return [];
+        const resolved = resolve(root);
+        if (!resolved || !ownedByHandle(resolved, handleId)) return [];
+        return [resolved];
+      });
+      while (queue.length > 0) {
+        const id = queue.shift() as string;
+        if (members.has(id) || id === switchId) continue;
+        members.add(id);
+        const contained = blocks.get(id);
+        for (const edge of edges) {
+          const sourceIn =
+            edge.source === id ||
+            (contained?.positions.has(edge.source) ?? false);
+          if (!sourceIn) continue;
+          const targetIn =
+            edge.target === id ||
+            (contained?.positions.has(edge.target) ?? false);
+          if (contained && targetIn) continue;
+          if (!ownedByHandle(edge.target, handleId)) continue;
+          const next = resolve(edge.target);
+          if (!next || members.has(next) || !ownedByHandle(next, handleId)) {
+            continue;
+          }
+          queue.push(next);
+        }
+      }
+      return [...members];
+    };
+
     let cursor = 0;
     let maxBandWidth = 0;
     const placed: Array<{ block: Block; top: number }> = [];
@@ -542,11 +644,13 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
           layoutSwitch(target);
         }
       }
-      const members = membersFrom(handle.targets).filter(
+      const members = membersFrom(handle.id, handle.targets).filter(
         (id) => !claimed.has(id),
       );
       if (members.length === 0) continue;
       const band = layoutWithDagre(members, edges, cardSize, blocks);
+      separateAttachmentColumns(ctx, band.positions);
+      band.height = occupiedHeight(ctx, band.positions);
       for (const id of band.positions.keys()) claimed.add(id);
       placed.push({ block: band, top: cursor });
       maxBandWidth = Math.max(maxBandWidth, band.width);
@@ -567,10 +671,11 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
         positions.set(id, { x: bandLeft + pos.x, y: band.top + pos.y });
       }
     }
+    separateAttachmentColumns(ctx, positions);
     blocks.set(switchId, {
       width:
         switchSize.width + (maxBandWidth > 0 ? RANK_GAP + maxBandWidth : 0),
-      height: stackHeight,
+      height: Math.max(stackHeight, occupiedHeight(ctx, positions)),
       positions,
     });
     building.delete(switchId);
@@ -627,6 +732,7 @@ function layoutFlow(ctx: Ctx, containerId: string | undefined) {
   }
 
   const laid = layoutWithDagre(reps, repEdges, cardSize, blocks);
+  separateAttachmentColumns(ctx, laid.positions);
   if (laid.positions.size === 0) return;
 
   let oldLeft = Infinity;
@@ -690,12 +796,41 @@ function placeColumn(
   return bottom;
 }
 
-function placeAttachments(ctx: Ctx, containerId: string | undefined) {
-  for (const node of directChildren(ctx, containerId)) {
+function placeAttachments(ctx: Ctx) {
+  for (const node of ctx.list) {
     if (isNote(node) || isPlaceholder(node)) continue;
     if (ctx.attachmentTargets.has(node.id)) continue;
     placeColumn(ctx, node.id);
   }
+}
+
+function childrenFit(ctx: Ctx, frameId: string): boolean {
+  const frame = ctx.size.get(frameId);
+  if (!frame) return true;
+  for (const child of ctx.children.get(frameId) ?? []) {
+    if (
+      !ctx.reposition.has(child.id) ||
+      isNote(child) ||
+      isPlaceholder(child)
+    ) {
+      continue;
+    }
+    const pos = ctx.pos.get(child.id);
+    const size = ctx.size.get(child.id);
+    if (!pos || !size) continue;
+    const left = pos.x - size.width / 2;
+    const right = pos.x + size.width / 2;
+    const bottom = pos.y + size.height;
+    if (
+      left < -0.5 ||
+      pos.y < -0.5 ||
+      right > frame.width + 0.5 ||
+      bottom > frame.height + 0.5
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function proposedGrowth(ctx: Ctx, frameId: string): Size | null {
@@ -804,9 +939,11 @@ function layoutContainer(ctx: Ctx, containerId: string | undefined) {
     }
   }
   layoutFlow(ctx, containerId);
-  placeAttachments(ctx, containerId);
   if (!containerId || !snapshot) return;
-  if (!canResize(ctx, containerId)) return;
+  if (!canResize(ctx, containerId)) {
+    if (!childrenFit(ctx, containerId)) restoreSnapshot(ctx, snapshot);
+    return;
+  }
   const growth = proposedGrowth(ctx, containerId);
   if (!growth) return;
   if (frameRejected(ctx, containerId, growth)) {
@@ -947,6 +1084,7 @@ export function arrangeCanvas<T extends ArrangeNode>(
 
   buildScope(ctx);
   layoutContainer(ctx, undefined);
+  placeAttachments(ctx);
   shiftNotes(ctx);
 
   return nodes.map((node) => {
