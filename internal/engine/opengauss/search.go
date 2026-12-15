@@ -29,6 +29,7 @@ import (
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/internal/pgcommon"
 	"ragflow/internal/engine/types"
 )
 
@@ -257,7 +258,13 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 // window: req's page in single-table mode, the whole candidate range in merge
 // mode, where mergeSearchChunks applies the page window after merging.
 func (e *Engine) searchTable(ctx context.Context, tableName, kind string, columns map[string]columnMeta, output []string, condition map[string]interface{}, orderSQL string, offset, limit int, plan searchPlan) ([]map[string]interface{}, int64, error) {
-	filterSQL, filterArgs, err := e.buildFilter(condition, kind, columns)
+	if kind == "chunk" && condition["knowledge_graph_kwd"] != nil && plan.text != nil {
+		plan.text = pgcommon.GraphText(plan.text, columns, nil)
+		if plan.text == nil && plan.dense == nil {
+			return nil, 0, nil
+		}
+	}
+	filterSQL, filterArgs, err := pgcommon.SearchFilter(condition, kind, columns, e.buildFilter)
 	if err != nil {
 		return nil, 0, err
 	}

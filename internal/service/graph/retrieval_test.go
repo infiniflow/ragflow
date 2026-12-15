@@ -20,10 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"ragflow/internal/common"
+	"slices"
 	"strings"
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	modelModule "ragflow/internal/entity/models"
@@ -106,9 +107,9 @@ func TestRelationFromChunk_Basic(t *testing.T) {
 		"weight_int":          float64(5),
 		"content_with_weight": "Founder",
 	}
-	edge, rel := relationFromChunk(chunk)
-	if edge.From != "Elon Musk" || edge.To != "SpaceX" {
-		t.Errorf("expected Elon Musk→SpaceX, got %v", edge)
+	rel := relationFromChunk(chunk)
+	if rel.From != "Elon Musk" || rel.To != "SpaceX" {
+		t.Errorf("expected Elon Musk→SpaceX, got %v", rel)
 	}
 	if rel.PageRank != 5 {
 		t.Errorf("expected weight 5, got %f", rel.PageRank)
@@ -117,7 +118,7 @@ func TestRelationFromChunk_Basic(t *testing.T) {
 
 func TestRelationFromChunk_MissingFrom(t *testing.T) {
 	chunk := map[string]interface{}{"to_entity_kwd": "B"}
-	edge, _ := relationFromChunk(chunk)
+	edge := relationFromChunk(chunk)
 	if edge.From != "" {
 		t.Error("expected empty from")
 	}
@@ -210,8 +211,6 @@ func TestRetrieval_NoEntities(t *testing.T) {
 	}
 }
 
-// TestEntitySearch_MultiEntities verifies that all entities are used in search query.
-
 func TestRetrieval_WithChatModel(t *testing.T) {
 	mock := &mockRetrievalEngine{
 		results: map[string]*types.SearchResult{
@@ -243,38 +242,6 @@ func TestRetrieval_WithChatModel(t *testing.T) {
 	// Verify "null" does not appear — the ty2entsJSON fix ensures "{}" not "null"
 	if strings.Contains(content, "null") {
 		t.Error("content should not contain 'null' from ty2entsJSON")
-	}
-}
-
-func TestEntitySearch_MultiEntities(t *testing.T) {
-	var capturedText string
-	mock := &searchCaptureEngine{}
-	mock.searchFn = func(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
-		if kgType, _ := req.Filter["knowledge_graph_kwd"].(string); kgType == "entity" && len(req.MatchExprs) > 0 {
-			if expr, ok := req.MatchExprs[0].(*types.MatchTextExpr); ok {
-				capturedText = expr.MatchingText
-			}
-		}
-		return &types.SearchResult{}, nil
-	}
-	entities := []string{"Elon Musk", "SpaceX"}
-	entsReq := &types.SearchRequest{
-		IndexNames:   []string{"ragflow_tenant1"},
-		KbIDs:        []string{"kb1"},
-		SelectFields: []string{"entity_kwd", "n_hop_with_weight"},
-		Limit:        50,
-		Filter:       map[string]interface{}{"knowledge_graph_kwd": "entity"},
-		MatchExprs: []interface{}{
-			&types.MatchTextExpr{
-				Fields:       []string{"entity_kwd^10", "content_ltks^2"},
-				MatchingText: strings.Join(entities, " "),
-				TopN:         50,
-			},
-		},
-	}
-	mock.Search(t.Context(), entsReq)
-	if !strings.Contains(capturedText, "Elon Musk") || !strings.Contains(capturedText, "SpaceX") {
-		t.Errorf("expected both entities in query, got %q", capturedText)
 	}
 }
 
@@ -319,12 +286,14 @@ func TestQueryRewrite_EmptyQuestion(t *testing.T) {
 // was embedded, not just that embedding succeeded.
 type spyEmbedDriver struct {
 	modelModule.ModelDriver
+	calls         int
 	capturedTexts []string
 	vector        []float64
 	err           error
 }
 
 func (s *spyEmbedDriver) Embed(ctx context.Context, _ *string, req modelModule.EmbedRequest, _ *modelModule.APIConfig, _ *modelModule.EmbeddingConfig, _ *common.ModelUsage) ([]modelModule.EmbeddingData, error) {
+	s.calls++
 	s.capturedTexts = req.Texts
 	if s.err != nil {
 		return nil, s.err
@@ -389,93 +358,57 @@ func TestBuildFusionExpr_AsymmetricWeights(t *testing.T) {
 	}
 }
 
-// --- buildSearchExprs ---
-
-func TestBuildSearchExprs_NoEmbModel(t *testing.T) {
-	ctx := t.Context()
-	matchText := &types.MatchTextExpr{
-		Fields:       []string{"entity_kwd^10"},
-		MatchingText: "test",
-		TopN:         10,
-	}
-	exprs := buildSearchExprs(ctx, nil, matchText, 0, 0)
-	if len(exprs) != 1 {
-		t.Fatalf("expected 1 expr, got %d", len(exprs))
-	}
-	mt, ok := exprs[0].(*types.MatchTextExpr)
-	if !ok {
-		t.Fatalf("expected MatchTextExpr, got %T", exprs[0])
-	}
-	if mt.MatchingText != "test" {
-		t.Errorf("expected 'test', got %q", exprs[0].(*types.MatchTextExpr).MatchingText)
-	}
-}
-
-func TestBuildSearchExprs_WithEmbModel(t *testing.T) {
-	ctx := t.Context()
-	driver := &spyEmbedDriver{vector: []float64{0.1, 0.2, 0.3}}
-	embModel := modelModule.NewEmbeddingModel(driver, strPtr("text-embedding"), &modelModule.APIConfig{}, 512)
-	matchText := &types.MatchTextExpr{
-		Fields:       []string{"entity_kwd^10"},
-		MatchingText: "Elon Musk SpaceX",
-		TopN:         50,
-	}
-	exprs := buildSearchExprs(ctx, embModel, matchText, defaultSimThreshold, defaultDenseTopK)
-	// Verify Embed was called with matchText.MatchingText, not raw question
-	if len(driver.capturedTexts) != 1 || driver.capturedTexts[0] != "Elon Musk SpaceX" {
-		t.Errorf("expected Embed to receive %q, got %v", "Elon Musk SpaceX", driver.capturedTexts)
-	}
-	if len(exprs) != 3 {
-		t.Fatalf("expected 3 exprs (text+dense+fusion), got %d", len(exprs))
-	}
-	// Index 0: MatchTextExpr
-	mt, ok := exprs[0].(*types.MatchTextExpr)
-	if !ok {
-		t.Fatalf("expected MatchTextExpr at [0], got %T", exprs[0])
-	}
-	if mt.MatchingText != "Elon Musk SpaceX" {
-		t.Errorf("expected 'Elon Musk SpaceX', got %q", mt.MatchingText)
-	}
-	// Index 1: MatchDenseExpr
-	md, ok := exprs[1].(*types.MatchDenseExpr)
-	if !ok {
-		t.Fatalf("expected MatchDenseExpr at [1], got %T", exprs[1])
-	}
-	if md.VectorColumnName != "q_3_vec" {
-		t.Errorf("expected q_3_vec, got %q", md.VectorColumnName)
-	}
-	if md.TopN != defaultDenseTopK {
-		t.Errorf("expected TopN=%d (Python alignment), got %d", defaultDenseTopK, md.TopN)
-	}
-	if md.ExtraOptions["similarity"] != defaultSimThreshold {
-		t.Errorf("expected similarity=%v (Python alignment), got %v", defaultSimThreshold, md.ExtraOptions["similarity"])
-	}
-	// Index 2: FusionExpr
-	fu, ok := exprs[2].(*types.FusionExpr)
-	if !ok {
-		t.Fatalf("expected FusionExpr at [2], got %T", exprs[2])
-	}
-	if fu.Method != "weighted_sum" {
-		t.Errorf("expected weighted_sum, got %q", fu.Method)
-	}
-}
-
-func TestBuildSearchExprs_EmbModelFallback(t *testing.T) {
-	ctx := t.Context()
-	driver := &spyEmbedDriver{err: assertError("embed failed")}
-	embModel := modelModule.NewEmbeddingModel(driver, strPtr("text-embedding"), &modelModule.APIConfig{}, 512)
-	matchText := &types.MatchTextExpr{
-		Fields:       []string{"entity_kwd^10"},
-		MatchingText: "fallback test",
-		TopN:         10,
-	}
-	exprs := buildSearchExprs(ctx, embModel, matchText, defaultSimThreshold, defaultDenseTopK)
-	// Should fall back to text-only when Embed fails
-	if len(exprs) != 1 {
-		t.Fatalf("expected 1 expr (text-only fallback), got %d", len(exprs))
-	}
-	if _, ok := exprs[0].(*types.MatchTextExpr); !ok {
-		t.Errorf("expected MatchTextExpr, got %T", exprs[0])
+func TestPipelineSearchExpressions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		driver *spyEmbedDriver
+	}{
+		{"no embedding model", nil},
+		{"embedding failed", &spyEmbedDriver{err: assertError("embed failed")}},
+		{"empty embedding", &spyEmbedDriver{}},
+		{"hybrid", &spyEmbedDriver{vector: []float64{0.1, 0.2, 0.3}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const query = "Elon Musk SpaceX"
+			eng := &searchCaptureEngine{searchFn: func(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+				exprs := req.MatchExprs
+				if len(exprs) == 0 {
+					t.Errorf("missing match expressions for %v", req.Filter)
+					return &types.SearchResult{}, nil
+				}
+				text, ok := exprs[0].(*types.MatchTextExpr)
+				if !ok || text.MatchingText != query {
+					t.Errorf("unexpected text query: %+v", exprs)
+				}
+				if tc.driver == nil || len(tc.driver.vector) == 0 {
+					if len(exprs) != 1 {
+						t.Errorf("expected text-only fallback, got %+v", exprs)
+					}
+				} else if len(exprs) != 3 {
+					t.Errorf("expected hybrid search, got %+v", exprs)
+				} else {
+					dense, ok := exprs[1].(*types.MatchDenseExpr)
+					if !ok || dense.VectorColumnName != "q_3_vec" || dense.TopN != 123 || dense.ExtraOptions["similarity"] != 0.25 {
+						t.Errorf("unexpected dense query: %+v", exprs[1])
+					}
+					fusion, ok := exprs[2].(*types.FusionExpr)
+					if !ok || fusion.Method != "weighted_sum" {
+						t.Errorf("unexpected fusion: %+v", exprs[2])
+					}
+				}
+				return &types.SearchResult{}, nil
+			}}
+			p := NewPipeline(eng, []string{"kb"}, []string{"tenant"}, query, WithDenseTopK(123), WithSimThreshold(0.25))
+			if tc.driver != nil {
+				p.SetEmbModel(modelModule.NewEmbeddingModel(tc.driver, strPtr("text-embedding"), &modelModule.APIConfig{}, 512))
+			}
+			if _, err := p.Retrieval(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.driver != nil && (tc.driver.calls != 1 || !slices.Equal(tc.driver.capturedTexts, []string{query})) {
+				t.Errorf("expected one embedding of %q, got %d calls for %v", query, tc.driver.calls, tc.driver.capturedTexts)
+			}
+		})
 	}
 }
 
@@ -550,6 +483,22 @@ func TestSearchKGCommunityContent_WithContent(t *testing.T) {
 	}
 }
 
+func TestCommunityReportsUseOnlyNamesFromTheirDataset(t *testing.T) {
+	eng := &searchCaptureEngine{searchFn: func(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+		names := req.Filter["entities_kwd"].([]any)
+		if len(req.KbIDs) != 1 || len(names) != 1 || names[0] != map[string]string{"a": "Orion", "b": "Vega"}[req.KbIDs[0]] {
+			t.Fatalf("unexpected report scope: %v, %v", req.KbIDs, names)
+		}
+		weight := map[string]float32{"a": 0.5, "b": 0.9}[req.KbIDs[0]]
+		return &types.SearchResult{Chunks: []map[string]any{{"docnm_kwd": names[0], "weight_flt": weight}}}, nil
+	}}
+	entities := []ScoredEntity{{KBID: "a", Entity: "Orion"}, {KBID: "b", Entity: "Vega"}}
+	got := searchCommunityContent(t.Context(), eng, []string{"ragflow_t"}, []string{"a", "b", "c"}, entities, 1, intPtr(500))
+	if !strings.Contains(got, "Vega") || strings.Contains(got, "Orion") {
+		t.Errorf("expected one highest-weight report, got %q", got)
+	}
+}
+
 func TestSearchKGCommunityContent_NilMaxToken(t *testing.T) {
 	mock := &mockRetrievalEngine{}
 	result := searchCommunityContent(t.Context(), mock, []string{"ragflow_t1"}, []string{"kb1"}, []ScoredEntity{{Entity: "E1"}}, 1, nil)
@@ -568,3 +517,197 @@ func TestSearchKGCommunityContent_ZeroMaxToken(t *testing.T) {
 
 // intPtr returns a pointer to n.
 func intPtr(n int) *int { return &n }
+
+// Compiled graph rows have name_kwd, but no rank_flt or weight_int.
+func TestRetrievalCompiledGraph(t *testing.T) {
+	eng := &searchCaptureEngine{searchFn: func(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+		switch req.Filter["knowledge_graph_kwd"] {
+		case "entity":
+			if len(req.MatchExprs) == 0 {
+				t.Error("a query without type keywords should not boost every entity")
+				return &types.SearchResult{}, nil
+			}
+			text, ok := req.MatchExprs[0].(*types.MatchTextExpr)
+			if !ok || !slices.Contains(text.Fields, "name_kwd^10") || !slices.Contains(req.SelectFields, "name_kwd") {
+				t.Errorf("compiled name must be searched and projected: %+v, %v", text, req.SelectFields)
+			}
+			return &types.SearchResult{Chunks: []map[string]any{
+				{"name_kwd": "orion", "_score": 0.8, "content_with_weight": `{"name":"Orion","description":"A constellation"}`},
+				{"name_kwd": "below", "_score": 0.1},
+			}}, nil
+		case "relation":
+			return &types.SearchResult{Chunks: []map[string]any{
+				{"from_entity_kwd": "Orion", "to_entity_kwd": "Rigel", "_score": 0.7, "content_with_weight": `{"description":"Contains Rigel"}`},
+			}}, nil
+		}
+		return &types.SearchResult{}, nil
+	}}
+	got, err := NewPipeline(eng, []string{"kb"}, []string{"tenant"}, "orion").Retrieval(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `---- Entities ----
+Entity,Score,Description
+Orion,0.80,A constellation
+---- Relations ----
+From Entity,To Entity,Score,Description
+Orion,Rigel,0.70,Contains Rigel
+`
+	if got["content_with_weight"] != want {
+		t.Errorf("unexpected graph summary:\n%s\nwant:\n%s", got["content_with_weight"], want)
+	}
+}
+
+func TestCompiledEntityTypeBoost(t *testing.T) {
+	eng := &searchCaptureEngine{searchFn: func(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+		if !slices.Contains(req.SelectFields, "name_kwd") || !slices.Contains(req.SelectFields, "kb_id") || req.Filter["entity_type_kwd"] == nil {
+			t.Errorf("expected a type-filtered name lookup, got %+v", req)
+		}
+		return &types.SearchResult{Chunks: []map[string]any{{"kb_id": []string{"a"}, "name_kwd": []string{"orion"}}}}, nil
+	}}
+	p := NewPipeline(eng, []string{"a", "b"}, []string{"tenant"}, "orion")
+	matches := p.searchEntityTypes(t.Context(), []string{"constellation"})
+	entities, relations := rankGraph([]KGEntity{
+		{KBID: "a", Name: "Orion", Similarity: 0.5}, {KBID: "b", Name: "Orion", Similarity: 0.5},
+	}, []KGRelation{
+		{KBID: "a", From: "Orion", To: "Rigel", Sim: 0.4}, {KBID: "b", From: "Orion", To: "Rigel", Sim: 0.4},
+	}, matches, 6, 6)
+	if len(entities) != 2 || entities[0].KBID != "a" || entities[0].Score != 1 || entities[1].Score != 0.5 || len(relations) != 2 || relations[0].KBID != "a" || relations[0].Score != 0.8 || relations[1].Score != 0.4 {
+		t.Errorf("boost should only apply to dataset a: entities=%+v relations=%+v", entities, relations)
+	}
+}
+
+func TestRetrievalKeepsBestGraphHit(t *testing.T) {
+	entities := []map[string]any{
+		{"entity_kwd": "Orion", "_score": 0.95, "rank_flt": 1.0, "content_with_weight": "best entity"},
+		{"name_kwd": "orion", "_score": 0.6, "content_with_weight": `{"name":"ORION","description":"case variant"}`},
+		{"name_kwd": "orion", "_score": 0.45, "content_with_weight": `{"name":"Orion","description":"weak entity"}`},
+		{"name_kwd": "orion", "_score": 0.95, "content_with_weight": ""},
+	}
+	relations := []map[string]any{
+		{"from_entity_kwd": "orion", "to_entity_kwd": "RIGEL", "_score": 0.9, "content_with_weight": "weak edge"},
+		{"from_entity_kwd": []string{"Orion"}, "to_entity_kwd": "Rigel", "_score": 0.6, "weight_int": 2, "content_with_weight": "best edge"},
+		{"from_entity_kwd": "Orion", "to_entity_kwd": "Rigel", "_score": 1.2, "content_with_weight": "tied edge"},
+	}
+	eng := &searchCaptureEngine{searchFn: func(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+		switch req.Filter["knowledge_graph_kwd"] {
+		case "entity":
+			return &types.SearchResult{Chunks: entities}, nil
+		case "relation":
+			return &types.SearchResult{Chunks: relations}, nil
+		}
+		return &types.SearchResult{}, nil
+	}}
+	const want = `---- Entities ----
+Entity,Score,Description
+Orion,0.95,best entity
+---- Relations ----
+From Entity,To Entity,Score,Description
+Orion,Rigel,1.20,best edge
+`
+	for range 2 {
+		got, err := NewPipeline(eng, []string{"kb"}, []string{"tenant"}, "orion").Retrieval(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got["content_with_weight"] != want {
+			t.Errorf("duplicate graph hits: got\n%s\nwant\n%s", got["content_with_weight"], want)
+		}
+		slices.Reverse(entities)
+		slices.Reverse(relations)
+	}
+}
+
+func TestGraphRetrievalFiltersUnavailableRows(t *testing.T) {
+	eng := &searchCaptureEngine{searchFn: func(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+		if req.Filter["available_int"] != 1 {
+			t.Errorf("graph lookup did not exclude disabled rows: %v", req.Filter)
+		}
+		if req.Filter["knowledge_graph_kwd"] == "entity" {
+			return &types.SearchResult{Chunks: []map[string]any{{"name_kwd": "orion", "_score": 0.8}}}, nil
+		}
+		return &types.SearchResult{}, nil
+	}}
+	p := NewPipeline(eng, []string{"kb"}, []string{"tenant"}, "orion")
+	p.SetChatModel(&modelModule.ChatModel{})
+	if _, err := p.Retrieval(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.searchEntityTypes(t.Context(), []string{"constellation"})
+}
+
+func TestRetrievalScopesGraphToKnowledgeBase(t *testing.T) {
+	eng := &searchCaptureEngine{searchFn: func(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+		if !slices.Contains(req.SelectFields, "kb_id") && req.Filter["knowledge_graph_kwd"] != "community_report" {
+			t.Errorf("missing kb_id: %v", req.SelectFields)
+		}
+		switch req.Filter["knowledge_graph_kwd"] {
+		case "entity":
+			return &types.SearchResult{Chunks: []map[string]any{
+				{"kb_id": []any{"a"}, "entity_kwd": "Apple", "_score": 0.8, "content_with_weight": "fruit", "n_hop_with_weight": `[{"path":["APPLE","store"],"weights":[1]}]`},
+				{"kb_id": "b", "name_kwd": "apple", "_score": 0.8, "content_with_weight": `{"name":"Apple","description":"company"}`},
+			}}, nil
+		case "relation":
+			return &types.SearchResult{Chunks: []map[string]any{
+				{"kb_id": "a", "from_entity_kwd": "Apple", "to_entity_kwd": "Store", "_score": 0.5, "content_with_weight": "grocer"},
+				{"kb_id": []string{"b"}, "from_entity_kwd": "Apple", "to_entity_kwd": "Store", "_score": 0.5, "content_with_weight": "retailer"},
+			}}, nil
+		}
+		return &types.SearchResult{}, nil
+	}}
+	got, err := NewPipeline(eng, []string{"a", "b"}, []string{"tenant"}, "apple").Retrieval(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `---- Entities ----
+Entity,Score,Description
+Apple,0.80,fruit
+Apple,0.80,company
+---- Relations ----
+From Entity,To Entity,Score,Description
+Apple,Store,0.70,grocer
+Apple,Store,0.50,retailer
+`
+	if got["content_with_weight"] != want {
+		t.Errorf("unexpected cross-dataset graph:\n%s\nwant:\n%s", got["content_with_weight"], want)
+	}
+}
+
+func TestRetrievalKeepsPathsFromDuplicateRows(t *testing.T) {
+	rows := []map[string]any{
+		{"entity_kwd": "Orion", "_score": 0.6, "n_hop_with_weight": `[{"path":["Orion","Rigel"],"weights":[1]}]`},
+		{"entity_kwd": "Orion", "_score": 0.4, "n_hop_with_weight": `[{"path":["orion","RIGEL"],"weights":[2]},{"path":["Orion","Bellatrix"],"weights":[1]}]`},
+		{"name_kwd": "orion", "_score": 0.9, "content_with_weight": `{"name":"Orion","description":"constellation"}`},
+	}
+	eng := &mockRetrievalEngine{results: map[string]*types.SearchResult{"entity": {Chunks: rows}}}
+	for range 2 {
+		got, err := NewPipeline(eng, []string{"kb"}, []string{"tenant"}, "orion").Retrieval(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		content := got["content_with_weight"].(string)
+		for _, line := range []string{"Orion,0.90,constellation", "Orion,Rigel,0.60,", "Orion,Bellatrix,0.20,"} {
+			if !strings.Contains(content, line) {
+				t.Errorf("missing %q in summary:\n%s", line, content)
+			}
+		}
+		slices.Reverse(rows)
+	}
+}
+
+func TestCompiledEntitySpelling(t *testing.T) {
+	if got := entityName(map[string]any{"name_kwd": "pump-001", "content_with_weight": `{"name":"-1","text":"  ","entity_name":"Pump-001"}`}); got != "Pump-001" {
+		t.Errorf("empty aliases should be skipped, got %q", got)
+	}
+	for _, field := range []string{"name", "text", "term", "title", "entity", "entity_name", "id"} {
+		raw := fmt.Sprintf(`{"%s":" Pump-001  A "}`, field)
+		if name := entityName(map[string]any{"name_kwd": "pump-001 a", "content_with_weight": raw}); name != "Pump-001  A" {
+			t.Errorf("%s: got %q", field, name)
+		}
+	}
+	for _, raw := range []string{`{"name":"other","entity_name":"Pump-001"}`, `bad JSON`} {
+		if name := entityName(map[string]any{"name_kwd": "pump-001", "content_with_weight": raw}); name != "pump-001" {
+			t.Errorf("unrelated payload changed name: %q", name)
+		}
+	}
+}

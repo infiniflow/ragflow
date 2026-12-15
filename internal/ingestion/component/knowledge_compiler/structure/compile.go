@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -67,7 +68,7 @@ func extractHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig,
 	for _, n := range nodes {
 		v := strings.TrimSpace(stringOf(n[idField]))
 		if v == "" {
-			v = strings.TrimSpace(entityName(n))
+			v = appcommon.GraphEntityName(n)
 		}
 		if v == "" || slices.Contains(known, v) {
 			continue
@@ -294,7 +295,7 @@ func buildRows(ctx context.Context, deps common.Deps, cfg CompileConfig, nodes, 
 			"mention_count": mentionCountOf(s.payload),
 		}
 		if s.kind == "entity" {
-			if name := entityName(s.payload); name != "" {
+			if name := appcommon.GraphEntityName(s.payload); name != "" {
 				meta["name"] = name
 			}
 			// entity_type_kwd is only stamped when the payload has a type —
@@ -364,17 +365,6 @@ func filterSelfLoopRelations(rows []common.Product) []common.Product {
 		filtered = append(filtered, row)
 	}
 	return filtered
-}
-
-// entityName mirrors _struct_graph_entity's name resolution
-// (name → text → term → title → entity → entity_name → id, "-1" sentinel rejected).
-func entityName(payload map[string]any) string {
-	for _, k := range []string{"name", "text", "term", "title", "entity", "entity_name", "id"} {
-		if s := strings.TrimSpace(stringOf(payload[k])); s != "" && s != "-1" {
-			return s
-		}
-	}
-	return ""
 }
 
 // relationType extracts the relation label/predicate from common alias keys.

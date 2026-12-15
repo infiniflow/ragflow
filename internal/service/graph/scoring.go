@@ -18,133 +18,174 @@ package graph
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
 )
 
-// AnalyzeNHopPaths decomposes N-hop paths into edges with distance-decayed scores.
-// Python equivalent: rag/graphrag/search.py lines 172-187
-func AnalyzeNHopPaths(entsFromQuery map[string]*KGEntity) map[Edge]EdgeScore {
-	nhopPathes := make(map[Edge]EdgeScore)
-	for _, ent := range entsFromQuery {
-		for _, nbr := range ent.NhopEnts {
-			path := nbr.Path
-			weights := nbr.Weights
-			for i := 0; i < len(path)-1; i++ {
-				f, t := path[i], path[i+1]
-				edge := Edge{From: f, To: t}
-				es := nhopPathes[edge]
-				es.Sim += ent.Similarity / (2.0 + float64(i))
-				if i < len(weights) && weights[i] > es.PageRank {
-					es.PageRank = weights[i]
+// Only the final top-N spans knowledge bases. Choose display rows and
+// collect path evidence independently: a winning row may have no paths.
+func rankGraph(entities []KGEntity, relations []KGRelation, types typeHits, entTopN, relTopN int) ([]ScoredEntity, []ScoredRelation) {
+	paths := AnalyzeNHopPaths(entities)
+	return rankEntities(entities, types, entTopN), rankRelations(relations, types, paths, relTopN)
+}
+
+type typeHits map[entityKey]struct{}
+
+func (hits typeHits) contains(key entityKey) bool {
+	_, ok := hits[key]
+	return ok
+}
+
+func rankEntities(entities []KGEntity, types typeHits, topN int) []ScoredEntity {
+	best := make(map[entityKey]ScoredEntity)
+	for _, e := range entities {
+		key := entityKey{e.KBID, common.NormalizeGraphName(e.Name)}
+		score := graphScore(e.Similarity, e.PageRank)
+		if types.contains(key) {
+			score *= 2
+		}
+		if prev, ok := best[key]; ok {
+			order := cmp.Or(compareHits(score, prev.Score, e.Description, prev.Description), cmp.Compare(e.Name, prev.Entity))
+			if order >= 0 {
+				continue
+			}
+		}
+		best[key] = ScoredEntity{KBID: e.KBID, Entity: e.Name, Score: score, Description: e.Description}
+	}
+	ranked := slices.SortedFunc(maps.Values(best), func(a, b ScoredEntity) int {
+		return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(a.Entity, b.Entity), cmp.Compare(a.KBID, b.KBID))
+	})
+	return ranked[:min(topN, len(ranked))]
+}
+
+func (hits typeHits) relationFactor(edge Edge) float64 {
+	factor := 1.0
+	if hits.contains(entityKey{edge.KBID, edge.From}) {
+		factor++
+	}
+	if hits.contains(entityKey{edge.KBID, edge.To}) {
+		factor++
+	}
+	return factor
+}
+
+func rankRelations(relations []KGRelation, types typeHits, paths map[Edge]KGRelation, topN int) []ScoredRelation {
+	best := make(map[Edge]ScoredRelation)
+	for _, r := range relations {
+		edge := Edge{KBID: r.KBID, From: common.NormalizeGraphName(r.From), To: common.NormalizeGraphName(r.To)}
+		score := graphScore(r.Sim, r.PageRank) * (types.relationFactor(edge) + paths[edge].Sim)
+		if prev, ok := best[edge]; ok {
+			order := cmp.Or(compareHits(score, prev.Score, r.Description, prev.Description), cmp.Compare(r.From, prev.From), cmp.Compare(r.To, prev.To))
+			if order >= 0 {
+				continue
+			}
+		}
+		best[edge] = ScoredRelation{KBID: r.KBID, From: r.From, To: r.To, Score: score, Description: r.Description}
+	}
+	// Path-only edges start with the decayed similarity; a path must not
+	// also boost its own score.
+	for edge, path := range paths {
+		if _, ok := best[edge]; !ok {
+			score := graphScore(path.Sim, path.PageRank) * types.relationFactor(edge)
+			best[edge] = ScoredRelation{KBID: edge.KBID, From: path.From, To: path.To, Score: score}
+		}
+	}
+	ranked := slices.SortedFunc(maps.Values(best), func(a, b ScoredRelation) int {
+		return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To), cmp.Compare(a.KBID, b.KBID))
+	})
+	return ranked[:min(topN, len(ranked))]
+}
+
+// Prefer higher scores, then nonempty descriptions. Break remaining ties
+// lexically so backend row order cannot change the summary.
+func compareHits(a, b float64, descA, descB string) int {
+	if a != b {
+		return cmp.Compare(b, a)
+	}
+	emptyA := strings.TrimSpace(extractDescription(descA)) == ""
+	emptyB := strings.TrimSpace(extractDescription(descB)) == ""
+	if emptyA != emptyB {
+		if emptyA {
+			return 1
+		}
+		return -1
+	}
+	return strings.Compare(descA, descB)
+}
+
+// AnalyzeNHopPaths counts a path once per source entity, using the best
+// similarity of the rows carrying it and the maximum weight at each hop.
+// Different paths sharing a prefix still contribute independently.
+func AnalyzeNHopPaths(entities []KGEntity) map[Edge]KGRelation {
+	type pathHit struct {
+		source entityKey
+		names  []string
+		NhopEntity
+		sim float64
+	}
+	var paths []pathHit
+	for _, e := range entities {
+		if len(e.NhopEnts) == 0 {
+			continue
+		}
+		key := entityKey{e.KBID, common.NormalizeGraphName(e.Name)}
+		for _, path := range e.NhopEnts {
+			if len(path.Path) > 1 {
+				names := make([]string, len(path.Path))
+				for i, name := range path.Path {
+					names[i] = common.NormalizeGraphName(name)
 				}
-				nhopPathes[edge] = es
+				paths = append(paths, pathHit{key, names, path, e.Similarity})
 			}
 		}
 	}
-	return nhopPathes
-}
-
-// DoubleHitBoost doubles the similarity of entities found in both
-// keyword search and type search. Python equivalent: lines 194-198
-func DoubleHitBoost(entsFromQuery map[string]*KGEntity, entsFromTypes map[string]struct{}) {
-	for ent := range entsFromQuery {
-		if _, ok := entsFromTypes[ent]; ok {
-			entsFromQuery[ent].Similarity *= 2
-		}
-	}
-}
-
-// FuseRelationScores integrates N-hop contributions and type boosts
-// into relation scores. New edges from N-hop are added as relations.
-// Python equivalent: lines 200-222
-func FuseRelationScores(
-	relsFromText map[Edge]*KGRelation,
-	entsFromTypes map[string]struct{},
-	nhopPathes map[Edge]EdgeScore,
-) {
-	// Boost existing relations with N-hop and type scores
-	for edge, rel := range relsFromText {
-		s := 0.0
-		if np, ok := nhopPathes[edge]; ok {
-			s += np.Sim
-			delete(nhopPathes, edge)
-		}
-		if _, ok := entsFromTypes[edge.From]; ok {
-			s += 1
-		}
-		if _, ok := entsFromTypes[edge.To]; ok {
-			s += 1
-		}
-		rel.Sim *= s + 1
-	}
-
-	// N-hop discovered edges become new relations
-	for edge, np := range nhopPathes {
-		s := 0.0
-		if _, ok := entsFromTypes[edge.From]; ok {
-			s += 1
-		}
-		if _, ok := entsFromTypes[edge.To]; ok {
-			s += 1
-		}
-		relsFromText[edge] = &KGRelation{
-			Sim:      np.Sim * (s + 1),
-			PageRank: np.PageRank,
-		}
-	}
-}
-
-// SortAndTrimEntities sorts entities by sim*pagerank and takes top N.
-// Python equivalent: lines 224-225
-func SortAndTrimEntities(entsFromQuery map[string]*KGEntity, topN int) []ScoredEntity {
-	if topN <= 0 {
-		topN = 6
-	}
-	var scored []ScoredEntity
-	for name, ent := range entsFromQuery {
-		scored = append(scored, ScoredEntity{
-			Entity:      name,
-			Score:       ent.Similarity * ent.PageRank,
-			Description: ent.Description,
-		})
-	}
-	sort.Slice(scored, func(i, j int) bool {
-		return scored[i].Score > scored[j].Score
+	// Group identical paths, strongest first. A stable traversal also keeps
+	// floating-point sums independent of the engine's ordering.
+	slices.SortFunc(paths, func(a, b pathHit) int {
+		return cmp.Or(
+			cmp.Compare(a.source.KBID, b.source.KBID), cmp.Compare(a.source.Name, b.source.Name),
+			slices.Compare(a.names, b.names), cmp.Compare(b.sim, a.sim), slices.Compare(a.Path, b.Path),
+		)
 	})
-	if len(scored) > topN {
-		scored = scored[:topN]
+	scores := make(map[Edge]KGRelation)
+	for n, path := range paths {
+		duplicate := n > 0 && path.source == paths[n-1].source && slices.Equal(path.names, paths[n-1].names)
+		for i := 0; i+1 < len(path.Path); i++ {
+			edge := Edge{KBID: path.source.KBID, From: path.names[i], To: path.names[i+1]}
+			if edge.From == "" || edge.To == "" {
+				continue
+			}
+			score, exists := scores[edge]
+			if !exists {
+				score.KBID, score.From, score.To = edge.KBID, path.Path[i], path.Path[i+1]
+			}
+			if !duplicate {
+				score.Sim += path.sim / (2 + float64(i))
+			}
+			if i < len(path.Weights) {
+				score.PageRank = max(score.PageRank, path.Weights[i])
+			}
+			scores[edge] = score
+		}
 	}
-	return scored
+	return scores
 }
 
-// SortAndTrimRelations sorts relations by sim*pagerank and takes top N.
-// Python equivalent: lines 226-227
-func SortAndTrimRelations(relsFromText map[Edge]*KGRelation, topN int) []ScoredRelation {
-	if topN <= 0 {
-		topN = 6
+// Compiled graph rows omit rank_flt and weight_int. Some engines return
+// zero for those columns. Only a positive weight should scale similarity.
+func graphScore(similarity, weight float64) float64 {
+	if weight > 0 {
+		return similarity * weight
 	}
-	var scored []ScoredRelation
-	for edge, rel := range relsFromText {
-		scored = append(scored, ScoredRelation{
-			From:        edge.From,
-			To:          edge.To,
-			Score:       rel.Sim * rel.PageRank,
-			Description: rel.Description,
-		})
-	}
-	sort.Slice(scored, func(i, j int) bool {
-		return scored[i].Score > scored[j].Score
-	})
-	if len(scored) > topN {
-		scored = scored[:topN]
-	}
-	return scored
+	return similarity
 }
 
 // NumTokensFromString estimates the number of tokens in a string.
@@ -170,6 +211,14 @@ func formatCSVLine(fields ...string) string {
 	return buf.String()
 }
 
+func chunkScore(chunk map[string]any) float64 {
+	if score, ok := common.ToFloat(chunk["_score"]); ok {
+		return score
+	}
+	score, _ := common.ToFloat(chunk["score"])
+	return score
+}
+
 // FilterChunksByScore filters chunks where _score >= threshold.
 // Chunks missing _score are treated as score=0.
 // Pure function — no I/O, no external dependencies.
@@ -180,13 +229,7 @@ func FilterChunksByScore(chunks []map[string]interface{}, threshold float64) []m
 	}
 	result := make([]map[string]interface{}, 0, len(chunks))
 	for _, chunk := range chunks {
-		score := 0.0
-		if v, ok := chunk["_score"].(float64); ok {
-			score = v
-		} else if v, ok := chunk["score"].(float64); ok {
-			score = v
-		}
-		if score >= threshold {
+		if chunkScore(chunk) >= threshold {
 			result = append(result, chunk)
 		}
 	}
