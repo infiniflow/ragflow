@@ -3481,6 +3481,22 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'The default search service for the selected channel. As an agent tool, the agent can pick another service the channel supports for each call.',
       search1APIApiKeyTip: 'Required. Create an API Key at app.s1.dev.',
       search1APICrawl: 'Search1API crawl',
+      tinyFishSearch: 'TinyFish',
+      tinyFishSearchDescription:
+        'Search the web, news or research papers with the TinyFish Search API. Each result carries a title, URL and snippet. Requires an API Key.',
+      tinyFishDomainType: 'Domain type',
+      tinyFishDomainTypeTip:
+        'What to search. As an agent tool, the agent can choose per call.',
+      tinyFishDomainTypeWeb: 'Web',
+      tinyFishDomainTypeNews: 'News',
+      tinyFishDomainTypeResearchPaper: 'Research papers',
+      tinyFishLocation: 'Location',
+      tinyFishLocationTip:
+        'Country code for geo-targeted results, such as US, GB or DE. Leave empty to follow the language.',
+      tinyFishLanguage: 'Language',
+      tinyFishLanguageTip:
+        'Result language code, such as en, fr or de. Leave empty to follow the location.',
+      tinyFishApiKeyTip: 'Required. Create an API Key at agent.tinyfish.ai.',
       search1APICrawlDescription:
         'Read a web page with Search1API and return its title and full content. An API Key is required.',
       search1APICrawlUrl: 'URL',
