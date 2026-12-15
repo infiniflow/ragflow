@@ -113,12 +113,27 @@ export function TinyFishSearchWidgets() {
   );
 }
 
+// An imported DSL may omit top_n; the slider would then register 0, which the
+// backend rejects, so fall back to the default the node is created with.
+export function withTinyFishTopNDefault<T extends Record<string, any>>(
+  values: T,
+): T {
+  if (values?.top_n !== undefined && values?.top_n !== null) {
+    return values;
+  }
+  return { ...values, top_n: initialTinyFishSearchValues.top_n };
+}
+
 const TinyFishSearchOutputList = buildOutputList(
   initialTinyFishSearchValues.outputs,
 );
 
 function TinyFishSearchForm({ node }: INextOperatorForm) {
-  const defaultValues = useFormValues(initialTinyFishSearchValues, node);
+  const formValues = useFormValues(initialTinyFishSearchValues, node);
+  const defaultValues = useMemo(
+    () => withTinyFishTopNDefault(formValues),
+    [formValues],
+  );
 
   const form = useForm<z.infer<typeof FormSchema>>({
     defaultValues,

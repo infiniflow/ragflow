@@ -209,16 +209,19 @@ func BuildAll(names []string, perToolParams map[string]map[string]any) ([]einoto
 	for _, name := range names {
 		var params map[string]any
 		if perToolParams != nil {
-			// Prefer the canonical key so callers can provide params using the
-			// Go registry name even when the tool list uses a Canvas name.
-			params = perToolParams[normalizeToolName(name)]
+			// An explicitly named instance keeps its own params: two tools
+			// such as function_name "tinyfish" and "tinyfish_search" share a
+			// canonical key but must not share a parameter map.
+			params = perToolParams[name]
 			if params == nil {
 				// Canvas DSL extraction currently keys object params by the
-				// lower-cased component name, so retain that lookup as a fallback.
+				// lower-cased component name.
 				params = perToolParams[strings.ToLower(strings.TrimSpace(name))]
 			}
 			if params == nil {
-				params = perToolParams[name]
+				// Callers may also provide params using the Go registry name
+				// even when the tool list uses a Canvas name.
+				params = perToolParams[normalizeToolName(name)]
 			}
 		}
 		t, err := BuildByName(name, params)

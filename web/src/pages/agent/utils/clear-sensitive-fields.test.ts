@@ -16,6 +16,8 @@ jest.mock('@/constants/agent', () => ({
     TinyFishSearch: 'TinyFishSearch',
     OctenSearch: 'OctenSearch',
     Begin: 'Begin',
+    Agent: 'Agent',
+    Retrieval: 'Retrieval',
     SpecStreamSearch: 'SpecStreamSearch',
     SpecStreamExtract: 'SpecStreamExtract',
   },
@@ -459,6 +461,87 @@ describe('clearSensitiveFields', () => {
       expect(dsl.tools[0].params.api_key).toBe('tinyfish-tool-secret');
     },
   );
+
+  it.each([
+    ['top-level function_name', { function_name: 'tinyfish' }, {}],
+    ['params.function_name', {}, { function_name: 'tinyfish_search' }],
+  ])(
+    'clears an unregistered component that builds TinyFish through %s',
+    (_label, topLevel, extraParams) => {
+      const dsl = {
+        tools: [
+          {
+            component_name: 'CustomSearch',
+            ...topLevel,
+            params: {
+              api_key: 'tinyfish-tool-secret',
+              top_n: 5,
+              ...extraParams,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('tinyfish-tool-secret');
+    },
+  );
+
+  it('leaves a registered component named tinyfish by function_name alone', () => {
+    const dsl = {
+      tools: [
+        {
+          component_name: 'Retrieval',
+          function_name: 'tinyfish',
+          params: { api_key: 'retrieval-setting', kb_ids: ['kb-a'] },
+        },
+      ],
+    };
+
+    const sanitized = clearSensitiveFields(dsl);
+
+    expect(sanitized.tools[0].params.api_key).toBe('retrieval-setting');
+  });
+
+  it('clears TinyFish keys an Agent supplies in tool_params', () => {
+    const agentParams = () => ({
+      tools: [
+        { component_name: 'TinyFishSearch' },
+        { component_name: 'TinyFishSearch', function_name: 'web_lookup' },
+        { component_name: 'Retrieval', function_name: 'kb_lookup' },
+      ],
+      tool_params: {
+        tinyfish: { api_key: 'alias-secret', top_n: 5 },
+        web_lookup: { api_key: 'named-secret' },
+        kb_lookup: { kb_ids: ['kb-a'] },
+      },
+    });
+    const dsl = {
+      graph: {
+        nodes: [{ data: { label: 'Agent', form: agentParams() } }],
+      },
+      components: {
+        'Agent:0': { obj: { component_name: 'Agent', params: agentParams() } },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl);
+
+    for (const params of [
+      sanitized.graph.nodes[0].data.form,
+      sanitized.components['Agent:0'].obj.params,
+    ]) {
+      expect(params.tool_params.tinyfish).toEqual({ api_key: '', top_n: 5 });
+      expect(params.tool_params.web_lookup).toEqual({ api_key: '' });
+      expect(params.tool_params.kb_lookup).toEqual({ kb_ids: ['kb-a'] });
+    }
+    expect(dsl.graph.nodes[0].data.form.tool_params.tinyfish.api_key).toBe(
+      'alias-secret',
+    );
+  });
 
   it.each([
     'SpecStreamSearch',

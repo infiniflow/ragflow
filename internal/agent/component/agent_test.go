@@ -1734,6 +1734,45 @@ func TestAgent_MultipleRetrievalToolsUseFunctionName(t *testing.T) {
 	}
 }
 
+func TestAgent_RetrievalToolsNamedLikeTinyFishAliasesStayDistinct(t *testing.T) {
+	p := AgentParam{
+		Tools: []string{"tinyfish", "tinyfish_search"},
+		ToolParams: map[string]map[string]any{
+			"tinyfish": {
+				"component_name": "Retrieval",
+				"function_name":  "tinyfish",
+				"description":    "First retrieval.",
+				"kb_ids":         []any{"kb-a"},
+			},
+			"tinyfish_search": {
+				"component_name": "Retrieval",
+				"function_name":  "tinyfish_search",
+				"description":    "Second retrieval.",
+				"kb_ids":         []any{"kb-b"},
+			},
+		},
+		MaxRounds: 1,
+	}
+	tools, err := buildAgentTools(t.Context(), p)
+	if err != nil {
+		t.Fatalf("buildAgentTools: %v", err)
+	}
+	if len(tools) != 2 {
+		t.Fatalf("len(tools) = %d, want 2", len(tools))
+	}
+	names := make(map[string]bool)
+	for _, tool := range tools {
+		info, err := tool.Info(t.Context())
+		if err != nil {
+			t.Fatalf("tool.Info: %v", err)
+		}
+		names[info.Name] = true
+	}
+	if !names["tinyfish"] || !names["tinyfish_search"] {
+		t.Fatalf("expected distinct retrieval tool names, got %v", names)
+	}
+}
+
 type fakeAgentRetrievalService struct {
 	chunks []agenttool.RetrievalChunk
 }

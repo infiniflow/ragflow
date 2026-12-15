@@ -1,6 +1,8 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { render, screen } from '@testing-library/react';
-import TinyFishSearchForm from './index';
+import TinyFishSearchForm, { withTinyFishTopNDefault } from './index';
+
+let mockForm: any;
 
 jest.mock('@/hooks/common-hooks', () => ({
   useTranslate: () => ({ t: (key: string) => key }),
@@ -19,7 +21,9 @@ jest.mock('../components/query-variable', () => ({
   QueryVariable: () => null,
 }));
 jest.mock('../../hooks/use-watch-form-change', () => ({
-  useWatchFormChange: () => {},
+  useWatchFormChange: (_id: string, form: any) => {
+    mockForm = form;
+  },
 }));
 
 class ResizeObserverStub {
@@ -47,5 +51,35 @@ describe('TinyFishSearchForm', () => {
       'for',
       trigger.id,
     );
+  });
+
+  it('starts a node saved without top_n at the default of 10', () => {
+    const node = {
+      id: 'TinyFishSearch:0',
+      data: { form: { api_key: 'key', query: 'sys.query' } },
+    };
+    render(
+      <TooltipProvider>
+        <TinyFishSearchForm node={node as any} />
+      </TooltipProvider>,
+    );
+    expect(mockForm.getValues('top_n')).toBe(10);
+  });
+
+  it('keeps a supplied top_n', () => {
+    const node = {
+      id: 'TinyFishSearch:0',
+      data: { form: { api_key: 'key', query: 'sys.query', top_n: 3 } },
+    };
+    render(
+      <TooltipProvider>
+        <TinyFishSearchForm node={node as any} />
+      </TooltipProvider>,
+    );
+    expect(mockForm.getValues('top_n')).toBe(3);
+    expect(withTinyFishTopNDefault({ api_key: 'key' })).toEqual({
+      api_key: 'key',
+      top_n: 10,
+    });
   });
 });
