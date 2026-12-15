@@ -1,72 +1,46 @@
-package imageupload
+package component
 
 import (
-	"context"
 	"errors"
-	"maps"
-	"reflect"
 	"slices"
 	"testing"
 
 	"ragflow/internal/entity"
-	"ragflow/internal/ingestion/chunkcache"
 )
 
-type journalStore struct {
-	chunkcache.Store
-	keys map[string]map[string]bool
-}
-
-func (s *journalStore) SAdd(_ context.Context, key, member string) bool {
-	if s.keys[key] == nil {
-		s.keys[key] = make(map[string]bool)
-	}
-	s.keys[key][member] = true
-	return true
-}
-
 func TestImageJournalUsesRunAndContentIdentity(t *testing.T) {
-	cache := &journalStore{keys: make(map[string]map[string]bool)}
+	cache := newMemCacheStore()
 	runID := "parse-1"
 	task := &entity.IngestionTask{ID: "task", DocumentID: "doc", DatasetID: "dataset", PipelineLogID: &runID}
-	objectKey := func(task *entity.IngestionTask, index int, content string) string {
+	objectKey := func(run *ImageUploadRun, index int, content string) string {
 		t.Helper()
-		run := &Run{Task: task, Cache: cache}
 		key, err := run.Register(t.Context(), "chunk", index, []byte(content))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return key
 	}
-	key := objectKey(task, 0, "image")
-	if restarted := objectKey(task, 0, "image"); restarted != key {
+	run := NewImageUploadRun(task, cache)
+	key := objectKey(run, 0, "image")
+	if restarted := objectKey(NewImageUploadRun(task, cache), 0, "image"); restarted != key {
 		t.Fatalf("restart changed image identity from %s to %s", key, restarted)
 	}
-	if objectKey(task, 0, "new bytes") == key || objectKey(task, 1, "image") == key {
+	if objectKey(run, 0, "new bytes") == key || objectKey(run, 1, "image") == key {
 		t.Fatal("different slot or image bytes reused an object key")
 	}
-	logBefore := cache.keys[journalKey(task)]
 	runID = "parse-2"
-	if objectKey(task, 0, "image") == key || reflect.DeepEqual(logBefore, cache.keys[journalKey(task)]) {
+	next := NewImageUploadRun(task, cache)
+	if objectKey(next, 0, "image") == key || objectKey(run, 0, "image") != key || len(cache.sets) != 2 {
 		t.Fatal("new run reused an earlier run's key or journal")
 	}
-}
-
-func (s *journalStore) SMembers(_ context.Context, key string) ([]string, error) {
-	return slices.Collect(maps.Keys(s.keys[key])), nil
-}
-
-func (s *journalStore) Delete(_ context.Context, key string) bool {
-	delete(s.keys, key)
-	return true
 }
 
 func TestImageSettlement(t *testing.T) {
 	ctx := t.Context()
 	runID := "parse"
 	task := &entity.IngestionTask{ID: "task", DocumentID: "doc", DatasetID: "kb", PipelineLogID: &runID}
-	cache := &journalStore{keys: make(map[string]map[string]bool)}
-	run := &Run{Cache: cache, Task: task}
+	cache := newMemCacheStore()
+	run := NewImageUploadRun(task, cache)
 	register := func(slot int) entity.ImageRefOwner {
 		t.Helper()
 		key, err := run.Register(ctx, "chunk", slot, []byte("image"))
@@ -97,16 +71,16 @@ func TestImageSettlement(t *testing.T) {
 	if err := run.Settle(ctx, reclaim); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(reclaimed, []entity.ImageRefOwner{pending}) || len(cache.keys) != 0 {
-		t.Fatalf("retry reclaimed %v, remaining journal %v", reclaimed, cache.keys)
+	if !slices.Equal(reclaimed, []entity.ImageRefOwner{pending}) || len(cache.sets) != 0 {
+		t.Fatalf("retry reclaimed %v, remaining journal %v", reclaimed, cache.sets)
 	}
 }
 
 func TestImageSettlementDeferredAfterFailedCompensation(t *testing.T) {
 	runID := "parse"
 	task := &entity.IngestionTask{ID: "task", DocumentID: "doc", DatasetID: "kb", PipelineLogID: &runID}
-	cache := &journalStore{keys: make(map[string]map[string]bool)}
-	run := &Run{Cache: cache, Task: task}
+	cache := newMemCacheStore()
+	run := NewImageUploadRun(task, cache)
 	if _, err := run.Register(t.Context(), "chunk", 0, []byte("image")); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +89,7 @@ func TestImageSettlementDeferredAfterFailedCompensation(t *testing.T) {
 		t.Fatal("must not reclaim images while index visibility is unknown")
 		return nil
 	})
-	if err != nil || len(cache.keys[journalKey(task)]) != 1 {
-		t.Fatalf("deferred settlement must retain the journal, got %v, %v", cache.keys, err)
+	if err != nil || len(cache.sets[run.journal]) != 1 {
+		t.Fatalf("deferred settlement must retain the journal, got %v, %v", cache.sets, err)
 	}
 }

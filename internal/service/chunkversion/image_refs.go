@@ -66,8 +66,8 @@ func RefreshImageOwners(ctx context.Context, eng engine.DocEngine, index string)
 	return nil
 }
 
-// ReclaimImageRefs removes candidates after checking current rows and
-// preview images. Object keys are immutable and scoped to a chunk and run.
+// ReclaimImageRefs checks live owners before deleting objects. A nil error
+// means cleanup finished or the retry queue accepted the remaining work.
 func ReclaimImageRefs(ctx context.Context, eng engine.DocEngine, index, datasetID, docID string, candidates []entity.ImageRefOwner) error {
 	if len(candidates) == 0 {
 		return nil
@@ -94,7 +94,8 @@ func (job imageCleanup) reclaim(ctx context.Context, eng engine.DocEngine, kv *k
 	if encodeErr != nil || !kv.SAdd(save, pendingImages, string(data)) {
 		return errors.Join(err, errors.New("could not queue chunk image cleanup"))
 	}
-	return err
+	common.Warn(fmt.Sprintf("queued cleanup for %d chunk images: %v", len(job.Images), err))
+	return nil
 }
 
 // RetryImageCleanup runs on the ingestor's existing reconciliation tick.

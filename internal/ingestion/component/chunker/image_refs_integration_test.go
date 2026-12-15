@@ -15,8 +15,8 @@ import (
 	"ragflow/internal/engine/elasticsearch"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/ingestion/imageupload"
 	"ragflow/internal/ingestion/mediacache"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/parser/media"
@@ -66,10 +66,10 @@ func TestMarkdownImageReferencesLifecycle(t *testing.T) {
 	index := "ragflow_" + kb
 	defer eng.DropChunkStore(context.Background(), index, kb)
 
-	run := &imageupload.Run{Cache: kv, Task: &entity.IngestionTask{
+	run := component.NewImageUploadRun(&entity.IngestionTask{
 		ID: kb, DocumentID: doc, DatasetID: kb, PipelineLogID: &kb,
-	}}
-	ctx = imageupload.WithRun(media.WithCache(ctx, mediacache.New(kv, kb)), run)
+	}, kv)
+	ctx = component.WithImageUploadRun(media.WithCache(ctx, mediacache.New(kv, kb)), run)
 	defer mediacache.PurgeTask(context.Background(), kv, kb)
 	pending := 0
 	settle := func(ctx context.Context) error {

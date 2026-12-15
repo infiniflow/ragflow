@@ -21,7 +21,6 @@ import (
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/ingestion/imageupload"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
@@ -63,6 +62,12 @@ func TestImageReferencesStayOnPageAcrossOverlap(t *testing.T) {
 type pdfTestJournal struct {
 	chunkcache.Store
 	writes []string
+}
+
+func (j *pdfTestJournal) run(logID string) *component.ImageUploadRun {
+	return component.NewImageUploadRun(&entity.IngestionTask{
+		ID: "task", DocumentID: "doc", DatasetID: "kb", PipelineLogID: &logID,
+	}, j)
 }
 
 func (j *pdfTestJournal) SAdd(_ context.Context, key, value string) bool {
@@ -147,14 +152,14 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			journal := &pdfTestJournal{}
-			run := &imageupload.Run{Task: &entity.IngestionTask{ID: "task", DocumentID: "doc", DatasetID: "kb", PipelineLogID: &tc.name}, Cache: journal}
+			run := journal.run(t.Name())
 			c, err := tc.newChunker(map[string]any{schema.ImageStrategyKey: schema.ImageReferences})
 			if err != nil {
 				t.Fatal(err)
 			}
 			source := maps.Clone(input)
 			source["json"] = []map[string]any{block(tc.first, "text", 210, 228), block(tc.second, "text", 300, 325), figureOne, figureTwo}
-			out, err := (&imageUploadDecorator{inner: c}).Invoke(imageupload.WithRun(ctx, run), nil, source)
+			out, err := (&imageUploadDecorator{inner: c}).Invoke(component.WithImageUploadRun(ctx, run), nil, source)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,13 +195,12 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		cached["media_ref"], cached["media_preview"] = ref, true
 		omitted["media_omitted"] = true
 		journal := &pdfTestJournal{}
-		logID := "cached"
-		run := &imageupload.Run{Task: &entity.IngestionTask{ID: "task", DocumentID: "doc", DatasetID: "kb", PipelineLogID: &logID}, Cache: journal}
+		run := journal.run(t.Name())
 		c, err := NewGeneralChunker(map[string]any{schema.ImageStrategyKey: schema.ImageReferences})
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := (&imageUploadDecorator{inner: c}).Invoke(imageupload.WithRun(media.WithCache(ctx, cache), run), nil, map[string]any{
+		out, err := (&imageUploadDecorator{inner: c}).Invoke(component.WithImageUploadRun(media.WithCache(ctx, cache), run), nil, map[string]any{
 			"name": "missing.pdf", "file_type": "pdf", "bucket": "kb", "path": "missing.pdf",
 			"json": []map[string]any{{"text": "body", "doc_type_kwd": "text", "page_number": 1}, cached, omitted},
 		})
@@ -221,7 +225,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := (&imageUploadDecorator{inner: c}).Invoke(imageupload.WithRun(ctx, &imageupload.Run{}), nil, input)
+		out, err := (&imageUploadDecorator{inner: c}).Invoke(component.WithImageUploadRun(ctx, &component.ImageUploadRun{}), nil, input)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,10 +247,10 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		missing := maps.Clone(figureOne)
 		delete(missing, "image")
 		missing["media_ref"] = entity.MediaRef{Kind: entity.MediaKindKV, Format: "pdf", Scope: "expired"}
-		run := &imageupload.Run{Task: &entity.IngestionTask{DocumentID: "doc", DatasetID: "kb"}}
+		run := &component.ImageUploadRun{DocumentID: "doc", DatasetID: "kb"}
 		in := maps.Clone(input)
 		in["json"] = []map[string]any{block("text", "text", 210, 228), missing}
-		if _, err := (&imageUploadDecorator{inner: c}).Invoke(imageupload.WithRun(ctx, run), nil, in); err == nil {
+		if _, err := (&imageUploadDecorator{inner: c}).Invoke(component.WithImageUploadRun(ctx, run), nil, in); err == nil {
 			t.Fatal("missing cached images must fail without re-cropping the PDF")
 		}
 	})
@@ -267,8 +271,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			journal := &pdfTestJournal{}
-			runID := tc.name
-			run := &imageupload.Run{Task: &entity.IngestionTask{ID: "task", DocumentID: "doc", DatasetID: "kb", PipelineLogID: &runID}, Cache: journal}
+			run := journal.run(t.Name())
 			chunker, err := tc.newChunker(map[string]any{
 				schema.ImageStrategyKey: schema.ImageReferences,
 				"children_delimiters":   tc.children,
@@ -277,7 +280,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			output, err := (&imageUploadDecorator{inner: chunker}).Invoke(imageupload.WithRun(ctx, run), nil, input)
+			output, err := (&imageUploadDecorator{inner: chunker}).Invoke(component.WithImageUploadRun(ctx, run), nil, input)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -379,13 +382,13 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			journal := &pdfTestJournal{}
-			run := &imageupload.Run{Task: &entity.IngestionTask{ID: "task", DocumentID: "doc", DatasetID: "kb", PipelineLogID: &tc.name}, Cache: journal}
+			run := journal.run(t.Name())
 			c, err := tc.newChunker(map[string]any{schema.ImageStrategyKey: schema.ImageReferences, "hierarchy": 1, "levels": [][]string{{"^Chapter"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			input := map[string]any{"name": "a.pdf", "file_type": "pdf", "json": tc.items}
-			out, err := (&imageUploadDecorator{inner: c}).Invoke(imageupload.WithRun(ctx, run), nil, input)
+			out, err := (&imageUploadDecorator{inner: c}).Invoke(component.WithImageUploadRun(ctx, run), nil, input)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -419,10 +422,7 @@ func imageReferenceContext(t *testing.T) context.Context {
 	previous := component.SetStorageFactoryOverride
 	component.SetStorageFactoryOverride = func() storage.Storage { return store }
 	t.Cleanup(func() { component.SetStorageFactoryOverride = previous })
-	logID := t.Name()
-	return imageupload.WithRun(withIngestionGlobals(t, "kb", "doc"), &imageupload.Run{
-		Task: &entity.IngestionTask{ID: "task", DocumentID: "doc", DatasetID: "kb", PipelineLogID: &logID}, Cache: &pdfTestJournal{},
-	})
+	return component.WithImageUploadRun(withIngestionGlobals(t, "kb", "doc"), new(pdfTestJournal).run(t.Name()))
 }
 
 func TestPDFImageTokenBoundaries(t *testing.T) {
@@ -578,12 +578,12 @@ func TestOrderedChunkImageReferences(t *testing.T) {
 			}
 		}
 		journal := &pdfTestJournal{}
-		run := &imageupload.Run{Task: &entity.IngestionTask{ID: "task", DatasetID: "kb", DocumentID: "doc", PipelineLogID: &kind}, Cache: journal}
+		run := journal.run(t.Name())
 		comp, err := newChunkerByName(kind, map[string]any{schema.ImageStrategyKey: schema.ImageReferences, "chunk_token_size": 512})
 		if err != nil {
 			t.Fatal(err)
 		}
-		output, err := (&imageUploadDecorator{inner: comp}).Invoke(imageupload.WithRun(ctx, run), nil, map[string]any{"name": "sample." + format, "file_type": format, "json": items})
+		output, err := (&imageUploadDecorator{inner: comp}).Invoke(component.WithImageUploadRun(ctx, run), nil, map[string]any{"name": "sample." + format, "file_type": format, "json": items})
 		if err != nil {
 			t.Fatal(err)
 		}

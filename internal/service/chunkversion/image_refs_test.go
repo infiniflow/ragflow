@@ -12,6 +12,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/server/config"
 	"ragflow/internal/storage"
 )
@@ -50,7 +51,8 @@ func (s failingImageStore) Remove(ctx context.Context, bucket, key string, tenan
 	return s.Storage.Remove(ctx, bucket, key, tenantID...)
 }
 
-func TestRetryImageCleanup(t *testing.T) {
+func imageCleanupStore(t *testing.T) (*miniredis.Miniredis, *kvrocks.Client) {
+	t.Helper()
 	ctx := t.Context()
 	redis := miniredis.RunT(t)
 	port, _ := strconv.Atoi(redis.Port())
@@ -58,7 +60,44 @@ func TestRetryImageCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer kv.GetClient().Close()
+	t.Cleanup(func() { kv.GetClient().Close() })
+	return redis, kv
+}
+
+func TestImageCleanupHandoff(t *testing.T) {
+	ctx := t.Context()
+	redis, kv := imageCleanupStore(t)
+	logID := "run"
+	run := component.NewImageUploadRun(&entity.IngestionTask{ID: "task", PipelineLogID: &logID, DatasetID: "kb", DocumentID: "doc"}, kv)
+	if _, err := run.Register(ctx, "chunk", 0, []byte("image")); err != nil {
+		t.Fatal(err)
+	}
+	// Without an index the only safe outcome is to defer the ownership check.
+	enqueue := func(images []entity.ImageRefOwner) error {
+		return (imageCleanup{Index: "idx", DatasetID: "kb", DocID: "doc", Images: images}).reclaim(ctx, nil, kv)
+	}
+	// A failed SADD must leave the upload journal available for another attempt.
+	redis.Set(pendingImages, "invalid set")
+	if err := run.Settle(ctx, enqueue); err == nil {
+		t.Fatal("expected queue write failure")
+	}
+	redis.Del(pendingImages)
+	settleCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if err := run.Settle(settleCtx, func(images []entity.ImageRefOwner) error {
+		cancel()
+		return enqueue(images)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if keys := redis.Keys(); len(keys) != 1 || keys[0] != pendingImages {
+		t.Fatalf("expected only the retry queue after handoff, got %v", keys)
+	}
+}
+
+func TestRetryImageCleanup(t *testing.T) {
+	ctx := t.Context()
+	redis, kv := imageCleanupStore(t)
 	factory := storage.GetStorageFactory()
 	defer factory.SetStorage(factory.GetStorage())
 	store := storage.NewMemoryStorage()
@@ -76,16 +115,16 @@ func TestRetryImageCleanup(t *testing.T) {
 			{ChunkID: "parent", ImageID: "kb-img"},
 		},
 	}
-	if err := job.reclaim(ctx, imageCursor{}, kv); err == nil {
-		t.Fatal("expected a failed removal")
+	if err := job.reclaim(ctx, imageCursor{}, kv); err != nil {
+		t.Fatal(err)
 	}
 	if store.ObjExist(ctx, "kb", "other") || !store.ObjExist(ctx, "kb", "img") {
 		t.Fatal("failed removal blocked another removal or deleted a live image")
 	}
 	// An unavailable index leaves ownership unknown until the retry.
 	job.Images = job.Images[:2]
-	if err := job.reclaim(ctx, nil, kv); err == nil {
-		t.Fatal("expected an unavailable index")
+	if err := job.reclaim(ctx, nil, kv); err != nil {
+		t.Fatal(err)
 	}
 	if pending, err := kv.SMembers(ctx, pendingImages); err != nil || len(pending) != 2 {
 		t.Fatalf("pending %v, error %v", pending, err)

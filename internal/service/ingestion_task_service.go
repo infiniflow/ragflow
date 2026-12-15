@@ -13,7 +13,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/chunkcache"
-	"ragflow/internal/ingestion/imageupload"
+	"ragflow/internal/ingestion/component"
 	ingestionpipeline "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
@@ -1771,7 +1771,7 @@ func (s *IngestionTaskService) resetStoppedDocumentProgress(ctx context.Context,
 }
 
 func (*IngestionTaskService) SettleImageUploads(ctx context.Context, task *entity.IngestionTask) error {
-	run := &imageupload.Run{Task: task, Cache: chunkcache.Client()}
+	run := component.NewImageUploadRun(task, chunkcache.Client())
 	return run.Settle(ctx, func(refs []entity.ImageRefOwner) error {
 		if dao.DB == nil {
 			return errors.New("chunk image cleanup requires the dataset database")

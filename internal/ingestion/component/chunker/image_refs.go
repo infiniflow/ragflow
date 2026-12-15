@@ -11,8 +11,8 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/ingestion/imageupload"
 	"ragflow/internal/parser/parser"
 )
 
@@ -27,7 +27,7 @@ func (p *chunkerImageParam) updateImageOptions(params map[string]any) {
 }
 
 func (p chunkerImageParam) references(ctx context.Context) bool {
-	return (p.imageStrategy == schema.ImageReferences || p.forwardImage) && imageupload.FromContext(ctx) != nil
+	return (p.imageStrategy == schema.ImageReferences || p.forwardImage) && component.ImageUploadRunFromContext(ctx) != nil
 }
 
 // prepareBody keeps the chunker's existing splitting rules. A downstream
@@ -258,11 +258,11 @@ func splitFigures(src schema.ChunkDoc, parts []schema.ChunkDoc) {
 // The parent owns the full-text offsets. Carry its references once and
 // disambiguate identical parent text using the first occurrence in the document.
 func prepareParents(ctx context.Context, docs []schema.ChunkDoc) {
-	run := imageupload.FromContext(ctx)
-	if run == nil || run.Task == nil {
+	run := component.ImageUploadRunFromContext(ctx)
+	if run == nil || run.DatasetID == "" || run.DocumentID == "" {
 		return
 	}
-	kbID, docID := run.Task.DatasetID, run.Task.DocumentID
+	kbID, docID := run.DatasetID, run.DocumentID
 	last, index := -1, 0
 	for i := range docs {
 		child := &docs[i]
@@ -288,8 +288,8 @@ func imageOwnerID(docID, text string, figures []schema.ChunkFigure) string {
 }
 
 func uploadFigures(ctx context.Context, rows []map[string]any, kbID, docID string, figures []schema.ChunkFigure) error {
-	run := imageupload.FromContext(ctx)
-	if run == nil || run.Task == nil || run.Task.DatasetID != kbID || run.Task.DocumentID != docID {
+	run := component.ImageUploadRunFromContext(ctx)
+	if run == nil || run.DatasetID != kbID || run.DocumentID != docID {
 		return fmt.Errorf("chunk image references require a matching ingestion task")
 	}
 	row := rows[0]

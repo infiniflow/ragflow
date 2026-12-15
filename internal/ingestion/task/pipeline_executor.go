@@ -39,7 +39,6 @@ import (
 	"ragflow/internal/ingestion/component"
 	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ingestion/imageupload"
 	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/ingestion/mediacache"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
@@ -366,21 +365,20 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 		s.canvasID = correctedID
 	}
 	var savePreview func(context.Context)
+	var run *component.ImageUploadRun
+	pipelineCtx := ctx
 	if !s.taskCtx.IsDebug() {
 		s.persistResolvedPipeline(context.WithoutCancel(ctx))
 		ctx, savePreview = component.PrepareDocumentPreview(ctx, s.deps.DB, s.taskCtx.Doc)
-	}
-
-	run := &imageupload.Run{Task: s.taskCtx.IngestionTask}
-	pipelineCtx := ctx
-	if !s.taskCtx.IsDebug() {
+		var cache chunkcache.Store
 		if s.deps.KV != nil {
-			run.Cache = s.deps.KV
+			cache = s.deps.KV
 		}
-		pipelineCtx = imageupload.WithRun(ctx, run)
+		run = component.NewImageUploadRun(s.taskCtx.IngestionTask, cache)
+		pipelineCtx = component.WithImageUploadRun(ctx, run)
 	}
 	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(pipelineCtx, dsl)
-	if run.Enabled {
+	if run != nil && run.Enabled {
 		ctx = pipelineCtx
 		var previous []entity.ImageRefOwner
 		if doc := s.taskCtx.Doc; err == nil && doc.ChunkNum > 0 {
@@ -533,12 +531,12 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	agentruntime.ReportIOProgress(ctx, "Indexer", indexMessage)
 	if indexWriteErr != nil {
 		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks); cleanupErr != nil {
-			imageupload.FromContext(ctx).DeferSettlement()
+			component.ImageUploadRunFromContext(ctx).DeferSettlement()
 			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", indexWriteErr, cleanupErr)
 		}
 		return nil, fmt.Errorf("write chunks: %w", indexWriteErr)
 	}
-	imageupload.FromContext(ctx).MarkPublished(indexChunks)
+	component.ImageUploadRunFromContext(ctx).MarkPublished(indexChunks)
 	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
 		return nil, err
 	}
@@ -661,7 +659,7 @@ func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunk
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	started := time.Now()
-	if run := imageupload.FromContext(ctx); run != nil && run.Enabled {
+	if run := component.ImageUploadRunFromContext(ctx); run != nil && run.Enabled {
 		if err := chunkversion.RefreshImageOwners(cleanupCtx, s.deps.Engine, s.indexWriter.baseName); err != nil {
 			return err
 		}
@@ -1698,7 +1696,7 @@ func datasetSnapshotMeta(taskCtx *TaskContext) chunkversion.SnapshotMeta {
 	}
 }
 
-func (s *PipelineExecutor) finishImageRun(ctx context.Context, run *imageupload.Run, previous []entity.ImageRefOwner) {
+func (s *PipelineExecutor) finishImageRun(ctx context.Context, run *component.ImageUploadRun, previous []entity.ImageRefOwner) {
 	doc := s.taskCtx.Doc
 	index := s.indexWriter.baseName
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

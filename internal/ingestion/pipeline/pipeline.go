@@ -29,9 +29,9 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	kvrocks "ragflow/internal/engine/kvrocks"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/ingestion/imageupload"
 	"ragflow/internal/ingestion/mediacache"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
@@ -283,7 +283,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	if err != nil {
 		return nil, err
 	}
-	if run := imageupload.FromContext(ctx); enabled && run != nil {
+	if run := component.ImageUploadRunFromContext(ctx); enabled && run != nil {
 		run.Enabled = true
 		ctx = parser.WithInlineImages(ctx)
 	}
