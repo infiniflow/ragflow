@@ -94,7 +94,7 @@ func removeLegacyAgentSessionWorkflows(db *gorm.DB) error {
 	}
 	type session struct {
 		ID           string
-		RuntimeState entity.JSONMap
+		RuntimeState entity.StateJSONMap
 		DSL          *string
 	}
 	const batchSize = 100
@@ -115,7 +115,7 @@ func removeLegacyAgentSessionWorkflows(db *gorm.DB) error {
 			for _, row := range rows {
 				state := row.RuntimeState
 				if len(state) == 0 && row.DSL != nil {
-					var legacy entity.JSONMap
+					var legacy entity.StateJSONMap
 					if err := legacy.Scan(*row.DSL); err != nil {
 						common.Warn("Clearing unreadable legacy agent session DSL", zap.String("session_id", row.ID))
 					} else {

@@ -196,8 +196,20 @@ func (j JSONMap) Value() (driver.Value, error) {
 	return json.Marshal(common.ExactJSONNumbers(map[string]any(j)))
 }
 
-// Scan implements sql.Scanner interface
+// Scan implements sql.Scanner interface. JSONMap columns hold JSON a
+// client saved (an agent DSL, chat and search configuration), so numbers
+// are decoded with the client rule (common.UnmarshalJSONPreservingLargeInts):
+// integers beyond 2^53 stay json.Number with canonical digits in every
+// spelling. A DSL saved before Value wrote exact digits holds the client's
+// own token, e.g. 1180591620717411300000.0 or 1.1805916207174113e+21, and
+// reloads as 1180591620717411300000, not as the float64 2^70. Other numbers
+// stay float64. State the server wrote itself uses StateJSONMap.
 func (j *JSONMap) Scan(value interface{}) error {
+	return scanJSONMap((*map[string]interface{})(j), value, common.UnmarshalJSONPreservingLargeInts)
+}
+
+// scanJSONMap decodes a JSON object column with decode.
+func scanJSONMap(j *map[string]interface{}, value interface{}, decode func([]byte, any) error) error {
 	if value == nil {
 		*j = nil
 		return nil
@@ -219,14 +231,8 @@ func (j *JSONMap) Scan(value interface{}) error {
 	// string ("{...}"). Try parsing directly first, then unwrap one level.
 	// Decode into fresh maps: Unmarshal into a reused non-nil map keeps
 	// stale keys from a previous Scan.
-	// Integers beyond 2^53 stay json.Number with their stored digits
-	// (common.UnmarshalStoredJSONPreservingLargeInts); float64 would round
-	// them, e.g. a saved agent DSL threshold 1152921504606847000 would
-	// reload as 2^60. Exponent tokens from 1e21 up in rows written before
-	// Value wrote exact digits (2^70 as 1.1805916207174113e+21) read back as
-	// that float64. Other numbers stay float64.
-	var fresh JSONMap
-	if err := common.UnmarshalStoredJSONPreservingLargeInts([]byte(raw), &fresh); err == nil {
+	var fresh map[string]interface{}
+	if err := decode([]byte(raw), &fresh); err == nil {
 		*j = fresh
 		return nil
 	}
@@ -234,8 +240,8 @@ func (j *JSONMap) Scan(value interface{}) error {
 	if err := json.Unmarshal([]byte(raw), &quoted); err != nil {
 		return json.Unmarshal([]byte(raw), j)
 	}
-	var unwrapped JSONMap
-	if err := common.UnmarshalStoredJSONPreservingLargeInts([]byte(quoted), &unwrapped); err != nil {
+	var unwrapped map[string]interface{}
+	if err := decode([]byte(quoted), &unwrapped); err != nil {
 		return err
 	}
 	*j = unwrapped
@@ -243,6 +249,28 @@ func (j *JSONMap) Scan(value interface{}) error {
 }
 
 func (j *JSONMap) GormDataType() string {
+	return "longtext"
+}
+
+// StateJSONMap is a JSONMap column holding state the server wrote itself
+// (an agent session's runtime_state). Value writes it like JSONMap. Scan
+// uses common.UnmarshalStoredJSONPreservingLargeInts: rows written before
+// Value wrote exact digits hold floats from 1e21 up in encoding/json's
+// exponent form (2^70 as 1.1805916207174113e+21), and such a token reads
+// back as the float64 it was written from.
+type StateJSONMap map[string]interface{}
+
+// Value implements driver.Valuer interface
+func (j StateJSONMap) Value() (driver.Value, error) {
+	return JSONMap(j).Value()
+}
+
+// Scan implements sql.Scanner interface
+func (j *StateJSONMap) Scan(value interface{}) error {
+	return scanJSONMap((*map[string]interface{})(j), value, common.UnmarshalStoredJSONPreservingLargeInts)
+}
+
+func (j *StateJSONMap) GormDataType() string {
 	return "longtext"
 }
 

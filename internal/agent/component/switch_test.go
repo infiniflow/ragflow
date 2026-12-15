@@ -1355,3 +1355,41 @@ func TestSwitch_SavedThresholdAbove1e21(t *testing.T) {
 		}
 	}
 }
+
+// TestSwitch_PreUpgradeSavedDSLAbove1e21: a DSL saved before exact digits
+// were written holds the client's own token for a numeric right operand
+// (1180591620717411300000.0 or 1.1805916207174113e+21). Reloaded from the
+// raw row, it equals the input ID 1180591620717411300000 and not its 2^70
+// neighbour 1180591620717411303424.
+func TestSwitch_PreUpgradeSavedDSLAbove1e21(t *testing.T) {
+	for _, token := range []string{"1180591620717411300000.0", "1.1805916207174113e+21"} {
+		var dsl entity.JSONMap
+		raw := `{"components":{"switch_0":{"obj":{"params":{"conditions":[{"op":"and","to":"match_route","clauses":[{"left":"{{begin_0@id}}","op":"==","right":` + token + `}]}],"default":"fallback"}}}}}`
+		if err := dsl.Scan(raw); err != nil {
+			t.Fatalf("Scan(%s): %v", raw, err)
+		}
+		params := dsl["components"].(map[string]any)["switch_0"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+		for _, tc := range []struct {
+			input string
+			want  string
+		}{
+			{"1180591620717411300000.0", "match_route"},
+			{"1180591620717411303424", "fallback"},
+		} {
+			var inputs map[string]any
+			if err := common.UnmarshalJSONPreservingLargeInts([]byte(`{"id":`+tc.input+`}`), &inputs); err != nil {
+				t.Fatal(err)
+			}
+			state := canvas.NewCanvasState("run-pre-upgrade", "task-pre-upgrade")
+			state.Outputs["begin_0"] = inputs
+			s, _ := NewSwitchComponent(nil)
+			out, err := s.Invoke(withStateForTest(t.Context(), state), nil, params)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if targets := nextTargets(out); len(targets) != 1 || targets[0] != tc.want {
+				t.Errorf("saved %s, input %s: _next %v, want [%q]", token, tc.input, targets, tc.want)
+			}
+		}
+	}
+}

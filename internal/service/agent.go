@@ -2094,7 +2094,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		}
 		dsl = normalisedDSLForRun(versionRow)
 	}
-	var sessionState entity.JSONMap
+	var sessionState entity.StateJSONMap
 	if existingSession != nil {
 		sessionState = existingSession.RuntimeState
 	}

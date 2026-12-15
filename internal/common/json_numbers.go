@@ -41,10 +41,12 @@ func UnmarshalJSONPreservingLargeInts(data []byte, target any) error {
 	return unmarshalLargeInts(data, target, false)
 }
 
-// UnmarshalStoredJSONPreservingLargeInts decodes JSON this process stored
-// (JSON columns, checkpoints). New rows are written through
-// ExactJSONNumbers, so a whole float or a client spelling beyond 2^53 is
-// stored as plain digits and reads back exactly. Rows written before that
+// UnmarshalStoredJSONPreservingLargeInts decodes JSON this process wrote
+// itself (agent session runtime_state, checkpoints, state clones); a saved
+// DSL holds client JSON and uses UnmarshalJSONPreservingLargeInts. New rows
+// are written through ExactJSONNumbers, so a whole float or a client
+// spelling beyond 2^53 is stored as plain digits and reads back exactly.
+// Rows written before that
 // hold floats from 1e21 up in encoding/json's shortest exponent form (2^70
 // as 1.1805916207174113e+21); canonical digits for that token would be the
 // different integer 1180591620717411300000. So here a decimal or exponent

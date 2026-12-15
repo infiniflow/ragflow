@@ -62,12 +62,11 @@ func TestJSONMapScanPreservesLargeIntegers(t *testing.T) {
 	}
 }
 
-// TestJSONMapRoundTripKeepsNumbers: a JSONMap written by Value reads back
-// with the same numbers. runtime_state holds VariableAssigner results, so
-// whole floats beyond 2^53 (2^60, 2^70) come back as their exact digits, and
-// a saved DSL keeps a client's exponent spelling of an integer beyond 1e21
-// as that integer. A row written before exact digits, with 2^70 stored as
-// 1.1805916207174113e+21, still reads back as that float64.
+// TestJSONMapRoundTripKeepsNumbers: a JSONMap or StateJSONMap written by
+// Value reads back with the same numbers. runtime_state holds
+// VariableAssigner results, so whole floats beyond 2^53 (2^60, 2^70) come
+// back as their exact digits, and a saved DSL keeps a client's exponent
+// spelling of an integer beyond 1e21 as that integer.
 func TestJSONMapRoundTripKeepsNumbers(t *testing.T) {
 	in := JSONMap{"globals": map[string]any{
 		"env.n":     float64(1<<60) * 1024,
@@ -85,27 +84,46 @@ func TestJSONMapRoundTripKeepsNumbers(t *testing.T) {
 	if err := out.Scan(raw); err != nil {
 		t.Fatal(err)
 	}
-	globals := out["globals"].(map[string]any)
-	for key, want := range map[string]any{
-		"env.n":     json.Number("1180591620717411303424"),
-		"env.big":   json.Number("1152921504606846976"),
-		"right":     json.Number("1180591620717411300000"),
-		"right_dec": json.Number("1180591620717411300000"),
-		"env.id":    json.Number("1152921504606847000"),
-		"env.small": float64(34359738368),
-	} {
-		if globals[key] != want {
-			t.Errorf("%s = %#v, want %#v (stored %s)", key, globals[key], want, raw)
+	var state StateJSONMap
+	if err := state.Scan(raw); err != nil {
+		t.Fatal(err)
+	}
+	for name, decoded := range map[string]map[string]any{"JSONMap": out, "StateJSONMap": state} {
+		globals := decoded["globals"].(map[string]any)
+		for key, want := range map[string]any{
+			"env.n":     json.Number("1180591620717411303424"),
+			"env.big":   json.Number("1152921504606846976"),
+			"right":     json.Number("1180591620717411300000"),
+			"right_dec": json.Number("1180591620717411300000"),
+			"env.id":    json.Number("1152921504606847000"),
+			"env.small": float64(34359738368),
+		} {
+			if globals[key] != want {
+				t.Errorf("%s: %s = %#v, want %#v (stored %s)", name, key, globals[key], want, raw)
+			}
 		}
 	}
 }
 
+// TestJSONMapScanReadsLegacyExponentFloats: runtime_state rows written
+// before exact digits hold 2^70 as 1.1805916207174113e+21; StateJSONMap
+// reads that back as the float64. A DSL saved before exact digits holds the
+// client's own token, so JSONMap reads the same spellings as the client's
+// integer 1180591620717411300000.
 func TestJSONMapScanReadsLegacyExponentFloats(t *testing.T) {
-	var j JSONMap
-	if err := j.Scan(`{"n":1.1805916207174113e+21,"id":1152921504606847000,"exp":1.152921504606847e+18}`); err != nil {
+	const raw = `{"n":1.1805916207174113e+21,"dec":1180591620717411300000.0,"id":1152921504606847000,"exp":1.152921504606847e+18}`
+	var state StateJSONMap
+	if err := state.Scan(raw); err != nil {
 		t.Fatal(err)
 	}
-	if j["n"] != float64(1<<60)*1024 || j["id"] != json.Number("1152921504606847000") || j["exp"] != json.Number("1152921504606847000") {
-		t.Errorf("legacy row = %#v", j)
+	if state["n"] != float64(1<<60)*1024 || state["dec"] != float64(1<<60)*1024 || state["id"] != json.Number("1152921504606847000") || state["exp"] != json.Number("1152921504606847000") {
+		t.Errorf("legacy runtime_state = %#v", state)
+	}
+	var dsl JSONMap
+	if err := dsl.Scan(raw); err != nil {
+		t.Fatal(err)
+	}
+	if dsl["n"] != json.Number("1180591620717411300000") || dsl["dec"] != json.Number("1180591620717411300000") || dsl["id"] != json.Number("1152921504606847000") || dsl["exp"] != json.Number("1152921504606847000") {
+		t.Errorf("legacy DSL = %#v", dsl)
 	}
 }

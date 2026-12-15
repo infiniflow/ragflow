@@ -60,8 +60,8 @@ func TestMigrateAgentSessionVersions(t *testing.T) {
 		{ID: "draft", DialogID: "agent", UserID: "owner"},
 		{ID: "auto-pinned", DialogID: "agent", UserID: "owner", AgentVersionID: new("snapshot")},
 		{ID: "pinned", DialogID: "agent", UserID: "owner", AgentVersionID: new("saved")},
-		{ID: "embedded", DialogID: "agent", UserID: "owner", RuntimeState: entity.JSONMap{"checkpoint_dsl": map[string]any{"graph": "paused"}}},
-		{ID: "reference", DialogID: "agent", UserID: "owner", AgentVersionID: new("saved"), RuntimeState: entity.JSONMap{"checkpoint_workflow_id": "checkpoint", "history": []any{"history"}}},
+		{ID: "embedded", DialogID: "agent", UserID: "owner", RuntimeState: entity.StateJSONMap{"checkpoint_dsl": map[string]any{"graph": "paused"}}},
+		{ID: "reference", DialogID: "agent", UserID: "owner", AgentVersionID: new("saved"), RuntimeState: entity.StateJSONMap{"checkpoint_workflow_id": "checkpoint", "history": []any{"history"}}},
 	}).Error; err != nil {
 		t.Fatal(err)
 	}

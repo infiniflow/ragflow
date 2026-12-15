@@ -72,7 +72,12 @@ package component
 //     CanvasState, loop and parallel snapshots, the template renderer) write
 //     every integer beyond 2^53, whole float or json.Number, as exact plain
 //     digits (common.ExactJSONNumbers, runtime.FormatNumber).
-//   - Stored JSON (JSON columns, checkpoints) is decoded by
+//   - A saved DSL and other client-written JSON columns (entity.JSONMap)
+//     are decoded with the client rule, so a DSL saved before the exact
+//     writers keeps the client's own token (1180591620717411300000.0,
+//     1.1805916207174113e+21) as that integer.
+//   - State the server wrote (runtime_state via entity.StateJSONMap,
+//     checkpoints, CanvasState clones) is decoded by
 //     common.UnmarshalStoredJSONPreservingLargeInts, the client rule except
 //     that a decimal or exponent token from 1e21 up reads back as float64:
 //     rows written before the exact writers hold 2^70 as
