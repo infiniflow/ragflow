@@ -179,7 +179,9 @@ function ParserImageForm({
             values,
             errors: {
               setups: {
-                0: { parse_method: { type: 'validate', message: parseMethodError } },
+                0: {
+                  parse_method: { type: 'validate', message: parseMethodError },
+                },
               },
             },
           }) as never
@@ -189,7 +191,11 @@ function ParserImageForm({
   return (
     <FormProvider {...form}>
       <ImageFormFields prefix="setups.0" />
-      <button type="button" data-testid="validate" onClick={() => void form.trigger()}>
+      <button
+        type="button"
+        data-testid="validate"
+        onClick={() => void form.trigger()}
+      >
         validate
       </button>
       <pre data-testid="saved-values">{JSON.stringify(form.watch())}</pre>
