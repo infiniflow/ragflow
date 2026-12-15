@@ -701,11 +701,6 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 	return chunks, tokenCount, nil
 }
 
-// defaultEmbeddingTokenLimit is the safe fallback used when an embedder reports
-// no token limit at all. It is deliberately conservative: overshooting a model's
-// window is a rejected request, while undershooting only truncates.
-const defaultEmbeddingTokenLimit = tokenizer.EmbeddingTokenLimitDefault
-
 // truncateForEmbedding keeps the first `limit` cl100k tokens of text so it fits
 // the embedding model's limit.
 //
