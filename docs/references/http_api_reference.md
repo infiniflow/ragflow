@@ -864,6 +864,8 @@ curl --request PUT \
   The builtin parser ID. Required when `parse_type` is `1`; must be omitted when `parse_type` is `2`.
 - `"pipeline_id"`: (*Body parameter*), `string`
   The ingestion pipeline ID. Required when `parse_type` is `2`; must be omitted when `parse_type` is `1`.
+- `"pipeline_version_id"`: (*Body parameter*), `string`
+  Required when switching to a custom pipeline. The version must belong to `pipeline_id`. If the pipeline is unchanged, omitting this field keeps its selected version; an empty value is rejected in Pipeline mode.
 - `"parser_config"`: (*Body parameter*), `object`
   The configuration settings for the dataset parser. RAGFlow 1.0 stores parser settings per ingestion-pipeline component; use component-scoped keys (keys containing `:`) as returned by the API. Legacy flat keys are ignored.
 
