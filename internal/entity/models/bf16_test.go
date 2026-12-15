@@ -116,6 +116,7 @@ func TestBF16ListModelsAndCheckConnection(t *testing.T) {
 				{"id": "deepseek/deepseek-v4.1-flash-uncensored"},
 				{"id": "qwen/qwen4-35b-a3b-uncensored"},
 				{"id": "zai-org/glm-5.3-uncensored"},
+				{"id": "bf16/unknown-chat-model"},
 			},
 		})
 	}))
@@ -126,24 +127,131 @@ func TestBF16ListModelsAndCheckConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	if joinModelNames(list, ",") != "deepseek/deepseek-v4.1-flash-uncensored,qwen/qwen4-35b-a3b-uncensored,zai-org/glm-5.3-uncensored" {
+	if joinModelNames(list, ",") != "deepseek/deepseek-v4.1-flash-uncensored,qwen/qwen4-35b-a3b-uncensored,zai-org/glm-5.3-uncensored,bf16/unknown-chat-model" {
 		t.Errorf("models=%v", list)
 	}
 
 	// Verify catalog metadata (context_length, max_output, vision) is preserved
-	// instead of falling back to name-based inference.
+	// when the upstream listing only returns model IDs.
+	wantMeta := []struct {
+		name      string
+		ctxLen    int
+		maxOutput int
+		types     []string
+		inferred  bool
+	}{
+		{"deepseek/deepseek-v4.1-flash-uncensored", 1048576, 131072, []string{modelTypeChat, modelTypeVision}, false},
+		{"qwen/qwen4-35b-a3b-uncensored", 1048576, 131072, []string{modelTypeChat, modelTypeVision}, false},
+		{"zai-org/glm-5.3-uncensored", 1048576, 131072, []string{modelTypeChat}, false},
+		{"bf16/unknown-chat-model", 0, 0, []string{modelTypeChat}, true},
+	}
+	for i, want := range wantMeta {
+		got := list[i]
+		if want.ctxLen > 0 {
+			if got.ContextLength == nil || *got.ContextLength != want.ctxLen {
+				t.Errorf("%s ContextLength=%v, want %d", want.name, got.ContextLength, want.ctxLen)
+			}
+		} else if got.ContextLength != nil {
+			t.Errorf("%s ContextLength=%v, want nil", want.name, *got.ContextLength)
+		}
+		if want.maxOutput > 0 {
+			if got.MaxOutput == nil || *got.MaxOutput != want.maxOutput {
+				t.Errorf("%s MaxOutput=%v, want %d", want.name, got.MaxOutput, want.maxOutput)
+			}
+		} else if got.MaxOutput != nil {
+			t.Errorf("%s MaxOutput=%v, want nil", want.name, *got.MaxOutput)
+		}
+		if got.ModelTypesInferred != want.inferred {
+			t.Errorf("%s ModelTypesInferred=%v, want %v", want.name, got.ModelTypesInferred, want.inferred)
+		}
+		if !slices.Equal(got.ModelTypes, want.types) {
+			t.Errorf("%s ModelTypes=%v, want %v", want.name, got.ModelTypes, want.types)
+		}
+	}
+
+	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
+		t.Fatalf("CheckConnection: %v", err)
+	}
+}
+
+func TestBF16ListModelsReadsLiveMetadata(t *testing.T) {
+	withSSRFBypass(t)
+	dir, restore := setupProviderTestDir(t, "bf16.json")
+	defer restore()
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"data": []map[string]any{
+				{
+					"id":                "bf16/auto",
+					"context_length":    1048576,
+					"max_output_tokens": 131072,
+					"supports_vision":   true,
+					"input_modalities":  []string{"text", "image"},
+					"output_modalities": []string{"text"},
+				},
+				{
+					"id":                "bf16/deepseek-v4.1-flash-1017-exl3-2.5bpw",
+					"context_length":    1048576,
+					"max_output_tokens": 65536,
+					"architecture": map[string]any{
+						"input_modalities":  []string{"text", "image"},
+						"output_modalities": []string{"text"},
+					},
+				},
+				{
+					"id":             "bf16/future-vision-model",
+					"context_window": 262144,
+					"max_tokens":     32768,
+					"bf16": map[string]any{
+						"supports_vision": true,
+					},
+				},
+				{
+					"id":                "zai-org/glm-5.3-uncensored",
+					"context_length":    1048576,
+					"max_output_tokens": 131072,
+					"supports_vision":   false,
+					"input_modalities":  []string{"text"},
+					"output_modalities": []string{"text"},
+				},
+				{
+					"id":                "bf16/image-gen-only",
+					"output_modalities": []string{"image"},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	list, err := newBF16ForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+
 	wantMeta := []struct {
 		name      string
 		ctxLen    int
 		maxOutput int
 		types     []string
 	}{
-		{"deepseek/deepseek-v4.1-flash-uncensored", 1048576, 130000, []string{"chat", "vlm"}},
-		{"qwen/qwen4-35b-a3b-uncensored", 1048576, 131072, []string{"chat", "vlm"}},
-		{"zai-org/glm-5.3-uncensored", 1048576, 131072, []string{"chat"}},
+		{"bf16/auto", 1048576, 131072, []string{modelTypeChat, modelTypeVision}},
+		{"bf16/deepseek-v4.1-flash-1017-exl3-2.5bpw", 1048576, 65536, []string{modelTypeChat, modelTypeVision}},
+		{"bf16/future-vision-model", 262144, 32768, []string{modelTypeChat, modelTypeVision}},
+		{"zai-org/glm-5.3-uncensored", 1048576, 131072, []string{modelTypeChat}},
+	}
+	if len(list) != len(wantMeta) {
+		t.Fatalf("len(list)=%d, want %d (%v)", len(list), len(wantMeta), list)
 	}
 	for i, want := range wantMeta {
 		got := list[i]
+		if got.Name != want.name {
+			t.Errorf("[%d] Name=%q, want %q", i, got.Name, want.name)
+		}
 		if got.ContextLength == nil || *got.ContextLength != want.ctxLen {
 			t.Errorf("%s ContextLength=%v, want %d", want.name, got.ContextLength, want.ctxLen)
 		}
@@ -157,8 +265,24 @@ func TestBF16ListModelsAndCheckConnection(t *testing.T) {
 			t.Errorf("%s ModelTypes=%v, want %v", want.name, got.ModelTypes, want.types)
 		}
 	}
+}
 
-	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
-		t.Fatalf("CheckConnection: %v", err)
+func TestBF16ListModelsRejectsMalformedOrErrorResponse(t *testing.T) {
+	withSSRFBypass(t)
+
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer errSrv.Close()
+	if err := newBF16ForTest(errSrv.URL).CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
+		t.Fatal("expected error for HTTP 401 response")
+	}
+
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"object":"list"}`))
+	}))
+	defer badSrv.Close()
+	if _, err := newBF16ForTest(badSrv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
+		t.Fatal("expected error for missing data array")
 	}
 }

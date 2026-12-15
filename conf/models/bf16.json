@@ -12,7 +12,7 @@
     {
       "name": "deepseek/deepseek-v4.1-flash-uncensored",
       "context_length": 1048576,
-      "max_output": 130000,
+      "max_output": 131072,
       "model_types": [
         "chat",
         "vision"
@@ -24,7 +24,7 @@
     {
       "name": "deepseek/deepseek-v4.1-flash-uncensored-fast",
       "context_length": 1048576,
-      "max_output": 130000,
+      "max_output": 131072,
       "model_types": [
         "chat",
         "vision"
