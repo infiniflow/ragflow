@@ -2727,23 +2727,14 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       imageOcr: 'OCR',
       imageOcrTip:
         '提取图片中的文字。DeepDoc 将图片视作单页文档解析，包含版面分析与表格结构；外部 OCR 模型仅返回文字。视觉增强独立于该开关，会为图片补充描述。',
-      imageOcrParsingMethod: '解析方式',
+      imageOcrParsingMethod: 'OCR 模型',
       imageOcrParsingMethodTip:
-        'DeepDoc 在本地运行，执行 OCR、版面分析与表格结构识别；外部 OCR 模型使用已添加的 PaddleOCR 模型，仅返回文字。关闭 OCR 会保留选择但不执行 OCR；SVG 直接读取文字。',
-      imageOcrDeepDoc: 'DeepDoc',
-      imageOcrDeepDocDescription: 'OCR + 版面分析 + 表格结构',
-      deepdocInstance: '推理实例',
-      deepdocInstanceTip:
-        '选择解析此文件所用的 DeepDoc 推理后端：使用启动默认、内置本地推理，或已配置的实例。',
-      builtInInstance: '内置实例',
-      localInProcess: '本地推理',
-      imageOcrExternal: '外部 OCR 模型',
-      imageOcrExternalDescription: '仅提取文字，无表格结构',
+        '选择已配置的 OCR 模型实例。DeepDoc 在本地运行，包含版面分析与表格结构；外部 OCR 模型仅返回文字。',
+      imageOcrBuiltInEngine: 'DeepDoc（内置）',
       imageOcrModelPlaceholder: '选择 OCR 模型',
-      imageOcrModelsError:
-        'OCR 模型加载失败，已保留当前选择。请稍后重试，或选择 DeepDoc 使用本地 OCR。',
+      imageOcrModelsError: 'OCR 模型加载失败，已保留当前选择。请稍后重试。',
       imageOcrNoModels:
-        '尚未添加 PaddleOCR 模型。可使用本地 DeepDoc OCR，或在模型设置中添加 PaddleOCR 模型。',
+        '尚未添加可用的 OCR 模型。请在模型设置中添加，或关闭 OCR 并开启视觉增强。',
       imageVisionModel: '此图片的视觉模型',
       imageVisionModelTip:
         '仅在关闭 OCR 时用于描述图片。留空则使用全局视觉模型；该选择优先于全局模型，两者都未设置时使用租户默认模型。',
@@ -3079,6 +3070,21 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       search1APIServiceTip:
         '所选频道的默认搜索服务。作为智能体工具时，智能体可以在每次调用时改用该频道支持的其他服务。',
       search1APIApiKeyTip: '必填。请在 app.s1.dev 申请 API Key。',
+      tinyFishSearch: 'TinyFish',
+      tinyFishSearchDescription:
+        '使用 TinyFish Search API 搜索网页、新闻或学术论文。每条结果包含标题、URL 和摘要。需要配置 API Key。',
+      tinyFishDomainType: '搜索类型',
+      tinyFishDomainTypeTip:
+        '要搜索的内容类型。作为智能体工具时，智能体可在每次调用时选择。',
+      tinyFishDomainTypeWeb: '网页',
+      tinyFishDomainTypeNews: '新闻',
+      tinyFishDomainTypeResearchPaper: '学术论文',
+      tinyFishLocation: '地区',
+      tinyFishLocationTip:
+        '用于地区定向结果的国家代码，如 US、GB 或 DE。留空则跟随语言。',
+      tinyFishLanguage: '语言',
+      tinyFishLanguageTip: '结果语言代码，如 en、fr 或 de。留空则跟随地区。',
+      tinyFishApiKeyTip: '必填。请在 agent.tinyfish.ai 申请 API Key。',
       search1APICrawl: 'Search1API 网页读取',
       search1APICrawlDescription:
         '使用 Search1API 读取网页，返回页面标题和完整正文。需要配置 API Key。',

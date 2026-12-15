@@ -142,15 +142,11 @@ export function VariableTable({
   });
 
   return (
-    <div className="w-full">
-      <div className="rounded-md border">
-        <DataTable
-          table={table}
-          columnsLength={columns.length}
-          rootClassName="rounded-md"
-          applyColumnCellClassName
-        />
-      </div>
-    </div>
+    <DataTable
+      table={table}
+      columnsLength={columns.length}
+      rootClassName="rounded-none [&_thead]:bg-transparent"
+      applyColumnCellClassName
+    />
   );
 }

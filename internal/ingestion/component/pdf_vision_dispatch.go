@@ -979,7 +979,7 @@ func monkeyOCRv2LayoutResult(ctx context.Context, filename string, fileMeta map[
 			fields["doc_type_kwd"] = "image"
 			if section.image != "" {
 				fields["image"] = section.image
-			} else {
+			} else if section.omitted {
 				fields["media_omitted"] = true
 			}
 		case "table":
@@ -1014,6 +1014,7 @@ func monkeyOCRv2LayoutResult(ctx context.Context, filename string, fileMeta map[
 }
 
 type monkeyOCRv2Section struct {
+	omitted  bool // An explicit image link failed or exceeded the budget.
 	text     string
 	image    string
 	layout   string
@@ -1101,6 +1102,7 @@ func monkeyOCRv2ImageSections(section monkeyOCRv2Section, matches [][]int, image
 		}
 		if image != "" || item.hasCropRegion() {
 			item.layout, item.image = "figure", image
+			item.omitted = image == ""
 		} else if strings.TrimSpace(item.text) != "" {
 			item.layout = "text"
 		} else {
@@ -1133,9 +1135,7 @@ func monkeyOCRv2LayoutPosition(object map[string]any) (int, []any) {
 
 // monkeyOCRv2EmbeddedImage resolves a markdown image reference against the
 // ZIP's images and returns the base64 payload for an ImageItem, charged to the
-// shared embedded-media budget. When the budget omits the payload the alt
-// text is kept without the image link: the chunker crops the region on
-// demand from the source PDF (issue #21214).
+// shared embedded-media budget. An omitted link keeps its alt text and position.
 func monkeyOCRv2EmbeddedImage(target string, images map[string]*zip.File, budget *media.Budget) string {
 	target = strings.Trim(strings.TrimSpace(target), `"'`)
 	if len(target) >= len("data:") && strings.EqualFold(target[:len("data:")], "data:") {

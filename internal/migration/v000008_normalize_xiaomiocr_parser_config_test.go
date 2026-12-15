@@ -59,8 +59,9 @@ func TestMigrateXiaomiOCRPDFConfigs(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Migrate raises the marker to the newest step, and this branch ships steps
-	// after 000008 (upstream's 000009/000010 plus the zero-copy 000011/000012),
-	// so pin the marker to the application's own version rather than a literal.
+	// after 000008 (upstream's 000009/000010/000011 plus the zero-copy
+	// 000012/000013), so pin the marker to the application's own version rather
+	// than a literal.
 	if latest, initialized, err := readVersion(t.Context(), db); latest != appDatabaseVersion || !initialized || err != nil {
 		t.Fatalf("migration version = %d, initialized = %t, err = %v", latest, initialized, err)
 	}

@@ -225,3 +225,7 @@ export function useCreateScoredSwitchFormSchema() {
       });
     });
 }
+
+export type ScoredSwitchFormValues = z.infer<
+  ReturnType<typeof useCreateScoredSwitchFormSchema>
+>;
