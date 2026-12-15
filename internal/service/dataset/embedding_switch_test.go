@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -119,18 +120,101 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 	row["title_tks"] = "钟楼 里 的 地图"
 	row["content_ltks"] = "钟楼 里 的 地图 失踪 的 铃声 钟楼 突然 不再 报时"
 	svc := testDatasetUpdateService(t)
-	svc.docEngine = &switchProbeEngine{chunk: row}
-
-	result, code, err := svc.CheckEmbedding(ctx, datasetID, &service.CheckEmbeddingRequest{EmbeddingID: modelID})
-	if err != nil || code != common.CodeSuccess {
-		t.Fatalf("CheckEmbedding = %+v, code %v, err %v", result, code, err)
-	}
-	want := [][]string{{name}, {content}, {name}, {content}}
+	want := [][]string{{name}, {content}}
 	if !reflect.DeepEqual(inputs, want) {
-		t.Fatalf("embedding inputs = %q, want %q", inputs, want)
+		t.Fatalf("ingestion inputs = %q, want %q", inputs, want)
 	}
-	if result.Summary.Valid != 1 || result.Summary.AvgCosSim != 1 || result.Summary.MatchMode != "title_and_content" {
-		t.Fatalf("embedding check summary = %+v", result.Summary)
+	checkRequest := &service.CheckEmbeddingRequest{EmbeddingID: modelID, CheckNum: new(1)}
+	for _, tc := range []struct {
+		name     string
+		docName  string
+		settings entity.JSONMap
+	}{
+		{name: "fresh"},
+		{name: "renamed", docName: "new name.md"},
+		{name: "changed weight", settings: entity.JSONMap{"Tokenizer:Map": map[string]any{
+			"fields": "text", "filename_embd_weight": 0,
+		}}},
+		{name: "changed fields", settings: entity.JSONMap{"Tokenizer:Map": map[string]any{
+			"fields": "questions", "filename_embd_weight": 0.75,
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docName, settings := name, doc.ParserConfig
+			if tc.docName != "" {
+				docName = tc.docName
+			}
+			if tc.settings != nil {
+				settings = tc.settings
+			}
+			if err := db.Model(&entity.Document{}).Where("id = ?", doc.ID).
+				Updates(map[string]any{"name": docName, "parser_config": settings}).Error; err != nil {
+				t.Fatal(err)
+			}
+			// A document rename mirrors the name into the chunk, leaving its
+			// vector in place. Saving parser settings changes only the document.
+			stored := maps.Clone(row)
+			stored["docnm_kwd"] = docName
+			if tc.docName != "" {
+				// Infinity returns extra as a JSON string.
+				extra, err := json.Marshal(stored["extra"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				stored["extra"] = string(extra)
+			}
+			svc.docEngine = &switchProbeEngine{chunk: stored}
+			inputs = nil
+			result, code, err := svc.CheckEmbedding(ctx, datasetID, checkRequest)
+			if err != nil || code != common.CodeSuccess {
+				t.Fatalf("CheckEmbedding = %+v, code %v, err %v", result, code, err)
+			}
+			if !reflect.DeepEqual(inputs, want) {
+				t.Fatalf("embedding inputs = %q, want %q", inputs, want)
+			}
+			if result.Summary.Valid != 1 || result.Summary.AvgCosSim != 1 || result.Summary.MatchMode != "title_and_content" {
+				t.Fatalf("embedding check summary = %+v", result.Summary)
+			}
+			if result.Results[0].DocName != docName {
+				t.Fatalf("result document name = %q, want %q", result.Results[0].DocName, docName)
+			}
+		})
+	}
+	t.Run("legacy content vector", func(t *testing.T) {
+		stored := maps.Clone(row)
+		delete(stored, "extra")
+		stored["q_3_vec"] = []float64{0, 1, 0}
+		svc.docEngine = &switchProbeEngine{chunk: stored}
+		inputs = nil
+		result, code, err := svc.CheckEmbedding(ctx, datasetID, checkRequest)
+		if err != nil || code != common.CodeSuccess {
+			t.Fatalf("CheckEmbedding = %+v, code %v, err %v", result, code, err)
+		}
+		if result.Summary.AvgCosSim != 1 || result.Summary.MatchMode != "content_only" ||
+			!reflect.DeepEqual(inputs, [][]string{{content}}) {
+			t.Fatalf("summary = %+v, inputs = %q", result.Summary, inputs)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		chunk map[string]any
+		code  common.ErrorCode
+	}{
+		{name: "empty", code: common.CodeSuccess},
+		{name: "only compiled sample", chunk: map[string]any{"id": "compiled", "compile_kwd": "graph"}, code: common.CodeDataError},
+		{name: "only unavailable sample", chunk: map[string]any{"id": "unavailable", "available_int": 0}, code: common.CodeDataError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc.docEngine = &switchProbeEngine{chunk: tc.chunk}
+			inputs = nil
+			result, code, err := svc.CheckEmbedding(ctx, datasetID, checkRequest)
+			if code != tc.code || (err == nil) != (code == common.CodeSuccess) {
+				t.Fatalf("CheckEmbedding = %+v, code %v, err %v", result, code, err)
+			}
+			if result == nil || result.Summary.Valid != 0 || len(inputs) > 0 {
+				t.Fatalf("expected no comparisons, got %+v and inputs %q", result, inputs)
+			}
+		})
 	}
 }
 
@@ -143,12 +227,12 @@ type switchProbeEngine struct {
 	searchHits int
 }
 
-func (e *switchProbeEngine) Search(context.Context, *types.SearchRequest) (*types.SearchResult, error) {
+func (e *switchProbeEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.searchHits++
 	if e.searchErr != nil {
 		return nil, e.searchErr
 	}
-	if e.chunk == nil {
+	if e.chunk == nil || (e.chunk["available_int"] == 0 && !req.IncludeUnavailable) {
 		return &types.SearchResult{}, nil
 	}
 	id, _ := e.chunk["id"].(string)

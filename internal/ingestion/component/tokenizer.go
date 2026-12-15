@@ -92,6 +92,7 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
@@ -272,15 +273,6 @@ func NewTokenizerComponentWithResolver(params map[string]any, resolver EmbedderR
 }
 
 func newTokenizerComponent(params map[string]any, resolver EmbedderResolver) (runtime.Component, error) {
-	p := ParseTokenizerParams(params)
-	if err := p.Validate(); err != nil {
-		return nil, fmt.Errorf("tokenizer: param check: %w", err)
-	}
-	return &TokenizerComponent{param: p, resolver: resolver}, nil
-}
-
-// ParseTokenizerParams applies the tokenizer's defaults and decodes its DSL parameters.
-func ParseTokenizerParams(params map[string]any) schema.TokenizerParam {
 	p := schema.TokenizerParam{}.Defaults()
 	if params != nil {
 		if v, ok := params["search_method"]; ok {
@@ -338,7 +330,10 @@ func ParseTokenizerParams(params map[string]any) schema.TokenizerParam {
 			}
 		}
 	}
-	return p
+	if err := p.Validate(); err != nil {
+		return nil, fmt.Errorf("tokenizer: param check: %w", err)
+	}
+	return &TokenizerComponent{param: p, resolver: resolver}, nil
 }
 
 // Inputs returns the parameter metadata.
@@ -660,6 +655,10 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 	embedCounter.Finish()
 
 	titleWeight := c.param.FilenameEmbdWeight
+	input, err := json.Marshal(enginetypes.ChunkEmbeddingInput{Title: name, Fields: c.param.Fields, TitleWeight: titleWeight})
+	if err != nil {
+		return nil, 0, fmt.Errorf("tokenizer: encode chunk embedding input: %w", err)
+	}
 	for i, re := range resolved {
 		if re == nil {
 			continue
@@ -676,6 +675,13 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 		}
 		if err := chunks[i].SetExtraValue(common.VectorColumnName(len(merged)), merged); err != nil {
 			return nil, 0, fmt.Errorf("tokenizer: vector marshal: %w", err)
+		}
+		extra, err := enginetypes.MergeChunkEmbeddingInput(chunks[i].Extra["extra"], input)
+		if err != nil {
+			return nil, 0, fmt.Errorf("tokenizer: merge chunk embedding input: %w", err)
+		}
+		if err := chunks[i].SetExtraValue("extra", extra); err != nil {
+			return nil, 0, fmt.Errorf("tokenizer: store chunk embedding input: %w", err)
 		}
 		// Backfill the per-chunk cache only for freshly embedded content; cache
 		// hits are left untouched. The key intentionally omits title weighting:

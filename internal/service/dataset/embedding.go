@@ -33,7 +33,10 @@ type embeddingCheckSample struct {
 	VectorField string
 	Vector      []float64
 	Chunk       schema.ChunkDoc
+	Input       *enginetypes.ChunkEmbeddingInput
 }
+
+var errNoEmbeddingCheckSamples = errors.New("No embedded chunks are available to compare.")
 
 // CheckEmbedding verifies that a candidate embedding model is compatible with a
 // dataset's existing vectors (the standard "switch embedding model" validation).
@@ -77,6 +80,11 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 
 	samples, err := d.sampleRandomChunksWithVectors(ctx, kb.TenantID, datasetID, checkNum)
 	if err != nil {
+		if errors.Is(err, errNoEmbeddingCheckSamples) {
+			return &service.EmbeddingCheckResponse{
+				Summary: datasetEmbeddingCheckSummary(datasetID, embeddingID, 0, nil, ""),
+			}, common.CodeDataError, err
+		}
 		return nil, common.CodeServerError, err
 	}
 	if len(samples) == 0 {
@@ -84,11 +92,6 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 			Summary: datasetEmbeddingCheckSummary(datasetID, embeddingID, 0, nil, ""),
 			Results: nil,
 		}, common.CodeSuccess, nil
-	}
-
-	paramsByDoc, err := d.loadEmbeddingCheckParams(ctx, datasetID, samples)
-	if err != nil {
-		return nil, common.CodeServerError, err
 	}
 
 	// The same stored text and vector are used for every model group attempt.
@@ -106,15 +109,23 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 		}
 		encoder := task.NewEmbeddingEncoder(embeddingModel)
 		for _, sample := range samples {
-			params, ok := paramsByDoc[sample.DocID]
-			if !ok || len(sample.Vector) == 0 {
+			if len(sample.Vector) == 0 {
 				continue
 			}
-			content, ok := component.GetStoredChunkEmbeddingText(sample.Chunk, params.Fields)
-			if !ok {
-				continue
+			// For older vectors the stored body is available, but the title
+			// and field selection used to build the vector are unknown.
+			content := sample.Chunk.Text
+			var title string
+			var titleWeight float64
+			if input := sample.Input; input != nil {
+				var ok bool
+				content, ok = component.GetStoredChunkEmbeddingText(sample.Chunk, input.Fields)
+				if !ok {
+					continue
+				}
+				title, titleWeight = input.Title, input.TitleWeight
 			}
-			_, vector, err := component.EmbedChunkText(ctx, encoder, sample.DocName, content, params.FilenameEmbdWeight)
+			_, vector, err := component.EmbedChunkText(ctx, encoder, title, content, titleWeight)
 			if err != nil {
 				return run, common.CodeServerError, err
 			}
@@ -128,7 +139,7 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 				return run, common.CodeDataError, fmt.Errorf("Embedding failure. The dimension (%d) of given embedding model is different from the original (%d)", len(vector), len(sample.Vector))
 			}
 
-			if params.FilenameEmbdWeight != 0 && strings.TrimSpace(sample.DocName) != "" {
+			if titleWeight != 0 && strings.TrimSpace(title) != "" {
 				run.sawTitleAndContent = true
 			}
 			sim := datasetRoundFloat(datasetCosSim(vector, sample.Vector), 6)
@@ -193,7 +204,7 @@ func (d *DatasetService) CheckEmbedding(ctx context.Context, datasetID string, r
 	summary := datasetEmbeddingCheckSummary(datasetID, embeddingID, len(samples), run.sims, matchMode)
 	response := &service.EmbeddingCheckResponse{Summary: summary, Results: run.results}
 	if len(run.sims) == 0 {
-		return response, common.CodeDataError, errors.New("No embedded chunks are available to compare.")
+		return response, common.CodeDataError, errNoEmbeddingCheckSamples
 	}
 	if summary.AvgCosSim >= 0.9 {
 		return response, common.CodeSuccess, nil
@@ -368,8 +379,24 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 	if err != nil {
 		return nil, fmt.Errorf("failed to count chunks for dataset %s: %w", datasetID, err)
 	}
-	if totalResult == nil || totalResult.Total <= 0 {
-		return []embeddingCheckSample{}, nil
+	if totalResult == nil {
+		return nil, fmt.Errorf("chunk search returned no result for dataset %s", datasetID)
+	}
+	if totalResult.Total <= 0 {
+		all, err := d.docEngine.Search(ctx, &enginetypes.SearchRequest{
+			IndexNames: []string{indexName}, KbIDs: []string{datasetID}, Limit: 1,
+			Filter: map[string]any{"kb_id": datasetID}, IncludeUnavailable: true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to count all chunks for dataset %s: %w", datasetID, err)
+		}
+		if all == nil {
+			return nil, fmt.Errorf("chunk search returned no result for dataset %s", datasetID)
+		}
+		if all.Total > 0 {
+			return nil, errNoEmbeddingCheckSamples
+		}
+		return nil, nil
 	}
 
 	total := int(totalResult.Total)
@@ -437,12 +464,17 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 		}
 		vectorField := datasetGuessVecField(chunkMap)
 		vector := datasetAsFloatVec(chunkMap[vectorField])
+		input, err := enginetypes.ReadChunkEmbeddingInput(chunkMap["extra"])
+		if err != nil {
+			return nil, fmt.Errorf("failed to read embedding input for chunk %s: %w", chunkID, err)
+		}
 		samples = append(samples, embeddingCheckSample{
 			ChunkID:     chunkID,
 			DocID:       datasetString(chunkMap["doc_id"]),
 			DocName:     datasetString(chunkMap["docnm_kwd"]),
 			VectorField: vectorField,
 			Vector:      vector,
+			Input:       input,
 			Chunk: schema.ChunkDoc{
 				Text:      datasetString(chunkMap["content_with_weight"]),
 				Questions: datasetStringSlice(chunkMap["question_kwd"]),
@@ -452,53 +484,12 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 	}
 
 	if len(samples) == 0 {
-		return nil, lastSampleErr
+		if lastSampleErr != nil {
+			return nil, lastSampleErr
+		}
+		return nil, errNoEmbeddingCheckSamples
 	}
 	return samples, nil
-}
-
-func (d *DatasetService) loadEmbeddingCheckParams(ctx context.Context, datasetID string, samples []embeddingCheckSample) (map[string]schema.TokenizerParam, error) {
-	docIDs := make([]string, 0, len(samples))
-	for _, sample := range samples {
-		if sample.DocID != "" && len(sample.Vector) > 0 {
-			docIDs = append(docIDs, sample.DocID)
-		}
-	}
-	docs, err := d.documentDAO.GetByIDs(ctx, dao.DB, common.Deduplicate(docIDs))
-	if err != nil {
-		return nil, fmt.Errorf("failed to load documents for embedding check: %w", err)
-	}
-	paramsByDoc := make(map[string]schema.TokenizerParam, len(docs))
-	for _, doc := range docs {
-		if doc.KbID != datasetID {
-			continue
-		}
-		tokenizerParams, count := findTokenizerParams(doc.ParserConfig)
-		if count == 0 && (doc.ParserID != "" || doc.PipelineID != nil) {
-			config, err := service.ResolveComponentParamsDefaults(ctx, doc.ParserID, doc.PipelineID, doc.PipelineVersionID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to resolve tokenizer settings for document %s: %w", doc.ID, err)
-			}
-			tokenizerParams, count = findTokenizerParams(config)
-		}
-		// A stored chunk does not identify which of several tokenizers produced its vector.
-		if count <= 1 {
-			paramsByDoc[doc.ID] = component.ParseTokenizerParams(tokenizerParams)
-		}
-	}
-	return paramsByDoc, nil
-}
-
-func findTokenizerParams(config entity.JSONMap) (map[string]any, int) {
-	var params map[string]any
-	count := 0
-	for id, value := range config {
-		if id == component.ComponentNameTokenizer || strings.HasPrefix(id, component.ComponentNameTokenizer+":") {
-			params, _ = value.(map[string]any)
-			count++
-		}
-	}
-	return params, count
 }
 
 func (d *DatasetService) verifyEmbeddingAvailability(ctx context.Context, embdID, tenantID string) (bool, string) {
