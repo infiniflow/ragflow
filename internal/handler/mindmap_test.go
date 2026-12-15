@@ -19,8 +19,18 @@ package handler
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 )
+
+func TestMindMapRetrievalRequestIncludesCrossLanguages(t *testing.T) {
+	req := mindMapRetrievalRequest("query", []string{"kb"}, "app", map[string]any{
+		"cross_languages": []any{"English", "German"},
+	})
+	if !slices.Equal(req.CrossLanguages, []string{"English", "German"}) {
+		t.Fatalf("unexpected retrieval languages: %v", req.CrossLanguages)
+	}
+}
 
 func TestCollectMindMapStream(t *testing.T) {
 	t.Run("joins successful chunks", func(t *testing.T) {

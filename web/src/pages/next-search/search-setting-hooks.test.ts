@@ -25,7 +25,7 @@ const ValidFormData: SearchSettingFormData = {
     chat_id: '',
     highlight: false,
     keyword: false,
-    chat_settingcross_languages: [],
+    cross_languages: [],
   },
 };
 
@@ -56,6 +56,9 @@ describe('buildSearchSettingFormSchema', () => {
 
     const messages = Object.fromEntries(
       result.error.issues.map((issue) => [issue.path.join('.'), issue.message]),
+    );
+    expect(translation.search.modelRequired.toLowerCase()).toContain(
+      translation.chat.crossLanguage.toLowerCase(),
     );
     expect(messages).toMatchObject({
       name: translation.search.nameRequired,

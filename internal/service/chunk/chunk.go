@@ -320,20 +320,9 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		return &service.RetrievalTestResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
 
-	// Apply cross_languages and keyword extraction with the tenant default
-	// chat model (gp- group failover applies to both LLM calls).
-	modifiedQuestion := req.Question
+	crossLanguages := service.ResolveCrossLanguages(req.CrossLanguages, searchConfig)
+	modifiedQuestion := service.TranslateSearchQuestion(ctx, req.Question, crossLanguages, tenantIDs[0], searchTenantID, chatID)
 	auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
-
-	// Apply cross_languages on the question (translate question)
-	if len(req.CrossLanguages) > 0 {
-		translated, err := service.CrossLanguages(ctx, tenantIDs[0], "", req.Question, req.CrossLanguages)
-		if err != nil {
-			common.Warn("Failed to translate question", zap.Error(err))
-		} else {
-			modifiedQuestion = translated
-		}
-	}
 
 	// Apply keyword extraction on the question (append keywords to question)
 	if req.Keyword != nil && *req.Keyword {
@@ -353,7 +342,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		common.Info("Modified question after transformations",
 			zap.String("originalQuestion", req.Question),
 			zap.String("modifiedQuestion", modifiedQuestion),
-			zap.Strings("crossLanguages", req.CrossLanguages),
+			zap.Strings("crossLanguages", crossLanguages),
 			zap.Bool("keywordExtraction", req.Keyword != nil && *req.Keyword))
 	}
 
