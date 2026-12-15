@@ -540,7 +540,10 @@ func (dao *DocumentDAO) GetAllDocIDsByKBIDs(ctx context.Context, db *gorm.DB, kb
 // documents that carry no tag configuration before distinct deduplication,
 // avoiding OOM and slow queries on large datasets.
 func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.DB, kbIDs, documentIDs []string) (map[string][]entity.JSONMap, error) {
-	if len(kbIDs) == 0 || len(documentIDs) == 0 {
+	if len(kbIDs) == 0 {
+		return nil, nil
+	}
+	if len(documentIDs) == 0 {
 		return map[string][]entity.JSONMap{}, nil
 	}
 	var rows []struct {

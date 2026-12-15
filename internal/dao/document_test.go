@@ -643,6 +643,11 @@ func TestDocumentListParserConfigsByKBIDs(t *testing.T) {
 		t.Fatalf("expected nil, nil for empty kbIDs, got res=%v, err=%v", res, err)
 	}
 
+	res, err = dao.ListParserConfigsByKBIDs(ctx, db, []string{"kb-1"}, nil)
+	if err != nil || len(res) != 0 {
+		t.Fatalf("expected no parser configs for empty document IDs, got res=%v, err=%v", res, err)
+	}
+
 	// Doc 1: no tag_file_id (should be filtered out by SQL query)
 	db.Create(&entity.Document{
 		ID:           "doc-no-tag",
