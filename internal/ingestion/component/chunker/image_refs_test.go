@@ -5,12 +5,15 @@ package chunker
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"image/png"
 	"maps"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xuri/excelize/v2"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
@@ -20,6 +23,7 @@ import (
 	"ragflow/internal/ingestion/imageupload"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/parser/media"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/storage"
 )
 
@@ -789,5 +793,115 @@ func TestPageGroupsSlidesBeforeTokenReferences(t *testing.T) {
 	refs := entity.StoredChunkImageRefs(rows[0])
 	if len(rows) != 1 || len(refs) != 1 || refs[0].TextOffset != 8 || rows[0][schema.ChunkFiguresKey] != nil || rows[0]["text"] != "slide A🙂\nslide B" {
 		t.Fatalf("token output: %v", rows)
+	}
+}
+
+func TestTableChunkerSpreadsheetFigures(t *testing.T) {
+	ctx := media.WithCache(imageReferenceContext(t), &chunkerMediaCache{})
+	book := excelize.NewFile()
+	defer book.Close()
+	if _, err := book.NewSheet("Orders"); err != nil {
+		t.Fatal(err)
+	}
+	for _, sheet := range book.GetSheetList() {
+		for axis, value := range map[string]string{
+			"A1": "Product", "B1": "Category",
+			"A2": "phone", "B2": "mobile",
+			"A4": "laptop", "A5": "camera",
+		} {
+			if err := book.SetCellValue(sheet, axis, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// The parser emits the picture for row 4 after this entire merged range.
+	if err := book.SetCellValue("Orders", "B4", "electronics"); err != nil {
+		t.Fatal(err)
+	}
+	if err := book.MergeCell("Orders", "B4", "B5"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := base64.StdEncoding.DecodeString(pngBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pic := range []struct{ sheet, cell string }{
+		{"Sheet1", "B1"}, {"Sheet1", "B4"}, {"Sheet1", "C4"}, {"Sheet1", "B8"}, {"Orders", "C4"},
+	} {
+		if err := book.AddPictureFromBytes(pic.sheet, pic.cell, &excelize.Picture{Extension: ".png", File: data, Format: &excelize.GraphicOptions{AltText: pic.sheet + pic.cell}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buf, err := book.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := parser.NewXLSXParser("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := p.ParseWithResult(ctx, "products.xlsx", buf.Bytes())
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	run := func(strategy string, size int, header bool) []map[string]any {
+		t.Helper()
+		c, err := NewTableChunker(map[string]any{"rows_per_chunk": size, "include_header": header, schema.ImageStrategyKey: strategy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, map[string]any{"name": "products.xlsx", "file_type": "xlsx", "json": result.JSON})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outputChunks(t, out)
+	}
+	for _, size := range []int{1, 2} {
+		standard := run(schema.ImageStandard, size, size == 2)
+		enhanced := run(schema.ImageReferences, size, size == 2)
+		var bodies, pictures []string
+		for _, row := range standard {
+			switch row["doc_type_kwd"] {
+			case "table":
+				bodies = append(bodies, toString(row["text"]))
+			case "image":
+				pictures = append(pictures, toString(row["text"]))
+			}
+			if len(entity.StoredChunkImageRefs(row)) != 0 {
+				t.Fatal("standard mode attached an image")
+			}
+		}
+		if !reflect.DeepEqual(pictures, []string{"Sheet1B1", "Sheet1B4", "Sheet1C4", "Sheet1B8", "OrdersC4"}) {
+			t.Fatalf("unexpected standard images: %v", pictures)
+		}
+		var got, standalone, captions []string
+		for _, row := range enhanced {
+			body := toString(row["text"])
+			if row["doc_type_kwd"] == "image" {
+				standalone = append(standalone, body)
+				continue
+			}
+			got = append(got, body)
+			for _, ref := range entity.StoredChunkImageRefs(row) {
+				captions = append(captions, ref.Caption)
+				if !strings.Contains(body, "laptop") || ref.TextOffset != visibleLength(body) {
+					t.Fatalf("wrong owner for %s: %s", ref.Caption, body)
+				}
+				if ref.RowIndex == nil || ref.ColumnIndex == nil {
+					t.Fatalf("missing cell for %s", ref.Caption)
+				}
+				cell, err := excelize.CoordinatesToCellName(*ref.ColumnIndex, *ref.RowIndex)
+				if err != nil || ref.Caption != toString(row["sheet"])+cell {
+					t.Fatalf("wrong cell for %s: %v %s, %v", ref.Caption, row["sheet"], cell, err)
+				}
+			}
+		}
+		if !reflect.DeepEqual(got, bodies) {
+			t.Fatalf("rows_per_chunk=%d changed table chunks: got %v, want %v", size, got, bodies)
+		}
+		if !reflect.DeepEqual(captions, []string{"Sheet1B4", "Sheet1C4", "OrdersC4"}) ||
+			!reflect.DeepEqual(standalone, []string{"Sheet1B1", "Sheet1B8"}) {
+			t.Fatalf("rows_per_chunk=%d: attached=%v standalone=%v", size, captions, standalone)
+		}
 	}
 }

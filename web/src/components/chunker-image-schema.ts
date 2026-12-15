@@ -40,6 +40,7 @@ export function withChunkerImageDefaults(
       Operator.QAChunker,
       Operator.OneChunker,
       Operator.PageChunker,
+      Operator.TableChunker,
     ].some((operator) => operator === node.data.label)
   )
     return node;
@@ -49,8 +50,9 @@ export function withChunkerImageDefaults(
       ? nodes.find((n) => n.id === inputs[0].source)
       : undefined;
   };
+  const table = node.data.label === Operator.TableChunker;
   let parser = parent(node.id);
-  if (parser?.data.label === Operator.PageChunker) {
+  if (!table && parser?.data.label === Operator.PageChunker) {
     const pageID = parser.id;
     parser =
       edges.filter((edge) => edge.source === pageID).length === 1
@@ -58,24 +60,31 @@ export function withChunkerImageDefaults(
         : undefined;
   }
   const setups = parser?.data.form?.setups;
+  const formats = [
+    FileType.PDF,
+    FileType.Doc,
+    FileType.Docx,
+    FileType.Html,
+    FileType.TextMarkdown,
+    FileType.PowerPoint,
+    'epub',
+  ];
   const supportsImages =
     parser?.data.label === Operator.Parser &&
     Array.isArray(setups) &&
-    setups.some(
-      (s: { fileFormat: FileType; parse_method?: string }) =>
-        [
-          FileType.PDF,
-          FileType.Doc,
-          FileType.Docx,
-          FileType.Html,
-          FileType.TextMarkdown,
-          FileType.PowerPoint,
-          'epub',
-        ].includes(s.fileFormat) &&
-        !['flowchart', 'mindmap', 'text', 'plain_text'].includes(
-          s.parse_method?.toLowerCase() ?? '',
-        ),
-    );
+    setups.some((s: { fileFormat: FileType; parse_method?: string }) => {
+      const method = s.parse_method?.trim().toLowerCase() ?? '';
+      if (table) {
+        return (
+          s.fileFormat === FileType.Spreadsheet &&
+          ['', 'deepdoc', 'deepdoc parser', 'excelize'].includes(method)
+        );
+      }
+      return (
+        formats.includes(s.fileFormat) &&
+        !['flowchart', 'mindmap', 'text', 'plain_text'].includes(method)
+      );
+    });
   const intermediate = edges.some(
     (edge) =>
       edge.source === node.id &&

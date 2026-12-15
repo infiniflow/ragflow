@@ -82,6 +82,7 @@ it.each([
   'TokenChunker',
   'TitleChunker',
   'ManualChunker',
+  'TableChunker',
 ])(
   'retains the strategy for %s when opening old document settings',
   (operator) => {
@@ -130,4 +131,29 @@ it('exposes the final chunker on supported canvases', () => {
   expect(
     withChunkerImageDefaults(qa, nodes, edges)?.data.form,
   ).not.toHaveProperty('image_strategy');
+});
+
+it('offers row image references only to a TableChunker with spreadsheet input', () => {
+  const parser = {
+    id: 'p',
+    data: {
+      label: Operator.Parser,
+      form: { setups: [{ fileFormat: 'spreadsheet' }] },
+    },
+  } as any;
+  const table = {
+    id: 't',
+    data: { label: Operator.TableChunker, form: {} },
+  } as any;
+  const setup = () =>
+    withChunkerImageDefaults(
+      table,
+      [parser, table],
+      [{ id: 'pt', source: 'p', target: 't' }],
+    )?.data.form;
+  expect(setup()).toMatchObject({ image_strategy: 'standard' });
+  parser.data.form.setups[0].parse_method = 'TCADP Parser';
+  expect(setup()).not.toHaveProperty('image_strategy');
+  parser.data.form.setups = [{ fileFormat: 'pdf' }];
+  expect(setup()).not.toHaveProperty('image_strategy');
 });

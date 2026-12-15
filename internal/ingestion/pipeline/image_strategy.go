@@ -13,7 +13,10 @@ import (
 // Other chunkers may discard the source boundaries needed for inline figures.
 func supportsImageReferences(c *canvas.Canvas, id string, raw map[string]any) bool {
 	node := c.Components[id]
+	families := []string{"pdf", "docx", "doc", "html", "markdown", "slides", "epub"}
 	switch node.Obj.ComponentName {
+	case common.ComponentNameTableChunker:
+		families = []string{"spreadsheet"}
 	case common.ComponentNameGeneralChunker, common.ComponentNameTokenChunker,
 		common.ComponentNameTitleChunker, common.ComponentNameManualChunker,
 		common.ComponentNameGroupTitleChunker, common.ComponentNameHierarchyTitleChunker,
@@ -31,7 +34,7 @@ func supportsImageReferences(c *canvas.Canvas, id string, raw map[string]any) bo
 	}
 	parserID := node.Upstream[0]
 	parent := c.Components[parserID]
-	if parent.Obj.ComponentName == common.ComponentNamePageChunker {
+	if parent.Obj.ComponentName == common.ComponentNamePageChunker && node.Obj.ComponentName != common.ComponentNameTableChunker {
 		if len(parent.Upstream) != 1 || len(parent.Downstream) != 1 || parent.Downstream[0] != id {
 			return false
 		}
@@ -44,7 +47,7 @@ func supportsImageReferences(c *canvas.Canvas, id string, raw map[string]any) bo
 	params := schema.FlattenLegacyParserSetups(parent.Obj.Params)
 	overrides, _ := raw[parserID].(map[string]any)
 	overrides = schema.FlattenLegacyParserSetups(overrides)
-	for _, family := range []string{"pdf", "docx", "doc", "html", "markdown", "slides", "epub"} {
+	for _, family := range families {
 		v := params[family]
 		if override, ok := overrides[family]; ok {
 			v = override
@@ -54,7 +57,12 @@ func supportsImageReferences(c *canvas.Canvas, id string, raw map[string]any) bo
 			continue
 		}
 		method, _ := setup["parse_method"].(string)
-		switch strings.ToLower(strings.TrimSpace(method)) {
+		method = strings.ToLower(strings.TrimSpace(method))
+		if family == "spreadsheet" {
+			// Only the local XLSX parser supplies worksheet and row anchors.
+			return method == "" || method == "deepdoc" || method == "deepdoc parser" || method == "excelize"
+		}
+		switch method {
 		case "flowchart", "mindmap", "text", "plain_text":
 			continue
 		}

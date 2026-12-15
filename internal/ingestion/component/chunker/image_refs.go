@@ -284,6 +284,9 @@ func figureRef(item schema.ChunkDoc) entity.ChunkImageRef {
 		ref.RowIndex = cellIndex(item.Extra["row_index"])
 		ref.ColumnIndex = cellIndex(item.Extra["column_index"])
 		ref.MediaOrder, _ = strconv.Atoi(string(item.Extra["media_order"]))
+	} else if item.SheetIndex != nil {
+		ref.RowIndex = cellIndex(item.Extra["row_start"])
+		ref.ColumnIndex = cellIndex(item.Extra["col_start"])
 	}
 	return ref
 }

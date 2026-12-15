@@ -16,10 +16,12 @@ The custom pipeline's connection menu offers **Token Chunker** and **Title Chunk
 
 ## Image strategy
 
-Choose **Image strategy** on the chunker that produces the final chunks. The setting appears when the parser can supply individual figures in reading order. Supported inputs include PDF, Word, HTML, Markdown, slides and EPUB. A text-only parse or a page screenshot alone cannot supply inline figures.
+Choose **Image strategy** on the chunker that produces the final chunks. The setting appears when the parser can supply individual figures in reading order or by spreadsheet row. Supported inputs include PDF, Word, HTML, Markdown, slides, EPUB and XLSX. A text-only parse or a page screenshot alone cannot supply inline figures.
 
 - **Standard** (default) uses the chunker's usual handling of images and previews.
 - **Image references** uses the chunker's usual text splitting rules, then places each figure at its original position in the resulting text. Image captions do not count toward the chunk size. For example, if a single chunk contains a description, two diagrams and a conclusion, retrieving the conclusion also returns both diagrams in reading order. Text overlap does not duplicate images. An image without a reliable owner, such as one between ambiguous Q&A pairs, can remain separate.
+
+For XLSX files parsed with **DeepDOC**, **Table Chunker** uses the worksheet and original data row to match each picture to a chunk. Pictures appear below the table. Pictures anchored to a header or a row without data stay separate. Switching strategies preserves row grouping and the **Include header and caption in each chunk** setting.
 
 Image references work without a vision model. The **Image context window** is hidden in this mode. Its value is retained for switching back to Standard. The **Table context window** still applies where available. Reparse existing documents after changing the strategy.
 
