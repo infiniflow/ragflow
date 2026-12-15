@@ -305,20 +305,23 @@ func TestCSVParser_GBK(t *testing.T) {
 	}
 }
 
-// The generic parser must keep its strict/default delimiter rule.
-func TestGenericCSVIgnoresQAPairFallback(t *testing.T) {
-	const data = "q1;a1\ncontinued\nq2;a2\n"
-	if got := detectCSVDelimiter(data, false); got != ',' {
-		t.Fatalf("generic CSV delimiter = %q, want comma fallback", got)
-	}
-	if got := detectCSVDelimiter(data, true); got != ';' {
-		t.Fatalf("Q&A CSV delimiter = %q, want semicolon", got)
-	}
-	result := NewCSVParser().ParseWithResult(t.Context(), "generic.csv", []byte(data))
-	if result.Err != nil || len(result.JSON) != 1 {
-		t.Fatalf("generic CSV parse result = %+v", result)
-	}
-	if _, ok := result.JSON[0].ToMap()[CSVQAFieldCountsKey]; ok {
-		t.Fatal("generic CSV should not carry Q&A field counts")
+func TestCSVStandaloneDelimiterPreservesGenericTables(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want rune
+	}{
+		{"regular wider semicolon table", "a;b;c\nx;y;z\n", ';'},
+		{"regular wider semicolon table with comma pairs", "a;b;c,d\nx;y;z,w\n", ';'},
+		{"irregular comma table", "a,b;x\ncontinued\nq,z;y\nc,d,e\n", ','},
+		{"only one possible pair", "a;b\ncontinued\n", ','},
+		{"ambiguous alternate separators", "a;b|c\ncontinued\nx;y|z\n", ','},
+		{"recover an otherwise one-column table", "q1;a1\ncontinued\nq2;a2\n", ';'},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := detectCSVDelimiter(tc.text, false); got != tc.want {
+				t.Fatalf("generic CSV delimiter = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 package chunker
 
 import (
+	"encoding/json"
 	"testing"
 
 	"ragflow/internal/ingestion/component/schema"
@@ -29,44 +30,62 @@ func TestCSVQAOneCellContinuationKeepsPairs(t *testing.T) {
 		{"empty answer", "q1,a1\nempty question,\nq2,a2\n", "a1", "a2"},
 		{"trailing empty column", "q1,a1,\nempty question,,\nq2,a2,\n", "a1", "a2"},
 		{"trailing empty column with continuation", "q1;a1;\ncontinued\nq2;a2;\n", "a1\ncontinued", "a2"},
-		{"nonempty third field is not a continuation", "q1,a1\nnot a pair,x,y\nq2,a2\n", "a1", "a2"},
+		{"wider row retains its text", "q1,a1\nextra,part,three\nq2,a2\n", "a1\nextra,part,three", "a2"},
 		{"quoted multiline", "q1,\"a1\nmore\"\ncontinued\nq2,a2\n", "a1\nmore\ncontinued", "a2"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := parser.NewCSVParser()
-			p.QAPairs = true
-			res := p.ParseWithResult(t.Context(), "qa.csv", []byte(tc.data))
-			if res.Err != nil {
-				t.Fatalf("ParseWithResult: %v", res.Err)
+		for _, qaMode := range []bool{false, true} {
+			if !qaMode && (tc.name == "consistent embedded semicolons" || tc.name == "embedded commas" || tc.name == "embedded semicolons") {
+				continue // Explicit QA mode can disambiguate competing separators.
 			}
+			mode := "standalone"
+			if qaMode {
+				mode = "qa mode"
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				p := parser.NewCSVParser()
+				p.QAPairs = qaMode
+				res := p.ParseWithResult(t.Context(), "qa.csv", []byte(tc.data))
+				if res.Err != nil {
+					t.Fatalf("ParseWithResult: %v", res.Err)
+				}
 
-			comp, err := NewQAChunker(map[string]any{"lang": "english"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, err := comp.Invoke(t.Context(), nil, map[string]any{
-				"name":          "qa.csv",
-				"file_type":     "csv",
-				"output_format": "json",
-				"json":          res.JSON,
+				wire, err := json.Marshal(res.JSON)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var items []schema.ChunkDoc
+				if err := json.Unmarshal(wire, &items); err != nil {
+					t.Fatal(err)
+				}
+
+				comp, err := NewQAChunker(map[string]any{"lang": "english"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := comp.Invoke(t.Context(), nil, map[string]any{
+					"name":          "qa.csv",
+					"file_type":     "csv",
+					"output_format": "json",
+					"json":          items,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
+				if !ok || len(chunks) != 2 {
+					t.Fatalf("chunks = %#v, want the two complete Q&A pairs", out["chunks"])
+				}
+				if got, _ := chunks[0]["text"].(string); got != "Question: q1\tAnswer: "+tc.answer {
+					t.Errorf("first chunk = %q, want the continuation folded into its answer", got)
+				}
+				if got, _ := chunks[1]["text"].(string); got != "Question: q2\tAnswer: "+tc.second {
+					t.Errorf("second chunk = %q", got)
+				}
+				top, _ := chunks[1]["top_int"].([]any)
+				if len(top) != 1 || top[0] != float64(2) {
+					t.Errorf("second chunk top_int = %v, want [2] (third source row)", chunks[1]["top_int"])
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
-			if !ok || len(chunks) != 2 {
-				t.Fatalf("chunks = %#v, want the two complete Q&A pairs", out["chunks"])
-			}
-			if got, _ := chunks[0]["text"].(string); got != "Question: q1\tAnswer: "+tc.answer {
-				t.Errorf("first chunk = %q, want the continuation folded into its answer", got)
-			}
-			if got, _ := chunks[1]["text"].(string); got != "Question: q2\tAnswer: "+tc.second {
-				t.Errorf("second chunk = %q", got)
-			}
-			top, _ := chunks[1]["top_int"].([]any)
-			if len(top) != 1 || top[0] != float64(2) {
-				t.Errorf("second chunk top_int = %v, want [2] (third source row)", chunks[1]["top_int"])
-			}
-		})
+		}
 	}
 }

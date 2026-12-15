@@ -35,7 +35,8 @@ import (
 
 const csvSheetName = "Data"
 
-// CSVQAFieldCountsKey carries source record widths parallel to table positions.
+// CSVQAFieldCountsKey carries source record widths parallel to table positions
+// so the QA chunker can distinguish short records from empty fields.
 const CSVQAFieldCountsKey = "_csv_qa_field_counts"
 
 // csvDelimiters are the separators a spreadsheet actually writes into a file
@@ -139,12 +140,9 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	// Normalize columns the spreadsheet reader drops before measuring
 	// record widths. Keep real short records distinct from padded cells.
 	records = trimTrailingEmptyColumns(cleanIllegalControlChars(records))
-	var widths []int
-	if p.QAPairs {
-		widths = make([]int, len(records))
-		for i, record := range records {
-			widths[i] = len(record)
-		}
+	widths := make([]int, len(records))
+	for i, record := range records {
+		widths[i] = len(record)
 	}
 
 	dataRows := make([]int, len(records)-1)
@@ -154,15 +152,13 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	// One wire shape for csv as for xlsx: a single segmented HTML table with
 	// row-aligned positions (csv has no in-cell image anchors).
 	items := buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil)
-	if p.QAPairs {
-		for _, item := range items {
-			positions, _ := item["positions"].([][]float64)
-			counts := make([]int, 0, len(positions))
-			for _, position := range positions {
-				counts = append(counts, widths[int(position[1])-1])
-			}
-			item[CSVQAFieldCountsKey] = counts
+	for _, item := range items {
+		positions, _ := item["positions"].([][]float64)
+		counts := make([]int, 0, len(positions))
+		for _, position := range positions {
+			counts = append(counts, widths[int(position[1])-1])
 		}
+		item[CSVQAFieldCountsKey] = counts
 	}
 	return ParseResult{
 		File: map[string]any{
@@ -204,7 +200,7 @@ func detectCSVDelimiter(text string, qaPairs bool) rune {
 	}
 	best, bestColumns := ',', 0
 	for _, delimiter := range csvDelimiters {
-		columns := consistentColumnCount(sample, delimiter, truncated, false, qaPairs)
+		columns, _, _ := consistentColumnCount(sample, delimiter, truncated, false, qaPairs)
 		if qaPairs && columns == 2 {
 			return delimiter
 		}
@@ -212,18 +208,50 @@ func detectCSVDelimiter(text string, qaPairs bool) rune {
 			best, bestColumns = delimiter, columns
 		}
 	}
-	if !qaPairs {
+	// Standalone CSV consumers have no pipeline hint. Keep a regular
+	// delimiter match (and irregular comma tables); only recover from
+	// the one-column comma fallback when exactly one alternate separator
+	// explains at least two pairs and a short record after a pair.
+	if !qaPairs && (bestColumns > 0 || hasCSVCommaFields(sample)) {
 		return best
 	}
-	// Only Q&A consumers may ignore one-field continuation records, and
-	// only a two-field interpretation can preserve their pairs. If more
-	// than one candidate fits, retain the normal delimiter precedence.
+	var alternate rune
 	for _, delimiter := range csvDelimiters {
-		if consistentColumnCount(sample, delimiter, truncated, true, true) == 2 {
+		columns, matched, continued := consistentColumnCount(sample, delimiter, truncated, true, true)
+		if columns != 2 {
+			continue
+		}
+		if qaPairs {
 			return delimiter
 		}
+		if matched < 2 || !continued {
+			continue
+		}
+		if alternate != 0 {
+			return best
+		}
+		alternate = delimiter
+	}
+	if alternate != 0 {
+		return alternate
 	}
 	return best
+}
+
+// hasCSVCommaFields protects irregular comma-separated tables from being
+// reinterpreted as two-column exports.
+func hasCSVCommaFields(sample string) bool {
+	reader := newCSVReader(sample, ',')
+	for i := 0; i < csvSampleRows; i++ {
+		row, err := reader.Read()
+		if err != nil {
+			break
+		}
+		if len(row) > 1 && !isBlankCSVRow(row) {
+			return true
+		}
+	}
+	return false
 }
 
 // consistentColumnCount returns the columns per row under delimiter, or 0 when
@@ -243,7 +271,7 @@ func detectCSVDelimiter(text string, qaPairs bool) rune {
 // the shape of a Q&A continuation line, which must not hide the file's real
 // separator. A one-cell row before the first multi-cell row still counts, so a
 // genuinely single-column header is not silently reinterpreted.
-func consistentColumnCount(sample string, delimiter rune, truncated, skipContinuationRows, qaPairs bool) int {
+func consistentColumnCount(sample string, delimiter rune, truncated, skipContinuationRows, qaPairs bool) (width, matched int, continued bool) {
 	reader := newCSVReader(sample, delimiter)
 	type sampledRow struct {
 		width int
@@ -274,20 +302,23 @@ func consistentColumnCount(sample string, delimiter rune, truncated, skipContinu
 	if truncated && len(rows) > 1 && reader.InputOffset() == int64(len(sample)) {
 		rows = rows[:len(rows)-1]
 	}
-	count := 0
 	for _, row := range rows {
 		if !row.kept {
+			if matched > 0 {
+				continued = true
+			}
 			continue
 		}
-		if count != 0 && row.width != count {
-			return 0
+		if width != 0 && row.width != width {
+			return 0, 0, false
 		}
-		count = row.width
+		width = row.width
+		matched++
 	}
-	if count > 1 {
-		return count
+	if width > 1 {
+		return width, matched, continued
 	}
-	return 0
+	return 0, 0, false
 }
 
 // isBlankCSVRow reports whether every cell of row is empty or whitespace; such

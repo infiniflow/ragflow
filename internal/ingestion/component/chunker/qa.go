@@ -490,6 +490,10 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 					}
 					cells = cells[:2]
 				default:
+					// Preserve the legacy handling of malformed, wider rows.
+					if counts[i] > 2 && len(pairs) > 0 {
+						pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, ",")
+					}
 					continue
 				}
 			} else if len(cells) != 2 {
