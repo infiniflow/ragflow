@@ -670,6 +670,29 @@ describe('arrangeCanvas', () => {
     expect(bottom(x)).toBeLessThanOrEqual(inner.position.y);
   });
 
+  it('grows a frame around a sub-agent tool before the next tool', () => {
+    const nodes = [
+      card('frame', Operator.Iteration, 250, 0, { width: 500, height: 400 }),
+      card('p', Operator.Agent, 200, 0, { parentId: 'frame' }),
+      card('s', Operator.Agent, 282, 140, { parentId: 'frame' }),
+      card('t', Operator.Tool, 200, 280, { parentId: 'frame' }),
+      card('u', Operator.Tool, 118, 140, { parentId: 'frame' }),
+    ];
+    const edges = [
+      edge('p', 's', NodeHandleId.AgentBottom),
+      edge('s', 't', NodeHandleId.Tool),
+      edge('p', 'u', NodeHandleId.Tool),
+    ];
+    const arranged = arrangeCanvas(nodes, edges);
+    const tool = byId(arranged, 't');
+    const next = byId(arranged, 'u');
+    const frame = byId(arranged, 'frame');
+    expect(next.position.y).toBeGreaterThanOrEqual(bottom(tool));
+    expect(frame.height).toBeGreaterThanOrEqual(
+      next.position.y + (next.height ?? 100),
+    );
+  });
+
   it('keeps an arranged message when the tool will sit under the agent', () => {
     const nodes = [
       card('frame', Operator.Iteration, 250, 0, {

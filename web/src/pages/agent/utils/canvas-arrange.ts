@@ -910,13 +910,46 @@ function predictedAttachmentPos(
       (item) => item.source === edge.source && ctx.reposition.has(item.target),
     )
     .sort((a, b) => compareAttachments(ctx, a, b));
-  let top = sourcePos.y + sourceSize.height;
+  let cursor = sourcePos.y + sourceSize.height;
   for (const kid of kids) {
-    top += NodeGap;
+    const top = cursor + NodeGap;
     if (kid.target === id) return { x: sourcePos.x, y: top };
-    top += sizeOf(ctx, kid.target).height;
+    cursor = predictedColumnBottom(
+      ctx,
+      kid.target,
+      { x: sourcePos.x, y: top },
+      new Set(seen),
+    );
   }
   return null;
+}
+
+function predictedColumnBottom(
+  ctx: Ctx,
+  sourceId: string,
+  sourcePos: Pos,
+  seen: Set<string>,
+): number {
+  const sourceSize = sizeOf(ctx, sourceId);
+  if (seen.has(sourceId)) return sourcePos.y + sourceSize.height;
+  seen.add(sourceId);
+  let bottom = sourcePos.y + sourceSize.height;
+  const kids = ctx.attachmentEdges
+    .filter(
+      (item) => item.source === sourceId && ctx.reposition.has(item.target),
+    )
+    .sort((a, b) => compareAttachments(ctx, a, b));
+  for (const kid of kids) {
+    const top = bottom + NodeGap;
+    const childBottom = predictedColumnBottom(
+      ctx,
+      kid.target,
+      { x: sourcePos.x, y: top },
+      seen,
+    );
+    bottom = Math.max(top + sizeOf(ctx, kid.target).height, childBottom);
+  }
+  return bottom;
 }
 
 function proposedGrowth(ctx: Ctx, frameId: string): Size | null {
