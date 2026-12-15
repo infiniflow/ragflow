@@ -122,6 +122,9 @@ func setupDecisionConfigDB(t *testing.T) {
 
 func seedTenantDecisionDefault(t *testing.T, db *gorm.DB, tenantID string, decisionID string, tenantDecisionID *string) {
 	t.Helper()
+	if err := db.Where("id = ?", tenantID).FirstOrCreate(&entity.Tenant{ID: tenantID, ParserIDs: "naive:General"}).Error; err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
 	status := entity.TenantMembershipStatusJoined
 	if err := db.Create(&entity.UserTenant{
 		ID: "owner-" + tenantID, UserID: tenantID, TenantID: tenantID, Role: "owner", Status: &status,
