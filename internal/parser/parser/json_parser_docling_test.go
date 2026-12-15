@@ -239,13 +239,15 @@ func TestJSONParser_DoclingPreservesPictures(t *testing.T) {
 		"schema_name": "DoclingDocument",
 		"body": {"children": [
 			{"$ref": "#/texts/0"}, {"$ref": "#/pictures/0"}, {"$ref": "#/pictures/1"},
-			{"$ref": "#/pictures/2"}, {"$ref": "#/pictures/3"}, {"$ref": "#/texts/3"}
+			{"$ref": "#/pictures/2"}, {"$ref": "#/pictures/3"}, {"$ref": "#/pictures/4"},
+			{"$ref": "#/pictures/5"}, {"$ref": "#/texts/3"}
 		]},
 		"texts": [
 			{"text": "Figure 1: Pipeline", "label": "caption"},
 			{"text": "Source: internal benchmark", "label": "footnote"},
 			{"text": "600 sec", "label": "text"},
-			{"text": "Done.", "label": "text"}
+			{"text": "Done.", "label": "text"},
+			{"text": "Figure 2: Inline SVG diagram", "label": "caption"}
 		],
 		"pictures": [
 			{
@@ -257,7 +259,13 @@ func TestJSONParser_DoclingPreservesPictures(t *testing.T) {
 			},
 			{"label": "picture", "image": {"uri": "DATA:IMAGE/PNG;BASE64,iVBORw0KGgo="}},
 			{"label": "picture", "image": {"uri": "figures/fig3.png"}},
-			{"label": "picture", "image": {"uri": "data:image/png"}}
+			{"label": "picture", "image": {"uri": "data:image/png"}},
+			{
+				"label": "picture",
+				"captions": [{"$ref": "#/texts/4"}],
+				"image": {"uri": "data:image/svg+xml,%3Csvg%3E%3C/svg%3E"}
+			},
+			{"label": "picture", "image": {"uri": "data:image/png;base64,not!valid!base64"}}
 		],
 		"pages": {"1": {"size": {"height": 100}}}
 	}`)
@@ -267,8 +275,8 @@ func TestJSONParser_DoclingPreservesPictures(t *testing.T) {
 		t.Fatal(res.Err)
 	}
 	items := ItemsToMaps(res.JSON)
-	if len(items) != 4 {
-		t.Fatalf("expected figure, recognized text, embedded figure and paragraph, got %d: %#v", len(items), items)
+	if len(items) != 5 {
+		t.Fatalf("expected figure, recognized text, embedded figure, caption-only SVG figure and paragraph, got %d: %#v", len(items), items)
 	}
 	figure := items[0]
 	if figure[DocTypeKey] != DocTypeImage || figure["layout"] != "figure" ||
@@ -286,8 +294,11 @@ func TestJSONParser_DoclingPreservesPictures(t *testing.T) {
 	if items[2][DocTypeKey] != DocTypeImage || items[2]["image"] != "data:image/png;base64,iVBORw0KGgo=" {
 		t.Errorf("item[2] = %#v, want the embedded image kept", items[2])
 	}
-	if items[3]["text"] != "Done.\n" {
-		t.Errorf("item[3] = %#v, want the trailing paragraph", items[3])
+	if items[3][DocTypeKey] != DocTypeImage || items[3]["text"] != "Figure 2: Inline SVG diagram" || items[3]["image"] != nil {
+		t.Errorf("item[3] = %#v, want non-base64 SVG image dropped while keeping caption", items[3])
+	}
+	if items[4]["text"] != "Done.\n" {
+		t.Errorf("item[4] = %#v, want the trailing paragraph", items[4])
 	}
 }
 

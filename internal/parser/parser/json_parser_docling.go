@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"encoding/base64"
 	"math"
 	"slices"
 	"strconv"
@@ -135,11 +136,18 @@ func doclingJSONPictureDataURI(node map[string]any) string {
 	img, _ := node["image"].(map[string]any)
 	uri := strings.TrimSpace(stringValue(img["uri"]))
 	header, payload, ok := strings.Cut(uri, ",")
-	if !ok || strings.TrimSpace(payload) == "" {
+	if !ok {
 		return ""
 	}
-	header = strings.ToLower(header)
-	if !strings.HasPrefix(header, "data:image/") {
+	header = strings.ToLower(strings.TrimSpace(header))
+	if !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") {
+		return ""
+	}
+	payload = strings.TrimSpace(payload)
+	if payload == "" {
+		return ""
+	}
+	if _, err := base64.StdEncoding.DecodeString(payload); err != nil {
 		return ""
 	}
 	return header + "," + payload
