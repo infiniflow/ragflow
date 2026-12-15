@@ -94,8 +94,8 @@ type Request struct {
 	// ModelID is the tenant-model ID of the resolved target when the request
 	// was resolved from a gp- group reference; the model-group failover flip
 	// retires exactly it. Empty for non-group references.
-	ModelID   string
-	ModelInfo *models.ModelInfo
+	ModelID          string
+	ModelInfo        *models.ModelInfo
 	Messages         []schema.Message
 	Temperature      *float64
 	TopP             *float64
