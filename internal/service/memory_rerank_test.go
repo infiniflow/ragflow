@@ -17,6 +17,7 @@
 package service
 
 import (
+	"math"
 	models "ragflow/internal/entity/models"
 	"testing"
 
@@ -534,62 +535,77 @@ func TestProjectMemoryRowInlinesEarlierStates(t *testing.T) {
 	}
 }
 
-// TestMemoryRerankTemplatesFitOneDecisionRequest pins the batch arithmetic: one
-// request may carry at most models.MaxDecisionQuestions questions, and each row
-// costs one question per phrasing. Growing the template set without shrinking
-// the batch would silently exceed the endpoint's limit.
-func TestMemoryRerankTemplatesFitOneDecisionRequest(t *testing.T) {
-	if len(memoryRerankTemplates) < 2 {
-		t.Fatalf("templates = %d, want the calibration's phrasings: a single "+
-			"phrasing lets its own wording decide the order", len(memoryRerankTemplates))
+// TestMemoryDecisionWindowFitsOneDecisionRequest pins the window arithmetic:
+// graded scoring asks one choice question per candidate, and one decision
+// request accepts at most models.MaxDecisionQuestions questions.
+func TestMemoryDecisionWindowFitsOneDecisionRequest(t *testing.T) {
+	if memoryRerankDecisionWindow < 1 {
+		t.Fatalf("decision window = %d, want at least one candidate", memoryRerankDecisionWindow)
 	}
-	if perRequest := memoryRerankBatchPassages * len(memoryRerankTemplates); perRequest > models.MaxDecisionQuestions {
-		t.Fatalf("one request asks %d questions, over the endpoint's %d", perRequest, models.MaxDecisionQuestions)
+	if memoryRerankDecisionWindow > models.MaxDecisionQuestions {
+		t.Fatalf("decision window = %d, over the endpoint's %d questions per request",
+			memoryRerankDecisionWindow, models.MaxDecisionQuestions)
 	}
-	if memoryRerankBatchPassages < 1 {
-		t.Fatalf("batch passages = %d, want at least one row per request", memoryRerankBatchPassages)
+	if memoryRerankDecisionWindow < 10 {
+		t.Fatalf("decision window = %d, want the paper's shared window (10-20); "+
+			"isolated scoring was the weakest configuration", memoryRerankDecisionWindow)
+	}
+	if len(memoryDecisionGradingCriteria) != memoryRerankDecisionGrades {
+		t.Fatalf("grading criteria = %d levels, want %d", len(memoryDecisionGradingCriteria), memoryRerankDecisionGrades)
 	}
 }
 
-// TestOrderMemoryRerankByGateKeepsFusedOrderWithinGroups pins the decision
-// head's only defensible effect on a page: rows it is confident about lead,
-// rows it rejects follow, and the order inside each group stays the one the
-// recall arms produced. Sorting by its probability instead was measured at
-// 0.441 against the cross-encoder's 0.769 on forty questions; the head answers
-// "is this needed", which is near-one for anything on topic.
-func TestOrderMemoryRerankByGateKeepsFusedOrderWithinGroups(t *testing.T) {
-	rows := []*memoryFusionScore{
-		{Row: map[string]interface{}{"content": "fused-first, confident"}},
-		{Row: map[string]interface{}{"content": "fused-second, rejected"}},
-		{Row: map[string]interface{}{"content": "fused-third, confident"}},
+// TestMemoryDecisionExpectedGrade pins the graded-scoring score: the expected
+// grade sum(g * P(g)) over the 0..3 rubric, falling back to the chosen label
+// when a provider returns no distribution, and unjudged when it returns neither.
+func TestMemoryDecisionExpectedGrade(t *testing.T) {
+	probabilities := map[string]float64{"0": 0.1, "1": 0.1, "2": 0.2, "3": 0.6}
+	answer := models.DecisionAnswer{Type: "choice", Probabilities: probabilities}
+	grade, ok := memoryDecisionExpectedGrade(answer)
+	if !ok || math.Abs(grade-2.3) > 1e-9 {
+		t.Fatalf("expected grade = (%v, %v), want (2.3, true)", grade, ok)
 	}
-	ordered := orderMemoryRerankByGate(rows, []float64{0.95, 0.10, 0.90}, []bool{true, true, true}, 0.80)
+	if grade, ok := memoryDecisionExpectedGrade(models.DecisionAnswer{Type: "choice"}); ok {
+		t.Fatalf("empty answer judged as grade %v", grade)
+	}
+	chosen := "2"
+	if grade, ok := memoryDecisionExpectedGrade(models.DecisionAnswer{Type: "choice", Choice: &chosen}); !ok || grade != 2 {
+		t.Fatalf("choice-only answer = (%v, %v), want (2, true)", grade, ok)
+	}
+	if grade, ok := memoryDecisionExpectedGrade(models.DecisionAnswer{Type: "choice", Probabilities: map[string]float64{"7": 1}}); ok {
+		t.Fatalf("out-of-rubric label judged as grade %v", grade)
+	}
+}
+
+// TestGradedDecisionOrderFollowsExpectedGrade pins that the graded decision
+// scores flow through the same pool-normalised ordering as the cross-encoder:
+// higher expected grade first, ties keep the fused order, unjudged rows follow.
+func TestGradedDecisionOrderFollowsExpectedGrade(t *testing.T) {
+	rows := []*memoryFusionScore{
+		{Row: map[string]interface{}{"content": "fused-first, low"}},
+		{Row: map[string]interface{}{"content": "fused-second, high"}},
+		{Row: map[string]interface{}{"content": "fused-third, high"}},
+		{Row: map[string]interface{}{"content": "fused-fourth, unjudged"}},
+	}
+	grades := []float64{1.0, 2.8, 2.8, 0}
+	judged := []bool{true, true, true, false}
+	normaliseRerankScores(grades, judged)
+	ordered := orderMemoryRerank(rows, grades, judged)
 	got := []string{
 		ordered[0].Row["content"].(string),
 		ordered[1].Row["content"].(string),
 		ordered[2].Row["content"].(string),
+		ordered[3].Row["content"].(string),
 	}
-	want := []string{"fused-first, confident", "fused-third, confident", "fused-second, rejected"}
+	want := []string{
+		"fused-second, high",
+		"fused-third, high",
+		"fused-first, low",
+		"fused-fourth, unjudged",
+	}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("order = %v, want %v", got, want)
-		}
-	}
-}
-
-// TestOrderMemoryRerankByGateChangesNothingWhenTheJudgeIsUndecided pins the
-// fail-open rule: a judge that scores everything the same must leave the fused
-// order untouched rather than reshuffle it on noise.
-func TestOrderMemoryRerankByGateChangesNothingWhenTheJudgeIsUndecided(t *testing.T) {
-	rows := []*memoryFusionScore{
-		{Row: map[string]interface{}{"content": "a"}},
-		{Row: map[string]interface{}{"content": "b"}},
-		{Row: map[string]interface{}{"content": "c"}},
-	}
-	ordered := orderMemoryRerankByGate(rows, []float64{0.5, 0.5, 0.5}, []bool{true, true, true}, 0.80)
-	for i, want := range []string{"a", "b", "c"} {
-		if ordered[i].Row["content"] != want {
-			t.Fatalf("row %d = %v, want %s", i, ordered[i].Row["content"], want)
 		}
 	}
 }

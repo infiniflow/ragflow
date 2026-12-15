@@ -66,35 +66,30 @@ const (
 	// judged passages up to 6000 characters, so a longer row must be cut to the
 	// same span rather than judged on a different one.
 	memoryRerankMaxChars = 6000
+	// memoryRerankDecisionGrades is the number of ordered relevance levels in
+	// graded scoring (0 irrelevant .. 3 perfectly relevant).
+	memoryRerankDecisionGrades = 4
 )
 
-// memoryRerankTemplates is the relevance question, verbatim from
-// internal/agentic_rag/decision_judge.go:decisionRelevanceTemplates. It is one
-// phrasing, not four, because the floor below was calibrated on a single
-// phrasing: averaging four phrasings shifts the mean down by roughly 0.15, so
-// reusing the single-phrasing floor with four would reject rows the calibration
-// says are relevant. The sentence is copied rather than imported because that
-// package owns the agentic gate; it is the contract with the endpoint, not code.
-// memoryRerankTemplates are the four relevance phrasings the decision head is
-// calibrated on, asked per row and mean averaged. The earlier version asked
-// only the first: a single phrasing leaves its own wording bias in the score,
-// which is tolerable when the score is only compared against a fixed floor but
-// not when it decides the order of a page — a row can win by matching the
-// phrasing rather than the question.
-//
-// Verbatim from internal/agentic_rag/decisionhead/contract.go
-// relevanceTemplates["en"]; duplicated rather than loaded because this path
-// runs per request and must not read a contract file to rank a page.
-var memoryRerankTemplates = []string{
-	"Is the provided evidence relevant to the question: %s?",
-	"Does the evidence have anything to do with the question: %s?",
-	"Is the evidence on-topic for the question: %s?",
-	"Is the evidence related to the question: %s?",
-}
+// memoryRerankDecisionWindow is how many candidates one decision request puts in
+// its shared state. "BlitzRank++ with Decision Models" (arXiv:2612.22833) finds
+// graded scoring over a shared window of 10-20 candidates is the strongest and
+// cheapest decision-reranking configuration; the System One endpoint accepts at
+// most sixteen questions per request, so a window of ten candidates (one graded
+// question each) is what fits one call.
+const memoryRerankDecisionWindow = 10
 
-// memoryRerankBatchPassages is how many rows one decision request carries: one
-// question per row, up to what the endpoint accepts.
-var memoryRerankBatchPassages = modelModule.MaxDecisionQuestions / len(memoryRerankTemplates)
+// memoryDecisionGradingCriteria is the four-level ordered relevance rubric of
+// graded scoring (GS): labels are the numeric grade so the candidate's score is
+// its expected grade, sum(g * P(g)), over the returned label distribution.
+// The paper measured GS above yes/no scoring and setwise choice at every common
+// window size for every tested decision model.
+var memoryDecisionGradingCriteria = map[string]any{
+	"0": "Irrelevant: the passage does not address the question at all.",
+	"1": "Slightly relevant: the passage mentions the topic or related context but does not answer the question.",
+	"2": "Relevant: the passage contains information needed to answer the question.",
+	"3": "Perfectly relevant: the passage directly answers the question.",
+}
 
 // memoryRerankEnabled reports whether the memory configures any reranker. It is
 // also what decides the fusion depth, so an unconfigured memory keeps the
@@ -169,54 +164,62 @@ func (s *MemoryService) rerankMemoryRows(ctx context.Context, mem *entity.Memory
 	return rows
 }
 
-// memoryRerankDecisionConcurrency is how many decision requests may be in flight.
-//
-// Four relevance phrasings per row cost four questions each, and the endpoint
-// accepts sixteen per request, so a two-hundred-row pool is fifty requests.
-// Asking them one after another made the decision reranker slower than the
-// answer it was ranking; asking four at a time keeps the phrasings and the
-// pool without turning a page into a queue.
+// memoryRerankDecisionConcurrency is how many decision windows may be in flight.
+// One window is a single request; the pool is several windows, and asking them
+// one after another made the decision path slower than the answer it ranks.
 const memoryRerankDecisionConcurrency = 4
 
-// rerankWithDecisionModel asks the decision model whether each row is relevant.
-// Each row is asked every relevance phrasing (mean averaged, as the gate does)
-// and the batches run concurrently: a serial loop of fifty requests spent more
-// time than the answer it orders.
+// rerankWithDecisionModel ranks the pool with graded scoring over shared windows,
+// following "BlitzRank++ with Decision Models: Effective Reranking at Lower Cost"
+// (arXiv:2612.22833). The earlier implementation asked an isolated yes/no
+// question per row and used a fixed gate threshold to split the page; the paper
+// shows that configuration is the weakest of the decision formats (yes/no worse
+// than graded scoring, isolated context worse than a shared window), which is
+// why it scored below the cross-encoder on the memory benchmark.
+//
+// One request carries a window of up to memoryRerankDecisionWindow candidates in
+// its shared state (query + candidate passages) and asks one graded-choice
+// question per candidate. Each candidate's score is the expected grade
+// sum(g * P(g)) over the four-point rubric. Windows run concurrently; a window
+// that fails leaves its rows unjudged, and orderMemoryRerank keeps unjudged rows
+// after the judged ones in fused order so an outage cannot delete evidence.
 func (s *MemoryService) rerankWithDecisionModel(ctx context.Context, mem *entity.Memory, ref, question string, rows []*memoryFusionScore) ([]*memoryFusionScore, error) {
 	target, err := NewModelFactory().resolveConfig(permission.WithTenantID(ctx, mem.TenantID), entity.ModelTypeDecision, ref)
 	if err != nil {
 		return nil, err
 	}
 	name := target.ModelName
-	batchRows := memoryRerankBatchPassages
-	if batchRows <= 0 {
-		batchRows = 1
+	windowSize := memoryRerankDecisionWindow
+	if windowSize <= 0 {
+		windowSize = 1
 	}
-	type batch struct{ start, end int }
-	batches := make([]batch, 0, (len(rows)+batchRows-1)/batchRows)
-	for start := 0; start < len(rows); start += batchRows {
-		end := start + batchRows
+	if windowSize > modelModule.MaxDecisionQuestions {
+		windowSize = modelModule.MaxDecisionQuestions
+	}
+	type window struct{ start, end int }
+	windows := make([]window, 0, (len(rows)+windowSize-1)/windowSize)
+	for start := 0; start < len(rows); start += windowSize {
+		end := start + windowSize
 		if end > len(rows) {
 			end = len(rows)
 		}
-		batches = append(batches, batch{start: start, end: end})
+		windows = append(windows, window{start: start, end: end})
 	}
 
 	// Indexed results merged on this goroutine only: no lock is needed and the
 	// race detector stays clean.
 	type outcome struct {
-		scores map[int]float64
-		counts map[int]int
+		grades map[int]float64
 		err    error
 	}
-	results := make([]outcome, len(batches))
+	results := make([]outcome, len(windows))
 	workers := memoryRerankDecisionConcurrency
-	if workers > len(batches) {
-		workers = len(batches)
+	if workers > len(windows) {
+		workers = len(windows)
 	}
 	var wg sync.WaitGroup
-	next := make(chan int, len(batches))
-	for i := range batches {
+	next := make(chan int, len(windows))
+	for i := range windows {
 		next <- i
 	}
 	close(next)
@@ -225,115 +228,102 @@ func (s *MemoryService) rerankWithDecisionModel(ctx context.Context, mem *entity
 		go func() {
 			defer wg.Done()
 			for index := range next {
-				current := batches[index]
-				scores := make(map[int]float64, current.end-current.start)
-				counts := make(map[int]int, current.end-current.start)
-				questions := make(map[string]modelModule.Question, (current.end-current.start)*len(memoryRerankTemplates))
+				current := windows[index]
+				passages := make(map[string]string, current.end-current.start)
+				questions := make(map[string]modelModule.Question, current.end-current.start)
+				rowByQuestion := make(map[string]int, current.end-current.start)
 				for i := current.start; i < current.end; i++ {
 					passage := memoryRerankPassage(memoryRowText(rows[i].Row))
 					if passage == "" {
 						continue
 					}
-					for j, template := range memoryRerankTemplates {
-						questions[fmt.Sprintf("p%d_t%d", i, j)] = modelModule.Noul{
-							Instructions: fmt.Sprintf(template, question) + "\n\nEvidence:\n" + passage,
-						}
+					qid := fmt.Sprintf("p%d", i)
+					passages[qid] = passage
+					questions[qid] = modelModule.Choice{
+						Instructions: fmt.Sprintf("Using the question in state.query, rate candidate %s in state.passages on the four-point relevance rubric in criteria. Judge only candidate %s.", qid, qid),
+						Criteria:     memoryDecisionGradingCriteria,
 					}
+					rowByQuestion[qid] = i
 				}
 				if len(questions) == 0 {
 					results[index] = outcome{}
 					continue
 				}
 				response, decideErr := target.Driver.Decide(ctx, &name, &modelModule.DecideRequest{
-					State:     map[string]string{"passage": ""},
+					State: map[string]any{
+						"query":    question,
+						"passages": passages,
+					},
 					Questions: questions,
 				}, target.APIConfig, nil)
 				if decideErr != nil {
 					results[index] = outcome{err: decideErr}
 					continue
 				}
+				grades := make(map[int]float64, len(rowByQuestion))
 				if response != nil {
-					for key, answer := range response.Answers {
-						if answer.Noul == nil {
+					for qid, answer := range response.Answers {
+						i, ok := rowByQuestion[qid]
+						if !ok {
 							continue
 						}
-						var index2, phrasing int
-						if _, scanErr := fmt.Sscanf(key, "p%d_t%d", &index2, &phrasing); scanErr != nil {
-							continue
+						if grade, ok := memoryDecisionExpectedGrade(answer); ok {
+							grades[i] = grade
 						}
-						if index2 < 0 || index2 >= len(rows) {
-							continue
-						}
-						scores[index2] += *answer.Noul
-						counts[index2]++
 					}
 				}
-				results[index] = outcome{scores: scores, counts: counts}
+				results[index] = outcome{grades: grades}
 			}
 		}()
 	}
 	wg.Wait()
 
-	probs := make([]float64, len(rows))
+	grades := make([]float64, len(rows))
 	judged := make([]bool, len(rows))
 	for _, result := range results {
 		if result.err != nil {
-			// A failed batch leaves its rows unjudged rather than scored zero:
+			// A failed window leaves its rows unjudged rather than scored zero:
 			// an outage must not delete evidence, and orderMemoryRerank keeps
 			// unjudged rows after the judged ones in fused order.
 			continue
 		}
-		for index, sum := range result.scores {
-			if result.counts[index] > 0 {
-				probs[index] = sum / float64(result.counts[index])
-				judged[index] = true
-			}
+		for index, grade := range result.grades {
+			grades[index] = grade
+			judged[index] = true
 		}
 	}
-	return orderMemoryRerankByGate(rows, probs, judged, memoryDecisionGateProb), nil
+	// Expected grades are on the rubric's 0..3 scale; normalising within the
+	// pool keeps RerankScore on the same 0..1 scale as the cross-encoder path
+	// without changing the order.
+	normaliseRerankScores(grades, judged)
+	return orderMemoryRerank(rows, grades, judged), nil
 }
 
-// memoryDecisionGateProb is the decision head's calibrated operating point: the
-// probability at which the gate says a passage is worth showing. It is a GATE
-// threshold, not a relevance score, and the difference is the whole reason this
-// path orders by confidence groups instead of by value.
-//
-// Measured on forty contradiction questions, ordering the page by the decision
-// head's probability scored 0.444 against the cross-encoder's 0.769 (25 of 36
-// questions worse): the head answers "is this passage needed", which is near-1
-// for anything on topic, so the spread it produces is mostly noise and sorting
-// on it replaces a real ranking with that noise. Grouping by its confident
-// verdict and keeping the fused order inside each group lets the gate move a
-// row only when it is sure, which is what a gate is calibrated for.
-const memoryDecisionGateProb = 0.80
-
-// orderMemoryRerankByGate keeps the fused order and uses the judge's confidence
-// only to decide which rows lead. Rows the gate passes keep the order the arms
-// fused them in; rows it rejects follow, also in fused order. A judge that is
-// confident about everything (or nothing) therefore changes nothing, which is
-// the correct outcome for a scorer that cannot rank.
-func orderMemoryRerankByGate(rows []*memoryFusionScore, probs []float64, judged []bool, threshold float64) []*memoryFusionScore {
-	kept := make([]*memoryFusionScore, 0, len(rows))
-	deferred := make([]*memoryFusionScore, 0, len(rows))
-	seen := make(map[string]struct{}, len(rows))
-	appendRow := func(target *[]*memoryFusionScore, row *memoryFusionScore) {
-		if fingerprint := memoryRowFingerprint(row.Row); fingerprint != "" {
-			if _, duplicate := seen[fingerprint]; duplicate {
-				return
+// memoryDecisionExpectedGrade turns one graded-choice answer into the expected
+// grade sum(g * P(g)) over the rubric labels 0..3. A provider that returns only
+// the chosen label falls back to that label; an answer with neither is
+// unjudged, never zero.
+func memoryDecisionExpectedGrade(answer modelModule.DecisionAnswer) (float64, bool) {
+	if len(answer.Probabilities) > 0 {
+		weighted, total := 0.0, 0.0
+		for label, probability := range answer.Probabilities {
+			grade, err := strconv.Atoi(strings.TrimSpace(label))
+			if err != nil || grade < 0 || grade >= memoryRerankDecisionGrades || probability < 0 {
+				continue
 			}
-			seen[fingerprint] = struct{}{}
+			weighted += float64(grade) * probability
+			total += probability
 		}
-		*target = append(*target, row)
-	}
-	for i, row := range rows {
-		row.RerankScore, row.Reranked = probs[i], judged[i]
-		if judged[i] && probs[i] >= threshold {
-			appendRow(&kept, row)
-			continue
+		if total > 0 {
+			return weighted / total, true
 		}
-		appendRow(&deferred, row)
 	}
-	return append(kept, deferred...)
+	if answer.Choice != nil {
+		if grade, err := strconv.Atoi(strings.TrimSpace(*answer.Choice)); err == nil && grade >= 0 && grade < memoryRerankDecisionGrades {
+			return float64(grade), true
+		}
+	}
+	return 0, false
 }
 
 // rerankWithModel asks a reranking model for a relevance score per row.
