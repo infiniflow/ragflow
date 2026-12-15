@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -63,8 +64,10 @@ func newAuthTestServer(t *testing.T) (string, int) {
 }
 
 // Command mode is the default CLI mode, so -u/-p without an API key has to
-// reach the user login endpoint; only API and admin modes were handled.
-func TestCommandModeInitializationLogsInWithoutAPIKey(t *testing.T) {
+// reach the user login endpoint before a command runs. Construction itself
+// leaves the client unauthenticated, so a single LOGIN command can still run
+// when the configured password is stale.
+func TestCommandModeAutoLoginsWithoutAPIKey(t *testing.T) {
 	host, port := newAuthTestServer(t)
 	user, password := "alice", "pw"
 
@@ -84,10 +87,112 @@ func TestCommandModeInitializationLogsInWithoutAPIKey(t *testing.T) {
 		t.Fatalf("NewCLIWithConfig: %v", err)
 	}
 	t.Cleanup(client.Cleanup)
+	if token := client.APIServerClientMap[DefaultAPIServer].LoginToken; token != nil {
+		t.Fatalf("login token = %v before any command ran, want nil", *token)
+	}
 
+	command := "ws"
+	if err := client.RunSingleCommand(&command); err != nil {
+		t.Fatalf("RunSingleCommand: %v", err)
+	}
 	token := client.APIServerClientMap[DefaultAPIServer].LoginToken
 	if token == nil || *token != "token-1" {
 		t.Fatalf("login token = %v, want token-1", token)
+	}
+}
+
+// Every mode parses LOGIN into its own command type and its handler asks for
+// the target account's password, so none of them may prepare the configured
+// account first.
+func TestEstablishesCredentialsCoversEveryLoginCommand(t *testing.T) {
+	for _, commandType := range []string{
+		"single_login_user",
+		"api_login_user",
+		"admin_login_user",
+		"ingestor_login_user",
+		"syncer_login_user",
+		"deepdoc_login_user",
+	} {
+		if !establishesCredentials(&Command{Type: commandType}) {
+			t.Errorf("establishesCredentials(%q) = false, want true", commandType)
+		}
+	}
+	for _, commandType := range []string{"single_show_current_workspace", "api_logout", "admin_logout"} {
+		if establishesCredentials(&Command{Type: commandType}) {
+			t.Errorf("establishesCredentials(%q) = true, want false", commandType)
+		}
+	}
+}
+
+// A stale password in rf.yml must not stop a single LOGIN line: the configured
+// account cannot authenticate, while the account the line names can.
+func TestRunSingleCommandAPILoginSkipsStaleConfiguredCredentials(t *testing.T) {
+	configured, stale := "bob", "stale"
+	logins := new(int)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/system/ping":
+			_, _ = w.Write([]byte("pong"))
+		case "/api/v1/auth/login":
+			var payload struct {
+				Email string `json:"email"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			if payload.Email != "alice@example.com" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"code":109,"message":"wrong credentials"}`))
+				return
+			}
+			*logins++
+			w.Header().Set("Authorization", "token-alice")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":0,"message":"ok"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, portText, err := net.SplitHostPort(serverURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config := &CommandLineConfig{
+		CLIMode:      CommandMode,
+		OutputFormat: OutputFormatPlain,
+		APIClientConfig: &APIModeConfig{
+			CurrentAPIServer: DefaultAPIServer,
+			APIServerMap: map[string]*APIServerConfig{
+				DefaultAPIServer: {IP: host, Port: port, UserName: &configured, UserPassword: &stale},
+			},
+		},
+	}
+	client, err := NewCLIWithConfig(config)
+	if err != nil {
+		t.Fatalf("NewCLIWithConfig: %v", err)
+	}
+	t.Cleanup(client.Cleanup)
+	client.PasswordPrompt = func(string) (string, error) { return "fresh", nil }
+
+	command := "LOGIN USER 'alice@example.com'"
+	if err := client.RunSingleCommand(&command); err != nil {
+		t.Fatalf("RunSingleCommand: %v", err)
+	}
+	if *logins != 1 {
+		t.Fatalf("login requests = %d, want 1 (alice only)", *logins)
+	}
+	token := client.APIServerClientMap[DefaultAPIServer].LoginToken
+	if token == nil || *token != "token-alice" {
+		t.Fatalf("login token = %v, want token-alice", token)
 	}
 }
 

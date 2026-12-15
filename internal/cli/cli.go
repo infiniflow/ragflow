@@ -844,14 +844,6 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 		cli.APIServerClientMap = map[string]*HTTPClient{
 			cli.Config.APIClientConfig.CurrentAPIServer: httpClient,
 		}
-		// Auto-login if user and password are provided (from config file)
-		if apiServerConfig.UserName != nil && apiServerConfig.UserPassword != nil && apiServerConfig.APIKey == nil {
-			if err := cli.LoginUserInteractive(*apiServerConfig.UserName, *apiServerConfig.UserPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
-		}
-
 		cli.setFilesystemClient(httpClient)
 	case IngestorMode:
 		ingestorServerConfig := commandLineConfig.IngestorClientConfig.IngestorServerMap[commandLineConfig.IngestorClientConfig.CurrentIngestorServer]
@@ -861,13 +853,6 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 
 		cli.IngestorServerClientMap = map[string]*HTTPClient{
 			cli.Config.IngestorClientConfig.CurrentIngestorServer: httpClient,
-		}
-		// Auto-login if user and password are provided (from config file)
-		if ingestorServerConfig.AdminName != nil && ingestorServerConfig.AdminPassword != nil {
-			if err := cli.LoginUserInteractive(*ingestorServerConfig.AdminName, *ingestorServerConfig.AdminPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
 		}
 
 	case SyncerMode:
@@ -879,13 +864,6 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 		cli.FileSyncerServerClientMap = map[string]*HTTPClient{
 			cli.Config.FileSyncerClientConfig.CurrentFileSyncerServer: httpClient,
 		}
-		// Auto-login if user and password are provided (from config file)
-		if fileSyncerServerConfig.AdminName != nil && fileSyncerServerConfig.AdminPassword != nil {
-			if err := cli.LoginUserInteractive(*fileSyncerServerConfig.AdminName, *fileSyncerServerConfig.AdminPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
-		}
 
 	case DeepDocMode:
 		deepDocServerConfig := commandLineConfig.DeepDocClientConfig.DeepDocServerMap[commandLineConfig.DeepDocClientConfig.CurrentDeepDocServer]
@@ -896,33 +874,58 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 		cli.DeepDocServerClientMap = map[string]*HTTPClient{
 			cli.Config.DeepDocClientConfig.CurrentDeepDocServer: httpClient,
 		}
-		// Auto-login if user and password are provided (from config file)
-		if deepDocServerConfig.AdminName != nil && deepDocServerConfig.AdminPassword != nil {
-			if err := cli.LoginUserInteractive(*deepDocServerConfig.AdminName, *deepDocServerConfig.AdminPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
-		}
 
 	case AdminMode:
 		httpClient := NewHTTPClient()
 		httpClient.Host = commandLineConfig.AdminClientConfig.AdminHost
 		httpClient.Port = commandLineConfig.AdminClientConfig.AdminPort
 		cli.AdminServerClient = httpClient
-
-		adminServerConfig := commandLineConfig.AdminClientConfig
-		// Auto-login if user and password are provided (from config file)
-		if adminServerConfig.AdminName != nil && adminServerConfig.AdminPassword != nil {
-			if err := cli.LoginUserInteractive(*adminServerConfig.AdminName, *adminServerConfig.AdminPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
-		}
 	default:
 		return nil, fmt.Errorf("invalid CLI mode: %s", commandLineConfig.CLIMode)
 	}
 
 	return cli, nil
+}
+
+// autoLogin signs in with the account configured in rf.yml, when it carries a
+// password. It runs after the requested command is classified rather than in
+// NewCLIWithConfig, so a stale configured password cannot block a LOGIN line
+// that supplies the credentials it runs with.
+func (c *CLI) autoLogin() error {
+	switch c.Config.CLIMode {
+	case APIMode, CommandMode:
+		apiConfig := c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer]
+		if apiConfig.UserName == nil || apiConfig.UserPassword == nil || apiConfig.APIKey != nil {
+			return nil
+		}
+		return c.LoginUserInteractive(*apiConfig.UserName, *apiConfig.UserPassword)
+	case AdminMode:
+		adminConfig := c.Config.AdminClientConfig
+		if adminConfig.AdminName == nil || adminConfig.AdminPassword == nil {
+			return nil
+		}
+		return c.LoginUserInteractive(*adminConfig.AdminName, *adminConfig.AdminPassword)
+	case IngestorMode:
+		ingestorConfig := c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		if ingestorConfig.AdminName == nil || ingestorConfig.AdminPassword == nil {
+			return nil
+		}
+		return c.LoginUserInteractive(*ingestorConfig.AdminName, *ingestorConfig.AdminPassword)
+	case SyncerMode:
+		fileSyncerConfig := c.Config.FileSyncerClientConfig.SyncerServerMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		if fileSyncerConfig.AdminName == nil || fileSyncerConfig.AdminPassword == nil {
+			return nil
+		}
+		return c.LoginUserInteractive(*fileSyncerConfig.AdminName, *fileSyncerConfig.AdminPassword)
+	case DeepDocMode:
+		deepDocConfig := c.Config.DeepDocClientConfig.DeepDocServerMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+		if deepDocConfig.AdminName == nil || deepDocConfig.AdminPassword == nil {
+			return nil
+		}
+		return c.LoginUserInteractive(*deepDocConfig.AdminName, *deepDocConfig.AdminPassword)
+	default:
+		return fmt.Errorf("invalid CLI mode: %s", c.Config.CLIMode)
+	}
 }
 
 func (c *CLI) setFilesystemClient(client *HTTPClient) {
@@ -984,6 +987,9 @@ func sanitizeCLIError(err error) string {
 
 // Run starts the interactive CLI
 func (c *CLI) Run() error {
+	if err := c.autoLogin(); err != nil {
+		return fmt.Errorf("auto-login failed: %w", err)
+	}
 	if err := c.prepareAuth(); err != nil {
 		return err
 	}
@@ -1217,10 +1223,13 @@ func (c *CLI) RunSingleCommand(command *string) error {
 	}
 
 	// A LOGIN line establishes the credentials; it never consumes the ones
-	// already configured. Preparing auth for it would prompt for the
-	// configured account's password first, which is not the credential the
-	// command needs and which a non-interactive run cannot answer.
+	// already configured. Auto-login and preparation for it would prompt for
+	// the configured account's password first, which is not the credential
+	// the command needs and which a non-interactive run cannot answer.
 	if !establishesCredentials(cmd) {
+		if err := c.autoLogin(); err != nil {
+			return fmt.Errorf("auto-login failed: %w", err)
+		}
 		if err := c.prepareAuth(); err != nil {
 			return err
 		}
@@ -1230,9 +1239,11 @@ func (c *CLI) RunSingleCommand(command *string) error {
 }
 
 // establishesCredentials reports whether the parsed command supplies the
-// credentials it runs with, so authentication preparation can be skipped.
+// credentials it runs with, so configured-account authentication can be
+// skipped. Every mode parses LOGIN into its own *_login_user command, and each
+// handler asks for the target account's password.
 func establishesCredentials(cmd *Command) bool {
-	return cmd.Type == "single_login_user"
+	return strings.HasSuffix(cmd.Type, "_login_user")
 }
 
 // prepareAuth brings the client to an authenticated state before any command
