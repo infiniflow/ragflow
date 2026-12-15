@@ -114,8 +114,10 @@ func migrateConversationPayloads(ctx context.Context, db *gorm.DB, tables conver
 	if !scoped.Migrator().HasTable(tables.parentTable) {
 		return nil
 	}
-	hasMessage := scoped.Migrator().HasColumn(tables.parentTable, "message")
-	hasReference := scoped.Migrator().HasColumn(tables.parentTable, "reference")
+	// MySQL's HasColumn requires a model schema, even with an explicit table name.
+	migrator := scoped.Table(tables.parentTable).Migrator()
+	hasMessage := migrator.HasColumn(&legacyHistoryRow{}, "Message")
+	hasReference := migrator.HasColumn(&legacyHistoryRow{}, "Reference")
 	if !hasMessage && !hasReference {
 		return nil
 	}

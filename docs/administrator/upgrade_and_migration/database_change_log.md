@@ -199,8 +199,9 @@ come from their array indexes. References follow assistant order after the first
 user message. A saved inline reference object takes precedence over the matching
 parent entry.
 
-The backfill reads up to 100 conversations in ID order and writes each batch in
-one transaction. On retry, the query excludes conversations with existing message rows or rows
+The backfill checks which payload columns exist on each parent table. It reads
+up to 100 conversations in ID order and writes each batch in one transaction.
+On retry, the query excludes conversations with existing message rows or rows
 in a historical reference table before fetching their payloads. The parent
 tables retain the original payload columns. The baseline records `v1.0.0-rc1`
 after both parent tables have been processed.
