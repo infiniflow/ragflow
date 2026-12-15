@@ -107,7 +107,10 @@ type tagScore struct {
 }
 
 func validTagScore(score float64) bool {
-	return score > 0 && score <= 10
+	// Lucene rank_features requires a positive normal float32. Keep the
+	// original float64 for ranking and serialization.
+	const minNormalFloat32 = 0x1p-126
+	return float32(score) >= minNormalFloat32 && score <= 10
 }
 
 func sortTagScores(scores []tagScore) {
@@ -853,6 +856,14 @@ func getTaggerLLMCache(ctx context.Context, store chunkcache.Store, modelID, chu
 	}
 	var result OrderedTagWeights
 	if err := json.Unmarshal([]byte(data), &result); err != nil {
+		return nil
+	}
+	for tag, score := range result {
+		if !validTagScore(score) {
+			delete(result, tag)
+		}
+	}
+	if len(result) == 0 {
 		return nil
 	}
 	return result

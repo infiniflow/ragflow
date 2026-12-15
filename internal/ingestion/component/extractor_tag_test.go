@@ -1758,6 +1758,14 @@ func TestValidTagScoreRejectsNonFiniteValues(t *testing.T) {
 	}
 }
 
+func TestParseTaggerResponseKeepsIndexableScores(t *testing.T) {
+	got := parseTaggerResponse(`{"underflow":1e-50,"subnormal":1e-40,"minimum":1.1754943508222875e-38,"weak":0.25,"strong":8.5}`, 5)
+	want := OrderedTagWeights{"minimum": 0x1p-126, "weak": 0.25, "strong": 8.5}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tag weights = %v, want %v", got, want)
+	}
+}
+
 func TestParseTaggerResponseValidatesScale(t *testing.T) {
 	got := parseTaggerResponse(`{"a":0.25,"b":10.1,"c":0,"d":-1,"e":"3","f":1,"g":10}`, 5)
 	if !reflect.DeepEqual(got, OrderedTagWeights{"a": 0.25, "f": 1, "g": 10}) {
