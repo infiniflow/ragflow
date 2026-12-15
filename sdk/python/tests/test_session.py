@@ -118,3 +118,19 @@ def test_ask_agent_non_streaming_end_to_end():
     assert answers[0].id == "msg_agent_end_to_end"
     assert len(answers[0].reference) == 1
     assert answers[0].reference[0]["id"] == "chk_3"
+
+
+def test_ask_chat_posts_to_chat_completions_with_chat_id():
+    """Verify chat sessions call POST /chat/completions and send chat_id in the body."""
+    mock_rag = MockRAG()
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"code": 0, "data": {"answer": "Chat answer.", "id": "msg_chat_end_to_end", "reference": {}}}
+    mock_rag.post = MagicMock(return_value=mock_response)
+
+    session = Session(mock_rag, {"id": "sess_chat_2", "chat_id": "chat_2", "name": "Chat 2"})
+    answers = list(session.ask("Who are you?", stream=False))
+
+    assert [answer.content for answer in answers] == ["Chat answer."]
+    path, payload = mock_rag.post.call_args.args
+    assert path == "/chat/completions"
+    assert payload == {"question": "Who are you?", "stream": False, "chat_id": "chat_2", "session_id": "sess_chat_2"}
