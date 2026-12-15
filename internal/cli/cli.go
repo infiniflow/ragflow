@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"ragflow/internal/common"
@@ -987,6 +988,12 @@ func sanitizeCLIError(err error) string {
 
 // Run starts the interactive CLI
 func (c *CLI) Run() error {
+	// liner.NewLiner has already switched the terminal into raw mode, so the
+	// cleanup must be registered before authentication: a failed auto-login
+	// returns from Run and main exits without restoring the terminal otherwise.
+	if c.line != nil {
+		defer c.line.Close()
+	}
 	if err := c.autoLogin(); err != nil {
 		return fmt.Errorf("auto-login failed: %w", err)
 	}
@@ -1003,13 +1010,12 @@ func (c *CLI) Run() error {
 		f.Close()
 	}
 
-	// Save history on exit
+	// Save history on exit; c.line.Close runs after it (defers are LIFO).
 	defer func() {
 		if f, err := os.Create(histFile); err == nil {
 			c.line.WriteHistory(f)
 			f.Close()
 		}
-		c.line.Close()
 	}()
 
 	fmt.Println("Welcome to RAGFlow CLI")
@@ -1034,6 +1040,11 @@ func (c *CLI) Run() error {
 		}
 		input, err := c.line.Prompt(prompt)
 		if err != nil {
+			// Ctrl-D and a closed stdin both surface as io.EOF; retrying would
+			// spin printing the same error forever.
+			if errors.Is(err, io.EOF) {
+				break
+			}
 			fmt.Printf("Error reading input: %v\n", err)
 			continue
 		}
