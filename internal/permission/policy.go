@@ -233,8 +233,15 @@ func (p *communityPolicy) documentReadScope(ctx context.Context, datasetIDs []st
 	for _, ref := range refs {
 		ids = append(ids, ref.ID)
 	}
+	userID := strings.TrimSpace(UserIDFromContext(ctx))
 	return QueryScope{apply: func(query *gorm.DB) *gorm.DB {
-		return query.Where("document.kb_id IN ?", ids)
+		return query.
+			Where("document.kb_id IN ?", ids).
+			Where(`(EXISTS (
+				SELECT 1 FROM knowledgebase
+				WHERE knowledgebase.id = document.kb_id AND knowledgebase.permission = ?
+			) OR TRIM(document.user_id) = ? OR (NULLIF(TRIM(document.user_id), '') IS NULL AND TRIM(document.created_by) = ?))`,
+				string(entity.TenantPermissionTeam), userID, userID)
 	}}, nil
 }
 
