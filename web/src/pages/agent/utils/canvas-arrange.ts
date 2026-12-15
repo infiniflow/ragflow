@@ -1031,11 +1031,14 @@ function shiftDown(ctx: Ctx, id: string, dy: number) {
   }
 }
 
-function columnBoxes(ctx: Ctx, id: string): Box[] {
+function columnBoxes(ctx: Ctx, id: string, skip?: Set<string>): Box[] {
   const boxes: Box[] = [];
-  const main = cardBox(ctx, id);
-  if (main) boxes.push(main);
+  if (!skip?.has(id)) {
+    const main = cardBox(ctx, id);
+    if (main) boxes.push(main);
+  }
   for (const follower of followersOf(ctx, id)) {
+    if (skip?.has(follower)) continue;
     const box = cardBox(ctx, follower);
     if (box) boxes.push(box);
   }
@@ -1052,6 +1055,7 @@ function pushMovedBelow(
     for (const follower of followersOf(ctx, card.id)) covered.add(follower);
   }
   const roots = moved.filter((card) => !covered.has(card.id));
+  const moving = new Set(moved.map((card) => card.id));
   const obstacles = [...stationary, ...roots];
   const limit = roots.length * Math.max(obstacles.length, 1) + 1;
   for (let pass = 0; pass < limit; pass += 1) {
@@ -1061,7 +1065,8 @@ function pushMovedBelow(
       let dy = 0;
       for (const other of obstacles) {
         if (other.id === card.id) continue;
-        for (const otherBox of columnBoxes(ctx, other.id)) {
+        const skip = ctx.reposition.has(other.id) ? undefined : moving;
+        for (const otherBox of columnBoxes(ctx, other.id, skip)) {
           for (const box of boxes) {
             if (!overlaps(box, otherBox)) continue;
             dy = Math.max(dy, otherBox.bottom + NodeGap - box.top);
@@ -1102,8 +1107,9 @@ function pushRepositionedSiblingsBelow(ctx: Ctx, frameId: string) {
         changed = true;
       }
     }
-    if (!changed) return;
+    if (!changed) break;
   }
+  if (siblings.length > 1) pushMovedBelow(ctx, siblings, []);
 }
 
 function clearStationaryOverlaps(ctx: Ctx) {

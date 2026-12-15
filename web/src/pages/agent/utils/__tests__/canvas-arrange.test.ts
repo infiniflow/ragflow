@@ -577,6 +577,42 @@ describe('arrangeCanvas', () => {
     expect(tool.position.y).toBeGreaterThanOrEqual(bottom(agent));
   });
 
+  it('leaves a selected tool under its unselected agent', () => {
+    const nodes = [
+      card('agent', Operator.Agent, 100, 0),
+      card('tool', Operator.Tool, 100, 140, { selected: true }),
+      card('message', Operator.Message, 1000, 0, { selected: true }),
+    ];
+    const edges = [edge('agent', 'tool', NodeHandleId.Tool)];
+    const arranged = arrangeCanvas(nodes, edges);
+    expect(byId(arranged, 'agent').position).toEqual({ x: 100, y: 0 });
+    expect(byId(arranged, 'tool').position.y).toBe(140);
+  });
+
+  it('keeps siblings apart after a grown frame pushes the first one down', () => {
+    const nodes = [
+      card('frame', Operator.Iteration, 250, 0, { width: 500, height: 250 }),
+      card('agent', Operator.Agent, 200, 100, { parentId: 'frame' }),
+      card('tool', Operator.Tool, 200, 0, { parentId: 'frame' }),
+      card('a', Operator.Message, 250, 290),
+      card('b', Operator.Message, 250, 430),
+    ];
+    const edges = [edge('agent', 'tool', NodeHandleId.Tool)];
+    const arranged = arrangeCanvas(nodes, edges);
+    const a = byId(arranged, 'a');
+    const b = byId(arranged, 'b');
+    const frame = byId(arranged, 'frame');
+    const overlap =
+      Math.abs(a.position.x - b.position.x) <
+        ((a.width ?? 200) + (b.width ?? 200)) / 2 &&
+      a.position.y < b.position.y + (b.height ?? 100) &&
+      b.position.y < a.position.y + (a.height ?? 100);
+    expect(overlap).toBe(false);
+    expect(Math.min(a.position.y, b.position.y)).toBeGreaterThanOrEqual(
+      frame.position.y + (frame.height ?? 0),
+    );
+  });
+
   it('moves a sibling below a frame that grows to fit a tool', () => {
     const nodes = [
       card('frame', Operator.Iteration, 250, 0, { width: 500, height: 250 }),
