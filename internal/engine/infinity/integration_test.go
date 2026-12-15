@@ -20,12 +20,14 @@ package infinity
 
 import (
 	"context"
+	"math"
 	"os"
 	"strconv"
 	"testing"
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
 
 	"go.uber.org/zap"
@@ -98,5 +100,56 @@ func TestDropMetadataStoreLogsAnActualDrop(t *testing.T) {
 	}
 	if exists {
 		t.Fatalf("metadata table for %s still exists after drop", tenantID)
+	}
+}
+
+func TestSearchFractionalRankFeature(t *testing.T) {
+	ctx, eng := newTestEngine(t)
+	index := "ragflow_rank_test_" + common.GenerateUUID()
+	const dataset = "kb"
+	if err := eng.CreateChunkStore(ctx, index, dataset, 2, "naive", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := eng.DropChunkStore(context.Background(), index, dataset); err != nil {
+			t.Error(err)
+		}
+	})
+	chunk := map[string]any{
+		"id": "chunk-1", "doc_id": "doc-1", "kb_id": dataset, "available_int": 1,
+		"content_with_weight": "zebra", "q_2_vec": []float64{0.1, 0.2},
+		"tag_feas": map[string]int{"finance": 4},
+	}
+	if _, err := eng.InsertChunks(ctx, []map[string]any{chunk}, index, dataset, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	score := func(features map[string]float64) float64 {
+		t.Helper()
+		result, err := eng.Search(ctx, &types.SearchRequest{
+			IndexNames:   []string{index},
+			KbIDs:        []string{dataset},
+			SelectFields: []string{"id"},
+			MatchExprs: []any{&types.MatchTextExpr{
+				Fields:       []string{"content_ltks"},
+				MatchingText: "zebra",
+				TopN:         10,
+			}},
+			RankFeature: features,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Chunks) != 1 {
+			t.Fatalf("got %d matches, want 1", len(result.Chunks))
+		}
+		return getChunkScore(result.Chunks[0])
+	}
+	base := score(nil)
+	for _, weight := range []float64{0.25, 0.75, 1} {
+		got := score(map[string]float64{"finance": weight}) - base
+		if want := 4 * weight; math.IsNaN(got) || math.Abs(got-want) > 1e-5 {
+			t.Errorf("query weight %g added %g to score, want %g", weight, got, want)
+		}
 	}
 }
