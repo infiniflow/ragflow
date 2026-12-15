@@ -50,7 +50,12 @@ OpenSearch is supported as an alternative to Elasticsearch. RAGFlow requires Ope
    OPENSEARCH_PASSWORD=infini_rag_flow_OS_01
    ```
 
-2. The `os` section of **conf/service_conf.yaml** mirrors these settings:
+2. For Docker Compose, edit the `os` section of **docker/service_conf.yaml.template**.
+   The container renders **conf/service_conf.yaml** from this template at startup,
+   so edits to the generated file won't survive a restart. When running the
+   server directly on the host, edit **conf/service_conf.yaml** instead.
+
+   The `os` connection settings mirror the environment variables above:
 
    ```yaml
    os:
