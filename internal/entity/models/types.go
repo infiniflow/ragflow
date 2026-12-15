@@ -1225,10 +1225,10 @@ func resolveModelUsage(ctx context.Context, usage *common.ModelUsage, modelName 
 	if info == nil {
 		if ctxInfo := ModelInfoFromContext(ctx); ctxInfo != nil {
 			// Do not adopt context info if the current call uses explicit credentials
-			// while ctxInfo represents a saved configuration, or if model names mismatch.
-			hasExplicitKey := apiConfig != nil && apiConfig.ApiKey != nil && *apiConfig.ApiKey != ""
+			// or if model names mismatch.
+			hasExplicitKey := apiConfig != nil && apiConfig.ApiKey != nil && strings.TrimSpace(*apiConfig.ApiKey) != ""
 			modelMismatch := modelName != nil && *modelName != "" && ctxInfo.Name != "" && !strings.EqualFold(*modelName, ctxInfo.Name)
-			if !(hasExplicitKey && ctxInfo.IsSavedConfig) && !modelMismatch {
+			if !hasExplicitKey && !modelMismatch {
 				info = ctxInfo
 			}
 		}

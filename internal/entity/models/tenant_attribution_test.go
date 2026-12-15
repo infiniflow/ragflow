@@ -791,6 +791,86 @@ func TestResolveModelUsage_ContextIsolation(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit credentials do not adopt saved context info identified by InstanceID or ID", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			info *ModelInfo
+		}{
+			{
+				name: "InstanceID without IsSavedConfig",
+				info: &ModelInfo{
+					TenantID:     "parent-tenant",
+					ProviderName: "parent-provider",
+					InstanceID:   "parent-instance",
+					Name:         "shared-model",
+				},
+			},
+			{
+				name: "ID without IsSavedConfig",
+				info: &ModelInfo{
+					ID:           "parent-model-id",
+					TenantID:     "parent-tenant",
+					ProviderName: "parent-provider",
+					Name:         "shared-model",
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				subCtx := WithModelInfo(context.Background(), tc.info)
+				subCtx = permission.WithIdentity(subCtx, "caller-user", "caller-tenant")
+				apiKey := "subagent-explicit-key"
+				cfg := &APIConfig{ApiKey: &apiKey}
+				modelName := "shared-model"
+				usage := resolveModelUsage(subCtx, nil, &modelName, cfg, nil, "chat")
+				if usage.TenantID != "caller-tenant" {
+					t.Errorf("got TenantID=%q, want caller-tenant", usage.TenantID)
+				}
+				if usage.InstanceID != "" {
+					t.Errorf("got InstanceID=%q, want empty", usage.InstanceID)
+				}
+				if usage.ProviderName != "" {
+					t.Errorf("got ProviderName=%q, want empty", usage.ProviderName)
+				}
+				if usage.IsSavedConfig {
+					t.Errorf("got IsSavedConfig=true, want false")
+				}
+				if usage.APIKey != apiKey {
+					t.Errorf("got APIKey=%q, want %q", usage.APIKey, apiKey)
+				}
+			})
+		}
+	})
+
+	t.Run("explicit credentials do not adopt explicit-key parent context info with same model name", func(t *testing.T) {
+		explicitParentInfo := &ModelInfo{
+			TenantID:      "parent-tenant",
+			ProviderName:  "parent-provider",
+			Name:          "shared-model",
+			IsSavedConfig: false,
+		}
+		subCtx := WithModelInfo(context.Background(), explicitParentInfo)
+		subCtx = permission.WithIdentity(subCtx, "caller-user", "caller-tenant")
+		apiKey := "subagent-explicit-key"
+		cfg := &APIConfig{ApiKey: &apiKey}
+		modelName := "shared-model"
+		usage := resolveModelUsage(subCtx, nil, &modelName, cfg, nil, "chat")
+		if usage.TenantID != "caller-tenant" {
+			t.Errorf("got TenantID=%q, want caller-tenant", usage.TenantID)
+		}
+		if usage.ProviderName != "" {
+			t.Errorf("got ProviderName=%q, want empty", usage.ProviderName)
+		}
+		if usage.InstanceID != "" {
+			t.Errorf("got InstanceID=%q, want empty", usage.InstanceID)
+		}
+		if usage.IsSavedConfig {
+			t.Errorf("got IsSavedConfig=true, want false")
+		}
+		if usage.APIKey != apiKey {
+			t.Errorf("got APIKey=%q, want %q", usage.APIKey, apiKey)
+		}
+	})
+
 	t.Run("clearing context info with nil", func(t *testing.T) {
 		clearedCtx := WithModelInfo(ctx, nil)
 		if got := ModelInfoFromContext(clearedCtx); got != nil {
