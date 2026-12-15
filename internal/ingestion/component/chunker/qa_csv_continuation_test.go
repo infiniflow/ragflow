@@ -1,7 +1,6 @@
 package chunker
 
 import (
-	"context"
 	"testing"
 
 	"ragflow/internal/ingestion/component/schema"
@@ -15,17 +14,25 @@ import (
 // while keeping the following question attached to its own source row.
 func TestCSVQAOneCellContinuationKeepsPairs(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		sep  string
+		name   string
+		data   string
+		answer string
+		second string
 	}{
-		{"comma", ","},
-		{"semicolon", ";"},
-		{"pipe", "|"},
-		{"tab", "\t"},
+		{"comma", "q1,a1\ncontinued\nq2,a2\n", "a1\ncontinued", "a2"},
+		{"semicolon", "q1;a1\ncontinued\nq2;a2\n", "a1\ncontinued", "a2"},
+		{"pipe", "q1|a1\ncontinued\nq2|a2\n", "a1\ncontinued", "a2"},
+		{"tab", "q1\ta1\ncontinued\nq2\ta2\n", "a1\ncontinued", "a2"},
+		{"embedded semicolons", "q1,a1;x;y\ncontinued\nq2,a2;x;y\n", "a1;x;y\ncontinued", "a2;x;y"},
+		{"consistent embedded semicolons", "q1,a1;x;y\ncontinued;x;y\nq2,a2;x;y\n", "a1;x;y\ncontinued;x;y", "a2;x;y"},
+		{"embedded commas", "q1;a1,x,y\ncontinued\nq2;a2,x,y\n", "a1,x,y\ncontinued", "a2,x,y"},
+		{"empty answer", "q1,a1\nempty question,\nq2,a2\n", "a1", "a2"},
+		{"quoted multiline", "q1,\"a1\nmore\"\ncontinued\nq2,a2\n", "a1\nmore\ncontinued", "a2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data := "q1" + tc.sep + "a1\ncontinued\nq2" + tc.sep + "a2\n"
-			res := parser.NewCSVParser().ParseWithResult(context.Background(), "qa.csv", []byte(data))
+			p := parser.NewCSVParser()
+			p.QAPairs = true
+			res := p.ParseWithResult(t.Context(), "qa.csv", []byte(tc.data))
 			if res.Err != nil {
 				t.Fatalf("ParseWithResult: %v", res.Err)
 			}
@@ -47,10 +54,10 @@ func TestCSVQAOneCellContinuationKeepsPairs(t *testing.T) {
 			if !ok || len(chunks) != 2 {
 				t.Fatalf("chunks = %#v, want the two complete Q&A pairs", out["chunks"])
 			}
-			if got, _ := chunks[0]["text"].(string); got != "Question: q1\tAnswer: a1\ncontinued" {
+			if got, _ := chunks[0]["text"].(string); got != "Question: q1\tAnswer: "+tc.answer {
 				t.Errorf("first chunk = %q, want the continuation folded into its answer", got)
 			}
-			if got, _ := chunks[1]["text"].(string); got != "Question: q2\tAnswer: a2" {
+			if got, _ := chunks[1]["text"].(string); got != "Question: q2\tAnswer: "+tc.second {
 				t.Errorf("second chunk = %q", got)
 			}
 			top, _ := chunks[1]["top_int"].([]any)

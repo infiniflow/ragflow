@@ -194,7 +194,7 @@ func TestDetectCSVDelimiter(t *testing.T) {
 		{"rows disagree under every separator", "Name,Note\nWidget\n", ','},
 	}
 	for _, tc := range cases {
-		if got := detectCSVDelimiter(tc.text); got != tc.want {
+		if got := detectCSVDelimiter(tc.text, false); got != tc.want {
 			t.Errorf("%s: detectCSVDelimiter = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -209,7 +209,7 @@ func TestDetectCSVDelimiter_LeavesOutTheRowTheSampleCutsShort(t *testing.T) {
 	if !strings.HasSuffix(text[:csvSampleBytes], "\nCable;E") {
 		t.Fatalf("sample does not end inside the third row: %q", text[csvSampleBytes-12:csvSampleBytes])
 	}
-	if got := detectCSVDelimiter(text); got != ';' {
+	if got := detectCSVDelimiter(text, false); got != ';' {
 		t.Errorf("detectCSVDelimiter = %q, want ';'", got)
 	}
 }
@@ -227,7 +227,7 @@ func TestDetectCSVDelimiter_LeavesOutTheLastSampledRowWhenTheCutEndsIt(t *testin
 	if n := strings.Count(text[:csvSampleBytes], "\n"); n != csvSampleRows-1 {
 		t.Fatalf("sample holds %d complete rows, want %d", n, csvSampleRows-1)
 	}
-	if got := detectCSVDelimiter(text); got != ';' {
+	if got := detectCSVDelimiter(text, false); got != ';' {
 		t.Errorf("detectCSVDelimiter = %q, want ';'", got)
 	}
 }
@@ -302,5 +302,23 @@ func TestCSVParser_GBK(t *testing.T) {
 	}
 	if enc, _ := res.File["encoding"].(string); enc != "gb18030" && enc != "gbk" && enc != "gb2312" {
 		t.Errorf("CSV File.encoding = %q, want gbk/gb2312/gb18030", enc)
+	}
+}
+
+// The generic parser must keep its strict/default delimiter rule.
+func TestGenericCSVIgnoresQAPairFallback(t *testing.T) {
+	const data = "q1;a1\ncontinued\nq2;a2\n"
+	if got := detectCSVDelimiter(data, false); got != ',' {
+		t.Fatalf("generic CSV delimiter = %q, want comma fallback", got)
+	}
+	if got := detectCSVDelimiter(data, true); got != ';' {
+		t.Fatalf("Q&A CSV delimiter = %q, want semicolon", got)
+	}
+	result := NewCSVParser().ParseWithResult(t.Context(), "generic.csv", []byte(data))
+	if result.Err != nil || len(result.JSON) != 1 {
+		t.Fatalf("generic CSV parse result = %+v", result)
+	}
+	if _, ok := result.JSON[0].ToMap()[CSVQAFieldCountsKey]; ok {
+		t.Fatal("generic CSV should not carry Q&A field counts")
 	}
 }

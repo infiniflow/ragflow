@@ -35,6 +35,9 @@ import (
 
 const csvSheetName = "Data"
 
+// CSVQAFieldCountsKey carries source record widths parallel to table positions.
+const CSVQAFieldCountsKey = "_csv_qa_field_counts"
+
 // csvDelimiters are the separators a spreadsheet actually writes into a file
 // named ".csv". Excel writes the list separator of the machine's locale, which
 // is a semicolon across most of Europe, and a tab separated export is routinely
@@ -50,6 +53,8 @@ const (
 
 // CSVParser reads RFC-4180 CSV data and emits structured table JSON items.
 type CSVParser struct {
+	// QAPairs enables CSV parsing for dedicated question-and-answer consumers.
+	QAPairs                        bool
 	ParseMethod                    string
 	TCADPAPIServer                 string
 	TCADPAPIKey                    string
@@ -126,11 +131,18 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 		}
 	}
 
-	records, err := newCSVReader(text, detectCSVDelimiter(text)).ReadAll()
+	records, err := newCSVReader(text, detectCSVDelimiter(text, p.QAPairs)).ReadAll()
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("csv parse: %w", err)}
 	}
 
+	var widths []int
+	if p.QAPairs {
+		widths = make([]int, len(records))
+		for i, record := range records {
+			widths[i] = len(record)
+		}
+	}
 	// Clean illegal control characters from all cells.
 	records = trimTrailingEmptyColumns(cleanIllegalControlChars(records))
 
@@ -141,6 +153,16 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	// One wire shape for csv as for xlsx: a single segmented HTML table with
 	// row-aligned positions (csv has no in-cell image anchors).
 	items := buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil)
+	if p.QAPairs {
+		for _, item := range items {
+			positions, _ := item["positions"].([][]float64)
+			counts := make([]int, 0, len(positions))
+			for _, position := range positions {
+				counts = append(counts, widths[int(position[1])-1])
+			}
+			item[CSVQAFieldCountsKey] = counts
+		}
+	}
 	return ParseResult{
 		File: map[string]any{
 			"name":     filename,
@@ -170,7 +192,7 @@ func newCSVReader(text string, comma rune) *csv.Reader {
 // to a comma. encoding/csv reads with a comma by default, and reading a
 // semicolon separated export that way does not fail: every row becomes a
 // single column holding the whole line, separators included.
-func detectCSVDelimiter(text string) rune {
+func detectCSVDelimiter(text string, qaPairs bool) rune {
 	sample, truncated := text, false
 	if len(text) > csvSampleBytes {
 		cut := csvSampleBytes
@@ -181,22 +203,23 @@ func detectCSVDelimiter(text string) rune {
 	}
 	best, bestColumns := ',', 0
 	for _, delimiter := range csvDelimiters {
-		if columns := consistentColumnCount(sample, delimiter, truncated, false); columns > bestColumns {
+		columns := consistentColumnCount(sample, delimiter, truncated, false)
+		if qaPairs && columns == 2 {
+			return delimiter
+		}
+		if columns > bestColumns {
 			best, bestColumns = delimiter, columns
 		}
 	}
-	if bestColumns > 0 {
+	if !qaPairs {
 		return best
 	}
-	// A record with a single cell can be a continuation line in a Q&A export:
-	// it sits between two records that hold the separator. Widths then disagree
-	// under the file's real separator and every delimiter reports zero columns,
-	// so the parser falls back to comma and emits the whole file as one column.
-	// Retry with those continuation rows treated as width-neutral, but only once
-	// a multi-cell row has established the record width.
+	// Only Q&A consumers may ignore one-field continuation records, and
+	// only a two-field interpretation can preserve their pairs. If more
+	// than one candidate fits, retain the normal delimiter precedence.
 	for _, delimiter := range csvDelimiters {
-		if columns := consistentColumnCount(sample, delimiter, truncated, true); columns > bestColumns {
-			best, bestColumns = delimiter, columns
+		if consistentColumnCount(sample, delimiter, truncated, true) == 2 {
+			return delimiter
 		}
 	}
 	return best

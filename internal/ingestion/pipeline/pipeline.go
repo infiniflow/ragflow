@@ -201,6 +201,15 @@ func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
 		orig, _ := result[id].(map[string]any)
 		params := cloneMapOrEmpty(orig)
 		params[schema.DOCXImageContextSize] = budget
+		qaOnly := true
+		for _, target := range node.Downstream {
+			child := p.canvas.Components[target]
+			if !strings.EqualFold(child.Obj.ComponentName, common.ComponentNameQAChunker) {
+				qaOnly = false
+				break
+			}
+		}
+		params[schema.CSVQAPairs] = qaOnly
 		result[id] = params
 	}
 	return result

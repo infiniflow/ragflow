@@ -715,3 +715,30 @@ func TestSharedParserUsesSmallestImageWindow(t *testing.T) {
 		t.Fatal("input overrides modified")
 	}
 }
+
+func TestCSVQAParserModeRequiresOnlyQAConsumers(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		downstream string
+		want       bool
+	}{
+		{"qa", `["qa"]`, true},
+		{"general", `["general"]`, false},
+		{"shared", `["qa","general"]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pipe, err := NewPipelineFromDSL([]byte(`{"components":{
+				"parse":{"obj":{"component_name":"Parser"},"downstream":`+tc.downstream+`},
+				"qa":{"obj":{"component_name":"QAChunker"}},
+				"general":{"obj":{"component_name":"GeneralChunker"}}
+			}}`), "qa-csv-mode")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := pipe.componentOverrides(nil)["parse"].(map[string]any)["_csv_qa_pairs"]
+			if got != tc.want {
+				t.Fatalf("Q&A CSV mode = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
