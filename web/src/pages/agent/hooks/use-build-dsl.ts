@@ -3,6 +3,7 @@ import { Edge } from '@xyflow/react';
 import { AgentKeys, useFetchAgent } from '@/hooks/use-agent-request';
 import {
   CanvasBackgroundSetting,
+  DSL,
   GlobalVariableType,
   IFlow,
   RAGFlowNodeType,
@@ -14,10 +15,23 @@ import { graphToDsl } from '../utils/dsl-bridge';
 
 // Graph captured before a route change. The live store may already belong to
 // the next canvas by the time a waited save is allowed to run.
+// `dsl`, when set, is a detail read taken after that canvas left the screen.
 export type CanvasDslSurface = {
   edges: Edge[];
   canvasBackground: CanvasBackgroundSetting;
+  dsl?: DSL;
 };
+
+// A leave flush passes the DSL it just loaded. That copy wins over the detail
+// cache and over the DSL closed over at render, both of which can still hold
+// a variable the server has already deleted.
+export function canvasSaveBaseDsl(
+  surfaceDsl: DSL | undefined,
+  cachedDsl: DSL | undefined,
+  renderedDsl: DSL | undefined,
+): DSL {
+  return surfaceDsl ?? cachedDsl ?? renderedDsl ?? ({} as DSL);
+}
 
 export const useBuildDslData = () => {
   const { id } = useParams();
@@ -38,7 +52,7 @@ export const useBuildDslData = () => {
       return graphToDsl(
         currentNodes ?? live.nodes,
         surface?.edges ?? live.edges,
-        cached?.dsl ?? data?.dsl ?? {},
+        canvasSaveBaseDsl(surface?.dsl, cached?.dsl, data?.dsl),
         otherParam?.globalVariables,
         surface?.canvasBackground ?? live.canvasBackground,
       );

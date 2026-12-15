@@ -5,6 +5,7 @@ import { QueryClient, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { useParams } from 'react-router';
 import useGraphStore from '../store';
+import { loadDepartingCanvasDsl } from './canvas-background-detail';
 import {
   canvasGraphIsApplied,
   detailRefreshFailed,
@@ -187,7 +188,8 @@ export function usePersistCanvasBackground() {
         return;
       }
       // Copy the graph before the next canvas clears the store. The wait below
-      // lets an in-flight variable save finish; the copy is what gets written.
+      // lets an in-flight variable save finish. The graph copy is what gets
+      // written, on top of the DSL loaded after that wait.
       const nodes = live.nodes.slice();
       const edges = live.edges.slice();
       const canvasBackground: CanvasBackgroundSetting = {
@@ -198,14 +200,17 @@ export function usePersistCanvasBackground() {
       if (runningRef.current) abandonRef.current = true;
       void (async () => {
         await waitForSettledSaves(client, agentId);
-        if (
-          detailRefreshFailed(client.getQueryState(AgentKeys.detail(agentId)))
-        ) {
-          return;
-        }
+        // gcTime is 0, so a settled refetch is not proof the fresh DSL is
+        // still in the cache once this editor has no observers. Read that
+        // canvas and hand it to the same save. A failed read must not fall
+        // back to the DSL this render closed over.
+        if (!agentId) return;
+        const dsl = await loadDepartingCanvasDsl(agentId);
+        if (!dsl) return;
         await save(nodes, undefined, undefined, true, undefined, {
           edges,
           canvasBackground,
+          dsl,
         });
       })();
     };

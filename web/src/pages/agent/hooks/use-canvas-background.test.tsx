@@ -6,11 +6,24 @@ import { usePersistCanvasBackground } from './use-canvas-background';
 import useGraphStore from '../store';
 
 const mockSaveGraph = jest.fn();
+const mockLoadDepartingCanvasDsl = jest.fn();
 let mockRouteId = 'agent-a';
 let queryClient = new QueryClient();
+const freshDsl = {
+  components: {},
+  history: [],
+  retrieval: [],
+  globals: { 'sys.query': 'kept' },
+  variables: { topic: { type: 'line', value: 'tax' } },
+};
 
 jest.mock('./use-save-graph', () => ({
   useSaveGraph: () => ({ saveGraph: mockSaveGraph }),
+}));
+
+jest.mock('./canvas-background-detail', () => ({
+  loadDepartingCanvasDsl: (...args: unknown[]) =>
+    mockLoadDepartingCanvasDsl(...args),
 }));
 
 jest.mock('react-router', () => ({
@@ -31,6 +44,8 @@ describe('usePersistCanvasBackground', () => {
     });
     mockSaveGraph.mockReset();
     mockSaveGraph.mockResolvedValue({ code: 0 });
+    mockLoadDepartingCanvasDsl.mockReset();
+    mockLoadDepartingCanvasDsl.mockResolvedValue(freshDsl);
     mockRouteId = 'agent-a';
     useGraphStore.setState({
       nodes: [{ id: 'begin:1' } as never],
@@ -106,6 +121,7 @@ describe('usePersistCanvasBackground', () => {
       await jest.advanceTimersByTimeAsync(200);
     });
 
+    expect(mockLoadDepartingCanvasDsl).toHaveBeenCalledWith('agent-a');
     expect(mockSaveGraph).toHaveBeenCalledWith(
       nodes,
       undefined,
@@ -118,7 +134,40 @@ describe('usePersistCanvasBackground', () => {
           mode: CanvasBackgroundMode.Color,
           color: '#f4f4f5',
         },
+        dsl: freshDsl,
       },
     );
+    expect(useGraphStore.getState().nodes).toEqual([{ id: 'other' }]);
+    expect(useGraphStore.getState().canvasLoadEpoch).toBe(9);
+  });
+
+  it('does not flush a background when the departing canvas cannot be read', async () => {
+    mockLoadDepartingCanvasDsl.mockResolvedValue(undefined);
+    const { result, rerender } = renderHook(
+      () => usePersistCanvasBackground(),
+      {
+        wrapper: wrapper as never,
+      },
+    );
+
+    act(() => {
+      result.current({ mode: CanvasBackgroundMode.Color, color: '#f4f4f5' });
+    });
+    mockRouteId = 'agent-b';
+    rerender();
+    useGraphStore.setState({
+      nodes: [{ id: 'other' } as never],
+      edges: [],
+      canvasLoadEpoch: 9,
+      canvasAppliedEpoch: 0,
+    });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(200);
+    });
+
+    expect(mockLoadDepartingCanvasDsl).toHaveBeenCalledWith('agent-a');
+    expect(mockSaveGraph).not.toHaveBeenCalled();
+    expect(useGraphStore.getState().nodes).toEqual([{ id: 'other' }]);
   });
 });
