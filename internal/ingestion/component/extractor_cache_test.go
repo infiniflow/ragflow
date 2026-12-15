@@ -431,13 +431,29 @@ func TestTaggerCacheKey_ScopedByChunkID_ModelAndText(t *testing.T) {
 	}
 }
 
+func TestTaggerLLMCacheFiltersUnindexableScores(t *testing.T) {
+	store := newFakeCacheStore()
+	ctx := cacheTaskCtx("task-9")
+	tags := map[string]float64{"weak": 1, "strong": 1}
+	key := taggerCacheKey("model", "chunk", "text", tags, nil, 2)
+	store.kv[key] = `{"weak":1e-50,"strong":8.5}`
+	got := getTaggerLLMCache(ctx, store, "model", "chunk", "text", tags, nil, 2)
+	if len(got) != 1 || got["strong"] != 8.5 {
+		t.Fatalf("expected only the valid cached weight, got %v", got)
+	}
+	store.kv[key] = `{"weak":1e-40}`
+	if got := getTaggerLLMCache(ctx, store, "model", "chunk", "text", tags, nil, 2); got != nil {
+		t.Fatalf("expected a cache miss for unusable weights, got %v", got)
+	}
+}
+
 // TestTaggerLLMCache_RoundTripsUnderSharedTTL asserts the tagger cache uses the
 // same store/TTL/manifest contract as the other per-chunk caches.
 func TestTaggerLLMCache_RoundTripsUnderSharedTTL(t *testing.T) {
 	store := newFakeCacheStore()
 	ctx := cacheTaskCtx("task-9")
 	allTags := map[string]float64{"a": 1}
-	want := map[string]int{"a": 4}
+	want := OrderedTagWeights{"a": 0.25}
 
 	setTaggerLLMCache(ctx, store, "llm-1", "chunk-1", "the body", allTags, nil, 3, want)
 
@@ -449,7 +465,7 @@ func TestTaggerLLMCache_RoundTripsUnderSharedTTL(t *testing.T) {
 		t.Errorf("manifest = %v, want [%s]", members, key)
 	}
 	got := getTaggerLLMCache(ctx, store, "llm-1", "chunk-1", "the body", allTags, nil, 3)
-	if got == nil || got["a"] != 4 {
+	if got == nil || got["a"] != want["a"] {
 		t.Errorf("getTaggerLLMCache = %v, want %v", got, want)
 	}
 	if other := getTaggerLLMCache(ctx, store, "llm-1", "chunk-2", "the body", allTags, nil, 3); other != nil {
