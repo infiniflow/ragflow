@@ -60,6 +60,9 @@ BUILD_DIR="$CPP_DIR/cmake-build-release"
 
 # Strip symbols from Go binaries (set via --strip / -s)
 STRIP_SYMBOLS=""
+# Smaller release binaries (set via --release-size): omit DWARF (-w) and
+# dead-strip native static archives through the external linker.
+RELEASE_SIZE=""
 
 # Extra Go build tags appended to every build (comma separated). This tree
 # carries the enterprise sources, so RAGFLOW_GO_TAGS=ee selects them through the
@@ -1119,17 +1122,44 @@ build_go_binaries() {
         return 1
     fi
 
-    local strip_flags=()
-    [ -n "$STRIP_SYMBOLS" ] && strip_flags=(-ldflags="-s -w")
+    # Default builds keep DWARF and normal external-link behavior. --strip adds
+    # `-s -w` (remove symbols and DWARF). --release-size is the smaller release
+    # profile: omit DWARF (`-w`, keeping the symbol table and Go's pclntab so
+    # panic stacks, pprof and nm stay useful) and garbage-collect unreachable
+    # native code from the C/C++/Rust static archives in the external link:
+    # ld64 uses -dead_strip (with -no_compact_unwind on macOS), GNU ld (Linux
+    # and MinGW on Windows) uses --gc-sections. Go's own dead-code elimination
+    # is unaffected.
+    local go_ldflags=""
+    [ -n "$STRIP_SYMBOLS" ] && go_ldflags="-s -w"
+    if [ -n "$RELEASE_SIZE" ]; then
+        case " $go_ldflags " in
+            *" -w "*) ;;
+            *) go_ldflags="${go_ldflags:+$go_ldflags }-w" ;;
+        esac
+        case "$TARGET_OS" in
+            darwin)
+                # ld64 encodes at most three compact-unwind personality routines;
+                # the server link has four (Rust x3 + libc++). Leave __eh_frame
+                # in place so backtraces still unwind.
+                go_ldflags="$go_ldflags -extldflags=-Wl,-dead_strip,-no_compact_unwind"
+                ;;
+            linux|windows)
+                go_ldflags="$go_ldflags -extldflags=-Wl,--gc-sections"
+                ;;
+        esac
+    fi
+    local build_flags=()
+    [ -n "$go_ldflags" ] && build_flags=(-ldflags="$go_ldflags")
 
     echo "Building RAGFlow $label binary: $cli_out, $server_out"
     set -x
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
-        go build -tags "$tags" "${strip_flags[@]}" -o "$cli_out" cmd/ragflow-cli.go
+        go build -tags "$tags" "${build_flags[@]}" -o "$cli_out" cmd/ragflow-cli.go
 
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
         CGO_CFLAGS="$CGO_CFLAGS" CGO_LDFLAGS="$CGO_LDFLAGS" \
-        go build -tags "$tags" "${strip_flags[@]}" -o "$server_out" \
+        go build -tags "$tags" "${build_flags[@]}" -o "$server_out" \
         ./cmd
     set +x
 
@@ -2246,8 +2276,12 @@ OPTIONS:
     --check-ort-version  Verify the ONNX Runtime native version is declared
                     consistently across all sources (exit 1 on mismatch).
     --run, -r       Build and run the server
+    --release-size  Smaller release binaries: omit DWARF (-w) and dead-strip
+                    native static archives in the external link (ld64
+                    -dead_strip on macOS; GNU ld --gc-sections on Linux and
+                    Windows).
     --strip, -s     Strip debug symbols from Go binaries (-ldflags="-s -w")
-                    (disabled by default, useful for smaller production binaries)
+                    (disabled by default; can be combined with --release-size)
     --help, -h      Show this help message
 
 EXAMPLES:
@@ -2301,6 +2335,7 @@ main() {
     for arg in "$@"; do
         case "$arg" in
             --strip|-s) STRIP_SYMBOLS="1" ;;
+            --release-size) RELEASE_SIZE="1" ;;
             *) args+=("$arg") ;;
         esac
     done
