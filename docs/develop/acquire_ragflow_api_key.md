@@ -11,8 +11,8 @@ sidebar_custom_props: {
 
 An API key is required for the RAGFlow server to authenticate HTTP or MCP requests. This document provides instructions on obtaining a RAGFlow API key.
 
-1. Click your avatar in the top right corner of the RAGFlow UI to access the configuration page.
-2. Click **API** to switch to the **API** page.
+1. Open your account menu at the bottom of the sidebar.
+2. Select **API**.
 3. Obtain a RAGFlow API key:
 
 ![ragflow_api_key](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/ragflow_api_key.jpg)
