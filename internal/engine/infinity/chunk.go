@@ -661,6 +661,11 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 		// silently returns False on a non-existent table).
 		errMsg := strings.ToLower(err.Error())
 		if strings.Contains(errMsg, "not found") || strings.Contains(errMsg, "doesn't exist") {
+			// Tolerated to mirror docStoreConn, but logged: a memory update that
+			// names the wrong table would otherwise look like a successful write.
+			if strings.HasPrefix(tableName, "memory_") {
+				common.Warn(fmt.Sprintf("InfinityConnection.UpdateChunks: memory table %s does not exist; update skipped", tableName))
+			}
 			return nil
 		}
 		return fmt.Errorf("failed to get table %s: %w", tableName, err)

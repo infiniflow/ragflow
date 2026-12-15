@@ -390,6 +390,8 @@ export default {
         consolidationQueueFailed: '提交归纳任务失败。',
         consolidationIdle: '已是最新',
         consolidationPending: '待归纳',
+        consolidationWaiting: '归纳等待中',
+        consolidationExhausted: '已耗尽重试',
         consolidationRunning: '归纳中',
         consolidationFailed: '归纳失败',
         consolidatedAt: '最近归纳时间',

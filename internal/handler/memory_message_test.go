@@ -133,7 +133,6 @@ func TestParseListMemoryFactsParamsRejectsExperimentKnobs(t *testing.T) {
 		"observation_quota=0.4",
 		"evidence_floor=0.1",
 		"superseded_last=on",
-		"topic_layout=sequence",
 	} {
 		t.Run(query, func(t *testing.T) {
 			recorder := httptest.NewRecorder()

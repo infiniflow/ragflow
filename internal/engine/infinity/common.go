@@ -641,6 +641,14 @@ func buildChunkTableName(baseName, datasetID string) string {
 	if datasetID == "skill" {
 		return baseName
 	}
+	// Memory rows are per memory: memorySearchIndexNames already returns
+	// memory_<tenant>_<memory_id>, and callers pass it together with the memory
+	// id. Appending the id a second time targeted memory_<tenant>_<id>_<id>, a
+	// table that does not exist — and UpdateChunks treats a missing table as a
+	// successful no-op, so every memory update silently wrote nothing.
+	if strings.HasSuffix(baseName, "_"+datasetID) {
+		return baseName
+	}
 	return fmt.Sprintf("%s_%s", baseName, datasetID)
 }
 

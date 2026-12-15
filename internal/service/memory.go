@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -53,9 +54,9 @@ const (
 	MemorySizeLimit = 5242880
 )
 
-// Note: MemoryType, MemoryTypeRaw, MemoryTypeSemantic, MemoryTypeEpisodic,
-// MemoryTypeProcedural, and CalculateMemoryType are defined in the dao package
-// and imported as dao.MemoryType, dao.MemoryTypeRaw, etc.
+// Note: MemoryType, MemoryTypeRaw, MemoryTypeFacts, and CalculateMemoryType are
+// defined in the dao package and imported as dao.MemoryType, dao.MemoryTypeRaw,
+// etc.
 
 // TenantPermission defines the access permission levels for memory resources
 // Note: This type is specific to the service layer
@@ -1375,17 +1376,37 @@ func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filter
 		searchParams[key] = value
 	}
 	rows, code, err := s.SearchMessage(ctx, scoped, searchParams)
-	limit := memoryIntParam(params["raw_agent_chars"], 0)
+	// Raw rows carry the whole turn, which is not a page: a types filter that
+	// includes raw used to return entire conversations. A cap applies whenever
+	// the caller did not ask for the full text; an explicit 0 still means
+	// "give me everything" for a caller that wants it.
+	limit := memoryRawTranscriptDefaultChars
+	if value, explicit := params["raw_agent_chars"]; explicit {
+		limit = memoryIntParam(value, 0)
+	}
 	if err == nil && limit > 0 {
 		for i, row := range rows {
 			if row["message_type"] == "raw" {
 				rows[i] = maps.Clone(row)
-				rows[i]["content"] = compactMemoryTranscript(memoryStringParam(row["content"]), limit)
+				content := compactMemoryTranscript(memoryStringParam(row["content"]), limit)
+				if utf8.RuneCountInString(content) > 2*limit {
+					// The per-reply compactor bounds each reply, not the row: a
+					// long session stays one row and kept every turn, and a row in
+					// another layout came back untouched. Either way the page still
+					// carried whole conversations; cap the row itself.
+					content = compactMemoryReply(content, limit)
+				}
+				rows[i]["content"] = content
 			}
 		}
 	}
 	return rows, code, err
 }
+
+// memoryRawTranscriptDefaultChars bounds a raw transcript row when the caller
+// did not choose a bound. Without it a types filter that includes raw returned
+// whole conversations on the page.
+const memoryRawTranscriptDefaultChars = 1200
 
 // factMessageTypes returns the derived row types one memory can actually hold:
 // the pipelines it selected plus the observations those rows consolidate into.
@@ -1558,17 +1579,17 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	// post-filter below stays the authority — rows written before the
 	// companions existed carry no bound there, and the pushdown keeps them
 	// through the absent-column arms — so a page is still correct, only cheaper.
-	// The SQL-backed memory tables (OceanBase family, Vastbase) have no numeric
-	// companions — only forget_at_flt — so a range on them would be a query
-	// error, not a narrower read. They keep the Go post-filter above.
-	if !engine.IsOceanBaseFamily(s.docEngine.GetType()) && !engine.IsVastbase(s.docEngine.GetType()) {
-		// Only the document stores leave an unwritten numeric field absent;
-		// every column-backed engine stores its default (0) there, which the
-		// "<= 0" arm already keeps. Spelling an existence test for them would
-		// compare a numeric column to the empty string.
-		absentColumn := engine.Type(s.docEngine) == engine.EngineElasticsearch ||
-			engine.Type(s.docEngine) == engine.EngineOpenSearch
-		for key, value := range validity.numericConditions(absentColumn) {
+	// Only the document stores declare and write the numeric companions
+	// (valid_at_flt / invalid_at_flt) this pushdown ranges over. A column-backed
+	// table without the column (openGauss, Vastbase, OceanBase family) turns an
+	// unknown key into "matches no row" (1=0), and Infinity's existing tables
+	// gain only the occurred_* companions — so those engines keep the Go
+	// post-filter above, which is the authority for every engine anyway.
+	if memoryValidityPushdownSupported(s.docEngine) {
+		// The document stores leave an unwritten numeric field absent instead of
+		// storing a default of 0, so the "no companion" arm needs an existence
+		// test as well as the "<= 0" arm.
+		for key, value := range validity.numericConditions(true) {
 			conditionDict[key] = value
 		}
 	}
@@ -1588,7 +1609,9 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	// cover; with them present the engine already narrowed the candidate set.
 	fetchLimit := topN
 	if validity.active() {
-		fetchLimit = min((offset+topN)*2, maxMessageLimit)
+		// Pages past the old maxMessageLimit (100) were unreachable: the fetch
+		// was capped there while offset kept growing.
+		fetchLimit = memoryFetchLimitForValidity(offset, topN)
 	}
 
 	matchExprs := make([]interface{}, 0, 3)

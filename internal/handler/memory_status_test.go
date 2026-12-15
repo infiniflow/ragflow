@@ -104,6 +104,7 @@ func TestMemoryRetrieveParamsAcceptsOverridesInternally(t *testing.T) {
 func TestMemoryRetrieveParamsRejectsBadOverrides(t *testing.T) {
 	for name, overrides := range map[string]map[string]interface{}{
 		"unknown key":  {"denial_channel": "on"},
+		"removed knob": {"topic_layout": "sequence"},
 		"bad enum":     {"fusion": "magic"},
 		"ratio out of": {"observation_quota": 1.5},
 		"negative int": {"topic_quota": -1},
@@ -129,5 +130,35 @@ func TestMemoryExperimentKnobsMatchOverrides(t *testing.T) {
 		if _, ok := memoryRetrieveOverrides[name]; !ok {
 			t.Fatalf("knob %q has no override definition", name)
 		}
+	}
+}
+
+// TestMemoryRetrieveParamsKeepsFiltersAndRejectsUnknownProfile pins two fixes
+// from review: the POST body dropped agent_id/session_id/user_id that /facts
+// accepted, and profile was accepted without selecting anything.
+func TestMemoryRetrieveParamsKeepsFiltersAndRejectsUnknownProfile(t *testing.T) {
+	context, _ := retrieveContext(t)
+	request := &memoryRetrieveRequest{Query: "q", Limit: 5, AgentID: "agent-1", SessionID: "sess-1", UserID: "user-1"}
+	filterDict, _, ok := memoryRetrieveParams(context, request, false)
+	if !ok {
+		t.Fatalf("filters rejected: %s", context.Errors.String())
+	}
+	for key, want := range map[string]string{"agent_id": "agent-1", "session_id": "sess-1", "user_id": "user-1"} {
+		if got := filterDict[key]; got != want {
+			t.Fatalf("filterDict[%s] = %v, want %s", key, got, want)
+		}
+	}
+
+	contextDefault, _ := retrieveContext(t)
+	if _, _, ok := memoryRetrieveParams(contextDefault, &memoryRetrieveRequest{Query: "q", Profile: "default"}, false); !ok {
+		t.Fatalf("default profile rejected: %s", contextDefault.Errors.String())
+	}
+
+	contextUnknown, recorder := retrieveContext(t)
+	if _, _, ok := memoryRetrieveParams(contextUnknown, &memoryRetrieveRequest{Query: "q", Profile: "high_recall"}, false); ok {
+		t.Fatal("unknown profile was accepted")
+	}
+	if code := decodeBody(t, recorder)["code"]; code != float64(101) {
+		t.Fatalf("code = %v, want 101", code)
 	}
 }

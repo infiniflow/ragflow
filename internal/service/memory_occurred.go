@@ -70,10 +70,16 @@ var (
 		"dec": time.December,
 	}
 	// memoryWhenPrefixes are the wordings a `when` facet puts in front of a date.
+	// Deadlines ("by April 19", "due ...", "before ...") are deliberately absent:
+	// they name a due date, and turning one into the event's occurrence window
+	// invents a date the event does not claim.
 	memoryWhenPrefixes = []string{
-		"the week of", "week of", "by", "on", "before", "after", "from",
-		"starting", "due", "around", "during", "in", "at",
+		"the week of", "week of", "on", "after", "from",
+		"starting", "around", "during", "in", "at",
 	}
+	// memoryDeadlinePrefixes are the wordings that name a due date instead of an
+	// occurrence; the parser refuses them so the row stays undated.
+	memoryDeadlinePrefixes = []string{"by", "due", "before", "until"}
 )
 
 // parseMemoryStatedWindow reads a start (and end) from a fact's own `when`
@@ -84,6 +90,11 @@ func parseMemoryStatedWindow(value string, at time.Time) (start, end string, ok 
 	text := strings.ToLower(strings.TrimSpace(value))
 	if text == "" || at.IsZero() || text == "n/a" || text == "-" || text == "none" {
 		return "", "", false
+	}
+	for _, prefix := range memoryDeadlinePrefixes {
+		if strings.HasPrefix(text, prefix+" ") {
+			return "", "", false
+		}
 	}
 	for changed := true; changed; {
 		changed = false

@@ -246,6 +246,26 @@ func configSection(parserConfig map[string]any, keys ...string) map[string]any {
 	return nil
 }
 
+// memoryPromptOption reads an instruction injected by the caller of a memory
+// extraction (see memory_compile.withMemoryPromptOverrides). Empty means the
+// caller saved no customization.
+func memoryPromptOption(parserConfig map[string]any, key string) string {
+	options := common.GetMap(parserConfig, "options")
+	if options == nil {
+		return ""
+	}
+	value, _ := options[key].(string)
+	return strings.TrimSpace(value)
+}
+
+// MemoryUserInstruction returns the caller-supplied user prompt for a memory
+// extraction, or "" when none was saved. The compiler appends it to the user
+// message so a per-memory instruction reaches the model instead of being stored
+// and ignored.
+func MemoryUserInstruction(parserConfig map[string]any) string {
+	return memoryPromptOption(parserConfig, "memory_user_prompt")
+}
+
 // HypergraphPrompts mirrors _struct_hypergraph_prompts: it renders the node
 // (entity) and edge (relation) system prompts from the parser_config template.
 // The returned edge prompt still contains the "{known_nodes}" placeholder,
@@ -298,6 +318,12 @@ func HypergraphPrompts(parserConfig map[string]any, lang string) (nodePrompt, ed
 	}
 	if globalRules != "" {
 		nodeParts = append(nodeParts, "## Global Rules:\n"+globalRules)
+	}
+	// A prompt saved on the memory rides as its own section below the template's
+	// rules. The template keeps owning the JSON contract: replacing the prompt
+	// wholesale would let a saved edit drop the response schema.
+	if custom := memoryPromptOption(parserConfig, "memory_system_prompt"); custom != "" {
+		nodeParts = append(nodeParts, "## Caller Instructions for This Memory:\n"+custom)
 	}
 	if rulesE != "" {
 		nodeParts = append(nodeParts, "## Entity Extraction Rules:\n"+rulesE)

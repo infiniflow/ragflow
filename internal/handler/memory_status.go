@@ -48,7 +48,6 @@ var memoryRetrieveOverrides = map[string]string{
 	"topic_quota":       "int",
 	"entity_quota":      "int",
 	"raw_quota":         "int",
-	"topic_layout":      "string",
 	"observation_quota": "ratio",
 	"evidence_floor":    "ratio",
 	"superseded_last":   "enum:on,off",
@@ -61,7 +60,7 @@ var memoryRetrieveOverrides = map[string]string{
 var memoryExperimentKnobs = []string{
 	"arms", "boosts", "entity_quota", "evidence_floor", "fusion",
 	"observation_quota", "pool", "raw_quota", "superseded_last",
-	"topic_layout", "topic_quota",
+	"topic_quota",
 }
 
 // memoryExperimentQueryOverride returns the first experiment knob a legacy
@@ -85,6 +84,9 @@ type memoryRetrieveRequest struct {
 	Limit               int                    `json:"limit"`
 	Offset              int                    `json:"offset"`
 	Types               []string               `json:"types"`
+	AgentID             string                 `json:"agent_id"`
+	SessionID           string                 `json:"session_id"`
+	UserID              string                 `json:"user_id"`
 	AsOf                string                 `json:"as_of"`
 	ValidAtFrom         string                 `json:"valid_at_from"`
 	ValidAtTo           string                 `json:"valid_at_to"`
@@ -92,7 +94,6 @@ type memoryRetrieveRequest struct {
 	Profile             string                 `json:"profile"`
 	SimilarityThreshold *float64               `json:"similarity_threshold"`
 	KeywordsSimilarityW *float64               `json:"keywords_similarity_weight"`
-	ModelID             string                 `json:"model_id"`
 	Overrides           map[string]interface{} `json:"overrides"`
 }
 
@@ -188,12 +189,31 @@ func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest, intern
 	if len(request.Types) > 0 {
 		filterDict["message_type"] = request.Types
 	}
+	// The body is the POST form of the same filters /facts takes; dropping
+	// them silently would make a POST request answer a different question than
+	// the same parameters on GET.
+	for key, value := range map[string]string{
+		"agent_id":   request.AgentID,
+		"session_id": request.SessionID,
+		"user_id":    request.UserID,
+	} {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			filterDict[key] = trimmed
+		}
+	}
 	params := map[string]interface{}{
 		"query":                      request.Query,
 		"similarity_threshold":       similarityThreshold,
 		"keywords_similarity_weight": keywordsWeight,
 		"top_n":                      limit,
 		"offset":                     request.Offset,
+	}
+	// Only the default profile exists today. Accepting a name that selects
+	// nothing is worse than rejecting it: the caller would believe a preset
+	// was applied.
+	if profile := strings.TrimSpace(request.Profile); profile != "" && profile != "default" {
+		common.RespondError(c, common.CodeArgumentError, "unknown profile: "+profile)
+		return nil, nil, false
 	}
 	for key, value := range map[string]string{
 		"as_of":         request.AsOf,

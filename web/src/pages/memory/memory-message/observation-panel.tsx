@@ -20,6 +20,11 @@ const statusClassNames: Record<MemoryConsolidationStatus, string> = {
   idle: 'bg-state-success-5 text-state-success',
   pending: 'bg-state-warning-5 text-state-warning',
   running: 'bg-state-warning-5 text-state-warning',
+  // waiting: parked because extraction still owns rows — work is queued, not done.
+  waiting: 'bg-state-warning-5 text-state-warning',
+  // exhausted: the pass gave up after repeated failures and needs the action,
+  // not another poll; showing it as idle would hide the only state that needs a person.
+  exhausted: 'bg-state-error-5 text-state-error',
   failed: 'bg-state-error-5 text-state-error',
 };
 
@@ -29,6 +34,10 @@ const statusLabel = (status: MemoryConsolidationStatus) => {
       return t('memory.messages.consolidationPending');
     case 'running':
       return t('memory.messages.consolidationRunning');
+    case 'waiting':
+      return t('memory.messages.consolidationWaiting');
+    case 'exhausted':
+      return t('memory.messages.consolidationExhausted');
     case 'failed':
       return t('memory.messages.consolidationFailed');
     default:

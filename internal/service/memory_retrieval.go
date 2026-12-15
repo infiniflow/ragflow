@@ -29,6 +29,7 @@ package service
 
 import (
 	"context"
+	"ragflow/internal/engine"
 	"regexp"
 	"sort"
 	"strings"
@@ -198,6 +199,31 @@ func orderSupersededLast(rows []*memoryFusionScore) []*memoryFusionScore {
 // cut from and what a reranker can reorder. Without a reranker the old code used
 // offset+topN, which made balanceMemoryPageByDate a no-op on the default
 // configuration because it never saw a pool deeper than the page.
+// memoryValidityPushdownSupported reports whether the backing engine stores
+// the numeric timestamp companions the as-of / window pushdown filters on.
+func memoryValidityPushdownSupported(docEngine engine.DocEngine) bool {
+	if docEngine == nil {
+		return false
+	}
+	switch engine.Type(docEngine) {
+	case engine.EngineElasticsearch, engine.EngineOpenSearch:
+		return true
+	default:
+		return false
+	}
+}
+
+// memoryFetchLimitForValidity bounds the pre-filter over-fetch: the engine is
+// asked for enough rows to cover the page after the Go post-filter drops rows,
+// without the fixed 100-row ceiling that made any page past 100 unreachable.
+func memoryFetchLimitForValidity(offset, topN int) int {
+	want := (offset + topN) * 2
+	if want < maxMessageLimit {
+		want = maxMessageLimit
+	}
+	return want
+}
+
 func memoryFusionDepth(offset, topN int, reranked bool) int {
 	depth := offset + topN
 	factor := memoryNoRerankDepthFactor
@@ -317,7 +343,10 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// on "no deeper than the page", so the balance never ran on the default
 	// configuration. Both paths therefore fetch past the page; the arms already
 	// cap at memoryArmCandidateCap, so this only moves the truncation point.
-	depth := memoryFusionDepth(0, topN, memoryRerankEnabled(memories[0]))
+	// The depth has to include the offset: with depth computed for page one only,
+	// everything after the fixed head was sliced away and any page past it came
+	// back empty.
+	depth := memoryFusionDepth(offset, topN, memoryRerankEnabled(memories[0]))
 
 	// Keep the fused tail for later offsets, but rerank only the same bounded
 	// head on every request for a given page size.
@@ -338,22 +367,18 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	}
 	trace.fused("validity", candidates)
 	candidates = s.rerankMemoryRows(ctx, memories[0], question, candidates)
-	// A superseded statement and the one that replaced it compete for the same
-	// page slots on equal terms: the invalidated row often ranks higher because
-	// it matches the question's wording, and the answer then reports a value the
-	// conversation already moved past. On a point-value question the current
-	// statement has to lead, so rows the memory closed are pushed behind the
-	// rows still in force. The order inside each group is untouched, and the
-	// pass is opt-in because a contradiction question needs the closed row.
-	if memorySupersededLastOn(params) {
-		candidates = orderSupersededLast(candidates)
-		trace.fused("superseded_last", candidates)
-	}
 	// The boosts correct the probability a row already has: recency, a closed
 	// validity, and how many statements agree. They are small multipliers, so
 	// they reorder near-ties and never lift an unjudged row over a judged one.
 	applyMemoryRowBoosts(candidates, params)
 	trace.fused("after_ranking", candidates)
+	// After the boosts, not before: applyMemoryRowBoosts re-sorts the list by
+	// score, which undid the partition whenever it ran last. The pass is
+	// opt-in because a contradiction question needs the closed row.
+	if memorySupersededLastOn(params) {
+		candidates = orderSupersededLast(candidates)
+		trace.fused("superseded_last", candidates)
+	}
 	prefix := s.fetchMemoryPrefixChannels(ctx, memories, conditionDict, question, threshold, 0, params)
 	prefix.capAutoBudget(topN, 0, len(candidates))
 

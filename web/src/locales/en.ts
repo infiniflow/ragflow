@@ -434,6 +434,8 @@ Memory facts: Facts extracted from the conversation, built into a hindsight-styl
         consolidationQueueFailed: 'Failed to queue consolidation.',
         consolidationIdle: 'Up to date',
         consolidationPending: 'Pending',
+        consolidationWaiting: 'Waiting for extraction',
+        consolidationExhausted: 'Gave up after repeated failures',
         consolidationRunning: 'Running',
         consolidationFailed: 'Failed',
         consolidatedAt: 'Consolidated at',

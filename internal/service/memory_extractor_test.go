@@ -61,8 +61,9 @@ func pinMemoryTaskLeaseTimings(t *testing.T, interval, timeout time.Duration) {
 }
 
 // TestFormatMemoryTimeKeepsParsedWallClock: an offset-bearing or
-// Z-suffixed ISO timestamp must keep its own wall clock — never be
-// converted to UTC the way time.Time.UTC would.
+// Z-suffixed ISO timestamp names an instant: it is converted to the server
+// zone the stored layout uses, so the instant is the one the value named
+// (a Z value must not be written with its UTC wall clock). Never UTC either.
 func TestFormatMemoryTimeKeepsParsedWallClock(t *testing.T) {
 	fallback := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
@@ -72,7 +73,7 @@ func TestFormatMemoryTimeKeepsParsedWallClock(t *testing.T) {
 	}{
 		{name: "offset iso", value: "2026-08-20T10:05:00+08:00", want: "2026-08-20 10:05:00"},
 		{name: "offset iso with fractional seconds", value: "2026-08-20T10:05:00.123+08:00", want: "2026-08-20 10:05:00"},
-		{name: "zulu iso", value: "2026-08-20T02:05:00Z", want: "2026-08-20 02:05:00"},
+		{name: "zulu iso", value: "2026-08-20T02:05:00Z", want: time.Date(2026, 8, 20, 2, 5, 0, 0, time.UTC).In(time.Local).Format(memoryTimeLayout)},
 		{name: "naive iso", value: "2026-08-20T10:05:00", want: "2026-08-20 10:05:00"},
 		{name: "storage layout", value: "2026-08-20 10:05:00", want: "2026-08-20 10:05:00"},
 		{name: "date only", value: "2026-08-20", want: "2026-08-20 00:00:00"},
@@ -1082,5 +1083,18 @@ func TestUpdateTaskProgressReturnsPersistenceError(t *testing.T) {
 	svc := &MemoryMessageService{taskDAO: dao.NewTaskDAO(), memories: NewMemoryService(db, nil)}
 	if err := svc.updateTaskProgress(t.Context(), "mem-task-1", 1.0, "completed"); err == nil {
 		t.Fatal("updateTaskProgress() error = nil, want persistence error")
+	}
+}
+
+// TestNormalizeTimeKeepsOffsetBearingInstants pins the timezone fix: a value
+// that carries an offset names an instant, and formatting it as-is kept the
+// offset's wall clock while dropping the offset, shifting the stored time.
+func TestNormalizeTimeKeepsOffsetBearingInstants(t *testing.T) {
+	want := time.Date(2024, 5, 10, 10, 0, 0, 0, time.Local).Format(memoryTimeLayout)
+	if got, err := NormalizeConversationAt("2024-05-10T02:00:00Z"); err != nil || got != want {
+		t.Fatalf("NormalizeConversationAt(Z) = (%q, %v), want %q", got, err, want)
+	}
+	if got, ok := normalizeMemoryTime("2024-05-10T02:00:00Z"); !ok || got != want {
+		t.Fatalf("normalizeMemoryTime(Z) = (%q, %v), want %q", got, ok, want)
 	}
 }

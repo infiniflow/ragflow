@@ -140,7 +140,11 @@ func (s *CompilationTemplateService) ListBuiltins(ctx context.Context) ([]*Built
 
 // LoadWikiPresets loads the wiki page-structure presets from the
 func (s *CompilationTemplateService) LoadWikiPresets() ([]*WikiPreset, error) {
-	wikiDir := filepath.Join(utility.GetProjectBaseDirectory(), "internal", "ingestion", "knowledge_compile", "templates", "wiki")
+	dir, err := resolveKnowledgeCompileTemplateDir(knowledgeCompileTemplateDirCandidates())
+	if err != nil {
+		return []*WikiPreset{}, nil
+	}
+	wikiDir := filepath.Join(dir, "wiki")
 	entries, err := os.ReadDir(wikiDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -297,8 +301,54 @@ func (s *CompilationTemplateService) sortBuiltins(templates []*BuiltinTemplate) 
 	return templates
 }
 
+// knowledgeCompileTemplateDirCandidates returns the directories the built-in
+// compilation templates may live in, in trial order.
+//
+// The source tree keeps them under internal/ingestion/knowledge_compile/templates.
+// A packaged desktop build has no source tree: desktop/stage-resources.sh copies
+// the directory into conf/knowledge_compile_templates, next to the other staged
+// catalogues, and that path resolves from the executable rather than the working
+// directory. Resolving only from the working directory is why a clean install
+// could not find memory_facts.yaml and every memory extraction produced zero
+// facts with a "template not found" warning nobody saw.
+func knowledgeCompileTemplateDirCandidates() []string {
+	candidates := make([]string, 0, 12)
+	if conf := utility.ConfDir(); conf != "" {
+		candidates = append(candidates, filepath.Join(conf, "knowledge_compile_templates"))
+	}
+	relative := filepath.Join("internal", "ingestion", "knowledge_compile", "templates")
+	if wd, err := os.Getwd(); err == nil {
+		dir := wd
+		for depth := 0; depth < 8; depth++ {
+			candidates = append(candidates, filepath.Join(dir, relative))
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	candidates = append(candidates, filepath.Join(utility.GetProjectBaseDirectory(), relative), relative)
+	return candidates
+}
+
+// resolveKnowledgeCompileTemplateDir returns the first candidate that exists as
+// a directory, or an error naming every place that was tried.
+func resolveKnowledgeCompileTemplateDir(candidates []string) (string, error) {
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("knowledge compile templates directory not found (tried %s)",
+		strings.Join(candidates, ", "))
+}
+
 func loadBuiltinTemplates() ([]*BuiltinTemplate, error) {
-	dir := filepath.Join(utility.GetProjectBaseDirectory(), "internal", "ingestion", "knowledge_compile", "templates")
+	dir, err := resolveKnowledgeCompileTemplateDir(knowledgeCompileTemplateDirCandidates())
+	if err != nil {
+		return nil, err
+	}
 	templates, err := loadBuiltinTemplatesFromFS(os.DirFS(dir))
 	if err != nil {
 		return nil, err

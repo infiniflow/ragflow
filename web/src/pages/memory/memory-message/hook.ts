@@ -27,7 +27,13 @@ export const useFetchMemoryMessageList = () => {
     gcTime: 0,
     refetchInterval: (query) => {
       const status = query.state.data?.consolidation?.status;
-      return status === 'pending' || status === 'running' ? 4000 : false;
+      // waiting is a queued pass parked behind extraction: still moving, so keep
+      // the view fresh instead of freezing it as if the pass were done.
+      return status === 'pending' ||
+        status === 'running' ||
+        status === 'waiting'
+        ? 4000
+        : false;
     },
     queryFn: async () => {
       if (memoryBaseId) {
@@ -53,9 +59,18 @@ export const useFetchMemoryMessageList = () => {
   };
 };
 
+// The displayed memory is `?id=` first, route param second; the action has to
+// resolve the same way, or a page opened with a query id consolidates a
+// different memory than the one on screen.
+const useDisplayedMemoryId = () => {
+  const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  return searchParams.get('id') || (id as string);
+};
+
 export const useConsolidationAction = () => {
   const queryClient = useQueryClient();
-  const { id: memoryId } = useParams();
+  const memoryId = useDisplayedMemoryId();
   const { mutateAsync, isPending } = useMutation({
     mutationKey: [MemoryApiAction.TriggerMemoryConsolidation],
     mutationFn: async () => {
@@ -86,7 +101,7 @@ export const useConsolidationAction = () => {
 // same rows would fail and be skipped again.
 export const useResetConsolidation = () => {
   const queryClient = useQueryClient();
-  const { id: memoryId } = useParams();
+  const memoryId = useDisplayedMemoryId();
   const { mutateAsync, isPending } = useMutation({
     mutationKey: [MemoryApiAction.ResetMemoryConsolidation],
     mutationFn: async () => {

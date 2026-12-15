@@ -29,6 +29,8 @@ export type MemoryConsolidationStatus =
   | 'idle'
   | 'pending'
   | 'running'
+  | 'waiting'
+  | 'exhausted'
   | 'failed';
 
 export interface IMemoryConsolidation {

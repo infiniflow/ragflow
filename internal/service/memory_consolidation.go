@@ -1900,7 +1900,10 @@ func (s *MemoryService) ResetConsolidation(ctx context.Context, memoryID string)
 			"memory_id": []string{mem.ID},
 			"exists":    "consolidation_failed_at",
 		},
-		map[string]interface{}{"consolidation_failed_at": nil},
+		// "" rather than nil: the mark is a string column and every engine
+		// and mapper handles an empty string; a nil value is what
+		// update-by-query backends can reject, which leaves rows unmergeable.
+		map[string]interface{}{"consolidation_failed_at": ""},
 		indexNames[0], mem.ID); err != nil {
 		return nil, fmt.Errorf("memory: reset consolidation failures for %s: %w", mem.ID, err)
 	}

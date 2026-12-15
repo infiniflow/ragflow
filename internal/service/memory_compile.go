@@ -41,7 +41,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -106,35 +105,15 @@ func builtinMemoryTemplate(kind string) (*BuiltinTemplate, error) {
 // desktop runs do not, and a missing template would silently disable every
 // memory pipeline.
 func memoryTemplates() ([]*BuiltinTemplate, error) {
-	dir, err := findMemoryTemplateDir()
+	dir, err := resolveKnowledgeCompileTemplateDir(knowledgeCompileTemplateDirCandidates())
 	if err != nil {
-		return loadBuiltinTemplates()
+		return nil, err
 	}
 	templates, err := loadBuiltinTemplatesFromFS(os.DirFS(dir))
 	if err != nil {
 		return nil, err
 	}
 	return templates, nil
-}
-
-func findMemoryTemplateDir() (string, error) {
-	relative := filepath.Join("internal", "ingestion", "knowledge_compile", "templates")
-	dir, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	for depth := 0; depth < 8; depth++ {
-		candidate := filepath.Join(dir, relative)
-		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
-			return candidate, nil
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return "", fmt.Errorf("memory template directory not found above %q", relative)
 }
 
 // memscope names the compile scope of one memory. The compiler keys its
@@ -174,6 +153,54 @@ func withObservationTime(config map[string]any, at time.Time) map[string]any {
 	return pinned
 }
 
+// withMemoryPromptOverrides carries the prompts saved on the memory into the
+// extraction.
+//
+// system_prompt and user_prompt are editable on the memory and documented as the
+// extraction prompts, but extraction reads the compilation template — so a saved
+// customization used to be stored, returned by the API, and never sent to the
+// model. A customized system_prompt rides as an extra instruction section below
+// the template's rules (the template keeps owning the JSON contract); a
+// user_prompt is appended to the user message. The default system prompt is the
+// template's own text and adds nothing.
+func withMemoryPromptOverrides(config map[string]any, mem *CreateMemoryResponse) map[string]any {
+	if mem == nil {
+		return config
+	}
+	customSystem := ""
+	if mem.SystemPrompt != nil {
+		saved := strings.TrimSpace(*mem.SystemPrompt)
+		if saved != "" && saved != strings.TrimSpace(PromptAssembler{}.AssembleSystemPrompt(mem.MemoryType)) {
+			customSystem = saved
+		}
+	}
+	userPrompt := ""
+	if mem.UserPrompt != nil {
+		userPrompt = strings.TrimSpace(*mem.UserPrompt)
+	}
+	if customSystem == "" && userPrompt == "" {
+		return config
+	}
+	pinned := make(map[string]any, len(config)+1)
+	for key, value := range config {
+		pinned[key] = value
+	}
+	options := make(map[string]any)
+	if existing, ok := config["options"].(map[string]any); ok {
+		for key, value := range existing {
+			options[key] = value
+		}
+	}
+	if customSystem != "" {
+		options["memory_system_prompt"] = customSystem
+	}
+	if userPrompt != "" {
+		options["memory_user_prompt"] = userPrompt
+	}
+	pinned["options"] = options
+	return pinned
+}
+
 // compileMemoryKind runs one memory pipeline over the conversation's windows.
 func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *CreateMemoryResponse, kind string, chunks []kccommon.Chunk, llmRef, sourceID, taskID string, conversationAt time.Time, windowSources map[string]memoryFactSource) ([]extractedMemory, error) {
 	template, err := builtinMemoryTemplate(kind)
@@ -181,6 +208,7 @@ func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *Creat
 		return nil, fmt.Errorf("%w: %w", errPermanentMemoryTask, err)
 	}
 	templateConfig := withObservationTime(map[string]any(template.Config), conversationAt)
+	templateConfig = withMemoryPromptOverrides(templateConfig, mem)
 
 	deps, err := kccommon.ResolveDeps(ctx, mem.TenantID, llmRef, mem.EmbdID)
 	if err != nil {
@@ -530,7 +558,10 @@ func dedupeExtractedFacts(items []extractedMemory) []extractedMemory {
 		if utf8.RuneCountInString(normalizeFactText(item.Content)) < 2 {
 			continue
 		}
-		key := factKey(item.MessageType, item.Content)
+		// The window is part of an event's identity: the same statement raised
+		// on two dates ("standup on Monday" / "standup on Friday") is two rows,
+		// and dropping the date from the key lost the second one.
+		key := factKey(item.MessageType, item.Content) + "\x00" + item.OccurredStart + "\x00" + item.OccurredEnd
 		if index, duplicate := seen[key]; duplicate {
 			out[index].Meta.Sources = append(out[index].Meta.Sources, item.Meta.Sources...)
 			continue

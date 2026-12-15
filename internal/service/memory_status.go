@@ -79,7 +79,19 @@ func (s *MemoryService) GetMemoryStatus(ctx context.Context, memoryID string) (m
 	if value, ok := tasks["outstanding"].(int64); ok {
 		outstanding = value
 	}
-	settled := outstanding == 0 && !memoryStatusUnsettled[state]
+	// A memory that was just created has no task row yet and no rows: counting
+	// only the counters calls that settled while the write is still on its way
+	// in. Something has to have been observed — a row of any family, or an
+	// outstanding task — before "nothing left to do" means done.
+	hasRows := false
+	for _, count := range rows {
+		if value, ok := count.(int64); ok && value > 0 {
+			hasRows = true
+			break
+		}
+	}
+	started := hasRows || outstanding > 0
+	settled := started && outstanding == 0 && !memoryStatusUnsettled[state]
 	return map[string]interface{}{
 		"memory_id":     memory.ID,
 		"rows":          rows,

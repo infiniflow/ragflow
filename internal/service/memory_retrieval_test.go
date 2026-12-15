@@ -1430,3 +1430,36 @@ func TestMemoryRetrievalPaginationIncludesPrefixOnlyOnce(t *testing.T) {
 		t.Fatalf("got %d distinct rows, want topic and all 6 facts", len(seen))
 	}
 }
+
+// TestMemoryValidityPushdownOnlyOnDocumentStores pins the capability gate: only
+// engines whose memory schema declares the numeric companions may receive the
+// as-of / window filter. A column-backed table without the column turns the
+// unknown key into "matches no row" (1=0), so pushing it down returned empty
+// pages on openGauss (and Infinity's older tables lack the companions too).
+func TestMemoryValidityPushdownOnlyOnDocumentStores(t *testing.T) {
+	// The helper inspects engine.Type, so a fake engine of each type is enough.
+	for name, want := range map[string]bool{
+		"elasticsearch": true,
+		"opensearch":    true,
+		"opengauss":     false,
+		"vastbase":      false,
+		"infinity":      false,
+	} {
+		docEngine := &memoryMessageDocEngine{engineType: name}
+		if got := memoryValidityPushdownSupported(docEngine); got != want {
+			t.Fatalf("%s: pushdown supported = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// TestMemoryFetchLimitForValidityReachesPastTheOldCap pins the deep-page fix:
+// the pre-filter over-fetch used to be capped at maxMessageLimit (100), so a
+// page whose offset was already past 100 could never be filled.
+func TestMemoryFetchLimitForValidityReachesPastTheOldCap(t *testing.T) {
+	if got := memoryFetchLimitForValidity(0, 20); got < maxMessageLimit {
+		t.Fatalf("first page fetch = %d, want at least %d", got, maxMessageLimit)
+	}
+	if got := memoryFetchLimitForValidity(120, 20); got <= maxMessageLimit {
+		t.Fatalf("deep page fetch = %d, want more than the old cap %d", got, maxMessageLimit)
+	}
+}

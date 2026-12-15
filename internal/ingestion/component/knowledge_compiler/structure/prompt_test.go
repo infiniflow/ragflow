@@ -182,3 +182,42 @@ func TestFilterConfigFieldsNarrowsSections(t *testing.T) {
 		}
 	})
 }
+
+// TestHypergraphPromptsCarriesTheSavedMemoryInstruction pins the fix for saved
+// extraction prompts being ignored: a memory's customized system_prompt arrives
+// as options.memory_system_prompt and must render as its own section, while the
+// template's own rules and JSON contract stay in place.
+func TestHypergraphPromptsCarriesTheSavedMemoryInstruction(t *testing.T) {
+	base := map[string]any{
+		"options": map[string]any{"observation_time": "2024-05-01"},
+		"entity": map[string]any{
+			"description": "facts",
+			"fields":      []any{map[string]any{"type": "content", "description": "the fact"}},
+		},
+	}
+	plain, _ := HypergraphPrompts(base, "")
+	if strings.Contains(plain, "Caller Instructions") {
+		t.Fatalf("no prompt was saved, yet the section appeared: %q", plain)
+	}
+
+	withPrompt := map[string]any{
+		"options": map[string]any{
+			"observation_time":     "2024-05-01",
+			"memory_system_prompt": "Ignore meetings older than 2024.",
+		},
+		"entity": base["entity"],
+	}
+	custom, _ := HypergraphPrompts(withPrompt, "")
+	if !strings.Contains(custom, "## Caller Instructions for This Memory:\nIgnore meetings older than 2024.") {
+		t.Fatalf("saved instruction missing from the node prompt:\n%s", custom)
+	}
+	if !strings.Contains(custom, "## Response Format:") {
+		t.Fatalf("the template lost its JSON contract:\n%s", custom)
+	}
+	if got := MemoryUserInstruction(map[string]any{"options": map[string]any{"memory_user_prompt": " Answer in bullet points. "}}); got != "Answer in bullet points." {
+		t.Fatalf("MemoryUserInstruction = %q", got)
+	}
+	if got := MemoryUserInstruction(base); got != "" {
+		t.Fatalf("MemoryUserInstruction without an option = %q, want empty", got)
+	}
+}

@@ -73,7 +73,11 @@ func NormalizeConversationAt(value string) (string, error) {
 		"2006-01-02",
 	} {
 		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil && isValidMemoryTime(parsed) {
-			return parsed.Format(memoryTimeLayout), nil
+			// A value that carries its own offset names an instant, not a wall
+			// clock: formatting the parsed value as-is kept the offset's wall
+			// time and dropped the offset, shifting the stored instant by the
+			// difference. Convert to the server zone the stored layout uses.
+			return parsed.In(time.Local).Format(memoryTimeLayout), nil
 		}
 	}
 	return "", fmt.Errorf("conversation_at %q is not a valid timestamp", value)
@@ -559,6 +563,16 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 		memoryTypes = dao.GetMemoryTypeHuman(mem.Memory.MemoryType)
 	}
 	kinds := resolveMemoryCompileKinds(memoryTypes)
+	if len(kinds) == 0 && dao.MemoryTypeNeedsFactsBackfill(mem.Memory.MemoryType) {
+		// A row written before the pipelines were collapsed carries a notes bit
+		// and no facts bit. Decoding it yields no compile kind, and returning
+		// here marks the task complete with zero rows: the memory looks
+		// extracted while nothing was ever written. The migration backfills
+		// these rows; this keeps one working until it runs.
+		common.Warn(fmt.Sprintf("memory: %s carries a legacy memory_type (%d); extracting as memory_facts",
+			mem.ID, mem.Memory.MemoryType))
+		kinds = append([]string(nil), MemoryCompileKinds...)
+	}
 	if len(kinds) == 0 {
 		return []extractedMemory{}, nil
 	}
@@ -1005,12 +1019,16 @@ func normalizeMemoryTime(value string) (string, bool) {
 		return "", false
 	}
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
-		if t, err := time.Parse(layout, v); err == nil {
-			if !isValidMemoryTime(t) {
-				return "", false
-			}
-			return t.Format(memoryTimeLayout), true
+		// zone-less layouts are wall clock in the server zone the stored value
+		// uses; RFC3339 carries an instant and is converted to that zone.
+		parsed, err := time.ParseInLocation(layout, v, time.Local)
+		if err != nil {
+			continue
 		}
+		if !isValidMemoryTime(parsed) {
+			return "", false
+		}
+		return parsed.In(time.Local).Format(memoryTimeLayout), true
 	}
 	return "", false
 }

@@ -39,6 +39,18 @@ const (
 	MemoryTypeFacts = 0b10000 // hindsight-style fact graph
 )
 
+// MemoryTypeLegacyNotes are the semantic/episodic/procedural bits rows carried
+// before the pipelines were collapsed into memory_facts. They are decoded only
+// to recognise a row that still needs the backfill; no new row should set them.
+const MemoryTypeLegacyNotes = 0b00010 | 0b00100 | 0b01000
+
+// MemoryTypeNeedsFactsBackfill reports a row written under the old pipeline
+// bits: it selected a notes pipeline and has no facts bit. Extraction would
+// decode it to no compile kind and store nothing.
+func MemoryTypeNeedsFactsBackfill(configured int64) bool {
+	return configured&int64(MemoryTypeFacts) == 0 && configured&int64(MemoryTypeLegacyNotes) != 0
+}
+
 // MemoryTypeMap maps memory type names to bit flags.
 var MemoryTypeMap = map[string]int{
 	"raw":          MemoryTypeRaw,
@@ -201,7 +213,7 @@ func (dao *MemoryDAO) GetByIDs(ctx context.Context, db *gorm.DB, ids []string) (
 //
 // Example:
 //
-//	updates := map[string]interface{}{"name": "NewName", "memory_type": []string{"semantic"}}
+//	updates := map[string]interface{}{"name": "NewName", "memory_type": []string{"memory_facts"}}
 //	err := dao.UpdateByID("memory123", updates)
 func (dao *MemoryDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	if updates == nil || len(updates) == 0 {

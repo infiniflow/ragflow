@@ -5742,7 +5742,7 @@ curl --location 'http://{address}/api/v1/memories' \
 --header 'Authorization: Bearer <YOUR_API_KEY>' \
 --data-raw '{
     "name": "new_memory_1",
-    "memory_type": ["raw", "semantic"],
+    "memory_type": ["raw", "memory_facts"],
     "embd_id": "BAAI/bge-large-zh-v1.5@BAAI",
     "llm_id": "glm-4-flash@ZHIPU-AI"
 }'
@@ -5761,13 +5761,10 @@ curl --location 'http://{address}/api/v1/memories' \
 
   Specifies the types of memory to extract. Available options:
 
-  - `raw`: The raw dialogue content between the user and the agent . *Always stored.*
-  - `semantic`: Time-invariant knowledge — identity, role, background, stable preferences, skills, relationships, constraints. Each row carries `valid_at` / `invalid_at`.
-  - `episodic`: Time-bound events and experiences. `valid_at` is the event start, `invalid_at` the event end.
-  - `procedural`: A repeatable way of doing something, with its goal, steps, preconditions and tools.
-  - `memory_facts`: The separate fact graph — one row per durable statement, with `fact_type` (`world` / `assistant`), `fact_kind` (`event` / `conversation`), an occurrence window for events, and the entities it names.
+  - `raw`: The raw dialogue content between the user and the agent. *Always stored.*
+  - `memory_facts`: The fact graph — one row per durable statement, with `fact_type` (`world` / `assistant`), `fact_kind` (`event` / `conversation`), an occurrence window for events, and the entities it names.
 
-  `semantic`, `episodic` and `procedural` are the three shapes of the `memory_notes` pipeline; `memory_notes` is accepted as the shorthand for all three, and the selection decides which shapes the compiler is asked to produce. Omitting `memory_type` runs every shape of the notes pipeline.
+  `memory_facts` is the only extraction pipeline. (The former `semantic` / `episodic` / `procedural` shapes were one pipeline with three prompt sections and are no longer accepted; rows created under them are migrated to `memory_facts` at startup.)
 
 - `embd_id`: `string`, *Required*
 
@@ -5901,13 +5898,11 @@ curl --location --request PUT 'http://{address}/api/v1/memories/d6775d4eeada11f0
 
 - `system_prompt`: (*Body parameter*), `string`, *Optional*
 
-  Defines the system-level instructions and role for the AI assistant. It is automatically assembled based on the selected `memory_type` by `PromptAssembler` in `memory/utils/prompt_util.py`. This prompt sets the foundational behavior and context for the entire conversation.
-
-  - Keep the `OUTPUT REQUIREMENTS` and `OUTPUT FORMAT` parts unchanged.
+  Extraction instructions for this memory. When it differs from the built-in default (auto-assembled from the selected `memory_type`), it is sent to the model as an additional instruction section alongside the built-in extraction template; the template keeps owning the output JSON contract, so a customized prompt cannot break extraction.
 
 - `user_prompt`: (*Body parameter*), `string`, *Optional*
 
-  Represents the user's custom setting, which is the specific question or instruction the AI needs to respond to directly. Defaults to `None`.
+  An extra instruction appended to the extraction request's user message. Defaults to `null` (no extra instruction).
 
 #### Response
 
@@ -5951,7 +5946,7 @@ List memories.
 ##### Request example
 
 ```bash
-curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&memory_type=semantic%2Cepisodic' \
+curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&memory_type=memory_facts' \
 --header 'Authorization: Bearer <YOUR_API_KEY>'
 ```
 
@@ -5966,9 +5961,7 @@ curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&
   The type of memory (as set during creation). A memory matches if its type is **included in** the provided value(s). Available options:
 
   - `raw`
-  - `semantic`
-  - `episodic`
-  - `procedural`
+  - `memory_facts`
 
 - `storage_type`: `enum<string>`, *Optional*
 
@@ -6005,7 +5998,7 @@ Success:
                 "id": "d6775d4eeada11f08ca284ba59bc53c7",
                 "memory_type": [
                     "raw",
-                    "semantic"
+                    "memory_facts"
                 ],
                 "name": "new_memory_1",
                 "owner_name": "Lynn",
@@ -6078,9 +6071,7 @@ Success
         "memory_size": 5242880,
         "memory_type": [
             "raw",
-            "semantic",
-            "episodic",
-            "procedural"
+            "memory_facts"
         ],
         "name": "mem1222",
         "owner_name": null,
@@ -6228,7 +6219,7 @@ Success
                             "invalid_at": "None",
                             "memory_id": "6c8983badede11f083f184ba59bc53c7",
                             "message_id": 236,
-                            "message_type": "semantic",
+                            "message_type": "memory_facts",
                             "session_id": "65b89ab8e96411f08d4e84ba59bc53c7",
                             "source_id": 233,
                             "status": true,
@@ -6557,7 +6548,7 @@ curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20yo
 
 - `message_type`: `string` or `list[string]`, *Optional*
 
-  Restricts the result to certain message types. Rows are stored under the shape they were extracted as, so the accepted values are `raw`, `semantic`, `episodic`, `procedural`, `memory_facts` and `observation` (the consolidated rows). `memory_notes` is accepted as the shorthand for `semantic`, `episodic` and `procedural`. Omitting it returns every extracted type, so a raw-only search must pass `raw` (see [List Memory Facts](#list-memory-facts)).
+  Restricts the result to certain message types. Rows are stored under the type they were extracted as, so the accepted values are `raw`, `memory_facts`, `memory_transcript`, `memory_topics` and `observation` (the consolidated rows). Omitting it returns every extracted type, so a raw-only search must pass `raw` (see [List Memory Facts](#list-memory-facts)). Raw rows are truncated to 1200 characters unless `raw_agent_chars` asks for a different bound; an explicit `0` returns the full text.
 
 - `as_of`: `timestamp`, *Optional*
 
@@ -6745,7 +6736,7 @@ curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53
 
 - `message_type`: `string` or `list[string]`, *Optional*
 
-  Restricts the result to specific fact types (`semantic`, `episodic`, `procedural`, `memory_facts`, `observation`). Defaults to all of them; `memory_notes` is accepted as the shorthand for the first three.
+  Restricts the result to specific row types: `memory_facts`, `memory_transcript`, `memory_topics` and `observation`. Defaults to the memory's fact types (see [Retrieve Memory Facts](#retrieve-memory-facts)).
 
 - `limit`: `int`, *Optional*
 
@@ -6796,7 +6787,13 @@ Optional fields appear only when the row carries them:
 - `rerank_score`: `float`. The reranker's own score, present only when a reranker is configured on the memory and it judged this row.
 - `retrieval`: `string`. Comma-separated names of the recall arms that surfaced the row (`semantic`, `bm25`, `graph`, `temporal`).
 - `conflict_of`: `string`. The id of the row this one contradicts, when the memory paired two opposing statements.
-- `sources`: `list[string]`. The message ids the row was extracted from.
+- `sources`: `list[object]`. Where the row was extracted from:
+
+  - `raw_message_id`: `string`. The message the evidence came from.
+  - `window_id`: `string`. The extraction window the row was produced in.
+  - `start_byte` / `end_byte`: `int`. The byte span of the evidence inside that window.
+  - `turn_numbers` / `evidence_turn_numbers`: `list[int]`. The turns the window and the evidence cover.
+  - `evidence`: `string`. The extractor's quoted evidence for the statement.
 - `extraction_description`: `string`. The extractor's own note on the statement.
 - `context`: `string`. The scope the memory was written under (for example the project a preference belongs to). This is the memory's description at write time, not the surrounding conversation.
 - `fact_kind`: `string`. `event`, `preference`, or another extractor kind; distinguishes "an event with no date" from "a preference".
@@ -6866,10 +6863,10 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
     "limit": 20,
     "offset": 0,
     "types": ["memory_facts"],
-    "as_of": "2026-02-11T09:12:03",
-    "valid_at_from": "2026-01-01T00:00:00",
-    "valid_at_to": "2026-03-01T00:00:00",
-    "query_date": "2026-02-11T09:12:03",
+    "as_of": "2026-02-11T09:12:03+08:00",
+    "valid_at_from": "2026-01-01T00:00:00+08:00",
+    "valid_at_to": "2026-03-01T00:00:00+08:00",
+    "query_date": "2026-02-11T09:12:03+08:00",
     "profile": "default",
     "similarity_threshold": 0.2,
     "keywords_similarity_weight": 0.7
@@ -6880,13 +6877,13 @@ The same recall as [List Memory Facts](#list-memory-facts), addressed as a reque
 - `limit`: `int`, *Optional*. Page size, default `20`. Values above `100` are clamped to `100` and never fail the request.
 - `offset`: `int`, *Optional*. Rows to skip. Default `0`.
 - `types`: `list[string]`, *Optional*. Row types to return: `memory_facts`, `memory_transcript`, `memory_topics`, `observation`. Defaults to the memory's fact types.
-- `as_of`, `valid_at_from`, `valid_at_to`, `query_date`: `timestamp`, *Optional*. Temporal filters, same semantics as [List Memory Facts](#list-memory-facts).
+- `as_of`, `valid_at_from`, `valid_at_to`, `query_date`: `timestamp` with a zone (`2026-02-11T09:12:03+08:00`), *Optional*. Temporal filters, same semantics as [List Memory Facts](#list-memory-facts). A value without a zone is read as UTC.
 - `profile`: `string`, *Optional*. A server-side retrieval preset. Selecting a name is the supported way to change retrieval behaviour.
 - `similarity_threshold`, `keywords_similarity_weight`: `float`, *Optional*. Hybrid retrieval knobs, defaults `0.2` and `0.7`.
 
 The response is the same row shape as [List Memory Facts](#list-memory-facts).
 
-> **Internal endpoint.** `POST /api/v1/internal/memories/{memory_id}/retrieve` accepts the same body plus an `overrides` object (`arms`, `boosts`, `fusion`, `pool`, `topic_quota`, `entity_quota`, `raw_quota`, `topic_layout`, `observation_quota`, `evidence_floor`, `superseded_last`). These are experiment controls, not API: their names, defaults and effects can change without notice, and a public request that names one is rejected with code `101`.
+> **Internal endpoint.** `POST /api/v1/internal/memories/{memory_id}/retrieve` accepts the same body plus an `overrides` object (`arms`, `boosts`, `fusion`, `pool`, `topic_quota`, `entity_quota`, `raw_quota`, `observation_quota`, `evidence_floor`, `superseded_last`). These are experiment controls, not API: their names, defaults and effects can change without notice, and a public request that names one is rejected with code `101`.
 
 ### Answer Memory
 
