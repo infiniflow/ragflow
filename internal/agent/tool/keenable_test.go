@@ -650,6 +650,12 @@ func TestKeenable_InfoOffersObjective(t *testing.T) {
 	if !strings.Contains(string(paramsJSON), "Write 2-3 natural sentences") {
 		t.Errorf("objective description missing: %s", paramsJSON)
 	}
+	if !strings.Contains(string(paramsJSON), "Never include personal, confidential or sensitive details") {
+		t.Errorf("objective description must exclude personal, confidential and sensitive details: %s", paramsJSON)
+	}
+	if !strings.Contains(string(paramsJSON), "omit objective") {
+		t.Errorf("objective description must tell the model to omit objective when public context is not enough: %s", paramsJSON)
+	}
 }
 
 // TestKeenable_ObjectiveStaysOffOtherSearchTools guards the scope of the
