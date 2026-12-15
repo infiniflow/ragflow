@@ -132,8 +132,8 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 	if err != nil {
 		return parser.ParseResult{}, true, fmt.Errorf("parser: tenant PDF model lookup: %w", err)
 	}
-	if tenantID == "" || provider.TenantID != tenantID || instance.ProviderID != provider.ID {
-		return parser.ParseResult{}, true, fmt.Errorf("parser: selected PDF model does not belong to this tenant/provider")
+	if err := authorizeTenantModelDispatch(ctx, db, tenantID, model, provider, instance); err != nil {
+		return parser.ParseResult{}, true, fmt.Errorf("parser: selected PDF model is not accessible: %w", err)
 	}
 	if model.Status != "active" || instance.Status != "active" || !entity.ModelType(model.ModelType).Has(entity.ModelTypeOCR) {
 		return parser.ParseResult{}, true, fmt.Errorf("parser: selected PDF model and instance must be active OCR configuration")

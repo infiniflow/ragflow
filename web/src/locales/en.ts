@@ -1097,7 +1097,7 @@ Paragraphs:
       tagName: 'Tag',
       tagMessage: 'Please select a tag',
       frequency: 'Frequency',
-      frequencyMinMessage: 'Frequency must be at least {{min}}',
+      frequencyPositiveMessage: 'Frequency must be greater than 0',
       frequencyMaxMessage: 'Frequency must be at most {{max}}',
       searchTags: 'Search tags',
       tagCloud: 'Cloud',

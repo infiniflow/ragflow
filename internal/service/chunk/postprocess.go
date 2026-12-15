@@ -235,10 +235,17 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 		}
 	}
 	out["text"] = engineText(row)
-	// The Extractor's skip check looks for the keys themselves, so a user's
-	// existing values are not re-extracted.
-	out["keywords"] = stringListValue(row["important_kwd"])
-	out["questions"] = stringListValue(row["question_kwd"])
+	// The Extractor's skip check looks for the keys themselves, so only feed
+	// keywords/questions the caller explicitly supplied. A stale stored value
+	// must not trip the skip check and block re-derivation from the new body;
+	// equally, setting the key to nil would also trip it, so omit the key
+	// entirely when the field is absent.
+	if v, ok := row["important_kwd"]; ok {
+		out["keywords"] = stringListValue(v)
+	}
+	if v, ok := row["question_kwd"]; ok {
+		out["questions"] = stringListValue(v)
+	}
 	return out
 }
 
@@ -249,7 +256,7 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 func componentInputField(key string) bool {
 	switch key {
 	case "id", "docnm_kwd", "doc_type_kwd", "img_id",
-		"summary", "content_ltks", "content_sm_ltks",
+		"summary", "extra", "content_ltks", "content_sm_ltks",
 		"title_tks", "title_sm_tks":
 		return true
 	}
@@ -545,15 +552,59 @@ func (s *ChunkService) deriveFieldsFromDSL(
 		docName = *doc.Name
 	}
 	// Build the engine-shaped row from the stored row overlaid with the pending
-	// update. A content-only edit must still feed the previously stored keywords
-	// and questions to the tokenizer, otherwise their token columns are wiped.
-	// Only derived columns are copied back; engine-owned fields stay put.
+	// update. When the body changed, stored derived columns are dropped so the
+	// pipeline re-derives them from the new content; feeding the old values
+	// would trip the Extractor's skip checks and freeze the pre-edit terms.
+	// On a metadata-only edit the body is untouched, so those stored fields
+	// stay as extractor input: their skip checks short-circuit, avoiding a
+	// needless LLM call and a chat error failing the edit. Derived columns the
+	// user explicitly edited (in d) are overlaid below and always win. Only
+	// derived columns are copied back; engine-owned fields stay put.
+	bodyChanged := chunkContentChanged(existing, d)
+	if !bodyChanged {
+		// No body change and no explicitly edited derived field: the stored
+		// derived values (keywords/questions/summary/tags/tokens/vector) are
+		// still valid. Skip the post-chunker entirely — running it would make a
+		// needless LLM call, and the tagger (which has no skip check) could
+		// overwrite a previously manual tag edit. Engine-owned fields such as
+		// content_with_weight (always present), available_int, position_int and
+		// tag_kwd are not derived columns and do not require re-derivation.
+		needsDerive := false
+		for k := range d {
+			if isDerivedColumn(k) {
+				needsDerive = true
+				break
+			}
+		}
+		if !needsDerive {
+			return nil
+		}
+	}
 	row := make(map[string]any, len(existing)+len(d))
 	for k, v := range existing {
+		if bodyChanged && isDerivedColumn(k) {
+			continue
+		}
 		row[k] = v
 	}
 	for k, v := range d {
 		row[k] = v
+	}
+	// Skip placeholders added for absent stored columns on a metadata-only edit.
+	// They exist only in the component row (to short-circuit the Extractor) and
+	// must never be copied back into d as engine writes.
+	skipInputs := map[string]bool{}
+	if !bodyChanged {
+		// An unchanged body must not re-extract. A stored derived column can be
+		// absent entirely (an earlier empty extraction wrote no column), and a
+		// missing key would trip the Extractor's skip check into a needless LLM
+		// call — a chat error there would reject the edit.
+		for _, key := range []string{"important_kwd", "question_kwd", "summary"} {
+			if _, exists := row[key]; !exists {
+				row[key] = "" // stringListValue("") -> []; "" skips summary too
+				skipInputs[key] = true
+			}
+		}
 	}
 	updated, err := runPostChunkNodes(ctx, dao.DB, PostChunkRequest{
 		DSL: dsl, TenantID: kb.TenantID, DatasetID: kb.ID, DocName: docName, Language: language,
@@ -566,15 +617,68 @@ func (s *ChunkService) deriveFieldsFromDSL(
 		return fmt.Errorf("post-process: unexpected row count %d", len(updated))
 	}
 	for key, value := range updated[0] {
-		if isDerivedColumn(key) {
-			d[key] = value
+		if !isDerivedColumn(key) {
+			continue
+		}
+		// A skip placeholder exists only to short-circuit the Extractor; it is
+		// not a value to write to the engine.
+		if skipInputs[key] {
+			continue
+		}
+		// The tagger has no skip check: on an unchanged body it re-runs and
+		// regenerates tags from text. A manual tag edit is not in d (it was
+		// made in an earlier edit), so it would be overwritten by copyback.
+		// Keep the stored/manual tag when the body did not change.
+		if !bodyChanged && key == common.TAG_FLD {
+			continue
+		}
+		// d is assembled only from fields the caller explicitly submitted.
+		// A derived column already in d is a user edit, not a stale value to
+		// be recomputed from the pipeline; copying the derived value over it
+		// would silently revert what the user just saved.
+		if _, edited := d[key]; edited {
+			continue
+		}
+		d[key] = value
+	}
+	// On a body change the stored derived columns were dropped from the input
+	// row. If the pipeline then produced no replacement for one of them, the
+	// partial engine update would otherwise keep the stale stored value. Clear
+	// those fields explicitly so search fields follow the new body. Fields the
+	// user explicitly edited (already in d), successful extractions, and term
+	// fields whose extraction phase is disabled (or has no Extractor node at
+	// all) win — a disabled phase never re-derived them, so their stored values
+	// are still the user's current values and must be preserved. Summary is the
+	// exception: it is pipeline-only (not user-editable) and describes the old
+	// body, so it is always cleared on a body change regardless of phase state.
+	if bodyChanged {
+		disabled, err := extractorDisabledFields(dsl, componentParams)
+		if err != nil {
+			return err
+		}
+		for _, field := range []struct {
+			key   string
+			empty any
+		}{
+			{"important_kwd", []string{}},
+			{"question_kwd", []string{}},
+			{"summary", ""},
+			{common.TAG_FLD, map[string]float64{}},
+		} {
+			if _, edited := d[field.key]; edited {
+				continue
+			}
+			if field.key != "summary" && disabled[field.key] {
+				continue
+			}
+			if _, fresh := updated[0][field.key]; !fresh {
+				d[field.key] = field.empty
+			}
 		}
 	}
-	// When the user explicitly clears important_keywords/questions, the update
-	// carries an empty list. The Tokenizer emits no *_tks column for no terms,
-	// so MergeChunkIntoEngineRow restores the pre-edit
-	// value. Without this the deleted terms keep ranking for the chunk: clear
-	// the token columns explicitly whenever the list field is present-but-empty.
+	// The Tokenizer emits no *_tks column for no terms. Whenever a list field
+	// ends up present-but-empty (user-cleared or cleared above), clear its token
+	// column too; otherwise the deleted terms keep ranking for the chunk.
 	for _, field := range []struct{ list, tokens string }{
 		{"important_kwd", "important_tks"},
 		{"question_kwd", "question_tks"},
@@ -585,23 +689,87 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	}
 	// If this pipeline does not embed (full_text only) or the text produced no
 	// embeddable content, no new vector was written. Clear any stale engine
-	// vector so the row is never left with new text and an old vector.
-	for key := range d {
-		if !common.IsVectorColumn(key) {
-			continue
-		}
-		if _, fresh := updated[0][key]; !fresh {
-			delete(d, key)
+	// vector so the row is never left with new text and an old vector. The
+	// engine vector lives in existing (the stored row), not in d (the edit
+	// dict), so iterate existing and write an explicit null clear — ES rejects
+	// [] for dense_vector (dimension 0 vs N) but accepts null.
+	if bodyChanged {
+		for key := range existing {
+			if !common.IsVectorColumn(key) {
+				continue
+			}
+			if _, fresh := updated[0][key]; !fresh {
+				d[key] = nil
+			}
 		}
 	}
 	return nil
+}
+
+// extractorDisabledFields reports which derived fields no enabled Extractor
+// phase is responsible for. Such fields must not be cleared on a body change:
+// the phase never re-derived them, so their stored values remain current.
+// When the pipeline has no Extractor node at all (e.g. QA/table pipelines),
+// every field is disabled. Enabled-state resolution is delegated to the
+// component's own constructor so it stays identical to the runtime Extractor
+// (including the legacy top_n>0 fallback for phases without an explicit
+// "enabled" key).
+func extractorDisabledFields(dsl, componentParams entity.JSONMap) (map[string]bool, error) {
+	all := map[string]bool{
+		"important_kwd": true,
+		"question_kwd":  true,
+		"summary":       true,
+		common.TAG_FLD:  true,
+	}
+	nodes, err := ResolvePostChunkNodes(dsl)
+	if err != nil {
+		return nil, err
+	}
+	var extractorParams map[string]any
+	for _, node := range nodes {
+		if !common.IsExtractorComponentID(node.ID) {
+			continue
+		}
+		extractorParams = node.Params
+		if componentParams != nil {
+			if over, ok := componentParams[node.ID].(map[string]any); ok {
+				merged := make(map[string]any, len(extractorParams)+len(over))
+				for k, v := range extractorParams {
+					merged[k] = v
+				}
+				for k, v := range over {
+					merged[k] = v
+				}
+				extractorParams = merged
+			}
+		}
+		break
+	}
+	if extractorParams == nil {
+		return all, nil
+	}
+	comp, err := component.NewExtractorComponent(extractorParams)
+	if err != nil {
+		return nil, err
+	}
+	ext, ok := comp.(*component.ExtractorComponent)
+	if !ok {
+		return nil, fmt.Errorf("post-process: unexpected Extractor component type %T", comp)
+	}
+	p := ext.Param
+	return map[string]bool{
+		"important_kwd": !p.Keywords.Enabled,
+		"question_kwd":  !p.Questions.Enabled,
+		"summary":       !p.Summary.Enabled,
+		common.TAG_FLD:  !p.Tags.Enabled,
+	}, nil
 }
 
 func isDerivedColumn(key string) bool {
 	switch key {
 	case "content_ltks", "content_sm_ltks", "title_tks", "title_sm_tks",
 		"important_tks", "question_tks", "summary", "important_kwd", "question_kwd",
-		common.TAG_FLD:
+		"extra", common.TAG_FLD:
 		return true
 	}
 	return common.IsVectorColumn(key)

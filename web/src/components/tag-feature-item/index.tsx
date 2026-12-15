@@ -7,7 +7,7 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form';
-import { NumberInput } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import {
   useFetchKnowledgeBaseConfiguration,
   useFetchTagListByKnowledgeIds,
@@ -16,30 +16,32 @@ import { CircleMinus, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo } from 'react';
 import { useFieldArray, useFormContext } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { FormListItem } from '../../utils';
+import type { FormListItem } from './utils';
 
 const FieldKey = 'tag_feas';
+
+function isPositiveDecimal(value: string) {
+  const score = Number(value);
+  return (
+    /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) &&
+    Number.isFinite(score) &&
+    score > 0
+  );
+}
 
 export const TagFeatureItem = () => {
   const { t } = useTranslation();
   const { setKnowledgeIds, list } = useFetchTagListByKnowledgeIds();
   const { data: knowledgeConfiguration } = useFetchKnowledgeBaseConfiguration();
   const form = useFormContext();
+  const datasetId = knowledgeConfiguration?.id;
+  const configuredIds = knowledgeConfiguration?.parser_config?.tag_kb_ids;
   const tagKnowledgeIds = useMemo(() => {
-    const configuredIds =
-      knowledgeConfiguration?.parser_config?.tag_kb_ids ?? [];
-    // The ingestion pipeline keeps the tag vocabulary on the dataset's own
-    // chunks and never writes tag-set references into parser_config.tag_kb_ids,
-    // so fall back to aggregating the current dataset's tags through the
-    // aggregation endpoint (GET /datasets/tags/aggregation).
-    if (configuredIds.length === 0 && knowledgeConfiguration?.id) {
-      return [knowledgeConfiguration.id];
-    }
-    return configuredIds;
-  }, [
-    knowledgeConfiguration?.id,
-    knowledgeConfiguration?.parser_config?.tag_kb_ids,
-  ]);
+    // Ingestion stores the vocabulary on the current dataset when no tag
+    // source is configured.
+    if (configuredIds?.length) return configuredIds;
+    return datasetId ? [datasetId] : [];
+  }, [configuredIds, datasetId]);
 
   const options = useMemo(() => {
     return list.map((x) => ({
@@ -52,15 +54,10 @@ export const TagFeatureItem = () => {
     (index: number) => {
       const tags: FormListItem[] = form.getValues(FieldKey) ?? [];
 
-      // Exclude it's own current data
-      const list = tags
-        .filter((x, idx) => x && index !== idx)
-        .map((x) => x.tag);
-      // Exclude the selected data from other options from one's own options.
-      const resultList = options.filter(
-        (x) => !list.some((y) => x.value === y),
+      const selected = new Set(
+        tags.filter((tag, idx) => tag && index !== idx).map((tag) => tag.tag),
       );
-      return resultList;
+      return options.filter((option) => !selected.has(option.value));
     },
     [form, options],
   );
@@ -76,7 +73,7 @@ export const TagFeatureItem = () => {
   return (
     <FormField
       control={form.control}
-      name={FieldKey as any}
+      name={FieldKey}
       render={() => (
         <FormItem>
           <FormLabel>{t('knowledgeConfiguration.tags')}</FormLabel>
@@ -87,7 +84,11 @@ export const TagFeatureItem = () => {
                   <div className="flex flex-1 gap-8">
                     <FormField
                       control={form.control}
-                      name={`${FieldKey}.${name}.tag` as any}
+                      name={`${FieldKey}.${name}.tag`}
+                      rules={{
+                        validate: (value: string) =>
+                          value ? true : t('knowledgeConfiguration.tagMessage'),
+                      }}
                       render={({ field }) => (
                         <FormItem className="w-2/3">
                           <FormControl className="w-full">
@@ -109,17 +110,27 @@ export const TagFeatureItem = () => {
                     <FormField
                       control={form.control}
                       name={`${FieldKey}.${name}.frequency`}
+                      rules={{
+                        validate: (value: string) =>
+                          isPositiveDecimal(value) ||
+                          t('knowledgeConfiguration.frequencyPositiveMessage'),
+                        max: {
+                          value: 10,
+                          message: t(
+                            'knowledgeConfiguration.frequencyMaxMessage',
+                            { max: 10 },
+                          ),
+                        },
+                      }}
                       render={({ field }) => (
                         <FormItem>
                           <FormControl>
-                            <NumberInput
-                              value={field.value}
-                              onChange={field.onChange}
+                            <Input
+                              {...field}
+                              inputMode="decimal"
                               placeholder={t(
                                 'knowledgeConfiguration.frequency',
                               )}
-                              max={10}
-                              min={1}
                             />
                           </FormControl>
                           <FormMessage />
@@ -135,9 +146,10 @@ export const TagFeatureItem = () => {
               );
             })}
             <Button
+              type="button"
               variant="dashed"
               className="w-full flex items-center justify-center gap-2"
-              onClick={() => append({ tag: '', frequency: 1 })}
+              onClick={() => append({ tag: '', frequency: '1' })}
             >
               <Plus size={16} />
               {t('knowledgeConfiguration.addTag')}
