@@ -21,7 +21,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router';
 import useGraphStore from '../store';
 import { collectCanvasIssues } from '../utils/canvas-checklist';
-import { useBuildDslData } from './use-build-dsl';
+import { CanvasDslSurface, useBuildDslData } from './use-build-dsl';
 
 export const useSaveGraph = (
   showMessage: boolean = true,
@@ -47,6 +47,7 @@ export const useSaveGraph = (
       release?: boolean,
       autosave?: boolean,
       alias?: string,
+      surface?: CanvasDslSurface,
     ) => {
       if (!id || !canEdit) {
         return;
@@ -56,7 +57,7 @@ export const useSaveGraph = (
         const params: Record<string, any> = {
           id,
           title: data.title,
-          dsl: buildDslData(currentNodes, otherParam),
+          dsl: buildDslData(currentNodes, otherParam, surface),
         };
 
         if (release) {
@@ -100,8 +101,15 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
 
   const handleRun = useCallback(
     async (nextNodes?: RAGFlowNodeType[]) => {
-      const { nodes, edges, editedNodeFormIds } = useGraphStore.getState();
+      const {
+        nodes,
+        edges,
+        editedNodeFormIds,
+        canvasLoadEpoch: epochAtRun,
+      } = useGraphStore.getState();
       const inputs = { nodes: nextNodes ?? nodes, edges, editedNodeFormIds };
+      const canvasStillOpen = () =>
+        useGraphStore.getState().canvasLoadEpoch === epochAtRun;
       let issue = collectCanvasIssues({
         nodes: nextNodes ?? nodes,
         edges,
@@ -113,14 +121,18 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
       ) {
         try {
           const modelValidIds = await resolveValidIds();
+          // Validation awaited. The live store may now belong to another canvas.
+          if (!canvasStillOpen()) return;
           issue = collectCanvasIssues({ ...inputs, modelValidIds }).find(
             (issue) => issue.blocksRun,
           );
         } catch {
+          if (!canvasStillOpen()) return;
           message.error(i18n.t('common.modelUnavailable'));
           return;
         }
       }
+      if (!canvasStillOpen()) return;
       if (issue) {
         message.error(
           `${issue.nodeName}: ${i18n.t(issue.messageKey, issue.messageParams)}`,
@@ -133,6 +145,7 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
       }
 
       // Read-only operators run the persisted canvas without updating it.
+      if (!canvasStillOpen()) return;
       show();
     },
     [saveGraph, show, resolveValidIds, canEdit],

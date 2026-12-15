@@ -15,7 +15,10 @@
  */
 
 import { parseCanvasBackground } from '@/components/canvas/canvas-background';
-import { CanvasBackgroundSetting } from '@/interfaces/database/agent';
+import {
+  CanvasBackgroundMode,
+  CanvasBackgroundSetting,
+} from '@/interfaces/database/agent';
 
 const CanvasBackgroundStyle = {
   backgroundColor: 'rgb(var(--bg-canvas))',
@@ -34,7 +37,7 @@ export function AgentBackground({
   setting?: CanvasBackgroundSetting;
 }) {
   const parsed = parseCanvasBackground(setting);
-  if (parsed.mode === 'color' && parsed.color) {
+  if (parsed.mode === CanvasBackgroundMode.Color && parsed.color) {
     return (
       <div
         aria-hidden
@@ -43,7 +46,7 @@ export function AgentBackground({
       />
     );
   }
-  if (parsed.mode === 'image' && parsed.image) {
+  if (parsed.mode === CanvasBackgroundMode.Image && parsed.image) {
     return (
       <div
         aria-hidden

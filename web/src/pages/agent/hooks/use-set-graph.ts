@@ -16,6 +16,7 @@ export const useSetGraphInfo = () => {
   const adoptServerCanvasBackground = useGraphStore(
     (state) => state.adoptServerCanvasBackground,
   );
+  const markCanvasApplied = useGraphStore((state) => state.markCanvasApplied);
   const setGraphInfo = useCallback(
     ({
       nodes = [],
@@ -32,8 +33,15 @@ export const useSetGraphInfo = () => {
       if (canvasBackground !== undefined) {
         adoptServerCanvasBackground(canvasBackground);
       }
+      markCanvasApplied();
     },
-    [adoptServerCanvasBackground, resetCanvasBackground, setEdges, setNodes],
+    [
+      adoptServerCanvasBackground,
+      markCanvasApplied,
+      resetCanvasBackground,
+      setEdges,
+      setNodes,
+    ],
   );
   return setGraphInfo;
 };

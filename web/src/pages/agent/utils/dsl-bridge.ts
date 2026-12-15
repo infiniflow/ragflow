@@ -35,6 +35,7 @@ import { parseCanvasBackground } from '@/components/canvas/canvas-background';
 import { EmptyDsl, Operator } from '@/constants/agent';
 import { FileType } from '@/constants/file';
 import {
+  CanvasBackgroundMode,
   CanvasBackgroundSetting,
   DSL,
   DSLComponents,
@@ -150,7 +151,9 @@ export const importDsl = (
     path: rawParsed.path ?? seed.path,
     variables: rawParsed.variables ?? seed.variables,
     globals: rawParsed.globals ?? seed.globals,
-    ...(canvasBackground.mode === 'default' ? {} : { canvasBackground }),
+    ...(canvasBackground.mode === CanvasBackgroundMode.Default
+      ? {}
+      : { canvasBackground }),
   } as unknown as DSL;
 };
 

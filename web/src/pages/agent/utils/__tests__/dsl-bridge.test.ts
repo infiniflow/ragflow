@@ -31,6 +31,7 @@ jest.mock('../../utils', () => ({
   })),
 }));
 
+import { CanvasBackgroundMode } from '@/interfaces/database/agent';
 import * as bridge from '../dsl-bridge';
 const REACT_FLOW_NODE_INTERNALS = new Set(['dragging', 'selected', 'measured']);
 const REACT_FLOW_EDGE_INTERNALS = new Set(['isHovered']);
@@ -469,7 +470,7 @@ describe('graphToDsl canvasBackground', () => {
   };
 
   it('lets the live background replace a stale dsl value without touching globals or variables', () => {
-    const live = { mode: 'color' as const, color: '#f4f4f5' };
+    const live = { mode: CanvasBackgroundMode.Color, color: '#f4f4f5' };
     const saved = bridge.graphToDsl([], [], oldDsl as any, undefined, live);
 
     expect(saved.canvasBackground).toEqual(live);
@@ -480,7 +481,7 @@ describe('graphToDsl canvasBackground', () => {
 
   it('keeps the live background on a variable-save build', () => {
     const live = {
-      mode: 'image' as const,
+      mode: CanvasBackgroundMode.Image,
       image: 'data:image/jpeg;base64,aaaa',
     };
     const nextVariables = { topic: { type: 'line', value: 'tax' } };

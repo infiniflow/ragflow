@@ -246,6 +246,11 @@ export type RFState = {
   // Bumped when the canvas id changes and the store is emptied. An in-flight
   // background save from the previous canvas must not PUT that empty store.
   canvasLoadEpoch: number;
+  // Set to canvasLoadEpoch once a fetched graph replaces that empty store.
+  // Equal epochs mean the editor is showing a loaded canvas, even if the user
+  // has deleted every node.
+  canvasAppliedEpoch: number;
+  markCanvasApplied: () => void;
   setCanvasBackground: (next: CanvasBackgroundSetting) => void;
   resetCanvasBackground: () => void;
   adoptServerCanvasBackground: (next: CanvasBackgroundSetting) => void;
@@ -266,6 +271,12 @@ const useGraphStore = create<RFState>()(
       canvasBackground: DefaultCanvasBackground,
       canvasBackgroundServer: DefaultCanvasBackground,
       canvasLoadEpoch: 0,
+      canvasAppliedEpoch: 0,
+      markCanvasApplied: () => {
+        set((state) => {
+          state.canvasAppliedEpoch = state.canvasLoadEpoch;
+        });
+      },
       setCanvasBackground: (next: CanvasBackgroundSetting) => {
         set({ canvasBackground: parseCanvasBackground(next) });
       },

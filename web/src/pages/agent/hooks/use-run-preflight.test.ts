@@ -188,6 +188,29 @@ describe('Run preflight', () => {
     expect(message.error).toHaveBeenCalledWith('Unable to save agent');
   });
 
+  it('does not save a canvas that changed during model validation', async () => {
+    useGraphStore.setState({
+      nodes: [node('Agent', { llm_id: 'model' })],
+      canvasLoadEpoch: 1,
+    });
+    mockResolveValidIds.mockImplementationOnce(async () => {
+      useGraphStore.setState({ canvasLoadEpoch: 2 });
+      return new Set(['model']);
+    });
+    const show = jest.fn();
+    const { result } = renderHook(() =>
+      useSaveGraphBeforeOpeningDebugDrawer(show),
+    );
+
+    await act(async () => {
+      await result.current.handleRun();
+    });
+
+    expect(mockSaveAgent).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+    expect(message.error).not.toHaveBeenCalled();
+  });
+
   it('validates explicit nextNodes before opening chat', async () => {
     useGraphStore.setState({
       nodes: [node('Message', { content: ['hello'] })],

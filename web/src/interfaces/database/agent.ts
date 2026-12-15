@@ -39,8 +39,14 @@ export type DSLComponents = Record<string, IOperator>;
 
 // Editor-only surface. A sibling of graph/components/globals so a session
 // reset can wipe sys.* globals without deleting the chosen background.
+export enum CanvasBackgroundMode {
+  Default = 'default',
+  Color = 'color',
+  Image = 'image',
+}
+
 export interface CanvasBackgroundSetting {
-  mode: 'default' | 'color' | 'image';
+  mode: CanvasBackgroundMode;
   color?: string;
   image?: string;
 }

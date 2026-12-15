@@ -2,11 +2,13 @@ import {
   CanvasBackgroundPresets,
   readCanvasBackgroundImage,
 } from '@/components/canvas/canvas-background';
+import { Button } from '@/components/ui/button';
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
+import { CanvasBackgroundMode } from '@/interfaces/database/agent';
 import { cn } from '@/lib/utils';
 import { Paintbrush } from 'lucide-react';
 import {
@@ -20,6 +22,35 @@ import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { usePersistCanvasBackground } from '../hooks/use-canvas-background';
 import useGraphStore from '../store';
+
+function PresetSwatch({
+  color,
+  selected,
+  onSelect,
+}: {
+  color: string;
+  selected: boolean;
+  onSelect: (color: string) => void;
+}) {
+  const handleClick = useCallback(() => {
+    onSelect(color);
+  }, [color, onSelect]);
+
+  return (
+    <Button
+      type="button"
+      variant="static"
+      size="auto"
+      aria-label={color}
+      className={cn(
+        'size-6 cursor-pointer rounded-sm border border-border-button p-0',
+        selected && 'ring-2 ring-accent-primary',
+      )}
+      style={{ backgroundColor: color }}
+      onClick={handleClick}
+    />
+  );
+}
 
 export function CanvasBackgroundControl() {
   const { t } = useTranslation();
@@ -39,9 +70,16 @@ export function CanvasBackgroundControl() {
     (color: string) => {
       selectionRef.current += 1;
       setImageError(null);
-      update({ mode: 'color', color });
+      update({ mode: CanvasBackgroundMode.Color, color });
     },
     [update],
+  );
+
+  const handleColorInput = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      chooseColor(event.target.value);
+    },
+    [chooseColor],
   );
 
   const chooseImage = useCallback(
@@ -57,7 +95,7 @@ export function CanvasBackgroundControl() {
         if (selectionRef.current !== token) return;
         if (useGraphStore.getState().canvasLoadEpoch !== epoch) return;
         update({
-          mode: 'image',
+          mode: CanvasBackgroundMode.Image,
           image,
           color: useGraphStore.getState().canvasBackground.color,
         });
@@ -77,19 +115,21 @@ export function CanvasBackgroundControl() {
   const chooseDefault = useCallback(() => {
     selectionRef.current += 1;
     setImageError(null);
-    update({ mode: 'default' });
+    update({ mode: CanvasBackgroundMode.Default });
   }, [update]);
 
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button
+        <Button
           type="button"
+          variant="static"
+          size="auto"
           className="flex size-4 cursor-pointer items-center justify-center bg-transparent p-0 text-text-primary"
           aria-label={t('flow.canvasBackground')}
         >
           <Paintbrush className="size-4 !fill-none" />
-        </button>
+        </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" className="w-64 space-y-3 p-3">
         <p className="text-sm font-medium">{t('flow.canvasBackground')}</p>
@@ -98,29 +138,28 @@ export function CanvasBackgroundControl() {
             {t('flow.canvasBackgroundColor')}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            <Button
               type="button"
+              variant="static"
+              size="auto"
               className={cn(
                 'h-6 cursor-pointer rounded-sm border border-border-button px-2 text-xs',
-                setting.mode === 'default' && 'border-accent-primary',
+                setting.mode === CanvasBackgroundMode.Default &&
+                  'border-accent-primary',
               )}
               onClick={chooseDefault}
             >
               {t('flow.canvasBackgroundDefault')}
-            </button>
+            </Button>
             {CanvasBackgroundPresets.map((color) => (
-              <button
+              <PresetSwatch
                 key={color}
-                type="button"
-                aria-label={color}
-                className={cn(
-                  'size-6 cursor-pointer rounded-sm border border-border-button',
-                  setting.mode === 'color' &&
-                    setting.color === color &&
-                    'ring-2 ring-accent-primary',
-                )}
-                style={{ backgroundColor: color }}
-                onClick={() => chooseColor(color)}
+                color={color}
+                selected={
+                  setting.mode === CanvasBackgroundMode.Color &&
+                  setting.color === color
+                }
+                onSelect={chooseColor}
               />
             ))}
             <input
@@ -128,11 +167,11 @@ export function CanvasBackgroundControl() {
               aria-label={t('flow.canvasBackgroundColor')}
               className="size-6 cursor-pointer border-0 bg-transparent p-0"
               value={
-                setting.mode === 'color' && setting.color
+                setting.mode === CanvasBackgroundMode.Color && setting.color
                   ? setting.color
                   : '#f4f4f5'
               }
-              onChange={(event) => chooseColor(event.target.value)}
+              onChange={handleColorInput}
             />
           </div>
         </div>
@@ -154,14 +193,16 @@ export function CanvasBackgroundControl() {
                 : t('flow.canvasBackgroundImageInvalid')}
             </p>
           ) : null}
-          {setting.mode !== 'default' ? (
-            <button
+          {setting.mode !== CanvasBackgroundMode.Default ? (
+            <Button
               type="button"
-              className="cursor-pointer text-xs text-text-secondary underline"
+              variant="static"
+              size="auto"
+              className="h-auto cursor-pointer p-0 text-xs text-text-secondary underline"
               onClick={chooseDefault}
             >
               {t('flow.canvasBackgroundClear')}
-            </button>
+            </Button>
           ) : null}
         </div>
       </PopoverContent>

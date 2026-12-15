@@ -1,10 +1,14 @@
 import { canvasBackgroundKey } from '@/components/canvas/canvas-background';
 import { AgentApiAction, AgentKeys } from '@/hooks/use-agent-request';
-import { CanvasBackgroundSetting, IFlow } from '@/interfaces/database/agent';
+import { CanvasBackgroundSetting } from '@/interfaces/database/agent';
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { useParams } from 'react-router';
 import useGraphStore from '../store';
+import {
+  canvasGraphIsApplied,
+  detailRefreshFailed,
+} from './canvas-background-persist';
 import { useSaveGraph } from './use-save-graph';
 
 const delay = (ms: number) =>
@@ -29,11 +33,11 @@ async function waitForSettledSaves(queryClient: QueryClient, agentId?: string) {
   while (savesAreBusy(queryClient, agentId)) await delay(40);
 }
 
-function emptyStoreWouldClobber(queryClient: QueryClient, agentId?: string) {
-  const live = useGraphStore.getState();
-  const cached = queryClient.getQueryData<IFlow>(AgentKeys.detail(agentId));
-  const serverNodes = cached?.dsl?.graph?.nodes?.length ?? 0;
-  return live.nodes.length === 0 && live.edges.length === 0 && serverNodes > 0;
+function sameQueryKey(left: readonly unknown[], right: readonly unknown[]) {
+  return (
+    left.length === right.length &&
+    left.every((part, index) => Object.is(part, right[index]))
+  );
 }
 
 export function usePersistCanvasBackground() {
@@ -51,6 +55,7 @@ export function usePersistCanvasBackground() {
   const pendingCanvasRef = useRef<string | undefined>(undefined);
   const pendingEpochRef = useRef(0);
   const timerRef = useRef<number | undefined>(undefined);
+  const detailRetryRef = useRef<(() => void) | undefined>(undefined);
 
   const persist = useCallback(async function persistBackground() {
     if (runningRef.current) {
@@ -91,8 +96,48 @@ export function usePersistCanvasBackground() {
           rerunRef.current = true;
           continue;
         }
-        if (emptyStoreWouldClobber(queryClientRef.current, agentId)) {
-          pendingRef.current = false;
+        if (
+          !canvasGraphIsApplied(live.canvasLoadEpoch, live.canvasAppliedEpoch)
+        ) {
+          // The store is the empty placeholder from a route change. Keep the
+          // choice until the fetched graph lands, then save that loaded canvas.
+          pendingRef.current = true;
+          window.clearTimeout(timerRef.current);
+          timerRef.current = window.setTimeout(() => {
+            void persistBackground();
+          }, 250);
+          return;
+        }
+        const detailState = queryClientRef.current.getQueryState(
+          AgentKeys.detail(agentId),
+        );
+        if (savesAreBusy(queryClientRef.current, agentId)) {
+          rerunRef.current = true;
+          continue;
+        }
+        if (detailRefreshFailed(detailState)) {
+          pendingRef.current = true;
+          if (agentId && !detailRetryRef.current) {
+            const key = AgentKeys.detail(agentId);
+            detailRetryRef.current = queryClientRef.current
+              .getQueryCache()
+              .subscribe((event) => {
+                if (event.type !== 'updated') return;
+                if (!sameQueryKey(event.query.queryKey, key)) return;
+                const state = event.query.state;
+                if (
+                  state.fetchStatus !== 'idle' ||
+                  state.fetchFailureCount > 0
+                ) {
+                  return;
+                }
+                detailRetryRef.current?.();
+                detailRetryRef.current = undefined;
+                if (pendingRef.current && idRef.current === agentId) {
+                  void persistBackground();
+                }
+              });
+          }
           return;
         }
         const seen = canvasBackgroundKey(live.canvasBackground);
@@ -128,25 +173,41 @@ export function usePersistCanvasBackground() {
   useLayoutEffect(() => {
     return () => {
       window.clearTimeout(timerRef.current);
+      detailRetryRef.current?.();
+      detailRetryRef.current = undefined;
       if (!pendingRef.current) return;
       const client = queryClientRef.current;
       const agentId = idRef.current;
-      if (emptyStoreWouldClobber(client, agentId)) {
+      const live = useGraphStore.getState();
+      if (
+        !canvasGraphIsApplied(live.canvasLoadEpoch, live.canvasAppliedEpoch)
+      ) {
         pendingRef.current = false;
         if (runningRef.current) abandonRef.current = true;
         return;
       }
-      if (savesAreBusy(client, agentId)) {
-        // Let the in-flight save finish, then write. A second body now would
-        // put the previous conversation variables back.
-        if (!runningRef.current) void persist();
-        return;
-      }
-      // Another save is not in flight, so the cache already has the latest
-      // variables. Build the DSL now, before the next canvas clears the store.
+      // Copy the graph before the next canvas clears the store. The wait below
+      // lets an in-flight variable save finish; the copy is what gets written.
+      const nodes = live.nodes.slice();
+      const edges = live.edges.slice();
+      const canvasBackground: CanvasBackgroundSetting = {
+        ...live.canvasBackground,
+      };
+      const save = saveRef.current;
       pendingRef.current = false;
       if (runningRef.current) abandonRef.current = true;
-      void saveRef.current(undefined, undefined, undefined, true);
+      void (async () => {
+        await waitForSettledSaves(client, agentId);
+        if (
+          detailRefreshFailed(client.getQueryState(AgentKeys.detail(agentId)))
+        ) {
+          return;
+        }
+        await save(nodes, undefined, undefined, true, undefined, {
+          edges,
+          canvasBackground,
+        });
+      })();
     };
   }, [id, persist]);
 

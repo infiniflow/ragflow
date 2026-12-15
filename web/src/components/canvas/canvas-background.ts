@@ -1,7 +1,10 @@
-import { CanvasBackgroundSetting } from '@/interfaces/database/agent';
+import {
+  CanvasBackgroundMode,
+  CanvasBackgroundSetting,
+} from '@/interfaces/database/agent';
 
 export const DefaultCanvasBackground: CanvasBackgroundSetting = {
-  mode: 'default',
+  mode: CanvasBackgroundMode.Default,
 };
 
 export const CanvasBackgroundPresets = [
@@ -49,16 +52,21 @@ function safeImage(value: unknown): string | undefined {
 export function parseCanvasBackground(value: unknown): CanvasBackgroundSetting {
   if (!value || typeof value !== 'object') return DefaultCanvasBackground;
   const raw = value as Partial<CanvasBackgroundSetting>;
-  if (raw.mode === 'color' && typeof raw.color === 'string') {
+  if (
+    raw.mode === CanvasBackgroundMode.Color &&
+    typeof raw.color === 'string'
+  ) {
     const color = normalizeHex(raw.color);
-    if (color) return { mode: 'color', color };
+    if (color) return { mode: CanvasBackgroundMode.Color, color };
   }
-  if (raw.mode === 'image') {
+  if (raw.mode === CanvasBackgroundMode.Image) {
     const image = safeImage(raw.image);
     if (image) {
       const color =
         typeof raw.color === 'string' ? normalizeHex(raw.color) : undefined;
-      return color ? { mode: 'image', image, color } : { mode: 'image', image };
+      return color
+        ? { mode: CanvasBackgroundMode.Image, image, color }
+        : { mode: CanvasBackgroundMode.Image, image };
     }
   }
   return DefaultCanvasBackground;
@@ -66,8 +74,10 @@ export function parseCanvasBackground(value: unknown): CanvasBackgroundSetting {
 
 export function canvasBackgroundKey(value: unknown): string {
   const parsed = parseCanvasBackground(value);
-  if (parsed.mode === 'color') return `color:${parsed.color}`;
-  if (parsed.mode === 'image') return `image:${parsed.image}`;
+  if (parsed.mode === CanvasBackgroundMode.Color)
+    return `color:${parsed.color}`;
+  if (parsed.mode === CanvasBackgroundMode.Image)
+    return `image:${parsed.image}`;
   return 'default';
 }
 
@@ -104,10 +114,10 @@ export function canvasHeaderChrome(value: unknown): {
   plate: string;
 } {
   const setting = parseCanvasBackground(value);
-  if (setting.mode === 'image') {
+  if (setting.mode === CanvasBackgroundMode.Image) {
     return { header: '', plate: ImageHeaderPlate };
   }
-  if (setting.mode === 'color' && setting.color) {
+  if (setting.mode === CanvasBackgroundMode.Color && setting.color) {
     const darkText = contrastRatio(setting.color, DarkHeaderText);
     const lightText = contrastRatio(setting.color, LightHeaderText);
     return {
