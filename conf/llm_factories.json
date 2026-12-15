@@ -3656,6 +3656,14 @@
             "url": "https://api.tokenlab.amd.com/v1"
         },
         {
+            "name": "BF16",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.bf16.ai/v1"
+        },
+        {
             "name": "StepFun",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT,SPEECH2TEXT,TTS",
