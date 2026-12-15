@@ -19,7 +19,9 @@ package oceanbase
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"ragflow/internal/engine/types"
@@ -85,7 +87,11 @@ func buildFilter(condition map[string]interface{}, kind string, schema chunkTabl
 	valid := validColumns(kind)
 	parts := make([]string, 0, len(condition))
 	args := make([]interface{}, 0, len(condition))
-	for rawKey, value := range condition {
+	// Sorted keys: the map carries no order, and an operator's parentheses read
+	// differently run to run without this. The sibling engines (vastbase) sort
+	// the same way, which is also what pins the SQL in the tests.
+	for _, rawKey := range slices.Sorted(maps.Keys(condition)) {
+		value := condition[rawKey]
 		key := rawKey
 		if kind == "memory" {
 			key = mapMemoryField(key)
