@@ -626,13 +626,18 @@ func CropImageRegion(img image.Image, r pdf.DLARegion) (image.Image, error) {
 // context segments (isEdge): the body segments are computed identically in
 // both paths, so there is no second page-spanning loop to keep in sync.
 func CropMediaSectionPositions(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64) string {
+	return encodeCroppedImage(CropMediaSectionRaster(positions, decodedImages, zoom))
+}
+
+// CropMediaSectionRaster returns a clean figure or table crop without encoding it.
+func CropMediaSectionRaster(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64) image.Image {
 	return cropMediaSectionPositionsLimited(positions, decodedImages, zoom, defaultMaxChunkCropPixels)
 }
 
-func cropMediaSectionPositionsLimited(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64, maxPixels int64) string {
+func cropMediaSectionPositionsLimited(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64, maxPixels int64) image.Image {
 	plan, ok := buildSectionRasterPlan(positions, decodedImages, zoom)
 	if !ok {
-		return ""
+		return nil
 	}
 	body := plan.segments[:0]
 	for _, s := range plan.segments {
@@ -657,12 +662,12 @@ func cropMediaSectionPositionsLimited(positions []pdf.Position, decodedImages ma
 		return a.x0 < b.x0
 	})
 	if len(plan.segments) == 0 {
-		return ""
+		return nil
 	}
 	if !measureSectionRasterPlan(plan, decodedImages) || rasterPlanExceedsLimit(plan, maxPixels) {
-		return ""
+		return nil
 	}
-	return encodeCroppedImage(renderSectionRaster(plan, decodedImages))
+	return renderSectionRaster(plan, decodedImages)
 }
 
 // CropSectionPositionsRasterLimited rejects a section before rendering when
@@ -739,4 +744,53 @@ func matrixFloat(raw any) (float64, bool) {
 		return float64(v), true
 	}
 	return 0, false
+}
+
+// MaxPreviewPages bounds the pages retained for a single PDF preview.
+const MaxPreviewPages = 5
+
+// LimitCropPositions keeps only valid positive-area crop boxes and caps the
+// preview to at most maxPages distinct pages so multi-page chunks never pin an
+// entire long document in PageCache or stitch an unbounded image.
+func LimitCropPositions(positions []pdf.Position, maxPages int) []pdf.Position {
+	if len(positions) == 0 {
+		return nil
+	}
+	seen := make(map[int]struct{}, max(0, maxPages))
+	out := make([]pdf.Position, 0, len(positions))
+	for _, pos := range positions {
+		if !(pos.Right > pos.Left && pos.Bottom > pos.Top) {
+			continue
+		}
+		validPages := make([]int, 0, len(pos.PageNumbers))
+		for _, pn := range pos.PageNumbers {
+			if pn >= 0 {
+				validPages = append(validPages, pn)
+			}
+		}
+		if len(validPages) == 0 {
+			continue
+		}
+		if maxPages <= 0 {
+			pos.PageNumbers = validPages
+			out = append(out, pos)
+			continue
+		}
+		kept := make([]int, 0, len(validPages))
+		for _, pn := range validPages {
+			if _, exists := seen[pn]; !exists {
+				if len(seen) >= maxPages {
+					continue
+				}
+				seen[pn] = struct{}{}
+			}
+			kept = append(kept, pn)
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		pos.PageNumbers = kept
+		out = append(out, pos)
+	}
+	return out
 }

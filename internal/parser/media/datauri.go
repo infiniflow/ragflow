@@ -16,6 +16,7 @@ package media
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"strings"
 )
 
@@ -63,6 +64,26 @@ func splitDataImageSource(src string) (prefix, payload string, ok bool) {
 		return "", "", false
 	}
 	return strings.ToLower(src[:separator+1]), src[separator+1:], true
+}
+
+// InlineImagePayload accepts bare base64 or a data URI. It validates the
+// encoded payload before admission without allocating the decoded image.
+func InlineImagePayload(src string) (payload, mime string, size int, ok bool) {
+	payload = src
+	if IsDataImageSource(src) {
+		var prefix string
+		prefix, payload, ok = splitDataImageSource(src)
+		if !ok {
+			return "", "", 0, false
+		}
+		mime = DataURIMediaType(prefix)
+	}
+	payload, ok = cleanBase64ImagePayload(payload, ImageMaxBytes())
+	if !ok {
+		return "", "", 0, false
+	}
+	size = base64.StdEncoding.DecodedLen(len(payload)) - strings.Count(payload[len(payload)-2:], "=")
+	return payload, mime, size, true
 }
 
 // NormalizeDataImageSource validates an inline image while avoiding a decoded

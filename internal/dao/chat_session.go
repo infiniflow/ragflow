@@ -94,7 +94,7 @@ func (dao *ChatSessionDAO) Create(ctx context.Context, db *gorm.DB, conv *entity
 		if err := tx.Create(conv).Error; err != nil {
 			return err
 		}
-		return createHistory(ctx, tx, conversationMessageTable, "message", conv.ID, conv.Message)
+		return createHistory(ctx, tx, conversationMessageTable, conv.ID, conv.Message)
 	})
 }
 

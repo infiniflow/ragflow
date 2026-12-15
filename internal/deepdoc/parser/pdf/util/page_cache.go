@@ -1,22 +1,4 @@
-// Package chunker — bounded LRU + reference-counted cache for rendered PDF
-// page bitmaps.
-//
-// cropImageChunks renders a PDF page once and reuses the bitmap across every
-// chunk that spans it. The serial version kept the cache unbounded and relied
-// on in-order processing to drop pages it would never touch again. The
-// concurrent version no longer has that "earlier pages are done" invariant, so
-// an unbounded cache retains the whole document: a 3266-page PDF peaked at
-// ~21 GB. lruPageCache bounds that with two mechanisms:
-//
-//   - Reference counting: a page is held (ref > 0) only while an in-flight
-//     worker is actively cropping from it. When the last user Release-s it
-//     (ref → 0) it becomes eligible for eviction — so a page an in-flight
-//     worker still needs is never dropped, and never re-rendered.
-//   - LRU caps: at most cap pages and maxBytes of bitmap memory are kept; when
-//     over either cap the least-recently used ref==0 pages are evicted. The
-//     page cap bounds long PDFs; the byte cap bounds documents with few but
-//     large pages, where the page cap alone still allows tens of gigabytes.
-package chunker
+package util
 
 import (
 	"container/list"
@@ -36,11 +18,11 @@ type pageCacheEntry struct {
 	ref   int
 }
 
-// lruPageCache is a concurrency-safe bounded LRU of rendered page bitmaps with
+// PageCache is a concurrency-safe bounded LRU of rendered page bitmaps with
 // reference counting. Eviction only drops ref==0 pages, so an in-flight crop
 // can never lose a page it still holds a reference to. Concurrent loads of the
 // same page are serialized so workers share the loaded bitmap.
-type lruPageCache struct {
+type PageCache struct {
 	loading  [64]sync.Mutex
 	mu       sync.Mutex
 	ll       *list.List // front = most-recently-used; element value = pageCacheEntry
@@ -50,15 +32,26 @@ type lruPageCache struct {
 	bytes    int64 // bitmap bytes of every retained page, in use or not
 }
 
-// newLRUPageCache returns a cache that retains at most capacity pages and
+// NewPageCache bounds rendered PDF pages by the configured count and byte limits.
+// A positive window further limits retained pages for sequential readers.
+func NewPageCache(window int) *PageCache {
+	capacity := pageCacheLimit()
+	if window > 0 {
+		capacity = min(capacity, window)
+	}
+	return newPageCache(capacity, pageCacheBytes())
+}
+
+// newPageCache returns a cache that retains at most capacity pages and
 // maxBytes of page bitmaps. A capacity below 1 is clamped to 1. A page larger
 // than maxBytes is still served to the workers that hold it, and dropped as
 // soon as the last one releases it.
-func newLRUPageCache(capacity int, maxBytes int64) *lruPageCache {
+func newPageCache(capacity int, maxBytes int64) *PageCache {
+
 	if capacity < 1 {
 		capacity = 1
 	}
-	return &lruPageCache{
+	return &PageCache{
 		ll:       list.New(),
 		items:    make(map[int]*list.Element),
 		cap:      capacity,
@@ -79,7 +72,7 @@ func imageBytes(img image.Image) int64 {
 // never serialized by the cache mutex. Concurrent misses of the same page
 // share one load. A hit is served without taking the page's load stripe, so it
 // never waits for an unrelated page that hashes to the same stripe.
-func (c *lruPageCache) Acquire(render func(int) (image.Image, bool), pn int) (image.Image, bool) {
+func (c *PageCache) Acquire(render func(int) (image.Image, bool), pn int) (image.Image, bool) {
 	// Fast path: a cached page only needs the cache mutex. Taking the load
 	// stripe here would make a hit wait behind an unrelated page's render.
 	c.mu.Lock()
@@ -119,7 +112,7 @@ func (c *lruPageCache) Acquire(render func(int) (image.Image, bool), pn int) (im
 
 // lookupLocked returns pn's bitmap and marks it referenced. Caller must hold
 // c.mu.
-func (c *lruPageCache) lookupLocked(pn int) (image.Image, bool) {
+func (c *PageCache) lookupLocked(pn int) (image.Image, bool) {
 	el, ok := c.items[pn]
 	if !ok {
 		return nil, false
@@ -134,7 +127,7 @@ func (c *lruPageCache) lookupLocked(pn int) (image.Image, bool) {
 // Release marks pn as no longer needed by the caller. It becomes a candidate
 // for LRU eviction; an in-flight ref never drops to 0 while a worker still
 // holds it.
-func (c *lruPageCache) Release(pn int) {
+func (c *PageCache) Release(pn int) {
 	c.mu.Lock()
 	if el, ok := c.items[pn]; ok {
 		e := el.Value.(pageCacheEntry)
@@ -151,7 +144,7 @@ func (c *lruPageCache) Release(pn int) {
 // is within both its page and byte caps. Caller must hold c.mu. It never
 // evicts a page still referenced by an in-flight worker, so eviction stops
 // early (never over-shrinks) only when every retained page is in use.
-func (c *lruPageCache) evictLocked() {
+func (c *PageCache) evictLocked() {
 	for c.ll.Len() > c.cap || c.bytes > c.maxBytes {
 		var victim *list.Element
 		for e := c.ll.Back(); e != nil; e = e.Prev() {
