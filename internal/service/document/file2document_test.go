@@ -30,6 +30,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/service"
 )
 
 func setupFile2DocumentTestEnv(t *testing.T) (*File2DocumentService, context.Context, string, string, string) {
@@ -328,7 +329,9 @@ func TestConvertFiles_ReplaceModeFailures(t *testing.T) {
 		wantOldDocs int64
 		wantNewDocs int64
 	}{
-		{name: "document removal fails", failTable: "document", wantErr: "remove doc", wantOldDocs: 1, wantNewDocs: 0},
+		// New links commit before obsolete links are removed, so a failure
+		// removing the old document still leaves the requested new link in place.
+		{name: "document removal fails", failTable: "document", wantErr: "remove doc", wantOldDocs: 1, wantNewDocs: 1},
 		{name: "mapping delete fails", failTable: "file2document", wantErr: "delete mapping", wantOldDocs: 0, wantNewDocs: 1},
 	}
 
@@ -402,5 +405,177 @@ func TestConvertFiles_CancelledContextStopsEarly(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("expected 0 documents on cancelled context, got %d", count)
+	}
+}
+
+func TestConvertFiles_ReplacePreservesOldLinksOnPrepareFailure(t *testing.T) {
+	svc, ctx, _, fileID, kb1ID := setupFile2DocumentTestEnv(t)
+
+	if err := svc.convertFiles(ctx, []string{fileID}, []string{kb1ID}, "add"); err != nil {
+		t.Fatalf("initial add failed: %v", err)
+	}
+
+	err := svc.convertFiles(ctx, []string{fileID}, []string{"non-existent-kb"}, "replace")
+	if err == nil || !strings.Contains(err.Error(), "get kb non-existent-kb") {
+		t.Fatalf("expected get kb error, got: %v", err)
+	}
+
+	var oldDocs int64
+	if err := dao.DB.Model(&entity.Document{}).Where("kb_id = ?", kb1ID).Count(&oldDocs).Error; err != nil {
+		t.Fatalf("count old docs: %v", err)
+	}
+	if oldDocs != 1 {
+		t.Fatalf("expected existing link in kb1 to remain intact (1 doc), got %d", oldDocs)
+	}
+}
+
+func TestConvertFiles_ReplacePreservesOldLinksOnInsertTxFailure(t *testing.T) {
+	svc, ctx, userID, fileID, kb1ID := setupFile2DocumentTestEnv(t)
+	kb2 := createFile2DocumentTestKB(t, userID, userID, "kb-f2d-2")
+
+	if err := svc.convertFiles(ctx, []string{fileID}, []string{kb1ID}, "add"); err != nil {
+		t.Fatalf("initial add failed: %v", err)
+	}
+
+	callbackName := "test:fail_replace_insert_f2d"
+	if err := dao.DB.Callback().Create().Before("gorm:create").Register(callbackName, func(db *gorm.DB) {
+		if db.Statement.Table == "file2document" {
+			_ = db.AddError(errors.New("simulated insert tx failure"))
+		}
+	}); err != nil {
+		t.Fatalf("register callback: %v", err)
+	}
+	t.Cleanup(func() { _ = dao.DB.Callback().Create().Remove(callbackName) })
+
+	err := svc.convertFiles(ctx, []string{fileID}, []string{kb2.ID}, "replace")
+	if err == nil || !strings.Contains(err.Error(), "simulated insert tx failure") {
+		t.Fatalf("expected insert tx failure, got: %v", err)
+	}
+
+	_ = dao.DB.Callback().Create().Remove(callbackName)
+
+	var oldDocs, newDocs int64
+	dao.DB.Model(&entity.Document{}).Where("kb_id = ?", kb1ID).Count(&oldDocs)
+	dao.DB.Model(&entity.Document{}).Where("kb_id = ?", kb2.ID).Count(&newDocs)
+	if oldDocs != 1 || newDocs != 0 {
+		t.Fatalf("expected existing links intact (1 old, 0 new), got %d old and %d new", oldDocs, newDocs)
+	}
+}
+
+func TestConvertFiles_ReplaceCommitsNewLinksBeforeRemovingOld(t *testing.T) {
+	svc, ctx, userID, fileID, kb1ID := setupFile2DocumentTestEnv(t)
+	kb2 := createFile2DocumentTestKB(t, userID, userID, "kb-f2d-2")
+
+	if err := svc.convertFiles(ctx, []string{fileID}, []string{kb1ID}, "add"); err != nil {
+		t.Fatalf("initial add failed: %v", err)
+	}
+
+	var (
+		mu     sync.Mutex
+		events []string
+	)
+	createCB := "test:observe_create_order"
+	deleteCB := "test:observe_delete_order"
+	if err := dao.DB.Callback().Create().After("gorm:create").Register(createCB, func(db *gorm.DB) {
+		if db.Statement.Table == "document" || db.Statement.Table == "file2document" {
+			mu.Lock()
+			events = append(events, "create:"+db.Statement.Table)
+			mu.Unlock()
+		}
+	}); err != nil {
+		t.Fatalf("register create callback: %v", err)
+	}
+	t.Cleanup(func() { _ = dao.DB.Callback().Create().Remove(createCB) })
+
+	if err := dao.DB.Callback().Delete().Before("gorm:delete").Register(deleteCB, func(db *gorm.DB) {
+		if db.Statement.Table == "document" || db.Statement.Table == "file2document" {
+			mu.Lock()
+			events = append(events, "delete:"+db.Statement.Table)
+			mu.Unlock()
+		}
+	}); err != nil {
+		t.Fatalf("register delete callback: %v", err)
+	}
+	t.Cleanup(func() { _ = dao.DB.Callback().Delete().Remove(deleteCB) })
+
+	if err := svc.convertFiles(ctx, []string{fileID}, []string{kb2.ID}, "replace"); err != nil {
+		t.Fatalf("replace failed: %v", err)
+	}
+
+	_ = dao.DB.Callback().Create().Remove(createCB)
+	_ = dao.DB.Callback().Delete().Remove(deleteCB)
+
+	wantOrder := []string{"create:document", "create:file2document", "delete:document", "delete:file2document"}
+	if len(events) != len(wantOrder) {
+		t.Fatalf("events = %v, want %v", events, wantOrder)
+	}
+	for i := range wantOrder {
+		if events[i] != wantOrder[i] {
+			t.Fatalf("events = %v, want %v", events, wantOrder)
+		}
+	}
+
+	var oldDocs, newDocs int64
+	dao.DB.Model(&entity.Document{}).Where("kb_id = ?", kb1ID).Count(&oldDocs)
+	dao.DB.Model(&entity.Document{}).Where("kb_id = ?", kb2.ID).Count(&newDocs)
+	if oldDocs != 0 || newDocs != 1 {
+		t.Fatalf("expected 0 old and 1 new docs, got %d old and %d new", oldDocs, newDocs)
+	}
+}
+
+func TestConvertFiles_ReplaceUnlinkAll(t *testing.T) {
+	svc, ctx, _, fileID, kb1ID := setupFile2DocumentTestEnv(t)
+
+	if err := svc.convertFiles(ctx, []string{fileID}, []string{kb1ID}, "add"); err != nil {
+		t.Fatalf("initial add failed: %v", err)
+	}
+
+	if err := svc.convertFiles(ctx, []string{fileID}, []string{}, "replace"); err != nil {
+		t.Fatalf("unlink-all replace failed: %v", err)
+	}
+
+	var docCount, mappingCount int64
+	dao.DB.Model(&entity.Document{}).Where("kb_id = ?", kb1ID).Count(&docCount)
+	dao.DB.Model(&entity.File2Document{}).Where("file_id = ?", fileID).Count(&mappingCount)
+	if docCount != 0 || mappingCount != 0 {
+		t.Fatalf("expected 0 docs and 0 mappings after unlink-all, got %d docs and %d mappings", docCount, mappingCount)
+	}
+}
+
+type metadataDeadlineDocEngine struct {
+	keepFileCleanupDocEngine
+	metaHasDeadline bool
+	metaRemaining   time.Duration
+}
+
+func (e *metadataDeadlineDocEngine) DeleteMetadata(ctx context.Context, condition map[string]interface{}, tenantID string) (int64, error) {
+	if dl, ok := ctx.Deadline(); ok {
+		e.metaHasDeadline = true
+		e.metaRemaining = time.Until(dl)
+	}
+	return e.keepFileCleanupDocEngine.DeleteMetadata(ctx, condition, tenantID)
+}
+
+func TestDeleteDocEngineData_BoundsMetadataDeleteTimeout(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+
+	engine := &metadataDeadlineDocEngine{}
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+
+	if err := svc.deleteDocEngineData(context.Background(), "doc-1", "tenant-1", "kb-1", nil, nil); err != nil {
+		t.Fatalf("deleteDocEngineData failed: %v", err)
+	}
+	if engine.deleteMetadataCalls != 1 {
+		t.Fatalf("expected 1 DeleteMetadata call, got %d", engine.deleteMetadataCalls)
+	}
+	if !engine.metaHasDeadline {
+		t.Fatal("expected DeleteMetadata context to carry a deadline")
+	}
+	if engine.metaRemaining <= 0 || engine.metaRemaining > cleanupBatchTimeout {
+		t.Fatalf("expected metadata deadline within (0, %v], got %v", cleanupBatchTimeout, engine.metaRemaining)
 	}
 }

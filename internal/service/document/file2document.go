@@ -221,9 +221,12 @@ type preparedConversion struct {
 	mapping *entity.File2Document
 }
 
-// convertFiles keeps existing links, removes links outside the requested KBs in
-// replace mode, and inserts any missing links atomically with dataset versions.
-// Failures on one file do not stop the others; all errors are returned joined.
+// convertFiles keeps existing links, atomically inserts any missing links with
+// dataset versions, and then removes obsolete links outside the requested KBs
+// in replace mode. Preparing before committing and committing new links before
+// removing old ones ensures a lookup error, deadline expiry, or insert failure
+// never leaves a file without its existing dataset links. Failures on one file
+// do not stop the others; all errors are returned joined.
 func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs []string, mode string) error {
 	// The settings the created documents run under are recorded under the upload
 	// version each dataset allocates at the end: the sink holds them until then.
@@ -242,16 +245,17 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 	// One version per dataset per request, so the change set is collected per
 	// dataset while the files are converted and written with that version.
 	changesByKB := make(map[string][]entity.DatasetVersionChange)
-	// The rows are prepared here - reading the datasets, numbering the names and
-	// resolving the parsers all touch the metadata database - and written by a
-	// single transaction below.
+	// Phase 1 (prepare): read existing mappings, collect obsolete docs to remove
+	// in replace mode, and prepare new document + mapping rows without deleting
+	// any existing links yet.
 	var prepared []preparedConversion
+	var obsoleteDocIDs []string
 	var errs []error
 	for _, fileID := range fileIDs {
 		if ctx.Err() != nil {
 			break
 		}
-		filePrepared, err := s.prepareFileConversion(ctx, fileID, kbIDs, requestedKBIDs, userID, replaceExisting)
+		filePrepared, fileObsolete, err := s.prepareFileConversion(ctx, fileID, kbIDs, requestedKBIDs, userID, replaceExisting)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -261,14 +265,15 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 				documentVersionChange(entity.DatasetVersionChangeActionAdd, p.doc))
 			prepared = append(prepared, p)
 		}
+		obsoleteDocIDs = append(obsoleteDocIDs, fileObsolete...)
 	}
 	if err := ctx.Err(); err != nil {
 		errs = append(errs, err)
 		return errors.Join(errs...)
 	}
-	// Every document this request adds, their file links and one version per
-	// dataset commit together: a conversion is one change to all the datasets it
-	// touches, and half of it would be documents whose addition nothing recorded.
+	// Phase 2a: commit every new document, its file link, and one version per
+	// dataset atomically before touching any obsolete links. If this transaction
+	// fails, existing links remain intact.
 	if len(prepared) > 0 {
 		if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			for _, p := range prepared {
@@ -297,27 +302,46 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 			return nil
 		}); err != nil {
 			errs = append(errs, err)
+			return errors.Join(errs...)
+		}
+	}
+	// Phase 2b: now that all replacement links are durably committed (or this is
+	// an unlink-all replace with no target KBs), remove obsolete documents and
+	// their mappings.
+	for _, docID := range obsoleteDocIDs {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		if err := s.documentSvc.RemoveDocumentKeepFile(ctx, docID); err != nil {
+			errs = append(errs, fmt.Errorf("remove doc %s: %w", docID, err))
+			continue
+		}
+		if err := s.file2DocumentDAO.DeleteByDocumentID(ctx, dao.DB, docID); err != nil {
+			errs = append(errs, fmt.Errorf("delete mapping for doc %s: %w", docID, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// prepareFileConversion inspects a single file's existing mappings, removes
-// replaced links (and self-heals dangling mappings pointing to deleted
-// documents), and builds the document and mapping rows for every target KB not
-// yet linked. A failure while inspecting or removing existing links aborts this
-// file so it cannot create duplicate documents or leave a half-replaced state.
-func (s *File2DocumentService) prepareFileConversion(ctx context.Context, fileID string, kbIDs []string, requestedKBIDs map[string]struct{}, userID string, replaceExisting bool) ([]preparedConversion, error) {
+// prepareFileConversion inspects a single file's existing mappings, self-heals
+// dangling mappings pointing to deleted documents, collects obsolete document
+// IDs to remove in replace mode, and builds the document and mapping rows for
+// every target KB not yet linked. It performs no removals of live documents; a
+// lookup failure or context cancellation aborts the file with zero removals so
+// existing links stay intact.
+func (s *File2DocumentService) prepareFileConversion(ctx context.Context, fileID string, kbIDs []string, requestedKBIDs map[string]struct{}, userID string, replaceExisting bool) ([]preparedConversion, []string, error) {
 	mappings, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 	if err != nil {
-		return nil, fmt.Errorf("get mappings for file %s: %w", fileID, err)
+		return nil, nil, fmt.Errorf("get mappings for file %s: %w", fileID, err)
 	}
 
 	var errs []error
 	existingKBIDs := make(map[string]struct{})
+	var obsoleteDocIDs []string
 	for _, m := range mappings {
 		if ctx.Err() != nil {
-			return nil, errors.Join(append(errs, ctx.Err())...)
+			return nil, nil, errors.Join(append(errs, ctx.Err())...)
 		}
 		if m.DocumentID == nil {
 			continue
@@ -332,7 +356,7 @@ func (s *File2DocumentService) prepareFileConversion(ctx context.Context, fileID
 			continue
 		}
 		if getErr != nil {
-			return nil, errors.Join(append(errs, fmt.Errorf("get doc %s for file %s: %w", *m.DocumentID, fileID, getErr))...)
+			return nil, nil, errors.Join(append(errs, fmt.Errorf("get doc %s for file %s: %w", *m.DocumentID, fileID, getErr))...)
 		}
 
 		existingKBIDs[doc.KbID] = struct{}{}
@@ -342,29 +366,23 @@ func (s *File2DocumentService) prepareFileConversion(ctx context.Context, fileID
 		if _, keep := requestedKBIDs[doc.KbID]; keep {
 			continue
 		}
-		if err := s.documentSvc.RemoveDocumentKeepFile(ctx, doc.ID); err != nil {
-			return nil, errors.Join(append(errs, fmt.Errorf("remove doc %s: %w", doc.ID, err))...)
-		}
-		// The document is gone at this point, so a leftover mapping is dangling
-		// and gets cleaned up by the next run; no need to abort the file.
-		if err := s.file2DocumentDAO.DeleteByDocumentID(ctx, dao.DB, doc.ID); err != nil {
-			errs = append(errs, fmt.Errorf("delete mapping for doc %s: %w", doc.ID, err))
-		}
+		obsoleteDocIDs = append(obsoleteDocIDs, doc.ID)
 	}
 
 	if len(kbIDs) == 0 {
-		return nil, errors.Join(errs...)
+		return nil, obsoleteDocIDs, errors.Join(errs...)
 	}
 
 	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil {
-		return nil, errors.Join(append(errs, fmt.Errorf("get file %s: %w", fileID, err))...)
+		return nil, nil, errors.Join(append(errs, fmt.Errorf("get file %s: %w", fileID, err))...)
 	}
 
 	var prepared []preparedConversion
+	prepFailed := false
 	for _, kbID := range kbIDs {
 		if ctx.Err() != nil {
-			break
+			return nil, nil, errors.Join(append(errs, ctx.Err())...)
 		}
 		if _, exists := existingKBIDs[kbID]; exists {
 			continue
@@ -372,12 +390,14 @@ func (s *File2DocumentService) prepareFileConversion(ctx context.Context, fileID
 		kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("get kb %s: %w", kbID, err))
+			prepFailed = true
 			continue
 		}
 
 		docName, err := s.documentSvc.UniqueDocumentName(ctx, kbID, file.Name)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("unique name for file %s in kb %s: %w", file.ID, kbID, err))
+			prepFailed = true
 			continue
 		}
 
@@ -422,7 +442,10 @@ func (s *File2DocumentService) prepareFileConversion(ctx context.Context, fileID
 			},
 		})
 	}
-	return prepared, errors.Join(errs...)
+	if replaceExisting && prepFailed {
+		return nil, nil, errors.Join(errs...)
+	}
+	return prepared, obsoleteDocIDs, errors.Join(errs...)
 }
 
 // getAllInnermostFileIDs recursively collects all non-folder file IDs under a folder.
