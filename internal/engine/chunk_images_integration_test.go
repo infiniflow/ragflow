@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/elasticsearch"
 	"ragflow/internal/engine/infinity"
@@ -34,6 +35,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
 	"ragflow/internal/service/chunkversion"
+	"ragflow/internal/service/nlp"
 
 	"github.com/google/uuid"
 )
@@ -74,7 +76,7 @@ func TestPDFImageRefsEngineRoundTrip(t *testing.T) {
 func testPDFImageRefsEngine(t *testing.T, ctx context.Context, eng engine.DocEngine) {
 	t.Helper()
 	index := "ragflow_pdfimg_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	const datasetID, docID, chunkID = "pdfimgtest", "test-doc", "0a9187c60d310e18"
+	const datasetID, docID, chunkID = "pdfimgtest", "doc-1", "0a9187c60d310e18"
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
@@ -165,4 +167,44 @@ func testPDFImageRefsEngine(t *testing.T, ctx context.Context, eng engine.DocEng
 		t.Fatal(err)
 	}
 	read(nil)
+
+	// Check a generated child through the same storage and parent lookup as a search hit.
+	const parentID, childID = "0a9187c60d310e19", "0a9187c60d310e20"
+	parent := map[string]any{"id": parentID, "doc_id": docID, "content_with_weight": "original", "available_int": 1, "img_id": "pdfimgtest-preview", "doc_type_kwd": "table", common.VectorColumnName(4): []float64{1, 0, 0, 0}}
+	entity.SetChunkImageRefs(parent, refs)
+	description := map[string]any{"id": childID, "doc_id": docID, "available_int": 1, "mom_id": parentID,
+		"content_with_weight": "diagnostic", "content_ltks": "diagnostic", "content_sm_ltks": "diagnostic",
+		"extra": map[string]any{"source_image_id": refs[1].ImageID}, common.VectorColumnName(4): []float64{0, 1, 0, 0}}
+	if _, err := eng.InsertChunks(ctx, []map[string]any{description, parent}, index, datasetID, "English"); err != nil {
+		t.Fatal(err)
+	}
+	tenant := strings.TrimPrefix(index, "ragflow_")
+	old := dao.DB
+	dao.DB = metadataParityDB(t, tenant, datasetID)
+	defer func() { dao.DB = old }()
+	if err := nlp.InitQueryBuilder(""); err != nil {
+		t.Fatal(err)
+	}
+	threshold := 0.0
+	result, err := nlp.NewRetrievalService(eng, &dao.DocumentDAO{}).Retrieval(ctx, &nlp.RetrievalRequest{
+		Question: "diagnostic", TenantIDs: []string{tenant}, KbIDs: []string{datasetID}, Page: 1, PageSize: 3, SimilarityThreshold: &threshold,
+	})
+	if err != nil || len(result.Chunks) != 1 || result.Chunks[0]["source_image_id"] != refs[1].ImageID {
+		t.Fatalf("search: %v, %v", result, err)
+	}
+	parents := nlp.RetrievalByChildren(result.Chunks, []string{tenant}, eng, ctx)
+	if len(parents) != 1 || parents[0]["chunk_id"] != parentID || parents[0]["image_id"] != "pdfimgtest-preview" || !reflect.DeepEqual(parents[0]["matched_image_descriptions"], []string{"diagnostic"}) {
+		t.Fatalf("wrong parent: %v", parents)
+	}
+	got := entity.DecodeChunkImageRefs(parents[0])
+	if len(got) != 2 || got[0].MatchRank != 0 || got[1].MatchRank != 1 {
+		t.Fatalf("wrong matched image: %v", got)
+	}
+	if err := eng.UpdateChunks(ctx, map[string]any{"id": parentID, "doc_id": docID}, map[string]any{"available_int": 0}, index, datasetID); err != nil {
+		t.Fatal(err)
+	}
+	if len(nlp.RetrievalByChildren(result.Chunks, []string{tenant}, eng, ctx)) != 0 {
+		t.Fatal("description exposed disabled owner")
+	}
+
 }

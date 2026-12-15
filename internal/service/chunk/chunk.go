@@ -1015,6 +1015,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 			"id",
 			"content_with_weight",
 			"img_id",
+			"mom_id",
 			"extra",
 			"position_int",
 			// Read back only to emit the `available` boolean.
@@ -1083,7 +1084,10 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 			availableInt = stored
 		}
 		result["available"] = availableInt != 0
-		if refs := entity.StoredChunkImageRefs(chunk); len(refs) > 0 {
+		if refs, id := entity.StoredChunkImages(chunk); id != "" {
+			result["source_image_id"] = id
+			result["mom_id"] = common.FirstEngineString(chunk["mom_id"])
+		} else if len(refs) > 0 {
 			result[entity.ChunkImageRefsKey] = refs
 		}
 		skipFields := map[string]bool{
@@ -1760,6 +1764,7 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 	// even for pipelines without a tokenizer.
 	missing := map[string]bool{}
 	parents := map[string][]entity.ImageRefOwner{}
+	visible := map[string]bool{}
 	req := &types.SearchRequest{IndexNames: []string{index}, KbIDs: []string{kbID}, IncludeUnavailable: true,
 		SelectFields: []string{"id", "doc_id", "mom_id", "chunk_order_int", "extra"}}
 	read := func(targets map[string]bool) error {
@@ -1775,10 +1780,9 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 				}
 				refs := entity.ChunkImageOwners(row)
 				order, _ := common.GetInt(row["chunk_order_int"])
-				if len(refs) > 0 && order >= common.ParentChunkOrderBase {
+				if len(refs) > 0 && (selected[id] || order >= common.ParentChunkOrderBase) {
 					parents[id] = refs
-				} else if selected[id] {
-					scope.images = append(scope.images, refs...)
+					visible[id] = order < common.ParentChunkOrderBase
 				}
 			}
 			return nil
@@ -1799,15 +1803,29 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 		return scope, nil
 	}
 	req.Filter = map[string]any{"doc_id": docID, "mom_id": slices.Collect(maps.Keys(parents))}
-	req.SelectFields = []string{"id", "doc_id", "mom_id"}
+	req.SelectFields = []string{"id", "doc_id", "mom_id", "extra"}
+	descriptions := map[string]bool{}
 	err = engine.WalkRows(ctx, s.docEngine, req, func(rows []map[string]any) error {
 		for _, row := range rows {
 			parent := common.FirstEngineString(row["mom_id"])
 			if len(parents[parent]) == 0 || common.FirstEngineString(row["doc_id"]) != docID || selected[common.FirstEngineString(row["id"])] {
 				continue
 			}
+			// A visible source owns its description rows. A description
+			// can be removed independently, but cannot outlive its source.
+			isDescription := entity.SourceImageID(row) != ""
+			if visible[parent] {
+				if isDescription {
+					scope.ids = append(scope.ids, common.FirstEngineString(row["id"]))
+				}
+				continue
+			}
 			if selected[parent] {
 				return service.ErrChunkHasChildren
+			}
+			if isDescription {
+				descriptions[parent] = true
+				continue
 			}
 			delete(parents, parent)
 		}
@@ -1817,11 +1835,17 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 		return scope, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(parents)) {
+		if descriptions[id] {
+			// The last body cannot be removed while only generated children survive.
+			return scope, service.ErrChunkHasChildren
+		}
 		if !selected[id] {
 			scope.ids = append(scope.ids, id)
 		}
 		scope.images = append(scope.images, parents[id]...)
-		scope.hidden++
+		if !visible[id] {
+			scope.hidden++
+		}
 	}
 	return scope, nil
 }

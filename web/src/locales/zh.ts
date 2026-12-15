@@ -778,7 +778,7 @@ export default {
         '沿用当前分块器默认的图片处理方式。更改后需重新解析已有文档。',
       imageReferences: '图片引用',
       imageReferencesDescription:
-        '将图片关联到所在正文，在检索结果和聊天引用中一同展示。更改后需重新解析已有文档。',
+        '将图片关联到所在正文，在检索结果和聊天引用中一同展示。视觉模型生成的图片描述会作为独立子块参与检索。更改后需重新解析已有文档。',
       builtInSuffix: '内置',
       builtInBadge: '内置',
       builtInPipelines: 'Built-in pipelines',
@@ -1091,6 +1091,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       top: '前n条',
     },
     chunk: {
+      imageDescription: '图片描述',
       documentFigure: '文档图片',
       figureUnavailable: '图片暂不可用',
       fullFigureContent: '展开完整正文',

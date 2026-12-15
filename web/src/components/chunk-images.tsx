@@ -276,7 +276,11 @@ export function ChunkReferenceImages({
       refs: new Map<string, IChunkImageRef>(),
     };
     for (const ref of chunk.image_refs) {
-      if (!source.refs.has(ref.image_id)) {
+      const previous = source.refs.get(ref.image_id);
+      if (
+        !previous ||
+        (ref.match_rank ?? Infinity) < (previous.match_rank ?? Infinity)
+      ) {
         source.refs.set(ref.image_id, ref);
       }
     }
@@ -294,7 +298,10 @@ export function ChunkReferenceImages({
               {source.name}
             </p>
             <Thumbnails
-              refs={Array.from(source.refs.values())}
+              refs={Array.from(source.refs.values()).sort(
+                (a, b) =>
+                  (a.match_rank || Infinity) - (b.match_rank || Infinity),
+              )}
               imageUrl={(ref) =>
                 buildDocumentImageUrl(ref.image_id, source.documentId, {
                   chunkId: source.id,

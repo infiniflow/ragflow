@@ -235,6 +235,9 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 		}
 	}
 	out["text"] = engineText(row)
+	if id := entity.SourceImageID(row); id != "" {
+		out["extra"] = map[string]any{"source_image_id": id}
+	}
 	// The Extractor's skip check looks for the keys themselves, so only feed
 	// keywords/questions the caller explicitly supplied. A stale stored value
 	// must not trip the skip check and block re-derivation from the new body;

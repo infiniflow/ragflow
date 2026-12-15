@@ -148,7 +148,7 @@ func narrowByKeywords(chunks []RetrievalChunk, keywords string) []RetrievalChunk
 	seen := map[string]struct{}{}
 	out := make([]RetrievalChunk, 0, len(chunks))
 	for _, c := range chunks {
-		nc, ok := narrowContent(c.Content, kwds)
+		nc, ok := narrowContent(c.Content+c.ImageEvidence, kwds)
 		if !ok {
 			continue
 		}
@@ -158,6 +158,7 @@ func narrowByKeywords(chunks []RetrievalChunk, keywords string) []RetrievalChunk
 		}
 		seen[hash] = struct{}{}
 		c.Content = nc
+		c.ImageEvidence = ""
 		out = append(out, c)
 	}
 	return out
@@ -316,7 +317,7 @@ func marshalSearchResult(chunks []RetrievalChunk) string {
 	out := make([]outChunk, 0, len(chunks))
 	for _, c := range chunks {
 		out = append(out, outChunk{
-			ID: c.ID, Content: c.Content, DocumentID: c.DocumentID,
+			ID: c.ID, Content: c.Content + c.ImageEvidence, DocumentID: c.DocumentID,
 			DocName: c.DocumentName, Score: c.Score,
 		})
 	}
