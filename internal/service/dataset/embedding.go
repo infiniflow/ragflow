@@ -359,17 +359,19 @@ const (
 // the check has to fail closed on both.
 func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, datasetID string) (int, string, error) {
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
-	// Offset paging cannot prove absence: a filter-only request carries no
-	// total order, so an Elasticsearch replica serving a later page with a
-	// different tie order can return a row the previous page already handed
-	// back and skip the vector-bearing row behind it. WalkRows uses a scroll
-	// cursor where the engine offers one (Elasticsearch, Infinity), which
-	// enumerates the set without an offset or a sort, and falls back to offset
-	// paging only for engines without a cursor.
+	// Offset paging cannot prove absence without a total order: a filter-only
+	// request carries none, so a replica serving a later page with a different
+	// tie order can return a row the previous page already handed back and skip
+	// the vector-bearing row behind it. WalkRows uses a scroll cursor where the
+	// engine offers one (Elasticsearch, Infinity), which enumerates the set
+	// without an offset or a sort; the offset fallback (OpenSearch and the SQL
+	// engines) needs a unique key, so the request sorts by the chunk id. Cursor
+	// walks ignore OrderBy.
 	req := &enginetypes.SearchRequest{
 		IndexNames: []string{indexName},
 		KbIDs:      []string{datasetID},
 		Limit:      vectorScanPageSize,
+		OrderBy:    (&enginetypes.OrderByExpr{}).Asc("id"),
 		// A disabled chunk keeps its vector. SwitchChunks re-enables chunks
 		// without re-embedding them, so a vector that only sits in a disabled
 		// row returns to the index in the old space once that row is enabled

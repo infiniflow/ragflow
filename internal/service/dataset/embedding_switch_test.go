@@ -25,6 +25,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -803,5 +804,69 @@ func TestValidateEmbeddingSwitchRejectsUnreadableChunk(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "chunk-unreadable") {
 		t.Fatalf("error %q does not name the unreadable chunk", err)
+	}
+}
+
+// reorderingProbeEngine simulates an offset engine without a total order on
+// filter-only requests: every later page is served in a different tie order, so
+// an unsorted page 2 can repeat a row from page 1 and skip the vector-bearing
+// row behind it. A request sorted by the unique chunk id enumerates one stable
+// order across pages.
+type reorderingProbeEngine struct {
+	*switchProbeEngine
+	rows   []map[string]interface{}
+	orders []*types.OrderByExpr
+}
+
+func (e *reorderingProbeEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.orders = append(e.orders, req.OrderBy)
+	rows := slices.Clone(e.rows)
+	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 && req.OrderBy.Fields[0].Field == "id" {
+		slices.SortFunc(rows, func(a, b map[string]interface{}) int {
+			return strings.Compare(a["id"].(string), b["id"].(string))
+		})
+	} else if req.Offset > 0 {
+		slices.Reverse(rows)
+	}
+	total := len(rows)
+	start := min(max(req.Offset, 0), total)
+	end := total
+	if req.Limit > 0 && start+req.Limit < end {
+		end = start + req.Limit
+	}
+	hits := make([]map[string]interface{}, 0, end-start)
+	for _, row := range rows[start:end] {
+		id, _ := row["id"].(string)
+		hits = append(hits, map[string]interface{}{"id": id, "chunk_id": id})
+	}
+	return &types.SearchResult{Chunks: hits, Total: int64(total)}, nil
+}
+
+// On an offset-only engine the proof of absence needs a total order: without
+// one, a later page served in a different tie order repeats an earlier row and
+// hides the vector-bearing row behind it. The scan must ask for the unique
+// chunk id ascending, and the reordered page must still surface the vector.
+func TestValidateEmbeddingSwitchSortsOffsetPagesByUniqueID(t *testing.T) {
+	rows := vectorlessChunks(vectorScanPageSize + 2)
+	vector := chunkWithVector(384)
+	vector["id"] = "chunk-vector"
+	rows = append(rows, vector)
+	probe := &reorderingProbeEngine{
+		switchProbeEngine: &switchProbeEngine{chunks: rows},
+		rows:              rows,
+	}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: probe}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(rows))), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the 384-dimension vectors to block the switch", code, err)
+	}
+	if !strings.Contains(err.Error(), "384-dimensional") {
+		t.Fatalf("error %q does not name the stored dimension", err)
+	}
+	if len(probe.orders) == 0 || probe.orders[0] == nil || len(probe.orders[0].Fields) == 0 ||
+		probe.orders[0].Fields[0].Field != "id" || probe.orders[0].Fields[0].Type != types.SortAsc {
+		t.Fatalf("scan order_by = %+v, want the unique chunk id ascending", probe.orders)
 	}
 }

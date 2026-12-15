@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/engine/types"
 )
@@ -264,5 +265,35 @@ func TestWalkMetadataScansWithScrollNotOffset(t *testing.T) {
 	terms, _ := query["terms"].(map[string]interface{})
 	if got, ok := terms["kb_id"]; !ok || !reflect.DeepEqual(got, []interface{}{"kb-1"}) {
 		t.Fatalf("query = %v, want the datasets' kb_id terms filter", query)
+	}
+}
+
+// TestCloseOnExitBoundsDetachedCleanup pins the cleanup to its own deadline:
+// the cursor release still runs after the parent context was cancelled, and it
+// cannot keep the caller pending indefinitely on a stalled response body.
+func TestCloseOnExitBoundsDetachedCleanup(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	called := false
+	closeOnExit(parent, func(ctx context.Context, scrollID string) {
+		called = true
+		if scrollID != "s1" {
+			t.Fatalf("scrollID = %q, want s1", scrollID)
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("cleanup context err = %v, want it detached from the cancelled parent", ctx.Err())
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("cleanup context must carry a deadline")
+		}
+		if remaining := time.Until(deadline); remaining <= 0 || remaining > scrollCloseTimeout {
+			t.Fatalf("cleanup deadline in %v, want within %v", remaining, scrollCloseTimeout)
+		}
+	}, "s1")
+
+	if !called {
+		t.Fatal("closeOnExit must release the cursor even when the walk was cancelled")
 	}
 }
