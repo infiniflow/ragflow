@@ -307,6 +307,70 @@ func TestAnthropicChatInvalidToolUsePreservesUsage(t *testing.T) {
 	}
 }
 
+func TestAnthropicChatMalformedToolUseInputPreservesUsage(t *testing.T) {
+	withSSRFBypass(t)
+	rawBody := []byte(`{
+		"id": "msg_malformed_tool_input",
+		"type": "message",
+		"content": [
+			{"type": "tool_use", "id": "t1", "name": "lookup", "input": "bad"}
+		],
+		"usage": {
+			"input_tokens": 100,
+			"cache_creation_input_tokens": 25,
+			"cache_read_input_tokens": 375,
+			"output_tokens": 30
+		}
+	}`)
+
+	parts, err := parseAnthropicChatResponse(rawBody, nil)
+	if err == nil {
+		t.Fatal("expected parseAnthropicChatResponse error for malformed tool_use.input")
+	}
+	if parts.RequestID != "msg_malformed_tool_input" {
+		t.Errorf("parts.RequestID=%q, want msg_malformed_tool_input", parts.RequestID)
+	}
+	if parts.Usage == nil {
+		t.Fatal("expected non-nil parts.Usage")
+	}
+	if parts.Usage.PromptTokens != 500 || parts.Usage.CompletionTokens != 30 || parts.Usage.TotalTokens != 530 {
+		t.Errorf("parts.Usage=%+v, want PromptTokens=500 CompletionTokens=30 TotalTokens=530", parts.Usage)
+	}
+
+	srv := newAnthropicServer(t, "/v1/messages", func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {
+		_, _ = w.Write(rawBody)
+	})
+	defer srv.Close()
+	ctx := t.Context()
+
+	apiKey := "test-key"
+	modelUsage := &common.ModelUsage{}
+	resp, err := newAnthropicForTest(srv.URL).ChatWithMessages(
+		ctx,
+		"claude-sonnet-4-5-20250929",
+		[]Message{{Role: "user", Content: "ping"}},
+		&APIConfig{ApiKey: &apiKey},
+		&ChatConfig{},
+		modelUsage,
+	)
+	if err == nil {
+		t.Fatal("expected error due to malformed tool_use input")
+	}
+	if resp != nil {
+		t.Fatalf("expected nil resp, got %+v", resp)
+	}
+	// 100 + 25 + 375 = 500 prompt tokens, 30 completion tokens, 530 total
+	if modelUsage.InputTokens != 500 || modelUsage.OutputTokens != 30 || modelUsage.TotalTokens != 530 {
+		t.Errorf("modelUsage tokens mismatch: %+v", modelUsage)
+	}
+	if modelUsage.RequestID != "msg_malformed_tool_input" {
+		t.Errorf("modelUsage.RequestID=%q, want msg_malformed_tool_input", modelUsage.RequestID)
+	}
+	if modelUsage.ErrorMessage == "" {
+		t.Errorf("expected ErrorMessage to be populated for malformed tool_use input response")
+	}
+}
+
 func TestAnthropicChatMapsSystemConfigAndImages(t *testing.T) {
 	withSSRFBypass(t)
 	srv := newAnthropicServer(t, "/v1/messages", func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {

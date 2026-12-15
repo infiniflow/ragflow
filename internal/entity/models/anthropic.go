@@ -468,48 +468,60 @@ func parseDataImageURL(url string) (string, string, error) {
 }
 
 func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, error) {
-	var result struct {
-		ID      string `json:"id"`
-		Content []struct {
-			Type     string         `json:"type"`
-			Text     string         `json:"text"`
-			Thinking string         `json:"thinking"`
-			ID       string         `json:"id"`
-			Name     string         `json:"name"`
-			Input    map[string]any `json:"input"`
-		} `json:"content"`
-		Usage struct {
+	var envelope struct {
+		ID      string          `json:"id"`
+		Content json.RawMessage `json:"content"`
+		Usage   struct {
 			InputTokens              int `json:"input_tokens"`
 			OutputTokens             int `json:"output_tokens"`
 			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := json.Unmarshal(body, &envelope); err != nil {
 		return chatResponseParts{}, fmt.Errorf("failed to parse response: %w", err)
 	}
 
-	totalPromptTokens := result.Usage.InputTokens +
-		result.Usage.CacheCreationInputTokens +
-		result.Usage.CacheReadInputTokens
+	totalPromptTokens := envelope.Usage.InputTokens +
+		envelope.Usage.CacheCreationInputTokens +
+		envelope.Usage.CacheReadInputTokens
 
 	var usage *TokenUsage
-	if totalPromptTokens > 0 || result.Usage.OutputTokens > 0 {
+	if totalPromptTokens > 0 || envelope.Usage.OutputTokens > 0 {
 		usage = &TokenUsage{
 			PromptTokens:     totalPromptTokens,
-			CompletionTokens: result.Usage.OutputTokens,
-			TotalTokens:      totalPromptTokens + result.Usage.OutputTokens,
+			CompletionTokens: envelope.Usage.OutputTokens,
+			TotalTokens:      totalPromptTokens + envelope.Usage.OutputTokens,
 		}
 	}
 
-	if len(result.Content) == 0 {
-		return chatResponseParts{RequestID: result.ID, Usage: usage}, fmt.Errorf("no content in Anthropic response")
+	parts := chatResponseParts{
+		RequestID: envelope.ID,
+		Usage:     usage,
+	}
+
+	var content []struct {
+		Type     string         `json:"type"`
+		Text     string         `json:"text"`
+		Thinking string         `json:"thinking"`
+		ID       string         `json:"id"`
+		Name     string         `json:"name"`
+		Input    map[string]any `json:"input"`
+	}
+	if len(envelope.Content) > 0 {
+		if err := json.Unmarshal(envelope.Content, &content); err != nil {
+			return parts, fmt.Errorf("failed to parse response: %w", err)
+		}
+	}
+
+	if len(content) == 0 {
+		return parts, fmt.Errorf("no content in Anthropic response")
 	}
 
 	var answer strings.Builder
 	var reasoning strings.Builder
 	var toolCalls []map[string]any
-	for _, block := range result.Content {
+	for _, block := range content {
 		switch block.Type {
 		case "text":
 			answer.WriteString(block.Text)
@@ -517,28 +529,25 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 			reasoning.WriteString(block.Thinking)
 		case "tool_use":
 			if block.ID == "" || block.Name == "" || block.Input == nil {
-				return chatResponseParts{RequestID: result.ID, Usage: usage}, fmt.Errorf("invalid tool_use in Anthropic response")
+				return parts, fmt.Errorf("invalid tool_use in Anthropic response")
 			}
 			arguments, err := json.Marshal(block.Input)
 			if err != nil {
-				return chatResponseParts{RequestID: result.ID, Usage: usage}, fmt.Errorf("anthropic: marshal tool input: %w", err)
+				return parts, fmt.Errorf("anthropic: marshal tool input: %w", err)
 			}
 			toolCalls = append(toolCalls, map[string]any{"id": block.ID, "type": "function", "function": map[string]any{"name": block.Name, "arguments": string(arguments)}})
 		}
 	}
 	if answer.Len() == 0 && len(toolCalls) == 0 {
-		return chatResponseParts{RequestID: result.ID, Usage: usage}, fmt.Errorf("no text content in Anthropic response")
+		return parts, fmt.Errorf("no text content in Anthropic response")
 	}
 
 	ans := answer.String()
 	reason := reasoning.String()
-	return chatResponseParts{
-		RequestID:     result.ID,
-		Content:       &ans,
-		ReasonContent: &reason,
-		ToolCalls:     toolCalls,
-		Usage:         usage,
-	}, nil
+	parts.Content = &ans
+	parts.ReasonContent = &reason
+	parts.ToolCalls = toolCalls
+	return parts, nil
 }
 
 // anthropicModelsPageSize is the largest page the models endpoint allows; the
