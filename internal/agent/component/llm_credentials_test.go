@@ -113,7 +113,7 @@ func TestCompositeModelMissingModelRowChecksInstanceStatus(t *testing.T) {
 	}
 }
 
-func TestNaceSavedKeyIsNotSentToAnotherOrigin(t *testing.T) {
+func TestSavedKeyIsNotSentToAnotherOrigin(t *testing.T) {
 	naceInstance := func(extra string) *entity.TenantModelInstance {
 		return &entity.TenantModelInstance{APIKey: "saved-key", Extra: extra}
 	}
@@ -130,7 +130,10 @@ func TestNaceSavedKeyIsNotSentToAnotherOrigin(t *testing.T) {
 		{"other scheme", "Nace", "", "http://console.nace.ai/v1", ""},
 		{"saved origin", "Nace", `{"base_url":"https://nace.internal:9000/v1"}`, "https://nace.internal:9000/other", "saved-key"},
 		{"saved origin, other host", "Nace", `{"base_url":"https://nace.internal:9000/v1"}`, "https://console.nace.ai/v1", ""},
-		{"other providers keep behaviour", "OpenAI", "", "https://proxy.example/v1", "saved-key"},
+		{"provider default origin", "OpenAI", "", "https://api.openai.com/v1", "saved-key"},
+		{"other origin for any provider", "OpenAI", "", "https://proxy.example/v1", ""},
+		{"saved origin for any provider", "OpenAI", `{"base_url":"https://openai.internal:9000/v1"}`, "https://openai.internal:9000/other", "saved-key"},
+		{"saved origin, other host for any provider", "OpenAI", `{"base_url":"https://openai.internal:9000/v1"}`, "https://proxy.example/v1", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key, baseURL := fillInstanceCredentials(tc.provider, naceInstance(tc.extra), "", tc.override)
