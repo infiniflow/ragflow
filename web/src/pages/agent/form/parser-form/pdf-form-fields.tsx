@@ -33,11 +33,11 @@ export function PdfFormFields({ prefix }: CommonProps) {
     );
   }, [parseMethod]);
 
-  // Only the DeepDoc path consumes remove_toc and remove_header_footer; every
-  // other PDF parse method ignores them, so the switches are offered for
-  // DeepDoc alone (an unset method resolves to DeepDoc). The saved values are
-  // left untouched while the controls are hidden.
-  const cleanupShown = useMemo(() => {
+  // Only the DeepDoc path consumes enable_multi_column, remove_toc and
+  // remove_header_footer; every other PDF parse method ignores them, so the
+  // switches are offered for DeepDoc alone (an unset method resolves to
+  // DeepDoc). The saved values are left untouched while the controls are hidden.
+  const deepDocOnlyShown = useMemo(() => {
     const method =
       typeof parseMethod === 'string' ? parseMethod.trim().toLowerCase() : '';
     return method === '' || method === ParseDocumentType.DeepDOC.toLowerCase();
@@ -47,9 +47,9 @@ export function PdfFormFields({ prefix }: CommonProps) {
 
   return (
     <>
-      <TwoColumnCheckFormField prefix={prefix} />
-      {cleanupShown && (
+      {deepDocOnlyShown && (
         <>
+          <TwoColumnCheckFormField prefix={prefix} />
           <RmdirFormField prefix={prefix} />
           <RemoveHeaderFooterFormField prefix={prefix} />
         </>

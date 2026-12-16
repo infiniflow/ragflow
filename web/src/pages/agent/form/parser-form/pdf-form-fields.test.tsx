@@ -28,7 +28,7 @@ jest.mock('@/components/layout-recognize-form-field', () => ({
 }));
 
 jest.mock('./common-form-fields', () => ({
-  TwoColumnCheckFormField: () => null,
+  TwoColumnCheckFormField: () => <span>multi column</span>,
   RmdirFormField: () => <span>remove toc</span>,
   RemoveHeaderFooterFormField: () => <span>remove header footer</span>,
   ParserMethodFormField: () => <span>parser method</span>,
@@ -67,11 +67,12 @@ describe('PdfFormFields language control', () => {
   });
 });
 
-describe('PdfFormFields cleanup controls', () => {
+describe('PdfFormFields DeepDoc-only controls', () => {
   it.each([['deepdoc'], ['DeepDOC'], [''], [undefined]])(
-    'offers TOC and header/footer removal for DeepDoc (%p)',
+    'offers multi-column, TOC and header/footer switches for DeepDoc (%p)',
     (parseMethod) => {
       render(<Fixture parseMethod={parseMethod} />);
+      expect(screen.getByText('multi column')).toBeInTheDocument();
       expect(screen.getByText('remove toc')).toBeInTheDocument();
       expect(screen.getByText('remove header footer')).toBeInTheDocument();
     },
@@ -88,6 +89,7 @@ describe('PdfFormFields cleanup controls', () => {
     ['some-vlm@OpenAI'],
   ])('hides the no-op switches for %p', (parseMethod) => {
     render(<Fixture parseMethod={parseMethod} />);
+    expect(screen.queryByText('multi column')).not.toBeInTheDocument();
     expect(screen.queryByText('remove toc')).not.toBeInTheDocument();
     expect(screen.queryByText('remove header footer')).not.toBeInTheDocument();
   });
