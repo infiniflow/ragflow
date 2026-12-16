@@ -138,7 +138,7 @@ func GetFileType(filename string) FileType {
 	case "md", "markdown", "mdx":
 		return FileTypeMarkdown
 	case "txt", "py", "js", "java", "c", "cpp", "h", "php",
-		"go", "ts", "sh", "cs", "kt", "sql":
+		"go", "ts", "sh", "cs", "kt", "sql", "srt", "vtt":
 		return FileTypeTXT
 	case "epub":
 		return FileTypeEPUB
@@ -218,7 +218,7 @@ func FilenameType(filename string) FileType {
 		"msg", "eml", "doc", "docx", "ppt", "pptx", "yml", "xml", "htm", "json", "jsonl", "ldjson",
 		"csv", "txt", "ini", "xls", "xlsx", "rtf", "hlp", "pages", "numbers", "key",
 		"md", "markdown", "mdx", "py", "js", "java", "c", "cpp", "h", "php", "go", "ts", "sh", "cs", "kt",
-		"html", "sql", "epub",
+		"html", "sql", "epub", "srt", "vtt",
 	}
 	for _, ext := range docExtensions {
 		if strings.HasSuffix(normalized, "."+ext) {
@@ -387,6 +387,9 @@ var CONTENT_TYPE_MAP = map[string]string{
 	"cs":   "text/plain",
 	"kt":   "text/plain",
 	"sql":  "text/plain",
+	// Subtitles
+	"srt": "application/x-subrip",
+	"vtt": "text/vtt",
 	// Web
 	"md":       "text/markdown",
 	"markdown": "text/markdown",
