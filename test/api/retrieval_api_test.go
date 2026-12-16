@@ -268,9 +268,9 @@ func TestRESTRetrievalPaginationAndOptions(t *testing.T) {
 		updates apiObject
 		message string
 	}{
-		{apiObject{"rerank_candidates_count": 0}, "must be greater than or equal to page"},
-		{apiObject{"rerank_candidates_count": -1}, "must be greater than or equal to page"},
-		{apiObject{"page": 3, "page_size": 30}, "must be greater than or equal to page"},
+		{apiObject{"rerank_candidates_count": 0}, "requested page starts at or beyond the candidate pool"},
+		{apiObject{"rerank_candidates_count": -1}, "requested page starts at or beyond the candidate pool"},
+		{apiObject{"page": 4, "page_size": 30}, "requested page starts at or beyond the candidate pool"},
 		{apiObject{"rerank_id": uniqueName("missing_rerank")}, "failed to get rerank model"},
 	} {
 		body := f.request()

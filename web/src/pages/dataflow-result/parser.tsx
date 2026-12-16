@@ -5,6 +5,7 @@ import classNames from 'classnames';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import FormatPreserEditor from './components/parse-editer';
+import type { FormatPreserveEditorProps } from './components/parse-editer/interface';
 import { TimelineNodeType } from './constant';
 import { useChangeChunkTextMode } from './hooks';
 import { IChunk, IDslComponent } from './interface';
@@ -114,7 +115,9 @@ const ParserContainer = (props: IProps) => {
         >
           {initialText && (
             <FormatPreserEditor
-              initialValue={initialText}
+              initialValue={
+                initialText as FormatPreserveEditorProps['initialValue']
+              }
               onSave={handleSave}
               isReadonly={isReadonly}
               isChunck={isChunck}

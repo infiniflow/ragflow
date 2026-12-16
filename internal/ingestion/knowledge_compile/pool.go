@@ -127,30 +127,8 @@ func runCompilerJobs(ctx context.Context, jobs []CompilerJob) error {
 	return firstErr
 }
 
-// SubmitCompilerJob runs a single job on the global pool and waits for it,
-// returning its error. Used to inject bounded parallelism into lower-level
-// packages (e.g. structure.LLMMergeDecider) without creating an import cycle.
-func SubmitCompilerJob(ctx context.Context, fn CompilerJob) error {
-	f, err := compilerPool.Submit(ctx, fn)
-	if err != nil {
-		return err
-	}
-	res, werr := f.Wait(ctx)
-	if werr != nil {
-		return werr
-	}
-	return res.Err
-}
-
-// CompilerBatchSubmitter is the fan-out contract injected into lower-level
-// knowledge_compiler variant packages (structure/mindmap) so every stage shares
-// the one process-wide compiler pool. Implementations must submit every job to
-// the shared pool, wait for all to finish, and return the first non-nil error
-// (without StopWait-ing the global pool).
-type CompilerBatchSubmitter func(ctx context.Context, jobs []CompilerJob) error
-
 // SubmitCompilerJobs fans out a batch of jobs on the global pool and returns the
-// first error. This is the CompilerBatchSubmitter handed to variant packages.
+// first error. It is the batch submitter handed to variant packages.
 func SubmitCompilerJobs(ctx context.Context, jobs []CompilerJob) error {
 	return runCompilerJobs(ctx, jobs)
 }

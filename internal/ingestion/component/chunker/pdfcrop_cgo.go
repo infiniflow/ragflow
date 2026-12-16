@@ -16,14 +16,8 @@
 //  limitations under the License.
 //
 
-// Package chunker — on-demand PDF section cropping.
-//
-// When the upstream Parser forwards storage references (doc_id / bucket /
-// path) for a PDF, the chunker re-acquires the source bytes and crops
-// image/table sections on demand, instead of carrying the rendered images
-// (or the raw binary) across the component boundary. This matches the
-// pipeline, where pdf_parser.crop() runs at tokenize time, and keeps
-// peak memory bounded to one page render per cropped section.
+// Package chunker renders previews whose regions depend on the final chunks.
+// Parser figures already carry their own deferred media references.
 package chunker
 
 import (
@@ -31,6 +25,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -49,6 +44,23 @@ import (
 
 	"gorm.io/gorm"
 )
+
+// Decide whether to read the PDF after merging and splitting. A new text
+// chunk can inherit coordinates without inheriting the input preview.
+func cropPDFPreviews(ctx context.Context, db *gorm.DB, up schema.ChunkerFromUpstream, chunks []schema.ChunkDoc, caller string) []schema.ChunkDoc {
+	if !slices.ContainsFunc(chunks, needsCrop) {
+		return chunks
+	}
+	engine, err := newPDFEngineFromUpstream(ctx, db, up)
+	if err != nil {
+		common.Warn(caller+": could not open PDF for on-demand cropping", zap.Error(err))
+	}
+	if engine == nil {
+		return chunks
+	}
+	defer engine.Close()
+	return cropImageChunks(ctx, engine, chunks)
+}
 
 // newPDFEngineFromUpstream re-acquires the source PDF from storage using the
 // same resolution the Parser uses, then opens a native engine. It returns
@@ -83,10 +95,7 @@ func newPDFEngineFromUpstream(ctx context.Context, db *gorm.DB, up schema.Chunke
 // cropJob is one chunk's crop + PNG-encode work.
 type cropJob func(context.Context)
 
-const (
-	cropPoolQueueFactor  = 4
-	maxChunkPreviewPages = 5
-)
+const cropPoolQueueFactor = 4
 
 var (
 	cropPoolOnce sync.Once
@@ -140,13 +149,13 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 		return chunks
 	}
 
-	// cache bounds peak memory (reference counting + LRU, see lruPageCache)
+	// cache bounds peak memory (reference counting + LRU, see util.PageCache)
 	// so a thousands-of-pages PDF no longer spills every rendered page into
 	// RAM. This replaces the serial code's sliding-window eviction, which
 	// relied on in-order processing and is unsafe under fan-out. render is
 	// called outside the lock; the warning on failure is logged here so the
 	// cache stays render-agnostic and unit-testable.
-	cache := newLRUPageCache(pageCacheLimit(), pageCacheBytes())
+	cache := util.NewPageCache(0)
 	render := func(pn int) (image.Image, bool) {
 		img, rerr := deepdocpdf.RenderPageToImage(engine, pn)
 		if rerr != nil || img == nil {
@@ -162,27 +171,11 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 	for i := range chunks {
 		ck := chunks[i]
 		out[i] = ck
-		if !needsCrop(ck) || ck.Image != "" {
+		if !needsCrop(ck) {
 			continue
 		}
-		// A media chunk whose finalized text is empty - no caption, no vision
-		// description, no media context - is not retrievable: its embedding
-		// would be the empty-string vector, so retrieval can never surface it,
-		// and every captionless image/table in a document would otherwise
-		// collapse onto the same canonical id (ChunkID(docID, "")), each
-		// overwrite the other's MinIO object. Skip the crop and upload
-		// entirely; the finalizer then drops the chunk, so no object is
-		// orphaned and no pdfium render / PNG encode / upload is wasted. This
-		// mirrors token_chunker drop of empty-text media chunks
-		// Text chunks are excluded: a text body always carries content, and the
-		// Chunker-1.3 preview restore must still run for positioned text
-		// regions. Region-based chunk ids still apply when context or captions
-		// make the crop path run.
+		// Empty media without a caption, description or context cannot be retrieved.
 		if isMediaChunk(ck) && canonicalChunkText(ck) == "" {
-			continue
-		}
-		raw := cropPositionMatrix(ck)
-		if len(raw) == 0 {
 			continue
 		}
 		candidateIndices = append(candidateIndices, i)
@@ -232,7 +225,7 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 			if len(matrix) == 0 {
 				return
 			}
-			positions := limitCropPositions(util.PositionsFromMatrix(matrix), maxChunkPreviewPages)
+			positions := util.LimitCropPositions(util.PositionsFromMatrix(matrix), util.MaxPreviewPages)
 			if len(positions) == 0 {
 				return
 			}
@@ -296,7 +289,7 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 // span and returns it PNG-encoded in base64, or "" when no page resolved.
 // The pages are released when cropping ends, even if it panics: the crop pool
 // recovers the panic, and a page left referenced would stay pinned in cache.
-func cropChunkPreview(cache *lruPageCache, render func(int) (image.Image, bool), chunkType string, positions []deepdoctype.Position) string {
+func cropChunkPreview(cache *util.PageCache, render func(int) (image.Image, bool), chunkType string, positions []deepdoctype.Position) string {
 	pages := make(map[int]image.Image, len(positions))
 	defer func() {
 		for pn := range pages {
@@ -330,15 +323,20 @@ func cropChunkPreview(cache *lruPageCache, render func(int) (image.Image, bool),
 // needsCrop reports whether a chunk should be cropped to a page-region
 // preview from its PDF positions. Image/table chunks get their media region
 // cropped; text chunks with positions get a rendered preview of the text
-// region ( restore_pdf_text_previews). A pre-existing Image is never
-// re-cropped — cropImageChunks honors that separately.
+// region ( restore_pdf_text_previews). Cached or explicitly omitted
+// figures never trigger an additional crop.
 //
 // The content type on doc_type_kwd alone decides the crop kind. Headings are
 // text chunks and get the same text preview as any other body text, matching
 // the historical behavior.
 func needsCrop(ck schema.ChunkDoc) bool {
+	if ck.Image != "" || ck.ImgID != "" {
+		return false
+	}
 	switch cropChunkType(ck) {
-	case "image", "table", "text":
+	case "image":
+		return ck.MediaRef == nil && string(ck.Extra["media_omitted"]) != "true" && hasCropRegion(ck)
+	case "table", "text":
 		return hasCropRegion(ck)
 	default:
 		return false
@@ -372,50 +370,4 @@ func hasCropRegion(ck schema.ChunkDoc) bool {
 // distinction here.
 func cropChunkType(ck schema.ChunkDoc) string {
 	return itemDocType(ck)
-}
-
-// limitCropPositions keeps only valid positive-area crop boxes and caps the
-// preview to at most maxPages distinct pages so multi-page chunks never pin an
-// entire long document in lruPageCache or stitch an unbounded image.
-func limitCropPositions(positions []deepdoctype.Position, maxPages int) []deepdoctype.Position {
-	if len(positions) == 0 {
-		return nil
-	}
-	seen := make(map[int]struct{}, max(0, maxPages))
-	out := make([]deepdoctype.Position, 0, len(positions))
-	for _, pos := range positions {
-		if !(pos.Right > pos.Left && pos.Bottom > pos.Top) {
-			continue
-		}
-		validPages := make([]int, 0, len(pos.PageNumbers))
-		for _, pn := range pos.PageNumbers {
-			if pn >= 0 {
-				validPages = append(validPages, pn)
-			}
-		}
-		if len(validPages) == 0 {
-			continue
-		}
-		if maxPages <= 0 {
-			pos.PageNumbers = validPages
-			out = append(out, pos)
-			continue
-		}
-		kept := make([]int, 0, len(validPages))
-		for _, pn := range validPages {
-			if _, exists := seen[pn]; !exists {
-				if len(seen) >= maxPages {
-					continue
-				}
-				seen[pn] = struct{}{}
-			}
-			kept = append(kept, pn)
-		}
-		if len(kept) == 0 {
-			continue
-		}
-		pos.PageNumbers = kept
-		out = append(out, pos)
-	}
-	return out
 }

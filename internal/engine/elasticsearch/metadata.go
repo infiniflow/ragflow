@@ -837,6 +837,11 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 	// Extract doc IDs before the cap check so we can use uniqueDocIDs to
 	// detect silent truncation when the ES total isn't available.
 	docIDs := metafilter.ExtractDocIDs(result)
+	if docIDs == nil {
+		// nil is the engine's "push-down not viable" signal; a successful
+		// query with no hits is a definitive empty result.
+		docIDs = []string{}
+	}
 	uniqueDocIDs := esoscommon.DedupeStrings(docIDs)
 
 	// Detect silent truncation: the push-down is a fast path, not the

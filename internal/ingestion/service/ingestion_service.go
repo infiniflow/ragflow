@@ -581,16 +581,6 @@ func (e *Ingestor) SetKnowledgeCompileModelConfig(llmID, embedding string) {
 	e.kcEmbedding = embedding
 }
 
-// SetKnowledgeCompileConcurrency sets the number of parallel dataset-level
-// compile workers. Multiple datasets compile concurrently (each worker runs its
-// own Run loop that claims a KB's closed batch and merges it); the per-KB claim
-// row serializes the same dataset, preserving the §11 O(unique pairs)
-// merged-dedup invariant. Call before Start. A value <= 0 falls back to
-// runtime.NumCPU() at start time.
-func (e *Ingestor) SetKnowledgeCompileConcurrency(n int32) {
-	e.kcConcurrency = n
-}
-
 // startDatasetKnowledgeCompile provisions the dataset-level compile scheduling
 // store (MySQL scheduling tables + NATS notify subject), builds the
 // Consumer, and starts the owned compile-worker pool. The consumer is driven by
@@ -1455,6 +1445,7 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	if err != nil {
 		return fmt.Errorf("load task context for %s: %w", ingestionTask.ID, err)
 	}
+	ctx = e.ingestionTaskSvc.EnrichIngestIdentity(ctx, e.deps.DB, ingestionTask, &docTaskCtx.Doc)
 
 	pipelineID := strings.TrimSpace(docTaskCtx.PipelineID)
 	parserID := strings.TrimSpace(docTaskCtx.Doc.ParserID)
@@ -1534,6 +1525,14 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	sink.Close()
 	if err != nil {
 		return err
+	}
+	if pipelineLogID != "" {
+		found, err := dao.NewPipelineOperationLogDAO().UpdateCompletedProgress(ctx, e.deps.DB, pipelineLogID, sink.progress.Percent())
+		if err != nil {
+			common.Warn(fmt.Sprintf("update completed progress for run %s: %v", pipelineLogID, err))
+		} else if !found {
+			common.Warn(fmt.Sprintf("completed progress refresh found no run %s", pipelineLogID))
+		}
 	}
 	e.stagePendingCompileEvent(ingestionTask.ID, docTaskCtx.Tenant.ID, result)
 	// The run closes the history for whoever queued it. This context is the

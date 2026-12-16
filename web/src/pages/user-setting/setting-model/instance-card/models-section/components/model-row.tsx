@@ -53,7 +53,7 @@ export function ModelRow({
   return (
     <li
       key={model.name}
-      className="group flex items-center justify-between gap-3 p-3 border-b border-border-button last:border-b-0 hover:bg-bg-input transition-colors"
+      className="group flex items-center justify-between gap-3 py-3 border-b border-border-button last:border-b-0 hover:bg-bg-input transition-colors"
       data-testid={`models-row-${model.name}`}
     >
       <div className="flex gap-1 min-w-0">

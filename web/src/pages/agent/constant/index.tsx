@@ -408,6 +408,56 @@ export const initialSearchApiValues = {
   },
 };
 
+export enum OctenTimeRange {
+  Any = 'any',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialOctenSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_range: OctenTimeRange.Any,
+  top_n: 5,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum TinyFishDomainType {
+  Web = 'web',
+  News = 'news',
+  ResearchPaper = 'research_paper',
+}
+
+export const initialTinyFishSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  domain_type: TinyFishDomainType.Web,
+  location: '',
+  language: '',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
 export const initialSpecStreamSearchValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
@@ -1054,6 +1104,8 @@ export const RestrictedUpstreamMap = {
   [Operator.Search1APISearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APICrawl]: [Operator.Begin],
   [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.TinyFishSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
@@ -1120,7 +1172,9 @@ export const NodeMap = {
   [Operator.SofyaSearch]: 'ragNode',
   [Operator.Search1APISearch]: 'ragNode',
   [Operator.Search1APICrawl]: 'ragNode',
+  [Operator.TinyFishSearch]: 'ragNode',
   [Operator.SearchApiSearch]: 'ragNode',
+  [Operator.OctenSearch]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',

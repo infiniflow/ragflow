@@ -278,7 +278,7 @@ func (s *IngestionTaskService) emitLifecycleEventAsync(parentCtx context.Context
 	if logID != nil && *logID != "" && s.pipelineLogDAO != nil && db != nil {
 		run, _ = s.pipelineLogDAO.GetByID(ctx, db, *logID)
 	}
-	ctx = s.enrichIngestIdentity(ctx, db, task, doc)
+	ctx = s.EnrichIngestIdentity(ctx, db, task, doc)
 	// event_type now carries the event scope, which for lifecycle events is
 	// always "task"; the lifecycle state itself is carried by status.
 	log := observability.BuildIngestLog(ctx, task, doc, run, "task", snap.status, snap.errorInfo)
@@ -288,14 +288,14 @@ func (s *IngestionTaskService) emitLifecycleEventAsync(parentCtx context.Context
 	s.eventEmitter.EmitIngestLog(ctx, log)
 }
 
-// enrichIngestIdentity attaches the owning user and tenant display names to the
+// EnrichIngestIdentity attaches the owning user and tenant display names to the
 // context from which observability.BuildIngestLog reads them. The ingestor name,
 // NATS subject and worker are injected upstream on the ingestor's own context;
 // this completes the user/tenant half, which is only knowable from the task's
 // owner id and its document's knowledgebase. Resolution is best-effort: a missing
 // dao handle, an unresolvable id, or an empty name leaves the field empty so the
 // sink omits it rather than disrupting the parse pipeline.
-func (s *IngestionTaskService) enrichIngestIdentity(ctx context.Context, db *gorm.DB, task *entity.IngestionTask, doc *entity.Document) context.Context {
+func (s *IngestionTaskService) EnrichIngestIdentity(ctx context.Context, db *gorm.DB, task *entity.IngestionTask, doc *entity.Document) context.Context {
 	if db == nil {
 		return ctx
 	}

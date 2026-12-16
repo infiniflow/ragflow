@@ -52,6 +52,7 @@ const (
 	CodeConflict                ErrorCode = 409
 	CodeServerError             ErrorCode = 500
 	CodeNotImplemented          ErrorCode = 501
+	CodeWarning                 ErrorCode = 999
 
 	// Billing error codes match the Python RetCode values the web client
 	// already handles in showPriceModal.

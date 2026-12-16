@@ -37,7 +37,7 @@ func setupChannelCompletionAPI(t *testing.T) (*gin.Engine, *AgentHandler) {
 	sqlDB.SetMaxOpenConns(1)
 	if err := db.AutoMigrate(&entity.ChatChannel{}, &entity.Tenant{}, &entity.APIToken{},
 		&entity.API4ConversationReference{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{},
-		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ConversationReference{}); err != nil {
+		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ChatTurn{}, &entity.ChatTurnOperation{}, &entity.ConversationReference{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []any{

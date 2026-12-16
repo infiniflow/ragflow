@@ -55,7 +55,7 @@ export type IObjContainerProps = {
   initialValue: {
     key: string;
     type: string;
-    value: string;
+    value: string | { [key: string]: string }[];
     params: ComponentParams;
   };
   isChunck?: boolean;

@@ -1098,6 +1098,11 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 			// Clearing the override is meaningful: it falls back to the tenant
 			// default rather than disabling the gate for this chat.
 			req["tenant_decision_id"] = nil
+		} else if _, isGroup := common.ParseGroupModelRef(decisionID); isGroup {
+			// Keep a gp- group reference intact: the runtime expands it to the
+			// group's current active decision member and fails over across
+			// members. Collapsing it here would pin the chat to one member.
+			req["tenant_decision_id"] = decisionID
 		} else {
 			modelFactory := NewModelFactory()
 			target, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeDecision, decisionID)
@@ -1567,8 +1572,9 @@ func (s *ChatService) countRunes(str string) int {
 // Reference: Python _build_chat_response
 type GetChatResponse struct {
 	*entity.Chat
-	DatasetIDs []string `json:"dataset_ids"`
-	KBNames    []string `json:"kb_names"`
+	ConfigVersion string   `json:"config_version"`
+	DatasetIDs    []string `json:"dataset_ids"`
+	KBNames       []string `json:"kb_names"`
 }
 
 // GetChat gets chat detail by ID with permission check
@@ -1589,6 +1595,7 @@ func (s *ChatService) GetChat(ctx context.Context, chatID string) (*GetChatRespo
 		return nil, err
 	}
 	chat.OperatorPermission = access.PermissionMask
+	version := chatConfigVersion(ctx, chat)
 
 	// Step 4: Build response with kb_names (same as Python _build_chat_response)
 	// Resolve kb_ids to kb_names
@@ -1625,8 +1632,9 @@ func (s *ChatService) GetChat(ctx context.Context, chatID string) (*GetChatRespo
 	}
 
 	return &GetChatResponse{
-		Chat:       chat,
-		DatasetIDs: datasetIDs,
-		KBNames:    kbNames,
+		ConfigVersion: version,
+		Chat:          chat,
+		DatasetIDs:    datasetIDs,
+		KBNames:       kbNames,
 	}, nil
 }

@@ -24,8 +24,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { SearchInput } from '@/components/ui/input';
-import { Segmented } from '@/components/ui/segmented';
 import { Spin } from '@/components/ui/spin';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Table,
   TableBody,
@@ -137,6 +137,14 @@ const SkillsPage: React.FC = () => {
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [spaceViewMode, setSpaceViewMode] = useState<'grid' | 'list'>('grid');
+
+  const handleViewModeChange = useCallback((value: string) => {
+    setViewMode(value as 'grid' | 'list');
+  }, []);
+
+  const handleSpaceViewModeChange = useCallback((value: string) => {
+    setSpaceViewMode(value as 'grid' | 'list');
+  }, []);
   const [detailOpen, setDetailOpen] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -622,14 +630,19 @@ const SkillsPage: React.FC = () => {
               icon="file"
             >
               <div className="flex items-center gap-2">
-                <Segmented
+                <Tabs
                   value={spaceViewMode}
-                  onChange={(v) => setSpaceViewMode(v as 'grid' | 'list')}
-                  options={[
-                    { value: 'grid', label: <LayoutGrid className="size-4" /> },
-                    { value: 'list', label: <List className="size-4" /> },
-                  ]}
-                />
+                  onValueChange={handleSpaceViewModeChange}
+                >
+                  <TabsList>
+                    <TabsTrigger value="grid">
+                      <LayoutGrid className="size-4" />
+                    </TabsTrigger>
+                    <TabsTrigger value="list">
+                      <List className="size-4" />
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
                 <Button onClick={() => setCreateSpaceModalOpen(true)}>
                   <Plus className="size-[1em]" />
                   {t('skills.createSpace') || 'Create Skill Space'}
@@ -968,14 +981,16 @@ const SkillsPage: React.FC = () => {
             </Button>
 
             {/* Grid/List toggle */}
-            <Segmented
-              value={viewMode}
-              onChange={(v) => setViewMode(v as 'grid' | 'list')}
-              options={[
-                { value: 'grid', label: <LayoutGrid className="size-4" /> },
-                { value: 'list', label: <List className="size-4" /> },
-              ]}
-            />
+            <Tabs value={viewMode} onValueChange={handleViewModeChange}>
+              <TabsList>
+                <TabsTrigger value="grid">
+                  <LayoutGrid className="size-4" />
+                </TabsTrigger>
+                <TabsTrigger value="list">
+                  <List className="size-4" />
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
