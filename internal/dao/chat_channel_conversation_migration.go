@@ -1,0 +1,134 @@
+//
+// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+package dao
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+
+	"gorm.io/gorm"
+
+	"ragflow/internal/entity"
+)
+
+// ChatChannelConversationNeedsMigration detects historical channel conversations
+// that received the ordinary-session default when source was introduced.
+func ChatChannelConversationNeedsMigration(ctx context.Context, db *gorm.DB) (bool, error) {
+	return visitChatChannelConversations(ctx, db, func(query *gorm.DB) (bool, error) {
+		var count int64
+		err := query.Count(&count).Error
+		return count != 0, err
+	})
+}
+
+// MigrateChatChannelConversations restores only proven channel sources without
+// changing conversation identity, ownership, timestamps, or history.
+func MigrateChatChannelConversations(ctx context.Context, db *gorm.DB) error {
+	_, err := visitChatChannelConversations(ctx, db, func(query *gorm.DB) (bool, error) {
+		return false, query.UpdateColumn("source", entity.ChatSessionSourceChatChannel).Error
+	})
+	return err
+}
+
+func visitChatChannelConversations(ctx context.Context, db *gorm.DB, visit func(*gorm.DB) (bool, error)) (bool, error) {
+	db = db.WithContext(ctx)
+	for _, table := range []struct {
+		name    string
+		columns []string
+	}{
+		{"conversation", []string{"id", "dialog_id", "name", "source", "user_id"}},
+		{"dialog", []string{"id", "tenant_id"}},
+		{"chat_channel", []string{"id", "tenant_id"}},
+	} {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if !db.Migrator().HasTable(table.name) {
+			return false, ctx.Err()
+		}
+		columns, err := db.Migrator().ColumnTypes(table.name)
+		if err != nil {
+			return false, fmt.Errorf("inspect channel conversation table %s: %w", table.name, err)
+		}
+		present := make(map[string]bool, len(columns))
+		for _, column := range columns {
+			present[column.Name()] = true
+		}
+		for _, column := range table.columns {
+			if !present[column] {
+				return false, nil
+			}
+		}
+	}
+
+	type conversation struct {
+		ID       string
+		DialogID string
+		Name     string
+	}
+	lastID := ""
+	for {
+		var rows []conversation
+		err := db.Table("conversation").
+			Select("id", "dialog_id", "name").
+			Where("id > ? AND source = ? AND (user_id IS NULL OR user_id = ?)", lastID, entity.ChatSessionSourceNormal, "").
+			Where("name LIKE ?", "channel:%").
+			Order("id").Limit(100).Find(&rows).Error
+		if err != nil {
+			return false, fmt.Errorf("read historical channel conversations: %w", err)
+		}
+		if len(rows) == 0 {
+			return false, nil
+		}
+		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			name, ok := strings.CutPrefix(row.Name, "channel:")
+			if !ok {
+				continue
+			}
+			channelID, externalID, ok := strings.Cut(name, ":")
+			if !ok || channelID == "" || externalID == "" {
+				continue
+			}
+			hash := sha256.Sum256([]byte(row.DialogID + ":" + channelID + ":" + externalID))
+			if row.ID != hex.EncodeToString(hash[:16]) {
+				continue
+			}
+			// Use the original dialog so channel rebinding does not discard history.
+			relationship := db.Table("dialog AS d").Select("1").
+				Joins("JOIN chat_channel AS ch ON ch.tenant_id = d.tenant_id").
+				Where("d.id = conversation.dialog_id AND d.tenant_id <> ? AND ch.id = ?", "", channelID)
+			query := db.Table("conversation").
+				Where("id = ? AND dialog_id = ? AND name = ? AND source = ?", row.ID, row.DialogID, row.Name, entity.ChatSessionSourceNormal).
+				Where("user_id IS NULL OR user_id = ?", "").
+				Where("EXISTS (?)", relationship)
+			stop, err := visit(query)
+			if err != nil {
+				return false, fmt.Errorf("migrate channel conversation %s: %w", row.ID, err)
+			}
+			if stop {
+				return true, nil
+			}
+		}
+		lastID = rows[len(rows)-1].ID
+	}
+}

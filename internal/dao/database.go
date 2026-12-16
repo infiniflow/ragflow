@@ -1049,6 +1049,9 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 	if err = ensureLastLoginTenantColumn(ctx, db); err != nil {
 		return fmt.Errorf("failed to ensure user.last_login_tenant: %w", err)
 	}
+	if err = MigrateChatChannelConversations(ctx, db); err != nil {
+		return err
+	}
 	if err = SeedSystemSettings(ctx, db); err != nil {
 		return fmt.Errorf("failed to seed system settings: %w", err)
 	}
