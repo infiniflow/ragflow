@@ -1,7 +1,7 @@
 [
   {
     "name": "ragflow_retrieval",
-    "description": "Retrieve relevant chunks from the RAGFlow retrieve interface based on the question. You can optionally specify dataset_ids to search only specific datasets, or omit dataset_ids entirely to search across ALL available datasets. You can also optionally specify document_ids to search within specific documents. When dataset_ids is not provided or is empty, the system will automatically search across all available datasets. Below is the list of all available datasets, including their descriptions and IDs:",
+    "description": "已知知识库 ID 直接检索，无需找库。跨库问题可传多个相关 ID。仅明确查全部时用 search_all。",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -9,63 +9,81 @@
         "dataset_ids": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
-          "description": "Optional array of dataset IDs to search. If not provided or empty, all datasets will be searched."
+          "minItems": 1,
+          "description": "一个或多个库 ID，例如 [\"id1\",\"id2\"]。联合检索需使用兼容的嵌入模型。"
         },
         "document_ids": {
           "type": "array",
           "items": {
             "type": "string"
-          },
-          "description": "Optional array of document IDs to search within."
+          }
         },
         "question": {
           "type": "string",
-          "description": "The question or query to search for."
+          "description": "要检索的问题，例如：李清照有哪些代表作？",
+          "minLength": 1
         },
         "page": {
           "type": "integer",
-          "description": "Page number for pagination",
           "default": 1,
           "minimum": 1
         },
         "page_size": {
           "type": "integer",
-          "description": "Number of results to return per page (default: 10, max recommended: 50 to avoid token limits)",
           "default": 10,
           "minimum": 1,
           "maximum": 100
         },
         "similarity_threshold": {
           "type": "number",
-          "description": "Minimum similarity threshold for results",
           "default": 0.2,
-          "minimum": 0.0,
-          "maximum": 1.0
+          "minimum": 0,
+          "maximum": 1
         },
         "vector_similarity_weight": {
           "type": "number",
-          "description": "Weight for vector similarity vs term similarity",
+          "description": "向量相似度权重",
           "default": 0.3,
-          "minimum": 0.0,
-          "maximum": 1.0
+          "minimum": 0,
+          "maximum": 1
         },
         "keyword": {
           "type": "boolean",
-          "description": "Enable keyword-based search",
           "default": false
         },
         "top_k": {
           "type": "integer",
-          "description": "Maximum results to consider before ranking",
+          "description": "排序前的候选数",
           "default": 1024,
           "minimum": 1,
           "maximum": 1024
         },
         "rerank_id": {
-          "type": "string",
-          "description": "Optional reranking model identifier"
+          "type": "string"
+        },
+        "search_all": {
+          "type": "boolean",
+          "default": false,
+          "description": "搜索所有可访问的库，不能同时填 dataset_ids"
+        },
+        "compact": {
+          "type": "boolean",
+          "default": true,
+          "description": "默认精简，每段最多 500 字符。关闭并留空 max_chars 可看完整结果"
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 100000,
+          "description": "精简时默认整页最多 1600 字符。若 truncated 为 true，可增大上限重查本页"
+        },
+        "shared_source": {
+          "type": "boolean",
+          "description": "精简时自动合并相同来源，关闭后逐条引用",
+          "default": true
         }
       },
       "required": [
@@ -75,19 +93,17 @@
   },
   {
     "name": "ragflow_list_datasets",
-    "description": "List all accessible datasets (knowledge bases) in RAGFlow. Returns dataset IDs, names, and descriptions. Use this tool to discover which datasets are available before performing retrieval.",
+    "description": "分页查看可访问的知识库",
     "inputSchema": {
       "type": "object",
       "properties": {
         "page": {
           "type": "integer",
-          "description": "Page number",
           "default": 1,
           "minimum": 1
         },
         "page_size": {
           "type": "integer",
-          "description": "Results per page",
           "default": 100,
           "minimum": 1,
           "maximum": 1000
@@ -97,22 +113,57 @@
   },
   {
     "name": "ragflow_list_chats",
-    "description": "List all accessible chat assistants in RAGFlow. Returns chat assistant IDs, names, and descriptions. Use this tool to discover available chat assistants that can be used for conversations.",
+    "description": "分页查看可访问的聊天助手",
     "inputSchema": {
       "type": "object",
       "properties": {
         "page": {
           "type": "integer",
-          "description": "Page number",
           "default": 1,
           "minimum": 1
         },
         "page_size": {
           "type": "integer",
-          "description": "Results per page",
           "default": 30,
           "minimum": 1,
           "maximum": 100
+        }
+      }
+    }
+  },
+  {
+    "name": "ragflow_resolve_dataset",
+    "description": "按名称或问题找库，至少填一项。核对匹配依据和 guidance，不确定时追问。已知 ID 直接检索。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name_hint": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "库名或其中几个字，例如：李清照"
+        },
+        "question": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "按库名、描述、文档标题和标签推荐，例如：物料缺货怎么办？"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 5,
+          "description": "最多返回几个候选库"
+        },
+        "concepts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 48
+          },
+          "maxItems": 6,
+          "description": "可选，配合 question 填写同义词或业务概念，例如 [\"差旅费用\"]"
         }
       }
     }

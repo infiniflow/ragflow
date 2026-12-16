@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -64,10 +65,13 @@ func NewRetrievalService(docEngine engine.DocEngine, documentDAO *dao.DocumentDA
 
 // RetrievalRequest request for retrieval search
 type RetrievalRequest struct {
-	Question  string
-	TenantIDs []string
-	KbIDs     []string
-	DocIDs    []string
+	// EvidenceTerms optionally require lexical support before pagination.
+	EvidenceTerms     []string
+	DiversifyDatasets bool
+	Question          string
+	TenantIDs         []string
+	KbIDs             []string
+	DocIDs            []string
 	// DocumentPermissionsChecked indicates the caller already scoped DocIDs.
 	DocumentPermissionsChecked bool
 	Page                       int
@@ -93,6 +97,70 @@ type RetrievalRequest struct {
 	// Language is the dataset language ("" = English); diacritic-folding
 	// languages (Slovak, Czech) fold the query so its tokens match index tokens.
 	Language string
+}
+
+func diversifyDatasets(indices []int, ids []string, fields map[string]map[string]any) []int {
+	seen := make(map[string]bool)
+	var rest []int
+	first := indices[:0]
+	for _, i := range indices {
+		if i >= len(ids) {
+			continue
+		}
+		id := common.FirstEngineString(fields[ids[i]]["kb_id"])
+		if id == "" || seen[id] {
+			rest = append(rest, i)
+			continue
+		}
+		seen[id] = true
+		first = append(first, i)
+	}
+	return append(first, rest...)
+}
+
+// evidenceRank orders supported candidates without changing the reported
+// similarity or its threshold. Exact questions take priority over partial hits.
+func evidenceRank(question string, terms []string, chunk map[string]any, score float64) (float64, bool) {
+	body, _ := chunk["content_with_weight"].(string)
+	title, _ := chunk["docnm_kwd"].(string)
+	body = strings.ToLower(body)
+	title = strings.ToLower(title)
+	hits, early := 0, 0.0
+	for _, term := range terms {
+		pos := strings.Index(body, term)
+		if pos >= 0 || strings.Contains(title, term) {
+			hits++
+			if pos >= 0 {
+				// Give a term at byte 64 half the weight of a heading match.
+				early += 64 / float64(64+pos)
+			}
+		}
+	}
+	if hits*2 <= len(terms) {
+		return 0, false
+	}
+	// Prefer matches visible near the start of a compact passage.
+	rank := score + early/float64(len(terms))
+	query := strings.ToLower(strings.TrimSpace(question))
+	if strings.Contains(body, query) {
+		return rank + 3, true
+	}
+	// Analyzers may split a short section label into single characters.
+	// Prefer the most specific heading over the shared document title.
+	var label string
+	for line := range strings.SplitSeq(body, "\n") {
+		if !strings.HasPrefix(line, "#") {
+			break
+		}
+		fields := strings.Fields(line)
+		if len(fields) > 1 {
+			label = fields[len(fields)-1]
+		}
+	}
+	if utf8.RuneCountInString(label) >= 2 && strings.Contains(query, label) {
+		rank++
+	}
+	return rank, true
 }
 
 // SplitRetrievalDocIDs separates explicitly selected dataset products from
@@ -319,6 +387,17 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	}
 	idxScores := make([]idxScore, 0, len(sim))
 	for i, s := range sim {
+		if len(req.EvidenceTerms) > 0 && !req.DiversifyDatasets {
+			if i >= len(searchResult.IDs) {
+				continue
+			}
+			chunk := searchResult.Field[searchResult.IDs[i]]
+			rank, ok := evidenceRank(req.Question, req.EvidenceTerms, chunk, s)
+			if !ok {
+				continue
+			}
+			s = rank
+		}
 		idxScores = append(idxScores, idxScore{idx: i, score: s})
 	}
 	// Use SliceStable for deterministic ordering when scores are tied
@@ -345,7 +424,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	// Get valid indices where score >= postThreshold
 	validIdx := make([]int, 0)
 	for _, is := range idxScores {
-		if is.score >= postThreshold {
+		if sim[is.idx] >= postThreshold {
 			validIdx = append(validIdx, is.idx)
 		}
 	}
@@ -353,6 +432,11 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
 
+	// A multi-dataset question can have disjoint vocabulary in each source.
+	// Promote the first qualifying hit per requested dataset before slicing.
+	if req.DiversifyDatasets {
+		validIdx = diversifyDatasets(validIdx, searchResult.IDs, searchResult.Field)
+	}
 	// Calculate pagination
 	// begin and end define which of validIdx to return as the page
 	begin := (req.Page - 1) * pageSize

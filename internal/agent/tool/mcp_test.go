@@ -361,6 +361,7 @@ func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 	ctx := t.Context()
 	defer mcpLoopbackOverride(t)()
 	var sawCall bool
+	var structured bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
@@ -374,6 +375,10 @@ func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{}}`))
 		case "tools/call":
 			sawCall = true
+			if structured {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"id":42}}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok from mcp"}],"isError":false}}`))
 		default:
 			w.WriteHeader(http.StatusAccepted)
@@ -388,6 +393,10 @@ func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 	}
 	if out != "ok from mcp" {
 		t.Errorf("out=%q, want 'ok from mcp'", out)
+	}
+	structured = true
+	if got, err := a.InvokableRun(ctx, `{}`); err != nil || got != `{"id":42}` {
+		t.Fatalf("structured response: %q, %v", got, err)
 	}
 	if !sawCall {
 		t.Errorf("server did not receive a tools/call request")

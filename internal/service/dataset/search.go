@@ -369,6 +369,8 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		retrievalReq := &nlp.RetrievalRequest{
 			TenantIDs:                  tenantIDs,
 			Question:                   modifiedQuestion,
+			DiversifyDatasets:          req.DiversifyDatasets,
+			EvidenceTerms:              req.EvidenceTerms,
 			KbIDs:                      datasetIDs,
 			DocIDs:                     docIDs,
 			DocumentPermissionsChecked: true,

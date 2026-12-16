@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"ragflow/internal/permission"
+	"ragflow/internal/tokenizer"
 )
 
 type headerTransport struct {
@@ -48,24 +50,36 @@ func clientSession(t *testing.T, url, transport, key string) *sdk.ClientSession 
 	t.Cleanup(func() { ss.Close() })
 	return ss
 }
+func initTestTokenizer(t *testing.T) {
+	t.Helper()
+	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tokenizer.Close() })
+}
+
 func TestSDKTransportsAndTools(t *testing.T) {
+	initTestTokenizer(t)
 	for _, mode := range []string{"json", "stream", "sse"} {
 		t.Run(mode, func(t *testing.T) {
 			var retrieval RetrievalRequest
+			var directoryCalls atomic.Int32
 			factory := func() Connector {
 				return NewServiceConnector(
-					func(ctx context.Context, page, size int, _ string, _ bool) ([]map[string]any, int64, error) {
+					func(ctx context.Context, page, size int, _ string, _ string) ([]map[string]any, int64, error) {
+						directoryCalls.Add(1)
 						user := permission.UserIDFromContext(ctx)
 						if user == "empty" {
 							return nil, 0, nil
 						}
 						return []map[string]any{{"id": user, "name": "Dataset", "description": nil}}, 1, nil
 					}, func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
+						directoryCalls.Add(1)
 						return nil, 0, nil
 					},
-					func(ctx context.Context, req RetrievalRequest) (string, error) {
+					func(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error) {
 						retrieval = req
-						return `{"chunks":[],"query_info":{"question":"hello"}}`, nil
+						return &RetrievalOutput{Chunks: []map[string]any{}, QueryInfo: map[string]any{"question": req.Question}, Pagination: map[string]any{}}, nil
 					})
 			}
 			h := NewHandler(func(_ context.Context, key string) (string, error) {
@@ -79,7 +93,7 @@ func TestSDKTransportsAndTools(t *testing.T) {
 			defer h.Close()
 			ss := clientSession(t, hs.URL, mode, "alice")
 			tools, err := ss.ListTools(t.Context(), nil)
-			if err != nil || len(tools.Tools) != 3 {
+			if err != nil || len(tools.Tools) != 4 {
 				t.Fatalf("tools=%v err=%v", tools, err)
 			}
 			if tools.CacheScope != "private" {
@@ -89,11 +103,25 @@ func TestSDKTransportsAndTools(t *testing.T) {
 			if err := json.Unmarshal(toolsJSON, &expected); err != nil {
 				t.Fatal(err)
 			}
-			for i, tool := range tools.Tools {
+			if directoryCalls.Load() != 0 {
+				t.Fatal("tool discovery read user directories")
+			}
+			byName := map[string]*sdk.Tool{}
+			for _, def := range expected {
+				byName[def.Name] = def
+			}
+			for _, tool := range tools.Tools {
+				def := byName[tool.Name]
+				if def == nil || def.Description != tool.Description {
+					t.Fatalf("unexpected tool: %+v", tool)
+				}
 				got, _ := json.Marshal(tool.InputSchema)
-				want, _ := json.Marshal(expected[i].InputSchema)
+				want, _ := json.Marshal(def.InputSchema)
 				if string(got) != string(want) {
 					t.Fatalf("schema mismatch: %s vs %s", got, want)
+				}
+				if tool.OutputSchema != nil {
+					t.Fatalf("text tool %s advertises structured output", tool.Name)
 				}
 				if tool.Name == "ragflow_retrieval" {
 					var schema struct {
@@ -107,13 +135,29 @@ func TestSDKTransportsAndTools(t *testing.T) {
 					}
 				}
 			}
-			result, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_retrieval", Arguments: map[string]any{"question": "hello"}})
+			result, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_retrieval", Arguments: map[string]any{"question": "hello", "dataset_ids": []string{"ds-1"}}})
 			if err != nil || result.IsError {
 				t.Fatalf("retrieval: %v %v", result, err)
 			}
-			if retrieval.Page != 1 || retrieval.PageSize != 10 || retrieval.TopK != 1024 || retrieval.SimilarityThreshold != .2 || retrieval.VectorSimilarityWeight != .3 {
+			assertSingleJSON := func(result *sdk.CallToolResult, key string) {
+				t.Helper()
+				if len(result.Content) != 1 || result.StructuredContent != nil {
+					t.Fatalf("expected one text result: %+v", result)
+				}
+				var decoded map[string]any
+				if err := json.Unmarshal([]byte(result.Content[0].(*sdk.TextContent).Text), &decoded); err != nil || decoded[key] == nil {
+					t.Fatalf("missing %s: %+v %v", key, result, err)
+				}
+			}
+			assertSingleJSON(result, "chunks")
+			if !retrieval.Compact || !retrieval.SharedSource || retrieval.MaxChars != 1600 || retrieval.Page != 1 || retrieval.PageSize != 10 || retrieval.TopK != 1024 || retrieval.SimilarityThreshold != .2 || retrieval.VectorSimilarityWeight != .3 {
 				t.Fatalf("defaults: %+v", retrieval)
 			}
+			resolved, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_resolve_dataset", Arguments: map[string]any{"name_hint": "Data"}})
+			if err != nil || resolved.IsError || !strings.Contains(resolved.Content[0].(*sdk.TextContent).Text, "alice") {
+				t.Fatalf("resolve: %v %v", resolved, err)
+			}
+			assertSingleJSON(resolved, "datasets")
 			for _, name := range []string{"ragflow_list_datasets", "ragflow_list_chats"} {
 				result, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: name})
 				if err != nil || result.IsError {
@@ -126,7 +170,7 @@ func TestSDKTransportsAndTools(t *testing.T) {
 					}
 				}
 			}
-			for _, args := range []map[string]any{{}, {"question": 3}, {"question": "x", "page": 0}, {"question": "x", "page": 1.5}, {"question": "x", "page_size": 101}, {"question": "x", "top_k": 1025}, {"question": "x", "keyword": "true"}, {"question": "x", "dataset_ids": []any{3}}, {"question": "x", "similarity_threshold": -1}, {"question": "x", "force_refresh": true}, {"question": "x", "force_refresh": false}} {
+			for _, args := range []map[string]any{{}, {"question": 3}, {"question": "x", "max_chars": 0}, {"question": "x", "max_chars": 511}, {"question": "x", "max_chars": 100001}, {"question": "x", "compact": "true"}, {"question": "x", "page": 0}, {"question": "x", "page": 1.5}, {"question": "x", "page_size": 101}, {"question": "x", "top_k": 1025}, {"question": "x", "keyword": "true"}, {"question": "x", "dataset_ids": nil}, {"question": "x", "dataset_ids": []string{}}, {"question": "x", "dataset_ids": []any{3}}, {"question": "x", "similarity_threshold": -1}, {"question": "x", "force_refresh": true}, {"question": "x", "force_refresh": false}} {
 				result, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_retrieval", Arguments: args})
 				if err != nil || !result.IsError {
 					t.Fatalf("invalid input accepted: %v result=%v err=%v", args, result, err)
@@ -161,16 +205,16 @@ func TestCredential(t *testing.T) {
 }
 func TestConnectorPaginationAndNulls(t *testing.T) {
 	var pages, sizes []int
-	c := NewServiceConnector(func(_ context.Context, page, size int, _ string, _ bool) ([]map[string]any, int64, error) {
+	c := NewServiceConnector(func(_ context.Context, page, size int, _ string, _ string) ([]map[string]any, int64, error) {
 		pages = append(pages, page)
 		sizes = append(sizes, size)
 		return []map[string]any{{"id": fmt.Sprint(page)}}, 2, nil
 	}, nil, nil)
-	text, err := c.ListDatasets(t.Context(), 1, -1, "create_time", true)
-	if err != nil || !reflect.DeepEqual(pages, []int{1, 2}) || !strings.Contains(text, `"description":null`) {
+	text, err := c.ListDatasets(t.Context(), 1, 10)
+	if err != nil || !reflect.DeepEqual(pages, []int{1}) || !strings.Contains(text, `"description":null`) {
 		t.Fatalf("pages=%v text=%s err=%v", pages, text, err)
 	}
-	_, err = c.ListDatasets(t.Context(), 3, 1000, "create_time", true)
+	_, err = c.ListDatasets(t.Context(), 3, 1000)
 	if err != nil || sizes[len(sizes)-1] != 100 {
 		t.Fatalf("cap: %v %v", sizes, err)
 	}
@@ -183,7 +227,7 @@ func TestConcurrentTenantsAndSSEOwnership(t *testing.T) {
 		}
 		return key, nil
 	}, func() Connector {
-		return NewServiceConnector(func(ctx context.Context, _, _ int, _ string, _ bool) ([]map[string]any, int64, error) {
+		return NewServiceConnector(func(ctx context.Context, _, _ int, _ string, _ string) ([]map[string]any, int64, error) {
 			user := permission.UserIDFromContext(ctx)
 			return []map[string]any{{"id": user}}, 1, nil
 		}, func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
@@ -267,16 +311,17 @@ func TestConcurrentTenantsAndSSEOwnership(t *testing.T) {
 }
 
 func TestProtocolErrorsAndCancellation(t *testing.T) {
+	initTestTokenizer(t)
 	started := make(chan context.Context, 1)
 	h := NewHandler(func(_ context.Context, key string) (string, error) { return key, nil }, func() Connector {
-		return NewServiceConnector(func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
+		return NewServiceConnector(func(context.Context, int, int, string, string) ([]map[string]any, int64, error) {
 			return nil, 0, nil
 		}, func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
 			return nil, 0, nil
-		}, func(ctx context.Context, _ RetrievalRequest) (string, error) {
+		}, func(ctx context.Context, _ RetrievalRequest) (*RetrievalOutput, error) {
 			started <- ctx
 			<-ctx.Done()
-			return "", ctx.Err()
+			return nil, ctx.Err()
 		})
 	}, Options{true, true, true})
 	hs := httptest.NewServer(h)
@@ -311,7 +356,7 @@ func TestProtocolErrorsAndCancellation(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ss.CallTool(ctx, &sdk.CallToolParams{Name: "ragflow_retrieval", Arguments: map[string]any{"question": "x"}})
+		ss.CallTool(ctx, &sdk.CallToolParams{Name: "ragflow_retrieval", Arguments: map[string]any{"question": "x", "dataset_ids": []string{"ds-1"}}})
 	}()
 	var callctx context.Context
 	select {

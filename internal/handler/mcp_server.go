@@ -34,21 +34,25 @@ import (
 // MCPServerHandler handles MCP protocol requests (JSON-RPC over HTTP).
 // It exposes RAGFlow capabilities as MCP tools to external AI clients.
 type MCPServerHandler struct {
-	listDatasetsFunc func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
-	listChatsFunc    func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
-	retrievalFunc    func(ctx context.Context, req mcp.RetrievalRequest) (string, error)
+	hasIndexedDocuments func(context.Context, string, string) (bool, error)
+	findDatasetsFunc    func(context.Context, []string) ([]map[string]any, bool, error)
+	listDatasetsFunc    func(ctx context.Context, page, pageSize int, name, keywords string) ([]map[string]interface{}, int64, error)
+	listChatsFunc       func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
+	retrievalFunc       func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error)
 }
 
 // NewMCPServerHandler shares the service callbacks between API and standalone transports.
 func NewMCPServerHandler(ds *dataset.DatasetService, chats *service.ChatService) *MCPServerHandler {
 	return &MCPServerHandler{
-		listDatasetsFunc: func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error) {
-			return mcpListDatasets(ctx, ds, page, pageSize, orderby, desc)
+		hasIndexedDocuments: ds.HasIndexedDocuments,
+		findDatasetsFunc:    ds.FindDatasetCandidates,
+		listDatasetsFunc: func(ctx context.Context, page, pageSize int, name, keywords string) ([]map[string]interface{}, int64, error) {
+			return mcpListDatasets(ctx, ds, page, pageSize, name, keywords)
 		},
 		listChatsFunc: func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error) {
 			return mcpListChats(ctx, chats, page, pageSize, orderby, desc)
 		},
-		retrievalFunc: func(ctx context.Context, req mcp.RetrievalRequest) (string, error) {
+		retrievalFunc: func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error) {
 			return mcpRetrieval(ctx, ds, req)
 		},
 	}
@@ -56,7 +60,10 @@ func NewMCPServerHandler(ds *dataset.DatasetService, chats *service.ChatService)
 
 func (h *MCPServerHandler) newTransport(resolveUser func(context.Context, string) (string, error), opts mcp.Options) *mcp.Handler {
 	return mcp.NewHandler(resolveUser, func() mcp.Connector {
-		return mcp.NewServiceConnector(h.listDatasetsFunc, h.listChatsFunc, h.retrievalFunc)
+		connector := mcp.NewServiceConnector(h.listDatasetsFunc, h.listChatsFunc, h.retrievalFunc)
+		connector.FindDatasets = h.findDatasetsFunc
+		connector.HasIndexedDocuments = h.hasIndexedDocuments
+		return connector
 	}, opts)
 }
 
@@ -116,13 +123,13 @@ func (h *MCPServerHandler) HandleMCP(c *gin.Context) {
 
 // mcpListDatasets wraps DatasetService.ListDatasets for the MCP tool handler,
 // filling in default values for parameters that the MCP tool does not expose.
-func mcpListDatasets(ctx context.Context, ds *dataset.DatasetService, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error) {
+func mcpListDatasets(ctx context.Context, ds *dataset.DatasetService, page, pageSize int, name, keywords string) ([]map[string]interface{}, int64, error) {
 	if permission.UserIDFromContext(ctx) == "" {
 		return nil, 0, permission.ErrUnauthenticated
 	}
 	data, total, _, err := ds.ListDatasets(ctx,
-		"", "", page, pageSize, []dao.OrderTerm{{Column: orderby, Desc: desc}},
-		"", nil, "", "", nil, 0,
+		"", name, page, pageSize, []dao.OrderTerm{{Column: "create_time", Desc: true}},
+		keywords, nil, "", "", nil, 0,
 	)
 	return data, total, err
 }

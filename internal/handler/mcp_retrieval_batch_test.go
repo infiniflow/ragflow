@@ -2,7 +2,7 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
+
 	"fmt"
 	"reflect"
 	"testing"
@@ -118,32 +118,6 @@ func batchTestDocuments() *countingMCPDocuments {
 	}
 }
 
-func decodeBatchResult(t *testing.T, raw string) map[string]interface{} {
-	t.Helper()
-	var payload map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		t.Fatalf("result is not valid JSON: %v (%q)", err, raw)
-	}
-	return payload
-}
-
-func batchResultChunks(t *testing.T, payload map[string]interface{}) []map[string]interface{} {
-	t.Helper()
-	raw, ok := payload["chunks"].([]interface{})
-	if !ok {
-		t.Fatalf("chunks missing from result: %#v", payload)
-	}
-	out := make([]map[string]interface{}, 0, len(raw))
-	for _, item := range raw {
-		chunk, ok := item.(map[string]interface{})
-		if !ok {
-			t.Fatalf("chunk is not an object: %#v", item)
-		}
-		out = append(out, chunk)
-	}
-	return out
-}
-
 // TestMCPRetrievalBatchesDocumentLookups is the core RED test: the old code
 // issued one document-list AND one metadata query per unique document (3 of
 // each here); the batched code must issue exactly one of each per dataset (2).
@@ -185,7 +159,7 @@ func TestMCPRetrievalBatchesDocumentLookups(t *testing.T) {
 		t.Fatalf("metadata kbIDs = %v, want [ds-1 ds-2]", got)
 	}
 
-	chunks := batchResultChunks(t, decodeBatchResult(t, result))
+	chunks := result.Chunks
 	if len(chunks) != 5 {
 		t.Fatalf("chunks = %d, want 5", len(chunks))
 	}
@@ -256,7 +230,7 @@ func TestMCPRetrievalBatchDeduplicatesAcrossDatasets(t *testing.T) {
 	if !seen["shared"] {
 		t.Fatalf("shared document was never looked up: %v", docs.metaDocIDs)
 	}
-	chunksOut := batchResultChunks(t, decodeBatchResult(t, result))
+	chunksOut := result.Chunks
 	if _, ok := chunksOut[0]["document_metadata"]; !ok {
 		t.Fatalf("first chunk missing document_metadata: %#v", chunksOut[0])
 	}
@@ -297,7 +271,7 @@ func TestMCPRetrievalBatchMetadataErrorStillEmitsEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mcpRetrievalWithDocs failed: %v", err)
 	}
-	chunks := batchResultChunks(t, decodeBatchResult(t, result))
+	chunks := result.Chunks
 	meta, ok := chunks[0]["document_metadata"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("document_metadata missing after metadata error: %#v", chunks[0])

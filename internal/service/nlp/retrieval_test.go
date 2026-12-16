@@ -2011,3 +2011,32 @@ func TestRetrievalHugePageRejectedNoPanic(t *testing.T) {
 		t.Fatal("Retrieval with a huge page must be rejected, got nil error")
 	}
 }
+
+func TestDiversifyDatasets(t *testing.T) {
+	ids := []string{"a", "b", "c", "d"}
+	fields := map[string]map[string]any{"a": {"kb_id": "x"}, "b": {"kb_id": "x"}, "c": {"kb_id": "y"}, "d": {"kb_id": "y"}}
+	got := diversifyDatasets([]int{1, 0, 3, 2}, ids, fields)
+	if !reflect.DeepEqual(got, []int{1, 3, 0, 2}) {
+		t.Fatal(got)
+	}
+}
+
+func TestEvidenceRank(t *testing.T) {
+	terms := []string{"travel", "expenses"}
+	heading, ok := evidenceRank("仓库管理中的盘点", []string{"仓库管理"}, map[string]any{"content_with_weight": "# 仓库管理\n## 第二节 盘点\n操作步骤"}, 0.4)
+	mention, _ := evidenceRank("仓库管理中的盘点", []string{"仓库管理"}, map[string]any{"content_with_weight": "# 仓库管理\n## 附录\n参见盘点"}, 0.5)
+	if !ok || heading <= mention {
+		t.Fatal("matching section must precede passing mention")
+	}
+	rank := func(body, title string, score float64) (float64, bool) {
+		return evidenceRank("travel expenses", terms, map[string]any{"content_with_weight": body, "docnm_kwd": title}, score)
+	}
+	if _, ok := rank("history", "stock", 1); ok {
+		t.Fatal("unrelated high-scoring row passed")
+	}
+	a, ok := rank("Travel expenses", "rules", 0.3)
+	b, partial := rank("rates for expenses", "travel", 0.8)
+	if !ok || !partial || a <= b {
+		t.Fatal("exact phrase should precede partial body support")
+	}
+}
