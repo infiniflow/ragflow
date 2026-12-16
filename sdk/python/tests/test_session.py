@@ -173,5 +173,9 @@ def test_ask_chat_streaming_keeps_explicit_legacy_and_native_turns():
     list(session.ask("Hi", stream=True, turn_view_version=1, client_message_id="turn-1"))
     assert "legacy" not in mock_rag.post.call_args.args[1]
 
+    # zero or empty turn options are ordinary requests on the server, so they still stream cumulatively
+    list(session.ask("Hi", stream=True, turn_view_version=0, client_message_id="", config_version=""))
+    assert mock_rag.post.call_args.args[1]["legacy"] is True
+
     list(session.ask("Hi", stream=False))
     assert "legacy" not in mock_rag.post.call_args.args[1]
