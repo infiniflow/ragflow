@@ -744,7 +744,7 @@ func TestMemoryPrefixTranscriptChannel(t *testing.T) {
 			}
 			return nil, nil
 		}}
-		memoryFactsTestService(engine).fetchMemoryPrefixChannels(t.Context(), memoryFactsTestMemories(), nil, tc.question, 0.2, tc.offset, tc.params)
+		memoryFactsTestService(engine).fetchMemoryPrefixChannels(t.Context(), memoryFactsTestMemories(), nil, memoryValidityFilter{}, tc.question, nil, 0.2, tc.offset, tc.params)
 		if kind != tc.kind || memoryRawQuotaFor(tc.question, tc.params, tc.offset) != tc.quota {
 			t.Errorf("%q params=%v offset=%d: got channel %q, want %q with quota %d", tc.question, tc.params, tc.offset, kind, tc.kind, tc.quota)
 		}
@@ -1461,5 +1461,167 @@ func TestMemoryFetchLimitForValidityReachesPastTheOldCap(t *testing.T) {
 	}
 	if got := memoryFetchLimitForValidity(120, 20); got <= maxMessageLimit {
 		t.Fatalf("deep page fetch = %d, want more than the old cap %d", got, maxMessageLimit)
+	}
+}
+
+func TestMemoryRuleIntentAndQuota(t *testing.T) {
+	cases := []struct {
+		question string
+		want     bool
+	}{
+		{"How should I organize my resume bullet points?", true},
+		{"Can you suggest a budget-friendly deployment workflow?", true},
+		{"What do you recommend for our family movie night?", true},
+		{"When is my next meeting with Alex?", true},
+		{"我应该怎么规划下周的部署流程？", true},
+		{"Summarize the project", false},
+		{"In which order did I discuss these topics?", false},
+		{"Give me a project update", false},
+		{"Did I ever mention a red bicycle?", false},
+		{"Where does Alice work?", false},
+	}
+	for _, tc := range cases {
+		if got := memoryRuleIntent(tc.question); got != tc.want {
+			t.Fatalf("memoryRuleIntent(%q) = %v, want %v", tc.question, got, tc.want)
+		}
+	}
+
+	if quota, explicit := memoryRuleQuotaFor("How should I format dates?", nil, 0); quota != memoryRuleDefaultQuota || explicit {
+		t.Fatalf("auto quota = (%d, %v), want (%d, false)", quota, explicit, memoryRuleDefaultQuota)
+	}
+	if quota, explicit := memoryRuleQuotaFor("How should I format dates?", nil, 10); quota != 0 || explicit {
+		t.Fatalf("offset>0 quota = (%d, %v), want (0, false)", quota, explicit)
+	}
+	if quota, explicit := memoryRuleQuotaFor("How should I format dates?", map[string]interface{}{"rule_quota": 0}, 0); quota != 0 || !explicit {
+		t.Fatalf("explicit 0 quota = (%d, %v), want (0, true)", quota, explicit)
+	}
+	if quota, explicit := memoryRuleQuotaFor("Where does Alice work?", map[string]interface{}{"rule_quota": 3}, 0); quota != 3 || !explicit {
+		t.Fatalf("explicit 3 quota = (%d, %v), want (3, true)", quota, explicit)
+	}
+}
+
+func TestIsStandingUserRule(t *testing.T) {
+	cases := []struct {
+		name string
+		row  map[string]interface{}
+		want bool
+	}{
+		{
+			name: "active preference fact",
+			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The user prefers automated deployments over manual ones. | Involving: deployments"},
+			want: true,
+		},
+		{
+			name: "active conditional request observation",
+			row:  map[string]interface{}{"message_type": memoryObservationType, "content": "Crystal Wilson requested that dates be formatted as MM/DD/YYYY when she asks about scheduling details."},
+			want: true,
+		},
+		{
+			name: "closed superseded rule",
+			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The user prefers manual deployments.", "invalid_at": "2026-01-01 00:00:00"},
+			want: false,
+		},
+		{
+			name: "assistant subject row",
+			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The assistant always replies with bullet points."},
+			want: false,
+		},
+		{
+			name: "plain event without rule cue",
+			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The user attended a conference in Austin."},
+			want: false,
+		},
+		{
+			name: "domain noun rule or passive requirement is not a standing user rule",
+			row:  map[string]interface{}{"message_type": "memory_facts", "content": "The user wants to understand the complement rule in probability."},
+			want: false,
+		},
+		{
+			name: "passive system requirement is not a standing user rule",
+			row:  map[string]interface{}{"message_type": "memory_facts", "content": "Two-factor authentication is required for accessing the platform."},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := isStandingUserRule(tc.row); got != tc.want {
+			t.Fatalf("%s: isStandingUserRule = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSearchFactsWithArmsRuleChannelRecallsAndDedups(t *testing.T) {
+	ruleFact := memoryTestRow("901", "The user requires dates to be formatted as MM/DD/YYYY when they ask about scheduling details. | Involving: scheduling", "2024-01-01 00:00:00", nil, map[string]interface{}{
+		"message_type": "memory_facts",
+		"session_id":   "s1",
+	})
+	ruleObsDup := memoryTestRow("902", "The user requires dates to be formatted as MM/DD/YYYY when they ask about scheduling details.", "2024-01-01 00:00:00", nil, map[string]interface{}{
+		"message_type": memoryObservationType,
+		"session_id":   "s1",
+	})
+	ruleClosed := memoryTestRow("903", "The user prefers DD/MM/YYYY dates.", "2024-01-01 00:00:00", nil, map[string]interface{}{
+		"message_type": "memory_facts",
+		"invalid_at":   "2024-02-01 00:00:00",
+		"session_id":   "s1",
+	})
+	ruleAlsoInBm25 := memoryTestRow("904", "The user prefers morning meetings before 11am.", "2024-01-02 00:00:00", nil, map[string]interface{}{
+		"message_type": "memory_facts",
+		"session_id":   "s1",
+	})
+	meetingFact := memoryTestRow("101", "Next meeting with Alex is on March 5, 2024.", "2024-03-01 00:00:00", nil, map[string]interface{}{
+		"message_type": "memory_facts",
+		"session_id":   "s2",
+	})
+
+	svc := memoryFactsTestService(&armsRecordingEngine{
+		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
+			if _, hasIDs := req.Filter["message_id"]; hasIDs {
+				// Step 2 ranking puts observation dup before fact so dedup upgrades to fact.
+				return []map[string]interface{}{ruleObsDup, ruleFact, ruleAlsoInBm25}, nil
+			}
+			if len(req.MatchExprs) == 1 {
+				if textExpr, ok := req.MatchExprs[0].(*enginetypes.MatchTextExpr); ok {
+					if orig, _ := textExpr.ExtraOptions["original_query"].(string); orig == memoryRuleCueQuery {
+						return []map[string]interface{}{ruleObsDup, ruleFact, ruleClosed, ruleAlsoInBm25, meetingFact}, nil
+					}
+				}
+			}
+			return []map[string]interface{}{meetingFact, ruleAlsoInBm25}, nil
+		},
+	})
+
+	rows, code, err := svc.searchFactsWithArms(
+		t.Context(),
+		memoryFactsTestMemories(),
+		map[string]interface{}{"message_type": []string{"memory_facts", memoryObservationType}},
+		memoryValidityFilter{},
+		"When is my next meeting with Alex?",
+		10,
+		0,
+		map[string]interface{}{"arms": "bm25", "raw_quota": 0},
+	)
+	if err != nil || code != 0 {
+		t.Fatalf("searchFactsWithArms() code=%v err=%v", code, err)
+	}
+	var ids []string
+	for _, row := range rows {
+		ids = append(ids, memoryStringParam(row["message_id"]))
+	}
+	if len(ids) != 3 {
+		t.Fatalf("got rows %v, want 3 deduplicated rows (901, 904, 101)", ids)
+	}
+	if ids[0] != "901" || ids[1] != "904" || ids[2] != "101" {
+		t.Fatalf("got row order %v, want [901 904 101]", ids)
+	}
+	if got := memoryStringParam(rows[0]["retrieval"]); got != "rule" {
+		t.Fatalf("rule row retrieval = %q, want \"rule\"", got)
+	}
+
+	nearDup := dedupMemoryRuleRows([]map[string]interface{}{
+		memoryTestRow("1", "The user prefers editing in short bursts of 30 minutes rather than marathon sessions.", "2024-01-01 00:00:00", nil, map[string]interface{}{"message_type": memoryObservationType}),
+		memoryTestRow("2", "Crystal prefers editing in short bursts of 30 minutes rather than marathon sessions.", "2024-01-01 00:00:00", nil, map[string]interface{}{"message_type": "memory_facts"}),
+		memoryTestRow("3", "The user prefers using AI-assisted editing tools for tone calibration.", "2024-01-02 00:00:00", nil, map[string]interface{}{"message_type": "memory_facts"}),
+	}, 2)
+	if len(nearDup) != 2 || memoryStringParam(nearDup[0]["message_id"]) != "1" || memoryStringParam(nearDup[1]["message_id"]) != "3" {
+		t.Fatalf("dedupMemoryRuleRows near-dup = %v, want [1 3]", nearDup)
 	}
 }

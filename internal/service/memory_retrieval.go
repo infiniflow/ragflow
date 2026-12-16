@@ -279,15 +279,19 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// semantic + bm25: one search each, no fusion at the engine. An embedding
 	// provider that cannot answer the question costs the dense arm only; the
 	// bm25 arm still searches, and vice versa.
+	var semanticDenseExpr *enginetypes.MatchDenseExpr
 	if enabled[memoryArmSemantic] {
 		attempted++
 		if denseExpr, err := s.memoryMessageDenseExpr(ctx, question, memories[0], limit, threshold); err != nil {
 			noteArmError(err)
-		} else if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{denseExpr}, limit, nil); err != nil {
-			noteArmError(err)
 		} else {
-			succeeded++
-			arms = append(arms, memoryArmResult{Name: memoryArmSemantic.String(), Weight: 1, Rows: rows})
+			semanticDenseExpr = denseExpr
+			if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{denseExpr}, limit, nil); err != nil {
+				noteArmError(err)
+			} else {
+				succeeded++
+				arms = append(arms, memoryArmResult{Name: memoryArmSemantic.String(), Weight: 1, Rows: rows})
+			}
 		}
 	}
 	if enabled[memoryArmBm25] {
@@ -379,11 +383,15 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		candidates = orderSupersededLast(candidates)
 		trace.fused("superseded_last", candidates)
 	}
-	prefix := s.fetchMemoryPrefixChannels(ctx, memories, conditionDict, question, threshold, 0, params)
+	prefix := s.fetchMemoryPrefixChannels(ctx, memories, conditionDict, validity, question, semanticDenseExpr, threshold, 0, params)
 	prefix.capAutoBudget(topN, 0, len(candidates))
+	if len(prefix.rules) > 0 {
+		candidates = excludeMemoryRowsByKey(candidates, prefix.rules)
+		tail = excludeMemoryRowsByKey(tail, prefix.rules)
+	}
 
 	// Deduct prefix channel slots before shaping the candidate page so prepending
-	// transcript, entity, or topic rows never slices tail date buckets or
+	// rule, transcript, entity, or topic rows never slices tail date buckets or
 	// observations off the end of the returned page.
 	factLimit := topN - prefix.count()
 	if factLimit < 0 {
@@ -416,6 +424,10 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	candidates = append(candidates, tail...)
 
 	page := candidates
+	if len(prefix.rules) > 0 {
+		page = append(prefix.rules, page...)
+		trace.fused("after_rules", page)
+	}
 	if len(prefix.transcript) > 0 {
 		// A retrieved raw passage may not fit in the answer context. Keep its
 		// facts until the actual context has been assembled.
@@ -455,19 +467,22 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 }
 
 // memoryPrefixChannels holds non-fact rows (topics, entity names, verbatim
-// transcript passages) read by type and prepended ahead of the ranked facts.
+// transcript passages) and protected standing user rules prepended ahead of the
+// ranked facts.
 type memoryPrefixChannels struct {
+	rules            []*memoryFusionScore
 	transcript       []*memoryFusionScore
 	entities         []*memoryFusionScore
 	sequence         []*memoryFusionScore
 	transcriptRaw    []map[string]interface{}
+	explicitRules    bool
 	explicitRaw      bool
 	explicitEntities bool
 	explicitTopics   bool
 }
 
 func (p *memoryPrefixChannels) count() int {
-	return len(p.sequence) + len(p.entities) + len(p.transcript)
+	return len(p.sequence) + len(p.entities) + len(p.transcript) + len(p.rules)
 }
 
 // capAutoBudget keeps auto-selected prefix channels from crowding out fact
@@ -484,6 +499,9 @@ func (p *memoryPrefixChannels) capAutoBudget(topN, offset, candidateCount int) {
 	}
 	if p.explicitEntities {
 		explicitCount += len(p.entities)
+	}
+	if p.explicitRules {
+		explicitCount += len(p.rules)
 	}
 	if p.explicitRaw {
 		explicitCount += len(p.transcript)
@@ -503,6 +521,12 @@ func (p *memoryPrefixChannels) capAutoBudget(topN, offset, candidateCount int) {
 			p.entities = p.entities[:autoBudget]
 		}
 		autoBudget -= len(p.entities)
+	}
+	if !p.explicitRules {
+		if len(p.rules) > autoBudget {
+			p.rules = p.rules[:autoBudget]
+		}
+		autoBudget -= len(p.rules)
 	}
 	if !p.explicitRaw && len(p.transcript) > autoBudget {
 		if autoBudget <= 0 {
@@ -524,10 +548,60 @@ func wrapMemoryChannelRows(rows []map[string]interface{}) []*memoryFusionScore {
 	return wrapped
 }
 
+func wrapMemoryRuleRows(rows []map[string]interface{}) []*memoryFusionScore {
+	if len(rows) == 0 {
+		return nil
+	}
+	wrapped := make([]*memoryFusionScore, 0, len(rows))
+	for _, row := range rows {
+		wrapped = append(wrapped, &memoryFusionScore{
+			Row:  row,
+			Arms: []string{"rule"},
+		})
+	}
+	return wrapped
+}
+
+func excludeMemoryRowsByKey(rows, excluded []*memoryFusionScore) []*memoryFusionScore {
+	if len(rows) == 0 || len(excluded) == 0 {
+		return rows
+	}
+	drop := make(map[string]struct{}, len(excluded))
+	for _, entry := range excluded {
+		if key := memoryRowKey(entry.Row); key != "" {
+			drop[key] = struct{}{}
+		}
+	}
+	if len(drop) == 0 {
+		return rows
+	}
+	kept := make([]*memoryFusionScore, 0, len(rows))
+	for _, entry := range rows {
+		if key := memoryRowKey(entry.Row); key != "" {
+			if _, ok := drop[key]; ok {
+				continue
+			}
+		}
+		kept = append(kept, entry)
+	}
+	return kept
+}
+
 // fetchMemoryPrefixChannels reads the channel rows that relevance arms cannot
-// rank onto a fact page (transcript, entity names, and ordered aspects).
-func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, offset int, params map[string]interface{}) memoryPrefixChannels {
+// reliably rank onto a fact page (standing user rules, transcript, entity names,
+// and ordered aspects).
+func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, validity memoryValidityFilter, question string, denseExpr *enginetypes.MatchDenseExpr, threshold float64, offset int, params map[string]interface{}) memoryPrefixChannels {
 	var prefix memoryPrefixChannels
+	var ruleQuota int
+	ruleQuota, prefix.explicitRules = memoryRuleQuotaFor(question, params, offset)
+	if ruleQuota > 0 && offset == 0 {
+		if rules, err := s.searchMemoryRules(ctx, memories, conditionDict, validity, question, denseExpr, ruleQuota); err != nil {
+			common.Warn("memory: standing rule channel unavailable: " + err.Error())
+		} else {
+			prefix.rules = wrapMemoryRuleRows(rules)
+		}
+	}
+
 	rawQuota := memoryRawQuotaFor(question, params, offset)
 	_, prefix.explicitRaw = params["raw_quota"]
 	if rawQuota > 0 && offset == 0 {
@@ -570,6 +644,253 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 		}
 	}
 	return prefix
+}
+
+const (
+	memoryRuleDefaultQuota = 4
+	memoryRuleScanLimit    = 96
+	memoryRuleCueQuery     = "prefer prefers preferred preference preferences " +
+		"instruct instructs instructed requires require " +
+		"always never whenever format formatted formatting " +
+		"avoid avoids dislike dislikes allergic allergy " +
+		"requested wants 偏好 规则 要求 指令 总是 从不 避免 格式"
+)
+
+var (
+	memoryRuleAdviceQuestion = regexp.MustCompile(`(?i)(` +
+		`\bhow\s+(should|would|can|could|do)\s+i\b` +
+		`|\b(can|could|would)\s+you\s+(please\s+)?(suggest|recommend|advise|help\s+me|draft|write|create|plan|outline|prepare|design|provide\s+(me\s+)?(with\s+)?(some\s+)?(tips|advice|recommendations|suggestions|guidance|a\s+plan|a\s+guide|a\s+list\s+of|examples))\b` +
+		`|\bwhat\s+[^?]{0,60}\b(do\s+you\s+(recommend|suggest)|would\s+you\s+(recommend|suggest)|should\s+i|do\s+i\s+need\s+to)\b` +
+		`|\b(recommend|suggest)\s+(some|a|an|me|us|the\s+best)\b` +
+		`|\b(any\s+)?(advice|recommendations?|suggestions?|tips)\s+(for|on|about|to)\b` +
+		`|(怎么|如何|建议|推荐|帮我|规划|安排)` +
+		`)`)
+	memoryRuleScheduleQuestion = regexp.MustCompile(`(?i)(` +
+		`\bwhen\s+(is|was|are|were)\s+(my|our|the\s+next|the\s+upcoming)\b[^?]{0,60}\b(meeting|meetings|appointment|appointments|call|calls|session|sessions|schedule|event|events|deadline|deadlines|interview|class|trip|flight|checkup|consultation)\b` +
+		`|(什么时候|几点|哪天).{0,20}(会议|日程|预约|截止|安排)` +
+		`)`)
+	memoryRuleNonUserRow      = regexp.MustCompile(`(?i)(^(the\s+)?(assistant|ai|agent|model|bot|chatbot|system)\b|^illustrative\s+example\b|\bthe\s+(assistant|agent)\s+(recommended|suggested|provided|gave|explained)\b|\bthe\s+agent's\b)`)
+	memoryRuleDirectSignal    = regexp.MustCompile(`(?i)\b(prefer|prefers|preferred|preference|preferences|dislike|dislikes|hate|hates|allergic|allergy|instruct|instructs|instructed|requires|require\s+that)\b|(偏好|喜好|不喜欢|总是|从不|不要|避免|要求|指令|规则|必须|格式)`)
+	memoryRuleFrequencyCue    = regexp.MustCompile(`(?i)\b(always|never|whenever|every\s+time|by\s+default)\b`)
+	memoryRuleActionContext   = regexp.MustCompile(`(?i)\b(user|prefer|instruct|require|request|requested|want|wants|include|included|use|format|formatted|provide|avoid|ask|asks|asked)\b`)
+	memoryRuleConditionalWant = regexp.MustCompile(`(?i)\b(requested|requests|wants|want)\b.*\b(when|whenever|always|never|format|formatted|formatting|include|included|less\s+than|at\s+least|no\s+more\s+than|instead\s+of|without|only)\b`)
+	memoryRuleTokenPattern    = regexp.MustCompile(`[a-z0-9]+|[\p{Han}]`)
+	memoryRuleStopTokens      = map[string]struct{}{
+		"the": {}, "user": {}, "they": {}, "their": {}, "them": {},
+		"she": {}, "her": {}, "him": {}, "his": {}, "that": {}, "this": {},
+		"when": {}, "whenever": {}, "about": {}, "with": {}, "for": {}, "and": {},
+		"from": {}, "into": {}, "ask": {}, "asks": {}, "asked": {}, "should": {},
+		"always": {}, "wants": {}, "want": {}, "prefers": {}, "prefer": {},
+		"requires": {}, "instructed": {}, "instructs": {}, "requested": {},
+	}
+)
+
+func memoryRuleIntent(question string) bool {
+	question = strings.TrimSpace(question)
+	if question == "" || memorySummaryIntent(question) || memoryOrderingIntent(question) {
+		return false
+	}
+	return memoryRuleAdviceQuestion.MatchString(question) || memoryRuleScheduleQuestion.MatchString(question)
+}
+
+func memoryRuleQuotaParam(params map[string]interface{}) int {
+	if value, ok := memoryGuardParam(params, "rule_quota"); ok && value > 0 {
+		return int(value)
+	}
+	return 0
+}
+
+func memoryRuleQuotaFor(question string, params map[string]interface{}, offset int) (int, bool) {
+	if _, explicit := params["rule_quota"]; explicit {
+		return memoryRuleQuotaParam(params), true
+	}
+	if offset != 0 || !memoryRuleIntent(question) {
+		return 0, false
+	}
+	return memoryRuleDefaultQuota, false
+}
+
+func isStandingUserRule(row map[string]interface{}) bool {
+	if row == nil {
+		return false
+	}
+	if strings.TrimSpace(memoryStringParam(row["invalid_at"])) != "" {
+		return false
+	}
+	kind := strings.ToLower(strings.TrimSpace(memoryStringParam(row["message_type"])))
+	if kind != "memory_facts" && kind != memoryObservationType {
+		return false
+	}
+	statement := memoryDuplicateStatement(memoryStringParam(row["content"]), kind == "memory_facts")
+	if statement == "" || memoryRuleNonUserRow.MatchString(statement) {
+		return false
+	}
+	if memoryRuleDirectSignal.MatchString(statement) {
+		return true
+	}
+	if memoryRuleFrequencyCue.MatchString(statement) && memoryRuleActionContext.MatchString(statement) {
+		return true
+	}
+	return memoryRuleConditionalWant.MatchString(statement)
+}
+
+func memoryRuleScope(conditionDict map[string]interface{}) (map[string]interface{}, bool) {
+	allowed := []string{"memory_facts", memoryObservationType}
+	if existing := splitFilterValues(conditionDict["message_type"]); len(existing) > 0 {
+		filtered := make([]string, 0, 2)
+		for _, item := range existing {
+			lower := strings.ToLower(strings.TrimSpace(item))
+			if lower == "memory_facts" || lower == memoryObservationType {
+				filtered = append(filtered, lower)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil, false
+		}
+		allowed = filtered
+	}
+	return memoryScopeWithMessageTypes(conditionDict, allowed), true
+}
+
+func memoryRuleContentTokens(statement string) map[string]struct{} {
+	raw := memoryRuleTokenPattern.FindAllString(strings.ToLower(statement), -1)
+	tokens := make(map[string]struct{}, len(raw))
+	for _, tok := range raw {
+		if len(tok) < 3 && tok[0] < 128 {
+			continue
+		}
+		if _, stop := memoryRuleStopTokens[tok]; stop {
+			continue
+		}
+		tokens[tok] = struct{}{}
+	}
+	return tokens
+}
+
+func memoryRuleNearDuplicate(a, b map[string]struct{}) bool {
+	smaller := len(a)
+	if len(b) < smaller {
+		smaller = len(b)
+	}
+	if smaller < 3 {
+		return false
+	}
+	overlap := 0
+	for tok := range a {
+		if _, ok := b[tok]; ok {
+			overlap++
+		}
+	}
+	return overlap*100 >= smaller*65
+}
+
+func dedupMemoryRuleRows(rows []map[string]interface{}, quota int) []map[string]interface{} {
+	if len(rows) == 0 || quota <= 0 {
+		return nil
+	}
+	type keptRule struct {
+		statement string
+		tokens    map[string]struct{}
+		fact      bool
+	}
+	seenID := make(map[string]struct{}, len(rows))
+	keptMeta := make([]keptRule, 0, min(len(rows), quota))
+	out := make([]map[string]interface{}, 0, min(len(rows), quota))
+	for _, row := range rows {
+		if id := memoryRowKey(row); id != "" {
+			if _, ok := seenID[id]; ok {
+				continue
+			}
+			seenID[id] = struct{}{}
+		}
+		kind := strings.ToLower(strings.TrimSpace(memoryStringParam(row["message_type"])))
+		fact := kind == "memory_facts"
+		statementKey := strings.ToLower(strings.TrimSpace(memoryDuplicateStatement(memoryStringParam(row["content"]), fact)))
+		tokens := memoryRuleContentTokens(statementKey)
+		duplicateIdx := -1
+		exactMatch := false
+		for i, prior := range keptMeta {
+			if statementKey != "" && prior.statement == statementKey {
+				duplicateIdx = i
+				exactMatch = true
+				break
+			}
+			if memoryRuleNearDuplicate(tokens, prior.tokens) {
+				duplicateIdx = i
+				break
+			}
+		}
+		if duplicateIdx >= 0 {
+			if exactMatch && fact && !keptMeta[duplicateIdx].fact {
+				out[duplicateIdx] = row
+				keptMeta[duplicateIdx].fact = true
+			}
+			continue
+		}
+		if len(out) >= quota {
+			continue
+		}
+		out = append(out, row)
+		keptMeta = append(keptMeta, keptRule{statement: statementKey, tokens: tokens, fact: fact})
+	}
+	return out
+}
+
+// searchMemoryRules recalls active standing user preferences/instructions via a
+// two-step cue-fetch + question-relevance pass, reusing the semantic arm's
+// dense vector with similarity=0 so low-overlap rules still rank onto the page.
+func (s *MemoryService) searchMemoryRules(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, validity memoryValidityFilter, question string, denseExpr *enginetypes.MatchDenseExpr, quota int) ([]map[string]interface{}, error) {
+	if quota <= 0 {
+		return nil, nil
+	}
+	ruleScope, ok := memoryRuleScope(conditionDict)
+	if !ok {
+		return nil, nil
+	}
+	raw, err := s.searchMemoryArm(ctx, memories, ruleScope, []interface{}{memoryMessageTextExpr(memoryRuleCueQuery, 0)}, memoryRuleScanLimit, nil)
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]map[string]interface{}, 0, len(raw))
+	ids := make([]int64, 0, len(raw))
+	seenID := make(map[int64]struct{}, len(raw))
+	for _, row := range raw {
+		if validity.active() && !validity.matches(row) {
+			continue
+		}
+		if !isStandingUserRule(row) {
+			continue
+		}
+		filtered = append(filtered, row)
+		if id := memoryMessageIDSortKey(row["message_id"]); id >= 0 {
+			if _, dup := seenID[id]; !dup {
+				seenID[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(filtered) == 0 {
+		return nil, nil
+	}
+	ranked := filtered
+	if len(ids) > 1 {
+		idScope := memoryScopeWithMessageIDs(ruleScope, ids)
+		var rankExpr interface{}
+		if denseExpr != nil {
+			cloned := *denseExpr
+			cloned.TopN = len(ids)
+			cloned.ExtraOptions = map[string]interface{}{"similarity": 0.0}
+			rankExpr = &cloned
+		} else if strings.TrimSpace(question) != "" {
+			rankExpr = memoryMessageTextExpr(question, 0)
+		}
+		if rankExpr != nil {
+			if scored, rankErr := s.searchMemoryArm(ctx, memories, idScope, []interface{}{rankExpr}, len(ids), nil); rankErr == nil && len(scored) > 0 {
+				ranked = append(scored, filtered...)
+			}
+		}
+	}
+	return dedupMemoryRuleRows(ranked, quota), nil
 }
 
 func memoryEntityQuotaFor(question string, params map[string]interface{}, offset int) (int, bool) {

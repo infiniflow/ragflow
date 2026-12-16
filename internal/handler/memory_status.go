@@ -48,6 +48,7 @@ var memoryRetrieveOverrides = map[string]string{
 	"topic_quota":       "int",
 	"entity_quota":      "int",
 	"raw_quota":         "int",
+	"rule_quota":        "int",
 	"observation_quota": "ratio",
 	"evidence_floor":    "ratio",
 	"superseded_last":   "enum:on,off",
@@ -59,7 +60,7 @@ var memoryRetrieveOverrides = map[string]string{
 // TestMemoryExperimentKnobsMatchOverrides keeps them from drifting apart.
 var memoryExperimentKnobs = []string{
 	"arms", "boosts", "entity_quota", "evidence_floor", "fusion",
-	"observation_quota", "pool", "raw_quota", "superseded_last",
+	"observation_quota", "pool", "raw_quota", "rule_quota", "superseded_last",
 	"topic_quota",
 }
 
