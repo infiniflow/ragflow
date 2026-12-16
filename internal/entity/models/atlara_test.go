@@ -96,36 +96,20 @@ func TestAtlaraChatSendsAPIKey(t *testing.T) {
 	assertModelUsage(t, usage, 3, 5, 8)
 }
 
-// atlaraListServer serves /models with the given ids and /model-catalogue
-// with the given entries, or a 503 when catalogue is nil.
-func atlaraListServer(t *testing.T, ids []string, catalogue []map[string]any) *httptest.Server {
+// atlaraListServer serves /models with the given entries.
+func atlaraListServer(t *testing.T, entries []map[string]any) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("method=%s", r.Method)
 		}
-		switch r.URL.Path {
-		case "/models":
-			if got := r.Header.Get("Authorization"); got != "Bearer sk-gw-test" {
-				t.Errorf("Authorization=%q", got)
-			}
-			data := make([]map[string]any, 0, len(ids))
-			for _, id := range ids {
-				data = append(data, map[string]any{"id": id})
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
-		case "/model-catalogue":
-			if got := r.Header.Get("Authorization"); got != "" {
-				t.Errorf("catalogue request sent Authorization=%q", got)
-			}
-			if catalogue == nil {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": catalogue})
-		default:
+		if r.URL.Path != "/models" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
+		if got := r.Header.Get("Authorization"); got != "Bearer sk-gw-test" {
+			t.Errorf("Authorization=%q", got)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": entries})
 	}))
 }
 
@@ -137,29 +121,27 @@ func atlaraTypesByName(list []ListModelResponse) map[string]string {
 	return types
 }
 
-func TestAtlaraListModelsUsesCatalogueCapabilities(t *testing.T) {
+func atlaraChatEntry(id string, contextLength int, inputs ...string) map[string]any {
+	return map[string]any{
+		"id": id, "object": "model", "owned_by": "atlara", "type": "model", "model_type": "chat",
+		"capabilities":   []string{"chat", "tool_use"},
+		"context_length": contextLength, "context_window": contextLength,
+		"architecture": map[string]any{"input_modalities": inputs, "output_modalities": []string{"text"}},
+	}
+}
+
+func TestAtlaraListModelsKeepsTypedChatModels(t *testing.T) {
 	withSSRFBypass(t)
-	srv := atlaraListServer(t,
-		[]string{
-			"claude-haiku-5.5",
-			"GLM-5.3",
-			"google/gemini-3.1-flash-image",
-			"gemini-3.1-pro-preview",
-			"Claude-Opus-5",
-			"whisper-1",
-			"openai/text-embedding-3-small",
-			"not-in-catalogue-vl",
-		},
-		[]map[string]any{
-			{"model_id": "claude-haiku-5.5", "type": "prop", "capabilities": []string{"chat", "vision", "tool_use"}, "context_window": 1000000},
-			{"model_id": "GLM-5.3", "type": "open", "capabilities": []string{"chat", "tool_use", "reasoning"}, "context_window": 1000000},
-			{"model_id": "google/gemini-3.1-flash-image", "type": "image", "capabilities": []string{"image_generation"}, "context_window": nil},
-			{"model_id": "gemini-3.1-pro-preview", "type": "prop", "capabilities": []string{"chat", "vision", "reasoning"}, "context_window": 1000000},
-			{"model_id": "Claude-Opus-5", "type": "prop", "capabilities": []string{"chat", "vision"}, "context_window": 1000000, "deprecated": true},
-			{"model_id": "whisper-1", "type": "audio", "capabilities": []string{"transcription"}},
-			{"model_id": "openai/text-embedding-3-small", "type": "prop", "capabilities": []string{"embedding"}},
-		},
-	)
+	srv := atlaraListServer(t, []map[string]any{
+		atlaraChatEntry("claude-haiku-5.5", 1000000, "text", "image"),
+		atlaraChatEntry("GLM-5.3", 1000000, "text"),
+		atlaraChatEntry("gemini-3.1-pro-preview", 1048576, "text", "image"),
+		{"id": "google/gemini-3.1-flash-image", "object": "model", "type": "model", "model_type": "image", "capabilities": []string{"image_generation"},
+			"architecture": map[string]any{"input_modalities": []string{"text", "image"}, "output_modalities": []string{"image"}}},
+		{"id": "whisper-1", "object": "model", "type": "model", "model_type": "transcription", "capabilities": []string{"transcription"}},
+		{"id": "openai/text-embedding-3-small", "object": "model", "type": "model", "model_type": "embedding", "capabilities": []string{"embedding"}},
+		{"id": "untyped-chat-vl", "object": "model", "type": "model"},
+	})
 	defer srv.Close()
 
 	model := newAtlaraForTest(srv.URL)
@@ -181,37 +163,17 @@ func TestAtlaraListModelsUsesCatalogueCapabilities(t *testing.T) {
 			t.Errorf("%s types=%q, want %q", name, types[name], wantTypes)
 		}
 	}
+	wantContext := map[string]int{"claude-haiku-5.5": 1000000, "GLM-5.3": 1000000, "gemini-3.1-pro-preview": 1048576}
 	for _, m := range list {
 		if m.ModelTypesInferred {
 			t.Errorf("%s: ModelTypesInferred=true", m.Name)
 		}
-		if m.ContextLength == nil || *m.ContextLength != 1000000 {
+		if m.ContextLength == nil || *m.ContextLength != wantContext[m.Name] {
 			t.Errorf("%s: ContextLength=%v", m.Name, m.ContextLength)
 		}
 	}
 
 	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
-	}
-}
-
-func TestAtlaraListModelsWithoutCatalogueKeepsOnlyBundledModels(t *testing.T) {
-	withSSRFBypass(t)
-	dir, restore := setupProviderTestDir(t, "atlara.json")
-	defer restore()
-	if err := InitProviderManager(dir); err != nil {
-		t.Fatalf("InitProviderManager: %v", err)
-	}
-
-	srv := atlaraListServer(t, []string{"GLM-5.3", "DeepSeek-V4.1-Flash", "google/gemini-3.1-flash-image"}, nil)
-	defer srv.Close()
-
-	list, err := newAtlaraForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
-	if err != nil {
-		t.Fatalf("ListModels: %v", err)
-	}
-	types := atlaraTypesByName(list)
-	if len(types) != 2 || types["GLM-5.3"] != "chat" || types["DeepSeek-V4.1-Flash"] != "chat,vlm" {
-		t.Errorf("types=%v", types)
 	}
 }
