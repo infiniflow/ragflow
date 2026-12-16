@@ -789,20 +789,9 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	// another connector in the same request schedules a task of its own, so the
 	// trigger is a recovered row this request did not schedule.
 	if pagerankRetry != nil && recoveredOutsideScheduled(scheduledTaskIDs, recoveredTaskIDs) {
-		// A newer save can move the persisted weight after this request's
-		// transaction: the row is the authority, so only the weight it still
-		// names is re-applied. Propagating the captured value would overwrite
-		// the chunks of a newer, successful save with an older target.
-		target, readErr := d.pagerankRetryTarget(ctx, datasetID, *pagerankRetry)
-		if readErr != nil {
+		if err = d.reapplyRetryPagerank(ctx, datasetID, *pagerankRetry); err != nil {
 			return nil, common.CodeServerError, fmt.Errorf(
-				"dataset settings were saved, but the current PageRank could not be read to repair an earlier attempt; retry the request: %w", readErr)
-		}
-		if target != nil {
-			if err = d.updateDatasetPagerankChunks(ctx, *target); err != nil {
-				return nil, common.CodeServerError, fmt.Errorf(
-					"dataset settings were saved, but the PageRank of an earlier attempt could not be re-applied to the chunk store; retry the request: %w", err)
-			}
+				"dataset settings were saved, but the PageRank of an earlier attempt could not be re-applied to the chunk store; retry the request: %w", err)
 		}
 	}
 	// Publish connector tasks only after the chunk store is ready: a task the
@@ -881,18 +870,43 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 	return common.CodeSuccess, nil
 }
 
-// pagerankRetryTarget returns the target a retry may re-apply, or nil when the
-// row no longer holds the captured weight: a newer save changed it after the
-// failed attempt's transaction, and its own propagation is the current one.
-func (d *DatasetService) pagerankRetryTarget(ctx context.Context, datasetID string, captured datasetPagerankUpdate) (*datasetPagerankUpdate, error) {
-	kb, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
-	if err != nil {
-		return nil, err
+// pagerankRetryWriteAttempts bounds how often a retry re-applies a PageRank
+// that a concurrent save moved while the write was in flight.
+const pagerankRetryWriteAttempts = 3
+
+// reapplyRetryPagerank repeats the PageRank write of a failed attempt against
+// the weight the row currently holds. The row is the authority: a newer save
+// can move it after the failed attempt's transaction, and its propagation is
+// the current one, so a retry writes nothing then. A concurrent save on another
+// instance can also commit between the read and the write; our older write
+// then lands after its propagation, so the row is re-read after each write and
+// the newer weight is re-applied. When the row keeps moving past the attempt
+// budget the request fails and the next retry repeats it.
+func (d *DatasetService) reapplyRetryPagerank(ctx context.Context, datasetID string, captured datasetPagerankUpdate) error {
+	for attempt := 0; attempt < pagerankRetryWriteAttempts; attempt++ {
+		kb, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
+		if err != nil {
+			return fmt.Errorf("read current PageRank: %w", err)
+		}
+		if kb == nil {
+			return nil
+		}
+		if attempt == 0 && kb.Pagerank != captured.value {
+			return nil
+		}
+		target := datasetPagerankUpdate{value: kb.Pagerank, index: captured.index, datasetID: datasetID}
+		if err = d.updateDatasetPagerankChunks(ctx, target); err != nil {
+			return err
+		}
+		after, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
+		if err != nil {
+			return fmt.Errorf("verify current PageRank: %w", err)
+		}
+		if after == nil || after.Pagerank == target.value {
+			return nil
+		}
 	}
-	if kb == nil || kb.Pagerank != captured.value {
-		return nil, nil
-	}
-	return &captured, nil
+	return fmt.Errorf("PageRank of dataset %s kept changing during the retry write", datasetID)
 }
 
 func (d *DatasetService) updateDatasetPagerankChunks(ctx context.Context, update datasetPagerankUpdate) error {

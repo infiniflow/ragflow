@@ -1168,28 +1168,70 @@ func TestUpdateDatasetRetryDoesNotReplayAStalePagerank(t *testing.T) {
 	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("pagerank", 10).Error; err != nil {
 		t.Fatalf("seed pagerank: %v", err)
 	}
+	eng := &pagerankRecordingEngine{}
 	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
 	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
 	captured := datasetPagerankUpdate{value: 10, index: "ragflow_tenant-1", datasetID: "kb-1"}
-	target, err := svc.pagerankRetryTarget(ctx, "kb-1", captured)
-	if err != nil || target == nil {
-		t.Fatalf("pagerankRetryTarget = (%v, %v), want the captured target while the row holds it", target, err)
+	if err := svc.reapplyRetryPagerank(ctx, "kb-1", captured); err != nil {
+		t.Fatalf("reapplyRetryPagerank = %v, want the captured weight re-applied while the row holds it", err)
+	}
+	if len(eng.written) != 1 || eng.written[0] != int64(10) {
+		t.Fatalf("written weights = %v, want the captured 10", eng.written)
 	}
 	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("pagerank", 20).Error; err != nil {
 		t.Fatalf("move pagerank: %v", err)
 	}
-	target, err = svc.pagerankRetryTarget(ctx, "kb-1", captured)
-	if err != nil || target != nil {
-		t.Fatalf("pagerankRetryTarget = (%v, %v), want no target once a newer save moved the row", target, err)
+	if err := svc.reapplyRetryPagerank(ctx, "kb-1", captured); err != nil {
+		t.Fatalf("reapplyRetryPagerank = %v, want no write once a newer save moved the row", err)
+	}
+	if len(eng.written) != 1 {
+		t.Fatalf("written weights = %v, want no replay after a newer save moved the row", eng.written)
 	}
 }
 
-// pagerankRecordingEngine reports PageRank support and counts the propagation
+// A concurrent save on another instance can commit a new weight between the
+// retry's read and its write: the older write then lands after the newer
+// propagation, so the retry re-reads the row and re-applies the newer weight.
+func TestUpdateDatasetRetryRepairsAPagerankMovedDuringItsWrite(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("pagerank", 10).Error; err != nil {
+		t.Fatalf("seed pagerank: %v", err)
+	}
+	eng := &pagerankRecordingEngine{}
+	moved := false
+	eng.onUpdate = func() {
+		if moved {
+			return
+		}
+		moved = true
+		if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("pagerank", 20).Error; err != nil {
+			t.Errorf("move pagerank: %v", err)
+		}
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	captured := datasetPagerankUpdate{value: 10, index: "ragflow_tenant-1", datasetID: "kb-1"}
+	if err := svc.reapplyRetryPagerank(ctx, "kb-1", captured); err != nil {
+		t.Fatalf("reapplyRetryPagerank = %v, want the newer weight re-applied", err)
+	}
+	if len(eng.written) != 2 || eng.written[0] != int64(10) || eng.written[1] != int64(20) {
+		t.Fatalf("written weights = %v, want 10 then the newer 20", eng.written)
+	}
+}
+
+// pagerankRecordingEngine reports PageRank support and records the propagation
 // writes the update schedules.
 type pagerankRecordingEngine struct {
 	recordingChunkStoreEngine
 	updateChunksCalls int
 	updateChunksErr   error
+	// written holds the value each propagation wrote: the weight, or "remove"
+	// for a cleared PageRank.
+	written []interface{}
 	// onUpdate observes each write, e.g. how many tasks had been published
 	// when the propagation ran.
 	onUpdate func()
@@ -1197,8 +1239,13 @@ type pagerankRecordingEngine struct {
 
 func (e *pagerankRecordingEngine) SupportsPageRank() bool { return true }
 
-func (e *pagerankRecordingEngine) UpdateChunks(context.Context, map[string]interface{}, map[string]interface{}, string, string) error {
+func (e *pagerankRecordingEngine) UpdateChunks(_ context.Context, _ map[string]interface{}, updates map[string]interface{}, _, _ string) error {
 	e.updateChunksCalls++
+	if value, ok := updates[common.PAGERANK_FLD]; ok {
+		e.written = append(e.written, value)
+	} else if _, ok := updates["remove"]; ok {
+		e.written = append(e.written, "remove")
+	}
 	if e.onUpdate != nil {
 		e.onUpdate()
 	}
