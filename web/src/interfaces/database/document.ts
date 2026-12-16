@@ -39,6 +39,11 @@ export interface IDocumentInfo {
   ingestion_status?: IngestionTaskStatus;
   size: number;
   source_type: string;
+  // Path inside a zero-copy source (local folder). Empty for uploaded documents.
+  source_locator?: string;
+  // A synthetic row the dataset page injects so folders and files share one
+  // table, the way the file manager lists them.
+  is_folder?: boolean;
   status: string;
   suffix: string;
   thumbnail: string;

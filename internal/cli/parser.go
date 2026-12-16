@@ -250,7 +250,7 @@ func (p *Parser) parseIngestorCommand() (*Command, error) {
 	case TokenSet:
 		return p.parseIngestorSetCommands()
 	case TokenUse:
-		return p.parseIngestorUseCommands()
+		return p.parseIngestorUse()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}

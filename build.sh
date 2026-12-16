@@ -60,6 +60,9 @@ BUILD_DIR="$CPP_DIR/cmake-build-release"
 
 # Strip symbols from Go binaries (set via --strip / -s)
 STRIP_SYMBOLS=""
+# Smaller release binaries (set via --release-size): omit DWARF (-w) and
+# dead-strip native static archives through the external linker.
+RELEASE_SIZE=""
 
 # Extra Go build tags appended to every build (comma separated). This tree
 # carries the enterprise sources, so RAGFLOW_GO_TAGS=ee selects them through the
@@ -179,6 +182,10 @@ INFINITY_EMBEDDED_RESOLVED=""
 INFINITY_EMBEDDED_LINK_FLAG=""
 # Set by prepare_infinity_embedded: the staged file itself, for reporting.
 INFINITY_EMBEDDED_STAGED=""
+# Set by build_infinity_embedded: the rustc wrapper cargo is configured to run but
+# cannot execute, so the build drops it instead of failing (see
+# _infinity_missing_rustc_wrapper).
+INFINITY_RUSTC_WRAPPER_MISSING=""
 
 # onnxruntime native library settings — static linking for the in-process
 # (Go) DeepDoc backend. libonnxruntime*.a is linked into the server binary
@@ -1115,17 +1122,44 @@ build_go_binaries() {
         return 1
     fi
 
-    local strip_flags=()
-    [ -n "$STRIP_SYMBOLS" ] && strip_flags=(-ldflags="-s -w")
+    # Default builds keep DWARF and normal external-link behavior. --strip adds
+    # `-s -w` (remove symbols and DWARF). --release-size is the smaller release
+    # profile: omit DWARF (`-w`, keeping the symbol table and Go's pclntab so
+    # panic stacks, pprof and nm stay useful) and garbage-collect unreachable
+    # native code from the C/C++/Rust static archives in the external link:
+    # ld64 uses -dead_strip (with -no_compact_unwind on macOS), GNU ld (Linux
+    # and MinGW on Windows) uses --gc-sections. Go's own dead-code elimination
+    # is unaffected.
+    local go_ldflags=""
+    [ -n "$STRIP_SYMBOLS" ] && go_ldflags="-s -w"
+    if [ -n "$RELEASE_SIZE" ]; then
+        case " $go_ldflags " in
+            *" -w "*) ;;
+            *) go_ldflags="${go_ldflags:+$go_ldflags }-w" ;;
+        esac
+        case "$TARGET_OS" in
+            darwin)
+                # ld64 encodes at most three compact-unwind personality routines;
+                # the server link has four (Rust x3 + libc++). Leave __eh_frame
+                # in place so backtraces still unwind.
+                go_ldflags="$go_ldflags -extldflags=-Wl,-dead_strip,-no_compact_unwind"
+                ;;
+            linux|windows)
+                go_ldflags="$go_ldflags -extldflags=-Wl,--gc-sections"
+                ;;
+        esac
+    fi
+    local build_flags=()
+    [ -n "$go_ldflags" ] && build_flags=(-ldflags="$go_ldflags")
 
     echo "Building RAGFlow $label binary: $cli_out, $server_out"
     set -x
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
-        go build -tags "$tags" "${strip_flags[@]}" -o "$cli_out" cmd/ragflow-cli.go
+        go build -tags "$tags" "${build_flags[@]}" -o "$cli_out" cmd/ragflow-cli.go
 
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
         CGO_CFLAGS="$CGO_CFLAGS" CGO_LDFLAGS="$CGO_LDFLAGS" \
-        go build -tags "$tags" "${strip_flags[@]}" -o "$server_out" \
+        go build -tags "$tags" "${build_flags[@]}" -o "$server_out" \
         ./cmd
     set +x
 
@@ -1294,6 +1328,68 @@ infinity_embedded_target_dir() {
     esac
 }
 
+# The `rustc-wrapper` a cargo config sets, if that config sets one.
+_cargo_config_rustc_wrapper() {
+    [ -f "$1" ] || return 1
+    local value
+    value="$(sed -n 's/^[[:space:]]*rustc[-_]wrapper[[:space:]]*=[[:space:]]*//p' "$1" | head -1)"
+    [ -n "$value" ] || return 1
+    # A TOML value: quoted, possibly followed by a comment.
+    printf '%s\n' "$value" \
+        | sed -e 's/[[:space:]]*#.*$//' -e "s/^[\"']//" -e "s/[\"']\$//" -e 's/[[:space:]]*$//'
+}
+
+# The `rustc-wrapper` cargo has been told to use but cannot execute, if any.
+#
+# Cargo treats a configured wrapper as required: with the binary absent every
+# build dies at "could not execute process `sccache` (never executed)" before a
+# single crate is compiled. The Infinity checkout pins sccache that way (its
+# .cargo/config.toml explains the cache), so a host that never installed it
+# cannot build the engine at all - although a wrapper only ever accelerates a
+# build. Prints the unusable program; returns 1 when cargo can build as
+# configured.
+_infinity_missing_rustc_wrapper() {
+    local root="$1" configured="" config dir
+    if [ -n "${RUSTC_WRAPPER:-}" ]; then
+        configured="$RUSTC_WRAPPER"
+    else
+        # Cargo merges the config files it finds from the working directory up to
+        # the filesystem root and then $CARGO_HOME, the closest one winning.
+        local candidates=()
+        dir="$root"
+        while :; do
+            candidates+=("${dir}/.cargo/config.toml" "${dir}/.cargo/config")
+            [ "$dir" = "/" ] && break
+            dir="$(dirname "$dir")"
+        done
+        candidates+=("${CARGO_HOME:-$HOME/.cargo}/config.toml" "${CARGO_HOME:-$HOME/.cargo}/config")
+        for config in "${candidates[@]}"; do
+            if configured="$(_cargo_config_rustc_wrapper "$config")" && [ -n "$configured" ]; then
+                break
+            fi
+            configured=""
+        done
+    fi
+    [ -n "$configured" ] || return 1
+    case "$configured" in
+        */*) [ -x "$configured" ] && return 1 ;;
+        *)   command -v "$configured" >/dev/null 2>&1 && return 1 ;;
+    esac
+    printf '%s\n' "$configured"
+}
+
+# `cargo "$@"` in the checkout, dropping a wrapper cargo cannot execute. An
+# empty RUSTC_WRAPPER cancels the config value for this run only, so the
+# checkout and the user's cargo setup stay untouched.
+_infinity_cargo() {
+    local root="$1"; shift
+    if [ -n "$INFINITY_RUSTC_WRAPPER_MISSING" ]; then
+        ( cd "$root" && RUSTC_WRAPPER='' cargo "$@" )
+    else
+        ( cd "$root" && cargo "$@" )
+    fi
+}
+
 # Build crates/embedded-ffi from the checkout. Cargo decides whether anything
 # has to be recompiled (it is a no-op in well under a second), so this is also
 # the freshness check — no mtime heuristic, which the checkout defeats by writing
@@ -1323,13 +1419,21 @@ build_infinity_embedded() {
     # library path.
     print_section "Building Infinity embedded engine (${INFINITY_EMBEDDED_PACKAGE})" >&2
     echo "  checkout: ${root}" >&2
+    INFINITY_RUSTC_WRAPPER_MISSING="$(_infinity_missing_rustc_wrapper "$root")"
+    if [ -n "$INFINITY_RUSTC_WRAPPER_MISSING" ]; then
+        echo -e "${YELLOW}Warning: rustc wrapper '${INFINITY_RUSTC_WRAPPER_MISSING}' is configured but cannot be executed; building without it.${NC}" >&2
+        case "$INFINITY_RUSTC_WRAPPER_MISSING" in
+            */*) ;;
+            *)   echo "  Install it for faster rebuilds (cargo install ${INFINITY_RUSTC_WRAPPER_MISSING}), or leave RUSTC_WRAPPER unset." >&2 ;;
+        esac
+    fi
     local cargo_target_args=()
     if [ -n "$INFINITY_CARGO_TARGET" ]; then
         cargo_target_args=(--target "$INFINITY_CARGO_TARGET")
         echo "  target: ${INFINITY_CARGO_TARGET} (matches the MinGW cgo toolchain)" >&2
     fi
     echo "  cargo build --release -p ${INFINITY_EMBEDDED_PACKAGE} --jobs ${jobs}" >&2
-    ( cd "$root" && cargo build --release -p "$INFINITY_EMBEDDED_PACKAGE" --jobs "$jobs" "${cargo_target_args[@]}" ) >&2 || {
+    _infinity_cargo "$root" build --release -p "$INFINITY_EMBEDDED_PACKAGE" --jobs "$jobs" "${cargo_target_args[@]}" >&2 || {
         echo -e "${RED}Error: cargo build -p ${INFINITY_EMBEDDED_PACKAGE} failed.${NC}" >&2
         echo "  Reproduce it directly:" >&2
         echo "    cd ${root} && cargo build --release -p ${INFINITY_EMBEDDED_PACKAGE} ${cargo_target_args[*]}" >&2
@@ -1654,7 +1758,18 @@ ensure_infinity_embedded_staged() {
     link_flag="$(native_path "$INFINITY_EMBEDDED_LINK_FLAG")"
     case " ${CGO_LDFLAGS} " in
         *" ${link_flag} "*) ;;
-        *) export CGO_LDFLAGS="$CGO_LDFLAGS ${link_flag}" ;;
+        *)
+            export CGO_LDFLAGS="$CGO_LDFLAGS ${link_flag}"
+            # The engine archive carries C++ objects (RocksDB's Windows port), and
+            # GNU ld resolves an archive's undefined symbols only against the
+            # libraries that follow it. The C++ runtime group setup_cgo_env adds
+            # sits ahead of this archive, so repeat it here; a static archive is
+            # only pulled for symbols still undefined, so the second group costs
+            # nothing.
+            if [ "$TARGET_OS" = "windows" ]; then
+                export CGO_LDFLAGS="$CGO_LDFLAGS -static-libgcc -Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic"
+            fi
+            ;;
     esac
     # ld64 encodes compact unwind for at most three personality routines, and the
     # static engine is a third Rust archive in the link: each brings its own
@@ -2161,8 +2276,12 @@ OPTIONS:
     --check-ort-version  Verify the ONNX Runtime native version is declared
                     consistently across all sources (exit 1 on mismatch).
     --run, -r       Build and run the server
+    --release-size  Smaller release binaries: omit DWARF (-w) and dead-strip
+                    native static archives in the external link (ld64
+                    -dead_strip on macOS; GNU ld --gc-sections on Linux and
+                    Windows).
     --strip, -s     Strip debug symbols from Go binaries (-ldflags="-s -w")
-                    (disabled by default, useful for smaller production binaries)
+                    (disabled by default; can be combined with --release-size)
     --help, -h      Show this help message
 
 EXAMPLES:
@@ -2216,6 +2335,7 @@ main() {
     for arg in "$@"; do
         case "$arg" in
             --strip|-s) STRIP_SYMBOLS="1" ;;
+            --release-size) RELEASE_SIZE="1" ;;
             *) args+=("$arg") ;;
         esac
     done

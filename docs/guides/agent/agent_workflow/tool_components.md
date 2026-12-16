@@ -975,7 +975,7 @@ The output contains sending status and error information. `success` being `true`
 
 MCP connects an Agent to tools provided by a configured MCP server. Add MCP tools through the **Agent** component's tool selector; they are not a standalone HTTP Request node.
 
-1. Open **User settings > MCP > Add MCP**, enter the server URL and authentication, refresh **Tools available**, and click **Save**. See [Connect an external MCP server](../../../develop/mcp/connect_an_external_mcp_to_ragflow.md).
+1. Open **Integrations > MCP > Add MCP**, enter the server URL and authentication, refresh **Tools available**, and click **Save**. See [Connect an external MCP server](../../../develop/mcp/connect_an_external_mcp_to_ragflow.md).
 2. Open the **Agent** component, use its tool selector to choose the server, and select the tools to expose.
 3. Describe when to use those tools in **System prompt**, then run a small test task.
 

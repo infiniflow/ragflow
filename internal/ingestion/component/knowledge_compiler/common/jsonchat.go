@@ -323,11 +323,6 @@ func jsonCandidates(s string) []string {
 	return cands
 }
 
-func tryUnmarshalJSON(s string) (map[string]any, bool) {
-	m, err := tryUnmarshalJSONErr(s)
-	return m, err == nil
-}
-
 func tryUnmarshalJSONErr(s string) (map[string]any, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
