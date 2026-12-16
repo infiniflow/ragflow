@@ -175,6 +175,30 @@ func TestSplitBaiduSystemMessages(t *testing.T) {
 			wantSystem:    "",
 			wantRemaining: []Message{{Role: "user", Content: "hi"}},
 		},
+		{
+			name: "keeps text parts of a system message",
+			messages: []Message{
+				{Role: "system", Content: []map[string]interface{}{
+					{"type": "text", "text": "rule one "},
+					{"type": "image_url", "image_url": map[string]interface{}{"url": "https://example.invalid/x.png"}},
+					{"type": "text", "text": "rule two"},
+				}},
+				{Role: "user", Content: "hi"},
+			},
+			wantSystem:    "rule one rule two",
+			wantRemaining: []Message{{Role: "user", Content: "hi"}},
+		},
+		{
+			name: "keeps text parts sent as a generic list",
+			messages: []Message{
+				{Role: "system", Content: []interface{}{
+					map[string]interface{}{"type": "text", "text": "rule"},
+				}},
+				{Role: "user", Content: "hi"},
+			},
+			wantSystem:    "rule",
+			wantRemaining: []Message{{Role: "user", Content: "hi"}},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

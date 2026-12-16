@@ -57,6 +57,38 @@ func (b *BaiduModel) Name() string {
 // system messages become the system prompt, and system roles are removed from
 // the message list wherever they appear. The v2 API is OpenAI-compatible and
 // takes the system prompt as an ordinary message, so it is left untouched.
+// baiduSystemText returns the text of a system message. It accepts a string or
+// a list of content parts (each a map with type "text" and a text string);
+// other part types are ignored.
+func baiduSystemText(content interface{}) string {
+	var texts []string
+	switch v := content.(type) {
+	case string:
+		return v
+	case []map[string]interface{}:
+		for _, part := range v {
+			if typ, _ := part["type"].(string); typ == "text" {
+				if text, ok := part["text"].(string); ok {
+					texts = append(texts, text)
+				}
+			}
+		}
+	case []interface{}:
+		for _, item := range v {
+			part, ok := item.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if typ, _ := part["type"].(string); typ == "text" {
+				if text, ok := part["text"].(string); ok {
+					texts = append(texts, text)
+				}
+			}
+		}
+	}
+	return strings.Join(texts, "")
+}
+
 func splitBaiduSystemMessages(messages []Message) (string, []Message) {
 	rest := make([]Message, 0, len(messages))
 	systemParts := make([]string, 0, 1)
@@ -67,7 +99,7 @@ func splitBaiduSystemMessages(messages []Message) (string, []Message) {
 			// Only a leading system run feeds the top-level prompt; a system
 			// role later in the conversation has no ERNIE equivalent.
 			if len(rest) == 0 {
-				if content, ok := msg.Content.(string); ok && strings.TrimSpace(content) != "" {
+				if content := baiduSystemText(msg.Content); strings.TrimSpace(content) != "" {
 					systemParts = append(systemParts, content)
 				}
 			}
