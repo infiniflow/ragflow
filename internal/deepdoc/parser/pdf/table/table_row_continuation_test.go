@@ -116,14 +116,118 @@ func TestMergeTablesAcrossPagesStitchesPairedMarkers(t *testing.T) {
 }
 
 func TestMergeTablesAcrossPagesKeepsDistinctIDsWithPairedMarkers(t *testing.T) {
-	for _, separator := range []string{"-", "\u2011"} {
-		t.Run(separator, func(t *testing.T) {
-			leftRows := [][]string{{"A" + separator + "12", "Issue", "First part. (Continued on next page)"}}
-			rightRows := [][]string{{"A" + separator + "13", "", "(Continued from previous page) Last part."}}
+	for _, ids := range [][2]string{
+		{"A-12", "A-13"}, {"A\u201112", "A\u201113"},
+		{"A", "B"}, {"8.", "9."}, {"8)", "9)"}, {"(8)", "(9)"}, {"North wing", "South wing"},
+	} {
+		t.Run(ids[1], func(t *testing.T) {
+			leftRows := [][]string{{ids[0], "Issue", "First part. (Continued on next page)"}}
+			rightRows := [][]string{{ids[1], "", "(Continued from previous page) Last part."}}
 			left := rowContinuationPage(0, 750, leftRows, [2]float64{10, 31})
 			right := rowContinuationPage(1, 70, rightRows, [2]float64{10, 31})
 			checkContinuationRows(t, left, right, append(leftRows, rightRows...))
 		})
+	}
+}
+
+func TestMergeTablesAcrossPagesStitchesFlattenedMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name, outgoing, incoming string
+		join                     bool
+	}{
+		{"spaces", "First part. Continued on next page", "Continued from previous page Last part.", true},
+		{"periods", "First part. Continued on next page.", "Continued from previous page. Last part.", true},
+		{"embedded incoming", "First part. Continued on next page", "Note: Continued from previous page Last part.", false},
+		{"embedded outgoing", "First part. Continued on next page for details.", "Continued from previous page Last part.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leftRow := []string{"8", "Issue", tc.outgoing}
+			rightRow := []string{"", "", tc.incoming}
+			want := [][]string{leftRow, rightRow}
+			if tc.join {
+				want = [][]string{{"8", "Issue", tc.outgoing + " " + tc.incoming}}
+			}
+			checkContinuationRows(t,
+				rowContinuationPage(0, 750, [][]string{leftRow}, [2]float64{10, 31}),
+				rowContinuationPage(1, 70, [][]string{rightRow}, [2]float64{10, 31}), want)
+		})
+	}
+}
+
+func TestMergeTablesAcrossPagesStitchesSingleColumn(t *testing.T) {
+	outgoing := "First part. (Continued on next page)"
+	incoming := "(Continued from previous page) Last part."
+	band := [2]float64{10, 31}
+	checkContinuationRows(t,
+		rowContinuationPage(0, 750, [][]string{{outgoing}}, band),
+		rowContinuationPage(1, 70, [][]string{{incoming}}, band),
+		[][]string{{outgoing + " " + incoming}})
+}
+
+func TestMergeTablesAcrossPagesStitchesSplitSingleColumnGroup(t *testing.T) {
+	outgoing := "First part. (Continued on next page)"
+	incoming := "(Continued from previous page)"
+	body := "Last part."
+	next := "B. Independent record."
+	left := rowContinuationPage(0, 750, [][]string{{outgoing}}, [2]float64{10, 31})
+	rightRows := [][]string{{incoming}, {body}, {next}}
+	t.Run("same physical row", func(t *testing.T) {
+		right := rowContinuationPage(1, 70, rightRows, [2]float64{10, 51}, [2]float64{52, 71})
+		checkContinuationRows(t, left, right, [][]string{{outgoing + " " + incoming + " " + body}, {next}})
+	})
+	t.Run("separate physical rows", func(t *testing.T) {
+		right := rowContinuationPage(1, 70, rightRows, [2]float64{10, 31}, [2]float64{32, 51}, [2]float64{52, 71})
+		checkContinuationRows(t, left, right, [][]string{{outgoing + " " + incoming}, {body}, {next}})
+	})
+}
+
+func TestMergeTablesAcrossPagesStitchesAfterConsumingMiddlePage(t *testing.T) {
+	first := "First part. (Continued on next page)"
+	middle := "(Continued from previous page) Middle part."
+	last := "(Continued from previous page) Last part."
+	band := [2]float64{10, 31}
+	for _, paired := range []bool{true, false} {
+		middleText := middle
+		if paired {
+			middleText += " (Continued on next page)"
+		}
+		a := rowContinuationPage(0, 750, [][]string{{"8", "Issue", first}}, band)
+		b := rowContinuationPage(1, 70, [][]string{{"", "", middleText}}, band)
+		b.RegionBottom, b.Positions[0].Bottom = 780, 780
+		c := rowContinuationPage(2, 70, [][]string{{"", "", last}, {"9", "New issue", "Value"}}, band, [2]float64{32, 51})
+		tables := MergeTablesAcrossPages([]pdf.TableItem{a, b, c}, nil, map[int]float64{0: 842, 1: 842}, nil)
+		if len(tables) != 1 || !slices.Equal(mergedTablePages(&tables[0]), []int{0, 1, 2}) {
+			t.Fatalf("expected one table covering all three pages, got %+v", tables)
+		}
+		want := [][]string{{"8", "Issue", first + " " + middleText}}
+		if paired {
+			want[0][2] += " " + last
+		} else {
+			want = append(want, []string{"", "", last})
+		}
+		want = append(want, []string{"9", "New issue", "Value"})
+		if got := RowsToStrings(tables[0].Grid); !slices.EqualFunc(got, want, slices.Equal) {
+			t.Fatalf("paired markers on second seam = %v, rows = %q; want %q", paired, got, want)
+		}
+	}
+}
+
+func TestMergeTablesAcrossPagesUsesWholeConsumedRowGroup(t *testing.T) {
+	band := [2]float64{10, 31}
+	first := "First part. (Continued on next page)"
+	middle := "(Continued from previous page) Middle part. (Continued on next page)"
+	last := "(Continued from previous page) Last part."
+	a := rowContinuationPage(0, 750, [][]string{{"8", "Issue", first}}, band)
+	b := rowContinuationPage(1, 70, [][]string{{"", "", middle}, {"", "More detail", ""}}, [2]float64{10, 51})
+	b.RegionBottom, b.Positions[0].Bottom = 780, 780
+	c := rowContinuationPage(2, 70, [][]string{{"", "", last}}, band)
+	tables := MergeTablesAcrossPages([]pdf.TableItem{a, b, c}, nil, map[int]float64{0: 842, 1: 842}, nil)
+	if len(tables) != 1 || !slices.Equal(mergedTablePages(&tables[0]), []int{0, 1, 2}) {
+		t.Fatalf("expected one table covering all three pages, got %+v", tables)
+	}
+	want := [][]string{{"8", "Issue More detail", first + " " + middle + " " + last}}
+	if got := RowsToStrings(tables[0].Grid); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("rows = %q; want %q", got, want)
 	}
 }
 

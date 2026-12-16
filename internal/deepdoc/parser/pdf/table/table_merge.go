@@ -64,7 +64,8 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		anchor := tables[it.idx]
 		merged[it.idx] = true
 		grids := [][][]pdf.TSRCell{anchor.Grid}
-		previousGrid := anchor.Grid
+		previousPageRows := anchor.Grid
+		destinationRow := -1
 		didStitch := false
 		anchor.RegionPositions = tableRegionPositions(anchor)
 		// EE V/H per-page spans: record each page's slice of the flat Cells and
@@ -107,12 +108,21 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				candidateHeader.text == anchorHeader.text {
 				cells, grid = dropTableHeaderRows(*right, candidateHeader.rows)
 			}
-			if len(anchor.Grid) > 0 && len(previousGrid) > 0 {
-				rowsBefore := len(grid)
-				var stitched [][]pdf.TSRCell
-				stitched, grid = stitchPageRows(tables[it.idx], *right, previousGrid, grid, it.region, jt.region)
-				grids[len(grids)-1] = stitched
-				didStitch = didStitch || len(grid) < rowsBefore
+			sourceGrid := grid
+			if len(anchor.Grid) > 0 {
+				tail, count := pageRowContinuation(tables[it.idx], *right, previousPageRows, grid, it.region, jt.region, destinationRow >= 0)
+				if count > 0 {
+					if destinationRow >= 0 {
+						tail = destinationRow
+					}
+					lastGrid := len(grids) - 1
+					grids[lastGrid] = appendRowFragments(grids[lastGrid], tail, grid[:count])
+					grid = grid[count:]
+					didStitch = true
+					if len(grid) == 0 {
+						destinationRow = tail
+					}
+				}
 			}
 			contStart := len(anchor.Cells)
 			anchor.Cells = append(anchor.Cells, cells...)
@@ -128,7 +138,13 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			if len(grid) > 0 {
 				grids = append(grids, grid)
 			}
-			previousGrid = grid
+			previousPageRows = grid
+			if destinationRow >= 0 && len(grid) == 0 && len(sourceGrid) > 0 {
+				// Keep this page's coordinates and outgoing marker for the next seam.
+				previousPageRows = sourceGrid
+			} else {
+				destinationRow = -1
+			}
 			if tables[jt.idx].Caption != "" {
 				if anchor.Caption != "" {
 					anchor.Caption += " "

@@ -9,45 +9,54 @@ import (
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
 
+const outgoingRowMarker = `(?:(?:comment\s+response\s+)?continued\s+on\s+next\s+page|续下页|下页续)`
+const incomingRowMarker = `(?:continued\s+from\s+(?:the\s+)?previous\s+page|接上页|续上页)`
+
 var (
 	parentRowNumber = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
-	leadingRowID    = regexp.MustCompile(`^(?:[A-Za-z]+[-.\x{2011}]?)?[0-9０-９]+(?:[-.\x{2011}][0-9０-９]+)*$`)
 	rowSubitem      = regexp.MustCompile(`(?:^|[；;\n])\s*[（(]([1-9][0-9]{0,2})[）)]`)
-	rowContinues    = regexp.MustCompile(`(?i)(?:[（(]\s*(?:(?:comment response )?continued on next page|续下页|下页续)\s*[）)]|(?:^|\n)\s*(?:continued on next page|续下页|下页续))$`)
-	rowContinued    = regexp.MustCompile(`(?i)^(?:[（(]\s*(?:continued from (?:the )?previous page|接上页|续上页)\s*[）)]|(?:continued from (?:the )?previous page|接上页|续上页)(?:$|[\n:：]))`)
+	rowContinues    = regexp.MustCompile(`(?i)(?:[（(]\s*` + outgoingRowMarker + `\s*[）)]|(?:^|[\s\p{Zs}])` + outgoingRowMarker + `)\s*[.。:：]?$`)
+	rowContinued    = regexp.MustCompile(`(?i)^(?:[（(]\s*` + incomingRowMarker + `\s*[）)]|` + incomingRowMarker + `(?:$|[\s\p{Zs}.。:：]))`)
 )
 
-// stitchPageRows runs only after table matching and repeated-header removal.
-// It keeps the raw page grids available for subsequent table matching.
-func stitchPageRows(left, right pdf.TableItem, leftGrid, rightGrid [][]pdf.TSRCell, ar, br pdf.Position) ([][]pdf.TSRCell, [][]pdf.TSRCell) {
+// pageRowContinuation returns the source tail index and the number of rows to consume.
+func pageRowContinuation(left, right pdf.TableItem, leftGrid, rightGrid [][]pdf.TSRCell, ar, br pdf.Position, leftGroupConsumed bool) (int, int) {
 	if left.RenderVH || right.RenderVH || len(leftGrid) == 0 || len(rightGrid) == 0 {
-		return leftGrid, rightGrid
+		return 0, 0
 	}
 	ld, rd := pageColumnDividers(left, ar), pageColumnDividers(right, br)
-	if len(ld) == 0 || len(ld) != len(rd) {
-		return leftGrid, rightGrid
+	if ld == nil || rd == nil || len(ld) != len(rd) {
+		return 0, 0
 	}
 	tail := lastDataRow(left, leftGrid)
 	count := headRowCount(right, rightGrid)
 	if tail < 0 || count == 0 || !rowFitsColumns(left, leftGrid[tail], ar, ld) {
-		return leftGrid, rightGrid
+		return 0, 0
 	}
 	for _, row := range rightGrid[:count] {
 		if !rowFitsColumns(right, row, br, rd) {
-			return leftGrid, rightGrid
+			return 0, 0
 		}
 	}
 	fragments := rightGrid[:count]
 	remaining := rightGrid[count:]
-	row := leftGrid[tail]
-	numbered := len(remaining) > 0 && rowFitsColumns(right, remaining[0], br, rd) &&
-		hasNumberedRowContinuation(row, fragments, remaining[0])
-	if !numbered && !hasPairedRowMarkers(row, fragments) {
-		return leftGrid, rightGrid
+	tailGroup := leftGrid[tail : tail+1]
+	if leftGroupConsumed {
+		// Every row on the previous page belonged to the same physical group.
+		tailGroup = leftGrid
+	}
+	numbered := !leftGroupConsumed && len(remaining) > 0 && rowFitsColumns(right, remaining[0], br, rd) &&
+		hasNumberedRowContinuation(leftGrid[tail], fragments, remaining[0])
+	if !numbered && !hasPairedRowMarkers(tailGroup, fragments) {
+		return 0, 0
 	}
 
-	merged := slices.Clone(leftGrid)
-	merged[tail] = slices.Clone(row)
+	return tail, count
+}
+
+func appendRowFragments(grid [][]pdf.TSRCell, tail int, fragments [][]pdf.TSRCell) [][]pdf.TSRCell {
+	merged := slices.Clone(grid)
+	merged[tail] = slices.Clone(grid[tail])
 	for _, fragment := range fragments {
 		for col, cell := range fragment {
 			if value := strings.TrimSpace(cell.Text); value != "" {
@@ -56,7 +65,7 @@ func stitchPageRows(left, right pdf.TableItem, leftGrid, rightGrid [][]pdf.TSRCe
 			}
 		}
 	}
-	return merged, remaining
+	return merged
 }
 
 func lastDataRow(item pdf.TableItem, rows [][]pdf.TSRCell) int {
@@ -221,19 +230,22 @@ func subitemNumbers(text string) []int {
 	return out
 }
 
-func hasPairedRowMarkers(tail []pdf.TSRCell, fragments [][]pdf.TSRCell) bool {
+func hasPairedRowMarkers(tailGroup, fragments [][]pdf.TSRCell) bool {
 	var outgoing, incoming []int
-	seenText := make([]bool, len(tail))
-	for col, cell := range tail {
-		if rowContinues.MatchString(strings.TrimSpace(cell.Text)) {
-			outgoing = append(outgoing, col)
+	seenText := make([]bool, len(tailGroup[0]))
+	for col := range tailGroup[0] {
+		for i := len(tailGroup) - 1; i >= 0; i-- {
+			text := strings.TrimSpace(tailGroup[i][col].Text)
+			if text == "" {
+				continue
+			}
+			if rowContinues.MatchString(text) {
+				outgoing = append(outgoing, col)
+			}
+			break
 		}
 	}
 	for _, row := range fragments {
-		// A record ID in the continuation group marks an independent row.
-		if leadingRowID.MatchString(strings.TrimSpace(row[0].Text)) {
-			return false
-		}
 		for col, cell := range row {
 			text := strings.TrimSpace(cell.Text)
 			if text == "" {
@@ -244,6 +256,10 @@ func hasPairedRowMarkers(tail []pdf.TSRCell, fragments [][]pdf.TSRCell) bool {
 					return false
 				}
 				incoming = append(incoming, col)
+			} else if col == 0 && !seenText[col] {
+				// Protect independent records unless the first column starts
+				// with a marker in this physical row group.
+				return false
 			}
 			seenText[col] = true
 		}
