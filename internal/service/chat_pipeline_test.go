@@ -2006,6 +2006,70 @@ func TestFitSoloMessages_PreservesUnderLimitAndPrunesOverLimit(t *testing.T) {
 	})
 }
 
+func TestMessageFitIn_MultipleSystemMessagesRespectBudget(t *testing.T) {
+	svc := NewChatPipelineService()
+
+	t.Run("system dominates trims across all system messages without mutating caller maps", func(t *testing.T) {
+		sys1Orig := strings.Repeat("alpha ", 4000)
+		sys2Orig := strings.Repeat("beta ", 4000)
+		userOrig := strings.Repeat("question ", 100)
+		msgs := []map[string]interface{}{
+			{"role": "system", "content": sys1Orig},
+			{"role": "system", "content": sys2Orig},
+			{"role": "user", "content": "older turn to prune"},
+			{"role": "user", "content": userOrig},
+		}
+
+		const maxTokens = 7600
+		totalTokens, got := svc.messageFitIn(msgs, maxTokens)
+		if len(got) != 3 {
+			t.Fatalf("len(got) = %d, want 3 (2 system + last user)", len(got))
+		}
+		if totalTokens > maxTokens {
+			t.Fatalf("totalTokens = %d, want <= %d", totalTokens, maxTokens)
+		}
+		if recount := svc.countAllTokens(got); recount != totalTokens {
+			t.Fatalf("recount = %d, want %d", recount, totalTokens)
+		}
+		if got[2]["content"] != userOrig {
+			t.Fatalf("expected last user message to be preserved intact when system dominates")
+		}
+		sys2Got, _ := got[1]["content"].(string)
+		if sys2Got == sys2Orig {
+			t.Fatalf("expected second system message to be trimmed to fit within budget")
+		}
+		if msgs[0]["content"] != sys1Orig || msgs[1]["content"] != sys2Orig || msgs[3]["content"] != userOrig {
+			t.Fatalf("caller message maps were mutated in place")
+		}
+	})
+
+	t.Run("balanced system and user budget trims all retained messages within maxTokens", func(t *testing.T) {
+		sys1Orig := strings.Repeat("rule ", 400)
+		sys2Orig := strings.Repeat("policy ", 400)
+		userOrig := strings.Repeat("prompt ", 400)
+		msgs := []map[string]interface{}{
+			{"role": "system", "content": sys1Orig},
+			{"role": "system", "content": sys2Orig},
+			{"role": "user", "content": userOrig},
+		}
+
+		const maxTokens = 600
+		totalTokens, got := svc.messageFitIn(msgs, maxTokens)
+		if len(got) != 3 {
+			t.Fatalf("len(got) = %d, want 3", len(got))
+		}
+		if totalTokens > maxTokens {
+			t.Fatalf("totalTokens = %d, want <= %d", totalTokens, maxTokens)
+		}
+		if recount := svc.countAllTokens(got); recount != totalTokens {
+			t.Fatalf("recount = %d, want %d", recount, totalTokens)
+		}
+		if msgs[0]["content"] != sys1Orig || msgs[1]["content"] != sys2Orig || msgs[2]["content"] != userOrig {
+			t.Fatalf("caller message maps were mutated in place")
+		}
+	})
+}
+
 func TestClampChatConfigMaxTokensRejectsNonPositive(t *testing.T) {
 	for _, value := range []int{0, -1} {
 		cfg := &modelModule.ChatConfig{MaxTokens: &value}
