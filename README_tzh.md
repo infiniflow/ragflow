@@ -89,7 +89,7 @@
 - 2026-11-06 發佈 RAGFlow 1.0.0。
 - 2026-09-30 發佈 RAGFlow 1.0.0-rc1。
 - 2026-09-10 支持通過 Sitemap 接入網站內容。
-- 2026-08-19 推出知識編譯，支持在文檔級和知識庫級生成 Wiki、Graph、Tree、PageIndex、Mind Map、Timeline 及 Skills。
+- 2026-08-19 推出知識編譯，支持在文檔級和知識庫級生成 Wiki、Graph、Tree、PageIndex、Mind Map 及 Skills。
 - 2026-08-19 推出 Agentic RAG，支持 Low、Medium、High、Ultra 四種思考模式。
 - 2026-07-02 支持 Google BigQuery 數據源接入與增量同步。
 
@@ -110,7 +110,7 @@
 ### 🧩 **知識編譯（Knowledge Compilation）**
 
 - 支持文檔級和知識庫級編譯，將原始內容組織為結構化的知識產物。
-- 通過編譯模板生成 Wiki、Graph、Tree、PageIndex、Mind Map、Timeline 及 Skills，滿足不同的知識組織和復用需求。
+- 通過編譯模板生成 Wiki、Graph、Tree、PageIndex、Mind Map 及 Skills，滿足不同的知識組織和復用需求。
 - 支持配置編譯模型與處理規則，並查看、更新和重新生成知識產物。
 
 ### 🧠 **Agentic Retrieval**
