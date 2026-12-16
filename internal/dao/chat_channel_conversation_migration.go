@@ -47,6 +47,54 @@ func MigrateChatChannelConversations(ctx context.Context, db *gorm.DB) error {
 	return err
 }
 
+// RepairChatChannelConversation repairs a deterministic session only after the
+// caller has authorized use of the channel and execution of its bound target.
+func RepairChatChannelConversation(ctx context.Context, db *gorm.DB, targetID, channelID, externalID string, agent bool) error {
+	if strings.TrimSpace(targetID) == "" || strings.TrimSpace(channelID) == "" || strings.TrimSpace(externalID) == "" {
+		return fmt.Errorf("repair channel conversation: target, channel, and external chat are required")
+	}
+	table, targetTable, binding := "conversation", "dialog", "chat_id"
+	source := string(entity.ChatSessionSourceNormal)
+	tenant := "d.tenant_id"
+	if agent {
+		table, targetTable, binding = "api_4_conversation", "user_canvas", "agent_id"
+		source = string(entity.AgentSessionSourceAgent)
+		tenant = "COALESCE(NULLIF(TRIM(d.tenant_id), ''), TRIM(d.user_id))"
+	}
+	db = db.WithContext(ctx)
+	id := chatChannelConversationID(targetID, channelID, externalID)
+	var row struct {
+		Name string
+	}
+	query := db.Table(table).Where("id = ? AND dialog_id = ? AND source = ?", id, targetID, source)
+	result := query.Select("name").Limit(1).Find(&row)
+	if result.Error != nil {
+		return fmt.Errorf("read channel conversation %s: %w", id, result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return nil
+	}
+	rawName := "channel:" + channelID + ":" + externalID
+	displayName, display := strings.CutPrefix(row.Name, "(channel: ")
+	display = display && (strings.Index(displayName, ") ") > 0 ||
+		(len(displayName) > 1 && strings.HasSuffix(displayName, ")")))
+	if row.Name != rawName && !display {
+		return nil
+	}
+	relationship := db.Table(targetTable+" AS d").Select("1").
+		Joins("JOIN chat_channel AS ch ON ch.tenant_id = "+tenant).
+		Where("d.id = ? AND "+tenant+" <> ? AND ch.id = ? AND ch.status = ? AND ch."+binding+" = d.id", targetID, "", channelID, 1)
+	return db.Table(table).
+		Where("id = ? AND dialog_id = ? AND source = ? AND name = ?", id, targetID, source, row.Name).
+		Where("EXISTS (?)", relationship).
+		UpdateColumn("source", entity.ChatSessionSourceChatChannel).Error
+}
+
+func chatChannelConversationID(targetID, channelID, externalID string) string {
+	hash := sha256.Sum256([]byte(targetID + ":" + channelID + ":" + externalID))
+	return hex.EncodeToString(hash[:16])
+}
+
 func visitChatChannelConversations(ctx context.Context, db *gorm.DB, visit func(*gorm.DB) (bool, error)) (bool, error) {
 	db = db.WithContext(ctx)
 	for _, table := range []struct {
@@ -109,8 +157,7 @@ func visitChatChannelConversations(ctx context.Context, db *gorm.DB, visit func(
 			if !ok || channelID == "" || externalID == "" {
 				continue
 			}
-			hash := sha256.Sum256([]byte(row.DialogID + ":" + channelID + ":" + externalID))
-			if row.ID != hex.EncodeToString(hash[:16]) {
+			if row.ID != chatChannelConversationID(row.DialogID, channelID, externalID) {
 				continue
 			}
 			// Use the original dialog so channel rebinding does not discard history.
