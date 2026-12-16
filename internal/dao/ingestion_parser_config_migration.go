@@ -1177,6 +1177,12 @@ func hasLegacyExtractorNodeFlatKey(params map[string]any) bool {
 	return ok && !isExtractorMetadataGroupValue(raw)
 }
 
+// BuiltinIngestionExtractorNode returns the component that owns extraction
+// settings for a built-in parser, or an empty string if it has no Extractor.
+func BuiltinIngestionExtractorNode(parserID string) string {
+	return ingestionTargets[strings.ToLower(strings.TrimSpace(parserID))].extractorNode
+}
+
 // migrateExtractorConfig rewrites Python's top-level extraction settings.
 // Existing node fields win over flat Python values. A modular metadata transport
 // object replaces node metadata, matching ApplyComponentScopedParserConfig.
@@ -1190,11 +1196,10 @@ func migrateExtractorConfig(config map[string]any, parserID string, pipelineID *
 	var newNode map[string]any
 	var extractorNode string
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" {
-		target, ok := ingestionTargets[strings.ToLower(strings.TrimSpace(parserID))]
-		if !ok || target.extractorNode == "" {
+		extractorNode = BuiltinIngestionExtractorNode(parserID)
+		if extractorNode == "" {
 			return false, nil
 		}
-		extractorNode = target.extractorNode
 		if raw, exists := config[extractorNode]; exists {
 			node, ok := raw.(map[string]any)
 			if !ok {

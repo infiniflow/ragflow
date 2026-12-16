@@ -18,7 +18,6 @@ package dao
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"ragflow/internal/common"
@@ -838,8 +837,8 @@ func parseParserConfig(raw *string) (map[string]interface{}, bool) {
 	if trimmed == "" {
 		return nil, false
 	}
-	config := make(map[string]interface{})
-	if err := json.Unmarshal([]byte(trimmed), &config); err != nil {
+	var config entity.JSONMap
+	if err := config.Scan(trimmed); err != nil {
 		return nil, false
 	}
 	return config, true
