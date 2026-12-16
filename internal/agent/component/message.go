@@ -455,30 +455,29 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 			continue
 		}
 
-		streamContent := !shared && deferredNodeID == ""
 		inThinking := false
 		visible := strings.Builder{}
-		result, err := deferred.Open(ctx, func(contentDelta, reasoningDelta string) {
-			// Other outputs are available only after the Agent completes.
-			if !streamContent {
-				return
-			}
-			if reasoningDelta != "" {
-				if !inThinking {
-					runtime.EmitCanvasMessageEvent(ctx, "", true, false)
-					inThinking = true
+		var sink runtime.AgentDeltaSink
+		if !shared && deferredNodeID == "" {
+			sink = func(contentDelta, reasoningDelta string) {
+				if reasoningDelta != "" {
+					if !inThinking {
+						runtime.EmitCanvasMessageEvent(ctx, "", true, false)
+						inThinking = true
+					}
+					runtime.EmitCanvasMessageEvent(ctx, reasoningDelta, false, false)
 				}
-				runtime.EmitCanvasMessageEvent(ctx, reasoningDelta, false, false)
-			}
-			if contentDelta != "" {
-				if inThinking {
-					runtime.EmitCanvasMessageEvent(ctx, "", false, true)
-					inThinking = false
+				if contentDelta != "" {
+					if inThinking {
+						runtime.EmitCanvasMessageEvent(ctx, "", false, true)
+						inThinking = false
+					}
+					runtime.EmitCanvasMessageEvent(ctx, contentDelta, false, false)
+					visible.WriteString(contentDelta)
 				}
-				runtime.EmitCanvasMessageEvent(ctx, contentDelta, false, false)
-				visible.WriteString(contentDelta)
 			}
-		})
+		}
+		result, err := deferred.Open(ctx, sink)
 		if inThinking {
 			runtime.EmitCanvasMessageEvent(ctx, "", false, true)
 		}
@@ -530,7 +529,7 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 		if strings.HasSuffix(ref, "@content") {
 			resolved = finalText
 		}
-		if !streamContent {
+		if sink == nil {
 			emitText(resolved)
 		}
 		out.WriteString(resolved)

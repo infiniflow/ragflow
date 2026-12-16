@@ -164,10 +164,9 @@ func CompleteAllDeferredNodes(ctx context.Context, errs ...error) {
 	}
 }
 
+// WithAgentDeltaSink gives the consuming Message control of presentation.
+// A nil sink requests only the final result and must still mask the service emitter.
 func WithAgentDeltaSink(ctx context.Context, sink AgentDeltaSink) context.Context {
-	if sink == nil {
-		return ctx
-	}
 	return context.WithValue(ctx, agentDeltaSinkCtxKey{}, &agentDeltaSinkState{sink: sink})
 }
 

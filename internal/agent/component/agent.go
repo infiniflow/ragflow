@@ -906,9 +906,9 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 			text = leadingWhitespace.String()
 			emitting = true
 		}
-		emittedVisible = true
-		runtime.EmitAgentMessage(ctx, text, "")
-		return true, nil
+		emitted := runtime.EmitAgentMessage(ctx, text, "")
+		emittedVisible = emittedVisible || emitted
+		return emitted, nil
 	}
 	streamFilter := newCitationMarkerStreamFilter(ids)
 	resp, _, err = streamChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, req,
