@@ -51,7 +51,11 @@ func main() {
 		failed = true
 	}
 	for _, file := range changedFiles {
-		if baseFiles[file] {
+		// A migration's test file is not history: no database ever applies it.
+		// Adding a migration raises the version the runner records, and an
+		// assertion that pinned the old number has to move with it. The version
+		// checks below skip _test.go for the same reason.
+		if baseFiles[file] && !strings.HasSuffix(file, "_test.go") {
 			fail("%s: add a new migration version to change a published migration", file)
 		}
 	}

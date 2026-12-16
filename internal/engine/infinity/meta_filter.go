@@ -106,6 +106,12 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (string, er
 		}
 	}
 
+	if op != "empty" && op != "not empty" {
+		if literal, ok := unpairedParenOperand(op, value, flt); ok {
+			return "", fmt.Errorf("value %q cannot be pushed down: its parentheses do not pair up, and the SDK filter parser would regroup the predicate around them", literal)
+		}
+	}
+
 	switch op {
 	case "empty":
 		return t.translateEmpty(key), nil
@@ -397,6 +403,53 @@ func (t *MetaFilterTranslator) translateEndWith(key string, value interface{}, f
 	scalar := fmt.Sprintf("(%s NOT LIKE '[%%' AND %s LIKE '%%%s')", raw, dump, escaped)
 	array := fmt.Sprintf("(%s LIKE '[%%' AND %s LIKE '%%%s\"%%')", raw, dump, escaped)
 	return fmt.Sprintf("(%s AND (%s OR %s))", fieldExistsPredicate("$."+key), scalar, array), nil
+}
+
+// unpairedParenOperand returns the first string operand whose parentheses do
+// not pair up. The Infinity Go SDK counts every '(' and ')' in the filter,
+// including those inside string literals, when it decides how to group the
+// expression. An unpaired one in a metadata value regroups the dataset-scoped
+// filter: `kb_id IN ('kb1') AND (... = 'draft (v2')` parses as `kb_id IN ()`
+// with the metadata predicate dropped, so the push-down returns an empty
+// result that callers treat as definitive. Paired parentheses leave the
+// grouping intact, so only unpaired ones decline the push-down.
+func unpairedParenOperand(op string, value interface{}, flt map[string]interface{}) (string, bool) {
+	var operands []interface{}
+	switch {
+	case op == "in" || op == "not in":
+		operands = csvOrList(value, flt)
+	default:
+		if list, ok := value.([]interface{}); ok {
+			operands = list
+		} else {
+			operands = []interface{}{value}
+		}
+	}
+	for _, operand := range operands {
+		text := fmt.Sprintf("%v", operand)
+		if !parenthesesPaired(text) {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+// parenthesesPaired reports whether every ')' in s closes an earlier '(' and
+// every '(' is closed.
+func parenthesesPaired(s string) bool {
+	depth := 0
+	for _, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0
 }
 
 // PlanPushdown translates every filter

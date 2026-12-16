@@ -149,7 +149,9 @@ func (p *XLSXParser) ParseWithResult(ctx context.Context, filename string, data 
 }
 
 func parseXLSXBytes(data []byte, sink *officeMediaSink) ([]map[string]any, []string, int, error) {
-	f, err := excelize.OpenReader(bytes.NewReader(data))
+	// Built-in short dates (numFmtId 14, 22) follow the reader's locale;
+	// excelize otherwise prints "mm-dd-yy", a two-digit year in US order.
+	f, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{ShortDatePattern: "yyyy-mm-dd"})
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("open XLSX: %w", err)
 	}

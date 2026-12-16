@@ -10,7 +10,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
@@ -913,20 +912,14 @@ func (d *DatasetService) updateDatasetPagerankChunks(ctx context.Context, update
 	return err
 }
 
-type datasetSyncTaskPublisher interface {
-	PublishSyncerTask(taskID string) error
-}
-
 func publishDatasetSyncerTasks(taskIDs []string) {
 	if len(taskIDs) == 0 {
 		return
 	}
-	publisher, ok := engine.GetMessageQueueEngine().(datasetSyncTaskPublisher)
-	if !ok {
-		common.Warn("syncer task publisher is not configured")
-		return
-	}
+	// A task can appear in both the scheduled and the recovered list: a retry
+	// resubmits connectors whose rows already exist. Publish each row once.
 	published := make(map[string]struct{}, len(taskIDs))
+	unique := make([]string, 0, len(taskIDs))
 	for _, taskID := range taskIDs {
 		if taskID == "" {
 			continue
@@ -935,10 +928,9 @@ func publishDatasetSyncerTasks(taskIDs []string) {
 			continue
 		}
 		published[taskID] = struct{}{}
-		if err := publisher.PublishSyncerTask(taskID); err != nil {
-			common.Warn("syncer task publish failed", zap.String("task_id", taskID), zap.Error(err))
-		}
+		unique = append(unique, taskID)
 	}
+	service.PublishSyncerTasks(unique)
 }
 
 // recoveredOutsideScheduled reports whether recovered holds a task ID the

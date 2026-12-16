@@ -156,6 +156,8 @@ RAGFlow.create_dataset(
     permission: str = "me",
     parser_config: Optional[DataSet.ParserConfig] = None,
     language: Optional[str] = None,
+    *,
+    pipeline_version_id: str | None = None,
 ) -> DataSet
 ```
 
@@ -177,7 +179,7 @@ The unique name of the dataset to create. It must adhere to the following requir
 Selects the parser mode. Defaults to `1`.
 
 - `1`: BuiltIn. Use the builtin parser selected by `parser_id`.
-- `2`: Pipeline. Use the ingestion pipeline selected by `pipeline_id`.
+- `2`: Pipeline. Requires `pipeline_id` and `pipeline_version_id`.
 
 ##### parser_id: `string | None`
 
@@ -190,6 +192,10 @@ Must be omitted when `parse_type` is `2`.
 ##### pipeline_id: `string | None`
 
 The ingestion pipeline ID. Required when `parse_type` is `2`; must be omitted when `parse_type` is `1`.
+
+##### pipeline_version_id: `string | None`
+
+Required when `parse_type` is `2`. Select a saved version belonging to `pipeline_id`; omitting it causes a missing-version error.
 
 ##### embedding_model: `string | None`
 
@@ -229,6 +235,7 @@ dataset = rag_object.create_dataset(
     name="kb_pipeline",
     parse_type=2,
     pipeline_id="<PIPELINE_ID>",
+    pipeline_version_id="<PIPELINE_VERSION_ID>",
 )
 ```
 
@@ -395,6 +402,8 @@ A dictionary representing the attributes to update, with the following keys:
   The builtin parser ID. Required when `parse_type` is `1`.
 - `"pipeline_id"`: (*Body parameter*), `string`
   The ingestion pipeline ID. Required when `parse_type` is `2`.
+- `"pipeline_version_id"`: (*Body parameter*), `string`
+  Required when switching to a custom pipeline. If the pipeline is unchanged, omitting this field keeps its selected version. An empty version is not allowed in Pipeline mode.
 
 `DataSet.update` does not support `chunk_method`; use `parse_type` together with `parser_id` or `pipeline_id`.
 
@@ -1631,7 +1640,7 @@ session = agent.create_session()
 ### Converse with agent
 
 ```python
-Session.ask(question: str = "", stream: bool = False, **kwargs) -> Optional[Message | iter[Message]]
+Session.ask(question: str = "", stream: bool = False, **kwargs) -> Iterator[Message]
 ```
 
 Asks a specified agent through the unified completion endpoint.
@@ -1665,8 +1674,10 @@ Additional request parameters forwarded to the completion API. Common options:
 
 #### Returns
 
-- A `Message` object containing the response to the question if `stream` is set to `False`
-- An iterator containing multiple `message` objects (`iter[Message]`) if `stream` is set to `True`
+Returns an iterator of `Message` objects. The request starts when you consume the iterator.
+
+- With `stream=False`, use `next()` to read the single response.
+- With `stream=True`, iterate over the responses as they arrive.
 
 The following shows the attributes of a `Message` object:
 
@@ -1737,7 +1748,7 @@ rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:
 agent = rag_object.get_agent("AGENT_ID")
 session = agent.create_session()
 
-message = session.ask(
+responses = session.ask(
     "",
     stream=False,
     inputs={
@@ -1749,6 +1760,7 @@ message = session.ask(
     return_trace=True,
 )
 
+message = next(responses)
 print(message.content)
 print(message.reference)
 ```

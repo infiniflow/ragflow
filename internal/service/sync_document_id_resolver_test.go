@@ -10,8 +10,12 @@ type resolverFingerprintStore struct {
 	fingerprints map[string]string
 }
 
-func (s resolverFingerprintStore) GetFingerprintsByIDs(context.Context, string, string, []string) (map[string]string, error) {
-	return s.fingerprints, nil
+func (s resolverFingerprintStore) GetSyncStatesByIDs(context.Context, string, string, []string) (map[string]SyncState, error) {
+	states := make(map[string]SyncState, len(s.fingerprints))
+	for id, fingerprint := range s.fingerprints {
+		states[id] = SyncState{Fingerprint: fingerprint}
+	}
+	return states, nil
 }
 
 func TestDocumentIDResolverUsesChosenDocumentsFingerprint(t *testing.T) {

@@ -21,15 +21,15 @@ Creating a data source connection only saves the access configuration for the ex
 5. Click **Save** to apply the Dataset configuration, including the data source association.
 6. Check synchronized documents on **Files** and synchronization records under **Logs > Data source**. Documents must complete parsing before their chunks are available for retrieval.
 
-To change credentials, synchronization scope, or refresh intervals, open the connection under **User settings > Data sources**. These connection settings are separate from the Dataset's parsing settings.
+To change credentials, synchronization scope, or refresh intervals, open the connection under **Integrations > Data sources**. These connection settings are separate from the Dataset's parsing settings.
 
 ![Link a data source from Dataset configuration](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/Synchronization_and_Updates.jpg)
 
 ## Synchronization and Updates
 
-After synchronization starts, RAGFlow reads content from the external system and writes parseable content to the Dataset index.
+Synchronization imports external files. Parsing and indexing make their content available for retrieval and Q&A. If **Auto parse** is off, run parsing manually from **Files**.
 
-After synchronization is complete, users can retrieve and ask questions about this content in the Dataset. Synchronization results can be understood according to the following rules:
+Check synchronization in **Logs > Data source** and parsing status on **Files**. Updates follow these rules:
 
 - The first synchronization imports the existing content in the current synchronization scope.
 - Content newly added or modified in the external system is usually synchronized to the Dataset when the next refresh interval arrives.

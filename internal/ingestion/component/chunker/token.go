@@ -280,30 +280,6 @@ func normalizeTitleChunkMaps(chunks []map[string]any) {
 	}
 }
 
-// {Markdown,text,html} on the side)
-func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string, delimPattern, childrenPattern *regexp.Regexp) map[string]any {
-	if text == "" {
-		return emptyOutputs()
-	}
-
-	// No active delimiter at all: single-section merge that only re-splits
-	// oversized sections on sentence boundaries.
-	if !hasActiveDelimiter(delimPattern) {
-		return c.mergeByTokenSize(text, nil, childrenPattern)
-	}
-
-	// Custom (backtick-wrapped) delimiter: one chunk per segment, no token
-	// merge — mirrors naive_merge's has_custom branch.
-	if hasCustomDelim(c.param.Delimiters) {
-		return c.chunkPerSegment(text, delimPattern, childrenPattern)
-	}
-
-	// Bare delimiter: split into paragraphs (delimiter dropped), then merge
-	// by token size — mirrors naive_merge's default branch. This is
-	// the #17723 fix: bare delimiters were previously ignored entirely.
-	return c.mergeByTokenSize(text, delimPattern, childrenPattern)
-}
-
 // chunkPerSegment splits text on a custom (backtick) delimiter and emits one
 // chunk per segment with no token-size merge. It follows naive_merge's
 // has_custom branch: the custom delimiter itself

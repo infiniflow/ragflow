@@ -93,10 +93,9 @@ func stringListFromAny(in []any) []string {
 // compileDelimPattern compiles a TokenChunker-style []string delimiter list.
 // Every non-empty entry is active, including bare (non-backtick) delimiters,
 // and bare single-character delimiters still split the text. Backtick-wrapped
-// entries contribute their inner content. invokeTextPayload decides whether an
-// active delimiter yields one
+// entries contribute their inner content. Whether an active delimiter yields one
 // chunk per segment (custom/backtick, no merge) or splits into paragraphs that
-// are merged by token size (bare). Canonical single-string parser_config.delimiter
+// are merged by token size (bare) is decided by the caller. Canonical single-string parser_config.delimiter
 // Legacy single-string parsing is performed by GeneralChunker at its
 // configuration boundary; the shared regex helper only consumes canonical
 // delimiter lists.
