@@ -111,8 +111,7 @@ func (m *datasetModelMigration) migrateRow(db *gorm.DB, table string, row datase
 			{"llm_id", row.LLMID, row.TenantLLMID, entity.ModelTypeChat},
 			{"embd_id", row.EmbdID, row.TenantEmbdID, entity.ModelTypeEmbedding},
 		} {
-			name, source := splitDatasetModelSource(field.value)
-			if source == "" {
+			if !strings.Contains(field.value, "@") {
 				continue
 			}
 			id, err := m.resolvePair(db, datasetModelRef{row.TenantID, field.value, field.kind}, field.stored, row.ID)
@@ -120,23 +119,21 @@ func (m *datasetModelMigration) migrateRow(db *gorm.DB, table string, row datase
 				return err
 			}
 			if id != "" {
-				updates[field.column], updates["tenant_"+field.column] = name, id
+				name, _ := splitDatasetModelSource(field.value)
+				if name != field.value {
+					updates[field.column] = name
+				}
+				if id != field.stored {
+					updates["tenant_"+field.column] = id
+				}
 			}
 		}
 	}
 	if row.ParserConfig != nil && strings.Contains(*row.ParserConfig, "llm_id") {
-		raw := strings.TrimSpace(*row.ParserConfig)
-		// Some Python rows wrap the object in one JSON string.
-		if strings.HasPrefix(raw, `"`) {
-			if err := json.Unmarshal([]byte(raw), &raw); err != nil {
-				return fmt.Errorf("decode parser_config: %w", err)
-			}
-		}
-		// Preserve large integer values in unrelated user-defined parameters.
-		var cfg entity.JSONMap
-		decoder := json.NewDecoder(strings.NewReader(raw))
-		decoder.UseNumber()
-		if json.Valid([]byte(raw)) && decoder.Decode(&cfg) == nil {
+		cfg, ok := dao.DecodeMigrationParserConfig(row.ParserConfig)
+		if !ok {
+			common.Warn("Skipping malformed parser_config", zap.String("table", table), zap.String("row_id", row.ID))
+		} else {
 			changed, err := m.normalizeExtractor(db, row, cfg)
 			if err != nil {
 				return err
@@ -271,8 +268,15 @@ func (m *datasetModelMigration) normalizeExtractor(db *gorm.DB, row datasetModel
 		}
 		inherited := value == ""
 		if inherited {
-			if len(targets) != 1 || configured || flat == "" {
+			if len(targets) != 1 || flat == "" {
 				continue
+			}
+			if configured {
+				// Keep the published choice on the canvas. ApplyKB reads the
+				// flat value first and would copy it into empty document nodes.
+				delete(cfg, "llm_id")
+				delete(node, "llm_id")
+				return true, nil
 			}
 			value = flat
 		}

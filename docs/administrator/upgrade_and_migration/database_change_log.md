@@ -78,15 +78,16 @@ both: the SQLite path creates missing tables but never alters an existing one, s
 without them a server started against an older database keeps failing every
 document-list request with `no such column: source_dir`.
 
-Migration `000015` repairs dataset model references, including on databases
-already at `000014`. When the embedding model resolves uniquely, the migration
-writes its ID to both `knowledgebase.embd_id` and `tenant_embd_id`. It replaces
-dangling IDs and preserves conflicting live selections. Existing vectors stay
-unchanged.
+Migration `000015` runs after `000014`. It repairs the owner's chat and
+embedding defaults while keeping display names separate from model IDs.
+When the embedding model resolves uniquely, it writes the ID to both
+`knowledgebase.embd_id` and `tenant_embd_id`. It repairs dangling IDs and
+preserves conflicting live selections. Existing vectors stay unchanged.
 
 For datasets and documents, the migration moves a flat `parser_config.llm_id`
-to the matching Extractor when there is a single target. It uses the bound
-version of a custom pipeline and preserves explicit node choices. Review the
+to the matching Extractor when there is a single target. Explicit node choices
+and the model in the bound pipeline version take precedence. Step `000015`
+leaves malformed configs unchanged and logs the table and row ID. Review the
 warnings for unresolved models before retrying failed ingestion jobs.
 
 Migration `000002` adds nullable connector name, dataset name, owner user ID,
@@ -162,7 +163,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000012` | Add the zero-copy source columns on `document`, `file`, `connector` and `connector2kb` | Explicit migration runner |
 | `000013` | Backfill `document.source_dir` from `document.source_locator` for mirrored documents | Explicit migration runner |
 | `000014` (EE, no-op in OSS) | Clear `tenant_id` on system-role `role_default_model` rows and convert composite `model@instance@provider#tenant` `model_id` values to `tenant_model.id` UUIDs; ambiguous or unresolved references are left untouched | Explicit migration runner |
-| `000015` | Repair dataset embedding IDs and Extractor selections in dataset and document configs | Explicit migration runner |
+| `000015` | Repair owner defaults, dataset embedding IDs and Extractor selections in dataset and document configs | Explicit migration runner |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither. The enterprise-only `v1.0.0.9` superuser provider step runs after the `user_id` backfill in `migratePermissions` (`v1.0.0-rc3.dev4`) and is tracked by its own marker, so a database already past the shared backfill still runs the clearing step once.
 

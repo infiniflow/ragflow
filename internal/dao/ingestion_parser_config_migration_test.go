@@ -248,6 +248,28 @@ func TestMigrateParserChunkerTokenizerConfigLogsRetiredFields(t *testing.T) {
 	}
 }
 
+func TestMigrateIngestionParserConfigsWrappedNumbers(t *testing.T) {
+	db := openIngestionMigrationDB(t)
+	writeDatabaseVersion(t, db, "v0.26.4")
+	raw, err := json.Marshal(`{"auto_keywords":3,"enable_summary":1,"chunk_token_num":512,"custom":{"id":9007199254740993}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertIngestionConfig(t, db, "document", "doc", "general", string(raw))
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var saved string
+	if err := db.Table("document").Select("parser_config").Where("id = ?", "doc").Row().Scan(&saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"id":9007199254740993`, `"top_n":3`, `"enabled":true`, `"chunk_token_size":512`} {
+		if !strings.Contains(saved, field) {
+			t.Errorf("missing %s in %s", field, saved)
+		}
+	}
+}
+
 // TestMigrateIngestionParserConfigsBatches checks persisted settings across the
 // 256-row batch boundary in both dataset and document tables.
 func TestMigrateIngestionParserConfigsBatches(t *testing.T) {

@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"ragflow/internal/common"
@@ -808,7 +809,7 @@ func removeParserConfigKeys(ctx context.Context, db *gorm.DB) (int, error) {
 		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
 			return batchDB.Transaction(func(tx *gorm.DB) error {
 				for _, row := range rows {
-					config, ok := parseParserConfig(row.ParserConfig)
+					config, ok := DecodeMigrationParserConfig(row.ParserConfig)
 					if !ok || !dropRemovedParserConfigKeys(config) {
 						continue
 					}
@@ -827,18 +828,25 @@ func removeParserConfigKeys(ctx context.Context, db *gorm.DB) (int, error) {
 	return migrated, nil
 }
 
-// parseParserConfig decodes one stored parser config. It reports false for a
-// missing, empty or non-object payload, which no cleanup can apply to.
-func parseParserConfig(raw *string) (map[string]interface{}, bool) {
+// DecodeMigrationParserConfig accepts a JSON object or one string-wrapped
+// object. Preserve numbers in unrelated settings when rewriting the row.
+func DecodeMigrationParserConfig(raw *string) (entity.JSONMap, bool) {
 	if raw == nil {
 		return nil, false
 	}
 	trimmed := strings.TrimSpace(*raw)
-	if trimmed == "" {
+	if strings.HasPrefix(trimmed, `"`) {
+		if err := json.Unmarshal([]byte(trimmed), &trimmed); err != nil {
+			return nil, false
+		}
+	}
+	if !json.Valid([]byte(trimmed)) {
 		return nil, false
 	}
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.UseNumber()
 	var config entity.JSONMap
-	if err := config.Scan(trimmed); err != nil {
+	if err := decoder.Decode(&config); err != nil {
 		return nil, false
 	}
 	return config, true

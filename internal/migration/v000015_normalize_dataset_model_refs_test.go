@@ -273,6 +273,86 @@ func TestDatasetModelRefsBatchesAndRetry(t *testing.T) {
 	}
 }
 
+func TestDatasetModelRefsLocalDefaults(t *testing.T) {
+	db := modelRefDB(t)
+	seedModelRefs(t, db, "tenant", "owner")
+	const chat = "glm-4-flash@admin@ZHIPU-AI"
+	const embedding = "BAAI/bge-m3@admin@SILICONFLOW"
+	if err := db.Table("user_tenant").Where("id = ?", "member").Updates(map[string]any{
+		"llm_id": chat, "tenant_llm_id": "99999999999999999999999999999999",
+		"embd_id": embedding, "tenant_embd_id": nil,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var owner datasetModelRow
+	if err := db.Table("user_tenant").Where("id = ?", "member").Take(&owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	if owner.LLMID != chat || owner.TenantLLMID != chatID || owner.EmbdID != embedding || owner.TenantEmbdID != embeddingID {
+		t.Errorf("owner defaults = %+v", owner)
+	}
+}
+
+func TestDatasetModelRefsMalformedConfigs(t *testing.T) {
+	db := modelRefDB(t)
+	seedModelRefs(t, db, "tenant", "owner")
+	seedDatasetRefs(t, db, "")
+	bad := []string{`{bad "llm_id"`, `"{\"llm_id\":\"broken`, `"{\"llm_id\":\"broken"`, `{"llm_id":"x"}{}`}
+	for i, raw := range bad {
+		if err := db.Table("document").Create(map[string]any{
+			"id": fmt.Sprintf("bad%d", i), "kb_id": "kb", "parser_id": "general", "parser_config": raw,
+			"type": "doc", "created_by": "owner", "suffix": "pdf",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	checkDatasetRefs(t, db, embeddingID, chatID)
+	var saved []string
+	if err := db.Table("document").Where("id LIKE ?", "bad%").Order("id").Pluck("parser_config", &saved).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(saved, bad) {
+		t.Errorf("malformed configs changed: %q", saved)
+	}
+}
+
+func TestDatasetModelRefsConfiguredExtractor(t *testing.T) {
+	db := modelRefDB(t)
+	seedModelRefs(t, db, "tenant", "owner")
+	if err := db.AutoMigrate(&entity.UserCanvasVersion{}); err != nil {
+		t.Fatal(err)
+	}
+	canvas, version := "pipeline", "pin"
+	obj := map[string]any{"component_name": "Extractor", "params": map[string]any{"llm_id": chatID}}
+	dsl := entity.JSONMap{"components": map[string]any{"Extractor:Live": map[string]any{"obj": obj}}}
+	if err := db.Create(&entity.UserCanvasVersion{ID: version, UserCanvasID: canvas, DSL: dsl}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Knowledgebase{
+		ID: "kb", TenantID: "tenant", PipelineID: &canvas, PipelineVersionID: &version,
+		ParserConfig: entity.JSONMap{"llm_id": "old", "Extractor:Live": map[string]any{"thinking": "disabled", "llm_id": ""}},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var kb entity.Knowledgebase
+	if err := db.Take(&kb, "id = ?", "kb").Error; err != nil {
+		t.Fatal(err)
+	}
+	want := entity.JSONMap{"Extractor:Live": map[string]any{"thinking": "disabled"}}
+	if !reflect.DeepEqual(kb.ParserConfig, want) {
+		t.Errorf("published model shadowed: %v", kb.ParserConfig)
+	}
+}
+
 func TestMigrateDatasetModelRefsPinnedExtractor(t *testing.T) {
 	db := modelRefDB(t)
 	seedModelRefs(t, db, "tenant", "owner")
