@@ -530,12 +530,18 @@ func instanceBaseURL(instance *entity.TenantModelInstance) string {
 // Nace the saved key is then only combined with an override that has the same
 // origin as the saved instance, so a workflow cannot send it elsewhere.
 func savedKeyMayGoTo(providerName string, instance *entity.TenantModelInstance, override string) bool {
-	if !strings.EqualFold(providerName, "Nace") || strings.TrimSpace(override) == "" {
+	if strings.TrimSpace(override) == "" {
 		return true
 	}
 	saved := instanceBaseURL(instance)
 	if saved == "" {
-		saved = naceDefaultOrigin
+		if strings.EqualFold(providerName, "Nace") {
+			saved = naceDefaultOrigin
+		} else {
+			// No saved origin to compare against: do not let a saved key
+			// follow an overridden base URL for any provider.
+			return false
+		}
 	}
 	return models.SameOrigin(saved, override)
 }
