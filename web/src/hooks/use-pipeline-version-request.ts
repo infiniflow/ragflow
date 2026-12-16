@@ -1,3 +1,4 @@
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { IAgentVersionCatalogItem } from '@/interfaces/database/agent';
 import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import agentService from '@/services/agent-service';
@@ -23,7 +24,11 @@ export function useFetchPipelineVersionCatalog(
     isError,
   } = useQuery({
     queryKey: PipelineVersionKeys.catalog(accessUserId),
-    enabled: enabled && accessUserId !== null && accessUserId !== '',
+    enabled:
+      !IS_DESKTOP_BUILD &&
+      enabled &&
+      accessUserId !== null &&
+      accessUserId !== '',
     staleTime: 60_000,
     gcTime: 5 * 60_000,
     queryFn: async (): Promise<IAgentVersionCatalogItem[]> => {
@@ -42,9 +47,11 @@ export function useFetchPipelineVersionCatalog(
   });
 
   return {
-    data,
-    loading: loading || accessUserId === null || accessUserId === '',
-    isError,
+    data: IS_DESKTOP_BUILD ? [] : data,
+    loading:
+      !IS_DESKTOP_BUILD &&
+      (loading || accessUserId === null || accessUserId === ''),
+    isError: IS_DESKTOP_BUILD ? false : isError,
   };
 }
 

@@ -1,4 +1,5 @@
 import { PillToggleGroup } from '@/components/pill-toggle-group';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { FlowType } from '@/constants/agent';
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +18,9 @@ export function Templates() {
         label: t('flow.tabList.compilationOperator'),
       },
       { value: FlowType.Flow, label: t('flow.tabList.ingestionPipeline') },
-      { value: FlowType.Agent, label: t('flow.tabList.workflow') },
+      ...(IS_DESKTOP_BUILD
+        ? []
+        : [{ value: FlowType.Agent, label: t('flow.tabList.workflow') }]),
     ],
     [t],
   );
@@ -38,7 +41,7 @@ export function Templates() {
         className="mb-6 gap-3"
       />
       {activeTab === FlowType.Compiler && <CompilationView />}
-      {activeTab === FlowType.Agent && <WorkflowView />}
+      {!IS_DESKTOP_BUILD && activeTab === FlowType.Agent && <WorkflowView />}
       {activeTab === FlowType.Flow && <PipelineView />}
     </section>
   );
