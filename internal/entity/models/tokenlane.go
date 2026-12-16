@@ -40,10 +40,11 @@ func (m *TokenlaneModel) ListModels(ctx context.Context, apiConfig *APIConfig) (
 	}
 	var catalog struct {
 		Data []struct {
-			ID                string `json:"id"`
-			Context           int    `json:"context_length"`
-			GuaranteedContext int    `json:"guaranteed_context_length"`
-			TopProvider       struct {
+			ID                  string   `json:"id"`
+			Context             int      `json:"context_length"`
+			GuaranteedContext   int      `json:"guaranteed_context_length"`
+			SupportedParameters []string `json:"supported_parameters"`
+			TopProvider         struct {
 				MaxCompletionTokens int `json:"max_completion_tokens"`
 			} `json:"top_provider"`
 			Architecture struct {
@@ -90,12 +91,21 @@ func (m *TokenlaneModel) ListModels(ctx context.Context, apiConfig *APIConfig) (
 		if item.TopProvider.MaxCompletionTokens > 0 {
 			model.MaxOutput = new(item.TopProvider.MaxCompletionTokens)
 		}
+		model.PreferLiveContext = model.ContextLength != nil
+		if item.SupportedParameters != nil {
+			model.SupportsTools = new(slices.Contains(item.SupportedParameters, "tools"))
+		}
 		models = append(models, model)
 	}
 	return models, nil
 }
 
 func (m *TokenlaneModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	return m.VerifyCredentials(ctx, apiConfig)
+}
+
+// VerifyCredentials checks the inference key without running a billable model.
+func (m *TokenlaneModel) VerifyCredentials(ctx context.Context, apiConfig *APIConfig) error {
 	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return err
 	}

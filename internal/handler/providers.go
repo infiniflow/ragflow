@@ -327,15 +327,24 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 						if m.ContextLength != nil {
 							legacyMaxTokens = *m.ContextLength
 						}
-						remoteModels = append(remoteModels, map[string]interface{}{
+						item := map[string]interface{}{
 							"name":        m.Name,
 							"model_types": m.ModelTypes,
-							// Internal merge hint, removed by mergeProviderModels.
+							// Internal merge hints, removed by mergeProviderModels.
 							"model_types_inferred": m.ModelTypesInferred,
+							"prefer_live_context":  m.PreferLiveContext && legacyMaxTokens > 0,
 							"context_length":       m.ContextLength,
 							"max_output":           m.MaxOutput,
 							"max_tokens":           legacyMaxTokens,
-						})
+						}
+						if m.SupportsTools != nil {
+							// The draft defaults to enabled. Saved instances read features.
+							item["extra"] = map[string]any{"is_tools": *m.SupportsTools}
+							if *m.SupportsTools {
+								item["features"] = []string{"is_tools"}
+							}
+						}
+						remoteModels = append(remoteModels, item)
 					}
 				} else if bedrockAPIKeyAuth {
 					return nil, common.NewCodedError(common.CodeServerError, err.Error())
@@ -432,11 +441,13 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 		name = strings.TrimSpace(name)
 		inferred, _ := m["model_types_inferred"].(bool)
 		delete(m, "model_types_inferred")
+		preferLiveContext, _ := m["prefer_live_context"].(bool)
+		delete(m, "prefer_live_context")
 		if existing, exists := merged[key]; exists {
 			if (len(providerModelMapTypes(m)) == 0 || inferred) && len(providerModelMapTypes(existing)) > 0 {
 				m["model_types"] = existing["model_types"]
 			}
-			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil {
+			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil && !preferLiveContext {
 				m["max_tokens"] = maxTokens
 			}
 			if existingName, ok := existing["name"].(string); ok {

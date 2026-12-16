@@ -194,6 +194,10 @@ type ListModelResponse struct {
 	MaxDimension       *int           `json:"max_dimension"`  // used by embedding models
 	MaxBatchSize       *int           `json:"max_batch_size"` // used by embedding models
 	Dimensions         []int          `json:"dimensions"`
+	// A provider may guarantee a context window specific to the endpoint.
+	// Other listings retain the catalog limit when the two sources differ.
+	PreferLiveContext bool  `json:"-"`
+	SupportsTools     *bool `json:"-"`
 }
 
 type ParseFileResponse struct {
