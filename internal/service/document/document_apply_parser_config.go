@@ -138,7 +138,7 @@ func (s *DocumentService) ApplyDatasetParserConfig(ctx context.Context, datasetI
 					if sel.IsPipeline() {
 						versionID = kb.PipelineVersionID
 					}
-					if declared, found := configDeclaredFamily(config, family); family != "" && found && !declared {
+					if declared, found := configDeclaredFamily(config, family); family != "" && found && !declared && !isImplicitGeneralParserFamily(parserID, family) {
 						code = common.CodeDataError
 						return fmt.Errorf("could not resolve parser settings for file type %q", family)
 					}
