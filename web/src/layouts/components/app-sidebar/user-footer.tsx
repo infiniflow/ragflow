@@ -95,15 +95,6 @@ export function UserFooter() {
     >
       <div
         className={cn(
-          'flex items-center justify-center gap-1',
-          !collapsed && 'md:justify-end',
-        )}
-      >
-        <EnterpriseHeaderTicketsLink />
-      </div>
-
-      <div
-        className={cn(
           'flex items-center gap-1 max-md:flex-col',
           collapsed && 'md:flex-col',
         )}
@@ -187,6 +178,7 @@ export function UserFooter() {
         <div className={cn('hidden shrink-0', !collapsed && 'md:block')}>
           <EnterpriseHeaderUpgradeBadge />
         </div>
+        <EnterpriseHeaderTicketsLink />
         {hasNotification && <BellButton className="!size-8" />}
         <HelpMenu />
       </div>
