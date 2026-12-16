@@ -20,7 +20,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -155,11 +157,12 @@ func parseXLSXBytes(data []byte, sink *officeMediaSink) ([]map[string]any, []str
 	}
 	defer f.Close()
 
+	dates := readXLSXDateFormats(f)
 	sheets := f.GetSheetList()
 	items := make([]map[string]any, 0)
 	warnings := make([]string, 0)
 	for sheetIdx, sheet := range sheets {
-		records, dataRows, headerRow, ranges, sheetWarnings, err := readSpreadsheetRecords(f, sheet)
+		records, dataRows, headerRow, ranges, sheetWarnings, err := readSpreadsheetRecords(f, sheet, dates)
 		if err != nil {
 			return nil, warnings, len(sheets), err
 		}
@@ -177,6 +180,141 @@ func parseXLSXBytes(data []byte, sink *officeMediaSink) ([]map[string]any, []str
 		warnings = append(warnings, imageWarnings...)
 	}
 	return items, warnings, len(sheets), nil
+}
+
+type xlsxDateFormats struct {
+	byStyle  map[int]string
+	date1904 bool
+}
+
+// Keep the precision of regional year/month and month/day formats. The
+// document language is optional, and independent of the server's locale.
+// An empty layout means that the ID alone cannot distinguish date from time.
+func xlsxDateLayout(id int, language string) string {
+	if id == 32 || id == 33 {
+		return time.TimeOnly
+	}
+	lang, tag, _ := strings.Cut(language, "-")
+	region, _, _ := strings.Cut(tag, "-")
+	switch lang {
+	case "ja":
+		switch id {
+		case 34, 52, 55:
+			return "2006年1月"
+		case 35, 53, 56:
+			return "1月2日"
+		}
+		return time.DateOnly
+	case "ko":
+		switch id {
+		case 28, 29, 51, 53, 54, 58:
+			return "01-02"
+		}
+		return time.DateOnly
+	case "zh":
+		switch id {
+		case 34, 35, 55, 56:
+			return time.TimeOnly
+		}
+		switch region {
+		case "hant", "tw":
+			if id == 52 || id == 53 {
+				return time.TimeOnly
+			}
+		case "hans", "cn":
+			switch id {
+			case 27, 36, 50, 52, 57:
+				return "2006年1月"
+			case 28, 29, 51, 53, 54, 58:
+				return "1月2日"
+			}
+		}
+	}
+	switch id {
+	case 34, 35, 52, 53, 55, 56:
+		return ""
+	}
+	return time.DateOnly
+}
+
+// Excelize leaves regional built-ins as serials when no locale is forced.
+// Only handle those styles, leaving explicit format codes to Excelize.
+func readXLSXDateFormats(f *excelize.File) xlsxDateFormats {
+	var dates xlsxDateFormats
+	if f.Styles == nil || f.Styles.CellXfs == nil {
+		return dates
+	}
+	custom := make(map[int]bool)
+	if f.Styles.NumFmts != nil {
+		for _, format := range f.Styles.NumFmts.NumFmt {
+			if format != nil {
+				custom[format.NumFmtID] = true
+			}
+		}
+	}
+	var language string
+	dates.byStyle = make(map[int]string)
+	for i, style := range f.Styles.CellXfs.Xf {
+		if style.NumFmtID == nil || custom[*style.NumFmtID] {
+			continue
+		}
+		id := *style.NumFmtID
+		if (27 <= id && id <= 36) || (50 <= id && id <= 58) {
+			if len(dates.byStyle) == 0 {
+				if props, err := f.GetDocProps(); err == nil {
+					language = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(props.Language)), "_", "-")
+				}
+			}
+			dates.byStyle[i] = xlsxDateLayout(id, language)
+		}
+	}
+	if len(dates.byStyle) == 0 {
+		return dates
+	}
+	if props, err := f.GetWorkbookProps(); err == nil && props.Date1904 != nil {
+		dates.date1904 = *props.Date1904
+	}
+	return dates
+}
+
+func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) {
+	if len(d.byStyle) == 0 {
+		return
+	}
+	for r, row := range rows {
+		for c, value := range row {
+			if value == "" || (value[0] != '.' && (value[0] < '0' || value[0] > '9')) {
+				continue
+			}
+			serial, err := strconv.ParseFloat(value, 64)
+			if err != nil || serial < 0 || serial > 2958465 {
+				continue
+			}
+			axis := cellAxis(r+1, c+1)
+			style, err := f.GetCellStyle(sheet, axis)
+			layout, ok := d.byStyle[style]
+			if err != nil || !ok {
+				continue
+			}
+			kind, err := f.GetCellType(sheet, axis)
+			if err != nil || (kind != excelize.CellTypeNumber && kind != excelize.CellTypeUnset) {
+				continue
+			}
+			if layout == "" {
+				switch {
+				case serial < 1:
+					layout = time.TimeOnly
+				case serial == float64(int(serial)):
+					layout = time.DateOnly
+				default:
+					layout = time.DateTime
+				}
+			}
+			if dt, err := excelize.ExcelDateToTime(serial, d.date1904); err == nil {
+				row[c] = dt.Format(layout)
+			}
+		}
+	}
 }
 
 func xlsxParseResult(filename string, items []map[string]any, warnings []string, sheets int) ParseResult {

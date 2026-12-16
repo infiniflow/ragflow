@@ -91,6 +91,63 @@ func TestXLSXParser_DeepDocParseMethod(t *testing.T) {
 	}
 }
 
+func TestXLSXParserLocalizedDateAndTime(t *testing.T) {
+	for _, tc := range []struct {
+		name, language string
+		format         int
+		serial         float64
+		date1904       bool
+		want           string
+	}{
+		{"date", "", 31, 45658, false, "2025-01-01"},
+		{"time", "", 33, 0.5, false, "12:00:00"},
+		{"Japanese year month", "ja-JP", 34, 45658, false, "2025年1月"},
+		{"Japanese month day", "ja", 35, 45660, false, "1月3日"},
+		{"Korean date", "ko-KR", 35, 44196, true, "2025-01-01"},
+		{"Chinese clock", "zh-CN", 34, 45658.5, false, "12:00:00"},
+		{"Taiwan clock", "zh-Hant-TW", 52, 45658.5, false, "12:00:00"},
+		{"mainland date", "zh-Hans", 52, 45658.5, false, "2025年1月"},
+		{"Korean month day", "KO_kr", 53, 45660, false, "01-03"},
+		{"unknown date", "", 34, 45658, false, "2025-01-01"},
+		{"unknown clock", "", 55, 0.5, false, "12:00:00"},
+		{"unknown date and time", "en-GB", 56, 45658.5, false, "2025-01-01 12:00:00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := newTestXLSX(t, func(f *excelize.File) {
+				if err := f.SetDocProps(&excelize.DocProperties{Language: tc.language}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.SetWorkbookProps(&excelize.WorkbookPropsOptions{Date1904: &tc.date1904}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.SetSheetRow("Sheet1", "A1", &[]string{"Value", "ID", "Text", "Custom"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.SetSheetRow("Sheet1", "A2", &[]any{tc.serial, 45658, "45658", 42}); err != nil {
+					t.Fatal(err)
+				}
+				style := mustNewStyle(t, f, &excelize.Style{NumFmt: tc.format})
+				mustSetCellStyle(t, f, "Sheet1", "A2", "A2", style)
+				mustSetCellStyle(t, f, "Sheet1", "C2", "C2", style)
+				custom := "0000"
+				mustSetCellStyle(t, f, "Sheet1", "D2", "D2", mustNewStyle(t, f, &excelize.Style{CustomNumFmt: &custom}))
+			})
+			items, _, _, err := parseXLSXBytes(data, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(items) != 1 {
+				t.Fatalf("got %d tables, want 1", len(items))
+			}
+			html := tableItemHTML(t, items[0])
+			want := "<td>" + tc.want + "</td><td>45658</td><td>45658</td><td>0042</td>"
+			if !strings.Contains(html, want) {
+				t.Fatalf("want %s in %s", want, html)
+			}
+		})
+	}
+}
+
 func TestXLSXParser_ExtractsFloatingImages(t *testing.T) {
 	const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 
