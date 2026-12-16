@@ -187,6 +187,86 @@ func chunkIDs(from, to int) []string {
 	return ids
 }
 
+func TestRetrievalDebugThresholdAndPagination(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	eng := &retrievalCountEngine{rows: []map[string]interface{}{
+		{"id": "deleted", "doc_id": "missing", "_score": 0.4},
+		{"id": "low", "doc_id": "doc-1", "_score": 0.1},
+		{"id": "boundary", "doc_id": "doc-1", "_score": 0.5},
+		{"id": "high", "doc_id": "doc-1", "_score": 0.9},
+		{"id": "near", "doc_id": "doc-1", "_score": 0.3},
+	}}
+	svc := NewRetrievalService(eng, &dao.DocumentDAO{})
+	threshold, weight := 0.5, 1.0
+	req := RetrievalRequest{
+		Question: "alpha", TenantIDs: []string{"tenant-1"}, Page: 2, PageSize: 1,
+		SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight,
+	}
+	plain, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Debug = true
+	got, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	debug := got.Debug
+	if debug == nil || debug.Funnel.Candidates != 4 || debug.Funnel.AfterThreshold != 2 || debug.Funnel.Returned != 1 ||
+		debug.DroppedTotal != 2 || debug.SimilarityThreshold != threshold || debug.VectorSimilarityWeight != weight {
+		t.Fatalf("unexpected diagnostics %+v", debug)
+	}
+	if len(debug.Dropped) != 2 || debug.Dropped[1].ChunkID != "low" || debug.Dropped[0] != (DroppedChunk{
+		ChunkID: "near", Similarity: 0.3, TermSimilarity: 0, VectorSimilarity: 0.3, Reason: "below_similarity_threshold",
+	}) {
+		t.Fatalf("unexpected drops %+v", debug.Dropped)
+	}
+	got.Debug = nil
+	if !reflect.DeepEqual(got, plain) || got.Total != 2 || len(got.Chunks) != 1 || got.Chunks[0]["chunk_id"] != "boundary" {
+		t.Fatalf("retrieval changed with debug enabled: got %+v, original %+v", got, plain)
+	}
+
+	weight = 0
+	termOnly, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := termOnly.Debug; d.SimilarityThreshold != 0 || d.DroppedTotal != 0 || d.Funnel.AfterThreshold != 4 {
+		t.Fatalf("term-only diagnostics %+v", d)
+	}
+}
+
+func TestRetrievalDebugAllDropped(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	eng := &retrievalCountEngine{}
+	for i := range 25 {
+		eng.rows = append(eng.rows, map[string]interface{}{
+			"id": fmt.Sprintf("chunk-%d", i), "doc_id": "doc-1", "_score": float64(i) / 100,
+		})
+	}
+	threshold, weight := 0.5, 1.0
+	got, err := NewRetrievalService(eng, &dao.DocumentDAO{}).Retrieval(t.Context(), &RetrievalRequest{
+		Question: "alpha", TenantIDs: []string{"tenant-1"}, Debug: true,
+		SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := got.Debug
+	if d == nil || d.Funnel.Candidates != 25 || d.Funnel.AfterThreshold != 0 || d.Funnel.Returned != 0 ||
+		d.DroppedTotal != 25 || len(d.Dropped) != 20 || d.Dropped[0].ChunkID != "chunk-24" || d.Dropped[19].ChunkID != "chunk-5" {
+		t.Fatalf("expected the top 20 of 25 drops, got %+v", d)
+	}
+}
+
 func TestRetrievalRejectsPageBeyondCandidateWindow(t *testing.T) {
 	oldQueryBuilder := globalQueryBuilder
 	globalQueryBuilder = NewQueryBuilder()

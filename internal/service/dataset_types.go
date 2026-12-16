@@ -1,6 +1,10 @@
 package service
 
-import "fmt"
+import (
+	"fmt"
+
+	"ragflow/internal/service/nlp"
+)
 
 // CheckEmbeddingRequest is the request structure for checking embedding compatibility.
 type CheckEmbeddingRequest struct {
@@ -41,6 +45,7 @@ type EmbeddingCheckResponse struct {
 
 // SearchDatasetsRequest is the request structure for searching chunks across datasets.
 type SearchDatasetsRequest struct {
+	Debug                    bool                   `json:"debug,omitempty"`
 	DatasetIDs               []string               `json:"dataset_ids" binding:"required"`
 	Question                 string                 `json:"question" binding:"required"`
 	Page                     *int                   `json:"page,omitempty"`
@@ -74,6 +79,7 @@ type SearchDatasetsResponse struct {
 	DocAggs []map[string]interface{} `json:"doc_aggs"`
 	Labels  *map[string]float64      `json:"labels"`
 	Total   int64                    `json:"total"`
+	Debug   *nlp.RetrievalDebug      `json:"debug,omitempty"`
 }
 
 // SearchDatasetRequest is the request structure for searching chunks within one dataset.

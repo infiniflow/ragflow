@@ -2,6 +2,7 @@ package dataset
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/infinity"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
@@ -72,6 +74,72 @@ func TestSearchDatasetsResolvesSavedRerankerInSearchTenant(t *testing.T) {
 	req.RerankID = sptr("team-model")
 	if _, err := svc.SearchDatasets(ctx, req); err == nil || !strings.Contains(err.Error(), "can use only its owner's model configuration") {
 		t.Errorf("search with request-supplied team model returned %v, want active tenant ownership error", err)
+	}
+}
+
+func TestSearchDatasetsDebugEmptyScope(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ctx := withDatasetTestContext(t.Context(), "owner", "owner")
+	ids := seedSearchBatchKBs(t, db, "owner", 1)
+	svc := NewDatasetService()
+	search := func(extra string) string {
+		t.Helper()
+		req := service.SearchDatasetsRequest{DatasetIDs: ids}
+		if err := json.Unmarshal([]byte(`{"question":"hello","include_knowledge_compilation":false`+extra+`}`), &req); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := svc.SearchDatasets(ctx, &req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(resp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	plain := search("")
+	if plain != `{"chunks":[],"doc_aggs":[],"labels":{},"total":0}` || search(`,"debug":false`) != plain {
+		t.Fatalf("unexpected default response %s", plain)
+	}
+	debug := search(`,"debug":true`)
+	if !strings.Contains(debug, `"debug":{"funnel":{"candidates":0,"after_threshold":0,"returned":0},"similarity_threshold":0.2,"vector_similarity_weight":0.3,"dropped_total":0,"dropped":[]}`) {
+		t.Fatalf("missing empty retrieval diagnostics in %s", debug)
+	}
+}
+
+func TestSearchDatasetsDebugAfterParentPromotion(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := nlp.InitQueryBuilder(""); err != nil {
+		t.Fatal(err)
+	}
+	ctx := withDatasetTestContext(t.Context(), "user-1", "user-1")
+	ensureDatasetTestMembership(t, "user-1", "user-1", "owner")
+	kb := &entity.Knowledgebase{ID: "kb", TenantID: "user-1", CreatedBy: "user-1", Permission: "me", Status: sptr(string(entity.StatusValid))}
+	if err := db.Create(kb).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertMessageDocument(t, kb.ID, "doc")
+	svc := NewDatasetService()
+	svc.docEngine = &compilationSearchEngine{rows: []map[string]interface{}{
+		{"id": "child-1", "doc_id": "doc", "kb_id": "kb", "mom_id": "parent", "available_int": 1, "_score": 0.9},
+		{"id": "child-2", "doc_id": "doc", "kb_id": "kb", "mom_id": "parent", "available_int": 1, "_score": 0.7},
+		{"id": "weak", "doc_id": "doc", "kb_id": "kb", "available_int": 1, "_score": 0.1},
+		{"id": "parent", "doc_id": "doc", "kb_id": "kb", "available_int": 0, "content_with_weight": "parent text"},
+	}}
+	got, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{
+		Question: "hello", DatasetIDs: []string{kb.ID}, Debug: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := got.Debug
+	if len(got.Chunks) != 1 || got.Chunks[0]["id"] != "parent" || got.Total != 2 ||
+		d == nil || d.Funnel.Candidates != 3 || d.Funnel.AfterThreshold != 2 || d.Funnel.Returned != 1 ||
+		len(d.Dropped) != 1 || d.Dropped[0].ChunkID != "weak" {
+		t.Fatalf("chunks=%v total=%d debug=%+v", got.Chunks, got.Total, d)
 	}
 }
 
@@ -301,7 +369,7 @@ func TestDisabledCompilationStillPromotesOrdinaryParent(t *testing.T) {
 }
 
 type compilationSearchEngine struct {
-	fakeChatDocEngine
+	infinity.Engine
 	rows []map[string]interface{}
 }
 

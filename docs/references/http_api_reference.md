@@ -2560,6 +2560,7 @@ Retrieves chunks from specified datasets.
   - `"knn_top_k"`: `integer`
   - `"knn_num_candidates"`: `integer`
   - `"rerank_candidates_count"`: `integer`
+  - `"debug"`: `boolean`
   - `"rerank_id"`: `string`
   - `"keyword"`: `boolean`
   - `"highlight"`: `boolean`
@@ -2617,6 +2618,8 @@ curl --request POST \
   The maximum number of chunks on each page. Defaults to `30`.
 - `"similarity_threshold"`
   The minimum similarity score. Defaults to `0.2`.
+- `"debug"`: `boolean`
+  Set to `true` to include retrieval diagnostics in `data.debug`. Defaults to `false`, which omits the field.
 - `"keywords_similarity_weight"`: `float`
   The weight of term similarity. Defaults to `0.7`; the vector cosine similarity weight is calculated as `1 - keywords_similarity_weight`.
 - `"vector_similarity_weight"`: `float`
@@ -2671,6 +2674,33 @@ curl --request POST \
     - `"value"`: `string` - The value to compare.
 
 #### Response
+
+With `"debug": true`, the following example shows the extra field inside `data`.
+
+```json
+{
+    "debug": {
+        "funnel": {"candidates": 3, "after_threshold": 2, "returned": 1},
+        "similarity_threshold": 0.2,
+        "vector_similarity_weight": 0.3,
+        "dropped_total": 1,
+        "dropped": [
+            {
+                "chunk_id": "weak",
+                "similarity": 0.1,
+                "term_similarity": 0.1,
+                "vector_similarity": 0.1,
+                "reason": "below_similarity_threshold"
+            }
+        ]
+    }
+}
+```
+
+- `candidates` counts chunks scored after document and engine filtering and removal of stale hits.
+- `after_threshold` counts scores at or above the effective post-scoring threshold. This threshold is zero when the vector weight is zero.
+- `returned` counts chunks on the requested page after merging children into parents. In the example, two matching children share one parent.
+- `dropped_total` counts all candidates below the threshold. `dropped` lists up to 20 of them in descending score order, using the same score fields as returned chunks. Pagination and parent merging do not count as drops.
 
 Success:
 
