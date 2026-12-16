@@ -1332,11 +1332,17 @@ func (c *AgentComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[str
 				timeout = remaining
 			}
 		}
+		var once sync.Once
+		var result map[string]any
+		var err error
 		deferred := &runtime.DeferredStream{
 			Open: func(openCtx context.Context, sink runtime.AgentDeltaSink) (map[string]any, error) {
-				agentCtx, cancel := context.WithTimeout(openCtx, timeout)
-				defer cancel()
-				return c.invokeNow(runtime.WithAgentDeltaSink(agentCtx, sink), db, inputs)
+				once.Do(func() {
+					agentCtx, cancel := context.WithTimeout(openCtx, timeout)
+					defer cancel()
+					result, err = c.invokeNow(runtime.WithAgentDeltaSink(agentCtx, sink), db, inputs)
+				})
+				return result, err
 			},
 		}
 		return map[string]any{"content": deferred}, nil
