@@ -18,6 +18,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	dataset "ragflow/internal/service/dataset"
+	"ragflow/internal/testutil"
 )
 
 const (
@@ -30,6 +31,7 @@ func setupListDatasetsTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {

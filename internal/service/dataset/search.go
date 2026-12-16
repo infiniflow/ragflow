@@ -245,9 +245,13 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if method, _ := metadataFilter["method"].(string); method == "manual" && len(docIDs) == 0 {
 		// A bounded metadata selection can be intersected with the ACL in SQL,
 		// avoiding a full readable-document list before the intersection.
-		meta, metaErr := service.NewMetadataService().GetFlattedMetaByKBs(ctx, datasetIDs)
+		// The store is read lazily: the push-down normally answers this in one
+		// query, and a read failure keeps the old behaviour (the shortcut is
+		// skipped and the readable scope is resolved below instead).
+		candidates, metaErr := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter,
+			service.NewMetadataService().Loader(datasetIDs), question, nil, nil, datasetIDs)
 		if metaErr == nil {
-			manualCandidates = service.ApplyMetaDataFilter(ctx, metadataFilter, meta, question, nil, nil, datasetIDs)
+			manualCandidates = candidates
 			const maxMetadataACLCandidates = 1000
 			if len(manualCandidates) > 0 && len(manualCandidates) <= maxMetadataACLCandidates && manualCandidates[0] != service.NoMatchDocIDSentinel {
 				readableIDs, err := service.ListReadableDocumentIDs(ctx, datasetIDs, manualCandidates)
@@ -261,8 +265,15 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 		}
 	}
+	// coveredAllDocuments is set only when the readable list provably equals
+	// every document row of the datasets, read in the same snapshot. The checks
+	// below only narrow docIDs further, so a narrowed list can no longer stand
+	// for the whole dataset and the flag is dropped when the length changes.
+	coveredAllDocuments := false
+	listedDocuments := 0
 	if !metadataApplied {
-		docIDs, err = service.ListReadableDocumentIDs(ctx, datasetIDs, docIDs)
+		docIDs, coveredAllDocuments, err = service.ListReadableDocumentScope(ctx, datasetIDs, docIDs)
+		listedDocuments = len(docIDs)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
 		}
@@ -287,14 +298,20 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 	if !metadataApplied && len(metadataFilter) > 0 && manualCandidates == nil && len(docIDs) > 0 {
 		metadataSvc := service.NewMetadataService()
-		flattedMeta, err := metadataSvc.GetFlattedMetaByKBs(ctx, datasetIDs)
-		if err != nil {
-			common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
-			flattedMeta = make(common.MetaData)
+		// The store is read lazily. A read failure keeps the old behaviour: warn
+		// and filter over an empty view (no results) rather than searching
+		// unfiltered, which would return the documents the user excluded.
+		load := func(ctx context.Context) (common.MetaData, []string, error) {
+			flattedMeta, universe, err := metadataSvc.GetFlattedMetaByKBsWithDocIDs(ctx, datasetIDs)
+			if err != nil {
+				common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
+				return make(common.MetaData), nil, nil
+			}
+			return flattedMeta, universe, nil
 		}
 		// nil means the metadata filter produced no scope at all, so the
 		// request keeps the document scope it came with.
-		if filteredDocIDs := service.ApplyMetaDataFilter(ctx, metadataFilter, flattedMeta, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
+		if filteredDocIDs, _ := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter, load, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
 			docIDs = filteredDocIDs
 		}
 	}
@@ -302,6 +319,15 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		emptyLabels := map[string]float64{}
 		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
+
+	// A whole-dataset search hands the engine every readable document id as a
+	// doc_id terms filter, which exceeds the terms-query ceiling on a large
+	// corpus. When the readable set provably covers the whole dataset, the id
+	// list says nothing the kb_id filter does not already say, so drop it. A
+	// partial grant keeps the list and with it the per-document restriction, and
+	// so does any narrowing applied above: it can only shrink docIDs, so a
+	// changed length means the list no longer stands for the dataset.
+	elideDocScope := coveredAllDocuments && len(docIDs) == listedDocuments
 
 	// Apply cross_languages and keyword extraction
 	modifiedQuestion := question
@@ -360,7 +386,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
 		}
 		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
-		if includeDatasetProducts {
+		if elideDocScope {
+			retrievalReq.DocIDs = nil
+		} else if includeDatasetProducts {
 			// Dataset artifacts use dataset IDs instead of source document IDs.
 			retrievalReq.DocIDs = append(slices.Clone(docIDs), datasetIDs...)
 		}

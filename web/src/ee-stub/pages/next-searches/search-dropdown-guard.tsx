@@ -1,18 +1,17 @@
-import { ISearchAppProps } from '@/pages/next-searches/hooks';
 import { ReactNode } from 'react';
 
 type SearchDropdownGuardProps = {
-  dataset: ISearchAppProps;
+  canManage: boolean;
   showPrivilegeModal(): void;
   manageItems: ReactNode;
   deleteItems: ReactNode;
 };
 
-export function shouldShowSearchDropdown(_dataset: ISearchAppProps) {
-  return true;
-}
-
-export function canManageSearch(_operatorPermission = 0) {
+export function useCanManageSearch(
+  _operatorPermission = 0,
+  _tenantId?: string,
+) {
+  void _tenantId;
   return true;
 }
 

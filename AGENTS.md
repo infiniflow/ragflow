@@ -30,7 +30,7 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - `internal/`: main Go application code. Important subtrees:
 - `internal/agent/`: Go agent runtime, canvas execution, components, tool bindings, workflow helpers.
 - `internal/admin/`: Go admin routes, handlers, and services.
-- `internal/binding/cpp/`: C++ tokenizer binding built by `build.sh` for the Go server.
+- `internal/binding/`: Go tokenizer binding to the Infinity Rust analyzer. The source under `cpp/` builds the Windows tokenizer DLL.
 - `internal/cli/`: CLI parsing, HTTP transport, command execution, response formatting.
 - `internal/dao/`: Go data-access layer and persistence-facing helpers.
 - `internal/migration/`: explicit metadata migrations and the entry point for the historical baseline. Use `ragflow_server --migrate` for schema changes and upgrade backfills.
@@ -121,6 +121,9 @@ Rules:
 - `unit` (no tag) must stay free of external-service dependencies so `bash build.sh --test` runs without MySQL/MinIO/ES/Infinity/LLM. The native CGO static libraries (`office_oxide`/`pdfium`/`pdf_oxide`) are still required at build time and are wired by `build.sh --test`; that is expected, not an external service.
 
 ## Working Rules
+- Follow `.github/pull_request_template.md` when creating or updating a PR description.
+- Describe the full diff against the target branch. Refresh the description and evidence when the scope or behavior changes.
+- Preserve relevant human edits and keep verified results tied to the revisions tested. Replace stale text in place to avoid duplicate sections.
 - When reviewing documentation or code, inspect the full affected path and report all verifiable findings in one review; do not return after only a few findings and expose further issues in later rounds.
 - When handling review comments, independently verify each substantive claim against the current code or tests before accepting, rejecting, or acting on it.
 - Before editing, inspect the nearest code path that actually owns the behavior.

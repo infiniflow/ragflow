@@ -40,15 +40,18 @@ import { initialScoredSwitchValues } from '../../constant';
 import { ScoredSwitchFields } from './fields-editor';
 import { ScoredSwitchOptions } from './options-editor';
 import { ScoredSwitchTasks } from './tasks-editor';
-import { useCreateScoredSwitchFormSchema } from './use-form-schema';
+import {
+  type ScoredSwitchFormValues,
+  useCreateScoredSwitchFormSchema,
+} from './use-form-schema';
 import { useValues } from './use-values';
 
 function ScoredSwitchForm({ node }: INextOperatorForm) {
   const { t } = useTranslation();
   const values = useValues(node);
   const FormSchema = useCreateScoredSwitchFormSchema();
-  const form = useForm({
-    defaultValues: values,
+  const form = useForm<ScoredSwitchFormValues>({
+    defaultValues: values as ScoredSwitchFormValues,
     resolver: zodResolver(FormSchema),
   });
   useWatchFormChange(node?.id, form);

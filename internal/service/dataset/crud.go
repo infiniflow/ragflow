@@ -10,6 +10,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
@@ -639,11 +640,75 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 		if err := deleteDatasetChunkRuntimeTxEE(ctx, tx, kb.ID); err != nil {
 			return fmt.Errorf("delete dataset content history for %s: %w", kb.ID, err)
 		}
+		// A dataset that disappears must not leave a source binding behind: the
+		// orphan binding would block re-using the same folder (it looks like an
+		// overlap) and keep scheduling scans for a dataset that is gone.
+		if err := deleteDatasetConnectorBindingsTx(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset source bindings for %s: %w", kb.ID, err)
+		}
 		return nil
 	}); err != nil {
 		return plan, err
 	}
 	return plan, nil
+}
+
+// deleteDatasetConnectorBindingsTx removes the dataset's source bindings and
+// any local folder source that was theirs alone. Cloud connectors are kept even
+// when unbound: they are user-configured accounts, not per-dataset resources.
+func deleteDatasetConnectorBindingsTx(ctx context.Context, tx *gorm.DB, kbID string) error {
+	var bindings []entity.Connector2Kb
+	if err := tx.WithContext(ctx).Where("kb_id = ?", kbID).Find(&bindings).Error; err != nil {
+		return err
+	}
+	if len(bindings) == 0 {
+		return nil
+	}
+	connectorIDs := make([]string, 0, len(bindings))
+	for _, binding := range bindings {
+		connectorIDs = append(connectorIDs, binding.ConnectorID)
+	}
+	if err := tx.WithContext(ctx).Where("kb_id = ?", kbID).Delete(&entity.Connector2Kb{}).Error; err != nil {
+		return err
+	}
+	for _, connectorID := range connectorIDs {
+		var remaining int64
+		if err := tx.WithContext(ctx).Model(&entity.Connector2Kb{}).
+			Where("connector_id = ?", connectorID).Count(&remaining).Error; err != nil {
+			return err
+		}
+		if remaining > 0 {
+			continue
+		}
+		var connector entity.Connector
+		if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
+			return err
+		}
+		if connector.Source != "filesystem" {
+			continue
+		}
+		// The mirrored file rows and the queue entries belong to the source, not
+		// to the dataset: with the last binding gone they would be orphans that
+		// the next File page listing cannot place (their parent folder is being
+		// deleted) and that keep a task pointed at a dataset that no longer
+		// exists.
+		sourceType := "filesystem/" + connectorID
+		if err := tx.WithContext(ctx).Unscoped().
+			Where("source_type = ?", sourceType).Delete(&entity.File{}).Error; err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).
+			Where("connector_id = ?", connectorID).Delete(&entity.SyncLogs{}).Error; err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).Where("id = ?", connectorID).Delete(&entity.Connector{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CleanupDatasetExternal removes the non-transactional resources of a deleted
@@ -689,9 +754,7 @@ func (d *DatasetService) CleanupDatasetExternal(ctx context.Context, plan Datase
 	} else if err := storageImpl.RemoveBucket(cleanupCtx, plan.KBID); err != nil {
 		common.Error("Dataset cleanup could not remove bucket", err, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
 	}
-	if len(plan.DocIDs) > 0 {
-		d.deleteDatasetEngineData(cleanupCtx, &entity.Knowledgebase{ID: plan.KBID, TenantID: plan.TenantID}, plan.DocIDs)
-	}
+	d.deleteDatasetEngineData(cleanupCtx, &entity.Knowledgebase{ID: plan.KBID, TenantID: plan.TenantID})
 	// The metadata values of the removed documents live in the document engine,
 	// which the DB transaction cannot reach: drop them once the rows that named
 	// them are committed away.
@@ -1020,16 +1083,24 @@ func extractDocIDs(docs []entity.Document) []string {
 	return ids
 }
 
-// deleteDatasetEngineData cleans up engine-level chunks and metadata for all
-// documents in a dataset being deleted. Called before the DB transaction
+// deleteDatasetEngineData cleans up engine-level chunks and metadata for a
+// dataset being deleted, scoped by kb_id so it also runs when the last
+// document was already removed. Called after the DB transaction commits
 // because engine operations are not transactional.
-func (d *DatasetService) deleteDatasetEngineData(ctx context.Context, kb *entity.Knowledgebase, docIDs []string) {
-	if d.docEngine == nil || len(docIDs) == 0 {
+func (d *DatasetService) deleteDatasetEngineData(ctx context.Context, kb *entity.Knowledgebase) {
+	if d.docEngine == nil {
 		return
 	}
 	indexName := fmt.Sprintf("ragflow_%s", kb.TenantID)
 
-	if _, err := d.docEngine.DeleteChunks(ctx, map[string]interface{}{"doc_id": docIDs}, indexName, kb.ID); err != nil {
+	// Infinity keeps one chunk table per dataset, so dropping the dataset
+	// drops the table (a missing table is already success there). Other
+	// engines share their store, so delete this dataset's chunks by kb_id.
+	if d.docEngine.GetType() == string(engine.EngineInfinity) {
+		if err := d.docEngine.DropChunkStore(ctx, indexName, kb.ID); err != nil {
+			common.Logger.Warn(fmt.Sprintf("deleteDataset: failed to drop chunk table for kb %s: %v", kb.ID, err))
+		}
+	} else if _, err := d.docEngine.DeleteChunks(ctx, map[string]interface{}{"kb_id": kb.ID}, indexName, kb.ID); err != nil {
 		common.Logger.Warn(fmt.Sprintf("deleteDataset: failed to delete chunks for kb %s: %v", kb.ID, err))
 	}
 	if _, err := d.docEngine.DeleteMetadata(ctx, map[string]interface{}{"kb_id": kb.ID}, kb.TenantID); err != nil {

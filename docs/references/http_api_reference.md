@@ -9,7 +9,7 @@ sidebar_custom_props: {
 
 A complete reference for RAGFlow's RESTful API, including migration notes for RAGFlow 1.0. Before proceeding, please ensure you [have your RAGFlow API key ready for authentication](https://ragflow.io/docs/dev/acquire_ragflow_api_key).
 
-In the standard response envelope, `message` is always a non-empty string. Successful responses default to `"success"`; error responses contain a description of the error.
+In the standard response envelope, `message` is always a non-empty string. Successful responses default to `"success"`. Warning and error responses describe the condition in `message`.
 
 `data` is optional. Operation acknowledgments omit it; check `code` for success
 and `message` for the result description. Result payloads use objects or arrays.
@@ -57,6 +57,15 @@ RAGFlow responses may contain both an HTTP status code and a business code in th
 | 404 | Not found |
 | 409 | Conflict |
 | 500 | Server error |
+| 999 | Warning |
+
+Warning responses use HTTP `200` with `code: 999` in the response body. Read
+`message` for the warning text. The response omits `data`.
+
+```json
+{"code": 999, "message": "Some items were skipped."}
+```
+
 ---
 
 ## Migrate to 1.0
@@ -864,6 +873,8 @@ curl --request PUT \
   The builtin parser ID. Required when `parse_type` is `1`; must be omitted when `parse_type` is `2`.
 - `"pipeline_id"`: (*Body parameter*), `string`
   The ingestion pipeline ID. Required when `parse_type` is `2`; must be omitted when `parse_type` is `1`.
+- `"pipeline_version_id"`: (*Body parameter*), `string`
+  Required when switching to a custom pipeline. The version must belong to `pipeline_id`. If the pipeline is unchanged, omitting this field keeps its selected version; an empty value is rejected in Pipeline mode.
 - `"parser_config"`: (*Body parameter*), `object`
   The configuration settings for the dataset parser. RAGFlow 1.0 stores parser settings per ingestion-pipeline component; use component-scoped keys (keys containing `:`) as returned by the API. Legacy flat keys are ignored.
 

@@ -16,7 +16,7 @@ A record of the schema and data changes the Go backend applies to a RAGFlow data
 
 - The marker is a row in `system_settings` with the key `mysql_migration.database.version`.
 - For version-gated steps, the marker prevents a migration step from running again after that step has completed successfully.
-- Go defines the versions as constants: `modelMigrationBaseVersion` and `modelMigrationTargetVersion` in [migration_version.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration_version.go), `conversationHistoryTargetVersion` in [conversation_history_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/conversation_history_migration.go), `knowledgebaseParserConfigTargetVersion` in [migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration.go), and `ingestionParserConfigTargetVersion` in [ingestion_parser_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_parser_config_migration.go). The two parser-config constants share `v1.0.0-rc2.dev1`. The DSL multi-version backfill is gated by `dslVersionTargetVersion` (`v1.0.0-rc3.dev6`) in [dsl_version_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/dsl_version_migration.go). Resource-owner IDs are backfilled through `resourceUserIDMigrationTargetVersion` (`v1.0.0.1`) in [resource_user_id_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/resource_user_id_migration.go). Legacy ingestion component params are normalized through `ingestionLegacyConfigTargetVersion` (`v1.0.0.2`) in [ingestion_legacy_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_legacy_config_migration.go).
+- Go defines the versions as constants: `modelMigrationBaseVersion` and `modelMigrationTargetVersion` in [migration_version.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration_version.go), `conversationHistoryTargetVersion` in [conversation_history_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/conversation_history_migration.go), `knowledgebaseParserConfigTargetVersion` in [migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/migration.go), and `ingestionParserConfigTargetVersion` in [ingestion_parser_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_parser_config_migration.go). The two parser-config constants share `v1.0.0-rc2.dev1`. The DSL multi-version backfill is gated by `dslVersionTargetVersion` (`v1.0.0-rc3.dev6`) in [dsl_version_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/dsl_version_migration.go). Resource-owner IDs are backfilled through `resourceUserIDMigrationTargetVersion` (`v1.0.0.1`) in [resource_user_id_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/resource_user_id_migration.go). Legacy ingestion component params are normalized through `ingestionLegacyConfigTargetVersion` (`v1.0.0.2`) in [ingestion_legacy_config_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/ingestion_legacy_config_migration.go). Legacy `license` rows are handled through `licenseV1CleanupTargetVersion` (`v1.0.0.7`) and `licenseV2PreservedTargetVersion` (`v1.0.0.8`) in [license_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/license_migration.go). The enterprise-only step that converts superuser-configured provider rows to system providers is gated by `superuserModelProviderScopeTargetVersion` (`v1.0.0.9`) in [superuser_model_provider_migration_ee.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/superuser_model_provider_migration_ee.go); it uses the separate marker `mysql_migration.enterprise.superuser_provider.version`.
 - The current permission migration targets `permissionMigrationTargetVersion` (`v1.0.0-rc3.dev4`) in [permission_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/permission_migration.go). Tenant default-model migration targets `tenantDefaultModelsTargetVersion` (`v1.0.0-rc3.dev5`) in [tenant_default_models_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/tenant_default_models_migration.go).
 - The compilation queue split records `knowledgeCompileQueueTargetVersion` (`v1.0.0-rc3.dev5`), defined in [knowledge_compile_queue_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/knowledge_compile_queue_migration.go), after both queues finish. Source-column presence controls the queue copy even when the marker already contains this or a newer version.
 - A version-gated step runs when the stored version is lower than the step's version. Versions are compared with Python PEP 440 semantics, where a `dev` prerelease sorts *before* the release it precedes (`v1.0.0-rc1.dev1` < `v1.0.0-rc1`). A missing or unparsable marker never skips a step.
@@ -32,6 +32,51 @@ upgrade below. Application startup requires the same version as the binary.
 The baseline uses the historical `system_settings` marker. Migration `000001`
 deletes the `mysql_migration.database.version` setting after the baseline
 completes. Other system settings are preserved.
+
+After the historical baseline and steps through `000008`, `000009` adds
+`conversation_message.turn_view` if the column is missing. Older messages
+keep a null snapshot. `000010` creates `chat_turn` and `chat_turn_operation`
+and verifies the request, active session and heartbeat indexes. MySQL uses
+`utf8mb4_bin` on both tables for case-sensitive receipt IDs. Apply both
+steps before enabling the updated chat services. Active turns hold a unique
+session slot until they finish. Receipts follow the session lifetime.
+
+If an executor dies, verify that its process and any remote work have stopped
+and that its tool bindings have been revoked. A superuser can then submit 1–100
+distinct, verified turn IDs to `POST /api/v1/admin/chat-turns/confirm-exit` on
+the admin service with the usual `Authorization` header and a JSON body such as
+`{"turn_ids":["turn-a","turn-b"]}`. The `confirmed` count includes only newly
+confirmed active slots in `recovering` or `deleted` state. The next recovery
+scan fences and releases those slots. A count of zero can mean the scanner
+has yet to mark a stale turn as `recovering`. Check the receipt and retry
+the same verified IDs once recovery begins. Repeating the request is safe.
+
+Migrations `000004`, `000006` and `000008` rewrite stored `parser_config` in
+`knowledgebase` and `document`. `000004` normalizes the PDF family onto a `parse_method` engine
+token plus `layout_recognizer` instance. `000006` normalizes the image family
+onto the `ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`
+reference, and `image_vision_model_id` override; it consumes the retired
+`ocr_model_id` and `deepdoc_instance_id` keys. `000008` moves XiaomiOCR
+composite selectors into `layout_recognizer` and sets `parse_method` to
+`xiaomiocr`, including setups with a DeepDoc placeholder. The steps are
+idempotent. A row whose image setup has a wrong-typed legacy field is left
+untouched by `000006` and reports an explicit error at parser construction
+time. Apply these migrations before starting services that read these configs.
+
+Migrations `000012` and `000013` add and backfill the columns a zero-copy source
+records its address in: `document.source_locator` / `source_revision` /
+`source_dir`, `file.source_identity` / `source_locator`,
+`connector.root_identity` / `source_state`, and `connector2kb.import_mode`.
+Every column is nullable or defaulted, so existing rows keep their meaning (a
+NULL locator is still "RAGFlow holds the copy"); existing bindings default to
+`import_mode = 'copy'`. `000012` only adds a column when it is missing, so
+rerunning it after a partially applied upgrade is a no-op; `000013` derives
+`source_dir` from `source_locator` for rows that already have a locator (a no-op
+on an upgrade from upstream main, where no zero-copy rows exist yet; it repairs
+databases that ran an earlier draft of this branch). An existing store needs
+both: the SQLite path creates missing tables but never alters an existing one, so
+without them a server started against an older database keeps failing every
+document-list request with `no such column: source_dir`.
 
 Migration `000002` adds nullable connector name, dataset name, owner user ID,
 nickname, and email snapshots to `sync_logs`. New sync and prune tasks capture
@@ -49,22 +94,23 @@ remove whole sync logs keep their behavior.
 
 The baseline runs from [the legacy migration wrapper](https://github.com/infiniflow/ragflow/blob/main/internal/migration/legacy.go).
 
-1. `RunMigrations` — manual, idempotent steps plus the two versioned tenant model steps. This includes `migrateColumnWidths`, which widens `pipeline_operation_log.pipeline_title`, `tenant.name`, and the `tenant_*id` model-reference columns only when the existing column is narrower. Runs *before* `AutoMigrate` because it has to observe the legacy schema.
+1. `RunMigrations` — manual, idempotent steps plus the two versioned tenant model steps. This includes `migrateColumnWidths`, which widens `pipeline_operation_log.pipeline_title` (`ALGORITHM=COPY`), `tenant.name` (`ALGORITHM=INPLACE`), and the `tenant_*id` model-reference columns only when the existing column is narrower. Runs *before* `AutoMigrate` because it has to observe the legacy schema.
 2. `migrateIngestionLogRunIdentity` — ingestion log columns and indexes.
 3. `migrateUserTenantDuplicates` — deduplicates memberships before `AutoMigrate` creates their unique index.
 4. `AutoMigrate` — converges every ORM model, including the compilation queue tables. Existing MySQL `datetime` columns retain their stored fractional-second precision.
-5. `migrateConversationHistory` — runs *after* `AutoMigrate`, which creates the child tables it backfills.
-6. `migrateIngestionParserConfigs` — converts ingestion settings on datasets and documents, then invokes the existing `migrateKnowledgebaseParserConfig` cleanup. Both run after the conversation split so the shared marker cannot skip that split.
+5. `migrateConversationHistory` — writes parent payloads directly to the message tables created by `AutoMigrate`. It also copies and drops any reference tables left by an earlier migration.
+6. `migrateIngestionParserConfigs` — converts ingestion settings on datasets and documents, then invokes the existing `migrateKnowledgebaseParserConfig` cleanup. Both run after the conversation backfill because they advance the shared marker.
 7. `migrateTenantModelMaxTokens` — backfills model context windows before advancing the marker to its target.
 8. `migratePermissions` — applies the cumulative permission migration through `v1.0.0-rc3.dev4`. The enterprise hook runs before the shared version check.
 9. `migrateTenantDefaultModels` — moves tenant-wide model selections to owner memberships, drops the tenant columns, and records `v1.0.0-rc3.dev5`.
 10. `migrateTenantModelProviderUserUniqueIndex` — reconciles provider ownership indexes.
 11. `migrateKnowledgeCompileQueues` — copies the existing compilation queues and drops their source columns, then records `v1.0.0-rc3.dev5` if the marker is older. It runs after tenant default-model migration so the queue split cannot make that step skip its data changes. Queue copying remains gated on source-column presence even when the preceding step has already recorded `dev5`.
 12. `MigrateDSLVersionColumns` and `BackfillDSLVersionBindings` — add pipeline version columns and bind existing dataflow canvases, then record `v1.0.0-rc3.dev6`.
-13. `migrateConversationReferences` — move answer references into message rows and record `v1.0.0-rc3.dev7`.
-14. `migrateResourceUserIDs` — backfills resource `user_id` values from their owner columns and records `v1.0.0.1`. `AutoMigrate` creates the columns before this step runs.
-15. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`.
-16. `migrateAgentSessionVersions` — restores live drafts for automatically pinned sessions, removes obsolete workflow storage, and records `v1.0.0.6`. Desktop SQLite runs this step after converging the schema.
+13. `migrateResourceUserIDs` — backfills resource `user_id` values from their owner columns and records `v1.0.0.1`. `AutoMigrate` creates the columns before this step runs.
+14. `migrateIngestionLegacyConfigs` — normalizes top-level flat and component-node legacy ingestion params in datasets, documents, and custom canvas DSLs, then records `v1.0.0.2`.
+15. `migrateAgentSessionVersions` — restores live drafts for automatically pinned sessions, removes obsolete workflow storage, and records `v1.0.0.6`. Desktop SQLite runs this step after converging the schema.
+16. `migrateLegacyLicense` — decrypts each `license` row and deletes only V1 payloads, recording `v1.0.0.7` when a row was deleted and `v1.0.0.8` when every row is valid V2. This clears V1 license payloads that `DecodeLicenseV2` cannot parse while preserving valid V2 licenses; the admin creates a fresh V2 trial license on startup when the table is empty. A payload that cannot be classified leaves the whole step a no-op: no row is deleted and no version is recorded.
+17. `migrateSuperuserModelProviderScope` (enterprise only) — reads users with `is_superuser = 1` and clears `tenant_id` and `user_id` on their `tenant_model_provider` rows, then records `v1.0.0.9` in `mysql_migration.enterprise.superuser_provider.version`. Superusers configure providers through the admin API where providers are system scoped, so the tenant-scoped rows copied from legacy `tenant_llm` data are not reachable for them. The stage runs after the tenant model data migration and the `user_id` backfill in `migratePermissions`. If a system provider with the same `provider_name` already exists, the duplicate tenant-scoped row is removed and its `tenant_model_instance` / `tenant_model` references are repointed to the system row so the user-scoped unique index stays valid. The community build runs a no-op stub: providers there are always user-scoped.
 
 The baseline also ensures `user.last_login_tenant`, adds conversation-list indexes, ensures `ingestion_task.pipeline_log_id`, and seeds system settings.
 
@@ -76,7 +122,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 |-------------------|--------------------------------------------------------------------------------------------------------------|------------------------------------|
 | `v0.26.0`         | Rebuild the tenant model tables from `tenant_llm` and normalize stored model ids                             | `modelMigrationBaseVersion`        |
 | `v0.27.2`         | Seed factory-declared models, merge `model_type` into an integer bitmask, populate the `tenant_*_id` columns | `modelMigrationTargetVersion`      |
-| `v1.0.0-rc1`      | Split conversation message and reference payloads into child tables                                          | `conversationHistoryTargetVersion` |
+| `v1.0.0-rc1`      | Backfill messages and references directly into message rows for databases with parent payloads                | `conversationHistoryTargetVersion` |
 | `v1.0.0-rc2.dev1` | Convert Python ingestion settings in dataset/document `parser_config` onto pipeline components, then remove retired dataset `raptor` / `graphrag` sections | `ingestionParserConfigTargetVersion` / `knowledgebaseParserConfigTargetVersion` |
 | `v1.0.0-rc3.dev1` | Permission ownership columns, nullable inviters, and unique tenant memberships | Historical permission target; included in the current cumulative permission migration |
 | `v1.0.0-rc3.dev2` | No standalone community migration is defined in the checked-in code or its history | No separate community gate |
@@ -85,15 +131,27 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `v1.0.0-rc3.dev5` | Move tenant default-model selections to owner memberships and drop the tenant columns | `tenantDefaultModelsTargetVersion` |
 | `v1.0.0-rc3.dev5` | Split compilation queues into `knowledge_compile_docs_backlog` and `knowledge_compile_docs_inflight`, then drop their source columns | `knowledgeCompileQueueTargetVersion`; source-column presence controls copying |
 | `v1.0.0-rc3.dev6` | Lock existing dataflow-canvas dataset/document bindings to the canvas latest version (the `pipeline_version_id` columns are added by the version-less step below) | `dslVersionTargetVersion` |
-| `v1.0.0-rc3.dev7` | Store conversation references in each assistant message | `conversationReferenceTargetVersion` |
+| `v1.0.0-rc3.dev7` | Historical marker for storing references in assistant messages | `conversationReferenceVersion`; current baseline uses the marker and source-table presence to decide whether cleanup is needed |
 | `v1.0.0.1` | Backfill resource-owner `user_id` values from `created_by` or `tenant_id` | `resourceUserIDMigrationTargetVersion` |
 | `v1.0.0.2` | Normalize legacy Extractor / TitleChunker / TokenChunker params in `knowledgebase`, `document`, `user_canvas`, and `user_canvas_version` | `ingestionLegacyConfigTargetVersion` |
 | `v1.0.0.6` | Restore live drafts for agent sessions and remove automatic draft snapshots and earlier checkpoint DSL storage | `agentSessionVersionTargetVersion` |
+| `v1.0.0.7` | Delete legacy V1 `license` rows so the Go admin can decode or recreate the license | `licenseV1CleanupTargetVersion` |
+| `v1.0.0.8` | Confirm remaining `license` rows use the current V2 format and preserve them | `licenseV2PreservedTargetVersion` |
+| `v1.0.0.9` (EE, `mysql_migration.enterprise.superuser_provider.version`) | Clear `tenant_id` and `user_id` on model providers belonging to superusers | `superuserModelProviderScopeTargetVersion` |
 | Unversioned | Preserve the precision of existing MySQL `datetime` columns during `AutoMigrate` | Stored column type checked on each run; no version marker |
 | `000001`          | Delete the historical `mysql_migration.database.version` setting                                             | Highest applied `database_version.id` is below `1` |
 | `000002` | Preserve identity snapshots in `sync_logs` and fill existing rows from surviving resources | Explicit migration runner |
+| `000004` | Normalize stored PDF `parser_config` setups (`parse_method` engine token + `layout_recognizer` instance) | Explicit migration runner |
+| `000006` | Normalize stored image `parser_config` setups (`ocr_enabled` switch, `parse_method` engine token, `layout_recognizer`, `image_vision_model_id`) | Explicit migration runner |
+| `000007` | Record the source documents for dataset-version pages in Enterprise | Explicit migration runner (no-op in OSS) |
+| `000008` | Normalize stored XiaomiOCR PDF selections onto `parse_method` and `layout_recognizer` | Explicit migration runner |
+| `000009` | Add nullable turn snapshots to chat messages | Explicit migration runner, column presence |
+| `000010` | Create turn and operation receipts with request and execution ownership indexes | Explicit migration runner, table and index presence |
+| `000011` | Add `sync_logs.fetch_retry_set`, the retry set a run hands to the next sync task | Explicit migration runner, column presence |
+| `000012` | Add the zero-copy source columns on `document`, `file`, `connector` and `connector2kb` | Explicit migration runner |
+| `000013` | Backfill `document.source_dir` from `document.source_locator` for mirrored documents | Explicit migration runner |
 
-The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither.
+The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither. The enterprise-only `v1.0.0.9` superuser provider step runs after the `user_id` backfill in `migratePermissions` (`v1.0.0-rc3.dev4`) and is tracked by its own marker, so a database already past the shared backfill still runs the clearing step once.
 
 The `dev1`–`dev4` permission entries below describe the development history. They are consolidated into the current `migratePermissions` body targeting `dev4`; they are not four independent migration functions. The two `dev5` changes run in the order listed above and share the database version marker. A `dev5` marker alone does not prove that the compilation queue columns have been removed.
 
@@ -153,32 +211,20 @@ On success the step writes `v0.27.2` into the version marker.
 
 ## v1.0.0-rc1
 
-This step only prepares the schema owned by `v1.0.0-rc1`; dropping the legacy payload columns is out of its scope.
+For upgrades from versions older than `v1.0.0-rc1`, the baseline reads the
+`message` and `reference` payloads from `conversation` and `api_4_conversation`.
+It inserts directly into `conversation_message` and `api_4_conversation_message`
+with references stored on the corresponding assistant rows. Message positions
+come from their array indexes. References follow assistant order after the first
+user message. A saved inline reference object takes precedence over the matching
+parent entry.
 
-### Schema changes
-
-| Table                                | Change                                                                                                                                                                                                                                                                                                                                               |
-|--------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `conversation_message`               | Created by `AutoMigrate`. Composite PK `(conversation_id, position)`; columns `message_id`, `role`, `content`, `content_type`, `status`, `thumb_up`, `feedback`, `created_at`, `metadata`; composite index `message_lookup (conversation_id, message_id, role, position)`; foreign key `conversation_id → conversation.id` with `ON DELETE CASCADE`. |
-| `conversation_reference`             | Created by `AutoMigrate`. Composite PK `(conversation_id, position)`; columns `reference` (longtext), `message_position`; foreign key `conversation_id → conversation.id` with `ON DELETE CASCADE`.                                                                                                                                                  |
-| `api_4_conversation_message`         | Same shape as `conversation_message`, parented by `api_4_conversation`.                                                                                                                                                                                                                                                                              |
-| `api_4_conversation_reference`       | Same shape as `conversation_reference`, parented by `api_4_conversation`.                                                                                                                                                                                                                                                                            |
-| `conversation`, `api_4_conversation` | Unchanged by this step: the legacy `message` and `reference` payload columns stay in place. The Go schema marks both `gorm:"-"`, so only a probe model can still read them.                                                                                                                                                                          |
-
-### Data migration
-
-| Table                                                    | Change                                                                                                                                                                                                                                                                        |
-|----------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `conversation_message`, `api_4_conversation_message`     | Each element of the parent row's `message` JSON array becomes one row, `position` being its index in the array.                                                                                                                                                               |
-| `conversation_reference`, `api_4_conversation_reference` | Each entry of the parent row's `reference` JSON array becomes one row, `position` being its index in the array. `message_position` stays `NULL`: the payload carries no message binding, and only references written together with a message by the current code path set it. |
-
-Execution details:
-
-- Conversations are processed in cursor-ordered batches of 100, each batch in its own transaction, so an interrupted run resumes from the last committed batch.
-- A conversation that already has rows in either child table is left untouched: rows written after the split took effect win over the payload, so a rerun neither duplicates nor clobbers them.
-- Parent tables without `message` and `reference` columns are skipped.
-
-On success the step writes `v1.0.0-rc1` into the version marker.
+The backfill checks which payload columns exist on each parent table. It reads
+up to 100 conversations in ID order and writes each batch in one transaction.
+On retry, the query excludes conversations with existing message rows or rows
+in a historical reference table before fetching their payloads. The parent
+tables retain the original payload columns. The baseline records `v1.0.0-rc1`
+after both parent tables have been processed.
 
 ---
 
@@ -216,7 +262,7 @@ The initial permission migration introduced these changes, now retained in the c
 
 | Table | Schema and data change |
 |-------|------------------------|
-| `user_tenant` | Makes `invited_by` nullable, widens `status` to `varchar(16)`, and adds unique index `idx_user_tenant_user_tenant (user_id, tenant_id)`. |
+| `user_tenant` | Makes `invited_by` nullable (MySQL `ALGORITHM=INPLACE`, one-time, full-table-copy level), preserves the stored `status varchar(1)` with no DB default on upgraded databases instead of widening it, and adds unique index `idx_user_tenant_user_tenant (user_id, tenant_id)`. New installs still use the declared `varchar(16) DEFAULT '1'`. |
 | `tenant_model_provider` | Adds `user_id varchar(32)` and fills missing or empty owners from `tenant_id`. |
 | `api_token` | Adds nullable `user_id varchar(32)` and fills missing or empty owners from `tenant_id`. |
 | `user_canvas` | Adds nullable `tenant_id varchar(32)` and fills missing or empty tenant IDs from `user_id`. |
@@ -325,8 +371,8 @@ Adds a nullable `reference` LONGTEXT column to `conversation_message` and
 reference object directly on their message row.
 
 Run `ragflow_server --migrate` with writers stopped before starting the new
-services. The migration copies `conversation_reference` and
-`api_4_conversation_reference` into the corresponding assistant messages. It
+services. If an earlier upgrade created reference tables, the baseline copies
+`conversation_reference` and `api_4_conversation_reference` into the corresponding assistant messages. It
 uses `message_position` when present; older array entries follow assistant
 order after the first user message, excluding the prologue. Rows are read in
 batches of 100 and written in transactions. Reruns preserve reference objects
@@ -344,9 +390,9 @@ warning. These include references left behind by deleted messages, empty histori
 and unsuccessful turns. They are removed with the source tables and are never
 attached to another answer. Invalid JSON or a copy error stops the migration before
 either source table is dropped. Resolve the reported issue and rerun it. Completed
-batches are safe to retry. The marker advances to `v1.0.0-rc3.dev7` only after both
-copies and table drops finish. A failed table drop can be retried even if the
-other source table has already been dropped.
+batches are safe to retry. A failed table drop can be retried even if the other
+source table has already been dropped. The baseline proceeds to the remaining
+versioned steps after the conversation migration completes.
 
 Session responses return `reference` within each answer, with no session-level
 reference array when `include_reference=true`. Clients must read
@@ -441,6 +487,21 @@ Older layouts can contain `api_4_conversation.dsl` and stored checkpoint workflo
 
 Paused draft sessions resume with the current draft. If an edit changes the graph expected by the checkpoint, the resume can fail. Explicitly pinned sessions resume with their saved version.
 
+---
+
+## v1.0.0.7 and v1.0.0.8
+
+Older SaaS deployments store a V1 license payload in `license`; `DecodeLicenseV2` fails on its string `version` field. Deployments that already installed a V2 license must keep it. `migrateLegacyLicense` in [license_migration.go](https://github.com/infiniflow/ragflow/blob/main/internal/dao/license_migration.go) therefore has two versioned rules:
+
+- `v1.0.0.7` (`licenseV1CleanupTargetVersion`) applies when at least one row is V1. Those rows are deleted by `DELETE FROM license WHERE id = ?`, and the marker records `v1.0.0.7`.
+- `v1.0.0.8` (`licenseV2PreservedTargetVersion`) applies when every row decodes as V2, or when the table is absent or empty. No V2 row is deleted, and the marker advances to `v1.0.0.8`.
+
+Neither rule runs when a payload cannot be classified, which is what an OSS build reports for every row because it carries no license keys. Such a pass deletes nothing and leaves the marker where it was, so the step stays pending and a build that can classify the payloads applies it later.
+
+The two passes are idempotent: a marker already at `v1.0.0.8` or newer skips the migration. A V1-only database is cleaned on the first pass and reaches `v1.0.0.8` on the next startup; a V2 database goes directly to `v1.0.0.8`. The admin generates a new V2 trial license on startup when `license` is empty; install an official V2 license through `POST /system/license` as usual.
+
+Both versions follow `v1.0.0.6`, sort after the latest `saas_v0.26.4-x` tag, and sort before the expected `1.1.0-1-mt` release tag, so upgrades from that branch apply the correct rule once before the new release.
+
 ## Version-less steps
 
 These steps are not gated by the version marker. They use schema or data checks to make repeated execution safe. These steps run in the historical baseline during `ragflow_server --migrate`.
@@ -454,6 +515,110 @@ Changing a model's precision tag does not change an existing column's precision;
 that requires an explicit migration. Manual migrations apply their declared
 column definitions.
 
+### Existing MySQL column definitions
+
+For the fields below, MySQL `AutoMigrate` preserves accepted stored types instead
+of issuing type normalization DDL. The policy checks the actual table and column
+on every run. Missing tables and columns use the fresh MySQL definitions below,
+selected by `migrationAwareDialector.DataTypeOf`. Entity declarations and
+non-MySQL type mappings are unchanged.
+
+| Fields | Preserved existing type | Preserved SQL default | Fresh MySQL definition |
+|--------|------------------------|----------------------|-------------------|
+| `tenant.credit` | Signed `INT` or `BIGINT` | Absent or `512` | `INT NOT NULL DEFAULT 512` |
+| `file_commit.file_count`, `knowledgebase.chunk_num` | Signed `INT` or `BIGINT` | Absent or `0` | `INT NOT NULL DEFAULT 0` |
+| `file.size` | Signed `INT` or `BIGINT` | Absent | `INT NOT NULL`, no SQL default |
+| `file.source_type` | `VARCHAR(128)` | Absent | `VARCHAR(128) NOT NULL` |
+| `dialog.llm_id` | `VARCHAR(128)` | Absent or empty string; stored `NULL` is also preserved | `VARCHAR(128) NOT NULL` |
+| `dialog.prompt_type` | `VARCHAR(16)` | Absent | `VARCHAR(16) NOT NULL DEFAULT 'simple'` |
+| `dialog.top_k` | Signed `INT` or `BIGINT` | Absent | `BIGINT` |
+| `task.from_page`, `task.priority`, `task.retry_count` | Signed `INT` or `BIGINT` | Absent or `0` | `BIGINT DEFAULT 0` |
+| `task.to_page` | Signed `INT` or `BIGINT` | Absent or `100000000` | `BIGINT DEFAULT 100000000` |
+| `task.process_duration`, `task.progress` | `FLOAT` or `DOUBLE` | Absent or `0` | `DOUBLE DEFAULT 0` |
+| `task.digest` | `TEXT` or `LONGTEXT` | Absent | `LONGTEXT` |
+| `chat_channel.status` | Signed `INT` or `BIGINT` | Absent or `1` | `INT NOT NULL DEFAULT 1` |
+| `api_4_conversation.tokens`, `round`, `thumb_up` | Signed `INT` or `BIGINT` | Absent or `0` | `INT NOT NULL`, no SQL default |
+| `api_4_conversation.errors` | `TEXT` or `LONGTEXT` | Absent | `TEXT`, as declared by the entity |
+| `connector.refresh_freq`, `connector.prune_freq` | Signed `INT` or `BIGINT` | Absent or `0` | `BIGINT DEFAULT 0` |
+| `connector.timeout_secs` | Signed `INT` or `BIGINT` | Absent or `3600` | `BIGINT DEFAULT 3600` |
+| `connector.status` | `VARCHAR(16)` | Absent or `schedule`; stored `NULL` is also preserved | `VARCHAR(16) NOT NULL DEFAULT 'schedule'` |
+| `connector2kb.auto_parse` | `VARCHAR(1)` | Absent or `1` | `VARCHAR(1) NOT NULL DEFAULT '1'` |
+| `document.thumbnail` | `TEXT` or `LONGTEXT` | Absent | `LONGTEXT`, as declared by the entity |
+| `document.token_num`, `document.chunk_num` | Signed `INT` or `BIGINT` | Absent or `0` | `BIGINT DEFAULT 0` |
+| `document.progress`, `document.process_duration` | `FLOAT` or `DOUBLE` | Absent or `0` | `DOUBLE DEFAULT 0` |
+| `memory.avatar` | `TEXT` or `LONGTEXT` | Absent | `LONGTEXT NULL`, as declared by the entity |
+| `memory.memory_type` | Signed `INT` or `BIGINT` | Absent or `1` | `BIGINT DEFAULT 1` |
+| `memory.memory_size` | Signed `INT` or `BIGINT` | Absent or `5242880` | `BIGINT NOT NULL DEFAULT 5242880` |
+| `memory.temperature` | `FLOAT` or `DOUBLE` | Absent or `0.5` | `DOUBLE NOT NULL DEFAULT 0.5` |
+| `sync_logs.task_type` | `VARCHAR(32)` | Absent | `VARCHAR(32) NOT NULL DEFAULT 'sync'` |
+| `sync_logs.new_docs_indexed`, `sync_logs.total_docs_indexed`, `sync_logs.docs_removed_from_index`, `sync_logs.error_count` | Signed `INT` or `BIGINT` | Absent or `0` | `BIGINT DEFAULT 0` |
+| `search.avatar`, `search.description` | `TEXT` or `LONGTEXT` | Absent | `LONGTEXT NULL`, as declared by the entity |
+| `search.tenant_id` | `VARCHAR(32)` | Absent; stored `NULL` is also preserved | `VARCHAR(32) NOT NULL` |
+| `compilation_template.config` | `TEXT` or `LONGTEXT` | Absent | `TEXT NOT NULL`, as declared by the entity |
+| `compilation_template.is_builtin` | `BOOL` or `TINYINT(1)` | Absent | Boolean `NOT NULL DEFAULT false` |
+| `compilation_template.status` | `VARCHAR(1)` | Absent | `VARCHAR(1) DEFAULT '1'` |
+| `compilation_template_group.status` | `VARCHAR(1)` | Absent | `VARCHAR(1) DEFAULT '1'` |
+| `group_info.owner_id`, `group_info.tenant_id`, `group_member.member_id`, `group_member.group_id` (enterprise) | `VARCHAR(32)` | Absent; stored `NULL` is also preserved | `VARCHAR(32) NOT NULL` |
+| `permission.tenant_id`, `permission.resource_type` (enterprise) | `VARCHAR(32)` | Absent; stored `NULL` is also preserved | `VARCHAR(32) NOT NULL` |
+| `permission.resource_id` (enterprise) | `VARCHAR(32)` or `VARCHAR(255)` | Absent | `VARCHAR(255)`, as declared by the entity |
+| `billing_pricepoint.consuming_point_amount` (enterprise) | Signed `INT` or `BIGINT` | Absent or `0` | `BIGINT NOT NULL DEFAULT 0` |
+| `billing_payment_order.customer_id` (enterprise) | `VARCHAR(255)` | Absent | `VARCHAR(255) NOT NULL DEFAULT ''` |
+| `billing_payment_order.payment_type`, `billing_payment_order.payment_status` (enterprise) | `VARCHAR(32)` or `VARCHAR(255)` | Absent | `VARCHAR(32)`, payment_status `NOT NULL` |
+| `billing_product.priority` (enterprise) | Signed `INT` or `BIGINT` | Absent or `0` | `INT NOT NULL`, no SQL default |
+| `billing_product.version` (enterprise) | Signed `INT` or `BIGINT` | Absent | `INT NOT NULL`, no SQL default |
+| `user.login_channel` | `VARCHAR(191)` or `VARCHAR(255)` | Absent or empty string | `VARCHAR(255) NULL` |
+| `billing_product.task_priority`, `product_type` (enterprise) | `VARCHAR(255)` or `LONGTEXT` | Absent or empty string | `VARCHAR(255) NOT NULL` |
+| `canvas_template.avatar` | `TEXT` or `LONGTEXT` | Absent or empty string | `LONGTEXT NULL`, as declared by the entity |
+| `tenant_llm.api_key` | `TEXT` or `LONGTEXT` | Absent or empty string | `TEXT NULL`, as declared by the entity |
+| `canvas_template.canvas_category` | `VARCHAR(32)` | Absent | `VARCHAR(32) NOT NULL DEFAULT 'agent_canvas'` |
+| `user_canvas.avatar`, `user_canvas_version.description` | `TEXT` or `LONGTEXT` | Absent | `LONGTEXT NULL`, as declared by the entity |
+| `user_canvas_version.release` | `BOOL` or `TINYINT(1)` | Absent or `0`; stored `NULL` is also preserved | Boolean `NOT NULL DEFAULT false` |
+| `user_canvas.canvas_category` | `VARCHAR(32)` | Absent or `agent_canvas`; stored `NULL` is also preserved | `VARCHAR(32) NOT NULL DEFAULT 'agent_canvas'` |
+| `billing_subscription.plan_name`, `billing_subscription.customer_id`, `billing_subscription.subscription_id`, `billing_subscription.subscription_status` (enterprise) | `VARCHAR(255)` | Absent | `VARCHAR(255) NOT NULL`, with the declared defaults (`'trial'` or `''`) |
+| `billing_subscription.status` (enterprise) | `VARCHAR(16)` or `VARCHAR(255)` | Absent; stored `NOT NULL` is also preserved | `VARCHAR(16) NULL` |
+| `billing_point_account.consumed_plan_points`, `billing_point_account.addon_purchased_points`, `billing_point_account.consumed_addon_points`, `billing_point_account.held_points` (enterprise) | Signed `INT` or `BIGINT` | Absent or `0` | `BIGINT NOT NULL DEFAULT 0` |
+| `billing_point_ledger.source` (enterprise) | `VARCHAR(16)` | Absent | `VARCHAR(16) NOT NULL DEFAULT 'plan'` |
+| `billing_point_hold.plan_points`, `billing_point_hold.addon_points` (enterprise) | Signed `INT` or `BIGINT` | Absent or `0` | `BIGINT NOT NULL DEFAULT 0` |
+| `billing_point_hold.status` (enterprise) | `VARCHAR(32)` | Absent | `VARCHAR(32) NOT NULL DEFAULT 'held'` |
+| `file_commit.message` | `VARCHAR(512)` or `VARCHAR(1024)` | Absent or empty string | `VARCHAR(512) NOT NULL DEFAULT ''` |
+
+Accepted integer types may include a display width. Existing numeric columns
+retain their `NULL` or `NOT NULL` setting; this step neither backfills stored
+NULLs nor tightens nullable columns. New MySQL numeric columns are `NOT NULL`.
+For nonnumeric columns, nullability normally follows the model, as shown in the
+fresh MySQL definitions. `connector.status`, `dialog.llm_id`, `search.tenant_id`,
+`user_canvas.canvas_category`, and `user_canvas_version.release` are explicit
+exceptions: older releases stored them as nullable while the Go models declare
+`NOT NULL`, so the stored nullability is preserved to avoid a table rebuild.
+The enterprise-only `group_info.owner_id`, `group_info.tenant_id`,
+`group_member.member_id`, and `group_member.group_id` follow the same rule, as
+do `permission.tenant_id`, `permission.resource_type`,
+`billing_payment_order.payment_type`, and `billing_subscription.status` (the
+last two are nullable in Go but `NOT NULL` on disk).
+
+`tenant_model.model_type` is the one deliberate type change in this batch: the
+`v1.0.0-rc1` migration already rewrites the legacy model names into bitmask
+integers before `AutoMigrate` runs, so GORM converts `VARCHAR(32)` to `INT`
+exactly once on upgrade and converges silently afterwards. It is not covered by
+the preservation policy above.
+
+Preserved `INT` columns retain their signed 32-bit capacity, including the upper
+limit of 2,147,483,647. Preserved VARCHAR and TEXT columns retain their storage
+limits as well.
+
+An absent SQL default remains absent even when the Go model declares a default
+for application inserts. Other defaults outside the listed forms follow normal
+migration handling. Type preservation applies independently: a necessary ALTER
+for another attribute still retains a supported existing type, including
+`BIGINT`, `LONGTEXT`, and `VARCHAR(255)`. The policy does not reverse earlier
+migrations. Unsupported types and unrelated columns follow normal migration
+handling, and required index and other schema changes still run.
+
+The earlier manual type migration also preserves nullable
+`tenant_llm.api_key LONGTEXT`, so it cannot narrow the column before
+`AutoMigrate` inspects it. Matching nullable `TEXT` is already a no-op. The
+separate required widening of `tenant_model_instance.api_key` is unchanged.
+
 ### Schema changes
 
 | Table                                                                                      | Change                                                                                                                                                                                                                                                                                                                                        |
@@ -461,10 +626,11 @@ column definitions.
 | `tenant_llm`                                                                               | Composite primary key `(tenant_id, llm_factory, llm_name)` is replaced by a surrogate auto-increment `id`; the legacy uniqueness is preserved by a unique index on the old key columns.                                                                                                                                                       |
 | `task`, `document`                                                                         | `process_duation` renamed to `process_duration`.                                                                                                                                                                                                                                                                                              |
 | `user`                                                                                     | Unique index on `email`.                                                                                                                                                                                                                                                                                                                      |
+| `user`                                                                                     | Restores `DEFAULT 1` on the legacy `role_id` column when it exists without a default. Older Go releases declared the field without a default, so GORM removed the stored default while keeping the column `NOT NULL` and user creation failed with MySQL Error 1364. Fresh installs have no `role_id` column and are untouched; `SET DEFAULT` is metadata-only. |
 | `ingestion_task`                                                                           | Unique index on `document_id`.                                                                                                                                                                                                                                                                                                                |
 | `knowledgebase`                                                                            | Adds the `VIRTUAL` generated column `name_ci` (`LOWER(name)` for `status='1'` rows, `NULL` otherwise) and the unique index `idx_kb_tenant_name_ci (tenant_id, name_ci)`, so soft-deleted rows never block name reuse.                                                                                                                         |
 | `user_canvas`                                                                              | Unique index `(user_id, canvas_category, title)`.                                                                                                                                                                                                                                                                                             |
-| `pipeline_operation_log`                                                                   | Adds `run_count int NULL`, `pipeline_version_id varchar(32) NULL` (the concrete dataflow canvas version a run executed), and the index `idx_pipeline_operation_log_document_run`.                                                                                                                                                             |
+| `pipeline_operation_log`                                                                   | Adds `run_count int NULL`, `pipeline_version_id varchar(32) NULL` (the concrete dataflow canvas version a run executed), and the index `idx_pipeline_operation_log_document_run`. Existing `run_count int` columns are preserved instead of being widened to `bigint` by GORM, so the ADD COLUMN is not followed by a whole-table-copy MODIFY. |
 | `pipeline_operation_log`                                                                   | Widens `pipeline_title` from `varchar(32)` to `varchar(255)` so it can store the `user_canvas.title` snapshot. Only a narrower column is altered, so rerunning `--migrate` is a no-op.                                                                                                                                                         |
 | `tenant`                                                                                   | Widens `name` from `varchar(100)` to `varchar(128)` to match the shared short-name limit. Only a narrower column is altered, so rerunning `--migrate` is a no-op.                                                                                                                                                                              |
 | `user_tenant`, `dialog`, `knowledgebase`, `memory`, `skill_search_configs`                 | Widens the `tenant_*id` model-reference columns (`tenant_llm_id`, `tenant_embd_id`, `tenant_asr_id`, `tenant_img2txt_id`, `tenant_rerank_id`, `tenant_tts_id`, `tenant_ocr_id`, `tenant_decision_id`) from `varchar(32)` to `varchar(35)` so they can store a `gp-<group_id>` model group reference. Only a narrower column is altered, so rerunning `--migrate` is a no-op. The type repair on the same columns converges directly to `varchar(35)` as well, so startup never narrows them back. |
@@ -475,14 +641,33 @@ column definitions.
 | `knowledgebase` | Adds `pipeline_version_id varchar(32) NULL` (dataflow canvas version binding; design section 5/B4). |
 | `document` | Adds `pipeline_version_id varchar(32) NULL` (inherits the dataset pinned version at upload; design section 5). |
 | `user_canvas_version` | Adds `alias varchar(255) NULL` (free-text version alias for the version list filter; design A2/F1). |
+| `document` | Adds `source_locator longtext NULL`, `source_revision varchar(64) NULL` and `source_dir longtext NULL`: the address of a document whose bytes stay at a zero-copy source, its cheap change token, and the folder part of that address (longtext because a relative path has no length bound). NULL keeps the historical meaning "RAGFlow holds the copy at `location`", so no row is rewritten and every existing document keeps reading from object storage. |
+| `file` | Adds `source_identity longtext NULL` and `source_locator longtext NULL`: the identity and current path of a mirrored file/folder row (longtext because the path-based identity includes the relative path, which has no length bound). NULL for every row RAGFlow owns. |
+| `connector` | Adds `root_identity varchar(512) NOT NULL DEFAULT ''` (the volume a filesystem source lives on, so a different disk mounted at the same path is detected instead of silently re-pointing the index; 512 accommodates UNC share identities) and `source_state varchar(16) NOT NULL DEFAULT ''` (last observed availability: `unreachable`, `replaced`, or empty). Both are empty for every other source. |
+| `connector2kb` | Adds `import_mode varchar(16) NOT NULL DEFAULT 'copy'`: `reference` keeps source bytes in place. The default keeps every existing binding on the copy path. |
+
+`tenant_llm`, `llm` and `llm_factories` are no longer registered in
+`autoMigrateModels()`, so fresh installs do not create them and existing tables
+are neither converged nor dropped. Their entity definitions and the unused DAO
+accessors have been removed as well. The `HasTable`-guarded manual migrations
+(primary-key repair, tenant-model backfill and the `max_tokens` backfill) still
+read `tenant_llm` when the table exists; they use string table names, and the
+tests that seed the historical table use a minimal local schema.
 
 `migrateColumnWidths` performs the width changes above. It reads
 `ColumnTypes().Length()` and only issues `ALTER COLUMN` when the current width is
-below the target. On MySQL with `utf8mb4`, widening a VARCHAR column changes its
-length prefix and can rebuild the table (for example `pipeline_title` from
-`varchar(32)` to `varchar(255)` rebuilding `pipeline_operation_log`); run
-`ragflow_server --migrate` in a maintenance window and confirm free disk space.
-The existing `pipeline_title` index is preserved.
+below the target. On MySQL with `utf8mb4`, each widening is a one-time,
+full-table-copy level DDL, but the algorithm differs:
+
+| Column | Change | MySQL algorithm |
+|--------|--------|-----------------|
+| `pipeline_operation_log.pipeline_title` | `varchar(32)` → `varchar(255)` | `COPY` — crosses the 1-byte/2-byte length-prefix boundary |
+| `tenant.name` | `varchar(100)` → `varchar(128)` | `INPLACE` — stays in the 2-byte-prefix range |
+
+Run `ragflow_server --migrate` in a maintenance window and confirm free disk
+space. The existing `pipeline_title` index is preserved. Column specs that target
+the same table are combined into one ALTER, so the tenant model-id widening and
+the later removal of its legacy columns each rebuild `tenant` only once.
 
 ### Data changes
 

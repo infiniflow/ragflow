@@ -301,7 +301,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 	filteredMessages := s.filterMessages(openaiReq.Messages)
 
 	var docIDsStr string
-	if openaiReq.MetadataCondition != nil {
+	if input := common.ParseAndConvert(openaiReq.MetadataCondition); input != nil {
 		common.Debug("metadata_condition filter started",
 			zap.Any("condition", openaiReq.MetadataCondition))
 		kbIDs := make([]string, 0, len(dialog.KBIDs))
@@ -310,12 +310,23 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 				kbIDs = append(kbIDs, id)
 			}
 		}
-		metas, mdErr := s.pipeline.MetadataSvc.GetFlattedMetaByKBs(ctx, kbIDs)
+		// Only empty/not empty need the document universe.
+		needUniverse := common.MetaConditionsNeedDocUniverse(input.Conditions)
+		metas, universe, mdErr := s.pipeline.MetadataSvc.GetFlattedMetaForFilter(ctx, kbIDs, needUniverse)
 		if mdErr != nil {
 			s.writeDataError(c, fmt.Errorf("metadata_condition: load metadata: %w", mdErr).Error())
 			return
 		}
-		docIDsStr = MetadataConditionToDocIDs(metas, openaiReq.MetadataCondition)
+		fieldTypes, typeErr := s.pipeline.MetadataSvc.GetMetadataFieldTypeNames(ctx, kbIDs)
+		if typeErr != nil {
+			s.writeDataError(c, fmt.Errorf("metadata_condition: load field types: %w", typeErr).Error())
+			return
+		}
+		docIDsStr, err = MetadataConditionToDocIDs(metas, openaiReq.MetadataCondition, fieldTypes, universe)
+		if err != nil {
+			s.writeDataError(c, fmt.Errorf("metadata_condition: %w", err).Error())
+			return
+		}
 		common.Debug("metadata_condition filter ended", zap.String("doc_ids", docIDsStr))
 	}
 

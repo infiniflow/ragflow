@@ -12,6 +12,7 @@ const mockHandlePressEnter = jest.fn();
 const mockSetDerivedMessages = jest.fn();
 const mockOpenParameterDialog = jest.fn();
 const mockUseSendSessionMessage = jest.fn();
+const mockUseCanSendAgentSession = jest.fn();
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -54,6 +55,9 @@ jest.mock('@/pages/agent/hooks/use-chat-logic', () => ({
 }));
 jest.mock('@/pages/agent/share/parameter-dialog', () => ({
   ParameterDialog: () => null,
+}));
+jest.mock('@/ee/pages/agent/use-can-send-agent-session', () => ({
+  useCanSendAgentSession: () => mockUseCanSendAgentSession(),
 }));
 jest.mock('../hooks/use-explore-url-params', () => ({
   useExploreUrlParams: () => mockUseExploreUrlParams(),
@@ -130,6 +134,8 @@ describe('SessionChat message input source', () => {
     mockNextMessageInput.mockClear();
     mockUseExploreUrlParams.mockReset();
     mockUseSendSessionMessage.mockReset();
+    mockUseCanSendAgentSession.mockReset();
+    mockUseCanSendAgentSession.mockReturnValue(true);
   });
 
   it.each([
@@ -155,6 +161,19 @@ describe('SessionChat message input source', () => {
   it('disables input while the selected session detail is pending', () => {
     const { inputProps } = renderSessionChat({
       sessionId: 'session-2',
+      session: {
+        id: 'session-1',
+        source: AgentSessionSource.Agent,
+        message: [],
+      },
+    });
+
+    expect(inputProps).toMatchObject({ disabled: true, sendDisabled: true });
+  });
+
+  it('disables input when the sender may not run the session', () => {
+    mockUseCanSendAgentSession.mockReturnValue(false);
+    const { inputProps } = renderSessionChat({
       session: {
         id: 'session-1',
         source: AgentSessionSource.Agent,

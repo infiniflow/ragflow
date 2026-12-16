@@ -81,26 +81,30 @@ type UpdateDocumentRequest struct {
 
 // DocumentResponse document response
 type DocumentResponse struct {
-	ID                      string                      `json:"id"`
-	Name                    *string                     `json:"name,omitempty"`
-	KbID                    string                      `json:"kb_id"`
-	ParserID                string                      `json:"parser_id"`
-	PipelineID              *string                     `json:"pipeline_id,omitempty"`
-	PipelineVersionID       *string                     `json:"pipeline_version_id,omitempty"`
-	PipelineVersionOutdated bool                        `json:"pipeline_version_outdated"`
-	Type                    string                      `json:"type"`
-	SourceType              string                      `json:"source_type"`
-	CreatedBy               string                      `json:"created_by"`
-	Location                *string                     `json:"location,omitempty"`
-	Size                    int64                       `json:"size"`
-	TokenNum                int64                       `json:"token_num"`
-	ChunkNum                int64                       `json:"chunk_num"`
-	Progress                float64                     `json:"progress"`
-	ProgressMsg             *string                     `json:"progress_msg,omitempty"`
-	LatestIngestionEvent    *service.IngestionEventItem `json:"latest_ingestion_event,omitempty"`
-	ProcessBeginAt          *time.Time                  `json:"process_begin_at,omitempty"`
-	ProcessDuration         float64                     `json:"process_duration"`
-	Suffix                  string                      `json:"suffix"`
+	ID                      string  `json:"id"`
+	Name                    *string `json:"name,omitempty"`
+	KbID                    string  `json:"kb_id"`
+	ParserID                string  `json:"parser_id"`
+	PipelineID              *string `json:"pipeline_id,omitempty"`
+	PipelineVersionID       *string `json:"pipeline_version_id,omitempty"`
+	PipelineVersionOutdated bool    `json:"pipeline_version_outdated"`
+	Type                    string  `json:"type"`
+	SourceType              string  `json:"source_type"`
+	CreatedBy               string  `json:"created_by"`
+	Location                *string `json:"location,omitempty"`
+	// SourceLocator is the document's path inside a zero-copy source. The
+	// dataset list shows its directory part so a flat list still reveals the
+	// folder structure the source has.
+	SourceLocator        *string                     `json:"source_locator,omitempty"`
+	Size                 int64                       `json:"size"`
+	TokenNum             int64                       `json:"token_num"`
+	ChunkNum             int64                       `json:"chunk_num"`
+	Progress             float64                     `json:"progress"`
+	ProgressMsg          *string                     `json:"progress_msg,omitempty"`
+	LatestIngestionEvent *service.IngestionEventItem `json:"latest_ingestion_event,omitempty"`
+	ProcessBeginAt       *time.Time                  `json:"process_begin_at,omitempty"`
+	ProcessDuration      float64                     `json:"process_duration"`
+	Suffix               string                      `json:"suffix"`
 	// RestoredVersion is the dataset version the content was replayed from, null
 	// for content a parse produced. Read with ChunkNum it says whether the
 	// restore brought chunks back.
@@ -241,6 +245,30 @@ type IngestDocumentRequest struct {
 	Run     interface{} `json:"run" binding:"required"`
 	Delete  bool        `json:"delete"`
 	ApplyKB bool        `json:"apply_kb"`
+	// Outcome, when set, receives what this call actually did per document.
+	// Ingest skips documents that already hold an active task, and completed
+	// ones when Delete is false, so a caller that reports progress cannot count
+	// the request instead of the result.
+	Outcome *IngestOutcome `json:"-"`
+}
+
+// IngestOutcome is the per-document result of one Ingest call. Started holds
+// the ids a new parse was enqueued for; Skipped holds the ids left alone.
+type IngestOutcome struct {
+	Started []string
+	Skipped []string
+}
+
+func (o *IngestOutcome) start(id string) {
+	if o != nil {
+		o.Started = append(o.Started, id)
+	}
+}
+
+func (o *IngestOutcome) skip(id string) {
+	if o != nil {
+		o.Skipped = append(o.Skipped, id)
+	}
 }
 
 // StartParseOptions controls StartParseDocuments behavior.
@@ -257,6 +285,9 @@ type StartParseOptions struct {
 	ApplyKB bool
 	// RerunWithDelete clears prior chunks/tasks/counters before reparsing.
 	RerunWithDelete bool
+	// ContinueOnRequestCancel lets an HTTP reparse finish cleanup and enqueue
+	// after the request is canceled. It applies only with RerunWithDelete.
+	ContinueOnRequestCancel bool
 }
 
 // GetMetadataSummaryRequest request for metadata summary

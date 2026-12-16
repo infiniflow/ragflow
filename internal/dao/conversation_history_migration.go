@@ -20,51 +20,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
-	"ragflow/internal/entity"
 )
 
-// conversationHistoryTargetVersion is the database version a completed split
-// brings the database to. It is stored in system_settings under
-// mysql_migration.database.version, the marker shared with the tenant model
-// migration, so both steps read the same progress record instead of keeping one
-// each. The dev prerelease keeps it below v1.0.0-rc1, which owns the schema
-// this step only prepares.
+// conversationHistoryTargetVersion is the first version that stored messages
+// outside the parent rows. Once reached, the parent payloads may be stale.
 const conversationHistoryTargetVersion = "v1.0.0-rc1"
 
-// conversationHistoryBatchSize bounds how many conversations are read and
-// written per transaction, so an interrupted run resumes from a committed
-// batch instead of reprocessing the whole table.
+// conversationHistoryBatchSize bounds how many source rows are read at a time.
 const conversationHistoryBatchSize = 100
-
-// legacyConversationHistory addresses conversation.message and
-// conversation.reference. ChatSession drops both columns with gorm:"-", so a
-// probe model is the only way to reach them.
-type legacyConversationHistory struct {
-	ID        string  `gorm:"column:id;primaryKey;size:32"`
-	Message   *string `gorm:"column:message"`
-	Reference *string `gorm:"column:reference"`
-}
-
-func (legacyConversationHistory) TableName() string {
-	return "conversation"
-}
-
-// legacyAPI4ConversationHistory is the api_4_conversation counterpart of
-// legacyConversationHistory.
-type legacyAPI4ConversationHistory struct {
-	ID        string  `gorm:"column:id;primaryKey;size:32"`
-	Message   *string `gorm:"column:message"`
-	Reference *string `gorm:"column:reference"`
-}
-
-func (legacyAPI4ConversationHistory) TableName() string {
-	return "api_4_conversation"
-}
 
 // legacyHistoryRow is one parent row read for backfill. Columns that the
 // parent table does not carry stay nil.
@@ -74,73 +43,82 @@ type legacyHistoryRow struct {
 	Reference *string `gorm:"column:reference"`
 }
 
-// conversationHistorySplit maps one parent table onto its two child tables.
-type conversationHistorySplit struct {
+type conversationHistoryTables struct {
 	parentTable    string
-	probe          interface{}
 	messageTable   string
 	referenceTable string
 }
 
-func (s conversationHistorySplit) childTables() []string {
-	return []string{s.messageTable, s.referenceTable}
-}
-
-// migrateConversationHistory backfills conversation_message,
-// conversation_reference and their api_4_conversation counterparts from the
-// message and reference payload columns the parent tables still hold.
-//
-// It runs after AutoMigrate: unlike RunMigrations, which has to observe the
-// legacy schema, it writes to tables AutoMigrate creates.
+// migrateConversationHistory writes legacy history directly to the message
+// tables and consumes reference tables left by previous versions.
 func migrateConversationHistory(ctx context.Context, db *gorm.DB) error {
-	currentVersion, err := GetDatabaseMigrationVersion(ctx, db)
+	version, err := GetDatabaseMigrationVersion(ctx, db)
 	if err != nil {
 		return fmt.Errorf("read database migration version: %w", err)
 	}
-	if shouldSkipMigration(currentVersion, conversationHistoryTargetVersion) {
-		common.Info("Conversation history already split, skipping",
-			zap.String("current_version", currentVersion),
-			zap.String("target_version", conversationHistoryTargetVersion))
-		return nil
-	}
-	if err := db.WithContext(ctx).AutoMigrate(&entity.ConversationReference{}, &entity.API4ConversationReference{}); err != nil {
-		return fmt.Errorf("prepare reference tables for history split: %w", err)
-	}
-	splits := []conversationHistorySplit{
+	histories := []conversationHistoryTables{
 		{
 			parentTable:    "conversation",
-			probe:          &legacyConversationHistory{},
 			messageTable:   conversationMessageTable,
 			referenceTable: conversationReferenceTable,
 		},
 		{
 			parentTable:    "api_4_conversation",
-			probe:          &legacyAPI4ConversationHistory{},
 			messageTable:   apiConversationMessageTable,
 			referenceTable: apiConversationReferenceTable,
 		},
 	}
-	for _, split := range splits {
-		if err := migrateConversationHistorySplit(ctx, db, split); err != nil {
-			return err
+	scoped := db.WithContext(ctx)
+	var referenceTables []string
+	for _, tables := range histories {
+		if scoped.Migrator().HasTable(tables.referenceTable) {
+			referenceTables = append(referenceTables, tables.referenceTable)
+			if err := migrateMessageReferences(ctx, db, tables.messageTable, tables.referenceTable); err != nil {
+				return fmt.Errorf("migrate %s references: %w", tables.messageTable, err)
+			}
 		}
 	}
-	if err := setDatabaseMigrationVersion(ctx, db, conversationHistoryTargetVersion); err != nil {
-		return fmt.Errorf("mark database migration version %s: %w", conversationHistoryTargetVersion, err)
+	if shouldSkipMigration(version, conversationReferenceVersion) && len(referenceTables) == 0 {
+		return nil
 	}
-	common.Info("Conversation history migration completed", zap.String("version", conversationHistoryTargetVersion))
+	// Clean existing rows before inserting the direct backfill, so newly
+	// migrated message rows don't need to be scanned again.
+	backfillPayloads := !shouldSkipMigration(version, conversationHistoryTargetVersion)
+	for _, tables := range histories {
+		if err := migrateMessageReferenceMetadata(ctx, db, tables.messageTable); err != nil {
+			return fmt.Errorf("migrate %s reference metadata: %w", tables.messageTable, err)
+		}
+		if backfillPayloads {
+			if err := migrateConversationPayloads(ctx, db, tables); err != nil {
+				return err
+			}
+		}
+	}
+	if backfillPayloads {
+		// Record completion before dropping any source table. A retry after a
+		// drop must not restore stale payloads for conversations it had protected.
+		if err := setDatabaseMigrationVersion(ctx, db, conversationHistoryTargetVersion); err != nil {
+			return fmt.Errorf("mark database migration version %s: %w", conversationHistoryTargetVersion, err)
+		}
+	}
+	for _, table := range referenceTables {
+		if err := scoped.Migrator().DropTable(table); err != nil {
+			return fmt.Errorf("drop migrated table %s: %w", table, err)
+		}
+	}
 	return nil
 }
 
-func migrateConversationHistorySplit(ctx context.Context, db *gorm.DB, split conversationHistorySplit) error {
+func migrateConversationPayloads(ctx context.Context, db *gorm.DB, tables conversationHistoryTables) error {
 	scoped := db.WithContext(ctx)
-	if !scoped.Migrator().HasTable(split.parentTable) {
+	if !scoped.Migrator().HasTable(tables.parentTable) {
 		return nil
 	}
-	hasMessage := scoped.Migrator().HasColumn(split.probe, "message")
-	hasReference := scoped.Migrator().HasColumn(split.probe, "reference")
+	// MySQL's HasColumn requires a model schema, even with an explicit table name.
+	migrator := scoped.Table(tables.parentTable).Migrator()
+	hasMessage := migrator.HasColumn(&legacyHistoryRow{}, "Message")
+	hasReference := migrator.HasColumn(&legacyHistoryRow{}, "Reference")
 	if !hasMessage && !hasReference {
-		// The Go schema never carried these columns, so there is nothing to split.
 		return nil
 	}
 	columns := []string{"id"}
@@ -151,24 +129,32 @@ func migrateConversationHistorySplit(ctx context.Context, db *gorm.DB, split con
 		columns = append(columns, "reference")
 	}
 
+	// Exclude migrated rows in SQL so retries do not read their large payloads.
+	query := scoped.Table(tables.parentTable).Select(columns).
+		Where("NOT EXISTS (SELECT 1 FROM " + tables.messageTable + " WHERE conversation_id = " + tables.parentTable + ".id)")
+	if scoped.Migrator().HasTable(tables.referenceTable) {
+		query = query.Where("NOT EXISTS (SELECT 1 FROM " + tables.referenceTable + " WHERE conversation_id = " + tables.parentTable + ".id)")
+	}
+
 	lastID := ""
-	migrated := 0
+	migrated, unmatched := 0, 0
 	for {
 		var batch []legacyHistoryRow
-		err := scoped.Table(split.parentTable).Select(columns).
+		err := query.Session(&gorm.Session{}).
 			Where("id > ?", lastID).Order("id").Limit(conversationHistoryBatchSize).Find(&batch).Error
 		if err != nil {
-			return fmt.Errorf("read %s history payloads: %w", split.parentTable, err)
+			return fmt.Errorf("read %s history payloads: %w", tables.parentTable, err)
 		}
 		if len(batch) == 0 {
 			break
 		}
 		err = scoped.Transaction(func(tx *gorm.DB) error {
 			for _, row := range batch {
-				written, err := splitConversationHistory(ctx, tx, split, row)
+				written, skipped, err := migrateConversationPayload(tx, tables, row)
 				if err != nil {
 					return err
 				}
+				unmatched += skipped
 				if written {
 					migrated++
 				}
@@ -180,57 +166,58 @@ func migrateConversationHistorySplit(ctx context.Context, db *gorm.DB, split con
 		}
 		lastID = batch[len(batch)-1].ID
 	}
-	common.Info("Split conversation history",
-		zap.String("table", split.parentTable), zap.Int("conversations", migrated))
+	common.Info("Migrated conversation history",
+		zap.String("table", tables.parentTable), zap.Int("conversations", migrated))
+	if unmatched > 0 {
+		common.Warn("Skipped references without assistant messages during migration",
+			zap.String("table", tables.parentTable), zap.Int("references", unmatched))
+	}
 	return nil
 }
 
-// splitConversationHistory writes one parent row's payloads into the child
-// tables. Rows written after the split took effect win over the payload, so a
-// rerun never duplicates or clobbers them.
-func splitConversationHistory(ctx context.Context, db *gorm.DB, split conversationHistorySplit, row legacyHistoryRow) (bool, error) {
-	for _, table := range split.childTables() {
-		hasRows, err := conversationHistoryHasRows(ctx, db, table, row.ID)
-		if err != nil {
-			return false, err
-		}
-		if hasRows {
-			return false, nil
-		}
-	}
-	written := false
+func migrateConversationPayload(db *gorm.DB, tables conversationHistoryTables, row legacyHistoryRow) (bool, int, error) {
+	var messages []map[string]interface{}
+	var references []json.RawMessage
+	var err error
 	if row.Message != nil {
-		rows, err := historyRows("message", row.ID, json.RawMessage(*row.Message))
+		messages, err = messageHistoryRows(row.ID, json.RawMessage(*row.Message))
 		if err != nil {
-			return false, fmt.Errorf("split %s %s message payload: %w", split.parentTable, row.ID, err)
-		}
-		if len(rows) > 0 {
-			if err := db.WithContext(ctx).Model(historyModel(split.messageTable)).CreateInBatches(rows, 100).Error; err != nil {
-				return false, err
-			}
-			written = true
+			return false, 0, fmt.Errorf("split %s %s message payload: %w", tables.parentTable, row.ID, err)
 		}
 	}
 	if row.Reference != nil {
-		rows, err := historyRows("reference", row.ID, json.RawMessage(*row.Reference))
+		references, err = splitHistory(json.RawMessage(*row.Reference), "reference")
 		if err != nil {
-			return false, fmt.Errorf("split %s %s reference payload: %w", split.parentTable, row.ID, err)
+			return false, 0, fmt.Errorf("split %s %s reference payload: %w", tables.parentTable, row.ID, err)
 		}
-		if len(rows) > 0 {
-			if err := db.WithContext(ctx).Model(historyModel(split.referenceTable)).CreateInBatches(rows, 100).Error; err != nil {
-				return false, err
+	}
+	// Parent references follow assistant order after the first user message.
+	// An assistant with a saved object still consumes its array entry.
+	seenUser := false
+	for _, message := range messages {
+		if len(references) == 0 {
+			break
+		}
+		role, _ := message["role"].(*string)
+		if role == nil {
+			continue
+		}
+		if *role == "user" {
+			seenUser = true
+		}
+		if seenUser && *role == "assistant" {
+			current, _ := message["reference"].(string)
+			if current == "" || current == "null" || strings.HasPrefix(strings.TrimSpace(current), "[") {
+				message["reference"] = string(references[0])
 			}
-			written = true
+			references = references[1:]
 		}
 	}
-	return written, nil
-}
-
-func conversationHistoryHasRows(ctx context.Context, db *gorm.DB, table, conversationID string) (bool, error) {
-	var count int64
-	err := db.WithContext(ctx).Table(table).Where("conversation_id = ?", conversationID).Count(&count).Error
-	if err != nil {
-		return false, err
+	if len(messages) == 0 {
+		return false, len(references), nil
 	}
-	return count > 0, nil
+	if err := db.Model(historyModel(tables.messageTable)).CreateInBatches(messages, conversationHistoryBatchSize).Error; err != nil {
+		return false, 0, fmt.Errorf("write %s %s messages: %w", tables.parentTable, row.ID, err)
+	}
+	return true, len(references), nil
 }

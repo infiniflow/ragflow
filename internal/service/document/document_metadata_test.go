@@ -15,11 +15,28 @@ import (
 type metadataWriteEngine struct {
 	*metadataDocEngine
 	writeErr error
+	// failOn refuses the write of one document only, so a batch can be made to
+	// fail after some of its values already landed.
+	failOn string
+	// writesBeforeFailure is how many writes succeed before every later one fails,
+	// which is the shape of an engine that goes away mid-batch: the rollback the
+	// batch attempts cannot complete either.
+	writesBeforeFailure int
+	writes              int
 }
 
 func (e *metadataWriteEngine) UpdateMetadata(ctx context.Context, docID, datasetID string, meta map[string]interface{}, tenantID string) error {
 	if e.writeErr != nil {
 		return e.writeErr
+	}
+	if e.failOn != "" && e.failOn == docID {
+		return errors.New("write failed")
+	}
+	if e.writesBeforeFailure > 0 {
+		if e.writes >= e.writesBeforeFailure {
+			return errors.New("the engine went away")
+		}
+		e.writes++
 	}
 	return e.metadataDocEngine.UpdateMetadata(ctx, docID, datasetID, meta, tenantID)
 }
@@ -479,5 +496,76 @@ func TestAggregateMetadata(t *testing.T) {
 	}
 	if counts["bob"] != 1 {
 		t.Errorf("bob count = %d, want 1", counts["bob"])
+	}
+}
+
+// TestBatchUpdateDocumentMetadatasRollsBackTheWholeBatch pins the all-or-nothing
+// shape of a batch metadata edit: a document whose write fails takes the ones that
+// already landed back to the values they held, and the request fails as a whole
+// instead of reporting the part of it that landed.
+func TestBatchUpdateDocumentMetadatasRollsBackTheWholeBatch(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "one.txt", 0, 0)
+	insertNamedTestDoc(t, "doc-2", "kb-1", "two.txt", 0, 0)
+
+	before := map[string]map[string]interface{}{
+		"doc-1": {"keep": "one"},
+		"doc-2": {"keep": "two"},
+	}
+	engine := &metadataWriteEngine{metadataDocEngine: newMetadataDocEngine(before,
+		map[string]string{"doc-1": "kb-1", "doc-2": "kb-1"})}
+	engine.failOn = "doc-2"
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+
+	result, code, err := svc.BatchUpdateDocumentMetadatas(documentTestContext(t.Context()), "kb-1",
+		&MetadataSelector{DocumentIDs: []string{"doc-1", "doc-2"}},
+		[]MetadataUpdate{{Key: "author", Value: "alice"}}, nil)
+	if err == nil || code != common.CodeServerError || result != nil {
+		t.Fatalf("batch with one refused write = (%#v, %d, %v), want a server error and no result",
+			result, code, err)
+	}
+	for docID, want := range before {
+		if got := engine.records[docID]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s metadata after the rollback = %#v, want %#v", docID, got, want)
+		}
+	}
+}
+
+// TestUndoMetadataWritesPutsBackEveryAppliedDocument pins the undo on its own: the
+// values of every document the batch already wrote come back, and the error it
+// returns still carries the cause it was asked to report.
+func TestUndoMetadataWritesPutsBackEveryAppliedDocument(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "one.txt", 0, 0)
+	insertNamedTestDoc(t, "doc-2", "kb-1", "two.txt", 0, 0)
+
+	beforeDoc1 := map[string]interface{}{"keep": "one"}
+	beforeDoc2 := map[string]interface{}{"keep": "two"}
+	engine := &metadataWriteEngine{metadataDocEngine: newMetadataDocEngine(
+		map[string]map[string]interface{}{
+			"doc-1": {"keep": "one", "author": "alice"},
+			"doc-2": {"keep": "two", "author": "alice"},
+		}, map[string]string{"doc-1": "kb-1", "doc-2": "kb-1"})}
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+
+	got := svc.undoMetadataWrites(t.Context(), []metadataWrite{
+		{docID: "doc-1", before: beforeDoc1},
+		{docID: "doc-2", before: beforeDoc2},
+	})
+	if got != nil {
+		t.Fatalf("undoMetadataWrites error = %v, want the rollback to hold", got)
+	}
+	for docID, want := range map[string]map[string]interface{}{"doc-1": beforeDoc1, "doc-2": beforeDoc2} {
+		if records := engine.records[docID]; !reflect.DeepEqual(records, want) {
+			t.Fatalf("%s metadata = %#v, want %#v", docID, records, want)
+		}
 	}
 }

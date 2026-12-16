@@ -14,9 +14,9 @@
  *  limitations under the License.
  */
 
-// Skill types for Skill Space
-
 import type { SkillSearchConfig } from '@/services/skill-space-service';
+
+// Skill types for Skill Space
 
 // ============================================================================
 // Core Skill Types

@@ -43,6 +43,14 @@ type MinioStorage struct {
 
 // NewMinioStorage creates a new MinIO storage instance
 func NewMinioStorage(config config.MinioConfig) (*MinioStorage, error) {
+	// Validate the liveness path here so a malformed value (full URL, missing
+	// leading slash, query string) fails loudly at startup instead of probing
+	// a garbage URL silently at health-check time.
+	healthPath, err := normalizeHealthPath(config.HealthPath)
+	if err != nil {
+		return nil, err
+	}
+	config.HealthPath = healthPath
 	storage := &MinioStorage{
 		bucket:     config.Bucket,
 		prefixPath: config.PrefixPath,
@@ -120,6 +128,22 @@ func (m *MinioStorage) resolveBucketAndPath(bucket, fnm string) (string, string)
 
 func (m *MinioStorage) Type() string { return "minio" }
 
+// normalizeHealthPath returns p usable as a probe path, defaulting to
+// MinIO's liveness route when empty. It rejects full URLs, fragments and
+// query strings, and prepends the leading slash when missing.
+func normalizeHealthPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	switch {
+	case p == "":
+		return common.DefaultMinioHealthPath, nil
+	case strings.Contains(p, "://"), strings.ContainsAny(p, "?#"):
+		return "", fmt.Errorf("invalid minio health_path %q: must be a path, not a URL", p)
+	case !strings.HasPrefix(p, "/"):
+		p = "/" + p
+	}
+	return p, nil
+}
+
 // Health checks endpoint liveness with a read-only probe, not bucket permissions.
 func (m *MinioStorage) Health(ctx context.Context) bool {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -128,8 +152,16 @@ func (m *MinioStorage) Health(ctx context.Context) bool {
 		return false
 	}
 
+	// Normalize again in case MinioStorage was built as a struct literal
+	// rather than through NewMinioStorage.
+	healthPath, err := normalizeHealthPath(m.config.HealthPath)
+	if err != nil {
+		common.Warn("Invalid MinIO health_path", zap.String("path", m.config.HealthPath), zap.Error(err))
+		return false
+	}
 	healthURL := m.client.EndpointURL()
-	healthURL.Path = "/minio/health/live"
+	healthURL.Path = healthPath
+	healthURL.RawQuery = ""
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodHead, healthURL.String(), nil)
 	if err != nil {
 		return false

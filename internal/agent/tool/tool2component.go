@@ -49,6 +49,13 @@ type ToolComponent interface {
 	BuildComponentOutputs(envelope map[string]any) map[string]any
 }
 
+// ComponentInputResolver is an optional capability for tools whose Canvas node
+// settings choose their own inputs. It runs only for standalone Canvas nodes;
+// Agent tool calls keep the model-supplied arguments.
+type ComponentInputResolver interface {
+	ResolveComponentInputs(ctx context.Context, inputs map[string]any) (map[string]any, error)
+}
+
 // ReferenceBuilder is an optional capability for tools that add retrieval
 // references to Canvas state.
 type ReferenceBuilder interface {

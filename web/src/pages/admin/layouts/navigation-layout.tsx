@@ -9,7 +9,6 @@ import {
   LucideServerCrash,
   LucideSquareUserRound,
   LucideUserCog,
-  LucideUserStar,
   LucideZap,
 } from 'lucide-react';
 
@@ -56,11 +55,6 @@ const AdminNavigationLayout = () => {
       },
       ...(IS_ENTERPRISE
         ? [
-            {
-              path: Routes.AdminWhitelist,
-              name: t('admin.registrationWhitelist'),
-              icon: <LucideUserStar className="size-[1em]" />,
-            },
             {
               path: Routes.AdminRoles,
               name: t('admin.roles'),

@@ -260,8 +260,13 @@ func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
 	}
-	if v, ok := setup["deepdoc_instance_id"].(string); ok && v != "" {
-		p.DeepDocInstanceID = v
+	// Under the unified contract the DeepDoc engine is named by parse_method
+	// and its instance is carried by layout_recognizer. The retired
+	// deepdoc_instance_id key is intentionally ignored.
+	if strings.EqualFold(strings.TrimSpace(p.ParseMethod), "deepdoc") {
+		if v, ok := setup["layout_recognizer"].(string); ok && v != "" {
+			p.DeepDocInstanceID = v
+		}
 	}
 	if v, ok := setup["mineru_apiserver"].(string); ok && v != "" {
 		p.MinerUAPIServer = v
@@ -405,6 +410,7 @@ var pdfParseMethodSpellings = map[string]string{
 	"tcadp parser":    "tcadp",
 	"paddleocr":       "paddleocr",
 	"somark":          "somark",
+	"xiaomiocr":       "xiaomiocr",
 }
 
 // IsPDFParseMethod reports whether raw names a PDF parse method rather than
@@ -416,6 +422,11 @@ func IsPDFParseMethod(raw string) bool {
 		return true
 	}
 	return HasParseMethod(utility.FileTypePDF, raw)
+}
+
+// IsPlainTextPDFMethod recognizes the plain-text spellings saved by PDF forms.
+func IsPlainTextPDFMethod(raw string) bool {
+	return normalizePDFParseMethod(raw) == "plain_text"
 }
 
 func normalizePDFParseMethod(raw string) string {
@@ -610,12 +621,8 @@ func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseR
 	}
 	applyPDFPostProcess(&processed, opts)
 	defer processed.Close()
-	// NOTE: PDF media (figure/table) is intentionally NOT cropped here under
-	// cgo. The parser no longer inlines base64 images — that is what bounded
-	// the parser-phase memory peak. Image/table sections keep only their PDF
-	// positions; the chunker re-acquires the source PDF and crops on demand at
-	// index time, and the VLM path crops on demand when it needs to describe a
-	// figure/table.
+	// Keep geometry here. The ingestion parser caches figures after all PDF
+	// backends have normalized their results. Table previews remain on demand.
 
 	items := pdflayout.SectionsToJSON(processed.Sections)
 	if len(items) == 0 {
