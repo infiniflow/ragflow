@@ -150,6 +150,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000011` | Add `sync_logs.fetch_retry_set`, the retry set a run hands to the next sync task | Explicit migration runner, column presence |
 | `000012` | Add the zero-copy source columns on `document`, `file`, `connector` and `connector2kb` | Explicit migration runner |
 | `000013` | Backfill `document.source_dir` from `document.source_locator` for mirrored documents | Explicit migration runner |
+| `000014` (EE, no-op in OSS) | Clear `tenant_id` on system-role `role_default_model` rows and convert composite `model@instance@provider#tenant` `model_id` values to `tenant_model.id` UUIDs; ambiguous or unresolved references are left untouched | Explicit migration runner |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither. The enterprise-only `v1.0.0.9` superuser provider step runs after the `user_id` backfill in `migratePermissions` (`v1.0.0-rc3.dev4`) and is tracked by its own marker, so a database already past the shared backfill still runs the clearing step once.
 
