@@ -105,6 +105,9 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 		ownerUserID := owner.UserID
 		provider, err = providerDAO.GetByTenantIDAndUserIDAndProviderName(ctx, db, tenantID, ownerUserID, providerName)
 		if err == nil {
+			_, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider)
+		}
+		if err == nil {
 			instance, err = instanceDAO.GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
 		}
 		if err == nil {
@@ -126,6 +129,9 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 			if engine == "" {
 				return parser.ParseResult{}, false, nil
 			}
+			_, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider)
+		}
+		if err == nil {
 			instance, err = instanceDAO.GetByID(ctx, db, model.InstanceID)
 		}
 	}

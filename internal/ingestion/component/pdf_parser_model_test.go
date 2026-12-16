@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
@@ -100,6 +101,9 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	if err := db.Create(&entity.TenantModelProvider{ID: "provider", ProviderName: provider, UserID: "tenant-1", TenantID: "tenant-1"}).Error; err != nil {
 		t.Fatal(err)
