@@ -724,7 +724,12 @@ func wikiMapVectorSizeResolver(tenantID, datasetID string) func(context.Context)
 		if err != nil {
 			return 0, fmt.Errorf("Wiki MAP chunk store: load dataset %s: %w", datasetID, err)
 		}
-		embedder := &kcEmbedder{factory: modelFactory, tenantID: tenantID, embdID: datasetEmbeddingID(kb)}
+		embedder := &kcEmbedder{
+			factory:  modelFactory,
+			tenantID: tenantID,
+			embdID:   datasetEmbeddingID(kb),
+			db:       kcWiringDeps.DB,
+		}
 		return embedderVectorSize(ctx, embedder)
 	}
 }
@@ -1043,11 +1048,15 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 	// Group failover: a gp- reference whose member fails any batch flips
 	// inactive and the whole Encode replays once on the next member. A
 	// rejected payload fails identically on any member and must not flip
-	// one — hence the shared failover canRetry predicate. An empty
-	// embdID resolves the tenant default (never a group reference), so the
-	// failover call degrades to a plain resolve+invoke.
+	// one — hence the shared failover canRetry predicate. When embdID is
+	// empty, use the tenant default reference itself so a gp- default keeps
+	// its failover provenance instead of being collapsed to one member.
+	modelRef, err := e.failoverModelRef(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out [][]float32
-	err := dao.InvokeWithGroupFailover(ctx, e.db, e.tenantID, entity.ModelTypeEmbedding, e.embdID,
+	err = dao.InvokeWithGroupFailover(ctx, e.db, e.tenantID, entity.ModelTypeEmbedding, modelRef,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
 			return e.resolveModel(ctx)
 		}, nil,
@@ -1124,29 +1133,43 @@ func kcEncodeBatches(ctx context.Context, mdl *models.EmbeddingModel, texts []st
 	return out, nil
 }
 
-// resolveModel returns the embedding model to embed with. It prefers the
-// explicitly configured embedding_model; when the caller left it unset, it falls
-// back to the tenant's default embedding model (mirrors , which uses the
-// KB/tenant's configured embedding model for wiki compilation). A clear error is
-// returned only when neither is available, so a KB with no embedding model fails
-// loudly instead of silently producing empty vectors.
-func (e *kcEmbedder) resolveModel(ctx context.Context) (*models.EmbeddingModel, error) {
-	if embdID := strings.TrimSpace(e.embdID); embdID != "" {
-		embeddingModel, err := e.factory.NewEmbeddingModel(permission.WithTenantID(ctx, e.tenantID), embdID)
-		if err != nil {
-			return nil, fmt.Errorf("knowledge_compiler: resolve embedding model: %w", err)
-		}
-		if embeddingModel == nil {
-			return nil, fmt.Errorf("knowledge_compiler: embedding model %q is unavailable", embdID)
-		}
-		return embeddingModel, nil
+// failoverModelRef returns the reference used by the group failover
+// orchestrator. A configured embedding_model wins. When it is empty, the
+// tenant default is read as a raw reference so a gp- default stays eligible
+// for failover instead of being silently pinned to its first member.
+func (e *kcEmbedder) failoverModelRef(ctx context.Context) (string, error) {
+	if ref := strings.TrimSpace(e.embdID); ref != "" {
+		return ref, nil
 	}
-	embeddingModel, err := e.factory.NewDefaultEmbeddingModel(permission.WithTenantID(ctx, e.tenantID))
+	ref, err := e.factory.DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, e.tenantID), entity.ModelTypeEmbedding)
 	if err != nil {
-		return nil, fmt.Errorf("knowledge_compiler: embedding_model is required and no tenant default embedding model is set: %w", err)
+		return "", fmt.Errorf("knowledge_compiler: embedding_model is required and no tenant default embedding model is set: %w", err)
+	}
+	if strings.TrimSpace(ref) == "" {
+		return "", fmt.Errorf("knowledge_compiler: embedding_model is required and no tenant default embedding model is set")
+	}
+	return strings.TrimSpace(ref), nil
+}
+
+// resolveModel returns the embedding model to embed with. It prefers the
+// explicitly configured embedding_model; when the caller left it unset, it uses
+// the tenant's default embedding model reference. A clear error is returned only
+// when neither is available, so a KB with no embedding model fails loudly
+// instead of silently producing empty vectors.
+func (e *kcEmbedder) resolveModel(ctx context.Context) (*models.EmbeddingModel, error) {
+	ref, err := e.failoverModelRef(ctx)
+	if err != nil {
+		return nil, err
+	}
+	embeddingModel, err := e.factory.NewEmbeddingModel(permission.WithTenantID(ctx, e.tenantID), ref)
+	if err != nil {
+		if embdID := strings.TrimSpace(e.embdID); embdID == "" {
+			return nil, fmt.Errorf("knowledge_compiler: embedding_model is required and no tenant default embedding model is set: %w", err)
+		}
+		return nil, fmt.Errorf("knowledge_compiler: resolve embedding model: %w", err)
 	}
 	if embeddingModel == nil {
-		return nil, fmt.Errorf("knowledge_compiler: embedding_model is required (tenant default embedding model unavailable)")
+		return nil, fmt.Errorf("knowledge_compiler: embedding model %q is unavailable", ref)
 	}
 	return embeddingModel, nil
 }

@@ -19,6 +19,7 @@ package agentic_rag
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/testutil"
 )
 
@@ -126,11 +128,28 @@ func seedTenantDecisionDefault(t *testing.T, db *gorm.DB, tenantID string, decis
 		t.Fatalf("seed tenant: %v", err)
 	}
 	status := entity.TenantMembershipStatusJoined
-	if err := db.Create(&entity.UserTenant{
-		ID: "owner-" + tenantID, UserID: tenantID, TenantID: tenantID, Role: "owner", Status: &status,
-		DecisionID: &decisionID, TenantDecisionID: tenantDecisionID,
+	var owner entity.UserTenant
+	err := db.Where("tenant_id = ? AND user_id = ?", tenantID, tenantID).Take(&owner).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := db.Create(&entity.UserTenant{
+			ID: "owner-" + tenantID, UserID: tenantID, TenantID: tenantID, Role: "owner", Status: &status,
+			DecisionID: &decisionID, TenantDecisionID: tenantDecisionID,
+		}).Error; err != nil {
+			t.Fatalf("seed owner model settings: %v", err)
+		}
+	} else if err != nil {
+		t.Fatalf("load owner model settings: %v", err)
+	} else if err := db.Model(&entity.UserTenant{}).Where("id = ?", owner.ID).Updates(map[string]any{
+		"role": "owner", "status": status, "decision_id": decisionID, "tenant_decision_id": tenantDecisionID,
 	}).Error; err != nil {
-		t.Fatalf("seed owner model settings: %v", err)
+		t.Fatalf("update owner model settings: %v", err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, tenantID); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
+	}
+	if err := db.Model(&entity.Tenant{}).Where("id = ?", tenantID).
+		Update("parser_ids", "naive:General").Error; err != nil {
+		t.Fatalf("seed tenant parser settings: %v", err)
 	}
 }
 
@@ -140,7 +159,7 @@ func seedDecisionModel(t *testing.T, db *gorm.DB, tenantID, modelName string, mo
 	providerID = fmt.Sprintf("prov-%s-%s", tag, tenantID)
 	instanceID = fmt.Sprintf("inst-%s-%s", tag, modelName)
 	modelID = fmt.Sprintf("model-%s-%s", tag, modelName)
-	provider := entity.TenantModelProvider{ID: providerID, ProviderName: "SystemOne", TenantID: tenantID}
+	provider := entity.TenantModelProvider{ID: providerID, ProviderName: "SystemOne", TenantID: tenantID, UserID: tenantID}
 	if err := db.Where("tenant_id = ? AND provider_name = ?", tenantID, "SystemOne").FirstOrCreate(&provider).Error; err != nil {
 		t.Fatalf("seed provider: %v", err)
 	}

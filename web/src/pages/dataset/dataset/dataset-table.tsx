@@ -67,6 +67,10 @@ export type DatasetTableProps = Pick<
   Pick<UseRowSelectionType, 'rowSelection' | 'setRowSelection'> & {
     showManageMetadataModal: (config: ShowManageMetadataModalProps) => void;
     bulkOperateBar?: ReactNode;
+    // Folders of the current level, rendered as the first rows so the dataset
+    // browses like the file manager instead of a flat list with a bar on top.
+    folders?: { name: string; path: string; total: number }[];
+    onEnterFolder?: (path: string) => void;
   };
 
 export function DatasetTable({
@@ -77,6 +81,8 @@ export function DatasetTable({
   setRowSelection,
   showManageMetadataModal,
   bulkOperateBar,
+  folders,
+  onEnterFolder,
 }: DatasetTableProps) {
   const { t } = useTranslation();
   const { knowledgeBase } = useKnowledgeBaseContext();
@@ -131,7 +137,41 @@ export function DatasetTable({
     showLog,
     showInfo: showDocumentInfo,
     setRowSelection,
+    onEnterFolder,
   });
+
+  // Folders are rows of the same table. They are built as the minimum document
+  // shape the cells read; their ids cannot collide with a document id.
+  const rows = useMemo(() => {
+    const folderRows: IDocumentInfo[] =
+      (pagination.current ?? 1) === 1
+        ? (folders ?? []).map(
+            (folder) =>
+              ({
+                id: `folder:${folder.path}`,
+                name: folder.name,
+                type: 'folder',
+                is_folder: true,
+                source_locator: folder.path,
+                size: 0,
+                chunk_count: folder.total,
+                progress: 0,
+                process_duration: 0,
+                parser_config: {},
+                parser_id: '',
+                pipeline_id: '',
+                pipeline_version_id: '',
+                create_time: 0,
+                create_date: '',
+                created_by: '',
+                dataset_id: '',
+                nickname: '',
+                operator_permission: 0,
+              }) as unknown as IDocumentInfo,
+          )
+        : [];
+    return [...folderRows, ...documents];
+  }, [documents, folders, pagination.current]);
   const currentPagination = useMemo(() => {
     return {
       pageIndex: (pagination.current || 1) - 1,
@@ -140,7 +180,7 @@ export function DatasetTable({
   }, [pagination]);
 
   const table = useReactTable({
-    data: documents,
+    data: rows,
     columns,
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,
@@ -149,6 +189,7 @@ export function DatasetTable({
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     enableRowSelection: (row) =>
+      !row.original.is_folder &&
       hasEditPermission(row.original.operator_permission ?? 0),
     onColumnVisibilityChange: setColumnVisibility,
     onRowSelectionChange: setRowSelection,

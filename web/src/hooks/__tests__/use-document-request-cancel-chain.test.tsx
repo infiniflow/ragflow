@@ -332,4 +332,24 @@ describe('document cancel chain (list polling + stop-loss retry)', () => {
       IngestionTaskStatus.STOPPING,
     );
   });
+  // The dataset page browses folders by sending parent_path. An omitted value
+  // means "no filter", which returns every document of the dataset and makes
+  // the root view look flat — that was the reported bug.
+  it('always sends parent_path, using the empty string for the source root', async () => {
+    jest.useRealTimers();
+    mockList.mockResolvedValue(listResult(makeDoc('doc-root', '1')) as never);
+
+    renderHook(() => useFetchDocumentList(true, ''), {
+      wrapper: makeWrapper(),
+    });
+    await waitFor(() => expect(mockList).toHaveBeenCalled());
+    expect(mockList.mock.calls[0][1]).toMatchObject({ parent_path: '' });
+
+    mockList.mockClear();
+    renderHook(() => useFetchDocumentList(true, 'folder'), {
+      wrapper: makeWrapper(),
+    });
+    await waitFor(() => expect(mockList).toHaveBeenCalled());
+    expect(mockList.mock.calls[0][1]).toMatchObject({ parent_path: 'folder' });
+  });
 });

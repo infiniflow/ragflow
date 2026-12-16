@@ -21,6 +21,13 @@ import (
 // pipeline owns falls back to it.
 const generalParserID = "general"
 
+// General parses JSON and EPUB with the runtime defaults even when its template
+// omits those setup blocks. The historical naive ID resolves to the same template.
+func isImplicitGeneralParserFamily(parserID, family string) bool {
+	return (parserID == generalParserID || parserID == "naive") &&
+		(family == string(utility.FileTypeJSON) || family == string(utility.FileTypeEPUB))
+}
+
 // dedicatedDocumentParserID returns the pipeline that owns a document of the
 // given file type, or "" when no pipeline owns it and the dataset's selection
 // governs the file. Images and video are parsed by the picture pipeline, audio

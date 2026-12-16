@@ -531,6 +531,55 @@ func TestEmailParser_MsgTextOutputExcludesMetadata(t *testing.T) {
 	}
 }
 
+func TestEmailParser_BodyOnlySkipsAttachments(t *testing.T) {
+	message := `MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=parts
+
+--parts
+Content-Type: text/plain
+Content-Disposition: attachment; filename=notes.txt
+
+Text attachment
+--parts
+Content-Type: text/html
+Content-Disposition: attachment; filename=notes.html
+
+<p>HTML attachment</p>
+--parts
+Content-Type: multipart/alternative; boundary=alt
+Content-Disposition: attachment
+
+--alt
+Content-Type: text/plain
+
+Attached alternative
+--alt--
+--parts
+Content-Type: text/plain
+Content-Disposition: inline
+
+Message body
+--parts
+Content-Type: text/html
+
+<p>Message body</p>
+--parts--
+`
+	p := NewEmailParser()
+	p.ConfigureFromSetup(map[string]any{"fields": []string{"body"}})
+	res := p.ParseWithResult(t.Context(), "message.eml", []byte(strings.ReplaceAll(message, "\n", "\r\n")))
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if len(res.JSON) != 1 {
+		t.Fatalf("got %d items, want only the message body", len(res.JSON))
+	}
+	body := res.JSON[0].ToMap()
+	if body["text"] != "Message body" || body["text_html"] != "<p>Message body</p>" {
+		t.Fatalf("text = %q, text_html = %q", body["text"], body["text_html"])
+	}
+}
+
 func TestEmailParser_Base64Attachment(t *testing.T) {
 	ctx := t.Context()
 	attachmentContent := "Hello! This is the decoded content of the attachment."

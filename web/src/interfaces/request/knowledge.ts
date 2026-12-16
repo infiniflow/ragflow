@@ -40,6 +40,8 @@ export interface IFetchDocumentListRequestBody {
   return_empty_metadata?: boolean;
   metadata?: Record<string, string[]>;
   ids?: string[];
+  // Folder navigation over a zero-copy source; empty means the source root.
+  parent_path?: string;
 }
 
 export interface IFetchArtifactListRequestParams {

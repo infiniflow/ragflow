@@ -179,3 +179,50 @@ def test_ask_chat_streaming_keeps_explicit_legacy_and_native_turns():
 
     list(session.ask("Hi", stream=False))
     assert "legacy" not in mock_rag.post.call_args.args[1]
+
+
+def test_agent_stream_surfaces_input_request_after_text():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.return_value = [
+        'data: {"event":"node_started","data":{}}',
+        'data: {"event":"message","data":{"content":"One step left."}}',
+        'data: {"event":"waiting_for_user","message_id":"m1","data":{"cpn_id":"form","tips":"Pick a city","inputs":{"city":{"type":"line"}}}}',
+        "data:[DONE]",
+    ]
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+    messages = list(session.ask("Start", stream=True))
+
+    assert [msg.content for msg in messages] == ["One step left.", "Pick a city"]
+    assert messages[0].waiting_for_user is None
+    assert messages[1].id == "m1"
+    assert messages[1].waiting_for_user == {"cpn_id": "form", "tips": "Pick a city", "inputs": {"city": {"type": "line"}}}
+
+
+def test_agent_stream_surfaces_pause_without_tips():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.return_value = [
+        'data: {"event":"waiting_for_user","data":{"cpn_id":"form"}}',
+        "data:[DONE]",
+    ]
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+    messages = list(session.ask("Start", stream=True))
+
+    assert len(messages) == 1
+    assert messages[0].content == ""
+    assert messages[0].waiting_for_user == {"cpn_id": "form"}
+
+
+def test_chat_stream_still_filters_agent_input_requests():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.return_value = [
+        'data: {"event":"waiting_for_user","data":{"cpn_id":"form"}}',
+        'data: {"event":"message","data":{"answer":"Chat reply"}}',
+        "data:[DONE]",
+    ]
+    session = Session(rag, {"id": "s", "chat_id": "chat"})
+    messages = list(session.ask("Start", stream=True))
+
+    assert [msg.content for msg in messages] == ["Chat reply"]

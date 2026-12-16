@@ -98,6 +98,13 @@ func lookupTenantModelForDispatchEdition(ctx context.Context, db *gorm.DB, tenan
 	return model, provider, nil
 }
 
+func authorizeTenantModelProviderDispatch(ctx context.Context, _ *gorm.DB, tenantID string, provider *entity.TenantModelProvider) (context.Context, error) {
+	if strings.TrimSpace(tenantID) == "" || provider == nil || provider.TenantID != tenantID {
+		return nil, errors.New("model not found or inaccessible")
+	}
+	return ctx, nil
+}
+
 func authorizeTenantModelDispatch(_ context.Context, _ *gorm.DB, tenantID string, model *entity.TenantModel, provider *entity.TenantModelProvider, instance *entity.TenantModelInstance) error {
 	if strings.TrimSpace(tenantID) == "" || model == nil || provider == nil || instance == nil || provider.TenantID != tenantID ||
 		model.ProviderID != provider.ID || model.InstanceID != instance.ID || instance.ProviderID != provider.ID {
