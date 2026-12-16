@@ -33,6 +33,20 @@ const (
 	DocumentActionSkipped = "skipped"
 )
 
+// ErrUnsupportedDocumentType reports a source file whose type RAGFlow cannot
+// parse. It describes the file, not the sync: the source is skipped and the rest
+// of the tree is still indexed. Failing the task instead would leave the dataset
+// half-built and stop it from ever picking up later changes, because every retry
+// stops at the same file.
+var ErrUnsupportedDocumentType = errors.New("unsupported document type")
+
+// ErrSourceDocumentTooLarge reports a reference document the filesystem
+// source's max_document_bytes limit refuses at admission. Like an unsupported
+// type it describes one file, not the sync: the file is skipped and the rest of
+// the tree still indexes. Files that grow past the limit after the scan are
+// still rejected by the read path.
+var ErrSourceDocumentTooLarge = errors.New("source document exceeds the size limit")
+
 // DocumentUpsertInput describes one normalized source document write.
 type DocumentUpsertInput struct {
 	TaskContext    SyncTaskContext
@@ -42,6 +56,10 @@ type DocumentUpsertInput struct {
 	NewID          string
 	SourceDocument syncerconnector.SourceDocument
 	AutoParse      bool
+	// ImportMode decides whether the sink stores a copy or an address. It is
+	// copied from the connector binding; an empty value means "copy", which is
+	// what every binding created before zero-copy sources holds.
+	ImportMode string
 }
 
 // DocumentUpsertResult describes one sink write result.

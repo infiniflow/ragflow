@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"encoding/base64"
 	"math"
 	"slices"
 	"strconv"
@@ -39,6 +40,34 @@ func parseDoclingJSONItems(document map[string]any) ([]map[string]any, bool) {
 			continue
 		}
 		visited[ref] = true
+		// Page furniture, background layers and running headers/footers are
+		// not body content.
+		if !doclingIsContent(node) {
+			continue
+		}
+		if collection == "groups" && strings.EqualFold(strings.TrimSpace(stringValue(node["label"])), "inline") {
+			// An inline group is one paragraph that Docling split by formatting.
+			paragraph, floats := doclingJSONInlineGroup(document, node, heights, visited, owned)
+			if paragraph != nil {
+				items = append(items, paragraph)
+			}
+			for _, floated := range slices.Backward(floats) {
+				pending = append(pending, floated)
+			}
+			continue
+		}
+		if collection == "pictures" {
+			if item := doclingJSONPictureItem(document, node, heights); item != nil {
+				items = append(items, item)
+			}
+			// Text recognized inside the picture follows it as body text.
+			// Its captions and footnotes are owned and skipped on the way.
+			nested, _ := node["children"].([]any)
+			for _, child := range slices.Backward(nested) {
+				pending = append(pending, child)
+			}
+			continue
+		}
 		if collection == "tables" {
 			items = append(items, doclingJSONTableItems(document, node, heights)...)
 			// A table's children are its captions and cell text, already
@@ -63,27 +92,136 @@ func parseDoclingJSONItems(document map[string]any) ([]map[string]any, bool) {
 
 func doclingJSONOwnedRefs(document map[string]any) map[string]bool {
 	owned := make(map[string]bool)
-	tables, _ := document["tables"].([]any)
-	for _, raw := range tables {
-		node, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		for _, ref := range doclingRefs(node["captions"]) {
-			owned[ref] = true
-		}
-		for _, ref := range doclingRefs(node["footnotes"]) {
-			owned[ref] = true
+	for _, key := range []string{"tables", "pictures"} {
+		entries, _ := document[key].([]any)
+		for _, raw := range entries {
+			node, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, ref := range doclingRefs(node["captions"]) {
+				owned[ref] = true
+			}
+			for _, ref := range doclingRefs(node["footnotes"]) {
+				owned[ref] = true
+			}
 		}
 	}
 	return owned
+}
+
+// doclingJSONPictureItem keeps a picture's captions and footnotes with the
+// picture, and an embedded data URI image when the export carries one. A
+// picture with neither has nothing to index.
+func doclingJSONPictureItem(document, node map[string]any, heights map[int]float64) map[string]any {
+	text := joinExternalText("",
+		doclingJSONAttachedTexts(document, node["captions"]),
+		doclingJSONAttachedTexts(document, node["footnotes"]))
+	dataURI := doclingJSONPictureDataURI(node)
+	if text == "" && dataURI == "" {
+		return nil
+	}
+	item := map[string]any{DocTypeKey: DocTypeImage, "layout": "figure"}
+	if text != "" {
+		item["text"] = text
+	}
+	if dataURI != "" {
+		item["image"] = dataURI
+	}
+	doclingJSONApplyProv(item, node, heights)
+	return item
+}
+
+func doclingJSONPictureDataURI(node map[string]any) string {
+	img, _ := node["image"].(map[string]any)
+	uri := strings.TrimSpace(stringValue(img["uri"]))
+	header, payload, ok := strings.Cut(uri, ",")
+	if !ok {
+		return ""
+	}
+	header = strings.ToLower(strings.TrimSpace(header))
+	if !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") {
+		return ""
+	}
+	payload = strings.TrimSpace(payload)
+	if payload == "" {
+		return ""
+	}
+	if _, err := base64.StdEncoding.DecodeString(payload); err != nil {
+		return ""
+	}
+	return header + "," + payload
+}
+
+// doclingJSONInlineGroup joins the text under an inline group, through any
+// groups nested in it, into one paragraph. A table or picture cannot be part
+// of a paragraph: it is handed back in floats, to follow the paragraph as its
+// own item.
+func doclingJSONInlineGroup(document, group map[string]any, heights map[int]float64, visited, owned map[string]bool) (map[string]any, []any) {
+	var (
+		parts     []string
+		floats    []any
+		firstPage int
+		positions [][]any
+	)
+	var walk func(node map[string]any)
+	walk = func(node map[string]any) {
+		for _, ref := range doclingRefs(node["children"]) {
+			if visited[ref] || owned[ref] {
+				continue
+			}
+			child, collection := doclingJSONNode(document, ref)
+			if child == nil {
+				continue
+			}
+			if collection == "tables" || collection == "pictures" {
+				floats = append(floats, map[string]any{"$ref": ref})
+				continue
+			}
+			visited[ref] = true
+			if !doclingIsContent(child) {
+				continue
+			}
+			if collection == "texts" {
+				if text := doclingText(child); text != "" {
+					parts = append(parts, text)
+					for _, prov := range doclingProvs(child) {
+						page, ok := doclingProvPage(prov)
+						if !ok || page > doclingMaxSourcePageCount {
+							continue
+						}
+						if firstPage == 0 {
+							firstPage = page
+						}
+						if position := doclingProvPosition(prov, heights); position != nil {
+							positions = append(positions, position)
+						}
+					}
+				}
+			}
+			walk(child)
+		}
+	}
+	walk(group)
+	if len(parts) == 0 {
+		return nil, floats
+	}
+	item := map[string]any{"text": strings.Join(parts, " ") + "\n", DocTypeKey: DocTypeText}
+	if firstPage > 0 {
+		item["page_number"] = firstPage
+	}
+	if valid := validPDFPositions(positions); len(valid) > 0 {
+		item["positions"] = valid
+		item["_pdf_positions"] = valid
+	}
+	return item, floats
 }
 
 func doclingJSONAttachedTexts(document map[string]any, raw any) []string {
 	var texts []string
 	for _, ref := range doclingRefs(raw) {
 		node, _ := doclingJSONNode(document, ref)
-		if node == nil {
+		if node == nil || !doclingIsContent(node) {
 			continue
 		}
 		if text := doclingText(node); text != "" {
@@ -138,6 +276,10 @@ func doclingJSONNode(document map[string]any, ref string) (map[string]any, strin
 
 func doclingJSONTextItem(node map[string]any, heights map[int]float64) map[string]any {
 	text, _ := node["text"].(string)
+	if strings.TrimSpace(text) == "" {
+		// Docling keeps the text as read from the page in "orig".
+		text = doclingText(node)
+	}
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
