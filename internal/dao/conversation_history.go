@@ -31,11 +31,9 @@ import (
 )
 
 const (
-	conversationMessageTable      = "conversation_message"
-	conversationReferenceTable    = "conversation_reference"
-	apiConversationMessageTable   = "api_4_conversation_message"
-	apiConversationReferenceTable = "api_4_conversation_reference"
-	conversationHistoryIDColumn   = "conversation_id"
+	conversationMessageTable    = "conversation_message"
+	apiConversationMessageTable = "api_4_conversation_message"
+	conversationHistoryIDColumn = "conversation_id"
 )
 
 // ConversationHistoryOptions selects message payloads needed by the caller.
@@ -59,12 +57,8 @@ func historyModel(table string) interface{} {
 	switch table {
 	case conversationMessageTable:
 		return &entity.ConversationMessage{}
-	case conversationReferenceTable:
-		return &entity.ConversationReference{}
 	case apiConversationMessageTable:
 		return &entity.API4ConversationMessage{}
-	case apiConversationReferenceTable:
-		return &entity.API4ConversationReference{}
 	default:
 		panic("unknown conversation history table: " + table)
 	}
@@ -268,10 +262,12 @@ func flattenMessage(item json.RawMessage) (entity.ConversationMessageFields, err
 	if metadata == nil {
 		return fields, errors.New("conversation message must be a JSON object")
 	}
+	fields.Reference = metadata["reference"]
+	delete(metadata, "reference")
 	for key, target := range map[string]interface{}{
 		"id": &fields.MessageID, "role": &fields.Role, "status": &fields.Status,
 		"thumbup": &fields.ThumbUp, "feedback": &fields.Feedback, "created_at": &fields.CreatedAt,
-		"prompt": &fields.Prompt, "usage": &fields.Usage, "elapsed_ms": &fields.ElapsedMs, "reference": &fields.Reference,
+		"prompt": &fields.Prompt, "usage": &fields.Usage, "elapsed_ms": &fields.ElapsedMs,
 	} {
 		if value, ok := metadata[key]; ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			if err := json.Unmarshal(value, target); err == nil {
@@ -346,8 +342,8 @@ func messageValues(fields entity.ConversationMessageFields) map[string]interface
 	}
 }
 
-func createHistory(ctx context.Context, db *gorm.DB, table, kind, conversationID string, raw json.RawMessage) error {
-	rows, err := historyRows(kind, conversationID, raw)
+func createHistory(ctx context.Context, db *gorm.DB, table, conversationID string, raw json.RawMessage) error {
+	rows, err := messageHistoryRows(conversationID, raw)
 	if err != nil {
 		return err
 	}
@@ -357,24 +353,20 @@ func createHistory(ctx context.Context, db *gorm.DB, table, kind, conversationID
 	return db.WithContext(ctx).Model(historyModel(table)).CreateInBatches(rows, 100).Error
 }
 
-// historyRows flattens a message or reference payload into child rows. Its
-// positions are the payload indexes, starting from zero.
-func historyRows(kind, conversationID string, raw json.RawMessage) ([]map[string]interface{}, error) {
-	items, err := splitHistory(raw, kind)
+// messageHistoryRows uses the payload indexes as message positions.
+func messageHistoryRows(conversationID string, raw json.RawMessage) ([]map[string]interface{}, error) {
+	items, err := splitHistory(raw, "message")
 	if err != nil {
-		return nil, fmt.Errorf("split %s history: %w", kind, err)
+		return nil, fmt.Errorf("split message history: %w", err)
 	}
 	rows := make([]map[string]interface{}, 0, len(items))
 	for position, item := range items {
-		row := map[string]interface{}{"conversation_id": conversationID, "position": position, "reference": string(item)}
-		if kind == "message" {
-			fields, err := flattenMessage(item)
-			if err != nil {
-				return nil, fmt.Errorf("flatten message %d: %w", position, err)
-			}
-			row = messageValues(fields)
-			row["conversation_id"], row["position"] = conversationID, position
+		fields, err := flattenMessage(item)
+		if err != nil {
+			return nil, fmt.Errorf("flatten message %d: %w", position, err)
 		}
+		row := messageValues(fields)
+		row["conversation_id"], row["position"] = conversationID, position
 		rows = append(rows, row)
 	}
 	return rows, nil

@@ -592,16 +592,12 @@ This method uses PaddleOCR's official API service with an access token.
 
 **Step 1: Configure RAGFlow**
 
-- **Via Environment Variables:**
+- **Via Model providers (required):**
 
-   ```bash
-   # In your docker/.env file:
-   PADDLEOCR_API_URL=https://paddleocr.aistudio-app.com/api
-   PADDLEOCR_ACCESS_TOKEN=your-access-token-here
-   ```
+   Navigate to the **Model providers** page, add a PaddleOCR provider, and configure its API URL (such as `https://paddleocr.aistudio-app.com/api`) and access token there. Add or select a supported model (such as `PaddleOCR-VL-1.6` or `PP-StructureV3`) and select that model in your dataset configuration. The cloud API requires a valid model name.
 
    :::tip NOTE
-   Setting environment variables auto-provisions the provider instance. Be sure to add or select a supported model (such as `PaddleOCR-VL-1.6` or `PP-StructureV3`) under **Model providers** and select that specific model in your dataset configuration, as the cloud API requires a valid model name rather than the generated `paddleocr-from-env` instance handle.
+   Environment variables no longer auto-provision a provider instance. Set the API URL and access token under **Model providers** instead.
    :::
 
 - **Via UI:**
@@ -621,7 +617,7 @@ This method uses PaddleOCR's official API service with an access token.
 
 **Notes:**
 
-- When configuring the asynchronous **PaddleOCR model provider** through `PADDLEOCR_API_URL` or the **Model providers** page, use an API base URL that includes `/api`, such as `https://paddleocr.aistudio-app.com/api`, but does not include `/v2/ocr/jobs`. The provider appends `/v2/ocr/jobs`.
+- When configuring the asynchronous **PaddleOCR model provider** under **Model providers** (or using `PADDLEOCR_API_URL` as its fallback base URL), use an API base URL that includes `/api`, such as `https://paddleocr.aistudio-app.com/api`, but does not include `/v2/ocr/jobs`. The provider appends `/v2/ocr/jobs`.
 - When configuring the PDF parser directly with `paddleocr_base_url` in a custom Parser component or `PADDLEOCR_BASE_URL` in the environment, use the service origin without `/api`, such as `https://paddleocr.aistudio-app.com`. The direct parser appends `/api/v2/ocr/jobs`.
 - Access tokens can be obtained from the [AI Studio platform](https://aistudio.baidu.com/account/accessToken).
 - This method requires internet connectivity to reach the official PaddleOCR API.
@@ -662,11 +658,10 @@ Enter the base URL without the `/layout-parsing` suffix because the Go provider 
 
 | Environment Variable | Description | Default | Required |
 |---------------------|-------------|---------|----------|
-| `PADDLEOCR_API_URL` | Asynchronous model-provider base URL, including `/api` but without `/v2/ocr/jobs` | _unset_ | Yes, when configuring the model provider through environment variables |
+| `PADDLEOCR_API_URL` | Fallback base URL for a configured PaddleOCR provider, including `/api` but without `/v2/ocr/jobs` | _unset_ | Optional; configure the provider under **Model providers** |
 | `PADDLEOCR_BASE_URL` | Direct PDF-parser service origin, without `/api/v2/ocr/jobs` | _unset_ | Yes, when configuring the parser directly through environment variables |
-| `PADDLEOCR_ACCESS_TOKEN` | Bearer token for the PaddleOCR service | _unset_ | When the service requires authentication |
 
-`PADDLEOCR_API_URL` configures and auto-provisions the asynchronous **PaddleOCR** model provider. `PADDLEOCR_BASE_URL` is the fallback used by the direct PDF parser. These variables are not required when configuring a provider through the UI and do not select **PaddleOCR.local**.
+`PADDLEOCR_API_URL` is a fallback base URL for an explicitly configured **PaddleOCR** provider; it no longer auto-provisions a provider instance. Add the provider under **Model providers** with its API URL and access token. `PADDLEOCR_BASE_URL` is the fallback used by the direct PDF parser. These variables are not required when configuring a provider through the UI and do not select **PaddleOCR.local**.
 
 #### PaddleOCR parsing timeout
 

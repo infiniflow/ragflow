@@ -318,6 +318,7 @@ func (s *Service) GetUserDetails(ctx context.Context, username string) (map[stri
 	}
 
 	return map[string]interface{}{
+		"id":              user.ID,
 		"avatar":          user.Avatar,
 		"email":           user.Email,
 		"language":        user.Language,
@@ -332,36 +333,51 @@ func (s *Service) GetUserDetails(ctx context.Context, username string) (map[stri
 	}, nil
 }
 
+func (s *Service) getUserForMutation(ctx context.Context, identifier string) (*entity.User, error) {
+	if strings.Contains(identifier, "@") {
+		users, err := s.userDAO.ListByEmail(ctx, dao.DB, identifier)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get user: %w", err)
+		}
+		if len(users) == 0 {
+			return nil, common.ErrUserNotFound
+		}
+		if len(users) > 1 {
+			return nil, common.NewCodedError(common.CodeConflict, "Email matches more than one user")
+		}
+		return users[0], nil
+	}
+	user, err := s.userDAO.GetByID(ctx, dao.DB, identifier)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.ErrUserNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+	return user, nil
+}
+
 // DeleteUser delete user with cascade delete of all related data
 // Parameters:
-//   - username: email address of the user to delete
+//   - identifier: user ID or email address to delete
 //
 // Returns:
 //   - *servicepkg.DeleteUserResult
 //   - error: error message
-func (s *Service) DeleteUser(ctx context.Context, username string) (*servicepkg.DeleteUserResult, error) {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
+func (s *Service) DeleteUser(ctx context.Context, identifier string) (*servicepkg.DeleteUserResult, error) {
+	user, err := s.getUserForMutation(ctx, identifier)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
+		return nil, err
 	}
-	if len(userList) == 0 {
-		return nil, fmt.Errorf("user '%s' not found", username)
-	}
-
-	if len(userList) > 1 {
-		return nil, fmt.Errorf("exist more than 1 user: %s", username)
-	}
-
-	user := userList[0]
 
 	// Check if user is active - cannot delete active users
 	if user.IsActive == "1" {
-		return nil, fmt.Errorf("user '%s' is active and can't be deleted. Please deactivate the user first", username)
+		return nil, fmt.Errorf("user '%s' is active and can't be deleted. Please deactivate the user first", user.Email)
 	}
 
 	// Check if user is superuser - cannot delete admin accounts
 	if user.IsSuperuser != nil && *user.IsSuperuser {
-		return nil, fmt.Errorf("user '%s' is admin account and cannot be deleted", username)
+		return nil, fmt.Errorf("user '%s' is admin account and cannot be deleted", user.Email)
 	}
 
 	deletion := servicepkg.UserDeletionService{}
@@ -393,22 +409,16 @@ func (s *Service) DeleteUser(ctx context.Context, username string) (*servicepkg.
 // ChangePassword change user password
 // Parameters:
 //   - actorID: ID of the administrator making the change
-//   - username: email address of the user
+//   - identifier: user ID or email address
 //   - newPassword: new encrypted password (base64 encoded RSA encrypted)
 //
 // Returns:
 //   - error: error message
-func (s *Service) ChangePassword(ctx context.Context, actorID, username, newPassword string) error {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
-	if err != nil || len(userList) == 0 {
-		return fmt.Errorf("user '%s' not found", username)
+func (s *Service) ChangePassword(ctx context.Context, actorID, identifier, newPassword string) error {
+	user, err := s.getUserForMutation(ctx, identifier)
+	if err != nil {
+		return err
 	}
-
-	if len(userList) > 1 {
-		return fmt.Errorf("exist more than 1 user: %s", username)
-	}
-
-	user := userList[0]
 
 	if err := checkAdminPasswordChangeTarget(actorID, user.ID); err != nil {
 		return err
@@ -439,22 +449,16 @@ func (s *Service) ChangePassword(ctx context.Context, actorID, username, newPass
 
 // UpdateUserActivateStatus update user activate status
 // Parameters:
-//   - username: email address of the user
+//   - identifier: user ID or email address
 //   - isActive: true to activate, false to deactivate
 //
 // Returns:
 //   - error: error message
-func (s *Service) UpdateUserActivateStatus(ctx context.Context, username string, isActive bool) error {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
-	if err != nil || len(userList) == 0 {
-		return fmt.Errorf("user '%s' not found", username)
+func (s *Service) UpdateUserActivateStatus(ctx context.Context, identifier string, isActive bool) error {
+	user, err := s.getUserForMutation(ctx, identifier)
+	if err != nil {
+		return err
 	}
-
-	if len(userList) > 1 {
-		return fmt.Errorf("exist more than 1 user: %s", username)
-	}
-
-	user := userList[0]
 
 	targetStatus := "0"
 	if isActive {
@@ -480,21 +484,20 @@ func (s *Service) UpdateUserActivateStatus(ctx context.Context, username string,
 
 // GrantAdmin grant admin privileges
 // Parameters:
-//   - username: email address of the user
+//   - actorID: ID of the administrator making the change
+//   - identifier: user ID or email address
 //
 // Returns:
 //   - error: error message
-func (s *Service) GrantAdmin(ctx context.Context, username string) error {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
-	if err != nil || len(userList) == 0 {
-		return fmt.Errorf("user '%s' not found", username)
+func (s *Service) GrantAdmin(ctx context.Context, actorID, identifier string) error {
+	user, err := s.getUserForMutation(ctx, identifier)
+	if err != nil {
+		return err
 	}
 
-	if len(userList) > 1 {
-		return fmt.Errorf("exist more than 1 user: %s", username)
+	if actorID == user.ID {
+		return common.NewCodedError(common.CodeConflict, "can't grant current user: "+identifier)
 	}
-
-	user := userList[0]
 
 	if user.IsSuperuser != nil && *user.IsSuperuser {
 		return nil
@@ -512,21 +515,20 @@ func (s *Service) GrantAdmin(ctx context.Context, username string) error {
 
 // RevokeAdmin revoke admin privileges
 // Parameters:
-//   - username: email address of the user
+//   - actorID: ID of the administrator making the change
+//   - identifier: user ID or email address
 //
 // Returns:
 //   - error: error message
-func (s *Service) RevokeAdmin(ctx context.Context, username string) error {
-	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
-	if err != nil || len(userList) == 0 {
-		return fmt.Errorf("user '%s' not found", username)
+func (s *Service) RevokeAdmin(ctx context.Context, actorID, identifier string) error {
+	user, err := s.getUserForMutation(ctx, identifier)
+	if err != nil {
+		return err
 	}
 
-	if len(userList) > 1 {
-		return fmt.Errorf("exist more than 1 user: %s", username)
+	if actorID == user.ID {
+		return common.NewCodedError(common.CodeConflict, "can't revoke current user: "+identifier)
 	}
-
-	user := userList[0]
 
 	if user.IsSuperuser == nil || !*user.IsSuperuser {
 		return nil

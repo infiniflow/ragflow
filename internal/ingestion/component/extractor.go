@@ -889,12 +889,12 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 }
 
 // extractorLLMCacheKey builds the cache key for one textual extraction. The
-// chunk id — not the chunk text — carries the chunk's identity: it already
-// derives from the text (component.ChunkID) and is the same handle the persist
-// stage uses, so the two stages agree on what "the same chunk" is. Returns ""
+// chunk id identifies the engine row, but an edit keeps that id while changing
+// the body, so the body text also participates in the key: a re-extraction for
+// edited content must not serve the previous body's cached result. Returns ""
 // when the chunk has no id, which makes the cache a no-op for that chunk.
-func extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID string) string {
-	return chunkcache.Key("extractor:"+taskType, modelID, chunkID, systemPrompt)
+func extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID, chunkText string) string {
+	return chunkcache.Key("extractor:"+taskType, modelID, chunkID, systemPrompt, chunkText)
 }
 
 // extractorCacheModelID returns the model identity the per-chunk extraction
@@ -930,7 +930,7 @@ func (c *ExtractorComponent) callTextCached(ctx context.Context, db *gorm.DB, in
 	if modelID == "" {
 		modelID = extractorCacheModelID(ctx, db, in.llmID)
 	}
-	key := extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID)
+	key := extractorLLMCacheKey(taskType, modelID, systemPrompt, chunkID, chunkText)
 	if cached, hit := chunkcache.Get(ctx, in.cache, key); hit {
 		return cached, nil
 	}
@@ -1281,7 +1281,7 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 		modelID = extractorCacheModelID(ctx, db, in.llmID)
 	}
 	var parsed map[string]any
-	if cached, hit := getMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID); hit {
+	if cached, hit := getMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, chunkText); hit {
 		parsed = cached
 	} else {
 		metaTemp := extractorTemperature
@@ -1305,7 +1305,7 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 			// Every key fell outside the declared field set — nothing to keep.
 			return nil
 		}
-		setMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, parsed)
+		setMetadataLLMCache(ctx, in.cache, modelID, schemaStr, chunkID, chunkText, parsed)
 	}
 	// The declared type is part of the field contract, so what the model returned
 	// is brought to it before the merge: one field name must not store a string
@@ -1455,15 +1455,17 @@ func chunkCacheID(ck map[string]any) string {
 
 // metadataLLMCacheKey builds the cache key for one metadata extraction. The
 // schema is part of the key so editing the field set invalidates results
-// extracted against the previous one.
-func metadataLLMCacheKey(llmID, schemaJSON, chunkID string) string {
-	return chunkcache.Key("meta", llmID, chunkID, schemaJSON)
+// extracted against the previous one. The body text is part of it too: an edit
+// keeps the chunk id while changing the body, so metadata extracted for an
+// earlier body must not be served for the edited one.
+func metadataLLMCacheKey(llmID, schemaJSON, chunkID, chunkText string) string {
+	return chunkcache.Key("meta", llmID, chunkID, schemaJSON, chunkText)
 }
 
 // getMetadataLLMCache returns a cached extraction for the given chunk, or
 // (nil, false) on miss / cache unavailable / decode error. Best-effort.
-func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID string) (map[string]any, bool) {
-	data, hit := chunkcache.Get(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID))
+func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID, chunkText string) (map[string]any, bool) {
+	data, hit := chunkcache.Get(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID, chunkText))
 	if !hit {
 		return nil, false
 	}
@@ -1476,12 +1478,12 @@ func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, s
 
 // setMetadataLLMCache stores an extraction result. Best-effort: an unavailable
 // cache or a marshal error is silently ignored.
-func setMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID string, parsed map[string]any) {
+func setMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, schemaJSON, chunkID, chunkText string, parsed map[string]any) {
 	data, err := json.Marshal(parsed)
 	if err != nil {
 		return
 	}
-	chunkcache.Set(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID), string(data))
+	chunkcache.Set(ctx, store, metadataLLMCacheKey(modelID, schemaJSON, chunkID, chunkText), string(data))
 }
 
 // extractorChatTarget is one resolved chat endpoint: the driver, the invoked

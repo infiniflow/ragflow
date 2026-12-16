@@ -48,7 +48,7 @@ func TestUpdateSingleChunkScopeRealES(t *testing.T) {
 		}
 	}
 	checkResponse(client.Indices.Create(index, client.Indices.Create.WithContext(ctx),
-		client.Indices.Create.WithBody(strings.NewReader(`{"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"id":{"type":"keyword"},"kb_id":{"type":"keyword"},"doc_id":{"type":"keyword"},"available_int":{"type":"integer"}}}}`))))
+		client.Indices.Create.WithBody(strings.NewReader(`{"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"id":{"type":"keyword"},"kb_id":{"type":"keyword"},"doc_id":{"type":"keyword"},"available_int":{"type":"integer"},"tag_feas":{"type":"rank_features"}}}}`))))
 	t.Logf("temporary tenant index: %s", index)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -78,7 +78,7 @@ func TestUpdateSingleChunkScopeRealES(t *testing.T) {
 			chunk := map[string]interface{}{
 				"id": chunkID, "doc_id": "doc-b", "available_int": 1,
 				"content_with_weight": "original body", "obsolete_kwd": "keep until matched",
-				"tag_feas": map[string]int{"old_tag": 2},
+				"tag_feas": map[string]float64{"old_tag": 0.25},
 			}
 			if _, err := engine.InsertChunks(ctx, []map[string]interface{}{chunk}, index, "kb-b", ""); err != nil {
 				t.Fatal(err)
@@ -94,7 +94,7 @@ func TestUpdateSingleChunkScopeRealES(t *testing.T) {
 				map[string]interface{}{"id": chunkID, "doc_id": tt.documentID},
 				map[string]interface{}{
 					"id": chunkID, "available_int": 0, "content_with_weight": "chunk's body\nsecond line",
-					"tag_feas": map[string]int{"new_tag": 3}, "remove": "obsolete_kwd",
+					"tag_feas": map[string]float64{"new_tag": 0.4}, "remove": "obsolete_kwd",
 				}, index, tt.datasetID)
 			res, err := client.Get(index, chunkID, client.Get.WithContext(ctx))
 			if err != nil {
@@ -124,9 +124,9 @@ func TestUpdateSingleChunkScopeRealES(t *testing.T) {
 			if tt.name != "matching_scope" && !errors.Is(updateErr, types.ErrDocumentNotFound) {
 				t.Fatalf("mismatched scope error = %v, want ErrDocumentNotFound", updateErr)
 			}
-			wantContent, wantTag, wantScore := "original body", "old_tag", float64(2)
+			wantContent, wantTag, wantScore := "original body", "old_tag", 0.25
 			if tt.name == "matching_scope" {
-				wantContent, wantTag, wantScore = "chunk's body\nsecond line", "new_tag", 3
+				wantContent, wantTag, wantScore = "chunk's body\nsecond line", "new_tag", 0.4
 				if _, exists := stored.Source["obsolete_kwd"]; exists {
 					t.Error("matched update did not remove obsolete_kwd")
 				}

@@ -447,7 +447,7 @@ func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]a
 	target := normValue(rule["value"])
 	// Try to resolve {{...}} in target via state.
 	if s, ok := rule["value"].(string); ok && strings.Contains(s, "{{") {
-		if resolved, err := runtime.ResolveTemplate(s, state); err == nil {
+		if resolved, err := runtime.ResolveTemplateOperand(s, state); err == nil {
 			target = resolved
 		}
 	}
