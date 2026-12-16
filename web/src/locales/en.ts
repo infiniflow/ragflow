@@ -457,6 +457,28 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       noMoreData: `That's all. Nothing more.`,
       parserRequired: 'Chunk method is required',
       dataFlowRequired: 'Data flow is required',
+      dataSource: 'Data source',
+      dataSourceStandard: 'Standard',
+      dataSourceStandardHint: 'Upload files after creation',
+      dataSourceFolder: 'Local folder',
+      dataSourceFolderHint: 'Index in place, no copy (desktop)',
+      folderPath: 'Folder',
+      folderPathPlaceholder: 'Choose a folder',
+      pickFolder: 'Choose…',
+      pickFolderUnavailable:
+        'The folder dialog is unavailable here; type the absolute path instead.',
+      folderBrowserTitle: 'Choose a folder',
+      folderBrowserHint:
+        'Browse the machine that runs the desktop backend and pick the folder to index in place.',
+      folderBrowserRoots: 'Volumes',
+      folderBrowserUp: 'Up',
+      folderBrowserSelect: 'Select this folder',
+      folderBrowserEmpty: 'No subfolders',
+      folderBrowserLoading: 'Reading folders…',
+      folderBrowserFailed: 'Could not read this folder.',
+      attachFolderFailed:
+        'The dataset was created but the folder could not be attached; open the dataset and add the source again.',
+      folderPathRequired: 'Choose a local folder first',
     },
     knowledgeDetails: {
       infoFields: {
@@ -466,6 +488,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         create_time: 'Created at',
         update_time: 'Updated at',
       },
+      sourceRoot: 'All files',
+      sourceDirectory: 'Folder',
       continueUpload: 'Continue upload',
       uploadPipelineDeletedTitle: 'Parsing pipeline unavailable',
       uploadPipelineDeletedContent:
@@ -1891,6 +1915,8 @@ Example: Virtual Hosted Style`,
         'Connect to a public RSS or Atom feed and sync feed entries into your dataset.',
       confluenceDescription:
         'Integrate your Confluence workspace to search documentation.',
+      filesystemDescription:
+        'Index a folder on this computer in place, without copying the files.',
       s3Description:
         'Connect to your AWS S3 bucket to import and sync stored files.',
       google_cloud_storageDescription:
@@ -2346,6 +2372,17 @@ Example: Virtual Hosted Style`,
       profilePage: 'Profile',
       preferences: 'Preferences',
       displayLanguage: 'Display language',
+      workingDirectory: 'Working directory',
+      workingDirectoryDescription:
+        'Where RAGFlow keeps its database, object store and logs. Saving only records the choice: restart the app to use it.',
+      workingDirectoryNoMigration:
+        'Existing data is not moved. The new directory starts empty and the old one is left untouched.',
+      workingDirectoryPick: 'Choose…',
+      workingDirectorySave: 'Save',
+      workingDirectorySaved: 'Working directory saved',
+      workingDirectorySaveFailed: 'Could not save the working directory',
+      workingDirectoryRestart:
+        'Saved. Restart the app to use the new working directory.',
       avatar: 'Avatar',
       avatarTip: 'This will be displayed on your profile.',
       profileDescription: 'Update your photo and personal details here.',

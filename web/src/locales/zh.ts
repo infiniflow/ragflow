@@ -412,6 +412,28 @@ export default {
       noMoreData: '没有更多数据了',
       parserRequired: '分块方法必填',
       dataFlowRequired: '数据流必填',
+      dataSource: '数据来源',
+      dataSourceStandard: '标准',
+      dataSourceStandardHint: '创建后上传文件',
+      dataSourceFolder: '本地文件夹',
+      dataSourceFolderHint: '原处索引，不复制（桌面版）',
+      folderPath: '文件夹',
+      folderPathPlaceholder: '请选择文件夹',
+      pickFolder: '选择…',
+      pickFolderUnavailable:
+        '当前环境无法打开文件夹选择框，请直接输入绝对路径。',
+      folderBrowserTitle: '选择文件夹',
+      folderBrowserHint:
+        '在运行桌面后端的机器上浏览目录，原处索引所选文件夹，不复制文件。',
+      folderBrowserRoots: '磁盘',
+      folderBrowserUp: '上一级',
+      folderBrowserSelect: '选择此文件夹',
+      folderBrowserEmpty: '没有子文件夹',
+      folderBrowserLoading: '正在读取目录…',
+      folderBrowserFailed: '无法读取该目录。',
+      attachFolderFailed:
+        '数据集已创建，但文件夹关联失败；请进入数据集重新添加来源。',
+      folderPathRequired: '请先选择本地文件夹',
     },
     knowledgeDetails: {
       infoFields: {
@@ -421,6 +443,8 @@ export default {
         create_time: '创建时间',
         update_time: '更新时间',
       },
+      sourceRoot: '全部文件',
+      sourceDirectory: '所在目录',
       continueUpload: '继续上传',
       uploadPipelineDeletedTitle: '解析 Pipeline 不可用',
       uploadPipelineDeletedContent:
@@ -1474,6 +1498,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       rssDescription:
         '连接公开的 RSS 或 Atom feed，并将 feed 条目同步到知识库。',
       confluenceDescription: '连接你的 Confluence 工作区以搜索文档内容。',
+      filesystemDescription: '直接索引本机上的文件夹，不复制文件。',
       s3Description: ' 连接你的 AWS S3 存储桶以导入和同步文件。',
       google_cloud_storageDescription:
         '连接你的 Google Cloud Storage 存储桶以导入和同步文件。',
@@ -1967,6 +1992,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       profilePage: '个人资料',
       preferences: '偏好设置',
       displayLanguage: '显示语言',
+      workingDirectory: '工作目录',
+      workingDirectoryDescription:
+        'RAGFlow 在这里保存数据库、对象存储与日志。保存只是记录选择：重启应用后才会使用新目录。',
+      workingDirectoryNoMigration:
+        '现有数据不会自动迁移：新目录从空开始，旧目录保持不变。',
+      workingDirectoryPick: '选择…',
+      workingDirectorySave: '保存',
+      workingDirectorySaved: '工作目录已保存',
+      workingDirectorySaveFailed: '工作目录保存失败',
+      workingDirectoryRestart: '已保存。重启应用后将使用新的工作目录。',
       avatar: '头像',
       avatarTip: '这会在你的个人主页展示',
       profileDescription: '在此更新您的照片和个人详细信息。',
