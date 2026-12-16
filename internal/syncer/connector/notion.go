@@ -207,15 +207,23 @@ func (c *NotionConnector) readPage(ctx context.Context, page notionPage, request
 	}
 	semanticIdentifier += "_" + page.ID
 
-	text := title
-	if len(blocks) > 0 {
-		parts := make([]string, 0, len(blocks))
-		for _, block := range blocks {
-			parts = append(parts, block.Prefix+block.Text)
+	parts := make([]string, 0, len(blocks))
+	hasNonTableText := false
+	for _, block := range blocks {
+		parts = append(parts, block.Prefix+block.Text)
+		hasNonTableText = hasNonTableText || !block.TableRow
+	}
+	text := strings.Join(parts, "\n")
+	// Table rows supplement the page properties when there is no other body text.
+	if !hasNonTableText {
+		header := title
+		if len(page.Properties) > 0 {
+			header += "\n\n" + notionPropertiesToText(page.Properties)
 		}
-		text = strings.Join(parts, "\n")
-	} else if len(page.Properties) > 0 {
-		text += "\n\n" + notionPropertiesToText(page.Properties)
+		if text != "" {
+			header += "\n" + text
+		}
+		text = header
 	}
 	blob := []byte(text)
 	documents := []SourceDocument{{
@@ -273,7 +281,10 @@ func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEdite
 					for i, cell := range cells {
 						texts[i] = extractNotionRichText(cell)
 					}
-					blocks = append(blocks, notionTextBlock{ID: block.ID, Text: "| " + strings.Join(texts, " | ") + " |", Prefix: "\n"})
+					blocks = append(blocks, notionTextBlock{
+						ID: block.ID, Prefix: "\n", TableRow: true,
+						Text: "| " + strings.Join(texts, " | ") + " |",
+					})
 				}
 			case "child_database":
 				databaseBlocks, databaseChildren, err := c.readPagesFromDatabase(ctx, block.ID)
@@ -861,9 +872,10 @@ func (b notionBlock) TypedObject() map[string]any {
 }
 
 type notionTextBlock struct {
-	ID     string
-	Text   string
-	Prefix string
+	ID       string
+	Text     string
+	Prefix   string
+	TableRow bool
 }
 
 func filterNotionPages(pages []notionPage, request SyncRequest) []notionPage {
