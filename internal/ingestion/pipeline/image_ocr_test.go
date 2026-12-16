@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/chunker"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/testutil"
 )
 
@@ -99,6 +100,9 @@ func TestImageOCRSavedConfigToSearchableChunk(t *testing.T) {
 	defer sqlDB.Close()
 	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	registry, err := DefaultRegistry()
 	if err != nil {
