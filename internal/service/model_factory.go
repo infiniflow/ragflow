@@ -193,7 +193,12 @@ func (f *ModelFactory) NewDatasetEmbeddingModel(ctx context.Context, dataset *en
 		return nil, fmt.Errorf("%w: embedding provider lookup failed: %w", errModelConfigUnavailable, err)
 	}
 
-	modelCtx := permission.WithIdentity(ctx, userID, provider.TenantID)
+	// An ownerless provider has no tenant of its own. Keep the dataset's
+	// tenant so the access checks use the caller's membership and role.
+	modelCtx := lookupCtx
+	if provider.TenantID != "" {
+		modelCtx = permission.WithIdentity(ctx, userID, provider.TenantID)
+	}
 	if err := f.authorize(modelCtx); err != nil {
 		return nil, err
 	}
