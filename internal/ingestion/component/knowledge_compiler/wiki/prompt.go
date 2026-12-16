@@ -93,18 +93,6 @@ Rules:
 - Return empty arrays [] for categories with no findings.
 - Return ONLY the JSON object, no markdown fences, no commentary.`
 
-const wikiReduceUserTemplate = `## Reduced input
-Document id: {doc_id}
-{
-  "entities": {entities},
-  "concepts": {concepts},
-  "claims": {claims},
-  "relations": {relations},
-  "topics": {topics}
-}
-
-Normalize duplicates, merge aliases and provenance, and return the same schema.`
-
 const wikiPlanBatchUserTemplate = `## Knowledge base context
 Document id: {doc_id}
 Batch: {batch_index}/{batch_total}

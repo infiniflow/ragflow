@@ -160,6 +160,7 @@ func newParser(fileType utility.FileType, textOnly bool) (ParseResultProducer, e
 		}
 		p.textOnly = textOnly
 		p.mediaRefs = !textOnly
+		p.keepFrontMatter = true
 		return p, nil
 	case utility.FileTypeTXT:
 		return NewTextParser(), nil

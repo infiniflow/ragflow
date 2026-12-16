@@ -148,8 +148,8 @@ function AdminUserManagement() {
 
   // Change password mutation
   const changePasswordMutation = useMutation({
-    mutationFn: ({ email, password }: { email: string; password: string }) =>
-      updateUserPassword(email, rsaPsw(password) as string),
+    mutationFn: ({ userId, password }: { userId: string; password: string }) =>
+      updateUserPassword(userId, rsaPsw(password) as string),
     onSuccess: () => {
       // message.success(t('admin.passwordChangedSuccessfully'));
       setPasswordModalOpen(false);
@@ -182,13 +182,15 @@ function AdminUserManagement() {
 
   const setSuperuserMutation = useMutation({
     mutationFn: ({
-      email,
+      userId,
       type,
     }: {
-      email: string;
+      userId: string;
       type: 'grant' | 'revoke';
     }) => {
-      return type === 'grant' ? grantSuperuser(email) : revokeSuperuser(email);
+      return type === 'grant'
+        ? grantSuperuser(userId)
+        : revokeSuperuser(userId);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
@@ -198,8 +200,8 @@ function AdminUserManagement() {
 
   // Update user status mutation
   const updateUserStatusMutation = useMutation({
-    mutationFn: (data: { email: string; isActive: boolean }) =>
-      updateUserStatus(data.email, data.isActive ? 'on' : 'off'),
+    mutationFn: ({ userId, isActive }: { userId: string; isActive: boolean }) =>
+      updateUserStatus(userId, isActive),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
     },
@@ -241,7 +243,7 @@ function AdminUserManagement() {
               value={cell.getValue()}
               onValueChange={(value) =>
                 updateUserStatusMutation.mutate({
-                  email: row.original.email,
+                  userId: row.original.id,
                   isActive: parseBooleanish(value),
                 })
               }
@@ -296,7 +298,7 @@ function AdminUserManagement() {
               value={cell.getValue() ? 'superuser' : 'normal'}
               onValueChange={(value) => {
                 setSuperuserMutation.mutate({
-                  email: row.original.email,
+                  userId: row.original.id,
                   type: value === 'superuser' ? 'grant' : 'revoke',
                 });
               }}
@@ -601,7 +603,7 @@ function AdminUserManagement() {
               variant="destructive"
               onClick={() =>
                 userToMakeAction &&
-                deleteUserMutation.mutate(userToMakeAction?.email)
+                deleteUserMutation.mutate(userToMakeAction.id)
               }
               disabled={deleteUserMutation.isPending}
               loading={deleteUserMutation.isPending}
@@ -632,7 +634,7 @@ function AdminUserManagement() {
               onSubmit={({ newPassword }) => {
                 if (userToMakeAction) {
                   changePasswordMutation.mutate({
-                    email: userToMakeAction.email,
+                    userId: userToMakeAction.id,
                     password: newPassword,
                   });
                 }

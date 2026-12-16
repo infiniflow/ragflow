@@ -81,6 +81,8 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "SpecStreamSearch", wantToolName: "specstream_search"},
 		{name: "TavilyExtract", wantToolName: "tavily_extract"},
 		{name: "TavilySearch", wantToolName: "tavily_search"},
+		{name: "TinyFishSearch", wantToolName: "tinyfish_search"},
+		{name: "tinyfish_search", wantToolName: "tinyfish_search"},
 		{name: "YahooFinance", wantToolName: "yahoo_finance"},
 		{name: "YouComSearch", wantToolName: "youcom_search"},
 	}
@@ -327,6 +329,45 @@ func TestBuildByName_OctenReadsCanvasParams(t *testing.T) {
 	}
 }
 
+func TestBuildByName_TinyFishSearchReadsCanvasParams(t *testing.T) {
+	tools, err := BuildAll([]string{"TinyFishSearch"}, map[string]map[string]any{
+		"tinyfishsearch": {
+			"api_key":     "stored-key",
+			"domain_type": "News",
+			"location":    " DE ",
+			"language":    "de",
+			"top_n":       float64(4),
+			"query":       "begin@terms",
+			"outputs":     map[string]any{"json": map[string]any{}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	tinyFishTool, ok := tools[0].(*TinyFishSearchTool)
+	if !ok {
+		t.Fatalf("tools[0] = %T, want *TinyFishSearchTool", tools[0])
+	}
+	want := tinyFishSearchDefaults{DomainType: "news", Location: "DE", Language: "de", TopN: 4, Query: "begin@terms"}
+	if tinyFishTool.apiKey != "stored-key" || tinyFishTool.defaults != want {
+		t.Fatalf("defaults = %#v, apiKey = %q", tinyFishTool.defaults, tinyFishTool.apiKey)
+	}
+
+	for _, params := range []map[string]any{
+		{"api_key": 1},
+		{"query": 5},
+		{"domain_type": "images"},
+		{"location": 1},
+		{"language": 1},
+		{"top_n": float64(0)},
+		{"top_n": float64(11)},
+	} {
+		if _, err := BuildByName("tinyfish", params); err == nil {
+			t.Errorf("BuildByName(tinyfish, %v) succeeded, want an error", params)
+		}
+	}
+}
+
 func TestBuildAll_AllRegisteredTools(t *testing.T) {
 	// Every key in registry.
 	names := []string{
@@ -335,7 +376,7 @@ func TestBuildAll_AllRegisteredTools(t *testing.T) {
 		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
 		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
-		"tavily", "tavily_extract", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
+		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}
 	params := map[string]map[string]any{
@@ -428,7 +469,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
 		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
-		"tavily", "tavily_extract", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
+		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}
 	params := map[string]map[string]any{

@@ -581,16 +581,6 @@ func (e *Ingestor) SetKnowledgeCompileModelConfig(llmID, embedding string) {
 	e.kcEmbedding = embedding
 }
 
-// SetKnowledgeCompileConcurrency sets the number of parallel dataset-level
-// compile workers. Multiple datasets compile concurrently (each worker runs its
-// own Run loop that claims a KB's closed batch and merges it); the per-KB claim
-// row serializes the same dataset, preserving the §11 O(unique pairs)
-// merged-dedup invariant. Call before Start. A value <= 0 falls back to
-// runtime.NumCPU() at start time.
-func (e *Ingestor) SetKnowledgeCompileConcurrency(n int32) {
-	e.kcConcurrency = n
-}
-
 // startDatasetKnowledgeCompile provisions the dataset-level compile scheduling
 // store (MySQL scheduling tables + NATS notify subject), builds the
 // Consumer, and starts the owned compile-worker pool. The consumer is driven by

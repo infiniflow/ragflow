@@ -28,6 +28,7 @@ import (
 
 	"ragflow/internal/agentic_rag/decisionhead"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	"ragflow/internal/utility"
@@ -199,9 +200,22 @@ func (b *decisionBackend) usageForCall(ctx context.Context) *common.ModelUsage {
 	if tenantID == "" {
 		tenantID = permission.TenantIDFromContext(ctx)
 	}
+	// The decision driver is built directly (no factory/model info), so the
+	// usage template cannot supply the email. Resolve it best-effort from the
+	// caller identity so decision rows are attributable just like chat/embed.
+	userEmail := ""
+	// dao.DB is nil in unit tests that build a backend directly; the email is
+	// best-effort attribution, so skip the lookup rather than dereference a
+	// nil handle.
+	if userID != "" && dao.DB != nil {
+		if user, err := dao.NewUserDAO().GetByID(ctx, dao.DB, userID); err == nil {
+			userEmail = user.Email
+		}
+	}
 	return &common.ModelUsage{
 		UserID:       userID,
 		TenantID:     tenantID,
+		UserEmail:    userEmail,
 		ProviderName: b.providerName,
 		InstanceID:   b.instanceID,
 		APIKey:       b.key,

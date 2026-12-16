@@ -23,10 +23,17 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/tokenizer"
 )
+
+func cropTitleChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks []map[string]any) []map[string]any {
+	return cropTitleChunkMaps(chunks, func(docs []schema.ChunkDoc) []schema.ChunkDoc {
+		return cropImageChunks(ctx, engine, docs)
+	})
+}
 
 // TestCropTitleChunks_CropsPositionedChunk pins residual A: chunks
 // produced by the Title/Group/Hierarchy chunkers must be cropped on demand

@@ -280,14 +280,37 @@ func (n *NatsEngine) ListMessages(messageType string, pending bool) ([]map[strin
 		}
 		seq := info.State.FirstSeq
 		lastSeq := info.State.LastSeq
+		subjects := info.Config.Subjects
 		for seq <= lastSeq {
 			var msg *jetstream.RawStreamMsg
 			msg, err = stream.GetMsg(ctx, seq)
 			if err != nil {
-				if errors.Is(err, jetstream.ErrMsgNotFound) {
+				if !errors.Is(err, jetstream.ErrMsgNotFound) {
+					return nil, fmt.Errorf("failed to get message at seq %d: %w", seq, err)
+				}
+				// The tier streams use WorkQueuePolicy, so an acked message
+				// is removed individually and leaves a hole between FirstSeq
+				// and LastSeq. A hole means "this one was consumed", not
+				// "the listing ends here"; stopping would truncate the result
+				// and hide every later message from the caller.
+				//
+				// Jump to the next retained sequence rather than probing each
+				// hole: a long run of acked messages (the oldest one still
+				// ack-pending while later ones drain) would otherwise cost one
+				// round trip per hole and exhaust the deadline, failing the
+				// whole listing instead of returning the messages that remain.
+				if len(subjects) == 0 {
+					seq++
+					continue
+				}
+				next, nextErr := nextRetainedMsg(ctx, stream, subjects, seq)
+				if nextErr != nil {
+					return nil, nextErr
+				}
+				if next == nil {
 					break
 				}
-				return nil, fmt.Errorf("failed to get message at seq %d: %w", seq, err)
+				msg = next
 			}
 			messageMap := make(map[string]string)
 			messageMap["subject"] = msg.Subject
@@ -299,6 +322,28 @@ func (n *NatsEngine) ListMessages(messageType string, pending bool) ([]map[strin
 
 	common.Info(fmt.Sprintf("Listed %d messages across %d tier streams", len(messages), len(streams)))
 	return messages, nil
+}
+
+// nextRetainedMsg returns the first message still stored at or after seq, or
+// nil when the stream holds none. One subject-scoped GetMsg per stream subject
+// asks the server for the first sequence >= seq carrying that subject, so a
+// gap of any width costs one request per subject rather than one round trip
+// per missing sequence.
+func nextRetainedMsg(ctx context.Context, stream jetstream.Stream, subjects []string, seq uint64) (*jetstream.RawStreamMsg, error) {
+	var best *jetstream.RawStreamMsg
+	for _, subject := range subjects {
+		msg, err := stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(subject))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to find the next message after seq %d: %w", seq, err)
+		}
+		if msg != nil && (best == nil || msg.Sequence < best.Sequence) {
+			best = msg
+		}
+	}
+	return best, nil
 }
 
 // InitConsumer creates (or reattaches to) the edition-specific durable tier

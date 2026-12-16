@@ -142,12 +142,15 @@ function InvokeForm({ node }: INextOperatorForm) {
             </Button>
           }
         >
-          <VariableTable
-            data={variables}
-            showModal={showModal}
-            deleteRecord={handleDeleteRecord}
-            nodeId={node?.id}
-          ></VariableTable>
+          {/* Bleed past the Collapse card padding so the table fills it. */}
+          <div className="-mx-2.5 -mb-2.5">
+            <VariableTable
+              data={variables}
+              showModal={showModal}
+              deleteRecord={handleDeleteRecord}
+              nodeId={node?.id}
+            ></VariableTable>
+          </div>
         </Collapse>
         {visible && (
           <VariableDialog

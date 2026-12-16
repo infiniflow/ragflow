@@ -365,7 +365,7 @@ func (s *UserTenantService) ListDefaultModels(ctx context.Context) ([]ModelItem,
 	if err != nil {
 		return nil, err
 	}
-	modelRefs, err := defaultModelReferences(ctx, membership)
+	modelRefs, err := defaultModelReferences(dao.DB.WithContext(ctx), membership)
 	if err != nil {
 		return nil, err
 	}
