@@ -188,3 +188,29 @@ def test_crop_drops_positions_beyond_rendered_pages(monkeypatch):
     tag = "@@5\t1.0\t2.0\t3.0\t4.0##"
     assert parser.crop(tag, need_position=True) == (None, None)
     assert parser.crop(tag) is None
+
+@pytest.mark.p2
+def test_local_sections_keep_docling_picture_and_group_text(monkeypatch):
+    module = _load_docling_parser(monkeypatch)
+    parser = module.DoclingParser()
+    bbox = types.SimpleNamespace(l=10, t=40, r=30, b=20)
+    prov = [types.SimpleNamespace(page_no=1, bbox=bbox)]
+
+    def text(value, parent, label="text", layer="body"):
+        return types.SimpleNamespace(
+            text=value, label=label, parent=types.SimpleNamespace(cref=parent), prov=prov, content_layer=layer
+        )
+
+    doc = types.SimpleNamespace(texts=[
+        text("Body", "#/body"),
+        text("Figure caption", "#/pictures/0", label="caption"),
+        text("Figure OCR", "#/pictures/0"),
+        text("Group heading", "#/groups/0", label="section_header"),
+        text("Page furniture", "#/groups/1", layer="furniture"),
+        text("Table text", "#/tables/0"),
+    ])
+
+    sections = parser._transfer_to_sections(doc, parse_method="pipeline")
+
+    assert [section for section, _, _ in sections] == ["Body", "Figure OCR", "Group heading"]
+    assert all(tag == "@@1\t10.0\t30.0\t40.0\t20.0##" for _, _, tag in sections)
