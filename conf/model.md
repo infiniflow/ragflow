@@ -218,6 +218,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **AtmoRouter** | Prepaid OpenAI- and Anthropic-compatible gateway for many hosted models |
 | **TogetherAI** | Open-source model hosting |
 | **TokenHub** | Multi-provider aggregator |
+| **Tokenlane** | Chat, vision, embeddings, reranking and decisions with one [inference key](https://tokenlane.de/keys). The public catalog includes models that a restricted key may not access. |
 | **TrustedRouter** | OpenAI-compatible router |
 | **UncensoredLabs** | Privacy-first OpenAI- and Anthropic-compatible API for standard and abliterated frontier models |
 | **Wally** | OpenAI-compatible API for open-weight models |
