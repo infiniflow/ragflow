@@ -231,6 +231,398 @@ func TestMergeTablesAcrossPagesUsesWholeConsumedRowGroup(t *testing.T) {
 	}
 }
 
+func TestMergeTablesAcrossPagesContinuesNumberingAfterMarkerPage(t *testing.T) {
+	band := [2]float64{10, 31}
+	first := "(1) First. (Continued on next page)"
+	middle := "(Continued from previous page) (2) Second; (3) Third. (Continued on next page)"
+	for _, tc := range []struct {
+		name, last string
+		join       bool
+	}{
+		{"consecutive", "(4) Fourth; (5) Fifth", true},
+		{"skipped subitem", "(5) Fifth; (6) Sixth", false},
+		{"single subitem", "(4) Fourth", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := rowContinuationPage(0, 750, [][]string{{"8", "Issue", first}}, band)
+			b := rowContinuationPage(1, 70, [][]string{{"", "", middle}}, band)
+			b.RegionBottom, b.Positions[0].Bottom = 780, 780
+			c := rowContinuationPage(2, 70, [][]string{{"", "", tc.last}, {"9", "Next", "Value"}}, band, [2]float64{32, 51})
+			tables := MergeTablesAcrossPages([]pdf.TableItem{a, b, c}, nil, map[int]float64{0: 842, 1: 842}, nil)
+			if len(tables) != 1 || !slices.Equal(mergedTablePages(&tables[0]), []int{0, 1, 2}) {
+				t.Fatalf("expected one table covering all three pages, got %+v", tables)
+			}
+			want := [][]string{{"8", "Issue", first + " " + middle}}
+			if tc.join {
+				want[0][2] += " " + tc.last
+			} else {
+				want = append(want, []string{"", "", tc.last})
+			}
+			want = append(want, []string{"9", "Next", "Value"})
+			if got := RowsToStrings(tables[0].Grid); !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("rows = %q; want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestMergeTablesAcrossPagesDetectsIndependentIDsBeyondFirstColumn(t *testing.T) {
+	band := [2]float64{10, 31}
+	for col := 1; col <= 3; col++ {
+		left, right := make([]string, col+2), make([]string, col+2)
+		left[col], right[col] = "A-12", "A-13"
+		left[col+1] = "First. (Continued on next page)"
+		right[col+1] = "(Continued from previous page) New record."
+		checkContinuationRows(t,
+			rowContinuationPage(0, 750, [][]string{left}, band),
+			rowContinuationPage(1, 70, [][]string{right}, band),
+			[][]string{left, right})
+	}
+}
+
+func TestMergeTablesAcrossPagesProtectsIDAfterMarkerInWideBand(t *testing.T) {
+	left := []string{"First. (Continued on next page)"}
+	right := [][]string{{"(Continued from previous page)"}, {"B. New record"}}
+	checkContinuationRows(t,
+		rowContinuationPage(0, 750, [][]string{left}, [2]float64{10, 31}),
+		rowContinuationPage(1, 70, right, [2]float64{10, 51}),
+		[][]string{left, right[0], right[1]})
+}
+
+func TestMergeTablesAcrossPagesUsesHeadersToLocateRecordID(t *testing.T) {
+	header := []string{"Description", "Record ID", "Response"}
+	first := []string{"Initial", "A-12", "First. (续下页)"}
+	continuation := []string{"detail", "", "（接上页）Last."}
+	next := []string{"Other", "A-13", "Separate."}
+	bands := [][2]float64{{10, 31}, {32, 51}, {52, 71}}
+	left := rowContinuationPage(0, 750, [][]string{header, first}, bands[:2]...)
+	right := rowContinuationPage(1, 70, [][]string{header, continuation, next}, bands...)
+	left.HeaderRows, right.HeaderRows = 1, 1
+	checkContinuationRows(t, left, right, [][]string{
+		header, {"Initial detail", "A-12", first[2] + " " + continuation[2]}, next,
+	})
+}
+
+func TestMergeTablesAcrossPagesAddsGeometryToEmptyDestination(t *testing.T) {
+	left := rowContinuationPage(0, 750, [][]string{{"8", "", "First. (Continued on next page)"}}, [2]float64{10, 31})
+	right := rowContinuationPage(1, 70, [][]string{{"", "Extra detail", "(Continued from previous page) Last."}}, [2]float64{10, 31})
+	right.Scale, right.CropOffX = 2, 160
+	for _, cells := range [][]pdf.TSRCell{right.Cells, right.Grid[0]} {
+		for i := range cells {
+			cells[i].X0 *= 2
+			cells[i].X1 *= 2
+		}
+	}
+	got := checkContinuationRows(t, left, right, [][]string{
+		{"8", "Extra detail", "First. (Continued on next page) (Continued from previous page) Last."},
+	})
+	if cell := got.Grid[0][1]; cell.X0 != 100 || cell.X1 != 200 || cell.Y0 != 15 || cell.Y1 != 23 {
+		t.Fatalf("destination geometry = %+v", cell)
+	}
+	if left.Grid[0][1] != (pdf.TSRCell{}) {
+		t.Fatal("input grid mutated")
+	}
+}
+
+func TestMergeTablesAcrossPagesRecognizesLegacyRecordHeaders(t *testing.T) {
+	bands := [][2]float64{{10, 31}, {32, 51}, {52, 71}}
+	for _, name := range []string{"ID", "#", "行号", "条款号", "Row No."} {
+		t.Run(name, func(t *testing.T) {
+			header := []string{"Description", name, "Notes"}
+			left := rowContinuationPage(0, 750, [][]string{
+				header, {"Issue", "8", "(1) First."},
+			}, bands[:2]...)
+			next := []string{"New", "9", "Other"}
+			right := rowContinuationPage(1, 70, [][]string{
+				header, {"", "", "(2) Next; (3) End."}, next,
+			}, bands...)
+			left.HeaderRows, right.HeaderRows = 1, 1
+			checkContinuationRows(t, left, right, [][]string{
+				header, {"Issue", "8", "(1) First. (2) Next; (3) End."}, next,
+			})
+		})
+	}
+}
+
+func TestMergeTablesAcrossPagesKeepsIndependentRecordWithLegacyHeader(t *testing.T) {
+	bands := [][2]float64{{10, 31}, {32, 51}}
+	header := []string{"Description", "行号", "Notes"}
+	first := []string{"Issue", "A-12", "First. (Continued on next page)"}
+	next := []string{"", "A-13", "(Continued from previous page) New item."}
+	left := rowContinuationPage(0, 750, [][]string{header, first}, bands...)
+	right := rowContinuationPage(1, 70, [][]string{header, next}, bands...)
+	left.HeaderRows, right.HeaderRows = 1, 1
+	checkContinuationRows(t, left, right, [][]string{header, first, next})
+}
+
+func TestMergeTablesAcrossPagesKeepsIndependentAmounts(t *testing.T) {
+	bands := [][2]float64{{10, 31}, {32, 51}}
+	for _, tc := range []struct {
+		name, header, leftAmount, rightAmount, stitchedAmount string
+		join                                                  bool
+	}{
+		{"two amounts", "Amount", "125.50", "260.00", "", false},
+		{"formatted amounts", "金额（万元）", "¥1,125.50", "2,260.00 万元", "", false},
+		{"currency code and negative amount", "Total cost", "(USD 125.50)", "260.00 USD", "", false},
+		{"right amount empty", "Amount", "125.50", "", "125.50", true},
+		{"left amount empty", "Amount", "", "260.00", "260.00", true},
+		{"ordinary label", "Cost center", "125.50", "260.00", "125.50 260.00", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := []string{"No.", tc.header, "Response"}
+			first := []string{"8", tc.leftAmount, "First. (Continued on next page)"}
+			fragment := []string{"", tc.rightAmount, "(Continued from previous page) More."}
+			left := rowContinuationPage(0, 750, [][]string{header, first}, bands...)
+			right := rowContinuationPage(1, 70, [][]string{header, fragment}, bands...)
+			left.HeaderRows, right.HeaderRows = 1, 1
+			want := [][]string{header, first, fragment}
+			if tc.join {
+				want = [][]string{header, {"8", tc.stitchedAmount, first[2] + " " + fragment[2]}}
+			}
+			checkContinuationRows(t, left, right, want)
+		})
+	}
+}
+
+func TestMergeTablesAcrossPagesKeepsAmountsWithMarkersInTheSameColumn(t *testing.T) {
+	header := []string{"Amount / USD", "Notes"}
+	first := []string{".50 (Continued on next page)", "First"}
+	fragment := []string{"(Continued from previous page) 260.00", "Second"}
+	bands := [][2]float64{{10, 31}, {32, 51}}
+	left := rowContinuationPage(0, 750, [][]string{header, first}, bands...)
+	right := rowContinuationPage(1, 70, [][]string{header, fragment}, bands...)
+	left.HeaderRows, right.HeaderRows = 1, 1
+	checkContinuationRows(t, left, right, [][]string{header, first, fragment})
+}
+
+func TestMergeTablesAcrossPagesPreservesHorizontalSpans(t *testing.T) {
+	bands := [][2]float64{{10, 31}, {32, 51}}
+	header := []string{"Context", "B", "C"}
+	first := []string{"Issue", "First. (Continued on next page)", ""}
+	fragment := []string{"", "(Continued from previous page) Last.", "Independent column value"}
+	next := []string{"New issue", "Another", "New value"}
+	for _, tc := range []struct {
+		name      string
+		rightEdge float64
+		join      bool
+	}{
+		{"B and C", 250, false},
+		{"only B", 175, true},
+		{"past B edge without covering C", 205, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left := rowContinuationPage(0, 750, [][]string{header, first}, bands...)
+			right := rowContinuationPage(1, 70, [][]string{fragment, next}, bands...)
+			left.Cells = append(left.Cells, pdf.TSRCell{X0: 125, X1: tc.rightEdge, Y0: 32, Y1: 51, Label: "table spanning cell"})
+			rebuildContinuationGrid(&left)
+			rebuildContinuationGrid(&right)
+			want := [][]string{header, first, fragment, next}
+			if tc.join {
+				want = [][]string{header, {"Issue", first[1] + " " + fragment[1], fragment[2]}, next}
+			}
+			got := checkContinuationRows(t, left, right, want)
+			html := ConstructTable(got.Cells, nil, "", &got)
+			if !strings.Contains(html, "</td><td>"+fragment[2]+"</td>") {
+				t.Fatalf("independent column value was not rendered in its own cell: %s", html)
+			}
+		})
+	}
+}
+
+func TestMergeTablesAcrossPagesDoesNotUseAmountAsRecordNumber(t *testing.T) {
+	header := []string{"Amount", "Response"}
+	first := []string{"8", "(1) First."}
+	fragment := []string{"", "(2) Second; (3) Third."}
+	next := []string{"9", "New item."}
+	bands := [][2]float64{{10, 31}, {32, 51}, {52, 71}}
+	left := rowContinuationPage(0, 750, [][]string{header, first}, bands[:2]...)
+	right := rowContinuationPage(1, 70, [][]string{header, fragment, next}, bands...)
+	left.HeaderRows, right.HeaderRows = 1, 1
+	checkContinuationRows(t, left, right, [][]string{header, first, fragment, next})
+}
+
+func TestMergeTablesAcrossPagesRendersSpansUsingPhysicalColumnCenters(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		scale float64
+	}{
+		{"different text alignment", 1},
+		{"different crop scale and text alignment", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bands := [][2]float64{{10, 31}, {32, 51}, {52, 71}}
+			header := []string{"Context", "B", "C", "Response"}
+			earlier := []string{"Earlier", "Vertical B span", "Earlier C", "Earlier text"}
+			first := []string{"Target", "", "Target C", "First. (Continued on next page)"}
+			fragment := []string{"", "", "Right C addition", "(Continued from previous page) Last."}
+			next := []string{"Following", "Later B", "Later C", "Later text"}
+			left := rowContinuationPage(0, 750, [][]string{header, earlier, first}, bands...)
+			right := rowContinuationPage(1, 70, [][]string{fragment, next}, bands[:2]...)
+			left.Cells = append(left.Cells, pdf.TSRCell{Label: "table spanning cell", X0: 110, X1: 245, Y0: 32, Y1: 71})
+			for _, row := range left.Grid {
+				row[2].X0, row[2].X1 = 270, 280
+			}
+			for _, row := range right.Grid {
+				row[2].X0, row[2].X1 = 205, 215
+			}
+			left.Scale = tc.scale
+			left.CropOffX *= tc.scale
+			for i := range left.Cells {
+				left.Cells[i].X0 *= tc.scale
+				left.Cells[i].X1 *= tc.scale
+			}
+			for _, row := range left.Grid {
+				for i := range row {
+					row[i].X0 *= tc.scale
+					row[i].X1 *= tc.scale
+				}
+			}
+			rebuildContinuationGrid(&left)
+			rebuildContinuationGrid(&right)
+			got := checkContinuationRows(t, left, right, [][]string{
+				header, earlier,
+				{"Target", "", "Target C Right C addition", first[3] + " " + fragment[3]}, next,
+			})
+			html := ConstructTable(got.Cells, nil, "", &got)
+			if !strings.Contains(html, `<td rowspan="2">Vertical B span</td><td>Earlier C</td>`) ||
+				!strings.Contains(html, "<td>Target C Right C addition</td>") {
+				t.Fatalf("rendering moved text across columns: %s", html)
+			}
+		})
+	}
+}
+
+func TestMergeTablesAcrossPagesSpanValidationDoesNotFoldText(t *testing.T) {
+	bands := [][2]float64{{10, 31}, {32, 51}, {52, 71}}
+	header := []string{"Context", "B", "C", "Response"}
+	earlier := []string{"Earlier", "Earlier B", "Earlier C", "Earlier text"}
+	first := []string{"Target", "Target B", "Target C", "First. (Continued on next page)"}
+	fragment := []string{"", "", "", "(Continued from previous page) Last."}
+	left := rowContinuationPage(0, 750, [][]string{header, earlier, first}, bands...)
+	right := rowContinuationPage(1, 70, [][]string{fragment}, bands[:1]...)
+	left.Grid[1][1].X0, left.Grid[1][1].X1 = 110, 275
+	left.Grid[1][1].Label = "table spanning cell"
+	got := checkContinuationRows(t, left, right, [][]string{
+		header, earlier, {"Target", "Target B", "Target C", first[3] + " " + fragment[3]},
+	})
+	if left.Grid[1][1].Text != "Earlier B" {
+		t.Fatalf("span validation modified input: %q", left.Grid[1][1].Text)
+	}
+	html := ConstructTable(got.Cells, nil, "", &got)
+	if !strings.Contains(html, `<td colspan="2">Earlier B Earlier C</td>`) {
+		t.Fatalf("expected earlier span to fold its text once: %s", html)
+	}
+}
+
+func TestMergeTablesAcrossPagesPreservesIndependentSparseRow(t *testing.T) {
+	first := []string{"", "Issue", "", "First. (Continued on next page)"}
+	fragment := []string{"", "", "", "(Continued from previous page) Last."}
+	next := []string{"9", "", "", ""}
+	band := [2]float64{10, 31}
+	left := rowContinuationPage(0, 750, [][]string{first}, band)
+	right := rowContinuationPage(1, 70, [][]string{fragment, next}, band, [2]float64{32, 51})
+	want := [][]string{{"", "Issue", "", first[3] + " " + fragment[3]}, next}
+	got := checkContinuationRows(t, left, right, want)
+	ConstructTable(got.Cells, nil, "", &got)
+	if rows := RowsToStrings(got.Grid); !slices.EqualFunc(rows, want, slices.Equal) {
+		t.Fatalf("rendering changed independent rows: got %q; want %q", rows, want)
+	}
+}
+
+func TestMergeTablesAcrossPagesProtectsIDJoinedWithMarker(t *testing.T) {
+	header := []string{"Record ID", "Notes"}
+	first := []string{"A-12 (Continued on next page)", "Issue"}
+	for _, marker := range []string{
+		"(Continued from previous page) ",
+		"(Continued from previous page): ",
+		"（接上页）：",
+		"Continued from previous page : ",
+	} {
+		t.Run(marker, func(t *testing.T) {
+			next := []string{marker + "A-13", "New record"}
+			bands := [][2]float64{{10, 31}, {32, 51}}
+			left := rowContinuationPage(0, 750, [][]string{header, first}, bands...)
+			right := rowContinuationPage(1, 70, [][]string{header, next}, bands...)
+			left.HeaderRows, right.HeaderRows = 1, 1
+			checkContinuationRows(t, left, right, [][]string{header, first, next})
+		})
+	}
+}
+
+func TestMergeTablesAcrossPagesKeepsAnUnnumberedRecordWithItsOwnHeading(t *testing.T) {
+	header := []string{"Department", "Response"}
+	first := []string{"North wing", "First. (Continued on next page)"}
+	next := []string{"South wing", "(Continued from previous page) Independent work."}
+	bands := [][2]float64{{10, 31}, {32, 51}}
+	left := rowContinuationPage(0, 750, [][]string{header, first}, bands...)
+	right := rowContinuationPage(1, 70, [][]string{header, next}, bands...)
+	left.HeaderRows, right.HeaderRows = 1, 1
+	checkContinuationRows(t, left, right, [][]string{header, first, next})
+}
+
+func TestMergeTablesAcrossPagesDoesNotReadLaterValuesAsIDs(t *testing.T) {
+	band := [2]float64{10, 31}
+	first := []string{"Issue", "2.50", "2026-01-01", "First. (Continued on next page)"}
+	fragment := []string{"", "3.50", "2026-01-02", "(Continued from previous page) Last."}
+	checkContinuationRows(t,
+		rowContinuationPage(0, 750, [][]string{first}, band),
+		rowContinuationPage(1, 70, [][]string{fragment}, band),
+		[][]string{{"Issue", "2.50 3.50", "2026-01-01 2026-01-02", first[3] + " " + fragment[3]}})
+}
+
+func TestMergeTablesAcrossPagesDoesNotReadSubitemsAsRecordIDs(t *testing.T) {
+	band := [2]float64{10, 31}
+	first := []string{"8", "(1)", "First. (Continued on next page)"}
+	fragment := []string{"", "(2)", "(Continued from previous page) Last."}
+	checkContinuationRows(t,
+		rowContinuationPage(0, 750, [][]string{first}, band),
+		rowContinuationPage(1, 70, [][]string{fragment}, band),
+		[][]string{{"8", "(1) (2)", first[2] + " " + fragment[2]}})
+}
+
+func TestMergeTablesAcrossPagesProtectsAnUnlabelledLeadingRecord(t *testing.T) {
+	band := [2]float64{10, 31}
+	first := []string{"", "North wing", "First. (Continued on next page)"}
+	next := []string{"South wing", "", "(Continued from previous page) Independent item."}
+	checkContinuationRows(t,
+		rowContinuationPage(0, 750, [][]string{first}, band),
+		rowContinuationPage(1, 70, [][]string{next}, band),
+		[][]string{first, next})
+}
+
+func TestMergeTablesAcrossPagesProtectsOtherIDsOnNumberedPath(t *testing.T) {
+	header := []string{"序号", "编号", "明细"}
+	first := []string{"8", "A-12", "(1) First."}
+	newRecord := []string{"", "A-13", "(2) Second; (3) Third."}
+	next := []string{"9", "A-14", "New item."}
+	bands := [][2]float64{{10, 31}, {32, 51}, {52, 71}}
+	left := rowContinuationPage(0, 750, [][]string{header, first}, bands[:2]...)
+	right := rowContinuationPage(1, 70, [][]string{header, newRecord, next}, bands...)
+	left.HeaderRows, right.HeaderRows = 1, 1
+	checkContinuationRows(t, left, right, [][]string{header, first, newRecord, next})
+}
+
+func TestMergeTablesAcrossPagesPreservesStitchedSparseColumn(t *testing.T) {
+	leftText := "Prior (Continued on next page)"
+	rightText := "(Continued from previous page) End"
+	left := rowContinuationPage(0, 750, [][]string{
+		{"1", "", "foo"}, {"2", "", "bar"}, {"8", leftText, ""},
+	}, [2]float64{10, 31}, [2]float64{32, 51}, [2]float64{52, 71})
+	right := rowContinuationPage(1, 70, [][]string{
+		{"", rightText, ""}, {"9", "", "baz"},
+	}, [2]float64{10, 31}, [2]float64{32, 51})
+	stitched := leftText + " " + rightText
+	want := [][]string{{"1", "", "foo"}, {"2", "", "bar"}, {"8", stitched, ""}, {"9", "", "baz"}}
+	got := checkContinuationRows(t, left, right, want)
+	html := ConstructTable(got.Cells, nil, "", &got)
+	if rows := RowsToStrings(got.Grid); !slices.EqualFunc(rows, want, slices.Equal) {
+		t.Fatalf("rendering changed the grid columns: got %q; want %q", rows, want)
+	}
+	if !strings.Contains(html, "<td>8</td><td>"+stitched+"</td><td></td>") {
+		t.Fatalf("rendering moved the stitched text out of the second column: %s", html)
+	}
+}
+
 func TestMergeTablesAcrossPagesStitchesPairedMarkersAfterRecordID(t *testing.T) {
 	for _, id := range []string{"8", "A-12"} {
 		t.Run(id, func(t *testing.T) {
@@ -282,28 +674,33 @@ func TestMergeTablesAcrossPagesPreservesProjectedRowHeader(t *testing.T) {
 			right.Cells = append(right.Cells, pdf.TSRCell{
 				Label: "table projected row header", X0: 1, X1: 299, Y0: tc.headerBand[0], Y1: tc.headerBand[1],
 			})
-			var boxes []pdf.TextBox
-			for _, row := range right.Grid {
-				for _, cell := range row {
-					if cell.Text != "" {
-						boxes = append(boxes, pdf.TextBox{
-							Text: cell.Text, X0: cell.X0, X1: cell.X1, Top: cell.Y0, Bottom: cell.Y1,
-						})
-					}
-				}
-			}
-			grid := new(DeepDocTableBuilder).GroupCells(right.Cells)
-			AnnotateBoxesWithGridAndRows(boxes, grid, AnnotationRowBands(right.Cells))
-			right.Grid = DropAllEmptyRows(GroupCropBoxesByRC(boxes, nil))
+			rebuildContinuationGrid(&right)
 			checkContinuationRows(t, left, right, tc.want)
 		})
 	}
 }
 
+func rebuildContinuationGrid(item *pdf.TableItem) {
+	var boxes []pdf.TextBox
+	for _, row := range item.Grid {
+		for _, cell := range row {
+			if cell.Text != "" {
+				boxes = append(boxes, pdf.TextBox{
+					Text: cell.Text, X0: cell.X0, X1: cell.X1, Top: cell.Y0, Bottom: cell.Y1,
+				})
+			}
+		}
+	}
+	grid := new(DeepDocTableBuilder).GroupCells(item.Cells)
+	AnnotateBoxesWithGridAndRows(boxes, grid, AnnotationRowBands(item.Cells))
+	item.Grid = DropAllEmptyRows(GroupCropBoxesByRC(boxes, nil))
+}
+
 func rowContinuationPage(page int, top float64, rows [][]string, bands ...[2]float64) pdf.TableItem {
+	width := float64(len(rows[0]) * 100)
 	item := pdf.TableItem{Page: page, Scale: 1, CropOffX: 80, CropOffY: top,
-		RegionLeft: 80, RegionRight: 380, RegionTop: top, RegionBottom: top + 30,
-		Positions: []pdf.Position{{PageNumbers: []int{page}, Left: 80, Right: 380, Top: top, Bottom: top + 30}},
+		RegionLeft: 80, RegionRight: 80 + width, RegionTop: top, RegionBottom: top + 30,
+		Positions: []pdf.Position{{PageNumbers: []int{page}, Left: 80, Right: 80 + width, Top: top, Bottom: top + 30}},
 	}
 	bottom := bands[len(bands)-1][1]
 	for col := range rows[0] {
@@ -311,7 +708,7 @@ func rowContinuationPage(page int, top float64, rows [][]string, bands ...[2]flo
 		item.Cells = append(item.Cells, pdf.TSRCell{Label: "table column", X0: x, X1: x + 100, Y0: 2, Y1: bottom})
 	}
 	for _, band := range bands {
-		item.Cells = append(item.Cells, pdf.TSRCell{Label: "table row", X0: 1, X1: 299, Y0: band[0], Y1: band[1]})
+		item.Cells = append(item.Cells, pdf.TSRCell{Label: "table row", X0: 1, X1: width - 1, Y0: band[0], Y1: band[1]})
 	}
 	for i, values := range rows {
 		row := make([]pdf.TSRCell, len(values))

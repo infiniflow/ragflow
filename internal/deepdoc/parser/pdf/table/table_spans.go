@@ -51,10 +51,20 @@ func gridBounds(rows [][]pdf.TSRCell) (colLeft, colRight, rowTop, rowBott []floa
 	return colLeft, colRight, rowTop, rowBott
 }
 
-// calSpans computes colspan and rowspan for spanning cells in the grid.
+// spanCoversCenter is the shared coverage rule for span projection.
+func spanCoversCenter(spanStart, spanEnd, start, end float64) bool {
+	center := (start + end) / 2
+	return spanStart <= center && center <= spanEnd
+}
+
+// CalSpans computes colspan and rowspan for spanning cells in the grid.
 // Returns spanInfo (row,col → colspan,rowspan) and covered (cells hidden by spans).
 // Matches Python's __cal_spans (table_structure_recognizer.py:535).
 func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
+	return calSpans(rows, nil, true)
+}
+
+func calSpans(rows [][]pdf.TSRCell, columnCenters []float64, foldText bool) (map[[2]int][2]int, map[[2]int]bool) {
 	spanInfo := make(map[[2]int][2]int)
 	covered := make(map[[2]int]bool)
 	if len(rows) == 0 || len(rows[0]) == 0 {
@@ -93,12 +103,14 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 				if k == j {
 					continue
 				}
-				// Skip columns with no non-spanning cells (initial values unchanged).
-				if colLeft[k] == 1e9 && colRight[k] == -1e9 {
+				x0, x1 := colLeft[k], colRight[k]
+				if len(columnCenters) == nCols {
+					x0, x1 = columnCenters[k], columnCenters[k]
+				}
+				if x0 > x1 {
 					continue
 				}
-				colCenter := (colLeft[k] + colRight[k]) / 2
-				if colCenter >= cell.X0 && colCenter <= cell.X1 {
+				if spanCoversCenter(cell.X0, cell.X1, x0, x1) {
 					csCols = append(csCols, k)
 				}
 			}
@@ -111,8 +123,7 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 				if rowTop[k] == 1e9 && rowBott[k] == -1e9 {
 					continue
 				}
-				rowCenter := (rowTop[k] + rowBott[k]) / 2
-				if rowCenter >= cell.Y0 && rowCenter <= cell.Y1 {
+				if spanCoversCenter(cell.Y0, cell.Y1, rowTop[k], rowBott[k]) {
 					rsRows = append(rsRows, k)
 				}
 			}
@@ -158,6 +169,9 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 			// Fold covered-cell text into the span origin, matching Python's
 			// __cal_spans. Covered cells keep their bbox and text, so this is
 			// where their text reaches the rendered span cell.
+			if !foldText {
+				continue
+			}
 			var merged []string
 			seen := map[string]bool{}
 			for ri := minR; ri <= maxR && ri < nRows; ri++ {
