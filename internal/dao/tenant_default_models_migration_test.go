@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // TestDropTenantDefaultModelColumnsBatchesMySQLDrops pins the MySQL fast path:
@@ -75,7 +76,7 @@ func TestDropTenantDefaultModelColumnsBatchesMySQLDrops(t *testing.T) {
 }
 
 func TestMigrateTenantDefaultModelsOnlyMovesValuesToOwner(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

@@ -9,6 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -24,37 +25,14 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func (s *DocumentService) GetDocumentStorageAddress(ctx context.Context, doc *entity.Document) (string, string, error) {
+// ResolveDocumentBlob maps a document to the place its bytes live: an object
+// in RAGFlow's storage, or a locator at a zero-copy source. Callers read the
+// bytes with blobs.Fetch, which handles both kinds.
+func (s *DocumentService) ResolveDocumentBlob(ctx context.Context, doc *entity.Document) (blobs.Ref, error) {
 	if doc == nil {
-		return "", "", fmt.Errorf("document is nil")
+		return blobs.Ref{}, fmt.Errorf("document is nil")
 	}
-
-	file2DocumentDAO := dao.NewFile2DocumentDAO()
-	fileDAO := dao.NewFileDAO()
-
-	mappings, err := file2DocumentDAO.GetByDocumentID(ctx, dao.DB, doc.ID)
-	if err != nil {
-		return "", "", err
-	}
-
-	if len(mappings) > 0 && mappings[0].FileID != nil {
-		file, err := fileDAO.GetByID(ctx, dao.DB, *mappings[0].FileID)
-		if err != nil {
-			return "", "", err
-		}
-
-		if file.SourceType == "" || entity.FileSource(file.SourceType) == entity.FileSourceLocal {
-			if file.Location == nil || *file.Location == "" {
-				return "", "", fmt.Errorf("file location is empty")
-			}
-			return file.ParentID, *file.Location, nil
-		}
-	}
-
-	if doc.Location == nil || *doc.Location == "" {
-		return "", "", fmt.Errorf("document location is empty")
-	}
-	return doc.KbID, *doc.Location, nil
+	return blobs.Resolve(ctx, dao.DB, doc)
 }
 
 func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID string) (*DownloadDocumentResp, error) {
@@ -71,17 +49,12 @@ func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID
 	if doc == nil || doc.KbID != datasetID {
 		return nil, ErrDocumentNotFound
 	}
-	bucket, name, err := s.GetDocumentStorageAddress(ctx, doc)
+	ref, err := s.ResolveDocumentBlob(ctx, doc)
 	if err != nil {
 		return nil, err
 	}
 
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return nil, fmt.Errorf("storage not initialized")
-	}
-
-	data, err := storageImpl.Get(ctx, bucket, name)
+	data, err := blobs.Fetch(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -848,7 +821,17 @@ func (s *DocumentService) cleanupDocumentFiles(ctx context.Context, kbID string,
 			continue
 		}
 		if entity.FileSource(file.SourceType) != entity.FileSourceKnowledgebase {
-			continue // linked from file management — unlink only, keep the file
+			// A mirrored row (zero-copy source) exists only as this document's
+			// view; it goes with the document, together with the empty folders
+			// that held it. A file linked from the user's file manager keeps its
+			// row: only the mapping was dropped.
+			if !dao.IsMirrorRow(file) {
+				continue
+			}
+			if err := fileDAO.RemoveMirroredFile(ctx, dao.DB, file); err != nil {
+				common.Warn("Document file cleanup: failed to remove mirrored file " + fileID + ": " + err.Error())
+			}
+			continue
 		}
 		if _, delErr := fileDAO.DeleteByIDs(ctx, dao.DB, []string{fileID}); delErr != nil {
 			common.Warn(fmt.Sprintf("Document file cleanup: failed to delete file %s: %v", fileID, delErr))

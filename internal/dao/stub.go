@@ -32,6 +32,10 @@ const restoredParseMarkerExists = "1 = 0"
 
 func mysqlColumnPolicyEE(table, column string) (kind, defaultValue string) { return "", "" }
 
+// legacyColumnDefaultsEE is empty in the community edition: the billing tables
+// it repairs do not exist here.
+func legacyColumnDefaultsEE() []legacyColumnDefault { return nil }
+
 // mysqlFollowStoredNullabilityEE is empty in the community edition; the
 // enterprise-only group tables it covers do not exist here.
 var mysqlFollowStoredNullabilityEE = map[string]bool{}
@@ -75,6 +79,10 @@ func migrateBillingSchemaEE(ctx context.Context, db *gorm.DB) error { return nil
 
 // migratePermissionDataEE is a no-op in the community edition.
 func migratePermissionDataEE(ctx context.Context, db *gorm.DB) error { return nil }
+
+// migrateSuperuserModelProviderScope is a no-op in the community edition:
+// providers there are always user-scoped, so there is nothing to clear.
+func migrateSuperuserModelProviderScope(ctx context.Context, db *gorm.DB) error { return nil }
 
 // initializeTenantDefaultRoleEE is a no-op in the community edition.
 func initializeTenantDefaultRoleEE(ctx context.Context, db *gorm.DB, tenant *entity.Tenant) error {

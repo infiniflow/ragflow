@@ -17,6 +17,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	dataset "ragflow/internal/service/dataset"
+	"ragflow/internal/testutil"
 )
 
 func TestDatasetsHandlerListIngestionMessagesValidatesAndPages(t *testing.T) {
@@ -172,7 +173,7 @@ func newIngestionLogsHandlerRouter() *gin.Engine {
 
 func setupIngestionMessagesHandlerDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

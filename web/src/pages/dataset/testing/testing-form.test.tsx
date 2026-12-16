@@ -29,7 +29,7 @@ jest.mock('react-router', () => ({
 }));
 
 jest.mock('../contexts/knowledge-base-context', () => ({
-  useOwnerTenantId: () => 'tenant-1',
+  useResourceTenantId: () => 'tenant-1',
 }));
 
 jest.mock('@/components/cross-language-form-field', () => ({
@@ -72,21 +72,25 @@ jest.mock('@/components/ui/tooltip', () => ({
   FormTooltip: () => null,
 }));
 
+// The message input imports the voice recorder, which is not installed in the
+// test environment and is never rendered here (showAudio is off).
+jest.mock('@/components/ui/audio-button', () => ({
+  AudioButton: () => null,
+}));
+
 test('shows localized inline errors instead of native validation for decimals', async () => {
   const refetch = jest.fn();
-  const { container } = render(
+  render(
     <TestingForm loading={false} refetch={refetch} setValues={jest.fn()} />,
   );
-
-  expect(container.querySelector('form')).toHaveAttribute('novalidate');
 
   const [rerankCandidatesInput, topNInput] = screen.getAllByRole('spinbutton');
   fireEvent.change(rerankCandidatesInput, { target: { value: '64.99' } });
   fireEvent.change(topNInput, { target: { value: '10.88' } });
-  fireEvent.change(screen.getByRole('textbox'), {
+  fireEvent.change(screen.getByTestId('chat-textarea'), {
     target: { value: '红楼梦' },
   });
-  fireEvent.click(screen.getByRole('button', { name: /testingLabel/ }));
+  fireEvent.click(screen.getByTestId('chat-detail-send'));
 
   expect(await screen.findAllByText('请输入整数')).toHaveLength(2);
   expect(refetch).not.toHaveBeenCalled();

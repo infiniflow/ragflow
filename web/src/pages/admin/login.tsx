@@ -60,7 +60,6 @@ function AdminLogin() {
         const authorization = (headers as AxiosResponseHeaders)?.get(
           Authorization,
         );
-        const token = req.data.access_token;
 
         // Lift to global user info context
         setCurrentUserInfo({
@@ -70,7 +69,6 @@ function AdminLogin() {
 
         adminStorage.saveLoginCredentials({
           authorization: authorization as string,
-          token,
           userInfo: JSON.stringify({
             ...req.data,
             name: req.data.nickname,

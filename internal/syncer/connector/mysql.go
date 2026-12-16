@@ -252,7 +252,7 @@ func (c *MySQLConnector) tableQueries(ctx context.Context, db *sql.DB) ([]rdbmsQ
 	sort.Strings(tables)
 	queries := make([]rdbmsQuery, 0, len(tables))
 	for _, table := range tables {
-		queries = append(queries, rdbmsQuery{name: table, sql: fmt.Sprintf("SELECT * FROM %s", table)})
+		queries = append(queries, rdbmsQuery{name: table, sql: fmt.Sprintf("SELECT * FROM `%s`", strings.ReplaceAll(table, "`", "``"))})
 	}
 	return queries, nil
 }

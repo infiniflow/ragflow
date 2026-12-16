@@ -59,6 +59,7 @@ type documentServiceIface interface {
 	ListDocuments(ctx context.Context, page, pageSize int) ([]*document.DocumentResponse, int64, error)
 	ListDocumentsByDatasetID(ctx context.Context, kbID, keywords string, page, pageSize int) ([]*entity.DocumentListItem, int64, error)
 	ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, page, pageSize int) ([]*entity.DocumentListItem, int64, error)
+	ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error)
 	ListDocumentIDsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions) ([]string, error)
 	GetDocumentFiltersByDatasetID(ctx context.Context, opts dao.DocumentListOptions) (map[string]interface{}, int64, error)
 	GetMetadataByKBs(ctx context.Context, kbIDs []string) (map[string]interface{}, error)
@@ -72,7 +73,7 @@ type documentServiceIface interface {
 	GetDocumentMetadataByIDs(ctx context.Context, kbID string, docIDs []string) (map[string]map[string]interface{}, error)
 	GetDocumentArtifact(ctx context.Context, filename string) (*document.ArtifactResponse, error)
 	GetDocumentPreview(ctx context.Context, docID string) (*document.DocumentPreview, error)
-	UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string)
+	UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string)
 	UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, name, url string) (map[string]interface{}, common.ErrorCode, error)
 	UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, name string) (map[string]interface{}, common.ErrorCode, error)
 	DownloadDocument(ctx context.Context, datasetID, docID string) (*document.DownloadDocumentResp, error)
@@ -624,6 +625,23 @@ func (h *DocumentHandler) ResyncDataset(c *gin.Context) {
 }
 
 // ListDocuments document list
+// ListDatasetDirectories lists the source folders directly under parent_path, so
+// the dataset page can browse a zero-copy source's structure.
+func (h *DocumentHandler) ListDatasetDirectories(c *gin.Context) {
+	datasetID := c.Param("dataset_id")
+	ctx := c.Request.Context()
+	if _, err := documentReadAccessScope(ctx, datasetID); err != nil {
+		respondPermissionError(c, err, false)
+		return
+	}
+	folders, err := h.documentService.ListSourceDirectories(ctx, datasetID, c.Query("parent_path"))
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, "failed to list source folders: "+err.Error())
+		return
+	}
+	common.RespondSuccess(c, gin.H{"folders": folders}, "success")
+}
+
 func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 
 	datasetID := c.Param("dataset_id")
@@ -795,6 +813,10 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 		return opts, fmt.Sprintf("Invalid filter run status conditions: %s", strings.Join(invalidRunStatuses(queryValues(c, "run", "run_status", "ingestion_status")), ", "))
 	}
 
+	if parentPath, ok := c.GetQuery("parent_path"); ok {
+		trimmed := strings.Trim(strings.TrimSpace(parentPath), "/")
+		opts.ParentPath = &trimmed
+	}
 	opts.Name = c.Query("name")
 	docID := c.Query("id")
 	docIDs := queryValues(c, "ids")
@@ -1136,8 +1158,26 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 			}
 		}
 	}
+	// Optional creation status: "0" (disabled) or "1" (enabled, the default). A
+	// caller that never sets it keeps the old behaviour; a caller that sets it to
+	// anything else is refused here rather than stored, because the column is a flag
+	// other components read, and a third value would be treated as "enabled" by every
+	// existing comparison while looking disabled in the row. GetPostForm
+	// distinguishes an omitted field (defaults to enabled) from an explicitly
+	// blank one: a staging caller that sends status= should not silently get an
+	// enabled upload it asked to keep quarantined.
+	status := ""
+	if raw, ok := c.GetPostForm("status"); ok {
+		switch strings.TrimSpace(raw) {
+		case "0", "1":
+			status = strings.TrimSpace(raw)
+		default:
+			common.RespondError(c, common.CodeArgumentError, `"status" must be "0" or "1".`)
+			return
+		}
+	}
 	ctx := c.Request.Context()
-	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override)
+	data, errMsgs := h.documentService.UploadLocalDocuments(ctx, kb, files, c.PostForm("parent_path"), override, status)
 	if len(data) == 0 {
 		if len(errMsgs) > 0 {
 			common.RespondError(c, common.CodeServerError, strings.Join(errMsgs, "\n"))

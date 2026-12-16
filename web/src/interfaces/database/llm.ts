@@ -90,6 +90,7 @@ export interface IAddedModel {
   status?: string;
   instance_status?: string;
   model_type: string[];
+  features?: string[] | null;
   name: string;
   provider_id: string;
   provider_name: string;

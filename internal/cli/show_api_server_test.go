@@ -33,7 +33,7 @@ func TestShowAPIServerInServiceModes(t *testing.T) {
 			}
 			t.Cleanup(func() { c.line.Close() })
 
-			cmd, err := NewParser("SHOW API SERVER 'default';").Parse(c.Config.CLIMode)
+			cmd, err := NewParser("SHOW API CLIENT 'default';").Parse(c.Config.CLIMode)
 			if err != nil {
 				t.Fatal(err)
 			}

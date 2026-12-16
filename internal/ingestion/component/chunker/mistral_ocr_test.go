@@ -22,6 +22,8 @@ import (
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 )
 
 func TestMistralOCRPageNumbersThroughPipeline(t *testing.T) {
@@ -68,7 +70,7 @@ func TestMistralOCRPageNumbersThroughPipeline(t *testing.T) {
 	}))
 	defer server.Close()
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +79,9 @@ func TestMistralOCRPageNumbersThroughPipeline(t *testing.T) {
 	}
 	if err := db.Create(&entity.UserTenant{ID: "owner", TenantID: "tenant", UserID: "tenant", Role: "owner"}).Error; err != nil {
 		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	for _, provider := range []string{"Mistral", "Mistral OCR"} {
 		key := "test-key"

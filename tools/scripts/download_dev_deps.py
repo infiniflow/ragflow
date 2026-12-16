@@ -10,7 +10,7 @@
 # ///
 
 # Download the native static libraries the Go build links (pdfium / pdf_oxide /
-# office_oxide / onnxruntime) and unpack them into ~/ragflow-native-libs, so
+# office_oxide / onnxruntime / Infinity) and unpack them into ~/ragflow-native-libs, so
 # build.sh can compile the Go server without network access.
 #
 # This is the LOCAL-DEV one-stop: it also fetches the runtime resources the Go
@@ -57,7 +57,6 @@ import hashlib
 import os
 import platform
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -73,7 +72,7 @@ import requests
 #   - office_oxide / pdf_oxide  -> go.mod (go_module_version, below)
 #   - ORT                       -> internal/common/environments.go DeepDocORTVersion
 #                                  (deepdoc_ort_version, below)
-#   - pdfium                    -> tools/scripts/native_lib_version.sh
+#   - pdfium / Infinity         -> tools/scripts/native_lib_version.sh
 #                                  pdfium_static_version (a shared const; pdfium
 #                                  is not a Go module so go.mod does not apply)
 # ORT_VERSION / PDFIUM_VERSION are bound to those derivations right after
@@ -217,20 +216,24 @@ def pdfium_static_version(repo_root: str) -> str:
     office_oxide / pdf_oxide it cannot be derived from go.mod; its bare numeric
     build number is the one constant exported by pdfium_static_version() and
     sourced by both this script and build.sh."""
+    return _native_lib_version(repo_root, "pdfium_static_version")
+
+
+def _native_lib_version(repo_root: str, function: str) -> str:
     script = os.path.join(repo_root, "tools", "scripts", "native_lib_version.sh")
     if not os.path.isfile(script):
         raise RuntimeError(f"native_lib_version.sh not found at {script}")
     result = subprocess.run(
-        ["bash", "-c", f"source {shlex.quote(script)} >/dev/null 2>&1; pdfium_static_version"],
+        ["bash", "-c", 'source "$1" >/dev/null 2>&1 && "$2"', "bash", script, function],
         capture_output=True,
         text=True,
         check=False,
     )
     if result.returncode != 0:
-        raise RuntimeError(f"pdfium_static_version failed: {result.stderr.strip()}")
+        raise RuntimeError(f"{function} failed: {result.stderr.strip()}")
     version = result.stdout.strip()
     if not version:
-        raise RuntimeError("pdfium_static_version produced no output")
+        raise RuntimeError(f"{function} produced no output")
     return version
 
 
@@ -505,44 +508,45 @@ def download_infinity_dev(tag, goos, goarch):
     if native_lib_provisioned(target, INFINITY_REQUIRED_FILES):
         return target
 
-    url = f"{gh_proxy()}https://github.com/infiniflow/infinity/releases/download/{tag}"
-    with requests.get(f"{url}/SHA256SUMS", timeout=(15, 60)) as response:
-        response.raise_for_status()
-        checksums = {}
-        for line in response.text.splitlines():
-            fields = line.split()
-            if len(fields) == 2 and re.fullmatch(r"[0-9a-f]{64}", fields[0]):
-                # GitHub used dots for tildes in the older download filenames.
-                name = fields[1].lstrip("*").removeprefix("./").replace("~", ".")
-                checksums[name] = fields[0]
-    name, extension = infinity_package_asset(tag, goos, goarch, checksums, infinity_package_formats(goos))
-    print(f"Downloading Infinity {tag}: {name}", flush=True)
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(target)) as work:
-        package = os.path.join(work, name)
-        download_with_progress(f"{url}/{name}", package)
-        if _sha256_of(package) != checksums[name]:
-            raise RuntimeError(f"SHA-256 mismatch for {name}")
+    # Serialize cache misses for this release and platform to avoid duplicate downloads.
+    with open(f"{target}.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if native_lib_provisioned(target, INFINITY_REQUIRED_FILES):
+            return target
 
-        payload = package
-        if extension in {"deb", "rpm"}:
-            command = ["dpkg-deb", "--fsys-tarfile", package] if extension == "deb" else ["rpm2archive", "--nocompression", "-"]
-            payload = os.path.join(work, "payload.tar")
-            with open(package, "rb") as source, open(payload, "wb") as output:
-                subprocess.run(command, stdin=source, stdout=output, check=True)
+        url = f"{gh_proxy()}https://github.com/infiniflow/infinity/releases/download/{tag}"
+        with requests.get(f"{url}/SHA256SUMS", timeout=(15, 60)) as response:
+            response.raise_for_status()
+            checksums = {}
+            for line in response.text.splitlines():
+                fields = line.split()
+                if len(fields) == 2 and re.fullmatch(r"[0-9a-f]{64}", fields[0]):
+                    # GitHub used dots for tildes in the older download filenames.
+                    name = fields[1].lstrip("*").removeprefix("./").replace("~", ".")
+                    checksums[name] = fields[0]
+        name, extension = infinity_package_asset(tag, goos, goarch, checksums, infinity_package_formats(goos))
+        print(f"Downloading Infinity {tag}: {name}", flush=True)
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(target)) as work:
+            package = os.path.join(work, name)
+            download_with_progress(f"{url}/{name}", package)
+            if _sha256_of(package) != checksums[name]:
+                raise RuntimeError(f"SHA-256 mismatch for {name}")
 
-        extracted = os.path.join(work, "extracted")
-        extract_safe_native_tar(payload, extracted)
-        if extension in {"tar.gz", "tgz"}:
-            (top_dir,) = os.listdir(extracted)
-            extracted = os.path.join(extracted, top_dir)
-        if not native_lib_provisioned(extracted, INFINITY_REQUIRED_FILES):
-            raise RuntimeError(f"{name} is missing an Infinity library, header, or dictionaries")
-        # Serialize publication so concurrent downloads cannot replace a valid cache.
-        with open(f"{target}.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if native_lib_provisioned(target, INFINITY_REQUIRED_FILES):
-                return target
+            payload = package
+            if extension in {"deb", "rpm"}:
+                command = ["dpkg-deb", "--fsys-tarfile", package] if extension == "deb" else ["rpm2archive", "--nocompression", "-"]
+                payload = os.path.join(work, "payload.tar")
+                with open(package, "rb") as source, open(payload, "wb") as output:
+                    subprocess.run(command, stdin=source, stdout=output, check=True)
+
+            extracted = os.path.join(work, "extracted")
+            extract_safe_native_tar(payload, extracted)
+            if extension in {"tar.gz", "tgz"}:
+                (top_dir,) = os.listdir(extracted)
+                extracted = os.path.join(extracted, top_dir)
+            if not native_lib_provisioned(extracted, INFINITY_REQUIRED_FILES):
+                raise RuntimeError(f"{name} is missing an Infinity library, header, or dictionaries")
             if os.path.lexists(target):
                 os.rename(target, os.path.join(work, "incomplete"))
             os.rename(extracted, target)
@@ -1207,17 +1211,19 @@ def main():
         os.environ["GH_PROXY"] = "https://gh-proxy.com/"
 
     goos, goarch = host_platform(args.target_os, args.target_arch)
-    if args.infinity_only:
+    if not args.infinity_only:
+        print(f"Target platform: {goos}/{goarch}")
+        # Validate the ORT variant before downloading anything.
+        requested_variant = requested_ort_variant()
+    if args.infinity_only or (goos, goarch) in INFINITY_PACKAGE_ARCHES:
         try:
-            target = download_infinity_dev(args.infinity_only, goos, goarch)
+            tag = args.infinity_only or os.environ.get("RAGFLOW_INFINITY_VERSION") or _native_lib_version(REPO_ROOT, "infinity_release_tag")
+            target = download_infinity_dev(tag, goos, goarch)
         except (OSError, RuntimeError, ValueError, requests.RequestException, subprocess.CalledProcessError, tarfile.TarError) as exc:
             parser.exit(1, f"Infinity development package: {exc}\n")
         print(f"Infinity development package ready at {target}")
+    if args.infinity_only:
         return
-    print(f"Target platform: {goos}/{goarch}")
-    # Validate the variant before any download/extraction so a misconfiguration
-    # fails immediately rather than after a pointless network round-trip.
-    requested_variant = requested_ort_variant()
     ort_zip = ort_asset_name(ORT_VERSION, ort_target(goos, goarch))
     # The bundled zip always contains the minimal archive, so extraction still
     # targets the minimal dir; `variant_dir` is the one an accelerated build

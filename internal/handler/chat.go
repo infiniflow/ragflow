@@ -372,6 +372,7 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 	// Build response (same as Python _build_chat_response)
 	// The service already returns GetChatResponse with DatasetIDs and KBNames
 	result := map[string]interface{}{
+		"config_version":             chat.ConfigVersion,
 		"id":                         chat.ID,
 		"user_id":                    chat.UserID,
 		"tenant_id":                  chat.TenantID,

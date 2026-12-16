@@ -382,8 +382,7 @@ func declaredMessageCharset(contentType string, body io.Reader) string {
 // readMailBody reads the body of an email message, handling
 // multipart/alternative, multipart/mixed, and single-part content
 // types. Returns (textBody, htmlBody, attachments).
-// When collectAttachments is true, non-text parts with Content-Disposition
-// starting with "attachment" are collected.
+// When collectAttachments is false, skip explicitly attached parts and their children.
 func readMailBody(body io.Reader, contentType, cte string, collectAttachments bool) (string, string, []map[string]any) {
 	var attachments []map[string]any
 
@@ -418,6 +417,10 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 		if err != nil {
 			break
 		}
+		attachment := isAttachmentPart(part)
+		if attachment && !collectAttachments {
+			continue
+		}
 		partCT := part.Header.Get("Content-Type")
 		partMedia, partParams, _ := mime.ParseMediaType(partCT)
 
@@ -435,8 +438,7 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 			continue
 		}
 
-		// Check if this part is an attachment.
-		if collectAttachments && isAttachmentPart(part) {
+		if attachment {
 			raw, _ := io.ReadAll(part)
 			raw = decodeCTE(raw, part.Header.Get("Content-Transfer-Encoding"))
 
@@ -455,7 +457,7 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 
 		// An untyped body part defaults to text/plain, except inside
 		// multipart/digest where the default is message/rfc822 (RFC 2046 §5.1).
-		if partCT == "" && mediaType != "multipart/digest" && !isAttachmentPart(part) {
+		if partCT == "" && mediaType != "multipart/digest" {
 			partMedia = "text/plain"
 		}
 		raw, _ := io.ReadAll(part)

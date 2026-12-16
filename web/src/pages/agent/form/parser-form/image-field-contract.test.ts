@@ -31,7 +31,7 @@ describe('image field cross-layer contract fixture', () => {
         return;
       }
       const normalized = normalizeParserFormValues(values);
-      expect(normalized.setups[0]).toMatchObject(c.want);
+      expect(normalized.setups[0]).toMatchObject(c.want!);
     });
   }
 });

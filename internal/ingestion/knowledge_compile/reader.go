@@ -62,14 +62,6 @@ type Reader interface {
 	SearchSimilar(ctx context.Context, tenant, kb string, variant kccommon.Variant, vector []float64, topN int, minScore float64) (kccommon.Product, float64, error)
 }
 
-// mergedProductReader is an optional extension used by entity-mode Wiki. It
-// loads one stable dataset-level page by id; keeping it separate from Reader
-// avoids forcing test/offline readers and non-Wiki variants to implement a
-// dataset-row lookup they do not need.
-type mergedProductReader interface {
-	LoadMergedProduct(ctx context.Context, tenant, kb, id string) (kccommon.Product, error)
-}
-
 type mergedWikiPageReader interface {
 	LoadMergedWikiPages(ctx context.Context, tenant, kb string) ([]kccommon.Product, error)
 }

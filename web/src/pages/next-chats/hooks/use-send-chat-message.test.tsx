@@ -134,7 +134,7 @@ describe('useSendMessage regenerateMessage', () => {
 
   it('follows the real scroll height throughout the regenerated stream', async () => {
     const stream = mockControlledCompletion();
-    const { result } = renderHook(() => useSendMessage());
+    const { result } = renderHook(() => useSendMessage('user'));
 
     await act(async () => {
       result.current.regenerateMessage(result.current.messages[0]);
@@ -159,7 +159,7 @@ describe('useSendMessage regenerateMessage', () => {
 
   it('stops following when the user scrolls during regeneration', async () => {
     const stream = mockControlledCompletion();
-    const { result } = renderHook(() => useSendMessage());
+    const { result } = renderHook(() => useSendMessage('user'));
 
     await act(async () => {
       result.current.regenerateMessage(result.current.messages[0]);

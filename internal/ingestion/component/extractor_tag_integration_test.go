@@ -87,8 +87,8 @@ func TestMatchAndTagChunk_AsymmetricLength(t *testing.T) {
 		t.Fatalf("expected positive scores for RAG and VectorDB, got: %v", matched.TagWeights)
 	}
 	for tag, score := range matched.TagWeights {
-		if score < 1 || score > 10 {
-			t.Fatalf("tag %s score %d is outside [1, 10]", tag, score)
+		if score <= 0 || score > 10 {
+			t.Fatalf("tag %s score %v is outside (0, 10]", tag, score)
 		}
 	}
 }
@@ -117,7 +117,7 @@ func TestMatchAndTagChunk_TopKWeighted(t *testing.T) {
 	aiScore := matched.TagWeights["AI"]
 	finScore := matched.TagWeights["Finance"]
 	if aiScore <= finScore {
-		t.Fatalf("expected AI score (%d) > Finance score (%d)", aiScore, finScore)
+		t.Fatalf("expected AI score (%v) > Finance score (%v)", aiScore, finScore)
 	}
 }
 
@@ -140,8 +140,8 @@ func TestMatchAndTagChunk_DuplicateTagsDedup(t *testing.T) {
 	if matched == nil {
 		t.Fatal("expected non-nil match")
 	}
-	if matched.TagWeights["NLP"] < 1 || matched.TagWeights["NLP"] > 10 {
-		t.Fatalf("invalid score for NLP: %d", matched.TagWeights["NLP"])
+	if matched.TagWeights["NLP"] <= 0 || matched.TagWeights["NLP"] > 10 {
+		t.Fatalf("invalid score for NLP: %v", matched.TagWeights["NLP"])
 	}
 }
 

@@ -32,7 +32,7 @@ import (
 //
 // Gaps vs Python (documented, not yet ported): thumbnail generation and
 // read_potential_broken_pdf repair.
-func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}) ([]map[string]interface{}, []string) {
+func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.Knowledgebase, files []*multipart.FileHeader, parentPath string, parserConfigOverride map[string]interface{}, status string) ([]map[string]interface{}, []string) {
 	userID := permission.UserIDFromContext(ctx)
 	if userID == "" {
 		return nil, []string{permission.ErrUnauthenticated.Error()}
@@ -163,7 +163,17 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 
 		selection, parserConfig := resolveDocumentParser(ctx, kb, filename, filetype, merged)
 		doc := s.newDatasetDocument(kb, userID, filename, location, string(filetype), selection, parserConfig, "local", int64(len(blob)), blob)
+		// An upload may ask for the row to be born disabled ("status=0"). The
+		// staging path does: a revision that no release names yet should not be
+		// described as enabled by the document API, and "create, then disable" is a
+		// second instruction that can fail, be skipped, or be reordered. An empty
+		// value keeps the historical default ("1", enabled) so every existing caller
+		// is unaffected.
+		if status != "" {
+			doc.Status = &status
+		}
 		prepared = append(prepared, preparedUpload{name: filename, location: location, doc: doc})
+
 	}
 
 	// A rejected file does not take the rest of the request with it: the batch
@@ -382,6 +392,11 @@ func (s *DocumentService) addFileFromKB(ctx context.Context, doc *entity.Documen
 // transaction, so an upload that records its version can commit the document, its
 // file row and that version together.
 func (s *DocumentService) addFileFromKBTx(ctx context.Context, tx *gorm.DB, doc *entity.Document, kbFolderID, tenantID, ownerUserID string) error {
+	// A mirrored document belongs in the folder tree that mirrors its source
+	// path; the flat dataset folder is for documents RAGFlow holds a copy of.
+	if doc.SourceLocator != nil && *doc.SourceLocator != "" {
+		return dao.NewFileDAO().AddMirroredFileTx(ctx, tx, doc, kbFolderID, tenantID, ownerUserID)
+	}
 	if existing, err := s.file2DocumentDAO.GetByDocumentID(ctx, tx, doc.ID); err == nil && len(existing) > 0 {
 		for _, mapping := range existing {
 			if mapping.FileID == nil {

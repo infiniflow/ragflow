@@ -4,7 +4,7 @@ import {
   FilterPopover,
 } from '@/components/list-filter-bar/filter-popover';
 import { SearchInput } from '@/components/ui/input';
-import { Segmented } from '@/components/ui/segmented';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ChangeEventHandler, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LogTabs } from './dataset-common';
@@ -29,6 +29,9 @@ const DatasetFilter = (
     setActive,
   } = props;
   const { t } = useTranslation();
+  const handleTabChange = (value: string) => {
+    setActive?.(value as (typeof LogTabs)[keyof typeof LogTabs]);
+  };
   const filterCount = useMemo(() => {
     return typeof value === 'object' && value !== null
       ? Object.values(value).reduce((pre, cur) => {
@@ -50,23 +53,19 @@ const DatasetFilter = (
   return (
     <div className="flex items-center justify-between mb-4 shrink-0">
       <div>
-        <Segmented
-          value={active}
-          options={[
-            { value: LogTabs.FILE_LOGS, label: t('knowledgeDetails.fileLogs') },
-            {
-              value: LogTabs.DATASET_LOGS,
-              label: t('knowledgeDetails.datasetLogs'),
-            },
-            {
-              value: LogTabs.DATASOURCE_LOGS,
-              label: t('knowledgeDetails.datasourceLogs'),
-            },
-          ]}
-          onChange={(value) =>
-            setActive?.(value as (typeof LogTabs)[keyof typeof LogTabs])
-          }
-        />
+        <Tabs value={active} onValueChange={handleTabChange}>
+          <TabsList>
+            <TabsTrigger value={LogTabs.FILE_LOGS}>
+              {t('knowledgeDetails.fileLogs')}
+            </TabsTrigger>
+            <TabsTrigger value={LogTabs.DATASET_LOGS}>
+              {t('knowledgeDetails.datasetLogs')}
+            </TabsTrigger>
+            <TabsTrigger value={LogTabs.DATASOURCE_LOGS}>
+              {t('knowledgeDetails.datasourceLogs')}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
       {active !== LogTabs.DATASOURCE_LOGS && (
