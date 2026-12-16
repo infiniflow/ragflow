@@ -21,6 +21,9 @@ from .base import Base
 
 logger = logging.getLogger(__name__)
 
+# Native turn requests reject legacy mode, so it is only added without them.
+_NATIVE_TURN_KEYS = frozenset({"turn_view_version", "client_message_id", "config_version"})
+
 
 class Session(Base):
     def __init__(self, rag, res_dict):
@@ -183,6 +186,10 @@ class Session(Base):
     def _ask_chat(self, question: str, stream: bool, **kwargs):
         json_data = {"question": question, "stream": stream, "chat_id": self.chat_id, "session_id": self.id}
         json_data.update(kwargs)
+        if stream and not _NATIVE_TURN_KEYS.intersection(kwargs):
+            # /chat/completions streams deltas by default. Legacy mode keeps each
+            # chunk's answer cumulative, as Session.ask has always returned it.
+            json_data.setdefault("legacy", True)
         res = self.post("/chat/completions", json_data, stream=stream)
         return res
 

@@ -134,3 +134,44 @@ def test_ask_chat_posts_to_chat_completions_with_chat_id():
     path, payload = mock_rag.post.call_args.args
     assert path == "/chat/completions"
     assert payload == {"question": "Who are you?", "stream": False, "chat_id": "chat_2", "session_id": "sess_chat_2"}
+
+
+def test_ask_chat_streaming_requests_cumulative_answers():
+    """Verify streaming chat asks /chat/completions for cumulative chunks, not deltas."""
+    frames = [
+        'data:{"code": 0, "data": {"id": "msg_1", "answer": "Hello"}}',
+        'data:{"code": 0, "data": {"id": "msg_1", "answer": "Hello world"}}',
+        'data:{"code": 0, "data": {"id": "msg_1", "answer": "Hello world", "final": true}}',
+        'data:{"code": 0, "data": true}',
+    ]
+    mock_response = MagicMock()
+    mock_response.iter_lines.return_value = frames
+    mock_rag = MockRAG()
+    mock_rag.post = MagicMock(return_value=mock_response)
+
+    session = Session(mock_rag, {"id": "sess_chat_3", "chat_id": "chat_3", "name": "Chat 3"})
+    answers = [answer.content for answer in session.ask("Who are you?", stream=True)]
+
+    assert answers == ["Hello", "Hello world", "Hello world"]
+    path, payload = mock_rag.post.call_args.args
+    assert path == "/chat/completions"
+    assert payload["legacy"] is True
+
+
+def test_ask_chat_streaming_keeps_explicit_legacy_and_native_turns():
+    """Verify an explicit legacy value and native turn requests are left as the caller sent them."""
+    mock_response = MagicMock()
+    mock_response.iter_lines.return_value = ['data:{"code": 0, "data": true}']
+    mock_response.json.return_value = {"code": 0, "data": {"answer": "Hello", "id": "msg_4"}}
+    mock_rag = MockRAG()
+    mock_rag.post = MagicMock(return_value=mock_response)
+    session = Session(mock_rag, {"id": "sess_chat_4", "chat_id": "chat_4", "name": "Chat 4"})
+
+    list(session.ask("Hi", stream=True, legacy=False))
+    assert mock_rag.post.call_args.args[1]["legacy"] is False
+
+    list(session.ask("Hi", stream=True, turn_view_version=1, client_message_id="turn-1"))
+    assert "legacy" not in mock_rag.post.call_args.args[1]
+
+    list(session.ask("Hi", stream=False))
+    assert "legacy" not in mock_rag.post.call_args.args[1]

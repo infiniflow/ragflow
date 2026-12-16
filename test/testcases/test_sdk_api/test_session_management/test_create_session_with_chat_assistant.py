@@ -159,6 +159,7 @@ def test_session_module_streaming_and_helper_paths_unit(monkeypatch):
 
     assert calls[0][1] == "/chat/completions"
     assert calls[0][2]["chat_id"] == "chat-1"
+    assert calls[0][2]["legacy"] is True
     assert calls[0][2]["question"] == "hello chat"
     assert calls[0][2]["session_id"] == "session-chat"
     assert calls[0][2]["temperature"] == 0.2
@@ -258,6 +259,8 @@ def test_session_ask_forwards_request_and_message_identity(monkeypatch, session_
     expected = {"stream": stream, **options}
     if session_type == "chat":
         expected.update(chat_id="parent", question="question")
+        if stream:
+            expected["legacy"] = True
         assert path == "/chat/completions"
     else:
         expected.update(agent_id="parent", query="question", **{"openai-compatible": False})
