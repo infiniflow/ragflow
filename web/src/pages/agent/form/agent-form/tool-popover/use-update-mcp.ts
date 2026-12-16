@@ -1,6 +1,6 @@
 import { useListMcpServer } from '@/hooks/use-mcp-request';
 import { IAgentForm } from '@/interfaces/database/agent';
-import { AgentFormContext, useResourceTenantId } from '@/pages/agent/context';
+import { AgentFormContext } from '@/pages/agent/context';
 import useGraphStore from '@/pages/agent/store';
 import { get } from 'lodash';
 import { useCallback, useContext, useMemo } from 'react';
@@ -18,11 +18,7 @@ export function useUpdateAgentNodeMCP() {
   const { updateNodeForm } = useGraphStore((state) => state);
   const node = useContext(AgentFormContext);
   const mcpList = useGetNodeMCP();
-  const resourceTenantId = useResourceTenantId();
-  const { data } = useListMcpServer(
-    resourceTenantId,
-    Boolean(resourceTenantId),
-  );
+  const { data } = useListMcpServer(undefined, true, undefined, false);
   const mcpServers = data.mcp_servers;
 
   const findMcpTools = useCallback(
