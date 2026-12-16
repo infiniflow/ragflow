@@ -40,7 +40,9 @@ func TestParallelMessagesShareAgentResult(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"plan\",\"content\":\"answer%d\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", n)
+		if _, err := fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"plan\",\"content\":\"answer%d\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", n); err != nil {
+			t.Errorf("write model stream: %v", err)
+		}
 	}))
 	defer server.Close()
 

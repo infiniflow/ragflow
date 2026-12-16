@@ -274,23 +274,38 @@ func TestGrounding_LLMError(t *testing.T) {
 	}
 }
 
+type groundingWithSibling struct {
+	*mockStreamingInvoker
+	sibling context.Context
+}
+
+func (g *groundingWithSibling) Stream(ctx context.Context, db *gorm.DB, req ChatInvokeRequest, onDelta func(string, bool) error) (*ChatInvokeResponse, error) {
+	resp, err := g.mockStreamingInvoker.Stream(ctx, db, req, onDelta)
+	// Order the sibling's output after the grounding delta but before the
+	// Agent handles the interruption, without relying on scheduler timing.
+	var wg sync.WaitGroup
+	wg.Go(func() { runtime.EmitCanvasMessageEvent(g.sibling, "sibling", false, false) })
+	wg.Wait()
+	return resp, err
+}
+
 func TestDeferredGroundingInterruptedAfterDelta(t *testing.T) {
 	withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
 		return &schema.Message{Role: schema.Assistant, Content: "original"}, nil
 	})
 	for _, tc := range []struct {
-		name   string
-		shared bool
+		name    string
+		shared  bool
+		sibling bool
 	}{
-		{"shared", true},
-		{"incremental", false},
+		{name: "shared", shared: true},
+		{name: "shared with concurrent sibling", shared: true, sibling: true},
+		{name: "incremental"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prev := getDefaultChatInvoker()
 			defer SetDefaultChatInvoker(prev)
 			inv := &mockStreamingInvoker{deltas: []string{"partial"}, postErr: errors.New("grounding interrupted")}
-			SetDefaultChatInvoker(inv)
-
 			state := canvas.NewCanvasState("run", "task")
 			state.SetRetrievalChunks([]map[string]any{{"id": "0", "content": "source"}})
 			ctx := runtime.WithState(t.Context(), state)
@@ -299,6 +314,11 @@ func TestDeferredGroundingInterruptedAfterDelta(t *testing.T) {
 			ctx = runtime.WithAgentMessageEmitter(ctx, func(text, _ string) { record(text) })
 			ctx = runtime.WithCanvasMessageEmitter(ctx, record)
 			ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(text string, _, _ bool) { record(text) })
+			if tc.sibling {
+				SetDefaultChatInvoker(&groundingWithSibling{mockStreamingInvoker: inv, sibling: ctx})
+			} else {
+				SetDefaultChatInvoker(inv)
+			}
 			agent := NewAgentComponent(AgentParam{ModelID: "stub", Cite: true, UserPrompt: "q"})
 			out, err := agent.Invoke(runtime.WithComponentExecutionOptions(ctx, runtime.ComponentExecutionOptions{
 				DeferAgentToMessage: true, ShareAgentResult: tc.shared,
@@ -326,6 +346,12 @@ func TestDeferredGroundingInterruptedAfterDelta(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.sibling {
+				if len(events) == 0 || events[0] != "sibling" {
+					t.Fatalf("missing sibling output, got %q", events)
+				}
+				events = events[1:]
 			}
 			if out["content"] != "original" || len(events) != 1 || events[0] != "original" {
 				t.Fatalf("content = %v, events = %q, want only the original answer", out["content"], events)

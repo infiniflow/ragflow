@@ -769,7 +769,7 @@ func emitAgentModelStreams(ctx context.Context, future react.MessageFuture, cite
 				if cite {
 					continue
 				}
-				if runtime.AgentMessageEventsEmitted(ctx) && !runtime.HasDeferredAgentMessageSink(ctx) {
+				if !runtime.HasDeferredAgentMessageSink(ctx) && runtime.AgentMessageEventsEmitted(ctx) {
 					continue
 				}
 				content := msg.Content
@@ -1529,7 +1529,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 				content = grounded
 				groundingStatus = "applied"
 			} else if gErr != nil {
-				if ctx.Err() != nil || runtime.AgentMessageEventsEmitted(ctx) || runtime.DeferredAgentMessageEventsEmitted(ctx) {
+				if ctx.Err() != nil || runtime.AgentMessageEventsEmitted(ctx) {
 					return nil, fmt.Errorf("component: Agent citation grounding stream: %w", gErr)
 				}
 				groundingStatus = "error: " + gErr.Error()
@@ -1566,7 +1566,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 				zap.Strings("expected_keys", slices.Sorted(maps.Keys(structuredExpectedKeySet(p.OutputStructure)))))
 		}
 	}
-	streamed := runtime.AgentMessageEventsEmitted(ctx) || runtime.DeferredAgentMessageEventsEmitted(ctx)
+	streamed := runtime.AgentMessageEventsEmitted(ctx)
 	switch {
 	case structuredHeld:
 		// Content deltas were held above; emit the normalized body once so the
