@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -14,7 +18,7 @@ import (
 )
 
 func TestRenderPrompt(t *testing.T) {
-	got := renderPrompt("THE TEXT")
+	got := renderPrompt("THE TEXT", "")
 	if !strings.Contains(got, "-TEXT-\nTHE TEXT") {
 		t.Fatalf("input_text not substituted: %q", got)
 	}
@@ -30,19 +34,94 @@ func TestRenderPrompt(t *testing.T) {
 	}
 }
 
-func TestPackSections_Budget(t *testing.T) {
-	// budget = max(4096*0.8, 4096-512) = 3584; with the len-based fake
-	// tokenizer each section of 2000 tokens packs one per batch.
-	tok := fakeTok{}
-	sections := []string{strings.Repeat("a", 8000), strings.Repeat("b", 8000), "short"}
-	got := packSections(sections, tok)
-	if len(got) != 2 {
-		t.Fatalf("batches = %d, want 2 (2000+2000 > 3584 splits)", len(got))
+func TestBuiltinMindmapTemplate(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "knowledge_compile", "templates", "mind_map.yaml"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	// An oversized section is never split: it forms its own batch.
-	big := packSections([]string{strings.Repeat("x", 20000)}, tok)
-	if len(big) != 1 {
-		t.Fatalf("oversized section must stay whole: %d batches", len(big))
+	var template struct {
+		Config map[string]any `yaml:"config"`
+	}
+	if err := yaml.Unmarshal(data, &template); err != nil {
+		t.Fatal(err)
+	}
+	guidance := templateGuidance(template.Config, "English")
+	for _, section := range []string{"entity", "relation"} {
+		fields := common.TemplateFields(common.GetMap(template.Config, section))
+		if len(fields) == 0 {
+			t.Fatalf("missing built-in %s fields", section)
+		}
+		for _, raw := range fields {
+			field := raw.(map[string]any)
+			for _, key := range []string{"type", "description", "rule"} {
+				if want := strings.TrimSpace(field[key].(string)); !strings.Contains(guidance, want) {
+					t.Errorf("missing built-in %s %s %q", section, key, want)
+				}
+			}
+		}
+	}
+}
+
+func TestTemplateGuidanceLocalization(t *testing.T) {
+	cfg := map[string]any{
+		"global_rules": map[string]any{"Chinese": "Use two levels.", "zh": "Use three levels."},
+		"entity": map[string]any{
+			"description": map[string]string{"zh": "Extract events."},
+			"fields": []any{nil, map[string]any{
+				"type": "event", "description": map[string]any{"zh": "A milestone."},
+				"rule": map[string]any{"en": "Keep dates."},
+			}},
+		},
+	}
+	got := templateGuidance(cfg, "Chinese")
+	for _, want := range []string{"Use two levels.", "Extract events.", "event", "A milestone.", "Keep dates."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q from localized guidance %q", want, got)
+		}
+	}
+	if strings.Contains(got, "Use three levels.") {
+		t.Errorf("unexpected fallback language in %q", got)
+	}
+}
+
+func TestEmptyTemplateKeepsDefaultPrompt(t *testing.T) {
+	cfg := map[string]any{
+		"global_rules": "   ",
+		"entity":       map[string]any{"fields": []any{nil, map[string]any{"type": " ", "rule": "ignore"}}},
+		"relation":     map[string]any{"fields": "invalid"},
+	}
+	if got := templateGuidance(cfg, ""); got != "" {
+		t.Fatalf("invalid or empty guidance overrides the default prompt: %q", got)
+	}
+}
+
+func TestPackMindmapBatchesReservesTemplateTokens(t *testing.T) {
+	chunks := []common.Chunk{{Text: strings.Repeat("a", 6400)}, {Text: strings.Repeat("b", 6400)}}
+	// Two 1600-token chunks fit the default budget until the template takes 500 tokens.
+	guidance := strings.Repeat("g", 2000)
+	for _, tc := range []struct {
+		window   int
+		guidance string
+		want     int
+	}{
+		{0, "", 1},
+		{0, guidance, 2},
+		{4096, guidance, 2},
+		{8192, guidance, 1},
+	} {
+		budget, err := batchBudget(common.Deps{Tokenizer: fakeTok{}, ModelContextLen: tc.window}, tc.guidance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := packMindmapBatches(chunks, fakeTok{}, budget)
+		if len(got) != tc.want {
+			t.Errorf("window %d, guidance length %d: got %d batches, want %d", tc.window, len(tc.guidance), len(got), tc.want)
+		}
+	}
+	// A single oversized chunk stays whole to preserve its source ID.
+	big := strings.Repeat("x", 20000)
+	if got := packMindmapBatches([]common.Chunk{{Text: big}}, fakeTok{}, 3584); len(got) != 1 || !strings.Contains(got[0].text, big) {
+		t.Fatal("oversized chunk was split or truncated")
 	}
 }
 
@@ -175,18 +254,77 @@ func TestMergeMindmapTreesDoesNotDuplicateChildren(t *testing.T) {
 }
 
 type retryChat struct {
-	calls int
+	requests []common.ChatRequest
 }
 
 func (c *retryChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
-	c.calls++
+	c.requests = append(c.requests, req)
 	if !req.JSONMode || !req.DisableThinking {
 		return nil, fmt.Errorf("mindmap request must enable JSON mode and disable thinking")
 	}
-	if c.calls == 1 {
+	if len(c.requests) == 1 {
 		return &common.ChatResponse{Content: "not json"}, nil
 	}
 	return &common.ChatResponse{Content: `{"id":"root","children":[{"id":"child","children":[]}]}`}, nil
+}
+
+func TestRunRejectsOversizedTemplateBeforeChat(t *testing.T) {
+	chat := &retryChat{}
+	_, err := Run(t.Context(), common.Deps{Chat: chat, ModelContextLen: 4096}, common.Param{
+		TemplateConfig: map[string]any{"global_rules": strings.Repeat("x", 17000)},
+	}, common.Inputs{Chunks: []common.Chunk{{Text: "source"}}})
+	if err == nil || !strings.Contains(err.Error(), "context window") || len(chat.requests) != 0 {
+		t.Fatalf("expected a template size error before chat, got %v and %d requests", err, len(chat.requests))
+	}
+}
+
+func TestRunUsesMindmapTemplate(t *testing.T) {
+	chat := &retryChat{}
+	cfg := map[string]any{
+		"global_rules": "Use two levels. Keep {input_text} literal in labels.",
+		"entity": map[string]any{
+			"description": "Extract project milestones.",
+			"fields": []any{map[string]any{
+				"type": "release_event", "description": "A dated deliverable.", "rule": "Keep the release date.",
+			}},
+		},
+		"relation": map[string]any{
+			"description": "Group by release.",
+			"fields": []map[string]any{{
+				"type": "ships_with", "description": "Part of the release.", "rule": "Attach to the earliest release.",
+			}},
+		},
+		"rechunk_rules": "Return grouping metadata only.",
+	}
+	_, err := Run(t.Context(), common.Deps{Chat: chat}, common.Param{TemplateConfig: cfg}, common.Inputs{
+		Chunks: []common.Chunk{{ID: "c1", Text: "Launch on Friday."}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.requests) != 2 {
+		t.Fatalf("got %d requests, want one batch and its retry", len(chat.requests))
+	}
+	prompt := chat.requests[0].SystemPrompt
+	if prompt != chat.requests[1].SystemPrompt {
+		t.Fatal("retry changed the extraction prompt")
+	}
+	for _, want := range []string{
+		cfg["global_rules"].(string),
+		"Extract project milestones.", "release_event", "A dated deliverable.", "Keep the release date.",
+		"Group by release.", "ships_with", "Part of the release.", "Attach to the earliest release.",
+		`"children"`, `"source_chunk_ids"`, "[CHUNK_ID: c1]\nLaunch on Friday.\n[END_CHUNK]",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("missing %q from extraction prompt", want)
+		}
+	}
+	if strings.Contains(prompt, "Generate at least 4 levels") {
+		t.Error("default depth conflicts with the configured two levels")
+	}
+	if strings.Contains(prompt, cfg["rechunk_rules"].(string)) {
+		t.Error("re-chunking instructions leaked into the extraction prompt")
+	}
 }
 
 func TestRunRetriesInvalidJSON(t *testing.T) {
@@ -201,8 +339,8 @@ func TestRunRetriesInvalidJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run returned error: %v", err)
 	}
-	if chat.calls != 2 {
-		t.Fatalf("chat calls = %d, want 2 after one invalid JSON response", chat.calls)
+	if len(chat.requests) != 2 {
+		t.Fatalf("chat calls = %d, want 2 after one invalid JSON response", len(chat.requests))
 	}
 	if len(outputs.Products) != 3 {
 		t.Fatalf("products = %d, want root, child, and relation", len(outputs.Products))

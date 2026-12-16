@@ -5,10 +5,6 @@ import (
 	"strings"
 )
 
-// This file holds the parser_config accessors shared by the structure and
-// wiki variants. They mirror helpers (_struct_get
-// _struct_localize), which also imports — one code path in Go as well
-
 // Get mirrors _struct_get: case-insensitive lookup against the first
 // matching key. Returns nil when no key is present.
 func Get(cfg map[string]any, keys ...string) any {
@@ -95,4 +91,75 @@ func numberedJoin(items []string) string {
 		fmt.Fprintf(&b, "%d. %s", i+1, item)
 	}
 	return b.String()
+}
+
+// TemplateFields reads the fields of a template section from decoded JSON or a typed map slice.
+func TemplateFields(cfg map[string]any) []any {
+	if fields, ok := cfg["fields"].([]any); ok {
+		return fields
+	}
+	if fields, ok := cfg["fields"].([]map[string]any); ok {
+		out := make([]any, 0, len(fields))
+		for _, f := range fields {
+			out = append(out, f)
+		}
+		return out
+	}
+	return nil
+}
+
+// NormalizeGuidanceLanguage maps the compiler language setting to a template localization key.
+func NormalizeGuidanceLanguage(language string) string {
+	switch strings.ToLower(strings.TrimSpace(language)) {
+	case "chinese", "zh":
+		return "zh"
+	case "english", "en":
+		return "en"
+	default:
+		return language
+	}
+}
+
+// LocalizeGuidance prefers the configured language key, then its short code,
+// before falling back to English.
+func LocalizeGuidance(value any, language string) string {
+	switch v := value.(type) {
+	case map[string]any:
+		if _, ok := v[language]; ok {
+			return Localize(value, language)
+		}
+	case map[string]string:
+		if s, ok := v[language]; ok {
+			return s
+		}
+	}
+	return Localize(value, NormalizeGuidanceLanguage(language))
+}
+
+// RenderTypeGuidance formats each named template type with its description and rule in declaration order.
+func RenderTypeGuidance(fields []any, language string) string {
+	var lines []string
+	for _, raw := range fields {
+		field, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		typeName, _ := field["type"].(string)
+		if s, ok := field["type"].(fmt.Stringer); ok {
+			typeName = s.String()
+		}
+		typeName = strings.TrimSpace(typeName)
+		if typeName == "" {
+			continue
+		}
+		line := typeName
+		if description := strings.TrimSpace(LocalizeGuidance(field["description"], language)); description != "" {
+			line += ": " + description
+		}
+		if rule := strings.TrimSpace(LocalizeGuidance(field["rule"], language)); rule != "" {
+			line += "\n" + rule
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
