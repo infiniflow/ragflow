@@ -62,7 +62,12 @@ type ProcessLogContentProps = Pick<
   // detailsLabel travels with the content: the modal renders the log through
   // this component, so the label has to be part of its props or the label the
   // caller passed is dropped.
-  'visible' | 'logInfo' | 'translateKey' | 'detailsLabel' | 'datasetId' | 'logId'
+  | 'visible'
+  | 'logInfo'
+  | 'translateKey'
+  | 'detailsLabel'
+  | 'datasetId'
+  | 'logId'
 >;
 
 const MissingStorageFilePattern =
