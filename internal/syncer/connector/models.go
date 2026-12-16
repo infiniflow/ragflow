@@ -76,11 +76,15 @@ type SourceDocument struct {
 	SemanticIdentifier string
 	Extension          string
 	Blob               []byte
-	FetchRef           *FetchReference
-	UpdatedAt          time.Time
-	SizeBytes          int64
-	Metadata           map[string]any
-	Fingerprint        string
+	// Locator is the source-native path of a document whose bytes stay at the
+	// source. It is empty for sources that always hand over bytes, and for a
+	// reference import it is what the document stores instead of an object key.
+	Locator     string
+	FetchRef    *FetchReference
+	UpdatedAt   time.Time
+	SizeBytes   int64
+	Metadata    map[string]any
+	Fingerprint string
 }
 
 // FetchReference describes a lazy document fetch.
@@ -134,6 +138,9 @@ type SyncRequest struct {
 	WindowStart   *time.Time
 	WindowEnd     time.Time
 	Resume        *SyncCheckpoint
+	// ImportMode is the binding's mode. A reference binding asks the source to
+	// emit a locator and skip the per-document fetch entirely.
+	ImportMode string
 	// RetrySources lists documents an earlier run failed to fetch. A connector
 	// that implements RetrySeedCapable selects them even when they fall
 	// outside the window.

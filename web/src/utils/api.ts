@@ -364,6 +364,12 @@ const apiEndpoints = {
   // next chat
   fetchExternalChatInfo: (id: string) => `${restAPIv1}/chatbots/${id}/info`,
 
+  // local folder source (desktop build only; the route is absent elsewhere)
+  localFolderSource: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/local-source`,
+  scanLocalFolderSource: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/local-source/scan`,
+
   // file manager
   listFile: `${restAPIv1}/files`,
   uploadFile: `${restAPIv1}/files`,
@@ -376,6 +382,14 @@ const apiEndpoints = {
 
   // system
   getSystemVersion: `${restAPIv1}/system/version`,
+  getCapabilities: `${restAPIv1}/capabilities`,
+  listDocumentDirectories: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/documents/directories`,
+  pickFolder: `${restAPIv1}/system/pick-folder`,
+  // Desktop build only: the working directory the next start uses.
+  getDesktopSettings: `${restAPIv1}/system/desktop-settings`,
+  updateDesktopSettings: `${restAPIv1}/system/desktop-settings`,
+  browseFolders: `${restAPIv1}/system/browse-folders`,
   getSystemTokenList: `${restAPIv1}/system/keys`,
   createSystemToken: `${restAPIv1}/system/keys`,
   removeSystemToken: `${restAPIv1}/system/keys`,

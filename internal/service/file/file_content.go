@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+
+	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -29,6 +32,33 @@ func (s *FileService) GetFileContent(ctx context.Context, fileID string) (*entit
 		return nil, err
 	}
 	return file, nil
+}
+
+// ReadMirroredFile reads the bytes behind a mirrored file-manager row (the
+// zero-copy view of a source document). The row has no object key; its source
+// locator is resolved through the blob layer, which enforces the source's
+// containment and size limits. An unreadable source is reported as a client
+// error instead of an internal failure.
+func (s *FileService) ReadMirroredFile(ctx context.Context, file *entity.File) ([]byte, error) {
+	if file == nil || file.SourceLocator == nil || *file.SourceLocator == "" {
+		return nil, common.NewCodedError(common.CodeDataError, "file has no source locator")
+	}
+	locator := *file.SourceLocator
+	// Resolve as a locator directly: the file row's source type is the
+	// connector's "<source>/<connectorID>" namespace.
+	doc := &entity.Document{SourceType: file.SourceType, SourceLocator: &locator}
+	ref, err := blobs.Resolve(ctx, nil, doc)
+	if err != nil {
+		return nil, common.NewCodedError(common.CodeDataError, "source file address is invalid: "+err.Error())
+	}
+	data, err := blobs.Fetch(ctx, ref)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, common.NewCodedError(common.CodeNotFound, "source file is no longer available")
+		}
+		return nil, common.NewCodedError(common.CodeDataError, "cannot read source file: "+err.Error())
+	}
+	return data, nil
 }
 
 // GetStorageAddress gets storage address for a file (fallback for when direct blob is empty)
