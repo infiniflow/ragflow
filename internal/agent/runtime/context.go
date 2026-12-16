@@ -52,6 +52,8 @@ type AgentDeltaSink func(contentDelta, thinkingDelta string)
 // opened by the consuming Message node.
 type DeferredStream struct {
 	Open func(context.Context, AgentDeltaSink) (map[string]any, error)
+	// Shared consumers render complete templates instead of interleaving deltas.
+	Shared bool
 }
 
 func IsDeferredStream(v any) bool {
@@ -92,6 +94,7 @@ type deferredNodeRegistry struct {
 // component invocation without leaking internal flags into DSL parameters.
 type ComponentExecutionOptions struct {
 	DeferAgentToMessage        bool
+	ShareAgentResult           bool
 	DeferLLMToMessage          bool
 	SuppressAgentMessageEvents bool
 }

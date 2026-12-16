@@ -927,6 +927,7 @@ func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runt
 	}
 	return runtime.ComponentExecutionOptions{
 		DeferAgentToMessage:        deferToMessage && isAgent,
+		ShareAgentResult:           deferToMessage && isAgent && len(c.Components[cpnID].Downstream) > 1,
 		DeferLLMToMessage:          deferLLM,
 		SuppressAgentMessageEvents: isAgent && !deferToMessage,
 	}
