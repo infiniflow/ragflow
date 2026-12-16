@@ -196,11 +196,6 @@ func pageScopedChunkIdentity(ck map[string]any, text string, seen map[string]int
 
 // ChunkerInputs is the static, registered input descriptor shared
 // by all chunker variants.
-//
-// Every entry here must be a field the chunkers actually read. The `text`
-// entry was removed with the payload-selection refactor (#23137): it dropped
-// the text/markdown/html wire fields and their decoder handling, while the
-// descriptor kept advertising a plain-text input that no chunker consumed.
 var ChunkerInputs = map[string]string{
 	"chunks":        "Optional upstream chunk list (structured JSON form).",
 	"name":          "Source document name. Not required on the payload: when absent it is read from the workflow-wide globals bag (CanvasState.Globals) via globals.GlobalOrInput.",

@@ -11,9 +11,8 @@ package chunker
 import "testing"
 
 // TestChunkerInputsAdvertiseOnlySupportedFields pins the registered descriptor
-// to the fields the chunkers read. #23137 removed the text/markdown/html wire
-// fields and their decoder handling, but left a `text` entry describing an
-// input that no chunker consumes and no OSS component produces.
+// to the keys the chunker path accepts, so a stale entry fails here instead of
+// silently producing no chunks.
 func TestChunkerInputsAdvertiseOnlySupportedFields(t *testing.T) {
 	if _, ok := ChunkerInputs["text"]; ok {
 		t.Fatal("ChunkerInputs advertises `text`, which the chunker decoder no longer reads")
