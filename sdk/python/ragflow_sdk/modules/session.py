@@ -112,7 +112,7 @@ class Session(Base):
                     if res.headers.get("Content-Type", "").partition(";")[0].strip().lower() == "application/json":
                         try:
                             error = res.json()
-                        except ValueError:
+                        except (ValueError, requests.RequestException):
                             error = None
                         if isinstance(error, dict) and error.get("code", 0) != 0 and error.get("message"):
                             raise requests.HTTPError(error["message"], response=res)

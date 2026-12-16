@@ -380,3 +380,24 @@ def test_session_ask_stream_rejects_http_errors(monkeypatch, session_type, statu
         next(session.ask("hello", stream=True))
     assert exc.value.response is response
     assert response.raw.closed
+
+
+@pytest.mark.p2
+@pytest.mark.parametrize("session_type", ["chat", "agent"])
+def test_session_ask_stream_preserves_status_on_truncated_json(monkeypatch, session_type):
+    session = Session(None, {"id": "session", f"{session_type}_id": "parent"})
+    response = requests.Response()
+    response.status_code = 500
+    response.headers["Content-Type"] = "application/json"
+    response.raw = HTTPResponse(
+        body=BytesIO(b'{"code":'),
+        headers={"Content-Length": "30"},
+        enforce_content_length=True,
+        preload_content=False,
+    )
+    monkeypatch.setattr(session, "post", lambda *args, **kwargs: response)
+
+    with pytest.raises(requests.HTTPError, match="500") as exc:
+        next(session.ask("hello", stream=True))
+    assert exc.value.response is response
+    assert response.raw.closed
