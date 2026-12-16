@@ -270,6 +270,18 @@ func TestApplyRankFeatureScores_PagerankOnlyQueryNoDivZero(t *testing.T) {
 	}
 }
 
+func TestApplyRankFeatureScores_WeightsBelowOne(t *testing.T) {
+	// Equal base scores should favor the document aligned with the stronger query tag.
+	query := map[string]float64{"finance": 0.75, "insurance": 0.25}
+	chunks := []map[string]interface{}{
+		{common.TAG_FLD: map[string]float64{"finance": 0.25, "insurance": 0.75}},
+		{common.TAG_FLD: map[string]float64{"finance": 0.75, "insurance": 0.25}},
+	}
+	got := applyRankFeatureScores(chunks, []float64{0, 0}, query)
+	// The two cosine similarities are 0.6 and 1, scaled by 10.
+	assertRankFeatureScores(t, got, []float64{6, 10})
+}
+
 func TestApplyRankFeatureScores_Formula(t *testing.T) {
 	rankFeature := map[string]float64{"tag_a": 2, "tag_b": 1}
 	chunks := []map[string]interface{}{

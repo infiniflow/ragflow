@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 )
 
 const (
@@ -165,104 +164,52 @@ func buildSchemeSafeHTTPClient(responseHeaderTimeout time.Duration) *http.Client
 	return &http.Client{Transport: rt}
 }
 
-// providerStreamLogThreshold / providerCallLogThreshold are the durations past
-// which a provider call's timings are reported without LLM_DEBUG. A streaming
-// answer is reported earlier because it is the one the user waits on.
-const (
-	providerStreamLogThreshold = 5 * time.Second
-	providerCallLogThreshold   = 30 * time.Second
-)
-
-// NewProviderLoggingTransport wraps base with provider timing and LLM_DEBUG payload logging.
+// NewProviderLoggingTransport wraps base with provider payload and timing logging
+// when LLM_DEBUG is enabled. Otherwise it returns base directly.
 // A nil base uses http.DefaultTransport.
 func NewProviderLoggingTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	// Always installed: LLM_DEBUG decides whether payloads are logged, not whether
-	// timings are collected — first-token only exists while the call is in flight.
-	return &providerLoggingTransport{base: base, now: time.Now, debug: IsLLMDebugEnabled()}
+	if !IsLLMDebugEnabled() {
+		return base
+	}
+	return &providerLoggingTransport{base: base, now: time.Now}
 }
 
 type providerLoggingTransport struct {
-	base  http.RoundTripper
-	now   func() time.Time
-	debug bool
+	base http.RoundTripper
+	now  func() time.Time
 }
 
 func (t *providerLoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	providerURL := redactProviderURL(req.URL)
-	logPayload := ""
-	if t.debug {
-		payload, err := readAndRestoreRequestBody(req)
-		if err != nil {
-			return nil, err
-		}
-		logPayload = redactProviderBody(payload)
+	payload, err := readAndRestoreRequestBody(req)
+	if err != nil {
+		return nil, err
 	}
+	logPayload := redactProviderBody(payload)
 
 	startedAt := t.now()
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
-		if t.debug {
-			logProviderCall(providerURL, logPayload, 0, "", t.now().Sub(startedAt), 0, err)
-		}
+		logProviderCall(providerURL, logPayload, 0, "", t.now().Sub(startedAt), 0, err)
 		return nil, err
 	}
 	if resp.Body == nil {
-		if t.debug {
-			logProviderCall(providerURL, logPayload, resp.StatusCode, "", t.now().Sub(startedAt), 0, nil)
-		}
+		logProviderCall(providerURL, logPayload, resp.StatusCode, "", t.now().Sub(startedAt), 0, nil)
 		return resp, nil
 	}
 
-	summary := providerCallTiming{
-		url:       providerURL,
-		status:    resp.StatusCode,
-		streaming: strings.Contains(resp.Header.Get("Content-Type"), "event-stream"),
-	}
 	resp.Body = &providerResponseBody{
 		ReadCloser: resp.Body,
 		startedAt:  startedAt,
 		now:        t.now,
-		capture:    t.debug,
 		log: func(body []byte, took, firstToken time.Duration) {
-			if t.debug {
-				logProviderCall(providerURL, logPayload, resp.StatusCode, redactProviderBody(body), took, firstToken, nil)
-				return
-			}
-			summary.report(took, firstToken)
+			logProviderCall(providerURL, logPayload, resp.StatusCode, redactProviderBody(body), took, firstToken, nil)
 		},
 	}
 	return resp, nil
-}
-
-// providerCallTiming describes one provider call worth reporting.
-type providerCallTiming struct {
-	url       string
-	status    int
-	streaming bool
-}
-
-// report logs the call once it is slow enough to be worth explaining. firstToken
-// is queueing, connection setup and prefill; the rest is generation — or a
-// consumer stalling the stream, which shows as a large took next to a small
-// firstToken.
-func (p providerCallTiming) report(took, firstToken time.Duration) {
-	limit := providerCallLogThreshold
-	if p.streaming {
-		limit = providerStreamLogThreshold
-	}
-	if took < limit {
-		return
-	}
-	Info("Provider call",
-		zap.String("url", p.url),
-		zap.Int("status", p.status),
-		zap.Bool("streaming", p.streaming),
-		zap.Duration("took", took),
-		zap.Duration("firstToken", firstToken),
-		zap.Duration("afterFirstToken", took-firstToken))
 }
 
 // providerResponseBody captures bytes while callers consume them, preserving
@@ -275,7 +222,6 @@ type providerResponseBody struct {
 	firstToken time.Duration
 	firstOnce  sync.Once
 	logOnce    sync.Once
-	capture    bool
 	log        func([]byte, time.Duration, time.Duration)
 }
 
@@ -285,9 +231,7 @@ func (b *providerResponseBody) Read(p []byte) (int, error) {
 		b.firstOnce.Do(func() {
 			b.firstToken = b.now().Sub(b.startedAt)
 		})
-		if b.capture {
-			_, _ = b.body.Write(p[:n])
-		}
+		_, _ = b.body.Write(p[:n])
 	}
 	if err == io.EOF {
 		b.writeLogOnce()
@@ -455,7 +399,7 @@ func logProviderCall(providerURL, payload string, statusCode int, responseBody s
 	if err != nil {
 		response += " error=" + err.Error()
 	}
-	LogRequestResponseInfo(request, response, err == nil && statusCode >= 200 && statusCode < 300)
+	logRequestResponseWarn(request, response, err == nil && statusCode >= 200 && statusCode < 300)
 }
 
 // schemeSafeTransport wraps an http.RoundTripper so every outgoing request is

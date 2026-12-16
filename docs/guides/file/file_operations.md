@@ -24,7 +24,7 @@ After you hover over a file row, the **Operations** column displays the availabl
 
 **Preview or View**: Applies to previewable files. Some document types display a view entry, allowing you to open or preview the file content within the page.
 
-**Delete**: Applies to files or folders. A confirmation dialog appears before deletion. After confirmation, the file is removed from the current directory.
+**Delete**: Deletes the source file and its associated documents, chunks, and metadata from linked Datasets. Deleting a folder also deletes its contents. Check the linked Datasets before confirming.
 
-Deleting files or folders may affect Dataset data sources that are already associated with them. Before deleting, confirm that the file is no longer used by business workflows, Dataset parsing, or agent retrieval.
+To remove a document from one Dataset only, delete it from that Dataset's **Files** page instead.
 

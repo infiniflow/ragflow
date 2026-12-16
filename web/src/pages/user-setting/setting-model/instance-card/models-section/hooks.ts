@@ -163,15 +163,18 @@ export const buildModelInfo = (
   // an explicit per-model `extra.is_tools` below still overrides it.
   defaultToolsEnabled = false,
 ): IModelInfo[] =>
-  items.map((m) => ({
-    model_name: m.name,
-    model_type: m.model_types ?? [],
-    max_tokens: m.max_tokens ?? 0,
-    extra: {
-      is_tools: defaultToolsEnabled || hasToolFeature(m.features),
-      ...(m.extra ?? {}),
-    },
-  }));
+  items.map((m) => {
+    const toolSupport = resolveModelToolSupport(m);
+    return {
+      model_name: m.name,
+      model_type: m.model_types ?? [],
+      max_tokens: m.max_tokens ?? 0,
+      extra: {
+        is_tools: toolSupport ?? defaultToolsEnabled,
+        ...(m.extra ?? {}),
+      },
+    };
+  });
 
 /** Resolved credentials for catalog / verify / batch calls.
  *  `baseUrl` is `undefined` when the provider's form has no `base_url`

@@ -92,7 +92,7 @@ func (m *IteraComputeModel) ListModels(ctx context.Context, apiConfig *APIConfig
 		}
 
 		var endpoints []string
-		var visionPtr *bool
+		var visionPtr, toolsPtr *bool
 		var limitCtx, limitOut *int
 		hasDeclaredMetadata := false
 
@@ -106,6 +106,7 @@ func (m *IteraComputeModel) ListModels(ctx context.Context, apiConfig *APIConfig
 			if item.ModelDisclosure.ModelParameters != nil {
 				if item.ModelDisclosure.ModelParameters.Features != nil {
 					visionPtr = item.ModelDisclosure.ModelParameters.Features.Vision
+					toolsPtr = item.ModelDisclosure.ModelParameters.Features.Tools
 					hasDeclaredMetadata = true
 				}
 				if item.ModelDisclosure.ModelParameters.Limits != nil {
@@ -151,6 +152,7 @@ func (m *IteraComputeModel) ListModels(ctx context.Context, apiConfig *APIConfig
 			MaxOutput:          maxOut,
 			ModelTypes:         modelTypes,
 			ModelTypesInferred: inferred,
+			Tools:              toolsPtr,
 		})
 	}
 	return result, nil

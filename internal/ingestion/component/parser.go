@@ -586,6 +586,11 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	if dispatched.Err != nil && fileTypeExt != utility.FileTypeOTHER {
 		return nil, dispatched.Err
 	}
+	if fileTypeExt == utility.FileTypePDF && len(dispatched.JSON) > 0 {
+		if err := cachePDFFigures(ctx, binary, &dispatched); err != nil {
+			return nil, err
+		}
+	}
 	if headerEnhanceOn && !handledVision && !handledMedia && !handledImage && !handledAudio && dispatched.Err == nil && ctx.Err() == nil {
 		var headerErr error
 		dispatched, headerErr = maybeEnhanceSpreadsheetHeaders(ctx, db, dispatched, inputs, setups, headerWin)
@@ -723,7 +728,7 @@ func readParserBinary(ctx context.Context, db *gorm.DB, inputs map[string]any) (
 		if err != nil {
 			return ctx, nil, fmt.Errorf("parser: resolve doc_id %q: %w", docID, err)
 		}
-		data, err := FetchBinary(ctx, ref.Bucket, ref.Path)
+		data, err := FetchRef(ctx, ref)
 		return bindDocumentPreview(ctx, docID, ref.documentLocation), data, err
 	}
 	return ctx, nil, nil

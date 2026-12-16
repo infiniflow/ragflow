@@ -294,14 +294,7 @@ func (c *GeneralChunkerComponent) chunkPDF(ctx context.Context, db *gorm.DB, ups
 		}
 	}
 	chunks = splitGeneralChildrenWithSources(chunks, chunkSources, childrenPattern)
-	engine, err := newPDFEngineFromUpstream(ctx, db, upstream)
-	if err != nil {
-		common.Warn("GeneralChunker: could not open PDF for on-demand cropping", zap.Error(err))
-	}
-	if engine != nil {
-		defer engine.Close()
-		chunks = cropImageChunks(ctx, engine, chunks)
-	}
+	chunks = cropPDFPreviews(ctx, db, upstream, chunks, "GeneralChunker")
 	chunks = finalizeGeneralChunks(chunks, nil)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("GeneralChunker: %w", err)
@@ -1587,15 +1580,12 @@ func finalizeGeneralChunks(chunks []schema.ChunkDoc, childrenPattern *regexp.Reg
 	visible := make([]schema.ChunkDoc, 0, len(chunks))
 	for _, chunk := range chunks {
 		chunk.Text = removeTag(chunk.Text)
-		// Keep a chunk whenever it still carries retrievable content. A
-		// streamed crop upload sets ImgID and clears Image, so an uploaded
-		// media chunk (text may be only a position tag, or empty) must be
-		// retained via its ImgID - otherwise the already-uploaded image is
-		// dropped and its MinIO object orphaned. Position-only media without
-		// a crop result is dropped here; cropImageChunks runs immediately
-		// before this pass.
+		// A cached preview can use surrounding text. A bare region without
+		// a successful crop still has no image to attach to that text.
 		if strings.TrimSpace(chunk.Text) == "" && !hasMediaPayload(chunk) {
-			continue
+			if chunk.MediaRef == nil || strings.TrimSpace(canonicalChunkText(chunk)) == "" {
+				continue
+			}
 		}
 		visible = append(visible, chunk)
 	}

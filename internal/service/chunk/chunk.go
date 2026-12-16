@@ -699,6 +699,12 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 		if isChunkRuntimeField(k) {
 			continue
 		}
+		if k == "extra" && v != nil {
+			v = types.StripChunkEmbeddingInput(v)
+			if v == nil {
+				continue
+			}
+		}
 		result[k] = v
 	}
 	// The body has two spellings, and a row can carry both with different values

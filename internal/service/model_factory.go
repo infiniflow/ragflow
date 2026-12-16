@@ -281,22 +281,31 @@ func (f *ModelFactory) NewDefaultTTSModel(ctx context.Context) (*modelModule.TTS
 	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
+// IsBuiltinOCRModelRef reports whether ref names a startup-configured or
+// in-process DeepDoc OCR backend. These references have no persisted model row,
+// so callers that validate model references must resolve them by value.
+func IsBuiltinOCRModelRef(modelType entity.ModelType, ref string) bool {
+	if modelType != entity.ModelTypeOCR {
+		return false
+	}
+	modelName, instanceName, providerName := splitRightAnchoredModelName(ref)
+	return (modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow") ||
+		strings.TrimSpace(ref) == "deepdoc"
+}
+
 // ResolveInfo returns model metadata without exposing API credentials or a driver.
 func (f *ModelFactory) ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error) {
-	if modelType == entity.ModelTypeOCR {
+	if IsBuiltinOCRModelRef(modelType, modelRef) {
 		modelName, instanceName, providerName := splitRightAnchoredModelName(modelRef)
-		if (modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow") ||
-			strings.TrimSpace(modelRef) == "deepdoc" {
-			if err := f.authorize(ctx); err != nil {
-				return nil, err
-			}
-			return &modelModule.ModelInfo{
-				Name:         strings.TrimSpace(modelName),
-				ProviderName: providerName,
-				InstanceName: instanceName,
-				ModelTypes:   []string{entity.ModelTypeOCR.String()},
-			}, nil
+		if err := f.authorize(ctx); err != nil {
+			return nil, err
 		}
+		return &modelModule.ModelInfo{
+			Name:         strings.TrimSpace(modelName),
+			ProviderName: providerName,
+			InstanceName: instanceName,
+			ModelTypes:   []string{entity.ModelTypeOCR.String()},
+		}, nil
 	}
 	if err := f.authorize(ctx); err != nil {
 		return nil, err

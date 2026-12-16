@@ -238,6 +238,9 @@ func maybeDispatchVisionEnhancement(
 			continue
 		}
 		kd, _ := m["doc_type_kwd"].(string)
+		if kd == "image" && fileType == utility.FileTypePDF && m["media_omitted"] == true {
+			continue
+		}
 		if kd == "image" || kd == "table" {
 			// A page-only position carries no crop region, so it must not
 			// reach the cropper.

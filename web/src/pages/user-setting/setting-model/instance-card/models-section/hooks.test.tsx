@@ -726,6 +726,7 @@ describe('model edit tool-calling default', () => {
         name: 'model',
         model_types: ['chat'],
         max_tokens: 0,
+        features: null,
       });
     });
     expect(result.current.editDefaultValues?.features).toEqual(['is_tools']);
@@ -738,6 +739,7 @@ describe('model edit tool-calling default', () => {
         name: 'model',
         model_types: ['chat'],
         max_tokens: 0,
+        features: null,
         extra: { is_tools: false },
       });
     });
@@ -751,6 +753,7 @@ describe('model edit tool-calling default', () => {
         name: 'model',
         model_types: ['chat'],
         max_tokens: 0,
+        features: null,
       });
     });
     expect(result.current.editDefaultValues?.features).toEqual([]);
@@ -811,11 +814,14 @@ describe('useModelMutations handleAddModel tool support', () => {
         providerName: 'IteraCompute',
         instanceName: 'saved-instance',
         isDraftInstance: false,
+        hideActions: false,
+        resolveCreds: () => ({ apiKey: '', baseUrl: undefined }),
+        instance: undefined,
         filteredModels: [],
         instanceItems: [],
         isModelAdded: () => false,
+        setCatalog: jest.fn(),
         clearCatalogOverride: jest.fn(),
-        updateCatalogModel: jest.fn(),
       }),
     );
 
@@ -834,6 +840,40 @@ describe('useModelMutations handleAddModel tool support', () => {
       expect.objectContaining({
         model_name: 'deepseek/deepseek-v4.1-flash',
         extra: { is_tools: true },
+      }),
+    );
+  });
+
+  it('preserves explicit tools=true and tools=false from live discovery', async () => {
+    const { result } = renderMutations();
+    await act(async () => {
+      await result.current.handleAddModel({
+        name: 'z-ai/glm-5.3-flash',
+        model_types: ['chat'],
+        max_tokens: 1048576,
+        features: null,
+        tools: true,
+      });
+      await result.current.handleAddModel({
+        name: 'plain-no-tools',
+        model_types: ['chat'],
+        max_tokens: 128000,
+        features: null,
+        tools: false,
+      });
+    });
+    expect(mockAddInstanceModel).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        model_name: 'z-ai/glm-5.3-flash',
+        extra: { is_tools: true },
+      }),
+    );
+    expect(mockAddInstanceModel).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        model_name: 'plain-no-tools',
+        extra: { is_tools: false },
       }),
     );
   });

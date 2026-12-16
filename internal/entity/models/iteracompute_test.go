@@ -182,7 +182,7 @@ func TestIteraComputeListModelsParsesDeclaredCapabilitiesAndExcludesMediaOnly(t 
 					"max_output_tokens": 1048576,
 					"model_disclosure": map[string]any{
 						"model_parameters": map[string]any{
-							"features": map[string]any{"vision": true, "tools": true},
+							"features": map[string]any{"vision": true, "tools": false},
 						},
 					},
 				},
@@ -207,7 +207,13 @@ func TestIteraComputeListModelsParsesDeclaredCapabilitiesAndExcludesMediaOnly(t 
 	if list[0].MaxOutput == nil || *list[0].MaxOutput != 131072 {
 		t.Fatalf("z-ai/glm-5.3-flash MaxOutput=%v, want 131072", list[0].MaxOutput)
 	}
+	if list[0].Tools == nil || !*list[0].Tools {
+		t.Fatalf("z-ai/glm-5.3-flash Tools=%v, want true", list[0].Tools)
+	}
 	if list[1].Name != "moonshotai/kimi-k3" || len(list[1].ModelTypes) != 2 || list[1].ModelTypes[1] != modelTypeVision {
 		t.Fatalf("unexpected second model: %+v", list[1])
+	}
+	if list[1].Tools == nil || *list[1].Tools {
+		t.Fatalf("moonshotai/kimi-k3 Tools=%v, want false", list[1].Tools)
 	}
 }

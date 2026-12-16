@@ -640,6 +640,12 @@ func walkHTMLLeaf(n *html.Node, w *leafWriter, out *[]map[string]any, layout str
 			if state.err != nil {
 				return
 			}
+			if !w.pre && child.Type == html.ElementNode && child.Data == "pre" {
+				// Give nested code the same verbatim item as a top-level pre.
+				flushLeafText(w, out, layout, trim)
+				htmlLeafTextWithState(child, out, htmlTagToLayout(child.Data), false, state)
+				continue
+			}
 			walkHTMLLeaf(child, w, out, layout, trim, state)
 		}
 		if !w.pre && isBlockTag(n.Data) && w.b.Len() > 0 && !w.endsNL {
