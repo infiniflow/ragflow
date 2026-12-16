@@ -866,6 +866,19 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 		return fmt.Errorf("elasticsearch update by query error: %s, body: %s", res.Status(), string(bodyBytes))
 	}
 
+	// conflicts=proceed skips a document that changed after the update snapshot
+	// and still answers 200, reporting the skipped documents in
+	// version_conflicts. The caller must not read that as a complete update.
+	var result struct {
+		VersionConflicts int `json:"version_conflicts"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return fmt.Errorf("failed to parse update by query response: %w", err)
+	}
+	if result.VersionConflicts > 0 {
+		return fmt.Errorf("elasticsearch update by query skipped %d document(s) due to version conflicts on index %s", result.VersionConflicts, indexName)
+	}
+
 	common.Debug("ElasticsearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))
 	return nil
 }

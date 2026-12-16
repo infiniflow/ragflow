@@ -579,6 +579,43 @@ func TestUpdateChunksByQueryRejectsUnfilteredUpdate(t *testing.T) {
 	}
 }
 
+// TestUpdateChunksByQueryFailsOnVersionConflicts locks the conflicts=proceed
+// guard: a document skipped by a version conflict still returns 200, and the
+// caller must see the incomplete update instead of a success.
+func TestUpdateChunksByQueryFailsOnVersionConflicts(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		switch r.Method {
+		case http.MethodHead:
+			w.WriteHeader(http.StatusOK)
+		case http.MethodPost:
+			if r.URL.Path != "/ragflow_tenant/_update_by_query" {
+				t.Errorf("path=%s, want /ragflow_tenant/_update_by_query", r.URL.Path)
+				http.Error(w, "unexpected request path", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"updated":1,"version_conflicts":2}`))
+		default:
+			t.Errorf("method=%s", r.Method)
+			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatalf("new elasticsearch client: %v", err)
+	}
+	engine := &Engine{client: client}
+	err = engine.updateChunksByQuery(t.Context(), "ragflow_tenant",
+		map[string]interface{}{"kb_id": "kb-1"},
+		map[string]interface{}{"available_int": 1})
+	if err == nil || !strings.Contains(err.Error(), "version conflicts") {
+		t.Fatalf("updateChunksByQuery error = %v, want a version-conflict failure", err)
+	}
+}
+
 func TestElasticsearchGetFieldsFiltersAndUsesIDFallback(t *testing.T) {
 	engine := &Engine{}
 	chunks := []map[string]interface{}{

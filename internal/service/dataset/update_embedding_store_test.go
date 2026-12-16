@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -31,6 +33,15 @@ type recordingChunkStoreEngine struct {
 	// probeCalls counts ChunkStoreExists calls; the permission gate must run
 	// before the first one.
 	probeCalls int
+	// cleanupCalls counts chunk deletions made while cleaning up an orphaned
+	// store.
+	cleanupCalls int
+}
+
+// DeleteChunks records the cleanup a deleted dataset's engine data receives.
+func (e *recordingChunkStoreEngine) DeleteChunks(context.Context, map[string]interface{}, string, string) (int64, error) {
+	e.cleanupCalls++
+	return 0, nil
 }
 
 func (e *recordingChunkStoreEngine) CreateChunkStore(_ context.Context, baseName, datasetID string, vectorSize int, parserID, language string) error {
@@ -241,6 +252,35 @@ func TestEnsureChunkStoreForEmbeddingWithoutEngine(t *testing.T) {
 	svc := &DatasetService{}
 	if err := svc.ensureChunkStoreForEmbedding(t.Context(), &entity.Knowledgebase{ID: "kb-1"}, "BAAI/bge-m3@Builtin"); err != nil {
 		t.Fatalf("ensureChunkStoreForEmbedding without engine = %v, want nil", err)
+	}
+}
+
+// A dataset deleted while its chunk store is being prepared must not leave the
+// store this call created behind: the row is gone, so the store is removed
+// again and the update reports the deletion.
+func TestEnsureChunkStoreRemovesTheStoreWhenTheDatasetIsDeletedDuringCreation(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	eng := &recordingChunkStoreEngine{}
+	eng.onCreate = func() {
+		if err := dao.DB.Where("id = ?", "kb-1").Delete(&entity.Knowledgebase{}).Error; err != nil {
+			t.Errorf("delete dataset: %v", err)
+		}
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	svc.embeddingDimension = func(context.Context, string, string) (int, error) { return 1024, nil }
+	err := svc.ensureChunkStoreForEmbedding(t.Context(),
+		&entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1"}, "BAAI/bge-m3@Builtin")
+	if err == nil || !strings.Contains(err.Error(), "deleted") {
+		t.Fatalf("ensureChunkStoreForEmbedding = %v, want an error reporting the deleted dataset", err)
+	}
+	if eng.calls != 1 {
+		t.Fatalf("chunk store creations = %d, want 1", eng.calls)
+	}
+	if eng.cleanupCalls != 1 {
+		t.Fatalf("chunk store cleanup calls = %d, want the created store removed again", eng.cleanupCalls)
 	}
 }
 
@@ -1158,10 +1198,11 @@ func TestUpdateDatasetRepairsPagerankWhenTheRetryAddsAConnector(t *testing.T) {
 	}
 }
 
-// A retry re-applies the PageRank it captured, but only while the row still
-// names that weight: a newer save that moved the row propagated its own target,
-// and replaying the captured one would overwrite it.
-func TestUpdateDatasetRetryDoesNotReplayAStalePagerank(t *testing.T) {
+// A retry re-applies the PageRank against the weight the row currently holds.
+// A newer save that moved the row may have failed to propagate its own target,
+// so the retry repairs the chunks with the current weight instead of replaying
+// the stale one it captured.
+func TestUpdateDatasetRetryRepairsWithCurrentPagerankAfterANewerSave(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
@@ -1183,10 +1224,56 @@ func TestUpdateDatasetRetryDoesNotReplayAStalePagerank(t *testing.T) {
 		t.Fatalf("move pagerank: %v", err)
 	}
 	if err := svc.reapplyRetryPagerank(ctx, "kb-1", captured); err != nil {
-		t.Fatalf("reapplyRetryPagerank = %v, want no write once a newer save moved the row", err)
+		t.Fatalf("reapplyRetryPagerank = %v, want the current weight repaired", err)
 	}
-	if len(eng.written) != 1 {
-		t.Fatalf("written weights = %v, want no replay after a newer save moved the row", eng.written)
+	if len(eng.written) != 2 || eng.written[0] != int64(10) || eng.written[1] != int64(20) {
+		t.Fatalf("written weights = %v, want 10 then the current 20, never a replay of the captured 10", eng.written)
+	}
+}
+
+// A read of the row that fails after the write succeeded must not leave the
+// chunks on the older weight: the read is retried, sees the weight a concurrent
+// save moved the row to, and the repair re-applies that current weight.
+func TestUpdateDatasetRetryRetriesAPostWriteReadFailure(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("pagerank", 10).Error; err != nil {
+		t.Fatalf("seed pagerank: %v", err)
+	}
+	eng := &pagerankRecordingEngine{}
+	wrote := false
+	eng.onUpdate = func() {
+		if wrote {
+			return
+		}
+		wrote = true
+		if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("pagerank", 20).Error; err != nil {
+			t.Errorf("move pagerank: %v", err)
+		}
+	}
+	postWriteReads := 0
+	if err := db.Callback().Query().Before("gorm:query").Register("test:fail_post_write_read", func(tx *gorm.DB) {
+		if tx.Statement.Table != "knowledgebase" || !wrote || postWriteReads > 0 {
+			return
+		}
+		postWriteReads++
+		tx.AddError(errors.New("post-write read failed"))
+	}); err != nil {
+		t.Fatalf("register query failure: %v", err)
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	captured := datasetPagerankUpdate{value: 10, index: "ragflow_tenant-1", datasetID: "kb-1"}
+	if err := svc.reapplyRetryPagerank(ctx, "kb-1", captured); err != nil {
+		t.Fatalf("reapplyRetryPagerank = %v, want the retried read to recover and repair the newer weight", err)
+	}
+	if postWriteReads != 1 {
+		t.Fatalf("post-write read failures injected = %d, want 1", postWriteReads)
+	}
+	if len(eng.written) != 2 || eng.written[0] != int64(10) || eng.written[1] != int64(20) {
+		t.Fatalf("written weights = %v, want 10 then the newer 20 after the read recovered", eng.written)
 	}
 }
 

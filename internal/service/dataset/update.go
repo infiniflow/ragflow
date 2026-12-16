@@ -874,14 +874,44 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 // that a concurrent save moved while the write was in flight.
 const pagerankRetryWriteAttempts = 3
 
+// pagerankVerifyReadAttempts bounds how often the post-write read of the row
+// is retried: a read that fails after the write succeeded leaves the chunks on
+// the weight this attempt wrote, so the row has to be read to learn whether a
+// newer save moved it in the meantime.
+const pagerankVerifyReadAttempts = 3
+
+// readDatasetPagerankAfterWrite reads the row after a PageRank write, retrying
+// a transient read failure. It returns the row's current weight.
+func (d *DatasetService) readDatasetPagerankAfterWrite(ctx context.Context, datasetID string) (int64, bool, error) {
+	var lastErr error
+	for attempt := 0; attempt < pagerankVerifyReadAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return 0, false, ctx.Err()
+		}
+		after, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
+		if err == nil {
+			if after == nil {
+				return 0, false, nil
+			}
+			return after.Pagerank, true, nil
+		}
+		if dao.IsNotFoundErr(err) {
+			return 0, false, nil
+		}
+		lastErr = err
+	}
+	return 0, false, lastErr
+}
+
 // reapplyRetryPagerank repeats the PageRank write of a failed attempt against
 // the weight the row currently holds. The row is the authority: a newer save
-// can move it after the failed attempt's transaction, and its propagation is
-// the current one, so a retry writes nothing then. A concurrent save on another
-// instance can also commit between the read and the write; our older write
-// then lands after its propagation, so the row is re-read after each write and
-// the newer weight is re-applied. When the row keeps moving past the attempt
-// budget the request fails and the next retry repeats it.
+// can move it after the failed attempt's transaction, and that save's own
+// propagation may have failed, so the retry repairs the chunks with the weight
+// the row holds now instead of replaying the weight it captured. A concurrent
+// save on another instance can also commit between the read and the write; our
+// older write then lands after its propagation, so the row is re-read after
+// each write and the newer weight is re-applied. When the row keeps moving
+// past the attempt budget the request fails and the next retry repeats it.
 func (d *DatasetService) reapplyRetryPagerank(ctx context.Context, datasetID string, captured datasetPagerankUpdate) error {
 	for attempt := 0; attempt < pagerankRetryWriteAttempts; attempt++ {
 		kb, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
@@ -891,18 +921,15 @@ func (d *DatasetService) reapplyRetryPagerank(ctx context.Context, datasetID str
 		if kb == nil {
 			return nil
 		}
-		if attempt == 0 && kb.Pagerank != captured.value {
-			return nil
-		}
 		target := datasetPagerankUpdate{value: kb.Pagerank, index: captured.index, datasetID: datasetID}
 		if err = d.updateDatasetPagerankChunks(ctx, target); err != nil {
 			return err
 		}
-		after, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
+		current, exists, err := d.readDatasetPagerankAfterWrite(ctx, datasetID)
 		if err != nil {
 			return fmt.Errorf("verify current PageRank: %w", err)
 		}
-		if after == nil || after.Pagerank == target.value {
+		if !exists || current == target.value {
 			return nil
 		}
 	}
@@ -1153,6 +1180,20 @@ func (d *DatasetService) ensureChunkStoreForEmbedding(ctx context.Context, kb *e
 		// leaving a store a later request would accept as ready.
 		if retryErr := d.createChunkStore(ctx, kb, dimension); retryErr != nil {
 			return fmt.Errorf("prepare chunk store for embedding model %s: %w", embdID, retryErr)
+		}
+	}
+	// The creation runs outside any transaction, so the dataset can be deleted
+	// while it is in flight: deletion removes the row and then drops the store,
+	// and a create that lands after that drop would leave a store no row owns.
+	// The row is checked after creation; when it is gone, the store this call
+	// created is removed again.
+	if d.kbDAO != nil {
+		if _, err := d.kbDAO.GetByID(ctx, dao.DB, kb.ID); err != nil {
+			if dao.IsNotFoundErr(err) {
+				d.deleteDatasetEngineData(ctx, kb)
+				return fmt.Errorf("dataset %s was deleted while its chunk store for embedding model %s was being prepared", kb.ID, embdID)
+			}
+			return fmt.Errorf("verify dataset %s after preparing its chunk store: %w", kb.ID, err)
 		}
 	}
 	return nil

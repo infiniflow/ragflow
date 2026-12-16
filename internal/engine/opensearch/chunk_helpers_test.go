@@ -862,6 +862,35 @@ func TestUpdateChunksByQueryRejectsUnfilteredUpdate(t *testing.T) {
 	}
 }
 
+// TestUpdateChunksByQueryFailsOnVersionConflicts locks the conflicts=proceed
+// guard: a document skipped by a version conflict still returns 200, and the
+// caller must see the incomplete update instead of a success.
+func TestUpdateChunksByQueryFailsOnVersionConflicts(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			w.WriteHeader(http.StatusOK)
+		default:
+			if r.URL.Path != "/ragflow_tenant/_update_by_query" {
+				t.Errorf("path=%s, want /ragflow_tenant/_update_by_query", r.URL.Path)
+				http.Error(w, "unexpected request path", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"updated":1,"version_conflicts":3}`))
+		}
+	}))
+	defer server.Close()
+
+	engine := newTestEngine(t, server.URL)
+	err := engine.updateChunksByQuery(t.Context(), "ragflow_tenant",
+		map[string]interface{}{"kb_id": "kb-1"},
+		map[string]interface{}{"available_int": 1})
+	if err == nil || !strings.Contains(err.Error(), "version conflicts") {
+		t.Fatalf("updateChunksByQuery error = %v, want a version-conflict failure", err)
+	}
+}
+
 func TestOpenSearchGetFieldsFiltersAndUsesIDFallback(t *testing.T) {
 	engine := &Engine{}
 	chunks := []map[string]interface{}{

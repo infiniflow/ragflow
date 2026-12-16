@@ -706,12 +706,33 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 	}
 
 	// Execute update by query with refresh=true, slices=5, conflicts="proceed"
-	_, err = e.doUpdateByQuery(ctx, []string{indexName}, bytes.NewReader(bodyBytes))
+	result, err := e.doUpdateByQuery(ctx, []string{indexName}, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return err
 	}
+	// conflicts=proceed skips a document that changed after the update snapshot
+	// and still answers 200, reporting the skipped documents in
+	// version_conflicts. The caller must not read that as a complete update.
+	if conflicts := updateByQueryVersionConflicts(result); conflicts > 0 {
+		return fmt.Errorf("opensearch update by query skipped %d document(s) due to version conflicts on index %s", conflicts, indexName)
+	}
 	common.Debug("OpenSearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))
 	return nil
+}
+
+// updateByQueryVersionConflicts extracts the version_conflicts count from an
+// update-by-query response body.
+func updateByQueryVersionConflicts(result map[string]interface{}) int {
+	switch v := result["version_conflicts"].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	default:
+		return 0
+	}
 }
 
 // copyFields creates a shallow copy of a map
