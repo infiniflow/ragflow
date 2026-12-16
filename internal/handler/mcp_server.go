@@ -122,7 +122,7 @@ func mcpListDatasets(ctx context.Context, ds *dataset.DatasetService, page, page
 	}
 	data, total, _, err := ds.ListDatasets(ctx,
 		"", "", page, pageSize, []dao.OrderTerm{{Column: orderby, Desc: desc}},
-		"", nil, "", "", nil, 0,
+		"", nil, "", "", nil, 0, false,
 	)
 	return data, total, err
 }
