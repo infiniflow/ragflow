@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -291,5 +292,43 @@ func TestKnowledgeCompressionTokenSetting(t *testing.T) {
 		if (err == nil) != tc.valid {
 			t.Errorf("value %#v: valid = %t, got error %v", tc.value, tc.valid, err)
 		}
+	}
+}
+
+func TestKnowledgeCompressionCreateJSON(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"0", 0}, {"1024", 1024}, {"-1", -1}, {"1.5", -1},
+		{"9223372036854775808", -1}, {"9007199254740992.1", -1},
+		{`"1024"`, -1}, {"true", -1}, {"null", -1},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			// The REST create handler preserves JSON numbers, unlike an ordinary Unmarshal.
+			decoder := json.NewDecoder(strings.NewReader(`{"prompt_config":{"knowledge_compression_tokens":` + tc.raw + `}}`))
+			decoder.UseNumber()
+			var request map[string]any
+			if err := decoder.Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			config, ok := mapFromValue(request["prompt_config"])
+			if !ok {
+				t.Fatal("missing prompt config")
+			}
+			err := validatePromptConfigParameters(config)
+			if tc.want < 0 {
+				if err == nil {
+					t.Fatal("accepted invalid compression budget")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, valid := knowledgeCompressionTokens(config["knowledge_compression_tokens"]); !valid || got != tc.want {
+				t.Fatalf("compression budget = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

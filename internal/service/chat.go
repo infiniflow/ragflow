@@ -1086,11 +1086,28 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 	return s.buildRESTChatResponse(ctx, updatedChat), nil
 }
 
+// Chat creation uses Decoder.UseNumber. Parse its integers before any float
+// conversion so a fraction cannot round to a valid token count.
+func knowledgeCompressionTokens(value any) (int, bool) {
+	if n, ok := value.(json.Number); ok {
+		i, err := n.Int64()
+		if err != nil || i < 0 || i > math.MaxInt {
+			return 0, false
+		}
+		return int(i), true
+	}
+	// Updates and configurations loaded from storage use native numbers.
+	tokens, ok := common.ToIntNum(value)
+	number, _ := common.ToFloat(value)
+	if !ok || tokens < 0 || float64(tokens) != number {
+		return 0, false
+	}
+	return tokens, true
+}
+
 func validatePromptConfigParameters(promptConfig map[string]interface{}) error {
 	if value, exists := promptConfig["knowledge_compression_tokens"]; exists {
-		tokens, ok := common.ToIntNum(value)
-		number, _ := common.ToFloat(value)
-		if !ok || tokens < 0 || float64(tokens) != number {
+		if _, ok := knowledgeCompressionTokens(value); !ok {
 			return errors.New("`prompt_config.knowledge_compression_tokens` should be a non-negative integer")
 		}
 	}

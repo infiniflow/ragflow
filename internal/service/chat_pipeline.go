@@ -1126,7 +1126,7 @@ func (s *ChatPipelineService) AsyncChat(
 		modelMaxOutput, _ := llmModelConfig["max_output"].(int)
 		reserve := completionReserve(chatCfg, modelMaxOutput, modelMaxTokens)
 		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
-		compressionTokens, _ := chatConfigPositiveInt(promptConfig["knowledge_compression_tokens"])
+		compressionTokens, _ := knowledgeCompressionTokens(promptConfig["knowledge_compression_tokens"])
 		knowledges = s.kbPrompt(kbinfos, budget, searchQuestion, compressionTokens)
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
