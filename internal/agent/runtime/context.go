@@ -173,6 +173,13 @@ func agentDeltaSinkFromContext(ctx context.Context) *agentDeltaSinkState {
 	return sink
 }
 
+// WithoutAgentMessageStream keeps a tool invocation from writing to, resetting
+// or finalizing its caller's direct or deferred message stream.
+func WithoutAgentMessageStream(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, agentMessageEmitterCtxKey{}, nil)
+	return context.WithValue(ctx, agentDeltaSinkCtxKey{}, nil)
+}
+
 // WithState attaches *CanvasState to ctx for retrieval by
 // GetStateFromContext. Production code (canvas/compile.go) calls this
 // once per run; cross-package tests call it directly to set up state

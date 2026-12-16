@@ -33,8 +33,7 @@ import (
 	"ragflow/internal/entity/models"
 )
 
-// Drive actual nested runners and HTTP adapters. The outer Eino future also
-// observes nested model callbacks, so holder identity alone is not sufficient.
+// Drive actual nested runners and HTTP adapters across two tool boundaries.
 func TestAgentToolHistoryNestedAndConcurrent(t *testing.T) {
 	setupAllowAnyHost(t, true)
 	if err := models.InitProviderManager("../../../conf/models"); err != nil {
@@ -75,6 +74,17 @@ func TestAgentToolHistoryNestedAndConcurrent(t *testing.T) {
 			call := map[string]any{"id": req.Model + "-call", "type": "function", "function": map[string]any{"name": name, "arguments": `{"user_prompt":"nested task"}`}}
 			json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "tool_calls": []any{call}}, "finish_reason": "tool_calls"}}})
 			return
+		}
+		if req.Model == "parent-model" {
+			found := false
+			for _, msg := range req.Messages {
+				if msg.Role == "tool" && strings.Contains(msg.Content, "child-model answer") {
+					found = true
+				}
+			}
+			if !found {
+				t.Error("parent did not receive the child answer as a tool result")
+			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"%s answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", req.Model)
@@ -125,6 +135,31 @@ func TestAgentToolHistoryNestedAndConcurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
+
+	for _, parentCite := range []bool{false, true} {
+		for _, childCite := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stream/parentCite=%t/childCite=%t", parentCite, childCite), func(t *testing.T) {
+				parent.Cite = parentCite
+				parent.SubAgents[0].Param.Cite = childCite
+				var visible strings.Builder
+				emit := func(content, _ string) {
+					mu.Lock()
+					defer mu.Unlock()
+					visible.WriteString(content)
+				}
+				run := runtime.WithState(ctx, runtime.NewCanvasState("nested-stream", "tenant"))
+				run = runtime.WithAgentMessageEmitter(run, emit)
+				run = runtime.WithAgentDeltaSink(run, emit)
+				out, err := NewAgentComponent(parent).Invoke(run, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := visible.String(); got != "parent-model answer" || out["content"] != got {
+					t.Fatalf("visible = %q, completed = %v, want only the parent answer", got, out["content"])
+				}
+			})
+		}
+	}
 }
 
 func TestAgentToolHistoryMergesFragmentsPerRound(t *testing.T) {

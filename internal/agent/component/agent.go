@@ -42,6 +42,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cloudwego/eino/callbacks"
 	"github.com/cloudwego/eino/components/model"
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
@@ -1236,6 +1237,11 @@ func (t *subAgentTool) InvokableRun(ctx context.Context, argsJSON string, _ ...e
 		}
 	}
 
+	// The parent's ReAct MessageFuture would also collect the child's model
+	// callbacks. Give the child its own graph callbacks and keep its answer
+	// on the tool result path, including when the parent streams without citations.
+	ctx = callbacks.InitCallbacks(ctx, nil)
+	ctx = runtime.WithoutAgentMessageStream(ctx)
 	out, err := NewAgentComponent(t.spec.Param).Invoke(ctx, dao.DB, inputs)
 	if err != nil {
 		return "", fmt.Errorf("sub-agent tool %q: %w", normalizeAgentToolName(t.spec.Name), err)
