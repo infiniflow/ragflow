@@ -1,13 +1,14 @@
 package utility
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
 )
 
 // NormalizePDFPages normalizes a raw "pages" value (list[list[int]], 1-indexed
-// inclusive ranges, JSON-decoded as []any of []any of float64) into a sorted,
+// inclusive ranges, JSON-decoded as nested []any) into a sorted,
 // merged, de-duplicated [][]int.
 //
 // Semantics (fail-fast):
@@ -18,7 +19,7 @@ import (
 //   - All ranges valid → (normalized, nil).
 //
 // Validation per range [from, to]:
-//   - both values must be integers (int, int64, or integral float64);
+//   - both values must be integers (int, int64, integral float64 or json.Number);
 //   - from >= 1 (1-indexed);
 //   - from <= to.
 //
@@ -95,6 +96,15 @@ func pdfPageEndpoint(value any) (int, bool) {
 	case int64:
 		page := int(n)
 		return page, int64(page) == n
+	case json.Number:
+		if page, err := n.Int64(); err == nil {
+			return pdfPageEndpoint(page)
+		}
+		f, err := n.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return pdfPageEndpoint(f)
 	case float64:
 		// The upper bound is exclusive because float64 can round MaxInt up.
 		if n >= float64(math.MinInt) && n < -float64(math.MinInt) {

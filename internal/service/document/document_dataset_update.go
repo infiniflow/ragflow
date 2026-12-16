@@ -603,7 +603,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		if !isPipeline && doc.Name != nil {
 			family := componentpkg.ParserFileFamily(utility.GetFileExtension(*doc.Name))
 			if family != "" {
-				if declared, found := configDeclaredFamily(cleaned, family); found && !declared {
+				if declared, found := configDeclaredFamily(cleaned, family); found && !declared && !isImplicitGeneralParserFamily(effParserID, family) {
 					return nil, common.CodeDataError, fmt.Errorf("selected pipeline does not support file type %q", family)
 				}
 			}
