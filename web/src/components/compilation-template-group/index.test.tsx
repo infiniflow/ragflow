@@ -46,14 +46,22 @@ jest.mock('./components/blueprint-section', () => ({
 jest.mock('./components/template-configuration', () => ({
   TemplateConfiguration: ({
     templateSelectionDisabled,
+    selectedTemplateIndex = 0,
   }: {
     templateSelectionDisabled?: boolean;
+    selectedTemplateIndex?: number;
   }) => {
     const { register } = jest.requireActual('react-hook-form').useFormContext();
 
     return (
       <>
-        <input aria-label="Template name" {...register('templates.0.name')} />
+        <span data-testid="selected-template-index">
+          {selectedTemplateIndex}
+        </span>
+        <input
+          aria-label="Template name"
+          {...register(`templates.${selectedTemplateIndex}.name`)}
+        />
         <span data-testid="template-selection-disabled">
           {String(templateSelectionDisabled)}
         </span>
@@ -155,6 +163,102 @@ describe('CompilationTemplateGroupEditor', () => {
       'Updated name',
     );
     expect(screen.getByRole('heading', { name: 'Updated name' })).toBeVisible();
+  });
+
+  it('lets an existing multi-template group switch between its templates', () => {
+    mockUseForm.mockImplementation(() =>
+      useForm({
+        defaultValues: {
+          name: 'Multi template group',
+          templates: [
+            {
+              id: 'template-graph',
+              name: 'Graph template',
+              description: '',
+              kind: 'knowledge_graph',
+              config: { kind: 'knowledge_graph' },
+            },
+            {
+              id: 'template-mindmap',
+              name: 'Mind map template',
+              description: '',
+              kind: 'mind_map',
+              config: { kind: 'mind_map' },
+            },
+          ],
+        },
+      }),
+    );
+
+    renderEditor({ onSidebarCollapse: jest.fn() });
+
+    expect(screen.getByRole('tab', { name: 'Graph template' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      'Graph template',
+    );
+
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Mind map template' }));
+
+    expect(screen.getByTestId('selected-template-index')).toHaveTextContent(
+      '1',
+    );
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      'Mind map template',
+    );
+  });
+
+  it('lets a group add and remove templates while keeping at least one', () => {
+    mockUseForm.mockImplementation(() =>
+      useForm({
+        defaultValues: {
+          name: 'Single template group',
+          templates: [
+            {
+              id: 'template-graph',
+              name: 'Graph template',
+              description: '',
+              kind: 'knowledge_graph',
+              config: { kind: 'knowledge_graph' },
+            },
+          ],
+        },
+      }),
+    );
+
+    renderEditor({ onSidebarCollapse: jest.fn() });
+
+    expect(screen.getAllByRole('tab')).toHaveLength(1);
+    expect(
+      screen.queryByRole('button', {
+        name: 'knowledgeCompilation.removeTemplate',
+      }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'knowledgeCompilation.addTemplate' }),
+    );
+
+    expect(screen.getAllByRole('tab')).toHaveLength(2);
+    expect(screen.getByTestId('selected-template-index')).toHaveTextContent(
+      '1',
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'knowledgeCompilation.removeTemplate',
+      }),
+    );
+
+    expect(screen.getAllByRole('tab')).toHaveLength(1);
+    expect(screen.getByTestId('selected-template-index')).toHaveTextContent(
+      '0',
+    );
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      'Graph template',
+    );
   });
 
   it('disables template selection only for a home-page locked template', () => {
