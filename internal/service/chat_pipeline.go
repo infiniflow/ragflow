@@ -3156,31 +3156,59 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 	}
 
 	// Step 3: trim content to fit.
-	ll := tokenizer.NumTokensFromString(s.stringContent(result[0]))
-	ll2 := tokenizer.NumTokensFromString(s.stringContent(result[len(result)-1]))
-	total := ll + ll2
-	if total <= 0 {
+	if len(result) == 0 {
 		return 0, result
 	}
-
 	if len(result) == 1 {
 		result[0] = trimMessageStringContent(result[0], maxTokens)
 		return s.countAllTokens(result), result
 	}
 
-	if float64(ll)/float64(total) > 0.8 {
-		preservedLast := min(ll2, maxTokens)
-		result[len(result)-1] = trimMessageStringContent(result[len(result)-1], preservedLast)
-		remaining := max(0, maxTokens-preservedLast)
-		result[0] = trimMessageStringContent(result[0], remaining)
+	systemMsgs := result[:len(result)-1]
+	lastIdx := len(result) - 1
+	systemTokens := s.countAllTokens(systemMsgs)
+	lastTokens := tokenizer.NumTokensFromString(s.stringContent(result[lastIdx]))
+	total := systemTokens + lastTokens
+	if total <= 0 {
+		return 0, result
+	}
+
+	if float64(systemTokens)/float64(total) > 0.8 {
+		preservedLast := min(lastTokens, maxTokens)
+		result[lastIdx] = trimMessageStringContent(result[lastIdx], preservedLast)
+		usedLast := tokenizer.NumTokensFromString(s.stringContent(result[lastIdx]))
+		remaining := max(0, maxTokens-usedLast)
+		trimMessagesToBudget(systemMsgs, remaining)
 	} else {
-		preservedSystem := min(ll, maxTokens)
-		result[0] = trimMessageStringContent(result[0], preservedSystem)
-		remaining := max(0, maxTokens-preservedSystem)
-		result[len(result)-1] = trimMessageStringContent(result[len(result)-1], remaining)
+		preservedSystem := min(systemTokens, maxTokens)
+		trimMessagesToBudget(systemMsgs, preservedSystem)
+		usedSystem := s.countAllTokens(systemMsgs)
+		remaining := max(0, maxTokens-usedSystem)
+		result[lastIdx] = trimMessageStringContent(result[lastIdx], remaining)
 	}
 
 	return s.countAllTokens(result), result
+}
+
+// trimMessagesToBudget trims string content across msgs sequentially so their
+// combined token count stays within budget, leaving non-string content untouched
+// and avoiding in-place mutation of caller message maps.
+func trimMessagesToBudget(msgs []map[string]interface{}, budget int) {
+	remaining := max(0, budget)
+	for i, msg := range msgs {
+		content, ok := msg["content"].(string)
+		if !ok {
+			continue
+		}
+		tokens := tokenizer.NumTokensFromString(content)
+		if tokens <= remaining {
+			remaining -= tokens
+			continue
+		}
+		msgs[i] = trimMessageStringContent(msg, remaining)
+		trimmed, _ := msgs[i]["content"].(string)
+		remaining = max(0, remaining-tokenizer.NumTokensFromString(trimmed))
+	}
 }
 
 // trimMessageStringContent trims string content to limit on a cloned map and
