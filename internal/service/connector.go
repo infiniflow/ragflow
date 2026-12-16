@@ -1102,6 +1102,7 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 		}
 	}
 
+	scopeChanged := false
 	updates := map[string]interface{}{}
 	if req != nil {
 		if req.PruneFreq != nil {
@@ -1122,6 +1123,9 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 			}
 			// GORM writes map update values as given, so the value itself must be the type that encrypts.
 			updates["config"] = entity.ConnectorConfig(req.Config)
+			if connector.Source == "confluence" {
+				scopeChanged = confluenceSyncScopeChanged(connector.Config, req.Config)
+			}
 		}
 		if req.TimeoutSecs != nil {
 			updates["timeout_secs"] = *req.TimeoutSecs
@@ -1139,7 +1143,14 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 			if err = s.cancelConnectorTasks(ctx, connectorID); err != nil {
 				return nil, common.CodeServerError, err
 			}
-			taskIDs, err := s.connectorDAO.ScheduleConnectorTasks(ctx, dao.DB, connectorID)
+			var taskIDs []string
+			if scopeChanged {
+				// The saved waterline belongs to the previous scope; pages
+				// newly in scope but not modified since then would be skipped.
+				taskIDs, err = s.connectorDAO.ScheduleConnectorTasksFromBeginning(ctx, dao.DB, connectorID)
+			} else {
+				taskIDs, err = s.connectorDAO.ScheduleConnectorTasks(ctx, dao.DB, connectorID)
+			}
 			if err != nil {
 				return nil, common.CodeServerError, err
 			}
