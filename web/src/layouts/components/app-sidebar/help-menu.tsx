@@ -8,6 +8,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { Domain } from '@/constants/common';
 import { useGitHubStars } from '@/hooks/use-github-request';
 import { useFetchSystemVersion } from '@/hooks/use-user-setting-request';
@@ -68,17 +69,18 @@ export function HelpMenu() {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t('header.help')}
-          title={t('header.help')}
-          className="shrink-0"
-        >
-          <LucideCircleHelp className="size-4" />
-        </Button>
-      </DropdownMenuTrigger>
+      <RAGFlowTooltip asChild tooltip={t('header.help')}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t('header.help')}
+            className="shrink-0"
+          >
+            <LucideCircleHelp className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+      </RAGFlowTooltip>
       <DropdownMenuContent
         side="right"
         align="end"
