@@ -1228,6 +1228,7 @@ func (t *subAgentTool) InvokableRun(ctx context.Context, argsJSON string, _ ...e
 	}
 
 	ctx = context.WithValue(ctx, subAgentDepthKey{}, depth+1)
+	ctx = runtime.WithoutAgentMessageEmission(ctx)
 
 	inputs := map[string]any{}
 	if strings.TrimSpace(argsJSON) != "" {
