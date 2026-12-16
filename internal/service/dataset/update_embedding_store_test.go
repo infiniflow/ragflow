@@ -1158,6 +1158,32 @@ func TestUpdateDatasetRepairsPagerankWhenTheRetryAddsAConnector(t *testing.T) {
 	}
 }
 
+// A retry re-applies the PageRank it captured, but only while the row still
+// names that weight: a newer save that moved the row propagated its own target,
+// and replaying the captured one would overwrite it.
+func TestUpdateDatasetRetryDoesNotReplayAStalePagerank(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("pagerank", 10).Error; err != nil {
+		t.Fatalf("seed pagerank: %v", err)
+	}
+	svc := testDatasetUpdateService(t)
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	captured := datasetPagerankUpdate{value: 10, index: "ragflow_tenant-1", datasetID: "kb-1"}
+	target, err := svc.pagerankRetryTarget(ctx, "kb-1", captured)
+	if err != nil || target == nil {
+		t.Fatalf("pagerankRetryTarget = (%v, %v), want the captured target while the row holds it", target, err)
+	}
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("pagerank", 20).Error; err != nil {
+		t.Fatalf("move pagerank: %v", err)
+	}
+	target, err = svc.pagerankRetryTarget(ctx, "kb-1", captured)
+	if err != nil || target != nil {
+		t.Fatalf("pagerankRetryTarget = (%v, %v), want no target once a newer save moved the row", target, err)
+	}
+}
+
 // pagerankRecordingEngine reports PageRank support and counts the propagation
 // writes the update schedules.
 type pagerankRecordingEngine struct {

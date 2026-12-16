@@ -790,9 +790,20 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	// another connector in the same request schedules a task of its own, so the
 	// trigger is a recovered row this request did not schedule.
 	if pagerankRetry != nil && recoveredOutsideScheduled(scheduledTaskIDs, recoveredTaskIDs) {
-		if err = d.updateDatasetPagerankChunks(ctx, *pagerankRetry); err != nil {
+		// A newer save can move the persisted weight after this request's
+		// transaction: the row is the authority, so only the weight it still
+		// names is re-applied. Propagating the captured value would overwrite
+		// the chunks of a newer, successful save with an older target.
+		target, readErr := d.pagerankRetryTarget(ctx, datasetID, *pagerankRetry)
+		if readErr != nil {
 			return nil, common.CodeServerError, fmt.Errorf(
-				"dataset settings were saved, but the PageRank of an earlier attempt could not be re-applied to the chunk store; retry the request: %w", err)
+				"dataset settings were saved, but the current PageRank could not be read to repair an earlier attempt; retry the request: %w", readErr)
+		}
+		if target != nil {
+			if err = d.updateDatasetPagerankChunks(ctx, *target); err != nil {
+				return nil, common.CodeServerError, fmt.Errorf(
+					"dataset settings were saved, but the PageRank of an earlier attempt could not be re-applied to the chunk store; retry the request: %w", err)
+			}
 		}
 	}
 	// Publish connector tasks only after the chunk store is ready: a task the
@@ -869,6 +880,20 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 		return common.CodeServerError, err
 	}
 	return common.CodeSuccess, nil
+}
+
+// pagerankRetryTarget returns the target a retry may re-apply, or nil when the
+// row no longer holds the captured weight: a newer save changed it after the
+// failed attempt's transaction, and its own propagation is the current one.
+func (d *DatasetService) pagerankRetryTarget(ctx context.Context, datasetID string, captured datasetPagerankUpdate) (*datasetPagerankUpdate, error) {
+	kb, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
+	if err != nil {
+		return nil, err
+	}
+	if kb == nil || kb.Pagerank != captured.value {
+		return nil, nil
+	}
+	return &captured, nil
 }
 
 func (d *DatasetService) updateDatasetPagerankChunks(ctx context.Context, update datasetPagerankUpdate) error {
