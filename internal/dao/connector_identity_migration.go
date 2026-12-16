@@ -26,7 +26,7 @@ import (
 // ConnectorIdentitySchemaNeedsMigration checks the unnumbered connector schema upgrades without writing.
 func ConnectorIdentitySchemaNeedsMigration(ctx context.Context, db *gorm.DB) bool {
 	m := db.WithContext(ctx).Migrator()
-	return (m.HasTable("connector") && !m.HasColumn("connector", "config_revision")) ||
+	return (m.HasTable(&connectorConfigRevision{}) && !m.HasColumn(&connectorConfigRevision{}, "ConfigRevision")) ||
 		connectorIdentityBindingsNeedMigration(ctx, db)
 }
 

@@ -99,7 +99,7 @@ func migrateConnectorCredentials(ctx context.Context, db *gorm.DB) error {
 func updateConnectorConfigIfUnchanged(ctx context.Context, db *gorm.DB, id, oldConfig, newConfig string) (bool, error) {
 	// The baseline can run before the revision column is introduced. No worker
 	// starts against that schema; subsequent credential writes share its fence.
-	if !db.WithContext(ctx).Migrator().HasColumn("connector", "config_revision") {
+	if !db.WithContext(ctx).Migrator().HasColumn(&connectorConfigRevision{}, "ConfigRevision") {
 		result := db.WithContext(ctx).Table("connector").Where("id = ? AND config = ?", id, oldConfig).Update("config", newConfig)
 		return result.RowsAffected == 1, result.Error
 	}
