@@ -947,6 +947,39 @@ func TestGeneralMediaContextSeparatesAdjacentSourceUnits(t *testing.T) {
 	}
 }
 
+func BenchmarkGeneralChunkerDOCXRecords(b *testing.B) {
+	component, err := NewGeneralChunker(map[string]any{"delimiters": []string{"`Section:`"}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, size := range []int{4, 10, 100, 1000} {
+		b.Run(fmt.Sprintf("paragraphs_%d", size), func(b *testing.B) {
+			var items []map[string]any
+			for i := range 1000 {
+				text := fmt.Sprintf("Paragraph %d describes the requirements for processing the next application.", i)
+				if i%size == 0 {
+					text = "Section: " + text
+				}
+				items = append(items, map[string]any{"text": text, "doc_type_kwd": "text"})
+			}
+			input := map[string]any{
+				"name": "manual.docx", "file_type": "docx", "output_format": "json",
+				"json": parserlib.MapsToItems(items),
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				out, err := component.Invoke(b.Context(), nil, input)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if got := len(out["chunks"].([]map[string]any)); got != 1000/size {
+					b.Fatalf("got %d chunks, want %d", got, 1000/size)
+				}
+			}
+		})
+	}
+}
+
 func TestGeneralChunkerDOCXCustomDelimiterGroupsMultiParagraphRecords(t *testing.T) {
 	component, err := NewGeneralChunker(map[string]any{
 		"chunk_token_size": 512,
