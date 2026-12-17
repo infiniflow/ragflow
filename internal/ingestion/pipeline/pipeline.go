@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"ragflow/internal/agent/canvas"
-	_ "ragflow/internal/agent/component"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	kvrocks "ragflow/internal/engine/kvrocks"
