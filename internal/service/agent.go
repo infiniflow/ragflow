@@ -187,13 +187,21 @@ func newMessageContentSplitter() runtime.MessageContentSplitter {
 
 func withCanvasMessageEmitters(ctx context.Context, c *canvas.Canvas, push func(canvas.RunEvent)) context.Context {
 	if len(openAICompatMessagesFromContext(ctx)) > 0 {
-		ctx = runtime.WithMessageContentSplitter(ctx, func(ref string) runtime.MessageContentSplitter {
+		ctx = runtime.WithMessageContentSplitter(ctx, func(state *runtime.CanvasState, ref string) runtime.MessageSource {
 			id, field, _ := strings.Cut(ref, "@")
-			name := c.Components[id].Obj.ComponentName
-			if field == "content" && (strings.EqualFold(name, "Agent") || canvas.IsLLMComponent(name)) {
-				return newMessageContentSplitter()
+			if field != "content" {
+				return runtime.MessageSource{}
 			}
-			return nil
+			obj := c.Components[id].Obj
+			switch {
+			case strings.EqualFold(obj.ComponentName, "Agent") || canvas.IsLLMComponent(obj.ComponentName):
+				thought, _ := state.GetVar(id + "@thinking")
+				thinking, _ := thought.(string)
+				return runtime.MessageSource{Split: newMessageContentSplitter(), Thinking: thinking}
+			case strings.EqualFold(obj.ComponentName, "Message"):
+				return runtime.MessageSource{Params: obj.Params}
+			}
+			return runtime.MessageSource{}
 		})
 	}
 	emit := func(content string, kind runtime.CanvasMessageKind) {

@@ -62,10 +62,18 @@ const (
 // Each model reference gets its own parser for partial tags.
 type MessageContentSplitter func(content string, final bool) (answer, reasoning string)
 
+// MessageSource identifies a model output, an already classified Message,
+// or a Message template restored from a checkpoint.
+type MessageSource struct {
+	Split    MessageContentSplitter
+	Thinking string
+	Params   map[string]any
+}
+
 type messageSplitterKey struct{}
 
 type messageSplitters struct {
-	create  func(string) MessageContentSplitter
+	create  func(*CanvasState, string) MessageSource
 	outputs sync.Map // messageOutputKey -> MessageContentSplitter
 }
 
@@ -75,7 +83,7 @@ type messageOutputKey struct {
 	ref   string
 }
 
-func WithMessageContentSplitter(ctx context.Context, create func(ref string) MessageContentSplitter) context.Context {
+func WithMessageContentSplitter(ctx context.Context, create func(*CanvasState, string) MessageSource) context.Context {
 	return context.WithValue(ctx, messageSplitterKey{}, &messageSplitters{create: create})
 }
 
@@ -84,18 +92,15 @@ func HasMessageContentSplitter(ctx context.Context) bool {
 	return ctx.Value(messageSplitterKey{}) != nil
 }
 
-func NewMessageContentSplitter(ctx context.Context, state *CanvasState, ref string) MessageContentSplitter {
+func MessageSourceFromContext(ctx context.Context, state *CanvasState, ref string) MessageSource {
 	m, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters)
 	if m == nil {
-		return nil
-	}
-	if split := m.create(ref); split != nil {
-		return split
+		return MessageSource{}
 	}
 	if cached, ok := m.outputs.Load(messageOutputKey{state, ref}); ok {
-		return cached.(MessageContentSplitter)
+		return MessageSource{Split: cached.(MessageContentSplitter)}
 	}
-	return nil
+	return m.create(state, ref)
 }
 
 // RememberMessagePresentation preserves a nonterminal Message's channels for

@@ -248,7 +248,14 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 		// leaving literals and the stored Message output intact.
 		presented := rendered
 		if runtime.HasMessageContentSplitter(ctx) {
-			presented = presentModelContent(ctx, state, text, format, rendered)
+			var reasoning string
+			presented, reasoning = splitMessageTemplate(ctx, state, text, format, rendered, make(map[string]bool))
+			if reasoning != "" {
+				runtime.EmitCanvasMessageEvent(ctx, reasoning, runtime.MessageReasoning)
+			}
+			if presented != rendered || reasoning != "" {
+				runtime.RememberMessagePresentation(ctx, state, rendered, presented, reasoning)
+			}
 		}
 		runtime.EmitCanvasMessage(ctx, presented)
 	}
@@ -389,37 +396,43 @@ func memorySessionID(state *runtime.CanvasState) string {
 	return state.RunID
 }
 
-// A shared or previously consumed model reference is already a string.
-// Parse that value in isolation so literal text around it is never interpreted.
-func splitModelReference(ctx context.Context, state *runtime.CanvasState, ref, value string) (string, string) {
-	split := runtime.NewMessageContentSplitter(ctx, state, ref)
-	if split == nil {
+func splitModelReference(ctx context.Context, state *runtime.CanvasState, ref, value string, visiting map[string]bool) (string, string) {
+	source := runtime.MessageSourceFromContext(ctx, state, ref)
+	if source.Split != nil {
+		answer, inline := source.Split(value, true)
+		return answer, source.Thinking + inline
+	}
+	// A resumed run has stored Message content but no presentation cache.
+	// Reconstruct only if its template still renders the exact stored value.
+	if source.Params == nil || visiting[ref] {
 		return value, ""
 	}
-	answer, reasoning := split(value, true)
-	if reasoning != "" {
-		runtime.EmitCanvasMessageEvent(ctx, reasoning, runtime.MessageReasoning)
+	text := extractMessageText(source.Params)
+	format, _ := source.Params["output_format"].(string)
+	resolved := runtime.ResolveTemplateForDisplay(text, state)
+	if Render(RenderRequest{Format: OutputFormat(format), Text: resolved}) != value {
+		return value, ""
 	}
-	return answer, reasoning
+	visiting[ref] = true
+	defer delete(visiting, ref)
+	return splitMessageTemplate(ctx, state, text, OutputFormat(format), value, visiting)
 }
 
-func presentModelContent(ctx context.Context, state *runtime.CanvasState, text string, format OutputFormat, rendered string) string {
+func splitMessageTemplate(ctx context.Context, state *runtime.CanvasState, text string, format OutputFormat, rendered string, visiting map[string]bool) (string, string) {
 	changed := false
 	var reasoning strings.Builder
 	visible := runtime.VarRefPattern.ReplaceAllStringFunc(text, func(match string) string {
 		ref := runtime.VarRefPattern.FindStringSubmatch(match)[1]
 		value := runtime.ResolveTemplateForDisplay(match, state)
-		answer, thought := splitModelReference(ctx, state, ref, value)
+		answer, thought := splitModelReference(ctx, state, ref, value, visiting)
 		reasoning.WriteString(thought)
 		changed = changed || answer != value
 		return answer
 	})
 	if !changed {
-		return rendered
+		return rendered, reasoning.String()
 	}
-	answer := Render(RenderRequest{Format: format, Text: visible})
-	runtime.RememberMessagePresentation(ctx, state, rendered, answer, reasoning.String())
-	return answer
+	return Render(RenderRequest{Format: format, Text: visible}), reasoning.String()
 }
 
 // resolveDeferredTemplate resolves a Message template while consuming any
@@ -489,7 +502,10 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 		if !ok || deferred == nil || deferred.Open == nil {
 			resolved := runtime.ResolveTemplateForDisplay(text[start:end], state)
 			if !shared {
-				answer, _ := splitModelReference(ctx, state, ref, resolved)
+				answer, thought := splitModelReference(ctx, state, ref, resolved, make(map[string]bool))
+				if thought != "" {
+					runtime.EmitCanvasMessageEvent(ctx, thought, runtime.MessageReasoning)
+				}
 				emitText(answer)
 			}
 			out.WriteString(resolved)
@@ -518,7 +534,7 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 					runtime.EmitCanvasMessageEvent(ctx, contentDelta, runtime.MessageAnswer)
 				}
 			}
-			split := runtime.NewMessageContentSplitter(ctx, state, ref)
+			split := runtime.MessageSourceFromContext(ctx, state, ref).Split
 			sink = func(content, reasoning string) {
 				visible.WriteString(content)
 				if split != nil && content != "" {

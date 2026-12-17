@@ -25,10 +25,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
@@ -37,7 +42,12 @@ import (
 
 const deferredLiteral = "<think>literal</think>:"
 
-func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node string, shared, fail, chained bool) int {
+type deferredModelCase struct {
+	node                          string
+	shared, fail, chained, resume bool
+}
+
+func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint string, tc deferredModelCase) int {
 	t.Helper()
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.APIToken{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
@@ -49,31 +59,38 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node string, s
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { sqlDB.Close() })
 	downstream := []string{"m1"}
-	if shared {
+	if tc.shared {
 		downstream = append(downstream, "m2")
 	}
 	prompt, model := "user_prompt", "test-model"
-	if node == "Generate" {
+	if tc.node == "Generate" {
 		prompt, model = "prompt", "test-model@OpenAI-API-Compatible"
 	}
 	components := map[string]any{
 		"begin": map[string]any{"obj": map[string]any{"component_name": "Begin", "params": map[string]any{}}, "downstream": []string{"model"}},
-		"model": map[string]any{"obj": map[string]any{"component_name": node, "params": map[string]any{
+		"model": map[string]any{"obj": map[string]any{"component_name": tc.node, "params": map[string]any{
 			"llm_id": model, "driver": "OpenAI-API-Compatible", "api_key": "test", "base_url": endpoint + "/v1", prompt: "hi", "cite": false, "max_retries": 0,
 		}}, "upstream": []string{"begin"}, "downstream": downstream},
 	}
 
 	template := deferredLiteral + "{model@content}/{model@content}"
-	if fail {
+	if tc.fail {
 		template = "{model@content}"
 	}
 	for _, id := range downstream {
 		components[id] = map[string]any{"obj": map[string]any{"component_name": "Message", "params": map[string]any{"text": template}}, "upstream": []string{"model"}}
 	}
 	path := append([]string{"begin", "model"}, downstream...)
-	if chained {
-		components["m1"].(map[string]any)["downstream"] = []string{"next"}
-		components["next"] = map[string]any{"obj": map[string]any{"component_name": "Message", "params": map[string]any{"text": "again:{m1@content}"}}, "upstream": []string{"m1"}}
+	if tc.chained {
+		prev := "m1"
+		if tc.resume {
+			components["m1"].(map[string]any)["downstream"] = []string{"pause"}
+			components["pause"] = map[string]any{"obj": map[string]any{"component_name": "UserFillUp", "params": map[string]any{"enable_tips": true}}, "upstream": []string{"m1"}}
+			path = append(path, "pause")
+			prev = "pause"
+		}
+		components[prev].(map[string]any)["downstream"] = []string{"next"}
+		components["next"] = map[string]any{"obj": map[string]any{"component_name": "Message", "params": map[string]any{"text": "again:{m1@content}"}}, "upstream": []string{prev}}
 		path = append(path, "next")
 	}
 	dsl := entity.JSONMap{"components": components, "path": path}
@@ -100,10 +117,7 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 	if err := models.InitProviderManager("../../conf/models"); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		node                  string
-		shared, fail, chained bool
-	}{
+	for _, tc := range []deferredModelCase{
 		{node: "Agent"},
 		{node: "Agent", shared: true},
 		{node: "LLM"},
@@ -113,10 +127,13 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 		{node: "Agent", fail: true},
 		{node: "LLM", chained: true},
 		{node: "LLM", shared: true, chained: true},
+		{node: "LLM", chained: true, resume: true},
 	} {
 		for _, stream := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/shared=%t/failure=%t/chained=%t/stream=%t", tc.node, tc.shared, tc.fail, tc.chained, stream), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/shared=%t/failure=%t/chained=%t/resume=%t/stream=%t", tc.node, tc.shared, tc.fail, tc.chained, tc.resume, stream), func(t *testing.T) {
+				var calls atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
 					var req struct {
 						Stream bool `json:"stream"`
 					}
@@ -130,6 +147,10 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 					// A multi-consumer LLM runs eagerly. The provider parser extracts the first block.
 					if !req.Stream {
 						w.Header().Set("Content-Type", "application/json")
+						if tc.chained && !tc.shared && !tc.resume {
+							fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"plan","content":"42"},"finish_reason":"stop"}]}`)
+							return
+						}
 						fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"<think>provider</think><think>plan</think>42"},"finish_reason":"stop"}]}`)
 						return
 					}
@@ -147,11 +168,29 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 				}))
 				defer server.Close()
 				ctx, w, db := setupGinContextWithUserAndDB(t, "POST", "/api/v1/agents/chat/completions")
-				n := seedDeferredModelCanvas(t, db, server.URL, tc.node, tc.shared, tc.fail, tc.chained)
-				ctx.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)))
+				n := seedDeferredModelCanvas(t, db, server.URL, tc)
+				ctx.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream || tc.resume)))
 				ctx.Request.Header.Set("Content-Type", "application/json")
 				h := &AgentHandler{chatRunner: service.NewAgentService()}
+				if tc.resume {
+					mr := miniredis.RunT(t)
+					client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+					t.Cleanup(func() { client.Close() })
+					cp := canvas.NewKvrocksCheckPointStoreWithClient(client, time.Hour)
+					tracker := canvas.NewRunTrackerWithClient(client, time.Hour)
+					h.chatRunner = service.NewAgentServiceWithOptions(cp, nil, tracker)
+					h.AgentChatCompletions(ctx)
+					chunks, _ := decodeOpenAICompatStream(t, w.Body.String())
+					if len(chunks) == 0 || !strings.Contains(w.Body.String(), "waiting_for_user") {
+						t.Fatal(w.Body.String())
+					}
+					sessionID := chunks[0]["id"].(string)
+					ctx, w = setupGinContextWithUser("POST", "/api/v1/agents/chat/completions", fmt.Sprintf(`{"agent_id":"agent","session_id":%q,"openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"continue"}]}`, sessionID, stream))
+				}
 				h.AgentChatCompletions(ctx)
+				if tc.resume && calls.Load() != 1 {
+					t.Fatalf("model called %d times, want one across both requests", calls.Load())
+				}
 				body := w.Body.String()
 				if tc.fail {
 					if strings.Contains(body, "synthetic interruption") || !strings.Contains(body, "Agent model call failed.") || strings.Contains(body, `"finish_reason":"stop"`) || strings.Contains(body, "[DONE]") {
@@ -191,11 +230,23 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 					}
 					content, reasoning = resp.Choices[0].Message.Content, resp.Choices[0].Message.ReasoningContent
 				}
-				wantReasoning := strings.Repeat("planplan", n)
+				perRef := "plan"
+				if tc.resume || (tc.shared && tc.node != "Agent") {
+					perRef = "providerplan"
+				}
+				wantReasoning := strings.Repeat(perRef, 2*n)
 				if tc.chained {
-					// A parallel sibling can finish either side of the chained Message.
-					content = strings.Replace(content, "again:"+deferredLiteral+"42/42", "", 1)
-					wantReasoning += "planplan"
+					// A parallel sibling can finish on either side of the chained Message.
+					before, after, found := strings.Cut(content, "again:"+deferredLiteral+"42/42")
+					if !found {
+						t.Fatalf("missing chained answer in %q", content)
+					}
+					content = before + after
+					if tc.resume {
+						n = 0 // Only the final Message runs in the resumed request.
+					} else {
+						wantReasoning += perRef + perRef
+					}
 				}
 				if content != strings.Repeat(deferredLiteral+"42/42", n) || reasoning != wantReasoning {
 					t.Errorf("content=%q reasoning=%q", content, reasoning)
