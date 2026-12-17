@@ -205,7 +205,7 @@ func (h *AgentHandler) streamOpenAICompat(
 	c.Header("Connection", "keep-alive")
 
 	var decoder openAICompatDecoder
-	usage := openAICompatUsage{PromptTokens: promptTokens, TotalTokens: promptTokens}
+	var content, reasoning strings.Builder
 	for ev := range events {
 		switch ev.Type {
 		case "error":
@@ -215,20 +215,20 @@ func (h *AgentHandler) streamOpenAICompat(
 				"message": message,
 				"type":    "server_error",
 			}
-			chunk.Usage = &usage
+			chunk.Usage = openAICompatUsageForCompletion(promptTokens, content.String(), reasoning.String())
 			_ = writeOpenAICompatSSE(c, chunk)
 			return
 		case "waiting_for_user":
 			chunk := newOpenAICompatStreamChunk(completionID, model, nil, "waiting_for_user")
 			chunk.Choices[0].Delta.WaitingForUser = agentWaitingForUser(ev)
-			chunk.Usage = &usage
+			chunk.Usage = openAICompatUsageForCompletion(promptTokens, content.String(), reasoning.String())
 			_ = writeOpenAICompatSSE(c, chunk)
 			return
 		case "cancelled":
 			message := agentRunEventMessage(ev, "Agent run was cancelled.")
 			chunk := newOpenAICompatStreamChunk(completionID, model, nil, "cancelled")
 			chunk.Choices[0].Delta.Cancelled = map[string]string{"message": message}
-			chunk.Usage = &usage
+			chunk.Usage = openAICompatUsageForCompletion(promptTokens, content.String(), reasoning.String())
 			_ = writeOpenAICompatSSE(c, chunk)
 			return
 		}
@@ -238,7 +238,8 @@ func (h *AgentHandler) streamOpenAICompat(
 		}
 
 		msg := decoder.decode(ev)
-		usage.addCompletion(msg)
+		content.WriteString(msg.Content)
+		reasoning.WriteString(msg.ReasoningContent)
 		chunk := newOpenAICompatStreamChunk(completionID, model, msg.Content, nil)
 		delta := &chunk.Choices[0].Delta
 		delta.Reference = msg.Reference
@@ -252,7 +253,7 @@ func (h *AgentHandler) streamOpenAICompat(
 	}
 
 	finalChunk := newOpenAICompatStreamChunk(completionID, model, nil, "stop")
-	finalChunk.Usage = &usage
+	finalChunk.Usage = openAICompatUsageForCompletion(promptTokens, content.String(), reasoning.String())
 	if err := writeOpenAICompatSSE(c, finalChunk); err != nil {
 		return
 	}
@@ -269,7 +270,6 @@ func collectOpenAICompatCompletion(
 ) (openAICompatCompletion, error) {
 	var content, reasoning strings.Builder
 	var decoder openAICompatDecoder
-	usage := openAICompatUsage{PromptTokens: promptTokens, TotalTokens: promptTokens}
 	var reference any
 	for ev := range events {
 		if ev.Type == "error" {
@@ -305,14 +305,14 @@ func collectOpenAICompatCompletion(
 		ReasoningContent: reasoning.String(),
 		Reference:        reference,
 	}
-	usage.addCompletion(message)
+
 	return openAICompatCompletion{
 		ID:      completionID,
 		Object:  "chat.completion",
 		Created: time.Now().Unix(),
 		Model:   model,
 		Param:   nil,
-		Usage:   usage,
+		Usage:   *openAICompatUsageForCompletion(promptTokens, message.Content, message.ReasoningContent),
 		Choices: []openAICompatCompletionChoice{{
 			Message:      message,
 			Logprobs:     nil,
@@ -346,11 +346,17 @@ func newOpenAICompatStreamChunk(
 	}
 }
 
-func (u *openAICompatUsage) addCompletion(msg openAICompatMessage) {
-	reasoningTokens := tokenizer.NumTokensFromString(msg.ReasoningContent)
-	u.CompletionTokensDetails.ReasoningTokens += reasoningTokens
-	u.CompletionTokens += tokenizer.NumTokensFromString(msg.Content) + reasoningTokens
-	u.TotalTokens = u.PromptTokens + u.CompletionTokens
+// A tokenizer can merge tokens across delta boundaries. Count each channel
+// once at termination so chunking does not affect the reported usage.
+func openAICompatUsageForCompletion(promptTokens int, content, reasoning string) *openAICompatUsage {
+	reasoningTokens := tokenizer.NumTokensFromString(reasoning)
+	completionTokens := tokenizer.NumTokensFromString(content) + reasoningTokens
+	return &openAICompatUsage{
+		PromptTokens:            promptTokens,
+		CompletionTokens:        completionTokens,
+		TotalTokens:             promptTokens + completionTokens,
+		CompletionTokensDetails: openAICompatCompletionTokenDetails{ReasoningTokens: reasoningTokens},
+	}
 }
 
 func writeOpenAICompatSSE(c *gin.Context, payload any) error {

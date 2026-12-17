@@ -330,7 +330,9 @@ curl --request POST \
 
 #### Response
 
-When the agent emits reasoning, streaming responses send it in `choices[0].delta.reasoning_content` with `content` set to `null`. Non-streaming responses collect it in `choices[0].message.reasoning_content`. Read `content` for the answer alone.
+When the agent emits reasoning, streaming responses send it in `choices[0].delta.reasoning_content` with `content` set to `null`. Non-streaming responses collect it in `choices[0].message.reasoning_content`. Read `content` for the answer alone. The completion token count includes reasoning tokens, which are also reported in `usage.completion_tokens_details.reasoning_tokens`.
+
+If a deferred model call fails, a streaming response reports `finish_reason: "error"` and ends without `[DONE]`. A non-streaming response returns an HTTP 500 error.
 
 Stream:
 

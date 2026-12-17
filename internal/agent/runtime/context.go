@@ -58,6 +58,23 @@ const (
 	MessageThinkingEnd
 )
 
+// MessageContentSplitter separates model output for presentation only.
+// Each model reference gets its own parser for partial tags.
+type MessageContentSplitter func(content string, final bool) (answer, reasoning string)
+
+type messageSplitterKey struct{}
+
+func WithMessageContentSplitter(ctx context.Context, create func(ref string) MessageContentSplitter) context.Context {
+	return context.WithValue(ctx, messageSplitterKey{}, create)
+}
+
+func NewMessageContentSplitter(ctx context.Context, ref string) MessageContentSplitter {
+	if create, ok := ctx.Value(messageSplitterKey{}).(func(string) MessageContentSplitter); ok {
+		return create(ref)
+	}
+	return nil
+}
+
 type AgentDeltaSink func(contentDelta, thinkingDelta string)
 
 // DeferredStream is a lazy component value. The producer is deliberately

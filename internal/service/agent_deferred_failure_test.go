@@ -149,6 +149,17 @@ func TestRunAgent_DeferredAgentModelFailureStaysInChatStream(t *testing.T) {
 	}
 	assertPersistedAssistantFailure(t, "session-deferred-fail", "canvas-deferred-fail", failureText)
 	assertRunMarkedFailed(t, tracker, "canvas-deferred-fail", "session-deferred-fail")
+
+	ctx := WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-openai-fail")
+	ctx = WithOpenAICompatMessages(ctx, []map[string]any{{"role": "user", "content": "hello"}})
+	events, err = svc.RunAgent(ctx, "canvas-deferred-fail", "session-openai-fail", "", "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, _, errs, _, _ = drainAgentEvents(t, events)
+	if len(errs) != 1 || len(messages) != 0 {
+		t.Fatalf("expected a terminal error instead of answer text, messages=%+v errors=%+v", messages, errs)
+	}
 }
 
 func assertPersistedAssistantFailure(t *testing.T, sessionID, agentID, wantText string) {

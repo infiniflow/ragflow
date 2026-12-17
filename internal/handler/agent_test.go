@@ -1333,8 +1333,8 @@ func TestAgentChatCompletions_OpenAICompat_SeparatesReasoning(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	events := []canvas.RunEvent{
 		{Type: "message", Data: `{"start_to_think":true,"content":""}`},
-		{Type: "message", Data: `{"content":"draft"}`},
-		{Type: "message", Data: `{"content":" plan"}`},
+		{Type: "message", Data: `{"content":"d"}`},
+		{Type: "message", Data: `{"content":"raft"}`},
 		{Type: "message", Data: `{"end_to_think":true,"content":""}`},
 		{Type: "message", Data: `{"content":"42"}`},
 		{Type: "message_end", Data: `{"reference":{"chunks":[]}}`},
@@ -1400,15 +1400,15 @@ func TestAgentChatCompletions_OpenAICompat_SeparatesReasoning(t *testing.T) {
 					reasoning, _ = message["reasoning_content"].(string)
 					reference = message["reference"]
 				}
-				if content != "42" || reasoning != "draft plan" {
-					t.Errorf("content = %q, reasoning_content = %q, want 42 and draft plan", content, reasoning)
+				if content != "42" || reasoning != "draft" {
+					t.Errorf("content = %q, reasoning_content = %q, want 42 and draft", content, reasoning)
 				}
 				if reference == nil || final["choices"].([]any)[0].(map[string]any)["finish_reason"] != "stop" {
 					t.Errorf("missing reference or stop: %s", w.Body.String())
 				}
 				usage := final["usage"].(map[string]any)
 				details := usage["completion_tokens_details"].(map[string]any)
-				want := tokenizer.NumTokensFromString("draft plan")
+				want := tokenizer.NumTokensFromString("draft")
 				if int(details["reasoning_tokens"].(float64)) != want || int(usage["completion_tokens"].(float64)) != want+tokenizer.NumTokensFromString("42") {
 					t.Errorf("unexpected usage: %v", usage)
 				}

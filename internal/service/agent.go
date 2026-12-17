@@ -160,7 +160,42 @@ func openAICompatMessagesFromContext(ctx context.Context) []map[string]interface
 	return messages
 }
 
-func withCanvasMessageEmitters(ctx context.Context, push func(canvas.RunEvent)) context.Context {
+func newMessageContentSplitter() runtime.MessageContentSplitter {
+	var state ThinkStreamState
+	thinking := false
+	return func(content string, final bool) (string, string) {
+		var answer, reasoning strings.Builder
+		var deltas []ThinkDelta
+		if content != "" {
+			deltas = processThinkDelta(&state, content, 0)
+		}
+		if final {
+			deltas = append(deltas, FlushRemaining(&state)...)
+		}
+		for _, delta := range deltas {
+			if delta.Kind == ThinkDeltaMarker {
+				thinking = delta.Value == thinkOpen
+			} else if thinking {
+				reasoning.WriteString(delta.Value)
+			} else {
+				answer.WriteString(delta.Value)
+			}
+		}
+		return answer.String(), reasoning.String()
+	}
+}
+
+func withCanvasMessageEmitters(ctx context.Context, c *canvas.Canvas, push func(canvas.RunEvent)) context.Context {
+	if len(openAICompatMessagesFromContext(ctx)) > 0 {
+		ctx = runtime.WithMessageContentSplitter(ctx, func(ref string) runtime.MessageContentSplitter {
+			id, field, _ := strings.Cut(ref, "@")
+			name := c.Components[id].Obj.ComponentName
+			if field == "content" && (strings.EqualFold(name, "Agent") || strings.EqualFold(name, "LLM")) {
+				return newMessageContentSplitter()
+			}
+			return nil
+		})
+	}
 	emit := func(content string, kind runtime.CanvasMessageKind) {
 		data, _ := json.Marshal(canvas.MessageEvent{
 			Content:      content,
@@ -2530,7 +2565,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		ctx2 = runtime.WithDeferredNodeRegistry(ctx2)
 		agentMessageEmit, agentMessageFinalize, agentMessageReset := makeAgentMessageDeltaEmitterWithFinalizer(emit)
 		ctx2 = runtime.WithAgentMessageEmitterControl(ctx2, agentMessageEmit, agentMessageFinalize, agentMessageReset)
-		ctx2 = withCanvasMessageEmitters(ctx2, push)
+		ctx2 = withCanvasMessageEmitters(ctx2, c, push)
 
 		// Seed initial env/sys values from the Canvas DSL globals.
 		// Python's self.globals dict stores "sys.*" and "env.*" under
@@ -2755,9 +2790,12 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				return state, err
 			}
 			if failureText := deferredAgentStreamFailureText(err); failureText != "" {
+				openAI := len(openAICompatMessagesFromContext(ctx)) > 0
 				visibleAnswer := answer
 				if visibleAnswer == "" && !messageEventsEmitted && shouldEmitMessage {
-					emitAgentMessageEvents(emit, failureText, thinking, referencePayload)
+					if !openAI {
+						emitAgentMessageEvents(emit, failureText, thinking, referencePayload)
+					}
 					visibleAnswer = failureText
 				}
 				if persistErr := s.persistAgentRunSession(ctx, canvasID, sessionID, messageID, userInput, visibleAnswer, thinking, referencePayload, dsl, state, visibleAnswer != ""); persistErr != nil {
@@ -2776,6 +2814,9 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				}
 				s.markAgentSessionFailed(ctx2, canvasID, sessionID, "invoke: "+err.Error())
 				s.markRunFailed(ctx2, runID, "invoke: "+err.Error())
+				if openAI {
+					return state, errors.New(strings.TrimPrefix(failureText, "**ERROR**: "))
+				}
 				return state, nil
 			}
 			s.markAgentSessionFailed(ctx2, canvasID, sessionID, "invoke: "+err.Error())

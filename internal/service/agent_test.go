@@ -40,7 +40,7 @@ import (
 
 func TestCanvasMessageEmittersKeepInterleavedKinds(t *testing.T) {
 	var events []canvas.RunEvent
-	ctx := withCanvasMessageEmitters(t.Context(), func(ev canvas.RunEvent) {
+	ctx := withCanvasMessageEmitters(t.Context(), nil, func(ev canvas.RunEvent) {
 		events = append(events, ev)
 	})
 	runtime.EmitCanvasMessageEvent(ctx, "", runtime.MessageThinkingStart)
