@@ -661,7 +661,7 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 		return nil, fmt.Errorf("could not create new memory: %w", err)
 	}
 
-	return formatRetDataFromMemory(createdMemory), nil
+	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(createdMemory)), nil
 }
 
 // UpdateMemory updates an existing memory with the provided fields
@@ -860,7 +860,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	}
 
 	if len(updateDict) == 0 {
-		return formatRetDataFromMemory(currentMemory), nil
+		return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(currentMemory)), nil
 	}
 
 	currentMemoryTypes := dao.GetMemoryTypeHuman(currentMemory.MemoryType)
@@ -962,7 +962,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	updateDict = filteredUpdateDict
 
 	if len(updateDict) == 0 {
-		return formatRetDataFromMemory(currentMemory), nil
+		return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(currentMemory)), nil
 	}
 
 	notAllowedUpdate := []string{}
@@ -1004,7 +1004,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 		return nil, fmt.Errorf("failed to get updated memory: %w", err)
 	}
 
-	return formatRetDataFromMemory(updatedMemory), nil
+	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(updatedMemory)), nil
 }
 
 func normalizeMemoryTypes(memoryTypes []string) []string {
@@ -1932,7 +1932,7 @@ func (s *MemoryService) getMemoryConfig(ctx context.Context, memoryID string) (*
 	if err != nil {
 		return nil, fmt.Errorf("get memory %q: %w", memoryID, err)
 	}
-	return formatRetDataFromMemoryListItem(memory), nil
+	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemoryListItem(memory)), nil
 }
 
 func (s *MemoryService) GetMemoryMessages(ctx context.Context, memoryID string, agentIDs []string, keywords string, page int, pageSize int) (map[string]interface{}, error) {
@@ -2292,6 +2292,20 @@ func formatRetDataFromMemory(memory *entity.Memory) *CreateMemoryResponse {
 		OwnerName:  nil,
 		MemoryType: memoryTypes,
 	}
+	return resp
+}
+
+// withResolvedModelDisplayNames restores caller-facing model references on a
+// memory response. The authoritative *_id columns hold resolved tenant_model
+// row IDs, so create/update/config responses need the same reverse lookup the
+// list path already performs.
+func (s *MemoryService) withResolvedModelDisplayNames(ctx context.Context, resp *CreateMemoryResponse) *CreateMemoryResponse {
+	if resp == nil {
+		return nil
+	}
+	cache := make(map[string]string, 2)
+	resp.LLMID = ResolveTenantModelDisplayName(ctx, s.db, resp.LLMID, resp.LLMID, cache)
+	resp.EmbdID = ResolveTenantModelDisplayName(ctx, s.db, resp.EmbdID, resp.EmbdID, cache)
 	return resp
 }
 
