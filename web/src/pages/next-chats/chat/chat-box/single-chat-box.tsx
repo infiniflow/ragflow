@@ -328,7 +328,7 @@ export function SingleChatBox({ conversation }: IProps) {
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={messageContainerRef}
-          className="min-h-0 flex-1 overflow-auto px-5 pt-4 pb-8 scrollbar-auto"
+          className="min-h-0 flex-1 overflow-auto px-5 pt-4 pb-8 scrollbar-auto xl:pr-10"
         >
           <VirtualMessageList
             className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"

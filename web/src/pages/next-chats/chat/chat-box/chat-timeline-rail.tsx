@@ -372,7 +372,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
             : 'pointer-events-none translate-x-2 scale-95 opacity-0',
         )}
       >
-        <div className="w-64 origin-right rounded-2xl border border-border-default bg-bg-card/95 p-2 shadow-lg backdrop-blur-md">
+        <div className="w-64 origin-right rounded-2xl border border-border-default bg-bg-base p-2 shadow-xl backdrop-blur-md">
           <div className="mb-1.5 flex items-center justify-between px-2 pt-0.5">
             <div className="flex items-center gap-1.5 text-xs font-medium text-text-secondary">
               <span>{t('chat.turn.timeline')}</span>

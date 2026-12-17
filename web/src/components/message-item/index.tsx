@@ -231,9 +231,10 @@ const MessageItem = ({
                   value={editDraft}
                   onChange={handleEditDraftChange}
                   onKeyDown={handleEditKeyDown}
+                  resize="none"
                   autoSize={{ minRows: 1, maxRows: 8 }}
                   aria-label={t('chat.turn.editMessage')}
-                  className="min-h-7 w-full border-0 bg-transparent p-0 text-sm text-text-primary shadow-none outline-none focus-visible:ring-0"
+                  className="min-h-7 w-full !border-transparent !bg-transparent p-0 text-sm text-text-primary !shadow-none !outline-none focus-visible:!ring-0"
                 />
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <span className="text-[11px] text-text-disabled select-none">
