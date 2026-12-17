@@ -25,6 +25,7 @@ import { FormSchema as ParserFormSchema } from '../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../form/variable-assigner-form/schema';
 import { isEmptyMessageContent } from '../utils';
 import { isOctenOperator } from './octen-tool-name';
+import { isOneCLIOperator } from './onecli-tool-name';
 import { isTinyFishOperator } from './tinyfish-tool-name';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 
@@ -116,7 +117,8 @@ function isApiKeyRequiredOperator(value: unknown): boolean {
     ApiKeyRequiredOperators.includes(value) ||
     isPerplexityOperator(value) ||
     isOctenOperator(value) ||
-    isTinyFishOperator(value)
+    isTinyFishOperator(value) ||
+    isOneCLIOperator(value)
   );
 }
 

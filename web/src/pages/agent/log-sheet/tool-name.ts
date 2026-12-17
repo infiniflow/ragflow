@@ -44,6 +44,10 @@ export function getToolOperatorName(toolName?: string | null) {
   if (normalizedName === Operator.AnySearchExtract.toLowerCase()) {
     return Operator.AnySearchExtract;
   }
+  // OneCLI keeps its brand casing too.
+  if (normalizedName === Operator.OneCLIRequest.toLowerCase()) {
+    return Operator.OneCLIRequest;
+  }
 
   return toolName
     .split('_')
