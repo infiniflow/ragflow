@@ -45,7 +45,7 @@ func templateGuidance(cfg map[string]any, language string) string {
 	} {
 		spec := common.GetMap(cfg, section.key)
 		description := common.LocalizeGuidance(common.Get(spec, "description"), language)
-		fields := common.RenderTypeGuidance(common.TemplateFields(spec), language)
+		fields := common.RenderTypeGuidance(common.TemplateFields(spec), language, common.LocalizeGuidance)
 		if body := strings.TrimSpace(description + "\n" + fields); body != "" {
 			sections = append(sections, section.heading+":\n"+body)
 		}

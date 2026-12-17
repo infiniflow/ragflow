@@ -84,11 +84,34 @@ func TestTemplateGuidanceLocalization(t *testing.T) {
 	}
 }
 
+func TestTemplateGuidanceSkipsBlankListItems(t *testing.T) {
+	cfg := map[string]any{
+		"global_rules": map[string]any{"Chinese": []any{" "}, "zh": "Keep dates.", "en": "Ignore dates."},
+		"entity": map[string]any{
+			"description": []string{"", "Use names.", "  ", "Keep IDs."},
+			"fields": []any{map[string]any{
+				"type": "event",
+				"rule": map[string]any{"zh": []string{"\t"}, "en": []any{" ", "Keep titles.", "", "Be brief."}},
+			}},
+		},
+	}
+	want := "Keep dates.\n\nNode types:\n1. Use names.\n2. Keep IDs.\nevent\n1. Keep titles.\n2. Be brief."
+	if got := templateGuidance(cfg, "Chinese"); got != want {
+		t.Errorf("guidance = %q, want %q", got, want)
+	}
+}
+
 func TestEmptyTemplateKeepsDefaultPrompt(t *testing.T) {
 	cfg := map[string]any{
 		"global_rules": "   ",
-		"entity":       map[string]any{"fields": []any{nil, map[string]any{"type": " ", "rule": "ignore"}}},
-		"relation":     map[string]any{"fields": "invalid"},
+		"entity": map[string]any{
+			"description": []any{" ", "\n", nil},
+			"fields":      []any{nil, map[string]any{"type": " ", "rule": "ignore"}},
+		},
+		"relation": map[string]any{
+			"description": map[string]any{"en": []string{" "}},
+			"fields":      "invalid",
+		},
 	}
 	if got := templateGuidance(cfg, ""); got != "" {
 		t.Fatalf("invalid or empty guidance overrides the default prompt: %q", got)

@@ -127,11 +127,11 @@ func LocalizeGuidance(value any, language string) string {
 		var text string
 		switch v := value.(type) {
 		case map[string]any:
-			text = Localize(v[key], key)
+			text = guidanceText(v[key], key)
 		case map[string]string:
 			text = v[key]
 		default:
-			return Localize(value, language)
+			return guidanceText(value, language)
 		}
 		if strings.TrimSpace(text) != "" {
 			return text
@@ -140,8 +140,33 @@ func LocalizeGuidance(value any, language string) string {
 	return ""
 }
 
-// RenderTypeGuidance formats each named template type with its description and rule in declaration order.
-func RenderTypeGuidance(fields []any, language string) string {
+// Filter before numbering so a blank list cannot supply a rule consisting of "1.".
+func guidanceText(value any, language string) string {
+	switch v := value.(type) {
+	case []string:
+		return numberedGuidance(v)
+	case []any:
+		return numberedGuidance(v)
+	default:
+		return Localize(value, language)
+	}
+}
+
+func numberedGuidance[T any](items []T) string {
+	lines := make([]string, 0, len(items))
+	for _, item := range items {
+		if any(item) == nil {
+			continue
+		}
+		if text := fmt.Sprint(item); strings.TrimSpace(text) != "" {
+			lines = append(lines, text)
+		}
+	}
+	return numberedJoin(lines)
+}
+
+// RenderTypeGuidance formats types in declaration order using the compiler's localization rules.
+func RenderTypeGuidance(fields []any, language string, localize func(any, string) string) string {
 	var lines []string
 	for _, raw := range fields {
 		field, ok := raw.(map[string]any)
@@ -157,10 +182,10 @@ func RenderTypeGuidance(fields []any, language string) string {
 			continue
 		}
 		line := typeName
-		if description := strings.TrimSpace(LocalizeGuidance(field["description"], language)); description != "" {
+		if description := strings.TrimSpace(localize(field["description"], language)); description != "" {
 			line += ": " + description
 		}
-		if rule := strings.TrimSpace(LocalizeGuidance(field["rule"], language)); rule != "" {
+		if rule := strings.TrimSpace(localize(field["rule"], language)); rule != "" {
 			line += "\n" + rule
 		}
 		lines = append(lines, line)

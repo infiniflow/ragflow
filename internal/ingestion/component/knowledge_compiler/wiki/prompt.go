@@ -261,14 +261,15 @@ func buildWikiMapPrompt(docID string, batch []common.Chunk, parserConfig any, la
 		if rules := wikiTemplateCustomRules(cfg, language); rules != "" {
 			customRules = rules
 		}
+		// Keep the localization semantics used by the versioned MAP cache.
 		typeLanguage := common.NormalizeGuidanceLanguage(language)
 		if ent := wikiTemplateFields(cfg, "entity"); len(ent) > 0 {
-			if s := common.RenderTypeGuidance(ent, typeLanguage); s != "" {
+			if s := common.RenderTypeGuidance(ent, typeLanguage, common.Localize); s != "" {
 				entityTypeRules = s
 			}
 		}
 		if rel := wikiTemplateFields(cfg, "relation"); len(rel) > 0 {
-			if s := common.RenderTypeGuidance(rel, typeLanguage); s != "" {
+			if s := common.RenderTypeGuidance(rel, typeLanguage, common.Localize); s != "" {
 				relationTypeRules = s
 			}
 		}
