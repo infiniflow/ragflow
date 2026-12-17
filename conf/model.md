@@ -194,6 +194,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Hostinger Router** | OpenAI-compatible router with EU/US regional model variants |
 | **Huawei Cloud** | Hosts GLM, Kimi, etc. |
 | **Infer** | OpenAI-compatible API for Claude, GPT, Gemini and Grok models, with up to four routes per model (Low cost, Balanced, Stable, Official) chosen by a suffix on the model ID |
+| **IteraCompute** | Prepaid pay-as-you-go OpenAI- and Anthropic-compatible gateway serving 72 live models (GPT-6, Claude 5.5, Gemini 4, DeepSeek V4.1, Qwen4, GLM-5.3, MiniMax M4, Kimi K3.1, and Auto routing) at https://api.iteracompute.com/v1 |
 | **JieKouAI** | Multi-provider aggregator |
 | **LongCat** | Meituan's model platform |
 | **Lunomi** | Zero-data-retention OpenAI- and Anthropic-compatible inference API for uncensored open-weight models with 1M context and automatic prefix caching |

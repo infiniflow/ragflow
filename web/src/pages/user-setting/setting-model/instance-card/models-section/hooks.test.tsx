@@ -33,6 +33,7 @@ import {
 const mockListProviderModels = jest.fn();
 const mockUpdateProviderInstance = jest.fn();
 const mockVerifyProviderConnection = jest.fn();
+const mockAddInstanceModel = jest.fn();
 const mockPatchInstanceModel = jest.fn();
 function mockInstanceModelsKey(providerName: string, instanceName: string) {
   return ['addedProviders', providerName, instanceName, 'models'];
@@ -40,7 +41,7 @@ function mockInstanceModelsKey(providerName: string, instanceName: string) {
 
 jest.mock('@/hooks/use-llm-request', () => ({
   LlmKeys: { instanceModels: mockInstanceModelsKey },
-  useAddInstanceModel: () => ({ addInstanceModel: jest.fn() }),
+  useAddInstanceModel: () => ({ addInstanceModel: mockAddInstanceModel }),
   useDeleteInstanceModels: () => ({ deleteInstanceModels: jest.fn() }),
   useListProviderModels: () => ({
     listProviderModels: mockListProviderModels,
@@ -798,5 +799,149 @@ describe('model name matching', () => {
       'embedding-1',
     ]);
     expect(result.current.isModelAdded('gpt-4o')).toBe(true);
+  });
+});
+
+describe('useModelMutations handleAddModel tool support', () => {
+  beforeEach(() => {
+    mockAddInstanceModel.mockReset().mockResolvedValue({ code: 0 });
+  });
+
+  const renderMutations = () =>
+    renderHook(() =>
+      useModelMutations({
+        providerName: 'IteraCompute',
+        instanceName: 'saved-instance',
+        isDraftInstance: false,
+        hideActions: false,
+        resolveCreds: () => ({ apiKey: '', baseUrl: undefined }),
+        instance: undefined,
+        filteredModels: [],
+        instanceItems: [],
+        isModelAdded: () => false,
+        setCatalog: jest.fn(),
+        clearCatalogOverride: jest.fn(),
+      }),
+    );
+
+  it('maps static catalog tools="supported" to extra.is_tools=true when features are absent', async () => {
+    const { result } = renderMutations();
+    await act(async () => {
+      await result.current.handleAddModel({
+        name: 'deepseek/deepseek-v4.1-flash',
+        model_types: ['chat'],
+        max_tokens: 1048576,
+        features: null,
+        tools: 'supported',
+      });
+    });
+    expect(mockAddInstanceModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_name: 'deepseek/deepseek-v4.1-flash',
+        extra: { is_tools: true },
+      }),
+    );
+  });
+
+  it('preserves explicit tools=true and tools=false from live discovery', async () => {
+    const { result } = renderMutations();
+    await act(async () => {
+      await result.current.handleAddModel({
+        name: 'z-ai/glm-5.3-flash',
+        model_types: ['chat'],
+        max_tokens: 1048576,
+        features: null,
+        tools: true,
+      });
+      await result.current.handleAddModel({
+        name: 'plain-no-tools',
+        model_types: ['chat'],
+        max_tokens: 128000,
+        features: null,
+        tools: false,
+      });
+    });
+    expect(mockAddInstanceModel).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        model_name: 'z-ai/glm-5.3-flash',
+        extra: { is_tools: true },
+      }),
+    );
+    expect(mockAddInstanceModel).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        model_name: 'plain-no-tools',
+        extra: { is_tools: false },
+      }),
+    );
+  });
+
+  it('omits extra.is_tools when both features and tools support are unknown', async () => {
+    const { result } = renderMutations();
+    await act(async () => {
+      await result.current.handleAddModel({
+        name: 'remote-only-model',
+        model_types: ['chat'],
+        max_tokens: 128000,
+        features: null,
+      });
+    });
+    const call = mockAddInstanceModel.mock.calls[0][0];
+    expect(call.extra).toBeUndefined();
+  });
+
+  it('preserves explicit tools=false and defaults unknown support in draft model_info', () => {
+    const onInstanceModelsChange = jest.fn();
+    renderHook(() =>
+      useModelsDerived({
+        catalog: [
+          {
+            name: 'plain-no-tools',
+            model_types: ['chat'],
+            max_tokens: 128000,
+            features: null,
+            tools: false,
+          },
+          {
+            name: 'remote-only-model',
+            model_types: ['chat'],
+            max_tokens: 128000,
+            features: null,
+          },
+        ],
+        instanceModels: undefined,
+        instanceModelsLoading: false,
+        instanceModelsSucceeded: false,
+        draftModels: [
+          {
+            name: 'plain-no-tools',
+            model_types: ['chat'],
+            max_tokens: 128000,
+            features: null,
+            tools: false,
+          },
+          {
+            name: 'remote-only-model',
+            model_types: ['chat'],
+            max_tokens: 128000,
+            features: null,
+          },
+        ],
+        isDraftInstance: true,
+        onInstanceModelsChange,
+      }),
+    );
+
+    expect(onInstanceModelsChange).toHaveBeenCalledWith([
+      expect.objectContaining({
+        model_name: 'plain-no-tools',
+        extra: { is_tools: false },
+      }),
+      expect.objectContaining({
+        model_name: 'remote-only-model',
+        extra: { is_tools: true },
+      }),
+    ]);
   });
 });

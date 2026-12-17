@@ -190,6 +190,7 @@ type ListModelResponse struct {
 	// name rather than declared by the provider, so a catalog entry may
 	// override it when listings are merged.
 	ModelTypesInferred bool           `json:"-"`
+	Tools              *bool          `json:"tools,omitempty"`
 	Thinking           *ModelThinking `json:"thinking"`
 	MaxDimension       *int           `json:"max_dimension"`  // used by embedding models
 	MaxBatchSize       *int           `json:"max_batch_size"` // used by embedding models

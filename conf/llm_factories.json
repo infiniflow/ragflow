@@ -3656,6 +3656,14 @@
             "url": "https://api.tokenlab.amd.com/v1"
         },
         {
+            "name": "IteraCompute",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.iteracompute.com/v1"
+        },
+        {
             "name": "BF16",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",

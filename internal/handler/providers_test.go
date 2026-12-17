@@ -214,6 +214,30 @@ func TestMergeProviderModelsDoesNotUseMaxOutputAsContextWindow(t *testing.T) {
 	}
 }
 
+func TestMergeProviderModelsPreservesStaticMaxOutputAndToolsWhenRemoteOmitsThem(t *testing.T) {
+	var nilMaxOutput *int
+	static := []map[string]interface{}{
+		{"name": "deepseek/deepseek-v4.1-flash", "model_types": []string{"chat"}, "max_tokens": 1048576, "max_output": 390000, "tools": "supported"},
+		{"name": "glm-explicit-tools", "model_types": []string{"chat"}, "max_tokens": 1048576, "max_output": 131072, "tools": "supported"},
+	}
+	remote := []map[string]interface{}{
+		{"name": "deepseek/deepseek-v4.1-flash", "model_types": []string{"chat"}, "max_tokens": 1048576, "max_output": nilMaxOutput},
+		{"name": "glm-explicit-tools", "model_types": []string{"chat"}, "max_tokens": 1048576, "max_output": 131072, "tools": false},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	model := got["deepseek/deepseek-v4.1-flash"]
+	if model["max_output"] != 390000 {
+		t.Fatalf("max_output = %v, want static ceiling 390000", model["max_output"])
+	}
+	if model["tools"] != "supported" {
+		t.Fatalf("tools = %v, want static tools supported", model["tools"])
+	}
+	if got["glm-explicit-tools"]["tools"] != false {
+		t.Fatalf("explicit remote tools = %v, want false", got["glm-explicit-tools"]["tools"])
+	}
+}
+
 func TestMergeProviderModelsInheritsCatalogTypesOnConflict(t *testing.T) {
 	static := []map[string]interface{}{
 		{"name": "rerank-1", "model_types": []string{"rerank"}, "max_tokens": 1024},

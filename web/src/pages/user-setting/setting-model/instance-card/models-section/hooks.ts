@@ -113,6 +113,35 @@ export const hasToolFeature = (
   features.some((f) => TOOL_FEATURE_KEYS.includes(f));
 
 /**
+ * Resolve explicit tool-calling support from a provider model item.
+ * Returns `undefined` when neither `extra.is_tools`, `features`, nor `tools`
+ * declares tool support so callers can omit `is_tools` and preserve
+ * backend catalog defaults.
+ */
+export const resolveModelToolSupport = (
+  model: Pick<IProviderModelItem, 'features' | 'tools' | 'extra'>,
+): boolean | undefined => {
+  if (typeof model.extra?.is_tools === 'boolean') {
+    return model.extra.is_tools;
+  }
+  if (Array.isArray(model.features)) {
+    return hasToolFeature(model.features);
+  }
+  if (model.tools === 'supported' || model.tools === true) {
+    return true;
+  }
+  if (model.tools === 'unsupported' || model.tools === false) {
+    return false;
+  }
+  if (model.tools && typeof model.tools === 'object') {
+    if (typeof model.tools.support === 'boolean') {
+      return model.tools.support;
+    }
+  }
+  return undefined;
+};
+
+/**
  * Normalize the assorted shapes returned by the backend for a model's
  * `model_types` into a plain `string[]`.
  *  - already an array → as-is
@@ -134,15 +163,18 @@ export const buildModelInfo = (
   // an explicit per-model `extra.is_tools` below still overrides it.
   defaultToolsEnabled = false,
 ): IModelInfo[] =>
-  items.map((m) => ({
-    model_name: m.name,
-    model_type: m.model_types ?? [],
-    max_tokens: m.max_tokens ?? 0,
-    extra: {
-      is_tools: defaultToolsEnabled || hasToolFeature(m.features),
-      ...(m.extra ?? {}),
-    },
-  }));
+  items.map((m) => {
+    const toolSupport = resolveModelToolSupport(m);
+    return {
+      model_name: m.name,
+      model_type: m.model_types ?? [],
+      max_tokens: m.max_tokens ?? 0,
+      extra: {
+        is_tools: toolSupport ?? defaultToolsEnabled,
+        ...(m.extra ?? {}),
+      },
+    };
+  });
 
 /** Resolved credentials for catalog / verify / batch calls.
  *  `baseUrl` is `undefined` when the provider's form has no `base_url`
@@ -565,14 +597,25 @@ export function useModelsDerived({
   onInstanceModelsChange,
   onInstanceModelsEdited,
 }: UseModelsDerivedArgs) {
-  const catalogFeatures = useMemo(() => {
-    const map = new Map<string, string[]>();
+  const { catalogFeatures, catalogTools } = useMemo(() => {
+    const featureMap = new Map<string, string[]>();
+    const toolMap = new Map<string, boolean>();
     catalog.forEach((m) => {
-      if (Array.isArray(m.features) && m.features.length > 0) {
-        map.set(modelNameKey(m.name), m.features);
+      const key = modelNameKey(m.name);
+      const baseFeats = Array.isArray(m.features) ? m.features : [];
+      const toolSupport = resolveModelToolSupport(m);
+      if (toolSupport !== undefined) {
+        toolMap.set(key, toolSupport);
+      }
+      const merged =
+        toolSupport === true && !hasToolFeature(baseFeats)
+          ? [...baseFeats, 'is_tools']
+          : baseFeats;
+      if (merged.length > 0) {
+        featureMap.set(key, merged);
       }
     });
-    return map;
+    return { catalogFeatures: featureMap, catalogTools: toolMap };
   }, [catalog]);
 
   // For drafts the backend has no per-instance models yet, so the local
@@ -589,13 +632,22 @@ export function useModelsDerived({
     // `model_type` or `model_types`, and `features` is not on the
     // declared IInstanceModel interface.
     return sourceItems.map((im: any) => {
+      const key = modelNameKey(im.name);
       const model_types = normalizeModelTypes(
         im.model_types ?? im.model_type ?? [],
       );
+      const imToolSupport =
+        typeof im.is_tools === 'boolean'
+          ? im.is_tools
+          : resolveModelToolSupport(im);
+      const toolSupport = imToolSupport ?? catalogTools.get(key);
+      const rawCatalogFeats = catalogFeatures.get(key) ?? im.features ?? null;
       const catalogFeats =
-        catalogFeatures.get(modelNameKey(im.name)) ?? im.features ?? null;
+        toolSupport === false && Array.isArray(rawCatalogFeats)
+          ? rawCatalogFeats.filter((f) => !TOOL_FEATURE_KEYS.includes(f))
+          : rawCatalogFeats;
       const features =
-        im.is_tools && !hasToolFeature(catalogFeats)
+        toolSupport === true && !hasToolFeature(catalogFeats)
           ? [...(catalogFeats ?? []), 'is_tools']
           : catalogFeats;
       return {
@@ -603,10 +655,11 @@ export function useModelsDerived({
         max_tokens: im.max_tokens ?? 0,
         model_types,
         features,
+        ...(toolSupport !== undefined ? { tools: toolSupport } : {}),
         extra: im.extra,
       };
     });
-  }, [sourceItems, catalogFeatures]);
+  }, [sourceItems, catalogFeatures, catalogTools]);
 
   // Union of instance models + catalog, keyed by the normalized name (see
   // `modelNameKey`) — the catalog and an upstream listing can spell the same
@@ -996,6 +1049,14 @@ export function useModelMutations({
       clearCatalogOverride(model.name);
       return;
     }
+    const toolSupport = resolveModelToolSupport(model);
+    const extra =
+      toolSupport !== undefined || model.extra
+        ? {
+            ...(toolSupport !== undefined ? { is_tools: toolSupport } : {}),
+            ...(model.extra ?? {}),
+          }
+        : undefined;
     await addInstanceModel({
       provider_name: providerName,
       instance_name: instanceName,
@@ -1004,10 +1065,7 @@ export function useModelMutations({
       model_name: model.name,
       model_type: model.model_types ?? [],
       max_tokens: model.max_tokens ?? 0,
-      extra: {
-        is_tools: hasToolFeature(model.features),
-        ...(model.extra ?? {}),
-      },
+      ...(extra ? { extra } : {}),
     });
     clearCatalogOverride(model.name);
   };

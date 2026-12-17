@@ -327,15 +327,27 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 						if m.ContextLength != nil {
 							legacyMaxTokens = *m.ContextLength
 						}
-						remoteModels = append(remoteModels, map[string]interface{}{
+						var contextLengthVal interface{}
+						if m.ContextLength != nil {
+							contextLengthVal = *m.ContextLength
+						}
+						var maxOutputVal interface{}
+						if m.MaxOutput != nil {
+							maxOutputVal = *m.MaxOutput
+						}
+						entry := map[string]interface{}{
 							"name":        m.Name,
 							"model_types": m.ModelTypes,
 							// Internal merge hint, removed by mergeProviderModels.
 							"model_types_inferred": m.ModelTypesInferred,
-							"context_length":       m.ContextLength,
-							"max_output":           m.MaxOutput,
+							"context_length":       contextLengthVal,
+							"max_output":           maxOutputVal,
 							"max_tokens":           legacyMaxTokens,
-						})
+						}
+						if m.Tools != nil {
+							entry["tools"] = *m.Tools
+						}
+						remoteModels = append(remoteModels, entry)
 					}
 				} else if bedrockAPIKeyAuth {
 					return nil, common.NewCodedError(common.CodeServerError, err.Error())
@@ -438,6 +450,21 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 			}
 			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil {
 				m["max_tokens"] = maxTokens
+			}
+			maxOutPtr, isMaxOutPtr := m["max_output"].(*int)
+			if m["max_output"] == nil || (isMaxOutPtr && maxOutPtr == nil) {
+				if maxOutput, ok := existing["max_output"]; ok && maxOutput != nil {
+					m["max_output"] = maxOutput
+				} else {
+					m["max_output"] = nil
+				}
+			}
+			for _, field := range []string{"tools", "features", "thinking"} {
+				if m[field] == nil {
+					if val, ok := existing[field]; ok && val != nil {
+						m[field] = val
+					}
+				}
 			}
 			if existingName, ok := existing["name"].(string); ok {
 				name = existingName

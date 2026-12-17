@@ -142,6 +142,7 @@ export interface IProviderModelItem {
   max_tokens: number;
   model_types: string[];
   features: string[] | null;
+  tools?: string | boolean | { support?: boolean };
   /**
    * Per-model extra config forwarded through `model_info[].extra`
    * (e.g. SoMark's element-format / feature-config fields).
