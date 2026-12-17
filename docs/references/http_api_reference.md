@@ -330,6 +330,8 @@ curl --request POST \
 
 #### Response
 
+When the agent emits reasoning, streaming responses send it in `choices[0].delta.reasoning_content` with `content` set to `null`. Non-streaming responses collect it in `choices[0].message.reasoning_content`. Read `content` for the answer alone.
+
 Stream:
 
 ```json

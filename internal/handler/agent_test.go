@@ -1326,6 +1326,79 @@ func (c *captureChatRunner) RunAgent(_ context.Context, _, _, _ string, userInpu
 	return ch, nil
 }
 
+// Explicit reasoning and inline <think> blocks both reach the handler as
+// message events bracketed by start_to_think and end_to_think.
+func TestAgentChatCompletions_OpenAICompat_SeparatesReasoning(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	events := []canvas.RunEvent{
+		{Type: "message", Data: `{"start_to_think":true,"content":""}`},
+		{Type: "message", Data: `{"content":"draft"}`},
+		{Type: "message", Data: `{"content":" plan"}`},
+		{Type: "message", Data: `{"end_to_think":true,"content":""}`},
+		{Type: "message", Data: `{"content":"42"}`},
+		{Type: "message_end", Data: `{"reference":{"chunks":[]}}`},
+	}
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			body := fmt.Sprintf(`{"agent_id":"a1","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)
+			c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions", strings.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set("user", &entity.User{ID: "u1"})
+			c.Set("user_id", "u1")
+			h := &AgentHandler{chatRunner: &stubChatRunner{events: events}}
+			h.AgentChatCompletions(c)
+
+			var content, reasoning string
+			var reference any
+			var final map[string]any
+			if stream {
+				chunks, done := decodeOpenAICompatStream(t, w.Body.String())
+				if !done || len(chunks) != len(events)+1 {
+					t.Fatalf("unexpected stream: %s", w.Body.String())
+				}
+				for _, chunk := range chunks {
+					delta := chunk["choices"].([]any)[0].(map[string]any)["delta"].(map[string]any)
+					if s, ok := delta["reasoning_content"].(string); ok {
+						if delta["content"] != nil {
+							t.Errorf("reasoning delta should have null content: %v", delta)
+						}
+						reasoning += s
+					}
+					if s, ok := delta["content"].(string); ok {
+						content += s
+					}
+					if delta["reference"] != nil {
+						reference = delta["reference"]
+					}
+				}
+				final = chunks[len(chunks)-1]
+			} else {
+				if err := json.Unmarshal(w.Body.Bytes(), &final); err != nil {
+					t.Fatal(err)
+				}
+				message := final["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
+				content, _ = message["content"].(string)
+				reasoning, _ = message["reasoning_content"].(string)
+				reference = message["reference"]
+			}
+			if content != "42" || reasoning != "draft plan" {
+				t.Errorf("content = %q, reasoning_content = %q, want 42 and draft plan", content, reasoning)
+			}
+			if reference == nil || final["choices"].([]any)[0].(map[string]any)["finish_reason"] != "stop" {
+				t.Errorf("missing reference or stop: %s", w.Body.String())
+			}
+			usage := final["usage"].(map[string]any)
+			details := usage["completion_tokens_details"].(map[string]any)
+			want := tokenizer.NumTokensFromString("draft plan")
+			if int(details["reasoning_tokens"].(float64)) != want || int(usage["completion_tokens"].(float64)) != want+tokenizer.NumTokensFromString("42") {
+				t.Errorf("unexpected usage: %v", usage)
+			}
+		})
+	}
+}
+
 // TestAgentChatCompletions_OpenAICompat_NonStreamReturnsCompletion verifies
 // the non-stream branch returns the direct OpenAI completion object and that
 // Agent events are converted into one final assistant message.
