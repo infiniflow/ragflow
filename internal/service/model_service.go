@@ -277,6 +277,186 @@ func isExcludedTenantProvider(name string) bool {
 	return false
 }
 
+// knowledgebaseModelReference identifies a dataset that still points at a
+// model configuration being removed.
+type knowledgebaseModelReference struct {
+	ID   string
+	Name string
+}
+
+// modelDeletionScope describes every model reference invalidated by a delete
+// operation. Direct tenant_model ids and legacy composite names are matched
+// separately because datasets can store either form.
+type modelDeletionScope struct {
+	tenantID           string
+	modelIDs           map[string]struct{}
+	providerNames      map[string]struct{}
+	instanceKeys       map[string]struct{}
+	compositeModelKeys map[string]struct{}
+}
+
+func newModelDeletionScope(tenantID string) *modelDeletionScope {
+	return &modelDeletionScope{
+		tenantID:           tenantID,
+		modelIDs:           make(map[string]struct{}),
+		providerNames:      make(map[string]struct{}),
+		instanceKeys:       make(map[string]struct{}),
+		compositeModelKeys: make(map[string]struct{}),
+	}
+}
+
+func (s *modelDeletionScope) addModelID(id string) {
+	id = strings.TrimSpace(id)
+	if id != "" {
+		s.modelIDs[id] = struct{}{}
+	}
+}
+
+func (s *modelDeletionScope) addProvider(providerName string) {
+	providerName = strings.ToLower(strings.TrimSpace(providerName))
+	if providerName != "" {
+		s.providerNames[providerName] = struct{}{}
+	}
+}
+
+func (s *modelDeletionScope) addInstance(providerName, instanceName string) {
+	providerName = strings.ToLower(strings.TrimSpace(providerName))
+	instanceName = strings.ToLower(strings.TrimSpace(instanceName))
+	if providerName != "" && instanceName != "" {
+		s.instanceKeys[providerName+"\x00"+instanceName] = struct{}{}
+	}
+}
+
+func (s *modelDeletionScope) addModel(providerName, instanceName, modelName string) {
+	providerName = strings.ToLower(strings.TrimSpace(providerName))
+	instanceName = strings.ToLower(strings.TrimSpace(instanceName))
+	modelName = strings.ToLower(strings.TrimSpace(modelName))
+	if providerName != "" && instanceName != "" && modelName != "" {
+		s.compositeModelKeys[providerName+"\x00"+instanceName+"\x00"+modelName] = struct{}{}
+	}
+}
+
+func (s *modelDeletionScope) hasCompositeTargets() bool {
+	return len(s.providerNames) > 0 || len(s.instanceKeys) > 0 || len(s.compositeModelKeys) > 0
+}
+
+func (s *modelDeletionScope) matchesComposite(modelName, instanceName, providerName string) bool {
+	providerKey := strings.ToLower(strings.TrimSpace(providerName))
+	if providerKey == "" {
+		return false
+	}
+	if _, ok := s.providerNames[providerKey]; ok {
+		return true
+	}
+	instanceKey := providerKey + "\x00" + strings.ToLower(strings.TrimSpace(instanceName))
+	if _, ok := s.instanceKeys[instanceKey]; ok {
+		return true
+	}
+	modelKey := instanceKey + "\x00" + strings.ToLower(strings.TrimSpace(modelName))
+	_, ok := s.compositeModelKeys[modelKey]
+	return ok
+}
+
+func (s *modelDeletionScope) matchesKnowledgebase(kb *entity.Knowledgebase) bool {
+	if kb == nil {
+		return false
+	}
+	if kb.TenantEmbdID != nil {
+		if _, ok := s.modelIDs[strings.TrimSpace(*kb.TenantEmbdID)]; ok {
+			return true
+		}
+	}
+	embdID := strings.TrimSpace(kb.EmbdID)
+	if embdID == "" {
+		return false
+	}
+	if _, ok := s.modelIDs[embdID]; ok {
+		return true
+	}
+	if !strings.Contains(embdID, "@") {
+		return false
+	}
+	modelName, instanceName, providerName, err := common.ParseCompositeModelName(embdID)
+	if err != nil {
+		return false
+	}
+	return s.matchesComposite(modelName, instanceName, providerName)
+}
+
+// modelReferenceConflictError reports datasets that would be left pointing at
+// a removed model configuration. The caller maps it to a conflict response.
+type modelReferenceConflictError struct {
+	resource       string
+	knowledgebases []knowledgebaseModelReference
+}
+
+func (e *modelReferenceConflictError) Error() string {
+	refs := make([]string, 0, len(e.knowledgebases))
+	for _, kb := range e.knowledgebases {
+		if kb.Name != "" {
+			refs = append(refs, fmt.Sprintf("%s (%s)", kb.ID, kb.Name))
+		} else {
+			refs = append(refs, kb.ID)
+		}
+	}
+	return fmt.Sprintf("%s cannot be deleted because it is referenced by knowledge bases: %s", e.resource, strings.Join(refs, ", "))
+}
+
+func (m *ModelProviderService) ensureNoKnowledgebaseModelReferences(ctx context.Context, db *gorm.DB, resource string, scope *modelDeletionScope) error {
+	refs, err := findKnowledgebasesReferencingModels(ctx, db, scope)
+	if err != nil {
+		return err
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	return &modelReferenceConflictError{resource: resource, knowledgebases: refs}
+}
+
+func findKnowledgebasesReferencingModels(ctx context.Context, db *gorm.DB, scope *modelDeletionScope) ([]knowledgebaseModelReference, error) {
+	if scope == nil || (len(scope.modelIDs) == 0 && !scope.hasCompositeTargets()) {
+		return nil, nil
+	}
+	if db == nil || !db.Migrator().HasTable(&entity.Knowledgebase{}) {
+		return nil, nil
+	}
+	query := db.WithContext(ctx).Model(&entity.Knowledgebase{})
+	condition := ""
+	args := make([]interface{}, 0, 4)
+	if len(scope.modelIDs) > 0 {
+		ids := make([]string, 0, len(scope.modelIDs))
+		for id := range scope.modelIDs {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		condition = "(tenant_embd_id IN ? OR embd_id IN ?)"
+		args = append(args, ids, ids)
+	}
+	if scope.hasCompositeTargets() {
+		if condition != "" {
+			condition += " OR "
+		}
+		composite := "embd_id LIKE ?"
+		if scope.tenantID != "" {
+			composite = "tenant_id = ? AND " + composite
+			args = append(args, scope.tenantID)
+		}
+		args = append(args, "%@%")
+		condition += "(" + composite + ")"
+	}
+	var kbs []entity.Knowledgebase
+	if err := query.Where(condition, args...).Order("id ASC").Find(&kbs).Error; err != nil {
+		return nil, err
+	}
+	refs := make([]knowledgebaseModelReference, 0)
+	for i := range kbs {
+		if scope.matchesKnowledgebase(&kbs[i]) {
+			refs = append(refs, knowledgebaseModelReference{ID: kbs[i].ID, Name: kbs[i].Name})
+		}
+	}
+	return refs, nil
+}
+
 func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, providerName string) (common.ErrorCode, error) {
 	provider, err := m.resolveProviderInTenant(ctx, providerName, permission.OperationDelete)
 	if err != nil {
@@ -287,56 +467,80 @@ func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, provider
 		return common.CodeNotFound, fmt.Errorf("provider %s not found", providerName)
 	}
 
-	// Delete all models and instances under this provider.
-	instances, err := m.modelInstanceDAO.GetAllInstancesByProviderID(ctx, dao.DB, provider.ID)
-	if err != nil {
-		return common.CodeServerError, err
-	}
-	for _, instance := range instances {
-		if err = permission.NewDatabaseChecker(dao.DB).CheckResource(
-			ctx,
-			permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID},
-			permission.OperationDelete,
-		); err != nil {
-			code, normalizedErr := permissionresponse.NormalizeHidden(err)
-			return code, normalizedErr
+	// Validate references and delete all models, instances and the provider in
+	// one transaction so a referenced provider cannot be partially removed.
+	var resultCode common.ErrorCode
+	var resultErr error
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		instances, err := m.modelInstanceDAO.GetAllInstancesByProviderID(ctx, tx, provider.ID)
+		if err != nil {
+			return err
 		}
-		models, modelErr := m.modelDAO.GetModelsByInstanceID(ctx, dao.DB, instance.ID)
-		if modelErr != nil {
-			return common.CodeServerError, modelErr
-		}
-		for _, model := range models {
-			if err = permission.NewDatabaseChecker(dao.DB).CheckResource(
+		scope := newModelDeletionScope(provider.TenantID)
+		scope.addProvider(provider.ProviderName)
+		instanceIDs := make([]string, 0, len(instances))
+		for _, instance := range instances {
+			if err = permission.NewDatabaseChecker(tx).CheckResource(
 				ctx,
-				permission.ResourceRef{Kind: permission.ResourceKindModel, ID: model.ID},
+				permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID},
 				permission.OperationDelete,
 			); err != nil {
-				code, normalizedErr := permissionresponse.NormalizeHidden(err)
-				return code, normalizedErr
+				resultCode, resultErr = permissionresponse.NormalizeHidden(err)
+				return resultErr
+			}
+			scope.addInstance(provider.ProviderName, instance.InstanceName)
+			models, modelErr := m.modelDAO.GetModelsByInstanceID(ctx, tx, instance.ID)
+			if modelErr != nil {
+				return modelErr
+			}
+			for _, model := range models {
+				if err = permission.NewDatabaseChecker(tx).CheckResource(
+					ctx,
+					permission.ResourceRef{Kind: permission.ResourceKindModel, ID: model.ID},
+					permission.OperationDelete,
+				); err != nil {
+					resultCode, resultErr = permissionresponse.NormalizeHidden(err)
+					return resultErr
+				}
+				scope.addModelID(model.ID)
+			}
+			instanceIDs = append(instanceIDs, instance.ID)
+		}
+
+		if err := m.ensureNoKnowledgebaseModelReferences(ctx, tx, fmt.Sprintf("model provider %q", provider.ProviderName), scope); err != nil {
+			return err
+		}
+
+		if len(instanceIDs) > 0 {
+			if _, err = m.modelDAO.DeleteByInstanceIDs(ctx, tx, instanceIDs); err != nil {
+				return err
+			}
+			if _, err = m.modelInstanceDAO.DeleteByProviderID(ctx, tx, provider.ID); err != nil {
+				return err
 			}
 		}
-	}
-	if len(instances) > 0 {
-		instanceIDs := make([]string, len(instances))
-		for i, inst := range instances {
-			instanceIDs[i] = inst.ID
-		}
-		if _, err = m.modelDAO.DeleteByInstanceIDs(ctx, dao.DB, instanceIDs); err != nil {
-			return common.CodeServerError, err
-		}
-		if _, err = m.modelInstanceDAO.DeleteByProviderID(ctx, dao.DB, provider.ID); err != nil {
-			return common.CodeServerError, err
-		}
-	}
 
-	deleted, err := m.modelProviderDAO.DeleteByID(ctx, dao.DB, provider.ID)
+		deleted, err := m.modelProviderDAO.DeleteByID(ctx, tx, provider.ID)
+		if err != nil {
+			return err
+		}
+		if deleted != 1 {
+			resultCode = common.CodeNotFound
+			resultErr = fmt.Errorf("provider %s not found", providerName)
+			return resultErr
+		}
+		return nil
+	})
 	if err != nil {
+		if resultErr != nil {
+			return resultCode, resultErr
+		}
+		var conflict *modelReferenceConflictError
+		if errors.As(err, &conflict) {
+			return common.CodeConflict, conflict
+		}
 		return common.CodeServerError, err
 	}
-	if deleted != 1 {
-		return common.CodeNotFound, fmt.Errorf("provider %s not found", providerName)
-	}
-
 	return common.CodeSuccess, nil
 }
 
@@ -2408,7 +2612,9 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	// Mirrors Python's drop_provider_instances which returns error immediately
 	// if any instance does not exist, without performing partial deletion.
 	notExistInstances := make([]string, 0)
+	resolvedInstances := make([]*entity.TenantModelInstance, 0, len(instanceIDOrNames))
 	instanceIDs := make([]string, 0, len(instanceIDOrNames))
+	instanceNames := make([]string, 0, len(instanceIDOrNames))
 	for _, idOrName := range instanceIDOrNames {
 		instance, resolveErr := m.resolveInstance(ctx, provider, idOrName)
 		if resolveErr != nil {
@@ -2421,7 +2627,6 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 			}
 			return common.CodeServerError, resolveErr
 		}
-		instanceIDs = append(instanceIDs, instance.ID)
 		if err = permission.NewDatabaseChecker(dao.DB).CheckResource(
 			ctx,
 			permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID},
@@ -2444,18 +2649,47 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 				return code, normalizedErr
 			}
 		}
+		resolvedInstances = append(resolvedInstances, instance)
+		instanceIDs = append(instanceIDs, instance.ID)
+		instanceNames = append(instanceNames, instance.InstanceName)
 	}
 
 	if len(notExistInstances) > 0 {
 		return common.CodeNotFound, fmt.Errorf("no instance found for provider %q and instances %q", providerIDOrName, notExistInstances)
 	}
 
-	// Second pass: delete models and instances by IDs atomically.
-	// Mirrors Python's: delete_models_by_instance_ids(instance_ids)
-	//                   TenantModelInstanceService.delete_by_ids(instance_ids)
-	// Both deletes share one transaction so a failure of the instance delete
-	// cannot leave the tenant models already removed (partial deletion).
+	// Second pass: validate permissions and references, then delete models and
+	// instances atomically.
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		scope := newModelDeletionScope(provider.TenantID)
+		for _, instance := range resolvedInstances {
+			if err := permission.NewDatabaseChecker(tx).CheckResource(
+				ctx,
+				permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID},
+				permission.OperationDelete,
+			); err != nil {
+				return err
+			}
+			scope.addInstance(provider.ProviderName, instance.InstanceName)
+			models, modelErr := m.modelDAO.GetModelsByInstanceID(ctx, tx, instance.ID)
+			if modelErr != nil {
+				return modelErr
+			}
+			for _, model := range models {
+				if err := permission.NewDatabaseChecker(tx).CheckResource(
+					ctx,
+					permission.ResourceRef{Kind: permission.ResourceKindModel, ID: model.ID},
+					permission.OperationDelete,
+				); err != nil {
+					return err
+				}
+				scope.addModelID(model.ID)
+			}
+		}
+		resource := fmt.Sprintf("model instance %q of provider %q", strings.Join(instanceNames, ", "), provider.ProviderName)
+		if err := m.ensureNoKnowledgebaseModelReferences(ctx, tx, resource, scope); err != nil {
+			return err
+		}
 		if _, err := m.modelDAO.DeleteByInstanceIDs(ctx, tx, instanceIDs); err != nil {
 			return err
 		}
@@ -2465,6 +2699,14 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 		return nil
 	})
 	if err != nil {
+		var conflict *modelReferenceConflictError
+		if errors.As(err, &conflict) {
+			return common.CodeConflict, conflict
+		}
+		if permissionresponse.IsPermissionError(err) {
+			code, normalizedErr := permissionresponse.NormalizeHidden(err)
+			return code, normalizedErr
+		}
 		return common.CodeServerError, err
 	}
 
@@ -2498,48 +2740,73 @@ func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerI
 		return code, normalizedErr
 	}
 
-	// Fetch all models under this instance and validate all requested names exist.
-	modelObjs, err := m.modelDAO.GetModelsByInstanceID(ctx, dao.DB, instance.ID)
-	if err != nil {
-		return common.CodeServerError, err
-	}
-
-	existingNames := make(map[string]struct{}, len(modelObjs))
-	for _, obj := range modelObjs {
-		existingNames[obj.ModelName] = struct{}{}
-	}
-
-	notExist := make([]string, 0)
-	for _, name := range modelNames {
-		if _, ok := existingNames[name]; !ok {
-			notExist = append(notExist, name)
+	var resultCode common.ErrorCode
+	var resultErr error
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Fetch all models under this instance and validate all requested names exist.
+		modelObjs, err := m.modelDAO.GetModelsByInstanceID(ctx, tx, instance.ID)
+		if err != nil {
+			return err
 		}
-	}
-	if len(notExist) > 0 {
-		return common.CodeNotFound, fmt.Errorf("models %v not found for provider '%s' and instance '%s'", notExist, providerIDOrName, instanceIDOrName)
-	}
 
-	// Collect IDs of only the requested models to delete.
-	requestedNames := make(map[string]struct{}, len(modelNames))
-	for _, name := range modelNames {
-		requestedNames[name] = struct{}{}
-	}
-	idsToDelete := make([]string, 0, len(modelNames))
-	for _, obj := range modelObjs {
-		if _, ok := requestedNames[obj.ModelName]; ok {
-			if err = permission.NewDatabaseChecker(dao.DB).CheckResource(
-				ctx,
-				permission.ResourceRef{Kind: permission.ResourceKindModel, ID: obj.ID},
-				permission.OperationDelete,
-			); err != nil {
-				code, normalizedErr := permissionresponse.NormalizeHidden(err)
-				return code, normalizedErr
+		existingNames := make(map[string]struct{}, len(modelObjs))
+		for _, obj := range modelObjs {
+			existingNames[obj.ModelName] = struct{}{}
+		}
+
+		notExist := make([]string, 0)
+		for _, name := range modelNames {
+			if _, ok := existingNames[name]; !ok {
+				notExist = append(notExist, name)
 			}
-			idsToDelete = append(idsToDelete, obj.ID)
 		}
-	}
+		if len(notExist) > 0 {
+			resultCode = common.CodeNotFound
+			resultErr = fmt.Errorf("models %v not found for provider '%s' and instance '%s'", notExist, providerIDOrName, instanceIDOrName)
+			return resultErr
+		}
 
-	if _, err = m.modelDAO.UpdateStatusByIDsAndScope(ctx, dao.DB, idsToDelete, provider.ID, instance.ID, "inactive"); err != nil {
+		// Collect IDs of only the requested models to delete.
+		requestedNames := make(map[string]struct{}, len(modelNames))
+		for _, name := range modelNames {
+			requestedNames[name] = struct{}{}
+		}
+		scope := newModelDeletionScope(provider.TenantID)
+		idsToDelete := make([]string, 0, len(modelNames))
+		for _, obj := range modelObjs {
+			if _, ok := requestedNames[obj.ModelName]; ok {
+				if err = permission.NewDatabaseChecker(tx).CheckResource(
+					ctx,
+					permission.ResourceRef{Kind: permission.ResourceKindModel, ID: obj.ID},
+					permission.OperationDelete,
+				); err != nil {
+					resultCode, resultErr = permissionresponse.NormalizeHidden(err)
+					return resultErr
+				}
+				idsToDelete = append(idsToDelete, obj.ID)
+				scope.addModelID(obj.ID)
+				scope.addModel(provider.ProviderName, instance.InstanceName, obj.ModelName)
+			}
+		}
+
+		resource := fmt.Sprintf("model(s) %q of provider %q", strings.Join(modelNames, ", "), provider.ProviderName)
+		if err = m.ensureNoKnowledgebaseModelReferences(ctx, tx, resource, scope); err != nil {
+			return err
+		}
+
+		if _, err = m.modelDAO.UpdateStatusByIDsAndScope(ctx, tx, idsToDelete, provider.ID, instance.ID, "inactive"); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		if resultErr != nil {
+			return resultCode, resultErr
+		}
+		var conflict *modelReferenceConflictError
+		if errors.As(err, &conflict) {
+			return common.CodeConflict, conflict
+		}
 		return common.CodeServerError, err
 	}
 
