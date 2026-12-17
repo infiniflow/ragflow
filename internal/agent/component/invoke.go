@@ -206,7 +206,14 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	}
 
 	// Form variables supply request fields unless an explicit body is configured.
-	if _, explicit := inputs["body"]; !explicit {
+	//
+	// "Explicit" means a non-blank string. Key presence is not enough: Begin
+	// publishes the caller's request sections as node outputs and eino hands them
+	// downstream as inputs, so on a webhook canvas inputs["body"] is the request
+	// payload (a map) - present, but not a body. Treating it as one skipped the
+	// variables path and sent an empty request.
+	bodyText, _ := inputs["body"].(string)
+	if strings.TrimSpace(bodyText) == "" {
 		fields := map[string]any{}
 		variables, _ := inputs["variables"].([]any)
 		for _, raw := range variables {
@@ -258,14 +265,14 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 				if err != nil {
 					return nil, fmt.Errorf("Invoke: encode variables: %w", err)
 				}
-				inputs["body"] = string(encoded)
+				bodyText = string(encoded)
 			}
 		}
 	}
 
 	var body io.Reader
-	if s, ok := inputs["body"].(string); ok != false && s != "" {
-		body = bytes.NewReader([]byte(s))
+	if strings.TrimSpace(bodyText) != "" {
+		body = bytes.NewReader([]byte(bodyText))
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
@@ -276,14 +283,29 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		req.Header.Set("Content-Type", contentType)
 	}
 	req.Header.Set("User-Agent", defaultInvokeUserAgent)
-	headers, err := invokeHeaders(inputs["headers"])
+	// Headers come from the node's own params, never from upstream inputs: Begin
+	// publishes the caller's headers under the same key, so reading the merged
+	// inputs would let a webhook caller choose our outbound Host/Authorization.
+	headers, err := invokeHeaders(i.params["headers"])
 	if err != nil {
 		return nil, err
 	}
+	state, stateErr := runtime.GetStateFromContext(ctx)
 	for k, v := range headers {
-		if s, ok := v.(string); ok {
-			req.Header.Set(k, s)
+		s, ok := v.(string)
+		if !ok {
+			continue
 		}
+		if runtime.VarRefPattern.MatchString(s) {
+			if stateErr != nil || state == nil {
+				return nil, fmt.Errorf("Invoke: header %q: cannot resolve variable reference", k)
+			}
+			s, err = runtime.ResolveTemplate(s, state)
+			if err != nil {
+				return nil, fmt.Errorf("Invoke: header %q: %w", k, err)
+			}
+		}
+		req.Header.Set(k, s)
 	}
 
 	// Step 3: build the client. When a proxy is configured, the
@@ -518,7 +540,7 @@ func (i *InvokeComponent) Inputs() map[string]string {
 	return map[string]string{
 		"method":       "HTTP method: GET, POST, PUT, or DELETE (case-insensitive).",
 		"url":          "Target URL; can be a {{...}} reference resolved upstream.",
-		"headers":      "Optional map of string headers.",
+		"headers":      "Optional map of string headers, read from node configuration only; {{...}} values are resolved against canvas state before sending and unresolved references fail the request. An upstream value under the same key is ignored so a webhook caller cannot set outbound headers.",
 		"body":         "Optional request body (string).",
 		"timeout":      "Per-request timeout in seconds; default 30.",
 		"proxy":        "Optional proxy URL (e.g. http://host:3128).",

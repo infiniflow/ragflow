@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"reflect"
 	"strconv"
@@ -888,5 +889,141 @@ func TestCloneInvokeParamsDetaches(t *testing.T) {
 	}
 	if in["a"] != 1 || out["a"] != 1 {
 		t.Fatalf("unexpected values in=%v out=%v", in, out)
+	}
+}
+
+// TestInvokeIgnoresUpstreamHeaders pins the header contract: Begin republishes
+// the incoming webhook's headers as a node output, so inputs["headers"] is
+// caller-controlled, and a node that configures no headers must send none.
+// Otherwise a webhook caller picks the outbound Authorization (or Host) by
+// adding a header to the call.
+//
+// The node deliberately configures no headers: with headers configured,
+// mergeInputs already lets the params win, so an assertion on that shape would
+// pass even while caller headers were honoured.
+func TestInvokeIgnoresUpstreamHeaders(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	var (
+		sent http.Header
+		hits int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		sent = r.Header.Clone()
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	c, err := NewInvokeComponent(map[string]any{
+		"method": "GET",
+		"url":    srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewInvokeComponent: %v", err)
+	}
+	out, err := c.Invoke(t.Context(), nil, map[string]any{
+		"headers": map[string]any{
+			"X-Injected":    "boom",
+			"Authorization": "Bearer caller",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("the node never reached the endpoint (hits=%d, output=%v) — the assertion below would be vacuous", hits, out)
+	}
+	if got := sent.Get("X-Injected"); got != "" {
+		t.Errorf("X-Injected leaked from upstream inputs: %q", got)
+	}
+	if got := sent.Get("Authorization"); got != "" {
+		t.Errorf("Authorization leaked from upstream inputs: %q", got)
+	}
+}
+
+// TestInvokeResolvesHeaderReferences pins that configured header values resolve
+// {{...}} references against the canvas state, while literal headers pass
+// through unchanged.
+func TestInvokeResolvesHeaderReferences(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	var sent http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = r.Header.Clone()
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	state := runtime.NewCanvasState("run-1", "session-1")
+	state.SetVar("begin", "headers.token", "secret-token")
+	ctx := runtime.WithState(t.Context(), state)
+
+	c, err := NewInvokeComponent(map[string]any{
+		"method": "GET",
+		"url":    srv.URL,
+		"headers": map[string]any{
+			"Authorization": "Bearer {{begin@headers.token}}",
+			"X-Static":      "literal",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewInvokeComponent: %v", err)
+	}
+	if _, err := c.Invoke(ctx, nil, map[string]any{}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got := sent.Get("Authorization"); got != "Bearer secret-token" {
+		t.Errorf("Authorization = %q, want the resolved reference", got)
+	}
+	if got := sent.Get("X-Static"); got != "literal" {
+		t.Errorf("X-Static = %q, want the literal header unchanged", got)
+	}
+}
+
+// TestInvokeUnresolvedHeaderReferenceFailsBeforeRequest pins the fail-closed
+// side of header resolution: the error names the header and no request leaves
+// the process when the state or the referenced variable is missing.
+func TestInvokeUnresolvedHeaderReferenceFailsBeforeRequest(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	state := runtime.NewCanvasState("run-1", "session-1")
+	tests := []struct {
+		name string
+		ctx  context.Context
+	}{
+		{name: "no state", ctx: t.Context()},
+		{name: "missing variable", ctx: runtime.WithState(t.Context(), state)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := NewInvokeComponent(map[string]any{
+				"method": "GET",
+				"url":    srv.URL,
+				"headers": map[string]any{
+					"Authorization": "Bearer {{begin@headers.token}}",
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewInvokeComponent: %v", err)
+			}
+			_, err = c.Invoke(tt.ctx, nil, map[string]any{})
+			if err == nil {
+				t.Fatal("Invoke succeeded with an unresolved header reference, want error")
+			}
+			if !strings.Contains(err.Error(), `header "Authorization"`) {
+				t.Errorf("error = %q, want it to name the header", err)
+			}
+			if hits != 0 {
+				t.Fatalf("endpoint reached %d times, want 0", hits)
+			}
+		})
 	}
 }

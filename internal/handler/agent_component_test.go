@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -332,6 +333,65 @@ func TestDebugComponent_FlatSavedParams(t *testing.T) {
 				t.Errorf("want malformed DSL error and no debug data; body=%s", w.Body.String())
 			}
 		})
+	}
+}
+
+func TestDebugComponent_InvokeHeaderResolvesDebugBinding(t *testing.T) {
+	t.Setenv("ALLOW_ANY_HOST", "true")
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte("debug-authorized"))
+	}))
+	defer srv.Close()
+
+	cv := &entity.UserCanvas{
+		ID: "c1",
+		DSL: map[string]any{
+			"components": map[string]any{
+				"workorder": map[string]any{
+					"obj": map[string]any{
+						"component_name": "Invoke",
+						"params": map[string]any{
+							"url":    srv.URL,
+							"method": "GET",
+							"headers": map[string]any{
+								"Authorization": "Bearer {{begin@headers.token}}",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+
+	body := `{"params":{"begin@headers.token":{"value":"debug-token"}}}`
+	c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/workorder/debug", body)
+	c.Params = gin.Params{
+		{Key: "canvas_id", Value: "c1"},
+		{Key: "component_id", Value: "workorder"},
+	}
+	h.DebugComponent(c)
+
+	if w.Code != 200 {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var env struct {
+		Code int                    `json:"code"`
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode: %v (body=%s)", err, w.Body.String())
+	}
+	if env.Code != 0 {
+		t.Fatalf("code = %d, want 0; body=%s", env.Code, w.Body.String())
+	}
+	if env.Data["result"] != "debug-authorized" {
+		t.Errorf("data.result = %v, want debug-authorized", env.Data["result"])
+	}
+	if gotAuth != "Bearer debug-token" {
+		t.Errorf("Invoke sent Authorization = %q, want the resolved Debug binding", gotAuth)
 	}
 }
 
