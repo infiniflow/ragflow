@@ -802,7 +802,6 @@ describe('model name matching', () => {
   });
 });
 
-
 describe('useModelMutations handleAddModel tool support', () => {
   beforeEach(() => {
     mockAddInstanceModel.mockReset().mockResolvedValue({ code: 0 });
@@ -890,5 +889,59 @@ describe('useModelMutations handleAddModel tool support', () => {
     });
     const call = mockAddInstanceModel.mock.calls[0][0];
     expect(call.extra).toBeUndefined();
+  });
+
+  it('preserves explicit tools=false and defaults unknown support in draft model_info', () => {
+    const onInstanceModelsChange = jest.fn();
+    renderHook(() =>
+      useModelsDerived({
+        catalog: [
+          {
+            name: 'plain-no-tools',
+            model_types: ['chat'],
+            max_tokens: 128000,
+            features: null,
+            tools: false,
+          },
+          {
+            name: 'remote-only-model',
+            model_types: ['chat'],
+            max_tokens: 128000,
+            features: null,
+          },
+        ],
+        instanceModels: undefined,
+        instanceModelsLoading: false,
+        instanceModelsSucceeded: false,
+        draftModels: [
+          {
+            name: 'plain-no-tools',
+            model_types: ['chat'],
+            max_tokens: 128000,
+            features: null,
+            tools: false,
+          },
+          {
+            name: 'remote-only-model',
+            model_types: ['chat'],
+            max_tokens: 128000,
+            features: null,
+          },
+        ],
+        isDraftInstance: true,
+        onInstanceModelsChange,
+      }),
+    );
+
+    expect(onInstanceModelsChange).toHaveBeenCalledWith([
+      expect.objectContaining({
+        model_name: 'plain-no-tools',
+        extra: { is_tools: false },
+      }),
+      expect.objectContaining({
+        model_name: 'remote-only-model',
+        extra: { is_tools: true },
+      }),
+    ]);
   });
 });

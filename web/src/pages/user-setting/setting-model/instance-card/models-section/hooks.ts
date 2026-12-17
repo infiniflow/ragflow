@@ -597,20 +597,25 @@ export function useModelsDerived({
   onInstanceModelsChange,
   onInstanceModelsEdited,
 }: UseModelsDerivedArgs) {
-  const catalogFeatures = useMemo(() => {
-    const map = new Map<string, string[]>();
+  const { catalogFeatures, catalogTools } = useMemo(() => {
+    const featureMap = new Map<string, string[]>();
+    const toolMap = new Map<string, boolean>();
     catalog.forEach((m) => {
+      const key = modelNameKey(m.name);
       const baseFeats = Array.isArray(m.features) ? m.features : [];
       const toolSupport = resolveModelToolSupport(m);
+      if (toolSupport !== undefined) {
+        toolMap.set(key, toolSupport);
+      }
       const merged =
         toolSupport === true && !hasToolFeature(baseFeats)
           ? [...baseFeats, 'is_tools']
           : baseFeats;
       if (merged.length > 0) {
-        map.set(modelNameKey(m.name), merged);
+        featureMap.set(key, merged);
       }
     });
-    return map;
+    return { catalogFeatures: featureMap, catalogTools: toolMap };
   }, [catalog]);
 
   // For drafts the backend has no per-instance models yet, so the local
@@ -627,13 +632,22 @@ export function useModelsDerived({
     // `model_type` or `model_types`, and `features` is not on the
     // declared IInstanceModel interface.
     return sourceItems.map((im: any) => {
+      const key = modelNameKey(im.name);
       const model_types = normalizeModelTypes(
         im.model_types ?? im.model_type ?? [],
       );
+      const imToolSupport =
+        typeof im.is_tools === 'boolean'
+          ? im.is_tools
+          : resolveModelToolSupport(im);
+      const toolSupport = imToolSupport ?? catalogTools.get(key);
+      const rawCatalogFeats = catalogFeatures.get(key) ?? im.features ?? null;
       const catalogFeats =
-        catalogFeatures.get(modelNameKey(im.name)) ?? im.features ?? null;
+        toolSupport === false && Array.isArray(rawCatalogFeats)
+          ? rawCatalogFeats.filter((f) => !TOOL_FEATURE_KEYS.includes(f))
+          : rawCatalogFeats;
       const features =
-        im.is_tools && !hasToolFeature(catalogFeats)
+        toolSupport === true && !hasToolFeature(catalogFeats)
           ? [...(catalogFeats ?? []), 'is_tools']
           : catalogFeats;
       return {
@@ -641,10 +655,11 @@ export function useModelsDerived({
         max_tokens: im.max_tokens ?? 0,
         model_types,
         features,
+        ...(toolSupport !== undefined ? { tools: toolSupport } : {}),
         extra: im.extra,
       };
     });
-  }, [sourceItems, catalogFeatures]);
+  }, [sourceItems, catalogFeatures, catalogTools]);
 
   // Union of instance models + catalog, keyed by the normalized name (see
   // `modelNameKey`) — the catalog and an upstream listing can spell the same
