@@ -20,6 +20,7 @@ package opengauss
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -62,6 +63,196 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = engine.Close() })
 	testStorageRoundTrip(t, engine)
+	t.Run("PDF extensions share one JSONB object", func(t *testing.T) {
+		ctx := t.Context()
+		table := "og_outline_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		t.Cleanup(func() { _ = engine.DropChunkStore(context.Background(), table, "") })
+		outline := []any{map[string]any{"title": "Intro", "depth": float64(1)}, map[string]any{"title": "Details", "depth": float64(2)}}
+		// Compare serialized values across the float64 input and lossless JSON decoder.
+		outlineJSON, err := json.Marshal(outline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameOutline := func(value any) bool {
+			data, err := json.Marshal(value)
+			return err == nil && string(data) == string(outlineJSON)
+		}
+		row := map[string]any{"id": "first", "__outline__": outline, "extra": map[string]any{"flag": true, "count": 3}, "table": map[string]any{"cells": []any{"a", "b"}}}
+		if _, err := engine.InsertChunks(ctx, []map[string]any{row}, table, "kb", ""); err != nil {
+			t.Fatal(err)
+		}
+		var typ string
+		if err := engine.db.QueryRowContext(ctx, "SELECT pg_typeof(extra)::text FROM "+quoteIdent(table)).Scan(&typ); err != nil || typ != "jsonb" {
+			t.Fatalf("extra type %q: %v", typ, err)
+		}
+		if err := engine.UpdateChunks(ctx, map[string]any{"id": "first"}, map[string]any{"table": map[string]any{"cells": []any{"c"}}}, table, "kb"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := engine.Search(ctx, &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"kb"}, SelectFields: []string{"__outline__", "table"}, Filter: map[string]any{"flag": true, "count": 3}})
+		if err != nil || len(res.Chunks) != 1 {
+			t.Fatalf("filtered read: %v, %v", res, err)
+		}
+		got := res.Chunks[0]
+		if !sameOutline(got["__outline__"]) || !reflect.DeepEqual(got["table"], map[string]any{"cells": []any{"c"}}) || len(got) != 3 {
+			t.Fatalf("projected fields: %#v", got)
+		}
+		if err := engine.UpdateChunks(ctx, map[string]any{"id": "first"}, map[string]any{"remove": "table"}, table, "kb"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := engine.GetChunk(ctx, table, "first", []string{"kb"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = raw.(map[string]any)
+		if _, ok := got["table"]; ok || !sameOutline(got["__outline__"]) || got["flag"] != true {
+			t.Fatalf("key removal: %#v", got)
+		}
+	})
+	t.Run("extension semantics", func(t *testing.T) {
+		ctx := t.Context()
+		table := "og_extra_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		cleanupTestStore(t, func(ctx context.Context) error { return engine.DropChunkStore(ctx, table, "") })
+		const large = int64(9007199254740993)
+		rows := []map[string]any{
+			{"id": "a", "custom": nil, "counter_int": large},
+			{"id": "b", "custom": false},
+			{"id": "c", "custom": 0},
+			{"id": "d", "extra": map[string]any{"old": true}},
+		}
+		if _, err := engine.InsertChunks(ctx, rows, table, "kb", ""); err != nil {
+			t.Fatal(err)
+		}
+		get := func(t *testing.T, id string) map[string]any {
+			t.Helper()
+			raw, err := engine.GetChunk(ctx, table, id, []string{"kb"})
+			if err != nil || raw == nil {
+				t.Fatalf("get %s: %v, %v", id, raw, err)
+			}
+			return raw.(map[string]any)
+		}
+		t.Run("large integer", func(t *testing.T) {
+			if v := get(t, "a")["counter_int"]; v != json.Number(strconv.FormatInt(large, 10)) {
+				t.Fatalf("counter = %v (%T)", v, v)
+			}
+		})
+		t.Run("exists skips JSON null but keeps false and zero", func(t *testing.T) {
+			res, err := engine.Search(ctx, &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"kb"},
+				SelectFields: []string{"id"}, Filter: map[string]any{"exists": "custom"}})
+			if err != nil || len(res.Chunks) != 2 || res.Chunks[0]["id"] != "b" || res.Chunks[1]["id"] != "c" {
+				t.Fatalf("exists: %v, %v", res, err)
+			}
+		})
+		t.Run("extension sorting is independent of other datasets", func(t *testing.T) {
+			check := func() {
+				t.Helper()
+				for _, filter := range []map[string]any{
+					{"kb_id": "kb", "id": "d"},
+					{"and": []any{map[string]any{"kb_id": "kb"}, map[string]any{"id": "d"}}},
+				} {
+					res, err := engine.Search(ctx, &types.SearchRequest{IndexNames: []string{table}, Filter: filter,
+						SelectFields: []string{"id", "private_key"}, OrderBy: new(types.OrderByExpr).Asc("private_key")})
+					if err != nil || res.Total != 1 || len(res.Chunks) != 1 || res.Chunks[0]["id"] != "d" || len(res.Chunks[0]) != 1 {
+						t.Fatalf("unexpected scoped page: %v, %v", res, err)
+					}
+				}
+			}
+			check()
+			if _, err := engine.InsertChunks(ctx, []map[string]any{{"id": "e", "private_key": true}}, table, "other", ""); err != nil {
+				t.Fatal(err)
+			}
+			check()
+			res, err := engine.Search(ctx, &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"kb"},
+				OrderBy: new(types.OrderByExpr).Asc("private_key"), Offset: 100})
+			if err != nil || res.Total != 4 || len(res.Chunks) != 0 {
+				t.Fatalf("offset past last row: %v, %v", res, err)
+			}
+		})
+		t.Run("ordinary filters do not define sort keys", func(t *testing.T) {
+			req := &types.SearchRequest{IndexNames: []string{table}, Filter: map[string]any{"doc_id": "missing"},
+				OrderBy: new(types.OrderByExpr).Asc("custom")}
+			res, err := engine.Search(ctx, req)
+			if err != nil || res.Total != 0 || len(res.Chunks) != 0 {
+				t.Fatalf("empty filtered page: %v, %v", res, err)
+			}
+			// The key exists on a different row of the same dataset.
+			req.Filter = map[string]any{"kb_id": "kb", "id": "d"}
+			res, err = engine.Search(ctx, req)
+			if err != nil || res.Total != 1 || len(res.Chunks) != 1 || res.Chunks[0]["id"] != "d" {
+				t.Fatalf("filtered row without sort key: %v, %v", res, err)
+			}
+		})
+		t.Run("empty wiki after last page deletion", func(t *testing.T) {
+			page := map[string]any{"id": "wiki", "slug_kwd": "intro", "compile_kwd": "wiki_page"}
+			if _, err := engine.InsertChunks(ctx, []map[string]any{page}, table, "wiki", ""); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := engine.DeleteChunks(ctx, map[string]any{"id": "wiki"}, table, "wiki"); err != nil || n != 1 {
+				t.Fatalf("delete wiki page: %d, %v", n, err)
+			}
+			res, err := engine.Search(ctx, &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"wiki"},
+				Filter: map[string]any{"compile_kwd": "wiki_page"}, OrderBy: new(types.OrderByExpr).Asc("slug_kwd").Asc("doc_id")})
+			if err != nil || res.Total != 0 || len(res.Chunks) != 0 {
+				t.Fatalf("empty wiki page: %v, %v", res, err)
+			}
+			if _, err := engine.InsertChunks(ctx, []map[string]any{{"id": "remaining"}}, table, "wiki", ""); err != nil {
+				t.Fatal(err)
+			}
+			res, err = engine.Search(ctx, &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"wiki"},
+				OrderBy: new(types.OrderByExpr).Asc("slug_kwd"), Offset: 1})
+			if err != nil || res.Total != 1 || len(res.Chunks) != 0 {
+				t.Fatalf("page after final slug was removed: %v, %v", res, err)
+			}
+		})
+		t.Run("reserved scores", func(t *testing.T) {
+			for _, row := range []map[string]any{
+				{"id": "x", "_score": 1}, {"id": "y", "extra": map[string]any{"SIMILARITY": 2}},
+			} {
+				if _, err := engine.InsertChunks(ctx, []map[string]any{row}, table, "kb", ""); err == nil {
+					t.Errorf("accepted reserved field in %v", row)
+				}
+			}
+			if _, err := engine.db.ExecContext(ctx, "UPDATE "+quoteIdent(table)+" SET extra = '{\"custom\":false,\"_score\":1,\"SIMILARITY\":2}'::jsonb WHERE id='b'"); err != nil {
+				t.Fatal(err)
+			}
+			res, err := engine.Search(ctx, &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"kb"},
+				SelectFields: []string{"custom"}, Filter: map[string]any{"id": "b"}})
+			if err != nil || len(res.Chunks) != 1 || len(res.Chunks[0]) != 2 || res.Chunks[0]["custom"] != false {
+				t.Fatalf("unexpected projection: %v, %v", res, err)
+			}
+		})
+		t.Run("explicit extra replaces while individual keys merge", func(t *testing.T) {
+			update := func(values map[string]any) {
+				t.Helper()
+				if err := engine.UpdateChunks(ctx, map[string]any{"id": "d"}, values, table, "kb"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			update(map[string]any{"extra": map[string]any{"new_key": false}, "new_key": true})
+			update(map[string]any{"other_key": true})
+			row := get(t, "d")
+			if _, old := row["old"]; old || row["new_key"] != true || row["other_key"] != true {
+				t.Fatalf("replacement and patch: %v", row["extra"])
+			}
+			update(map[string]any{"extra": map[string]any{}})
+			if extra := get(t, "d")["extra"].(map[string]any); len(extra) != 0 {
+				t.Fatalf("extra not cleared: %v", extra)
+			}
+		})
+		t.Run("exists scopes writes", func(t *testing.T) {
+			filter := map[string]any{"exists": "custom"}
+			if err := engine.UpdateChunks(ctx, filter, map[string]any{"marked": true}, table, "kb"); err != nil {
+				t.Fatal(err)
+			}
+			if get(t, "a")["marked"] != nil || get(t, "c")["marked"] != true {
+				t.Fatal("JSON null or zero matched incorrectly during update")
+			}
+			if n, err := engine.DeleteChunks(ctx, filter, table, "kb"); err != nil || n != 2 {
+				t.Fatalf("delete matched %d: %v", n, err)
+			}
+			get(t, "a")
+			get(t, "d")
+		})
+	})
 	t.Run("graph fields, template membership and scoped recall", func(t *testing.T) {
 		ctx := t.Context()
 		table := "og_graph_" + strconv.FormatInt(time.Now().UnixNano(), 10)
@@ -147,6 +338,71 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0]["kb_id"] != "east" || rows[0]["n"] != int64(1) {
 			t.Fatalf("authorized count: %v, %v", rows, err)
 		}
+		escaped := []string{"a#b", "c", "quoted\"path\\end"}
+		encoded, err := encodeKeywords(escaped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kb := range []string{"east", "west"} {
+			docs := []map[string]any{
+				{"id": "a", "docnm_kwd": "Alpha", "lower": "z", "tag": "needle", "slug_kwd": "same", "outlinks_kwd": []string{"one", "two"}},
+				{"id": "b", "docnm_kwd": "Beta", "lower": "a", "slug_kwd": "same", "outlinks_kwd": escaped},
+			}
+			docs[0]["label_kwd"] = "a#b"
+			docs[1]["label_kwd"] = []string{"a#b"}
+			docs[0]["special_kwd"] = escaped[2] + "#"
+			docs[1]["special_kwd"] = ""
+			if _, err := engine.InsertChunks(ctx, docs, table, kb, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		datasets := map[string][]string{table: {"east"}}
+		fields := map[string]map[string]bool{table: {"lower": true, "slug_kwd": true, "outlinks_kwd": true, "label_kwd": true, "special_kwd": true}}
+		special, err := encodeKeywords(escaped[2] + "#")
+		if err != nil {
+			t.Fatal(err)
+		}
+		distinct, ok := engine.ScopeChatSQLWithFields("SELECT DISTINCT ON (slug_kwd) lower(docnm_kwd) AS slug_kwd FROM "+table+" WHERE id IN ('a','b')", datasets, fields)
+		if !ok {
+			t.Fatal("rejected DISTINCT ON output name")
+		}
+		if got, err := engine.RunSQL(ctx, distinct, ""); err != nil || len(got) != 2 {
+			t.Errorf("DISTINCT ON output name: %v, %v", got, err)
+		}
+		for _, tc := range []struct {
+			sql, key string
+			want     any
+		}{
+			{"SELECT lower(docnm_kwd) FROM " + table + " WHERE id IN ('a','b') ORDER BY lower LIMIT 1", "lower", "alpha"},
+			{"SELECT count(*) AS n FROM " + table + " t WHERE t.extra LIKE '%needle%'", "n", int64(1)},
+			{"SELECT count(*) AS n FROM " + table + " WHERE length(extra)>0", "n", int64(2)},
+			{"SELECT count(*) AS n FROM " + table + " t WHERE t.outlinks_kwd='one###two'", "n", int64(1)},
+			{"SELECT outlinks_kwd FROM " + table + " WHERE id='b'", "outlinks_kwd", encoded},
+			{"SELECT DISTINCT ON (slug_kwd) id FROM " + table + " WHERE id IN ('a','b') ORDER BY slug_kwd, id", "id", "a"},
+			{"SELECT outlinks_kwd FROM " + table + " WHERE id='a' GROUP BY outlinks_kwd", "outlinks_kwd", "one###two"},
+			{"SELECT slug_kwd FROM " + table + " WHERE id='a'", "slug_kwd", "same"},
+			{"SELECT extra ->> 'slug_kwd' FROM " + table + ` WHERE id='a' ORDER BY "?column?"`, "?column?", "same"},
+			{`SELECT DISTINCT ON ("?column?") t.extra ->> 'slug_kwd' FROM ` + table + ` t WHERE id IN ('a','b') ORDER BY "?column?"`, "?column?", "same"},
+			{"SELECT extra ->> 'outlinks_kwd' FROM " + table + " WHERE id='a'", "?column?", "one###two"},
+			{"SELECT extra ->> 'slug_kwd' AS slug FROM " + table + " WHERE id='a' ORDER BY slug", "slug", "same"},
+			{"SELECT CASE WHEN id='a' THEN 'first' ELSE slug_kwd END FROM " + table + " WHERE id IN ('a','b') ORDER BY slug_kwd LIMIT 1", "slug_kwd", "first"},
+			{"SELECT DISTINCT ON (slug_kwd) CASE WHEN id='a' THEN 'first' ELSE t.slug_kwd END FROM " + table + " t WHERE id='b'", "slug_kwd", "same"},
+			{"SELECT count(*) AS n FROM " + table + ` WHERE label_kwd='###{"a#b"}'`, "n", int64(2)},
+			{"SELECT count(*) AS n FROM " + table + " WHERE id IN ('a','b') GROUP BY label_kwd", "n", int64(2)},
+			{"SELECT special_kwd FROM " + table + " WHERE id='a'", "special_kwd", special},
+			{"SELECT count(*) AS n FROM " + table + " WHERE id='b' AND length(special_kwd)>0", "n", int64(0)},
+			{"SELECT count(*) AS n FROM " + table + " WHERE length(extra) > 0 AND lower(extra) LIKE '%needle%'", "n", int64(1)},
+		} {
+			report, ok := engine.ScopeChatSQLWithFields(tc.sql, datasets, fields)
+			if !ok {
+				t.Errorf("rejected report %s", tc.sql)
+				continue
+			}
+			got, err := engine.RunSQL(ctx, report, "")
+			if err != nil || len(got) != 1 || got[0][tc.key] != tc.want {
+				t.Errorf("report %s: got %v, %v, want %v", report, got, err, tc.want)
+			}
+		}
 	})
 	t.Run("multi-table sort with ID projection", func(t *testing.T) {
 		ctx := t.Context()
@@ -155,6 +411,8 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 		for i, table := range tables {
 			cleanupTestStore(t, func(ctx context.Context) error { return engine.DropChunkStore(ctx, table, "") })
 			row := map[string]any{"id": strconv.Itoa(i), "doc_id": []string{"z", "a"}[i], "name": "dynamic"}
+			row["labels"] = [][]string{{"a", "z"}, {"a!"}}[i]
+			row["extra"] = map[string]any{".sort0": "user" + strconv.Itoa(i)}
 			if i == 1 {
 				row["page_num_int"] = []int{2}
 				row["edition"] = "revised"
@@ -169,16 +427,41 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 		}{
 			{new(types.OrderByExpr).Asc("doc_id"), "1"}, {new(types.OrderByExpr).Asc("page_num_int"), "1"}, {new(types.OrderByExpr).Desc("page_num_int"), "0"},
 			{new(types.OrderByExpr).Asc("edition"), "1"}, {new(types.OrderByExpr).Desc("edition"), "0"},
+			{new(types.OrderByExpr).Asc("labels"), "1"}, {new(types.OrderByExpr).Desc("labels"), "0"},
 		} {
 			res, err := engine.Search(ctx, &types.SearchRequest{IndexNames: tables, KbIDs: []string{"kb"}, SelectFields: []string{"id"}, OrderBy: tc.order, Limit: 1})
 			if err != nil || len(res.Chunks) != 1 || len(res.Chunks[0]) != 1 || res.Chunks[0]["id"] != tc.id {
 				t.Fatalf("ordered page: %v, %v", res, err)
 			}
 		}
+		projected, err := engine.Search(ctx, &types.SearchRequest{IndexNames: tables, KbIDs: []string{"kb"},
+			SelectFields: []string{".sort0"}, OrderBy: new(types.OrderByExpr).Asc("labels")})
+		if err != nil || !reflect.DeepEqual(projected.Chunks, []map[string]any{
+			{"id": "1", ".sort0": "user1"}, {"id": "0", ".sort0": "user0"},
+		}) {
+			t.Fatalf("sort alias overwrote a user key: %v, %v", projected, err)
+		}
+		next, err := engine.Search(ctx, &types.SearchRequest{IndexNames: tables, KbIDs: []string{"kb"}, SelectFields: []string{"labels"},
+			OrderBy: new(types.OrderByExpr).Asc("labels"), Offset: 1, Limit: 1})
+		if err != nil || len(next.Chunks) != 1 || len(next.Chunks[0]) != 2 || next.Chunks[0]["id"] != "0" || !reflect.DeepEqual(next.Chunks[0]["labels"], []any{"a", "z"}) {
+			t.Fatalf("second page with projected array: %v, %v", next, err)
+		}
 		for _, names := range [][]string{tables[:1], tables} {
-			_, err := engine.Search(ctx, &types.SearchRequest{IndexNames: names, OrderBy: new(types.OrderByExpr).Asc("not_a_column")})
-			if err == nil {
-				t.Fatal("accepted sort field missing from every table")
+			empty, err := engine.Search(ctx, &types.SearchRequest{IndexNames: names, KbIDs: []string{"empty"},
+				OrderBy: new(types.OrderByExpr).Asc("labels")})
+			if err != nil || empty.Total != 0 || len(empty.Chunks) != 0 {
+				t.Fatalf("empty dataset sort: %v, %v", empty, err)
+			}
+			// A valid but absent JSONB key sorts as NULL. The next key breaks ties.
+			page, err := engine.Search(ctx, &types.SearchRequest{IndexNames: names, KbIDs: []string{"kb"},
+				SelectFields: []string{"id"}, OrderBy: new(types.OrderByExpr).Asc("not_a_column").Desc("id")})
+			if err != nil || len(page.Chunks) != len(names) || page.Chunks[0]["id"] != strconv.Itoa(len(names)-1) {
+				t.Fatalf("missing JSONB sort key: %v, %v", page, err)
+			}
+			for _, field := range []string{"bad key", "key'quote", "_score", "SIMILARITY", "SCORE", "q_999_vec"} {
+				if _, err := engine.Search(ctx, &types.SearchRequest{IndexNames: names, OrderBy: new(types.OrderByExpr).Asc(field)}); err == nil {
+					t.Fatalf("accepted invalid or reserved sort field %q", field)
+				}
 			}
 		}
 		for i, rows := range [][]map[string]any{
@@ -211,10 +494,14 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 			}
 		}
 		// Earlier openGauss stores created the Wiki link count as a text column.
-		if err := engine.ensureColumn(ctx, tables[0], columnDefinition{name: "outlinks_int", typeSQL: "text"}); err != nil {
+		if _, err := engine.db.ExecContext(ctx, "ALTER TABLE "+quoteIdent(tables[0])+" ALTER COLUMN outlinks_int TYPE text USING outlinks_int::text"); err != nil {
 			t.Fatal(err)
 		}
 		for i, table := range tables {
+			cols, err := engine.listTableColumns(ctx, table)
+			if err != nil || cols["outlinks_int"].dataType != []string{"text", "bigint"}[i] {
+				t.Fatalf("unexpected outlinks_int type on %s: %s, %v", table, cols["outlinks_int"].dataType, err)
+			}
 			counts := [][]int{{10, 2}, {3}}[i]
 			for _, n := range counts {
 				if _, err := engine.InsertChunks(ctx, []map[string]any{{"id": fmt.Sprint(n), "outlinks_int": n}}, table, "wiki", ""); err != nil {
@@ -225,6 +512,11 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 		page, err := engine.Search(ctx, &types.SearchRequest{IndexNames: tables, KbIDs: []string{"wiki"}, OrderBy: new(types.OrderByExpr).Desc("outlinks_int"), Limit: 2})
 		if err != nil || !slices.Equal(engine.GetChunkIDs(page.Chunks), []string{"10", "3"}) {
 			t.Fatalf("Wiki order across text and numeric stores: %v, %v", page, err)
+		}
+		// LIMIT must select 10 before merging. A lexical sort would keep 2.
+		first, err := engine.Search(ctx, &types.SearchRequest{IndexNames: tables, KbIDs: []string{"wiki"}, OrderBy: new(types.OrderByExpr).Desc("outlinks_int"), Limit: 1})
+		if err != nil || !slices.Equal(engine.GetChunkIDs(first.Chunks), []string{"10"}) {
+			t.Fatalf("Wiki numeric top hit: %v, %v", first, err)
 		}
 	})
 	t.Run("filter page under concurrent updates", func(t *testing.T) {
@@ -237,7 +529,7 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			for range 80 {
-				if _, err := engine.db.ExecContext(ctx, "UPDATE "+quoteIdent(table)+" SET available_int=1-available_int"); err != nil {
+				if _, err := engine.db.ExecContext(ctx, "UPDATE "+quoteIdent(table)+" SET available_int=1-available_int, extra=CASE WHEN available_int=1 THEN '{\"slug_kwd\":\"intro\"}'::jsonb ELSE '{}'::jsonb END"); err != nil {
 					done <- err
 					return
 				}
@@ -249,7 +541,8 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 				t.Error(err)
 			}
 		}()
-		req := &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"kb"}, Filter: map[string]any{"available_int": 1}, Limit: 1}
+		req := &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"kb"}, Filter: map[string]any{"available_int": 1}, Limit: 1,
+			OrderBy: new(types.OrderByExpr).Asc("slug_kwd")}
 		for range 30 {
 			page, err := engine.Search(ctx, req)
 			if err != nil || page.Total != int64(len(page.Chunks)) {

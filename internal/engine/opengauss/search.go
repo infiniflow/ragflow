@@ -22,6 +22,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -165,21 +166,52 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		} else if kind == "chunk" && len(req.KbIDs) > 0 {
 			condition["kb_id"] = req.KbIDs
 		}
-		var orderSQL string
+		var orderSQL, sortProjection string
 		if !scored || orderSkillHits {
 			if mergeTables && req.OrderBy != nil && mergedOrderFields == nil {
 				mergedOrderFields = make(map[string]bool)
 			}
-			orderSQL, err = buildOrderBy(req.OrderBy, kind, columns, mergedOrderFields)
+			orderColumns := columns
+			if kind == "chunk" && req.OrderBy != nil {
+				orderColumns = maps.Clone(columns)
+				for j, o := range req.OrderBy.Fields {
+					if !isChunkExtension(o.Field) {
+						continue
+					}
+					if err := validateIdentifier(o.Field); err != nil {
+						return nil, err
+					}
+					if isResultScore(o.Field) {
+						return nil, fmt.Errorf("opengauss: reserved score field %q", o.Field)
+					}
+					// JSONB keys are optional per row. Let ->> yield NULL for a
+					// missing key in the same snapshot as the page query.
+					orderColumns[o.Field] = columnMeta{dataType: "extra_key"}
+					if mergeTables {
+						sortProjection += ", " + extensionOrderExpr(o.Field) + " AS " + quoteIdent(sortAlias(j))
+					}
+				}
+			}
+			orderSQL, err = buildOrderBy(req.OrderBy, kind, orderColumns, mergedOrderFields)
 			if err != nil {
 				return nil, err
 			}
 		}
-		chunks, total, err := e.searchTable(ctx, tableName, kind, columns, output, condition, orderSQL, tableOffset, tableLimit, plan)
+		chunks, total, err := e.searchTable(ctx, tableName, kind, columns, output, condition, orderSQL, sortProjection, tableOffset, tableLimit, plan)
 		if err != nil {
 			return nil, err
 		}
 		decoded := e.decodeRows(chunks, kind, vectorColumn)
+		if kind == "chunk" && slices.Contains(output, "extra") && !slices.Contains(fields, "extra") {
+			for _, row := range decoded {
+				delete(row, "extra")
+				for k := range row {
+					if isChunkExtension(k) && !isResultScore(k) && !slices.Contains(fields, k) && !slices.Contains(hiddenSortFields, k) {
+						delete(row, k)
+					}
+				}
+			}
+		}
 		if mergedOrderFields != nil && len(req.OrderBy.Fields) > 0 {
 			for i, row := range decoded {
 				keys := make([]any, len(req.OrderBy.Fields))
@@ -195,6 +227,13 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 					} else if isTextColumn(columns[column].dataType) {
 						// ORDER BY uses the stored text, even for encoded keyword lists.
 						if raw, ok := chunks[i][column].(string); ok {
+							keys[j] = sortText(raw)
+						}
+					} else if kind == "chunk" && isChunkExtension(column) {
+						// Compare the exact database text used before LIMIT, including
+						// JSON array/object formatting. SQL NULL stays a nil sort key.
+						alias := sortAlias(j)
+						if raw, ok := chunks[i][alias].(string); ok {
 							keys[j] = sortText(raw)
 						}
 					} else if integerArrayColumns[column] {
@@ -256,7 +295,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 // searchTable runs one table's query. offset/limit form the per-table SQL
 // window: req's page in single-table mode, the whole candidate range in merge
 // mode, where mergeSearchChunks applies the page window after merging.
-func (e *Engine) searchTable(ctx context.Context, tableName, kind string, columns map[string]columnMeta, output []string, condition map[string]interface{}, orderSQL string, offset, limit int, plan searchPlan) ([]map[string]interface{}, int64, error) {
+func (e *Engine) searchTable(ctx context.Context, tableName, kind string, columns map[string]columnMeta, output []string, condition map[string]interface{}, orderSQL, sortProjection string, offset, limit int, plan searchPlan) ([]map[string]interface{}, int64, error) {
 	filterSQL, filterArgs, err := e.buildFilter(condition, kind, columns)
 	if err != nil {
 		return nil, 0, err
@@ -278,7 +317,7 @@ func (e *Engine) searchTable(ctx context.Context, tableName, kind string, column
 	case plan.text != nil:
 		return e.searchFullText(ctx, tableName, kind, output, filterSQL, filterArgs, orderSQL, offset, limit, plan)
 	default:
-		return e.searchFilterOnly(ctx, tableName, kind, output, filterSQL, filterArgs, orderSQL, offset, limit)
+		return e.searchFilterOnly(ctx, tableName, kind, selectFieldsSQL(output)+sortProjection, filterSQL, filterArgs, orderSQL, offset, limit)
 	}
 }
 
@@ -327,6 +366,11 @@ func buildSearchOutput(selectFields []string, kind string, columns map[string]co
 	for _, field := range fields {
 		if field == "" {
 			continue
+		}
+		if _, exists := columns[field]; !exists && kind == "chunk" && isChunkExtension(field) {
+			if _, ok := columns["extra"]; ok {
+				field = "extra"
+			}
 		}
 		if _, exists := columns[field]; exists && !slices.Contains(output, field) {
 			output = append(output, field)
@@ -499,7 +543,7 @@ func (e *Engine) searchFusion(ctx context.Context, tableName, kind string, outpu
 
 // searchFilterOnly serves requests with no text or vector expression: one
 // COUNT for the total plus one filtered, ordered select for the page.
-func (e *Engine) searchFilterOnly(ctx context.Context, tableName, kind string, output []string, filterSQL string, filterArgs []interface{}, orderSQL string, offset, limit int) ([]map[string]interface{}, int64, error) {
+func (e *Engine) searchFilterOnly(ctx context.Context, tableName, kind, projection, filterSQL string, filterArgs []interface{}, orderSQL string, offset, limit int) ([]map[string]interface{}, int64, error) {
 	identifier := quoteIdent(identifierColumn(kind))
 	tx, err := e.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
@@ -516,12 +560,19 @@ func (e *Engine) searchFilterOnly(ctx context.Context, tableName, kind string, o
 		return []map[string]interface{}{}, 0, nil
 	}
 	query := fmt.Sprintf("SELECT %s FROM %s WHERE %s%s LIMIT %d OFFSET %d",
-		selectFieldsSQL(output), quoteIdent(tableName), filterSQL, orderSQL, limit, offset)
+		projection, quoteIdent(tableName), filterSQL, orderSQL, limit, offset)
 	rows, err := queryRowsTx(ctx, tx, query, filterArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("opengauss: filter search %s: %w", tableName, err)
 	}
 	return rows, count, nil
+}
+
+// The dot cannot occur in a physical chunk column name.
+func sortAlias(index int) string { return ".sort" + strconv.Itoa(index) }
+
+func extensionOrderExpr(field string) string {
+	return "(extra ->> '" + strings.ReplaceAll(field, "'", "''") + "')"
 }
 
 func numericOrderField(kind, column string) bool {
@@ -563,6 +614,12 @@ func buildOrderBy(orderBy *types.OrderByExpr, kind string, columns map[string]co
 			keys = slices.Delete(keys, i, i+1)
 		}
 		expression := quoteIdent(column)
+		if columns[column].dataType == "extra_key" {
+			expression = extensionOrderExpr(column)
+			if mergedFields != nil {
+				expression += ` COLLATE "C"`
+			}
+		}
 		if numericOrderField(kind, column) && isTextColumn(columns[column].dataType) {
 			// Existing stores can hold message IDs and Wiki link counts in text columns.
 			expression = "CASE WHEN " + expression + " ~ '^[0-9]+$' THEN " + expression + "::numeric END"

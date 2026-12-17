@@ -204,6 +204,36 @@ func buildPredicate(condition map[string]any, kind string, columns map[string]co
 			}
 			continue
 		}
+		if _, hasExtra := columns["extra"]; kind == "chunk" && hasExtra {
+			switch key {
+			case "exists":
+				if k := value.(string); isChunkExtension(k) {
+					// Text extraction maps both missing keys and JSON null to SQL NULL.
+					filter.raw("(extra ->> " + filter.placeholder(k) + "::text) IS NOT NULL")
+					continue
+				}
+			case "metadata_filtering_conditions", "must_not":
+			default:
+				if isChunkExtension(key) {
+					vals, ok := interfaceSlice(value)
+					if !ok {
+						vals = []any{value}
+					}
+					terms := make([]string, 0, len(vals))
+					for _, v := range vals {
+						b, err := json.Marshal(v)
+						if err != nil {
+							return "", nil, err
+						}
+						field := "(extra -> " + filter.placeholder(key) + "::text)"
+						param := filter.placeholder(string(b)) + "::jsonb"
+						terms = append(terms, "("+field+" = "+param+" OR (jsonb_typeof("+field+") = 'array' AND "+field+" @> "+param+"))")
+					}
+					filter.raw("(" + strings.Join(terms, " OR ") + ")")
+					continue
+				}
+			}
+		}
 		if kind != "memory" && (fieldKeyword(key) || (kind == "chunk" && chunkKeywordField(key))) {
 			filter.appendKeywordTerms(key, value, columns, kind == "chunk")
 			continue

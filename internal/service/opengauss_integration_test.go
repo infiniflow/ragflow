@@ -79,7 +79,8 @@ func TestOpenGaussAggregateReferences(t *testing.T) {
 		}
 	})
 	for _, kb := range []string{scopeAllowedKB, scopeVictimKB} {
-		if _, err := engine.InsertChunks(ctx, []map[string]any{{"id": kb, "doc_id": kb, "docnm_kwd": "Notes"}}, table, kb, ""); err != nil {
+		doc := map[string]any{"id": kb, "doc_id": kb, "docnm_kwd": "Notes", "slug_kwd": "intro", "outlinks_kwd": []string{"one", "two"}}
+		if _, err := engine.InsertChunks(ctx, []map[string]any{doc}, table, kb, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -100,6 +101,21 @@ func TestOpenGaussAggregateReferences(t *testing.T) {
 	chunks, _ := ref["chunks"].([]map[string]interface{})
 	if len(chunks) != 1 || chunks[0]["document_id"] != scopeAllowedKB || chunks[0]["dataset_id"] != scopeAllowedKB {
 		t.Fatalf("aggregate citations: %v", chunks)
+	}
+	kbs[0].ParserConfig = entity.JSONMap{"field_map": map[string]any{"slug_kwd": "Slug", "outlinks_kwd": "Links"}}
+	report, ok = scopeChatSQL("SELECT slug_kwd, count(*) AS n FROM "+table+
+		" WHERE slug_kwd='intro' AND outlinks_kwd='one###two' AND length(extra)>0 GROUP BY slug_kwd ORDER BY slug_kwd", engine, kbs)
+	if !ok {
+		t.Fatal("extension report was rejected")
+	}
+	rows, err = engine.RunSQL(ctx, report, "json")
+	if err != nil || len(rows) != 1 || rows[0]["slug_kwd"] != "intro" || rows[0]["n"] != int64(1) {
+		t.Fatalf("extension report: %v, %v", rows, err)
+	}
+	_, ref = s.buildSQLReference(ctx, engine, table, report, rows, "", engine.GetType(), kbs, nil, true)
+	chunks, _ = ref["chunks"].([]map[string]interface{})
+	if len(chunks) != 1 || chunks[0]["document_id"] != scopeAllowedKB {
+		t.Fatalf("extension citations: %v", chunks)
 	}
 	kbs[0].TenantID = ""
 	chunks, _ = s.fetchAggregateChunks(ctx, engine, table, report, "docnm_kwd", kbs)
