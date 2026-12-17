@@ -19,7 +19,12 @@ import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { filterAllUpstreamNodeIds, getNodeOutputs } from '@/utils/canvas-util';
 import { Edge } from '@xyflow/react';
 import { isEmpty, isPlainObject } from 'lodash';
-import { BeginId, NodeHandleId, VariableRegex } from '../constant';
+import {
+  BeginId,
+  LoopUnaryOperators,
+  NodeHandleId,
+  VariableRegex,
+} from '../constant';
 import { FormSchema as ExeSQLFormSchema } from '../form/exesql-form/use-submit-form';
 import { FormSchema as ParserFormSchema } from '../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../form/variable-assigner-form/schema';
@@ -652,8 +657,9 @@ export function collectCanvasIssues({
           (row: Record<string, any>) =>
             !row?.variable?.trim() ||
             !row?.operator?.trim() ||
-            row.value == null ||
-            (typeof row.value === 'string' && !row.value.trim()),
+            (!LoopUnaryOperators.includes(row.operator) &&
+              (row.value == null ||
+                (typeof row.value === 'string' && !row.value.trim()))),
         ))
     ) {
       issues.push({

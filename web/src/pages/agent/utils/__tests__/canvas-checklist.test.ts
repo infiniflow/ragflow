@@ -513,6 +513,40 @@ describe('collectCanvasIssues: iteration/loop children references', () => {
 });
 
 describe('collectCanvasIssues: missing required fields', () => {
+  it.each([
+    { variable: 'Loop:l@answer', operator: 'empty', value: '', blocked: false },
+    { variable: 'Loop:l@answer', operator: 'not empty', blocked: false },
+    { variable: 'Loop:l@answer', operator: 'is', value: ' ', blocked: true },
+    {
+      variable: 'Loop:l@answer',
+      operator: 'is',
+      value: 'ready',
+      blocked: false,
+    },
+    { variable: '', operator: 'empty', blocked: true },
+    { variable: 'Loop:l@answer', operator: '', blocked: true },
+  ])(
+    'checks Loop row $variable $operator (blocked: $blocked)',
+    ({ blocked, ...row }) => {
+      const issues = collect({
+        nodes: [
+          makeNode('begin', 'Begin'),
+          makeNode('Loop:l', 'Loop', {
+            outputs: { answer: { type: 'string' } },
+            loop_termination_condition: [row],
+          }),
+        ],
+        edges: [makeEdge('begin', 'Loop:l')],
+      });
+
+      expect(
+        issues
+          .filter((issue) => issue.blocksRun)
+          .map((issue) => issue.messageKey),
+      ).toEqual(blocked ? ['flow.loopRowsIncomplete'] : []);
+    },
+  );
+
   it('flags an empty Message', () => {
     const issues = collect({
       nodes: [makeNode('Message:m1', 'Message', { content: [''] })],

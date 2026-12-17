@@ -15,6 +15,7 @@ import {
   AgentVariableType,
   InputMode,
   JsonSchemaDataType,
+  LoopUnaryOperators,
 } from '../../constant';
 import { useFilterChildNodeIds } from '../../hooks/use-filter-child-node-ids';
 import { useGetVariableLabelOrTypeByValue } from '../../hooks/use-get-begin-query';
@@ -44,8 +45,6 @@ type LoopTerminationConditionProps = {
   modeField?: string;
   nodeId?: string;
 };
-
-const EmptyFields = [ComparisonOperator.Empty, ComparisonOperator.NotEmpty];
 
 const LogicalOperatorFieldName = 'logical_operator';
 
@@ -170,7 +169,7 @@ export function LoopTerminationCondition({
       const mode = form.getValues(modeFieldAlias);
       const operator = form.getValues(operatorFieldAlias);
 
-      if (EmptyFields.includes(operator as ComparisonOperator)) {
+      if (LoopUnaryOperators.includes(operator as ComparisonOperator)) {
         return null;
       }
 
