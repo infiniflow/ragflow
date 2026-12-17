@@ -636,6 +636,10 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 		SystemPrompt:     &systemPrompt,
 	}
 
+	// embd_id / llm_id are authoritative: persist the resolved row id (or gp-
+	// reference) there too, keeping tenant_*_id in sync during dual-write.
+	memory.EmbdID = ModelWriteRef(memory.EmbdID, ptrStringValue(req.TenantEmbdID))
+	memory.LLMID = ModelWriteRef(memory.LLMID, ptrStringValue(req.TenantLLMID))
 	// Attach tenant model IDs (string form) to memory
 	if req.TenantEmbdID != nil {
 		memory.TenantEmbdID = req.TenantEmbdID
@@ -739,37 +743,54 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	// Resolution failure is non-fatal (e.g. Builtin models).
 	modelFactory := NewModelFactory()
 	if req.LLMID != nil {
-		updateDict["llm_id"] = *req.LLMID
+		resolvedLLMID := ""
 		if req.TenantLLMID == nil && *req.LLMID != "" {
 			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeChat, *req.LLMID)
 			if err != nil {
 				common.Warn("UpdateMemory: failed to resolve tenant LLM id",
 					zap.String("tenant_id", ownerTenantID), zap.String("llm_id", *req.LLMID), zap.Error(err))
-			} else if info != nil && info.ID != "" {
-				updateDict["tenant_llm_id"] = info.ID
+			} else if info != nil {
+				resolvedLLMID = info.ID
 			}
+		}
+		// llm_id is authoritative: persist the resolved row id (or gp-
+		// reference) there too, keeping tenant_llm_id in sync.
+		updateDict["llm_id"] = ModelWriteRef(*req.LLMID, resolvedLLMID)
+		if resolvedLLMID != "" {
+			updateDict["tenant_llm_id"] = resolvedLLMID
 		}
 	}
 
 	if req.EmbdID != nil {
-		updateDict["embd_id"] = *req.EmbdID
+		resolvedEmbdID := ""
 		if req.TenantEmbdID == nil && *req.EmbdID != "" {
 			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeEmbedding, *req.EmbdID)
 			if err != nil {
 				common.Warn("UpdateMemory: failed to resolve tenant embedding id",
 					zap.String("tenant_id", ownerTenantID), zap.String("embd_id", *req.EmbdID), zap.Error(err))
-			} else if info != nil && info.ID != "" {
-				updateDict["tenant_embd_id"] = info.ID
+			} else if info != nil {
+				resolvedEmbdID = info.ID
 			}
+		}
+		// embd_id is authoritative (dual-written with tenant_embd_id).
+		updateDict["embd_id"] = ModelWriteRef(*req.EmbdID, resolvedEmbdID)
+		if resolvedEmbdID != "" {
+			updateDict["tenant_embd_id"] = resolvedEmbdID
 		}
 	}
 
 	if req.TenantLLMID != nil {
 		updateDict["tenant_llm_id"] = *req.TenantLLMID
+		if _, ok := updateDict["llm_id"]; !ok {
+			updateDict["llm_id"] = ModelWriteRef("", *req.TenantLLMID)
+		}
 	}
 
 	if req.TenantEmbdID != nil {
 		updateDict["tenant_embd_id"] = *req.TenantEmbdID
+		if _, ok := updateDict["embd_id"]; !ok {
+			updateDict["embd_id"] = ModelWriteRef("", *req.TenantEmbdID)
+		}
 	}
 
 	if req.MemoryType != nil && len(req.MemoryType) > 0 {
@@ -1808,8 +1829,8 @@ func (s *MemoryService) ListMemories(ctx context.Context, ownerIDs []string, mem
 		memoryMap := map[string]interface{}{
 			"id":                  resp.ID,
 			"user_id":             resp.UserID,
-			"llm_id":              ResolveTenantModelDisplayName(ctx, s.db, ptrStringValue(resp.TenantLLMID), resp.LLMID, modelNameCache),
-			"embd_id":             ResolveTenantModelDisplayName(ctx, s.db, ptrStringValue(resp.TenantEmbdID), resp.EmbdID, modelNameCache),
+			"llm_id":              ResolveTenantModelDisplayName(ctx, s.db, resp.LLMID, resp.LLMID, modelNameCache),
+			"embd_id":             ResolveTenantModelDisplayName(ctx, s.db, resp.EmbdID, resp.EmbdID, modelNameCache),
 			"name":                resp.Name,
 			"avatar":              resp.Avatar,
 			"tenant_id":           resp.TenantID,

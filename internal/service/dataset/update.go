@@ -336,7 +336,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 					}
 				}
 			}
-			updates["embd_id"] = effectiveEmbdID
+			// embd_id is authoritative: persist the resolved row id / gp-
+			// reference there too, keeping tenant_embd_id in sync.
+			authoritativeEmbdID := service.ModelWriteRef(effectiveEmbdID, tenantEmbdID)
+			updates["embd_id"] = authoritativeEmbdID
 			updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
 		}
 
@@ -543,9 +546,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			var membership entity.UserTenant
 			if tenantErr := tx.Where("user_id = ? AND tenant_id = ? AND status = ?", userID, lockedKB.TenantID, entity.TenantMembershipStatusJoined).Take(&membership).Error; tenantErr == nil {
 				llmID = membership.LLMID
-				if membership.TenantLLMID != nil && strings.TrimSpace(*membership.TenantLLMID) != "" {
-					llmID = strings.TrimSpace(*membership.TenantLLMID)
-				}
 			}
 			effectiveParserConfig = service.ApplyComponentScopedParserConfig(
 				effectiveParserConfig,

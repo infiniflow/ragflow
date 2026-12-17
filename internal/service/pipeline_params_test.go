@@ -170,16 +170,16 @@ func TestValidateDatasetEmbeddingModels_UnresolvableIDsStayIsolated(t *testing.T
 	}
 }
 
-func TestValidateDatasetEmbeddingModelsSharedReferenceFallback(t *testing.T) {
+func TestValidateDatasetEmbeddingModelsSharedReference(t *testing.T) {
 	db := setupValidateEmbeddingTestDB(t)
 	id := "shared"
 	kbs := []*entity.Knowledgebase{
-		{TenantEmbdID: &id, EmbdID: "model-A@instance@provider"},
-		{TenantEmbdID: &id, EmbdID: "model-B@instance@provider"},
+		{EmbdID: id},
+		{EmbdID: id},
 	}
 	for range 2 {
-		if err := ValidateDatasetEmbeddingModels(t.Context(), db, kbs); err == nil {
-			t.Fatal("unresolved references with different fallbacks must be incompatible")
+		if err := ValidateDatasetEmbeddingModels(t.Context(), db, kbs); err != nil {
+			t.Fatalf("shared authoritative reference must validate: %v", err)
 		}
 		kbs[0], kbs[1] = kbs[1], kbs[0]
 	}

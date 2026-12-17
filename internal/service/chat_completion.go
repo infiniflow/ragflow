@@ -84,10 +84,10 @@ func chatVersion(chat *entity.Chat, defaultRef string) string {
 			delete(prompt, key)
 		}
 	}
-	return turnDigest([]any{chat.LLMID, chat.TenantLLMID, defaultRef, chat.LLMSetting, chat.DecisionID,
+	return turnDigest([]any{chat.LLMID, defaultRef, chat.LLMSetting, chat.DecisionID,
 		slices.Compact(datasets), chat.MetaDataFilter, chat.PromptType, prompt, resolveWebSearchProvider(chat.PromptConfig) != nil, chat.Language,
 		chat.SimilarityThreshold, chat.VectorSimilarityWeight, chat.TopN, chat.TopK, chat.DoRefer,
-		chat.RerankID, chat.TenantRerankID, chat.RerankCandidatesCount})
+		chat.RerankID, chat.RerankCandidatesCount})
 }
 
 func modelMessage(msg map[string]any) map[string]any {

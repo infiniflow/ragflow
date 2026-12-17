@@ -239,7 +239,7 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	modelCtx := permission.WithTenantID(ctx, tenantID)
 	embdID, tenantEmbdID := "", ""
 	if embeddingModel == "" {
-		// A gp- default must round-trip unchanged into tenant_embd_id. Resolving
+		// A gp- default must round-trip unchanged into both columns. Resolving
 		// it here would pin the dataset to whichever member the picker chose and
 		// strip the group's failover provenance.
 		if defaultRef, refErr := modelFactory.DefaultModelReference(modelCtx, entity.ModelTypeEmbedding); refErr == nil {
@@ -277,6 +277,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 			return nil, common.CodeDataError, err
 		}
 	}
+	// embd_id is authoritative: persist the resolved row id / gp- reference
+	// there too, keeping tenant_embd_id in sync for the dual-write window.
+	embdID = service.ModelWriteRef(embdID, tenantEmbdID)
 
 	kbID := common.GenerateToken()
 	status := string(entity.StatusValid)
@@ -982,11 +985,9 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		item["operator_permission"] = operatorPermissions[kb.ID]
 		// Mirror the memory list: surface the concrete model display name
 		// (modelName@instance@provider) instead of a raw tenant_model ID.
-		tenantEmbdID := ptrStringValue(kb.TenantEmbdID)
-		if tenantEmbdID == "" && isHexID(kb.EmbdID) {
-			tenantEmbdID = kb.EmbdID
-		}
-		item["embedding_model"] = service.ResolveTenantModelDisplayName(ctx, dao.DB, tenantEmbdID, kb.EmbdID, modelNameCache)
+		// embd_id is authoritative (backfilled to a tenant_model UUID or gp-
+		// reference); the legacy tenant_embd_id column is no longer read.
+		item["embedding_model"] = service.ResolveTenantModelDisplayName(ctx, dao.DB, kb.EmbdID, kb.EmbdID, modelNameCache)
 		data = append(data, item)
 	}
 	return data, total, common.CodeSuccess, nil

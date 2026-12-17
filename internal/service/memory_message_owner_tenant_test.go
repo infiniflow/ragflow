@@ -64,7 +64,7 @@ func TestUpdateMemoryTeamMemberResolvesTenantVisibleOwnerModel(t *testing.T) {
 	if updated.TenantLLMID == nil || *updated.TenantLLMID != "tenant-llm-owner" {
 		t.Fatalf("tenant_llm_id = %v, want owner-tenant model tenant-llm-owner", updated.TenantLLMID)
 	}
-	if updated.LLMID != llmID {
-		t.Fatalf("llm_id = %q, want saved model name %q", updated.LLMID, llmID)
+	if updated.LLMID != *updated.TenantLLMID {
+		t.Fatalf("llm_id = %q, want authoritative resolved id %q", updated.LLMID, *updated.TenantLLMID)
 	}
 }

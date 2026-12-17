@@ -79,6 +79,22 @@ func ModelReference(info *modelModule.ModelInfo) string {
 	return name
 }
 
+// ModelWriteRef returns the value persisted in the authoritative *_id column
+// and, during the dual-write window, the tenant_*_id column. It prefers the
+// resolved tenant_model row id (or gp- group reference) and keeps the caller's
+// raw reference for builtin/catalog models that have no saved row.
+func ModelWriteRef(raw, resolved string) string {
+	// A group reference must round-trip: resolving it would pin the row to one
+	// member and lose failover.
+	if _, group := common.ParseGroupModelRef(raw); group {
+		return raw
+	}
+	if id := strings.TrimSpace(resolved); id != "" {
+		return id
+	}
+	return raw
+}
+
 // ModelFactory resolves model references, checks access, and constructs typed
 // model instances. Provider and instance details stay inside this boundary.
 type ModelFactory struct {
@@ -177,9 +193,6 @@ func (f *ModelFactory) NewDatasetEmbeddingModel(ctx context.Context, dataset *en
 	}
 	if _, group := common.ParseGroupModelRef(id); group {
 		return f.NewEmbeddingModel(lookupCtx, id)
-	}
-	if _, builtin := builtinEmbeddingName(ref); builtin && strings.TrimSpace(ptrStringValue(dataset.TenantEmbdID)) == "" {
-		return f.NewEmbeddingModel(lookupCtx, ref)
 	}
 
 	// A saved ID identifies the provider independently of the dataset. Do
@@ -731,25 +744,27 @@ func defaultModelRefs(membership *entity.UserTenant, modelType entity.ModelType)
 	if membership == nil {
 		return "", ""
 	}
+	// The *_id columns are authoritative (backfilled to tenant_model row ids or
+	// gp- group references); the legacy tenant_*_id columns are no longer read.
 	switch modelType {
 	case entity.ModelTypeChat:
-		return membership.LLMID, ptrStringValue(membership.TenantLLMID)
+		return membership.LLMID, ""
 	case entity.ModelTypeEmbedding:
-		return membership.EmbdID, ptrStringValue(membership.TenantEmbdID)
+		return membership.EmbdID, ""
 	case entity.ModelTypeRerank:
-		return membership.RerankID, ptrStringValue(membership.TenantRerankID)
+		return membership.RerankID, ""
 	case entity.ModelTypeSpeech2Text:
-		return membership.ASRID, ptrStringValue(membership.TenantASRID)
+		return membership.ASRID, ""
 	case entity.ModelTypeImage2Text:
-		return membership.Img2TxtID, ptrStringValue(membership.TenantImg2TxtID)
+		return membership.Img2TxtID, ""
 	case entity.ModelTypeTTS:
-		return ptrStringValue(membership.TTSID), ptrStringValue(membership.TenantTTSID)
+		return ptrStringValue(membership.TTSID), ""
 	case entity.ModelTypeOCR:
-		return ptrStringValue(membership.OCRID), ptrStringValue(membership.TenantOCRID)
+		return ptrStringValue(membership.OCRID), ""
 	case entity.ModelTypeDecision:
-		return ptrStringValue(membership.DecisionID), ptrStringValue(membership.TenantDecisionID)
+		return ptrStringValue(membership.DecisionID), ""
 	case entity.ModelTypeScoring:
-		return ptrStringValue(membership.ScoringID), ptrStringValue(membership.TenantScoringID)
+		return ptrStringValue(membership.ScoringID), ""
 	default:
 		return "", ""
 	}

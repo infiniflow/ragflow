@@ -363,7 +363,7 @@ func TestNativeChatReadsDefaultFromClaimTransaction(t *testing.T) {
 	ctx, cancel := context.WithTimeout(serviceTestContext(t, "user-1", "user-1"), 5*time.Second)
 	defer cancel()
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&entity.UserTenant{}).Where("id = ?", "user-tenant-1").Update("tenant_llm_id", "changed").Error; err != nil {
+		if err := tx.Model(&entity.UserTenant{}).Where("id = ?", "user-tenant-1").Update("llm_id", "changed").Error; err != nil {
 			return err
 		}
 		ref, err := NewModelFactory().defaultModelReferenceIn(ctx, tx, entity.ModelTypeChat)
