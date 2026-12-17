@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConversationList } from './conversation-list';
 
 const conversations = [
@@ -9,12 +10,14 @@ const conversations = [
 describe('ConversationList', () => {
   it('marks the selected row and truncates conversation names', () => {
     render(
-      <ConversationList
-        items={conversations}
-        label="Conversations"
-        selectedId="session-1"
-        onSelect={jest.fn()}
-      />,
+      <TooltipProvider>
+        <ConversationList
+          items={conversations}
+          label="Conversations"
+          selectedId="session-1"
+          onSelect={jest.fn()}
+        />
+      </TooltipProvider>,
     );
 
     const selectedButton = screen.getByRole('button', { name: 'Alpha' });
@@ -23,7 +26,8 @@ describe('ConversationList', () => {
       'true',
     );
     expect(selectedButton).toHaveAttribute('aria-current', 'page');
-    expect(selectedButton).toHaveClass('min-w-0', 'truncate');
+    expect(selectedButton).toHaveClass('min-w-0');
+    expect(selectedButton.querySelector('span')).toHaveClass('truncate');
     expect(
       screen.getByRole('button', { name: 'Beta' }).closest('li'),
     ).toHaveAttribute('data-selected', 'false');
@@ -32,11 +36,13 @@ describe('ConversationList', () => {
   it('returns the session id and temporary state when selected', () => {
     const onSelect = jest.fn();
     render(
-      <ConversationList
-        items={conversations}
-        label="Conversations"
-        onSelect={onSelect}
-      />,
+      <TooltipProvider>
+        <ConversationList
+          items={conversations}
+          label="Conversations"
+          onSelect={onSelect}
+        />
+      </TooltipProvider>,
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Beta' }));
@@ -46,14 +52,16 @@ describe('ConversationList', () => {
 
   it('lets the caller wrap the shared action trigger', () => {
     render(
-      <ConversationList
-        items={conversations}
-        label="Conversations"
-        onSelect={jest.fn()}
-        renderActions={(item, trigger) => (
-          <div data-testid={`actions-${item.id}`}>{trigger}</div>
-        )}
-      />,
+      <TooltipProvider>
+        <ConversationList
+          items={conversations}
+          label="Conversations"
+          onSelect={jest.fn()}
+          renderActions={(item, trigger) => (
+            <div data-testid={`actions-${item.id}`}>{trigger}</div>
+          )}
+        />
+      </TooltipProvider>,
     );
 
     expect(screen.getByTestId('actions-session-1')).toContainElement(
