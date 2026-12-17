@@ -34,7 +34,8 @@ package handler
 //  9. Dispatch:
 //     - execution_mode == "Immediately" → return configured status +
 //       body_template synchronously; canvas runs detached in the
-//       background. Trace events appended only for test runs.
+//       background. The answer leaves before the canvas does, so the
+//       trace is written whether or not the caller is the test route.
 //     - else (streaming/aggregate) → block on canvas.run, aggregate
 //       message content, return JSON.
 //
@@ -66,6 +67,7 @@ import (
 	kvrocks "ragflow/internal/engine/kvrocks"
 	"ragflow/internal/service"
 	"ragflow/internal/utility"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -753,7 +755,11 @@ func renderImmediatelyResponse(cfg map[string]any) (int, string, []byte, error) 
 // runWebhookDetached runs the canvas with a five-minute timeout. It preserves
 // request-scoped context values while intentionally detaching cancellation so
 // a client disconnect does not cancel an Immediate webhook run.
-// Trace events are appended to the redis key when isTest is true.
+//
+// Detached runs are traced for production callers too: an Immediately-mode
+// webhook answers before the canvas does, so for the caller the trace is the
+// only record of the outcome. It is one Redis value per canvas with a
+// ten-minute TTL, capped at webhookTraceMaxRuns.
 func (h *AgentHandler) runWebhookDetached(
 	parent context.Context, cv *entity.UserCanvas, payload map[string]any, isTest bool, startTs time.Time,
 ) {
@@ -765,7 +771,7 @@ func (h *AgentHandler) runWebhookDetached(
 }
 
 // runWebhookDetachedWithContext drains the run until completion or cancellation
-// and records a terminal trace for test runs.
+// and records a terminal trace.
 func (h *AgentHandler) runWebhookDetachedWithContext(
 	ctx context.Context, cv *entity.UserCanvas, payload map[string]any,
 	isTest bool, startTs time.Time, sessionID string,
@@ -776,48 +782,30 @@ func (h *AgentHandler) runWebhookDetachedWithContext(
 			zap.String("canvas", cv.ID),
 			zap.Error(err))
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			if isTest {
-				event := webhookContextTerminalEvent(ctxErr, sessionID)
-				h.appendWebhookInterruptedTrace(ctx, cv.ID, startTs, sessionID, event)
-			}
+			event := webhookContextTerminalEvent(ctxErr, sessionID)
+			h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, &event, false)
 			return
 		}
-		if isTest {
-			h.appendWebhookRunTrace(ctx, cv.ID, startTs, webhookStartErrorEvent(err, sessionID))
-			h.appendWebhookFinishedTrace(ctx, cv.ID, startTs, sessionID, false)
-		}
+		event := webhookStartErrorEvent(err, sessionID)
+		h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, &event, false)
 		return
 	}
 	for ev := range events {
 		if ev.SessionID == "" {
 			ev.SessionID = sessionID
 		}
-		terminal := isWebhookTerminalEvent(ev)
-		if terminal {
-			if isTest {
-				if ctx.Err() != nil {
-					h.appendWebhookInterruptedTrace(ctx, cv.ID, startTs, sessionID, ev)
-				} else {
-					h.appendWebhookRunTrace(ctx, cv.ID, startTs, ev)
-					h.appendWebhookFinishedTrace(ctx, cv.ID, startTs, sessionID, false)
-				}
-			}
+		if isWebhookTerminalEvent(ev) {
+			h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, &ev, false)
 			return
 		}
-		if isTest {
-			h.appendWebhookRunTrace(ctx, cv.ID, startTs, ev)
-		}
+		h.appendWebhookRunTrace(ctx, cv.ID, startTs, isTest, ev)
 	}
 	if err = ctx.Err(); err != nil {
-		if isTest {
-			event := webhookContextTerminalEvent(err, sessionID)
-			h.appendWebhookInterruptedTrace(ctx, cv.ID, startTs, sessionID, event)
-		}
+		event := webhookContextTerminalEvent(err, sessionID)
+		h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, &event, false)
 		return
 	}
-	if isTest {
-		h.appendWebhookFinishedTrace(ctx, cv.ID, startTs, sessionID, true)
-	}
+	h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, nil, true)
 }
 
 type webhookSyncResult struct {
@@ -842,15 +830,14 @@ func (h *AgentHandler) runWebhookSync(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			event := webhookContextTerminalEvent(ctxErr, sessionID)
 			if isTest {
-				h.appendWebhookInterruptedTrace(ctx, cv.ID, startTs, sessionID, event)
+				h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, &event, false)
 			}
 			result, _ := webhookTerminalResult(event, sessionID)
 			return result
 		}
 		errorEvent := webhookStartErrorEvent(err, sessionID)
 		if isTest {
-			h.appendWebhookRunTrace(ctx, cv.ID, startTs, errorEvent)
-			h.appendWebhookFinishedTrace(ctx, cv.ID, startTs, sessionID, false)
+			h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, &errorEvent, false)
 		}
 		code, message := mapAgentError(err)
 		return newWebhookFailureResult(webhookHTTPStatusForAgentError(code), message, sessionID)
@@ -863,17 +850,12 @@ func (h *AgentHandler) runWebhookSync(
 		}
 		if result, terminal := webhookTerminalResult(ev, sessionID); terminal {
 			if isTest {
-				if ctx.Err() != nil {
-					h.appendWebhookInterruptedTrace(ctx, cv.ID, startTs, sessionID, ev)
-				} else {
-					h.appendWebhookRunTrace(ctx, cv.ID, startTs, ev)
-					h.appendWebhookFinishedTrace(ctx, cv.ID, startTs, sessionID, false)
-				}
+				h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, &ev, false)
 			}
 			return result
 		}
 		if isTest {
-			h.appendWebhookRunTrace(ctx, cv.ID, startTs, ev)
+			h.appendWebhookRunTrace(ctx, cv.ID, startTs, isTest, ev)
 		}
 		switch ev.Type {
 		case "message":
@@ -905,14 +887,14 @@ func (h *AgentHandler) runWebhookSync(
 	if err = ctx.Err(); err != nil {
 		event := webhookContextTerminalEvent(err, sessionID)
 		if isTest {
-			h.appendWebhookInterruptedTrace(ctx, cv.ID, startTs, sessionID, event)
+			h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, &event, false)
 		}
 		result, _ := webhookTerminalResult(event, sessionID)
 		return result
 	}
 	final := strings.Join(contents, "")
 	if isTest {
-		h.appendWebhookFinishedTrace(ctx, cv.ID, startTs, sessionID, true)
+		h.appendWebhookOutcomeTrace(ctx, cv.ID, startTs, isTest, sessionID, nil, true)
 	}
 	return webhookSyncResult{status: status, body: gin.H{
 		"message":    final,
@@ -1007,7 +989,7 @@ func webhookContextTerminalEvent(err error, sessionID string) canvas.RunEvent {
 
 // appendWebhookRunTrace masks internal error messages before either trace writer receives them.
 func (h *AgentHandler) appendWebhookRunTrace(
-	ctx context.Context, agentID string, startTs time.Time, ev canvas.RunEvent,
+	ctx context.Context, agentID string, startTs time.Time, isTest bool, ev canvas.RunEvent,
 ) {
 	if ev.Type == "error" {
 		var payload canvas.ErrorEvent
@@ -1017,16 +999,16 @@ func (h *AgentHandler) appendWebhookRunTrace(
 		}
 	}
 	if h.webhookTraceAppender != nil {
-		h.webhookTraceAppender(ctx, agentID, startTs, ev)
+		h.webhookTraceAppender(ctx, agentID, startTs, isTest, ev)
 		return
 	}
-	appendWebhookTrace(ctx, agentID, startTs, ev)
+	appendWebhookTrace(ctx, agentID, startTs, isTest, ev)
 }
 
 func (h *AgentHandler) appendWebhookFinishedTrace(
-	ctx context.Context, agentID string, startTs time.Time, sessionID string, success bool,
+	ctx context.Context, agentID string, startTs time.Time, isTest bool, sessionID string, success bool,
 ) {
-	h.appendWebhookRunTrace(ctx, agentID, startTs, canvas.RunEvent{
+	h.appendWebhookRunTrace(ctx, agentID, startTs, isTest, canvas.RunEvent{
 		Type:      "finished",
 		SessionID: sessionID,
 		Data: utility.MustJSON(map[string]any{
@@ -1036,34 +1018,102 @@ func (h *AgentHandler) appendWebhookFinishedTrace(
 	})
 }
 
-func (h *AgentHandler) appendWebhookInterruptedTrace(
-	ctx context.Context, agentID string, startTs time.Time, sessionID string, event canvas.RunEvent,
+// appendWebhookOutcomeTrace records how a run ended: the terminal event when
+// there was one, and the finished marker. The write is detached from the run's
+// context, because the cancellation or deadline that ended the run must not
+// also erase the record of it - for an Immediately-mode caller the trace is the
+// only place the outcome exists at all.
+func (h *AgentHandler) appendWebhookOutcomeTrace(
+	ctx context.Context, agentID string, startTs time.Time, isTest bool, sessionID string,
+	event *canvas.RunEvent, success bool,
 ) {
 	traceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	h.appendWebhookRunTrace(traceCtx, agentID, startTs, event)
-	h.appendWebhookFinishedTrace(traceCtx, agentID, startTs, sessionID, false)
+	if event != nil {
+		h.appendWebhookRunTrace(traceCtx, agentID, startTs, isTest, *event)
+	}
+	h.appendWebhookFinishedTrace(traceCtx, agentID, startTs, isTest, sessionID, success)
 }
 
 const (
 	webhookTraceTTL        = 10 * time.Minute
 	webhookTraceMaxRetries = 100
+	// webhookTraceMaxRuns bounds one canvas's trace store. The store is a single
+	// Redis value that is read-modify-written on every event, so an unbounded map
+	// would make every append slower and every poll larger. The newest runs are
+	// the interesting ones; older ones are dropped whole.
+	webhookTraceMaxRuns = 20
 )
+
+// pruneWebhookTraceRuns drops runs whose newest event is older than the
+// trace window, then keeps the newest webhookTraceMaxRuns runs. The age check
+// runs on every append because the key's sliding TTL alone lets a later run
+// keep an earlier run's caller payload readable past ten minutes (polls apply
+// the same window through expireWebhookTraceRuns). Runs that already recorded
+// their outcome go first, oldest first: a run that has not finished yet may
+// still be the only place its result exists (an Immediately-mode caller is
+// answered before the canvas starts).
+func pruneWebhookTraceRuns(store map[string]webhookTraceRun, now time.Time) {
+	expireWebhookTraceRuns(store, now)
+	if len(store) <= webhookTraceMaxRuns {
+		return
+	}
+	keys := make([]string, 0, len(store))
+	for key := range store {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		left, right := store[keys[i]], store[keys[j]]
+		if li, ri := webhookTraceRunFinished(left), webhookTraceRunFinished(right); li != ri {
+			return li
+		}
+		if left.StartTS == right.StartTS {
+			return keys[i] < keys[j]
+		}
+		return left.StartTS < right.StartTS
+	})
+	for _, key := range keys[:len(keys)-webhookTraceMaxRuns] {
+		delete(store, key)
+	}
+}
+
+// webhookTraceRunLatestEventTS returns the newest event timestamp in the run,
+// falling back to its start timestamp for a run with no readable events.
+func webhookTraceRunLatestEventTS(run webhookTraceRun) float64 {
+	latest := float64(0)
+	for _, event := range run.Events {
+		latest = max(latest, webhookTraceEventTimestamp(event))
+	}
+	if latest > 0 {
+		return latest
+	}
+	return run.StartTS
+}
+
+// webhookTraceRunFinished reports whether the run recorded its outcome.
+func webhookTraceRunFinished(run webhookTraceRun) bool {
+	for _, event := range run.Events {
+		if name, _ := event["event"].(string); name == "finished" {
+			return true
+		}
+	}
+	return false
+}
 
 // appendWebhookTrace appends a single RunEvent to the per-canvas trace
 // key in Redis. Each event is recorded as {"ts": <float>, "event": <type>, ...}.
-func appendWebhookTrace(ctx context.Context, agentID string, startTs time.Time, ev canvas.RunEvent) {
+func appendWebhookTrace(ctx context.Context, agentID string, startTs time.Time, isTest bool, ev canvas.RunEvent) {
 	rdb := kvrocks.Get()
 	if rdb == nil || rdb.GetClient() == nil {
 		return
 	}
-	if err := appendWebhookTraceWithClient(ctx, rdb.GetClient(), agentID, startTs, ev); err != nil {
+	if err := appendWebhookTraceWithClient(ctx, rdb.GetClient(), agentID, startTs, isTest, ev); err != nil {
 		common.Warn("webhook trace append failed", zap.String("agent_id", agentID), zap.Error(err))
 	}
 }
 
 func appendWebhookTraceWithClient(
-	ctx context.Context, client *goredis.Client, agentID string, startTs time.Time, ev canvas.RunEvent,
+	ctx context.Context, client *goredis.Client, agentID string, startTs time.Time, isTest bool, ev canvas.RunEvent,
 ) error {
 	key := "webhook-trace-" + agentID + "-logs"
 	startSeconds := float64(startTs.UnixNano()) / 1e9
@@ -1088,12 +1138,14 @@ func appendWebhookTraceWithClient(
 			raw, getErr := tx.Get(ctx, key).Bytes()
 			switch {
 			case getErr == nil:
-				if err := json.Unmarshal(raw, &store); err != nil {
+				// Number-preserving decode: a traced payload the caller sent may
+				// hold digits wider than float64, and losing them here would break
+				// every later append for the key's whole TTL.
+				decoded, err := decodeWebhookTraceStore(raw)
+				if err != nil {
 					return fmt.Errorf("decode webhook trace: %w", err)
 				}
-				if store.Webhooks == nil {
-					store.Webhooks = make(map[string]webhookTraceRun)
-				}
+				store = decoded
 			case errors.Is(getErr, goredis.Nil):
 			default:
 				return fmt.Errorf("read webhook trace: %w", getErr)
@@ -1101,7 +1153,7 @@ func appendWebhookTraceWithClient(
 
 			run, ok := store.Webhooks[entryKey]
 			if !ok {
-				run = webhookTraceRun{StartTS: startSeconds}
+				run = webhookTraceRun{StartTS: startSeconds, IsTest: isTest}
 			}
 			eventTimestamp := float64(time.Now().UnixNano()) / 1e9
 			latestTimestamp := float64(0)
@@ -1114,6 +1166,7 @@ func appendWebhookTraceWithClient(
 			eventRecord["ts"] = eventTimestamp
 			run.Events = append(run.Events, eventRecord)
 			store.Webhooks[entryKey] = run
+			pruneWebhookTraceRuns(store.Webhooks, time.Now())
 
 			payload, err := json.Marshal(store)
 			if err != nil {
