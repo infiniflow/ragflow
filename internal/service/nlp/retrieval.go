@@ -480,7 +480,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return resultChunk
 	}
 
-	var parents map[int]datasetParent
+	var parents map[int]*datasetParent
 	if req.PromoteParents {
 		validIdx, parents = s.rankDatasetParents(ctx, req.TenantIDs, searchResult, validIdx, sim)
 	}
@@ -1235,10 +1235,9 @@ type datasetParent struct {
 // rankDatasetParents keeps the first hit of each resolved family as its
 // representative for pagination and document counts. A missing parent leaves
 // every child in place, so it must be resolved before calculating the offsets.
-func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []string, result *RetrievalSearchResult, valid []int, scores []float64) ([]int, map[int]datasetParent) {
-	groups := make(map[parentKey][]int)
-	var ids []string
-	docs, kbs := make(map[string]bool), make(map[string]bool)
+func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []string, result *RetrievalSearchResult, valid []int, scores []float64) ([]int, map[int]*datasetParent) {
+	groups := make(map[parentKey]*datasetParent)
+	var keys []parentKey
 	for _, i := range valid {
 		row := result.Field[result.IDs[i]]
 		momID, _ := row["mom_id"].(string)
@@ -1251,54 +1250,33 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 			continue
 		}
 		key := parentKey{momID, docID, kbID}
-		if len(groups[key]) == 0 {
-			ids = append(ids, momID)
-			docs[docID], kbs[kbID] = true, true
+		if groups[key] == nil {
+			groups[key] = &datasetParent{}
+			keys = append(keys, key)
 		}
-		groups[key] = append(groups[key], i)
+		groups[key].children = append(groups[key].children, i)
 	}
 	if len(groups) == 0 {
 		return valid, nil
 	}
 
-	// One projected read bounded by the rerank window. Check the complete
-	// identity below because the ID filters alone admit cross-document pairs.
-	rows, err := s.docEngine.Search(ctx, &types.SearchRequest{
-		IndexNames:         buildIndexNames(tenantIDs),
-		KbIDs:              slices.Sorted(maps.Keys(kbs)),
-		Filter:             map[string]any{"id": ids, "doc_id": slices.Sorted(maps.Keys(docs))},
-		IncludeUnavailable: true,
-		Limit:              len(groups),
-		SelectFields:       []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd"},
-	})
-	if err != nil {
-		common.Warn("Failed to get dataset search parents", zap.Error(err))
-		return valid, nil
-	}
-	if rows == nil || len(rows.Chunks) == 0 {
-		return valid, nil
-	}
-	parents := make(map[int]datasetParent)
+	s.loadDatasetParents(ctx, buildIndexNames(tenantIDs), keys, groups)
+	parents := make(map[int]*datasetParent)
 	merged := make(map[int]bool)
-	for _, row := range rows.Chunks {
-		key := parentKey{
-			momID: common.FirstEngineString(row["id"]),
-			docID: common.FirstEngineString(row["doc_id"]),
-			kbID:  common.FirstEngineString(row["kb_id"]),
-		}
-		indices := groups[key]
-		if len(indices) == 0 {
+	for _, parent := range groups {
+		if parent.row == nil {
 			continue
 		}
+		indices := parent.children
 		values := make([]float64, len(indices))
 		for j, i := range indices {
 			values[j] = scores[i]
 		}
-		parents[indices[0]] = datasetParent{row: row, children: indices, score: common.PairwiseSum(values) / float64(len(indices))}
+		parent.score = common.PairwiseSum(values) / float64(len(indices))
+		parents[indices[0]] = parent
 		for _, i := range indices[1:] {
 			merged[i] = true
 		}
-		delete(groups, key)
 	}
 	if len(merged) > 0 {
 		valid = slices.DeleteFunc(valid, func(i int) bool { return merged[i] })
@@ -1311,6 +1289,66 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 		sort.SliceStable(valid, func(i, j int) bool { return score(valid[i]) > score(valid[j]) })
 	}
 	return valid, parents
+}
+
+func (s *RetrievalService) loadDatasetParents(ctx context.Context, indices []string, keys []parentKey, groups map[parentKey]*datasetParent) {
+	read := func(indexNames, kbIDs []string, filter map[string]any, limit int) {
+		result, err := s.docEngine.Search(ctx, &types.SearchRequest{
+			IndexNames:         indexNames,
+			KbIDs:              kbIDs,
+			Filter:             filter,
+			IncludeUnavailable: true,
+			Limit:              limit,
+			SelectFields:       []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd"},
+		})
+		if err != nil {
+			common.Warn("Failed to get dataset search parents", zap.Error(err))
+			return
+		}
+		if result == nil {
+			return
+		}
+		for _, row := range result.Chunks {
+			key := parentKey{
+				momID: common.FirstEngineString(row["id"]),
+				docID: common.FirstEngineString(row["doc_id"]),
+				kbID:  common.FirstEngineString(row["kb_id"]),
+			}
+			if group := groups[key]; group != nil && group.row == nil {
+				group.row = row
+			}
+		}
+	}
+
+	switch engine.Type(s.docEngine) {
+	case engine.EngineOceanBase, engine.EngineSeekDB, engine.EngineSereneDB, engine.EngineVastbase:
+		// These stores support flat filters and use id as the primary key
+		// per tenant table. Keep the row limit local to each such table.
+		ids := make([]string, 0, len(keys))
+		docs, kbs := make(map[string]bool), make(map[string]bool)
+		for _, key := range keys {
+			ids = append(ids, key.momID)
+			docs[key.docID], kbs[key.kbID] = true, true
+		}
+		filter := map[string]any{"id": ids, "doc_id": slices.Sorted(maps.Keys(docs))}
+		kbIDs := slices.Sorted(maps.Keys(kbs))
+		for _, index := range indices {
+			read([]string{index}, kbIDs, filter, len(keys))
+		}
+	default:
+		// Match each exact identity before LIMIT. Otherwise a legacy parent
+		// from another dataset can consume a different family's slot.
+		// Bound the number of boolean clauses (ES expands id to id OR _id).
+		for batch := range slices.Chunk(keys, 128) {
+			clauses := make([]map[string]any, 0, len(batch))
+			kbs := make(map[string]bool)
+			for _, key := range batch {
+				clauses = append(clauses, map[string]any{"id": key.momID, "doc_id": key.docID, "kb_id": key.kbID})
+				kbs[key.kbID] = true
+			}
+			read(indices, slices.Sorted(maps.Keys(kbs)), map[string]any{"or": clauses}, len(batch))
+		}
+	}
 }
 
 // RetrievalByChildren aggregates child chunks into parent chunks

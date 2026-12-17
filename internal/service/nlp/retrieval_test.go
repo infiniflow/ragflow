@@ -2011,3 +2011,33 @@ func TestRetrievalHugePageRejectedNoPanic(t *testing.T) {
 		t.Fatal("Retrieval with a huge page must be rejected, got nil error")
 	}
 }
+
+type flatParentEngine struct {
+	engine.DocEngine
+	requests []*types.SearchRequest
+}
+
+func (*flatParentEngine) GetType() string { return string(engine.EngineOceanBase) }
+
+func (e *flatParentEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.requests = append(e.requests, req)
+	return &types.SearchResult{}, nil
+}
+
+func TestDatasetParentLookupLimitsFlatFiltersPerTenant(t *testing.T) {
+	eng := &flatParentEngine{}
+	keys := []parentKey{{"p", "doc-a", "kb-a"}, {"q", "doc-b", "kb-b"}}
+	indices := []string{"ragflow_a", "ragflow_b"}
+	NewRetrievalService(eng, nil).loadDatasetParents(t.Context(), indices, keys, nil)
+	if len(eng.requests) != len(indices) {
+		t.Fatalf("got %d requests, want one per tenant", len(eng.requests))
+	}
+	for i, req := range eng.requests {
+		if !slices.Equal(req.IndexNames, indices[i:i+1]) || !slices.Equal(req.KbIDs, []string{"kb-a", "kb-b"}) || req.Limit != 2 || !req.IncludeUnavailable {
+			t.Fatalf("wrong tenant scope or parent limit: %+v", req)
+		}
+		if !reflect.DeepEqual(req.Filter, map[string]any{"id": []string{"p", "q"}, "doc_id": []string{"doc-a", "doc-b"}}) {
+			t.Fatalf("expected flat ID filters, got %v", req.Filter)
+		}
+	}
+}

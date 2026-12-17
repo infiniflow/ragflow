@@ -310,6 +310,9 @@ type compilationSearchEngine struct {
 func (e *compilationSearchEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	var chunks []map[string]interface{}
 	for _, row := range e.rows {
+		if len(req.KbIDs) > 0 && !slices.Contains(req.KbIDs, common.FirstEngineString(row["kb_id"])) {
+			continue
+		}
 		if !matchesKnowledgeCompilationFilter(req.Filter, row) {
 			continue
 		}
@@ -321,7 +324,11 @@ func (e *compilationSearchEngine) Search(_ context.Context, req *types.SearchReq
 		}
 		chunks = append(chunks, chunk)
 	}
-	return &types.SearchResult{Chunks: chunks, Total: int64(len(chunks))}, nil
+	total := len(chunks)
+	if req.Limit > 0 && total > req.Limit {
+		chunks = chunks[:req.Limit]
+	}
+	return &types.SearchResult{Chunks: chunks, Total: int64(total)}, nil
 }
 
 type pageSearchEngine struct {
@@ -415,4 +422,46 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 			check(len(tc.want)+1, 1, nil)
 		})
 	}
+
+	t.Run("legacy parent cannot displace another dataset", func(t *testing.T) {
+		if err := db.Create(&entity.Knowledgebase{ID: "kb2", TenantID: owner, CreatedBy: owner, UserID: owner, Permission: "me", Status: sptr(string(entity.StatusValid))}).Error; err != nil {
+			t.Fatal(err)
+		}
+		grantDatasetTestResource(t, owner, "kb", "kb2", owner, "owner")
+		insertMessageDocument(t, "kb2", "doc2")
+		inSecondDataset := func(row map[string]any) map[string]any {
+			row["kb_id"], row["doc_id"] = "kb2", "doc2"
+			return row
+		}
+		// The unrelated p in kb2 sorts ahead of q and fits both flat ID lists.
+		e.data.rows = []map[string]any{a, b, inSecondDataset(hit("x", "q", 0.8)), inSecondDataset(hit("y", "q", 0.6)),
+			p, inSecondDataset(parent("p")), inSecondDataset(parent("q"))}
+		e.parentReads = 0
+		r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb", "kb2"}, Page: new(2), PageSize: new(1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Chunks) != 1 || r.Chunks[0]["id"] != "q" || r.Chunks[0]["dataset_id"] != "kb2" || r.Total != 2 || len(r.DocAggs) != 2 || r.DocAggs[0]["count"] != 1 || r.DocAggs[1]["count"] != 1 {
+			t.Fatalf("page 2=%v total=%d doc_aggs=%v, want q and one match per document", r.Chunks, r.Total, r.DocAggs)
+		}
+		if e.parentReads != 1 || e.parentLimit != 2 {
+			t.Fatalf("parent reads=%d limit=%d, want one read limited to two", e.parentReads, e.parentLimit)
+		}
+	})
+
+	t.Run("bounded parent batches", func(t *testing.T) {
+		e.data.rows = nil
+		e.parentReads = 0
+		for i := range 129 {
+			id := fmt.Sprintf("p%d", i)
+			e.data.rows = append(e.data.rows, hit("child-"+id, id, 0.8), parent(id))
+		}
+		r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb"}, Page: new(129), PageSize: new(1), RerankCandidatesCount: new(129)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Total != 129 || len(r.Chunks) != 1 || r.Chunks[0]["id"] != "p128" || e.parentReads != 2 || e.parentLimit != 1 {
+			t.Fatalf("last page=%v total=%d reads=%d last limit=%d, want p128 after batches of 128 and 1", r.Chunks, r.Total, e.parentReads, e.parentLimit)
+		}
+	})
 }
