@@ -292,7 +292,12 @@ func TestAdminIngestionLogCommands(t *testing.T) {
 				if !reflect.DeepEqual(decode(output), decode(tt.data)) {
 					t.Fatalf("output = %s, want data object %s", output, tt.data)
 				}
-			} else if !strings.Contains(output, longMessage) || !strings.Contains(output, "has_more_before") || !strings.Contains(output, "9007199254740993") {
+			} else if message := longMessage; tt.format == OutputFormatTable {
+				truncated := longMessage[:maxColWidth-3] + "..."
+				if !strings.Contains(output, truncated) || !strings.Contains(output, "has_more_before") || !strings.Contains(output, "9007199254740993") {
+					t.Fatalf("output must include truncated message and pagination metadata: %s", output)
+				}
+			} else if !strings.Contains(output, message) || !strings.Contains(output, "has_more_before") || !strings.Contains(output, "9007199254740993") {
 				t.Fatalf("output must include messages and pagination metadata: %s", output)
 			}
 		})

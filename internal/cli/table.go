@@ -177,6 +177,9 @@ func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat
 			rowParts := make([]string, 0, len(columns))
 			for _, col := range columns {
 				value := formatValue(item[col])
+				if !colIsURI[col] && getStringWidth(value) > colWidths[col] {
+					value = truncateStringByWidth([]rune(value), colWidths[col])
+				}
 				// Pad to column width
 				rowParts = append(rowParts, fmt.Sprintf(" %s ", padCell(value, colWidths[col], false)))
 			}
