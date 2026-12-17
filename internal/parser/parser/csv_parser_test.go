@@ -180,6 +180,55 @@ func TestCSVParser_ReadsTheSeparatorTheFileWasWrittenWith(t *testing.T) {
 	}
 }
 
+func TestCSVParser_HonoursTheExcelSeparatorLine(t *testing.T) {
+	// Excel writes and reads a first line "sep=;" naming the separator. It used
+	// to become the table header, and with three or more columns it also broke
+	// the separator detection, so every row came out as one or two wrong cells.
+	cases := map[string]string{
+		"semicolon":       "sep=;\nName;Units;Price\nWidget;12;1,50\n",
+		"comma":           "sep=,\nName,Units,Price\nWidget,12,\"1,50\"\n",
+		"quoted":          "\"sep=;\"\nName;Units;Price\nWidget;12;1,50\n",
+		"crlf and case":   "SEP=;\r\nName;Units;Price\r\nWidget;12;1,50\r\n",
+		"byte order mark": "\ufeffsep=;\nName;Units;Price\nWidget;12;1,50\n",
+	}
+	for name, input := range cases {
+		res := NewCSVParser().ParseWithResult(context.Background(), "export.csv", []byte(input))
+		if res.Err != nil {
+			t.Fatalf("%s: ParseWithResult failed: %v", name, res.Err)
+		}
+		if len(res.JSON) != 1 {
+			t.Fatalf("%s: items = %d, want one HTML table item", name, len(res.JSON))
+		}
+		text := tableItemHTML(t, res.JSON[0].ToMap())
+		if !strings.Contains(text, "<tr><th>Name</th><th>Units</th><th>Price</th></tr>") ||
+			!strings.Contains(text, "<tr><td>Widget</td><td>12</td><td>1,50</td></tr>") {
+			t.Errorf("%s: separator line not honoured: %q", name, text)
+		}
+		if strings.Contains(strings.ToLower(text), "sep=") {
+			t.Errorf("%s: separator line kept as data: %q", name, text)
+		}
+	}
+
+	res := NewCSVParser().ParseWithResult(context.Background(), "empty.csv", []byte("sep=;\n"))
+	if res.Err != nil || len(res.JSON) != 0 {
+		t.Fatalf("separator line only: err = %v, items = %d, want no items", res.Err, len(res.JSON))
+	}
+}
+
+func TestCSVSeparatorHint_IgnoresLinesThatAreNotAHint(t *testing.T) {
+	for _, text := range []string{
+		"sep=;;\nA;B\n",
+		"sep=\nA,B\n",
+		"sep=\"\nA,B\n",
+		"separator;value\nA;B\n",
+		"Name;Units\nsep=;\n",
+	} {
+		if sep, ok := csvSeparatorHint(text); ok {
+			t.Errorf("csvSeparatorHint(%q) = %q, true; want no hint", text, sep)
+		}
+	}
+}
+
 func TestDetectCSVDelimiter(t *testing.T) {
 	cases := []struct {
 		name string
