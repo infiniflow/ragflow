@@ -872,7 +872,10 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		return nil
 	}
 
-	return docIDs
+	if len(uniqueDocIDs) == 0 {
+		return []string{}
+	}
+	return uniqueDocIDs
 }
 
 // docMetaTypedFieldsBody pins numeric metadata fields on indices that predate
