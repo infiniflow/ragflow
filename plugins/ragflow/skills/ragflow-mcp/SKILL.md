@@ -61,7 +61,7 @@ Keep keys out of command lines and committed files.
 
 ## Using retrieval well
 
-1. List datasets first and pass `dataset_ids` to keep results focused. If no dataset matches, ask for clarification instead of searching all datasets.
+1. List datasets first and pass `dataset_ids` to keep results focused. If the user explicitly asks to search all datasets, use `search_all=true`; ask for clarification only when the requested scope is ambiguous.
 2. Keep `page_size` at 50 or less; `page × page_size` must stay within the
    512-candidate rerank window.
 3. Raise `similarity_threshold` if results are noisy; turn on `keyword` for

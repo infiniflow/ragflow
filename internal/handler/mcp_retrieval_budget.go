@@ -47,11 +47,16 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 		return utf8.RuneCount(data), err
 	}
 	tooSmall := fmt.Errorf("max_chars=%d is too small for the result and its citations; increase max_chars or enable compact", req.MaxChars)
-	// Pagination changes as chunks are admitted: a complete page serializes
-	// "truncated":false, one character larger than the all-omitted envelope,
-	// and the numeric counters can gain digits. Use the largest envelope of
-	// these states for every budget decision so an earlier passage cannot
-	// consume a character reserved for a later citation.
+	base, err := envelopeSize(0, false)
+	if err != nil {
+		return err
+	}
+	if base > req.MaxChars {
+		return tooSmall
+	}
+	// A complete page may serialize "truncated":false, one character larger
+	// than a shortened or partial page. This largest envelope limits which
+	// passages can be admitted intact; shortened passages use their own state.
 	conservative := 0
 	for n := 0; n <= len(chunks); n++ {
 		for _, cut := range []bool{false, true} {
@@ -63,46 +68,77 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 		}
 	}
 	counts(len(chunks), false)
-	base := conservative
-	if base > req.MaxChars {
-		return tooSmall
-	}
-	// Reserve a readable prefix and citation for up to the first three
-	// compact hits when the budget permits. Charge escaped JSON, including commas.
-	var reserve [3]int
+
+	// Reserve the largest leading set of compact citation previews that fits,
+	// trying progressively smaller sets instead of dropping all reservations
+	// at once. Charge the pagination state each candidate set would produce
+	// and the escaped JSON, including commas between previews.
+	var reserve, allowance [3]int
+	selected := 0
 	if req.Compact && len(chunks) >= 2 {
-		last := min(len(chunks), 3) - 1
-		for j := last; j >= 0; j-- {
-			preview := maps.Clone(chunks[j])
-			text, _ := preview["content"].(string)
-			preview["content"] = utility.TruncateRunes(text, 80)
-			b, err := json.Marshal(preview)
+		for count := min(len(chunks), 3); count >= 1; count-- {
+			var costs [3]int
+			shortened := false
+			previews := make([]map[string]any, 0, count)
+			for j := 0; j < count; j++ {
+				preview := maps.Clone(chunks[j])
+				text, _ := preview["content"].(string)
+				preview["content"] = utility.TruncateRunes(text, 80)
+				shortened = shortened || preview["content"] != text
+				b, err := json.Marshal(preview)
+				if err != nil {
+					return err
+				}
+				costs[j] = utf8.RuneCount(b)
+				if j > 0 {
+					costs[j]++ // Comma before this preview.
+				}
+				previews = append(previews, preview)
+			}
+			out.Chunks = previews
+			counts(count, shortened)
+			b, err := json.Marshal(out)
 			if err != nil {
 				return err
 			}
-			reserve[j] = utf8.RuneCount(b)
-			if j > 0 {
-				reserve[j]++ // Comma before this preview.
-			}
-			if j < last {
-				reserve[j] += reserve[j+1]
+			full := utf8.RuneCount(b)
+			if full <= req.MaxChars {
+				for j := count - 1; j >= 0; j-- {
+					reserve[j] = costs[j]
+					if j < count-1 {
+						reserve[j] += reserve[j+1]
+					}
+				}
+				// Share any remaining budget across the reserved passages so
+				// the first one cannot consume the space of the later ones.
+				extra := (req.MaxChars - full) / count
+				for j := 0; j < count; j++ {
+					allowance[j] = costs[j] + extra
+				}
+				selected = count
+				break
 			}
 		}
-		if base+reserve[0] > req.MaxChars {
-			reserve = [3]int{}
-		}
+		out.Chunks = chunks[:0]
 	}
-	used := 0
+	used, cum := 0, 0
 	for i, chunk := range chunks {
 		limit := req.MaxChars
 		if i < 2 {
 			limit -= reserve[i+1]
 		}
-		env, err := envelopeSize(i+1, false)
+		if i < selected {
+			cum += allowance[i]
+			limit = min(limit, conservative+cum)
+		}
+		base, err = envelopeSize(i+1, false)
 		if err != nil {
 			return err
 		}
-		base = max(env, conservative)
+		fitBase := base
+		if i+1 < len(chunks) && !truncated {
+			fitBase = max(base, conservative)
+		}
 		if i > 0 {
 			used++ // comma between chunks
 		}
@@ -111,16 +147,15 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 			return err
 		}
 		size := utf8.RuneCount(data)
-		if base+used+size <= limit {
+		if fitBase+used+size <= limit {
 			used += size
 			continue
 		}
 
-		env, err = envelopeSize(i+1, true)
+		base, err = envelopeSize(i+1, true)
 		if err != nil {
 			return err
 		}
-		base = max(env, conservative)
 		text, _ := chunk["content"].(string)
 		encoded, _ := json.Marshal(text)
 		available := limit - base - used - size + utf8.RuneCount(encoded)

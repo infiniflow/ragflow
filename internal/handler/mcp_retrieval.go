@@ -70,17 +70,17 @@ func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDoc
 		return nil, err
 	}
 	if strings.TrimSpace(req.Question) == "" {
-		return nil, fmt.Errorf("请填写要检索的问题（question）")
+		return nil, fmt.Errorf("question must not be empty")
 	}
 	if req.SearchAll && req.DatasetIDs != nil {
-		return nil, fmt.Errorf("指定 dataset_ids 后请关闭 search_all")
+		return nil, fmt.Errorf("dataset_ids and search_all=true cannot be used together")
 	}
 	if !req.SearchAll && len(req.DatasetIDs) == 0 {
-		return nil, fmt.Errorf("请先用 ragflow_list_datasets 查库并填写 dataset_ids。仅在查全部库时开启 search_all")
+		return nil, fmt.Errorf("provide dataset_ids from ragflow_list_datasets, or set search_all=true to search all datasets")
 	}
 	for _, id := range req.DatasetIDs {
 		if strings.TrimSpace(id) == "" {
-			return nil, fmt.Errorf("dataset_ids 中的知识库 ID 不能为空")
+			return nil, fmt.Errorf("dataset_ids must not contain empty IDs")
 		}
 	}
 	datasetIDs := common.AppendUnique(nil, req.DatasetIDs)
@@ -321,7 +321,7 @@ func mcpRetrievalResult(req mcp.RetrievalRequest, datasetIDs []string, resp *ser
 	}
 	info := map[string]any{"dataset_count": len(datasetIDs)}
 	if resp.Total == 0 && req.SearchAll {
-		info["message"] = "未找到相关内容，请核对问题、知识库范围或检索阈值。"
+		info["message"] = "No relevant content found; check the question, dataset scope, or similarity threshold."
 	}
 	if !req.Compact {
 		info["question"] = req.Question

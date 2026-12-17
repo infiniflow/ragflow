@@ -203,3 +203,70 @@ func TestMCPRetrievalReservesCompletePagePagination(t *testing.T) {
 		}
 	}
 }
+
+// citationBudgetPage reproduces the reviewer's compact page: one dataset
+// named Travel, one hit per document, 16-character chunk IDs, 32-character
+// dataset/document IDs, similarity 0.5 and 400-character ASCII passages.
+func citationBudgetPage(hits int, maxChars int) (mcp.RetrievalRequest, *mcp.RetrievalOutput) {
+	datasetID := strings.Repeat("d", 32)
+	raw := make([]map[string]any, 0, hits)
+	for i, doc := range []string{"a.pdf", "b.pdf", "c.pdf"}[:hits] {
+		raw = append(raw, map[string]any{
+			"id":               strings.Repeat("c", 16),
+			"dataset_id":       datasetID,
+			"document_id":      strings.Repeat(string(rune('A'+i)), 32),
+			"document_keyword": doc,
+			"similarity":       0.5,
+			"content":          strings.Repeat("x", 400),
+		})
+	}
+	req := mcp.RetrievalRequest{Compact: true, Page: 1, PageSize: 10, MaxChars: maxChars}
+	resp := &service.SearchDatasetsResponse{Chunks: raw, Total: int64(hits)}
+	return req, mcpRetrievalResult(req, []string{datasetID}, resp, map[string]string{datasetID: "Travel"}, nil)
+}
+
+func assertLeadingCitations(t *testing.T, req mcp.RetrievalRequest, out *mcp.RetrievalOutput, hits int) {
+	t.Helper()
+	data, err := json.Marshal(out)
+	if err != nil || utf8.RuneCount(data) > req.MaxChars {
+		t.Fatalf("page exceeds budget: %d (limit %d) %v", utf8.RuneCount(data), req.MaxChars, err)
+	}
+	if len(out.Chunks) < 2 {
+		t.Fatalf("lost a leading citation: %d chunks, %+v", len(out.Chunks), out.Pagination)
+	}
+	if out.Pagination["returned_count"] != len(out.Chunks) || out.Pagination["omitted_chunks"] != hits-len(out.Chunks) || out.Pagination["truncated"] != true {
+		t.Fatalf("inaccurate pagination: %+v", out.Pagination)
+	}
+	for i, name := range []string{"a.pdf", "b.pdf"} {
+		c := out.Chunks[i]
+		if c["dataset_name"] != "Travel" || c["document_name"] != name || c["similarity"] != 0.5 || utf8.RuneCountInString(c["content"].(string)) < 80 {
+			t.Fatalf("damaged citation %d: %+v", i, c)
+		}
+	}
+}
+
+func TestMCPRetrievalReservesLargestFittingPreviewSet(t *testing.T) {
+	// Three 80-character previews need 1015 characters, two need 734. The
+	// largest fitting set must be kept instead of clearing all reservations.
+	req, out := citationBudgetPage(3, 800)
+	if err := limitRetrieval(out, req); err != nil {
+		t.Fatal(err)
+	}
+	assertLeadingCitations(t, req, out, 3)
+	if len(out.Chunks) != 2 {
+		t.Fatalf("expected the largest fitting two-preview set, got %d chunks", len(out.Chunks))
+	}
+}
+
+func TestMCPRetrievalReservesExactTwoPreviewBudget(t *testing.T) {
+	// Two previews fit exactly at 734 with truncated=true; the complete page's
+	// truncated=false pagination would cost one character more.
+	req, out := citationBudgetPage(2, 734)
+	if err := limitRetrieval(out, req); err != nil {
+		t.Fatal(err)
+	}
+	assertLeadingCitations(t, req, out, 2)
+	if len(out.Chunks) != 2 || out.Pagination["omitted_chunks"] != 0 {
+		t.Fatalf("exact-fit page lost a citation: %+v", out.Pagination)
+	}
+}

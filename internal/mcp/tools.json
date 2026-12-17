@@ -1,7 +1,7 @@
 [
   {
     "name": "ragflow_retrieval",
-    "description": "已知知识库 ID 直接检索；库名未知时先用 ragflow_list_datasets 查 ID。跨库问题可传多个相关 ID。仅明确查全部时用 search_all。",
+    "description": "Retrieve chunks from known dataset IDs. Use ragflow_list_datasets first when the ID is unknown. Pass multiple IDs for cross-dataset questions; set search_all=true only when explicitly searching all datasets.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -13,7 +13,7 @@
             "minLength": 1
           },
           "minItems": 1,
-          "description": "一个或多个库 ID，例如 [\"id1\",\"id2\"]。联合检索需使用兼容的嵌入模型。"
+          "description": "One or more dataset IDs, e.g. [\"id1\",\"id2\"]. Cross-dataset retrieval requires compatible embedding models."
         },
         "document_ids": {
           "type": "array",
@@ -23,7 +23,7 @@
         },
         "question": {
           "type": "string",
-          "description": "要检索的问题，例如：李清照有哪些代表作？",
+          "description": "The question to retrieve, e.g. \"Which receipts are required?\"",
           "minLength": 1
         },
         "page": {
@@ -45,7 +45,7 @@
         },
         "vector_similarity_weight": {
           "type": "number",
-          "description": "向量相似度权重",
+          "description": "Weight of vector similarity in hybrid ranking",
           "default": 0.3,
           "minimum": 0,
           "maximum": 1
@@ -56,7 +56,7 @@
         },
         "top_k": {
           "type": "integer",
-          "description": "排序前的候选数",
+          "description": "Number of candidates before ranking",
           "default": 1024,
           "minimum": 1,
           "maximum": 1024
@@ -67,22 +67,22 @@
         "search_all": {
           "type": "boolean",
           "default": false,
-          "description": "搜索所有可访问的库，不能同时填 dataset_ids"
+          "description": "Search all accessible datasets; cannot be combined with dataset_ids"
         },
         "compact": {
           "type": "boolean",
           "default": true,
-          "description": "默认精简，每段最多 500 字符。关闭并留空 max_chars 可看完整结果"
+          "description": "Compact by default, with at most 500 characters per passage. Disable and leave max_chars empty for full results"
         },
         "max_chars": {
           "type": "integer",
           "minimum": 512,
           "maximum": 100000,
-          "description": "精简时默认整页最多 1600 字符、每段最多 500 字符。若 truncated 为 true，将 compact 设为 false 并增大或省略 max_chars 后重查本页，可恢复完整段落与整页结果"
+          "description": "Compact mode defaults to at most 1,600 characters per page and 500 per passage. If truncated is true, retry this page with compact=false and a larger or omitted max_chars to restore full passages and the complete page"
         },
         "shared_source": {
           "type": "boolean",
-          "description": "精简时自动合并相同来源，关闭后逐条引用",
+          "description": "Merge identical sources in compact mode; disable for per-chunk citations",
           "default": true
         }
       },
@@ -93,7 +93,7 @@
   },
   {
     "name": "ragflow_list_datasets",
-    "description": "分页查看可访问的知识库，返回 ID、名称和描述。不确定库 ID 时先用本工具查。",
+    "description": "List accessible datasets with IDs, names and descriptions. Use this first when the dataset ID is unknown.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -113,7 +113,7 @@
   },
   {
     "name": "ragflow_list_chats",
-    "description": "分页查看可访问的聊天助手",
+    "description": "List accessible chat assistants",
     "inputSchema": {
       "type": "object",
       "properties": {
