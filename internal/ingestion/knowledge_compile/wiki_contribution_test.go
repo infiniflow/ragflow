@@ -149,3 +149,66 @@ func TestProcessBatchSkipsUnchangedWikiOnlyEvent(t *testing.T) {
 		t.Fatal("unchanged Wiki-only event initialized the dataset merge path")
 	}
 }
+
+type survivingWikiReader struct {
+	engineReader
+	page kccommon.Product
+	err  error
+}
+
+func (r *survivingWikiReader) LoadDocumentWikiPagesBySlugs(context.Context, string, string, []string) ([]kccommon.Product, error) {
+	return []kccommon.Product{r.page}, r.err
+}
+
+func TestProcessBatchRewritesSharedWikiAfterGraphReadFailure(t *testing.T) {
+	installRecordingNav(t)
+	ctx := t.Context()
+	store := &memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}
+	retired := wikiContributionTestProduct("entity/alpha", "retired", "old")
+	if err := store.Put(ctx, "tenant", "kb", buildWikiDocumentContribution("doc-1", []kccommon.Product{retired})); err != nil {
+		t.Fatal(err)
+	}
+	live := wikiContributionTestProduct("entity/alpha", "surviving text", "kept")
+	live.DocID = "doc-2"
+	live.Meta["source_doc_ids"] = []string{"doc-2"}
+	graphErr := errors.New("graph contributor read failed")
+	wikiErr := errors.New("Wiki page read failed")
+	eng := &structureStore{contributorErr: graphErr, fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+		{"id": "shared", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "source_doc_ids": []string{"doc-1", "doc-2"}},
+		{"id": datasetLevelID("tenant", "kb", live), "scope_kwd": "dataset", "type_kwd": "wiki_page", "compile_kwd": "wiki", "slug_kwd": "entity/alpha", "entity_type_kwd": "entity",
+			"source_doc_ids": []string{"doc-1", "doc-2"}, "content_with_weight": "retired and surviving text"},
+	}}}
+	reader := &survivingWikiReader{engineReader: engineReader{eng: eng}, page: live, err: wikiErr}
+	scheduler := NewFakeScheduler()
+	consumer := NewConsumer(scheduler, WithReader(reader), WithWriter(engineWriter{eng: eng}),
+		WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
+		withWikiContributionStore(store))
+	run := func() error {
+		return consumer.processBatch(ctx, "tenant", "kb", "", []BacklogEntry{{DocID: "doc-1", EventType: string(EventTypeDisabled)}}, nil)
+	}
+	if err := run(); !errors.Is(err, graphErr) || !errors.Is(err, wikiErr) {
+		t.Errorf("want both failures for retry, got %v", err)
+	}
+	reader.err = nil
+	if err := run(); !errors.Is(err, graphErr) {
+		t.Fatalf("want graph error for retry, got %v", err)
+	}
+	if row := scheduler.rows["kb"]; row.progress == 1 || row.currentPhase == "completed" {
+		t.Fatal("claim reported completion while graph still needs retry")
+	}
+	pages, err := reader.LoadMergedWikiPages(ctx, "tenant", "kb")
+	if err != nil || len(pages) != 1 || pages[0].Content != live.Content ||
+		!slices.Equal(kccommon.MetaStringSlice(pages[0].Meta, "source_doc_ids"), []string{"doc-2"}) ||
+		!slices.Equal(kccommon.MetaStringSlice(pages[0].Meta, "source_chunk_ids"), []string{"kept"}) {
+		t.Fatalf("expected only the surviving Wiki contribution, got %+v, err %v", pages, err)
+	}
+	if _, exists, err := store.Get(ctx, "tenant", "kb", "doc-1"); err != nil || exists {
+		t.Fatalf("retracted Wiki contribution still present: exists=%v, err=%v", exists, err)
+	}
+	// Only the graph needs another attempt.
+	eng.contributorErr = nil
+	reader.err = wikiErr
+	if err := run(); err != nil {
+		t.Fatalf("graph retry: %v", err)
+	}
+}

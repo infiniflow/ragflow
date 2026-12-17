@@ -18,6 +18,7 @@ package knowledge_compile
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"sync"
 	"time"
@@ -59,9 +60,9 @@ type artifactVersionBatch struct {
 	// written and retracted in one batch keeps only its last state (see add).
 	removals []string
 	removed  map[string]struct{}
-	// Each confirmed deletion waits for the batch's final state before
-	// its pending record is cleared. A replacement may cancel a tombstone.
-	afterRemovals map[string]func(context.Context)
+	// Pending graph removals need the final version and the IDs still
+	// absent after same-batch replacements.
+	graphRemovals map[string]*structureRemoval
 	// stagingRows are the document-level wiki pages and sections the batch
 	// rewrote. They keep a chunk history of their own - a page belongs to its
 	// document's chunks, not to the page commit chain - and they are stamped with
@@ -107,7 +108,7 @@ const artifactRegenVersionTimeout = 30 * time.Second
 // fails half way has already written the pages it got to, and by the time the
 // batch is retried the engine holds their new bodies, so the diff that version
 // describes is only readable now.
-func withArtifactVersionBatch(ctx context.Context, kb string) (context.Context, func() error) {
+func withArtifactVersionBatch(ctx context.Context, kb string, guard func(context.Context, func() error) error) (context.Context, func() error) {
 	batch := &artifactVersionBatch{
 		kb:      kb,
 		index:   make(map[string]int),
@@ -115,7 +116,18 @@ func withArtifactVersionBatch(ctx context.Context, kb string) (context.Context, 
 		removed: make(map[string]struct{}),
 	}
 	return context.WithValue(ctx, artifactVersionBatchKey{}, batch), func() error {
-		return batch.flush(ctx)
+		// Pages already written need their history even on shutdown. Bound
+		// both the lock acquisition and the writes by the same timeout.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), artifactRegenVersionTimeout)
+		defer cancel()
+		batch.mu.Lock()
+		needsLock := len(batch.graphRemovals) > 0
+		batch.mu.Unlock()
+		if guard != nil && needsLock {
+			// A rebuild can revoke the claim after the last graph write.
+			return guard(writeCtx, func() error { return batch.flush(writeCtx) })
+		}
+		return batch.flush(writeCtx)
 	}
 }
 
@@ -240,27 +252,21 @@ func (b *artifactVersionBatch) addWikiActiveStates(states []kccommon.WikiMapActi
 	b.activeStates = append(b.activeStates, states...)
 }
 
-func (b *artifactVersionBatch) flush(ctx context.Context) error {
+func (b *artifactVersionBatch) flush(writeCtx context.Context) error {
 	b.mu.Lock()
 	changes := append([]entity.DatasetVersionChange(nil), b.changes...)
 	rows := append([]map[string]any(nil), b.rows...)
 	removals := append([]string(nil), b.removals...)
-	afterRemovals := maps.Clone(b.afterRemovals)
+	graphRemovals := maps.Clone(b.graphRemovals)
 	stagingRows := append([]artifactStagingRows(nil), b.stagingRows...)
 	stagingRemovals := append([]artifactStagingRemoval(nil), b.stagingRemovals...)
 	activeStates := append([]kccommon.WikiMapActiveState(nil), b.activeStates...)
 	kb := b.kb
 	b.mu.Unlock()
-	if len(changes) == 0 && len(rows) == 0 && len(removals) == 0 &&
+	if len(changes) == 0 && len(rows) == 0 && len(removals) == 0 && len(graphRemovals) == 0 &&
 		len(stagingRows) == 0 && len(stagingRemovals) == 0 && len(activeStates) == 0 {
 		return nil
 	}
-	// The batch's context can already be cancelled (shutdown, lease lost): the
-	// pages are written either way and the version describes them, so the write
-	// must not inherit the cancellation. It is still bounded, because this runs in
-	// the batch's defer and a wedged database would hold the worker there.
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), artifactRegenVersionTimeout)
-	defer cancel()
 	// The version the history hangs on is resolved before the rows: rows and
 	// tombstones are stamped with it, and it has to exist before they do.
 	//
@@ -282,10 +288,19 @@ func (b *artifactVersionBatch) flush(ctx context.Context) error {
 	}
 	if err != nil || version <= 0 {
 		// Only pending graph removals can be replayed on the next claim.
-		if len(afterRemovals) > 0 && len(removals) > 0 {
+		if len(graphRemovals) > 0 {
+			if err == nil {
+				return errors.New("missing dataset version for pending graph removals")
+			}
 			return err
 		}
 		return nil
+	}
+	// Replay earlier removals before recording the current replacements.
+	// Keep writing independent histories even if the handoff fails.
+	var removalErr error
+	if len(graphRemovals) > 0 && artifactRemovalRecorder != nil {
+		removalErr = flushStructureRemovals(writeCtx, kb, version, removals, graphRemovals)
 	}
 	if artifactVersionRecorder != nil && len(rows) > 0 {
 		if err := artifactVersionRecorder(writeCtx, kb, version, rows); err != nil {
@@ -295,17 +310,9 @@ func (b *artifactVersionBatch) flush(ctx context.Context) error {
 				zap.Error(err))
 		}
 	}
-	// Graph removals have a pending record that a retry can replay. Finish
-	// the other histories even when the recorder rejects this handoff.
-	var removalErr error
-	if artifactRemovalRecorder != nil {
-		if err := artifactRemovalRecorder.write(writeCtx, kb, version, removals); err == nil {
-			for _, ack := range afterRemovals {
-				ack(writeCtx)
-			}
-		} else if len(afterRemovals) > 0 {
-			removalErr = err
-		}
+	if len(graphRemovals) == 0 && artifactRemovalRecorder != nil {
+		// Other artifact history is best effort and has no retry record.
+		_ = artifactRemovalRecorder.write(writeCtx, kb, version, removals)
 	}
 	// The document-level pages take the same version as the dataset-level rows
 	// above: one regeneration, one version, for every state it moved.

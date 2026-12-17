@@ -16,6 +16,7 @@
 package knowledge_compile
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,18 @@ import (
 
 const pendingStructureRemoval = "kg_pending_removal"
 
+// A deletion attempt is not a tombstone until the engine confirms absence.
+// Once the batch resolves its version, a retry must use that same version
+// even if a later version has recreated the graph identity.
+type structureRemoval struct {
+	IDs       []string `json:"ids"`
+	Version   int64    `json:"version"`
+	Confirmed bool     `json:"confirmed"`
+
+	id, index, kb string
+	writer        engineWriter
+}
+
 func (w engineWriter) tracksStructureRemovals(ctx context.Context) bool {
 	_, record := w.artifactRecorders()
 	return record != nil && (inArtifactVersionBatch(ctx) || artifactVersionFrom(ctx) > 0)
@@ -40,15 +53,19 @@ func (w engineWriter) tracksStructureRemovals(ctx context.Context) bool {
 // Before deleting, save the IDs that history will need if both the response
 // and the confirmation read fail. A unique ID isolates retries from a previous
 // batch's delayed flush. The hidden state sits outside the dataset graph.
-func (w engineWriter) stageStructureRemoval(ctx context.Context, index, kb string, ids []string) (string, error) {
+func (w engineWriter) stageStructureRemoval(ctx context.Context, index, kb string, ids []string) (*structureRemoval, error) {
 	if !w.tracksStructureRemovals(ctx) {
-		return "", nil
-	}
-	body, err := json.Marshal(ids)
-	if err != nil {
-		return "", err
+		return nil, nil
 	}
 	id := pendingStructureRemoval + "_" + common.GenerateUUID()
+	r := &structureRemoval{IDs: ids, id: id, index: index, kb: kb, writer: w}
+	if !inArtifactVersionBatch(ctx) {
+		r.Version = artifactVersionFrom(ctx)
+	}
+	body, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
 	row := map[string]any{
 		"id":                  id,
 		"kb_id":               kb,
@@ -61,19 +78,19 @@ func (w engineWriter) stageStructureRemoval(ctx context.Context, index, kb strin
 	}
 	_, err = w.eng.InsertChunks(ctx, []map[string]any{row}, index, kb, "")
 	if err != nil {
-		return "", fmt.Errorf("stage structure removal: %w", err)
+		return nil, fmt.Errorf("stage structure removal: %w", err)
 	}
-	return id, nil
+	return r, nil
 }
 
-// A retry checks for absence. The saved IDs never authorize another delete.
-// If a row still exists the ordinary merge decides whether it should stay.
+// Only an interrupted delete needs an absence check. A confirmed removal
+// belongs to its original version. Neither case authorizes another delete.
 func (w engineWriter) reconcileStructureRemovals(ctx context.Context, tenant, kb string) error {
 	if !w.tracksStructureRemovals(ctx) {
 		return nil
 	}
 	index := "ragflow_" + tenant
-	pending := map[string][]string{}
+	pending := map[string]*structureRemoval{}
 	err := engine.WalkRows(ctx, w.eng, &types.SearchRequest{
 		IndexNames:   []string{index},
 		KbIDs:        []string{kb},
@@ -82,14 +99,14 @@ func (w engineWriter) reconcileStructureRemovals(ctx context.Context, tenant, kb
 		OrderBy:      (&types.OrderByExpr{}).Asc("id"),
 	}, func(rows []map[string]any) error {
 		for _, row := range rows {
-			var ids []string
-			if err := json.Unmarshal([]byte(asString(row["content_with_weight"])), &ids); err != nil {
+			r := &structureRemoval{id: asString(row["id"]), index: index, kb: kb, writer: w}
+			if err := json.Unmarshal([]byte(asString(row["content_with_weight"])), r); err != nil {
 				return err
 			}
-			if len(ids) == 0 || len(ids) > writeMergedBatchSize {
-				return fmt.Errorf("invalid pending structure removal size %d", len(ids))
+			if len(r.IDs) == 0 || len(r.IDs) > writeMergedBatchSize || r.Version < 0 || (r.Confirmed && r.Version == 0) {
+				return fmt.Errorf("invalid pending structure removal %q", r.id)
 			}
-			pending[asString(row["id"])] = ids
+			pending[r.id] = r
 		}
 		return nil
 	})
@@ -100,47 +117,148 @@ func (w engineWriter) reconcileStructureRemovals(ctx context.Context, tenant, kb
 	// batch. Only older, unresolved records need a read-back.
 	if batch, _ := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch); batch != nil {
 		batch.mu.Lock()
-		for id := range batch.afterRemovals {
+		for id := range batch.graphRemovals {
 			delete(pending, id)
 		}
 		batch.mu.Unlock()
 	}
-	for id, ids := range pending {
-		removed, err := w.missingStructureRows(ctx, index, kb, ids)
-		if err != nil {
-			return err
+	for _, r := range pending {
+		if !r.Confirmed {
+			removed, err := w.missingStructureRows(ctx, index, kb, r.IDs)
+			if err != nil {
+				return err
+			}
+			r.IDs = removed
 		}
-		if err := w.finishStructureRemoval(ctx, index, kb, id, removed); err != nil {
+		if err := r.finish(ctx); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (w engineWriter) finishStructureRemoval(ctx context.Context, index, kb, pendingID string, removed []string) error {
-	if pendingID == "" {
+func (r *structureRemoval) clear(ctx context.Context) {
+	if _, err := r.writer.eng.DeleteChunks(ctx, map[string]any{"id": []string{r.id}, "kb_id": r.kb, "type_kwd": pendingStructureRemoval}, r.index, r.kb); err != nil {
+		common.Warn("knowledge_compile: failed to clear confirmed structure removal", zap.String("kb_id", r.kb), zap.Error(err))
+	}
+}
+
+// Pin the final IDs before handing them to history. A failed recorder leaves
+// a versioned record behind. An uncertain delete retains only its intent.
+func (r *structureRemoval) save(ctx context.Context, version int64, confirmed bool) error {
+	r.Version, r.Confirmed = version, confirmed
+	body, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if err := r.writer.eng.UpdateChunks(ctx, map[string]any{"id": r.id}, map[string]any{"content_with_weight": string(body)}, r.index, r.kb); err != nil {
+		return fmt.Errorf("store structure removal version: %w", err)
+	}
+	return nil
+}
+
+func (r *structureRemoval) finish(ctx context.Context) error {
+	if r == nil {
 		return nil
 	}
-	ack := func(ctx context.Context) {
-		if _, err := w.eng.DeleteChunks(ctx, map[string]any{"id": []string{pendingID}, "kb_id": kb, "type_kwd": pendingStructureRemoval}, index, kb); err != nil {
-			common.Warn("knowledge_compile: failed to clear confirmed structure removal", zap.String("kb_id", kb), zap.Error(err))
-		}
+	if len(r.IDs) == 0 {
+		r.clear(ctx)
+		return nil
 	}
-	if len(removed) > 0 {
-		if err := w.recordArtifactRemovals(ctx, kb, removed); err != nil {
-			return fmt.Errorf("record structure removals: %w", err)
+	if batch, _ := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch); batch != nil {
+		if r.Version == 0 {
+			r.Confirmed = true
+			batch.addRemovals(r.IDs)
 		}
-		if batch, _ := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch); batch != nil {
-			batch.mu.Lock()
-			if batch.afterRemovals == nil {
-				batch.afterRemovals = make(map[string]func(context.Context))
-			}
-			batch.afterRemovals[pendingID] = ack
-			batch.mu.Unlock()
+		batch.queueStructureRemoval(r)
+		return nil
+	}
+	return r.deliver(ctx, artifactVersionFrom(ctx))
+}
+
+// A replacement cancels the deletion only within the same version. A
+// replacement in a later version must leave the earlier interval intact.
+func (r *structureRemoval) deliver(ctx context.Context, current int64) error {
+	if r.Version == 0 {
+		r.Version = current
+	}
+	if r.Confirmed && r.Version == current {
+		missing, err := r.writer.missingStructureRows(ctx, r.index, r.kb, r.IDs)
+		if err != nil {
+			return err
+		}
+		if len(missing) == 0 {
+			r.clear(ctx)
 			return nil
 		}
+		if len(missing) != len(r.IDs) {
+			r.IDs = missing
+			if err := r.save(ctx, current, true); err != nil {
+				return err
+			}
+		}
 	}
-	ack(ctx)
+	if !r.Confirmed {
+		if err := r.save(ctx, r.Version, true); err != nil {
+			return err
+		}
+	}
+	_, record := r.writer.artifactRecorders()
+	if err := record.write(ctx, r.kb, r.Version, r.IDs); err != nil {
+		return fmt.Errorf("record structure removals: %w", err)
+	}
+	r.clear(ctx)
+	return nil
+}
+
+func (b *artifactVersionBatch) queueStructureRemoval(r *structureRemoval) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.graphRemovals == nil {
+		b.graphRemovals = make(map[string]*structureRemoval)
+	}
+	b.graphRemovals[r.id] = r
+}
+
+// Resolve the batch's final state before recording any tombstones. Records
+// from older batches must not be included in the current version's removals.
+func flushStructureRemovals(ctx context.Context, kb string, version int64, ids []string, pending map[string]*structureRemoval) error {
+	var ready, prior []*structureRemoval
+	final := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		final[id] = true
+	}
+	for _, r := range pending {
+		if r.Version > 0 {
+			prior = append(prior, r)
+			continue
+		}
+		if r.Confirmed {
+			r.IDs = slices.DeleteFunc(slices.Clone(r.IDs), func(id string) bool { return !final[id] })
+			if len(r.IDs) == 0 {
+				r.clear(ctx)
+				continue
+			}
+			ready = append(ready, r)
+		}
+		if err := r.save(ctx, version, r.Confirmed); err != nil {
+			return err
+		}
+	}
+	// Save all new records before a failure replaying an older version
+	// can interrupt the batch. Replay multiple older versions in order.
+	slices.SortFunc(prior, func(a, b *structureRemoval) int { return cmp.Compare(a.Version, b.Version) })
+	for _, r := range prior {
+		if err := r.deliver(ctx, version); err != nil {
+			return err
+		}
+	}
+	if err := artifactRemovalRecorder.write(ctx, kb, version, ids); err != nil {
+		return err
+	}
+	for _, r := range ready {
+		r.clear(ctx)
+	}
 	return nil
 }
 
@@ -167,13 +285,13 @@ func (w engineWriter) removeStructureRows(ctx context.Context, tenant, kb string
 	delete(stale, "")
 	index := "ragflow_" + tenant
 	for ids := range slices.Chunk(slices.Sorted(maps.Keys(stale)), writeMergedBatchSize) {
-		pendingID, err := w.stageStructureRemoval(ctx, index, kb, ids)
+		r, err := w.stageStructureRemoval(ctx, index, kb, ids)
 		if err != nil {
 			return err
 		}
 		deleted, err := w.eng.DeleteChunks(ctx, map[string]any{"id": ids, "kb_id": kb}, index, kb)
 		if err == nil && deleted == int64(len(ids)) {
-			if err := w.finishStructureRemoval(ctx, index, kb, pendingID, ids); err != nil {
+			if err := r.finish(ctx); err != nil {
 				return err
 			}
 			continue
@@ -181,9 +299,15 @@ func (w engineWriter) removeStructureRows(ctx context.Context, tenant, kb string
 		// A bulk delete can time out or fail after removing some rows.
 		removed, readErr := w.missingStructureRows(ctx, index, kb, ids)
 		if readErr != nil {
+			if batch, _ := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch); batch != nil && r != nil {
+				batch.queueStructureRemoval(r)
+			}
 			return errors.Join(err, readErr)
 		}
-		if historyErr := w.finishStructureRemoval(ctx, index, kb, pendingID, removed); historyErr != nil {
+		if r != nil {
+			r.IDs = removed
+		}
+		if historyErr := r.finish(ctx); historyErr != nil {
 			return errors.Join(err, historyErr)
 		}
 		if err != nil {

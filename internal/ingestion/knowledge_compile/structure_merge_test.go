@@ -78,7 +78,7 @@ func TestMergeStructureDataset_GroupsByName(t *testing.T) {
 	if engineBucket.Type != "component" {
 		t.Errorf("Engine type = %q, want component", engineBucket.Type)
 	}
-	if !strings.Contains(engineBucket.Description, "Engine desc A") || !strings.Contains(engineBucket.Description, "Engine desc B") || !strings.Contains(engineBucket.Description, "Engine desc C") {
+	if engineBucket.Description != "Engine desc A\nEngine desc B\nEngine desc C" {
 		t.Errorf("Engine descriptions not folded: %q", engineBucket.Description)
 	}
 	if len(engineBucket.SourceDocIDs) != 3 {
@@ -190,6 +190,32 @@ func TestMergeStructureDataset_DescriptionIsPlainText(t *testing.T) {
 	}
 	if strings.Contains(got, "{") || strings.Contains(got, "category") {
 		t.Errorf("description leaked the JSON payload: %q", got)
+	}
+}
+
+func TestStructureBucketDescriptionOrder(t *testing.T) {
+	entity := map[string]any{"name": "Engine"}
+	products := []kccommon.Product{
+		{DocID: "d2", ID: "a", Variant: kccommon.VariantStructure, Content: "last", Meta: entity},
+		{DocID: "d1", ID: "b", Variant: kccommon.VariantStructure, Content: `{"name":"Engine"}`, Meta: entity},
+		{DocID: "d1", ID: "a", Variant: kccommon.VariantStructure, Content: `{"description":"first"}`, Meta: entity},
+	}
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 1 || buckets[0].Description != "first\nEngine\nlast" {
+		t.Fatalf("expected descriptions in document and product order with the name fallback, got %+v", buckets)
+	}
+}
+
+func BenchmarkStructureBucketDescription(b *testing.B) {
+	product := kccommon.Product{DocID: "doc", Variant: kccommon.VariantStructure,
+		Content: strings.Repeat("x", 1024), Meta: map[string]any{"name": "Engine"}}
+	products := make([]kccommon.Product, 512)
+	for i := range products {
+		products[i] = product
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		structureBuckets(products, nil)
 	}
 }
 

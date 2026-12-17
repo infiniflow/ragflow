@@ -864,18 +864,28 @@ func TestProcessBatchUnscopedStructureSupport(t *testing.T) {
 	graph := kccommon.Product{DocID: "doc", Variant: kccommon.VariantStructure, Meta: map[string]any{"kind": "entity", "name": "A"}}
 	mindmap := graph
 	mindmap.Variant = kccommon.VariantMindmap
+	event := func(kind EventType, variants ...string) BacklogEntry {
+		return BacklogEntry{DocID: "doc", EventType: string(kind), Variants: variants}
+	}
+	all := event(EventTypeCompleted)
+	deleted := event(EventTypeDeleted, "tree")
+	completed := event(EventTypeCompleted, "tree")
 	for _, tc := range []struct {
 		name            string
 		engine          string
-		variants        []string
+		events          []BacklogEntry
 		products        []kccommon.Product
 		wantUnsupported bool
 	}{
-		{"tree only", "oceanbase", nil, []kccommon.Product{tree}, false},
-		{"tree replacing old graph", "elasticsearch", nil, []kccommon.Product{tree}, false},
-		{"graph output", "oceanbase", nil, []kccommon.Product{tree, graph}, true},
-		{"mind map output", "oceanbase", nil, []kccommon.Product{mindmap}, true},
-		{"explicit graph without output", "oceanbase", []string{"structure"}, nil, true},
+		{"tree only", "oceanbase", []BacklogEntry{all}, []kccommon.Product{tree}, false},
+		{"tree after deletion", "oceanbase", []BacklogEntry{deleted, completed}, []kccommon.Product{tree}, false},
+		{"tree re-enabled", "oceanbase", []BacklogEntry{event(EventTypeDisabled, "tree"), event(EventTypeEnabled, "tree")}, []kccommon.Product{tree}, false},
+		{"tree replacing old graph", "elasticsearch", []BacklogEntry{all}, []kccommon.Product{tree}, false},
+		{"tree after deletion with stale graph", "elasticsearch", []BacklogEntry{deleted, completed}, []kccommon.Product{tree}, false},
+		{"graph output", "oceanbase", []BacklogEntry{deleted, all}, []kccommon.Product{tree, graph}, true},
+		{"mind map output", "oceanbase", []BacklogEntry{all}, []kccommon.Product{mindmap}, true},
+		{"explicit graph without output", "oceanbase", []BacklogEntry{event(EventTypeCompleted, "structure")}, nil, true},
+		{"explicit graph retraction", "oceanbase", []BacklogEntry{event(EventTypeDeleted, "structure"), completed}, []kccommon.Product{tree}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			nav := installRecordingNav(t)
@@ -888,9 +898,7 @@ func TestProcessBatchUnscopedStructureSupport(t *testing.T) {
 			consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{products: tc.products}), WithWriter(engineWriter{eng: eng}),
 				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
 				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
-			err := consumer.processBatch(t.Context(), "tenant", "kb", "", []BacklogEntry{{
-				DocID: "doc", EventType: string(EventTypeCompleted), Variants: tc.variants,
-			}}, nil)
+			err := consumer.processBatch(t.Context(), "tenant", "kb", "", tc.events, nil)
 			if tc.wantUnsupported {
 				if err == nil || !strings.Contains(err.Error(), "dataset structure graph unsupported") {
 					t.Fatalf("expected unsupported graph error, got %v", err)

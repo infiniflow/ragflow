@@ -594,7 +594,9 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	// reader restoring the version it leaves must get all of them together: the
 	// accumulator collects them across the writer calls below and the deferred
 	// flush records a single dataset version once the batch is done.
-	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb)
+	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb, func(writeCtx context.Context, fn func() error) error {
+		return c.withWriteLock(writeCtx, kb, token, fn)
+	})
 	defer func() {
 		if err := flushArtifactVersion(); err != nil {
 			batchErr = errors.Join(batchErr, fmt.Errorf("record structure removals: %w", err))
@@ -608,6 +610,7 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		zap.String("dataset_id", kb),
 		zap.String("tenant_id", tenant),
 		zap.Int("entries", len(entries)))
+	supportsStructure := c.writer.SupportsDatasetStructure()
 	c.mu.Lock()
 	if c.tombs == nil {
 		c.tombs = map[string]map[string]uint64{}
@@ -633,9 +636,11 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		et := EventType(e.EventType)
 		switch et {
 		case EventTypeDeleted, EventTypeDisabled:
-			// Retire all prior contributions even if a later completion
-			// produces only a subset of the original variants.
-			replaced[e.DocID] = nil
+			// A later completion may omit the previous graph. Retain that
+			// retirement only where a graph can exist or was explicitly named.
+			if supportsStructure || hasStructureVariant(e.Variants) {
+				replaced[e.DocID] = nil
+			}
 		case EventTypeCompleted, EventTypeEnabled:
 			prev := byDoc[e.DocID]
 			if prev.winEvent == EventTypeCompleted || prev.winEvent == EventTypeEnabled {
@@ -702,6 +707,10 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		retractedDocIDs = append(retractedDocIDs, entry.DocID)
 	}
 	retractedDocIDs = common.DeduplicateSorted(retractedDocIDs)
+	// Terminal retractions always run the full cleanup.
+	for _, docID := range retractedDocIDs {
+		replaced[docID] = nil
+	}
 	wikiDiff, err := c.prepareWikiContributionDiff(ctx, tenant, kb, completed, retractedDocIDs)
 	if err != nil {
 		return err
@@ -721,9 +730,7 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		}
 		// Unscoped completions can retire an old graph even when the new
 		// output is empty, but only on engines that can store graph rows.
-		replaceStructure := (len(variants) == 0 && c.writer.SupportsDatasetStructure()) ||
-			variantsContain(variants, string(kccommon.VariantStructure)) ||
-			variantsContain(variants, string(kccommon.VariantMindmap))
+		replaceStructure := (len(variants) == 0 && supportsStructure) || hasStructureVariant(variants)
 		for _, product := range productsForVariants(wikiDiff.productsByDoc[entry.DocID], variants) {
 			switch product.Variant {
 			case kccommon.VariantWiki:
@@ -763,12 +770,23 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 			return err
 		}
 	}
+	var structureErr error
 	if len(replaced) > 0 {
 		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.28, "merging_structure", fmt.Sprintf("Updating structure for %d document(s)", len(replaced)))
 		if err := c.withWriteLock(ctx, kb, token, func() error {
-			return c.writer.MergeStructure(ctx, tenant, kb, incoming, replaced)
+			structureErr = c.writer.MergeStructure(ctx, tenant, kb, incoming, replaced)
+			return structureErr
 		}); err != nil {
-			return err
+			if structureErr == nil || len(wikiDiff.affectedKeys) == 0 || ctx.Err() != nil || errors.Is(err, errClaimSuperseded) {
+				return err
+			}
+			// A shared Wiki page still needs its body regenerated after source
+			// stripping. Finish that work and preserve both failures for retry.
+			defer func() {
+				if !errors.Is(batchErr, structureErr) {
+					batchErr = errors.Join(structureErr, batchErr)
+				}
+			}()
 		}
 	}
 	if len(retractedDocIDs) == 0 && wikiOnly && len(wikiDiff.affectedKeys) == 0 {
@@ -1158,6 +1176,9 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	if err := c.commitWikiContributions(ctx, tenant, kb, wikiDiff.currentByDoc, retractedDocIDs); err != nil {
 		return err
 	}
+	if structureErr != nil {
+		return structureErr
+	}
 
 	// All merge and delete paths succeeded: commit the staged tombstone
 	// clears. These are only now persisted so a failed batch leaves c.tombs
@@ -1476,6 +1497,11 @@ func productContentsForEmbedding(products []kccommon.Product) []string {
 	return contents
 }
 
+func hasStructureVariant(variants []string) bool {
+	return variantsContain(variants, string(kccommon.VariantStructure)) ||
+		variantsContain(variants, string(kccommon.VariantMindmap))
+}
+
 func variantsContain(variants []string, wanted string) bool {
 	for _, variant := range variants {
 		if variant == wanted {
@@ -1667,6 +1693,7 @@ func structureBuckets(products []kccommon.Product, existing map[string]bool) []s
 	})
 	index := make(map[string]int)
 	var buckets []structureBucket
+	var descriptions [][]string
 	for _, p := range products {
 		b, ok := structureProductBucket(p)
 		if !ok {
@@ -1678,13 +1705,18 @@ func structureBuckets(products []kccommon.Product, existing map[string]bool) []s
 			idx = len(buckets)
 			index[key] = idx
 			buckets = append(buckets, b)
+			descriptions = append(descriptions, nil)
 		} else if b.FromEntity == "" {
 			buckets[idx].Type = preferredStructureEntityType(buckets[idx].Type, b.Type)
+		}
+		if desc := structureProductDescription(p); desc != "" {
+			descriptions[idx] = append(descriptions[idx], desc)
 		}
 		appendBucket(&buckets[idx], p)
 	}
 	for i := range buckets {
 		b := &buckets[i]
+		b.Description = strings.Join(descriptions[i], "\n")
 		if b.FromEntity == "" {
 			continue
 		}
@@ -1733,44 +1765,8 @@ func structureTemplateIdentity(templateID, templateKind string) string {
 	return enginetypes.CanonicalCompilationKind(templateKind)
 }
 
-// appendBucket folds a structure product into a bucket: concatenates its
-// description, unions its source doc/chunk ids, and folds its vector into a true
-// element-wise running mean (review issue 13). VecCount tracks how many vectors
-// have been folded so the mean is order-independent.
+// appendBucket combines source references, mention counts and vector means.
 func appendBucket(b *structureBucket, p kccommon.Product) {
-	// The product's Content is the doc row's full content_with_weight JSON
-	// (e.g. {"category":"Person","description":"…","name":"…","type":"entity"}),
-	// NOT the plain-text description. Extract the "description" field so the
-	// dataset row's description stays a plain-text string (mirror
-	// _struct_merge_graph_entities, which folds the entity description, not the
-	// whole payload). Fall back to Content only when it is not a JSON object.
-	desc := structureProductDescription(p.Content)
-	if desc == "" {
-		// Match dataset merger fallback: mindmap entities only carry
-		// name/type, while their dataset row still needs searchable text.
-		// Relations likewise use the endpoint names and relation type when the
-		// source payload has no description.
-		from := kccommon.MetaString(p.Meta, "from")
-		to := kccommon.MetaString(p.Meta, "to")
-		if kind := kccommon.MetaString(p.Meta, "kind"); kind == "relation" || (from != "" && to != "") {
-			relType := kccommon.MetaString(p.Meta, "relation_type")
-			if relType == "" {
-				relType = kccommon.MetaString(p.Meta, "type")
-			}
-			if relType == "" {
-				relType = "related"
-			}
-			desc = strings.TrimSpace(strings.Join([]string{from, relType, to}, " "))
-		} else {
-			desc = strings.TrimSpace(kccommon.MetaString(p.Meta, "name"))
-		}
-	}
-	if desc != "" {
-		if b.Description != "" {
-			b.Description += "\n"
-		}
-		b.Description += desc
-	}
 	b.SourceDocIDs = common.AppendUnique(b.SourceDocIDs, []string{p.DocID})
 	b.SourceChunkIDs = common.AppendUnique(b.SourceChunkIDs, kccommon.MetaStringSlice(p.Meta, "source_chunk_ids"))
 	// Sum counts from the source rows. Mind maps may have no mention count.
@@ -1794,31 +1790,33 @@ func appendBucket(b *structureBucket, p kccommon.Product) {
 	}
 }
 
-// structureProductDescription extracts the plain-text description from a structure
-// product's Content. In production Content is the doc row's content_with_weight
-// JSON ({"description":"…","name":"…","type":"…"}), so we parse it and return the
-// "description" field — the whole payload must NOT leak into the dataset row's
-// description (that is the bug: projectEntity then renders the raw JSON object).
-// When Content is NOT a JSON object (plain text, legacy/unit-test rows), it is
-// returned verbatim so existing folded-description behavior is preserved.
-func structureProductDescription(content string) string {
-	content = strings.TrimSpace(content)
-	if content == "" {
-		return ""
-	}
-	if content[0] == '{' {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(content), &m); err == nil {
-			if d, ok := m["description"].(string); ok {
-				if s := strings.TrimSpace(d); s != "" {
-					return s
-				}
-			}
-			// JSON object without a plain-text description: nothing to fold.
-			return ""
+// structureProductDescription reads the plain text from a document payload.
+// For products without a description, use the entity name or relation label.
+func structureProductDescription(p kccommon.Product) string {
+	content := strings.TrimSpace(p.Content)
+	if strings.HasPrefix(content, "{") {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(content), &payload); err == nil {
+			description, _ := payload["description"].(string)
+			content = strings.TrimSpace(description)
 		}
 	}
-	return content
+	if content != "" {
+		return content
+	}
+	from := kccommon.MetaString(p.Meta, "from")
+	to := kccommon.MetaString(p.Meta, "to")
+	if kccommon.MetaString(p.Meta, "kind") == "relation" || (from != "" && to != "") {
+		relType := kccommon.MetaString(p.Meta, "relation_type")
+		if relType == "" {
+			relType = kccommon.MetaString(p.Meta, "type")
+		}
+		if relType == "" {
+			relType = "related"
+		}
+		return strings.TrimSpace(strings.Join([]string{from, relType, to}, " "))
+	}
+	return strings.TrimSpace(kccommon.MetaString(p.Meta, "name"))
 }
 
 // upsertNavLocked places the batch's Tree/PageIndex summaries into the dataset
