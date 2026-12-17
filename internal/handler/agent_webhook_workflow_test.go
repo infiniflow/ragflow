@@ -96,3 +96,81 @@ func TestWebhookHeaderReachesDownstreamMessage(t *testing.T) {
 		})
 	}
 }
+
+// TestWebhookOutOfRangeExponentSurvivesIteration pins the 6ba3i review
+// finding (2026-12-16): a payload carrying `1e400` passes schema
+// validation, and the Iteration must not abort because of it — even
+// though Iteration (the Go runtime's Parallel) clones the ENTIRE parent
+// state per item, and that clone round-trips CanvasState through
+// JSON. The clone used to die restoring the oversized literal
+// ("checkpoint: decode number ... value out of range"), failing every
+// item for a field none of them reads.
+//
+// The canvas is Begin(Webhook) → Parallel → Message. The body member
+// formats each item with the iteration alias, and the Parallel's
+// output feeds the closing Message. With the fix, the clone keeps the
+// untouched literal as a json.Number and both items render.
+func TestWebhookOutOfRangeExponentSurvivesIteration(t *testing.T) {
+	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
+		"execution_mode": "Streaming",
+		"schema": map[string]any{"body": map[string]any{
+			"properties": map[string]any{
+				"amount": map[string]any{"type": "number"},
+				"items":  map[string]any{"type": "array<string>"},
+			},
+			"required": []any{"amount", "items"},
+		}},
+	})
+	components := cv.DSL["components"].(map[string]any)
+	components["begin"].(map[string]any)["downstream"] = []string{"iterate"}
+	components["iterate"] = map[string]any{
+		// The runtime name is "Parallel": the service layer folds the front-end's
+		// "Iteration" via dslpkg.NormalizeForRun before compiling, and this loader
+		// compiles the DSL as the folded form does.
+		"obj": map[string]any{"component_name": "Parallel", "params": map[string]any{
+			"items_ref": "begin@body.items",
+			"outputs": map[string]any{
+				"lines": map[string]any{"ref": "fmt@result"},
+			},
+		}},
+		"upstream":   []string{"begin"},
+		"downstream": []string{"fmt"},
+	}
+	components["fmt"] = map[string]any{
+		"obj": map[string]any{"component_name": "StringTransform", "params": map[string]any{
+			"method": "merge", "script": "{item}:{index}", "delimiters": []any{"|"},
+		}},
+		"upstream": []string{"iterate"},
+	}
+	components["message"] = map[string]any{
+		"obj": map[string]any{"component_name": "Message", "params": map[string]any{
+			"content": "{{iterate@lines}}",
+		}},
+		"upstream": []string{"iterate"},
+	}
+	cv.DSL["graph"].(map[string]any)["nodes"] = []any{
+		map[string]any{"id": "begin", "type": "beginNode", "position": map[string]any{"x": 0, "y": 0}, "data": map[string]any{"label": "Begin", "name": "Begin"}},
+		map[string]any{"id": "fmt", "type": "stringTransformNode", "parentId": "iterate", "position": map[string]any{"x": 0, "y": 0}, "data": map[string]any{"label": "Fmt", "name": "Fmt"}},
+	}
+	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
+	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test",
+		`{"amount":1e400,"items":["a","b"]}`, "application/json")
+
+	h.Webhook(c)
+
+	var result struct {
+		Message string `json:"message"`
+		Success bool   `json:"success"`
+		Code    int    `json:"code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode response: %v; body=%s", err, w.Body.String())
+	}
+	if !result.Success {
+		t.Fatalf("webhook failed (%d): %s — the 1e400 field aborted the Iteration clone", result.Code, w.Body.String())
+	}
+	if result.Message != `["a:0","b:1"]` {
+		t.Fatalf("message = %q, want the items formatted per iteration", result.Message)
+	}
+}
