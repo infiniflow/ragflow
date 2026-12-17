@@ -2,7 +2,7 @@
 name: ragflow-mcp
 description: >-
   Connect an agent to RAGFlow over MCP and use its tools: ragflow_retrieval,
-  ragflow_resolve_dataset, ragflow_list_datasets and ragflow_list_chats. Covers the /api/v1/mcp
+  ragflow_list_datasets and ragflow_list_chats. Covers the /api/v1/mcp
   endpoint vs the optional MCP listener, host vs self-host authentication,
   Docker exposure, and retrieval parameters. Use when an agent should search
   RAGFlow datasets for grounded context.
@@ -52,7 +52,6 @@ Keep keys out of command lines and committed files.
   with `id`, `name`, `description`.
 - `ragflow_list_chats(page=1, page_size<=100)`: same shape for chat
   assistants.
-- `ragflow_resolve_dataset(name_hint?, question?, limit=5)` finds accessible dataset IDs. Supply a name or question.
 - `ragflow_retrieval(question, dataset_ids?, search_all=false, document_ids?, page,
   page_size, similarity_threshold=0.2, vector_similarity_weight=0.3,
   keyword=false, top_k=1024, rerank_id?, compact=true, max_chars?)`: pass nonempty `dataset_ids` or explicitly set `search_all=true` without IDs. Returns JSON with `chunks`, `pagination` and
@@ -62,7 +61,7 @@ Keep keys out of command lines and committed files.
 
 ## Using retrieval well
 
-1. Resolve unknown IDs first. If no dataset matches, ask for clarification. Never expand an unsuccessful lookup into an all-dataset search.
+1. List datasets first and pass `dataset_ids` to keep results focused. If no dataset matches, ask for clarification instead of searching all datasets.
 2. Keep `page_size` at 50 or less; `page × page_size` must stay within the
    512-candidate rerank window.
 3. Raise `similarity_threshold` if results are noisy; turn on `keyword` for

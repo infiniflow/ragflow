@@ -10,13 +10,7 @@ sidebar_custom_props: {
 
 # RAGFlow MCP Tools
 
-The Go MCP runtime registers four tools. Calls run as the user selected by the endpoint's authentication mode and have a 60-second server-side timeout.
-
-## `ragflow_resolve_dataset`
-
-Supply a nonblank `name_hint` (up to 128 characters) or `question` (up to 1,024). The optional `limit` defaults to 5 and accepts 1–20. A name hint restricts matching to exact or partial names. A question alone uses up to ten terms from the question and up to sixteen related terms. Supply up to six additional terms in `concepts`. Ranking uses dataset names, descriptions, readable document titles and tag vocabularies. Discovery checks up to twenty ranked candidates against the current index and skips candidates with no available hits in the readable document scope.
-
-The result includes `datasets` with IDs, names and short descriptions, plus `has_more` if candidates remain or a lookup was capped. Ask for clarification when results are ambiguous or empty. If the ID is known, skip discovery.
+The Go MCP runtime registers three tools. Calls run as the user selected by the endpoint's authentication mode and have a 60-second server-side timeout.
 
 ## `ragflow_retrieval`
 
@@ -43,13 +37,13 @@ Retrieves relevant chunks from datasets available to the authenticated user. Cal
 
 For a single dataset or explicit all-dataset search, default hybrid retrieval boosts chunks whose document title or passage supports the extracted terms, matching both analyzer tokens and raw text so stemming stays consistent across engines. Direct matches, early mentions and matching section headings improve rank; chunks without lexical support keep their original similarity instead of being dropped. Explicit multi-ID searches promote the best qualifying hit from each selected dataset before pagination. Scores and thresholds use the original similarity. Pure vector searches and custom rerankers retain their own ranking.
 
-Retrieval and discovery return one JSON text block in `content[0].text`. Parse it once. Retrieval includes
+Retrieval returns one JSON text block in `content[0].text`. Parse it once. It includes
 
 - `chunks`: the retrieved chunks, supplemented with dataset names, document names, and available document metadata.
 - `pagination`: `page`, `page_size`, `total_chunks`, and `total_pages`.
 - `query_info`: the dataset count and an explanatory message on an empty all-dataset search. Full mode also includes the question, threshold, vector weight and keyword setting.
 
-For example, call `ragflow_resolve_dataset` with `{"name_hint":"Travel"}`. If the matching dataset ID is `kb_01`, call `ragflow_retrieval` with
+For example, call `ragflow_list_datasets` and read the `id` of a dataset named `Travel`. If that ID is `kb_01`, call `ragflow_retrieval` with
 
 ```json
 {"question":"Which receipts are required?","dataset_ids":["kb_01"],"compact":true,"max_chars":2000}

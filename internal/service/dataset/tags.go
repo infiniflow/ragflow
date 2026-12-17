@@ -33,6 +33,12 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string)
 	// a tag is the number of times it appears in that source file. The Go
 	// backend has no Python-style tag-library datasets, so there is no
 	// chunk-level aggregation.
+	loader := d.tagVocabularyLoader
+	if loader == nil {
+		loader = func(ctx context.Context, tagFileID, ownerTenantID string) (map[string]int, error) {
+			return component.TagVocabularyFromTagFileID(ctx, dao.DB, tagFileID, ownerTenantID)
+		}
+	}
 	merged := make(map[string]int)
 	// The handler accepts repeated IDs, and distinct raw IDs can normalize to
 	// the same dataset (hyphenated vs. compact form). Normalize up front so
@@ -119,7 +125,7 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string)
 			// The file is resolved against the dataset's own tenant:
 			// tag_file_id is user-writable, so a foreign file ID must not
 			// resolve (IDOR, CWE-639).
-			counts, vErr := d.loadTagVocabulary(ctx, tagFileID, ds.tenant)
+			counts, vErr := loader(ctx, tagFileID, ds.tenant)
 			if vErr != nil {
 				// Nothing clears a stale reference when a tag file is deleted, and
 				// a document's parser_config is never validated against the file
@@ -148,11 +154,4 @@ func (d *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string)
 		})
 	}
 	return result, common.CodeSuccess, nil
-}
-
-func (d *DatasetService) loadTagVocabulary(ctx context.Context, file, tenant string) (map[string]int, error) {
-	if d.tagVocabularyLoader != nil {
-		return d.tagVocabularyLoader(ctx, file, tenant)
-	}
-	return component.TagVocabularyFromTagFileID(ctx, dao.DB, file, tenant)
 }

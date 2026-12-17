@@ -66,7 +66,7 @@ func TestSDKTransportsAndTools(t *testing.T) {
 			var directoryCalls atomic.Int32
 			factory := func() Connector {
 				return NewServiceConnector(
-					func(ctx context.Context, page, size int, _ string, _ string) ([]map[string]any, int64, error) {
+					func(ctx context.Context, page, size int) ([]map[string]any, int64, error) {
 						directoryCalls.Add(1)
 						user := permission.UserIDFromContext(ctx)
 						if user == "empty" {
@@ -93,7 +93,7 @@ func TestSDKTransportsAndTools(t *testing.T) {
 			defer h.Close()
 			ss := clientSession(t, hs.URL, mode, "alice")
 			tools, err := ss.ListTools(t.Context(), nil)
-			if err != nil || len(tools.Tools) != 4 {
+			if err != nil || len(tools.Tools) != 3 {
 				t.Fatalf("tools=%v err=%v", tools, err)
 			}
 			if tools.CacheScope != "private" {
@@ -153,11 +153,6 @@ func TestSDKTransportsAndTools(t *testing.T) {
 			if !retrieval.Compact || !retrieval.SharedSource || retrieval.MaxChars != 1600 || retrieval.Page != 1 || retrieval.PageSize != 10 || retrieval.TopK != 1024 || retrieval.SimilarityThreshold != .2 || retrieval.VectorSimilarityWeight != .3 {
 				t.Fatalf("defaults: %+v", retrieval)
 			}
-			resolved, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_resolve_dataset", Arguments: map[string]any{"name_hint": "Data"}})
-			if err != nil || resolved.IsError || !strings.Contains(resolved.Content[0].(*sdk.TextContent).Text, "alice") {
-				t.Fatalf("resolve: %v %v", resolved, err)
-			}
-			assertSingleJSON(resolved, "datasets")
 			for _, name := range []string{"ragflow_list_datasets", "ragflow_list_chats"} {
 				result, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: name})
 				if err != nil || result.IsError {
@@ -205,7 +200,7 @@ func TestCredential(t *testing.T) {
 }
 func TestConnectorPaginationAndNulls(t *testing.T) {
 	var pages, sizes []int
-	c := NewServiceConnector(func(_ context.Context, page, size int, _ string, _ string) ([]map[string]any, int64, error) {
+	c := NewServiceConnector(func(_ context.Context, page, size int) ([]map[string]any, int64, error) {
 		pages = append(pages, page)
 		sizes = append(sizes, size)
 		return []map[string]any{{"id": fmt.Sprint(page)}}, 2, nil
@@ -227,7 +222,7 @@ func TestConcurrentTenantsAndSSEOwnership(t *testing.T) {
 		}
 		return key, nil
 	}, func() Connector {
-		return NewServiceConnector(func(ctx context.Context, _, _ int, _ string, _ string) ([]map[string]any, int64, error) {
+		return NewServiceConnector(func(ctx context.Context, _, _ int) ([]map[string]any, int64, error) {
 			user := permission.UserIDFromContext(ctx)
 			return []map[string]any{{"id": user}}, 1, nil
 		}, func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
@@ -314,7 +309,7 @@ func TestProtocolErrorsAndCancellation(t *testing.T) {
 	initTestTokenizer(t)
 	started := make(chan context.Context, 1)
 	h := NewHandler(func(_ context.Context, key string) (string, error) { return key, nil }, func() Connector {
-		return NewServiceConnector(func(context.Context, int, int, string, string) ([]map[string]any, int64, error) {
+		return NewServiceConnector(func(context.Context, int, int) ([]map[string]any, int64, error) {
 			return nil, 0, nil
 		}, func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
 			return nil, 0, nil

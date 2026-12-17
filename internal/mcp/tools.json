@@ -1,7 +1,7 @@
 [
   {
     "name": "ragflow_retrieval",
-    "description": "已知知识库 ID 直接检索，无需找库。跨库问题可传多个相关 ID。仅明确查全部时用 search_all。",
+    "description": "已知知识库 ID 直接检索；库名未知时先用 ragflow_list_datasets 查 ID。跨库问题可传多个相关 ID。仅明确查全部时用 search_all。",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -93,7 +93,7 @@
   },
   {
     "name": "ragflow_list_datasets",
-    "description": "分页查看可访问的知识库",
+    "description": "分页查看可访问的知识库，返回 ID、名称和描述。不确定库 ID 时先用本工具查。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -127,43 +127,6 @@
           "default": 30,
           "minimum": 1,
           "maximum": 100
-        }
-      }
-    }
-  },
-  {
-    "name": "ragflow_resolve_dataset",
-    "description": "按名称或问题找库，至少填一项。核对匹配依据和 guidance，不确定时追问。已知 ID 直接检索。",
-    "inputSchema": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "name_hint": {
-          "type": "string",
-          "maxLength": 128,
-          "description": "库名或其中几个字，例如：李清照"
-        },
-        "question": {
-          "type": "string",
-          "maxLength": 1024,
-          "description": "按库名、描述、文档标题和标签推荐，例如：物料缺货怎么办？"
-        },
-        "limit": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 20,
-          "default": 5,
-          "description": "最多返回几个候选库"
-        },
-        "concepts": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 2,
-            "maxLength": 48
-          },
-          "maxItems": 6,
-          "description": "可选，配合 question 填写同义词或业务概念，例如 [\"差旅费用\"]"
         }
       }
     }

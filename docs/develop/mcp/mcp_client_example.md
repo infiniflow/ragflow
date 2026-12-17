@@ -14,7 +14,7 @@ These clients call the MCP endpoint provided by RAGFlow's Go API server. To use 
 
 The examples use the built-in Go API route at `http://127.0.0.1:9380/api/v1/mcp`. Replace the host or port if your API is exposed through a reverse proxy. [Acquire a RAGFlow API key](../acquire_ragflow_api_key.md) and send it as `Authorization: Bearer <RAGFLOW_API_KEY>`.
 
-Replace `<DATASET_ID>` with an accessible dataset ID. To find one, call `ragflow_resolve_dataset` with `{"name_hint":"Neovim"}` and check the returned matches.
+Replace `<DATASET_ID>` with an accessible dataset ID. To find one, call `ragflow_list_datasets` and use the `id` of the matching dataset.
 
 ## Python client
 
@@ -85,7 +85,7 @@ curl -sS http://127.0.0.1:9380/api/v1/mcp \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ```
 
-The response lists `ragflow_resolve_dataset`, `ragflow_retrieval`, `ragflow_list_datasets`, and `ragflow_list_chats`. A normal MCP SDK client performs initialization and sends the initialized notification automatically; raw stateless smoke checks do not need to reuse that state.
+The response lists `ragflow_retrieval`, `ragflow_list_datasets`, and `ragflow_list_chats`. A normal MCP SDK client performs initialization and sends the initialized notification automatically; raw stateless smoke checks do not need to reuse that state.
 
 ### Call a tool
 
@@ -97,7 +97,7 @@ curl -sS http://127.0.0.1:9380/api/v1/mcp \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ragflow_retrieval","arguments":{"question":"How do I install Neovim?","dataset_ids":["<DATASET_ID>"]}}}'
 ```
 
-Read the result from `structuredContent` or parse `content[0].text`. See [RAGFlow MCP Tools](./mcp_tools.md) for the complete schemas.
+The MCP result contains a single text content item whose text is the JSON retrieval result. See [RAGFlow MCP Tools](./mcp_tools.md) for the complete schemas.
 
 ## Legacy SSE clients
 

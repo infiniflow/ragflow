@@ -14,7 +14,6 @@ import (
 
 // Connector is the service boundary shared by both MCP transports.
 type Connector interface {
-	ResolveDatasets(context.Context, ResolveRequest) (*ResolveOutput, error)
 	ListDatasets(context.Context, int, int) (string, error)
 	ListChats(context.Context, int, int, string, bool) (string, error)
 	Retrieval(context.Context, RetrievalRequest) (*RetrievalOutput, error)
@@ -92,9 +91,6 @@ func newServer(ctx context.Context, connector Connector) *sdk.Server {
 	sdk.AddTool(server, tools[2], func(ctx context.Context, _ *sdk.CallToolRequest, input pageInput) (*sdk.CallToolResult, any, error) {
 		text, err := connector.ListChats(ctx, input.Page, input.PageSize, "create_time", true)
 		return textResult(text), nil, err
-	})
-	sdk.AddTool(server, tools[3], func(ctx context.Context, _ *sdk.CallToolRequest, input ResolveRequest) (*sdk.CallToolResult, any, error) {
-		return jsonResult(connector.ResolveDatasets(ctx, input))
 	})
 	requestContext := ctx
 	server.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {

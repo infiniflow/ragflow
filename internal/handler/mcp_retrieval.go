@@ -76,7 +76,7 @@ func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDoc
 		return nil, fmt.Errorf("指定 dataset_ids 后请关闭 search_all")
 	}
 	if !req.SearchAll && len(req.DatasetIDs) == 0 {
-		return nil, fmt.Errorf("请先用 ragflow_resolve_dataset 找库并填写 dataset_ids。仅在查全部库时开启 search_all")
+		return nil, fmt.Errorf("请先用 ragflow_list_datasets 查库并填写 dataset_ids。仅在查全部库时开启 search_all")
 	}
 	for _, id := range req.DatasetIDs {
 		if strings.TrimSpace(id) == "" {

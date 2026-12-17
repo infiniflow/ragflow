@@ -260,7 +260,7 @@ func TestMCPRetrievalEnrichesOnlyHits(t *testing.T) {
 	}
 }
 
-func TestMCPRetrievalKnownIDsBypassDiscovery(t *testing.T) {
+func TestMCPRetrievalKnownIDsSkipDirectoryListing(t *testing.T) {
 	probe := &recordingDatasetService{}
 	ctx := permission.WithIdentity(t.Context(), "alice", "")
 	result, err := mcpRetrievalWithDocs(ctx, probe, nil, mcp.RetrievalRequest{Question: "对比两个库", DatasetIDs: []string{"a", "b", "a"}, Compact: true})
