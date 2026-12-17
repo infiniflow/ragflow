@@ -37,9 +37,10 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
+const structuredAnswer = `{"tag":"<think>"}`
 const deferredLiteral = "<think>literal</think>:"
 
-func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node string, shared bool) int {
+func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node, structured string, shared bool) int {
 	t.Helper()
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.APIToken{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
@@ -58,11 +59,20 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node string, s
 	if node == "Generate" {
 		prompt, model = "prompt", "test-model@OpenAI-API-Compatible"
 	}
+	params := map[string]any{
+		"llm_id": model, "driver": "OpenAI-API-Compatible", "api_key": "test", "base_url": endpoint + "/v1", prompt: "hi", "cite": false, "max_retries": 0,
+	}
+	switch structured {
+	case "json_output":
+		params["json_output"] = true
+	case "output_structure":
+		params["output_structure"] = map[string]any{"tag": "string"}
+	case "outputs":
+		params["outputs"] = map[string]any{"structured": map[string]any{"tag": "string"}}
+	}
 	components := map[string]any{
 		"begin": map[string]any{"obj": map[string]any{"component_name": "Begin", "params": map[string]any{}}, "downstream": []string{"model"}},
-		"model": map[string]any{"obj": map[string]any{"component_name": node, "params": map[string]any{
-			"llm_id": model, "driver": "OpenAI-API-Compatible", "api_key": "test", "base_url": endpoint + "/v1", prompt: "hi", "cite": false, "max_retries": 0,
-		}}, "upstream": []string{"begin"}, "downstream": downstream},
+		"model": map[string]any{"obj": map[string]any{"component_name": node, "params": params}, "upstream": []string{"begin"}, "downstream": downstream},
 	}
 
 	template := deferredLiteral + "{model@content}/{model@content}"
@@ -94,11 +104,22 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		node   string
-		shared bool
-	}{{"Agent", false}, {"LLM", false}, {"Generate", false}, {"Agent", true}, {"LLM", true}, {"Generate", true}} {
+		node       string
+		shared     bool
+		structured string
+	}{
+		{"Agent", false, ""}, {"LLM", false, ""}, {"Generate", false, ""},
+		{"Agent", true, ""}, {"LLM", true, ""}, {"Generate", true, ""},
+		{"LLM", false, "json_output"}, {"Generate", false, "json_output"},
+		{"LLM", false, "output_structure"}, {"Agent", false, "output_structure"},
+		{"Agent", true, "outputs"},
+	} {
 		for _, stream := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/shared=%t/stream=%t", tc.node, tc.shared, stream), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/shared=%t/structured=%s/stream=%t", tc.node, tc.shared, tc.structured, stream), func(t *testing.T) {
+				answer := "42"
+				if tc.structured != "" {
+					answer = structuredAnswer
+				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var req struct {
 						Stream bool `json:"stream"`
@@ -107,28 +128,33 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 						t.Error(err)
 						return
 					}
-					if req.Stream != (!tc.shared || tc.node == "Agent") {
+					if req.Stream != (tc.node == "Agent" || (!tc.shared && tc.structured == "")) {
 						t.Errorf("unexpected model stream=%t", req.Stream)
 					}
 					if !req.Stream {
 						w.Header().Set("Content-Type", "application/json")
-						fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"plan","content":"42"},"finish_reason":"stop"}]}`)
+						fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"plan","content":%q},"finish_reason":"stop"}]}`, answer)
 						return
 					}
 					w.Header().Set("Content-Type", "text/event-stream")
-					for _, part := range []string{"<thi", "nk>plan</thi", "nk>42"} {
+					parts := []string{"<thi", "nk>plan</thi", "nk>42"}
+					if tc.structured != "" {
+						fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"reasoning_content":"plan"}}]}`+"\n\n")
+						parts = []string{answer}
+					}
+					for _, part := range parts {
 						fmt.Fprintf(w, `data: {"choices":[{"index":0,"delta":{"content":%q}}]}`+"\n\n", part)
 					}
 					fmt.Fprint(w, "data: [DONE]\n\n")
 				}))
 				defer server.Close()
 				c, w, db := setupGinContextWithUserAndDB(t, "POST", "/api/v1/agents/chat/completions")
-				n := seedDeferredModelCanvas(t, db, server.URL, tc.node, tc.shared)
+				n := seedDeferredModelCanvas(t, db, server.URL, tc.node, tc.structured, tc.shared)
 				c.Request.Header.Set("Content-Type", "application/json")
 				c.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)))
 				h := &AgentHandler{chatRunner: service.NewAgentService()}
 				h.AgentChatCompletions(c)
-				checkAgentCompletion(t, w, stream, strings.Repeat(deferredLiteral+"42/42", n), strings.Repeat("planplan", n), false)
+				checkAgentCompletion(t, w, stream, strings.Repeat(deferredLiteral+answer+"/"+answer, n), strings.Repeat("planplan", n), false)
 			})
 		}
 	}

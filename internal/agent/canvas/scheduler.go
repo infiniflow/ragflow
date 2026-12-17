@@ -879,7 +879,9 @@ func messageConsumesComponent(c *Canvas, msgID, cpnID string) bool {
 	return common.ContainsFold(text, cpnID+"@")
 }
 
-func hasStructuredOutput(params map[string]any) bool {
+// HasStructuredOutput identifies model responses whose contents must be kept intact.
+func (obj CanvasComponentObj) HasStructuredOutput() bool {
+	params := obj.Params
 	if params == nil {
 		return false
 	}
@@ -903,6 +905,11 @@ func hasStructuredOutput(params map[string]any) bool {
 			}
 		}
 	}
+	if strings.EqualFold(obj.ComponentName, "Agent") {
+		outputs, _ := params["outputs"].(map[string]any)
+		schema, _ := outputs["structured"].(map[string]any)
+		return len(schema) > 0
+	}
 	return false
 }
 
@@ -925,7 +932,7 @@ func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runt
 	if isLLM && deferToMessage && c != nil {
 		comp, ok := c.Components[cpnID]
 		if ok && len(comp.Downstream) == 1 && messageConsumesComponent(c, comp.Downstream[0], cpnID) {
-			if !hasStructuredOutput(comp.Obj.Params) {
+			if !comp.Obj.HasStructuredOutput() {
 				deferLLM = true
 			}
 		}

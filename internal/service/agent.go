@@ -160,7 +160,17 @@ func openAICompatMessagesFromContext(ctx context.Context) []map[string]interface
 	return messages
 }
 
-func newMessageContentSplitter(emitReasoning func(string)) runtime.MessageContentSplitter {
+func newMessageContentSplitter(structured bool, emitReasoning func(string)) runtime.MessageContentSplitter {
+	if structured {
+		// Tags inside JSON are data. Only the separate model field is reasoning.
+		return func(content, thought string, _ bool) string {
+			if thought != "" {
+				emitReasoning(thought)
+			}
+			return content
+		}
+	}
+
 	var state ThinkStreamState
 	thinking := false
 	return func(content, thought string, final bool) string {
@@ -2559,11 +2569,12 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 			messageCtx := ctx2
 			ctx2 = runtime.WithMessageContentSplitter(ctx2, func(ref string) runtime.MessageContentSplitter {
 				id, field, _ := strings.Cut(ref, "@")
-				name := c.Components[id].Obj.ComponentName
+				obj := c.Components[id].Obj
+				name := obj.ComponentName
 				if field != "content" || !(strings.EqualFold(name, "Agent") || canvas.IsLLMComponent(name)) {
 					return nil
 				}
-				return newMessageContentSplitter(func(thought string) {
+				return newMessageContentSplitter(obj.HasStructuredOutput(), func(thought string) {
 					emitAgentMessageEvent(emit, canvas.MessageEvent{Thinking: thought})
 					runtime.MarkCanvasMessageEmitted(messageCtx)
 				})
