@@ -55,6 +55,8 @@ The [.env](https://github.com/infiniflow/ragflow/blob/main/docker/.env) file con
   The port used to expose the Elasticsearch service to the host machine, allowing **external** access to the service running inside the Docker container. Defaults to `1200`.
 - `ELASTIC_PASSWORD`
   The password for Elasticsearch.
+- `ES_API_KEY`
+  Optional Base64-encoded API key for Elasticsearch (the `encoded` value from `POST /_security/api_key` or Elastic Cloud). When set, API key authentication takes precedence over `ES_USER` and `ELASTIC_PASSWORD`.
 
 ### Kibana
 

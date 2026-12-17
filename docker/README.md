@@ -95,6 +95,8 @@ The [.env](./.env) file is the user-facing environment file for the Go deploymen
   The port used to expose the Elasticsearch service to the host machine, allowing **external** access to the service running inside the Docker container.  Defaults to `1200`.
 - `ELASTIC_PASSWORD`
   The password for Elasticsearch.
+- `ES_API_KEY`
+  Optional Base64-encoded API key for Elasticsearch. When set, API key authentication is used instead of `ES_USER` and `ELASTIC_PASSWORD`.
 
 ### Kibana
 
