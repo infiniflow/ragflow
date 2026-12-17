@@ -37,7 +37,7 @@ import { useExitMcpSelectionWithoutOwner } from '@/ee/pages/user-setting/mcp/use
 import { useListMcpServer } from '@/hooks/use-mcp-request';
 import { pick } from 'lodash';
 import {
-  Download,
+  FileInput,
   LayoutList,
   ListChecks,
   Plus,
@@ -165,7 +165,7 @@ export default function McpServer() {
               }
             >
               <Button variant="outline" onClick={showImportModal}>
-                <Download className="size-3.5" />
+                <FileInput className="size-3.5" />
                 {t('mcp.import')}
               </Button>
               <Button
