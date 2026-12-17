@@ -80,7 +80,7 @@
     },
     {
       "name": "google/gemini-3.5-flash",
-      "context_length": 1000000,
+      "context_length": 1048576,
       "max_output": 65536,
       "model_types": [
         "chat",
@@ -91,7 +91,7 @@
       }
     },
     {
-      "name": "google/gemini-3.1-pro",
+      "name": "google/gemini-4-argon",
       "context_length": 1048576,
       "max_output": 65536,
       "model_types": [
