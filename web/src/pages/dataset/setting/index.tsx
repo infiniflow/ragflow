@@ -92,7 +92,7 @@ export default function DatasetSetting() {
 
 function DatasetSettingForm() {
   const { t } = useTranslation();
-  const { dataSourceSyncEnabled } = useFeatureFlags();
+  const { loading: featureLoading, dataSourceSyncEnabled } = useFeatureFlags();
 
   const validation = useRef<{ missing: boolean; components?: DSLComponents }>({
     missing: false,
@@ -451,7 +451,7 @@ function DatasetSettingForm() {
                   </div>
                   <GeneralForm></GeneralForm>
 
-                  {dataSourceSyncEnabled && (
+                  {!featureLoading && dataSourceSyncEnabled && (
                     <>
                       <Divider />
                       <LinkDataSource

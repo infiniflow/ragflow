@@ -22,6 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/handler"
+	"ragflow/internal/server"
 )
 
 // registerLocalSourceRoutes mounts the local folder source the desktop build
@@ -30,10 +31,11 @@ import (
 // only ever fail.
 func registerLocalSourceRoutes(v1 *gin.RouterGroup, datasets *gin.RouterGroup) {
 	h := handler.NewLocalSourceHandler()
-	datasets.POST("/:dataset_id/local-source", h.Create)
+	requireSync := requireFeature(server.EnableDataSourceSync, "Data source sync")
+	datasets.POST("/:dataset_id/local-source", requireSync, h.Create)
 	datasets.GET("/:dataset_id/local-source", h.Get)
-	datasets.POST("/:dataset_id/local-source/scan", h.Scan)
-	datasets.DELETE("/:dataset_id/local-source", h.Delete)
+	datasets.POST("/:dataset_id/local-source/scan", requireSync, h.Scan)
+	datasets.DELETE("/:dataset_id/local-source", requireSync, h.Delete)
 
 	// The native folder dialog runs in this process, on the machine that owns
 	// the disk. It is a system route rather than a dataset one because the

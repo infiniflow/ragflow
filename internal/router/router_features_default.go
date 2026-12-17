@@ -19,23 +19,10 @@
 package router
 
 import (
-	"fmt"
-	"ragflow/internal/common"
 	"ragflow/internal/server"
 
 	"github.com/gin-gonic/gin"
 )
-
-func requireFeature(enabled func() bool, feature string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if !enabled() {
-			common.RespondError(c, common.CodeForbidden, fmt.Sprintf("%s is disabled by deployment configuration", feature))
-			c.Abort()
-			return
-		}
-		c.Next()
-	}
-}
 
 func registerUnauthenticatedFeatureRoutes(apiNoAuth *gin.RouterGroup, r *Router) {
 	apiNoAuth.POST("/auth/login", r.userHandler.LoginByEmail)
