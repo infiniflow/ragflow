@@ -616,36 +616,33 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	// the write/delete paths below return without error, so a failed batch
 	// leaves c.tombs untouched and can be retried on reclaim.
 	var pendingTombClear []string
-	// Reconcile each document to its last event before classifying it as
-	// deleted or completed. A completion and a deletion for the same doc can
-	// land in the same batch, and completions/deletions can also arrive out of
-	// order across batches. The LAST event for a doc (by backlog append order)
-	// decides its fate, so we must not delete a doc that was re-ingested after
-	// its deletion, nor merge a completion shadowed by a later deletion. Queue
-	// positions preserve the backlog's append order and the last write wins,
-	// which is exactly the re-parse (completed last) vs delete
-	// (deleted last) semantics we want.
+	// The last event determines the document's state. Keep all variants
+	// completed or re-enabled since its last retraction. A separate Wiki
+	// refresh can follow a graph compile in the same claim.
 	type docState struct {
 		winEvent EventType
 		variants []string
 	}
-	byDoc := make(map[string]*docState, len(entries))
+	byDoc := make(map[string]docState, len(entries))
 	replaced := make(map[string][]string)
 	for _, e := range entries {
 		et := EventType(e.EventType)
-		// A reparse can delete the old output and finish with a different
-		// variant in this same batch. Retire the old graph even in that case.
-		if et == EventTypeDeleted {
+		switch et {
+		case EventTypeDeleted, EventTypeDisabled:
+			// Retire all prior contributions even if a later completion
+			// produces only a subset of the original variants.
 			replaced[e.DocID] = nil
+		case EventTypeCompleted, EventTypeEnabled:
+			prev := byDoc[e.DocID]
+			if prev.winEvent == EventTypeCompleted || prev.winEvent == EventTypeEnabled {
+				if len(prev.variants) == 0 || len(e.Variants) == 0 {
+					e.Variants = nil // An unscoped event covers every variant.
+				} else {
+					e.Variants = common.AppendUnique(slices.Clip(prev.variants), e.Variants)
+				}
+			}
 		}
-		st := byDoc[e.DocID]
-		if st == nil {
-			byDoc[e.DocID] = &docState{winEvent: et, variants: e.Variants}
-			continue
-		}
-		// Later entries overwrite earlier ones: last event wins.
-		st.winEvent = et
-		st.variants = e.Variants
+		byDoc[e.DocID] = docState{winEvent: et, variants: e.Variants}
 	}
 	for docID, st := range byDoc {
 		switch st.winEvent {
@@ -668,8 +665,6 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 			if _, hadTomb := tomb[docID]; hadTomb {
 				pendingTombClear = append(pendingTombClear, docID)
 			}
-			// Preserve the winning event's variants so the dispatch below can
-			// route this doc to the matching dataset-level compile path (A0-4).
 			completed = append(completed, BacklogEntry{DocID: docID, EventType: string(EventTypeCompleted), Variants: st.variants})
 		case EventTypeEnabled:
 			completed = append(completed, BacklogEntry{DocID: docID, EventType: string(EventTypeEnabled), Variants: st.variants})
@@ -701,7 +696,6 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	retractedDocIDs := append([]string(nil), deleted...)
 	for _, entry := range disabled {
 		retractedDocIDs = append(retractedDocIDs, entry.DocID)
-		replaced[entry.DocID] = nil
 	}
 	retractedDocIDs = common.DeduplicateSorted(retractedDocIDs)
 	wikiDiff, err := c.prepareWikiContributionDiff(ctx, tenant, kb, completed, retractedDocIDs)
@@ -721,8 +715,8 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		if len(variants) != 1 || variants[0] != string(kccommon.VariantWiki) {
 			wikiOnly = false
 		}
-		_, deletedEarlier := replaced[entry.DocID]
-		if !deletedEarlier && (len(variants) == 0 || variantsContain(variants, string(kccommon.VariantStructure)) ||
+		_, retractedEarlier := replaced[entry.DocID]
+		if !retractedEarlier && (len(variants) == 0 || variantsContain(variants, string(kccommon.VariantStructure)) ||
 			variantsContain(variants, string(kccommon.VariantMindmap))) {
 			replaced[entry.DocID] = variants
 		}

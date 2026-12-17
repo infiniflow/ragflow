@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -727,5 +728,96 @@ func TestStructureProductsSkipDisabledDocuments(t *testing.T) {
 	row["available_int"] = int32(1)
 	if _, ok := productFromChunkMap(row, "t1", kccommon.VariantStructure); !ok {
 		t.Fatal("enabled document was skipped")
+	}
+}
+
+func TestMergeStructureRevisitsEdgesWhenEndpointChanges(t *testing.T) {
+	ctx := t.Context()
+	eng := &fakeEngine{engineType: "elasticsearch"}
+	w := engineWriter{eng: eng}
+	row := func(doc, name string) map[string]any {
+		return map[string]any{"id": doc, "doc_id": doc, "scope_kwd": "doc", "compile_kwd": "graph",
+			"type_kwd": "entity", "name_kwd": name, "content_with_weight": name, "compilation_template_ids": []string{"one"}}
+	}
+	a, b := row("d1", "a"), row("d2", "b")
+	edge := func(doc, template string, available int) map[string]any {
+		return map[string]any{"id": "edge-" + doc, "doc_id": doc, "scope_kwd": "doc", "compile_kwd": "graph",
+			"compilation_template_ids": []string{template}, "type_kwd": "relation", "available_int": available,
+			"from_entity_kwd": "A", "to_entity_kwd": "B", "content_with_weight": `{"type":"knows","description":"met"}`}
+	}
+	ab := edge("d2", "one", 1)
+	merge := func(doc string, rows ...map[string]any) {
+		t.Helper()
+		eng.insertedChunks = nil
+		var products []kccommon.Product
+		for _, r := range rows {
+			p, ok := productFromChunkMap(r, "t1", kccommon.VariantStructure)
+			if !ok {
+				t.Fatal("invalid fixture", r)
+			}
+			products = append(products, p)
+		}
+		if err := w.MergeStructure(ctx, "t1", "kb1", products, map[string][]string{doc: {"structure"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merge("d2", b, ab)
+	for _, r := range eng.insertedChunks {
+		if r["type_kwd"] == "relation" {
+			t.Fatal("edge materialized without A")
+		}
+	}
+	eng.searchChunks = append(eng.insertedChunks, b, ab, edge("d3", "two", 1), edge("d4", "one", 0))
+	merge("d1", a)
+	var edgeID string
+	for _, r := range eng.insertedChunks {
+		if r["type_kwd"] != "relation" {
+			continue
+		}
+		if edgeID != "" || structureRowPayload(r)["description"] != "met" || !reflect.DeepEqual(r["source_doc_ids"], []string{"d2"}) {
+			t.Fatalf("unexpected edge %v", r)
+		}
+		edgeID = asString(r["id"])
+	}
+	if edgeID == "" {
+		t.Fatal("edge missing when A arrived after B")
+	}
+	eng.searchChunks = append(eng.searchChunks, eng.insertedChunks...)
+	merge("d1")
+	if !slices.Contains(firstStringSlice(eng.lastDeleteCond["id"]), edgeID) {
+		t.Errorf("edge remained after retracting A: %v", eng.deleteConds)
+	}
+}
+
+func TestMergeStructureRetriesMissingInfinityAggregate(t *testing.T) {
+	// A failed delete-then-insert removed the aggregate. Only the surviving
+	// document's row remains when the retraction is retried.
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{{
+		"id": "row", "doc_id": "survivor", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph",
+		"content_with_weight": "survivor", "mention_count_int": int32(2),
+	}}}
+	w := engineWriter{eng: eng}
+	if err := w.MergeStructure(t.Context(), "t1", "kb1", nil, map[string][]string{"removed": nil}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] == "entity" && row["mention_count_int"] == 2 && structureRowPayload(row)["description"] == "survivor" {
+			return
+		}
+	}
+	t.Fatalf("missing survivor: %v", eng.insertedChunks)
+}
+
+func TestMergeStructureInfinityRecoveryRespectsClaimScope(t *testing.T) {
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{
+		{"id": "unrequested", "doc_id": "current", "scope_kwd": "doc", "compile_kwd": "mind_map", "type_kwd": "entity", "name_kwd": "x", "content_with_weight": "x"},
+		{"id": "other", "doc_id": "later", "scope_kwd": "doc", "compile_kwd": "mind_map", "type_kwd": "entity", "name_kwd": "y", "content_with_weight": "y"},
+	}}
+	w := engineWriter{eng: eng}
+	if err := w.MergeStructure(t.Context(), "t1", "kb1", nil, map[string][]string{"current": {"structure"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.insertedChunks) > 0 {
+		t.Fatalf("graph-only claim restored unrelated mind map rows: %v", eng.insertedChunks)
 	}
 }

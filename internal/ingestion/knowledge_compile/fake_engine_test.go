@@ -52,9 +52,7 @@ type fakeEngine struct {
 	// deleteConds accumulates every DeleteChunks condition in call order, so a
 	// test can assert on a multi-delete clean (e.g. the full-set clean that
 	// sweeps compile_kwd buckets and the scope_kwd="dataset" bucket separately).
-	deleteConds []map[string]interface{}
-	// deleteCount is the number returned by DeleteChunks.
-	deleteCount    int64
+	deleteConds    []map[string]interface{}
 	insertedChunks []map[string]interface{}
 }
 
@@ -155,7 +153,7 @@ func docIDSet(raw interface{}) map[string]bool {
 func (f *fakeEngine) DeleteChunks(_ context.Context, condition map[string]interface{}, _, _ string) (int64, error) {
 	f.lastDeleteCond = condition
 	f.deleteConds = append(f.deleteConds, condition)
-	return f.deleteCount, nil
+	return int64(len(firstStringSlice(condition["id"]))), nil
 }
 
 // --- stubs: the reader/writer path under test never exercises these. ---

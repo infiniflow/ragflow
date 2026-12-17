@@ -18,6 +18,7 @@ package knowledge_compile
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"testing"
 
@@ -431,38 +432,16 @@ func TestDeleteMergedForVariantRecordsStructureAndNavRemovals(t *testing.T) {
 	}
 }
 
-// structureCleanupEngine answers the three scans MergeStructure makes: the
-// ghost scan (one row whose only source document is being deleted), the
-// marker-survives check (none left), and the marker read-back that names the
-// build marker before it goes.
-type structureCleanupEngine struct {
-	*fakeEngine
-	kgScans int
-}
-
-func (e *structureCleanupEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
-	if marker, ok := req.Filter["knowledge_graph_kwd"].(string); ok && marker == "kg_build_meta" {
-		return &types.SearchResult{Chunks: []map[string]interface{}{{"id": "marker-1"}}}, nil
-	}
-	if _, ok := req.Filter["knowledge_graph_kwd"].([]string); ok {
-		e.kgScans++
-		if e.kgScans == 1 {
-			return &types.SearchResult{Chunks: []map[string]interface{}{{
-				"id": "entity-1", "compile_kwd": "timeline", "source_doc_ids": []string{"doc-1"},
-			}}}, nil
-		}
-		return &types.SearchResult{}, nil
-	}
-	return &types.SearchResult{}, nil
-}
-
 // TestMergeStructureRecordsGhostAndMarkerRemovals pins the document-delete
 // cleanup: the ghost row and the now-empty kind's build marker are dataset-level
 // rows, so both retractions have to reach the history or a restore brings them
 // back.
 func TestMergeStructureRecordsGhostAndMarkerRemovals(t *testing.T) {
 	stub := installArtifactHistory(t, 9)
-	engine := &structureCleanupEngine{fakeEngine: &fakeEngine{engineType: "infinity"}}
+	engine := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{
+		{"id": "entity-1", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "timeline", "source_doc_ids": []string{"doc-1"}},
+		{"id": "marker-1", "scope_kwd": "dataset", "type_kwd": "kg_build_meta", "compile_kwd": "timeline"},
+	}}
 	writer := engineWriter{eng: engine, artifactRemovalRecorder: stub.recordRemovals, artifactVersionRecorder: stub.recordVersions}
 
 	if err := writer.MergeStructure(WithArtifactVersion(context.Background(), 5), "tenant-1", "kb-1", nil, map[string][]string{"doc-1": nil}); err != nil {
@@ -505,5 +484,44 @@ func TestArtifactVersionBatchWithoutPageChangesOpensNoVersion(t *testing.T) {
 	}
 	if len(stub.removals[99]) != 0 {
 		t.Fatalf("removals at version 99 = %v, want nothing", stub.removals[99])
+	}
+}
+
+type partialStructureDelete struct {
+	*fakeEngine
+}
+
+func (e *partialStructureDelete) DeleteChunks(ctx context.Context, filter map[string]any, base, kb string) (int64, error) {
+	e.searchChunks = e.searchChunks[1:]
+	return 1, fmt.Errorf("partial delete")
+}
+
+func TestMergeStructureRecordsOnlyConfirmedRemovals(t *testing.T) {
+	stub := installArtifactHistory(t, 9)
+	eng := &partialStructureDelete{&fakeEngine{engineType: "opensearch", searchChunks: []map[string]any{
+		{"id": "gone", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+		{"id": "kept", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "b", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+	}}}
+	w := engineWriter{eng: eng, artifactRemovalRecorder: stub.recordRemovals}
+	if err := w.MergeStructure(WithArtifactVersion(t.Context(), 5), "tenant", "kb", nil, map[string][]string{"old": nil}); err == nil {
+		t.Fatal("partial delete must retry")
+	}
+	if got := stub.removals[5]; len(got) != 1 || got[0] != "gone" {
+		t.Fatalf("tombstones %v, want [gone]", got)
+	}
+}
+
+func TestMergeStructureRetriesMarkerCleanup(t *testing.T) {
+	eng := &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+		{"id": "orphan", "scope_kwd": "dataset", "type_kwd": "kg_build_meta", "compile_kwd": "graph"},
+		{"id": "live", "scope_kwd": "dataset", "type_kwd": "kg_build_meta", "compile_kwd": "mind_map"},
+		{"id": "other", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "b", "compile_kwd": "mind_map", "source_doc_ids": []string{"keep"}},
+	}}
+	w := engineWriter{eng: eng}
+	if err := w.MergeStructure(t.Context(), "tenant", "kb", nil, map[string][]string{"removed": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if ids := firstStringSlice(eng.lastDeleteCond["id"]); len(ids) != 1 || ids[0] != "orphan" {
+		t.Fatalf("marker deletes %v, want [orphan]", eng.deleteConds)
 	}
 }

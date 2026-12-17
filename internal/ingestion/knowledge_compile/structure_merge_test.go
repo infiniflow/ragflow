@@ -2,10 +2,12 @@ package knowledge_compile
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/service/nav"
 )
 
 type fakeWriter struct {
@@ -455,5 +457,62 @@ func TestReparseRetiresPreviousGraphWhenNewOutputIsWikiOnly(t *testing.T) {
 	}
 	if ids := firstStringSlice(eng.deleteConds[0]["id"]); len(ids) != 1 || ids[0] != "old-entity" {
 		t.Fatalf("wrong retraction: %v", eng.deleteConds)
+	}
+}
+
+func TestProcessBatchKeepsVariantsSinceLastRetraction(t *testing.T) {
+	previous := nav.GetNavService()
+	nav.SetNavService(&recordingNavService{})
+	t.Cleanup(func() { nav.SetNavService(previous) })
+
+	graph := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted), Variants: []string{"structure"}}
+	wiki := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted), Variants: []string{"wiki"}}
+	all := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted)}
+	deleted := BacklogEntry{DocID: "doc", EventType: string(EventTypeDeleted), Variants: []string{"structure"}}
+	disabled := BacklogEntry{DocID: "doc", EventType: string(EventTypeDisabled), Variants: []string{"structure"}}
+	enabled := BacklogEntry{DocID: "doc", EventType: string(EventTypeEnabled), Variants: []string{"structure"}}
+	for _, tc := range []struct {
+		name   string
+		events []BacklogEntry
+		want   []string
+	}{
+		{"graph then wiki", []BacklogEntry{graph, wiki}, []string{"graph"}},
+		{"graph after deletion", []BacklogEntry{deleted, graph, wiki}, []string{"graph"}},
+		{"graph before deletion", []BacklogEntry{graph, deleted, wiki}, nil},
+		{"all variants first", []BacklogEntry{deleted, all, wiki}, []string{"graph", "mind_map"}},
+		{"all variants last", []BacklogEntry{graph, all}, []string{"graph", "mind_map"}},
+		{"deleted", []BacklogEntry{graph, deleted}, nil},
+		{"disabled", []BacklogEntry{graph, disabled}, nil},
+		{"enabled then wiki", []BacklogEntry{disabled, enabled, wiki}, []string{"graph"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &fakeEngine{engineType: "infinity"}
+			reader := &fakeReader{products: []kccommon.Product{
+				{DocID: "doc", Variant: kccommon.VariantStructure, Kind: "graph", Content: "new graph", Meta: map[string]any{"kind": "entity", "name": "A"}},
+				{DocID: "doc", Variant: kccommon.VariantMindmap, Kind: "mind_map", Content: "map", Meta: map[string]any{"kind": "entity", "name": "B"}},
+			}}
+			consumer := NewConsumer(NewFakeScheduler(), WithReader(reader), WithWriter(engineWriter{eng: eng}),
+				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
+				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			if err := consumer.processBatch(t.Context(), "t1", "kb1", "", tc.events, nil); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, row := range eng.insertedChunks {
+				if row["type_kwd"] == "entity" {
+					got = append(got, asString(row["compile_kwd"]))
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("merged entity kinds = %v, want %v", got, tc.want)
+			}
+			deletedDoc := slices.ContainsFunc(eng.deleteConds, func(filter map[string]any) bool {
+				return slices.Contains(firstStringSlice(filter["doc_id"]), "doc")
+			})
+			if deletedDoc != (tc.events[len(tc.events)-1].EventType == string(EventTypeDeleted)) {
+				t.Fatalf("unexpected document deletion filters: %v", eng.deleteConds)
+			}
+		})
 	}
 }
