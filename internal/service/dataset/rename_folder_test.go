@@ -18,9 +18,17 @@ import (
 
 func insertRenameTestFolder(t *testing.T, id, parentID, tenantID, name, source string) {
 	t.Helper()
+	var datasetID *string
+	if source == string(entity.FileSourceKnowledgebase) && name == ".knowledgebase" {
+		empty := ""
+		datasetID = &empty
+	} else if source == string(entity.FileSourceKnowledgebase) && parentID == "kb-root" && name == "Original" {
+		id := "kb-1"
+		datasetID = &id
+	}
 	if err := dao.DB.Create(&entity.File{
 		ID: id, ParentID: parentID, TenantID: tenantID, CreatedBy: tenantID,
-		Name: name, Type: "folder", SourceType: source,
+		Name: name, Type: "folder", SourceType: source, DatasetID: datasetID,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}

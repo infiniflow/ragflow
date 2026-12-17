@@ -689,8 +689,8 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 
 	var kbRoot entity.File
 	err = tx.WithContext(ctx).
-		Where("tenant_id = ? AND parent_id = ? AND name = ?",
-			kb.TenantID, root.ID, dao.DatasetFolderName).
+		Where("tenant_id = ? AND parent_id = ? AND dataset_id = ?",
+			kb.TenantID, root.ID, "").
 		Take(&kbRoot).Error
 	if dao.IsNotFoundErr(err) {
 		return common.CodeSuccess, nil
@@ -708,8 +708,8 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 			Where("tenant_id = ? AND parent_id = ?", kb.TenantID, kbRoot.ID)
 	}
 	var original entity.File
-	// Uploads reuse entries by tenant, parent and name, regardless of source.
-	err = entries().Where("name = ?", kb.Name).
+	// Generated folders retain their dataset identity across renames.
+	err = entries().Where("dataset_id = ?", kb.ID).
 		Take(&original).Error
 	if err != nil && !dao.IsNotFoundErr(err) {
 		return common.CodeServerError, err

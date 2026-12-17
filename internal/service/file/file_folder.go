@@ -535,7 +535,11 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 		if file.TenantID == "" {
 			return errors.New("tenant not found")
 		}
-		if err := s.checkFileTreeAccess(ctx, file, permission.OperationUpdate); err != nil {
+		documentOperation := permission.Operation("")
+		if newName != "" {
+			documentOperation = permission.OperationUpdate
+		}
+		if err := s.checkFileTreeAccess(ctx, file, permission.OperationUpdate, documentOperation); err != nil {
 			return err
 		}
 	}

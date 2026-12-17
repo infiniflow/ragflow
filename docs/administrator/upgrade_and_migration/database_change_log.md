@@ -143,6 +143,15 @@ Agent channel sessions created between `2103235` (#22031) and `832db8a5de` (#220
 
 The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates and removes stale `canvas_template` rows. Ingestion pipelines, including Outline, Summary, and Enriched, are served from the embedded built-in catalog rather than seeded into that table. Existing user-owned pipeline copies are unchanged.
 
+Migration `000018` adds nullable `file.dataset_id` and binds generated folders
+to datasets using unambiguous tenant, name and owner matches at upgrade time.
+Unique document-link evidence recovers renamed roots; bindings propagate to
+nested folders, including empty ones.
+The shared `.knowledgebase` root remains available. Ambiguous or unidentifiable
+legacy folders stay unbound and hidden in Enterprise; an ordinary dataset-folder
+refresh recreates empty dataset roots with an explicit identity. Independently
+uploaded library files are unchanged.
+
 ## Version overview
 
 | Database version  | Scope                                                                                                        | Gate                               |
@@ -181,6 +190,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000013` | Backfill `document.source_dir` from `document.source_locator` for mirrored documents | Explicit migration runner |
 | `000014` (EE, no-op in OSS) | Clear `tenant_id` on system-role `role_default_model` rows and convert composite `model@instance@provider#tenant` `model_id` values to `tenant_model.id` UUIDs; ambiguous or unresolved references are left untouched | Explicit migration runner |
 | `000015` | Repair owner defaults, dataset embedding IDs and Extractor selections in dataset and document configs | Explicit migration runner |
+| `000018` | Bind generated file-manager folders to their datasets without changing library originals | Explicit migration runner |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither. The enterprise-only `v1.0.0.9` superuser provider step runs after the `user_id` backfill in `migratePermissions` (`v1.0.0-rc3.dev4`) and is tracked by its own marker, so a database already past the shared backfill still runs the clearing step once.
 

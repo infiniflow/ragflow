@@ -104,9 +104,20 @@ func TestBackfillSourceDirHandlesMoreRootRowsThanBatch(t *testing.T) {
 func TestMigrateFromVersion11UpgradesZeroCopySchema(t *testing.T) {
 	db := openMigrationTestDB(t)
 	createLegacySchemaOn(t, db)
+	if err := db.Exec("ALTER TABLE document ADD COLUMN kb_id TEXT").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"Type", "ParentID", "TenantID", "SourceType", "Name", "UserID", "CreatedBy"} {
+		if err := db.Migrator().AddColumn(&entity.File{}, column); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.File2Document{}); err != nil {
+		t.Fatal(err)
+	}
 	for _, stmt := range []string{
 		"INSERT INTO document (id) VALUES ('doc-old')",
-		"INSERT INTO file (id) VALUES ('file-old')",
+		"INSERT INTO file (id, type, parent_id, tenant_id, name, created_by) VALUES ('file-old', 'virtual', 'root', 'tenant', 'old', 'owner')",
 		"INSERT INTO connector (id) VALUES ('conn-old')",
 		"INSERT INTO connector2kb (id) VALUES ('link-old')",
 	} {

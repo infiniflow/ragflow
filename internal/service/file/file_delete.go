@@ -37,7 +37,7 @@ func (s *FileService) DeleteFiles(ctx context.Context, fileIDs []string) error {
 		if file.ParentID == file.ID {
 			return errors.New("root folder cannot be deleted")
 		}
-		if err = s.checkFileTreeAccess(ctx, file, permission.OperationDelete); err != nil {
+		if err = s.checkFileTreeAccess(ctx, file, permission.OperationDelete, permission.OperationDeleteContent); err != nil {
 			return err
 		}
 	}
