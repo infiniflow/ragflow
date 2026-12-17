@@ -1380,6 +1380,7 @@ var tenantModelIDFields = map[string][]tenantModelIDField{
 type tenantModelLookupKey struct {
 	tenantID  string
 	modelName string
+	instance  string
 	provider  string
 	modelType string
 }
@@ -1461,8 +1462,8 @@ func ensureTenantModelIDColumn(ctx context.Context, db *gorm.DB, table, column s
 	return db.Exec(statement).Error
 }
 
-// buildTenantModelLookup maps (tenant_id, model_name, provider, model_type) to
-// tenant_model.id for every active model, expanding the model_type bitmask.
+// A composite reference names a specific instance. A name-only match can
+// select another provider's credentials before model permissions are migrated.
 func buildTenantModelLookup(ctx context.Context, db *gorm.DB) (map[tenantModelLookupKey]string, error) {
 	var rows []struct {
 		ID           string `gorm:"column:id"`
@@ -1470,13 +1471,16 @@ func buildTenantModelLookup(ctx context.Context, db *gorm.DB) (map[tenantModelLo
 		ModelType    int    `gorm:"column:model_type"`
 		TenantID     string `gorm:"column:tenant_id"`
 		ProviderName string `gorm:"column:provider_name"`
+		InstanceName string `gorm:"column:instance_name"`
+		Active       bool   `gorm:"column:active"`
 	}
 	if err := db.Raw(`
 		SELECT tm.id AS id, tm.model_name AS model_name, tm.model_type AS model_type,
-		       tmp.tenant_id AS tenant_id, tmp.provider_name AS provider_name
+		       tmp.tenant_id AS tenant_id, tmp.provider_name AS provider_name, tmi.instance_name AS instance_name,
+		       (tm.status = 'active' AND tmi.status = 'active') AS active
 		FROM tenant_model tm
 		INNER JOIN tenant_model_provider tmp ON tm.provider_id = tmp.id
-		WHERE tm.status = 'active'`).Scan(&rows).Error; err != nil {
+		INNER JOIN tenant_model_instance tmi ON tm.instance_id = tmi.id AND tmi.provider_id = tmp.id`).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 
@@ -1484,7 +1488,12 @@ func buildTenantModelLookup(ctx context.Context, db *gorm.DB) (map[tenantModelLo
 	for _, row := range rows {
 		for typeName, typeBit := range modelTypeStringToBit {
 			if row.ModelType&typeBit != 0 {
-				lookup[tenantModelLookupKey{row.TenantID, row.ModelName, row.ProviderName, typeName}] = row.ID
+				key := tenantModelLookupKey{row.TenantID, row.ModelName, row.InstanceName, strings.ToLower(row.ProviderName), typeName}
+				if _, duplicate := lookup[key]; duplicate || !row.Active {
+					lookup[key] = ""
+				} else {
+					lookup[key] = row.ID
+				}
 			}
 		}
 	}
@@ -1537,36 +1546,10 @@ func populateTenantModelIDColumn(ctx context.Context, db *gorm.DB, table string,
 	return updated, nil
 }
 
-// resolveTenantModelID ports TenantModelIdMigrationStage._resolve_model_id.
 func resolveTenantModelID(lookup map[tenantModelLookupKey]string, tenantID, modelName, modelType string) string {
-	pureName, _, providerName := splitModelName(modelName)
-	if pureName == "" || providerName == "" {
+	name, instance, provider, err := common.ParseCompositeModelName(modelName)
+	if err != nil || name == "" || instance == "" || provider == "" {
 		return ""
 	}
-	if id, ok := lookup[tenantModelLookupKey{tenantID, pureName, providerName, modelType}]; ok {
-		return id
-	}
-	for key, id := range lookup {
-		if key.tenantID == tenantID && key.modelName == pureName && key.modelType == modelType {
-			return id
-		}
-	}
-	return ""
-}
-
-// splitModelName ports TenantModelIdMigrationStage._split_model_name:
-// "{model}@{factory}" or "{model}@{instance}@{factory}".
-func splitModelName(modelName string) (string, string, string) {
-	if modelName == "" {
-		return "", "", ""
-	}
-	parts := strings.Split(modelName, "@")
-	switch len(parts) {
-	case 1:
-		return parts[0], modelMigrationInstanceName, ""
-	case 2:
-		return parts[0], modelMigrationInstanceName, parts[1]
-	default:
-		return parts[0], parts[1], parts[2]
-	}
+	return lookup[tenantModelLookupKey{tenantID, name, instance, strings.ToLower(provider), modelType}]
 }

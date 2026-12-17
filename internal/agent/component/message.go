@@ -385,7 +385,7 @@ func memorySessionID(state *runtime.CanvasState) string {
 
 // resolveDeferredTemplate resolves a Message template while consuming any
 // lazy Agent stream it references. It returns the complete visible text and a
-// flag indicating whether a DeferredStream was opened.
+// flag indicating whether the template was presented incrementally.
 func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text string, state *runtime.CanvasState) (string, bool, error) {
 	matches := runtime.VarRefPattern.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
@@ -397,6 +397,7 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 	// values here and then emitting the fully rendered string in Invoke would
 	// produce duplicate SSE message events for every non-deferred template.
 	hasDeferred := false
+	shared := false
 	for _, match := range matches {
 		ref := text[match[2]:match[3]]
 		value, _ := state.GetVar(ref)
@@ -405,9 +406,12 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 				value, _ = state.GetVar(nodeID + "@content")
 			}
 		}
-		if runtime.IsDeferredStream(value) {
+		if deferred, ok := value.(*runtime.DeferredStream); ok && deferred != nil && deferred.Open != nil {
 			hasDeferred = true
-			break
+			if deferred.Shared {
+				shared = true
+				break
+			}
 		}
 	}
 	if !hasDeferred {
@@ -416,15 +420,21 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 		}
 		return runtime.ResolveTemplateForDisplay(text, state), false, nil
 	}
+	// Parallel templates share one model call, but each Message owns its
+	// presentation. Let Invoke emit each fully rendered template once.
+	emitText := func(s string) {
+		if !shared {
+			runtime.EmitCanvasMessageEvent(ctx, s, false, false)
+		}
+	}
 	var out strings.Builder
 	last := 0
-	streamed := false
 	for _, match := range matches {
 		start, end := match[0], match[1]
 		refStart, refEnd := match[2], match[3]
 		literal := text[last:start]
 		if literal != "" {
-			runtime.EmitCanvasMessageEvent(ctx, literal, false, false)
+			emitText(literal)
 			out.WriteString(literal)
 		}
 		ref := text[refStart:refEnd]
@@ -439,37 +449,35 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 		deferred, ok := value.(*runtime.DeferredStream)
 		if !ok || deferred == nil || deferred.Open == nil {
 			resolved := runtime.ResolveTemplateForDisplay(text[start:end], state)
-			runtime.EmitCanvasMessageEvent(ctx, resolved, false, false)
+			emitText(resolved)
 			out.WriteString(resolved)
 			last = end
 			continue
 		}
 
-		streamed = true
-		streamContent := deferredNodeID == ""
 		inThinking := false
 		visible := strings.Builder{}
-		result, err := deferred.Open(ctx, func(contentDelta, reasoningDelta string) {
-			// Other outputs are available only after the Agent completes.
-			if !streamContent {
-				return
-			}
-			if reasoningDelta != "" {
-				if !inThinking {
-					runtime.EmitCanvasMessageEvent(ctx, "", true, false)
-					inThinking = true
+		var sink runtime.AgentDeltaSink
+		if !shared && deferredNodeID == "" {
+			sink = func(contentDelta, reasoningDelta string) {
+				if reasoningDelta != "" {
+					if !inThinking {
+						runtime.EmitCanvasMessageEvent(ctx, "", true, false)
+						inThinking = true
+					}
+					runtime.EmitCanvasMessageEvent(ctx, reasoningDelta, false, false)
 				}
-				runtime.EmitCanvasMessageEvent(ctx, reasoningDelta, false, false)
-			}
-			if contentDelta != "" {
-				if inThinking {
-					runtime.EmitCanvasMessageEvent(ctx, "", false, true)
-					inThinking = false
+				if contentDelta != "" {
+					if inThinking {
+						runtime.EmitCanvasMessageEvent(ctx, "", false, true)
+						inThinking = false
+					}
+					runtime.EmitCanvasMessageEvent(ctx, contentDelta, false, false)
+					visible.WriteString(contentDelta)
 				}
-				runtime.EmitCanvasMessageEvent(ctx, contentDelta, false, false)
-				visible.WriteString(contentDelta)
 			}
-		})
+		}
+		result, err := deferred.Open(ctx, sink)
 		if inThinking {
 			runtime.EmitCanvasMessageEvent(ctx, "", false, true)
 		}
@@ -478,8 +486,15 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 			targetNodeID, _, _ = strings.Cut(ref, "@")
 		}
 		if targetNodeID != "" && result != nil {
+			// Keep the deferred handle discoverable by readers of other fields
+			// until all those fields are available.
 			for key, output := range result {
-				state.SetVar(targetNodeID, key, output)
+				if key != "content" {
+					state.SetVar(targetNodeID, key, output)
+				}
+			}
+			if content, ok := result["content"]; ok {
+				state.SetVar(targetNodeID, "content", content)
 			}
 		}
 		if err != nil {
@@ -514,21 +529,21 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 		if strings.HasSuffix(ref, "@content") {
 			resolved = finalText
 		}
-		if !streamContent {
-			runtime.EmitCanvasMessageEvent(ctx, resolved, false, false)
+		if sink == nil {
+			emitText(resolved)
 		}
 		out.WriteString(resolved)
 		last = end
 	}
 	if last < len(text) {
 		tail := text[last:]
-		runtime.EmitCanvasMessageEvent(ctx, tail, false, false)
+		emitText(tail)
 		out.WriteString(tail)
 	}
 	if _, err := runtime.ResolveTemplate(text, state); err != nil && !optionalMissingAttachmentRefs(text, state) {
-		return "", streamed, err
+		return "", !shared, err
 	}
-	return out.String(), streamed, nil
+	return out.String(), !shared, nil
 }
 
 // Attachment outputs are optional side-channel values. A Message that asks

@@ -3,6 +3,7 @@ package document
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -562,5 +563,146 @@ func TestSyncDocumentParseContextUsesConnectorIdentity(t *testing.T) {
 	}
 	if got := permission.TenantIDFromContext(parseCtx); got != "connector-tenant" {
 		t.Fatalf("parse context tenant id = %q, want connector-tenant", got)
+	}
+}
+
+type syncPublicationBinding struct {
+	DocumentID string `gorm:"primaryKey"`
+	SourceID   string
+}
+
+type syncPublicationPolicy struct {
+	service.SyncIdentityPolicy
+	bind func(context.Context, *gorm.DB, string, string) error
+}
+
+func (*syncPublicationPolicy) GuardPublication(context.Context, *gorm.DB, string, string) error {
+	return nil
+}
+
+func (p *syncPublicationPolicy) BindPublication(ctx context.Context, tx *gorm.DB, sourceID, documentID string) error {
+	return p.bind(ctx, tx, sourceID, documentID)
+}
+
+func TestSyncDocumentIdentityBindingRollback(t *testing.T) {
+	for _, mode := range []string{"insert", "update", "unchanged"} {
+		t.Run(mode, func(t *testing.T) {
+			svc, db, store, input := setupSyncDocumentTest(t, mode != "insert")
+			if err := db.AutoMigrate(&syncPublicationBinding{}); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "unchanged" {
+				input.SourceDocument.Fingerprint = "old-hash"
+				input.SourceDocument.Blob = []byte("old content")
+			}
+			input.SourceDocument.SemanticIdentifier = "renamed"
+			fault := errors.New("binding publication failed")
+			input.IdentityPolicy = &syncPublicationPolicy{bind: func(ctx context.Context, tx *gorm.DB, sourceID, documentID string) error {
+				if err := tx.WithContext(ctx).Create(&syncPublicationBinding{DocumentID: documentID, SourceID: sourceID}).Error; err != nil {
+					return err
+				}
+				return fault
+			}}
+			if _, err := svc.Upsert(t.Context(), input); !errors.Is(err, fault) {
+				t.Fatalf("Upsert error = %v, want binding failure", err)
+			}
+			var count int64
+			if err := db.Model(&syncPublicationBinding{}).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("rolled back bindings = %d, err = %v", count, err)
+			}
+			doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID)
+			if mode == "insert" {
+				if !dao.IsNotFoundErr(err) || len(store.objects) != 0 {
+					t.Fatalf("failed insert left document/blob: doc=%+v err=%v blobs=%d", doc, err, len(store.objects))
+				}
+				return
+			}
+			if err != nil || doc.Name == nil || *doc.Name != "source.txt" || doc.ContentHash == nil || *doc.ContentHash != "old-hash" {
+				t.Fatalf("failed publication changed prior metadata: doc=%+v err=%v", doc, err)
+			}
+		})
+	}
+}
+
+func TestSyncDocumentIdentityBindingSurvivesPostWriteRetry(t *testing.T) {
+	svc, db, store, input := setupSyncDocumentTest(t, false)
+	if err := db.AutoMigrate(&syncPublicationBinding{}); err != nil {
+		t.Fatal(err)
+	}
+	input.IdentityPolicy = &syncPublicationPolicy{bind: func(ctx context.Context, tx *gorm.DB, sourceID, documentID string) error {
+		return tx.WithContext(ctx).Where("document_id = ?", documentID).FirstOrCreate(&syncPublicationBinding{DocumentID: documentID, SourceID: sourceID}).Error
+	}}
+	fault := errors.New("metadata unavailable")
+	engine := &syncMetadataFaultEngine{err: fault}
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	input.SourceDocument.Metadata = map[string]interface{}{"category": "changed"}
+	if _, err := svc.Upsert(t.Context(), input); !errors.Is(err, fault) {
+		t.Fatalf("Upsert error = %v, want post-write failure", err)
+	}
+	var count int64
+	if err := db.Model(&syncPublicationBinding{}).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("committed binding count = %d, err = %v", count, err)
+	}
+	assertSyncDocumentState(t, db, store, input, "")
+	engine.err = nil
+	if result, err := svc.Upsert(t.Context(), input); err != nil || result.Action != service.DocumentActionUpdated {
+		t.Fatalf("retry = %+v, err = %v", result, err)
+	}
+	blobCount := len(store.objects)
+	if err := db.Delete(&syncPublicationBinding{}, "document_id = ?", input.DocumentID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if result, err := svc.Upsert(t.Context(), input); err != nil || result.Action != service.DocumentActionSkipped {
+		t.Fatalf("unchanged adoption = %+v, err = %v", result, err)
+	}
+	if err := db.Model(&syncPublicationBinding{}).Count(&count).Error; err != nil || count != 1 || len(store.objects) != blobCount {
+		t.Fatalf("unchanged adoption binding=%d blobs=%d, err=%v", count, len(store.objects), err)
+	}
+	assertSyncDocumentState(t, db, store, input, "new-hash")
+}
+
+func TestSyncDocumentDisplayPathPreservedWithSafeStorageKey(t *testing.T) {
+	for _, displayName := range []string{"", "Folder / Original.txt"} {
+		t.Run(fmt.Sprintf("display=%q", displayName), func(t *testing.T) {
+			svc, db, store, input := setupSyncDocumentTest(t, false)
+			input.SourceDocument.SemanticIdentifier = "Folder / Original.txt"
+			input.SourceDocument.DisplayName = displayName
+			want := "Folder _ Original.txt"
+			if displayName != "" {
+				want = displayName
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				result, err := svc.Upsert(t.Context(), input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if attempt == 1 && result.Action != service.DocumentActionSkipped {
+					t.Fatalf("unchanged action=%s", result.Action)
+				}
+				doc := assertSyncDocumentState(t, db, store, input, "new-hash")
+				if doc.Name == nil || *doc.Name != want {
+					t.Fatalf("display name=%v, want %q", doc.Name, want)
+				}
+				if strings.Contains(*doc.Location, "Folder") || strings.Contains(*doc.Location, "Original") || strings.Contains(*doc.Location, "..") {
+					t.Fatalf("source display path reached storage key: %s", *doc.Location)
+				}
+			}
+		})
+	}
+	for _, displayName := range []string{"../Original.txt", "Folder/../Original.txt", "Folder\\Original.txt", "Folder//Original.txt", "Original\x00.txt"} {
+		t.Run(fmt.Sprintf("invalid=%q", displayName), func(t *testing.T) {
+			svc, db, store, input := setupSyncDocumentTest(t, false)
+			input.SourceDocument.DisplayName = displayName
+			if _, err := svc.Upsert(t.Context(), input); err == nil {
+				t.Fatal("invalid source display path was accepted")
+			}
+			if len(store.objects) != 0 {
+				t.Fatal("invalid display path wrote a blob")
+			}
+			if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID); !dao.IsNotFoundErr(err) {
+				t.Fatalf("invalid display path wrote metadata: %v", err)
+			}
+		})
 	}
 }

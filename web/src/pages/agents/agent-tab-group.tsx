@@ -15,6 +15,8 @@
  */
 
 import { PillToggleGroup } from '@/components/pill-toggle-group';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { FlowType } from '@/constants/agent';
 import { AgentTabCategory, FlowTypeConfig } from '@/constants/flow-type';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -33,7 +35,9 @@ export function AgentTabGroup({
 
   const tabOptions = useMemo(
     () =>
-      AgentTabs.map((flowType) => {
+      AgentTabs.filter(
+        (flowType) => !(IS_DESKTOP_BUILD && flowType === FlowType.Agent),
+      ).map((flowType) => {
         const config = FlowTypeConfig[flowType];
         return {
           value: config.canvasCategory,

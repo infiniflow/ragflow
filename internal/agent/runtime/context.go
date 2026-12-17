@@ -52,6 +52,8 @@ type AgentDeltaSink func(contentDelta, thinkingDelta string)
 // opened by the consuming Message node.
 type DeferredStream struct {
 	Open func(context.Context, AgentDeltaSink) (map[string]any, error)
+	// Shared consumers render complete templates instead of interleaving deltas.
+	Shared bool
 }
 
 func IsDeferredStream(v any) bool {
@@ -92,6 +94,7 @@ type deferredNodeRegistry struct {
 // component invocation without leaking internal flags into DSL parameters.
 type ComponentExecutionOptions struct {
 	DeferAgentToMessage        bool
+	ShareAgentResult           bool
 	DeferLLMToMessage          bool
 	SuppressAgentMessageEvents bool
 }
@@ -161,11 +164,19 @@ func CompleteAllDeferredNodes(ctx context.Context, errs ...error) {
 	}
 }
 
+// WithAgentDeltaSink gives the consuming Message control of presentation.
+// A nil sink requests only the final result and must still mask the service emitter.
 func WithAgentDeltaSink(ctx context.Context, sink AgentDeltaSink) context.Context {
-	if sink == nil {
-		return ctx
-	}
 	return context.WithValue(ctx, agentDeltaSinkCtxKey{}, &agentDeltaSinkState{sink: sink})
+}
+
+// WithoutAgentMessageEmission detaches the visible Agent message emitter and
+// deferred delta sink from ctx. Nested Agents invoked as tools own no visible
+// stream: they must not emit into or reset their parent's emission scope.
+func WithoutAgentMessageEmission(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, agentDeltaSinkCtxKey{}, (*agentDeltaSinkState)(nil))
+	ctx = context.WithValue(ctx, agentMessageEmitterCtxKey{}, (*agentMessageEmitterState)(nil))
+	return ctx
 }
 
 func agentDeltaSinkFromContext(ctx context.Context) *agentDeltaSinkState {
@@ -398,9 +409,15 @@ func EmitCanvasMessage(ctx context.Context, content string) bool {
 	return true
 }
 
-// AgentMessageEventsEmitted reports whether the invocation-scoped Agent
-// message emitter has emitted any deltas during the current run.
+// AgentMessageEventsEmitted follows the same delivery path as EmitAgentMessage.
+// A deferred Agent owns its sink state even when it buffers the entire answer.
+// The outer emitter may already have been written to by a sibling Message.
 func AgentMessageEventsEmitted(ctx context.Context) bool {
+	if sinkState := agentDeltaSinkFromContext(ctx); sinkState != nil {
+		sinkState.mu.Lock()
+		defer sinkState.mu.Unlock()
+		return sinkState.emitted
+	}
 	state, ok := ctx.Value(agentMessageEmitterCtxKey{}).(*agentMessageEmitterState)
 	if !ok || state == nil {
 		return false
@@ -410,26 +427,8 @@ func AgentMessageEventsEmitted(ctx context.Context) bool {
 	return state.emitted
 }
 
-// DeferredAgentMessageEventsEmitted reports whether a deferred Agent has
-// already delivered any deltas to its consuming Message node. It is kept
-// separate from AgentMessageEventsEmitted so the model-stream collector can
-// continue forwarding every delta instead of treating the first token as the
-// entire response.
-func DeferredAgentMessageEventsEmitted(ctx context.Context) bool {
-	sinkState := agentDeltaSinkFromContext(ctx)
-	if sinkState == nil {
-		return false
-	}
-	sinkState.mu.Lock()
-	defer sinkState.mu.Unlock()
-	return sinkState.emitted
-}
-
-// HasDeferredAgentMessageSink reports whether the current invocation is being
-// consumed by a downstream Message node. The model stream collector must not
-// use the outer canvas-event flag for de-duplication in this mode: Message
-// marks that flag after the first delta, while the remaining model deltas
-// still need to reach the sink.
+// HasDeferredAgentMessageSink reports whether a Message consumes live deltas.
+// Its sink must keep receiving tokens after the first one was delivered.
 func HasDeferredAgentMessageSink(ctx context.Context) bool {
 	sinkState := agentDeltaSinkFromContext(ctx)
 	return sinkState != nil && sinkState.sink != nil

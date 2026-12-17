@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 )
 
@@ -64,6 +65,9 @@ func NeedsMigration(ctx context.Context, db *gorm.DB, allowNewerDatabase bool) (
 		}
 		common.Warn(fmt.Sprintf("Starting with database version %06d and application database version %06d. The application may not work correctly", latest, appDatabaseVersion))
 	}
+	if latest == appDatabaseVersion {
+		return dao.ConnectorIdentitySchemaNeedsMigration(ctx, db), nil
+	}
 	return false, nil
 }
 
@@ -90,6 +94,11 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 	}
 	if initialized && latest > target {
 		return fmt.Errorf("application database version %06d is older than database version %06d", target, latest)
+	}
+	if initialized {
+		if err := dao.MigrateConnectorIdentitySchema(ctx, db); err != nil {
+			return fmt.Errorf("apply historical connector schema migrations: %w", err)
+		}
 	}
 	if !initialized {
 		if !db.Migrator().HasTable(&entity.DatabaseVersion{}) {

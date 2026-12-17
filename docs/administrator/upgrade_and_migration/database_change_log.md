@@ -78,6 +78,18 @@ both: the SQLite path creates missing tables but never alters an existing one, s
 without them a server started against an older database keeps failing every
 document-list request with `no such column: source_dir`.
 
+Migration `000015` runs after `000014`. It repairs the owner's chat and
+embedding defaults while keeping display names separate from model IDs.
+When the embedding model resolves uniquely, it writes the ID to both
+`knowledgebase.embd_id` and `tenant_embd_id`. It repairs dangling IDs and
+preserves conflicting live selections. Existing vectors stay unchanged.
+
+For datasets and documents, the migration moves a flat `parser_config.llm_id`
+to the matching Extractor when there is a single target. Explicit node choices
+and the model in the bound pipeline version take precedence. Step `000015`
+leaves malformed configs unchanged and logs the table and row ID. Review the
+warnings for unresolved models before retrying failed ingestion jobs.
+
 Migration `000002` adds nullable connector name, dataset name, owner user ID,
 nickname, and email snapshots to `sync_logs`. New sync and prune tasks capture
 these values on creation; Admin history and name filters read the stored values.
@@ -89,6 +101,12 @@ The added columns can remain on rollback; the migration runner's database-versio
 check still applies. Identity snapshots follow the sync log's retention. Retained rows no longer
 depend on live resources; existing user-deletion and rebuild operations that
 remove whole sync logs keep their behavior.
+
+Connector schema upgrades remain in `internal/dao/connector_identity_migration.go`.
+Startup checks for a missing revision column even when the numbered database
+version is current. `ragflow_server --migrate` applies the idempotent DAO step
+under the migration lock without replaying the baseline or advancing a version
+marker. Community builds create no enterprise identity table.
 
 ### Historical baseline execution order
 
@@ -111,6 +129,7 @@ The baseline runs from [the legacy migration wrapper](https://github.com/infinif
 15. `migrateAgentSessionVersions` — restores live drafts for automatically pinned sessions, removes obsolete workflow storage, and records `v1.0.0.6`. Desktop SQLite runs this step after converging the schema.
 16. `migrateLegacyLicense` — decrypts each `license` row and deletes only V1 payloads, recording `v1.0.0.7` when a row was deleted and `v1.0.0.8` when every row is valid V2. This clears V1 license payloads that `DecodeLicenseV2` cannot parse while preserving valid V2 licenses; the admin creates a fresh V2 trial license on startup when the table is empty. A payload that cannot be classified leaves the whole step a no-op: no row is deleted and no version is recorded.
 17. `migrateSuperuserModelProviderScope` (enterprise only) — reads users with `is_superuser = 1` and clears `tenant_id` and `user_id` on their `tenant_model_provider` rows, then records `v1.0.0.9` in `mysql_migration.enterprise.superuser_provider.version`. Superusers configure providers through the admin API where providers are system scoped, so the tenant-scoped rows copied from legacy `tenant_llm` data are not reachable for them. The stage runs after the tenant model data migration and the `user_id` backfill in `migratePermissions`. If a system provider with the same `provider_name` already exists, the duplicate tenant-scoped row is removed and its `tenant_model_instance` / `tenant_model` references are repointed to the system row so the user-scoped unique index stays valid. The community build runs a no-op stub: providers there are always user-scoped.
+18. `MigrateConnectorIdentitySchema` — ensures `connector.config_revision` with zero as the initial value and preserves stored configuration and revision values. Its enterprise hook creates the document identity evidence table.
 
 The baseline also ensures `user.last_login_tenant`, adds conversation-list indexes, ensures `ingestion_task.pipeline_log_id`, and seeds system settings.
 
@@ -121,7 +140,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | Database version  | Scope                                                                                                        | Gate                               |
 |-------------------|--------------------------------------------------------------------------------------------------------------|------------------------------------|
 | `v0.26.0`         | Rebuild the tenant model tables from `tenant_llm` and normalize stored model ids                             | `modelMigrationBaseVersion`        |
-| `v0.27.2`         | Seed factory-declared models, merge `model_type` into an integer bitmask, populate the `tenant_*_id` columns | `modelMigrationTargetVersion`      |
+| `v0.27.2`         | Seed factory-declared models, merge `model_type` into an integer bitmask, populate `tenant_*_id` only for a unique match by tenant, provider, instance, name and type | `modelMigrationTargetVersion`      |
 | `v1.0.0-rc1`      | Backfill messages and references directly into message rows for databases with parent payloads                | `conversationHistoryTargetVersion` |
 | `v1.0.0-rc2.dev1` | Convert Python ingestion settings in dataset/document `parser_config` onto pipeline components, then remove retired dataset `raptor` / `graphrag` sections | `ingestionParserConfigTargetVersion` / `knowledgebaseParserConfigTargetVersion` |
 | `v1.0.0-rc3.dev1` | Permission ownership columns, nullable inviters, and unique tenant memberships | Historical permission target; included in the current cumulative permission migration |
@@ -148,8 +167,11 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000009` | Add nullable turn snapshots to chat messages | Explicit migration runner, column presence |
 | `000010` | Create turn and operation receipts with request and execution ownership indexes | Explicit migration runner, table and index presence |
 | `000011` | Add `sync_logs.fetch_retry_set`, the retry set a run hands to the next sync task | Explicit migration runner, column presence |
+| Unversioned | Fence connector publication, completion and pruning with `config_revision` | Historical DAO connector migration, column presence |
 | `000012` | Add the zero-copy source columns on `document`, `file`, `connector` and `connector2kb` | Explicit migration runner |
 | `000013` | Backfill `document.source_dir` from `document.source_locator` for mirrored documents | Explicit migration runner |
+| `000014` (EE, no-op in OSS) | Clear `tenant_id` on system-role `role_default_model` rows and convert composite `model@instance@provider#tenant` `model_id` values to `tenant_model.id` UUIDs; ambiguous or unresolved references are left untouched | Explicit migration runner |
+| `000015` | Repair owner defaults, dataset embedding IDs and Extractor selections in dataset and document configs | Explicit migration runner |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither. The enterprise-only `v1.0.0.9` superuser provider step runs after the `user_id` backfill in `migratePermissions` (`v1.0.0-rc3.dev4`) and is tracked by its own marker, so a database already past the shared backfill still runs the clearing step once.
 
@@ -203,7 +225,7 @@ The `tenant_*_id` columns are added only when missing, and are skipped entirely 
 |-----------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `tenant_model`                                | **Seeding:** the models declared in `conf/llm_factories.json` are inserted for every provider/instance created by the `v0.26.0` step. When a `(provider_id, instance_id, model_name)` row already exists, the declared factory bits are OR-ed into its `model_type` instead of a second row being inserted.     |
 | `tenant_model`                                | **Type merge:** rows sharing `(provider_id, instance_id, model_name)` collapse into a single row whose `model_type` is the OR of the contributing bits. Bits that only ever appeared on `unsupported` rows are dropped, and groups whose merged status is not `active` are dropped.                             |
-| `tenant`, `knowledgebase`, `dialog`, `memory` | **Id backfill:** each `tenant_*_id` column is filled from its legacy counterpart (`llm_id`, `embd_id`, …) by resolving the referenced `tenant_model.id` through a `(tenant_id, model_name, provider, model_type)` lookup over active models, with the `model_type` bitmask expanded back into individual types. |
+| `tenant`, `knowledgebase`, `dialog`, `memory` | Each `tenant_*_id` column receives the ID of the unique matching model for the tenant, provider, instance, name and type. An omitted instance means `default`. The model and instance must both be active. |
 
 On success the step writes `v0.27.2` into the version marker.
 

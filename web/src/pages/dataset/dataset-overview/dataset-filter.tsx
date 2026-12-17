@@ -1,4 +1,5 @@
 import { FilterButton } from '@/components/list-filter-bar';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import {
   CheckboxFormMultipleProps,
   FilterPopover,
@@ -61,9 +62,11 @@ const DatasetFilter = (
             <TabsTrigger value={LogTabs.DATASET_LOGS}>
               {t('knowledgeDetails.datasetLogs')}
             </TabsTrigger>
-            <TabsTrigger value={LogTabs.DATASOURCE_LOGS}>
-              {t('knowledgeDetails.datasourceLogs')}
-            </TabsTrigger>
+            {!IS_DESKTOP_BUILD && (
+              <TabsTrigger value={LogTabs.DATASOURCE_LOGS}>
+                {t('knowledgeDetails.datasourceLogs')}
+              </TabsTrigger>
+            )}
           </TabsList>
         </Tabs>
       </div>

@@ -9,7 +9,6 @@ import {
 } from '@/components/ui/command';
 import { useListMcpServer } from '@/hooks/use-mcp-request';
 import { Operator } from '@/pages/agent/constant';
-import { useResourceTenantId } from '@/pages/agent/context';
 import OperatorIcon from '@/components/operator-icon';
 import { t } from 'i18next';
 import { lowerFirst } from 'lodash';
@@ -150,11 +149,7 @@ export function ToolCommand() {
 }
 
 export function MCPCommand({ onChange, value }: ToolCommandProps) {
-  const resourceTenantId = useResourceTenantId();
-  const { data } = useListMcpServer(
-    resourceTenantId,
-    Boolean(resourceTenantId),
-  );
+  const { data } = useListMcpServer(undefined, true, undefined, false);
   const { toggleOption, currentValue } = useHandleSelectChange({
     onChange,
     value,

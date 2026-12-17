@@ -45,7 +45,7 @@ func TestAgentMessageCallbacksRunOutsideStateLocks(t *testing.T) {
 
 	var sinkCtx context.Context
 	sinkCtx = WithAgentDeltaSink(t.Context(), func(string, string) {
-		_ = DeferredAgentMessageEventsEmitted(sinkCtx)
+		_ = AgentMessageEventsEmitted(sinkCtx)
 	})
 	assertCompletes("deferred sink", func() { EmitAgentMessage(sinkCtx, "token", "") })
 

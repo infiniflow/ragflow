@@ -26,18 +26,19 @@ import (
 
 // Connector connector model
 type Connector struct {
-	ID            string          `gorm:"column:id;primaryKey;size:32" json:"id"`
-	UserID        string          `gorm:"column:user_id;size:32;not null;default:'';index" json:"user_id"`
-	TenantID      string          `gorm:"column:tenant_id;size:32;not null;index" json:"tenant_id"`
-	Name          string          `gorm:"column:name;size:128;not null" json:"name"`
-	Source        string          `gorm:"column:source;size:128;not null;index" json:"source"`
-	InputType     string          `gorm:"column:input_type;size:128;not null;index" json:"input_type"`
-	Config        ConnectorConfig `gorm:"column:config;type:longtext;not null" json:"config"`
-	RefreshFreq   int64           `gorm:"column:refresh_freq;default:0" json:"refresh_freq"`
-	PruneFreq     int64           `gorm:"column:prune_freq;default:0" json:"prune_freq"`
-	TimeoutSecs   int64           `gorm:"column:timeout_secs;default:3600" json:"timeout_secs"`
-	IndexingStart *time.Time      `gorm:"column:indexing_start;index" json:"indexing_start,omitempty"`
-	Status        string          `gorm:"column:status;size:16;not null;default:schedule;index" json:"status"`
+	ID             string          `gorm:"column:id;primaryKey;size:32" json:"id"`
+	UserID         string          `gorm:"column:user_id;size:32;not null;default:'';index" json:"user_id"`
+	TenantID       string          `gorm:"column:tenant_id;size:32;not null;index" json:"tenant_id"`
+	Name           string          `gorm:"column:name;size:128;not null" json:"name"`
+	Source         string          `gorm:"column:source;size:128;not null;index" json:"source"`
+	InputType      string          `gorm:"column:input_type;size:128;not null;index" json:"input_type"`
+	ConfigRevision int64           `gorm:"column:config_revision;not null;default:0" json:"config_revision"`
+	Config         ConnectorConfig `gorm:"column:config;type:longtext;not null" json:"config"`
+	RefreshFreq    int64           `gorm:"column:refresh_freq;default:0" json:"refresh_freq"`
+	PruneFreq      int64           `gorm:"column:prune_freq;default:0" json:"prune_freq"`
+	TimeoutSecs    int64           `gorm:"column:timeout_secs;default:3600" json:"timeout_secs"`
+	IndexingStart  *time.Time      `gorm:"column:indexing_start;index" json:"indexing_start,omitempty"`
+	Status         string          `gorm:"column:status;size:16;not null;default:schedule;index" json:"status"`
 	// RootIdentity is the identity of the volume a filesystem source lives on
 	// (fsid on unix). It detects "the same path now points at a different
 	// disk", which must not silently re-point an existing index. Empty for
@@ -93,39 +94,41 @@ func (c *ConnectorConfig) GormDataType() string {
 // MarshalJSON formats connector timestamps to match the Python API contract.
 func (c Connector) MarshalJSON() ([]byte, error) {
 	type connectorJSON struct {
-		ID            string  `json:"id"`
-		TenantID      string  `json:"tenant_id"`
-		Name          string  `json:"name"`
-		Source        string  `json:"source"`
-		InputType     string  `json:"input_type"`
-		Config        JSONMap `json:"config"`
-		RefreshFreq   int64   `json:"refresh_freq"`
-		PruneFreq     int64   `json:"prune_freq"`
-		TimeoutSecs   int64   `json:"timeout_secs"`
-		IndexingStart *string `json:"indexing_start"`
-		Status        string  `json:"status"`
-		CreateTime    *int64  `json:"create_time,omitempty"`
-		CreateDate    *string `json:"create_date,omitempty"`
-		UpdateTime    *int64  `json:"update_time,omitempty"`
-		UpdateDate    *string `json:"update_date,omitempty"`
+		ID             string  `json:"id"`
+		TenantID       string  `json:"tenant_id"`
+		Name           string  `json:"name"`
+		Source         string  `json:"source"`
+		InputType      string  `json:"input_type"`
+		ConfigRevision int64   `json:"config_revision"`
+		Config         JSONMap `json:"config"`
+		RefreshFreq    int64   `json:"refresh_freq"`
+		PruneFreq      int64   `json:"prune_freq"`
+		TimeoutSecs    int64   `json:"timeout_secs"`
+		IndexingStart  *string `json:"indexing_start"`
+		Status         string  `json:"status"`
+		CreateTime     *int64  `json:"create_time,omitempty"`
+		CreateDate     *string `json:"create_date,omitempty"`
+		UpdateTime     *int64  `json:"update_time,omitempty"`
+		UpdateDate     *string `json:"update_date,omitempty"`
 	}
 
 	return json.Marshal(connectorJSON{
-		ID:            c.ID,
-		TenantID:      c.TenantID,
-		Name:          c.Name,
-		Source:        c.Source,
-		InputType:     c.InputType,
-		Config:        JSONMap(c.Config),
-		RefreshFreq:   c.RefreshFreq,
-		PruneFreq:     c.PruneFreq,
-		TimeoutSecs:   c.TimeoutSecs,
-		IndexingStart: formatConnectorTime(c.IndexingStart),
-		Status:        c.Status,
-		CreateTime:    c.CreateTime,
-		CreateDate:    formatConnectorTime(c.CreateDate),
-		UpdateTime:    c.UpdateTime,
-		UpdateDate:    formatConnectorTime(c.UpdateDate),
+		ID:             c.ID,
+		TenantID:       c.TenantID,
+		Name:           c.Name,
+		Source:         c.Source,
+		InputType:      c.InputType,
+		ConfigRevision: c.ConfigRevision,
+		Config:         JSONMap(c.Config),
+		RefreshFreq:    c.RefreshFreq,
+		PruneFreq:      c.PruneFreq,
+		TimeoutSecs:    c.TimeoutSecs,
+		IndexingStart:  formatConnectorTime(c.IndexingStart),
+		Status:         c.Status,
+		CreateTime:     c.CreateTime,
+		CreateDate:     formatConnectorTime(c.CreateDate),
+		UpdateTime:     c.UpdateTime,
+		UpdateDate:     formatConnectorTime(c.UpdateDate),
 	})
 }
 

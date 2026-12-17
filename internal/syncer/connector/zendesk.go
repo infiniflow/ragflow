@@ -34,6 +34,7 @@ import (
 const (
 	defaultZendeskBatchSize = 30
 	zendeskMaxPageSize      = 30
+	zendeskCommentsPageSize = 100
 	zendeskPrunePageSize    = 1000
 	zendeskRequestTimeout   = 60 * time.Second
 	zendeskAPIBaseTemplate  = "https://%s.zendesk.com/api/v2"
@@ -190,6 +191,33 @@ func (c *ZendeskConnector) listTicketsPage(ctx context.Context, startTime int64)
 	var page zendeskTicketPage
 	err := c.doJSON(ctx, "incremental/tickets.json", query, &page)
 	return page, err
+}
+
+// listTicketComments returns every comment on a ticket. The comments endpoint
+// returns at most 100 records per page, so long conversations are walked with
+// cursor pagination instead of being truncated to the first page.
+func (c *ZendeskConnector) listTicketComments(ctx context.Context, ticketID string) ([]zendeskComment, error) {
+	endpoint := "tickets/" + ticketID + "/comments"
+	var comments []zendeskComment
+	after := ""
+	for {
+		query := url.Values{"page[size]": {strconv.Itoa(zendeskCommentsPageSize)}}
+		if after != "" {
+			query.Set("page[after]", after)
+		}
+		var page zendeskCommentsPage
+		if err := c.doJSON(ctx, endpoint, query, &page); err != nil {
+			return nil, err
+		}
+		comments = append(comments, page.Comments...)
+		if !page.Meta.HasMore {
+			return comments, nil
+		}
+		if page.Meta.AfterCursor == "" || page.Meta.AfterCursor == after {
+			return nil, fmt.Errorf("Zendesk ticket %s comments pagination did not advance", ticketID)
+		}
+		after = page.Meta.AfterCursor
+	}
 }
 
 func (c *ZendeskConnector) loadContentTags(ctx context.Context) (map[string]string, error) {
@@ -633,12 +661,12 @@ func (s *zendeskSyncSession) fillTicketBuffer(ctx context.Context) error {
 }
 
 func (s *zendeskSyncSession) ticketDocument(ctx context.Context, ticket zendeskTicket) (SourceDocument, bool, error) {
-	var commentsPage zendeskCommentsPage
-	if err := s.connector.doJSON(ctx, "tickets/"+ticket.ID.String()+"/comments", nil, &commentsPage); err != nil {
+	comments, err := s.connector.listTicketComments(ctx, ticket.ID.String())
+	if err != nil {
 		return SourceDocument{}, false, err
 	}
-	commentTexts := make([]string, 0, len(commentsPage.Comments))
-	for _, comment := range commentsPage.Comments {
+	commentTexts := make([]string, 0, len(comments))
+	for _, comment := range comments {
 		commentTexts = append(commentTexts, s.commentText(ctx, comment))
 	}
 	subject := ticket.Subject
@@ -882,7 +910,13 @@ type zendeskTicket struct {
 }
 
 type zendeskCommentsPage struct {
-	Comments []zendeskComment `json:"comments"`
+	Comments []zendeskComment  `json:"comments"`
+	Meta     zendeskCursorMeta `json:"meta"`
+}
+
+type zendeskCursorMeta struct {
+	HasMore     bool   `json:"has_more"`
+	AfterCursor string `json:"after_cursor"`
 }
 
 type zendeskComment struct {
