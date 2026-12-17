@@ -47,10 +47,23 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 		return utf8.RuneCount(data), err
 	}
 	tooSmall := fmt.Errorf("max_chars=%d is too small for the result and its citations; increase max_chars or enable compact", req.MaxChars)
-	base, err := envelopeSize(0, false)
-	if err != nil {
-		return err
+	// Pagination changes as chunks are admitted: a complete page serializes
+	// "truncated":false, one character larger than the all-omitted envelope,
+	// and the numeric counters can gain digits. Use the largest envelope of
+	// these states for every budget decision so an earlier passage cannot
+	// consume a character reserved for a later citation.
+	conservative := 0
+	for n := 0; n <= len(chunks); n++ {
+		for _, cut := range []bool{false, true} {
+			size, err := envelopeSize(n, cut)
+			if err != nil {
+				return err
+			}
+			conservative = max(conservative, size)
+		}
 	}
+	counts(len(chunks), false)
+	base := conservative
 	if base > req.MaxChars {
 		return tooSmall
 	}
@@ -85,10 +98,11 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 		if i < 2 {
 			limit -= reserve[i+1]
 		}
-		base, err = envelopeSize(i+1, false)
+		env, err := envelopeSize(i+1, false)
 		if err != nil {
 			return err
 		}
+		base = max(env, conservative)
 		if i > 0 {
 			used++ // comma between chunks
 		}
@@ -102,10 +116,11 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 			continue
 		}
 
-		base, err = envelopeSize(i+1, true)
+		env, err = envelopeSize(i+1, true)
 		if err != nil {
 			return err
 		}
+		base = max(env, conservative)
 		text, _ := chunk["content"].(string)
 		encoded, _ := json.Marshal(text)
 		available := limit - base - used - size + utf8.RuneCount(encoded)

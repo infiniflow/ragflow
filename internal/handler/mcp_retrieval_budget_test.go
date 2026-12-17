@@ -169,3 +169,37 @@ func TestMCPRetrievalSharedSource(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPRetrievalReservesCompletePagePagination(t *testing.T) {
+	ids := strings.Repeat("d", 32)
+	lengths := []int{92, 92, 1}
+	raw := make([]map[string]any, len(lengths))
+	for i, n := range lengths {
+		raw[i] = map[string]any{
+			"id": ids, "dataset_id": ids, "document_id": ids,
+			"document_keyword": "N", "similarity": 0.5,
+			"content": strings.Repeat("x", n),
+		}
+	}
+	// At this boundary the complete page's "truncated":false pagination is
+	// one character larger than the all-omitted envelope. Without reserving
+	// the larger envelope the last citation is dropped far below the budget.
+	req := mcp.RetrievalRequest{Compact: true, MaxChars: 981}
+	resp := &service.SearchDatasetsResponse{Chunks: raw, Total: 3}
+	out := mcpRetrievalResult(req, []string{ids}, resp, map[string]string{ids: "D"}, nil)
+	if err := limitRetrieval(out, req); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(out)
+	if err != nil || utf8.RuneCount(data) > req.MaxChars {
+		t.Fatalf("page exceeds budget: %d (limit %d) %v", utf8.RuneCount(data), req.MaxChars, err)
+	}
+	if len(out.Chunks) != 3 || out.Pagination["omitted_chunks"] != 0 {
+		t.Fatalf("complete page lost a reserved citation: chunks=%d pagination=%+v", len(out.Chunks), out.Pagination)
+	}
+	for i, c := range out.Chunks {
+		if c["id"] != ids || c["dataset_name"] != "D" || c["document_name"] != "N" || utf8.RuneCountInString(c["content"].(string)) < 1 {
+			t.Fatalf("damaged citation %d: %+v", i, c)
+		}
+	}
+}
