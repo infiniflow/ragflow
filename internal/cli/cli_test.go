@@ -238,3 +238,35 @@ func registeredCommands(t *testing.T, dispatcher string) map[string]bool {
 	t.Fatalf("%s cmd.Type switch not found", dispatcher)
 	return nil
 }
+
+// A CLI started in API mode has no ingestor, syncer or deepdoc client, so
+// switching to one must fail with a hint and leave the mode unchanged.
+func TestUseServerFromOtherModeExplainsStartupFlag(t *testing.T) {
+	cases := []struct {
+		command string
+		want    string
+	}{
+		{"USE INGESTOR 'default';", "start the CLI with --ingestor"},
+		{"USE SYNCER 'default';", "start the CLI with --syncer"},
+		{"USE DEEPDOC 'default';", "start the CLI with --deepdoc"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.command, func(t *testing.T) {
+			c := &CLI{Config: &CommandLineConfig{
+				CLIMode:         APIMode,
+				APIClientConfig: &APIModeConfig{CurrentAPIServer: "default"},
+			}}
+			cmd, err := NewParser(tc.command).Parse(APIMode)
+			if err != nil {
+				t.Fatalf("parse %q: %v", tc.command, err)
+			}
+			_, err = c.ExecuteUserCommand(1, cmd)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got error %v, want it to contain %q", err, tc.want)
+			}
+			if c.Config.CLIMode != APIMode {
+				t.Fatalf("mode changed to %v", c.Config.CLIMode)
+			}
+		})
+	}
+}
