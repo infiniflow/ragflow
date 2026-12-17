@@ -1846,8 +1846,10 @@ func (s *DatasetArtifactService) DeleteDocumentGraph(ctx context.Context, tenant
 		return 0, fmt.Errorf("document engine is not initialized")
 	}
 	filter := map[string]interface{}{
-		"doc_id":             []string{documentID},
-		"compiled_graph_kwd": []string{"graph"},
+		"doc_id":              []string{documentID},
+		"scope_kwd":           []string{"doc"},
+		"compile_kwd":         []string{types.CanonicalCompilationKind("knowledge_graph")},
+		"knowledge_graph_kwd": []string{"entity", "relation"},
 	}
 	chunks, _, err := s.searchCompiled(ctx, tenantID, datasetID, filter, []string{"id"}, 0, 10000, nil)
 	if err != nil {

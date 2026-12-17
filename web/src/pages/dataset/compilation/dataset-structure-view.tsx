@@ -1,10 +1,10 @@
 import { type SelectWithSearchFlagOptionType } from '@/components/originui/select-with-search';
-import { KnowledgeGraphView } from '@/components/structure-graph/knowledge-graph-view';
 import {
   findEntityDisplayNameByKeyword,
   getEntityDisplayName,
 } from '@/components/structure-graph/adapters';
 import { RepresentationRenderer } from '@/components/structure-graph/representation-renderer';
+import { GraphDetailContent } from '@/ee/pages/dataset/compilation/graph-detail-content';
 import {
   useGenerateStatus,
   useTraceRunData,
@@ -122,7 +122,7 @@ export function DatasetStructureView({
     <CompilationViewLayout {...viewProps}>
       <div className="flex-1 min-h-0 flex flex-col">
         {kind === ViewMode.Graph ? (
-          <KnowledgeGraphView
+          <GraphDetailContent
             template={template}
             entityOptions={entityOptions}
             searchValue={selectedEntityName || graphKeywords}

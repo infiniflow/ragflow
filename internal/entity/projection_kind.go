@@ -14,12 +14,15 @@
 //  limitations under the License.
 //
 
-package entity // The derived values a document row owns and the document engine keeps a copy of.
-// A projection is written the other way round from a metadata edit: the engine is
-// brought forward first, and the row (with the version that names the change) is
-// committed afterwards. That order is what lets a failure be reported without any
-// doubt: an error means the row never moved, so the caller's view of the dataset
-// and the history both stay as they were.
+package entity
+
+// Projection kinds name the derived values a document row owns and the document
+// engine keeps a copy of. A projection is written the other way round from a
+// metadata edit: the engine is brought forward first, and the row (with the
+// version that names the change) is committed afterwards. That order is what
+// lets a failure be reported without any doubt: an error means the row never
+// moved, so the caller's view of the dataset and the history both stay as they
+// were.
 const (
 	// ProjectionKindAvailability is the retrieval visibility a document's status
 	// owns: every source chunk's available_int.

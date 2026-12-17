@@ -46,6 +46,7 @@ import {
   QueryStringMap,
   useNavigatePage,
 } from '@/hooks/logic-hooks/navigate-hooks';
+import { useGetKnowledgeSearchParams } from '@/hooks/route-hook';
 import { useClearSelectionOnPageChange } from '@/hooks/logic-hooks/use-clear-selection-on-page-change';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
 import { getExtension } from '@/utils/document-util';
@@ -55,6 +56,7 @@ import { ArrowLeft } from 'lucide-react';
 const EMPTY_POSITIONS: number[][] = [];
 
 function Chunk() {
+  const { knowledgeId: datasetId } = useGetKnowledgeSearchParams();
   const [filterChunkIds, setFilterChunkIds] = useState<string[]>([]);
   const [selectedChunkIds, setSelectedChunkIds] = useState<string[]>([]);
   // The artifact tree publishes its claims / evidence content upward; the page
@@ -336,6 +338,9 @@ function Chunk() {
                   onChunkIdsChange={handleChunkIdsChange}
                   onClaimsPanelChange={handleClaimsPanelChange}
                   onEvidencePanelChange={handleEvidencePanelChange}
+                  canEditDocument={canEditDocument}
+                  datasetId={datasetId}
+                  documentId={documentId}
                 />
               </article>
             </ResizablePanel>

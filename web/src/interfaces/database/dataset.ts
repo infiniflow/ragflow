@@ -301,6 +301,7 @@ export interface IArtifactGraphRelation {
   from: string;
   to: string;
   type?: string;
+  source_chunk_ids?: string[];
 }
 
 export interface IArtifactGraph {

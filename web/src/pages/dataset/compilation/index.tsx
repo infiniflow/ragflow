@@ -1,18 +1,31 @@
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
+import { autoSelectFirstAvailableView } from '@/ee/constants/feature-flags';
+import { useCompilationPresence } from '@/hooks/use-knowledge-request';
 import { useCallback, useState } from 'react';
 
-import { StructureKinds, ViewMode } from './constants';
+import { firstAvailableViewMode, StructureKinds, ViewMode } from './constants';
 import { DatasetStructureView } from './dataset-structure-view';
 import { LlmWikiView } from './llm-wiki-view';
 import { NavTreeView } from './nav-tree-view';
 import { SkillsView } from './skills-view';
 
 export default function Compilation() {
-  const [viewMode, setViewMode] = useState<ViewMode>(ViewMode.LlmWiki);
+  const presence = useCompilationPresence();
+  const [selectedViewMode, setSelectedViewMode] = useState<ViewMode | null>(
+    null,
+  );
   const [artifactsOpen, setArtifactsOpen] = useState(true);
 
+  // Until the user picks a view, the enterprise page opens the first artifact
+  // that actually has data once presence is known; community keeps the wiki
+  // view default (empty state).
+  const viewMode =
+    selectedViewMode ??
+    (autoSelectFirstAvailableView ? firstAvailableViewMode(presence) : null) ??
+    ViewMode.LlmWiki;
+
   const handleViewModeChange = useCallback((value: ViewMode) => {
-    setViewMode(value);
+    setSelectedViewMode(value);
   }, []);
 
   const structureKind = StructureKinds.find((kind) => kind === viewMode);

@@ -1,4 +1,7 @@
-import { type ClickableNode } from '@/components/structure-graph/representation-renderer';
+import {
+  type ClickableEdge,
+  type ClickableNode,
+} from '@/components/structure-graph/representation-renderer';
 import { CompilationTemplateKind } from '@/constants/compilation';
 import { useFetchDocumentClaims } from '@/hooks/use-document-request';
 import { memo, useCallback, useEffect, useState } from 'react';
@@ -24,12 +27,20 @@ interface RepresentationProps {
   // decides where to render it.
   onClaimsPanelChange?: (panel: ClaimsPanelState | null) => void;
   onEvidencePanelChange?: (panel: EvidencePanelState | null) => void;
+  onEdgeClick?: (edge: ClickableEdge) => void;
+  canEditDocument?: boolean;
+  datasetId?: string;
+  documentId?: string;
 }
 
 function Representation({
   graphSearch,
   onClaimsPanelChange,
   onEvidencePanelChange,
+  onEdgeClick,
+  canEditDocument,
+  datasetId,
+  documentId,
 }: RepresentationProps) {
   const [claimsLeaf, setClaimsLeaf] = useState<ClickableNode | null>(null);
   const [evidenceDetail, setEvidenceDetail] = useState<ClickableNode | null>(
@@ -175,10 +186,14 @@ function Representation({
     <RepresentationContent
       graphSearch={graphSearch}
       onNodeClick={handleNodeClickWithClaims}
+      onEdgeClick={onEdgeClick}
+      canEditDocument={canEditDocument}
+      datasetId={datasetId}
+      documentId={documentId}
     />
   );
 }
 
 export default memo(Representation);
 
-export type { ClickableNode };
+export type { ClickableEdge, ClickableNode };

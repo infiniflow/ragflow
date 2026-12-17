@@ -56,13 +56,20 @@ func TestProjectEntity_RejectsInvalidName(t *testing.T) {
 
 // TestProjectRelation_FromPayload verifies the relation projection.
 func TestProjectRelation_FromPayload(t *testing.T) {
-	row := map[string]interface{}{"content_with_weight": `{"from":"NVIDIA","to":"GPU","type":"child"}`}
+	row := map[string]interface{}{
+		"content_with_weight": `{"from":"NVIDIA","to":"GPU","type":"child"}`,
+		"source_chunk_ids":    []string{"c1", "c2"},
+	}
 	r := projectRelation(row)
 	if r == nil {
 		t.Fatal("projectRelation returned nil")
 	}
 	if r["from"] != "NVIDIA" || r["to"] != "GPU" || r["type"] != "child" {
 		t.Errorf("relation = %v, want {NVIDIA GPU child}", r)
+	}
+	chunks, _ := r["source_chunk_ids"].([]string)
+	if !reflect.DeepEqual(chunks, []string{"c1", "c2"}) {
+		t.Errorf("source_chunk_ids = %v, want [c1 c2]", chunks)
 	}
 }
 

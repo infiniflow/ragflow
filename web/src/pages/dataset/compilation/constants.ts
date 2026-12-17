@@ -97,3 +97,18 @@ export const ViewModePresenceKindMap: Partial<Record<ViewMode, string>> = {
   [ViewMode.MindMap]: 'mindmap',
   ...PrivateViewModePresenceKindMap,
 };
+
+// firstAvailableViewMode returns the first artifact view in menu order whose
+// compiled kind has data, used to open the artifacts page on something that
+// actually exists instead of the hardcoded default.
+export function firstAvailableViewMode(
+  presence: Record<string, boolean>,
+): ViewMode | null {
+  for (const mode of VisibleViewModes) {
+    const kind = ViewModePresenceKindMap[mode];
+    if (kind && presence[kind]) {
+      return mode;
+    }
+  }
+  return null;
+}

@@ -87,6 +87,11 @@ func SetScheduler(s Publisher) {
 	defaultPublisher = s
 	if c, ok := s.(Claimer); ok {
 		defaultClaimer = c
+	} else {
+		// Clearing the publisher must not leave a claimer bound to the previous
+		// database behind (SetScheduler(nil) is how tests restore the process
+		// default).
+		defaultClaimer = nil
 	}
 }
 

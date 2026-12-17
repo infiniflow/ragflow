@@ -5,6 +5,7 @@ import {
 } from '@/components/structure-graph/adapters';
 import { type ClickableNode } from '@/components/structure-graph/representation-renderer';
 import { CompilationTemplateKind } from '@/constants/compilation';
+import { graphEditEnabled } from '@/ee/constants/feature-flags';
 import { useFetchDocumentStructureGraph } from '@/hooks/use-document-request';
 import { useDebounce } from 'ahooks';
 import { useCallback, useMemo, useState } from 'react';
@@ -73,12 +74,24 @@ export function useGraphEntitySearch(
       const entity = (selectedTemplate?.entities ?? []).find(
         (item) => getEntityDisplayName(item) === name,
       );
-      if (entity?.source_chunk_ids?.length) {
-        onNodeClick?.({
-          id: entity.id ?? name,
-          name,
-          source_chunk_ids: entity.source_chunk_ids,
-        });
+      if (entity) {
+        // Enterprise graph editing: an entity without chunk lineage (e.g. added
+        // manually) forwards an empty list so the chunk list shows every chunk
+        // instead of staying on the previous entity's filter. Community keeps
+        // the original "only entities with source chunks" behavior.
+        if (graphEditEnabled) {
+          onNodeClick?.({
+            id: entity.id ?? name,
+            name,
+            source_chunk_ids: entity.source_chunk_ids ?? [],
+          });
+        } else if (entity.source_chunk_ids?.length) {
+          onNodeClick?.({
+            id: entity.id ?? name,
+            name,
+            source_chunk_ids: entity.source_chunk_ids,
+          });
+        }
       }
     },
     [selectedTemplate?.entities, onNodeClick],
@@ -109,11 +122,20 @@ export function useGraphEntitySearch(
   }, []);
 
   // Two-way binding: clicking a graph node selects it in the dropdown,
-  // then forwards to chunk navigation like before
+  // then forwards to chunk navigation like before. In the enterprise editor a
+  // node with no source chunks forwards an empty chunk list, which clears the
+  // chunk filter (all chunks); the community view stays inert.
   const handleNodeClick = useCallback(
     (node: ClickableNode) => {
       if (isGraphKind && node.name) {
         setSelectedNodeId(node.name);
+      }
+      if (graphEditEnabled) {
+        onNodeClick?.({
+          ...node,
+          source_chunk_ids: node.source_chunk_ids ?? [],
+        });
+        return;
       }
       if (!node.source_chunk_ids?.length) return;
       onNodeClick?.(node);
