@@ -97,7 +97,6 @@ type WebDAVConnector struct {
 	username      string
 	password      string
 	sizeThreshold int64
-	syncSizeLimit int64
 	client        *webdavClient
 	listFiles     func(ctx context.Context, target string) ([]webdavFile, error)
 	downloadFile  func(ctx context.Context, fileURL string) ([]byte, error)
@@ -122,7 +121,6 @@ func NewWebDAVConnector(config map[string]any) (*WebDAVConnector, error) {
 		username:      username,
 		password:      password,
 		sizeThreshold: webDAVSizeThreshold(),
-		syncSizeLimit: webDAVSyncSizeLimit(),
 		client: &webdavClient{
 			baseURL:    baseURL,
 			httpClient: httpClient,
@@ -259,7 +257,7 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 		if !retry && (file.modified.Before(start) || file.modified.After(end)) {
 			continue
 		}
-		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.syncSizeLimit {
+		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.sizeThreshold {
 			continue
 		}
 		documents = append(documents, c.buildDocument(file, nameCounts))
@@ -834,21 +832,13 @@ func normalizeWebDAVPath(remotePath string) string {
 	return remotePath
 }
 
-// webDAVSizeThreshold returns the configured blob size threshold. Prune uses it
-// verbatim: the retain set decides which stored documents survive, so a file the
-// connector cannot download must still be reported as present. Dropping it here
-// would let DeleteStale remove a document whose source still exists.
+// webDAVSizeThreshold returns the configured blob size threshold. Both the sync
+// listing and the download bound use it verbatim: a file the threshold allows
+// must sync, and prune must still report a file above it as present, because
+// dropping it would let DeleteStale remove a document whose source still exists.
 func webDAVSizeThreshold() int64 {
 	if n := common.GetEnvInt("BLOB_STORAGE_SIZE_THRESHOLD", 0); n > 0 {
 		return int64(n)
 	}
 	return int64(defaultWebDAVSizeThreshold)
-}
-
-// webDAVSyncSizeLimit bounds the sync listing by both the configured threshold
-// and the hard download cap. A threshold above that cap would list files this
-// connector can never deliver, and each poll would then transfer the cap plus
-// one byte before rejecting them.
-func webDAVSyncSizeLimit() int64 {
-	return min(webDAVSizeThreshold(), maxWebDAVResponseSize)
 }

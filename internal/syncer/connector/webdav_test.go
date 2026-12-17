@@ -868,13 +868,12 @@ func TestWebDAVConnectorOpenSyncIncludesSizedFileWithoutLastModified(t *testing.
 	}
 }
 
-// TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap verifies a size
-// threshold above the hard download cap cannot list a file this connector can
-// never deliver, while the same file stays in the prune retain set. Otherwise
-// every poll transfers the cap plus one byte before rejecting the body, and the
-// rejection pins the watermark; and pruning deletes a document whose source is
-// still listed.
-func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
+// TestWebDAVConnectorOpenSyncDownloadsAboveTheListResponseCap verifies a size
+// threshold above the PROPFIND response bound still lists and fetches a file in
+// between: the listing bound must follow the configured threshold, not the
+// multistatus read cap, or the download bound would never see such a file. The
+// same file stays in the prune retain set.
+func TestWebDAVConnectorOpenSyncDownloadsAboveTheListResponseCap(t *testing.T) {
 	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", fmt.Sprintf("%d", maxWebDAVResponseSize+1))
 	content := strings.Repeat("x", maxWebDAVResponseSize+1)
 	server, _, getRequests := newWebDAVTestServer(t, map[string]webdavTestFile{
@@ -883,11 +882,8 @@ func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
 		"/notes/large.txt": {content: content, size: int64(len(content)), hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"},
 	})
 	connector := webDAVTestConnector(t, server.URL, false, 10)
-	if connector.syncSizeLimit != maxWebDAVResponseSize {
-		t.Fatalf("sync size limit = %d, want %d", connector.syncSizeLimit, maxWebDAVResponseSize)
-	}
 	if connector.sizeThreshold != maxWebDAVResponseSize+1 {
-		t.Fatalf("prune threshold = %d, want the configured %d", connector.sizeThreshold, maxWebDAVResponseSize+1)
+		t.Fatalf("threshold = %d, want the configured %d", connector.sizeThreshold, maxWebDAVResponseSize+1)
 	}
 
 	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")})
@@ -895,11 +891,22 @@ func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
 		t.Fatalf("OpenSync failed: %v", err)
 	}
 	defer session.Close()
-	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
-		t.Fatalf("NextBatch = %v, want io.EOF (the oversized file must not be listed)", err)
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
 	}
-	if len(*getRequests) != 0 {
-		t.Fatalf("download requests = %d, want 0", len(*getRequests))
+	if len(batch.Documents) != 1 {
+		t.Fatalf("batch len = %d, want 1: %+v", len(batch.Documents), batch.Documents)
+	}
+	blob, err := session.(Fetcher).Fetch(context.Background(), *batch.Documents[0].FetchRef)
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if len(blob) != len(content) {
+		t.Fatalf("fetched %d bytes, want %d", len(blob), len(content))
+	}
+	if len(*getRequests) != 1 {
+		t.Fatalf("download requests = %d, want 1", len(*getRequests))
 	}
 
 	pruneSession, err := connector.OpenPrune(t.Context(), PruneRequest{})
