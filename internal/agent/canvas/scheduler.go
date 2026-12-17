@@ -912,6 +912,9 @@ func IsLLMComponent(name string) bool {
 }
 
 func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runtime.ComponentExecutionOptions {
+	if c != nil && strings.EqualFold(name, "Message") && len(c.Components[cpnID].Downstream) > 0 {
+		return runtime.ComponentExecutionOptions{MessageOutputRef: cpnID + "@content"}
+	}
 	deferToMessage := directMessageDownstream(c, cpnID)
 	if c != nil {
 		// Exception routing needs the producer's actual result before choosing a path.

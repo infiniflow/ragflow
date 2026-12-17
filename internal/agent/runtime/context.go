@@ -64,15 +64,57 @@ type MessageContentSplitter func(content string, final bool) (answer, reasoning 
 
 type messageSplitterKey struct{}
 
-func WithMessageContentSplitter(ctx context.Context, create func(ref string) MessageContentSplitter) context.Context {
-	return context.WithValue(ctx, messageSplitterKey{}, create)
+type messageSplitters struct {
+	create  func(string) MessageContentSplitter
+	outputs sync.Map // messageOutputKey -> MessageContentSplitter
 }
 
-func NewMessageContentSplitter(ctx context.Context, ref string) MessageContentSplitter {
-	if create, ok := ctx.Value(messageSplitterKey{}).(func(string) MessageContentSplitter); ok {
-		return create(ref)
+// Parallel items can share a component ID but have separate canvas states.
+type messageOutputKey struct {
+	state *CanvasState
+	ref   string
+}
+
+func WithMessageContentSplitter(ctx context.Context, create func(ref string) MessageContentSplitter) context.Context {
+	return context.WithValue(ctx, messageSplitterKey{}, &messageSplitters{create: create})
+}
+
+// HasMessageContentSplitter reports whether this run separates model reasoning.
+func HasMessageContentSplitter(ctx context.Context) bool {
+	return ctx.Value(messageSplitterKey{}) != nil
+}
+
+func NewMessageContentSplitter(ctx context.Context, state *CanvasState, ref string) MessageContentSplitter {
+	m, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters)
+	if m == nil {
+		return nil
+	}
+	if split := m.create(ref); split != nil {
+		return split
+	}
+	if cached, ok := m.outputs.Load(messageOutputKey{state, ref}); ok {
+		return cached.(MessageContentSplitter)
 	}
 	return nil
+}
+
+// RememberMessagePresentation preserves a nonterminal Message's channels for
+// later references in this run without changing the stored template output.
+func RememberMessagePresentation(ctx context.Context, state *CanvasState, rendered, answer, reasoning string) {
+	ref := ComponentExecutionOptionsFromContext(ctx).MessageOutputRef
+	if ref == "" {
+		return
+	}
+	m, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters)
+	if m == nil {
+		return
+	}
+	m.outputs.Store(messageOutputKey{state, ref}, MessageContentSplitter(func(value string, final bool) (string, string) {
+		if final && value == rendered {
+			return answer, reasoning
+		}
+		return value, ""
+	}))
 }
 
 type AgentDeltaSink func(contentDelta, thinkingDelta string)
@@ -122,6 +164,7 @@ type deferredNodeRegistry struct {
 // ComponentExecutionOptions carries compile-time graph decisions into a
 // component invocation without leaking internal flags into DSL parameters.
 type ComponentExecutionOptions struct {
+	MessageOutputRef           string
 	DeferAgentToMessage        bool
 	ShareAgentResult           bool
 	DeferLLMToMessage          bool

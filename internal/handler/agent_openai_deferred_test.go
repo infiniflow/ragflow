@@ -37,7 +37,7 @@ import (
 
 const deferredLiteral = "<think>literal</think>:"
 
-func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node string, shared, fail bool) int {
+func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node string, shared, fail, chained bool) int {
 	t.Helper()
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.APIToken{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
@@ -70,7 +70,13 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node string, s
 	for _, id := range downstream {
 		components[id] = map[string]any{"obj": map[string]any{"component_name": "Message", "params": map[string]any{"text": template}}, "upstream": []string{"model"}}
 	}
-	dsl := entity.JSONMap{"components": components, "path": append([]string{"begin", "model"}, downstream...)}
+	path := append([]string{"begin", "model"}, downstream...)
+	if chained {
+		components["m1"].(map[string]any)["downstream"] = []string{"next"}
+		components["next"] = map[string]any{"obj": map[string]any{"component_name": "Message", "params": map[string]any{"text": "again:{m1@content}"}}, "upstream": []string{"m1"}}
+		path = append(path, "next")
+	}
+	dsl := entity.JSONMap{"components": components, "path": path}
 	for _, row := range []any{
 		&entity.User{ID: "user-1", Nickname: "owner", Email: "owner@example.com"},
 		&entity.Tenant{ID: "user-1", Name: sptr("tenant")},
@@ -95,19 +101,21 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		node         string
-		shared, fail bool
+		node                  string
+		shared, fail, chained bool
 	}{
-		{"Agent", false, false},
-		{"Agent", true, false},
-		{"LLM", false, false},
-		{"LLM", true, false},
-		{"Generate", false, false},
-		{"Generate", true, false},
-		{"Agent", false, true},
+		{node: "Agent"},
+		{node: "Agent", shared: true},
+		{node: "LLM"},
+		{node: "LLM", shared: true},
+		{node: "Generate"},
+		{node: "Generate", shared: true},
+		{node: "Agent", fail: true},
+		{node: "LLM", chained: true},
+		{node: "LLM", shared: true, chained: true},
 	} {
 		for _, stream := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/shared=%t/failure=%t/stream=%t", tc.node, tc.shared, tc.fail, stream), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/shared=%t/failure=%t/chained=%t/stream=%t", tc.node, tc.shared, tc.fail, tc.chained, stream), func(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var req struct {
 						Stream bool `json:"stream"`
@@ -139,7 +147,7 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 				}))
 				defer server.Close()
 				ctx, w, db := setupGinContextWithUserAndDB(t, "POST", "/api/v1/agents/chat/completions")
-				n := seedDeferredModelCanvas(t, db, server.URL, tc.node, tc.shared, tc.fail)
+				n := seedDeferredModelCanvas(t, db, server.URL, tc.node, tc.shared, tc.fail, tc.chained)
 				ctx.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)))
 				ctx.Request.Header.Set("Content-Type", "application/json")
 				h := &AgentHandler{chatRunner: service.NewAgentService()}
@@ -183,7 +191,13 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 					}
 					content, reasoning = resp.Choices[0].Message.Content, resp.Choices[0].Message.ReasoningContent
 				}
-				if content != strings.Repeat(deferredLiteral+"42/42", n) || reasoning != strings.Repeat("planplan", n) {
+				wantReasoning := strings.Repeat("planplan", n)
+				if tc.chained {
+					// A parallel sibling can finish either side of the chained Message.
+					content = strings.Replace(content, "again:"+deferredLiteral+"42/42", "", 1)
+					wantReasoning += "planplan"
+				}
+				if content != strings.Repeat(deferredLiteral+"42/42", n) || reasoning != wantReasoning {
 					t.Errorf("content=%q reasoning=%q", content, reasoning)
 				}
 			})
