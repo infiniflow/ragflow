@@ -292,6 +292,12 @@ func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, provider
 	if err != nil {
 		return common.CodeServerError, err
 	}
+	instanceIDs := make([]string, len(instances))
+	instanceNames := make(map[string]string, len(instances))
+	for i, inst := range instances {
+		instanceIDs[i] = inst.ID
+		instanceNames[inst.ID] = inst.InstanceName
+	}
 	for _, instance := range instances {
 		if err = permission.NewDatabaseChecker(dao.DB).CheckResource(
 			ctx,
@@ -316,20 +322,23 @@ func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, provider
 			}
 		}
 	}
-	if len(instances) > 0 {
-		instanceIDs := make([]string, len(instances))
-		for i, inst := range instances {
-			instanceIDs[i] = inst.ID
+	var deleted int64
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if len(instanceIDs) > 0 {
+			if err := clearDefaultModelReferences(ctx, tx, provider.ProviderName, instanceNames, instanceIDs); err != nil {
+				return err
+			}
+			if _, err := m.modelDAO.DeleteByInstanceIDs(ctx, tx, instanceIDs); err != nil {
+				return err
+			}
+			if _, err := m.modelInstanceDAO.DeleteByProviderID(ctx, tx, provider.ID); err != nil {
+				return err
+			}
 		}
-		if _, err = m.modelDAO.DeleteByInstanceIDs(ctx, dao.DB, instanceIDs); err != nil {
-			return common.CodeServerError, err
-		}
-		if _, err = m.modelInstanceDAO.DeleteByProviderID(ctx, dao.DB, provider.ID); err != nil {
-			return common.CodeServerError, err
-		}
-	}
-
-	deleted, err := m.modelProviderDAO.DeleteByID(ctx, dao.DB, provider.ID)
+		var deleteErr error
+		deleted, deleteErr = m.modelProviderDAO.DeleteByID(ctx, tx, provider.ID)
+		return deleteErr
+	})
 	if err != nil {
 		return common.CodeServerError, err
 	}
@@ -2409,6 +2418,7 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	// if any instance does not exist, without performing partial deletion.
 	notExistInstances := make([]string, 0)
 	instanceIDs := make([]string, 0, len(instanceIDOrNames))
+	instanceNames := make(map[string]string, len(instanceIDOrNames))
 	for _, idOrName := range instanceIDOrNames {
 		instance, resolveErr := m.resolveInstance(ctx, provider, idOrName)
 		if resolveErr != nil {
@@ -2422,6 +2432,7 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 			return common.CodeServerError, resolveErr
 		}
 		instanceIDs = append(instanceIDs, instance.ID)
+		instanceNames[instance.ID] = instance.InstanceName
 		if err = permission.NewDatabaseChecker(dao.DB).CheckResource(
 			ctx,
 			permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID},
@@ -2456,6 +2467,9 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	// Both deletes share one transaction so a failure of the instance delete
 	// cannot leave the tenant models already removed (partial deletion).
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := clearDefaultModelReferences(ctx, tx, provider.ProviderName, instanceNames, instanceIDs); err != nil {
+			return err
+		}
 		if _, err := m.modelDAO.DeleteByInstanceIDs(ctx, tx, instanceIDs); err != nil {
 			return err
 		}
@@ -3068,4 +3082,110 @@ func (m *ModelProviderService) ListAllModels(pageIndex, pageSize int) ([]map[str
 
 func (m *ModelProviderService) ShowModel(modelName string) (*modelModule.Model, error) {
 	return dao.GetModelProviderManager().GetModelByNameOrAlias(modelName), nil
+}
+
+type modelDefaultFieldPair struct {
+	modelType      entity.ModelType
+	legacyField    string
+	idField        string
+	legacyNullable bool
+}
+
+func modelDefaultFieldPairs() []modelDefaultFieldPair {
+	pairs := make([]modelDefaultFieldPair, 0, len(defaultModelTypeNames))
+	for _, name := range defaultModelTypeNames {
+		legacyField, idField, modelType, err := defaultModelFields(name)
+		if err != nil {
+			continue
+		}
+		nullable := name == "tts" || name == "ocr" || name == "decision" || name == "scoring"
+		pairs = append(pairs, modelDefaultFieldPair{
+			modelType:      modelType,
+			legacyField:    legacyField,
+			idField:        idField,
+			legacyNullable: nullable,
+		})
+	}
+	return pairs
+}
+
+func clearDefaultModelReferences(ctx context.Context, tx *gorm.DB, providerName string, instanceNames map[string]string, instanceIDs []string) error {
+	if tx == nil || len(instanceIDs) == 0 {
+		return nil
+	}
+	var models []*entity.TenantModel
+	if err := tx.WithContext(ctx).Where("instance_id IN ?", instanceIDs).Find(&models).Error; err != nil {
+		return err
+	}
+	refsByType := make(map[entity.ModelType]map[string]struct{})
+	pairs := modelDefaultFieldPairs()
+	for _, model := range models {
+		if model == nil {
+			continue
+		}
+		modelType := entity.ModelType(model.ModelType)
+		refs := []string{strings.TrimSpace(model.ID)}
+		name := strings.TrimSpace(model.ModelName)
+		instanceName := strings.TrimSpace(instanceNames[model.InstanceID])
+		provider := strings.TrimSpace(providerName)
+		if name != "" && instanceName != "" && provider != "" {
+			refs = append(refs, fmt.Sprintf("%s@%s@%s", name, instanceName, provider))
+			if instanceName == "default" {
+				refs = append(refs, fmt.Sprintf("%s@%s", name, provider))
+			}
+		}
+		for _, pair := range pairs {
+			if !modelType.Has(pair.modelType) {
+				continue
+			}
+			if refsByType[pair.modelType] == nil {
+				refsByType[pair.modelType] = make(map[string]struct{})
+			}
+			for _, ref := range refs {
+				if ref != "" {
+					refsByType[pair.modelType][ref] = struct{}{}
+				}
+			}
+		}
+	}
+
+	for _, pair := range pairs {
+		refSet := refsByType[pair.modelType]
+		if len(refSet) == 0 {
+			continue
+		}
+		refs := make([]string, 0, len(refSet))
+		for ref := range refSet {
+			refs = append(refs, ref)
+		}
+		condition := pair.legacyField + " IN ? OR " + pair.idField + " IN ?"
+		if tx.Migrator().HasTable(&entity.UserTenant{}) &&
+			tx.Migrator().HasColumn(&entity.UserTenant{}, pair.legacyField) &&
+			tx.Migrator().HasColumn(&entity.UserTenant{}, pair.idField) {
+			var legacyClear interface{}
+			if !pair.legacyNullable {
+				legacyClear = ""
+			}
+			if err := tx.WithContext(ctx).Model(&entity.UserTenant{}).
+				Where(condition, refs, refs).
+				Updates(map[string]interface{}{pair.legacyField: legacyClear, pair.idField: nil}).Error; err != nil {
+				return err
+			}
+		}
+		if (pair.modelType == entity.ModelTypeChat || pair.modelType == entity.ModelTypeRerank || pair.modelType == entity.ModelTypeDecision) &&
+			tx.Migrator().HasTable(&entity.Chat{}) &&
+			tx.Migrator().HasColumn(&entity.Chat{}, pair.legacyField) &&
+			tx.Migrator().HasColumn(&entity.Chat{}, pair.idField) {
+			var legacyClear interface{} = ""
+			if pair.modelType == entity.ModelTypeDecision {
+				legacyClear = nil
+			}
+			if err := tx.WithContext(ctx).Model(&entity.Chat{}).
+				Where(condition, refs, refs).
+				Updates(map[string]interface{}{pair.legacyField: legacyClear, pair.idField: nil}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
