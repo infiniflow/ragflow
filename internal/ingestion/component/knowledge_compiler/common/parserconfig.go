@@ -155,10 +155,8 @@ func guidanceText(value any, language string) string {
 func numberedGuidance[T any](items []T) string {
 	lines := make([]string, 0, len(items))
 	for _, item := range items {
-		if any(item) == nil {
-			continue
-		}
-		if text := fmt.Sprint(item); strings.TrimSpace(text) != "" {
+		// Formatting collections as "map[]" or "[]" would block fallback.
+		if text := StringOf(item); strings.TrimSpace(text) != "" {
 			lines = append(lines, text)
 		}
 	}

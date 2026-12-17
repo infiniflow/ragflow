@@ -105,7 +105,7 @@ func TestEmptyTemplateKeepsDefaultPrompt(t *testing.T) {
 	cfg := map[string]any{
 		"global_rules": "   ",
 		"entity": map[string]any{
-			"description": []any{" ", "\n", nil},
+			"description": []any{" ", "\n", nil, map[string]any{}, []any{}},
 			"fields":      []any{nil, map[string]any{"type": " ", "rule": "ignore"}},
 		},
 		"relation": map[string]any{
