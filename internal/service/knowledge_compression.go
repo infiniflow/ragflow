@@ -30,7 +30,26 @@ const (
 	knowledgeSeparator = "\n\n------\n\n"
 )
 
+// Both the context window and the configured cap cover all insertions.
+func knowledgeInsertions(template string) int {
+	return max(strings.Count(template, "{knowledge}"), 1)
+}
+
+type knowledgeCompression struct {
+	perInsertion int
+	visible      citationScope
+}
+
+func newKnowledgeCompression(tokens int, template string) *knowledgeCompression {
+	if tokens <= 0 {
+		return nil
+	}
+	// A positive total can leave zero tokens per slot. Keep compression on.
+	return &knowledgeCompression{perInsertion: tokens / knowledgeInsertions(template)}
+}
+
 type knowledgePassage struct {
+	index        int
 	header, text string
 	tokens       []int
 	allowance    int
@@ -38,7 +57,7 @@ type knowledgePassage struct {
 
 // compressKnowledge changes only the text presented to the model. Headers
 // already carry the positions in the original reference pool, including gaps.
-func compressKnowledge(passages []knowledgePassage, question string, limit int) []string {
+func compressKnowledge(passages []knowledgePassage, question string, limit int, visible citationScope) []string {
 	if len(passages) == 0 || limit <= 0 {
 		return nil
 	}
@@ -50,6 +69,9 @@ func compressKnowledge(passages []knowledgePassage, question string, limit int) 
 		blocks[i] = p.header + p.text
 	}
 	if knowledgeTokens(blocks) <= limit {
+		for _, p := range passages {
+			visible[p.index] = true
+		}
 		return blocks
 	}
 	clear(blocks)
@@ -106,6 +128,7 @@ func compressKnowledge(passages []knowledgePassage, question string, limit int) 
 			text = knowledgeExcerpt(p.tokens, terms, p.allowance)
 		}
 		if strings.TrimSpace(text) != "" {
+			kept[len(blocks)] = p
 			blocks = append(blocks, p.header+text)
 		}
 	}
@@ -113,6 +136,10 @@ func compressKnowledge(passages []knowledgePassage, question string, limit int) 
 	// will actually be inserted, including the first block's prefix.
 	for len(blocks) > 0 && knowledgeTokens(blocks) > limit {
 		blocks = blocks[:len(blocks)-1]
+	}
+	// Mark only blocks that survived both excerpting and the final BPE check.
+	for _, p := range kept[:len(blocks)] {
+		visible[p.index] = true
 	}
 	return blocks
 }

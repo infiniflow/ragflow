@@ -170,7 +170,7 @@ func TestKBPromptRendersPythonBlockShape(t *testing.T) {
 		},
 	}
 
-	blocks := svc.kbPrompt(map[string]interface{}{"chunks": chunks}, 8000, "", 0)
+	blocks := svc.kbPrompt(map[string]interface{}{"chunks": chunks}, 8000, "", nil)
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %d, want 2", len(blocks))
 	}
@@ -213,7 +213,7 @@ func TestKBPromptCompressionKeepsEvidenceAndPoolIDs(t *testing.T) {
 		room, cap int
 	}{{"configured limit", 8192, 100}, {"smaller model window", 100, 8192}} {
 		t.Run(tc.name, func(t *testing.T) {
-			blocks := svc.kbPrompt(info, tc.room, question, tc.cap)
+			blocks := svc.kbPrompt(info, tc.room, question, newKnowledgeCompression(tc.cap, ""))
 			prompt := "\n------\n" + strings.Join(blocks, "\n\n------\n\n")
 			if n := tokenizer.NumTokensFromString(prompt); n > 100 {
 				t.Fatalf("rendered knowledge uses %d tokens, want <= 100", n)
@@ -240,14 +240,14 @@ func TestKBPromptCompressionDoesNotRewriteFittingBlocks(t *testing.T) {
 		{"content": "第二份材料。"},
 	}}
 	svc := &ChatPipelineService{}
-	full := svc.kbPrompt(info, 8192, "", 0)
+	full := svc.kbPrompt(info, 8192, "", nil)
 	original := strings.Join(full, "\n\n------\n\n")
 	limit := tokenizer.NumTokensFromString("\n------\n" + original)
-	got := svc.kbPrompt(info, 8192, "quote", limit)
+	got := svc.kbPrompt(info, 8192, "quote", newKnowledgeCompression(limit, ""))
 	if strings.Join(got, "\n\n------\n\n") != original {
 		t.Fatalf("changed content at exact fit: %q", got)
 	}
-	if got := svc.kbPrompt(info, 8192, "quote", 1); len(got) != 0 {
+	if got := svc.kbPrompt(info, 8192, "quote", newKnowledgeCompression(1, "")); len(got) != 0 {
 		t.Fatal("a one-token budget should not emit a partial header")
 	}
 }
@@ -266,7 +266,7 @@ func TestKBPromptCompressionUsesDistinctTermsAndValidText(t *testing.T) {
 				{"docnm_kwd": strings.Repeat("expensive title ", 80), "content": "skip this header"},
 				{"content": text},
 			}}
-			got := svc.kbPrompt(info, 4096, tc.query, 80)
+			got := svc.kbPrompt(info, 4096, tc.query, newKnowledgeCompression(80, ""))
 			if len(got) != 1 || !strings.HasPrefix(got[0], "\nID: 1\n") {
 				t.Fatalf("lost source position after oversized header: %q", got)
 			}
@@ -330,5 +330,68 @@ func TestKnowledgeCompressionCreateJSON(t *testing.T) {
 				t.Fatalf("compression budget = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestKnowledgeCompressionSharesTotalAcrossSlots(t *testing.T) {
+	svc := &ChatPipelineService{}
+	info := map[string]any{"chunks": []map[string]any{{"content": strings.Repeat("policy ", 300)}}}
+	for _, template := range []string{"Answer.", "{knowledge}", "{knowledge} and {knowledge}"} {
+		compression := newKnowledgeCompression(151, template)
+		blocks := svc.kbPrompt(info, 8192, "policy", compression)
+		copies := max(1, strings.Count(template, "{knowledge}"))
+		if len(blocks) == 0 || copies*knowledgeTokens(blocks) > 151 {
+			t.Fatalf("knowledge exceeds total cap for %q: %v", template, blocks)
+		}
+	}
+	// An enabled cap smaller than the number of slots cannot fall back to
+	// uncapped retrieval or look like an empty search.
+	c := newKnowledgeCompression(1, "{knowledge}{knowledge}")
+	if got := svc.kbPrompt(info, 8192, "policy", c); len(got) != 0 || len(c.visible) == 0 {
+		t.Fatalf("tiny cap: got %v with scope %v", got, c.visible)
+	}
+	miss := newKnowledgeCompression(1, "{knowledge}")
+	if got := svc.kbPrompt(nil, 8192, "policy", miss); len(got) != 0 || len(miss.visible) != 0 {
+		t.Fatalf("empty search: got %v with scope %v", got, miss.visible)
+	}
+}
+
+func TestCompressedKnowledgeRestrictsCitationsWithoutRenumbering(t *testing.T) {
+	svc := &ChatPipelineService{}
+	chunks := []map[string]any{
+		{"id": "hidden", "doc_id": "d0", "docnm_kwd": strings.Repeat("large ", 200), "content": "excluded", "vector": []float64{1, 0}},
+		{"id": "kept", "doc_id": "d1", "content": "Visible evidence.", "vector": []float64{0.8, 0.6}},
+	}
+	info := map[string]any{"chunks": chunks}
+	c := newKnowledgeCompression(64, "{knowledge}")
+	blocks := svc.kbPrompt(info, 8192, "evidence", c)
+	if len(blocks) != 1 || !strings.HasPrefix(blocks[0], "\nID: 1\n") {
+		t.Fatalf("expected only the second chunk: %q", blocks)
+	}
+	timer, _ := newTimerAndPrompt()
+	answer := svc.decorateAnswer(t.Context(), "Source [ID:0](ID: 1)", info, "", nil, 0, timer,
+		nil, 0, true, nil, "", nil, "", nil, true, c.visible)
+	if answer.Answer != "Source [ID:1]" {
+		t.Fatalf("unexpected citations: %q", answer.Answer)
+	}
+	refs := answer.Reference["chunks"].([]map[string]any)
+	if len(refs) != 2 || refs[1]["id"] != "kept" || refs[1]["content"] != "Visible evidence." {
+		t.Fatalf("citation no longer opens the original chunk: %#v", refs)
+	}
+	filter := citationStreamFilter{scope: c.visible}
+	stream := filter.write("Source [ID:") + filter.write("٠][ID:") + filter.write("1]") + filter.flush()
+	if stream != answer.Answer {
+		t.Fatalf("stream = %q, final = %q", stream, answer.Answer)
+	}
+
+	// The omitted passage is a perfect vector match. It must not win the
+	// automatic citation or displace the visible passage's original index.
+	scoring := c.visible.scoringChunks(chunks)
+	vectors := [][]float64{chunkVector(scoring[0]), chunkVector(scoring[1])}
+	const text = "This answer needs a source."
+	sentences, indices := splitAnswer(text)
+	_, ids := InsertCitationsWithVectors(text, NewSourcedChunks(scoring), [][]float64{{1, 0}}, vectors, sentences, indices)
+	if len(ids) != 1 || ids[0] != 1 || chunks[0]["id"] != "hidden" {
+		t.Fatalf("cited %v, want original ID 1", ids)
 	}
 }

@@ -1127,7 +1127,12 @@ func (s *ChatPipelineService) AsyncChat(
 		reserve := completionReserve(chatCfg, modelMaxOutput, modelMaxTokens)
 		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
 		compressionTokens, _ := knowledgeCompressionTokens(promptConfig["knowledge_compression_tokens"])
-		knowledges = s.kbPrompt(kbinfos, budget, searchQuestion, compressionTokens)
+		compression := newKnowledgeCompression(compressionTokens, systemTemplate)
+		knowledges = s.kbPrompt(kbinfos, budget, searchQuestion, compression)
+		var visible citationScope
+		if compression != nil {
+			visible = compression.visible
+		}
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
 			zap.String("question", searchQuestion),
@@ -1156,6 +1161,13 @@ func (s *ChatPipelineService) AsyncChat(
 		//      the final event (e.g. the OpenAI-compatible endpoint) would
 		//      otherwise see an empty reply.
 		if emptyResponseApplies(len(knowledges), attachments, hasImageAttachments) {
+			if len(visible) > 0 {
+				sendResult(AsyncChatResult{
+					Answer: "**ERROR**: No retrieved passage fits the knowledge budget. Increase knowledge_compression_tokens or free up prompt space.",
+					Final:  true,
+				})
+				return
+			}
 			if emptyResp, ok := promptConfig["empty_response"].(string); ok && emptyResp != "" {
 				finalReference := emptyResponseReference(kbinfos, knowledges, quote)
 				if !sendResult(AsyncChatResult{
@@ -1386,6 +1398,9 @@ func (s *ChatPipelineService) AsyncChat(
 			var fullAnswer string
 			thinkState := &ThinkStreamState{}
 			var answerFilter, reasoningFilter citationStreamFilter
+			if quote {
+				answerFilter.scope, reasoningFilter.scope = visible, visible
+			}
 			emit := func(result AsyncChatResult) bool {
 				if !result.Final && result.Answer != "" {
 					result.AudioBinary = s.synthesizeTTS(ctx, ttsModel, result.Answer)
@@ -1393,7 +1408,7 @@ func (s *ChatPipelineService) AsyncChat(
 				return sendResult(result)
 			}
 			send := func(result AsyncChatResult) bool {
-				if !quote {
+				if !quote || visible != nil {
 					// Flush before a boundary so buffered text stays in its section.
 					if result.StartToThink || result.EndToThink || result.Final {
 						if text := reasoningFilter.flush(); text != "" {
@@ -1647,7 +1662,7 @@ func (s *ChatPipelineService) AsyncChat(
 			visibleAnswer := s.extractVisibleAnswer(thinkState.fullText)
 
 			// Pass nil for ttsModel — audio was already produced per-delta.
-			final := s.decorateAnswer(ctx, visibleAnswer, kbinfos, prompt, questions, usedTokenCount, timer, embModel, chat.VectorSimilarityWeight, quote, nil, langfuseTraceID, llmModelConfig, chat.TenantID, kbTenantIDStrings(kbs), len(knowledges) > 0)
+			final := s.decorateAnswer(ctx, visibleAnswer, kbinfos, prompt, questions, usedTokenCount, timer, embModel, chat.VectorSimilarityWeight, quote, nil, langfuseTraceID, llmModelConfig, chat.TenantID, kbTenantIDStrings(kbs), len(knowledges) > 0, visible)
 			final.Final = true
 			final.AudioBinary = nil
 			send(final)
@@ -1701,7 +1716,7 @@ func (s *ChatPipelineService) AsyncChat(
 			common.Debug("User: " + userContent + "|Assistant: " + answer)
 
 			// Synthesize TTS for the full answer (non-stream, one-shot).
-			final := s.decorateAnswer(ctx, answer, kbinfos, prompt, questions, usedTokenCount, timer, embModel, chat.VectorSimilarityWeight, quote, ttsModel, langfuseTraceID, llmModelConfig, chat.TenantID, kbTenantIDStrings(kbs), len(knowledges) > 0)
+			final := s.decorateAnswer(ctx, answer, kbinfos, prompt, questions, usedTokenCount, timer, embModel, chat.VectorSimilarityWeight, quote, ttsModel, langfuseTraceID, llmModelConfig, chat.TenantID, kbTenantIDStrings(kbs), len(knowledges) > 0, visible)
 			final.Final = true
 			sendResult(final)
 		}
@@ -3013,9 +3028,16 @@ func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbin
 // kbPrompt normally keeps whole blocks through the one crossing 97% of
 // maxTokens. An explicit compression budget instead fits verbatim excerpts
 // into the smaller of that budget and the room left in the model window.
-func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int, question string, compressionTokens int) []string {
+func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int, question string, compression *knowledgeCompression) []string {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
-	if !ok || len(chunksRaw) == 0 || maxTokens <= 0 {
+	if !ok || len(chunksRaw) == 0 {
+		return nil
+	}
+	if compression != nil {
+		compression.visible = make(citationScope, len(chunksRaw))
+		maxTokens = min(maxTokens, compression.perInsertion)
+	}
+	if maxTokens <= 0 {
 		return nil
 	}
 
@@ -3046,8 +3068,8 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 			}
 		}
 		cnt += "\n└── Content:\n"
-		if compressionTokens > 0 {
-			passages = append(passages, knowledgePassage{header: cnt, text: c})
+		if compression != nil {
+			passages = append(passages, knowledgePassage{index: i, header: cnt, text: c})
 			continue
 		}
 		cnt += c
@@ -3062,8 +3084,8 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 	}
 
-	if compressionTokens > 0 {
-		return compressKnowledge(passages, question, min(maxTokens, compressionTokens))
+	if compression != nil {
+		return compressKnowledge(passages, question, maxTokens, compression.visible)
 	}
 	return result
 }
@@ -3455,6 +3477,7 @@ func (s *ChatPipelineService) decorateAnswer(
 	tenantID string,
 	tenantIDs []string,
 	hasKnowledges bool,
+	visible citationScope,
 ) AsyncChatResult {
 
 	// Handle think markers: split on </think>.
@@ -3484,8 +3507,9 @@ func (s *ChatPipelineService) decorateAnswer(
 	if hasKnowledges && quote {
 		chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 		if ok && len(chunksRaw) > 0 {
-			think = RepairBadCitationFormats(think)
-			ans = RepairBadCitationFormats(ans)
+			think = visible.filter(think)
+			ans = visible.filter(ans)
+			chunksRaw = visible.scoringChunks(chunksRaw)
 			normalizedOutput := normalizeArabicDigits(think + ans)
 			// P7 — _hydrate_chunk_vectors. Mirrors
 			// dialog_service.py:794. Fetch the chunk embeddings insertCitations
@@ -3508,7 +3532,7 @@ func (s *ChatPipelineService) decorateAnswer(
 						dim = len(probe[0])
 					}
 				}
-				if _, err := HydrateChunkVectors(ctx, kbinfos, tenantIDs, nil, dim, engine.Get()); err != nil {
+				if _, err := HydrateChunkVectors(ctx, map[string]any{"chunks": chunksRaw}, tenantIDs, nil, dim, engine.Get()); err != nil {
 					common.Warn("hydrate chunk vectors failed", zap.Error(err))
 				}
 			}
@@ -5460,7 +5484,7 @@ func (s *ChatPipelineService) knowledgeTokenBudget(modelMaxTokens int, systemTem
 	if quote {
 		used += graph.NumTokensFromString(ragprompts.CitationPrompt(""))
 	}
-	insertions := max(strings.Count(systemTemplate, "{knowledge}"), 1)
+	insertions := knowledgeInsertions(systemTemplate)
 	return max(modelMaxTokens-used, 0) / insertions
 }
 

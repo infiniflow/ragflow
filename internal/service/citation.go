@@ -445,8 +445,59 @@ func stripCitations(text string) string {
 	return text
 }
 
+// A nil scope leaves standard retrieval unchanged. Compressed prompts keep
+// the original pool positions even when a passage in the middle is omitted.
+type citationScope []bool
+
+func (scope citationScope) filter(text string) string {
+	text = RepairBadCitationFormats(text)
+	if scope == nil {
+		return text
+	}
+	return CitationMarkerPattern.ReplaceAllStringFunc(text, func(marker string) string {
+		digits := CitationMarkerPattern.FindStringSubmatch(marker)[1]
+		i, err := strconv.Atoi(normalizeArabicDigits(digits))
+		if err != nil || i >= len(scope) {
+			// An ordinary bracketed year or number need not be a citation.
+			if !strings.HasPrefix(marker, "[ID:") {
+				return marker
+			}
+			return ""
+		}
+		if !scope[i] {
+			return ""
+		}
+		return marker
+	})
+}
+
+// Keep slots aligned for InsertCitations. An empty row has no ID to hydrate
+// and no vector to score. The full rows remain available for opening links.
+func (scope citationScope) scoringChunks(chunks []map[string]any) []map[string]any {
+	if scope == nil {
+		return chunks
+	}
+	scoring := make([]map[string]any, len(chunks))
+	for i, chunk := range chunks {
+		if i < len(scope) && scope[i] {
+			scoring[i] = chunk
+		} else {
+			scoring[i] = map[string]any{}
+		}
+	}
+	return scoring
+}
+
 type citationStreamFilter struct {
 	pending string
+	scope   citationScope
+}
+
+func (f *citationStreamFilter) filter(text string) string {
+	if f.scope != nil {
+		return f.scope.filter(text)
+	}
+	return stripCitations(text)
 }
 
 func (f *citationStreamFilter) write(delta string) string {
@@ -460,13 +511,13 @@ func (f *citationStreamFilter) write(delta string) string {
 			end = tail[0]
 		}
 	}
-	text := stripCitations(f.pending[:end])
+	text := f.filter(f.pending[:end])
 	f.pending = f.pending[end:]
 	return text
 }
 
 func (f *citationStreamFilter) flush() string {
-	text := stripCitations(f.pending)
+	text := f.filter(f.pending)
 	f.pending = ""
 	return text
 }
