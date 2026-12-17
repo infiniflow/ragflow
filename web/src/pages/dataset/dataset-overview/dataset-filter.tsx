@@ -30,7 +30,7 @@ const DatasetFilter = (
     setActive,
   } = props;
   const { t } = useTranslation();
-  const { dataSourceSyncEnabled } = useFeatureFlags();
+  const { loading: featureLoading, dataSourceSyncEnabled } = useFeatureFlags();
   const handleTabChange = (value: string) => {
     setActive?.(value as (typeof LogTabs)[keyof typeof LogTabs]);
   };
@@ -63,7 +63,7 @@ const DatasetFilter = (
             <TabsTrigger value={LogTabs.DATASET_LOGS}>
               {t('knowledgeDetails.datasetLogs')}
             </TabsTrigger>
-            {dataSourceSyncEnabled && (
+            {!featureLoading && dataSourceSyncEnabled && (
               <TabsTrigger value={LogTabs.DATASOURCE_LOGS}>
                 {t('knowledgeDetails.datasourceLogs')}
               </TabsTrigger>

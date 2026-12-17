@@ -3,7 +3,27 @@ package main
 import (
 	"reflect"
 	"testing"
+
+	"ragflow/internal/common"
 )
+
+func TestValidateModeEnabled(t *testing.T) {
+	if err := validateModeEnabled(common.ServerTypeFileSyncer, false, true); err == nil {
+		t.Fatalf("expected error for syncer mode when data source sync is disabled")
+	}
+	if err := validateModeEnabled(common.ServerTypeFileSyncer, true, false); err != nil {
+		t.Fatalf("unexpected error for syncer mode when enabled: %v", err)
+	}
+	if err := validateModeEnabled(common.ServerTypeChatter, true, false); err == nil {
+		t.Fatalf("expected error for chatter mode when chat channels are disabled")
+	}
+	if err := validateModeEnabled(common.ServerTypeChatter, false, true); err != nil {
+		t.Fatalf("unexpected error for chatter mode when enabled: %v", err)
+	}
+	if err := validateModeEnabled(common.ServerTypeAPI, false, false); err != nil {
+		t.Fatalf("API mode should stay enabled when optional features are disabled: %v", err)
+	}
+}
 
 func TestFilterStandaloneModes(t *testing.T) {
 	allModes := []string{"admin", "api", "ingestor", "syncer", "chatter"}

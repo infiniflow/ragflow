@@ -135,12 +135,28 @@ func (c *Config) GetEnvironments() error {
 		return err
 	}
 
-	if val, ok := parseEnvBool(common.GetEnv(common.EnvEnableRegister)); ok {
-		c.environments.EnableRegister = &val
+	if envVal := common.GetEnv(common.EnvEnableRegister); envVal != "" {
+		if c.environments.EnableRegister == nil {
+			c.environments.EnableRegister = new(bool)
+		}
+		str := envVal
+		if str == "true" || str == "1" || str == "yes" {
+			*c.environments.EnableRegister = true
+		} else {
+			*c.environments.EnableRegister = false
+		}
 	}
 
-	if val, ok := parseEnvBool(common.GetEnv(common.EnvDisablePasswordLogin)); ok {
-		c.environments.DisablePasswordLogin = &val
+	if envVal := common.GetEnv(common.EnvDisablePasswordLogin); envVal != "" {
+		if c.environments.DisablePasswordLogin == nil {
+			c.environments.DisablePasswordLogin = new(bool)
+		}
+		str := envVal
+		if str == "true" || str == "1" || str == "yes" {
+			*c.environments.DisablePasswordLogin = true
+		} else {
+			*c.environments.DisablePasswordLogin = false
+		}
 	}
 
 	if val, ok := parseEnvBool(common.GetEnv(common.EnvEnableChatChannels)); ok {
