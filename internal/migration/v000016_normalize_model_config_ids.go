@@ -24,8 +24,9 @@ type modelReferenceKey struct {
 }
 
 type modelReferenceLookup struct {
-	ids   map[string]struct{}
-	byKey map[modelReferenceKey][]string
+	ids          map[string]struct{}
+	byKey        map[modelReferenceKey][]string
+	superuserIDs map[string]struct{}
 }
 
 type modelReferenceMigrationStats struct {
@@ -170,12 +171,23 @@ func loadModelReferenceLookup(db *gorm.DB) (*modelReferenceLookup, bool, error) 
 		return nil, false, err
 	}
 	lookup := &modelReferenceLookup{
-		ids:   make(map[string]struct{}, len(modelIDs)),
-		byKey: make(map[modelReferenceKey][]string),
+		ids:          make(map[string]struct{}, len(modelIDs)),
+		byKey:        make(map[modelReferenceKey][]string),
+		superuserIDs: make(map[string]struct{}),
 	}
 	for _, model := range modelIDs {
 		if common.IsUUID(model.ID) {
 			lookup.ids[model.ID] = struct{}{}
+		}
+	}
+	if db.Migrator().HasTable("user") &&
+		modelReferenceHasColumn(db, "user", "id") && modelReferenceHasColumn(db, "user", "is_superuser") {
+		var superuserIDs []string
+		if err := db.Table("user").Where("is_superuser = ?", true).Pluck("id", &superuserIDs).Error; err != nil {
+			return nil, false, fmt.Errorf("load superuser IDs: %w", err)
+		}
+		for _, id := range superuserIDs {
+			lookup.superuserIDs[id] = struct{}{}
 		}
 	}
 
@@ -220,7 +232,21 @@ func (lookup *modelReferenceLookup) resolve(value, backup string, stats *modelRe
 		stats.InvalidFormat++
 		return "", false
 	}
-	matches := lookup.byKey[key]
+	var matches []string
+	if _, isSuperuser := lookup.superuserIDs[key.tenantID]; isSuperuser {
+		// Superuser providers are system-scoped after their scope migration.
+		// Prefer that scope, while allowing the original scope if this migration
+		// runs before the provider cleanup in the same startup.
+		scopedKey := key
+		key.tenantID = ""
+		key.userID = ""
+		matches = lookup.byKey[key]
+		if len(matches) == 0 {
+			matches = lookup.byKey[scopedKey]
+		}
+	} else {
+		matches = lookup.byKey[key]
+	}
 	switch len(matches) {
 	case 0:
 		stats.Unresolved++

@@ -13,14 +13,19 @@ import (
 )
 
 const (
-	modelConfigTenantID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	modelConfigModelID  = "11111111111111111111111111111111"
-	modelConfigBackupID = "22222222222222222222222222222222"
+	modelConfigTenantID              = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	modelConfigModelID               = "11111111111111111111111111111111"
+	modelConfigBackupID              = "22222222222222222222222222222222"
+	modelConfigAdminID               = "cccccccccccccccccccccccccccccccc"
+	modelConfigAdminModelID          = "dddddddddddddddddddddddddddddddd"
+	modelConfigScopedAdminModelID    = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	modelConfigDuplicateAdminModelID = "ffffffffffffffffffffffffffffffff"
 )
 
 func createModelConfigMigrationTables(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	statements := []string{
+		`CREATE TABLE user (id TEXT PRIMARY KEY, is_superuser BOOLEAN)`,
 		`CREATE TABLE tenant_model_provider (id TEXT PRIMARY KEY, provider_name TEXT, tenant_id TEXT, user_id TEXT)`,
 		`CREATE TABLE tenant_model_instance (id TEXT PRIMARY KEY, instance_name TEXT, provider_id TEXT)`,
 		`CREATE TABLE tenant_model (id TEXT PRIMARY KEY, model_name TEXT, provider_id TEXT, instance_id TEXT)`,
@@ -35,16 +40,21 @@ func createModelConfigMigrationTables(t *testing.T, db *gorm.DB) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Exec(`INSERT INTO tenant_model_provider (id, provider_name, tenant_id, user_id) VALUES ('p1', 'SILICONFLOW', ?, ?), ('p2', 'OTHER', ?, ?), ('p3', 'PRIVATE', ?, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')`,
-		modelConfigTenantID, modelConfigTenantID,
-		modelConfigTenantID, modelConfigTenantID,
-		modelConfigTenantID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO user (id, is_superuser) VALUES (?, ?)`, modelConfigAdminID, true).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO tenant_model_instance (id, instance_name, provider_id) VALUES ('i1', 'default', 'p1'), ('i2', 'other', 'p1'), ('i3', 'default', 'p2'), ('i4', 'default', 'p3')`).Error; err != nil {
+	if err := db.Exec(`INSERT INTO tenant_model_provider (id, provider_name, tenant_id, user_id) VALUES ('p1', 'SILICONFLOW', ?, ?), ('p2', 'OTHER', ?, ?), ('p3', 'PRIVATE', ?, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'), ('p4', 'SILICONFLOW', '', ''), ('p5', 'SILICONFLOW', ?, ?), ('p6', 'LEGACY_ADMIN', ?, ?)`,
+		modelConfigTenantID, modelConfigTenantID,
+		modelConfigTenantID, modelConfigTenantID,
+		modelConfigTenantID,
+		modelConfigAdminID, modelConfigAdminID,
+		modelConfigAdminID, modelConfigAdminID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO tenant_model (id, model_name, provider_id, instance_id) VALUES (?, 'BAAI/bge-m3', 'p1', 'i1'), (?, 'backup-model', 'p2', 'i3'), ('33333333333333333333333333333333', 'BAAI/bge-m3', 'p3', 'i4'), ('55555555555555555555555555555555', 'ambiguous', 'p1', 'i1'), ('66666666666666666666666666666666', 'ambiguous', 'p1', 'i1')`, modelConfigModelID, modelConfigBackupID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO tenant_model_instance (id, instance_name, provider_id) VALUES ('i1', 'default', 'p1'), ('i2', 'other', 'p1'), ('i3', 'default', 'p2'), ('i4', 'default', 'p3'), ('i5', 'default', 'p4'), ('i6', 'default', 'p5'), ('i7', 'default', 'p6')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO tenant_model (id, model_name, provider_id, instance_id) VALUES (?, 'BAAI/bge-m3', 'p1', 'i1'), (?, 'backup-model', 'p2', 'i3'), ('33333333333333333333333333333333', 'BAAI/bge-m3', 'p3', 'i4'), ('55555555555555555555555555555555', 'ambiguous', 'p1', 'i1'), ('66666666666666666666666666666666', 'ambiguous', 'p1', 'i1'), (?, 'BAAI/bge-m3', 'p4', 'i5'), (?, 'BAAI/bge-m3', 'p5', 'i6'), (?, 'legacy-admin-model', 'p6', 'i7')`, modelConfigModelID, modelConfigBackupID, modelConfigAdminModelID, modelConfigDuplicateAdminModelID, modelConfigScopedAdminModelID).Error; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -55,15 +65,21 @@ func TestNormalizeLegacyModelConfigIDsUsesBackupAndStrictCompositeMatch(t *testi
 	legacy := "BAAI/bge-m3@default@SILICONFLOW#" + modelConfigTenantID
 	wrongUser := "BAAI/bge-m3@default@PRIVATE#" + modelConfigTenantID
 	wrongInstance := "BAAI/bge-m3@other@SILICONFLOW#" + modelConfigTenantID
+	adminModel := "BAAI/bge-m3@default@SILICONFLOW#" + modelConfigAdminID
+	scopedAdminModel := "legacy-admin-model@default@LEGACY_ADMIN#" + modelConfigAdminID
 	if err := db.Exec(`INSERT INTO user_tenant (id, user_id, tenant_id, llm_id, tenant_llm_id) VALUES
 		('fallback', ?, ?, ?, 'invalid'),
 		('backup', ?, ?, ?, ?),
 		('wrong-user', ?, ?, ?, 'invalid'),
-		('wrong-instance', ?, ?, ?, 'invalid')`,
+		('wrong-instance', ?, ?, ?, 'invalid'),
+		('admin-provider', ?, ?, ?, 'invalid'),
+		('admin-provider-before-scope-cleanup', ?, ?, ?, 'invalid')`,
 		modelConfigTenantID, modelConfigTenantID, legacy,
 		modelConfigTenantID, modelConfigTenantID, legacy, modelConfigBackupID,
 		modelConfigTenantID, modelConfigTenantID, wrongUser,
-		modelConfigTenantID, modelConfigTenantID, wrongInstance).Error; err != nil {
+		modelConfigTenantID, modelConfigTenantID, wrongInstance,
+		modelConfigAdminID, modelConfigAdminID, adminModel,
+		modelConfigAdminID, modelConfigAdminID, scopedAdminModel).Error; err != nil {
 		t.Fatal(err)
 	}
 	ambiguousRef := "ambiguous@default@SILICONFLOW#" + modelConfigTenantID
@@ -103,6 +119,10 @@ func TestNormalizeLegacyModelConfigIDsUsesBackupAndStrictCompositeMatch(t *testi
 	assertModelConfigValue(t, db, "wrong-user", "tenant_llm_id", "invalid")
 	assertModelConfigValue(t, db, "wrong-instance", "llm_id", wrongInstance)
 	assertModelConfigValue(t, db, "wrong-instance", "tenant_llm_id", "invalid")
+	assertModelConfigValue(t, db, "admin-provider", "llm_id", modelConfigAdminModelID)
+	assertModelConfigValue(t, db, "admin-provider", "tenant_llm_id", modelConfigAdminModelID)
+	assertModelConfigValue(t, db, "admin-provider-before-scope-cleanup", "llm_id", modelConfigScopedAdminModelID)
+	assertModelConfigValue(t, db, "admin-provider-before-scope-cleanup", "tenant_llm_id", modelConfigScopedAdminModelID)
 	assertModelConfigValue(t, db, "ambiguous", "embd_id", ambiguousRef)
 	assertModelConfigValue(t, db, "ambiguous", "tenant_embd_id", "invalid")
 	var memoryModelID string
