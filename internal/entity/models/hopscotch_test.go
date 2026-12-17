@@ -97,6 +97,7 @@ func TestHopscotchChatSendsAPIKey(t *testing.T) {
 
 func TestHopscotchListModelsAndCheckConnection(t *testing.T) {
 	withSSRFBypass(t)
+	requests := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/models" {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
@@ -107,8 +108,11 @@ func TestHopscotchListModelsAndCheckConnection(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
 				{"id": "z-ai/glm-5.3"},
+				{"id": "openai/text-embedding-4"},
+				{"id": "openai/gpt-tts-2"},
 			},
 		})
+		requests++
 	}))
 	defer srv.Close()
 
@@ -117,10 +121,18 @@ func TestHopscotchListModelsAndCheckConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	if joinModelNames(list, ",") != "z-ai/glm-5.3" {
+	if joinModelNames(list, ",") != "z-ai/glm-5.3,z-ai/glm-5.3-flash" {
 		t.Errorf("models=%v", list)
+	}
+	for _, entry := range list {
+		if len(entry.ModelTypes) == 0 || entry.ModelTypes[0] != "chat" {
+			t.Errorf("%s model_types=%v", entry.Name, entry.ModelTypes)
+		}
 	}
 	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
+	}
+	if requests != 1 {
+		t.Errorf("requests=%d, want CheckConnection alone to call /models", requests)
 	}
 }

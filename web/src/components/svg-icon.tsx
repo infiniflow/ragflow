@@ -90,6 +90,7 @@ const themeIcons = [
   LLMFactory.Sarvam,
   LLMFactory.Scaleway,
   LLMFactory.AMDTokenLab,
+  LLMFactory.Hopscotch,
 ];
 
 const svgIcons = [
