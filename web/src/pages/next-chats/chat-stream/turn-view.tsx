@@ -273,7 +273,10 @@ const ProcessBlock = memo(function ProcessStep({
         trigger={
           <span className="flex min-w-0 flex-1 items-center gap-2">
             <ToolStepIcon block={block} />
-            <span className="shrink-0 font-medium text-text-secondary">
+            <span
+              className="max-w-[55%] truncate font-medium text-text-secondary"
+              title={semanticLabel}
+            >
               {semanticLabel}
             </span>
             {block.summary && (

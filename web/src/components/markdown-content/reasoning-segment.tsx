@@ -8,12 +8,14 @@ export type ContentSegment =
   | { kind: 'markdown'; text: string }
   | { kind: 'think' | 'retrieving'; text: string; closed: boolean };
 
-const ReasoningTagReg = /<(think|retrieving)>([\s\S]*?)(<\/\1>|$)/gi;
+const OpenReasoningTagReg = /^<(think|retrieving)>/i;
+const FenceLineStartReg = /^ {0,3}(`{3,}|~{3,})/;
 
 /**
  * Splits legacy `<think>` and `<retrieving>` blocks out of a streamed answer so
  * they render with smooth auto-collapsing disclosures instead of static native
- * `<details>` elements. Preserves markdown outside those tags untouched.
+ * `<details>` elements. Ignores literal tags inside fenced code blocks and
+ * inline backtick code spans while preserving support for unclosed streams.
  */
 export function splitReasoningSegments(content: string): ContentSegment[] {
   if (!content || !/<(?:think|retrieving)>/i.test(content)) {
@@ -21,34 +23,80 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
   }
 
   const segments: ContentSegment[] = [];
-  let lastIndex = 0;
+  let mdStart = 0;
+  let i = 0;
+  const len = content.length;
 
-  ReasoningTagReg.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = ReasoningTagReg.exec(content)) !== null) {
-    if (match.index > lastIndex) {
-      const before = content.slice(lastIndex, match.index);
-      if (before.trim().length > 0) {
-        segments.push({ kind: 'markdown', text: before });
+  const flushMarkdown = (end: number) => {
+    if (end > mdStart) {
+      const slice = content.slice(mdStart, end);
+      if (slice.trim().length > 0) {
+        segments.push({ kind: 'markdown', text: slice });
+      }
+    }
+  };
+
+  while (i < len) {
+    // Skip fenced code blocks (``` or ~~~) at line starts.
+    if (i === 0 || content[i - 1] === '\n') {
+      const lineEnd = content.indexOf('\n', i);
+      const line = content.slice(i, lineEnd === -1 ? len : lineEnd);
+      const fenceMatch = FenceLineStartReg.exec(line);
+      if (fenceMatch) {
+        const fenceChar = fenceMatch[1][0];
+        const fenceLen = fenceMatch[1].length;
+        const closeReg = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`);
+        let pos = lineEnd === -1 ? len : lineEnd + 1;
+        while (pos < len) {
+          const nextEnd = content.indexOf('\n', pos);
+          const nextLine = content.slice(pos, nextEnd === -1 ? len : nextEnd);
+          pos = nextEnd === -1 ? len : nextEnd + 1;
+          if (closeReg.test(nextLine)) {
+            break;
+          }
+        }
+        i = pos;
+        continue;
       }
     }
 
-    const kind = match[1].toLowerCase() as 'think' | 'retrieving';
-    const body = match[2];
-    const closed = Boolean(match[3]);
-
-    if (body.trim().length > 0 || !closed) {
-      segments.push({ kind, text: body, closed });
+    // Skip inline code spans (`...`).
+    if (content[i] === '`') {
+      let tickEnd = i;
+      while (tickEnd < len && content[tickEnd] === '`') tickEnd++;
+      const delim = content.slice(i, tickEnd);
+      const closeIdx = content.indexOf(delim, tickEnd);
+      i = closeIdx === -1 ? tickEnd : closeIdx + delim.length;
+      continue;
     }
-    lastIndex = ReasoningTagReg.lastIndex;
+
+    if (content[i] === '<') {
+      const openMatch = OpenReasoningTagReg.exec(content.slice(i));
+      if (openMatch) {
+        flushMarkdown(i);
+        const kind = openMatch[1].toLowerCase() as 'think' | 'retrieving';
+        const bodyStart = i + openMatch[0].length;
+        const closeTag = `</${kind}>`;
+        const closeIdx = content.toLowerCase().indexOf(closeTag, bodyStart);
+        const closed = closeIdx !== -1;
+        const body = closed
+          ? content.slice(bodyStart, closeIdx)
+          : content.slice(bodyStart);
+
+        if (body.trim().length > 0 || !closed) {
+          segments.push({ kind, text: body, closed });
+        }
+
+        i = closed ? closeIdx + closeTag.length : len;
+        mdStart = i;
+        continue;
+      }
+    }
+
+    i++;
   }
 
-  if (lastIndex < content.length) {
-    const tail = content.slice(lastIndex);
-    if (tail.trim().length > 0) {
-      segments.push({ kind: 'markdown', text: tail });
-    }
-  }
+  flushMarkdown(len);
 
   return segments.length > 0 ? segments : [{ kind: 'markdown', text: '' }];
 }

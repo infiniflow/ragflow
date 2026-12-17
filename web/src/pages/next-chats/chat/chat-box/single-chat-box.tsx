@@ -19,6 +19,7 @@ import { EmptyReference } from '../../utils';
 import { useShowInternet } from '../use-show-internet';
 import { ChatQueue } from '../../chat-stream/queue';
 import { useChatStreamStore } from '../../chat-stream/store';
+import { mergeLocalFiles } from '../../chat-stream/utils';
 import {
   fetchSessionHistory,
   fetchTurn,
@@ -143,6 +144,10 @@ export function SingleChatBox({ conversation }: IProps) {
   );
 
   const handleJumpToBottom = useCallback(() => {
+    if (jumpRefineTimerRef.current !== null) {
+      window.clearTimeout(jumpRefineTimerRef.current);
+      jumpRefineTimerRef.current = null;
+    }
     jumpToBottom?.();
   }, [jumpToBottom]);
 
@@ -200,9 +205,13 @@ export function SingleChatBox({ conversation }: IProps) {
             conversation.chat_id,
             conversationId,
           );
-          if (pending())
+          const currentEntry = pending();
+          if (currentEntry)
             state.patchSession(conversationId, {
-              messages: buildMessageListWithUuid(messages),
+              messages: mergeLocalFiles(
+                buildMessageListWithUuid(messages),
+                currentEntry.messages,
+              ),
               paused: true,
               priority: undefined,
               dispatchBlocked: turn.creation === 'created' && !turn.saved,

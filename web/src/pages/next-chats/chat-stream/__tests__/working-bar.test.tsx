@@ -138,4 +138,38 @@ describe('ChatWorkingBar', () => {
     expect(bar).not.toHaveAttribute('aria-live');
     expect(screen.getByRole('status')).toHaveAttribute('aria-live', 'polite');
   });
+
+  it('preserves elapsed timer baseline when unmounted and remounted mid-turn', () => {
+    jest.useFakeTimers();
+    try {
+      const item = {
+        id: 'm-remount',
+        turn_id: 't-remount',
+        role: MessageType.Assistant,
+        content: '',
+        phase: 'running' as const,
+      };
+
+      const { unmount } = render(<ChatWorkingBar item={item} loading />);
+      act(() => {
+        jest.advanceTimersByTime(1200);
+      });
+      expect(screen.getByTestId('chat-working-bar')).toHaveTextContent('1.2s');
+
+      // Simulate scrolling away (virtualizer unmounts row) for 500ms, then returning.
+      unmount();
+      act(() => {
+        jest.advanceTimersByTime(500);
+      });
+
+      render(<ChatWorkingBar item={item} loading />);
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+
+      expect(screen.getByTestId('chat-working-bar')).toHaveTextContent('1.8s');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

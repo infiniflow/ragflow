@@ -40,13 +40,15 @@ export function useSmartAutoScroll({
   composerRef,
 }: UseSmartAutoScrollOptions) {
   const shouldFollowRef = useRef(false);
+  const pendingFollowConversationIdRef = useRef<string | null>(null);
   const suppressReattachRef = useRef(false);
   const isStreamingRef = useRef(isStreaming);
   const isAtBottomRef = useRef(true);
   const [isAtBottom, setIsAtBottom] = useState(true);
 
-  const startAutoScroll = useCallback(() => {
+  const startAutoScroll = useCallback((targetConversationId?: string) => {
     shouldFollowRef.current = true;
+    pendingFollowConversationIdRef.current = targetConversationId ?? null;
     suppressReattachRef.current = false;
     isAtBottomRef.current = true;
     setIsAtBottom(true);
@@ -54,6 +56,7 @@ export function useSmartAutoScroll({
 
   const pauseAutoFollow = useCallback(() => {
     shouldFollowRef.current = false;
+    pendingFollowConversationIdRef.current = null;
     suppressReattachRef.current = true;
   }, []);
 
@@ -75,6 +78,16 @@ export function useSmartAutoScroll({
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+
+    // Preserve a follow request started right before a new conversation's
+    // route change committed so the first streamed answer stays pinned.
+    if (
+      pendingFollowConversationIdRef.current &&
+      pendingFollowConversationIdRef.current === conversationId
+    ) {
+      shouldFollowRef.current = true;
+      pendingFollowConversationIdRef.current = null;
+    }
 
     const handleWheel = (event: WheelEvent) => {
       // Ignore pure horizontal panning (e.g. wide tables or code blocks).

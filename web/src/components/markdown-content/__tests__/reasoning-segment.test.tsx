@@ -35,6 +35,23 @@ describe('splitReasoningSegments', () => {
       { kind: 'markdown', text: 'Answer text' },
     ]);
   });
+
+  it('ignores literal <think> tags inside fenced code blocks and inline code spans', () => {
+    const md = [
+      'Inline `<think>` example.',
+      '',
+      '```xml',
+      '<think>',
+      '  <step>sample</step>',
+      '```',
+      '',
+      'Visible paragraph after fence.',
+    ].join('\n');
+
+    expect(splitReasoningSegments(md)).toEqual([
+      { kind: 'markdown', text: md },
+    ]);
+  });
 });
 
 describe('ReasoningSegment auto-collapse', () => {

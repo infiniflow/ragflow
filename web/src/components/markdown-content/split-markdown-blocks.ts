@@ -1,13 +1,16 @@
-const ReferenceDefReg = /(?:^|\n)\s*\[[^\]]+\]:\s/;
+const ReferenceDefReg = /(?:^|\n)\s*\[[^\]]+\]:\s*\S/;
 const FenceStartReg = /^\s{0,3}(`{3,}|~{3,})/;
 const MathDollarLineReg = /^\s*\$\$\s*$/;
 const MathBracketOpenReg = /^\s*\\\[\s*$/;
 const MathBracketCloseReg = /^\s*\\\]\s*$/;
-const HtmlBlockOpenReg = /<(?:details|table)\b/gi;
-const HtmlBlockCloseReg = /<\/(?:details|table)>/gi;
+const HtmlBlockOpenReg =
+  /<(?:details|table|div|section|ul|ol|pre|blockquote)\b/gi;
+const HtmlBlockCloseReg =
+  /<\/(?:details|table|div|section|ul|ol|pre|blockquote)>/gi;
 const InlineCodeSpanReg = /`[^`]*`/g;
 const ListItemStartReg = /^\s{0,3}(?:[-*+]|\d+[.)])\s/;
 const IndentedContinuationReg = /^(?: {2,}|\t)/;
+const IndentedCodeLineReg = /^(?: {4}|\t)/;
 const BlockquoteLineReg = /^\s{0,3}>/;
 
 function findNextNonEmptyLine(lines: string[], fromIndex: number): string {
@@ -79,8 +82,15 @@ export function splitMarkdownBlocks(content: string): string[] {
         const keepBlockquoteTogether =
           BlockquoteLineReg.test(lastNonEmptyLine) &&
           BlockquoteLineReg.test(nextLine);
+        const keepIndentedCodeTogether =
+          IndentedCodeLineReg.test(lastNonEmptyLine) &&
+          IndentedCodeLineReg.test(nextLine);
 
-        if (keepListTogether || keepBlockquoteTogether) {
+        if (
+          keepListTogether ||
+          keepBlockquoteTogether ||
+          keepIndentedCodeTogether
+        ) {
           current.push(line);
           continue;
         }

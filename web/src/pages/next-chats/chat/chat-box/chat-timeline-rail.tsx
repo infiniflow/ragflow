@@ -589,7 +589,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
         onMouseLeave={scheduleClosePanel}
         onFocus={openPanel}
         onBlur={scheduleClosePanel}
-        className="pointer-events-auto flex flex-col items-end gap-1.5 rounded-full py-2 pl-2 pr-0.5"
+        className="pointer-events-auto flex max-h-[60vh] flex-col items-end gap-1.5 overflow-y-auto rounded-full py-2 pl-2 pr-0.5 scrollbar-none"
       >
         {turns.map((turn, idx) => {
           const isActive = idx === activeTurnIdx;

@@ -186,7 +186,7 @@ export const useSendMessage = (
         conversationId,
       };
 
-      startAutoScroll();
+      startAutoScroll(conversationId);
       appendQuestion(conversationId, questionMessage);
       sendMessage({
         message: questionMessage,
@@ -275,7 +275,7 @@ export const useSendMessage = (
 
       // Pin to bottom through the whole streaming lifecycle so the assistant
       // avatar and expanding answer never sink below the composer.
-      startAutoScroll();
+      startAutoScroll(targetConversationId);
 
       // Route the question to the conversation it was asked in, not whichever
       // is currently displayed.

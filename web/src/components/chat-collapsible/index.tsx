@@ -44,16 +44,25 @@ export const ChatCollapsible = memo(function ChatCollapsible({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const isControlled = controlledOpen !== undefined;
   const expanded = isControlled ? controlledOpen : uncontrolledOpen;
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
   // Set DOM `inert` imperatively (React 18 does not forward boolean `inert`
-  // cleanly) so keyboard Tab focus cannot enter collapsed panels.
+  // cleanly) so keyboard Tab focus cannot enter collapsed panels, and return
+  // focus to the trigger if collapsing hides the focused descendant.
   useEffect(() => {
     const el = panelRef.current;
     if (!el) return;
     if (expanded) {
       el.removeAttribute('inert');
     } else {
+      if (
+        typeof document !== 'undefined' &&
+        document.activeElement &&
+        el.contains(document.activeElement)
+      ) {
+        triggerRef.current?.focus();
+      }
       el.setAttribute('inert', '');
     }
   }, [expanded]);
@@ -69,6 +78,7 @@ export const ChatCollapsible = memo(function ChatCollapsible({
   return (
     <div className={cn('min-w-0', className)} data-testid={testId}>
       <Button
+        ref={triggerRef}
         variant="static"
         size="auto"
         type="button"

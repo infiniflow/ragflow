@@ -105,6 +105,30 @@ function deriveWorkingLabel(
   return { key: 'running', label: t('chat.turn.running') };
 }
 
+// Preserve live timer start baselines outside virtualized rows so scrolling
+// away from a running reply and returning does not restart the clock at 0.0s.
+const MaxTrackedTurnStarts = 64;
+const turnStartTimes = new Map<string, number>();
+
+function getOrSeedTurnStart(turnKey: string, serverElapsedMs: number): number {
+  const now = Date.now();
+  const existing = turnStartTimes.get(turnKey);
+  if (existing !== undefined) {
+    const adjusted = Math.min(existing, now - serverElapsedMs);
+    turnStartTimes.set(turnKey, adjusted);
+    return adjusted;
+  }
+  if (turnStartTimes.size >= MaxTrackedTurnStarts) {
+    const oldestKey = turnStartTimes.keys().next().value;
+    if (oldestKey !== undefined) {
+      turnStartTimes.delete(oldestKey);
+    }
+  }
+  const seeded = now - serverElapsedMs;
+  turnStartTimes.set(turnKey, seeded);
+  return seeded;
+}
+
 /**
  * Live status row anchored at the very bottom of the active assistant reply
  * (below all process blocks and streamed markdown), pairing a breathing
@@ -114,6 +138,7 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
   const { t } = useTranslation();
   const phase = item.phase ?? item.status;
   const isLive = loading || isLiveTurnPhase(phase);
+  const turnKey = item.turn_id ?? item.clientKey ?? item.id;
 
   const serverElapsedMs = item.turn_view?.elapsed_ms ?? 0;
   const serverElapsedRef = useRef(serverElapsedMs);
@@ -125,15 +150,17 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
 
   useEffect(() => {
     if (!isLive) {
+      turnStartTimes.delete(turnKey);
       return;
     }
 
-    let startedAt = Date.now() - serverElapsedRef.current;
+    let startedAt = getOrSeedTurnStart(turnKey, serverElapsedRef.current);
     const timer = window.setInterval(() => {
       const now = Date.now();
       const localElapsed = now - startedAt;
       if (serverElapsedRef.current > localElapsed) {
         startedAt = now - serverElapsedRef.current;
+        turnStartTimes.set(turnKey, startedAt);
         setElapsedMs(serverElapsedRef.current);
       } else {
         setElapsedMs(localElapsed);
@@ -143,7 +170,7 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
     return () => {
       window.clearInterval(timer);
     };
-  }, [isLive]);
+  }, [isLive, turnKey]);
 
   const status = useMemo(
     () => (isLive ? deriveWorkingLabel(item, t) : null),

@@ -104,4 +104,30 @@ describe('splitMarkdownBlocks', () => {
       'Second paragraph should still split into its own block.',
     ]);
   });
+
+  it('recognizes reference definitions without whitespace after the colon', () => {
+    const md = 'Read [docs].\n\n[docs]:https://example.com';
+
+    expect(splitMarkdownBlocks(md)).toEqual([md]);
+  });
+
+  it('keeps supported raw HTML containers intact across blank lines', () => {
+    const md = 'Intro\n\n<ul>\n\n<li>one</li>\n\n</ul>\n\nOutro';
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      'Intro',
+      '<ul>\n\n<li>one</li>\n\n</ul>',
+      'Outro',
+    ]);
+  });
+
+  it('preserves blank lines inside 4-space indented code blocks', () => {
+    const md = 'Example:\n\n    first\n\n    second\n\nDone.';
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      'Example:',
+      '    first\n\n    second',
+      'Done.',
+    ]);
+  });
 });

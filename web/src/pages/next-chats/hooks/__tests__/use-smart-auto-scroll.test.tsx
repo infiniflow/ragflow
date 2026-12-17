@@ -357,4 +357,64 @@ describe('useSmartAutoScroll', () => {
 
     expect(container.scrollTo).toHaveBeenLastCalledWith({ top: 1350 });
   });
+
+  it('preserves follow request across new-conversation route switch on first send', () => {
+    const container = createScrollContainer({
+      scrollHeight: 600,
+      clientHeight: 500,
+      scrollTop: 0,
+    });
+    const containerRef = { current: container.el };
+
+    const { result, rerender } = renderHook(
+      ({ conversationId, messages, isStreaming }) =>
+        useSmartAutoScroll({
+          conversationId,
+          messages,
+          isStreaming,
+          containerRef,
+        }),
+      {
+        initialProps: {
+          conversationId: '',
+          messages: [] as IMessage[],
+          isStreaming: false,
+        },
+      },
+    );
+
+    // First send requests follow for the newly created conversation before route commits.
+    act(() => {
+      result.current.startAutoScroll('conv-new');
+    });
+    container.scrollTo.mockClear();
+
+    // Route switches to 'conv-new' with the live turn already streaming.
+    container.setScrollHeight(900);
+    rerender({
+      conversationId: 'conv-new',
+      messages: [
+        { id: 'q1', role: MessageType.User, content: 'First question' },
+        { id: 'q1', role: MessageType.Assistant, content: 'First chunk' },
+      ],
+      isStreaming: true,
+    });
+
+    // Subsequent growth must stay pinned to bottom.
+    container.setScrollHeight(1250);
+    rerender({
+      conversationId: 'conv-new',
+      messages: [
+        { id: 'q1', role: MessageType.User, content: 'First question' },
+        {
+          id: 'q1',
+          role: MessageType.Assistant,
+          content: 'First chunk + more text',
+        },
+      ],
+      isStreaming: true,
+    });
+
+    expect(container.scrollTo).toHaveBeenLastCalledWith({ top: 1250 });
+  });
 });
