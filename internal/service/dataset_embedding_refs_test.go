@@ -76,3 +76,34 @@ func TestDatasetEmbeddingModelResolvesBuiltinBareName(t *testing.T) {
 		t.Fatalf("resolved model = %+v, want builtin BAAI/bge-m3", info)
 	}
 }
+
+// A builtin composite name can be longer than the 35-char tenant_*_id columns
+// (e.g. "BAAI/bge-small-en-v1.5@Local@Builtin"). It has no tenant_model row, so
+// the authoritative embd_id keeps the full reference and tenant_embd_id stays
+// NULL. Dual-writing the composite into tenant_embd_id overflowed the column on
+// MySQL (Error 1406) and broke default-model selection.
+func TestSetModelSettingsBuiltinEmbeddingLeavesTenantIDNull(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	seedModelProviderServiceScope(t, db)
+	ctx := serviceTestContext(t, "user-1", "user-1")
+
+	const longBuiltinRef = "BAAI/bge-small-en-v1.5@Local@Builtin"
+	code, err := NewUserTenantService().SetModelSettings(ctx, &SetModelSettingsRequest{
+		DefaultModel: &DefaultModelSelection{ModelType: "embedding", ModelID: longBuiltinRef},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("SetModelSettings(embedding, %q): code=%v err=%v", longBuiltinRef, code, err)
+	}
+
+	var saved entity.UserTenant
+	if err := db.Where("id = ?", "user-tenant-1").Take(&saved).Error; err != nil {
+		t.Fatal(err)
+	}
+	if saved.EmbdID != longBuiltinRef {
+		t.Errorf("stored embd_id = %q, want the full builtin reference %q", saved.EmbdID, longBuiltinRef)
+	}
+	if saved.TenantEmbdID != nil {
+		t.Errorf("stored tenant_embd_id = %q, want NULL for a builtin model", *saved.TenantEmbdID)
+	}
+}

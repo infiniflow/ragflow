@@ -245,13 +245,19 @@ func (s *UserTenantService) SetModelSettings(ctx context.Context, req *SetModelS
 			modelUpdates[idField] = modelRef
 			continue
 		}
-		// The *_id columns are authoritative: persist the resolved row id (or
-		// the original reference for builtin models) into both the authoritative
-		// column and the legacy tenant_*_id column so dual-written state stays
-		// identical and readers never receive a composite display name.
+		// The authoritative *_id column persists the resolved row id, or the
+		// original reference for builtin models (which have no row id).
+		// The legacy tenant_*_id column is sized for a row id or a gp- ref
+		// (35 chars); a builtin composite name can exceed that and would fail
+		// the write (MySQL 1406). Builtins have no row id anyway and readers no
+		// longer consult that column, so leave it NULL for them.
 		writeRef := ModelWriteRef(modelRef, info.ID)
 		modelUpdates[legacyField] = writeRef
-		modelUpdates[idField] = writeRef
+		if info.ID != "" {
+			modelUpdates[idField] = writeRef
+		} else {
+			modelUpdates[idField] = nil
+		}
 	}
 	if len(modelUpdates) == 0 {
 		return common.CodeSuccess, nil

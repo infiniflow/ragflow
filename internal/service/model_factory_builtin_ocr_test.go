@@ -139,9 +139,10 @@ func TestResolveInfoBuiltinOCRRequiresTenant(t *testing.T) {
 
 // The front-end sends a bare engine reference as {model_id: "deepdoc"} (its
 // parseModelValue returns null for a value with no '@'). A builtin engine has
-// no row id, so ModelWriteRef keeps the original reference; both the
-// authoritative column and the dual-written tenant-id column carry it, and
-// listing the defaults resolves the same reference back.
+// no row id, so ModelWriteRef keeps the original reference in the authoritative
+// column while the legacy tenant-id column stays NULL (it is sized for a row
+// id or gp- ref and cannot hold a long composite name). Listing the defaults
+// resolves the same reference back.
 func TestBuiltinOCRDefaultSaveAndListRoundTrip(t *testing.T) {
 	db := setupModelProviderServiceTestDB(t)
 	useModelProviderServiceTestDB(t, db)
@@ -163,8 +164,8 @@ func TestBuiltinOCRDefaultSaveAndListRoundTrip(t *testing.T) {
 	if saved.OCRID == nil || *saved.OCRID != "deepdoc" {
 		t.Errorf("stored ocr_id = %v, want deepdoc", saved.OCRID)
 	}
-	if saved.TenantOCRID == nil || *saved.TenantOCRID != "deepdoc" {
-		t.Errorf("stored tenant_ocr_id = %v, want dual-written deepdoc", saved.TenantOCRID)
+	if saved.TenantOCRID != nil {
+		t.Errorf("stored tenant_ocr_id = %v, want NULL for a builtin model", *saved.TenantOCRID)
 	}
 
 	items, err := svc.ListDefaultModels(ctx)
