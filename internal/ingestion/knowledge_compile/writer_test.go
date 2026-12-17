@@ -858,3 +858,56 @@ func TestStripMergedSourcesPreservesStructureProvenance(t *testing.T) {
 		t.Fatalf("only the fully retracted edge should be removed: updates %v deletes %v", eng.updated, eng.deleteConds)
 	}
 }
+
+func TestProcessBatchUnscopedStructureSupport(t *testing.T) {
+	tree := kccommon.Product{DocID: "doc", Variant: kccommon.VariantTree, Content: "summary", Meta: map[string]any{"kind": "root"}}
+	graph := kccommon.Product{DocID: "doc", Variant: kccommon.VariantStructure, Meta: map[string]any{"kind": "entity", "name": "A"}}
+	mindmap := graph
+	mindmap.Variant = kccommon.VariantMindmap
+	for _, tc := range []struct {
+		name            string
+		engine          string
+		variants        []string
+		products        []kccommon.Product
+		wantUnsupported bool
+	}{
+		{"tree only", "oceanbase", nil, []kccommon.Product{tree}, false},
+		{"tree replacing old graph", "elasticsearch", nil, []kccommon.Product{tree}, false},
+		{"graph output", "oceanbase", nil, []kccommon.Product{tree, graph}, true},
+		{"mind map output", "oceanbase", nil, []kccommon.Product{mindmap}, true},
+		{"explicit graph without output", "oceanbase", []string{"structure"}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nav := installRecordingNav(t)
+			eng := &fakeEngine{engineType: tc.engine}
+			if tc.engine == "elasticsearch" {
+				eng.searchChunks = []map[string]any{{
+					"id": "old", "type_kwd": "entity", "scope_kwd": "dataset", "compile_kwd": "graph", "name_kwd": "A", "source_doc_ids": []string{"doc"},
+				}}
+			}
+			consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{products: tc.products}), WithWriter(engineWriter{eng: eng}),
+				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
+				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			err := consumer.processBatch(t.Context(), "tenant", "kb", "", []BacklogEntry{{
+				DocID: "doc", EventType: string(EventTypeCompleted), Variants: tc.variants,
+			}}, nil)
+			if tc.wantUnsupported {
+				if err == nil || !strings.Contains(err.Error(), "dataset structure graph unsupported") {
+					t.Fatalf("expected unsupported graph error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(nav.upserted) != 1 || nav.upserted[0].Summary != tree.Content {
+				t.Fatalf("missing navigation summary: %v", nav.upserted)
+			}
+			if tc.engine == "elasticsearch" && !slices.ContainsFunc(eng.deleteConds, func(cond map[string]any) bool {
+				return slices.Contains(firstStringSlice(cond["id"]), "old")
+			}) {
+				t.Fatalf("stale graph survived: %v", eng.deleteConds)
+			}
+		})
+	}
+}

@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/nav"
 )
 
 func wikiContributionTestProduct(slug, content string, chunkIDs ...string) kccommon.Product {
@@ -71,6 +70,7 @@ func TestDiffWikiDocumentContributionTreatsDisabledDocumentAsRetraction(t *testi
 }
 
 func TestProcessBatchStripsWikiSourcesBeforeStructureFailure(t *testing.T) {
+	installRecordingNav(t)
 	// The engine can update Wiki pages but cannot rebuild a structure graph.
 	eng := &stripEngine{fakeEngine: &fakeEngine{engineType: "unsupported"}, rows: []map[string]any{{
 		"id": "page", "scope_kwd": "dataset", "available_int": 1,
@@ -97,9 +97,7 @@ func TestProcessBatchStripsWikiSourcesBeforeStructureFailure(t *testing.T) {
 
 func TestProcessBatchRetractionWithoutWikiContributionSkipsMerge(t *testing.T) {
 	store := &memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}
-	previousNav := nav.GetNavService()
-	nav.SetNavService(&recordingNavService{})
-	t.Cleanup(func() { nav.SetNavService(previousNav) })
+	installRecordingNav(t)
 	fw := &fakeWriter{}
 	factoryCalled := false
 	consumer := NewConsumer(NewFakeScheduler(),

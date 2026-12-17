@@ -61,6 +61,8 @@ type Writer interface {
 	ProjectWikiGraph(ctx context.Context, tenant, kb string) error
 	// DropWikiGraph deletes every wiki_entity / wiki_relation row for the dataset.
 	DropWikiGraph(ctx context.Context, tenant, kb string) error
+	// SupportsDatasetStructure reports whether previous graph rows can exist.
+	SupportsDatasetStructure() bool
 	// MergeStructure replaces the specified document variants and rebuilds
 	// affected dataset entities and relations from their surviving sources.
 	MergeStructure(ctx context.Context, tenant, kb string, products []kccommon.Product, replaced map[string][]string) error
@@ -332,7 +334,7 @@ const (
 	pageRemovalByDocDelete   = "Removed because its source document was deleted"
 )
 
-// datasetStructureSupported reports whether the running doc engine can filter
+// SupportsDatasetStructure reports whether the running doc engine can filter
 // the dataset-structure fields (type_kwd + scope_kwd + raw
 // compile_kwd) this feature writes/deletes. Infinity, Elasticsearch, and
 // OpenSearch support them today; OceanBase/SeekDB/SereneDB have explicit schemas that lack
@@ -341,7 +343,7 @@ const (
 // those engines never leave partial state or hit an unknown-filter error (plan §5).
 // It reads the engine injected via engineWriter.eng rather than the process
 // global, so the dependency is explicit.
-func (w engineWriter) datasetStructureSupported() bool {
+func (w engineWriter) SupportsDatasetStructure() bool {
 	if w.eng == nil {
 		// Engine not initialized (unit tests inject a fake engine directly via
 		// engineWriter.eng). The guard is only meaningful against a real engine
@@ -757,7 +759,7 @@ var structureIdentityFields = []string{
 }
 
 func (w engineWriter) MergeStructure(ctx context.Context, tenant, kb string, products []kccommon.Product, replaced map[string][]string) error {
-	if !w.datasetStructureSupported() {
+	if !w.SupportsDatasetStructure() {
 		return w.errDatasetStructureUnsupported()
 	}
 	if w.eng == nil {
@@ -1728,7 +1730,7 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 	if len(variants) == 0 {
 		// Navigation roles and searchable wiki outputs are separate from the
 		// dataset-scoped structure sweep.
-		if !w.datasetStructureSupported() {
+		if !w.SupportsDatasetStructure() {
 			return w.errDatasetStructureUnsupported()
 		}
 		if recorder := w.versionRecorder(); recorder != nil {
@@ -1777,7 +1779,7 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 				return fmt.Errorf("delete merged (wiki): %w", err)
 			}
 		case kccommon.VariantStructure, kccommon.VariantMindmap:
-			if !w.datasetStructureSupported() {
+			if !w.SupportsDatasetStructure() {
 				return w.errDatasetStructureUnsupported()
 			}
 			// structure/mindmap dataset rows are scope_kwd="dataset" +

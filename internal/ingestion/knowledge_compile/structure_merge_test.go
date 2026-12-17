@@ -19,6 +19,7 @@ func (f *fakeWriter) WriteMerged(context.Context, string, string, []kccommon.Pro
 	f.writeMergedCalls++
 	return nil
 }
+func (f *fakeWriter) SupportsDatasetStructure() bool { return true }
 func (f *fakeWriter) MergeStructure(context.Context, string, string, []kccommon.Product, map[string][]string) error {
 	return nil
 }

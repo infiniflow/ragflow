@@ -48,10 +48,11 @@ func (s *artifactHistoryStub) recordVersions(_ context.Context, _ string, versio
 	return nil
 }
 
-func (s *artifactHistoryStub) recordRemovals(_ context.Context, _ string, version int64, ids []string) {
+func (s *artifactHistoryStub) recordRemovals(_ context.Context, _ string, version int64, ids []string) error {
 	sorted := append([]string(nil), ids...)
 	sort.Strings(sorted)
 	s.removals[version] = append(s.removals[version], sorted...)
+	return nil
 }
 
 // installArtifactHistory swaps the package-level recorders for a stub answering
@@ -630,6 +631,7 @@ func TestMergeStructureRetriesUnconfirmedRemoval(t *testing.T) {
 }
 
 func TestProcessBatchRetractsUnsharedGraphRowsBeforeContributorFailure(t *testing.T) {
+	recorder := installRecordingNav(t)
 	stub := installArtifactHistory(t, 9)
 	failure := errors.New("contributor read failed")
 	eng := &structureStore{contributorErr: failure, fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
@@ -645,6 +647,9 @@ func TestProcessBatchRetractsUnsharedGraphRowsBeforeContributorFailure(t *testin
 	}
 	if err := consumer.processBatch(t.Context(), "tenant", "kb", "", events, nil); !errors.Is(err, failure) {
 		t.Fatalf("want contributor error for retry, got %v", err)
+	}
+	if !slices.Equal(recorder.removed, []string{"deleted", "disabled"}) {
+		t.Fatalf("removed navigation docs %v, want [deleted disabled]", recorder.removed)
 	}
 	if got := eng.ids(); !slices.Equal(got, []string{"shared"}) {
 		t.Fatalf("remaining graph rows %v, want only shared", got)
@@ -692,6 +697,52 @@ func TestStructureRetractionAndReplacementShareOneBatch(t *testing.T) {
 			}
 			if len(eng.deleteConds) != 2 {
 				t.Errorf("want one graph delete and one confirmation cleanup, got %v", eng.deleteConds)
+			}
+		})
+	}
+}
+
+func TestStructureRetainsPendingRemovalOnHistoryFailure(t *testing.T) {
+	for _, stage := range []string{"direct", "batch", "batch head lookup"} {
+		t.Run(stage, func(t *testing.T) {
+			installRecordingNav(t)
+			stub := installArtifactHistory(t, 9)
+			eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+				{"id": "gone", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+			}}}
+			writer := engineWriter{eng: eng}
+			consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{}), WithWriter(writer),
+				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			run := func() error {
+				if stage != "direct" {
+					return consumer.processBatch(t.Context(), "tenant", "kb", "",
+						[]BacklogEntry{{DocID: "old", EventType: string(EventTypeDisabled)}}, nil)
+				}
+				return writer.MergeStructure(WithArtifactVersion(t.Context(), 9), "tenant", "kb", nil, map[string][]string{"old": nil})
+			}
+			failure := errors.New("dataset lookup failed")
+			previousHead := artifactHeadVersion
+			t.Cleanup(func() { artifactHeadVersion = previousHead })
+			if stage == "batch head lookup" {
+				artifactHeadVersion = func(context.Context, string) (int64, error) { return 0, failure }
+			} else {
+				artifactRemovalRecorder = func(context.Context, string, int64, []string) error { return failure }
+			}
+			if err := run(); !errors.Is(err, failure) {
+				t.Fatalf("want history failure for retry, got %v", err)
+			}
+			if len(eng.searchChunks) != 1 || eng.searchChunks[0]["type_kwd"] != pendingStructureRemoval {
+				t.Fatalf("pending record lost on history failure, remaining rows %v", eng.ids())
+			}
+			artifactHeadVersion = previousHead
+			artifactRemovalRecorder = stub.recordRemovals
+			for range 2 {
+				if err := run(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(eng.searchChunks) != 0 || !slices.Equal(stub.removals[9], []string{"gone"}) {
+				t.Fatalf("expected one tombstone after retry, rows %v, history %v", eng.ids(), stub.removals)
 			}
 		})
 	}

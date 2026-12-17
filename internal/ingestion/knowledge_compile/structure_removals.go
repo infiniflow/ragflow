@@ -110,14 +110,16 @@ func (w engineWriter) reconcileStructureRemovals(ctx context.Context, tenant, kb
 		if err != nil {
 			return err
 		}
-		w.finishStructureRemoval(ctx, index, kb, id, removed)
+		if err := w.finishStructureRemoval(ctx, index, kb, id, removed); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func (w engineWriter) finishStructureRemoval(ctx context.Context, index, kb, pendingID string, removed []string) {
+func (w engineWriter) finishStructureRemoval(ctx context.Context, index, kb, pendingID string, removed []string) error {
 	if pendingID == "" {
-		return
+		return nil
 	}
 	ack := func(ctx context.Context) {
 		if _, err := w.eng.DeleteChunks(ctx, map[string]any{"id": []string{pendingID}, "kb_id": kb, "type_kwd": pendingStructureRemoval}, index, kb); err != nil {
@@ -125,7 +127,9 @@ func (w engineWriter) finishStructureRemoval(ctx context.Context, index, kb, pen
 		}
 	}
 	if len(removed) > 0 {
-		w.recordArtifactRemovals(ctx, kb, removed)
+		if err := w.recordArtifactRemovals(ctx, kb, removed); err != nil {
+			return fmt.Errorf("record structure removals: %w", err)
+		}
 		if batch, _ := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch); batch != nil {
 			batch.mu.Lock()
 			if batch.afterRemovals == nil {
@@ -133,10 +137,11 @@ func (w engineWriter) finishStructureRemoval(ctx context.Context, index, kb, pen
 			}
 			batch.afterRemovals[pendingID] = ack
 			batch.mu.Unlock()
-			return
+			return nil
 		}
 	}
 	ack(ctx)
+	return nil
 }
 
 func (w engineWriter) missingStructureRows(ctx context.Context, index, kb string, ids []string) ([]string, error) {
@@ -168,7 +173,9 @@ func (w engineWriter) removeStructureRows(ctx context.Context, tenant, kb string
 		}
 		deleted, err := w.eng.DeleteChunks(ctx, map[string]any{"id": ids, "kb_id": kb}, index, kb)
 		if err == nil && deleted == int64(len(ids)) {
-			w.finishStructureRemoval(ctx, index, kb, pendingID, ids)
+			if err := w.finishStructureRemoval(ctx, index, kb, pendingID, ids); err != nil {
+				return err
+			}
 			continue
 		}
 		// A bulk delete can time out or fail after removing some rows.
@@ -176,7 +183,9 @@ func (w engineWriter) removeStructureRows(ctx context.Context, tenant, kb string
 		if readErr != nil {
 			return errors.Join(err, readErr)
 		}
-		w.finishStructureRemoval(ctx, index, kb, pendingID, removed)
+		if historyErr := w.finishStructureRemoval(ctx, index, kb, pendingID, removed); historyErr != nil {
+			return errors.Join(err, historyErr)
+		}
 		if err != nil {
 			return fmt.Errorf("structure merge remove superseded rows: %w", err)
 		}

@@ -589,13 +589,17 @@ func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product 
 // writes the dataset-level merged products for the claimed closed batch. It
 // returns an error if any reader/dedup/writer step fails so the caller can
 // leave the batch for reclamation instead of acking dropped work.
-func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, entries []BacklogEntry, taskTypes []string) error {
+func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, entries []BacklogEntry, taskTypes []string) (batchErr error) {
 	// Every page this batch writes or retracts belongs to one regeneration, and a
 	// reader restoring the version it leaves must get all of them together: the
 	// accumulator collects them across the writer calls below and the deferred
 	// flush records a single dataset version once the batch is done.
 	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb)
-	defer flushArtifactVersion()
+	defer func() {
+		if err := flushArtifactVersion(); err != nil {
+			batchErr = errors.Join(batchErr, fmt.Errorf("record structure removals: %w", err))
+		}
+	}()
 	if len(taskTypes) == 0 {
 		taskTypes = taskTypesForEntries(entries)
 	}
@@ -715,15 +719,22 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		if len(variants) != 1 || variants[0] != string(kccommon.VariantWiki) {
 			wikiOnly = false
 		}
-		_, retractedEarlier := replaced[entry.DocID]
-		if !retractedEarlier && (len(variants) == 0 || variantsContain(variants, string(kccommon.VariantStructure)) ||
-			variantsContain(variants, string(kccommon.VariantMindmap))) {
-			replaced[entry.DocID] = variants
-		}
+		// Unscoped completions can retire an old graph even when the new
+		// output is empty, but only on engines that can store graph rows.
+		replaceStructure := (len(variants) == 0 && c.writer.SupportsDatasetStructure()) ||
+			variantsContain(variants, string(kccommon.VariantStructure)) ||
+			variantsContain(variants, string(kccommon.VariantMindmap))
 		for _, product := range productsForVariants(wikiDiff.productsByDoc[entry.DocID], variants) {
-			if product.Variant != kccommon.VariantWiki {
-				incoming = append(incoming, product)
+			switch product.Variant {
+			case kccommon.VariantWiki:
+				continue
+			case kccommon.VariantStructure, kccommon.VariantMindmap:
+				replaceStructure = true
 			}
+			incoming = append(incoming, product)
+		}
+		if _, retractedEarlier := replaced[entry.DocID]; !retractedEarlier && replaceStructure {
+			replaced[entry.DocID] = variants
 		}
 	}
 
@@ -736,12 +747,19 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 			return err
 		}
 	}
-	// Retract Wiki sources and graph rows with no surviving source before
-	// a read failure can interrupt reconstruction of shared rows.
+	// Retract Wiki sources, graph rows with no surviving source and navigation
+	// entries before a read failure can interrupt reconstruction of shared rows.
 	if len(retractedDocIDs) > 0 {
 		if err := c.withWriteLock(ctx, kb, token, func() error {
 			return c.writer.StripMergedSources(ctx, tenant, kb, retractedDocIDs)
 		}); err != nil {
+			return err
+		}
+		if err := c.removeNavLocked(ctx, tenant, kb, token, retractedDocIDs); err != nil {
+			if errors.Is(err, errClaimSuperseded) {
+				common.Info("knowledge_compile: batch stale before navigation removal, aborting (rewrite barrier)",
+					zap.String("dataset_id", kb))
+			}
 			return err
 		}
 	}
@@ -763,15 +781,6 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		return nil
 	}
 
-	if len(retractedDocIDs) > 0 {
-		if err := c.removeNavLocked(ctx, tenant, kb, token, retractedDocIDs); err != nil {
-			if errors.Is(err, errClaimSuperseded) {
-				common.Info("knowledge_compile: batch stale before navigation removal, aborting (rewrite barrier)",
-					zap.String("dataset_id", kb))
-			}
-			return err
-		}
-	}
 	if len(completed) == 0 && len(wikiDiff.affectedKeys) == 0 {
 		if err := c.commitWikiContributions(ctx, tenant, kb, wikiDiff.currentByDoc, retractedDocIDs); err != nil {
 			return err
