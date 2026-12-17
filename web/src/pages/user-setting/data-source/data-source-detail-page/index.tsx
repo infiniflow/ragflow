@@ -26,7 +26,10 @@ import { Button } from '@/components/ui/button';
 import { CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { RunningStatus, RunningStatusOld } from '@/constants/knowledge';
-import { shouldDisableEeDataSourceField } from '@/ee/pages/user-setting/data-source/ee-extensions';
+import {
+  prepareEeDataSourceValues,
+  shouldDisableEeDataSourceField,
+} from '@/ee/pages/user-setting/data-source/ee-extensions';
 import { isEqual } from 'lodash';
 import { ArrowLeft, RefreshCcw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -70,6 +73,11 @@ const SourceDetailPage = () => {
     }
   }, [detail, dataSourceInfo]);
 
+  const canConfigure = Boolean(
+    detail &&
+    Object.hasOwn(DataSourceFormDefaultValues, detail.source) &&
+    prepareEeDataSourceValues(detail, detail),
+  );
   const [isDirty, setIsDirty] = useState(false);
 
   const customFields = useMemo(() => {
@@ -180,6 +188,16 @@ const SourceDetailPage = () => {
     fields,
   );
 
+  const handleSave = useCallback(
+    (data: FieldValues) => {
+      const values = prepareEeDataSourceValues(data, detail);
+      if (canConfigure && values) {
+        return handleAddOk(values);
+      }
+    },
+    [canConfigure, detail, handleAddOk],
+  );
+
   const onSubmit = useCallback(() => {
     formRef?.current?.submit();
   }, []);
@@ -269,19 +287,21 @@ const SourceDetailPage = () => {
           <CardContent className="px-5 py-0 flex-1 min-h-0 overflow-y-auto scrollbar-auto">
             <div className="flex min-h-full flex-col gap-10">
               <div className="shrink-0 w-full max-w-3xl">
-                <DynamicForm.Root
-                  ref={formRef}
-                  fields={fields}
-                  onSubmit={(data) => handleAddOk(data)}
-                  defaultValues={defaultValues}
-                />
+                {canConfigure && (
+                  <DynamicForm.Root
+                    ref={formRef}
+                    fields={fields}
+                    onSubmit={handleSave}
+                    defaultValues={defaultValues}
+                  />
+                )}
               </div>
               <div className="flex shrink-0 justify-between gap-2 w-full max-w-3xl">
                 <Button
                   type="button"
                   variant="outline"
                   onClick={handleTest}
-                  disabled={testLoading}
+                  disabled={testLoading || !canConfigure}
                 >
                   <RefreshCcw
                     size={14}
@@ -292,7 +312,11 @@ const SourceDetailPage = () => {
                 <Button
                   type="button"
                   onClick={handlePrimaryAction}
-                  disabled={addLoading || statusUpdateLoading}
+                  disabled={
+                    addLoading ||
+                    statusUpdateLoading ||
+                    (!canConfigure && actionMode !== 'stop')
+                  }
                   loading={
                     (addLoading && actionMode === 'save') ||
                     (statusUpdateLoading && actionMode !== 'save')

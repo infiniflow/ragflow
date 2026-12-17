@@ -102,6 +102,12 @@ check still applies. Identity snapshots follow the sync log's retention. Retaine
 depend on live resources; existing user-deletion and rebuild operations that
 remove whole sync logs keep their behavior.
 
+Connector schema upgrades remain in `internal/dao/connector_identity_migration.go`.
+Startup checks for a missing revision column even when the numbered database
+version is current. `ragflow_server --migrate` applies the idempotent DAO step
+under the migration lock without replaying the baseline or advancing a version
+marker. Community builds create no enterprise identity table.
+
 ### Historical baseline execution order
 
 The baseline runs from [the legacy migration wrapper](https://github.com/infiniflow/ragflow/blob/main/internal/migration/legacy.go).
@@ -123,6 +129,7 @@ The baseline runs from [the legacy migration wrapper](https://github.com/infinif
 15. `migrateAgentSessionVersions` — restores live drafts for automatically pinned sessions, removes obsolete workflow storage, and records `v1.0.0.6`. Desktop SQLite runs this step after converging the schema.
 16. `migrateLegacyLicense` — decrypts each `license` row and deletes only V1 payloads, recording `v1.0.0.7` when a row was deleted and `v1.0.0.8` when every row is valid V2. This clears V1 license payloads that `DecodeLicenseV2` cannot parse while preserving valid V2 licenses; the admin creates a fresh V2 trial license on startup when the table is empty. A payload that cannot be classified leaves the whole step a no-op: no row is deleted and no version is recorded.
 17. `migrateSuperuserModelProviderScope` (enterprise only) — reads users with `is_superuser = 1` and clears `tenant_id` and `user_id` on their `tenant_model_provider` rows, then records `v1.0.0.9` in `mysql_migration.enterprise.superuser_provider.version`. Superusers configure providers through the admin API where providers are system scoped, so the tenant-scoped rows copied from legacy `tenant_llm` data are not reachable for them. The stage runs after the tenant model data migration and the `user_id` backfill in `migratePermissions`. If a system provider with the same `provider_name` already exists, the duplicate tenant-scoped row is removed and its `tenant_model_instance` / `tenant_model` references are repointed to the system row so the user-scoped unique index stays valid. The community build runs a no-op stub: providers there are always user-scoped.
+18. `MigrateConnectorIdentitySchema` — ensures `connector.config_revision` with zero as the initial value and preserves stored configuration and revision values. Its enterprise hook creates the document identity evidence table.
 
 The baseline also ensures `user.last_login_tenant`, adds conversation-list indexes, ensures `ingestion_task.pipeline_log_id`, and seeds system settings.
 
@@ -160,6 +167,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000009` | Add nullable turn snapshots to chat messages | Explicit migration runner, column presence |
 | `000010` | Create turn and operation receipts with request and execution ownership indexes | Explicit migration runner, table and index presence |
 | `000011` | Add `sync_logs.fetch_retry_set`, the retry set a run hands to the next sync task | Explicit migration runner, column presence |
+| Unversioned | Fence connector publication, completion and pruning with `config_revision` | Historical DAO connector migration, column presence |
 | `000012` | Add the zero-copy source columns on `document`, `file`, `connector` and `connector2kb` | Explicit migration runner |
 | `000013` | Backfill `document.source_dir` from `document.source_locator` for mirrored documents | Explicit migration runner |
 | `000014` (EE, no-op in OSS) | Clear `tenant_id` on system-role `role_default_model` rows and convert composite `model@instance@provider#tenant` `model_id` values to `tenant_model.id` UUIDs; ambiguous or unresolved references are left untouched | Explicit migration runner |
