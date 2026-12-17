@@ -168,6 +168,15 @@ func WithAgentDeltaSink(ctx context.Context, sink AgentDeltaSink) context.Contex
 	return context.WithValue(ctx, agentDeltaSinkCtxKey{}, &agentDeltaSinkState{sink: sink})
 }
 
+// WithoutAgentMessageEmission detaches the visible Agent message emitter and
+// deferred delta sink from ctx. Nested Agents invoked as tools own no visible
+// stream: they must not emit into or reset their parent's emission scope.
+func WithoutAgentMessageEmission(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, agentDeltaSinkCtxKey{}, (*agentDeltaSinkState)(nil))
+	ctx = context.WithValue(ctx, agentMessageEmitterCtxKey{}, (*agentMessageEmitterState)(nil))
+	return ctx
+}
+
 func agentDeltaSinkFromContext(ctx context.Context) *agentDeltaSinkState {
 	sink, _ := ctx.Value(agentDeltaSinkCtxKey{}).(*agentDeltaSinkState)
 	return sink
