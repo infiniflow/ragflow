@@ -21,6 +21,9 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -473,5 +476,149 @@ func TestWebhookUnknownTemplateFieldIsAnErrorNotSilence(t *testing.T) {
 	}
 	if strings.Contains(result.Message, "code=") {
 		t.Fatalf("the template must not render: message=%q", result.Message)
+	}
+}
+
+// TestWebhookBodyReachesInvokeVariables is a Begin(Webhook) → Invoke canvas
+// whose Invoke fills its request from `variables` rows bound by
+// `ref: begin@body.*` rather than a literal. The webhook body reaches Begin
+// fine; what this pins is that it survives the next hop, where the payload
+// used to be mistaken for a configured request body.
+func TestWebhookBodyReachesInvokeVariables(t *testing.T) {
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"accepted":true,"workorder_id":"WO-0001"}`))
+	}))
+	defer srv.Close()
+	// Invoke's SSRF guard refuses loopback unless ALLOW_ANY_HOST is on; the
+	// existing component tests use the same switch.
+	t.Setenv("ALLOW_ANY_HOST", "true")
+
+	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
+		"execution_mode": "Streaming",
+		"schema": map[string]any{"body": map[string]any{
+			"properties": map[string]any{
+				"device_id":  map[string]any{"type": "string"},
+				"alert_code": map[string]any{"type": "string"},
+			},
+		}},
+	})
+	components := cv.DSL["components"].(map[string]any)
+	components["begin"].(map[string]any)["downstream"] = []string{"workorder"}
+	components["workorder"] = map[string]any{
+		"obj": map[string]any{"component_name": "Invoke", "params": map[string]any{
+			"url":     srv.URL,
+			"method":  "POST",
+			"timeout": 10,
+			"variables": []any{
+				map[string]any{"key": "device_id", "type": "string", "value": "",
+					"ref": "begin@body.device_id"},
+				map[string]any{"key": "alert_code", "type": "string", "value": "",
+					"ref": "begin@body.alert_code"},
+			},
+		}},
+		"upstream":   []string{"begin"},
+		"downstream": []string{"message"},
+	}
+	components["message"] = map[string]any{
+		"obj": map[string]any{"component_name": "Message", "params": map[string]any{
+			"content": "{{workorder@result}}",
+		}},
+		"upstream": []string{"workorder"},
+	}
+	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
+	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test",
+		`{"device_id":"CNC-07","alert_code":"E-1042"}`, "application/json")
+
+	h.Webhook(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("webhook status = %d; body=%s", w.Code, w.Body.String())
+	}
+	var sent map[string]any
+	if err := json.Unmarshal([]byte(gotBody), &sent); err != nil {
+		t.Fatalf("Invoke sent %q, want JSON: %v", gotBody, err)
+	}
+	if sent["device_id"] != "CNC-07" || sent["alert_code"] != "E-1042" {
+		t.Fatalf("Invoke sent %q, want the request body fields", gotBody)
+	}
+}
+
+// TestWebhookZeroPaddedIntegerReachesInvoke pins the end of the padded-number
+// path: `order_id=00018446744073709551615` overflows int64 with a range error,
+// and keeping the padded text as a json.Number made the value un-serializable,
+// so the downstream Invoke died at json.Marshal before any outbound request
+// left. The coercion normalises the digits, as the reference does, so the
+// Invoke POSTs the canonical value.
+func TestWebhookZeroPaddedIntegerReachesInvoke(t *testing.T) {
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"accepted":true}`))
+	}))
+	defer srv.Close()
+	t.Setenv("ALLOW_ANY_HOST", "true")
+
+	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
+		"execution_mode": "Streaming",
+		"schema": map[string]any{"body": map[string]any{
+			"properties": map[string]any{
+				"order_id": map[string]any{"type": "number"},
+			},
+			"required": []any{"order_id"},
+		}},
+	})
+	components := cv.DSL["components"].(map[string]any)
+	components["begin"].(map[string]any)["downstream"] = []string{"workorder"}
+	components["workorder"] = map[string]any{
+		"obj": map[string]any{"component_name": "Invoke", "params": map[string]any{
+			"url":    srv.URL,
+			"method": "POST",
+			"variables": []any{
+				map[string]any{"key": "order_id", "type": "number", "value": "",
+					"ref": "begin@body.order_id"},
+			},
+		}},
+		"upstream": []string{"begin"},
+	}
+	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
+	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test",
+		"order_id=00018446744073709551615", "application/x-www-form-urlencoded")
+
+	h.Webhook(c)
+
+	var result struct {
+		Message string `json:"message"`
+		Success bool   `json:"success"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode response: %v; body=%s", err, w.Body.String())
+	}
+	if !result.Success {
+		t.Fatalf("webhook failed: %s — the padded integer broke the Invoke encode", w.Body.String())
+	}
+	// UseNumber keeps the server-side assertion exact: a float64 decode would
+	// round 18446744073709551615 and mask a fidelity regression.
+	var sent map[string]any
+	decoder := json.NewDecoder(strings.NewReader(gotBody))
+	decoder.UseNumber()
+	if err := decoder.Decode(&sent); err != nil {
+		t.Fatalf("Invoke sent %q, want JSON: %v", gotBody, err)
+	}
+	// The number must arrive as the exact canonical integer, not the padded
+	// text and not a rounded float.
+	number, ok := sent["order_id"].(json.Number)
+	if !ok {
+		t.Fatalf("Invoke sent order_id = %#v (%T), want the exact integer", sent["order_id"], sent["order_id"])
+	}
+	if number.String() != "18446744073709551615" {
+		t.Fatalf("Invoke sent order_id = %s, want the canonical digits", number)
 	}
 }
