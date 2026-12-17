@@ -46,9 +46,7 @@ import {
   escapeUnmatchedAngleBrackets,
   parseCitationIndex,
   preprocessLaTeX,
-  replaceRetrievingToSection,
   replaceTextByOldReg,
-  replaceThinkToSection,
   unescapeAngleBrackets,
 } from '@/utils/chat';
 import classNames from 'classnames';
@@ -160,7 +158,7 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
     const safeContent = escapeUnmatchedAngleBrackets(rawText);
 
     let text = DOMPurify.sanitize(safeContent, {
-      ADD_TAGS: ['think', 'section', 'details', 'summary', 'retrieving'],
+      ADD_TAGS: ['section', 'details', 'summary'],
       ADD_ATTR: ['class'],
     });
 
@@ -168,17 +166,8 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
       text = t('chat.searching');
     }
     const nextText = replaceTextByOldReg(text);
-    const thinkSummary = loading
-      ? `${t('chat.thinking')}...`
-      : t('chat.thought');
     return unescapeAngleBrackets(
       pipe(
-        (value: string) =>
-          structured
-            ? value
-            : replaceRetrievingToSection(
-                replaceThinkToSection(value, thinkSummary),
-              ),
         preprocessLaTeX,
         (value: string) =>
           structured

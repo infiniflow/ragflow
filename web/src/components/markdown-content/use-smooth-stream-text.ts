@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 
 const BaseCharsPerSecond = 85;
 const CatchupDivisor = 7;
+// Animate short initial chunks (e.g. first SSE flush after thinking/tool steps)
+// from character 0, while avoiding replaying long transcripts when switching
+// back into an already-streaming conversation.
+const InitialChunkAnimateMaxLen = 120;
 
 /**
  * Advances `cursor` by at least `step` characters without splitting surrogate
@@ -65,10 +69,15 @@ export function advanceStreamCursor(
  *   replaying already-received text from character 0.
  */
 export function useSmoothStreamText(content: string, loading: boolean): string {
-  const [displayedLen, setDisplayedLen] = useState<number>(
-    () => content.length,
-  );
-  const cursorRef = useRef<number>(content.length);
+  const initialLen =
+    loading &&
+    typeof requestAnimationFrame !== 'undefined' &&
+    content.length > 0 &&
+    content.length <= InitialChunkAnimateMaxLen
+      ? 0
+      : content.length;
+  const [displayedLen, setDisplayedLen] = useState<number>(initialLen);
+  const cursorRef = useRef<number>(initialLen);
   const targetRef = useRef<string>(content);
   const lastFrameRef = useRef<number>(0);
 

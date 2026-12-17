@@ -7,7 +7,7 @@ import { buildMessageListWithUuid } from '@/utils/chat';
 import { IMessage, Message } from '@/interfaces/database/chat';
 import notification from '@/utils/notification';
 import { trim } from 'lodash';
-import { useCallback, useEffect, useRef } from 'react';
+import { type RefObject, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { v4 as uuid } from 'uuid';
@@ -72,7 +72,11 @@ export const useCurrentChatSession = () => {
   };
 };
 
-export const useSendMessage = (userId: string, activeTurnId?: string) => {
+export const useSendMessage = (
+  userId: string,
+  activeTurnId?: string,
+  composerRef?: RefObject<HTMLDivElement>,
+) => {
   const { conversationId } = useGetChatSearchParams();
   const { t } = useTranslation();
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
@@ -82,13 +86,8 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
 
   const { id: chatId } = useParams();
   const { data: currentDialog } = useFetchChat();
-  const {
-    messages,
-    isStreaming,
-    virtualizer,
-    messageContainerRef,
-    scrollToBottom,
-  } = useCurrentChatSession();
+  const { messages, isStreaming, virtualizer, messageContainerRef } =
+    useCurrentChatSession();
 
   const appendQuestion = useChatStreamStore((state) => state.appendQuestion);
   const removeMessageFromStore = useChatStreamStore(
@@ -164,6 +163,7 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
       messages,
       isStreaming,
       containerRef: messageContainerRef,
+      composerRef,
     });
 
   // Regenerating re-asks the same question as a new turn instead of rewriting
@@ -296,9 +296,6 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
       });
 
       clearFiles();
-
-      // Auto scroll to bottom when sending new message
-      requestAnimationFrame(scrollToBottom);
     },
     [
       value,
@@ -315,7 +312,6 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
       clearFiles,
       setValue,
       sendMessage,
-      scrollToBottom,
     ],
   );
 

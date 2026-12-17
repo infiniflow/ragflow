@@ -44,7 +44,6 @@ import { ReferenceImageList } from '../next-message-item/reference-image-list';
 import { UploadedMessageFiles } from '../next-message-item/uploaded-message-files';
 import { RAGFlowAvatar } from '../ragflow-avatar';
 import SvgIcon from '../svg-icon';
-import { useTheme } from '../theme-provider';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
 import { AssistantGroupButton, UserGroupButton } from './group-button';
@@ -92,7 +91,6 @@ const MessageItem = ({
   isLast = false,
   highlighted = false,
 }: IProps) => {
-  const { theme } = useTheme();
   const { t } = useTranslation();
   const isAssistant = item.role === MessageType.Assistant;
   const isUser = item.role === MessageType.User;
@@ -175,14 +173,10 @@ const MessageItem = ({
     <div
       data-message-id={item.id}
       data-message-role={item.role}
-      className={classNames(
-        styles.messageItem,
-        'motion-safe:animate-chat-message-in',
-        {
-          [styles.messageItemLeft]: isAssistant,
-          [styles.messageItemRight]: isUser,
-        },
-      )}
+      className={classNames(styles.messageItem, {
+        [styles.messageItemLeft]: isAssistant,
+        [styles.messageItemRight]: isUser,
+      })}
     >
       <section
         className={classNames(styles.messageItemSection, {
@@ -274,11 +268,7 @@ const MessageItem = ({
               showAnswerBody && (
                 <div
                   className={cn(
-                    isAssistant
-                      ? theme === 'dark'
-                        ? styles.messageTextDark
-                        : styles.messageText
-                      : styles.messageUserText,
+                    isAssistant ? styles.messageText : styles.messageUserText,
                     !isAssistant &&
                       'rounded-2xl bg-bg-card px-4 py-2.5 text-left',
                     !isAssistant &&

@@ -1,0 +1,254 @@
+import { MessageType } from '@/constants/chat';
+import type { IMessage } from '@/interfaces/database/chat';
+import { act, renderHook } from '@testing-library/react';
+import { useSmartAutoScroll } from '../use-smart-auto-scroll';
+
+function createScrollContainer(opts: {
+  scrollHeight: number;
+  clientHeight: number;
+  scrollTop: number;
+}) {
+  const el = document.createElement('div');
+  let scrollHeight = opts.scrollHeight;
+  let clientHeight = opts.clientHeight;
+  let scrollTop = opts.scrollTop;
+
+  Object.defineProperties(el, {
+    scrollHeight: {
+      get: () => scrollHeight,
+      set: (v: number) => {
+        scrollHeight = v;
+      },
+      configurable: true,
+    },
+    clientHeight: {
+      get: () => clientHeight,
+      set: (v: number) => {
+        clientHeight = v;
+      },
+      configurable: true,
+    },
+    scrollTop: {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+      configurable: true,
+    },
+  });
+
+  const scrollTo = jest.fn(({ top }: { top: number }) => {
+    scrollTop = top;
+  });
+  (el as unknown as { scrollTo: typeof scrollTo }).scrollTo = scrollTo;
+
+  return {
+    el,
+    scrollTo,
+    setScrollTop: (v: number) => {
+      scrollTop = v;
+    },
+    setScrollHeight: (v: number) => {
+      scrollHeight = v;
+    },
+  };
+}
+
+describe('useSmartAutoScroll', () => {
+  it('stays detached on a small upward wheel tick even while within 20px of bottom', () => {
+    const container = createScrollContainer({
+      scrollHeight: 1000,
+      clientHeight: 500,
+      scrollTop: 500,
+    });
+    const containerRef = { current: container.el };
+    const msg1: IMessage[] = [
+      { id: '1', role: MessageType.Assistant, content: 'chunk 1' },
+    ];
+
+    const { result, rerender } = renderHook(
+      ({ messages, isStreaming }) =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages,
+          isStreaming,
+          containerRef,
+        }),
+      { initialProps: { messages: msg1, isStreaming: true } },
+    );
+
+    act(() => {
+      result.current.startAutoScroll();
+    });
+    container.scrollTo.mockClear();
+
+    // Small upward wheel leaves distance = 10px (<= ReattachBottomThresholdPx).
+    act(() => {
+      container.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }));
+      container.setScrollTop(490);
+      container.el.dispatchEvent(new Event('scroll'));
+    });
+
+    // Next streaming flush must NOT snap back to bottom.
+    container.setScrollHeight(1060);
+    rerender({
+      messages: [
+        { id: '1', role: MessageType.Assistant, content: 'chunk 1 chunk 2' },
+      ],
+      isStreaming: true,
+    });
+
+    expect(container.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('keeps following on horizontal wheel scroll (deltaY === 0)', () => {
+    const container = createScrollContainer({
+      scrollHeight: 1000,
+      clientHeight: 500,
+      scrollTop: 500,
+    });
+    const containerRef = { current: container.el };
+    const msg1: IMessage[] = [
+      { id: '1', role: MessageType.Assistant, content: 'table chunk' },
+    ];
+
+    const { result, rerender } = renderHook(
+      ({ messages, isStreaming }) =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages,
+          isStreaming,
+          containerRef,
+        }),
+      { initialProps: { messages: msg1, isStreaming: true } },
+    );
+
+    act(() => {
+      result.current.startAutoScroll();
+    });
+    container.scrollTo.mockClear();
+
+    act(() => {
+      container.el.dispatchEvent(
+        new WheelEvent('wheel', { deltaX: 40, deltaY: 0 }),
+      );
+    });
+
+    container.setScrollHeight(1080);
+    rerender({
+      messages: [
+        { id: '1', role: MessageType.Assistant, content: 'table chunk 2' },
+      ],
+      isStreaming: true,
+    });
+
+    expect(container.scrollTo).toHaveBeenCalledWith({ top: 1080 });
+  });
+
+  it('re-attaches auto-follow after scrolling away and returning to bottom', () => {
+    const container = createScrollContainer({
+      scrollHeight: 1000,
+      clientHeight: 500,
+      scrollTop: 500,
+    });
+    const containerRef = { current: container.el };
+    const msg1: IMessage[] = [
+      { id: '1', role: MessageType.Assistant, content: 'chunk 1' },
+    ];
+
+    const { result, rerender } = renderHook(
+      ({ messages, isStreaming }) =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages,
+          isStreaming,
+          containerRef,
+        }),
+      { initialProps: { messages: msg1, isStreaming: true } },
+    );
+
+    act(() => {
+      result.current.startAutoScroll();
+    });
+    container.scrollTo.mockClear();
+
+    // User scrolls far up (> 64px).
+    act(() => {
+      container.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+      container.setScrollTop(300);
+      container.el.dispatchEvent(new Event('scroll'));
+    });
+    expect(result.current.isAtBottom).toBe(false);
+
+    // User scrolls back down to bottom.
+    act(() => {
+      container.setScrollTop(495);
+      container.el.dispatchEvent(new Event('scroll'));
+    });
+    expect(result.current.isAtBottom).toBe(true);
+
+    container.setScrollHeight(1120);
+    rerender({
+      messages: [
+        { id: '1', role: MessageType.Assistant, content: 'chunk 1 + 2' },
+      ],
+      isStreaming: true,
+    });
+
+    expect(container.scrollTo).toHaveBeenCalledWith({ top: 1120 });
+  });
+
+  it('compensates scrollTop on composer resize only when anchored near bottom', () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const OriginalRO = global.ResizeObserver;
+    global.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 1000,
+        clientHeight: 500,
+        scrollTop: 500,
+      });
+      const composer = document.createElement('div');
+      let composerHeight = 80;
+      Object.defineProperty(composer, 'clientHeight', {
+        get: () => composerHeight,
+        configurable: true,
+      });
+
+      renderHook(() =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages: [],
+          isStreaming: false,
+          containerRef: { current: container.el },
+          composerRef: { current: composer },
+        }),
+      );
+
+      // Anchored at bottom: composer grows by 40px -> scrollTop increases by 40px.
+      composerHeight = 120;
+      act(() => {
+        callbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+      expect(container.el.scrollTop).toBe(540);
+
+      // Scrolled up into history: composer shrinks -> scrollTop must stay put.
+      container.setScrollTop(100);
+      composerHeight = 80;
+      act(() => {
+        callbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+      expect(container.el.scrollTop).toBe(100);
+    } finally {
+      global.ResizeObserver = OriginalRO;
+    }
+  });
+});

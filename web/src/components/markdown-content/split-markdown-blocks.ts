@@ -5,11 +5,24 @@ const MathBracketOpenReg = /^\s*\\\[\s*$/;
 const MathBracketCloseReg = /^\s*\\\]\s*$/;
 const HtmlBlockOpenReg = /<(?:details|table)\b/gi;
 const HtmlBlockCloseReg = /<\/(?:details|table)>/gi;
+const ListItemStartReg = /^\s{0,3}(?:[-*+]|\d+[.)])\s/;
+const IndentedContinuationReg = /^(?: {2,}|\t)/;
+const BlockquoteLineReg = /^\s{0,3}>/;
+
+function findNextNonEmptyLine(lines: string[], fromIndex: number): string {
+  for (let j = fromIndex; j < lines.length; j++) {
+    if (lines[j].trim().length > 0) {
+      return lines[j];
+    }
+  }
+  return '';
+}
 
 /**
  * Splits a Markdown string into independent top-level blocks on blank lines
- * while keeping fenced code blocks, display math (`$$` / `\[...\]`), and raw
- * HTML `<details>`/`<table>` blocks intact.
+ * while keeping fenced code blocks, display math (`$$` / `\[...\]`), raw
+ * HTML `<details>`/`<table>` blocks, loose/nested lists, and multi-paragraph
+ * blockquotes intact.
  *
  * Used to memoize completed prefix blocks during streaming so each 60fps tick
  * only re-parses the trailing active block instead of the full transcript.
@@ -31,6 +44,8 @@ export function splitMarkdownBlocks(content: string): string[] {
   let inDollarMath = false;
   let inBracketMath = false;
   let htmlDepth = 0;
+  let inList = false;
+  let lastNonEmptyLine = '';
 
   const flush = () => {
     const joined = current.join('\n');
@@ -38,6 +53,8 @@ export function splitMarkdownBlocks(content: string): string[] {
       blocks.push(joined);
     }
     current = [];
+    inList = false;
+    lastNonEmptyLine = '';
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -52,12 +69,29 @@ export function splitMarkdownBlocks(content: string): string[] {
       line.trim().length === 0
     ) {
       if (current.length > 0) {
+        const nextLine = findNextNonEmptyLine(lines, i + 1);
+        const keepListTogether =
+          inList &&
+          nextLine !== '' &&
+          (ListItemStartReg.test(nextLine) ||
+            IndentedContinuationReg.test(nextLine));
+        const keepBlockquoteTogether =
+          BlockquoteLineReg.test(lastNonEmptyLine) &&
+          BlockquoteLineReg.test(nextLine);
+
+        if (keepListTogether || keepBlockquoteTogether) {
+          current.push(line);
+          continue;
+        }
         flush();
       }
       continue;
     }
 
     current.push(line);
+    if (line.trim().length > 0) {
+      lastNonEmptyLine = line;
+    }
 
     // Track fenced code blocks (``` or ~~~).
     if (fenceChar) {
@@ -95,6 +129,10 @@ export function splitMarkdownBlocks(content: string): string[] {
     const closes = line.match(HtmlBlockCloseReg)?.length ?? 0;
     if (opens || closes) {
       htmlDepth = Math.max(0, htmlDepth + opens - closes);
+    }
+
+    if (ListItemStartReg.test(line)) {
+      inList = true;
     }
   }
 

@@ -254,5 +254,9 @@ describe('NextMessageInput', () => {
     expect(queueSend).toBeEnabled();
     fireEvent.click(queueSend);
     expect(mockOnPressEnter).toHaveBeenCalledTimes(1);
+
+    // Pressing Escape while drafting still allows stopping the active stream.
+    fireEvent.keyDown(screen.getByTestId('chat-textarea'), { key: 'Escape' });
+    expect(stopOutputMessage).toHaveBeenCalledTimes(1);
   });
 });

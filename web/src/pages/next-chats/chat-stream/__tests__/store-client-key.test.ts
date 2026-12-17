@@ -20,7 +20,10 @@ describe('chat stream stable clientKey', () => {
 
     const before = useChatStreamStore.getState().sessions[sessionId].messages;
     const beforeKeys = before.map((m) => buildMessageUuidWithRole(m));
-    expect(beforeKeys).toEqual(['user_client-uuid-1', 'assistant_client-uuid-1']);
+    expect(beforeKeys).toEqual([
+      'user_client-uuid-1',
+      'assistant_client-uuid-1',
+    ]);
 
     const controller = new AbortController();
     store.beginStream(sessionId, controller);

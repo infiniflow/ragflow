@@ -31,4 +31,17 @@ describe('useSmoothStreamText', () => {
     );
     expect(result.current).toBe('Complete answer text');
   });
+
+  it('starts from character 0 for a short initial streaming chunk', () => {
+    const { result } = renderHook(() =>
+      useSmoothStreamText('First streamed chunk', true),
+    );
+    expect(result.current).toBe('');
+  });
+
+  it('does not replay a long already-streamed transcript when mounting mid-stream', () => {
+    const longText = 'A'.repeat(200);
+    const { result } = renderHook(() => useSmoothStreamText(longText, true));
+    expect(result.current).toBe(longText);
+  });
 });

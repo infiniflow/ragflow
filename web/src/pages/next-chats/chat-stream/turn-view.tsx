@@ -28,20 +28,13 @@ import {
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useChatStreamStore } from './store';
+import { isLiveTurnPhase, ToolLabelKeys } from './utils';
 
 const CommandTitles: Record<string, string> = {
   running: 'chat.turn.commandRunning',
   completed: 'chat.turn.commandCompleted',
   failed: 'chat.turn.commandFailed',
   interrupted: 'chat.turn.commandStopped',
-};
-
-const ToolLabelKeys: Record<string, string> = {
-  search_semantic_chunks: 'chat.turn.toolSemanticSearch',
-  search_bm25_chunks: 'chat.turn.toolKeywordSearch',
-  grep_chunks: 'chat.turn.toolGrepChunks',
-  list_chunks: 'chat.turn.toolListChunks',
-  web_search: 'chat.turn.toolWebSearch',
 };
 
 type Props = {
@@ -378,11 +371,7 @@ export function ChatTurnView({
   const [retry, setRetry] = useState(0);
 
   const phase = item.phase ?? item.status;
-  const live =
-    phase === 'running' ||
-    phase === 'starting' ||
-    phase === 'waiting_input' ||
-    phase === 'stopping';
+  const live = isLiveTurnPhase(phase);
 
   const view = item.turn_view ?? loaded;
   const blocks = useMemo(() => view?.blocks ?? [], [view?.blocks]);
@@ -445,7 +434,6 @@ export function ChatTurnView({
     item.turn_view,
     open,
     retry,
-    canSend,
     loaded,
   ]);
 

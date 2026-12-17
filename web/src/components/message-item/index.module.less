@@ -59,37 +59,6 @@
     word-break: break-word;
   }
 
-  .messageTextDark {
-    .chunkText();
-    .messageTextBase();
-    padding: 2px 0;
-    word-break: break-word;
-
-    :global(details.think) {
-      color: rgb(var(--text-secondary));
-      border-inline-start-color: var(--border-default);
-
-      summary {
-        color: rgb(var(--text-secondary));
-        &:hover {
-          color: rgb(var(--text-primary));
-        }
-      }
-    }
-
-    :global(details.retrieving) {
-      color: rgb(var(--text-secondary));
-      border-inline-start-color: rgb(var(--accent-primary) / 0.45);
-
-      summary {
-        color: rgb(var(--text-secondary));
-        &:hover {
-          color: rgb(var(--text-primary));
-        }
-      }
-    }
-  }
-
   .messageUserText {
     .chunkText();
     .messageTextBase();

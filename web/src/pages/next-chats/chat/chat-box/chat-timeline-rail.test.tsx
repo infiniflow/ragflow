@@ -161,4 +161,47 @@ describe('ChatTimelineRail', () => {
     expect(screen.getByTestId('chat-timeline-count')).toHaveTextContent('3');
     expect(screen.getByTestId('chat-timeline-item-0')).toBeInTheDocument();
   });
+
+  it('does not re-bind the scroll listener on streaming text updates', () => {
+    const container = document.createElement('div');
+    const addSpy = jest.spyOn(container, 'addEventListener');
+    const containerRef = { current: container };
+    const initial = makeTranscript();
+
+    const { rerender } = render(
+      <ChatTimelineRail
+        messages={initial}
+        containerRef={containerRef}
+        isStreaming
+        onJumpToMessage={jest.fn()}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+
+    const scrollCallsBefore = addSpy.mock.calls.filter(
+      ([type]) => type === 'scroll',
+    ).length;
+    expect(scrollCallsBefore).toBe(1);
+
+    // Simulate 60ms streaming flush updating the trailing assistant text.
+    const next = initial.map((msg, idx) =>
+      idx === initial.length - 1
+        ? { ...msg, content: 'Streaming text...' }
+        : msg,
+    );
+    rerender(
+      <ChatTimelineRail
+        messages={next}
+        containerRef={containerRef}
+        isStreaming
+        onJumpToMessage={jest.fn()}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+
+    const scrollCallsAfter = addSpy.mock.calls.filter(
+      ([type]) => type === 'scroll',
+    ).length;
+    expect(scrollCallsAfter).toBe(1);
+  });
 });

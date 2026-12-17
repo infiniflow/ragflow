@@ -208,15 +208,30 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
     };
   }, []);
 
+  const turnsRef = useRef(turns);
+  const virtualizerRef = useRef(virtualizer);
+  const hasTimeline = turns.length >= 2;
+
   useEffect(() => {
-    if (turns.length < 2) return;
+    turnsRef.current = turns;
+    virtualizerRef.current = virtualizer;
+  }, [turns, virtualizer]);
+
+  useEffect(() => {
+    if (!hasTimeline) return;
     const container = containerRef.current;
     if (!container) return;
 
     let rafId: number | null = null;
     const updateActive = () => {
       rafId = null;
-      setActiveTurnIdx(resolveActiveTurnIndex(turns, virtualizer, container));
+      setActiveTurnIdx(
+        resolveActiveTurnIndex(
+          turnsRef.current,
+          virtualizerRef.current,
+          container,
+        ),
+      );
     };
 
     const handleScroll = () => {
@@ -225,7 +240,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
       }
     };
 
-    updateActive();
+    rafId = requestAnimationFrame(updateActive);
     container.addEventListener('scroll', handleScroll, { passive: true });
     return () => {
       container.removeEventListener('scroll', handleScroll);
@@ -233,7 +248,23 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
         cancelAnimationFrame(rafId);
       }
     };
-  }, [turns, virtualizer, containerRef]);
+  }, [hasTimeline, containerRef]);
+
+  useEffect(() => {
+    if (!hasTimeline) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const rafId = requestAnimationFrame(() => {
+      setActiveTurnIdx(
+        resolveActiveTurnIndex(
+          turnsRef.current,
+          virtualizerRef.current,
+          container,
+        ),
+      );
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [hasTimeline, turns.length, containerRef]);
 
   useEffect(() => {
     if (

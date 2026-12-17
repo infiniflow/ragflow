@@ -1,0 +1,139 @@
+import { MessageType } from '@/constants/chat';
+import { act, render, screen } from '@testing-library/react';
+import { ChatWorkingBar } from '../working-bar';
+
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+describe('ChatWorkingBar', () => {
+  it('renders nothing when the turn is completed and not loading', () => {
+    const { container } = render(
+      <ChatWorkingBar
+        item={{
+          id: 'm1',
+          role: MessageType.Assistant,
+          content: 'Done',
+          phase: 'completed',
+        }}
+        loading={false}
+      />,
+    );
+
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('keeps the 100ms elapsed timer advancing across frequent 60ms server updates', () => {
+    jest.useFakeTimers();
+    try {
+      const baseItem = {
+        id: 'm1',
+        role: MessageType.Assistant,
+        content: '',
+        phase: 'running' as const,
+      };
+
+      const { rerender } = render(
+        <ChatWorkingBar
+          item={{
+            ...baseItem,
+            turn_view: {
+              version: 1,
+              turn_id: 't1',
+              phase: 'running',
+              elapsed_ms: 0,
+              blocks: [],
+            },
+          }}
+          loading
+        />,
+      );
+
+      expect(screen.getByTestId('chat-working-logo')).toHaveAttribute(
+        'src',
+        '/logo.svg',
+      );
+
+      // Simulate rapid 60ms SSE flushes with small elapsed_ms increments.
+      act(() => {
+        jest.advanceTimersByTime(60);
+      });
+      rerender(
+        <ChatWorkingBar
+          item={{
+            ...baseItem,
+            turn_view: {
+              version: 1,
+              turn_id: 't1',
+              phase: 'running',
+              elapsed_ms: 60,
+              blocks: [],
+            },
+          }}
+          loading
+        />,
+      );
+
+      act(() => {
+        jest.advanceTimersByTime(60);
+      });
+      rerender(
+        <ChatWorkingBar
+          item={{
+            ...baseItem,
+            turn_view: {
+              version: 1,
+              turn_id: 't1',
+              phase: 'running',
+              elapsed_ms: 120,
+              blocks: [],
+            },
+          }}
+          loading
+        />,
+      );
+
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+
+      // Local timer must have ticked past 0.3s instead of being reset every 60ms.
+      expect(screen.getByTestId('chat-working-bar')).toHaveTextContent('0.3s');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('displays the active running tool label and detail', () => {
+    render(
+      <ChatWorkingBar
+        item={{
+          id: 'm2',
+          role: MessageType.Assistant,
+          content: '',
+          phase: 'running',
+          turn_view: {
+            version: 1,
+            turn_id: 't2',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 'b1',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'grep_chunks',
+                status: 'running',
+                summary: 'query="LB99"',
+              },
+            ],
+          },
+        }}
+        loading
+      />,
+    );
+
+    const bar = screen.getByTestId('chat-working-bar');
+    expect(bar).toHaveTextContent('chat.turn.toolGrepChunks');
+    expect(bar).toHaveTextContent('query="LB99"');
+  });
+});

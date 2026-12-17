@@ -16,6 +16,7 @@ interface UseSmartAutoScrollOptions {
   messages: IMessage[];
   isStreaming: boolean;
   containerRef: RefObject<HTMLDivElement>;
+  composerRef?: RefObject<HTMLDivElement>;
 }
 
 function getDistanceFromBottom(container: HTMLDivElement): number {
@@ -27,17 +28,19 @@ function getDistanceFromBottom(container: HTMLDivElement): number {
 
 /**
  * Keeps the transcript pinned to its real scrollHeight while a turn is
- * streaming (compensating for ResizeObserver lag in virtualized lists),
- * yields immediately when the user scrolls up, and reports `isAtBottom`
- * to drive the floating jump-to-bottom control.
+ * streaming (compensating for ResizeObserver lag in virtualized lists and
+ * composer height changes), yields immediately on upward user scroll without
+ * snapping back, and reports `isAtBottom` for the jump-to-bottom control.
  */
 export function useSmartAutoScroll({
   conversationId,
   messages,
   isStreaming,
   containerRef,
+  composerRef,
 }: UseSmartAutoScrollOptions) {
   const shouldFollowRef = useRef(false);
+  const suppressReattachRef = useRef(false);
   const isStreamingRef = useRef(isStreaming);
   const [isAtBottom, setIsAtBottom] = useState(true);
 
@@ -47,21 +50,26 @@ export function useSmartAutoScroll({
 
   const startAutoScroll = useCallback(() => {
     shouldFollowRef.current = true;
+    suppressReattachRef.current = false;
     setIsAtBottom(true);
   }, []);
 
   const pauseAutoFollow = useCallback(() => {
     shouldFollowRef.current = false;
+    suppressReattachRef.current = true;
   }, []);
 
   const jumpToBottom = useCallback(() => {
     const container = containerRef.current;
     if (!container) return;
     shouldFollowRef.current = isStreamingRef.current;
+    suppressReattachRef.current = false;
     setIsAtBottom(true);
+    // Use instant scroll while streaming so incoming chunks don't interrupt a
+    // smooth animation and cause a visible jump.
     container.scrollTo({
       top: container.scrollHeight,
-      behavior: 'smooth',
+      behavior: isStreamingRef.current ? 'auto' : 'smooth',
     });
   }, [containerRef]);
 
@@ -70,20 +78,32 @@ export function useSmartAutoScroll({
     if (!container) return;
 
     const handleWheel = (event: WheelEvent) => {
+      // Ignore pure horizontal panning (e.g. wide tables or code blocks).
+      if (event.deltaY === 0 && event.deltaX !== 0) {
+        return;
+      }
       if (event.deltaY <= 0) {
         shouldFollowRef.current = false;
+        suppressReattachRef.current = true;
+      } else {
+        suppressReattachRef.current = false;
       }
     };
 
     const stopFollowing = () => {
       shouldFollowRef.current = false;
+      suppressReattachRef.current = true;
     };
 
     const handleScroll = () => {
       const distance = getDistanceFromBottom(container);
       const nearBottom = distance <= AtBottomThresholdPx;
       setIsAtBottom(nearBottom);
-      if (isStreamingRef.current && distance <= ReattachBottomThresholdPx) {
+      if (distance > ReattachBottomThresholdPx) {
+        suppressReattachRef.current = false;
+        return;
+      }
+      if (isStreamingRef.current && !suppressReattachRef.current) {
         shouldFollowRef.current = true;
       }
     };
@@ -95,12 +115,37 @@ export function useSmartAutoScroll({
 
     return () => {
       shouldFollowRef.current = false;
+      suppressReattachRef.current = false;
       container.removeEventListener('wheel', handleWheel);
       container.removeEventListener('touchstart', stopFollowing);
       container.removeEventListener('pointerdown', stopFollowing);
       container.removeEventListener('scroll', handleScroll);
     };
   }, [conversationId, containerRef]);
+
+  // Compensate scrollTop when the composer / queue bar grows or shrinks,
+  // but only while anchored near the bottom so reading history never jumps.
+  useEffect(() => {
+    const wrapper = composerRef?.current;
+    const container = containerRef.current;
+    if (!wrapper || !container || typeof ResizeObserver === 'undefined') return;
+
+    let previousHeight = wrapper.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const delta = wrapper.clientHeight - previousHeight;
+      previousHeight = wrapper.clientHeight;
+      if (delta === 0) return;
+      const anchored =
+        shouldFollowRef.current ||
+        getDistanceFromBottom(container) <= AtBottomThresholdPx;
+      if (anchored) {
+        container.scrollTop += delta;
+      }
+    });
+
+    observer.observe(wrapper);
+    return () => observer.disconnect();
+  }, [composerRef, containerRef]);
 
   // Follow async height growth (e.g., virtualizer re-measurement, expanding
   // process blocks, code blocks, images) while streaming and pinned to bottom.

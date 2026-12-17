@@ -177,10 +177,6 @@ module.exports = {
           '15.625%': { transform: 'rotate(-9.5deg)' },
           '21.875%': { transform: 'rotate(7.5deg)' },
         },
-        'chat-message-in': {
-          from: { opacity: '0', transform: 'translateY(6px)' },
-          to: { opacity: '1', transform: 'translateY(0)' },
-        },
         'chat-status-in': {
           from: { opacity: '0', transform: 'translateY(4px)' },
           to: { opacity: '1', transform: 'translateY(0)' },
@@ -224,8 +220,6 @@ module.exports = {
         'spin-reverse': 'spin-reverse 1s linear infinite',
         'bell-shake':
           'bell-shake 2s 1s cubic-bezier(0.33, 1, 0.68, 1) infinite',
-        'chat-message-in':
-          'chat-message-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both',
         'chat-status-in':
           'chat-status-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both',
         'chat-shimmer': 'chat-shimmer 2.2s linear infinite',

@@ -267,8 +267,13 @@ export function NextMessageInput({
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229)
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape' && sendLoading && stopOutputMessage) {
+      e.preventDefault();
+      stopOutputMessage();
       return;
+    }
+    if (e.key !== 'Enter') return;
     const immediate = e.metaKey || e.ctrlKey;
     if (e.shiftKey) {
       if (immediate && onSendQueued && !disabled && !busy && !isUploading) {

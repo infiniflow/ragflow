@@ -74,6 +74,25 @@ export function mergeLocalFiles(
   });
 }
 
+export const ToolLabelKeys: Record<string, string> = {
+  search_semantic_chunks: 'chat.turn.toolSemanticSearch',
+  search_bm25_chunks: 'chat.turn.toolKeywordSearch',
+  grep_chunks: 'chat.turn.toolGrepChunks',
+  list_chunks: 'chat.turn.toolListChunks',
+  web_search: 'chat.turn.toolWebSearch',
+};
+
+const LiveTurnPhases = new Set([
+  'starting',
+  'running',
+  'waiting_input',
+  'stopping',
+]);
+
+export function isLiveTurnPhase(phase?: string): boolean {
+  return Boolean(phase) && LiveTurnPhases.has(phase as string);
+}
+
 export function buildPrologueMessageId(conversationId: string) {
   return `${PrologueMessageIdPrefix}${conversationId}`;
 }

@@ -63,4 +63,32 @@ describe('splitMarkdownBlocks', () => {
 
     expect(splitMarkdownBlocks(md)).toEqual([md]);
   });
+
+  it('keeps loose ordered lists and indented sub-items in one block while splitting following paragraphs', () => {
+    const md = [
+      '1. 第一项',
+      '',
+      '   - 缩进说明',
+      '',
+      '2. 第二项',
+      '',
+      '总结段落。',
+    ].join('\n');
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      '1. 第一项\n\n   - 缩进说明\n\n2. 第二项',
+      '总结段落。',
+    ]);
+  });
+
+  it('keeps multi-paragraph blockquotes intact while splitting following paragraphs', () => {
+    const md = ['> 第一段引用', '', '> 第二段引用', '', '正文内容。'].join(
+      '\n',
+    );
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      '> 第一段引用\n\n> 第二段引用',
+      '正文内容。',
+    ]);
+  });
 });

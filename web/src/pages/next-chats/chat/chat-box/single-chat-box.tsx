@@ -34,6 +34,7 @@ interface IProps {
 
 export function SingleChatBox({ conversation }: IProps) {
   const { data: userInfo } = useFetchUserInfo();
+  const composerWrapperRef = useRef<HTMLDivElement>(null);
   const {
     value,
     virtualizer,
@@ -54,7 +55,11 @@ export function SingleChatBox({ conversation }: IProps) {
     isAtBottom = true,
     jumpToBottom,
     pauseAutoFollow,
-  } = useSendMessage(userInfo.id, conversation.active_turn_id);
+  } = useSendMessage(
+    userInfo.id,
+    conversation.active_turn_id,
+    composerWrapperRef,
+  );
   const { data: currentDialog } = useFetchChat();
   const { conversationId, isNew } = useGetChatSearchParams();
   const hasQueue = useChatStreamStore(
@@ -87,30 +92,11 @@ export function SingleChatBox({ conversation }: IProps) {
     !isReadOnlyConversation &&
     sessionAccess.canSend;
 
-  const composerWrapperRef = useRef<HTMLDivElement>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<
     string | null
   >(null);
   const highlightTimerRef = useRef<number | null>(null);
   const jumpRefineTimerRef = useRef<number | null>(null);
-
-  // Keep the transcript anchored when the composer or queue bar grows/shrinks
-  // so the bottom assistant avatar and reply are never covered by the input.
-  useEffect(() => {
-    const wrapper = composerWrapperRef.current;
-    const container = messageContainerRef.current;
-    if (!wrapper || !container || typeof ResizeObserver === 'undefined') return;
-    let previousHeight = wrapper.clientHeight;
-    const observer = new ResizeObserver(() => {
-      const delta = wrapper.clientHeight - previousHeight;
-      previousHeight = wrapper.clientHeight;
-      if (delta !== 0) {
-        container.scrollTop += delta;
-      }
-    });
-    observer.observe(wrapper);
-    return () => observer.disconnect();
-  }, [messageContainerRef]);
 
   useEffect(() => {
     return () => {
@@ -353,6 +339,7 @@ export function SingleChatBox({ conversation }: IProps) {
         </div>
 
         <ChatTimelineRail
+          key={conversationId}
           messages={messages ?? []}
           virtualizer={virtualizer}
           containerRef={messageContainerRef}

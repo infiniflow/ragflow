@@ -8,6 +8,7 @@ import type {
 } from '@/interfaces/database/chat';
 import { memo } from 'react';
 import { ChatTurnView } from '../../chat-stream/turn-view';
+import { isLiveTurnPhase } from '../../chat-stream/utils';
 import { ChatWorkingBar } from '../../chat-stream/working-bar';
 
 interface ChatMessageRowProps {
@@ -59,12 +60,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
 }: ChatMessageRowProps) {
   const isAssistant = message.role === MessageType.Assistant;
   const isTurnLive =
-    isLiveAnswer ||
-    (isAssistant &&
-      (message.phase === 'running' ||
-        message.phase === 'starting' ||
-        message.phase === 'waiting_input' ||
-        message.phase === 'stopping'));
+    isLiveAnswer || (isAssistant && isLiveTurnPhase(message.phase));
 
   const processView = showProcessView ? (
     <ChatTurnView
