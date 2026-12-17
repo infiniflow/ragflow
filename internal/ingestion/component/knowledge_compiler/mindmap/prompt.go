@@ -67,45 +67,51 @@ func renderPrompt(text, guidance string) string {
 	return fmt.Sprintf(mindMapExtractionPrompt, instructions, text)
 }
 
-// Keep the existing batch cap and reserve room for the template and JSON response.
-func batchBudget(deps common.Deps, guidance string) (int, error) {
-	const defaultWindow, reserve = 4096, 512
-	const maxBatch = defaultWindow - reserve
-	if guidance == "" {
-		return maxBatch, nil
-	}
-	overhead := numTokens(deps.Tokenizer, renderPrompt("", guidance)+userMessage)
+type mindmapBatch struct {
+	prompt string
+	ids    []string
+}
+
+// Keep each source chunk intact. The packing target limits grouping, while
+// the model window limits the complete request, even for a single chunk.
+func packMindmapBatches(chunks []common.Chunk, deps common.Deps, param common.Param) ([]mindmapBatch, error) {
+	const defaultWindow, defaultReserve = 4096, 512
 	window := deps.ModelContextLen
 	if window <= 0 {
 		window = defaultWindow
-	} else if overhead >= window {
-		return 0, fmt.Errorf("mindmap: template prompt needs about %d tokens, leaving no room for source text in the %d-token context window", overhead, window)
 	}
-	return max(1, min(maxBatch, window-overhead-reserve)), nil
-}
+	reserve := defaultReserve
+	if limit := param.ChatSettings.MaxTokens; limit != nil && *limit > 0 {
+		reserve = *limit
+	}
+	guidance := templateGuidance(param.TemplateConfig, param.Language)
+	tok := deps.Tokenizer
+	userTokens := numTokens(tok, userMessage)
+	overhead := numTokens(tok, renderPrompt("", guidance)) + userTokens
+	budget := min(defaultWindow-defaultReserve, window-reserve-overhead)
+	if budget <= 0 {
+		return nil, fmt.Errorf("mindmap: no room for source text in the %d-token context window (about %d prompt tokens, %d reserved for output)", window, overhead, reserve)
+	}
 
-type mindmapBatch struct {
-	text string
-	ids  []string
-}
-
-func packMindmapBatches(chunks []common.Chunk, tok common.Tokenizer, budget int) []mindmapBatch {
 	var batches []mindmapBatch
 	var sections []string
 	var ids []string
-	cnt := 0
-	flush := func() {
+	nextOffset := 0
+	flush := func() error {
 		if len(sections) == 0 {
-			return
+			return nil
 		}
-		batches = append(batches, mindmapBatch{
-			text: strings.Join(sections, "\n\n"),
-			ids:  append([]string(nil), ids...),
-		})
+		prompt := renderPrompt(strings.Join(sections, "\n\n"), guidance)
+		if tokens := numTokens(tok, prompt) + userTokens; tokens > window-reserve {
+			return fmt.Errorf("mindmap: batch %d exceeds the %d-token context window (about %d input tokens, %d reserved for output). Reduce the chunk size or shorten the template", len(batches)+1, window, tokens, reserve)
+		}
+		batches = append(batches, mindmapBatch{prompt: prompt, ids: ids})
 		sections = nil
 		ids = nil
-		cnt = 0
+		nextOffset = 0
+		return nil
 	}
+	separatorTokens := numTokens(tok, "\n\n")
 	for i, chunk := range chunks {
 		text := common.FirstNonEmpty(chunk.Text, chunk.Content)
 		if strings.TrimSpace(text) == "" {
@@ -117,15 +123,19 @@ func packMindmapBatches(chunks []common.Chunk, tok common.Tokenizer, budget int)
 		}
 		section := "[CHUNK_ID: " + id + "]\n" + text + "\n[END_CHUNK]"
 		sectionTokens := numTokens(tok, section)
-		if cnt+sectionTokens >= budget && len(sections) > 0 {
-			flush()
+		if len(sections) > 0 && nextOffset+sectionTokens > budget {
+			if err := flush(); err != nil {
+				return nil, err
+			}
 		}
 		sections = append(sections, section)
 		ids = append(ids, id)
-		cnt += sectionTokens
+		nextOffset += sectionTokens + separatorTokens
 	}
-	flush()
-	return batches
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	return batches, nil
 }
 
 func numTokens(tok common.Tokenizer, s string) int {

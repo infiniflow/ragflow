@@ -109,18 +109,22 @@ func TestPackMindmapBatchesReservesTemplateTokens(t *testing.T) {
 		{4096, guidance, 2},
 		{8192, guidance, 1},
 	} {
-		budget, err := batchBudget(common.Deps{Tokenizer: fakeTok{}, ModelContextLen: tc.window}, tc.guidance)
+		param := common.Param{TemplateConfig: map[string]any{"global_rules": tc.guidance}}
+		got, err := packMindmapBatches(chunks, common.Deps{Tokenizer: fakeTok{}, ModelContextLen: tc.window}, param)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := packMindmapBatches(chunks, fakeTok{}, budget)
 		if len(got) != tc.want {
 			t.Errorf("window %d, guidance length %d: got %d batches, want %d", tc.window, len(tc.guidance), len(got), tc.want)
 		}
 	}
-	// A single oversized chunk stays whole to preserve its source ID.
+	// A chunk above the grouping target still fits a larger model window.
 	big := strings.Repeat("x", 20000)
-	if got := packMindmapBatches([]common.Chunk{{Text: big}}, fakeTok{}, 3584); len(got) != 1 || !strings.Contains(got[0].text, big) {
+	got, err := packMindmapBatches([]common.Chunk{{Text: big}}, common.Deps{Tokenizer: fakeTok{}, ModelContextLen: 8192}, common.Param{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !strings.Contains(got[0].prompt, big) {
 		t.Fatal("oversized chunk was split or truncated")
 	}
 }
@@ -275,6 +279,45 @@ func TestRunRejectsOversizedTemplateBeforeChat(t *testing.T) {
 	}, common.Inputs{Chunks: []common.Chunk{{Text: "source"}}})
 	if err == nil || !strings.Contains(err.Error(), "context window") || len(chat.requests) != 0 {
 		t.Fatalf("expected a template size error before chat, got %v and %d requests", err, len(chat.requests))
+	}
+}
+
+func TestRunRejectsOversizedSourceBeforeChat(t *testing.T) {
+	// The template and the larger chunk each fit separately. Together they
+	// exceed the window, even with the larger chunk in its own batch.
+	chat := &retryChat{}
+	_, err := Run(t.Context(), common.Deps{Chat: chat, ModelContextLen: 4096}, common.Param{
+		TemplateConfig: map[string]any{"global_rules": strings.Repeat("g", 11000)},
+	}, common.Inputs{Chunks: []common.Chunk{
+		{ID: "first", Text: "short"},
+		{ID: "large", Text: strings.Repeat("x", 6400)},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "context window") {
+		t.Fatalf("expected a context window error, got %v", err)
+	}
+	if len(chat.requests) != 0 {
+		t.Fatalf("sent %d requests before detecting the oversized batch", len(chat.requests))
+	}
+}
+
+func TestMindmapReservesConfiguredOutputTokens(t *testing.T) {
+	chunks := []common.Chunk{{ID: "c1", Text: "source text"}}
+	param := common.Param{TemplateConfig: map[string]any{"global_rules": "Keep dates."}}
+	deps := common.Deps{ModelContextLen: 4096}
+	batches, err := packMindmapBatches(chunks, deps, param)
+	if err != nil || len(batches) != 1 {
+		t.Fatalf("expected one batch, got %d and %v", len(batches), err)
+	}
+	// The full request must fit, including chunk markers and the user turn.
+	inputTokens := common.EstimateTokens(batches[0].prompt) + common.EstimateTokens(userMessage)
+	limit := deps.ModelContextLen - inputTokens
+	param.ChatSettings.MaxTokens = &limit
+	if _, err := packMindmapBatches(chunks, deps, param); err != nil {
+		t.Fatalf("exact fit rejected: %v", err)
+	}
+	limit++
+	if _, err := packMindmapBatches(chunks, deps, param); err == nil {
+		t.Fatal("accepted a request one token over the window")
 	}
 }
 

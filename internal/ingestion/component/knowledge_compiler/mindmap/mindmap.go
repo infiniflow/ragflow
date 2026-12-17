@@ -59,24 +59,20 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		return common.Outputs{}, fmt.Errorf("mindmap: chat model required")
 	}
 
-	guidance := templateGuidance(param.TemplateConfig, param.Language)
-	budget, err := batchBudget(deps, guidance)
+	batches, err := packMindmapBatches(inputs.Chunks, deps, param)
 	if err != nil {
 		return common.Outputs{}, err
 	}
-	batches := packMindmapBatches(inputs.Chunks, deps.Tokenizer, budget)
 	results := make([]mindmapBatchResult, len(batches))
 	jobs := make([]func() error, 0, len(batches))
 	generated := deps.Progress.Sub(0, 3).WithPhase("batch:generate").Counter(ctx, len(batches))
 	for i, batch := range batches {
-		i, batch := i, batch
 		jobs = append(jobs, func() error {
-			prompt := renderPrompt(batch.text, guidance)
 			var lastParseErr error
 			for attempt := 0; attempt < mindmapJSONRetryMax; attempt++ {
 				resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
 					LLMID:           llmID,
-					SystemPrompt:    prompt,
+					SystemPrompt:    batch.prompt,
 					UserPrompt:      userMessage,
 					JSONMode:        true,
 					DisableThinking: true,

@@ -120,20 +120,24 @@ func NormalizeGuidanceLanguage(language string) string {
 	}
 }
 
-// LocalizeGuidance prefers the configured language key, then its short code,
-// before falling back to English.
+// LocalizeGuidance picks the first nonblank value from the configured
+// language key, its short code, and English.
 func LocalizeGuidance(value any, language string) string {
-	switch v := value.(type) {
-	case map[string]any:
-		if _, ok := v[language]; ok {
+	for _, key := range []string{language, NormalizeGuidanceLanguage(language), "en"} {
+		var text string
+		switch v := value.(type) {
+		case map[string]any:
+			text = Localize(v[key], key)
+		case map[string]string:
+			text = v[key]
+		default:
 			return Localize(value, language)
 		}
-	case map[string]string:
-		if s, ok := v[language]; ok {
-			return s
+		if strings.TrimSpace(text) != "" {
+			return text
 		}
 	}
-	return Localize(value, NormalizeGuidanceLanguage(language))
+	return ""
 }
 
 // RenderTypeGuidance formats each named template type with its description and rule in declaration order.
