@@ -3,6 +3,7 @@ package dataset
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/infinity"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
@@ -320,4 +322,97 @@ func (e *compilationSearchEngine) Search(_ context.Context, req *types.SearchReq
 		chunks = append(chunks, chunk)
 	}
 	return &types.SearchResult{Chunks: chunks, Total: int64(len(chunks))}, nil
+}
+
+type pageSearchEngine struct {
+	infinity.Engine
+	data                  compilationSearchEngine
+	searches, parentReads int
+	parentLimit           int
+	failParents           bool
+}
+
+func (e *pageSearchEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if req.IncludeUnavailable {
+		e.parentReads++
+		e.parentLimit = req.Limit
+		if e.failParents {
+			return nil, errors.New("parent lookup failed")
+		}
+	} else {
+		e.searches++
+	}
+	return e.data.Search(ctx, req)
+}
+
+func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := nlp.InitQueryBuilder(""); err != nil {
+		t.Fatal(err)
+	}
+	const owner = "user-1"
+	insertCreateDatasetTenant(t, owner)
+	ensureDatasetTestMembership(t, owner, owner, "owner")
+	ctx := withDatasetTestContext(t.Context(), owner, owner)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb", TenantID: owner, CreatedBy: owner, UserID: owner, Permission: "me", Status: sptr(string(entity.StatusValid))}).Error; err != nil {
+		t.Fatal(err)
+	}
+	grantDatasetTestResource(t, owner, "kb", "kb", owner, "owner")
+	insertMessageDocument(t, "kb", "doc")
+	e := &pageSearchEngine{}
+	svc := &DatasetService{kbDAO: dao.NewKnowledgebaseDAO(), documentDAO: dao.NewDocumentDAO(), docEngine: e}
+	hit := func(id, parent string, score float64) map[string]any {
+		return map[string]any{"id": id, "mom_id": parent, "doc_id": "doc", "kb_id": "kb", "docnm_kwd": "source", "available_int": 1, "_score": score, "content_with_weight": "alpha"}
+	}
+	parent := func(id string) map[string]any {
+		return map[string]any{"id": id, "doc_id": "doc", "kb_id": "kb", "docnm_kwd": "source", "available_int": 0, "content_with_weight": "parent " + id}
+	}
+	p, q := parent("p"), parent("q")
+	a, b, c := hit("a", "p", 0.95), hit("b", "p", 0.85), hit("c", "q", 0.70)
+	flat := hit("flat", "", 0.92)
+	wrong := parent("p")
+	wrong["kb_id"] = "other"
+	for _, tc := range []struct {
+		name    string
+		rows    []map[string]any
+		want    []string
+		parents int
+		fail    bool
+	}{
+		{"siblings", []map[string]any{a, b, c, p, q}, []string{"p@0.90", "q@0.70"}, 2, false},
+		{"rerank after averaging", []map[string]any{a, flat, b, c, hit("low", "p", 0.1), p, q}, []string{"flat@0.92", "p@0.90", "q@0.70"}, 2, false},
+		{"missing", []map[string]any{a, b, c, q}, []string{"a@0.95", "b@0.85", "q@0.70"}, 2, false},
+		{"out of scope", []map[string]any{a, b, c, wrong, q}, []string{"a@0.95", "b@0.85", "q@0.70"}, 2, false},
+		{"lookup error", []map[string]any{a, b, c, p, q}, []string{"a@0.95", "b@0.85", "c@0.70"}, 2, true},
+		{"plain", []map[string]any{flat, hit("other", "", 0.8)}, []string{"flat@0.92", "other@0.80"}, 0, false},
+		{"equal averages", []map[string]any{hit("a", "p", 1), hit("c", "q", 0.75), hit("b", "p", 0.5), q, p}, []string{"p@0.75", "q@0.75"}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e.data.rows, e.failParents = tc.rows, tc.fail
+			check := func(page, size int, want []string) {
+				t.Helper()
+				e.searches, e.parentReads, e.parentLimit = 0, 0, 0
+				r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb"}, Page: &page, PageSize: &size, SimilarityThreshold: new(0.5)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, ck := range r.Chunks {
+					got = append(got, fmt.Sprintf("%s@%.2f", ck["id"], ck["similarity"]))
+				}
+				if !slices.Equal(got, want) || r.Total != int64(len(tc.want)) || len(r.DocAggs) != 1 || r.DocAggs[0]["count"] != len(tc.want) {
+					t.Errorf("page=%d size=%d got %v total=%d doc_aggs=%v, want %v total=%d", page, size, got, r.Total, r.DocAggs, want, len(tc.want))
+				}
+				if e.searches != 1 || e.parentReads > 1 || e.parentLimit != tc.parents {
+					t.Errorf("searches=%d parent reads=%d parent limit=%d, want 1 search and at most one read for %d parents", e.searches, e.parentReads, e.parentLimit, tc.parents)
+				}
+			}
+			check(1, 5, tc.want)
+			for i := range tc.want {
+				check(i+1, 1, tc.want[i:i+1])
+			}
+			check(len(tc.want)+1, 1, nil)
+		})
+	}
 }

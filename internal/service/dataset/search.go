@@ -374,6 +374,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			DocumentPermissionsChecked: true,
 			Page:                       page,
 			PageSize:                   pageSize,
+			PromoteParents:             true,
 			RerankCandidatesCount:      &rerankCandidatesCount,
 			KNNTopK:                    &knnTopK,
 			KNNNumCandidates:           &knnNumCandidates,
@@ -404,7 +405,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
 		}
 
-		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
 
 		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))

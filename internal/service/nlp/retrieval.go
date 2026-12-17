@@ -93,6 +93,8 @@ type RetrievalRequest struct {
 	// Language is the dataset language ("" = English); diacritic-folding
 	// languages (Slovak, Czech) fold the query so its tokens match index tokens.
 	Language string
+	// PromoteParents groups matching children before pagination in dataset search.
+	PromoteParents bool
 }
 
 // SplitRetrievalDocIDs separates explicitly selected dataset products from
@@ -353,26 +355,6 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
 
-	// Calculate pagination
-	// begin and end define which of validIdx to return as the page
-	begin := (req.Page - 1) * pageSize
-	end := begin + pageSize
-
-	// Get page indices
-	var pageIdx []int
-	if begin < len(validIdx) {
-		if end > len(validIdx) {
-			end = len(validIdx)
-		}
-		pageIdx = validIdx[begin:end]
-	}
-	common.InfoCtx(ctx, "Pagination result info", zap.Int("totalValid", len(validIdx)), zap.Int("begin", begin),
-		zap.Int("end", end), zap.Int("chunkCount", len(pageIdx)), zap.Float64("postThreshold", postThreshold))
-
-	total := int64(len(validIdx))
-
-	// Build chunks for pageIdx, transforms raw search results into the API response format
-	var filteredChunks []map[string]interface{}
 	dim := 0
 	if searchResult.QueryVector != nil {
 		dim = len(searchResult.QueryVector)
@@ -382,14 +364,14 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		zeroVector[j] = 0.0
 	}
 
-	for _, i := range pageIdx {
+	buildChunk := func(i int) map[string]any {
 		if i < 0 || i >= len(searchResult.IDs) {
-			continue
+			return nil
 		}
 		chunkID := searchResult.IDs[i]
 		chunk, exists := searchResult.Field[chunkID]
 		if !exists {
-			continue
+			return nil
 		}
 
 		resultChunk := make(map[string]interface{})
@@ -495,8 +477,32 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 				resultChunk["highlight"] = highlightText
 			}
 		}
-		filteredChunks = append(filteredChunks, resultChunk)
+		return resultChunk
 	}
+
+	var parents map[int]datasetParent
+	if req.PromoteParents {
+		validIdx, parents = s.rankDatasetParents(ctx, req.TenantIDs, searchResult, validIdx, sim)
+	}
+
+	total := int64(len(validIdx))
+	begin := min((req.Page-1)*pageSize, len(validIdx))
+	end := min(begin+pageSize, len(validIdx))
+	var filteredChunks []map[string]any
+	for _, i := range validIdx[begin:end] {
+		if parent, ok := parents[i]; ok {
+			children := make([]map[string]any, 0, len(parent.children))
+			for _, idx := range parent.children {
+				children = append(children, buildChunk(idx))
+			}
+			chunk := aggregateParent(common.FirstEngineString(parent.row["id"]), parent.row, children, engine.Type(s.docEngine) == engine.EngineElasticsearch)
+			filteredChunks = append(filteredChunks, chunk)
+		} else if chunk := buildChunk(i); chunk != nil {
+			filteredChunks = append(filteredChunks, chunk)
+		}
+	}
+	common.InfoCtx(ctx, "Pagination result info", zap.Int("totalValid", len(validIdx)), zap.Int("begin", begin),
+		zap.Int("end", end), zap.Int("chunkCount", len(filteredChunks)), zap.Float64("postThreshold", postThreshold))
 
 	docAggs := []map[string]interface{}{}
 	if req.Aggs != nil && *req.Aggs {
@@ -1214,6 +1220,99 @@ func (r *RetrievalSearchRequest) GetFilters() map[string]interface{} {
 	return filters
 }
 
+type parentKey struct {
+	momID string
+	docID string
+	kbID  string
+}
+
+type datasetParent struct {
+	row      map[string]any
+	children []int
+	score    float64
+}
+
+// rankDatasetParents keeps the first hit of each resolved family as its
+// representative for pagination and document counts. A missing parent leaves
+// every child in place, so it must be resolved before calculating the offsets.
+func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []string, result *RetrievalSearchResult, valid []int, scores []float64) ([]int, map[int]datasetParent) {
+	groups := make(map[parentKey][]int)
+	var ids []string
+	docs, kbs := make(map[string]bool), make(map[string]bool)
+	for _, i := range valid {
+		row := result.Field[result.IDs[i]]
+		momID, _ := row["mom_id"].(string)
+		if momID == "" {
+			continue
+		}
+		docID, _ := row["doc_id"].(string)
+		kbID, _ := row["kb_id"].(string)
+		if docID == "" || kbID == "" {
+			continue
+		}
+		key := parentKey{momID, docID, kbID}
+		if len(groups[key]) == 0 {
+			ids = append(ids, momID)
+			docs[docID], kbs[kbID] = true, true
+		}
+		groups[key] = append(groups[key], i)
+	}
+	if len(groups) == 0 {
+		return valid, nil
+	}
+
+	// One projected read bounded by the rerank window. Check the complete
+	// identity below because the ID filters alone admit cross-document pairs.
+	rows, err := s.docEngine.Search(ctx, &types.SearchRequest{
+		IndexNames:         buildIndexNames(tenantIDs),
+		KbIDs:              slices.Sorted(maps.Keys(kbs)),
+		Filter:             map[string]any{"id": ids, "doc_id": slices.Sorted(maps.Keys(docs))},
+		IncludeUnavailable: true,
+		Limit:              len(groups),
+		SelectFields:       []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd"},
+	})
+	if err != nil {
+		common.Warn("Failed to get dataset search parents", zap.Error(err))
+		return valid, nil
+	}
+	if rows == nil || len(rows.Chunks) == 0 {
+		return valid, nil
+	}
+	parents := make(map[int]datasetParent)
+	merged := make(map[int]bool)
+	for _, row := range rows.Chunks {
+		key := parentKey{
+			momID: common.FirstEngineString(row["id"]),
+			docID: common.FirstEngineString(row["doc_id"]),
+			kbID:  common.FirstEngineString(row["kb_id"]),
+		}
+		indices := groups[key]
+		if len(indices) == 0 {
+			continue
+		}
+		values := make([]float64, len(indices))
+		for j, i := range indices {
+			values[j] = scores[i]
+		}
+		parents[indices[0]] = datasetParent{row: row, children: indices, score: common.PairwiseSum(values) / float64(len(indices))}
+		for _, i := range indices[1:] {
+			merged[i] = true
+		}
+		delete(groups, key)
+	}
+	if len(merged) > 0 {
+		valid = slices.DeleteFunc(valid, func(i int) bool { return merged[i] })
+		score := func(i int) float64 {
+			if parent, ok := parents[i]; ok {
+				return parent.score
+			}
+			return scores[i]
+		}
+		sort.SliceStable(valid, func(i, j int) bool { return score(valid[i]) > score(valid[j]) })
+	}
+	return valid, parents
+}
+
 // RetrievalByChildren aggregates child chunks into parent chunks
 func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, docEngine engine.DocEngine, ctx context.Context) []map[string]interface{} {
 	common.Info("RetrievalByChildren started", zap.Int("chunks", len(chunks)), zap.Strings("tenantIDs", tenantIDs))
@@ -1226,15 +1325,7 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	// Group child chunks by parent identity and document. The document scope is
 	// required both for new parent IDs and for safe fallback when reading legacy
 	// rows that used hash(mom) without document scope.
-	type childChunk struct {
-		chunk map[string]interface{}
-	}
-	type parentKey struct {
-		momID string
-		docID string
-		kbID  string
-	}
-	momChunks := make(map[parentKey][]childChunk)
+	momChunks := make(map[parentKey][]map[string]any)
 	remainingChunks := make([]map[string]interface{}, 0, len(chunks))
 
 	for _, ck := range chunks {
@@ -1250,7 +1341,7 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			continue
 		}
 		key := parentKey{momID: momID, docID: docID, kbID: kbID}
-		momChunks[key] = append(momChunks[key], childChunk{chunk: ck})
+		momChunks[key] = append(momChunks[key], ck)
 	}
 
 	if len(momChunks) == 0 {
@@ -1275,109 +1366,28 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		})
 		if err != nil {
 			common.Warn("Failed to get parent chunk", zap.String("momID", momID), zap.Error(err))
-			for _, child := range childList {
-				remainingChunks = append(remainingChunks, child.chunk)
-			}
+			remainingChunks = append(remainingChunks, childList...)
 			continue
 		}
 		if parentResult == nil || len(parentResult.Chunks) == 0 {
-			for _, child := range childList {
-				remainingChunks = append(remainingChunks, child.chunk)
-			}
+			remainingChunks = append(remainingChunks, childList...)
 			continue
 		}
 		parentMap := parentResult.Chunks[0]
 
-		// Calculate average similarity
-		simBuf := make([]float64, 0, len(childList))
-		for _, c := range childList {
-			if sim, ok := c.chunk["similarity"].(float64); ok {
-				simBuf = append(simBuf, sim)
-			}
-		}
-		totalSim := common.PairwiseSum(simBuf)
-		avgSim := totalSim / float64(len(childList))
-		avgTermSim, avgVectorSim := avgSim, avgSim
-		if useElasticsearch {
-			termSimBuf := simBuf[:0]
-			vectorSimBuf := make([]float64, 0, len(childList))
-			for _, c := range childList {
-				if sim, ok := c.chunk["term_similarity"].(float64); ok {
-					termSimBuf = append(termSimBuf, sim)
-				}
-				if sim, ok := c.chunk["vector_similarity"].(float64); ok {
-					vectorSimBuf = append(vectorSimBuf, sim)
-				}
-			}
-			avgTermSim = common.PairwiseSum(termSimBuf) / float64(len(childList))
-			avgVectorSim = common.PairwiseSum(vectorSimBuf) / float64(len(childList))
-		}
-
-		// Collect content_ltks from children
-		var contentParts []string
-		for _, c := range childList {
-			if ltks, ok := c.chunk["content_ltks"].(string); ok {
-				contentParts = append(contentParts, ltks)
-			}
-		}
-		contentLTKS := strings.Join(contentParts, " ")
-
-		// Collect important_kwd from children
-		allImportantKwd := []string{}
-		for _, c := range childList {
-			if kwd, ok := c.chunk["important_kwd"].([]interface{}); ok {
-				for _, k := range kwd {
-					if ks, ok := k.(string); ok {
-						allImportantKwd = append(allImportantKwd, ks)
-					}
-				}
-			}
-		}
-
-		// Build aggregated chunk
-		docTypeKwd := ""
-		if v, ok := parentMap["doc_type_kwd"].(string); ok {
-			docTypeKwd = v
-		}
-		imgID := parentMap["img_id"]
-		if imgID == nil || imgID == "" {
-			imgID = ""
-		}
-		aggregated := map[string]interface{}{
-			"chunk_id":            momID,
-			"content_ltks":        contentLTKS,
-			"content_with_weight": parentMap["content_with_weight"],
-			"doc_id":              parentMap["doc_id"],
-			"docnm_kwd":           parentMap["docnm_kwd"],
-			"kb_id":               parentMap["kb_id"],
-			"important_kwd":       allImportantKwd,
-			"image_id":            imgID,
-			"similarity":          avgSim,
-			"vector_similarity":   avgVectorSim,
-			"term_similarity":     avgTermSim,
-			"positions":           parentMap["position_int"],
-			"doc_type_kwd":        docTypeKwd,
-		}
-		childMaps := make([]map[string]interface{}, 0, len(childList))
-		for _, child := range childList {
-			childMaps = append(childMaps, child.chunk)
-		}
-		if hl := parentHighlight(parentMap, childMaps); hl != "" {
-			aggregated["highlight"] = hl
-		}
-
+		aggregated := aggregateParent(momID, parentMap, childList, useElasticsearch)
 		remainingChunks = append(remainingChunks, aggregated)
 		if engine.Type(docEngine) == engine.EngineOpenGauss {
-			aggregated["vector"] = openGaussParentVector(parentMap, childList[0].chunk["vector"])
+			aggregated["vector"] = openGaussParentVector(parentMap, childList[0]["vector"])
 			continue
 		}
 		aggregated["vector"] = make([]float64, vectorSize)
 		// Get vector from first child if available
 	childVecLoop:
 		for _, c := range childList {
-			for k := range c.chunk {
+			for k := range c {
 				if strings.HasSuffix(k, "_vec") {
-					if vec, ok := c.chunk[k].([]float64); ok {
+					if vec, ok := c[k].([]float64); ok {
 						aggregated["vector"] = vec
 						vectorSize = len(vec)
 						break childVecLoop
@@ -1400,6 +1410,84 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 
 	common.Info("RetrievalByChildren finished", zap.Int("momChunks", len(momChunks)), zap.Int("resultChunks", len(remainingChunks)))
 	return remainingChunks
+}
+
+func aggregateParent(momID string, parentMap map[string]any, childList []map[string]any, useElasticsearch bool) map[string]any {
+	// Calculate average similarity
+	simBuf := make([]float64, 0, len(childList))
+	for _, c := range childList {
+		if sim, ok := c["similarity"].(float64); ok {
+			simBuf = append(simBuf, sim)
+		}
+	}
+	totalSim := common.PairwiseSum(simBuf)
+	avgSim := totalSim / float64(len(childList))
+	avgTermSim, avgVectorSim := avgSim, avgSim
+	if useElasticsearch {
+		termSimBuf := simBuf[:0]
+		vectorSimBuf := make([]float64, 0, len(childList))
+		for _, c := range childList {
+			if sim, ok := c["term_similarity"].(float64); ok {
+				termSimBuf = append(termSimBuf, sim)
+			}
+			if sim, ok := c["vector_similarity"].(float64); ok {
+				vectorSimBuf = append(vectorSimBuf, sim)
+			}
+		}
+		avgTermSim = common.PairwiseSum(termSimBuf) / float64(len(childList))
+		avgVectorSim = common.PairwiseSum(vectorSimBuf) / float64(len(childList))
+	}
+
+	// Collect content_ltks from children
+	var contentParts []string
+	for _, c := range childList {
+		if ltks, ok := c["content_ltks"].(string); ok {
+			contentParts = append(contentParts, ltks)
+		}
+	}
+	contentLTKS := strings.Join(contentParts, " ")
+
+	// Collect important_kwd from children
+	allImportantKwd := []string{}
+	for _, c := range childList {
+		if kwd, ok := c["important_kwd"].([]interface{}); ok {
+			for _, k := range kwd {
+				if ks, ok := k.(string); ok {
+					allImportantKwd = append(allImportantKwd, ks)
+				}
+			}
+		}
+	}
+
+	// Build aggregated chunk
+	docTypeKwd := ""
+	if v, ok := parentMap["doc_type_kwd"].(string); ok {
+		docTypeKwd = v
+	}
+	imgID := parentMap["img_id"]
+	if imgID == nil || imgID == "" {
+		imgID = ""
+	}
+	aggregated := map[string]interface{}{
+		"chunk_id":            momID,
+		"content_ltks":        contentLTKS,
+		"content_with_weight": parentMap["content_with_weight"],
+		"doc_id":              parentMap["doc_id"],
+		"docnm_kwd":           parentMap["docnm_kwd"],
+		"kb_id":               parentMap["kb_id"],
+		"important_kwd":       allImportantKwd,
+		"image_id":            imgID,
+		"similarity":          avgSim,
+		"vector_similarity":   avgVectorSim,
+		"term_similarity":     avgTermSim,
+		"positions":           parentMap["position_int"],
+		"doc_type_kwd":        docTypeKwd,
+	}
+	if hl := parentHighlight(parentMap, childList); hl != "" {
+		aggregated["highlight"] = hl
+	}
+
+	return aggregated
 }
 
 // A tenant table can contain vectors from several embedding models. Use the
