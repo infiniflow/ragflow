@@ -34,20 +34,27 @@ def code_block_stats(text):
     longest = 0
     total = 0
     current = 0
-    in_block = False
+    fence_char = None
+    fence_len = 0
     for line in text.splitlines():
-        if line.strip().startswith("```"):
-            if in_block:
+        stripped = line.strip()
+        match = re.match(r"(`{3,}|~{3,})", stripped)
+        if match:
+            marker = match.group(1)
+            if fence_char is None:
+                fence_char = marker[0]
+                fence_len = len(marker)
+                current = 0
+                continue
+            if marker[0] == fence_char and len(marker) >= fence_len and stripped == marker:
                 longest = max(longest, current)
                 total += current
                 current = 0
-                in_block = False
-            else:
-                in_block = True
-            continue
-        if in_block:
+                fence_char = None
+                continue
+        if fence_char is not None:
             current += 1
-    if in_block:  # an unterminated fence still counts as a dump
+    if fence_char is not None:  # an unterminated fence still counts as a dump
         longest = max(longest, current)
         total += current
     return longest, total
@@ -65,10 +72,11 @@ def repeated_lines(text):
 
 def summary_text(body):
     """Content of the `Summary` section, with template comments removed."""
-    match = re.search(r"(?ms)^#{2,6}\s+Summary\s*$(.*?)(?=^#{2,6}\s|\Z)", body)
+    visible = strip_html_comments(body)
+    match = re.search(r"(?ms)^#{2,6}\s+Summary\s*$(.*?)(?=^#{2,6}\s|\Z)", visible)
     if not match:
         return ""
-    return strip_html_comments(match.group(1)).strip()
+    return match.group(1).strip()
 
 
 def validate_body(body):
@@ -87,15 +95,14 @@ def validate_body(body):
     if longest > MAX_CODE_BLOCK_LINES or total > MAX_TOTAL_CODE_LINES:
         problems.append(
             f"large pasted blocks detected (longest {longest} lines, total {total} lines; "
-            f"limits {MAX_CODE_BLOCK_LINES}/{MAX_TOTAL_CODE_LINES}) - move logs and stack traces to a gist or a "
-            "<details> block and keep the description short"
+            f"limits {MAX_CODE_BLOCK_LINES}/{MAX_TOTAL_CODE_LINES}) - move logs and stack traces to a gist or attach them as a file and keep the description short"
         )
     if any(len(line) > MAX_LINE_CHARS for line in body.splitlines()):
         problems.append(f"a single line longer than {MAX_LINE_CHARS} characters was found - this looks like a pasted dump; attach it as a file instead")
 
     dups = repeated_lines(body)
     if dups:
-        problems.append(f'the same sentence appears {MAX_LINE_REPEATS}+ times (e.g. "{dups[0][:60]}...") - repeated boilerplate is a sign of unfiltered generated output')
+        problems.append(f"the same sentence appears {MAX_LINE_REPEATS}+ times - repeated boilerplate is a sign of unfiltered generated output")
     return problems
 
 

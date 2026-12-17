@@ -61,6 +61,16 @@ def main():
     long_block += "".join(f"line {i}\n" for i in range(200)) + "```\n"
     expect("a 200-line code block fails", long_block, False)
 
+    tilde_block = "### Summary\n" + ("A real sentence about the change. " * 4) + "\n~~~\n"
+    tilde_block += "".join(f"line {i}\n" for i in range(200)) + "~~~\n"
+    expect("a 200-line tilde block fails", tilde_block, False)
+
+    expect(
+        "a Summary hidden in an HTML comment fails",
+        "<!--\n### Summary\nThis explanation is hidden from reviewers.\n-->\n\nVisible description without a Summary.\n",
+        False,
+    )
+
     repeated = "### Summary\n" + ("A real sentence about the change. " * 4) + "\n"
     repeated += "this exact sentence is long enough to count as boilerplate\n" * 5
     expect("repeated boilerplate fails", repeated, False)
