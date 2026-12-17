@@ -2,10 +2,11 @@ import { CardContainer } from '@/components/card-container';
 import { HomeCard } from '@/components/home-card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AgentCategory } from '@/constants/agent';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { useFetchRecentApps } from '@/hooks/use-recent-app-request';
 import { IRecentApp, RecentAppType } from '@/interfaces/database/recent-app';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 interface RecentCardProps {
@@ -44,7 +45,14 @@ export function Recents() {
     navigateToMemory,
     navigateToSearch,
   } = useNavigatePage();
-  const { recentApps, isLoading } = useFetchRecentApps();
+  const { recentApps: allRecentApps, isLoading } = useFetchRecentApps();
+  const recentApps = useMemo(
+    () =>
+      IS_DESKTOP_BUILD
+        ? allRecentApps?.filter((app) => app.type !== RecentAppType.Agent)
+        : allRecentApps,
+    [allRecentApps],
+  );
 
   const handleOpen = useCallback(
     (recent: IRecentApp) => {

@@ -656,37 +656,3 @@ func writeTempAudioFile(filename string, binary []byte) (string, error) {
 	}
 	return tmp.Name(), nil
 }
-
-// videoMIME maps common video filename extensions to MIME types
-// for constructing base64 data URIs. Retained as a reference for the
-// future real video-parsing implementation (provider-specific frame
-// extraction / inline_data / file://); not currently used because
-// maybeDispatchVideo returns an explicit unsupported error.
-func videoMIME(filename string) string {
-	dot := strings.LastIndex(filename, ".")
-	if dot == -1 {
-		return "video/mp4"
-	}
-	switch strings.ToLower(filename[dot+1:]) {
-	case "mp4":
-		return "video/mp4"
-	case "avi":
-		return "video/x-msvideo"
-	case "mkv":
-		return "video/x-matroska"
-	case "mov":
-		return "video/quicktime"
-	case "wmv":
-		return "video/x-ms-wmv"
-	case "flv":
-		return "video/x-flv"
-	case "webm":
-		return "video/webm"
-	case "mpeg", "mpg":
-		return "video/mpeg"
-	case "3gp":
-		return "video/3gpp"
-	default:
-		return "video/mp4"
-	}
-}

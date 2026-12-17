@@ -113,6 +113,13 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 	// Assign the rest before upload so the index and object storage use the same ID.
 	seenPageIDs := make(map[string]int)
 	for _, ck := range chunks {
+		delete(ck, "media_omitted")
+		if ck["media_preview"] == true {
+			if text, _ := ck["text"].(string); strings.TrimSpace(removeTag(text)) == "" {
+				delete(ck, "media_ref")
+			}
+		}
+		delete(ck, "media_preview")
 		if id, ok := ck["id"]; ok && id != "" {
 			continue
 		}
@@ -197,7 +204,6 @@ func pageScopedChunkIdentity(ck map[string]any, text string, seen map[string]int
 // ChunkerInputs is the static, registered input descriptor shared
 // by all chunker variants.
 var ChunkerInputs = map[string]string{
-	"text":          "Plain-text input. The chunker slices this into downstream chunks.",
 	"chunks":        "Optional upstream chunk list (structured JSON form).",
 	"name":          "Source document name. Not required on the payload: when absent it is read from the workflow-wide globals bag (CanvasState.Globals) via globals.GlobalOrInput.",
 	"file_type":     "Canonical parser routing extension used by GeneralChunker.",

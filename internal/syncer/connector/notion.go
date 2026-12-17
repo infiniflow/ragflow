@@ -186,7 +186,8 @@ func (c *NotionConnector) readPage(ctx context.Context, page notionPage, request
 	updatedAt := parseNotionTime(page.LastEditedTime)
 	inWindow := request.FromBeginning || includeNotionUpdatedAt(updatedAt, request)
 	pagePath := c.buildPagePath(ctx, page, map[string]bool{})
-	blocks, children, attachments, err := c.readBlocks(ctx, page.ID, page.LastEditedTime, pagePath)
+	// An out-of-window page can still contain children that need syncing.
+	blocks, children, attachments, err := c.readBlocks(ctx, page.ID, page.LastEditedTime, pagePath, inWindow)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -232,7 +233,7 @@ func (c *NotionConnector) readPage(ctx context.Context, page notionPage, request
 	return documents, children, nil
 }
 
-func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEditedTime, pagePath string) ([]notionTextBlock, []string, []SourceDocument, error) {
+func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEditedTime, pagePath string, downloadAttachments bool) ([]notionTextBlock, []string, []SourceDocument, error) {
 	var blocks []notionTextBlock
 	var childPageIDs []string
 	var attachments []SourceDocument
@@ -253,6 +254,9 @@ func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEdite
 				}
 				continue
 			case "file", "image", "pdf", "video", "audio":
+				if !downloadAttachments {
+					break
+				}
 				doc, label, err := c.attachmentDocument(ctx, block, blockObject, pageLastEditedTime, pagePath)
 				if err != nil {
 					return nil, nil, nil, err
@@ -262,6 +266,14 @@ func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEdite
 				}
 				if label != "" {
 					blocks = append(blocks, notionTextBlock{ID: block.ID, Text: notionBlockLabel(block.Type) + ": " + label, Prefix: "\n"})
+				}
+			case "table_row":
+				if cells, _ := blockObject["cells"].([]any); len(cells) > 0 {
+					texts := make([]string, len(cells))
+					for i, cell := range cells {
+						texts[i] = extractNotionRichText(cell)
+					}
+					blocks = append(blocks, notionTextBlock{ID: block.ID, Text: "| " + strings.Join(texts, " | ") + " |", Prefix: "\n"})
 				}
 			case "child_database":
 				databaseBlocks, databaseChildren, err := c.readPagesFromDatabase(ctx, block.ID)
@@ -283,7 +295,7 @@ func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEdite
 				if block.Type == "child_page" {
 					childPageIDs = append(childPageIDs, block.ID)
 				} else if block.Type != "child_database" {
-					nestedBlocks, nestedChildren, nestedAttachments, err := c.readBlocks(ctx, block.ID, pageLastEditedTime, pagePath)
+					nestedBlocks, nestedChildren, nestedAttachments, err := c.readBlocks(ctx, block.ID, pageLastEditedTime, pagePath, downloadAttachments)
 					if err != nil {
 						return nil, nil, nil, err
 					}

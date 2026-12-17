@@ -58,29 +58,38 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 			return nil, fmt.Errorf("selected image OCR instance is disabled")
 		}
 		target := &selectedImageOCRTarget{driver: resolved.driver, modelName: model.ModelName, modelID: model.ID, apiConfig: resolved.apiConfig}
-		if !isPaddleOCRDriver(target.driver) {
-			return nil, fmt.Errorf("selected image OCR requires a PaddleOCR model")
+		resolver, ok := target.driver.(modelModule.ImageOCREndpointResolver)
+		if !ok {
+			return nil, fmt.Errorf("selected image OCR: unsupported OCR driver %q", target.driver.Name())
 		}
 		baseURL := strings.TrimSpace(stringValue(target.apiConfig.BaseURL))
-		if baseURL == "" {
-			baseURL = modelModule.ProviderJSONConfigValueFromAPIConfig(target.apiConfig,
-				"paddleocr_base_url", "PADDLEOCR_BASE_URL", "paddleocr_api_url", "PADDLEOCR_API_URL")
-		}
-		if baseURL == "" && target.driver.Name() == "paddleocr" {
-			if provider := dao.GetModelProviderManager().FindProvider("PaddleOCR"); provider != nil {
-				baseURL = strings.TrimSpace(provider.URL["default"])
-				if baseURL != "" {
-					// An explicitly selected cloud model may still use its catalog
-					// endpoint. Make that choice observable without logging secrets.
-					common.WarnCtx(ctx, "selected image OCR falls back to cloud provider default endpoint",
-						zap.String("tenant_id", tenantID),
-						zap.String("model_id", model.ID),
-						zap.String("instance_id", instance.ID))
+		// PaddleOCR keeps its historical endpoint resolution and observable
+		// fallback warning here (it needs the request context and tenant IDs).
+		if isPaddleOCRDriver(target.driver) {
+			if baseURL == "" {
+				baseURL = modelModule.ProviderJSONConfigValueFromAPIConfig(target.apiConfig,
+					"paddleocr_base_url", "PADDLEOCR_BASE_URL", "paddleocr_api_url", "PADDLEOCR_API_URL")
+			}
+			if baseURL == "" && target.driver.Name() == "paddleocr" {
+				if provider := dao.GetModelProviderManager().FindProvider("PaddleOCR"); provider != nil {
+					baseURL = strings.TrimSpace(provider.URL["default"])
+					if baseURL != "" {
+						common.WarnCtx(ctx, "selected image OCR falls back to cloud provider default endpoint",
+							zap.String("tenant_id", tenantID),
+							zap.String("model_id", model.ID),
+							zap.String("instance_id", instance.ID))
+					}
 				}
 			}
-		}
-		if baseURL == "" {
-			return nil, fmt.Errorf("selected image OCR instance has no base URL")
+			if baseURL == "" {
+				return nil, fmt.Errorf("selected image OCR instance has no base URL")
+			}
+		} else {
+			endpoint, err := resolver.ResolveImageOCREndpoint(target.apiConfig)
+			if err != nil || strings.TrimSpace(endpoint) == "" {
+				return nil, fmt.Errorf("selected image OCR instance has no usable endpoint")
+			}
+			baseURL = endpoint
 		}
 		target.apiConfig.BaseURL = &baseURL
 		return target, nil

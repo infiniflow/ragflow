@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
@@ -454,39 +455,50 @@ func (h *FileHandler) Download(c *gin.Context) {
 		return
 	}
 
-	// Get storage
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		common.RespondError(c, common.CodeServerError, "storage not initialized")
-		return
-	}
-
-	// Try to get file blob from primary location (parent_id, location)
+	// A mirrored row (the file-manager view of a zero-copy source) has no
+	// object key at all; read its bytes through the source locator instead of
+	// asking object storage for them.
 	var blob []byte
 	var getErr error
-	if fileContent.Location != nil && *fileContent.Location != "" {
-		blob, getErr = storageImpl.Get(ctx, fileContent.ParentID, *fileContent.Location)
-	}
-
-	// If blob is empty, try fallback via file2document
-	if len(blob) == 0 {
-		var storageAddr *file.StorageAddress
-		storageAddr, err = h.fileService.GetStorageAddress(ctx, fileID)
+	if dao.IsMirrorRow(fileContent) {
+		blob, err = h.fileService.ReadMirroredFile(ctx, fileContent)
 		if err != nil {
-			common.RespondError(c, common.CodeServerError, "Failed to get file storage address: "+err.Error())
+			respondFileServiceError(c, err)
 			return
 		}
-		blob, getErr = storageImpl.Get(ctx, storageAddr.Bucket, storageAddr.Name)
-	}
-
-	// Check if we got valid data
-	if len(blob) == 0 {
-		errMsg := "Failed to retrieve file blob"
-		if getErr != nil {
-			errMsg += ": " + getErr.Error()
+	} else {
+		// Get storage
+		storageImpl := storage.GetStorageFactory().GetStorage()
+		if storageImpl == nil {
+			common.RespondError(c, common.CodeServerError, "storage not initialized")
+			return
 		}
-		common.RespondError(c, common.CodeServerError, errMsg)
-		return
+
+		// Try to get file blob from primary location (parent_id, location)
+		if fileContent.Location != nil && *fileContent.Location != "" {
+			blob, getErr = storageImpl.Get(ctx, fileContent.ParentID, *fileContent.Location)
+		}
+
+		// If blob is empty, try fallback via file2document
+		if len(blob) == 0 {
+			var storageAddr *file.StorageAddress
+			storageAddr, err = h.fileService.GetStorageAddress(ctx, fileID)
+			if err != nil {
+				common.RespondError(c, common.CodeServerError, "Failed to get file storage address: "+err.Error())
+				return
+			}
+			blob, getErr = storageImpl.Get(ctx, storageAddr.Bucket, storageAddr.Name)
+		}
+
+		// Check if we got valid data
+		if len(blob) == 0 {
+			errMsg := "Failed to retrieve file blob"
+			if getErr != nil {
+				errMsg += ": " + getErr.Error()
+			}
+			common.RespondError(c, common.CodeServerError, errMsg)
+			return
+		}
 	}
 
 	// Extract file extension

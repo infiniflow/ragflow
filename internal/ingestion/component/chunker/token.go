@@ -80,12 +80,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
-	"ragflow/internal/common"
-	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/chunk"
@@ -197,23 +194,7 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs 
 	delimPattern := compileDelimPattern(c.param.Delimiters)
 	childrenPattern := compileDelimPattern(c.param.ChildrenDelimiters)
 
-	// Select the active payload by data shape: the upstream chunker's
-	// `chunks` win over the parser's raw `json`. This mirrors the historical
-	// #16812 fix without relying on a format discriminator.
-	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
-
-	// Re-acquire the source PDF (if the Parser forwarded storage
-	// refs) so image/table sections are cropped on demand rather
-	// than carried through the wire. Best-effort: a nil engine
-	// simply skips cropping.
-	engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
-	if engErr != nil {
-		common.Warn("TokenChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
-	}
-	if engine != nil {
-		defer engine.Close()
-	}
-	return c.invokeJSONPayload(ctx, items, delimPattern, childrenPattern, engine, upstream.FileType), nil
+	return c.invokeJSONPayload(ctx, db, upstream, delimPattern, childrenPattern), nil
 }
 
 func decodeChunkerFromUpstream(inputs map[string]any) (schema.ChunkerFromUpstream, error) {
@@ -248,19 +229,22 @@ func validateUpstreamMediaRefs(items []schema.ChunkDoc) error {
 	return nil
 }
 
-// cropTitleChunks crops image/table/text previews for chunks produced by
-// the Title/Group/Hierarchy chunkers, mirroring the TokenChunker JSON path
-// (cropImageChunks at token.go:513). A nil engine (or an undecodable payload)
-// skips cropping, but the returned maps are still normalized so retired
-// chunker-internal structural layout never leaves the component.
-func cropTitleChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks []map[string]any) []map[string]any {
-	if len(chunks) == 0 {
+func cropTitlePreviews(ctx context.Context, db *gorm.DB, up schema.ChunkerFromUpstream, chunks []map[string]any, caller string) []map[string]any {
+	if up.DocID == "" && (up.Bucket == "" || up.Path == "") {
 		return chunks
 	}
-	if engine == nil {
-		normalizeTitleChunkMaps(chunks)
-		return chunks
+	for _, ck := range chunks {
+		if ck["_pdf_positions"] != nil || ck["positions"] != nil {
+			return cropTitleChunkMaps(chunks, func(docs []schema.ChunkDoc) []schema.ChunkDoc {
+				return cropPDFPreviews(ctx, db, up, docs, caller)
+			})
+		}
 	}
+	return chunks
+}
+
+// Decode the final title chunks once for both preview selection and rendering.
+func cropTitleChunkMaps(chunks []map[string]any, crop func([]schema.ChunkDoc) []schema.ChunkDoc) []map[string]any {
 	docs, _, err := schema.ChunkDocsFromAny(chunks)
 	if err != nil || len(docs) == 0 {
 		normalizeTitleChunkMaps(chunks)
@@ -277,7 +261,7 @@ func cropTitleChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 			docs[i].Extra[titleMediaContextIDKey] = json.RawMessage("true")
 		}
 	}
-	cropped := cropImageChunks(ctx, engine, docs)
+	cropped := crop(docs)
 	for i := range cropped {
 		clearStructuralLayout(&cropped[i])
 		delete(cropped[i].Extra, titleMediaContextIDKey)
@@ -294,30 +278,6 @@ func normalizeTitleChunkMaps(chunks []map[string]any) {
 			delete(chunk, "layout")
 		}
 	}
-}
-
-// {Markdown,text,html} on the side)
-func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string, delimPattern, childrenPattern *regexp.Regexp) map[string]any {
-	if text == "" {
-		return emptyOutputs()
-	}
-
-	// No active delimiter at all: single-section merge that only re-splits
-	// oversized sections on sentence boundaries.
-	if !hasActiveDelimiter(delimPattern) {
-		return c.mergeByTokenSize(text, nil, childrenPattern)
-	}
-
-	// Custom (backtick-wrapped) delimiter: one chunk per segment, no token
-	// merge — mirrors naive_merge's has_custom branch.
-	if hasCustomDelim(c.param.Delimiters) {
-		return c.chunkPerSegment(text, delimPattern, childrenPattern)
-	}
-
-	// Bare delimiter: split into paragraphs (delimiter dropped), then merge
-	// by token size — mirrors naive_merge's default branch. This is
-	// the #17723 fix: bare delimiters were previously ignored entirely.
-	return c.mergeByTokenSize(text, delimPattern, childrenPattern)
 }
 
 // chunkPerSegment splits text on a custom (backtick) delimiter and emits one
@@ -522,7 +482,8 @@ func (c *TokenChunkerComponent) mergeByTokenSize(text string, delimPattern, chil
 
 // invokeJSONPayload handles structured upstream input. Items fan
 // across 4 goroutines; merge is by input index.
-func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []schema.ChunkDoc, delimPattern, childrenPattern *regexp.Regexp, engine deepdoctype.PDFEngine, fileType string) map[string]any {
+func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.DB, upstream schema.ChunkerFromUpstream, delimPattern, childrenPattern *regexp.Regexp) map[string]any {
+	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 	if len(items) == 0 {
 		return emptyOutputs()
 	}
@@ -552,7 +513,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 					perItem[i] = nil
 					continue
 				}
-				if isTextParserSentenceFallback(fileType, c.param.Delimiters, items[i]) {
+				if isTextParserSentenceFallback(upstream.FileType, c.param.Delimiters, items[i]) {
 					perItem[i] = splitTextParserSentences(items[i])
 				} else {
 					// A custom (backtick) delimiter is an explicit split
@@ -623,8 +584,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 		flat = attachMediaContext(flat, c.param.TableContextSize, c.param.ImageContextSize)
 	}
 
-	// Crop image/table chunks on demand when a PDF engine is available.
-	flat = cropImageChunks(ctx, engine, flat)
+	flat = cropPDFPreviews(ctx, db, upstream, flat, "TokenChunker")
 
 	// Fuse the keep-filter and the media-context materialisation into a single
 	// pass. The previous code built `out` (a full []ChunkDoc copy of the kept

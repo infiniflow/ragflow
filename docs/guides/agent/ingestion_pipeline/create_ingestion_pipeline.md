@@ -10,11 +10,11 @@ sidebar_custom_props: {
 
 # Create an Ingestion Pipeline
 
-An ingestion pipeline parses documents, splits content into chunks, optionally enriches or compiles it, and sends the results to an index. Create and manage pipelines under **Agent > Ingestion pipeline**.
+An ingestion pipeline parses documents, splits content into chunks, optionally enriches or compiles it, and sends the results to an index. Create and manage pipelines under **Studio > Pipeline**.
 
 ## Create a Pipeline
 
-1. Open **Agent** and select **Ingestion pipeline**, then click **+** to open the creation menu.
+1. Open **Studio > Pipeline**, then click **+** to open the creation menu.
 2. Choose **Create from blank**, enter **Name**, and click **Confirm**.
 3. Open the created card. The canvas starts with **Begin → Parser**.
 4. Click **Parser** and configure the file types you need to process. Use its outgoing connection point to add **Token chunker** or **Title chunker**.
@@ -61,17 +61,17 @@ An editable pipeline has **Save draft**, **Publish**, and **Management** in the 
 4. In the target Dataset's **Configuration**, open **Parsing mode**, expand the custom pipeline, select a published version within that dropdown, and click **Save**. If it shows **No published versions**, publish the pipeline first.
 5. [Validate the pipeline](./test_run.md) with a small sample before processing more files.
 
-Publishing another version does not switch the version already selected by a Dataset. To apply an update, select the new version under the pipeline in **Configuration > Parsing mode** and click **Save**, then parse the documents that need the updated processing.
+Publishing another version does not change the Dataset's selection. Select the new version in **Configuration > Parsing mode** and save. Choose **Yes** to apply it to existing files, then reparse them. This replaces file-specific parser settings.
 
 ## Import and Export a Pipeline
 
 To export, open an editable pipeline and choose **Management > Export**. The browser downloads the current canvas configuration as a JSON file.
 
-To import, select **Agent > Ingestion pipeline**, choose **Import JSON file** from the creation menu, enter **Name**, upload the pipeline JSON under **DSL**, and click **Save**. Open the imported card and check models, compilation template groups, and other referenced resources. These resources are not transferred by importing JSON. Save the draft, publish a version, and validate it in a test Dataset before use.
+To import, select **Studio > Pipeline**, choose **Import JSON file** from the creation menu, enter **Name**, upload the pipeline JSON under **DSL**, and click **Save**. Open the imported card and check models, compilation template groups, and other referenced resources. These resources are not transferred by importing JSON. Save the draft, publish a version, and validate it in a test Dataset before use.
 
 ## Sharing Scope
 
-1. Open the pipeline under **Agent > Ingestion pipeline**.
+1. Open the pipeline under **Studio > Pipeline**.
 2. Click **Management > Settings** in the upper-right corner.
 3. In the **Edit** dialog, find **Permissions**.
 4. Select **me** to keep it private, or **Team** to share it with your team.

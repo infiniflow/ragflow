@@ -1,4 +1,5 @@
 import { AgentQuery } from '@/constants/agent';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { AgentListItemType } from '@/interfaces/database/agent';
 import { Routes } from '@/routes';
 import {
@@ -80,20 +81,24 @@ export const NavItems: NavItem[] = [
       Routes.CompilationTemplatesEditNext,
     ],
   },
-  {
-    key: NavItemKey.Library,
-    path: Routes.Files,
-    labelKey: 'sidebar.library',
-    icon: LucideLibraryBig,
-    activeAliases: [],
-  },
-  {
-    key: NavItemKey.Team,
-    path: Routes.Team,
-    labelKey: 'sidebar.team',
-    icon: LucideUserGroup,
-    activeAliases: [],
-  },
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: NavItemKey.Library,
+          path: Routes.Files,
+          labelKey: 'sidebar.library',
+          icon: LucideLibraryBig,
+          activeAliases: [],
+        },
+        {
+          key: NavItemKey.Team,
+          path: Routes.Team,
+          labelKey: 'sidebar.team',
+          icon: LucideUserGroup,
+          activeAliases: [],
+        },
+      ]),
 ];
 
 export interface IntegrationChild {
@@ -111,18 +116,22 @@ export const IntegrationChildren: IntegrationChild[] = [
     labelKey: 'setting.model',
     icon: ModelIcon,
   },
-  {
-    key: 'data-source',
-    path: `${Routes.Integrations}${Routes.DataSource}`,
-    labelKey: 'setting.dataSources',
-    icon: LucideServer,
-  },
-  {
-    key: 'chat-channel',
-    path: `${Routes.Integrations}${Routes.ChatChannel}`,
-    labelKey: 'setting.chatChannels',
-    icon: LucideBotMessageSquare,
-  },
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: 'data-source',
+          path: `${Routes.Integrations}${Routes.DataSource}`,
+          labelKey: 'setting.dataSources',
+          icon: LucideServer,
+        },
+        {
+          key: 'chat-channel',
+          path: `${Routes.Integrations}${Routes.ChatChannel}`,
+          labelKey: 'setting.chatChannels',
+          icon: LucideBotMessageSquare,
+        },
+      ]),
   {
     key: 'mcp',
     path: `${Routes.Integrations}${Routes.Mcp}`,

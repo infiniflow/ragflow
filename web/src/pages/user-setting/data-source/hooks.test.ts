@@ -47,7 +47,9 @@ jest.mock('./constant', () => ({
 }));
 
 import { testDataSource } from '@/services/data-source-service';
-import { useTestDataSource } from './hooks';
+import { useQuery } from '@tanstack/react-query';
+import { useDataSourceInfo } from './constant';
+import { useListDataSource, useTestDataSource } from './hooks';
 
 const mockTest = jest.mocked(testDataSource);
 
@@ -108,5 +110,34 @@ describe('useTestDataSource', () => {
       source: 'mysql',
       config: {},
     });
+  });
+});
+
+describe('useListDataSource', () => {
+  it('keeps stored connections visible when their source metadata is unavailable', () => {
+    const connection = {
+      id: 'legacy-connection',
+      name: 'Existing connection',
+      source: 'retired_source',
+    };
+    jest.mocked(useQuery).mockReturnValue({
+      data: [connection],
+      isFetching: false,
+    } as never);
+    jest.mocked(useDataSourceInfo).mockReturnValue({
+      dataSourceInfo: {},
+    } as never);
+
+    const { result } = renderHook(() => useListDataSource());
+
+    expect(result.current.categorizedList).toEqual([
+      {
+        id: 'retired_source',
+        name: 'retired_source',
+        description: '',
+        icon: null,
+        list: [connection],
+      },
+    ]);
   });
 });

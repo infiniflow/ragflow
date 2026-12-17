@@ -2,14 +2,12 @@ package structure
 
 import (
 	"strings"
-
-	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
-// Graph projections and rebuild, mirroring 's
-// _struct_graph_entity / _struct_graph_relation / _struct_merge_graph_entities
-// and _struct_rebuild_graph_json. The compact graph is derived from the
-// surviving entity/relation payload rows (content_with_weight JSON).
+// Graph projections, mirroring 's
+// _struct_graph_entity / _struct_graph_relation / _struct_merge_graph_entities.
+// The compact graph is derived from the surviving entity/relation payload rows
+// (content_with_weight JSON).
 
 // graphEntity mirrors _struct_graph_entity: project an entity payload to the
 // graph-node shape (mention_count starts at 1; the row's filtered
@@ -121,44 +119,6 @@ func mergeGraphEntities(entities []map[string]any) []map[string]any {
 		target["source_chunk_ids"] = unionOrdered(toStrings(target["source_chunk_ids"]), toStrings(entity["source_chunk_ids"]))
 	}
 	return out
-}
-
-// RebuildStructureGraph mirrors _struct_rebuild_graph_json: rebuild the
-// compact {"entities": [...], "relations": [...]} graph from the surviving
-// structure products. Entity mention counts sum across rows sharing
-// (name, type); relation rows project verbatim (already deduped in-run).
-//
-// compileType selects the kind-scoped post-processing: page_index templates
-// declare that every claim hangs off exactly one container, so orphans the
-// per-batch relation pass could not attach are re-parented (mirrors
-// _struct_attach_orphan_entities).
-func RebuildStructureGraph(products []common.Product, compileType string) map[string]any {
-	var entities []map[string]any
-	var relations []map[string]any
-	for _, p := range products {
-		kind, _ := p.Meta["kind"].(string)
-		payload := parsePayload(p.Content)
-		if payload == nil {
-			continue
-		}
-		switch kind {
-		case "relation":
-			if rel := graphRelation(payload); rel != nil {
-				relations = append(relations, rel)
-			}
-		case "entity":
-			if ent := graphEntity(payload, common.MetaStringSlice(p.Meta, "source_chunk_ids")); ent != nil {
-				entities = append(entities, ent)
-			}
-		}
-	}
-	if normalizeKind(compileType) == "page_index" || normalizeKind(compileType) == "pageindex" {
-		relations = attachOrphanEntities(entities, relations)
-	}
-	return map[string]any{
-		"entities":  mergeGraphEntities(entities),
-		"relations": relations,
-	}
 }
 
 // attachOrphanEntities mirrors _struct_attach_orphan_entities: re-parent leaf

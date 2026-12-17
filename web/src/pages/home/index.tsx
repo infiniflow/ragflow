@@ -1,4 +1,5 @@
 import { PageFrame } from '@/components/page-frame';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { NextBanner } from './banner';
 import { Recents } from './recents';
 import { Templates } from './templates';
@@ -10,7 +11,7 @@ const Home = () => {
         <article className="w-full space-y-10 pb-8">
           <NextBanner />
           <Recents />
-          <Templates />
+          {!IS_DESKTOP_BUILD && <Templates />}
         </article>
       </PageFrame>
     </div>

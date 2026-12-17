@@ -21,6 +21,8 @@ package permission
 import (
 	"context"
 
+	"ragflow/internal/entity"
+
 	"gorm.io/gorm"
 )
 
@@ -43,3 +45,8 @@ func WithRequestCache(ctx context.Context) context.Context { return ctx }
 
 // ResourcePermissionFilterEnabled reports whether resource permission-bit filtering is available.
 func ResourcePermissionFilterEnabled() bool { return false }
+
+// CheckModelGroupUse keeps the model-group call site edition-independent.
+// Model groups are unsupported in OSS, so the group resolver returns its
+// usual unsupported-reference error after this no-op.
+func CheckModelGroupUse(context.Context, *gorm.DB, string, entity.ModelType) error { return nil }

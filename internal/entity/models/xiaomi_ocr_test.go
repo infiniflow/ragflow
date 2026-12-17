@@ -9,8 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"ragflow/internal/common"
 )
 
 func TestXiaomiOCRMarkdown(t *testing.T) {
@@ -81,11 +79,10 @@ func TestXiaomiOCRRejectsIncompletePage(t *testing.T) {
 				_, _ = fmt.Fprint(w, body)
 			}))
 			defer srv.Close()
-			key := fmt.Sprintf(`{"%s":%q}`, common.EnvXiaomiOCRServerURL, srv.URL)
-			config := xiaomiOCRConfig(&APIConfig{ApiKey: &key})
+			config := &APIConfig{BaseURL: &srv.URL}
 			driver := &xiaomiOCRModel{NewVllmModel(nil, URLSuffix{})}
 			driver.baseModel.httpClient = srv.Client()
-			if text, err := driver.recognizePage(t.Context(), *config.BaseURL, "served-model", "data:image/png;base64,test", config, &TokenUsage{}); err == nil || text != "" {
+			if text, err := driver.recognizePage(t.Context(), srv.URL, "served-model", "data:image/png;base64,test", config, &TokenUsage{}); err == nil || text != "" {
 				t.Fatalf("text=%q, err=%v", text, err)
 			}
 		})

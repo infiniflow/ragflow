@@ -79,3 +79,24 @@ func TestTaskDelayPositiveFreqSchedulesByUpdateDate(t *testing.T) {
 		t.Fatalf("recent sync task: delay=%v, want > 50m", delay)
 	}
 }
+
+// The filesystem source has no sync_deleted_files switch: its prune task must
+// still be re-armed after each run, otherwise documents whose inode-derived ID
+// changed once stay in the dataset forever.
+func TestTaskDelayReschedulesPruneForFilesystemWithoutConfig(t *testing.T) {
+	scheduler := NewScheduler(nil, nil)
+	recent := time.Now()
+	now := recent.Add(time.Second)
+
+	task := testTaskDelayTask(dao.TaskTypePrune, 60, &recent)
+	task.ConnectorSource = "filesystem"
+	if _, schedule := scheduler.taskDelay(task, now); !schedule {
+		t.Fatal("filesystem prune task: schedule=false, want true")
+	}
+
+	other := testTaskDelayTask(dao.TaskTypePrune, 60, &recent)
+	other.ConnectorSource = "s3"
+	if _, schedule := scheduler.taskDelay(other, now); schedule {
+		t.Fatal("s3 prune task without sync_deleted_files: schedule=true, want false")
+	}
+}

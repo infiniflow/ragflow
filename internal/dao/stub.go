@@ -80,6 +80,10 @@ func migrateBillingSchemaEE(ctx context.Context, db *gorm.DB) error { return nil
 // migratePermissionDataEE is a no-op in the community edition.
 func migratePermissionDataEE(ctx context.Context, db *gorm.DB) error { return nil }
 
+// migrateSuperuserModelProviderScope is a no-op in the community edition:
+// providers there are always user-scoped, so there is nothing to clear.
+func migrateSuperuserModelProviderScope(ctx context.Context, db *gorm.DB) error { return nil }
+
 // initializeTenantDefaultRoleEE is a no-op in the community edition.
 func initializeTenantDefaultRoleEE(ctx context.Context, db *gorm.DB, tenant *entity.Tenant) error {
 	return nil
@@ -117,3 +121,6 @@ func NewBillingSubscriptionDAO() *BillingSubscriptionDAO { return &BillingSubscr
 func fileCommitDataModelsEE() []interface{} {
 	return nil
 }
+
+func migrateConnectorIdentityBindings(context.Context, *gorm.DB) error      { return nil }
+func connectorIdentityBindingsNeedMigration(context.Context, *gorm.DB) bool { return false }

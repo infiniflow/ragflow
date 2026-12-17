@@ -47,7 +47,27 @@ func NewSyncPruneService(deleter SyncDocumentDeleter, store DocumentStore) *Sync
 // DeleteStale removes documents missing from the complete source snapshot.
 func (s *SyncPruneService) DeleteStale(ctx context.Context, taskContext SyncTaskContext, retain map[string]struct{}, onDelete func(docID string, err error)) (int64, error) {
 	sourceType := SourceType(taskContext.Connector.Source, taskContext.Connector.ID)
-	existing, err := s.store.ListIDs(ctx, taskContext.Knowledgebase.ID, sourceType)
+	load := func(ctx context.Context) (map[string]struct{}, error) {
+		return s.store.ListIDs(ctx, taskContext.Knowledgebase.ID, sourceType)
+	}
+	remove := func(ctx context.Context, docID string) error {
+		if s.deleter == nil {
+			return ErrSyncDocumentDeleterNotConfigured
+		}
+		err := s.deleter.DeleteDocument(ctx, docID)
+		if onDelete != nil {
+			onDelete(docID, err)
+		}
+		return err
+	}
+	policy, err := syncPruneIdentityPolicy(ctx, taskContext)
+	if err != nil {
+		return 0, err
+	}
+	if policy != nil {
+		return policy.Prune(ctx, load, retain, remove)
+	}
+	existing, err := load(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -56,13 +76,7 @@ func (s *SyncPruneService) DeleteStale(ctx context.Context, taskContext SyncTask
 		if _, ok := retain[docID]; ok {
 			continue
 		}
-		if s.deleter == nil {
-			return removed, ErrSyncDocumentDeleterNotConfigured
-		}
-		err = s.deleter.DeleteDocument(ctx, docID)
-		if onDelete != nil {
-			onDelete(docID, err)
-		}
+		err = remove(ctx, docID)
 		if err != nil {
 			return removed, err
 		}

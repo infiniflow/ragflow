@@ -84,7 +84,17 @@ func (r *PruneRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, 
 		}
 		for _, doc := range batch.Documents {
 			sourceIDs[doc.SourceID] = struct{}{}
-			service.AddRetainDocumentID(retain, taskContext.Knowledgebase.ID, taskContext.Connector.ID, doc.SourceID)
+			if policy := service.SyncIdentityPolicyFromContext(ctx); policy != nil {
+				docID, err := policy.Retain(ctx, doc.SourceID)
+				if err != nil {
+					return "", err
+				}
+				if docID != "" {
+					retain[docID] = struct{}{}
+				}
+			} else {
+				service.AddRetainDocumentID(retain, taskContext.Knowledgebase.ID, taskContext.Connector.ID, doc.SourceID)
+			}
 		}
 	}
 
@@ -104,6 +114,18 @@ func (r *PruneRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, 
 		return "", err
 	}
 	recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", fmt.Sprintf("Removed %d stale files", removed))
+	// Mirror file rows and folders are real rows in the file manager. Newer
+	// removals clean them together with the document; this sweep also heals
+	// rows earlier removals left behind (and any empty folder no file points at
+	// any more) once the stale documents are gone.
+	if taskContext.Connector.Source == "filesystem" && dao.DB != nil {
+		swept, sweepErr := dao.NewFileDAO().PruneOrphanMirrorRows(ctx, dao.DB, service.SourceType(taskContext.Connector.Source, taskContext.Connector.ID))
+		if sweepErr != nil {
+			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", "[ERROR] Could not remove orphan mirror files: "+sweepErr.Error())
+		} else if swept > 0 {
+			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", fmt.Sprintf("Removed %d orphan mirror files", swept))
+		}
+	}
 	nextTask, err := r.taskService.CompletePrune(ctx, taskContext, removed)
 	if err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", "[ERROR] Could not save prune completion")

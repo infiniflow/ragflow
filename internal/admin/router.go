@@ -68,11 +68,12 @@ func (r *Router) Setup(engine *gin.Engine) http.Handler {
 			protected.GET("/users", r.handler.ListUsers)
 			protected.POST("/users", r.handler.CreateUser)
 			protected.GET("/users/:username", r.handler.GetUser)
-			protected.DELETE("/users/:username", r.handler.DeleteUser)
-			protected.PUT("/users/:username/password", r.handler.ChangePassword)
-			protected.PUT("/users/:username/activate", r.handler.UpdateUserActivateStatus)
-			protected.PUT("/users/:username/admin", r.handler.GrantAdmin)
-			protected.DELETE("/users/:username/admin", r.handler.RevokeAdmin)
+			// Gin requires the same wildcard name for all DELETE routes under /users.
+			protected.DELETE("/users/:user", r.handler.DeleteUser)
+			protected.PUT("/users/:user_id/password", r.handler.ChangePassword)
+			protected.PUT("/users/:user_id/status", r.handler.UpdateUserActivateStatus)
+			protected.PUT("/users/:user_id/admin", r.handler.GrantAdmin)
+			protected.DELETE("/users/:user/admin", r.handler.RevokeAdmin)
 
 			// Service management
 			protected.GET("/services", r.handler.GetServices)

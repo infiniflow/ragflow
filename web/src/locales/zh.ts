@@ -137,6 +137,7 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: '帮助',
+      teamInvitation: '团队邀请',
     },
     home: {
       banner: '精选动态',
@@ -412,6 +413,28 @@ export default {
       noMoreData: '没有更多数据了',
       parserRequired: '分块方法必填',
       dataFlowRequired: '数据流必填',
+      dataSource: '数据来源',
+      dataSourceStandard: '标准',
+      dataSourceStandardHint: '创建后上传文件',
+      dataSourceFolder: '本地文件夹',
+      dataSourceFolderHint: '原处索引，不复制（桌面版）',
+      folderPath: '文件夹',
+      folderPathPlaceholder: '请选择文件夹',
+      pickFolder: '选择…',
+      pickFolderUnavailable:
+        '当前环境无法打开文件夹选择框，请直接输入绝对路径。',
+      folderBrowserTitle: '选择文件夹',
+      folderBrowserHint:
+        '在运行桌面后端的机器上浏览目录，原处索引所选文件夹，不复制文件。',
+      folderBrowserRoots: '磁盘',
+      folderBrowserUp: '上一级',
+      folderBrowserSelect: '选择此文件夹',
+      folderBrowserEmpty: '没有子文件夹',
+      folderBrowserLoading: '正在读取目录…',
+      folderBrowserFailed: '无法读取该目录。',
+      attachFolderFailed:
+        '数据集已创建，但文件夹关联失败；请进入数据集重新添加来源。',
+      folderPathRequired: '请先选择本地文件夹',
     },
     knowledgeDetails: {
       infoFields: {
@@ -421,6 +444,8 @@ export default {
         create_time: '创建时间',
         update_time: '更新时间',
       },
+      sourceRoot: '全部文件',
+      sourceDirectory: '所在目录',
       continueUpload: '继续上传',
       uploadPipelineDeletedTitle: '解析 Pipeline 不可用',
       uploadPipelineDeletedContent:
@@ -1004,7 +1029,7 @@ export default {
       tagName: '标签',
       tagMessage: '请选择标签',
       frequency: '频次',
-      frequencyMinMessage: '频次最小为 {{min}}',
+      frequencyPositiveMessage: '频次必须大于 0',
       frequencyMaxMessage: '频次最大为 {{max}}',
       searchTags: '搜索标签',
       tagCloud: '云',
@@ -1474,6 +1499,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       rssDescription:
         '连接公开的 RSS 或 Atom feed，并将 feed 条目同步到知识库。',
       confluenceDescription: '连接你的 Confluence 工作区以搜索文档内容。',
+      filesystemDescription: '直接索引本机上的文件夹，不复制文件。',
       s3Description: ' 连接你的 AWS S3 存储桶以导入和同步文件。',
       google_cloud_storageDescription:
         '连接你的 Google Cloud Storage 存储桶以导入和同步文件。',
@@ -1967,6 +1993,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       profilePage: '个人资料',
       preferences: '偏好设置',
       displayLanguage: '显示语言',
+      workingDirectory: '工作目录',
+      workingDirectoryDescription:
+        'RAGFlow 在这里保存数据库、对象存储与日志。保存只是记录选择：重启应用后才会使用新目录。',
+      workingDirectoryNoMigration:
+        '现有数据不会自动迁移：新目录从空开始，旧目录保持不变。',
+      workingDirectoryPick: '选择…',
+      workingDirectorySave: '保存',
+      workingDirectorySaved: '工作目录已保存',
+      workingDirectorySaveFailed: '工作目录保存失败',
+      workingDirectoryRestart: '已保存。重启应用后将使用新的工作目录。',
       avatar: '头像',
       avatarTip: '这会在你的个人主页展示',
       profileDescription: '在此更新您的照片和个人详细信息。',
@@ -2692,23 +2728,14 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       imageOcr: 'OCR',
       imageOcrTip:
         '提取图片中的文字。DeepDoc 将图片视作单页文档解析，包含版面分析与表格结构；外部 OCR 模型仅返回文字。视觉增强独立于该开关，会为图片补充描述。',
-      imageOcrParsingMethod: '解析方式',
+      imageOcrParsingMethod: 'OCR 模型',
       imageOcrParsingMethodTip:
-        'DeepDoc 在本地运行，执行 OCR、版面分析与表格结构识别；外部 OCR 模型使用已添加的 PaddleOCR 模型，仅返回文字。关闭 OCR 会保留选择但不执行 OCR；SVG 直接读取文字。',
-      imageOcrDeepDoc: 'DeepDoc',
-      imageOcrDeepDocDescription: 'OCR + 版面分析 + 表格结构',
-      deepdocInstance: '推理实例',
-      deepdocInstanceTip:
-        '选择解析此文件所用的 DeepDoc 推理后端：使用启动默认、内置本地推理，或已配置的实例。',
-      builtInInstance: '内置实例',
-      localInProcess: '本地推理',
-      imageOcrExternal: '外部 OCR 模型',
-      imageOcrExternalDescription: '仅提取文字，无表格结构',
+        '选择已配置的 OCR 模型实例。DeepDoc 在本地运行，包含版面分析与表格结构；外部 OCR 模型仅返回文字。',
+      imageOcrBuiltInEngine: 'DeepDoc（内置）',
       imageOcrModelPlaceholder: '选择 OCR 模型',
-      imageOcrModelsError:
-        'OCR 模型加载失败，已保留当前选择。请稍后重试，或选择 DeepDoc 使用本地 OCR。',
+      imageOcrModelsError: 'OCR 模型加载失败，已保留当前选择。请稍后重试。',
       imageOcrNoModels:
-        '尚未添加 PaddleOCR 模型。可使用本地 DeepDoc OCR，或在模型设置中添加 PaddleOCR 模型。',
+        '尚未添加可用的 OCR 模型。请在模型设置中添加，或关闭 OCR 并开启视觉增强。',
       imageVisionModel: '此图片的视觉模型',
       imageVisionModelTip:
         '仅在关闭 OCR 时用于描述图片。留空则使用全局视觉模型；该选择优先于全局模型，两者都未设置时使用租户默认模型。',
@@ -3044,6 +3071,21 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       search1APIServiceTip:
         '所选频道的默认搜索服务。作为智能体工具时，智能体可以在每次调用时改用该频道支持的其他服务。',
       search1APIApiKeyTip: '必填。请在 app.s1.dev 申请 API Key。',
+      tinyFishSearch: 'TinyFish',
+      tinyFishSearchDescription:
+        '使用 TinyFish Search API 搜索网页、新闻或学术论文。每条结果包含标题、URL 和摘要。需要配置 API Key。',
+      tinyFishDomainType: '搜索类型',
+      tinyFishDomainTypeTip:
+        '要搜索的内容类型。作为智能体工具时，智能体可在每次调用时选择。',
+      tinyFishDomainTypeWeb: '网页',
+      tinyFishDomainTypeNews: '新闻',
+      tinyFishDomainTypeResearchPaper: '学术论文',
+      tinyFishLocation: '地区',
+      tinyFishLocationTip:
+        '用于地区定向结果的国家代码，如 US、GB 或 DE。留空则跟随语言。',
+      tinyFishLanguage: '语言',
+      tinyFishLanguageTip: '结果语言代码，如 en、fr 或 de。留空则跟随地区。',
+      tinyFishApiKeyTip: '必填。请在 agent.tinyfish.ai 申请 API Key。',
       search1APICrawl: 'Search1API 网页读取',
       search1APICrawlDescription:
         '使用 Search1API 读取网页，返回页面标题和完整正文。需要配置 API Key。',

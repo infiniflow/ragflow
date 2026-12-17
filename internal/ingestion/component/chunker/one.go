@@ -31,11 +31,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
-	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 )
@@ -88,15 +86,8 @@ func (c *OneChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs ma
 		return emptyOutputs(), nil
 	}
 	chunks := []schema.ChunkDoc{out}
-	if isOneChunkPDFCandidate(upstream) && out.Image == "" && needsCrop(out) {
-		engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
-		if engErr != nil {
-			common.Warn("OneChunker: could not open PDF for on-demand cropping", zap.Error(engErr))
-		}
-		if engine != nil {
-			defer engine.Close()
-			chunks = cropImageChunks(ctx, engine, chunks)
-		}
+	if isOneChunkPDFCandidate(upstream) {
+		chunks = cropPDFPreviews(ctx, db, upstream, chunks, "OneChunker")
 	}
 	if chunks[0].Image == "" && chunks[0].ImgID == "" && fallbackImg != "" {
 		chunks[0].Image = fallbackImg
@@ -147,13 +138,12 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 	if len(src) == 1 {
 		it := src[0]
 		docType := itemDocType(it)
-		text := itemTextOrFallback(it)
+		text := removeTag(itemTextOrFallback(it))
 		if strings.TrimSpace(text) == "" && !hasMediaPayload(it) {
 			return schema.ChunkDoc{}, "", false
 		}
 		out := schema.ChunkDoc{
-			// Strip parser coordinate tags (see emitOne).
-			Text:         removeTag(text),
+			Text:         text,
 			DocType:      docType,
 			Image:        it.Image,
 			ImgID:        it.ImgID,
@@ -162,6 +152,9 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 			PDFPositions: it.PDFPositions,
 			Sheet:        it.Sheet,
 			SheetIndex:   it.SheetIndex,
+		}
+		if omitted := it.Extra["media_omitted"]; omitted != nil {
+			out.Extra = map[string]json.RawMessage{"media_omitted": omitted}
 		}
 		return out, "", true
 	}
@@ -180,7 +173,7 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 		if img == "" && it.Image != "" {
 			img = it.Image
 		}
-		if mediaRef == nil && it.MediaRef != nil {
+		if mediaRef == nil && it.MediaRef != nil && hasMediaPayload(it) {
 			mediaRef = it.MediaRef
 		}
 		if mergePositions {

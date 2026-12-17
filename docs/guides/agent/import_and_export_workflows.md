@@ -14,7 +14,7 @@ Use JSON files to back up a workflow configuration or move it to another account
 
 ## Import Workflow
 
-1. Open **Agent** and select **Workflow**.
+1. Open **Studio > Workflow**.
 2. Open the creation menu and choose **Import JSON file**. On an empty list, use the **Import JSON file** entry directly.
 3. Enter **Name** and upload one workflow JSON file under **DSL**.
 4. Click **Save**, then open the imported workflow card.
@@ -22,7 +22,7 @@ Use JSON files to back up a workflow configuration or move it to another account
 
 ## Export Workflow
 
-1. Open **Agent > Workflow** and click the workflow card you want to export.
+1. Open **Studio > Workflow** and click the workflow card you want to export.
 2. Check that the canvas contains the configuration you want to keep. The canvas export uses the current components and connections.
 3. In the upper-right corner, open **Management > Export**.
 4. The browser downloads a JSON file named after the workflow. Keep this file as a configuration backup or import it into the target environment.
