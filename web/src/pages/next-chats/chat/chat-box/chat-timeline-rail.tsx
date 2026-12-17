@@ -21,6 +21,8 @@ export interface TimelineTurn {
   turnNumber: number;
   messageIndex: number;
   id: string;
+  /** Stable React key that survives optimistic-to-server ID handoff. */
+  key: string;
   preview: string;
   isLive: boolean;
   hasError: boolean;
@@ -61,6 +63,7 @@ export function extractTimelineTurns(
       turnNumber: idx + 1,
       messageIndex,
       id: message.id,
+      key: message.clientKey ?? message.id,
       preview: normalized || fallbackFile || `#${idx + 1}`,
       isLive: isStreaming && isLastTurn,
       hasError: replyPhase === 'failed',
@@ -279,7 +282,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
   const handleSelectTurn = useCallback(
     (turn: TimelineTurn, turnIdx: number) => () => {
       setActiveTurnIdx(turnIdx);
-      onJumpToMessage(turn.messageIndex, turn.id);
+      onJumpToMessage(turn.messageIndex, turn.key);
     },
     [onJumpToMessage],
   );
@@ -288,7 +291,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
     const first = turns[0];
     if (!first) return;
     setActiveTurnIdx(0);
-    onJumpToMessage(first.messageIndex, first.id);
+    onJumpToMessage(first.messageIndex, first.key);
   }, [onJumpToMessage, turns]);
 
   const handleJumpLatest = useCallback(() => {
@@ -337,7 +340,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
         event.preventDefault();
         const first = filteredTurns[0];
         setActiveTurnIdx(first.originalIdx);
-        onJumpToMessage(first.turn.messageIndex, first.turn.id);
+        onJumpToMessage(first.turn.messageIndex, first.turn.key);
       }
     },
     [filteredTurns, onJumpToMessage, searchQuery],
@@ -457,7 +460,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
               {filteredTurns.map(({ turn, originalIdx }) => {
                 const isActive = originalIdx === activeTurnIdx;
                 return (
-                  <li key={turn.id}>
+                  <li key={turn.key}>
                     <button
                       ref={isActive ? activeItemRef : undefined}
                       type="button"
@@ -521,7 +524,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
           const isActive = idx === activeTurnIdx;
           return (
             <button
-              key={turn.id}
+              key={turn.key}
               type="button"
               onClick={handleSelectTurn(turn, idx)}
               aria-label={`${turn.turnNumber}. ${turn.preview}`}

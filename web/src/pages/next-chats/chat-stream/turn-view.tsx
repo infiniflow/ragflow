@@ -376,17 +376,32 @@ export function ChatTurnView({
   const view = item.turn_view ?? loaded;
   const blocks = useMemo(() => view?.blocks ?? [], [view?.blocks]);
 
-  const hasAnswerStarted =
-    Boolean(item.content?.trim()) ||
-    blocks.some((block) => block.kind === 'answer');
+  const activityBlocks = useMemo(
+    () => blocks.filter((block) => block.kind !== 'error'),
+    [blocks],
+  );
+  const errorBlocks = useMemo(
+    () => blocks.filter((block) => block.kind === 'error'),
+    [blocks],
+  );
+  const steerBlocks = useMemo(
+    () => blocks.filter((block) => block.interaction?.kind === 'steer'),
+    [blocks],
+  );
 
-  // Auto-collapse once the answer begins streaming or the turn finishes,
-  // while always honoring the user's explicit expand/collapse choice.
+  // Stay expanded while live process steps (reasoning / tools) are active —
+  // including follow-up tool rounds after an interleaved intermediate answer —
+  // and auto-collapse as soon as the final answer text begins streaming or the
+  // turn finishes, always honoring the user's explicit expand/collapse choice.
+  const isProcessActive =
+    live &&
+    !item.content?.trim() &&
+    (activityBlocks.length === 0 || activityBlocks.at(-1)?.kind !== 'answer');
+
   const userOpen = useChatStreamStore(
     (s) => s.sessions[sessionId]?.expanded?.[turnId],
   );
-  const autoOpen = live && !hasAnswerStarted;
-  const open = userOpen ?? autoOpen;
+  const open = userOpen ?? isProcessActive;
 
   const handleToggleTurn = useCallback(
     (nextOpen: boolean) => {
@@ -442,19 +457,6 @@ export function ChatTurnView({
     setRetry((value) => value + 1);
   }, []);
 
-  const activityBlocks = useMemo(
-    () => blocks.filter((block) => block.kind !== 'error'),
-    [blocks],
-  );
-  const errorBlocks = useMemo(
-    () => blocks.filter((block) => block.kind === 'error'),
-    [blocks],
-  );
-  const steerBlocks = useMemo(
-    () => blocks.filter((block) => block.interaction?.kind === 'steer'),
-    [blocks],
-  );
-
   const summaryLabel = useMemo(() => {
     const tools = activityBlocks.filter((b) => b.kind === 'tool');
     const commands = tools.filter((b) => b.stage === 'shell').length;
@@ -505,7 +507,7 @@ export function ChatTurnView({
           testId="chat-turn-activity"
           trigger={
             <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
-              {live && !hasAnswerStarted ? (
+              {isProcessActive ? (
                 <Sparkles
                   size={13}
                   className="shrink-0 text-accent-primary motion-safe:animate-pulse"
@@ -531,9 +533,7 @@ export function ChatTurnView({
               block={block}
               reference={reference}
               clickDocumentButton={clickDocumentButton}
-              isLiveStep={
-                live && !hasAnswerStarted && idx === lastActivityIndex
-              }
+              isLiveStep={isProcessActive && idx === lastActivityIndex}
             />
           ))}
         </ChatCollapsible>

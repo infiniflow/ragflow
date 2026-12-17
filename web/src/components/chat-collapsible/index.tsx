@@ -1,7 +1,14 @@
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { ChevronRight } from 'lucide-react';
-import { memo, useCallback, useState, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
 interface ChatCollapsibleProps {
   /** Controlled open state. Omit to manage state internally via defaultOpen. */
@@ -37,6 +44,19 @@ export const ChatCollapsible = memo(function ChatCollapsible({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const isControlled = controlledOpen !== undefined;
   const expanded = isControlled ? controlledOpen : uncontrolledOpen;
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  // Set DOM `inert` imperatively (React 18 does not forward boolean `inert`
+  // cleanly) so keyboard Tab focus cannot enter collapsed panels.
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    if (expanded) {
+      el.removeAttribute('inert');
+    } else {
+      el.setAttribute('inert', '');
+    }
+  }, [expanded]);
 
   const handleToggle = useCallback(() => {
     const next = !expanded;
@@ -72,6 +92,7 @@ export const ChatCollapsible = memo(function ChatCollapsible({
       </Button>
 
       <div
+        ref={panelRef}
         aria-hidden={!expanded}
         className={cn(
           'grid transition-[grid-template-rows,opacity] duration-200 ease-chat-smooth motion-reduce:transition-none',

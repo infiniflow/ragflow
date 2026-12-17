@@ -91,4 +91,17 @@ describe('splitMarkdownBlocks', () => {
       '正文内容。',
     ]);
   });
+
+  it('ignores <table> and <details> mentions inside inline backtick code spans', () => {
+    const md = [
+      'Use `<table>` or `<details>` carefully in raw HTML.',
+      '',
+      'Second paragraph should still split into its own block.',
+    ].join('\n');
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      'Use `<table>` or `<details>` carefully in raw HTML.',
+      'Second paragraph should still split into its own block.',
+    ]);
+  });
 });

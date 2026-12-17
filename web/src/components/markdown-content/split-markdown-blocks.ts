@@ -5,6 +5,7 @@ const MathBracketOpenReg = /^\s*\\\[\s*$/;
 const MathBracketCloseReg = /^\s*\\\]\s*$/;
 const HtmlBlockOpenReg = /<(?:details|table)\b/gi;
 const HtmlBlockCloseReg = /<\/(?:details|table)>/gi;
+const InlineCodeSpanReg = /`[^`]*`/g;
 const ListItemStartReg = /^\s{0,3}(?:[-*+]|\d+[.)])\s/;
 const IndentedContinuationReg = /^(?: {2,}|\t)/;
 const BlockquoteLineReg = /^\s{0,3}>/;
@@ -124,9 +125,12 @@ export function splitMarkdownBlocks(content: string): string[] {
       continue;
     }
 
-    // Track raw HTML <details> / <table> depth.
-    const opens = line.match(HtmlBlockOpenReg)?.length ?? 0;
-    const closes = line.match(HtmlBlockCloseReg)?.length ?? 0;
+    // Track raw HTML <details> / <table> depth, ignoring tags inside inline code spans.
+    const lineWithoutInlineCode = line.includes('`')
+      ? line.replace(InlineCodeSpanReg, '')
+      : line;
+    const opens = lineWithoutInlineCode.match(HtmlBlockOpenReg)?.length ?? 0;
+    const closes = lineWithoutInlineCode.match(HtmlBlockCloseReg)?.length ?? 0;
     if (opens || closes) {
       htmlDepth = Math.max(0, htmlDepth + opens - closes);
     }

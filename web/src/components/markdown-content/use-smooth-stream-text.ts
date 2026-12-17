@@ -80,56 +80,78 @@ export function useSmoothStreamText(content: string, loading: boolean): string {
   const cursorRef = useRef<number>(initialLen);
   const targetRef = useRef<string>(content);
   const lastFrameRef = useRef<number>(0);
+  const rafIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     targetRef.current = content;
-    if (content.length < cursorRef.current) {
-      cursorRef.current = content.length;
-    }
-  }, [content]);
 
-  useEffect(() => {
+    const stopLoop = () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+
     if (!loading || typeof requestAnimationFrame === 'undefined') {
-      cursorRef.current = targetRef.current.length;
+      stopLoop();
+      cursorRef.current = content.length;
       return;
     }
 
-    let rafId = 0;
+    if (content.length < cursorRef.current) {
+      cursorRef.current = content.length;
+    }
+
+    // Demand-driven rAF: stay idle (zero frames) while caught up, and spin up
+    // only when unrevealed characters arrive.
+    if (cursorRef.current >= content.length || rafIdRef.current !== null) {
+      return;
+    }
+
     lastFrameRef.current = performance.now();
 
     const tick = (now: number) => {
+      rafIdRef.current = null;
       const target = targetRef.current;
       const current = Math.min(cursorRef.current, target.length);
 
-      if (current < target.length) {
-        const dt = Math.min(64, Math.max(8, now - lastFrameRef.current));
-        lastFrameRef.current = now;
-
-        const backlog = target.length - current;
-        const baseStep = Math.max(
-          1,
-          Math.round((BaseCharsPerSecond * dt) / 1000),
-        );
-        const adaptiveStep = Math.max(
-          baseStep,
-          Math.ceil(backlog / CatchupDivisor),
-        );
-        const next = advanceStreamCursor(target, current, adaptiveStep);
-
-        cursorRef.current = next;
-        setDisplayedLen(next);
-      } else {
-        lastFrameRef.current = now;
+      if (current >= target.length) {
+        return;
       }
 
-      rafId = requestAnimationFrame(tick);
+      const dt = Math.min(64, Math.max(8, now - lastFrameRef.current));
+      lastFrameRef.current = now;
+
+      const backlog = target.length - current;
+      const baseStep = Math.max(
+        1,
+        Math.round((BaseCharsPerSecond * dt) / 1000),
+      );
+      const adaptiveStep = Math.max(
+        baseStep,
+        Math.ceil(backlog / CatchupDivisor),
+      );
+      const next = advanceStreamCursor(target, current, adaptiveStep);
+
+      cursorRef.current = next;
+      setDisplayedLen(next);
+
+      if (next < targetRef.current.length) {
+        rafIdRef.current = requestAnimationFrame(tick);
+      }
     };
 
-    rafId = requestAnimationFrame(tick);
+    rafIdRef.current = requestAnimationFrame(tick);
+  }, [content, loading]);
+
+  useEffect(() => {
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
     };
-  }, [loading]);
+  }, []);
 
   if (!loading || displayedLen >= content.length) {
     return content;

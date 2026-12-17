@@ -27,6 +27,8 @@ jest.mock('react-syntax-highlighter', () => ({
   },
 }));
 
+const mockMarkdownRender = jest.fn();
+
 // react-markdown and the remark/rehype packages are ESM-only and jest does
 // not transform node_modules, so the real parser cannot run here. This mock
 // reproduces the one behavior the fix depends on: for code content the
@@ -34,6 +36,7 @@ jest.mock('react-syntax-highlighter', () => ({
 jest.mock('react-markdown', () => ({
   __esModule: true,
   default: ({ children, components }: any) => {
+    mockMarkdownRender(String(children));
     const ReactLib = jest.requireActual('react');
     return ReactLib.createElement(
       'pre',
@@ -72,5 +75,36 @@ describe('MarkdownContent', () => {
 
     expect(container.textContent).toContain('12,000 > 5,000');
     expect(container.textContent).not.toContain('&gt;');
+  });
+
+  it('does not re-render completed prefix blocks when reference chunks update', () => {
+    mockMarkdownRender.mockClear();
+    const initialRef = { chunks: [], doc_aggs: [], total: 0 };
+    const { rerender } = render(
+      <MarkdownContent
+        content={'Paragraph one.\n\nParagraph two.'}
+        loading={false}
+        reference={initialRef as any}
+      />,
+    );
+
+    expect(mockMarkdownRender).toHaveBeenCalledTimes(2);
+    mockMarkdownRender.mockClear();
+
+    // Updating reference chunks must NOT bust MarkdownSegmentView memoization.
+    const nextRef = {
+      chunks: [{ id: 'c1', content: 'chunk 1', document_id: 'd1' }],
+      doc_aggs: [],
+      total: 1,
+    };
+    rerender(
+      <MarkdownContent
+        content={'Paragraph one.\n\nParagraph two.'}
+        loading={false}
+        reference={nextRef as any}
+      />,
+    );
+
+    expect(mockMarkdownRender).not.toHaveBeenCalled();
   });
 });

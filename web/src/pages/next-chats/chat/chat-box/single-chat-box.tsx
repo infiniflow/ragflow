@@ -299,7 +299,7 @@ export function SingleChatBox({ conversation }: IProps) {
           regenerateMessage={effectiveRegenerateMessage}
           highlighted={
             message.role === MessageType.User &&
-            highlightedMessageId === message.id
+            highlightedMessageId === (message.clientKey ?? message.id)
           }
         />
       );

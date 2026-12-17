@@ -32,12 +32,18 @@ export type MessageVirtualizer = Virtualizer<HTMLDivElement, HTMLDivElement>;
 interface UseVirtualMessagesOptions {
   /** Changes when the displayed transcript is replaced, e.g. a conversation switch. */
   resetKey?: string;
+  /**
+   * Disable the virtualizer's built-in end-anchoring and append-follow when
+   * the caller manages scroll ownership externally (e.g. `useSmartAutoScroll`)
+   * so only a single scroll controller writes to `scrollTop`.
+   */
+  disableAutoFollow?: boolean;
 }
 
 export const useVirtualMessages = (
   messages: IMessage[] | undefined,
   containerRef: RefObject<HTMLDivElement>,
-  { resetKey }: UseVirtualMessagesOptions = {},
+  { resetKey, disableAutoFollow = false }: UseVirtualMessagesOptions = {},
 ) => {
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: messages?.length ?? 0,
@@ -48,12 +54,16 @@ export const useVirtualMessages = (
     },
     estimateSize: () => EstimatedMessageHeight,
     overscan: 4,
-    // A transcript is read from the bottom: keep the distance to the end
-    // stable when messages are appended or resized, and follow new output
-    // only while the user is still at the bottom.
-    anchorTo: 'end',
-    followOnAppend: true,
-    scrollEndThreshold: FollowBottomThreshold,
+    ...(disableAutoFollow
+      ? {}
+      : {
+          // A transcript is read from the bottom: keep the distance to the end
+          // stable when messages are appended or resized, and follow new output
+          // only while the user is still at the bottom.
+          anchorTo: 'end',
+          followOnAppend: true,
+          scrollEndThreshold: FollowBottomThreshold,
+        }),
   });
 
   const scrollToBottom = useCallback(() => {

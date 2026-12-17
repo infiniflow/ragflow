@@ -41,13 +41,16 @@ describe('ChatTimelineRail', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it('extracts turns with live and error flags accurately', () => {
-    const turns = extractTimelineTurns(makeTranscript(), true);
+  it('extracts turns with live, error, and stable clientKey flags accurately', () => {
+    const transcript = makeTranscript();
+    (transcript[5] as { clientKey?: string }).clientKey = 'client-q3';
+    const turns = extractTimelineTurns(transcript, true);
     expect(turns).toEqual([
       {
         turnNumber: 1,
         messageIndex: 1,
         id: 'q1',
+        key: 'q1',
         preview: 'First question about LB1',
         isLive: false,
         hasError: false,
@@ -56,6 +59,7 @@ describe('ChatTimelineRail', () => {
         turnNumber: 2,
         messageIndex: 3,
         id: 'q2',
+        key: 'q2',
         preview: 'Second question about LB99',
         isLive: false,
         hasError: true,
@@ -64,6 +68,7 @@ describe('ChatTimelineRail', () => {
         turnNumber: 3,
         messageIndex: 5,
         id: 'q3',
+        key: 'client-q3',
         preview: 'Third live question',
         isLive: true,
         hasError: false,

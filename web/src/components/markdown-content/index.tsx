@@ -27,7 +27,15 @@ import { supportsSourceLocate } from '@/utils/source-locate';
 import { getDirAttribute } from '@/utils/text-direction';
 import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 import DOMPurify from 'dompurify';
-import { memo, useCallback, useEffect, useMemo } from 'react';
+import {
+  createContext,
+  memo,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+} from 'react';
 import Markdown from 'react-markdown';
 import SyntaxHighlighter from 'react-syntax-highlighter';
 import rehypeKatex from 'rehype-katex';
@@ -124,6 +132,37 @@ const MarkdownCode = (props: any) => {
       {codeText}
     </code>
   );
+};
+
+// Context decouples citation rendering from MarkdownSegmentView's `components`
+// prop so completed prefix blocks keep identical prop references and skip
+// re-parsing DOMPurify/remark/rehype/KaTeX even when `reference.chunks` updates.
+const ReferenceRendererContext = createContext<
+  ((text: string, animateTail: boolean) => ReactNode) | null
+>(null);
+
+const SettledTypography = ({ children }: { children: string }) => {
+  const renderRef = useContext(ReferenceRendererContext);
+  return <>{renderRef ? renderRef(children, false) : children}</>;
+};
+
+const StreamingTypography = ({ children }: { children: string }) => {
+  const renderRef = useContext(ReferenceRendererContext);
+  return <>{renderRef ? renderRef(children, true) : children}</>;
+};
+
+const SettledMarkdownComponents: Record<string, any> = {
+  p: MarkdownParagraph,
+  'custom-typography': SettledTypography,
+  img: SafeImg,
+  code: MarkdownCode,
+};
+
+const StreamingMarkdownComponents: Record<string, any> = {
+  p: MarkdownParagraph,
+  'custom-typography': StreamingTypography,
+  img: SafeImg,
+  code: MarkdownCode,
 };
 
 interface MarkdownSegmentViewProps {
@@ -454,30 +493,6 @@ const MarkdownContent = ({
   const dir = getDirAttribute(content.replace(citationMarkerReg, ''));
   const showLoadingDots = useLoadingPause(loading, content);
 
-  const settledMarkdownComponents = useMemo(
-    () =>
-      ({
-        p: MarkdownParagraph,
-        'custom-typography': ({ children }: { children: string }) =>
-          renderReference(children, false),
-        img: SafeImg,
-        code: MarkdownCode,
-      }) as any,
-    [renderReference],
-  );
-
-  const streamingMarkdownComponents = useMemo(
-    () =>
-      ({
-        p: MarkdownParagraph,
-        'custom-typography': ({ children }: { children: string }) =>
-          renderReference(children, true),
-        img: SafeImg,
-        code: MarkdownCode,
-      }) as any,
-    [renderReference],
-  );
-
   const rehypePlugins = useMemo(
     () =>
       disableMath
@@ -489,47 +504,49 @@ const MarkdownContent = ({
   const lastSegmentIdx = renderedSegments.length - 1;
 
   return (
-    <div dir={dir} className={styles.markdownContentWrapper}>
-      {renderedSegments.map((segment, segIdx) =>
-        segment.kind === 'markdown' ? (
-          segment.blocks.map((blockText, blockIdx) => {
-            const isActiveTrailingBlock =
-              loading &&
-              segIdx === lastSegmentIdx &&
-              blockIdx === segment.blocks.length - 1;
-            return (
-              <MarkdownSegmentView
-                key={`md-${segIdx}-${blockIdx}`}
-                rawText={blockText}
-                structured={structured}
-                loading={isActiveTrailingBlock}
-                isSoleSegment={
-                  renderedSegments.length === 1 && segment.blocks.length === 1
-                }
-                disableMath={disableMath}
-                rehypePlugins={rehypePlugins}
-                components={
-                  isActiveTrailingBlock
-                    ? streamingMarkdownComponents
-                    : settledMarkdownComponents
-                }
-              />
-            );
-          })
-        ) : (
-          <ReasoningSegment
-            key={`${segment.kind}-${segIdx}`}
-            kind={segment.kind}
-            text={segment.text}
-            closed={segment.closed}
-            loading={loading}
-          />
-        ),
-      )}
-      {!hideLoadingDots && showLoadingDots && (
-        <LoadingDots className="ml-1 inline-block text-text-secondary" />
-      )}
-    </div>
+    <ReferenceRendererContext.Provider value={renderReference}>
+      <div dir={dir} className={styles.markdownContentWrapper}>
+        {renderedSegments.map((segment, segIdx) =>
+          segment.kind === 'markdown' ? (
+            segment.blocks.map((blockText, blockIdx) => {
+              const isActiveTrailingBlock =
+                loading &&
+                segIdx === lastSegmentIdx &&
+                blockIdx === segment.blocks.length - 1;
+              return (
+                <MarkdownSegmentView
+                  key={`md-${segIdx}-${blockIdx}`}
+                  rawText={blockText}
+                  structured={structured}
+                  loading={isActiveTrailingBlock}
+                  isSoleSegment={
+                    renderedSegments.length === 1 && segment.blocks.length === 1
+                  }
+                  disableMath={disableMath}
+                  rehypePlugins={rehypePlugins}
+                  components={
+                    isActiveTrailingBlock
+                      ? StreamingMarkdownComponents
+                      : SettledMarkdownComponents
+                  }
+                />
+              );
+            })
+          ) : (
+            <ReasoningSegment
+              key={`${segment.kind}-${segIdx}`}
+              kind={segment.kind}
+              text={segment.text}
+              closed={segment.closed}
+              loading={loading}
+            />
+          ),
+        )}
+        {!hideLoadingDots && showLoadingDots && (
+          <LoadingDots className="ml-1 inline-block text-text-secondary" />
+        )}
+      </div>
+    </ReferenceRendererContext.Provider>
   );
 };
 

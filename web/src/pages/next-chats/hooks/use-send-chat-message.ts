@@ -47,7 +47,7 @@ export const useCurrentChatSession = () => {
   const { virtualizer, scrollToBottom } = useVirtualMessages(
     messages,
     messageContainerRef,
-    { resetKey: conversationId },
+    { resetKey: conversationId, disableAutoFollow: true },
   );
 
   const ensureSession = useChatStreamStore((state) => state.ensureSession);

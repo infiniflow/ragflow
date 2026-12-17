@@ -282,6 +282,62 @@ describe('ChatTurnView auto-collapse', () => {
     expect(stepToggle('t1')).toHaveAttribute('aria-expanded', 'false');
     expect(stepToggle('t2')).toHaveAttribute('aria-expanded', 'true');
   });
+
+  it('re-expands for follow-up tool rounds after an interleaved intermediate answer block', () => {
+    const item = makeTurnMessage({
+      content: '',
+      turn_view: {
+        version: 1,
+        turn_id: 'turn-1',
+        phase: 'running',
+        blocks: [
+          {
+            block_id: 't1',
+            attempt_id: 'a1',
+            kind: 'tool',
+            tool: 'grep_chunks',
+            status: 'completed',
+            summary: 'Matched 3 chunks',
+          },
+          {
+            block_id: 'ans1',
+            attempt_id: 'a1',
+            kind: 'answer',
+            text: 'Checking one more table...',
+          },
+          {
+            block_id: 't2',
+            attempt_id: 'a1',
+            kind: 'tool',
+            tool: 'search_semantic_chunks',
+            status: 'running',
+            summary: 'Searching appendix',
+          },
+        ],
+      },
+    });
+
+    render(
+      <ChatTurnView
+        item={item}
+        chatId="chat-1"
+        sessionId="session-1"
+        userId="user-1"
+        reference={{ chunks: [], doc_aggs: [], total: 0 }}
+        canSend
+      />,
+    );
+
+    const turnToggle = screen
+      .getByTestId('chat-turn-activity')
+      .querySelector('button');
+    expect(turnToggle).toHaveAttribute('aria-expanded', 'true');
+
+    const stepToggle = (id: string) =>
+      screen.getByTestId(`process-step-${id}`).querySelector('button');
+    expect(stepToggle('t1')).toHaveAttribute('aria-expanded', 'false');
+    expect(stepToggle('t2')).toHaveAttribute('aria-expanded', 'true');
+  });
 });
 
 describe('ChatWorkingBar', () => {

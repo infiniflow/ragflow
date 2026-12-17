@@ -2,7 +2,7 @@ import {
   advanceStreamCursor,
   useSmoothStreamText,
 } from '../use-smooth-stream-text';
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 
 describe('advanceStreamCursor', () => {
   it('does not split citation markers across frames', () => {
@@ -43,5 +43,54 @@ describe('useSmoothStreamText', () => {
     const longText = 'A'.repeat(200);
     const { result } = renderHook(() => useSmoothStreamText(longText, true));
     expect(result.current).toBe(longText);
+  });
+
+  it('stops scheduling rAF frames once caught up and wakes when new content arrives', () => {
+    const queue: FrameRequestCallback[] = [];
+    const rafSpy = jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        queue.push(cb);
+        return queue.length;
+      });
+    const cancelSpy = jest
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation(() => {});
+
+    try {
+      const { result, rerender } = renderHook(
+        ({ text, loading }) => useSmoothStreamText(text, loading),
+        { initialProps: { text: '', loading: true } },
+      );
+
+      // Empty loading content must NOT spin rAF frames.
+      expect(rafSpy).not.toHaveBeenCalled();
+
+      // Short text arrives -> starts rAF loop.
+      rerender({ text: 'Hello', loading: true });
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+
+      // Flush frames until caught up.
+      let now = 100;
+      while (queue.length > 0) {
+        const cb = queue.shift()!;
+        now += 50;
+        act(() => {
+          cb(now);
+        });
+      }
+      expect(result.current).toBe('Hello');
+
+      // Once caught up, no further rAF frame is scheduled while idle.
+      const callsAtRest = rafSpy.mock.calls.length;
+      expect(queue).toHaveLength(0);
+
+      // Subsequent chunk wakes the loop again.
+      rerender({ text: 'Hello world', loading: true });
+      expect(rafSpy.mock.calls.length).toBe(callsAtRest + 1);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
   });
 });
