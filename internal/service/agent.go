@@ -190,7 +190,7 @@ func withCanvasMessageEmitters(ctx context.Context, c *canvas.Canvas, push func(
 		ctx = runtime.WithMessageContentSplitter(ctx, func(ref string) runtime.MessageContentSplitter {
 			id, field, _ := strings.Cut(ref, "@")
 			name := c.Components[id].Obj.ComponentName
-			if field == "content" && (strings.EqualFold(name, "Agent") || strings.EqualFold(name, "LLM")) {
+			if field == "content" && (strings.EqualFold(name, "Agent") || canvas.IsLLMComponent(name)) {
 				return newMessageContentSplitter()
 			}
 			return nil

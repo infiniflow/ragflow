@@ -52,10 +52,14 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node string, s
 	if shared {
 		downstream = append(downstream, "m2")
 	}
+	prompt, model := "user_prompt", "test-model"
+	if node == "Generate" {
+		prompt, model = "prompt", "test-model@OpenAI-API-Compatible"
+	}
 	components := map[string]any{
 		"begin": map[string]any{"obj": map[string]any{"component_name": "Begin", "params": map[string]any{}}, "downstream": []string{"model"}},
 		"model": map[string]any{"obj": map[string]any{"component_name": node, "params": map[string]any{
-			"llm_id": "test-model", "driver": "OpenAI-API-Compatible", "api_key": "test", "base_url": endpoint + "/v1", "user_prompt": "hi", "cite": false, "max_retries": 0,
+			"llm_id": model, "driver": "OpenAI-API-Compatible", "api_key": "test", "base_url": endpoint + "/v1", prompt: "hi", "cite": false, "max_retries": 0,
 		}}, "upstream": []string{"begin"}, "downstream": downstream},
 	}
 
@@ -98,6 +102,8 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 		{"Agent", true, false},
 		{"LLM", false, false},
 		{"LLM", true, false},
+		{"Generate", false, false},
+		{"Generate", true, false},
 		{"Agent", false, true},
 	} {
 		for _, stream := range []bool{false, true} {
@@ -109,6 +115,9 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 						t.Error(err)
 						return
+					}
+					if tc.node == "Generate" && req.Stream == tc.shared {
+						t.Errorf("Generate stream=%t, want %t", req.Stream, !tc.shared)
 					}
 					// A multi-consumer LLM runs eagerly. The provider parser extracts the first block.
 					if !req.Stream {
