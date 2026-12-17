@@ -139,7 +139,10 @@ func (c *ServiceConnector) ResolveDatasets(ctx context.Context, req ResolveReque
 		return cmp.Or(cmp.Compare(scores[b.ID], scores[a.ID]), cmp.Compare(a.ID, b.ID))
 	})
 	// Bound index probes even when the directory contains many stale rows.
+	// A failing probe skips only that candidate; an index problem must not
+	// discard candidates already verified in the same lookup.
 	available := out.Datasets[:0]
+	var verifyErr error
 	for i, candidate := range out.Datasets {
 		if len(available) == req.Limit || i == 20 {
 			out.HasMore = true
@@ -148,7 +151,8 @@ func (c *ServiceConnector) ResolveDatasets(ctx context.Context, req ResolveReque
 		if c.HasIndexedDocuments != nil {
 			ok, err := c.HasIndexedDocuments(ctx, tenants[candidate.ID], candidate.ID)
 			if err != nil {
-				return nil, err
+				verifyErr = err
+				continue
 			}
 			if !ok {
 				continue
@@ -157,6 +161,12 @@ func (c *ServiceConnector) ResolveDatasets(ctx context.Context, req ResolveReque
 		available = append(available, candidate)
 	}
 	out.Datasets = available
+	if verifyErr != nil {
+		if len(available) == 0 {
+			return nil, verifyErr
+		}
+		out.HasMore = true
+	}
 	switch {
 	case out.HasMore && len(out.Datasets) == 0:
 		out.Guidance = "本轮未找到候选，扫描达到上限，请补充具体库名。"
@@ -208,6 +218,12 @@ func relatedTerms(question string, direct, concepts []string) []string {
 	return result
 }
 
+// datasetTerms returns the question's analyzer tokens together with its
+// unstemmed words. Elasticsearch/OpenSearch index stemmed tokens in
+// content_ltks and title_tks; Infinity stores the raw text in those same
+// fields, and dataset names, descriptions, document titles and tags are raw
+// everywhere. Carrying both forms keeps discovery and evidence matching
+// consistent across backends without stemming the metadata.
 func datasetTerms(question string) ([]string, error) {
 	if question == "" {
 		return nil, nil
@@ -217,18 +233,33 @@ func datasetTerms(question string) ([]string, error) {
 		return nil, err
 	}
 	var terms []string
-	for _, tok := range tokens {
-		term := strings.ToLower(strings.TrimSpace(tok.Text))
+	// Leave room for unstemmed words even on long questions: the analyzer
+	// pass stops at eight tokens and the raw pass fills up to ten terms.
+	add := func(text string, cap int) bool {
+		term := strings.ToLower(strings.TrimSpace(text))
 		switch term {
 		case "制度", "标准", "规定", "公司", "员工", "请问", "帮我", "请帮", "请帮我", "一下", "查询", "查找", "帮忙", "请教", "please", "find", "show", "me",
 			"多少", "有哪些", "介绍", "怎么办", "相关", "问题", "怎么做", "如何", "怎么", "什么", "哪些", "怎样", "是否", "可以", "需要", "the", "how", "what", "where", "can", "and", "for", "are", "with", "does", "from", "to", "is", "do", "my", "of", "in", "on":
-			continue
+			return false
 		}
-		if utf8.RuneCountInString(term) < 2 || !strings.ContainsFunc(term, unicode.IsLetter) || slices.Contains(terms, term) {
-			continue
+		if len(terms) >= cap || utf8.RuneCountInString(term) < 2 || !strings.ContainsFunc(term, unicode.IsLetter) || slices.Contains(terms, term) {
+			return len(terms) >= cap
 		}
 		terms = append(terms, term)
-		if len(terms) == 10 {
+		return len(terms) >= cap
+	}
+	for _, tok := range tokens {
+		if add(tok.Text, 8) {
+			break
+		}
+	}
+	// Analyze stems English words (company -> compani). Raw words recover the
+	// unstemmed forms; CJK questions stay a single raw word here, with their
+	// segmented vocabulary already covered by the analyzer tokens above.
+	for _, word := range strings.FieldsFunc(question, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if add(word, 10) {
 			break
 		}
 	}

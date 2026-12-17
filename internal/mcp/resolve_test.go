@@ -146,6 +146,44 @@ func TestResolveDatasetEvidence(t *testing.T) {
 	}
 }
 
+func TestResolveDatasetUnstemmedTerms(t *testing.T) {
+	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
+		t.Fatal(err)
+	}
+	defer tokenizer.Close()
+	var keywords []string
+	c := &ServiceConnector{FindDatasets: func(_ context.Context, terms []string) ([]map[string]any, bool, error) {
+		keywords = terms
+		return []map[string]any{{"id": "kb", "name": "Company policy"}}, false, nil
+	}}
+	got, err := c.ResolveDatasets(t.Context(), ResolveRequest{Question: "company policy", Limit: 5})
+	if err != nil || len(got.Datasets) != 1 || got.Datasets[0].ID != "kb" {
+		t.Fatalf("raw dataset name not matched: %+v %v (terms %v)", got, err, keywords)
+	}
+	if !slices.Contains(keywords, "company") || !slices.Contains(keywords, "compani") {
+		t.Fatalf("want both raw and analyzed terms, got %v", keywords)
+	}
+}
+
+func TestResolveIndexedDocumentsPartialFailure(t *testing.T) {
+	c := NewServiceConnector(func(context.Context, int, int, string, string) ([]map[string]any, int64, error) {
+		return []map[string]any{
+			{"id": "ok", "tenant_id": "owner", "name": "仓库库存"},
+			{"id": "broken", "tenant_id": "owner", "name": "仓库出入"},
+		}, 2, nil
+	}, nil, nil)
+	c.HasIndexedDocuments = func(_ context.Context, _, id string) (bool, error) {
+		if id == "broken" {
+			return false, errors.New("index offline")
+		}
+		return true, nil
+	}
+	out, err := c.ResolveDatasets(t.Context(), ResolveRequest{NameHint: "仓库", Limit: 5})
+	if err != nil || len(out.Datasets) != 1 || out.Datasets[0].ID != "ok" || !out.HasMore {
+		t.Fatalf("healthy candidate discarded with failing one: %+v %v", out, err)
+	}
+}
+
 func TestResolveIndexedDocuments(t *testing.T) {
 	c := NewServiceConnector(func(context.Context, int, int, string, string) ([]map[string]any, int64, error) {
 		return []map[string]any{{"id": "empty", "tenant_id": "owner", "name": "仓库"}, {"id": "ready", "tenant_id": "owner", "name": "仓库库存"}}, 2, nil

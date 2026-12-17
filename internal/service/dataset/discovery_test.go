@@ -2,6 +2,7 @@ package dataset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -93,5 +94,38 @@ func TestFindDatasetCandidatesScansPastUnreadableDocuments(t *testing.T) {
 	if err != nil || partial || len(rows) != 1 || rows[0]["id"] != datasetID ||
 		!slices.Contains(rows[0]["documents"].([]string), "needle") {
 		t.Fatalf("rows=%v partial=%v err=%v", rows, partial, err)
+	}
+}
+
+func TestFindDatasetCandidatesSkipsBrokenTagSources(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	const broken = "523e4567e89b12d3a456426614174000"
+	const healthy = "623e4567e89b12d3a456426614174000"
+	for _, id := range []string{broken, healthy} {
+		insertAggregateTagsKB(t, id, "alice", string(entity.TenantPermissionMe), "", 1)
+	}
+	insertAggregateTagsDoc(t, "doc-broken", broken, "broken-file")
+	insertAggregateTagsDoc(t, "doc-healthy", healthy, "healthy-file")
+	ds := testDatasetServiceForAggregateTags(t, func(context.Context, string, string) (map[string]int, error) {
+		return nil, errors.New("tag storage unavailable")
+	})
+	ctx := withDatasetTestContext(t.Context(), "alice", "alice")
+	rows, partial, err := ds.FindDatasetCandidates(ctx, []string{"差旅"})
+	if err != nil || !partial || len(rows) != 0 {
+		t.Fatalf("broken sources must not abort discovery: rows=%v partial=%v err=%v", rows, partial, err)
+	}
+	ds = testDatasetServiceForAggregateTags(t, func(_ context.Context, file, tenant string) (map[string]int, error) {
+		if file == "broken-file" {
+			return nil, errors.New("tag storage unavailable")
+		}
+		if file != "healthy-file" || tenant != "alice" {
+			t.Fatalf("foreign tag file %s %s", file, tenant)
+		}
+		return map[string]int{"差旅申请": 1}, nil
+	})
+	rows, partial, err = ds.FindDatasetCandidates(ctx, []string{"差旅"})
+	if err != nil || !partial || len(rows) != 1 || rows[0]["id"] != healthy || len(rows[0]["tags"].([]string)) != 1 {
+		t.Fatalf("healthy source hidden by broken one: rows=%v partial=%v err=%v", rows, partial, err)
 	}
 }

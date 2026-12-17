@@ -109,6 +109,28 @@ func TestMCPRetrievalReservesCitations(t *testing.T) {
 	}
 }
 
+func TestMCPRetrievalReservesTwoChunkCitations(t *testing.T) {
+	escaped := strings.Repeat(`"\\<&>😀`, 80)
+	chunks := []map[string]any{
+		{"id": 0, "document_id": strings.Repeat("d", 32), "content": escaped},
+		{"id": 1, "document_id": strings.Repeat("e", 32), "content": strings.Repeat("中😀", 400)},
+	}
+	req := mcp.RetrievalRequest{Compact: true, MaxChars: 900}
+	out := mcpRetrievalResult(req, []string{"a"}, &service.SearchDatasetsResponse{Chunks: chunks, Total: 2}, nil, nil)
+	if err := limitRetrieval(out, req); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(out)
+	if err != nil || utf8.RuneCount(data) > req.MaxChars || len(out.Chunks) != 2 || out.Pagination["omitted_chunks"] != 0 {
+		t.Fatalf("two-chunk page lost a citation: %+v %v", out.Pagination, err)
+	}
+	for i, c := range out.Chunks {
+		if c["id"] != i || utf8.RuneCountInString(c["content"].(string)) < 80 {
+			t.Fatalf("short passage %d", i)
+		}
+	}
+}
+
 func TestMCPRetrievalSharedSource(t *testing.T) {
 	for _, id := range []string{"doc", "other", ""} {
 		chunks := []map[string]any{}

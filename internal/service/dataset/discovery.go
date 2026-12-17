@@ -222,7 +222,11 @@ func (d *DatasetService) matchDatasetDocuments(ctx context.Context, visible *gor
 			}
 			counts, err := d.loadTagVocabulary(ctx, file, doc.TenantID)
 			if err != nil && !component.IsTagSourceNotFound(err) {
-				return nil, false, err
+				// A broken tag source must not abort discovery: datasets with
+				// healthy sources or direct metadata matches still count.
+				partial = true
+				cache[key] = nil
+				continue
 			}
 			for _, term := range terms {
 				for tag := range counts {

@@ -406,9 +406,10 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
 		}
 
-		if len(req.EvidenceTerms) > 0 && !req.DiversifyDatasets {
-			// Evidence ranking ordered this page; parent expansion must keep
-			// that order instead of re-sorting by children's average similarity.
+		if len(req.EvidenceTerms) > 0 || req.DiversifyDatasets {
+			// Evidence or diversification ordered this page; parent expansion
+			// must keep that order instead of re-sorting by children's average
+			// similarity.
 			filteredChunks = nlp.RetrievalByChildrenKeepingOrder(filteredChunks, tenantIDs, d.docEngine, ctx)
 		} else {
 			filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)

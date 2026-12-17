@@ -41,7 +41,7 @@ Retrieves relevant chunks from datasets available to the authenticated user. Cal
 
 `page × page_size` must not exceed the fixed window of 512 rerank candidates. Requests beyond that window return an error.
 
-For a single dataset or explicit all-dataset search, default hybrid retrieval requires more than half of the extracted terms in the document title or passage when terms are available. Direct matches, early mentions and matching section headings improve rank. Explicit multi-ID searches promote the best qualifying hit from each selected dataset before pagination. Scores and thresholds use the original similarity. Pure vector searches and custom rerankers retain their own ranking. Queries using different vocabulary may lose relevant hits.
+For a single dataset or explicit all-dataset search, default hybrid retrieval boosts chunks whose document title or passage supports the extracted terms, matching both analyzer tokens and raw text so stemming stays consistent across engines. Direct matches, early mentions and matching section headings improve rank; chunks without lexical support keep their original similarity instead of being dropped. Explicit multi-ID searches promote the best qualifying hit from each selected dataset before pagination. Scores and thresholds use the original similarity. Pure vector searches and custom rerankers retain their own ranking.
 
 Retrieval and discovery return one JSON text block in `content[0].text`. Parse it once. Retrieval includes
 
@@ -55,7 +55,7 @@ For example, call `ragflow_resolve_dataset` with `{"name_hint":"Travel"}`. If th
 {"question":"Which receipts are required?","dataset_ids":["kb_01"],"compact":true,"max_chars":2000}
 ```
 
-Either option adds `returned_count`, `omitted_chunks` and `truncated` to `pagination`. A shortened passage sets `truncated` even if no whole chunks were omitted. Totals still describe the original search. To recover missing content, disable compact mode and increase or remove the limit on the **same page**. Moving to the next page skips omitted passages. If the first passage and citation cannot fit, the tool returns an error. Compact mode reserves room for the first three citations and up to 80 characters of each passage when possible. The budget applies to the JSON text, excluding transport framing.
+Either option adds `returned_count`, `omitted_chunks` and `truncated` to `pagination`. A shortened passage sets `truncated` even if no whole chunks were omitted. Totals still describe the original search. To recover missing content, disable compact mode and increase or remove the limit on the **same page**. Moving to the next page skips omitted passages. If the first passage and citation cannot fit, the tool returns an error. Compact mode reserves room for up to the first three citations and up to 80 characters of each passage when possible. The budget applies to the JSON text, excluding transport framing.
 
 ## `ragflow_list_datasets`
 

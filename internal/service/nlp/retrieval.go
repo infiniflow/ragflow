@@ -65,7 +65,7 @@ func NewRetrievalService(docEngine engine.DocEngine, documentDAO *dao.DocumentDA
 
 // RetrievalRequest request for retrieval search
 type RetrievalRequest struct {
-	// EvidenceTerms optionally require lexical support before pagination.
+	// EvidenceTerms optionally boost lexical support before pagination.
 	EvidenceTerms     []string
 	DiversifyDatasets bool
 	Question          string
@@ -131,8 +131,16 @@ func evidenceText(raw, analyzed string) string {
 	return strings.ToLower(raw)
 }
 
-// evidenceRank orders supported candidates without changing the reported
+// evidenceBoost is applied only to the ordering score, never to the reported
+// similarity or its threshold.
+const evidenceBoost = 0.5
+
+// evidenceRank boosts supported candidates without changing the reported
 // similarity or its threshold. Exact questions take priority over partial hits.
+// The caller supplies both analyzer tokens and unstemmed words, so backends
+// that store analyzed tokens (Elasticsearch/OpenSearch) and backends that alias
+// them to the raw text (Infinity) match the same vocabulary. Candidates with
+// no lexical support keep their original score instead of being discarded.
 func evidenceRank(question string, terms []string, chunk map[string]any, score float64) (float64, bool) {
 	rawBody, _ := chunk["content_with_weight"].(string)
 	rawTitle, _ := chunk["docnm_kwd"].(string)
@@ -151,13 +159,18 @@ func evidenceRank(question string, terms []string, chunk map[string]any, score f
 			}
 		}
 	}
-	if hits*2 <= len(terms) {
-		return 0, false
-	}
-	// Prefer matches visible near the start of a compact passage.
-	rank := score + early/float64(len(terms))
 	query := strings.ToLower(strings.TrimSpace(question))
-	if strings.Contains(body, query) {
+	exact := query != "" && strings.Contains(body, query)
+	if hits == 0 && !exact {
+		return score, false
+	}
+	// Prefer matches visible near the start of a compact passage, but never
+	// let the majority gate remove a semantically relevant vector hit.
+	rank := score + evidenceBoost
+	if len(terms) > 0 {
+		rank += early / float64(len(terms))
+	}
+	if exact {
 		return rank + 3, true
 	}
 	// Analyzers may split a short section label into single characters.
@@ -407,11 +420,12 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 				continue
 			}
 			chunk := searchResult.Field[searchResult.IDs[i]]
-			rank, ok := evidenceRank(req.Question, req.EvidenceTerms, chunk, s)
-			if !ok {
-				continue
+			rank, supported := evidenceRank(req.Question, req.EvidenceTerms, chunk, s)
+			if supported {
+				// Evidence only reorders the page; a hybrid hit without
+				// lexical support stays above the similarity threshold.
+				s = rank
 			}
-			s = rank
 		}
 		idxScores = append(idxScores, idxScore{idx: i, score: s})
 	}

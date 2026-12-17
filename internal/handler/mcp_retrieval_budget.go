@@ -54,11 +54,12 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 	if base > req.MaxChars {
 		return tooSmall
 	}
-	// Reserve a readable prefix and citation for each of the first three
+	// Reserve a readable prefix and citation for up to the first three
 	// compact hits when the budget permits. Charge escaped JSON, including commas.
 	var reserve [3]int
-	if req.Compact && len(chunks) >= 3 {
-		for j := 2; j >= 0; j-- {
+	if req.Compact && len(chunks) >= 2 {
+		last := min(len(chunks), 3) - 1
+		for j := last; j >= 0; j-- {
 			preview := maps.Clone(chunks[j])
 			text, _ := preview["content"].(string)
 			preview["content"] = utility.TruncateRunes(text, 80)
@@ -67,7 +68,7 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 				return err
 			}
 			reserve[j] = utf8.RuneCount(b) + 1
-			if j < 2 {
+			if j < last {
 				reserve[j] += reserve[j+1]
 			}
 		}

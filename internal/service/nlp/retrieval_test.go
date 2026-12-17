@@ -2070,6 +2070,68 @@ func TestEvidenceRank(t *testing.T) {
 	}
 }
 
+func TestEvidenceRankEnglishStemmedRawText(t *testing.T) {
+	// Infinity aliases content_ltks/title_tks to the raw columns. Stemmed
+	// analyzer terms alone cannot match the raw passage; the unstemmed word
+	// forms carried by the caller must keep this exact question eligible.
+	chunk := map[string]any{
+		"content_with_weight": "How do I update company policy?",
+		"content_ltks":        "How do I update company policy?",
+		"docnm_kwd":           "Company Rules",
+		"title_tks":           "Company Rules",
+	}
+	rank, ok := evidenceRank("company policy", []string{"updat", "compani", "polici", "update", "company", "policy"}, chunk, 0.3)
+	if !ok || rank <= 0.3+3 {
+		t.Fatalf("exact English question must stay eligible, got %v %v", rank, ok)
+	}
+	unsupported, ok := evidenceRank("company policy", []string{"compani", "polici"}, map[string]any{
+		"content_with_weight": "The company handbook",
+		"content_ltks":        "The company handbook",
+		"docnm_kwd":           "Rules",
+		"title_tks":           "Rules",
+	}, 0.9)
+	if ok || unsupported != 0.9 {
+		t.Fatalf("stemmed-only terms must not boost a raw passage: %v %v", unsupported, ok)
+	}
+}
+
+type infinityEvidenceEngine struct{ retrievalCountEngine }
+
+func (e *infinityEvidenceEngine) GetType() string { return string(engine.EngineInfinity) }
+
+func TestRetrievalEvidenceBoostsWithoutDroppingInfinityChunks(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	docEngine := &infinityEvidenceEngine{retrievalCountEngine{rows: []map[string]interface{}{
+		{"id": "irrelevant", "doc_id": "doc-1", "content_with_weight": "Unrelated vector neighbour", "content_ltks": "Unrelated vector neighbour", "_score": 0.9},
+		{"id": "exact", "doc_id": "doc-1", "content_with_weight": "How do I update company policy?", "content_ltks": "How do I update company policy?", "docnm_kwd": "Rules", "title_tks": "Rules", "_score": 0.4},
+	}}}
+	service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
+	threshold, vectorWeight, aggs := 0.0, 0.3, false
+	result, err := service.Retrieval(t.Context(), &RetrievalRequest{
+		Question: "company policy", TenantIDs: []string{"tenant-1"}, Page: 1, PageSize: 2,
+		EvidenceTerms:          []string{"updat", "compani", "polici", "update", "company", "policy"},
+		SimilarityThreshold:    &threshold,
+		VectorSimilarityWeight: &vectorWeight,
+		Aggs:                   &aggs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Chunks) != 2 {
+		t.Fatalf("chunks = %d, want both the semantic hit and the exact passage", len(result.Chunks))
+	}
+	if got := result.Chunks[0]["chunk_id"]; got != "exact" {
+		t.Fatalf("first chunk = %v, want the evidence-boosted passage", got)
+	}
+	if result.Chunks[0]["similarity"] != 0.4 || result.Chunks[1]["similarity"] != 0.9 {
+		t.Fatalf("reported similarities changed: %v %v", result.Chunks[0]["similarity"], result.Chunks[1]["similarity"])
+	}
+}
+
 func TestRetrievalByChildrenKeepingOrderPreservesEvidenceOrder(t *testing.T) {
 	docEngine := &parentChunkScopeEngine{
 		engineType: engine.EngineElasticsearch,
