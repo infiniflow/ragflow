@@ -229,6 +229,9 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	var searchTenantID string
 	filter := req.Filter
 	rerankID := req.RerankID
+	// tenant_rerank_id is still accepted from older callers; the authoritative
+	// rerank_id wins whenever both are present.
+	tenantRerankID := req.TenantRerankID
 	rerankCandidatesCount := 64
 	if req.RerankCandidatesCount != nil {
 		rerankCandidatesCount = *req.RerankCandidatesCount
@@ -258,6 +261,11 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 			if rerankID == nil || strings.TrimSpace(*rerankID) == "" {
 				if configuredRerankID, ok := searchConfig["rerank_id"].(string); ok && strings.TrimSpace(configuredRerankID) != "" {
 					rerankID = &configuredRerankID
+				}
+			}
+			if tenantRerankID == nil || strings.TrimSpace(*tenantRerankID) == "" {
+				if configuredTenantRerankID, ok := searchConfig["tenant_rerank_id"].(string); ok && strings.TrimSpace(configuredTenantRerankID) != "" {
+					tenantRerankID = &configuredTenantRerankID
 				}
 			}
 			chatID, _ = searchConfig["chat_id"].(string)
@@ -364,6 +372,12 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	embdRef := kbRecords[0].EmbdID
 	rerankField := "rerank_id"
 	selectedRerankID := rerankID
+	if selectedRerankID == nil || strings.TrimSpace(*selectedRerankID) == "" {
+		if tenantRerankID != nil && strings.TrimSpace(*tenantRerankID) != "" {
+			selectedRerankID = tenantRerankID
+			rerankField = "tenant_rerank_id"
+		}
+	}
 	var rerankRef string
 	rerankTenantID := tenantIDs[0]
 	var usesSavedRerank bool

@@ -229,13 +229,11 @@ func (s *UserTenantService) SetModelSettings(ctx context.Context, req *SetModelS
 			return common.CodeArgumentError, fmt.Errorf("model %q is unavailable", modelRef)
 		}
 		if groupID, isGroupRef := common.ParseGroupModelRef(modelRef); isGroupRef {
-			// A gp- reference must round-trip unchanged: the id column keeps the
-			// gp- ref so calls keep resolving through the group's failover
-			// picker, and the legacy composite-name column carries the group's
-			// display name instead of whichever model the group happened to
-			// pick during validation.
-			groupName, groupErr := modelGroupDisplayName(permission.WithTenantID(ctx, tenantID), tenantID, groupID)
-			if groupErr != nil {
+			// A gp- reference must round-trip unchanged in both columns so calls
+			// keep resolving through the group's failover picker. Resolving the
+			// group display name here only validates access; it is no longer
+			// written into the authoritative *_id column.
+			if _, groupErr := modelGroupDisplayName(permission.WithTenantID(ctx, tenantID), tenantID, groupID); groupErr != nil {
 				switch {
 				case errors.Is(groupErr, permission.ErrPermissionDenied), errors.Is(groupErr, permission.ErrResourceNotFound), errors.Is(groupErr, permission.ErrMembershipNotFound):
 					return common.CodeForbidden, groupErr
@@ -243,22 +241,17 @@ func (s *UserTenantService) SetModelSettings(ctx context.Context, req *SetModelS
 					return common.CodeArgumentError, fmt.Errorf("model group %q is unavailable: %w", modelRef, groupErr)
 				}
 			}
-			modelUpdates[legacyField] = groupName
+			modelUpdates[legacyField] = modelRef
 			modelUpdates[idField] = modelRef
 			continue
 		}
-		if info.InstanceName != "" {
-			modelUpdates[legacyField] = fmt.Sprintf("%s@%s@%s", info.Name, info.InstanceName, info.ProviderName)
-		} else if info.ProviderName != "" {
-			modelUpdates[legacyField] = fmt.Sprintf("%s@%s", info.Name, info.ProviderName)
-		} else {
-			modelUpdates[legacyField] = info.Name
-		}
-		var resolvedModelID interface{}
-		if info.ID != "" {
-			resolvedModelID = info.ID
-		}
-		modelUpdates[idField] = resolvedModelID
+		// The *_id columns are authoritative: persist the resolved row id (or
+		// the original reference for builtin models) into both the authoritative
+		// column and the legacy tenant_*_id column so dual-written state stays
+		// identical and readers never receive a composite display name.
+		writeRef := ModelWriteRef(modelRef, info.ID)
+		modelUpdates[legacyField] = writeRef
+		modelUpdates[idField] = writeRef
 	}
 	if len(modelUpdates) == 0 {
 		return common.CodeSuccess, nil

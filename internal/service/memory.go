@@ -743,8 +743,11 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	// Resolution failure is non-fatal (e.g. Builtin models).
 	modelFactory := NewModelFactory()
 	if req.LLMID != nil {
-		resolvedLLMID := ""
-		if req.TenantLLMID == nil && *req.LLMID != "" {
+		// When the caller round-trips both llm_id and tenant_llm_id, the paired
+		// tenant value is the resolved row id; use it as such instead of leaving
+		// the authoritative llm_id as a composite display name.
+		resolvedLLMID := strings.TrimSpace(ptrStringValue(req.TenantLLMID))
+		if resolvedLLMID == "" && *req.LLMID != "" {
 			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeChat, *req.LLMID)
 			if err != nil {
 				common.Warn("UpdateMemory: failed to resolve tenant LLM id",
@@ -762,8 +765,10 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	}
 
 	if req.EmbdID != nil {
-		resolvedEmbdID := ""
-		if req.TenantEmbdID == nil && *req.EmbdID != "" {
+		// Same paired-ID handling as llm_id: the tenant value from a
+		// round-tripped request is the resolved row id.
+		resolvedEmbdID := strings.TrimSpace(ptrStringValue(req.TenantEmbdID))
+		if resolvedEmbdID == "" && *req.EmbdID != "" {
 			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeEmbedding, *req.EmbdID)
 			if err != nil {
 				common.Warn("UpdateMemory: failed to resolve tenant embedding id",
