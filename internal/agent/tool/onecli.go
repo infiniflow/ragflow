@@ -241,9 +241,9 @@ func (o *OneCLITool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 		env.Location = o.redact(location)
 	}
 	if refusal := onecliRefusal(resp.StatusCode, raw); refusal != "" {
-		// The refusal carries the gateway's message, so the body would only
-		// repeat it.
-		env.Body = ""
+		// The body stays: a multiple_services refusal lists the service ids
+		// to choose from there, and an API error that happens to look like a
+		// refusal is still returned in full.
 		env.Error = o.redact(refusal)
 	}
 	return onecliJSON(env), nil
@@ -424,7 +424,9 @@ func onecliBodyText(raw []byte, contentType string) string {
 // onecliRefusal returns a message when the answer is the gateway's own
 // refusal, and "" when it is the API's answer. A gateway body always has a
 // known error code and a message, so an API body that only shares a code name
-// is not taken for one.
+// is not taken for one. The gateway sets no header that marks every refusal,
+// so an API error with the same two fields cannot be told apart; the caller
+// keeps the body for that reason.
 func onecliRefusal(status int, raw []byte) string {
 	if status < 400 {
 		return ""
@@ -446,6 +448,8 @@ func onecliRefusal(status int, raw []byte) string {
 		return "onecli: the agent session has ended or expired; a person must start a new one and update the node's session token"
 	case "session_paused":
 		return "onecli: the agent session is paused; the same token works again once a person restores it in OneCLI"
+	case "multiple_services":
+		return "onecli: the gateway refused the call (multiple_services): more than one service of this agent session serves this request; call again with service_id set to the id of one of the services listed in body"
 	}
 	return fmt.Sprintf("onecli: the gateway refused the call (%s): %s", code, message)
 }

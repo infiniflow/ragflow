@@ -1007,13 +1007,15 @@ The Agent supplies these arguments on each call:
 | method | string | No | `GET` (default), `POST`, `PUT`, `PATCH`, `DELETE`, or `HEAD`. |
 | headers | string | No | Extra request headers, as the text of a JSON object such as `{"Accept": "application/json"}`. `Authorization`, `Cookie`, and `Host` are refused, because the gateway sets the credential. |
 | body | string | No | Request body, up to 1 MB. Sent as `application/json` unless `headers` sets `Content-Type`. |
-| service_id | string | No | Which service to use when several of the session's services serve the same host. |
+| service_id | string | No | Which service to use when several of the session's services serve the same host. Set it to an id listed in the `multiple_services` answer. |
 
 #### Output Result
 
 The tool returns a JSON object with the HTTP `status` and the response `body` as text. A redirect is not followed: its `status` and `location` are returned. A body longer than 100,000 bytes is cut and marked `truncated`; binary content is described, not returned. An error status from the API itself, such as `404`, is returned as `status` and `body` for the Agent to read.
 
-`_ERROR` is set when the call did not reach the API: the token is missing or is not a session token, the session has ended or is paused, or the gateway refused the call. A refusal for a host that has no service in the session carries a link where a person can add one.
+`_ERROR` is set when the tool could not complete the call: the token is missing or is not a session token, the session has ended or is paused, the gateway refused the call, or the network failed. A refusal for a host that has no service in the session carries a link where a person can add one. When several of the session's services serve the same host, `body` lists them and the Agent calls again with one of their ids as `service_id`.
+
+`_ERROR` does not always mean that nothing happened. If the answer is lost or times out after the request was sent, the API may already have carried it out. Check the outcome before repeating a call that creates or changes something.
 
 #### Security boundaries
 

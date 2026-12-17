@@ -984,6 +984,34 @@ describe('collectCanvasIssues: required tool API key', () => {
     },
   );
 
+  it('flags a OneCLI tool built by function_name without a session token', () => {
+    const agent = makeNode('Agent:a1', 'Agent', {
+      llm_id: 'model-1',
+      tools: [
+        {
+          component_name: 'Bing',
+          function_name: 'onecli',
+          id: 'tool-9',
+          name: 'API call',
+          params: { api_key: '' },
+        },
+      ],
+    });
+
+    const issues = collect({
+      nodes: [agent, makeNode('Tool:t1', 'Tool')],
+      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+    });
+
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        toolId: 'tool-9',
+        type: CanvasIssueType.MissingRequired,
+        messageKey: 'flow.apiKeyMissing',
+      }),
+    );
+  });
+
   it('passes an agent-embedded OneCLI tool that has a session token', () => {
     const agent = makeNode('Agent:a1', 'Agent', {
       llm_id: 'model-1',

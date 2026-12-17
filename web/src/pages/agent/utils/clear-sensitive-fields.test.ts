@@ -583,6 +583,26 @@ describe('clearSensitiveFields', () => {
     expect(JSON.stringify(sanitized)).not.toContain('oc_agent_');
   });
 
+  it('clears a tool_params token when the entry carries a misleading name', () => {
+    // BuildByName reads only component_name from these params, so `name` and
+    // `tool_name` do not change which tool the key builds.
+    const dsl = {
+      tools: ['onecli', 'tinyfish'],
+      tool_params: {
+        onecli: { name: 'perplexity', api_key: 'oc_agent_named-otherwise' },
+        tinyfish: { tool_name: 'Retrieval', api_key: 'tinyfish-secret' },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl) as any;
+
+    expect(sanitized.tool_params.onecli).toEqual({
+      name: 'perplexity',
+      api_key: '',
+    });
+    expect(sanitized.tool_params.tinyfish.api_key).toBe('');
+  });
+
   it('clears a UI operator without a Go tool that builds TinyFish by function_name', () => {
     const dsl = {
       tools: [

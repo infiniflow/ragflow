@@ -186,9 +186,15 @@ function clearToolParamsSecrets(
     }
     // An entry may name its own component; the Agent then builds the tool
     // listed under this key from it, as BuildByName does for a function name.
-    // Otherwise the key or the tool it belongs to decides.
-    const buildsOwnedTool = embeddedToolName(entry)
-      ? isToolRecord({ ...entry, function_name: key })
+    // Otherwise the key or the tool it belongs to decides. BuildByName reads
+    // only `component_name` from these params, so `name` or `tool_name` on an
+    // entry must not change which tool the entry is taken for.
+    const entryComponent =
+      typeof entry.component_name === 'string'
+        ? entry.component_name.trim()
+        : '';
+    const buildsOwnedTool = entryComponent
+      ? isToolRecord({ component_name: entryComponent, function_name: key })
       : isOperator(key) || ownedNames.has(normalizedToolKey(key));
     if (buildsOwnedTool) {
       sanitized[key] = { ...entry, api_key: '' };

@@ -112,6 +112,16 @@ func (f *onecliFake) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(http.StatusUnauthorized, map[string]any{"error": "unauthenticated", "message": "Send the agent session's token as Authorization: Bearer oc_agent_..."})
 		return
 	}
+	if host == "two-accounts.test" {
+		writeJSON(http.StatusConflict, map[string]any{
+			"error":    "multiple_services",
+			"message":  "More than one service of this agent session serves this request. Name the one to use with the x-onecli-service-id header.",
+			"services": []map[string]any{{"id": "conn_1", "label": "dana@acme.com"}, {"id": "conn_2", "label": "sam@acme.com"}},
+			"header":   "x-onecli-service-id",
+			"example":  "x-onecli-service-id: conn_1",
+		})
+		return
+	}
 	if host != onecliTestHost {
 		link := "https://app.onecli.test/v/vault_1?add=" + host
 		writeJSON(http.StatusForbidden, map[string]any{
@@ -127,6 +137,9 @@ func (f *onecliFake) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 
 	switch {
+	case strings.HasPrefix(path, "/rate-limited"):
+		// An API's own error that has the same two fields as a gateway refusal.
+		writeJSON(http.StatusTooManyRequests, map[string]any{"error": "rate_limited", "message": "Try later", "retry_after": 30})
 	case strings.HasPrefix(path, "/slow"):
 		select {
 		case <-time.After(3 * time.Second):
@@ -396,8 +409,8 @@ func TestOneCLI_UnparseableArgumentsAreAnEnvelope(t *testing.T) {
 func TestOneCLI_HostWithNoServiceIsAGatewayRefusal(t *testing.T) {
 	fake := newOnecliFake(t)
 	env, _ := onecliRun(t, fake.tool(onecliTestToken), map[string]any{"url": "https://api.other.test/v1/things"})
-	if env.Status != http.StatusForbidden || env.Body != "" {
-		t.Errorf("status = %d, body = %q, want 403 and the message only in _ERROR", env.Status, env.Body)
+	if env.Status != http.StatusForbidden || !strings.Contains(env.Body, `"no_service"`) {
+		t.Errorf("status = %d, body = %q, want 403 and the gateway's answer", env.Status, env.Body)
 	}
 	for _, want := range []string{"the gateway refused the call (no_service)", "https://app.onecli.test/v/vault_1?add=api.other.test"} {
 		if !strings.Contains(env.Error, want) {
@@ -406,6 +419,30 @@ func TestOneCLI_HostWithNoServiceIsAGatewayRefusal(t *testing.T) {
 	}
 	if len(fake.calls()) != 0 {
 		t.Errorf("the API was reached for a host with no service")
+	}
+}
+
+func TestOneCLI_SeveralServicesListsTheChoices(t *testing.T) {
+	fake := newOnecliFake(t)
+	env, raw := onecliRun(t, fake.tool(onecliTestToken), map[string]any{"url": "https://two-accounts.test/v1/me"})
+	if env.Status != http.StatusConflict || !strings.Contains(env.Error, "service_id set to the id of one of the services listed in body") {
+		t.Errorf("status = %d, _ERROR = %q", env.Status, env.Error)
+	}
+	for _, id := range []string{"conn_1", "conn_2"} {
+		if !strings.Contains(env.Body, id) {
+			t.Errorf("body = %q, want the choice %q", env.Body, id)
+		}
+	}
+	if strings.Contains(raw, onecliTestToken) {
+		t.Errorf("result leaks the token: %s", raw)
+	}
+}
+
+func TestOneCLI_APIErrorThatLooksLikeARefusalKeepsItsBody(t *testing.T) {
+	fake := newOnecliFake(t)
+	env, _ := onecliRun(t, fake.tool(onecliTestToken), map[string]any{"url": "https://" + onecliTestHost + "/rate-limited"})
+	if env.Status != http.StatusTooManyRequests || !strings.Contains(env.Body, `"retry_after":30`) {
+		t.Errorf("status = %d, body = %q, want 429 and the API's whole answer", env.Status, env.Body)
 	}
 }
 
