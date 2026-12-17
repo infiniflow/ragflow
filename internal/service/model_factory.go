@@ -194,6 +194,15 @@ func (f *ModelFactory) NewDatasetEmbeddingModel(ctx context.Context, dataset *en
 	if _, group := common.ParseGroupModelRef(id); group {
 		return f.NewEmbeddingModel(lookupCtx, id)
 	}
+	// A builtin/catalog embedding reference has no tenant_model row. Keep
+	// resolving it by value: EmbeddingModelRef keeps any '@'-free reference in
+	// id, so without this check a bare TEI model name is looked up as a row id
+	// and fails before resolveModel can apply its builtin fallback. The
+	// authoritative EmbdID is the only source; legacy tenant_embd_id is not
+	// consulted.
+	if _, builtin := builtinEmbeddingName(ref); builtin {
+		return f.NewEmbeddingModel(lookupCtx, ref)
+	}
 
 	// A saved ID identifies the provider independently of the dataset. Do
 	// not fall back to the legacy name if that saved configuration is gone.
