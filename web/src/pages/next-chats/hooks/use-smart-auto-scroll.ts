@@ -42,15 +42,13 @@ export function useSmartAutoScroll({
   const shouldFollowRef = useRef(false);
   const suppressReattachRef = useRef(false);
   const isStreamingRef = useRef(isStreaming);
+  const isAtBottomRef = useRef(true);
   const [isAtBottom, setIsAtBottom] = useState(true);
-
-  useEffect(() => {
-    isStreamingRef.current = isStreaming;
-  }, [isStreaming]);
 
   const startAutoScroll = useCallback(() => {
     shouldFollowRef.current = true;
     suppressReattachRef.current = false;
+    isAtBottomRef.current = true;
     setIsAtBottom(true);
   }, []);
 
@@ -64,6 +62,7 @@ export function useSmartAutoScroll({
     if (!container) return;
     shouldFollowRef.current = isStreamingRef.current;
     suppressReattachRef.current = false;
+    isAtBottomRef.current = true;
     setIsAtBottom(true);
     // Use instant scroll while streaming so incoming chunks don't interrupt a
     // smooth animation and cause a visible jump.
@@ -98,6 +97,7 @@ export function useSmartAutoScroll({
     const handleScroll = () => {
       const distance = getDistanceFromBottom(container);
       const nearBottom = distance <= AtBottomThresholdPx;
+      isAtBottomRef.current = nearBottom;
       setIsAtBottom(nearBottom);
       if (distance > ReattachBottomThresholdPx) {
         suppressReattachRef.current = false;
@@ -135,9 +135,14 @@ export function useSmartAutoScroll({
       const delta = wrapper.clientHeight - previousHeight;
       previousHeight = wrapper.clientHeight;
       if (delta === 0) return;
+      // Evaluate anchoring against the pre-resize distance because the
+      // ResizeObserver fires after layout has already shrunk/grown `container`.
+      const preResizeDistance = Math.max(
+        0,
+        getDistanceFromBottom(container) - delta,
+      );
       const anchored =
-        shouldFollowRef.current ||
-        getDistanceFromBottom(container) <= AtBottomThresholdPx;
+        shouldFollowRef.current || preResizeDistance <= AtBottomThresholdPx;
       if (anchored) {
         container.scrollTop += delta;
       }
@@ -181,11 +186,26 @@ export function useSmartAutoScroll({
   }, [isStreaming, conversationId, containerRef]);
 
   useLayoutEffect(() => {
+    const wasStreaming = isStreamingRef.current;
+    isStreamingRef.current = isStreaming;
+
     const container = containerRef.current;
     if (!container) return;
 
+    // Automatically follow when a queued message drains into a new stream
+    // while the user was already anchored near the bottom prior to append.
+    if (
+      !wasStreaming &&
+      isStreaming &&
+      isAtBottomRef.current &&
+      !suppressReattachRef.current
+    ) {
+      shouldFollowRef.current = true;
+    }
+
     if (shouldFollowRef.current) {
       container.scrollTo({ top: container.scrollHeight });
+      isAtBottomRef.current = true;
 
       if (!isStreaming) {
         shouldFollowRef.current = false;
@@ -193,7 +213,9 @@ export function useSmartAutoScroll({
       return;
     }
 
-    setIsAtBottom(getDistanceFromBottom(container) <= AtBottomThresholdPx);
+    const nearBottom = getDistanceFromBottom(container) <= AtBottomThresholdPx;
+    isAtBottomRef.current = nearBottom;
+    setIsAtBottom(nearBottom);
   }, [messages, isStreaming, containerRef]);
 
   return {

@@ -136,13 +136,82 @@ function resolveActiveTurnIndex(
   return active;
 }
 
+function areTimelineMessagesEqual(
+  prevMessages: IMessage[],
+  nextMessages: IMessage[],
+): boolean {
+  if (prevMessages === nextMessages) return true;
+  let pi = 0;
+  let ni = 0;
+
+  while (true) {
+    while (
+      pi < prevMessages.length &&
+      prevMessages[pi]?.role !== MessageType.User
+    ) {
+      pi++;
+    }
+    while (
+      ni < nextMessages.length &&
+      nextMessages[ni]?.role !== MessageType.User
+    ) {
+      ni++;
+    }
+
+    const pDone = pi >= prevMessages.length;
+    const nDone = ni >= nextMessages.length;
+    if (pDone || nDone) {
+      return pDone && nDone;
+    }
+
+    if (pi !== ni) return false;
+    const pMsg = prevMessages[pi];
+    const nMsg = nextMessages[ni];
+    if (
+      pMsg.id !== nMsg.id ||
+      pMsg.clientKey !== nMsg.clientKey ||
+      pMsg.content !== nMsg.content ||
+      pMsg.files?.[0]?.name !== nMsg.files?.[0]?.name
+    ) {
+      return false;
+    }
+
+    const pNext = prevMessages[pi + 1];
+    const nNext = nextMessages[ni + 1];
+    const pFailed =
+      pNext?.role === MessageType.Assistant &&
+      (pNext.phase ?? pNext.status) === 'failed';
+    const nFailed =
+      nNext?.role === MessageType.Assistant &&
+      (nNext.phase ?? nNext.status) === 'failed';
+    if (pFailed !== nFailed) return false;
+
+    pi++;
+    ni++;
+  }
+}
+
+function areTimelinePropsEqual(
+  prev: ChatTimelineRailProps,
+  next: ChatTimelineRailProps,
+): boolean {
+  return (
+    prev.isStreaming === next.isStreaming &&
+    prev.virtualizer === next.virtualizer &&
+    prev.containerRef === next.containerRef &&
+    prev.onJumpToMessage === next.onJumpToMessage &&
+    prev.onJumpToBottom === next.onJumpToBottom &&
+    areTimelineMessagesEqual(prev.messages, next.messages)
+  );
+}
+
 /**
  * Right-edge question timeline rail aligned with Orca / Qoder Desktop:
  * - Collapsed by default into sleek minimal tick marks (one per user turn).
  * - Smoothly reveals an interactive floating outline card with instant search
- *   when hovering the tick rail.
- * - Syncs active turn with the virtualized scroll position and jumps cleanly
- *   via `virtualizer.scrollToIndex`.
+ *   when hovering or focusing the tick rail.
+ * - Skips re-renders on assistant streaming text flushes via custom memo
+ *   comparison so 60ms chunk updates never recompute turns or re-render ticks.
  */
 export const ChatTimelineRail = memo(function ChatTimelineRail({
   messages,
@@ -368,6 +437,8 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
         aria-hidden={!panelOpen}
         onMouseEnter={panelOpen ? openPanel : undefined}
         onMouseLeave={panelOpen ? scheduleClosePanel : undefined}
+        onFocus={openPanel}
+        onBlur={scheduleClosePanel}
         className={cn(
           'absolute top-1/2 right-full -translate-y-1/2 pr-2 transition-all duration-200 ease-chat-smooth motion-reduce:transition-none',
           panelOpen
@@ -549,4 +620,4 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
       </div>
     </nav>
   );
-});
+}, areTimelinePropsEqual);

@@ -157,8 +157,6 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
 
   return (
     <div
-      role="status"
-      aria-live="polite"
       data-testid="chat-working-bar"
       className="mt-1.5 flex min-w-0 items-center gap-2 py-1 text-xs select-none"
     >
@@ -166,6 +164,8 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
 
       <span
         key={status.key}
+        role="status"
+        aria-live="polite"
         className={cn(
           'min-w-0 truncate font-medium motion-safe:animate-chat-status-in',
           'bg-gradient-to-r from-text-secondary via-text-primary to-text-secondary bg-[length:200%_100%] bg-clip-text text-transparent motion-safe:animate-chat-shimmer',
@@ -181,7 +181,10 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
       )}
 
       {displayElapsedMs >= 100 && (
-        <span className="ml-auto shrink-0 tabular-nums text-text-disabled">
+        <span
+          aria-hidden="true"
+          className="ml-auto shrink-0 tabular-nums text-text-disabled"
+        >
           {secondsText}
         </span>
       )}

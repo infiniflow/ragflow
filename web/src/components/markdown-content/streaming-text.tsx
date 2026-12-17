@@ -40,10 +40,17 @@ export const StreamingText = memo(function StreamingText({
     return <>{text}</>;
   }
 
-  const effectiveSettled = Math.min(
+  let effectiveSettled = Math.min(
     text.length,
     Math.max(settledLen, text.length - ActiveFadeTailWindow),
   );
+  // Never slice between a UTF-16 high/low surrogate pair (e.g. emoji).
+  if (effectiveSettled > 0 && effectiveSettled < text.length) {
+    const code = text.charCodeAt(effectiveSettled);
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      effectiveSettled -= 1;
+    }
+  }
   if (effectiveSettled >= text.length) {
     return <>{text}</>;
   }

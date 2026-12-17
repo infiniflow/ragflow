@@ -135,5 +135,7 @@ describe('ChatWorkingBar', () => {
     const bar = screen.getByTestId('chat-working-bar');
     expect(bar).toHaveTextContent('chat.turn.toolGrepChunks');
     expect(bar).toHaveTextContent('query="LB99"');
+    expect(bar).not.toHaveAttribute('aria-live');
+    expect(screen.getByRole('status')).toHaveAttribute('aria-live', 'polite');
   });
 });

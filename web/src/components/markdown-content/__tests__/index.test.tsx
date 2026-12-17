@@ -107,4 +107,20 @@ describe('MarkdownContent', () => {
 
     expect(mockMarkdownRender).not.toHaveBeenCalled();
   });
+
+  it('preserves literal <think> and <retrieving> tags as escaped text in structured mode', () => {
+    mockMarkdownRender.mockClear();
+    render(
+      <MarkdownContent
+        structured
+        content={'Use <think>notes</think> and <retrieving>ctx</retrieving>.'}
+        loading={false}
+        reference={undefined as any}
+      />,
+    );
+
+    const rendered = mockMarkdownRender.mock.calls.at(-1)?.[0] ?? '';
+    expect(rendered).toContain('&lt;think&gt;notes&lt;/think&gt;');
+    expect(rendered).toContain('&lt;retrieving&gt;ctx&lt;/retrieving&gt;');
+  });
 });

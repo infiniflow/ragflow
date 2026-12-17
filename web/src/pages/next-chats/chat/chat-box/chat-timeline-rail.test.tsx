@@ -209,4 +209,35 @@ describe('ChatTimelineRail', () => {
     ).length;
     expect(scrollCallsAfter).toBe(1);
   });
+
+  it('keeps the popover open when keyboard focus moves from tick rail into panel buttons', () => {
+    jest.useFakeTimers();
+    try {
+      render(
+        <ChatTimelineRail
+          messages={makeTranscript()}
+          containerRef={{ current: null }}
+          isStreaming={false}
+          onJumpToMessage={jest.fn()}
+          onJumpToBottom={jest.fn()}
+        />,
+      );
+
+      const panel = screen.getByTestId('chat-timeline-panel');
+      const tick = screen.getByTestId('chat-timeline-tick-0');
+      const item = screen.getByTestId('chat-timeline-item-0');
+
+      fireEvent.focus(tick);
+      expect(panel).toHaveAttribute('aria-hidden', 'false');
+
+      // Moving keyboard focus from tick into panel button must cancel close timer.
+      fireEvent.blur(tick);
+      fireEvent.focus(item);
+      jest.advanceTimersByTime(250);
+
+      expect(panel).toHaveAttribute('aria-hidden', 'false');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

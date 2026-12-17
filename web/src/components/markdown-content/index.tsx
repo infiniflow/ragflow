@@ -192,9 +192,14 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
   const { t } = useTranslation();
 
   const prepared = useMemo(() => {
+    // Preserve literal <think>/<retrieving> tags in structured answers before
+    // DOMPurify strips unknown custom tags.
+    const preEscaped = structured
+      ? rawText.replace(/<(\/?(?:think|retrieving))>/gi, '&lt;$1&gt;')
+      : rawText;
     // Escape standalone < and > outside matched <...> tags
     // so DOMPurify doesn't strip them as HTML.
-    const safeContent = escapeUnmatchedAngleBrackets(rawText);
+    const safeContent = escapeUnmatchedAngleBrackets(preEscaped);
 
     let text = DOMPurify.sanitize(safeContent, {
       ADD_TAGS: ['section', 'details', 'summary'],

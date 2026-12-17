@@ -251,4 +251,110 @@ describe('useSmartAutoScroll', () => {
       global.ResizeObserver = OriginalRO;
     }
   });
+
+  it('compensates scrollTop even when composer grows by more than 64px in one layout step', () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const OriginalRO = global.ResizeObserver;
+    global.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 1000,
+        clientHeight: 500,
+        scrollTop: 500,
+      });
+      const composer = document.createElement('div');
+      let composerHeight = 80;
+      Object.defineProperty(composer, 'clientHeight', {
+        get: () => composerHeight,
+        configurable: true,
+      });
+
+      renderHook(() =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages: [],
+          isStreaming: false,
+          containerRef: { current: container.el },
+          composerRef: { current: composer },
+        }),
+      );
+
+      // Simulate real browser layout when composer grows +120px (> 64px threshold):
+      // container.clientHeight shrinks by 120px BEFORE ResizeObserver fires.
+      composerHeight = 200;
+      Object.defineProperty(container.el, 'clientHeight', {
+        get: () => 380,
+        configurable: true,
+      });
+
+      act(() => {
+        callbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+
+      expect(container.el.scrollTop).toBe(620);
+    } finally {
+      global.ResizeObserver = OriginalRO;
+    }
+  });
+
+  it('auto-follows when a queued turn starts streaming while anchored near bottom', () => {
+    const container = createScrollContainer({
+      scrollHeight: 1000,
+      clientHeight: 500,
+      scrollTop: 500,
+    });
+    const containerRef = { current: container.el };
+    const msg1: IMessage[] = [
+      { id: '1', role: MessageType.Assistant, content: 'turn 1 done' },
+    ];
+
+    const { rerender } = renderHook(
+      ({ messages, isStreaming }) =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages,
+          isStreaming,
+          containerRef,
+        }),
+      { initialProps: { messages: msg1, isStreaming: false } },
+    );
+
+    container.scrollTo.mockClear();
+
+    // Queued message drains into a new stream without calling startAutoScroll().
+    container.setScrollHeight(1200);
+    rerender({
+      messages: [
+        ...msg1,
+        { id: '2', role: MessageType.User, content: 'queued question' },
+        { id: '2', role: MessageType.Assistant, content: 'streaming reply' },
+      ],
+      isStreaming: true,
+    });
+
+    // Subsequent chunk arrives and must follow to bottom.
+    container.setScrollHeight(1350);
+    rerender({
+      messages: [
+        ...msg1,
+        { id: '2', role: MessageType.User, content: 'queued question' },
+        {
+          id: '2',
+          role: MessageType.Assistant,
+          content: 'streaming reply chunk 2',
+        },
+      ],
+      isStreaming: true,
+    });
+
+    expect(container.scrollTo).toHaveBeenLastCalledWith({ top: 1350 });
+  });
 });

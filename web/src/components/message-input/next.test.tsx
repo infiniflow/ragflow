@@ -258,5 +258,27 @@ describe('NextMessageInput', () => {
     // Pressing Escape while drafting still allows stopping the active stream.
     fireEvent.keyDown(screen.getByTestId('chat-textarea'), { key: 'Escape' });
     expect(stopOutputMessage).toHaveBeenCalledTimes(1);
+
+    // If queueing is temporarily blocked (e.g. uploading or sendDisabled),
+    // fall back to showing the clickable Stop button instead of a disabled Send button.
+    rerender(
+      <NextMessageInput
+        disabled={false}
+        value="Follow-up question"
+        sendDisabled={false}
+        isUploading
+        sendLoading
+        allowQueue
+        conversationId="conversation-1"
+        onPressEnter={mockOnPressEnter}
+        onInputChange={mockOnInputChange}
+        stopOutputMessage={stopOutputMessage}
+      />,
+    );
+
+    const fallbackStop = screen.getByTestId('chat-stream-status');
+    expect(fallbackStop).toBeEnabled();
+    fireEvent.click(fallbackStop);
+    expect(stopOutputMessage).toHaveBeenCalledTimes(2);
   });
 });

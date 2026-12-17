@@ -389,14 +389,11 @@ export function ChatTurnView({
     [blocks],
   );
 
-  // Stay expanded while live process steps (reasoning / tools) are active —
-  // including follow-up tool rounds after an interleaved intermediate answer —
-  // and auto-collapse as soon as the final answer text begins streaming or the
-  // turn finishes, always honoring the user's explicit expand/collapse choice.
-  const isProcessActive =
-    live &&
-    !item.content?.trim() &&
-    (activityBlocks.length === 0 || activityBlocks.at(-1)?.kind !== 'answer');
+  // Stay expanded while live before final answer streaming starts — keeping
+  // reasoning, tool calls, and any interleaved intermediate answers visible —
+  // and auto-collapse once the final answer text begins streaming or the turn
+  // finishes, always honoring the user's explicit expand/collapse choice.
+  const isProcessActive = live && !item.content?.trim();
 
   const userOpen = useChatStreamStore(
     (s) => s.sessions[sessionId]?.expanded?.[turnId],

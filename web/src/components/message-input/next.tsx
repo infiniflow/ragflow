@@ -125,8 +125,15 @@ export function NextMessageInput({
   const { t } = useTranslation();
   const busy = sendLoading && !allowQueue;
   const hasDraft = Boolean(value.trim());
+  const canQueueDraft =
+    allowQueue &&
+    hasDraft &&
+    !disabled &&
+    !sendDisabled &&
+    !isUploading &&
+    !busy;
   const showStopButton =
-    sendLoading && Boolean(stopOutputMessage) && !(allowQueue && hasDraft);
+    sendLoading && Boolean(stopOutputMessage) && !canQueueDraft;
   const [files, setFiles] = React.useState<File[]>([]);
   const [audioInputValue, setAudioInputValue] = React.useState<string | null>(
     null,
