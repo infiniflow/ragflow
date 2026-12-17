@@ -86,6 +86,7 @@ var modelReferenceJSONColumns = []modelReferenceJSONColumn{
 	{"knowledgebase", "parser_config"},
 	{"document", "parser_config"},
 	{"search", "search_config"},
+	{"compilation_template", "config"},
 	{"user_canvas", "dsl"},
 	{"canvas_template", "dsl"},
 	{"user_canvas_version", "dsl"},
@@ -94,16 +95,20 @@ var modelReferenceJSONColumns = []modelReferenceJSONColumn{
 }
 
 var modelReferenceBackupFields = map[string]string{
-	"llm_id":          "tenant_llm_id",
-	"embd_id":         "tenant_embd_id",
-	"embedding_model": "tenant_embd_id",
-	"rerank_id":       "tenant_rerank_id",
-	"asr_id":          "tenant_asr_id",
-	"img2txt_id":      "tenant_img2txt_id",
-	"tts_id":          "tenant_tts_id",
-	"ocr_id":          "tenant_ocr_id",
-	"decision_id":     "tenant_decision_id",
-	"scoring_id":      "tenant_scoring_id",
+	"llm_id":           "tenant_llm_id",
+	"embd_id":          "tenant_embd_id",
+	"embedding_model":  "tenant_embd_id",
+	"embed_id":         "",
+	"layout_recognize": "",
+	"parse_method":     "",
+	"chat_id":          "",
+	"rerank_id":        "tenant_rerank_id",
+	"asr_id":           "tenant_asr_id",
+	"img2txt_id":       "tenant_img2txt_id",
+	"tts_id":           "tenant_tts_id",
+	"ocr_id":           "tenant_ocr_id",
+	"decision_id":      "tenant_decision_id",
+	"scoring_id":       "tenant_scoring_id",
 }
 
 func normalizeLegacyModelConfigIDs(ctx context.Context, db *gorm.DB) error {
@@ -270,7 +275,7 @@ func parseLegacyModelReference(value string) (modelReferenceKey, bool) {
 		return modelReferenceKey{}, false
 	}
 	parts := strings.Split(modelRef, "@")
-	if len(parts) < 3 {
+	if len(parts) < 2 {
 		return modelReferenceKey{}, false
 	}
 	modelName, instanceName, providerName, err := common.ParseCompositeModelName(modelRef)
@@ -323,7 +328,7 @@ func migrateModelReferenceColumn(db *gorm.DB, lookup *modelReferenceLookup, colu
 func migrateModelReferenceJSONColumn(db *gorm.DB, lookup *modelReferenceLookup, column modelReferenceJSONColumn, stats *modelReferenceMigrationStats) error {
 	query := db.Table(column.table).
 		Select(fmt.Sprintf("id, `%s` AS value", column.column)).
-		Where(fmt.Sprintf("`%s` IS NOT NULL AND `%s` != ''", column.column, column.column)).Order("id")
+		Where(fmt.Sprintf("`%s` IS NOT NULL AND `%s` LIKE ?", column.column, column.column), "%#%").Order("id")
 	var rows []modelReferenceRow
 	return query.FindInBatches(&rows, 200, func(_ *gorm.DB, _ int) error {
 		return db.Transaction(func(tx *gorm.DB) error {
@@ -371,13 +376,17 @@ func normalizeModelReferencesInJSON(value any, lookup *modelReferenceLookup, sta
 				if !ok {
 					continue
 				}
-				backupValue, backupExists := typed[backupKey]
+				var backupValue any
+				backupExists := false
 				backup := ""
-				if backupExists {
-					var ok bool
-					backup, ok = backupValue.(string)
-					if !ok && backupValue != nil {
-						continue
+				if backupKey != "" {
+					backupValue, backupExists = typed[backupKey]
+					if backupExists {
+						var ok bool
+						backup, ok = backupValue.(string)
+						if !ok && backupValue != nil {
+							continue
+						}
 					}
 				}
 				id, resolved := lookup.resolve(legacy, backup, stats)

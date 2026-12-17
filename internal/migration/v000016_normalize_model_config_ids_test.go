@@ -30,9 +30,13 @@ func createModelConfigMigrationTables(t *testing.T, db *gorm.DB) {
 		`CREATE TABLE tenant_model_instance (id TEXT PRIMARY KEY, instance_name TEXT, provider_id TEXT)`,
 		`CREATE TABLE tenant_model (id TEXT PRIMARY KEY, model_name TEXT, provider_id TEXT, instance_id TEXT)`,
 		`CREATE TABLE user_tenant (id TEXT PRIMARY KEY, user_id TEXT, tenant_id TEXT, llm_id TEXT, tenant_llm_id TEXT)`,
-		`CREATE TABLE knowledgebase (id TEXT PRIMARY KEY, embd_id TEXT, tenant_embd_id TEXT)`,
+		`CREATE TABLE knowledgebase (id TEXT PRIMARY KEY, embd_id TEXT, tenant_embd_id TEXT, parser_config TEXT)`,
+		`CREATE TABLE document (id TEXT PRIMARY KEY, parser_config TEXT)`,
+		`CREATE TABLE search (id TEXT PRIMARY KEY, search_config TEXT)`,
+		`CREATE TABLE compilation_template (id TEXT PRIMARY KEY, config TEXT)`,
 		`CREATE TABLE memory (id TEXT PRIMARY KEY, llm_id TEXT)`,
 		`CREATE TABLE user_canvas (id TEXT PRIMARY KEY, dsl TEXT)`,
+		`CREATE TABLE user_canvas_version (id TEXT PRIMARY KEY, dsl TEXT)`,
 		`CREATE TABLE pipeline_operation_log (id TEXT PRIMARY KEY, dsl TEXT)`,
 	}
 	for _, statement := range statements {
@@ -86,6 +90,30 @@ func TestNormalizeLegacyModelConfigIDsUsesBackupAndStrictCompositeMatch(t *testi
 	if err := db.Exec(`INSERT INTO knowledgebase (id, embd_id, tenant_embd_id) VALUES ('ambiguous', ?, 'invalid')`, ambiguousRef).Error; err != nil {
 		t.Fatal(err)
 	}
+	parserConfig, err := json.Marshal(map[string]any{"layout_recognize": legacy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO knowledgebase (id, parser_config) VALUES ('kb-parser', ?)`, string(parserConfig)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO document (id, parser_config) VALUES ('doc-parser', ?)`, string(parserConfig)).Error; err != nil {
+		t.Fatal(err)
+	}
+	searchConfig, err := json.Marshal(map[string]any{"chat_id": legacy, "rerank_id": legacy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO search (id, search_config) VALUES ('search', ?)`, string(searchConfig)).Error; err != nil {
+		t.Fatal(err)
+	}
+	templateConfig, err := json.Marshal(map[string]any{"llm_id": legacy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO compilation_template (id, config) VALUES ('template', ?)`, string(templateConfig)).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Exec(`INSERT INTO memory (id, llm_id) VALUES ('without-backup-column', ?)`, legacy).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -96,11 +124,27 @@ func TestNormalizeLegacyModelConfigIDsUsesBackupAndStrictCompositeMatch(t *testi
 			}},
 			"embedding": map[string]any{"params": map[string]any{"embedding_model": legacy}},
 		},
+		"graph": map[string]any{
+			"nodes": []any{
+				map[string]any{
+					"data": map[string]any{
+						"form": map[string]any{
+							"embed_id":         "BAAI/bge-m3@SILICONFLOW#" + modelConfigTenantID,
+							"layout_recognize": legacy,
+							"setups":           []any{map[string]any{"parse_method": legacy}},
+						},
+					},
+				},
+			},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec(`INSERT INTO user_canvas (id, dsl) VALUES ('canvas', ?)`, string(config)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO user_canvas_version (id, dsl) VALUES ('canvas-version', ?)`, string(config)).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec(`INSERT INTO pipeline_operation_log (id, dsl) VALUES ('log', ?)`, string(config)).Error; err != nil {
@@ -125,6 +169,11 @@ func TestNormalizeLegacyModelConfigIDsUsesBackupAndStrictCompositeMatch(t *testi
 	assertModelConfigValue(t, db, "admin-provider-before-scope-cleanup", "tenant_llm_id", modelConfigScopedAdminModelID)
 	assertModelConfigValue(t, db, "ambiguous", "embd_id", ambiguousRef)
 	assertModelConfigValue(t, db, "ambiguous", "tenant_embd_id", "invalid")
+	assertJSONModelReference(t, db, "knowledgebase", "parser_config", "kb-parser", "layout_recognize", modelConfigModelID)
+	assertJSONModelReference(t, db, "document", "parser_config", "doc-parser", "layout_recognize", modelConfigModelID)
+	assertJSONModelReference(t, db, "search", "search_config", "search", "chat_id", modelConfigModelID)
+	assertJSONModelReference(t, db, "search", "search_config", "search", "rerank_id", modelConfigModelID)
+	assertJSONModelReference(t, db, "compilation_template", "config", "template", "llm_id", modelConfigModelID)
 	var memoryModelID string
 	if err := db.Table("memory").Select("llm_id").Where("id = ?", "without-backup-column").Scan(&memoryModelID).Error; err != nil {
 		t.Fatal(err)
@@ -156,6 +205,20 @@ func TestNormalizeLegacyModelConfigIDsUsesBackupAndStrictCompositeMatch(t *testi
 	if _, exists := embeddingParams["tenant_embd_id"]; exists {
 		t.Fatalf("migration added a missing JSON backup key: %#v", embeddingParams)
 	}
+	graph := got["graph"].(map[string]any)
+	form := graph["nodes"].([]any)[0].(map[string]any)["data"].(map[string]any)["form"].(map[string]any)
+	if form["embed_id"] != modelConfigModelID || form["layout_recognize"] != modelConfigModelID {
+		t.Fatalf("Agent DSL model references were not normalized: %#v", form)
+	}
+	setup := form["setups"].([]any)[0].(map[string]any)
+	if setup["parse_method"] != modelConfigModelID {
+		t.Fatalf("Agent DSL parser model reference was not normalized: %#v", setup)
+	}
+	for _, backupKey := range []string{"tenant_embd_id", "tenant_ocr_id"} {
+		if _, exists := form[backupKey]; exists {
+			t.Fatalf("migration added missing Agent DSL backup key %q: %#v", backupKey, form)
+		}
+	}
 	if !strings.Contains(raw, "9007199254740993") {
 		t.Fatalf("JSON number precision was lost: %s", raw)
 	}
@@ -164,6 +227,12 @@ func TestNormalizeLegacyModelConfigIDsUsesBackupAndStrictCompositeMatch(t *testi
 	}
 	if !strings.Contains(raw, legacy) {
 		t.Fatalf("pipeline operation log should remain untouched: %s", raw)
+	}
+	if err := db.Table("user_canvas_version").Select("dsl").Where("id = ?", "canvas-version").Scan(&raw).Error; err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw, legacy) || !strings.Contains(raw, modelConfigModelID) {
+		t.Fatalf("Agent version DSL was not normalized: %s", raw)
 	}
 }
 
@@ -213,7 +282,27 @@ func assertModelConfigValue(t *testing.T, db *gorm.DB, id, column, want string) 
 	}
 }
 
-func TestParseLegacyModelReferenceRequiresExactComponents(t *testing.T) {
+func assertJSONModelReference(t *testing.T, db *gorm.DB, table, column, id, key, want string) {
+	t.Helper()
+	var raw string
+	if err := db.Table(table).Select(column).Where("id = ?", id).Scan(&raw).Error; err != nil {
+		t.Fatal(err)
+	}
+	var value map[string]any
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		t.Fatal(err)
+	}
+	if value[key] != want {
+		t.Fatalf("%s.%s[%q] = %v, want %q", table, column, key, value[key], want)
+	}
+	for backupKey := range value {
+		if strings.HasPrefix(backupKey, "tenant_") {
+			t.Fatalf("migration added JSON backup key %q to %s.%s: %#v", backupKey, table, column, value)
+		}
+	}
+}
+
+func TestParseLegacyModelReferenceSupportsDefaultInstance(t *testing.T) {
 	valid := "model@instance@provider#" + modelConfigTenantID
 	if _, ok := parseLegacyModelReference(valid); !ok {
 		t.Fatal("expected exact composite reference to parse")
@@ -223,8 +312,11 @@ func TestParseLegacyModelReferenceRequiresExactComponents(t *testing.T) {
 	if !ok || parsed.modelName != "model@variant" || parsed.instanceName != "instance" || parsed.providerName != "provider" {
 		t.Fatalf("failed to preserve @ in model name: %#v, parsed=%v", parsed, ok)
 	}
+	parsed, ok = parseLegacyModelReference("model@provider#" + modelConfigTenantID)
+	if !ok || parsed.modelName != "model" || parsed.instanceName != "default" || parsed.providerName != "provider" {
+		t.Fatalf("failed to apply the default instance to a compact reference: %#v, parsed=%v", parsed, ok)
+	}
 	for _, invalid := range []string{
-		"model@provider#" + modelConfigTenantID,
 		"model@@provider#" + modelConfigTenantID,
 		"model@instance@provider#tenant",
 		"model@instance@provider#" + modelConfigTenantID + "#suffix",
