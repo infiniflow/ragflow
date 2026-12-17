@@ -210,7 +210,10 @@ func (h *AgentHandler) streamOpenAICompat(
 		switch ev.Type {
 		case "error":
 			message := agentRunEventMessage(ev, "Agent run failed.")
-			chunk := newOpenAICompatStreamChunk(completionID, model, "**ERROR**: "+message, "error")
+			chunk := newOpenAICompatStreamChunk(completionID, model, nil, "error")
+			if !ev.DeferredFailure {
+				chunk.Choices[0].Delta.Content = "**ERROR**: " + message
+			}
 			chunk.Choices[0].Delta.Error = map[string]string{
 				"message": message,
 				"type":    "server_error",

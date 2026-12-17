@@ -2270,6 +2270,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 	out := make(chan canvas.RunEvent, 8)
 	go func() {
 		defer close(out)
+		var deferredFailure bool
 		defer func() {
 			cancelWatch()
 			close(lifecycleDone)
@@ -2277,7 +2278,8 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 				active.cancelRequested.Store(true)
 			}
 			cancelRun()
-			if active.cancelRequested.Load() {
+			// The compatibility handler cancels its context as soon as it sees the terminal error.
+			if !deferredFailure && active.cancelRequested.Load() {
 				if s.runTracker != nil {
 					statusCtx, cancelStatus := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 					err := s.runTracker.MarkCancelled(statusCtx, runID)
@@ -2291,6 +2293,7 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 			releaseRegistration()
 		}()
 		for ev := range inner {
+			deferredFailure = ev.DeferredFailure
 			if ev.SessionID == "" {
 				ev.SessionID = sessionID
 			}
@@ -2815,7 +2818,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				s.markAgentSessionFailed(ctx2, canvasID, sessionID, "invoke: "+err.Error())
 				s.markRunFailed(ctx2, runID, "invoke: "+err.Error())
 				if openAI {
-					return state, errors.New(strings.TrimPrefix(failureText, "**ERROR**: "))
+					return state, canvas.ErrDeferredModel
 				}
 				return state, nil
 			}

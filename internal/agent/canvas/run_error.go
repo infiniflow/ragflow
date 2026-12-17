@@ -28,6 +28,9 @@ const (
 	InternalRunErrorMessage = "Internal storage error while accessing the agent."
 )
 
+// ErrDeferredModel keeps provider diagnostics out of a deferred completion response.
+var ErrDeferredModel = errors.New("Agent model call failed.")
+
 type internalRunError struct {
 	cause error
 }

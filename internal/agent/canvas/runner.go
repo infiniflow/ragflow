@@ -79,12 +79,13 @@ import (
 // WriteChatbotRunEvent may additionally expose task_id=session_id as a wire
 // alias for existing clients; RunEvent itself has only one run identity.
 type RunEvent struct {
-	MessageKind runtime.CanvasMessageKind `json:"-"`
-	Type        string
-	Data        string
-	MessageID   string
-	CreatedAt   int64
-	SessionID   string
+	DeferredFailure bool                      `json:"-"`
+	MessageKind     runtime.CanvasMessageKind `json:"-"`
+	Type            string
+	Data            string
+	MessageID       string
+	CreatedAt       int64
+	SessionID       string
 }
 
 // NodeStartedData is the "data" payload for "node_started" events.
@@ -382,11 +383,12 @@ func (r *Runner) Run(
 					zap.String("session", sessionID))
 			}
 			push(ctx, out, RunEvent{
-				Type:      "error",
-				Data:      safeEventJSON(errorEvent),
-				MessageID: messageID,
-				CreatedAt: nowUnix(),
-				SessionID: sessionID,
+				Type:            "error",
+				DeferredFailure: errors.Is(runErr, ErrDeferredModel),
+				Data:            safeEventJSON(errorEvent),
+				MessageID:       messageID,
+				CreatedAt:       nowUnix(),
+				SessionID:       sessionID,
 			})
 			return
 		}

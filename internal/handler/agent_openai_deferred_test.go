@@ -137,11 +137,14 @@ func TestOpenAICompatDeferredModel(t *testing.T) {
 				h.AgentChatCompletions(ctx)
 				body := w.Body.String()
 				if tc.fail {
-					if !strings.Contains(body, "synthetic interruption") || strings.Contains(body, `"finish_reason":"stop"`) || strings.Contains(body, "[DONE]") {
+					if strings.Contains(body, "synthetic interruption") || !strings.Contains(body, "Agent model call failed.") || strings.Contains(body, `"finish_reason":"stop"`) || strings.Contains(body, "[DONE]") {
 						t.Fatalf("expected terminal failure: %s", body)
 					}
 					if stream {
-						if !strings.Contains(body, `"finish_reason":"error"`) || !strings.Contains(body, `"reasoning_content":"plan"`) {
+						chunks, _ := decodeOpenAICompatStream(t, body)
+						last := chunks[len(chunks)-1]["choices"].([]any)[0].(map[string]any)
+						delta := last["delta"].(map[string]any)
+						if last["finish_reason"] != "error" || delta["error"] == nil || delta["content"] != nil || !strings.Contains(body, `"reasoning_content":"plan"`) {
 							t.Fatal(body)
 						}
 					} else if w.Code != 500 || strings.Contains(body, "plan") {
