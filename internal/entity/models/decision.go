@@ -149,6 +149,10 @@ func decisionURL(base *BaseModel, config *APIConfig, fallback string) (string, e
 }
 
 func finishDecisionResponse(response *DecideResponse, request *DecideRequest, usage *common.ModelUsage) (*DecideResponse, error) {
+	return finishDecisionResponseWithContext(context.Background(), nil, nil, response, request, usage)
+}
+
+func finishDecisionResponseWithContext(ctx context.Context, modelName *string, config *APIConfig, response *DecideResponse, request *DecideRequest, usage *common.ModelUsage) (*DecideResponse, error) {
 	if len(response.Answers) == 0 {
 		return nil, fmt.Errorf("decision: no answers in response")
 	}
@@ -218,7 +222,9 @@ func finishDecisionResponse(response *DecideResponse, request *DecideRequest, us
 	if id == "" {
 		id = response.RequestID
 	}
-	recordResponseUsage(usage, id, &TokenUsage{PromptTokens: response.Usage.InputTokens, CompletionTokens: response.Usage.OutputTokens, TotalTokens: response.Usage.InputTokens + response.Usage.OutputTokens}, "decision")
+	info := ModelInfoFromContext(ctx)
+	usage = resolveModelUsage(ctx, usage, modelName, config, info, "decision")
+	recordResponseUsageWithContext(ctx, usage, id, &TokenUsage{PromptTokens: response.Usage.InputTokens, CompletionTokens: response.Usage.OutputTokens, TotalTokens: response.Usage.InputTokens + response.Usage.OutputTokens}, "decision")
 	return response, nil
 }
 
@@ -273,7 +279,7 @@ func (b *BaseModel) decideMap(ctx context.Context, modelName *string, request *D
 	if response.Usage.TotalOutputTokens != 0 {
 		response.DecideResponse.Usage.OutputTokens = response.Usage.TotalOutputTokens
 	}
-	return finishDecisionResponse(&response.DecideResponse, request, usage)
+	return finishDecisionResponseWithContext(ctx, modelName, config, &response.DecideResponse, request, usage)
 }
 
 func openAIDecisionQuestions(questions map[string]map[string]any) ([]map[string]any, error) {
@@ -408,7 +414,7 @@ func (b *BaseModel) decideOpenAI(ctx context.Context, modelName *string, request
 		}
 		response.Answers[answer.Name] = normalized
 	}
-	return finishDecisionResponse(response, request, usage)
+	return finishDecisionResponseWithContext(ctx, modelName, config, response, request, usage)
 }
 
 func decisionCatalogTypes(providerName string, models []ListModelResponse) []ListModelResponse {

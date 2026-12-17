@@ -124,6 +124,9 @@ type LLMParam struct {
 	// memberModelID is the tenant-model ID resolution picked for this
 	// invocation (gp- group member); the failover flip retires exactly it.
 	memberModelID string
+
+	// ModelInfo carries the resolved provider and model attribution (e.g. TenantID, InstanceID).
+	ModelInfo *models.ModelInfo
 }
 
 // LLMInput is the resolved input map the factory / Invoke expects.
@@ -231,7 +234,10 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvok
 	}
 	apiKey := req.APIKey
 	cfg := &models.APIConfig{ApiKey: &apiKey}
-	cm := models.NewChatModel(d, &modelName, cfg)
+	cm := models.NewChatModelWithInfo(d, &modelName, cfg, req.ModelInfo, req.ModelID)
+	if req.ModelInfo != nil {
+		ctx = models.WithModelInfo(ctx, req.ModelInfo)
+	}
 
 	chatCfg := &models.ChatConfig{
 		Temperature: req.Temperature,
@@ -392,7 +398,11 @@ func (e *einoChatInvoker) Stream(ctx context.Context, _ *gorm.DB, req ChatInvoke
 		return nil, fmt.Errorf("component: LLM: resolve driver %q: %w", driver, err)
 	}
 	apiKey := req.APIKey
-	cm := models.NewChatModel(d, &bareModel, &models.APIConfig{ApiKey: &apiKey})
+	cfg := &models.APIConfig{ApiKey: &apiKey}
+	cm := models.NewChatModelWithInfo(d, &bareModel, cfg, req.ModelInfo, req.ModelID)
+	if req.ModelInfo != nil {
+		ctx = models.WithModelInfo(ctx, req.ModelInfo)
+	}
 	chatCfg := &models.ChatConfig{Temperature: req.Temperature, TopP: req.TopP, MaxTokens: req.MaxTokens}
 	chatCfg.Thinking = new(req.Thinking == "enabled")
 
@@ -535,8 +545,18 @@ func NewResolvedInvoker(model *models.ChatModel) ChatInvoker {
 // share it so both send an identical request; only the transport differs.
 func (c *resolvedModelInvoker) resolvedChatWrapper(modelName string, req ChatInvokeRequest) (*models.EinoChatModel, *models.ChatModel, error) {
 	cm := c.model
-	if cm.ModelName == nil || *cm.ModelName != modelName {
-		cm = models.NewChatModelWithInfo(cm.ModelDriver, &modelName, cm.APIConfig, cm.Info(), cm.ModelID)
+	info := cm.Info()
+	if info == nil {
+		info = req.ModelInfo
+	} else if req.ModelInfo != nil {
+		// Only adopt req.ModelInfo if it identifies the same saved provider configuration as the pinned credentials;
+		// otherwise retain cm.Info() to keep attribution bound to the pinned credentials.
+		if !info.IsSavedConfig || (req.ModelInfo.IsSavedConfig && req.ModelInfo.InstanceID == info.InstanceID && (req.ModelInfo.TenantID == "" || req.ModelInfo.TenantID == info.TenantID)) {
+			info = req.ModelInfo
+		}
+	}
+	if cm.ModelName == nil || *cm.ModelName != modelName || info != cm.Info() {
+		cm = models.NewChatModelWithInfo(cm.ModelDriver, &modelName, cm.APIConfig, info, cm.ModelID)
 	}
 	chatCfg := &models.ChatConfig{
 		Temperature: req.Temperature,
@@ -574,9 +594,12 @@ func (c *resolvedModelInvoker) modelFor(req ChatInvokeRequest) string {
 // Invoke satisfies ChatInvoker.
 func (c *resolvedModelInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
 	modelName := c.modelFor(req)
-	wrapper, _, err := c.resolvedChatWrapper(modelName, req)
+	wrapper, cm, err := c.resolvedChatWrapper(modelName, req)
 	if err != nil {
 		return nil, err
+	}
+	if info := cm.Info(); info != nil {
+		ctx = models.WithModelInfo(ctx, info)
 	}
 	out, err := wrapper.Generate(ctx, toEinoMessages(req.Messages))
 	if err != nil {
@@ -607,6 +630,9 @@ func (c *resolvedModelInvoker) Stream(ctx context.Context, _ *gorm.DB, req ChatI
 	wrapper, cm, err := c.resolvedChatWrapper(modelName, req)
 	if err != nil {
 		return nil, err
+	}
+	if info := cm.Info(); info != nil {
+		ctx = models.WithModelInfo(ctx, info)
 	}
 	return streamEinoChat(ctx, wrapper, toEinoMessages(req.Messages), cm, modelName, onDelta)
 }
@@ -660,7 +686,7 @@ func toEinoMessages(msgs []schema.Message) []*schema.Message {
 // newChatModelDriver returns the provider-configured driver used by regular
 // chat. Provider-specific endpoint suffixes remain owned by conf/models/*.json;
 // a tenant base_url override replaces only the endpoint root.
-func newChatModelDriver(driver, override string) (models.ModelDriver, error) {
+var newChatModelDriver = func(driver, override string) (models.ModelDriver, error) {
 	return models.GetPreconfiguredDriver(driver, override)
 }
 
@@ -795,10 +821,12 @@ func (c *LLMComponent) prepareChatRequest(
 	// as this attempt did. Non-group references make the failover helpers
 	// collapse to a single attempt.
 	fo := chatGroupFailover{modelRef: originalModelID, driver: p.Driver, apiKey: p.APIKey, baseURL: p.BaseURL}
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, p.memberModelID, err = resolveChatModelRef(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
+	var info *models.ModelInfo
+	p.ModelID, p.Driver, p.APIKey, p.BaseURL, p.memberModelID, info, err = resolveChatModelRefWithInfo(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
 	if err != nil {
 		return nil, ChatInvokeRequest{}, p, fo, nil, fmt.Errorf("component: LLM.Invoke: resolve model: %w", err)
 	}
+	p.ModelInfo = info
 	// Resolve the model's context window (content_length) for message
 	// fitting. 0 means the model is unknown → chat.FitMessages falls back to
 	// 8192, matching Python's chat_mdl.max_length = model_config.get("max_tokens") or 8192.
@@ -970,6 +998,7 @@ func (c *LLMComponent) prepareChatRequest(
 		APIKey:           p.APIKey,
 		BaseURL:          p.BaseURL,
 		ModelID:          p.memberModelID,
+		ModelInfo:        p.ModelInfo,
 		Messages:         msgs,
 		Temperature:      p.Temperature,
 		TopP:             p.TopP,
@@ -1029,6 +1058,7 @@ func (c *LLMComponent) postProcessResponse(
 				APIKey:           p.APIKey,
 				BaseURL:          p.BaseURL,
 				ModelID:          p.memberModelID,
+				ModelInfo:        p.ModelInfo,
 				Messages:         buildStructuredRetryMessages(p.SystemPrompt, p.UserPrompt, p.VisualFiles, p.Cite, p.OutputStructure, resp.Content),
 				Temperature:      p.Temperature,
 				TopP:             p.TopP,
