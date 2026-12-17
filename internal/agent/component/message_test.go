@@ -407,12 +407,14 @@ func TestMessage_DeferredStreamThinkingEvents(t *testing.T) {
 	})
 	ctx := withStateForTest(t.Context(), state)
 	var events []string
-	ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(content string, startToThink, endToThink bool) {
-		switch {
-		case startToThink:
+	ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(content string, kind runtime.CanvasMessageKind) {
+		switch kind {
+		case runtime.MessageThinkingStart:
 			events = append(events, "start")
-		case endToThink:
+		case runtime.MessageThinkingEnd:
 			events = append(events, "end")
+		case runtime.MessageReasoning:
+			events = append(events, "reasoning:"+content)
 		default:
 			events = append(events, content)
 		}
@@ -421,7 +423,7 @@ func TestMessage_DeferredStreamThinkingEvents(t *testing.T) {
 	if _, err := c.Invoke(ctx, nil, map[string]any{"text": "{{agent_0@content}}"}); err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, want := strings.Join(events, "|"), "start|plan|end|answer"; got != want {
+	if got, want := strings.Join(events, "|"), "start|reasoning:plan|end|answer"; got != want {
 		t.Fatalf("events=%q, want %q", got, want)
 	}
 }

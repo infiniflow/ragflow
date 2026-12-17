@@ -284,7 +284,7 @@ func (g *groundingWithSibling) Stream(ctx context.Context, db *gorm.DB, req Chat
 	// Order the sibling's output after the grounding delta but before the
 	// Agent handles the interruption, without relying on scheduler timing.
 	var wg sync.WaitGroup
-	wg.Go(func() { runtime.EmitCanvasMessageEvent(g.sibling, "sibling", false, false) })
+	wg.Go(func() { runtime.EmitCanvasMessageEvent(g.sibling, "sibling", runtime.MessageAnswer) })
 	wg.Wait()
 	return resp, err
 }
@@ -313,7 +313,7 @@ func TestDeferredGroundingInterruptedAfterDelta(t *testing.T) {
 			record := func(text string) { events = append(events, text) }
 			ctx = runtime.WithAgentMessageEmitter(ctx, func(text, _ string) { record(text) })
 			ctx = runtime.WithCanvasMessageEmitter(ctx, record)
-			ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(text string, _, _ bool) { record(text) })
+			ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(text string, _ runtime.CanvasMessageKind) { record(text) })
 			if tc.sibling {
 				SetDefaultChatInvoker(&groundingWithSibling{mockStreamingInvoker: inv, sibling: ctx})
 			} else {

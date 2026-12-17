@@ -424,7 +424,7 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 	// presentation. Let Invoke emit each fully rendered template once.
 	emitText := func(s string) {
 		if !shared {
-			runtime.EmitCanvasMessageEvent(ctx, s, false, false)
+			runtime.EmitCanvasMessageEvent(ctx, s, runtime.MessageAnswer)
 		}
 	}
 	var out strings.Builder
@@ -462,24 +462,24 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 			sink = func(contentDelta, reasoningDelta string) {
 				if reasoningDelta != "" {
 					if !inThinking {
-						runtime.EmitCanvasMessageEvent(ctx, "", true, false)
+						runtime.EmitCanvasMessageEvent(ctx, "", runtime.MessageThinkingStart)
 						inThinking = true
 					}
-					runtime.EmitCanvasMessageEvent(ctx, reasoningDelta, false, false)
+					runtime.EmitCanvasMessageEvent(ctx, reasoningDelta, runtime.MessageReasoning)
 				}
 				if contentDelta != "" {
 					if inThinking {
-						runtime.EmitCanvasMessageEvent(ctx, "", false, true)
+						runtime.EmitCanvasMessageEvent(ctx, "", runtime.MessageThinkingEnd)
 						inThinking = false
 					}
-					runtime.EmitCanvasMessageEvent(ctx, contentDelta, false, false)
+					runtime.EmitCanvasMessageEvent(ctx, contentDelta, runtime.MessageAnswer)
 					visible.WriteString(contentDelta)
 				}
 			}
 		}
 		result, err := deferred.Open(ctx, sink)
 		if inThinking {
-			runtime.EmitCanvasMessageEvent(ctx, "", false, true)
+			runtime.EmitCanvasMessageEvent(ctx, "", runtime.MessageThinkingEnd)
 		}
 		targetNodeID := deferredNodeID
 		if targetNodeID == "" && strings.Contains(ref, "@") {

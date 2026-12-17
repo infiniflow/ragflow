@@ -31,11 +31,35 @@ import (
 	"unicode/utf8"
 
 	"ragflow/internal/agent/canvas"
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 )
+
+func TestCanvasMessageEmittersKeepInterleavedKinds(t *testing.T) {
+	var events []canvas.RunEvent
+	ctx := withCanvasMessageEmitters(t.Context(), func(ev canvas.RunEvent) {
+		events = append(events, ev)
+	})
+	runtime.EmitCanvasMessageEvent(ctx, "", runtime.MessageThinkingStart)
+	runtime.EmitCanvasMessageEvent(ctx, "plan", runtime.MessageReasoning)
+	runtime.EmitCanvasMessage(ctx, "sibling")
+	runtime.EmitCanvasMessageEvent(ctx, "", runtime.MessageThinkingEnd)
+	runtime.EmitCanvasMessageEvent(ctx, "answer", runtime.MessageAnswer)
+
+	want := []canvas.RunEvent{
+		{Type: "message", MessageKind: runtime.MessageThinkingStart, Data: `{"content":"","start_to_think":true}`},
+		{Type: "message", MessageKind: runtime.MessageReasoning, Data: `{"content":"plan"}`},
+		{Type: "message", MessageKind: runtime.MessageAnswer, Data: `{"content":"sibling"}`},
+		{Type: "message", MessageKind: runtime.MessageThinkingEnd, Data: `{"content":"","end_to_think":true}`},
+		{Type: "message", MessageKind: runtime.MessageAnswer, Data: `{"content":"answer"}`},
+	}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events = %+v, want %+v", events, want)
+	}
+}
 
 func TestBuildAgentMessageEventsThinkingProtocol(t *testing.T) {
 	events := buildAgentMessageEvents("final answer", "think step", nil)

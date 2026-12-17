@@ -29,6 +29,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/agent/canvas"
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/service"
 	"ragflow/internal/tokenizer"
@@ -87,8 +88,8 @@ type openAICompatMessage struct {
 	Reference        any    `json:"reference,omitempty"`
 }
 
-// Both explicit reasoning and inline think tags become marker events in
-// the agent service. Track them for the lifetime of one completion.
+// Direct Agent deltas and the final buffered answer use thinking markers.
+// Message nodes classify their own deltas before parallel streams interleave.
 type openAICompatDecoder struct {
 	thinking bool
 }
@@ -101,6 +102,16 @@ func (d *openAICompatDecoder) decode(ev canvas.RunEvent) openAICompatMessage {
 	msg := openAICompatMessage{Reference: data.Reference}
 	if ev.Type == "message_end" {
 		d.thinking = false
+		return msg
+	}
+	switch ev.MessageKind {
+	case runtime.MessageAnswer:
+		msg.Content = data.Content
+		return msg
+	case runtime.MessageReasoning:
+		msg.ReasoningContent = data.Content
+		return msg
+	case runtime.MessageThinkingStart, runtime.MessageThinkingEnd:
 		return msg
 	}
 	if data.StartToThink {

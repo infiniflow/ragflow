@@ -79,11 +79,12 @@ import (
 // WriteChatbotRunEvent may additionally expose task_id=session_id as a wire
 // alias for existing clients; RunEvent itself has only one run identity.
 type RunEvent struct {
-	Type      string
-	Data      string
-	MessageID string
-	CreatedAt int64
-	SessionID string
+	MessageKind runtime.CanvasMessageKind `json:"-"`
+	Type        string
+	Data        string
+	MessageID   string
+	CreatedAt   int64
+	SessionID   string
 }
 
 // NodeStartedData is the "data" payload for "node_started" events.

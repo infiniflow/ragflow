@@ -113,7 +113,7 @@ func TestCanvas_DeferredLLMStreaming_E2E(t *testing.T) {
 		ctx = runtime.WithDeferredNodeRegistry(ctx)
 
 		var emittedDeltas []string
-		ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(content string, startToThink, endToThink bool) {
+		ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(content string, _ runtime.CanvasMessageKind) {
 			if content != "" {
 				emittedDeltas = append(emittedDeltas, content)
 			}

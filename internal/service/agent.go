@@ -160,6 +160,21 @@ func openAICompatMessagesFromContext(ctx context.Context) []map[string]interface
 	return messages
 }
 
+func withCanvasMessageEmitters(ctx context.Context, push func(canvas.RunEvent)) context.Context {
+	emit := func(content string, kind runtime.CanvasMessageKind) {
+		data, _ := json.Marshal(canvas.MessageEvent{
+			Content:      content,
+			StartToThink: kind == runtime.MessageThinkingStart,
+			EndToThink:   kind == runtime.MessageThinkingEnd,
+		})
+		push(canvas.RunEvent{Type: "message", Data: string(data), MessageKind: kind})
+	}
+	ctx = runtime.WithCanvasMessageEmitter(ctx, func(content string) {
+		emit(content, runtime.MessageAnswer)
+	})
+	return runtime.WithCanvasMessageEventEmitter(ctx, emit)
+}
+
 func emitAgentMessageEvents(emit func(string, string), answer, thinking string, reference any) {
 	for _, ev := range buildAgentMessageEvents(answer, thinking, reference) {
 		data, _ := json.Marshal(ev)
@@ -2416,16 +2431,17 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		})
 
 		// Helper to build an SSE event with metadata.
-		emit := func(typ, data string) {
+		push := func(ev canvas.RunEvent) {
 			if events == nil {
 				return
 			}
-			canvas.PushEvent(ctx, events, canvas.RunEvent{
-				Type: typ, Data: data,
-				MessageID: messageID,
-				CreatedAt: time.Now().Unix(),
-				SessionID: sessionID,
-			})
+			ev.MessageID = messageID
+			ev.CreatedAt = time.Now().Unix()
+			ev.SessionID = sessionID
+			canvas.PushEvent(ctx, events, ev)
+		}
+		emit := func(typ, data string) {
+			push(canvas.RunEvent{Type: typ, Data: data})
 		}
 
 		// usagePayload returns the aggregated per-run token usage as a
@@ -2514,16 +2530,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		ctx2 = runtime.WithDeferredNodeRegistry(ctx2)
 		agentMessageEmit, agentMessageFinalize, agentMessageReset := makeAgentMessageDeltaEmitterWithFinalizer(emit)
 		ctx2 = runtime.WithAgentMessageEmitterControl(ctx2, agentMessageEmit, agentMessageFinalize, agentMessageReset)
-		ctx2 = runtime.WithCanvasMessageEmitter(ctx2, func(content string) {
-			emitAgentMessageEvent(emit, canvas.MessageEvent{Content: content})
-		})
-		ctx2 = runtime.WithCanvasMessageEventEmitter(ctx2, func(content string, startToThink, endToThink bool) {
-			emitAgentMessageEvent(emit, canvas.MessageEvent{
-				Content:      content,
-				StartToThink: startToThink,
-				EndToThink:   endToThink,
-			})
-		})
+		ctx2 = withCanvasMessageEmitters(ctx2, push)
 
 		// Seed initial env/sys values from the Canvas DSL globals.
 		// Python's self.globals dict stores "sys.*" and "env.*" under

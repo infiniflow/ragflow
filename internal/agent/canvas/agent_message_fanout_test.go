@@ -83,7 +83,7 @@ func TestParallelMessagesShareAgentResult(t *testing.T) {
 			ctx := runtime.WithDeferredNodeRegistry(withState(t.Context(), state))
 			ctx = runtime.WithAgentMessageEmitter(ctx, func(text, _ string) { record(text) })
 			ctx = runtime.WithCanvasMessageEmitter(ctx, record)
-			ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(text string, _, _ bool) { record(text) })
+			ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(text string, _ runtime.CanvasMessageKind) { record(text) })
 			if _, err := cc.Workflow.Invoke(ctx, map[string]any{"query": "go"}); err != nil {
 				t.Fatal(err)
 			}

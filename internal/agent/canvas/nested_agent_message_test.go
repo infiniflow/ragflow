@@ -113,7 +113,7 @@ func TestCanvasNestedAgentToolPreservesParentMessageStream(t *testing.T) {
 	ctx = runtime.WithAgentMessageEmitter(ctx, func(string, string) {})
 	var eventsMu sync.Mutex
 	var visible []string
-	ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(content string, _, _ bool) {
+	ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(content string, _ runtime.CanvasMessageKind) {
 		if content == "" {
 			return
 		}

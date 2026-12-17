@@ -45,7 +45,19 @@ type canvasMessageEmitterCtxKey struct{}
 // shape free of canvas/service imports.
 type AgentMessageEmitter func(contentDelta, thinkingDelta string)
 type CanvasMessageEmitter func(content string)
-type CanvasMessageEventEmitter func(content string, startToThink, endToThink bool)
+type CanvasMessageEventEmitter func(content string, kind CanvasMessageKind)
+
+// CanvasMessageKind preserves each Message's classification when parallel
+// nodes interleave their presentation events on the same run channel.
+type CanvasMessageKind uint8
+
+const (
+	MessageAnswer CanvasMessageKind = iota + 1
+	MessageReasoning
+	MessageThinkingStart
+	MessageThinkingEnd
+)
+
 type AgentDeltaSink func(contentDelta, thinkingDelta string)
 
 // DeferredStream is a lazy component value. The producer is deliberately
@@ -344,9 +356,9 @@ func AgentMessageEventsSuppressedRun(ctx context.Context) bool {
 
 // EmitCanvasMessageEvent emits one presented Message event and falls back to
 // the plain-content callback when no event callback is installed.
-func EmitCanvasMessageEvent(ctx context.Context, content string, startToThink, endToThink bool) bool {
+func EmitCanvasMessageEvent(ctx context.Context, content string, kind CanvasMessageKind) bool {
 	if emit, ok := ctx.Value(canvasMessageEventEmitterCtxKey{}).(CanvasMessageEventEmitter); ok && emit != nil {
-		emit(content, startToThink, endToThink)
+		emit(content, kind)
 		if state, ok := ctx.Value(agentMessageEmitterCtxKey{}).(*agentMessageEmitterState); ok && state != nil {
 			state.mu.Lock()
 			state.emitted = true
@@ -355,7 +367,7 @@ func EmitCanvasMessageEvent(ctx context.Context, content string, startToThink, e
 		}
 		return true
 	}
-	if startToThink || endToThink {
+	if kind == MessageThinkingStart || kind == MessageThinkingEnd {
 		return false
 	}
 	return EmitCanvasMessage(ctx, content)
