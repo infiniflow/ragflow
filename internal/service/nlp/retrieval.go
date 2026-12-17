@@ -1292,62 +1292,81 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 }
 
 func (s *RetrievalService) loadDatasetParents(ctx context.Context, indices []string, keys []parentKey, groups map[parentKey]*datasetParent) {
-	read := func(indexNames, kbIDs []string, filter map[string]any, limit int) {
-		result, err := s.docEngine.Search(ctx, &types.SearchRequest{
-			IndexNames:         indexNames,
-			KbIDs:              kbIDs,
-			Filter:             filter,
-			IncludeUnavailable: true,
-			Limit:              limit,
-			SelectFields:       []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd"},
-		})
-		if err != nil {
-			common.Warn("Failed to get dataset search parents", zap.Error(err))
-			return
-		}
-		if result == nil {
-			return
-		}
-		for _, row := range result.Chunks {
-			key := parentKey{
-				momID: common.FirstEngineString(row["id"]),
-				docID: common.FirstEngineString(row["doc_id"]),
-				kbID:  common.FirstEngineString(row["kb_id"]),
-			}
-			if group := groups[key]; group != nil && group.row == nil {
-				group.row = row
-			}
-		}
-	}
-
 	switch engine.Type(s.docEngine) {
 	case engine.EngineOceanBase, engine.EngineSeekDB, engine.EngineSereneDB, engine.EngineVastbase:
-		// These stores support flat filters and use id as the primary key
-		// per tenant table. Keep the row limit local to each such table.
+		// These stores support flat filters. Keep the row limit local to
+		// each tenant table, where the chunk ID normally identifies one row.
+		for _, index := range indices {
+			s.loadParentBatch(ctx, []string{index}, keys, groups, true)
+		}
+	default:
+		// Bound the number of boolean clauses (ES expands id to id OR _id).
+		for batch := range slices.Chunk(keys, 128) {
+			s.loadParentBatch(ctx, indices, batch, groups, false)
+		}
+	}
+}
+
+func (s *RetrievalService) loadParentBatch(ctx context.Context, indices []string, keys []parentKey, groups map[parentKey]*datasetParent, flat bool) {
+	kbs := make(map[string]bool)
+	filter := make(map[string]any)
+	if flat {
 		ids := make([]string, 0, len(keys))
-		docs, kbs := make(map[string]bool), make(map[string]bool)
+		docs := make(map[string]bool)
 		for _, key := range keys {
 			ids = append(ids, key.momID)
 			docs[key.docID], kbs[key.kbID] = true, true
 		}
-		filter := map[string]any{"id": ids, "doc_id": slices.Sorted(maps.Keys(docs))}
-		kbIDs := slices.Sorted(maps.Keys(kbs))
-		for _, index := range indices {
-			read([]string{index}, kbIDs, filter, len(keys))
+		filter["id"], filter["doc_id"] = ids, slices.Sorted(maps.Keys(docs))
+	} else {
+		// Match each identity before LIMIT so a legacy parent in another
+		// dataset cannot consume a different parent's slot.
+		clauses := make([]map[string]any, 0, len(keys))
+		for _, key := range keys {
+			clauses = append(clauses, map[string]any{"id": key.momID, "doc_id": key.docID, "kb_id": key.kbID})
+			kbs[key.kbID] = true
 		}
-	default:
-		// Match each exact identity before LIMIT. Otherwise a legacy parent
-		// from another dataset can consume a different family's slot.
-		// Bound the number of boolean clauses (ES expands id to id OR _id).
-		for batch := range slices.Chunk(keys, 128) {
-			clauses := make([]map[string]any, 0, len(batch))
-			kbs := make(map[string]bool)
-			for _, key := range batch {
-				clauses = append(clauses, map[string]any{"id": key.momID, "doc_id": key.docID, "kb_id": key.kbID})
-				kbs[key.kbID] = true
-			}
-			read(indices, slices.Sorted(maps.Keys(kbs)), map[string]any{"or": clauses}, len(batch))
+		filter["or"] = clauses
+	}
+	result, err := s.docEngine.Search(ctx, &types.SearchRequest{
+		IndexNames:         indices,
+		KbIDs:              slices.Sorted(maps.Keys(kbs)),
+		Filter:             filter,
+		IncludeUnavailable: true,
+		Limit:              len(keys),
+		SelectFields:       []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd"},
+	})
+	if err != nil {
+		common.Warn("Failed to get dataset search parents", zap.Error(err))
+		return
+	}
+	if result == nil {
+		return
+	}
+	for _, row := range result.Chunks {
+		key := parentKey{
+			momID: common.FirstEngineString(row["id"]),
+			docID: common.FirstEngineString(row["doc_id"]),
+			kbID:  common.FirstEngineString(row["kb_id"]),
 		}
+		if group := groups[key]; group != nil && group.row == nil {
+			group.row = row
+		}
+	}
+	// Duplicate stored rows (Infinity or older SQL tables) can fill a
+	// batch before every requested parent is seen. Only a full batch can
+	// mask another match. Halve the batch bound even if no row matched.
+	if len(keys) == 1 || len(result.Chunks) < len(keys) {
+		return
+	}
+	var missing []parentKey
+	for _, key := range keys {
+		if groups[key].row == nil {
+			missing = append(missing, key)
+		}
+	}
+	for batch := range slices.Chunk(missing, (len(keys)+1)/2) {
+		s.loadParentBatch(ctx, indices, batch, groups, flat)
 	}
 }
 

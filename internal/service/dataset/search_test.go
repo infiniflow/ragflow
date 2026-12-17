@@ -449,6 +449,21 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		}
 	})
 
+	t.Run("duplicate rows cannot hide another parent", func(t *testing.T) {
+		e.data.rows = []map[string]any{a, b, c, hit("d", "q", 0.6), p, p, q}
+		e.parentReads = 0
+		r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb"}, Page: new(2), PageSize: new(1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Total != 2 || len(r.Chunks) != 1 || r.Chunks[0]["id"] != "q" || len(r.DocAggs) != 1 || r.DocAggs[0]["count"] != 2 {
+			t.Fatalf("page 2=%v total=%d doc_aggs=%v, want q and two matches", r.Chunks, r.Total, r.DocAggs)
+		}
+		if e.parentReads != 2 || e.parentLimit != 1 {
+			t.Fatalf("reads=%d last limit=%d, want one extra read for q", e.parentReads, e.parentLimit)
+		}
+	})
+
 	t.Run("bounded parent batches", func(t *testing.T) {
 		e.data.rows = nil
 		e.parentReads = 0
