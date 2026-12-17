@@ -1,4 +1,5 @@
 import {
+  normalizeSearchLanguages,
   SearchSettingFormSchema,
   type SearchSettingFormData,
 } from './search-setting-hooks';
@@ -27,6 +28,30 @@ const ValidFormData: SearchSettingFormData = {
 };
 
 describe('Search language settings', () => {
+  it.each([
+    { stored: ' French ', expected: ['French'] },
+    {
+      stored: [' German ', null, '', 2, 'French'],
+      expected: ['German', 'French'],
+    },
+    { stored: '  ', expected: [] },
+    { stored: null, expected: [] },
+  ])(
+    'loads $stored into the language selector and saves a list',
+    ({ stored, expected }) => {
+      const languages = normalizeSearchLanguages(stored);
+      expect(languages).toEqual(expected);
+      const parsed = SearchSettingFormSchema.parse({
+        ...ValidFormData,
+        search_config: {
+          ...ValidFormData.search_config,
+          cross_languages: languages,
+        },
+      });
+      expect(parsed.search_config.cross_languages).toEqual(expected);
+    },
+  );
+
   it('keeps the selected retrieval languages in the save payload', () => {
     const search_config = {
       ...ValidFormData.search_config,

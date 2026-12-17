@@ -55,6 +55,7 @@ import { RerankFormFields } from '@/components/rerank';
 import { resolveInitialLlmSetting } from './llm-setting-defaults';
 import { canManageSearch } from '@/ee/pages/next-searches/search-dropdown-guard';
 import {
+  normalizeSearchLanguages,
   SearchSettingFormData,
   useRevalidatePersistedModels,
   useSearchSettingFormSchema,
@@ -115,7 +116,9 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
           parameter: llm_setting?.parameter || '',
           ...resolveInitialLlmSetting(llm_setting),
         },
-        cross_languages: search_config?.cross_languages ?? [],
+        cross_languages: normalizeSearchLanguages(
+          search_config?.cross_languages,
+        ),
         highlight: false,
         keyword: false,
         related_search: search_config?.related_search || false,
@@ -301,7 +304,10 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
                       ></RerankFormFields>
                     </>
                   )}
-                  <CrossLanguageFormField name="search_config.cross_languages" />
+                  <CrossLanguageFormField
+                    name="search_config.cross_languages"
+                    tooltip={t('search.crossLanguageTip')}
+                  />
                   <LlmSettingFieldItems
                     prefix="search_config.llm_setting"
                     showCollapse

@@ -4385,6 +4385,8 @@ Important structured information may include: names, dates, locations, events, k
     },
     search: {
       searchApps: 'Search apps',
+      crossLanguageTip:
+        'Select the languages used in your documents. Translation requires access to the default chat model in the first dataset’s workspace. If no languages are selected or translation fails, search uses the original query.',
       createSearch: 'Create search',
       searchGreeting: 'How can I help you today ？',
       profile: 'Hide Profile',

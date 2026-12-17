@@ -60,12 +60,14 @@ type CrossLanguageItemProps = {
   name?: string;
   vertical?: boolean;
   label?: string;
+  tooltip?: string;
 };
 
 export const CrossLanguageFormField = ({
   name = 'prompt_config.cross_languages',
   vertical = true,
   label,
+  tooltip,
 }: CrossLanguageItemProps) => {
   const { t } = useTranslation();
   const form = useFormContext();
@@ -84,7 +86,7 @@ export const CrossLanguageFormField = ({
             'items-center': !vertical,
           })}
         >
-          <FormLabel tooltip={t('chat.crossLanguageTip')}>
+          <FormLabel tooltip={tooltip ?? t('chat.crossLanguageTip')}>
             {label || t('chat.crossLanguage')}
           </FormLabel>
           <FormControl>

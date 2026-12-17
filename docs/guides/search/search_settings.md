@@ -68,7 +68,9 @@ Enable it if search accuracy is the priority. Leave it disabled if response spee
 
 ## Cross-language search
 
-Select the languages used in your documents. For example, if users search in English across French and German documents, select **French** and **German**. Search translates the query into the selected languages before retrieval. Leave the selection empty to search with the original query.
+Select the languages used in your documents. For example, if users search in English across French and German documents, select **French** and **German**. Leave the selection empty to search with the original query.
+
+For dataset and shared searches, translation uses the default chat model in the first dataset's workspace. The caller needs access to that model. Choosing a model for summaries below does not grant that access. If the default model is unavailable or translation fails, search continues with the original query.
 
 ## Model
 

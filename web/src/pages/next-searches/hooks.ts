@@ -195,7 +195,7 @@ export interface ISearchAppDetailProps {
   id: string;
   name: string;
   search_config: {
-    cross_languages?: string[];
+    cross_languages?: string[] | string;
     doc_ids: string[];
     chat_id: string;
     highlight: boolean;
