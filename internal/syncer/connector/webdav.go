@@ -76,7 +76,23 @@ var (
 	// arriving completes while a server that sends headers and then stalls is
 	// cut off instead of holding the sync run.
 	webdavBodyIdleTimeout = webdavRequestTimeout
-	webdavTextExtensions  = map[string]struct{}{
+	// webdavDownloadFloorTimeout is the minimum total budget one download gets
+	// on top of the allowance derived from its size below.
+	webdavDownloadFloorTimeout = webdavRequestTimeout
+	// webdavDownloadMinRate is the slowest average throughput a download may
+	// sustain and still be expected to finish. The idle timeout alone does not
+	// isolate one bad file: a body that keeps trickling bytes never trips it
+	// and would hold a download slot until the sync run's own deadline, losing
+	// the retry handoff the runner performs when a fetch fails. The total
+	// budget therefore scales with the allowed size, so a large file on a slow
+	// link still completes while a transfer that cannot finish within its
+	// share is cut off as a per-document skip.
+	webdavDownloadMinRate = int64(64 * 1024)
+	// webdavMaxDownloadBudget caps the total budget so a huge limit cannot
+	// overflow the duration; it matches the connector lock lifetime that
+	// bounds one sync task.
+	webdavMaxDownloadBudget = 24 * time.Hour
+	webdavTextExtensions    = map[string]struct{}{
 		".txt": {}, ".md": {}, ".mdx": {}, ".conf": {}, ".log": {}, ".json": {},
 		".csv": {}, ".tsv": {}, ".xml": {}, ".yml": {}, ".yaml": {}, ".sql": {},
 	}
@@ -586,7 +602,10 @@ func (c *webdavClient) download(ctx context.Context, fileURL string, limit int64
 	if c.username != "" {
 		headers["Authorization"] = "Basic " + basicAuthHeader(c.username, c.password)
 	}
-	downloadCtx, cancelDownload := context.WithCancel(ctx)
+	if limit <= 0 {
+		limit = defaultWebDAVSizeThreshold
+	}
+	downloadCtx, cancelDownload := context.WithTimeout(ctx, webdavDownloadBudget(limit))
 	defer cancelDownload()
 	resp, err := connectorRequest(downloadCtx, connectorRequestOptions{
 		Method:        http.MethodGet,
@@ -601,9 +620,6 @@ func (c *webdavClient) download(ctx context.Context, fileURL string, limit int64
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, &webdavStatusError{status: resp.StatusCode, url: fileURL}
-	}
-	if limit <= 0 {
-		limit = defaultWebDAVSizeThreshold
 	}
 	body := newIdleTimeoutReader(resp.Body, webdavBodyIdleTimeout, cancelDownload)
 	defer body.Stop()
@@ -622,6 +638,26 @@ func (c *webdavClient) download(ctx context.Context, fileURL string, limit int64
 		return nil, fmt.Errorf("%w: webdav response exceeds maximum size of %d bytes", errWebDAVResponseTooLarge, limit)
 	}
 	return blob, nil
+}
+
+// webdavDownloadBudget returns the total time one download may take: the floor
+// budget plus the time a body of the allowed size needs at the minimum accepted
+// rate. A caller with a shorter deadline still wins through the parent context,
+// and the result never exceeds the connector lock lifetime that bounds a task.
+func webdavDownloadBudget(limit int64) time.Duration {
+	budget := webdavDownloadFloorTimeout
+	if limit <= 0 || webdavDownloadMinRate <= 0 {
+		return budget
+	}
+	rate := float64(webdavDownloadMinRate)
+	if float64(limit)/rate > float64(math.MaxInt64)/float64(time.Second) {
+		return webdavMaxDownloadBudget
+	}
+	transfer := time.Duration(float64(limit) / rate * float64(time.Second))
+	if transfer > webdavMaxDownloadBudget-budget {
+		return webdavMaxDownloadBudget
+	}
+	return budget + transfer
 }
 
 // idleTimeoutReader cancels its request when a read waits longer than idle, so

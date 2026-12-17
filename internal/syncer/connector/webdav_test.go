@@ -253,6 +253,57 @@ func TestWebDAVDownloadKeepsAProgressingBodyAlive(t *testing.T) {
 	}
 }
 
+func withWebDAVDownloadBudget(t *testing.T, floor time.Duration, minRate int64) {
+	t.Helper()
+	originalFloor, originalRate := webdavDownloadFloorTimeout, webdavDownloadMinRate
+	webdavDownloadFloorTimeout, webdavDownloadMinRate = floor, minRate
+	t.Cleanup(func() {
+		webdavDownloadFloorTimeout, webdavDownloadMinRate = originalFloor, originalRate
+	})
+}
+
+func TestWebDAVDownloadCutsOffAProgressingBodyPastItsTotalBudget(t *testing.T) {
+	withConnectorLoopbackTestHook(t)
+	// A tiny body at 1 MiB/s adds about a millisecond to the 80ms floor, so
+	// the trickle below stays well under the idle timeout but outlasts the
+	// total budget.
+	withWebDAVDownloadBudget(t, 80*time.Millisecond, 1<<20)
+	withWebDAVBodyIdleTimeout(t, time.Second)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 60; i++ {
+			_, _ = io.WriteString(w, "ab")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(15 * time.Millisecond):
+			}
+		}
+	}))
+	defer server.Close()
+	client := &webdavClient{baseURL: server.URL, httpClient: &http.Client{}}
+
+	if _, err := client.download(context.Background(), server.URL+"/file", 1024); err == nil {
+		t.Fatal("download succeeded despite a progressing body that outlasted its total budget")
+	}
+}
+
+func TestWebDAVDownloadBudgetScalesWithAllowedSize(t *testing.T) {
+	if got := webdavDownloadBudget(defaultWebDAVSizeThreshold); got < 5*time.Minute {
+		t.Fatalf("default budget = %s, want at least 5m so a slow allowed file can finish", got)
+	}
+	if small, large := webdavDownloadBudget(defaultWebDAVSizeThreshold), webdavDownloadBudget(2*defaultWebDAVSizeThreshold); large <= small {
+		t.Fatalf("budget did not grow with the allowed size: %s vs %s", small, large)
+	}
+	if got := webdavDownloadBudget(math.MaxInt64); got != webdavMaxDownloadBudget {
+		t.Fatalf("unbounded limit budget = %s, want the %s cap", got, webdavMaxDownloadBudget)
+	}
+}
+
 func TestWebDAVDownloadReadsWhenTheLimitIsMaxInt64(t *testing.T) {
 	withConnectorLoopbackTestHook(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
