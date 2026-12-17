@@ -18,6 +18,7 @@ package knowledge_compile
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 
@@ -58,9 +59,9 @@ type artifactVersionBatch struct {
 	// written and retracted in one batch keeps only its last state (see add).
 	removals []string
 	removed  map[string]struct{}
-	// Unconfirmed graph deletions must remain recoverable until the history
-	// recorder has received the tombstones staged by this batch.
-	afterRemovals []func(context.Context)
+	// Each confirmed deletion waits for the batch's final state before
+	// its pending record is cleared. A replacement may cancel a tombstone.
+	afterRemovals map[string]func(context.Context)
 	// stagingRows are the document-level wiki pages and sections the batch
 	// rewrote. They keep a chunk history of their own - a page belongs to its
 	// document's chunks, not to the page commit chain - and they are stamped with
@@ -244,7 +245,7 @@ func (b *artifactVersionBatch) flush(ctx context.Context) {
 	changes := append([]entity.DatasetVersionChange(nil), b.changes...)
 	rows := append([]map[string]any(nil), b.rows...)
 	removals := append([]string(nil), b.removals...)
-	afterRemovals := append([]func(context.Context){}, b.afterRemovals...)
+	afterRemovals := maps.Clone(b.afterRemovals)
 	stagingRows := append([]artifactStagingRows(nil), b.stagingRows...)
 	stagingRemovals := append([]artifactStagingRemoval(nil), b.stagingRemovals...)
 	activeStates := append([]kccommon.WikiMapActiveState(nil), b.activeStates...)
@@ -293,8 +294,11 @@ func (b *artifactVersionBatch) flush(ctx context.Context) {
 				zap.Error(err))
 		}
 	}
-	if artifactRemovalRecorder != nil && len(removals) > 0 {
-		artifactRemovalRecorder(writeCtx, kb, version, removals)
+	if artifactRemovalRecorder != nil {
+		if len(removals) > 0 {
+			artifactRemovalRecorder(writeCtx, kb, version, removals)
+		}
+		// The batch can have replaced every early removal.
 		for _, ack := range afterRemovals {
 			ack(writeCtx)
 		}

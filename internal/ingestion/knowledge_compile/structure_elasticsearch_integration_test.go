@@ -88,7 +88,7 @@ func TestStructureMergeElasticsearch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check := func(desc string, count int, first float32) {
+	graphRows := func() []map[string]any {
 		t.Helper()
 		res, err := eng.Search(ctx, &types.SearchRequest{
 			IndexNames:   []string{index},
@@ -100,10 +100,15 @@ func TestStructureMergeElasticsearch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(res.Chunks) != 3 {
-			t.Fatalf("got %d rows", len(res.Chunks))
+		return res.Chunks
+	}
+	check := func(desc string, count int, first float32) {
+		t.Helper()
+		rows := graphRows()
+		if len(rows) != 3 {
+			t.Fatalf("got %d rows", len(rows))
 		}
-		for _, r := range res.Chunks {
+		for _, r := range rows {
 			m, _ := kccommon.MetaInt(r, "mention_count_int")
 			v, _ := kccommon.VectorFromChunkMap(r, 4)
 			if structureRowPayload(r)["description"] != desc || int(m) != count || len(v) != 4 || v[0] != first ||
@@ -119,8 +124,18 @@ func TestStructureMergeElasticsearch(t *testing.T) {
 	check("first\nsecond", 5, 0.5)
 	merge("doc1", "updated", 4, []float64{0, 1, 0, 0})
 	check("updated\nsecond", 7, 0)
+	if err := writer.StripMergedSources(ctx, tenant, kb, []string{"doc1"}); err != nil {
+		t.Fatal(err)
+	}
+	check("updated\nsecond", 7, 0)
 	if err := writer.MergeStructure(ctx, tenant, kb, nil, map[string][]string{"doc1": nil}); err != nil {
 		t.Fatal(err)
 	}
 	check("second", 3, 0)
+	if err := writer.StripMergedSources(ctx, tenant, kb, []string{"doc2"}); err != nil {
+		t.Fatal(err)
+	}
+	if rows := graphRows(); len(rows) != 0 {
+		t.Fatalf("graph rows still visible after losing the last source: %v", rows)
+	}
 }

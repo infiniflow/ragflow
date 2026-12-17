@@ -854,7 +854,7 @@ func TestStripMergedSourcesPreservesStructureProvenance(t *testing.T) {
 	if err := (engineWriter{eng: eng}).StripMergedSources(t.Context(), "t", "kb", []string{"removed"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(eng.updated) > 0 || len(eng.deleteConds) > 0 {
-		t.Fatalf("structure source IDs changed before merge: updates %v deletes %v", eng.updated, eng.deleteConds)
+	if len(eng.updated) > 0 || len(eng.deleteConds) != 1 || !slices.Equal(firstStringSlice(eng.deleteConds[0]["id"]), []string{"last"}) {
+		t.Fatalf("only the fully retracted edge should be removed: updates %v deletes %v", eng.updated, eng.deleteConds)
 	}
 }

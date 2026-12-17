@@ -736,8 +736,8 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 			return err
 		}
 	}
-	// Retract Wiki sources even if graph reconstruction fails. Structure rows
-	// retain their source IDs until MergeStructure can rebuild them.
+	// Retract Wiki sources and graph rows with no surviving source before
+	// a read failure can interrupt reconstruction of shared rows.
 	if len(retractedDocIDs) > 0 {
 		if err := c.withWriteLock(ctx, kb, token, func() error {
 			return c.writer.StripMergedSources(ctx, tenant, kb, retractedDocIDs)

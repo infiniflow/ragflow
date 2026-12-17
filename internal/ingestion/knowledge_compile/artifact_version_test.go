@@ -18,6 +18,7 @@ package knowledge_compile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -494,11 +495,15 @@ func TestArtifactVersionBatchWithoutPageChangesOpensNoVersion(t *testing.T) {
 // structureStore keeps the engine state across failed attempts and retries.
 type structureStore struct {
 	*fakeEngine
-	failDelete bool
-	failRead   bool
+	failDelete     bool
+	failRead       bool
+	contributorErr error
 }
 
 func (s *structureStore) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if s.contributorErr != nil && req.Filter["scope_kwd"] == "doc" && req.Filter["knowledge_graph_kwd"] != nil {
+		return nil, s.contributorErr
+	}
 	if s.failRead && req.Filter["id"] != nil {
 		return nil, fmt.Errorf("confirmation unavailable")
 	}
@@ -621,5 +626,73 @@ func TestMergeStructureRetriesUnconfirmedRemoval(t *testing.T) {
 	}
 	if got := stub.removals[9]; len(got) != 1 {
 		t.Fatalf("duplicate tombstones %v", got)
+	}
+}
+
+func TestProcessBatchRetractsUnsharedGraphRowsBeforeContributorFailure(t *testing.T) {
+	stub := installArtifactHistory(t, 9)
+	failure := errors.New("contributor read failed")
+	eng := &structureStore{contributorErr: failure, fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+		{"id": "entity", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "source_doc_ids": []string{"disabled"}},
+		{"id": "edge", "scope_kwd": "dataset", "type_kwd": "relation", "compile_kwd": "graph", "from_entity_kwd": "a", "to_entity_kwd": "b", "source_doc_ids": []string{"deleted", "disabled"}},
+		{"id": "shared", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "b", "source_doc_ids": []string{"deleted", "live"}},
+	}}}
+	consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{}), WithWriter(engineWriter{eng: eng}),
+		withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+	events := []BacklogEntry{
+		{DocID: "deleted", EventType: string(EventTypeDeleted)},
+		{DocID: "disabled", EventType: string(EventTypeDisabled)},
+	}
+	if err := consumer.processBatch(t.Context(), "tenant", "kb", "", events, nil); !errors.Is(err, failure) {
+		t.Fatalf("want contributor error for retry, got %v", err)
+	}
+	if got := eng.ids(); !slices.Equal(got, []string{"shared"}) {
+		t.Fatalf("remaining graph rows %v, want only shared", got)
+	}
+	if ids := firstStringSlice(eng.searchChunks[0]["source_doc_ids"]); !slices.Equal(ids, []string{"deleted", "live"}) {
+		t.Fatalf("shared row lost retry provenance: %v", ids)
+	}
+	if got := stub.removals[9]; !slices.Equal(got, []string{"edge", "entity"}) {
+		t.Fatalf("unexpected tombstones: %v", got)
+	}
+}
+
+// Retiring a sole source can be followed by another document supplying the
+// same identity. The version must keep that row and retire the other IDs once.
+func TestStructureRetractionAndReplacementShareOneBatch(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replace_only_row_%t", keep), func(t *testing.T) {
+			stub := installArtifactHistory(t, 9)
+			id := datasetLevelStructureID("tenant", "kb", "graph", "a", "", "graph", "")
+			rows := []map[string]any{{"id": id, "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "source_doc_ids": []string{"old"}}}
+			var wantRemoved []string
+			if !keep {
+				rows = append(rows, map[string]any{"id": "other", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "b", "source_doc_ids": []string{"old"}})
+				wantRemoved = []string{"other"}
+			}
+			eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: rows}}
+			w := engineWriter{eng: eng}
+			ctx, flush := withArtifactVersionBatch(t.Context(), "kb")
+			if err := w.StripMergedSources(ctx, "tenant", "kb", []string{"old"}); err != nil {
+				t.Fatal(err)
+			}
+			// Confirmed deletes staged by this batch need no second read while
+			// waiting for the batch to record their final state.
+			eng.failRead = true
+			newRow := kccommon.Product{DocID: "new", Kind: "graph", Variant: kccommon.VariantStructure, Content: "new source", Meta: map[string]any{"kind": "entity", "name": "a"}}
+			if err := w.MergeStructure(ctx, "tenant", "kb", []kccommon.Product{newRow}, map[string][]string{"old": nil, "new": {"structure"}}); err != nil {
+				t.Fatal(err)
+			}
+			flush()
+			if !slices.Equal(stub.removals[9], wantRemoved) {
+				t.Errorf("recorded removals %v, want %v", stub.removals[9], wantRemoved)
+			}
+			if got := eng.ids(); len(got) != 2 || !slices.Contains(got, id) {
+				t.Errorf("want replacement and build marker, got %v", got)
+			}
+			if len(eng.deleteConds) != 2 {
+				t.Errorf("want one graph delete and one confirmation cleanup, got %v", eng.deleteConds)
+			}
+		})
 	}
 }

@@ -96,6 +96,15 @@ func (w engineWriter) reconcileStructureRemovals(ctx context.Context, tenant, kb
 	if err != nil {
 		return fmt.Errorf("read pending structure removals: %w", err)
 	}
+	// StripMergedSources may already have confirmed deletions in this
+	// batch. Only older, unresolved records need a read-back.
+	if batch, _ := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch); batch != nil {
+		batch.mu.Lock()
+		for id := range batch.afterRemovals {
+			delete(pending, id)
+		}
+		batch.mu.Unlock()
+	}
 	for id, ids := range pending {
 		removed, err := w.missingStructureRows(ctx, index, kb, ids)
 		if err != nil {
@@ -119,7 +128,10 @@ func (w engineWriter) finishStructureRemoval(ctx context.Context, index, kb, pen
 		w.recordArtifactRemovals(ctx, kb, removed)
 		if batch, _ := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch); batch != nil {
 			batch.mu.Lock()
-			batch.afterRemovals = append(batch.afterRemovals, ack)
+			if batch.afterRemovals == nil {
+				batch.afterRemovals = make(map[string]func(context.Context))
+			}
+			batch.afterRemovals[pendingID] = ack
 			batch.mu.Unlock()
 			return
 		}

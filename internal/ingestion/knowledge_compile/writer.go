@@ -49,8 +49,8 @@ type Writer interface {
 	// merged rows are not targeted because their doc_id equals the kb, never a
 	// deleted source doc id.
 	DeleteDocLevelForDocs(ctx context.Context, tenant, kb string, deletedDocIDs []string) error
-	// StripMergedSources retracts sources from merged products other than
-	// structure entities and relations, which MergeStructure recomputes.
+	// StripMergedSources removes fully retracted rows and strips Wiki
+	// sources. Shared structure rows retain their provenance for MergeStructure.
 	StripMergedSources(ctx context.Context, tenant, kb string, deletedDocIDs []string) error
 	// ProjectWikiGraph reads every merged wiki_page product for the dataset and
 	// re-materializes the wiki page graph (entities + relations) as
@@ -1120,13 +1120,9 @@ func (w engineWriter) DeleteDocLevelForDocs(ctx context.Context, tenant, kb stri
 	return err
 }
 
-// StripMergedSources removes deletedDocIDs from the source_doc_ids array of
-// merged products outside the structure merge. The query filters
-// on source_doc_ids IN deletedDocIDs so the engine only returns rows that
-// actually reference a deleted doc (intersection pushed down); the survivors'
-// source arrays are rewritten in a single update pass driven by the shared
-// pool, and any product whose array became empty is deleted in one call. The
-// deleted docs' products themselves are never loaded into memory.
+// StripMergedSources removes products that have lost every source before
+// graph reconstruction reads other documents. Shared graph rows still need
+// their original source lists so the merge can identify affected aggregates.
 func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string, deletedDocIDs []string) error {
 	if len(deletedDocIDs) == 0 {
 		return nil
@@ -1143,6 +1139,7 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 
 	const batchSize = 2000
 	var toDeleteIDs []string
+	retiredStructure := map[string]bool{}
 	var artifactDeleteIDs []string
 	var jobs []CompilerJob
 	offset := 0
@@ -1176,14 +1173,6 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 			if id == "" {
 				continue
 			}
-			// The graph merge needs the original source set even when it
-			// retries. Wiki projections can also use the entity discriminator.
-			if asString(c["scope_kwd"]) == "dataset" && types.CompilationKind(c) != "wiki" {
-				switch structureRowType(c) {
-				case "entity", "relation":
-					continue
-				}
-			}
 			src := kccommon.MetaStringSlice(c, "source_doc_ids")
 			kept := make([]string, 0, len(src))
 			changed := false
@@ -1196,6 +1185,17 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 			}
 			if !changed {
 				continue
+			}
+			// Wiki projections can also use the entity discriminator. Keep
+			// graph removals on their own confirmation and history path.
+			if asString(c["scope_kwd"]) == "dataset" && types.CompilationKind(c) != "wiki" {
+				switch structureRowType(c) {
+				case "entity", "relation":
+					if len(kept) == 0 {
+						retiredStructure[id] = true
+					}
+					continue
+				}
 			}
 			if len(kept) == 0 {
 				toDeleteIDs = append(toDeleteIDs, id)
@@ -1248,7 +1248,7 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 		}
 		w.recordArtifactRemovals(ctx, kb, artifactDeleteIDs)
 	}
-	return nil
+	return w.removeStructureRows(ctx, tenant, kb, retiredStructure)
 }
 
 // artifactRowAfterUpdate reads a row back after a partial update so the history can
