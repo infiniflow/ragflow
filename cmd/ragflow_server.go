@@ -484,8 +484,14 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeIngestion:
 		return ingestor.Run(ctx, serverType, serverName, cancel, arguments, services)
 	case common.ServerTypeFileSyncer:
+		if !server.EnableDataSourceSync() {
+			return fmt.Errorf("file syncer mode is disabled by deployment configuration (%s=0)", common.EnvEnableDataSourceSync)
+		}
 		return syncer.Run(ctx, serverType, serverName, cancel, arguments)
 	case common.ServerTypeChatter:
+		if !server.EnableChatChannels() {
+			return fmt.Errorf("chatter mode is disabled by deployment configuration (%s=0)", common.EnvEnableChatChannels)
+		}
 		return runChatterServer(ctx, serverType, arguments)
 	default:
 		return fmt.Errorf("unsupported server mode %q", *arguments.Mode)
@@ -502,7 +508,7 @@ func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bo
 
 	var wg sync.WaitGroup
 
-	for _, mode := range standaloneModes() {
+	for _, mode := range filterStandaloneModes(standaloneModes(), server.EnableDataSourceSync(), server.EnableChatChannels()) {
 		if runCtx.Err() != nil {
 			break
 		}
@@ -585,4 +591,20 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 	case <-timer.C:
 		return fmt.Errorf("%s startup timed out", mode)
 	}
+}
+
+func filterStandaloneModes(modes []string, enableSyncer, enableChatter bool) []string {
+	filtered := make([]string, 0, len(modes))
+	for _, mode := range modes {
+		switch {
+		case mode == "syncer" && !enableSyncer:
+			common.Info("Skipping syncer service in combined mode: data source sync is disabled")
+			continue
+		case mode == "chatter" && !enableChatter:
+			common.Info("Skipping chatter service in combined mode: chat channels are disabled")
+			continue
+		}
+		filtered = append(filtered, mode)
+	}
+	return filtered
 }

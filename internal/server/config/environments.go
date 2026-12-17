@@ -30,8 +30,10 @@ type Environments struct {
 
 	SecretKey string `mapstructure:"secret_key"`
 
-	EnableRegister       *bool `mapstructure:"enable_register"`
-	DisablePasswordLogin *bool `mapstructure:"disable_password_login"`
+	EnableRegister         *bool `mapstructure:"enable_register"`
+	DisablePasswordLogin   *bool `mapstructure:"disable_password_login"`
+	EnableChatChannels     *bool `mapstructure:"enable_chat_channels"`
+	EnableDataSourceSync   *bool `mapstructure:"enable_data_source_sync"`
 
 	DocumentEngineType string `mapstructure:"document_engine_type"`
 	DatabaseType       string `mapstructure:"database_type"`
@@ -133,28 +135,20 @@ func (c *Config) GetEnvironments() error {
 		return err
 	}
 
-	if envVal := common.GetEnv(common.EnvEnableRegister); envVal != "" {
-		if c.environments.EnableRegister == nil {
-			c.environments.EnableRegister = new(bool)
-		}
-		str := envVal
-		if str == "true" || str == "1" || str == "yes" {
-			*c.environments.EnableRegister = true
-		} else {
-			*c.environments.EnableRegister = false
-		}
+	if val, ok := parseEnvBool(common.GetEnv(common.EnvEnableRegister)); ok {
+		c.environments.EnableRegister = &val
 	}
 
-	if envVal := common.GetEnv(common.EnvDisablePasswordLogin); envVal != "" {
-		if c.environments.DisablePasswordLogin == nil {
-			c.environments.DisablePasswordLogin = new(bool)
-		}
-		str := envVal
-		if str == "true" || str == "1" || str == "yes" {
-			*c.environments.DisablePasswordLogin = true
-		} else {
-			*c.environments.DisablePasswordLogin = false
-		}
+	if val, ok := parseEnvBool(common.GetEnv(common.EnvDisablePasswordLogin)); ok {
+		c.environments.DisablePasswordLogin = &val
+	}
+
+	if val, ok := parseEnvBool(common.GetEnv(common.EnvEnableChatChannels)); ok {
+		c.environments.EnableChatChannels = &val
+	}
+
+	if val, ok := parseEnvBool(common.GetEnv(common.EnvEnableDataSourceSync)); ok {
+		c.environments.EnableDataSourceSync = &val
 	}
 
 	// Doc engine
@@ -825,4 +819,12 @@ func (c *Config) GetQueritAPIKey() string {
 
 func (c *Config) GetKeenableAPIURL() string {
 	return c.environments.KeenableAPIURL
+}
+
+func parseEnvBool(envVal string) (bool, bool) {
+	v := strings.TrimSpace(strings.ToLower(envVal))
+	if v == "" {
+		return false, false
+	}
+	return v == "true" || v == "1" || v == "yes", true
 }
