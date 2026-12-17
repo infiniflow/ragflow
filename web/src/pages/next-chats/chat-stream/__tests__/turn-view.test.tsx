@@ -1,0 +1,336 @@
+import { MessageType } from '@/constants/chat';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { useChatStreamStore } from '../store';
+import { ChatTurnView } from '../turn-view';
+import { ChatWorkingBar } from '../working-bar';
+
+jest.mock('@/components/markdown-content', () => ({
+  __esModule: true,
+  default: ({ content }: { content: string }) => <div>{content}</div>,
+}));
+
+jest.mock('@/ee/components/turn-question-card', () => ({
+  __esModule: true,
+  default: () => <div data-testid="turn-question-card" />,
+}));
+
+jest.mock('@/services/chat-completion-stream', () => ({
+  fetchTurnView: jest.fn(),
+}));
+
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) =>
+      opts?.count !== undefined
+        ? `${key}:${opts.count}`
+        : opts?.tool !== undefined
+          ? `${key}:${opts.tool}`
+          : key,
+  }),
+}));
+
+const EmptyRef = { chunks: [], doc_aggs: [], total: 0 };
+
+function makeTurnMessage(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'msg-1',
+    role: MessageType.Assistant,
+    content: '',
+    turn_id: 'turn-1',
+    turn_view_version: 1,
+    phase: 'running' as const,
+    turn_view: {
+      version: 1 as const,
+      turn_id: 'turn-1',
+      phase: 'running' as const,
+      blocks: [
+        {
+          block_id: 'r1',
+          attempt_id: 'a1',
+          kind: 'reasoning' as const,
+          text: 'Inspecting LB99 column records',
+        },
+        {
+          block_id: 't1',
+          attempt_id: 'a1',
+          kind: 'tool' as const,
+          tool: 'grep_chunks',
+          status: 'running',
+          summary: 'LB99',
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+describe('ChatTurnView auto-collapse', () => {
+  beforeEach(() => {
+    useChatStreamStore.setState({ sessions: {} });
+    useChatStreamStore.getState().ensureSession('s1', 'c1');
+  });
+
+  it('auto-opens while thinking/calling tools and auto-collapses when answer starts streaming', () => {
+    const { rerender } = render(
+      <ChatTurnView
+        item={makeTurnMessage()}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+
+    const activity = screen.getByTestId('chat-turn-activity');
+    const toggleBtn = activity.querySelector('button[aria-expanded]');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Answer text begins arriving while turn is still running -> auto-collapses.
+    rerender(
+      <ChatTurnView
+        item={makeTurnMessage({ content: 'No LB99 record found.' })}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // Turn finishes -> remains collapsed.
+    rerender(
+      <ChatTurnView
+        item={makeTurnMessage({
+          content: 'No LB99 record found.',
+          phase: 'completed',
+        })}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('respects manual user toggle over automatic collapse', () => {
+    const { rerender } = render(
+      <ChatTurnView
+        item={makeTurnMessage({
+          content: 'Streaming answer',
+          phase: 'running',
+        })}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+
+    const toggleBtn = screen
+      .getByTestId('chat-turn-activity')
+      .querySelector('button[aria-expanded]') as HTMLButtonElement;
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // User manually opens it.
+    act(() => {
+      fireEvent.click(toggleBtn);
+    });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Turn completes -> stays open because user explicitly expanded it.
+    rerender(
+      <ChatTurnView
+        item={makeTurnMessage({
+          content: 'Final answer',
+          phase: 'completed',
+        })}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('auto-expands the newest step and collapses the previous step when a new tool call arrives', () => {
+    const stepToggle = (blockId: string) =>
+      screen
+        .getByTestId(`process-step-${blockId}`)
+        .querySelector('button[aria-expanded]') as HTMLButtonElement;
+
+    // 1. Only reasoning step -> reasoning is open.
+    const { rerender } = render(
+      <ChatTurnView
+        item={makeTurnMessage({
+          turn_view: {
+            version: 1,
+            turn_id: 'turn-1',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 'r1',
+                attempt_id: 'a1',
+                kind: 'reasoning',
+                text: 'Analyzing table structure',
+              },
+            ],
+          },
+        })}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+
+    expect(stepToggle('r1')).toHaveAttribute('aria-expanded', 'true');
+
+    // 2. Tool call A arrives -> reasoning auto-collapses, Tool A auto-expands.
+    rerender(
+      <ChatTurnView
+        item={makeTurnMessage({
+          turn_view: {
+            version: 1,
+            turn_id: 'turn-1',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 'r1',
+                attempt_id: 'a1',
+                kind: 'reasoning',
+                text: 'Analyzing table structure',
+                duration_ms: 800,
+              },
+              {
+                block_id: 't1',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'grep_chunks',
+                status: 'running',
+                args: 'query="LB99"',
+                summary: 'Searching LB99',
+              },
+            ],
+          },
+        })}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+
+    expect(stepToggle('r1')).toHaveAttribute('aria-expanded', 'false');
+    expect(stepToggle('t1')).toHaveAttribute('aria-expanded', 'true');
+
+    // 3. Tool call B arrives -> Tool A auto-collapses, Tool B auto-expands.
+    rerender(
+      <ChatTurnView
+        item={makeTurnMessage({
+          turn_view: {
+            version: 1,
+            turn_id: 'turn-1',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 'r1',
+                attempt_id: 'a1',
+                kind: 'reasoning',
+                text: 'Analyzing table structure',
+                duration_ms: 800,
+              },
+              {
+                block_id: 't1',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'grep_chunks',
+                status: 'completed',
+                args: 'query="LB99"',
+                summary: 'Found 6 chunks',
+                duration_ms: 83,
+              },
+              {
+                block_id: 't2',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'search_semantic_chunks',
+                status: 'running',
+                args: 'query="99号柱"',
+                summary: 'Searching semantic chunks',
+              },
+            ],
+          },
+        })}
+        chatId="c1"
+        sessionId="s1"
+        userId="u1"
+        reference={EmptyRef}
+        canSend
+      />,
+    );
+
+    expect(stepToggle('r1')).toHaveAttribute('aria-expanded', 'false');
+    expect(stepToggle('t1')).toHaveAttribute('aria-expanded', 'false');
+    expect(stepToggle('t2')).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+describe('ChatWorkingBar', () => {
+  it('shows the active tool while running, switches to writing when answer streams, and hides when done', () => {
+    const { rerender } = render(
+      <ChatWorkingBar item={makeTurnMessage()} loading />,
+    );
+
+    expect(screen.getByTestId('chat-working-bar')).toHaveTextContent(
+      'chat.turn.toolGrepChunks',
+    );
+
+    rerender(
+      <ChatWorkingBar
+        item={makeTurnMessage({
+          content: 'Streaming answer text',
+          turn_view: {
+            version: 1,
+            turn_id: 'turn-1',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 't1',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'grep_chunks',
+                status: 'completed',
+              },
+            ],
+          },
+        })}
+        loading
+      />,
+    );
+
+    expect(screen.getByTestId('chat-working-bar')).toHaveTextContent(
+      'chat.turn.writing',
+    );
+
+    rerender(
+      <ChatWorkingBar
+        item={makeTurnMessage({
+          content: 'Done',
+          phase: 'completed',
+        })}
+        loading={false}
+      />,
+    );
+
+    expect(screen.queryByTestId('chat-working-bar')).not.toBeInTheDocument();
+  });
+});

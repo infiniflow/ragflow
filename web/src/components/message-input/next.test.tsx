@@ -213,4 +213,46 @@ describe('NextMessageInput', () => {
     expect(screen.getByTestId('chat-textarea')).toBeDisabled();
     expect(screen.getByTestId('chat-detail-send')).toBeDisabled();
   });
+
+  it('reuses a single action button slot during streaming: Stop when empty, Queue Send when drafting', () => {
+    const stopOutputMessage = jest.fn();
+    const { rerender } = render(
+      <NextMessageInput
+        disabled={false}
+        value=""
+        sendDisabled={false}
+        sendLoading
+        allowQueue
+        conversationId="conversation-1"
+        onPressEnter={mockOnPressEnter}
+        onInputChange={mockOnInputChange}
+        stopOutputMessage={stopOutputMessage}
+      />,
+    );
+
+    // Empty input while streaming -> only Stop button, no second Send button.
+    expect(screen.getByTestId('chat-stream-status')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat-detail-send')).not.toBeInTheDocument();
+
+    // Typing a follow-up morphs the single button into Queue Send.
+    rerender(
+      <NextMessageInput
+        disabled={false}
+        value="Follow-up question"
+        sendDisabled={false}
+        sendLoading
+        allowQueue
+        conversationId="conversation-1"
+        onPressEnter={mockOnPressEnter}
+        onInputChange={mockOnInputChange}
+        stopOutputMessage={stopOutputMessage}
+      />,
+    );
+
+    expect(screen.queryByTestId('chat-stream-status')).not.toBeInTheDocument();
+    const queueSend = screen.getByTestId('chat-detail-send');
+    expect(queueSend).toBeEnabled();
+    fireEvent.click(queueSend);
+    expect(mockOnPressEnter).toHaveBeenCalledTimes(1);
+  });
 });

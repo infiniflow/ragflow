@@ -3,6 +3,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import type { IDialog } from '@/interfaces/database/chat';
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   CircleStop,
@@ -11,6 +12,7 @@ import {
   Pencil,
   Send,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -135,41 +137,83 @@ function QueueEntry({
         </span>
       )}
       {editing ? (
-        <>
-          <Button size="sm" variant="ghost" onClick={cancel}>
-            {t('common.cancel')}
-          </Button>
-          <Button size="sm" onClick={save} disabled={!text.trim()}>
-            {t('common.save')}
-          </Button>
-        </>
+        <div className="flex shrink-0 items-center gap-0.5 text-text-secondary">
+          <RAGFlowTooltip asChild tooltip={t('common.cancel')}>
+            <Button
+              type="button"
+              aria-label={t('common.cancel')}
+              size="icon-sm"
+              variant="ghost"
+              onClick={cancel}
+            >
+              <X className="size-3.5" />
+            </Button>
+          </RAGFlowTooltip>
+          <RAGFlowTooltip asChild tooltip={t('common.save')}>
+            <Button
+              type="button"
+              aria-label={t('common.save')}
+              size="icon-sm"
+              variant="ghost"
+              onClick={save}
+              disabled={!text.trim()}
+              className="text-accent-primary hover:text-accent-primary"
+            >
+              <Check className="size-3.5" />
+            </Button>
+          </RAGFlowTooltip>
+        </div>
       ) : (
-        <>
+        <div className="flex shrink-0 items-center gap-0.5 text-text-secondary">
+          {!locked && (
+            <RAGFlowTooltip asChild tooltip={t('common.edit')}>
+              <Button
+                type="button"
+                aria-label={t('common.edit')}
+                variant="ghost"
+                size="icon-sm"
+                onClick={edit}
+              >
+                <Pencil className="size-3.5" />
+              </Button>
+            </RAGFlowTooltip>
+          )}
+          {action && !state && (
+            <RAGFlowTooltip
+              asChild
+              tooltip={
+                <span>
+                  {t(`chat.turn.${action}`)} · {t(`chat.turn.${action}Hint`)}
+                  {first && <kbd className="ml-2">{shortcut}</kbd>}
+                </span>
+              }
+            >
+              <Button
+                type="button"
+                aria-label={t(`chat.turn.${action}`)}
+                size="icon-sm"
+                variant="ghost"
+                onClick={send}
+                disabled={
+                  restoring || !!entry.priority || !!entry.dispatchBlocked
+                }
+              >
+                {actionIcons[action]}
+              </Button>
+            </RAGFlowTooltip>
+          )}
           {(!locked || state === 'not_found') && (
-            <div className="flex shrink-0 items-center text-text-secondary">
-              {!locked && (
-                <RAGFlowTooltip asChild tooltip={t('common.edit')}>
-                  <Button
-                    aria-label={t('common.edit')}
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={edit}
-                  >
-                    <Pencil className="size-3.5" />
-                  </Button>
-                </RAGFlowTooltip>
-              )}
-              <RAGFlowTooltip asChild tooltip={t('common.remove')}>
-                <Button
-                  aria-label={t('common.remove')}
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={remove}
-                >
-                  <Trash2 className="size-3.5" />
-                </Button>
-              </RAGFlowTooltip>
-            </div>
+            <RAGFlowTooltip asChild tooltip={t('common.remove')}>
+              <Button
+                type="button"
+                aria-label={t('common.remove')}
+                variant="ghost"
+                size="icon-sm"
+                onClick={remove}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            </RAGFlowTooltip>
           )}
           {state === 'changed' && (
             <Button size="sm" onClick={confirm}>
@@ -201,31 +245,7 @@ function QueueEntry({
               {t('chat.turn.retry')}
             </Button>
           )}
-          {action && !state && (
-            <RAGFlowTooltip
-              asChild
-              tooltip={
-                <span>
-                  {t(`chat.turn.${action}Hint`)}
-                  {first && <kbd className="ml-2">{shortcut}</kbd>}
-                </span>
-              }
-            >
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={send}
-                disabled={
-                  restoring || !!entry.priority || !!entry.dispatchBlocked
-                }
-                className="gap-1.5 rounded-lg px-2.5"
-              >
-                {actionIcons[action]}
-                {t(`chat.turn.${action}`)}
-              </Button>
-            </RAGFlowTooltip>
-          )}
-        </>
+        </div>
       )}
     </li>
   );

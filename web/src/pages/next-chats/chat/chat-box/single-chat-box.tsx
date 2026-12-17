@@ -1,14 +1,13 @@
 import { NextMessageInput } from '@/components/message-input/next';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
-import MessageItem from '@/components/message-item';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
 import { VirtualMessageList } from '@/components/virtual-message-list';
 import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
-import { IClientConversation } from '@/interfaces/database/chat';
-import { useEffect } from 'react';
+import { IClientConversation, IMessage } from '@/interfaces/database/chat';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   useGetSendButtonDisabled,
   useSendButtonDisabled,
@@ -18,7 +17,6 @@ import { useSendMessage } from '../../hooks/use-send-chat-message';
 import { useMessageReferences } from '../../hooks/use-message-references';
 import { EmptyReference } from '../../utils';
 import { useShowInternet } from '../use-show-internet';
-import { ChatTurnView } from '../../chat-stream/turn-view';
 import { ChatQueue } from '../../chat-stream/queue';
 import { useChatStreamStore } from '../../chat-stream/store';
 import {
@@ -26,6 +24,9 @@ import {
   fetchTurn,
 } from '@/services/chat-completion-stream';
 import { buildMessageListWithUuid } from '@/utils/chat';
+import { ChatMessageRow } from './chat-message-row';
+import { ChatTimelineRail } from './chat-timeline-rail';
+import { ScrollToBottomButton } from './scroll-to-bottom-button';
 
 interface IProps {
   conversation: IClientConversation;
@@ -50,6 +51,9 @@ export function SingleChatBox({ conversation }: IProps) {
     hydrateFromServer,
     stopOutputMessage,
     sendQueuedMessage,
+    isAtBottom = true,
+    jumpToBottom,
+    pauseAutoFollow,
   } = useSendMessage(userInfo.id, conversation.active_turn_id);
   const { data: currentDialog } = useFetchChat();
   const { conversationId, isNew } = useGetChatSearchParams();
@@ -82,6 +86,79 @@ export function SingleChatBox({ conversation }: IProps) {
     !disabled &&
     !isReadOnlyConversation &&
     sessionAccess.canSend;
+
+  const composerWrapperRef = useRef<HTMLDivElement>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<
+    string | null
+  >(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const jumpRefineTimerRef = useRef<number | null>(null);
+
+  // Keep the transcript anchored when the composer or queue bar grows/shrinks
+  // so the bottom assistant avatar and reply are never covered by the input.
+  useEffect(() => {
+    const wrapper = composerWrapperRef.current;
+    const container = messageContainerRef.current;
+    if (!wrapper || !container || typeof ResizeObserver === 'undefined') return;
+    let previousHeight = wrapper.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const delta = wrapper.clientHeight - previousHeight;
+      previousHeight = wrapper.clientHeight;
+      if (delta !== 0) {
+        container.scrollTop += delta;
+      }
+    });
+    observer.observe(wrapper);
+    return () => observer.disconnect();
+  }, [messageContainerRef]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      if (jumpRefineTimerRef.current !== null) {
+        window.clearTimeout(jumpRefineTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleJumpToMessage = useCallback(
+    (messageIndex: number, messageId: string) => {
+      pauseAutoFollow?.();
+      if (virtualizer && typeof virtualizer.scrollToIndex === 'function') {
+        virtualizer.scrollToIndex(messageIndex, {
+          align: 'start',
+          behavior: 'smooth',
+        });
+        // Re-align once after far unmeasured items render and settle their heights.
+        if (jumpRefineTimerRef.current !== null) {
+          window.clearTimeout(jumpRefineTimerRef.current);
+        }
+        jumpRefineTimerRef.current = window.setTimeout(() => {
+          jumpRefineTimerRef.current = null;
+          virtualizer.scrollToIndex(messageIndex, {
+            align: 'start',
+            behavior: 'auto',
+          });
+        }, 260);
+      }
+
+      setHighlightedMessageId(messageId);
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        highlightTimerRef.current = null;
+        setHighlightedMessageId(null);
+      }, 1100);
+    },
+    [pauseAutoFollow, virtualizer],
+  );
+
+  const handleJumpToBottom = useCallback(() => {
+    jumpToBottom?.();
+  }, [jumpToBottom]);
 
   useEffect(() => {
     const state = useChatStreamStore.getState();
@@ -194,68 +271,108 @@ export function SingleChatBox({ conversation }: IProps) {
     hydrateFromServer,
   ]);
 
-  return (
-    <section className="flex h-full min-w-0 flex-col gap-4">
-      <div
-        ref={messageContainerRef}
-        className="p-5 flex-1 overflow-auto min-h-0 scrollbar-auto"
-      >
-        <VirtualMessageList
-          className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
-          items={messages ?? []}
-          virtualizer={virtualizer}
-          renderItem={(message, i) => (
-            <MessageItem
-              processView={
-                message.turn_id &&
-                (message.role === MessageType.Assistant ||
-                  messages[i + 1]?.turn_id !== message.turn_id) ? (
-                  <ChatTurnView
-                    key={`${userInfo.id}/${conversationId}/${message.turn_id}/${canSend}`}
-                    item={message}
-                    chatId={currentDialog.id}
-                    sessionId={conversationId}
-                    userId={userInfo.id}
-                    reference={messageReferences.get(message) ?? EmptyReference}
-                    clickDocumentButton={clickDocumentButton}
-                    canSend={canSend}
-                  />
-                ) : undefined
-              }
-              loading={
-                message.role === MessageType.Assistant &&
-                sendLoading &&
-                (messages?.length ?? 0) - 1 === i
-              }
-              nickname={userInfo.nickname}
-              avatar={userInfo.avatar}
-              avatarDialog={currentDialog.icon}
-              item={message}
-              reference={messageReferences.get(message) ?? EmptyReference}
-              clickDocumentButton={clickDocumentButton}
-              index={i}
-              isLast={(messages?.length ?? 0) - 1 === i}
-              removeMessageById={
-                isReadOnlyConversation || !sessionAccess.canDeleteMessages
-                  ? undefined
-                  : removeMessageById
-              }
-              showLikeButton={
-                !isReadOnlyConversation && sessionAccess.canFeedback
-              }
-              deleteDisabled={message.awaitingServerId}
-              regenerateMessage={
-                !canSend || hasQueue || restoring
-                  ? undefined
-                  : regenerateMessage
-              }
-              sendLoading={sendLoading}
-            />
-          )}
+  const effectiveRemoveMessageById =
+    isReadOnlyConversation || !sessionAccess.canDeleteMessages
+      ? undefined
+      : removeMessageById;
+  const effectiveRegenerateMessage =
+    !canSend || hasQueue || restoring ? undefined : regenerateMessage;
+  const showLikeButton = !isReadOnlyConversation && sessionAccess.canFeedback;
+
+  const renderMessageItem = useCallback(
+    (message: IMessage, i: number) => {
+      const listLength = messages?.length ?? 0;
+      const isLast = listLength - 1 === i;
+      const showProcessView = Boolean(
+        message.turn_id &&
+        (message.role === MessageType.Assistant ||
+          messages[i + 1]?.turn_id !== message.turn_id),
+      );
+      const isLiveAnswer =
+        message.role === MessageType.Assistant && sendLoading && isLast;
+
+      return (
+        <ChatMessageRow
+          message={message}
+          index={i}
+          isLast={isLast}
+          showProcessView={showProcessView}
+          isLiveAnswer={isLiveAnswer}
+          sendLoading={sendLoading}
+          chatId={currentDialog.id}
+          sessionId={conversationId}
+          userId={userInfo.id}
+          nickname={userInfo.nickname}
+          avatar={userInfo.avatar}
+          avatarDialog={currentDialog.icon}
+          reference={messageReferences.get(message) ?? EmptyReference}
+          clickDocumentButton={clickDocumentButton}
+          canSend={canSend}
+          showLikeButton={showLikeButton}
+          removeMessageById={effectiveRemoveMessageById}
+          regenerateMessage={effectiveRegenerateMessage}
+          highlighted={
+            message.role === MessageType.User &&
+            highlightedMessageId === message.id
+          }
         />
+      );
+    },
+    [
+      messages,
+      sendLoading,
+      currentDialog.id,
+      currentDialog.icon,
+      conversationId,
+      userInfo.id,
+      userInfo.nickname,
+      userInfo.avatar,
+      messageReferences,
+      clickDocumentButton,
+      canSend,
+      showLikeButton,
+      effectiveRemoveMessageById,
+      effectiveRegenerateMessage,
+      highlightedMessageId,
+    ],
+  );
+
+  return (
+    <section className="relative flex h-full min-w-0 flex-col">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={messageContainerRef}
+          className="min-h-0 flex-1 overflow-auto px-5 pt-4 pb-8 scrollbar-auto"
+        >
+          <VirtualMessageList
+            className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
+            items={messages ?? []}
+            virtualizer={virtualizer}
+            renderItem={renderMessageItem}
+          />
+        </div>
+
+        <ChatTimelineRail
+          messages={messages ?? []}
+          virtualizer={virtualizer}
+          containerRef={messageContainerRef}
+          isStreaming={sendLoading}
+          onJumpToMessage={handleJumpToMessage}
+          onJumpToBottom={handleJumpToBottom}
+        />
+
+        <div className="pointer-events-none absolute inset-x-0 bottom-2 z-10 px-5">
+          <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
+            <ScrollToBottomButton
+              visible={!isAtBottom && (messages?.length ?? 0) > 0}
+              isStreaming={sendLoading}
+              onClick={handleJumpToBottom}
+            />
+          </div>
+        </div>
       </div>
 
-      <div className="p-5 pt-0">
+      <div ref={composerWrapperRef} className="shrink-0 px-5 pt-2 pb-5">
         <div className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]">
           {canSend && (
             <ChatQueue

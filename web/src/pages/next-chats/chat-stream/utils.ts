@@ -5,15 +5,20 @@ import { omit } from 'lodash';
 import { PrologueMessageIdPrefix } from './constants';
 
 /** Builds the assistant message that replaces the trailing placeholder. */
-export function buildAssistantMessageFromAnswer(answer: IAnswer): IMessage {
+export function buildAssistantMessageFromAnswer(
+  answer: IAnswer,
+  clientKey?: string,
+): IMessage {
+  const id = buildMessageUuid({ id: answer.id, role: MessageType.Assistant });
   return {
     role: MessageType.Assistant,
     content: answer.answer,
     reference: answer.reference,
-    id: buildMessageUuid({ id: answer.id, role: MessageType.Assistant }),
+    id,
     prompt: answer.prompt,
     audio_binary: answer.audio_binary,
     ...omit(answer, 'reference'),
+    ...(clientKey ? { clientKey } : {}),
   } as IMessage;
 }
 
@@ -22,41 +27,51 @@ export function buildAssistantMessageFromAnswer(answer: IAnswer): IMessage {
  * streamed answer will progressively fill in.
  */
 export function buildQuestionAndPlaceholder(message: IMessage): IMessage[] {
+  const id = buildMessageUuid(message);
+  const clientKey = message.clientKey ?? id;
   return [
     {
       ...message,
-      id: buildMessageUuid(message),
+      id,
+      clientKey,
       awaitingServerId: true,
     },
     {
       role: MessageType.Assistant,
       content: '',
       conversationId: message.conversationId,
-      id: buildMessageUuid({ ...message, role: MessageType.Assistant }),
+      id,
+      clientKey,
     } as IMessage,
   ];
 }
 
 /**
- * Server messages don't carry the locally uploaded `File` instances. Re-attach
- * them by message id so attachments survive a server refresh.
+ * Server messages don't carry the locally uploaded `File` instances or the
+ * local `clientKey` assigned before the server issued a turn ID. Re-attach
+ * both so attachments and virtualizer keys survive a server refresh.
  */
 export function mergeLocalFiles(
   serverMessages: IMessage[],
   localMessages: IMessage[],
 ): IMessage[] {
-  const filesMap = new Map(
-    localMessages.filter((x) => x.files?.length).map((x) => [x.id, x.files]),
+  const localByRoleId = new Map(
+    localMessages.map((x) => [`${x.role}_${x.id}`, x] as const),
   );
 
-  if (filesMap.size === 0) {
+  if (localByRoleId.size === 0) {
     return serverMessages;
   }
 
-  return serverMessages.map((x) => ({
-    ...x,
-    files: filesMap.get(x.id) ?? x.files,
-  }));
+  return serverMessages.map((x) => {
+    const local = localByRoleId.get(`${x.role}_${x.id}`);
+    if (!local) return x;
+    return {
+      ...x,
+      ...(local.clientKey ? { clientKey: local.clientKey } : {}),
+      ...(local.files?.length ? { files: local.files } : {}),
+    };
+  });
 }
 
 export function buildPrologueMessageId(conversationId: string) {

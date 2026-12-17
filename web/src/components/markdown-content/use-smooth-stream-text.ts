@@ -1,0 +1,130 @@
+import { useEffect, useRef, useState } from 'react';
+
+const BaseCharsPerSecond = 85;
+const CatchupDivisor = 7;
+
+/**
+ * Advances `cursor` by at least `step` characters without splitting surrogate
+ * pairs, citation markers (`[1]`, `[ID:12]`), inline HTML tags, or repeated
+ * markdown emphasis markers (`**`).
+ */
+export function advanceStreamCursor(
+  text: string,
+  cursor: number,
+  step: number,
+): number {
+  const target = Math.min(text.length, cursor + Math.max(1, step));
+  if (target >= text.length) return text.length;
+
+  let next = target;
+
+  // Avoid splitting a UTF-16 surrogate pair (e.g. emoji).
+  const prevCode = text.charCodeAt(next - 1);
+  if (prevCode >= 0xd800 && prevCode <= 0xdbff && next < text.length) {
+    next += 1;
+  }
+
+  // Avoid stopping inside a citation marker like `[ID:12]` or `[12]`.
+  const lookbackStart = Math.max(cursor, next - 12);
+  const recent = text.slice(lookbackStart, next);
+  const openBracket = recent.lastIndexOf('[');
+  if (openBracket !== -1 && !recent.slice(openBracket).includes(']')) {
+    const closeBracket = text.indexOf(']', next);
+    if (
+      closeBracket !== -1 &&
+      closeBracket - (lookbackStart + openBracket) <= 24
+    ) {
+      next = closeBracket + 1;
+    }
+  }
+
+  // Avoid stopping inside an HTML-like tag such as `<think>` or `</think>`.
+  const recentForTag = text.slice(lookbackStart, next);
+  const openAngle = recentForTag.lastIndexOf('<');
+  if (openAngle !== -1 && !recentForTag.slice(openAngle).includes('>')) {
+    const closeAngle = text.indexOf('>', next);
+    if (closeAngle !== -1 && closeAngle - (lookbackStart + openAngle) <= 24) {
+      next = closeAngle + 1;
+    }
+  }
+
+  // Avoid splitting a `**` bold delimiter across two frames.
+  if (next < text.length && text[next - 1] === '*' && text[next] === '*') {
+    next += 1;
+  }
+
+  return Math.min(text.length, next);
+}
+
+/**
+ * Smooths bursty SSE text updates into a fluid 60fps character-by-character
+ * reveal (Claude / Gemini style) with adaptive catch-up speed.
+ *
+ * - Historical messages (`loading === false`) render immediately with zero lag.
+ * - Mounting mid-stream starts from the existing text length rather than
+ *   replaying already-received text from character 0.
+ */
+export function useSmoothStreamText(content: string, loading: boolean): string {
+  const [displayedLen, setDisplayedLen] = useState<number>(
+    () => content.length,
+  );
+  const cursorRef = useRef<number>(content.length);
+  const targetRef = useRef<string>(content);
+  const lastFrameRef = useRef<number>(0);
+
+  useEffect(() => {
+    targetRef.current = content;
+    if (content.length < cursorRef.current) {
+      cursorRef.current = content.length;
+    }
+  }, [content]);
+
+  useEffect(() => {
+    if (!loading || typeof requestAnimationFrame === 'undefined') {
+      cursorRef.current = targetRef.current.length;
+      return;
+    }
+
+    let rafId = 0;
+    lastFrameRef.current = performance.now();
+
+    const tick = (now: number) => {
+      const target = targetRef.current;
+      const current = Math.min(cursorRef.current, target.length);
+
+      if (current < target.length) {
+        const dt = Math.min(64, Math.max(8, now - lastFrameRef.current));
+        lastFrameRef.current = now;
+
+        const backlog = target.length - current;
+        const baseStep = Math.max(
+          1,
+          Math.round((BaseCharsPerSecond * dt) / 1000),
+        );
+        const adaptiveStep = Math.max(
+          baseStep,
+          Math.ceil(backlog / CatchupDivisor),
+        );
+        const next = advanceStreamCursor(target, current, adaptiveStep);
+
+        cursorRef.current = next;
+        setDisplayedLen(next);
+      } else {
+        lastFrameRef.current = now;
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [loading]);
+
+  if (!loading || displayedLen >= content.length) {
+    return content;
+  }
+
+  return content.slice(0, displayedLen);
+}

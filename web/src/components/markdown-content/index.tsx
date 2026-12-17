@@ -63,6 +63,10 @@ import {
   HoverCardTrigger,
 } from '../ui/hover-card';
 import styles from './index.module.less';
+import { ReasoningSegment, splitReasoningSegments } from './reasoning-segment';
+import { splitMarkdownBlocks } from './split-markdown-blocks';
+import { StreamingText } from './streaming-text';
+import { useSmoothStreamText } from './use-smooth-stream-text';
 import { sanitizeChunkText } from '@/utils/dom-util';
 import { SafeImg } from '@/components/safe-img';
 
@@ -124,40 +128,43 @@ const MarkdownCode = (props: any) => {
   );
 };
 
-// TODO: The display of the table is inconsistent with the display previously placed in the MessageItem.
-const MarkdownContent = ({
-  reference,
-  clickDocumentButton,
-  content,
-  loading,
-  structured = false,
-  disableMath = false,
-}: {
-  structured?: boolean;
-  content: string;
+interface MarkdownSegmentViewProps {
+  rawText: string;
+  structured: boolean;
   loading: boolean;
-  reference: IReference;
-  clickDocumentButton?: (documentId: string, chunk: IReferenceChunk) => void;
-  /**
-   * When true, disables LaTeX math rendering (remark-math + rehype-katex).
-   * Use this for user-generated content where `$` should be treated as literal text.
-   */
-  disableMath?: boolean;
-}) => {
+  isSoleSegment: boolean;
+  disableMath: boolean;
+  rehypePlugins: any[];
+  components: Record<string, any>;
+}
+
+/**
+ * Memoized top-level Markdown unit: completed paragraphs, tables, and code
+ * sections keep identical `rawText` across streaming ticks so DOMPurify,
+ * remark/rehype, KaTeX, and SyntaxHighlighter only run on the trailing unit.
+ */
+const MarkdownSegmentView = memo(function MarkdownSegmentView({
+  rawText,
+  structured,
+  loading,
+  isSoleSegment,
+  disableMath,
+  rehypePlugins,
+  components,
+}: MarkdownSegmentViewProps) {
   const { t } = useTranslation();
-  const { setDocumentIds, data: fileThumbnails } =
-    useFetchDocumentThumbnailsByIds();
-  const contentWithCursor = useMemo(() => {
+
+  const prepared = useMemo(() => {
     // Escape standalone < and > outside matched <...> tags
     // so DOMPurify doesn't strip them as HTML.
-    const safeContent = escapeUnmatchedAngleBrackets(content);
+    const safeContent = escapeUnmatchedAngleBrackets(rawText);
 
     let text = DOMPurify.sanitize(safeContent, {
       ADD_TAGS: ['think', 'section', 'details', 'summary', 'retrieving'],
       ADD_ATTR: ['class'],
     });
 
-    if (text === '' && loading && !structured) {
+    if (text === '' && loading && !structured && isSoleSegment) {
       text = t('chat.searching');
     }
     const nextText = replaceTextByOldReg(text);
@@ -181,7 +188,66 @@ const MarkdownContent = ({
         escapeUnmatchedAngleBrackets,
       )(nextText),
     );
-  }, [content, loading, structured, t]);
+  }, [isSoleSegment, loading, rawText, structured, t]);
+
+  return (
+    <Markdown
+      rehypePlugins={rehypePlugins}
+      remarkPlugins={
+        disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
+      }
+      components={components}
+    >
+      {prepared}
+    </Markdown>
+  );
+});
+
+// TODO: The display of the table is inconsistent with the display previously placed in the MessageItem.
+const MarkdownContent = ({
+  reference,
+  clickDocumentButton,
+  content,
+  loading,
+  structured = false,
+  disableMath = false,
+  hideLoadingDots = false,
+}: {
+  structured?: boolean;
+  content: string;
+  loading: boolean;
+  reference: IReference;
+  clickDocumentButton?: (documentId: string, chunk: IReferenceChunk) => void;
+  /**
+   * When true, disables LaTeX math rendering (remark-math + rehype-katex).
+   * Use this for user-generated content where `$` should be treated as literal text.
+   */
+  disableMath?: boolean;
+  /** Suppress inline pause dots when an external bottom working bar is active. */
+  hideLoadingDots?: boolean;
+}) => {
+  const { setDocumentIds, data: fileThumbnails } =
+    useFetchDocumentThumbnailsByIds();
+
+  const smoothContent = useSmoothStreamText(content, loading);
+
+  const segments = useMemo(
+    () =>
+      structured
+        ? [{ kind: 'markdown' as const, text: smoothContent }]
+        : splitReasoningSegments(smoothContent),
+    [smoothContent, structured],
+  );
+
+  const renderedSegments = useMemo(
+    () =>
+      segments.map((segment) =>
+        segment.kind === 'markdown'
+          ? { ...segment, blocks: splitMarkdownBlocks(segment.text) }
+          : segment,
+      ),
+    [segments],
+  );
 
   const documentIds = useMemo(() => {
     const docAggs = reference?.doc_aggs;
@@ -328,7 +394,7 @@ const MarkdownContent = ({
   );
 
   const renderReference = useCallback(
-    (text: string) => {
+    (text: string, animateTail: boolean) => {
       const replacedText = reactStringReplace(
         text,
         ReferenceMarkerReg,
@@ -375,7 +441,17 @@ const MarkdownContent = ({
         },
       );
 
-      return replacedText;
+      if (!animateTail) {
+        return replacedText;
+      }
+
+      return replacedText.map((part, idx) =>
+        typeof part === 'string' ? (
+          <StreamingText key={`txt-${idx}`} text={part} streaming />
+        ) : (
+          part
+        ),
+      );
     },
     [
       getPopoverContent,
@@ -389,34 +465,79 @@ const MarkdownContent = ({
   const dir = getDirAttribute(content.replace(citationMarkerReg, ''));
   const showLoadingDots = useLoadingPause(loading, content);
 
-  const markdownComponents = useMemo(
+  const settledMarkdownComponents = useMemo(
     () =>
       ({
         p: MarkdownParagraph,
         'custom-typography': ({ children }: { children: string }) =>
-          renderReference(children),
+          renderReference(children, false),
         img: SafeImg,
         code: MarkdownCode,
       }) as any,
     [renderReference],
   );
 
+  const streamingMarkdownComponents = useMemo(
+    () =>
+      ({
+        p: MarkdownParagraph,
+        'custom-typography': ({ children }: { children: string }) =>
+          renderReference(children, true),
+        img: SafeImg,
+        code: MarkdownCode,
+      }) as any,
+    [renderReference],
+  );
+
+  const rehypePlugins = useMemo(
+    () =>
+      disableMath
+        ? MarkdownRehypePlugins.filter((p) => p !== rehypeKatex)
+        : MarkdownRehypePlugins,
+    [disableMath],
+  );
+
+  const lastSegmentIdx = renderedSegments.length - 1;
+
   return (
     <div dir={dir} className={styles.markdownContentWrapper}>
-      <Markdown
-        rehypePlugins={
-          disableMath
-            ? MarkdownRehypePlugins.filter((p) => p !== rehypeKatex)
-            : MarkdownRehypePlugins
-        }
-        remarkPlugins={
-          disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
-        }
-        components={markdownComponents}
-      >
-        {contentWithCursor}
-      </Markdown>
-      {showLoadingDots && (
+      {renderedSegments.map((segment, segIdx) =>
+        segment.kind === 'markdown' ? (
+          segment.blocks.map((blockText, blockIdx) => {
+            const isActiveTrailingBlock =
+              loading &&
+              segIdx === lastSegmentIdx &&
+              blockIdx === segment.blocks.length - 1;
+            return (
+              <MarkdownSegmentView
+                key={`md-${segIdx}-${blockIdx}`}
+                rawText={blockText}
+                structured={structured}
+                loading={isActiveTrailingBlock}
+                isSoleSegment={
+                  renderedSegments.length === 1 && segment.blocks.length === 1
+                }
+                disableMath={disableMath}
+                rehypePlugins={rehypePlugins}
+                components={
+                  isActiveTrailingBlock
+                    ? streamingMarkdownComponents
+                    : settledMarkdownComponents
+                }
+              />
+            );
+          })
+        ) : (
+          <ReasoningSegment
+            key={`${segment.kind}-${segIdx}`}
+            kind={segment.kind}
+            text={segment.text}
+            closed={segment.closed}
+            loading={loading}
+          />
+        ),
+      )}
+      {!hideLoadingDots && showLoadingDots && (
         <LoadingDots className="ml-1 inline-block text-text-secondary" />
       )}
     </div>

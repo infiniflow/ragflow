@@ -308,10 +308,12 @@ export const useChatStreamStore = create<ChatStreamState>()(
               (controller && controller !== previous.abortController)
             )
               return state;
+            const previousAssistant = previous.messages.at(-1);
             const messages = previous.messages.slice(0, -1);
             const question = messages.at(-1);
             // The server assigns the turn ID for question-only requests.
-            // Keep the local question and streamed answer paired under that ID.
+            // Keep the local question and streamed answer paired under that ID
+            // while preserving their original clientKey for virtualizer stability.
             if (
               answer.id &&
               question?.role === MessageType.User &&
@@ -323,7 +325,12 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 awaitingServerId: false,
               };
             }
-            messages.push(buildAssistantMessageFromAnswer(answer));
+            messages.push(
+              buildAssistantMessageFromAnswer(
+                answer,
+                previousAssistant?.clientKey,
+              ),
+            );
             return {
               sessions: {
                 ...state.sessions,

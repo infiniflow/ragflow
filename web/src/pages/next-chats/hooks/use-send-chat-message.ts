@@ -25,7 +25,7 @@ import {
 } from '../chat-stream/store';
 import { resolveResendOptions } from '../utils';
 import { useCreateConversationBeforeSendMessage } from './use-chat-url';
-import { useRegenerationAutoScroll } from './use-regeneration-auto-scroll';
+import { useSmartAutoScroll } from './use-smart-auto-scroll';
 import { useFindPrologueFromDialogList } from './use-select-conversation-list';
 import { useUploadFile } from './use-upload-file';
 
@@ -158,12 +158,13 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
     [conversationId, removeMessageFromStore],
   );
 
-  const { startAutoScroll } = useRegenerationAutoScroll({
-    conversationId,
-    messages,
-    isStreaming,
-    containerRef: messageContainerRef,
-  });
+  const { isAtBottom, startAutoScroll, pauseAutoFollow, jumpToBottom } =
+    useSmartAutoScroll({
+      conversationId,
+      messages,
+      isStreaming,
+      containerRef: messageContainerRef,
+    });
 
   // Regenerating re-asks the same question as a new turn instead of rewriting
   // the original exchange, so every earlier answer stays in the transcript.
@@ -272,6 +273,10 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
         );
       }
 
+      // Pin to bottom through the whole streaming lifecycle so the assistant
+      // avatar and expanding answer never sink below the composer.
+      startAutoScroll();
+
       // Route the question to the conversation it was asked in, not whichever
       // is currently displayed.
       appendQuestion(targetConversationId, questionMessage);
@@ -303,6 +308,7 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
       conversationId,
       makeEntry,
       createConversationBeforeSendMessage,
+      startAutoScroll,
       appendQuestion,
       hydrateFromServer,
       files,
@@ -348,5 +354,8 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
     hydrateFromServer,
     stopOutputMessage,
     sendQueuedMessage,
+    isAtBottom,
+    jumpToBottom,
+    pauseAutoFollow,
   };
 };
