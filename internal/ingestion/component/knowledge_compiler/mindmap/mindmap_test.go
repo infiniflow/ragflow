@@ -295,11 +295,30 @@ func (c *retryChat) Chat(_ context.Context, req common.ChatRequest) (*common.Cha
 	return &common.ChatResponse{Content: `{"id":"root","children":[{"id":"child","children":[]}]}`}, nil
 }
 
+func TestRunSkipsBudgetCheckWithoutSourceText(t *testing.T) {
+	param := common.Param{TemplateConfig: map[string]any{"global_rules": strings.Repeat("x", 3000)}}
+	for _, tc := range []struct {
+		name   string
+		chunks []common.Chunk
+	}{
+		{"empty", nil},
+		{"blank", []common.Chunk{{Text: " \t"}, {Content: "\n"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := &retryChat{}
+			out, err := Run(t.Context(), common.Deps{Chat: chat, ModelContextLen: 1024}, param, common.Inputs{Chunks: tc.chunks})
+			if err != nil || len(chat.requests) != 0 || len(out.Products) != 0 {
+				t.Fatalf("expected no work, got %d requests, %d products, error %v", len(chat.requests), len(out.Products), err)
+			}
+		})
+	}
+}
+
 func TestRunRejectsOversizedTemplateBeforeChat(t *testing.T) {
 	chat := &retryChat{}
 	_, err := Run(t.Context(), common.Deps{Chat: chat, ModelContextLen: 4096}, common.Param{
 		TemplateConfig: map[string]any{"global_rules": strings.Repeat("x", 17000)},
-	}, common.Inputs{Chunks: []common.Chunk{{Text: "source"}}})
+	}, common.Inputs{Chunks: []common.Chunk{{Text: " "}, {Content: "source"}}})
 	if err == nil || !strings.Contains(err.Error(), "context window") || len(chat.requests) != 0 {
 		t.Fatalf("expected a template size error before chat, got %v and %d requests", err, len(chat.requests))
 	}

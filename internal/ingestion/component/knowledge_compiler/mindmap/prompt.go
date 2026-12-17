@@ -89,9 +89,6 @@ func packMindmapBatches(chunks []common.Chunk, deps common.Deps, param common.Pa
 	userTokens := numTokens(tok, userMessage)
 	overhead := numTokens(tok, renderPrompt("", guidance)) + userTokens
 	budget := min(defaultWindow-defaultReserve, window-reserve-overhead)
-	if budget <= 0 {
-		return nil, fmt.Errorf("mindmap: no room for source text in the %d-token context window (about %d prompt tokens, %d reserved for output)", window, overhead, reserve)
-	}
 
 	var batches []mindmapBatch
 	var sections []string
@@ -116,6 +113,9 @@ func packMindmapBatches(chunks []common.Chunk, deps common.Deps, param common.Pa
 		text := common.FirstNonEmpty(chunk.Text, chunk.Content)
 		if strings.TrimSpace(text) == "" {
 			continue
+		}
+		if budget <= 0 {
+			return nil, fmt.Errorf("mindmap: no room for source text in the %d-token context window (about %d prompt tokens, %d reserved for output)", window, overhead, reserve)
 		}
 		id := strings.TrimSpace(chunk.ID)
 		if id == "" {
