@@ -821,3 +821,40 @@ func TestMergeStructureInfinityRecoveryRespectsClaimScope(t *testing.T) {
 		t.Fatalf("graph-only claim restored unrelated mind map rows: %v", eng.insertedChunks)
 	}
 }
+
+func TestMergeStructureRecoversUnreplacedVariant(t *testing.T) {
+	// A delete-then-insert lost a shared mind map. The retry also claims
+	// a graph completion from the surviving document.
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{
+		{"id": "previous", "doc_id": "survivor", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "old", "compile_kwd": "graph", "content_with_weight": "old"},
+		{"id": "recover", "doc_id": "survivor", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "map", "compile_kwd": "mind_map", "content_with_weight": "map"},
+	}}
+	w := engineWriter{eng: eng}
+	graph := kccommon.Product{DocID: "survivor", Variant: kccommon.VariantStructure, Kind: "graph", Content: "new", Meta: map[string]any{"name": "new", "kind": "entity"}}
+	if err := w.MergeStructure(t.Context(), "t", "kb", []kccommon.Product{graph}, map[string][]string{"removed": nil, "survivor": {"structure"}}); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] == "entity" {
+			names = append(names, asString(row["name_kwd"]))
+		}
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"map", "new"}) {
+		t.Fatalf("got %v, want surviving mind map and new graph", names)
+	}
+}
+
+func TestStripMergedSourcesPreservesStructureProvenance(t *testing.T) {
+	eng := &stripEngine{fakeEngine: &fakeEngine{}, rows: []map[string]any{
+		{"id": "shared", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "source_doc_ids": []string{"removed", "other"}},
+		{"id": "last", "scope_kwd": "dataset", "knowledge_graph_kwd": "relation", "compile_kwd": "mind_map", "source_doc_ids": []string{"removed"}},
+	}}
+	if err := (engineWriter{eng: eng}).StripMergedSources(t.Context(), "t", "kb", []string{"removed"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.updated) > 0 || len(eng.deleteConds) > 0 {
+		t.Fatalf("structure source IDs changed before merge: updates %v deletes %v", eng.updated, eng.deleteConds)
+	}
+}

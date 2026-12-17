@@ -2,6 +2,9 @@ package knowledge_compile
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -64,6 +67,31 @@ func TestDiffWikiDocumentContributionTreatsDisabledDocumentAsRetraction(t *testi
 	keys, _ := diffWikiDocumentContribution(previous, current)
 	if _, ok := keys["entity\x00cao-cao"]; !ok {
 		t.Fatalf("disabled document did not retract its page: %v", keys)
+	}
+}
+
+func TestProcessBatchStripsWikiSourcesBeforeStructureFailure(t *testing.T) {
+	// The engine can update Wiki pages but cannot rebuild a structure graph.
+	eng := &stripEngine{fakeEngine: &fakeEngine{engineType: "unsupported"}, rows: []map[string]any{{
+		"id": "page", "scope_kwd": "dataset", "available_int": 1,
+		"compile_kwd": "wiki", "type_kwd": "wiki_page",
+		"source_doc_ids": []string{"deleted", "disabled", "active"},
+	}}}
+	consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{}), WithWriter(engineWriter{eng: eng}),
+		withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+	events := []BacklogEntry{
+		{DocID: "disabled", EventType: string(EventTypeDisabled), Variants: []string{"wiki", "structure"}},
+		{DocID: "deleted", EventType: string(EventTypeDeleted), Variants: []string{"wiki", "structure"}},
+	}
+	if err := consumer.processBatch(t.Context(), "tenant", "kb", "stale", events[:1], nil); !errors.Is(err, errClaimSuperseded) || len(eng.updated) != 0 {
+		t.Fatalf("superseded claim: err = %v, updates = %v", err, eng.updated)
+	}
+	err := consumer.processBatch(t.Context(), "tenant", "kb", "", events, nil)
+	if err == nil || !strings.Contains(err.Error(), "dataset structure graph unsupported") {
+		t.Fatalf("expected a structure error for retry, got %v", err)
+	}
+	if len(eng.updated) != 1 || !slices.Equal(firstStringSlice(eng.updated[0]["source_doc_ids"]), []string{"active"}) {
+		t.Fatalf("expected only the active Wiki source to survive, got %v", eng.updated)
 	}
 }
 

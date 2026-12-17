@@ -18,7 +18,6 @@ package knowledge_compile
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -33,6 +32,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -49,11 +49,8 @@ type Writer interface {
 	// merged rows are not targeted because their doc_id equals the kb, never a
 	// deleted source doc id.
 	DeleteDocLevelForDocs(ctx context.Context, tenant, kb string, deletedDocIDs []string) error
-	// StripMergedSources removes deletedDocIDs from the source_doc_ids array of
-	// every dataset-level (available_int=1) product for the dataset. It searches the
-	// merged set once, rewrites the source array of every non-empty survivor in a
-	// single update pass, and deletes (in one call) any product whose array
-	// became empty.
+	// StripMergedSources retracts sources from merged products other than
+	// structure entities and relations, which MergeStructure recomputes.
 	StripMergedSources(ctx context.Context, tenant, kb string, deletedDocIDs []string) error
 	// ProjectWikiGraph reads every merged wiki_page product for the dataset and
 	// re-materializes the wiki page graph (entities + relations) as
@@ -849,6 +846,10 @@ func (w engineWriter) MergeStructure(ctx context.Context, tenant, kb string, pro
 			stale[e.id] = true
 		}
 	}
+	// Check uncertain deletes after upserts: a regenerated ID is live.
+	if err := w.reconcileStructureRemovals(ctx, tenant, kb); err != nil {
+		return err
+	}
 	if err := w.removeStructureRows(ctx, tenant, kb, stale); err != nil {
 		return err
 	}
@@ -887,6 +888,9 @@ func (w engineWriter) findMissingStructureSources(ctx context.Context, tenant, k
 			}
 		}
 	}
+	// Keep discoveries separate from contributors already named by a
+	// dataset row. Only new sources need proof of completed ingestion.
+	discovered := structureSources{}
 	err := engine.WalkRows(ctx, w.eng, &types.SearchRequest{
 		IndexNames:   []string{"ragflow_" + tenant},
 		KbIDs:        []string{kb},
@@ -896,12 +900,10 @@ func (w engineWriter) findMissingStructureSources(ctx context.Context, tenant, k
 	}, func(rows []map[string]any) error {
 		for _, row := range rows {
 			doc := asString(row["doc_id"])
-			// The caller already selected current documents by their events.
-			// Looking them up again can revive a variant the claim excluded.
-			if _, current := replaced[doc]; current || doc == "" || doc == kb {
+			b := structureRowBucket(row)
+			if doc == "" || doc == kb || replacesStructure(replaced, doc, b.CompileKwd) {
 				continue
 			}
-			b := structureRowBucket(row)
 			variant, err := KwdToVariant(b.CompileKwd)
 			if err != nil {
 				continue
@@ -910,8 +912,8 @@ func (w engineWriter) findMissingStructureSources(ctx context.Context, tenant, k
 				continue
 			}
 			key := b.key()
-			if !existing[key] {
-				prior.add(doc, key)
+			if !existing[key] && !prior[doc][key] {
+				discovered.add(doc, key)
 			}
 		}
 		return nil
@@ -919,40 +921,18 @@ func (w engineWriter) findMissingStructureSources(ctx context.Context, tenant, k
 	if err != nil {
 		return fmt.Errorf("structure merge discover document rows: %w", err)
 	}
-	return nil
-}
-
-func (w engineWriter) removeStructureRows(ctx context.Context, tenant, kb string, stale map[string]bool) error {
-	delete(stale, "")
-	index := "ragflow_" + tenant
-	for ids := range slices.Chunk(slices.Sorted(maps.Keys(stale)), writeMergedBatchSize) {
-		filter := map[string]any{"id": ids, "kb_id": kb}
-		deleted, err := w.eng.DeleteChunks(ctx, filter, index, kb)
-		if err == nil && deleted == int64(len(ids)) {
-			w.recordArtifactRemovals(ctx, kb, ids)
-			continue
-		}
-		// A bulk delete can time out or fail after removing some rows. Only
-		// tombstone IDs confirmed absent, since a retry cannot see them again.
-		remaining := map[string]bool{}
-		readErr := engine.WalkRows(ctx, w.eng, &types.SearchRequest{
-			IndexNames: []string{index}, KbIDs: []string{kb}, Filter: filter, SelectFields: []string{"id"},
-		}, func(rows []map[string]any) error {
-			for _, row := range rows {
-				remaining[structureString(row["id"])] = true
+	for docs := range slices.Chunk(slices.Sorted(maps.Keys(discovered)), docProductsBatchSize) {
+		// Offline readers have no task database. Production injects it through WithStorage.
+		if w.db != nil {
+			docs, err = dao.NewDocumentDAO().FilterCompletedDocumentIDs(ctx, w.db, kb, docs)
+			if err != nil {
+				return fmt.Errorf("structure merge check completed documents: %w", err)
 			}
-			return nil
-		})
-		if readErr != nil {
-			return fmt.Errorf("structure merge check partial deletion: %w", errors.Join(err, readErr))
 		}
-		removed := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return remaining[id] })
-		w.recordArtifactRemovals(ctx, kb, removed)
-		if err != nil {
-			return fmt.Errorf("structure merge remove superseded rows: %w", err)
-		}
-		if len(remaining) > 0 {
-			return fmt.Errorf("structure merge: %d rows remained after deletion", len(remaining))
+		for _, doc := range docs {
+			for key := range discovered[doc] {
+				prior.add(doc, key)
+			}
 		}
 	}
 	return nil
@@ -1141,7 +1121,7 @@ func (w engineWriter) DeleteDocLevelForDocs(ctx context.Context, tenant, kb stri
 }
 
 // StripMergedSources removes deletedDocIDs from the source_doc_ids array of
-// every dataset-level (available_int=1) product for the dataset. The query filters
+// merged products outside the structure merge. The query filters
 // on source_doc_ids IN deletedDocIDs so the engine only returns rows that
 // actually reference a deleted doc (intersection pushed down); the survivors'
 // source arrays are rewritten in a single update pass driven by the shared
@@ -1178,7 +1158,7 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 				"available_int":  1,
 				"source_doc_ids": deletedDocIDs,
 			},
-			SelectFields: []string{"id", "source_doc_ids", "type_kwd", "compile_kwd"},
+			SelectFields: []string{"id", "source_doc_ids", "scope_kwd", "type_kwd", "knowledge_graph_kwd", "compile_kwd"},
 			// Same reason as the clear sweep: an unordered offset scan can miss a
 			// row, and the survivor keeps a deleted document in its sources.
 			OrderBy: (&types.OrderByExpr{}).Asc("id"),
@@ -1195,6 +1175,14 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 			id, _ := c["id"].(string)
 			if id == "" {
 				continue
+			}
+			// The graph merge needs the original source set even when it
+			// retries. Wiki projections can also use the entity discriminator.
+			if asString(c["scope_kwd"]) == "dataset" && types.CompilationKind(c) != "wiki" {
+				switch structureRowType(c) {
+				case "entity", "relation":
+					continue
+				}
 			}
 			src := kccommon.MetaStringSlice(c, "source_doc_ids")
 			kept := make([]string, 0, len(src))

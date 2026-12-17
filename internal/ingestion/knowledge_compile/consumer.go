@@ -736,8 +736,15 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 			return err
 		}
 	}
-	// Recompute shared structure rows before StripMergedSources removes the
-	// source IDs that identify them. Keep the read and write under one fence.
+	// Retract Wiki sources even if graph reconstruction fails. Structure rows
+	// retain their source IDs until MergeStructure can rebuild them.
+	if len(retractedDocIDs) > 0 {
+		if err := c.withWriteLock(ctx, kb, token, func() error {
+			return c.writer.StripMergedSources(ctx, tenant, kb, retractedDocIDs)
+		}); err != nil {
+			return err
+		}
+	}
 	if len(replaced) > 0 {
 		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.28, "merging_structure", fmt.Sprintf("Updating structure for %d document(s)", len(replaced)))
 		if err := c.withWriteLock(ctx, kb, token, func() error {
@@ -757,13 +764,7 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	}
 
 	if len(retractedDocIDs) > 0 {
-		delIDs := retractedDocIDs
-		if err := c.withWriteLock(ctx, kb, token, func() error {
-			return c.writer.StripMergedSources(ctx, tenant, kb, delIDs)
-		}); err != nil {
-			return err
-		}
-		if err := c.removeNavLocked(ctx, tenant, kb, token, delIDs); err != nil {
+		if err := c.removeNavLocked(ctx, tenant, kb, token, retractedDocIDs); err != nil {
 			if errors.Is(err, errClaimSuperseded) {
 				common.Info("knowledge_compile: batch stale before navigation removal, aborting (rewrite barrier)",
 					zap.String("dataset_id", kb))
