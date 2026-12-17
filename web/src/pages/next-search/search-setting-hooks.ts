@@ -30,15 +30,6 @@ import { Control, UseFormTrigger, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 
-// Match the Search App reader before MultiSelect receives its initial value.
-export function normalizeSearchLanguages(stored: unknown): string[] {
-  const values = Array.isArray(stored) ? stored : [stored];
-  return values
-    .filter((value): value is string => typeof value === 'string')
-    .map((value) => value.trim())
-    .filter(Boolean);
-}
-
 export const SearchSettingFormSchema = z
   .object({
     search_id: z.string().optional(),

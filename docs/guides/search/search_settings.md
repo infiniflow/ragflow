@@ -70,7 +70,7 @@ Enable it if search accuracy is the priority. Leave it disabled if response spee
 
 Select the languages used in your documents. For example, if users search in English across French and German documents, select **French** and **German**. Leave the selection empty to search with the original query.
 
-For dataset and shared searches, translation uses the default chat model in the first dataset's workspace. The caller needs access to that model. Choosing a model for summaries below does not grant that access. If the default model is unavailable or translation fails, search continues with the original query.
+Translation sends the query to the active workspace's default chat model, even when searching a dataset shared from another workspace. If the request has no active workspace, the first dataset's workspace supplies the default. The caller needs access to that model. The summary model below does not control translation. If the model is unavailable or translation fails, search continues with the original query.
 
 ## Model
 

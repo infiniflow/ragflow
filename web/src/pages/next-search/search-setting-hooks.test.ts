@@ -1,8 +1,11 @@
 import {
-  normalizeSearchLanguages,
   SearchSettingFormSchema,
   type SearchSettingFormData,
 } from './search-setting-hooks';
+import {
+  normalizeSearchLanguages,
+  searchLanguageUpdate,
+} from './search-languages';
 
 const ValidFormData: SearchSettingFormData = {
   name: 'Search',
@@ -51,6 +54,29 @@ describe('Search language settings', () => {
       expect(parsed.search_config.cross_languages).toEqual(expected);
     },
   );
+
+  it('does not undo a language change from another tab on an unrelated save', () => {
+    const stored = ' French ';
+    const untouched = normalizeSearchLanguages(stored);
+    const current = { cross_languages: [] };
+    const patch = searchLanguageUpdate(stored, untouched);
+    expect(patch).not.toHaveProperty('cross_languages');
+    expect({ ...current, ...patch }).toEqual(current);
+    expect(searchLanguageUpdate([], [])).toEqual({});
+    expect(searchLanguageUpdate(undefined, [])).toEqual({});
+  });
+
+  it('sends an explicit clear or replacement when the selection changes', () => {
+    expect(searchLanguageUpdate(['French'], [])).toEqual({
+      cross_languages: [],
+    });
+    expect(searchLanguageUpdate('French', ['German'])).toEqual({
+      cross_languages: ['German'],
+    });
+    expect(searchLanguageUpdate(undefined, ['German', 'French'])).toEqual({
+      cross_languages: ['German', 'French'],
+    });
+  });
 
   it('keeps the selected retrieval languages in the save payload', () => {
     const search_config = {

@@ -55,11 +55,14 @@ import { RerankFormFields } from '@/components/rerank';
 import { resolveInitialLlmSetting } from './llm-setting-defaults';
 import { canManageSearch } from '@/ee/pages/next-searches/search-dropdown-guard';
 import {
-  normalizeSearchLanguages,
   SearchSettingFormData,
   useRevalidatePersistedModels,
   useSearchSettingFormSchema,
 } from './search-setting-hooks';
+import {
+  normalizeSearchLanguages,
+  searchLanguageUpdate,
+} from './search-languages';
 
 interface SearchSettingProps {
   onClose: () => void;
@@ -178,6 +181,7 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
         keywords_similarity_weight,
         use_rerank,
         rerank_id,
+        cross_languages,
         ...other_config
       } = search_config;
       const llmSetting = {
@@ -196,6 +200,10 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
         ...other_formdata,
         search_config: {
           ...other_config,
+          ...searchLanguageUpdate(
+            data?.search_config?.cross_languages,
+            cross_languages,
+          ),
           chat_id: llm_setting.llm_id,
           keywords_similarity_weight,
           rerank_id: use_rerank ? rerank_id : '',
