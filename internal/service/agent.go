@@ -2567,14 +2567,8 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		// A typed reasoning event stays unambiguous when sibling Messages interleave.
 		if len(openAICompatMessagesFromContext(ctx)) > 0 {
 			messageCtx := ctx2
-			ctx2 = runtime.WithMessageContentSplitter(ctx2, func(ref string) runtime.MessageContentSplitter {
-				id, field, _ := strings.Cut(ref, "@")
-				obj := c.Components[id].Obj
-				name := obj.ComponentName
-				if field != "content" || !(strings.EqualFold(name, "Agent") || canvas.IsLLMComponent(name)) {
-					return nil
-				}
-				return newMessageContentSplitter(obj.HasStructuredOutput(), func(thought string) {
+			ctx2 = runtime.WithMessageContentSplitter(ctx2, func(structured bool) runtime.MessageContentSplitter {
+				return newMessageContentSplitter(structured, func(thought string) {
 					emitAgentMessageEvent(emit, canvas.MessageEvent{Thinking: thought})
 					runtime.MarkCanvasMessageEmitted(messageCtx)
 				})

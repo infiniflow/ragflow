@@ -571,12 +571,14 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		if macroMembers[cpnID] {
 			continue
 		}
-		name := c.Components[cpnID].Obj.ComponentName
+		obj := c.Components[cpnID].Obj
+		name := obj.ComponentName
 		if name == "" {
 			return nil, fmt.Errorf("agent: component %q has empty component_name", cpnID)
 		}
+		isModel := strings.EqualFold(name, "Agent") || isLLMComponent(name)
 		nodeOpts := resolveComponentExecutionOptions(c, cpnID, name)
-		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, c.Components[cpnID].Obj.Params, nodeOpts)
+		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, obj.Params, nodeOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -611,6 +613,10 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		}
 		// Eino skips statePost on errors, so persist failed node outputs here.
 		nodeBody := func(ctx context.Context, in map[string]any) (map[string]any, error) {
+			if isModel {
+				// Use the same inputs as the producer, even when the body runs lazily.
+				runtime.SetMessageOutputMode(ctx, cpnID+"@content", obj.hasStructuredOutput(in))
+			}
 			out, invokeErr := body(withAgentNodeParent(ctx, cpnID), in)
 			if invokeErr == nil || IsInterruptError(invokeErr) {
 				return out, invokeErr
@@ -879,42 +885,54 @@ func messageConsumesComponent(c *Canvas, msgID, cpnID string) bool {
 	return common.ContainsFold(text, cpnID+"@")
 }
 
-// HasStructuredOutput identifies model responses whose contents must be kept intact.
-func (obj CanvasComponentObj) HasStructuredOutput() bool {
-	params := obj.Params
-	if params == nil {
-		return false
+// Runtime model inputs override the corresponding DSL parameters. A structured
+// response stays structured even when the provider's raw JSON fails to parse.
+func (obj CanvasComponentObj) hasStructuredOutput(inputs map[string]any) bool {
+	isLLM := isLLMComponent(obj.ComponentName)
+	jsonOutput := obj.Params["json_output"]
+	if enabled, ok := inputs["json_output"].(bool); ok && isLLM {
+		jsonOutput = enabled
 	}
-	if v, ok := params["json_output"]; ok {
-		if b, ok := v.(bool); ok && b {
+	if jsonOutput == true {
+		return true
+	}
+	if s, ok := jsonOutput.(string); ok && strings.EqualFold(s, "true") {
+		return true
+	}
+
+	schema := obj.Params["output_structure"]
+	if override, ok := inputs["output_structure"].(map[string]any); ok {
+		if isLLM {
+			return override != nil
+		}
+		if len(override) > 0 {
 			return true
 		}
-		if s, ok := v.(string); ok && strings.EqualFold(s, "true") {
+	}
+	switch m := schema.(type) {
+	case map[string]any:
+		if len(m) > 0 {
+			return true
+		}
+	case map[string]string:
+		if len(m) > 0 {
 			return true
 		}
 	}
-	if v, ok := params["output_structure"]; ok && v != nil {
-		switch m := v.(type) {
-		case map[string]any:
-			if len(m) > 0 {
-				return true
-			}
-		case map[string]string:
-			if len(m) > 0 {
-				return true
-			}
-		}
-	}
+
 	if strings.EqualFold(obj.ComponentName, "Agent") {
-		outputs, _ := params["outputs"].(map[string]any)
-		schema, _ := outputs["structured"].(map[string]any)
-		return len(schema) > 0
+		for _, params := range []map[string]any{inputs, obj.Params} {
+			outputs, _ := params["outputs"].(map[string]any)
+			structured, _ := outputs["structured"].(map[string]any)
+			if len(structured) > 0 {
+				return true
+			}
+		}
 	}
 	return false
 }
 
-// IsLLMComponent includes the legacy Generate alias, which delegates to LLM.
-func IsLLMComponent(name string) bool {
+func isLLMComponent(name string) bool {
 	return strings.EqualFold(name, "LLM") || strings.EqualFold(name, "Generate")
 }
 
@@ -927,12 +945,12 @@ func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runt
 		}
 	}
 	isAgent := strings.EqualFold(name, "Agent")
-	isLLM := IsLLMComponent(name)
+	isLLM := isLLMComponent(name)
 	deferLLM := false
 	if isLLM && deferToMessage && c != nil {
 		comp, ok := c.Components[cpnID]
 		if ok && len(comp.Downstream) == 1 && messageConsumesComponent(c, comp.Downstream[0], cpnID) {
-			if !comp.Obj.HasStructuredOutput() {
+			if !comp.Obj.hasStructuredOutput(nil) {
 				deferLLM = true
 			}
 		}

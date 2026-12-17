@@ -32,7 +32,6 @@ package component
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -397,14 +396,6 @@ func splitModelReference(create func(string) runtime.MessageContentSplitter, sta
 	id, _, _ := strings.Cut(ref, "@")
 	thought, _ := state.GetVar(id + "@thinking")
 	thinking, _ := thought.(string)
-	// A runtime input can enable structured output without a static schema.
-	// A previous run may have left parsed fields, so check the current body too.
-	parsed, _ := state.GetVar(id + "@json")
-	structured, _ := state.GetVar(id + "@structured")
-	if (parsed != nil || structured != nil) && json.Valid([]byte(value)) {
-		split("", thinking, true)
-		return value
-	}
 	return split(value, thinking, true)
 }
 

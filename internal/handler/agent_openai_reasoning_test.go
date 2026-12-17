@@ -81,9 +81,17 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node, structur
 	}
 	dsl := entity.JSONMap{"components": components, "path": append([]string{"begin", "model"}, downstream...)}
 	if field, ok := strings.CutPrefix(structured, "runtime_"); ok {
+		field = strings.TrimSuffix(field, "_fenced")
 		var value any = true
-		if field == "output_structure" {
+		switch field {
+		case "output_structure":
 			value = map[string]any{"tag": "string"}
+		case "outputs":
+			value = map[string]any{"structured": map[string]any{"tag": "string"}}
+		case "plain":
+			field = "json_output"
+			params[field] = true
+			value = false
 		}
 		dsl["globals"] = map[string]any{"begin@" + field: value}
 		components["begin"].(map[string]any)["obj"].(map[string]any)["params"] = map[string]any{
@@ -125,11 +133,15 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 		{"Agent", true, "outputs"},
 		{"LLM", false, "runtime_json_output"}, {"LLM", false, "runtime_output_structure"},
 		{"Generate", false, "runtime_json_output"}, {"Generate", false, "runtime_output_structure"},
+		{"Agent", false, "runtime_output_structure"}, {"Agent", false, "runtime_outputs"},
+		{"Agent", true, "runtime_output_structure"}, {"Agent", true, "runtime_outputs"},
+		{"LLM", false, "runtime_json_output_fenced"}, {"Generate", false, "runtime_json_output_fenced"},
+		{"LLM", false, "runtime_plain"}, {"Generate", false, "runtime_plain"},
 	} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/shared=%t/structured=%s/stream=%t", tc.node, tc.shared, tc.structured, stream), func(t *testing.T) {
 				answer := "42"
-				if tc.structured != "" {
+				if tc.structured != "" && tc.structured != "runtime_plain" {
 					answer = structuredAnswer
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,8 +156,15 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 						t.Errorf("unexpected model stream=%t", req.Stream)
 					}
 					if !req.Stream {
+						body := answer
+						if strings.HasSuffix(tc.structured, "_fenced") {
+							body = "```json\n" + answer + "\n```"
+						}
+						if tc.structured == "runtime_plain" {
+							body = answer + "<think>draft"
+						}
 						w.Header().Set("Content-Type", "application/json")
-						fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"plan","content":%q},"finish_reason":"stop"}]}`, answer)
+						fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"plan","content":%q},"finish_reason":"stop"}]}`, body)
 						return
 					}
 					w.Header().Set("Content-Type", "text/event-stream")
@@ -166,7 +185,16 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 				c.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)))
 				h := &AgentHandler{chatRunner: service.NewAgentService()}
 				h.AgentChatCompletions(c)
-				checkAgentCompletion(t, w, stream, strings.Repeat(deferredLiteral+answer+"/"+answer, n), strings.Repeat("planplan", n), false)
+				wantAnswer := answer
+				if strings.HasSuffix(tc.structured, "_fenced") {
+					// The LLM cleaner removes fences and preserves the surrounding newlines.
+					wantAnswer = "\n" + answer + "\n"
+				}
+				reasoning := "plan"
+				if tc.structured == "runtime_plain" {
+					reasoning += "draft"
+				}
+				checkAgentCompletion(t, w, stream, strings.Repeat(deferredLiteral+wantAnswer+"/"+wantAnswer, n), strings.Repeat(reasoning, 2*n), false)
 			})
 		}
 	}

@@ -348,13 +348,36 @@ type MessageContentSplitter func(content, reasoning string, final bool) string
 
 type messageSplitterKey struct{}
 
-func WithMessageContentSplitter(ctx context.Context, create func(string) MessageContentSplitter) context.Context {
-	return context.WithValue(ctx, messageSplitterKey{}, create)
+// Each invocation records only its output mode, never the message text.
+// Parallel branches can publish modes while other Messages read them.
+type messageSplitters struct {
+	create func(structured bool) MessageContentSplitter
+	modes  sync.Map // model content reference -> structured
+}
+
+func WithMessageContentSplitter(ctx context.Context, create func(bool) MessageContentSplitter) context.Context {
+	return context.WithValue(ctx, messageSplitterKey{}, &messageSplitters{create: create})
+}
+
+// SetMessageOutputMode records the mode before Message can open a deferred stream.
+func SetMessageOutputMode(ctx context.Context, ref string, structured bool) {
+	if m, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters); m != nil {
+		m.modes.Store(ref, structured)
+	}
 }
 
 func MessageSplitterFromContext(ctx context.Context) func(string) MessageContentSplitter {
-	create, _ := ctx.Value(messageSplitterKey{}).(func(string) MessageContentSplitter)
-	return create
+	m, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters)
+	if m == nil {
+		return nil
+	}
+	return func(ref string) MessageContentSplitter {
+		mode, ok := m.modes.Load(ref)
+		if !ok {
+			return nil
+		}
+		return m.create(mode.(bool))
+	}
 }
 
 // MarkCanvasMessageEmitted prevents the terminal fallback from replaying
