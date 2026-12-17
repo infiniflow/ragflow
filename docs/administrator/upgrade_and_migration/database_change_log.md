@@ -102,6 +102,15 @@ check still applies. Identity snapshots follow the sync log's retention. Retaine
 depend on live resources; existing user-deletion and rebuild operations that
 remove whole sync logs keep their behavior.
 
+Migration `000016` converts remaining model references in the exact form
+`model@instance@provider#tenant_id`. It first uses an existing `tenant_*_id`
+backup only when it names a model in `tenant_model`. Otherwise, it requires a
+unique exact match on model name, instance name, and provider name, with both
+provider `tenant_id` and `user_id` equal to the suffix tenant ID. Successful
+conversions update an existing backup column or JSON key when present. Invalid,
+unmatched, and ambiguous references remain unchanged. The migration adds no
+columns or JSON keys and does not process `pipeline_operation_log`.
+
 Connector schema upgrades remain in `internal/dao/connector_identity_migration.go`.
 Startup checks for a missing revision column even when the numbered database
 version is current. `ragflow_server --migrate` applies the idempotent DAO step
@@ -181,6 +190,7 @@ The baseline also runs `SeedCanvasTemplates`. It seeds only workflow templates a
 | `000013` | Backfill `document.source_dir` from `document.source_locator` for mirrored documents | Explicit migration runner |
 | `000014` (EE, no-op in OSS) | Clear `tenant_id` on system-role `role_default_model` rows and convert composite `model@instance@provider#tenant` `model_id` values to `tenant_model.id` UUIDs; ambiguous or unresolved references are left untouched | Explicit migration runner |
 | `000015` | Repair owner defaults, dataset embedding IDs and Extractor selections in dataset and document configs | Explicit migration runner |
+| `000016` | Normalize remaining legacy model references, including recognized JSON fields | Explicit migration runner |
 
 The two tenant model steps are cumulative: a database at `v0.26.0` still runs the `v0.27.2` step, and a database at or above `v0.27.2` runs neither. The enterprise-only `v1.0.0.9` superuser provider step runs after the `user_id` backfill in `migratePermissions` (`v1.0.0-rc3.dev4`) and is tracked by its own marker, so a database already past the shared backfill still runs the clearing step once.
 
