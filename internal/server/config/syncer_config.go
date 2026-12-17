@@ -34,7 +34,10 @@ type SyncerConfig struct {
 }
 
 func (c *Config) ParseSyncerConfig(v *viper.Viper) error {
-	// Default Syncer config
+	// Default Syncer config, matching file_syncer in conf/service_conf.yaml so
+	// the syncer endpoint stays enabled when no config file is found.
+	c.syncer.Host = "0.0.0.0"
+	c.syncer.Port = 9384
 	c.syncer.MaxConcurrentSyncs = 5
 
 	if !v.IsSet("file_syncer") {
