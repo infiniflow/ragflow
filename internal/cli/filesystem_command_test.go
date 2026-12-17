@@ -19,11 +19,102 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"ragflow/internal/cli/filesystem"
 )
+
+func captureFilesystemOutput(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	fn()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestPrintFilesystemSearchKeepsUTF8Valid(t *testing.T) {
+	cli := &CLI{}
+
+	render := func(format OutputFormat, content, path string) string {
+		result := &filesystem.Result{
+			Nodes: []*filesystem.Node{{Name: content, Path: "/" + path}},
+			Total: 1,
+		}
+		return captureFilesystemOutput(t, func() {
+			cli.printFilesystemResult(result, filesystem.CommandSearch, format, 0)
+		})
+	}
+
+	for _, format := range []OutputFormat{OutputFormatPlain, OutputFormatTable} {
+		shortContent := strings.Repeat("中", 24)
+		shortPath := strings.Repeat("文", 24)
+		out := render(format, shortContent, shortPath)
+		if !utf8.ValidString(out) {
+			t.Errorf("%s: short CJK output is not valid UTF-8: %q", format, out)
+		}
+		if strings.Contains(out, "...") {
+			t.Errorf("%s: fitting 24-rune content/path was truncated: %q", format, out)
+		}
+		if !strings.Contains(out, shortContent) || !strings.Contains(out, shortPath) {
+			t.Errorf("%s: fitting multibyte content/path missing: %q", format, out)
+		}
+
+		longContent := strings.Repeat("中", 71)
+		longPath := strings.Repeat("文", 51)
+		out = render(format, longContent, longPath)
+		if !utf8.ValidString(out) {
+			t.Errorf("%s: truncated CJK output is not valid UTF-8: %q", format, out)
+		}
+		wantContent := strings.Repeat("中", 67) + "..."
+		wantPath := strings.Repeat("文", 47) + "..."
+		if !strings.Contains(out, wantContent) {
+			t.Errorf("%s: content not truncated to 67 runes plus ellipsis: %q", format, out)
+		}
+		if !strings.Contains(out, wantPath) {
+			t.Errorf("%s: path not truncated to 47 runes plus ellipsis: %q", format, out)
+		}
+
+		exactContent := strings.Repeat("a", 70)
+		exactPath := strings.Repeat("b", 50)
+		out = render(format, exactContent, exactPath)
+		if strings.Contains(out, "...") {
+			t.Errorf("%s: ASCII content/path at the boundary was truncated: %q", format, out)
+		}
+		if !strings.Contains(out, exactContent) || !strings.Contains(out, exactPath) {
+			t.Errorf("%s: ASCII boundary content/path missing: %q", format, out)
+		}
+
+		asciiContent := strings.Repeat("a", 71)
+		asciiPath := strings.Repeat("b", 51)
+		out = render(format, asciiContent, asciiPath)
+		if !strings.Contains(out, strings.Repeat("a", 67)+"...") {
+			t.Errorf("%s: ASCII content truncation changed: %q", format, out)
+		}
+		if !strings.Contains(out, strings.Repeat("b", 47)+"...") {
+			t.Errorf("%s: ASCII path truncation changed: %q", format, out)
+		}
+	}
+}
 
 type recordingFileProvider struct {
 	searchOptions *filesystem.SearchOptions
