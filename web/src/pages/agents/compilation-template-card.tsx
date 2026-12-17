@@ -1,14 +1,11 @@
+import { HomeCard } from '@/components/home-card';
 import { MoreButton } from '@/components/more-button';
-import { RAGFlowAvatar } from '@/components/ragflow-avatar';
-import { TruncatedText } from '@/components/truncated-text';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent } from '@/components/ui/card';
 import { ICompilationTemplateGroup } from '@/interfaces/database/compilation-template';
-import { formatDate } from '@/utils/date';
+import { formatKindLabel } from '@/utils/compilation-template-util';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { formatKindLabel } from '@/utils/compilation-template-util';
 import { CompilationTemplateDropdown } from './compilation-template-dropdown';
 
 type CompilationTemplateCardProps = {
@@ -29,37 +26,17 @@ export function CompilationTemplateCard({
   );
 
   return (
-    <Card className="group cursor-pointer h-full" onClick={onClick}>
-      <CardContent className="py-4 px-2.5 flex gap-3">
-        <RAGFlowAvatar
-          avatar={data.avatar}
-          name={data.name}
-          className="w-8 h-8 shrink-0"
-        />
-
-        <div className="flex-1 min-w-0 flex flex-col gap-1">
-          <section className="flex items-center justify-between gap-2">
-            <TruncatedText
-              as="h3"
-              className="flex-1 min-w-0 truncate text-base font-bold leading-snug"
-              tooltip={data.name}
-            >
-              {data.name}
-            </TruncatedText>
-
-            <CompilationTemplateDropdown data={data} onDelete={onDelete}>
-              <MoreButton />
-            </CompilationTemplateDropdown>
-          </section>
-
-          <TruncatedText
-            as="p"
-            className="text-sm text-text-secondary line-clamp-1"
-            tooltip={data.description}
-          >
-            {data.description}
-          </TruncatedText>
-
+    <HomeCard
+      data={data}
+      showReleaseTime
+      onClick={onClick}
+      moreDropdown={
+        <CompilationTemplateDropdown data={data} onDelete={onDelete}>
+          <MoreButton />
+        </CompilationTemplateDropdown>
+      }
+      extra={
+        kinds.length > 0 ? (
           <div className="flex flex-wrap gap-2 mt-2">
             {kinds.map((kind) => (
               <Badge key={kind} variant="secondary">
@@ -67,13 +44,8 @@ export function CompilationTemplateCard({
               </Badge>
             ))}
           </div>
-
-          <div className="flex items-center gap-2 mt-1 min-w-0 text-sm text-text-secondary">
-            <span className="whitespace-nowrap">{t('flow.lastSavedAt')}:</span>
-            <p className="truncate">{formatDate(data.update_time)}</p>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+        ) : null
+      }
+    />
   );
 }
