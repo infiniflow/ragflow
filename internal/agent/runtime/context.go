@@ -351,12 +351,23 @@ type messageSplitterKey struct{}
 // Each invocation records only its output mode, never the message text.
 // Parallel branches can publish modes while other Messages read them.
 type messageSplitters struct {
+	parent *messageSplitters
 	create func(structured bool) MessageContentSplitter
 	modes  sync.Map // model content reference -> structured
 }
 
 func WithMessageContentSplitter(ctx context.Context, create func(bool) MessageContentSplitter) context.Context {
 	return context.WithValue(ctx, messageSplitterKey{}, &messageSplitters{create: create})
+}
+
+// WithParallelMessageScope isolates model IDs reused by concurrent items.
+// Messages can still reference models from the enclosing workflow.
+func WithParallelMessageScope(ctx context.Context) context.Context {
+	parent, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters)
+	if parent == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, messageSplitterKey{}, &messageSplitters{create: parent.create, parent: parent})
 }
 
 // SetMessageOutputMode records the mode before Message can open a deferred stream.
@@ -372,11 +383,12 @@ func MessageSplitterFromContext(ctx context.Context) func(string) MessageContent
 		return nil
 	}
 	return func(ref string) MessageContentSplitter {
-		mode, ok := m.modes.Load(ref)
-		if !ok {
-			return nil
+		for scope := m; scope != nil; scope = scope.parent {
+			if mode, ok := scope.modes.Load(ref); ok {
+				return scope.create(mode.(bool))
+			}
 		}
-		return m.create(mode.(bool))
+		return nil
 	}
 }
 

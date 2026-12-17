@@ -40,7 +40,7 @@ import (
 const structuredAnswer = `{"tag":"<think>"}`
 const deferredLiteral = "<think>literal</think>:"
 
-func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node, structured string, shared bool) int {
+func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, group, node, structured string, shared bool) int {
 	t.Helper()
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.APIToken{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
@@ -63,6 +63,8 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node, structur
 		"llm_id": model, "driver": "OpenAI-API-Compatible", "api_key": "test", "base_url": endpoint + "/v1", prompt: "hi", "cite": false, "max_retries": 0,
 	}
 	switch structured {
+	case "empty_schema":
+		params["output_structure"] = map[string]any{}
 	case "json_output":
 		params["json_output"] = true
 	case "output_structure":
@@ -76,10 +78,26 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node, structur
 	}
 
 	template := deferredLiteral + "{model@content}/{model@content}"
+	path := []string{"begin", "model"}
+	dsl := entity.JSONMap{"components": components}
+	items := 1
+	if group != "" {
+		template = "{model@content}"
+		path = []string{"begin", "group", "model"}
+		components["begin"].(map[string]any)["downstream"] = []string{"group"}
+		components["model"].(map[string]any)["upstream"] = []string{"group"}
+		groupParams := map[string]any{"maximum_loop_count": 1}
+		if group == "Parallel" {
+			groupParams = map[string]any{"items_ref": "sys.items", "max_concurrency": 2}
+			dsl["globals"] = map[string]any{"sys.items": []any{"one", "two"}}
+			items = 2
+		}
+		components["group"] = map[string]any{"obj": map[string]any{"component_name": group, "params": groupParams}, "upstream": []string{"begin"}, "downstream": []string{"model"}}
+	}
+	dsl["path"] = append(path, downstream...)
 	for _, id := range downstream {
 		components[id] = map[string]any{"obj": map[string]any{"component_name": "Message", "params": map[string]any{"text": template}}, "upstream": []string{"model"}}
 	}
-	dsl := entity.JSONMap{"components": components, "path": append([]string{"begin", "model"}, downstream...)}
 	if field, ok := strings.CutPrefix(structured, "runtime_"); ok {
 		field = strings.TrimSuffix(field, "_fenced")
 		var value any = true
@@ -113,7 +131,7 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node, structur
 		}
 	}
 
-	return len(downstream)
+	return items * len(downstream)
 }
 
 func TestAgentOpenAIMessageReasoning(t *testing.T) {
@@ -122,24 +140,29 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
+		group      string
 		node       string
 		shared     bool
 		structured string
 	}{
-		{"Agent", false, ""}, {"LLM", false, ""}, {"Generate", false, ""},
-		{"Agent", true, ""}, {"LLM", true, ""}, {"Generate", true, ""},
-		{"LLM", false, "json_output"}, {"Generate", false, "json_output"},
-		{"LLM", false, "output_structure"}, {"Agent", false, "output_structure"},
-		{"Agent", true, "outputs"},
-		{"LLM", false, "runtime_json_output"}, {"LLM", false, "runtime_output_structure"},
-		{"Generate", false, "runtime_json_output"}, {"Generate", false, "runtime_output_structure"},
-		{"Agent", false, "runtime_output_structure"}, {"Agent", false, "runtime_outputs"},
-		{"Agent", true, "runtime_output_structure"}, {"Agent", true, "runtime_outputs"},
-		{"LLM", false, "runtime_json_output_fenced"}, {"Generate", false, "runtime_json_output_fenced"},
-		{"LLM", false, "runtime_plain"}, {"Generate", false, "runtime_plain"},
+		{"", "Agent", false, ""}, {"", "LLM", false, ""}, {"", "Generate", false, ""},
+		{"", "Agent", true, ""}, {"", "LLM", true, ""}, {"", "Generate", true, ""},
+		{"", "LLM", false, "json_output"}, {"", "Generate", false, "json_output"},
+		{"", "LLM", false, "output_structure"}, {"", "Agent", false, "output_structure"},
+		{"", "Agent", true, "outputs"},
+		{"", "LLM", false, "runtime_json_output"}, {"", "LLM", false, "runtime_output_structure"},
+		{"", "Generate", false, "runtime_json_output"}, {"", "Generate", false, "runtime_output_structure"},
+		{"", "Agent", false, "runtime_output_structure"}, {"", "Agent", false, "runtime_outputs"},
+		{"", "Agent", true, "runtime_output_structure"}, {"", "Agent", true, "runtime_outputs"},
+		{"", "LLM", false, "runtime_json_output_fenced"}, {"", "Generate", false, "runtime_json_output_fenced"},
+		{"", "LLM", false, "runtime_plain"}, {"", "Generate", false, "runtime_plain"},
+		{"", "LLM", true, "empty_schema"}, {"", "LLM", false, "empty_schema"},
+		{"Loop", "LLM", false, ""}, {"Loop", "Agent", false, ""}, {"Loop", "Generate", true, ""},
+		{"Parallel", "LLM", false, ""}, {"Parallel", "Agent", false, ""}, {"Parallel", "Generate", true, ""},
+		{"Loop", "Agent", false, "output_structure"}, {"Parallel", "LLM", false, "json_output"},
 	} {
 		for _, stream := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/shared=%t/structured=%s/stream=%t", tc.node, tc.shared, tc.structured, stream), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/shared=%t/structured=%s/stream=%t", tc.group+tc.node, tc.shared, tc.structured, stream), func(t *testing.T) {
 				answer := "42"
 				if tc.structured != "" && tc.structured != "runtime_plain" {
 					answer = structuredAnswer
@@ -152,7 +175,7 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 						t.Error(err)
 						return
 					}
-					if req.Stream != (tc.node == "Agent" || (!tc.shared && tc.structured == "")) {
+					if req.Stream != (tc.node == "Agent" || (!tc.shared && (tc.structured == "" || tc.structured == "empty_schema"))) {
 						t.Errorf("unexpected model stream=%t", req.Stream)
 					}
 					if !req.Stream {
@@ -180,7 +203,7 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 				}))
 				defer server.Close()
 				c, w, db := setupGinContextWithUserAndDB(t, "POST", "/api/v1/agents/chat/completions")
-				n := seedDeferredModelCanvas(t, db, server.URL, tc.node, tc.structured, tc.shared)
+				n := seedDeferredModelCanvas(t, db, server.URL, tc.group, tc.node, tc.structured, tc.shared)
 				c.Request.Header.Set("Content-Type", "application/json")
 				c.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)))
 				h := &AgentHandler{chatRunner: service.NewAgentService()}
@@ -194,7 +217,11 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 				if tc.structured == "runtime_plain" {
 					reasoning += "draft"
 				}
-				checkAgentCompletion(t, w, stream, strings.Repeat(deferredLiteral+wantAnswer+"/"+wantAnswer, n), strings.Repeat(reasoning, 2*n), false)
+				if tc.group == "" {
+					wantAnswer = deferredLiteral + wantAnswer + "/" + wantAnswer
+					reasoning += reasoning
+				}
+				checkAgentCompletion(t, w, stream, strings.Repeat(wantAnswer, n), strings.Repeat(reasoning, n), false)
 			})
 		}
 	}

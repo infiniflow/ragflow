@@ -576,7 +576,6 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		if name == "" {
 			return nil, fmt.Errorf("agent: component %q has empty component_name", cpnID)
 		}
-		isModel := strings.EqualFold(name, "Agent") || isLLMComponent(name)
 		nodeOpts := resolveComponentExecutionOptions(c, cpnID, name)
 		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, obj.Params, nodeOpts)
 		if err != nil {
@@ -613,10 +612,6 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		}
 		// Eino skips statePost on errors, so persist failed node outputs here.
 		nodeBody := func(ctx context.Context, in map[string]any) (map[string]any, error) {
-			if isModel {
-				// Use the same inputs as the producer, even when the body runs lazily.
-				runtime.SetMessageOutputMode(ctx, cpnID+"@content", obj.hasStructuredOutput(in))
-			}
 			out, invokeErr := body(withAgentNodeParent(ctx, cpnID), in)
 			if invokeErr == nil || IsInterruptError(invokeErr) {
 				return out, invokeErr
@@ -885,49 +880,49 @@ func messageConsumesComponent(c *Canvas, msgID, cpnID string) bool {
 	return common.ContainsFold(text, cpnID+"@")
 }
 
-// Runtime model inputs override the corresponding DSL parameters. A structured
-// response stays structured even when the provider's raw JSON fails to parse.
-func (obj CanvasComponentObj) hasStructuredOutput(inputs map[string]any) bool {
-	isLLM := isLLMComponent(obj.ComponentName)
-	jsonOutput := obj.Params["json_output"]
-	if enabled, ok := inputs["json_output"].(bool); ok && isLLM {
-		jsonOutput = enabled
-	}
-	if jsonOutput == true {
-		return true
-	}
-	if s, ok := jsonOutput.(string); ok && strings.EqualFold(s, "true") {
-		return true
-	}
-
-	schema := obj.Params["output_structure"]
-	if override, ok := inputs["output_structure"].(map[string]any); ok {
-		if isLLM {
-			return override != nil
+// Use the effective model inputs for presentation, independently of whether
+// the scheduler deferred the call or the response was successfully parsed.
+func (obj CanvasComponentObj) structuredMessageOutput(inputs map[string]any) bool {
+	jsonOutput, schema := obj.Params["json_output"], obj.Params["output_structure"]
+	if isLLMComponent(obj.ComponentName) {
+		if enabled, ok := inputs["json_output"].(bool); ok {
+			jsonOutput = enabled
 		}
-		if len(override) > 0 {
+		if override, ok := inputs["output_structure"].(map[string]any); ok {
+			schema = override
+		}
+		// LLM post-processing accepts even an empty key set. An empty static
+		// schema alone does not disable streaming at scheduling time.
+		if m, ok := schema.(map[string]any); ok && m != nil {
 			return true
 		}
-	}
-	switch m := schema.(type) {
-	case map[string]any:
-		if len(m) > 0 {
-			return true
-		}
-	case map[string]string:
-		if len(m) > 0 {
-			return true
-		}
-	}
-
-	if strings.EqualFold(obj.ComponentName, "Agent") {
+	} else {
 		for _, params := range []map[string]any{inputs, obj.Params} {
+			if m, _ := params["output_structure"].(map[string]any); len(m) > 0 {
+				return true
+			}
 			outputs, _ := params["outputs"].(map[string]any)
 			structured, _ := outputs["structured"].(map[string]any)
 			if len(structured) > 0 {
 				return true
 			}
 		}
+	}
+	return hasStructuredOutput(jsonOutput, schema)
+}
+
+func hasStructuredOutput(jsonOutput, schema any) bool {
+	if jsonOutput == true {
+		return true
+	}
+	if s, ok := jsonOutput.(string); ok && strings.EqualFold(s, "true") {
+		return true
+	}
+	switch m := schema.(type) {
+	case map[string]any:
+		return len(m) > 0
+	case map[string]string:
+		return len(m) > 0
 	}
 	return false
 }
@@ -950,7 +945,7 @@ func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runt
 	if isLLM && deferToMessage && c != nil {
 		comp, ok := c.Components[cpnID]
 		if ok && len(comp.Downstream) == 1 && messageConsumesComponent(c, comp.Downstream[0], cpnID) {
-			if !comp.Obj.hasStructuredOutput(nil) {
+			if !hasStructuredOutput(comp.Obj.Params["json_output"], comp.Obj.Params["output_structure"]) {
 				deferLLM = true
 			}
 		}
