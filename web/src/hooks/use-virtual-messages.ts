@@ -79,8 +79,9 @@ export const useVirtualMessages = (
     }
   }, [containerRef]);
 
-  // Appends are handled by followOnAppend. A replaced transcript (mount or
-  // conversation switch) has no append to follow, so open it at the bottom.
+  // A replaced transcript (mount or conversation switch) has no append to
+  // follow (whether handled by followOnAppend or an external scroll owner),
+  // so open it at the bottom.
   useEffect(() => {
     scrollToBottom();
   }, [resetKey, scrollToBottom]);

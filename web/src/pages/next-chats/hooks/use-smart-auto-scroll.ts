@@ -41,14 +41,21 @@ export function useSmartAutoScroll({
 }: UseSmartAutoScrollOptions) {
   const shouldFollowRef = useRef(false);
   const pendingFollowConversationIdRef = useRef<string | null>(null);
+  const conversationIdRef = useRef(conversationId);
   const suppressReattachRef = useRef(false);
   const isStreamingRef = useRef(isStreaming);
   const isAtBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const [isAtBottom, setIsAtBottom] = useState(true);
 
   const startAutoScroll = useCallback((targetConversationId?: string) => {
     shouldFollowRef.current = true;
-    pendingFollowConversationIdRef.current = targetConversationId ?? null;
+    // Only record a pending follow target when starting a stream for a
+    // different conversation whose route switch has not committed yet.
+    pendingFollowConversationIdRef.current =
+      targetConversationId && targetConversationId !== conversationIdRef.current
+        ? targetConversationId
+        : null;
     suppressReattachRef.current = false;
     isAtBottomRef.current = true;
     setIsAtBottom(true);
@@ -73,19 +80,22 @@ export function useSmartAutoScroll({
       top: container.scrollHeight,
       behavior: isStreamingRef.current ? 'auto' : 'smooth',
     });
+    lastScrollTopRef.current = container.scrollTop;
   }, [containerRef]);
 
   useEffect(() => {
+    conversationIdRef.current = conversationId;
     const container = containerRef.current;
     if (!container) return;
 
+    lastScrollTopRef.current = container.scrollTop;
+
     // Preserve a follow request started right before a new conversation's
-    // route change committed so the first streamed answer stays pinned.
-    if (
-      pendingFollowConversationIdRef.current &&
-      pendingFollowConversationIdRef.current === conversationId
-    ) {
-      shouldFollowRef.current = true;
+    // route change committed, and discard it if the user navigated elsewhere.
+    if (pendingFollowConversationIdRef.current) {
+      if (pendingFollowConversationIdRef.current === conversationId) {
+        shouldFollowRef.current = true;
+      }
       pendingFollowConversationIdRef.current = null;
     }
 
@@ -108,15 +118,30 @@ export function useSmartAutoScroll({
     };
 
     const handleScroll = () => {
+      const currentTop = container.scrollTop;
+      const scrolledUp = currentTop < lastScrollTopRef.current;
+      lastScrollTopRef.current = currentTop;
+
       const distance = getDistanceFromBottom(container);
       const nearBottom = distance <= AtBottomThresholdPx;
       isAtBottomRef.current = nearBottom;
       setIsAtBottom(nearBottom);
+
+      // Keyboard navigation (PageUp/ArrowUp/Home) or scrollbar drags do not
+      // emit wheel/pointerdown events on the container, so detach whenever
+      // scrollTop moves upward or leaves the bottom zone.
+      if (scrolledUp || distance > AtBottomThresholdPx) {
+        shouldFollowRef.current = false;
+      }
       if (distance > ReattachBottomThresholdPx) {
         suppressReattachRef.current = false;
         return;
       }
-      if (isStreamingRef.current && !suppressReattachRef.current) {
+      if (
+        isStreamingRef.current &&
+        !suppressReattachRef.current &&
+        !scrolledUp
+      ) {
         shouldFollowRef.current = true;
       }
     };
@@ -158,6 +183,7 @@ export function useSmartAutoScroll({
         shouldFollowRef.current || preResizeDistance <= AtBottomThresholdPx;
       if (anchored) {
         container.scrollTop += delta;
+        lastScrollTopRef.current = container.scrollTop;
       }
     });
 
@@ -166,9 +192,9 @@ export function useSmartAutoScroll({
   }, [composerRef, containerRef]);
 
   // Follow async height growth (e.g., virtualizer re-measurement, expanding
-  // process blocks, code blocks, images) while streaming and pinned to bottom.
+  // process blocks, code blocks, images) while pinned to bottom, and keep
+  // `isAtBottom` accurate when idle content expands without firing scroll.
   useEffect(() => {
-    if (!isStreaming) return;
     const container = containerRef.current;
     const contentNode = container?.firstElementChild;
     if (!container || !contentNode || typeof ResizeObserver === 'undefined') {
@@ -177,15 +203,23 @@ export function useSmartAutoScroll({
 
     let rafId: number | null = null;
     const observer = new ResizeObserver(() => {
-      if (!shouldFollowRef.current) return;
       if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
-        if (shouldFollowRef.current && containerRef.current) {
-          containerRef.current.scrollTo({
-            top: containerRef.current.scrollHeight,
+        const currentContainer = containerRef.current;
+        if (!currentContainer) return;
+        if (shouldFollowRef.current) {
+          currentContainer.scrollTo({
+            top: currentContainer.scrollHeight,
           });
+          lastScrollTopRef.current = currentContainer.scrollTop;
+          isAtBottomRef.current = true;
+          return;
         }
+        const nearBottom =
+          getDistanceFromBottom(currentContainer) <= AtBottomThresholdPx;
+        isAtBottomRef.current = nearBottom;
+        setIsAtBottom(nearBottom);
       });
     });
 
@@ -196,7 +230,7 @@ export function useSmartAutoScroll({
         cancelAnimationFrame(rafId);
       }
     };
-  }, [isStreaming, conversationId, containerRef]);
+  }, [conversationId, containerRef]);
 
   useLayoutEffect(() => {
     const wasStreaming = isStreamingRef.current;
@@ -218,6 +252,7 @@ export function useSmartAutoScroll({
 
     if (shouldFollowRef.current) {
       container.scrollTo({ top: container.scrollHeight });
+      lastScrollTopRef.current = container.scrollTop;
       isAtBottomRef.current = true;
 
       if (!isStreaming) {

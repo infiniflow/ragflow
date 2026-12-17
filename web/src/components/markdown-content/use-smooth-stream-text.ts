@@ -77,10 +77,15 @@ export function useSmoothStreamText(content: string, loading: boolean): string {
       ? 0
       : content.length;
   const [displayedLen, setDisplayedLen] = useState<number>(initialLen);
+  const displayedLenRef = useRef<number>(initialLen);
   const cursorRef = useRef<number>(initialLen);
   const targetRef = useRef<string>(content);
   const lastFrameRef = useRef<number>(0);
   const rafIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    displayedLenRef.current = displayedLen;
+  }, [displayedLen]);
 
   useEffect(() => {
     targetRef.current = content;
@@ -103,8 +108,21 @@ export function useSmoothStreamText(content: string, loading: boolean): string {
     }
 
     // Demand-driven rAF: stay idle (zero frames) while caught up, and spin up
-    // only when unrevealed characters arrive.
-    if (cursorRef.current >= content.length || rafIdRef.current !== null) {
+    // only when unrevealed characters arrive (or to heal stale displayedLen
+    // after a loading false -> true transition).
+    if (cursorRef.current >= content.length) {
+      if (
+        displayedLenRef.current < content.length &&
+        rafIdRef.current === null
+      ) {
+        rafIdRef.current = requestAnimationFrame(() => {
+          rafIdRef.current = null;
+          setDisplayedLen(targetRef.current.length);
+        });
+      }
+      return;
+    }
+    if (rafIdRef.current !== null) {
       return;
     }
 

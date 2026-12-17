@@ -230,6 +230,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
   const [hoverOpen, setHoverOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const navRef = useRef<HTMLElement>(null);
   const closeTimerRef = useRef<number | null>(null);
   const activeItemRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -268,6 +269,13 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
     }
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
+      if (
+        typeof document !== 'undefined' &&
+        document.activeElement &&
+        navRef.current?.contains(document.activeElement)
+      ) {
+        return;
+      }
       setHoverOpen(false);
     }, 140);
   }, []);
@@ -425,6 +433,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
 
   return (
     <nav
+      ref={navRef}
       aria-label={t('chat.turn.timeline')}
       data-testid="chat-timeline-rail"
       className="pointer-events-none absolute top-1/2 right-3 z-20 hidden -translate-y-1/2 items-center xl:flex"

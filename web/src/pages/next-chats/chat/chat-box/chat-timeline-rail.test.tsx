@@ -1,5 +1,5 @@
 import { MessageType } from '@/constants/chat';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ChatTimelineRail, extractTimelineTurns } from './chat-timeline-rail';
 
 jest.mock('react-i18next', () => ({
@@ -234,6 +234,38 @@ describe('ChatTimelineRail', () => {
       fireEvent.blur(tick);
       fireEvent.focus(item);
       jest.advanceTimersByTime(250);
+
+      expect(panel).toHaveAttribute('aria-hidden', 'false');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('stays open on mouseLeave while keyboard focus remains inside the panel', () => {
+    jest.useFakeTimers();
+    try {
+      render(
+        <ChatTimelineRail
+          messages={makeTranscript()}
+          containerRef={{ current: null }}
+          isStreaming={false}
+          onJumpToMessage={jest.fn()}
+          onJumpToBottom={jest.fn()}
+        />,
+      );
+
+      const panel = screen.getByTestId('chat-timeline-panel');
+      const item = screen.getByTestId('chat-timeline-item-0');
+
+      act(() => {
+        item.focus();
+      });
+      expect(panel).toHaveAttribute('aria-hidden', 'false');
+
+      fireEvent.mouseLeave(panel);
+      act(() => {
+        jest.advanceTimersByTime(250);
+      });
 
       expect(panel).toHaveAttribute('aria-hidden', 'false');
     } finally {

@@ -172,4 +172,54 @@ describe('ChatWorkingBar', () => {
       jest.useRealTimers();
     }
   });
+
+  it('keeps elapsed baseline steady when first SSE frame adds turn_id onto clientKey placeholder', () => {
+    jest.useFakeTimers();
+    try {
+      const { rerender } = render(
+        <ChatWorkingBar
+          item={{
+            id: 'local-1',
+            clientKey: 'ck-1',
+            role: MessageType.Assistant,
+            content: '',
+          }}
+          loading
+        />,
+      );
+
+      act(() => {
+        jest.advanceTimersByTime(1200);
+      });
+      expect(screen.getByTestId('chat-working-bar')).toHaveTextContent('1.2s');
+
+      // First native SSE frame arrives with server id + turn_id (elapsed_ms omitted / 0).
+      rerender(
+        <ChatWorkingBar
+          item={{
+            id: 'server-1',
+            clientKey: 'ck-1',
+            turn_id: 'turn-server-1',
+            role: MessageType.Assistant,
+            content: '',
+            phase: 'running',
+            turn_view: {
+              version: 1,
+              turn_id: 'turn-server-1',
+              phase: 'running',
+              blocks: [],
+            },
+          }}
+          loading
+        />,
+      );
+
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(screen.getByTestId('chat-working-bar')).toHaveTextContent('1.4s');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

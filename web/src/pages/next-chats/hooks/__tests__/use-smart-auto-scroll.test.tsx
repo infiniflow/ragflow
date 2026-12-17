@@ -417,4 +417,105 @@ describe('useSmartAutoScroll', () => {
 
     expect(container.scrollTo).toHaveBeenLastCalledWith({ top: 1250 });
   });
+
+  it('detaches auto-follow on keyboard or scrollbar upward scroll without wheel events', () => {
+    const container = createScrollContainer({
+      scrollHeight: 1000,
+      clientHeight: 500,
+      scrollTop: 500,
+    });
+    const containerRef = { current: container.el };
+
+    const { result, rerender } = renderHook(
+      ({ messages, isStreaming }) =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages,
+          isStreaming,
+          containerRef,
+        }),
+      {
+        initialProps: {
+          messages: [
+            { id: '1', role: MessageType.Assistant, content: 'chunk 1' },
+          ] as IMessage[],
+          isStreaming: true,
+        },
+      },
+    );
+
+    act(() => {
+      result.current.startAutoScroll('conv-1');
+    });
+    container.scrollTo.mockClear();
+
+    // Simulate PageUp / ArrowUp / scrollbar drag: scrollTop decreases + scroll fires.
+    act(() => {
+      container.setScrollTop(350);
+      container.el.dispatchEvent(new Event('scroll'));
+    });
+
+    // Next 60ms streaming flush must NOT yank the viewport back to bottom.
+    container.setScrollHeight(1100);
+    rerender({
+      messages: [
+        { id: '1', role: MessageType.Assistant, content: 'chunk 1 + 2' },
+      ],
+      isStreaming: true,
+    });
+
+    expect(container.scrollTo).not.toHaveBeenCalled();
+    expect(result.current.isAtBottom).toBe(false);
+  });
+
+  it('updates isAtBottom when idle content grows (e.g. expanding a process block)', () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const OriginalRO = global.ResizeObserver;
+    const rafSpy = jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+    global.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 1000,
+        clientHeight: 500,
+        scrollTop: 500,
+      });
+      const contentChild = document.createElement('div');
+      container.el.appendChild(contentChild);
+
+      const { result } = renderHook(() =>
+        useSmartAutoScroll({
+          conversationId: 'conv-1',
+          messages: [{ id: '1', role: MessageType.Assistant, content: 'done' }],
+          isStreaming: false,
+          containerRef: { current: container.el },
+        }),
+      );
+
+      expect(result.current.isAtBottom).toBe(true);
+
+      // User expands a historical collapsible block while idle -> scrollHeight grows by 200px.
+      container.setScrollHeight(1200);
+      act(() => {
+        callbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+
+      expect(result.current.isAtBottom).toBe(false);
+    } finally {
+      rafSpy.mockRestore();
+      global.ResizeObserver = OriginalRO;
+    }
+  });
 });

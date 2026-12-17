@@ -192,11 +192,13 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
   const { t } = useTranslation();
 
   const prepared = useMemo(() => {
-    // Preserve literal <think>/<retrieving> tags in structured answers before
-    // DOMPurify strips unknown custom tags.
-    const preEscaped = structured
-      ? rawText.replace(/<(\/?(?:think|retrieving))>/gi, '&lt;$1&gt;')
-      : rawText;
+    // Preserve literal <think>/<retrieving> tags before DOMPurify strips
+    // unknown custom tags (in non-structured mode genuine reasoning segments
+    // have already been split out, so any remaining tags are literal code).
+    const preEscaped = rawText.replace(
+      /<(\/?(?:think|retrieving))>/gi,
+      '&lt;$1&gt;',
+    );
     // Escape standalone < and > outside matched <...> tags
     // so DOMPurify doesn't strip them as HTML.
     const safeContent = escapeUnmatchedAngleBrackets(preEscaped);
@@ -214,9 +216,7 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
       pipe(
         preprocessLaTeX,
         (value: string) =>
-          structured
-            ? value.replace(/<(\/?(?:think|retrieving))>/gi, '&lt;$1&gt;')
-            : value,
+          value.replace(/<(\/?(?:think|retrieving))>/gi, '&lt;$1&gt;'),
         // Entity decoding can expose a line-leading > after the first escape.
         escapeUnmatchedAngleBrackets,
       )(nextText),

@@ -123,4 +123,19 @@ describe('MarkdownContent', () => {
     expect(rendered).toContain('&lt;think&gt;notes&lt;/think&gt;');
     expect(rendered).toContain('&lt;retrieving&gt;ctx&lt;/retrieving&gt;');
   });
+
+  it('preserves literal <think> tags inside code blocks in non-structured mode', () => {
+    mockMarkdownRender.mockClear();
+    render(
+      <MarkdownContent
+        content={'Inline `<think>` and:\n\n```xml\n<think>\n```'}
+        loading={false}
+        reference={undefined as any}
+      />,
+    );
+
+    const combined = mockMarkdownRender.mock.calls.map((c) => c[0]).join('\n');
+    expect(combined).toContain('`&lt;think&gt;`');
+    expect(combined).toContain('&lt;think&gt;');
+  });
 });

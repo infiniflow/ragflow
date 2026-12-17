@@ -88,6 +88,18 @@ describe('useSmoothStreamText', () => {
       // Subsequent chunk wakes the loop again.
       rerender({ text: 'Hello world', loading: true });
       expect(rafSpy.mock.calls.length).toBe(callsAtRest + 1);
+
+      // Toggling loading false -> true with unchanged text must not stay truncated.
+      rerender({ text: 'Hello world', loading: false });
+      expect(result.current).toBe('Hello world');
+      rerender({ text: 'Hello world', loading: true });
+      while (queue.length > 0) {
+        const cb = queue.shift()!;
+        act(() => {
+          cb(now + 50);
+        });
+      }
+      expect(result.current).toBe('Hello world');
     } finally {
       rafSpy.mockRestore();
       cancelSpy.mockRestore();

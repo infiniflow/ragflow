@@ -138,7 +138,9 @@ export function ChatWorkingBar({ item, loading }: ChatWorkingBarProps) {
   const { t } = useTranslation();
   const phase = item.phase ?? item.status;
   const isLive = loading || isLiveTurnPhase(phase);
-  const turnKey = item.turn_id ?? item.clientKey ?? item.id;
+  // Prefer immutable clientKey so the first SSE frame adding `turn_id` does
+  // not change the timer key and reset the elapsed baseline to 0.
+  const turnKey = item.clientKey ?? item.turn_id ?? item.id;
 
   const serverElapsedMs = item.turn_view?.elapsed_ms ?? 0;
   const serverElapsedRef = useRef(serverElapsedMs);
