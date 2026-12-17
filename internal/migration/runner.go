@@ -13,7 +13,6 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 )
 
@@ -64,9 +63,8 @@ func NeedsMigration(ctx context.Context, db *gorm.DB, allowNewerDatabase bool) (
 			return false, fmt.Errorf("application database version %06d is older than database version %06d. Upgrade the application before starting. Use --not-check-database to override", appDatabaseVersion, latest)
 		}
 		common.Warn(fmt.Sprintf("Starting with database version %06d and application database version %06d. The application may not work correctly", latest, appDatabaseVersion))
-		return false, nil
 	}
-	return dao.ChatChannelConversationNeedsMigration(ctx, db)
+	return false, nil
 }
 
 // Migrate upgrades the metadata database for standalone startup or --migrate.
@@ -117,7 +115,7 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 			return err
 		}
 	}
-	return dao.MigrateChatChannelConversations(ctx, db)
+	return nil
 }
 
 func readVersion(ctx context.Context, db *gorm.DB) (latest int, initialized bool, err error) {

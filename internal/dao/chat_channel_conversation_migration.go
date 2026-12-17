@@ -28,25 +28,6 @@ import (
 	"ragflow/internal/entity"
 )
 
-// ChatChannelConversationNeedsMigration detects historical channel conversations
-// that received the ordinary-session default when source was introduced.
-func ChatChannelConversationNeedsMigration(ctx context.Context, db *gorm.DB) (bool, error) {
-	return visitChatChannelConversations(ctx, db, func(query *gorm.DB) (bool, error) {
-		var count int64
-		err := query.Count(&count).Error
-		return count != 0, err
-	})
-}
-
-// MigrateChatChannelConversations restores only proven channel sources without
-// changing conversation identity, ownership, timestamps, or history.
-func MigrateChatChannelConversations(ctx context.Context, db *gorm.DB) error {
-	_, err := visitChatChannelConversations(ctx, db, func(query *gorm.DB) (bool, error) {
-		return false, query.UpdateColumn("source", entity.ChatSessionSourceChatChannel).Error
-	})
-	return err
-}
-
 // RepairChatChannelConversation repairs a deterministic session only after the
 // caller has authorized use of the channel and execution of its bound target.
 func RepairChatChannelConversation(ctx context.Context, db *gorm.DB, targetID, channelID, externalID string, agent bool) error {
@@ -95,7 +76,9 @@ func chatChannelConversationID(targetID, channelID, externalID string) string {
 	return hex.EncodeToString(hash[:16])
 }
 
-func visitChatChannelConversations(ctx context.Context, db *gorm.DB, visit func(*gorm.DB) (bool, error)) (bool, error) {
+// MigrateChatChannelConversations restores only proven channel sources without
+// changing conversation identity, ownership, timestamps, or history.
+func MigrateChatChannelConversations(ctx context.Context, db *gorm.DB) error {
 	db = db.WithContext(ctx)
 	for _, table := range []struct {
 		name    string
@@ -106,14 +89,14 @@ func visitChatChannelConversations(ctx context.Context, db *gorm.DB, visit func(
 		{"chat_channel", []string{"id", "tenant_id"}},
 	} {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return err
 		}
 		if !db.Migrator().HasTable(table.name) {
-			return false, ctx.Err()
+			return ctx.Err()
 		}
 		columns, err := db.Migrator().ColumnTypes(table.name)
 		if err != nil {
-			return false, fmt.Errorf("inspect channel conversation table %s: %w", table.name, err)
+			return fmt.Errorf("inspect channel conversation table %s: %w", table.name, err)
 		}
 		present := make(map[string]bool, len(columns))
 		for _, column := range columns {
@@ -121,7 +104,7 @@ func visitChatChannelConversations(ctx context.Context, db *gorm.DB, visit func(
 		}
 		for _, column := range table.columns {
 			if !present[column] {
-				return false, nil
+				return nil
 			}
 		}
 	}
@@ -140,14 +123,14 @@ func visitChatChannelConversations(ctx context.Context, db *gorm.DB, visit func(
 			Where("name LIKE ?", "channel:%").
 			Order("id").Limit(100).Find(&rows).Error
 		if err != nil {
-			return false, fmt.Errorf("read historical channel conversations: %w", err)
+			return fmt.Errorf("read historical channel conversations: %w", err)
 		}
 		if len(rows) == 0 {
-			return false, nil
+			return nil
 		}
 		for _, row := range rows {
 			if err := ctx.Err(); err != nil {
-				return false, err
+				return err
 			}
 			name, ok := strings.CutPrefix(row.Name, "channel:")
 			if !ok {
@@ -168,12 +151,9 @@ func visitChatChannelConversations(ctx context.Context, db *gorm.DB, visit func(
 				Where("id = ? AND dialog_id = ? AND name = ? AND source = ?", row.ID, row.DialogID, row.Name, entity.ChatSessionSourceNormal).
 				Where("user_id IS NULL OR user_id = ?", "").
 				Where("EXISTS (?)", relationship)
-			stop, err := visit(query)
+			err := query.UpdateColumn("source", entity.ChatSessionSourceChatChannel).Error
 			if err != nil {
-				return false, fmt.Errorf("migrate channel conversation %s: %w", row.ID, err)
-			}
-			if stop {
-				return true, nil
+				return fmt.Errorf("migrate channel conversation %s: %w", row.ID, err)
 			}
 		}
 		lastID = rows[len(rows)-1].ID
