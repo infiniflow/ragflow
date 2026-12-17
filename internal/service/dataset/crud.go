@@ -239,12 +239,23 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	modelCtx := permission.WithTenantID(ctx, tenantID)
 	embdID, tenantEmbdID := "", ""
 	if embeddingModel == "" {
-		embeddingInfo, embeddingErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeEmbedding)
-		if embeddingErr == nil {
-			embdID = service.ModelReference(embeddingInfo)
-			tenantEmbdID = embeddingInfo.ID
-		} else if !errors.Is(embeddingErr, service.ErrNoDefaultModel) {
-			return nil, common.CodeServerError, embeddingErr
+		// A gp- default must round-trip unchanged into tenant_embd_id. Resolving
+		// it here would pin the dataset to whichever member the picker chose and
+		// strip the group's failover provenance.
+		if defaultRef, refErr := modelFactory.DefaultModelReference(modelCtx, entity.ModelTypeEmbedding); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(defaultRef); isGroup {
+				embdID = defaultRef
+				tenantEmbdID = defaultRef
+			}
+		}
+		if tenantEmbdID == "" {
+			embeddingInfo, embeddingErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeEmbedding)
+			if embeddingErr == nil {
+				embdID = service.ModelReference(embeddingInfo)
+				tenantEmbdID = embeddingInfo.ID
+			} else if !errors.Is(embeddingErr, service.ErrNoDefaultModel) {
+				return nil, common.CodeServerError, embeddingErr
+			}
 		}
 	}
 	if embeddingModel != "" {
@@ -254,6 +265,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		}
 		embdID = embeddingModel
 		tenantEmbdID = ""
+		if _, isGroup := common.ParseGroupModelRef(embeddingModel); isGroup {
+			tenantEmbdID = embeddingModel
+		}
 	}
 	if embdID != "" && tenantEmbdID == "" {
 		target, err := modelFactory.ResolveInfo(modelCtx, entity.ModelTypeEmbedding, embdID)

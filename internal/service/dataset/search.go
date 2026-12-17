@@ -362,7 +362,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	// Each gp- group gets its own failover layer: an embedding failure flips
 	// and cascades the embedding group, a rerank failure flips and cascades the
 	// rerank group. The pipeline is read-only, so replay is safe.
-	embdRef := kbRecords[0].EmbdID
+	embdRef := ptrStringValue(kbRecords[0].TenantEmbdID)
 	targets := nlp.RetrievalFailoverTargets(embdRef, rerankID, tenantIDs[0], rerankFailoverTenantID)
 
 	runRetrieval := func(ctx context.Context, embeddingModel *modelModule.EmbeddingModel, rerankModel *modelModule.RerankModel) (*service.SearchDatasetsResponse, error) {

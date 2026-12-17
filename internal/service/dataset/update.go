@@ -325,9 +325,15 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				return errors.New(message)
 			}
 			if effectiveEmbdID != "" && tenantEmbdID == "" {
-				target, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, effectiveEmbdID)
-				if err == nil {
-					tenantEmbdID = target.ID
+				if _, isGroup := common.ParseGroupModelRef(effectiveEmbdID); isGroup {
+					// Keep the gp- reference so retrieval keeps failing over across
+					// the group; resolving it would pin one picked member.
+					tenantEmbdID = effectiveEmbdID
+				} else {
+					target, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, effectiveEmbdID)
+					if err == nil {
+						tenantEmbdID = target.ID
+					}
 				}
 			}
 			updates["embd_id"] = effectiveEmbdID
