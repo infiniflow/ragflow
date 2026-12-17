@@ -284,7 +284,11 @@ func (c *WebDAVConnector) OpenPrune(ctx context.Context, request PruneRequest) (
 	}
 	documents := make([]SlimDocument, 0, len(files))
 	for _, file := range files {
-		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.sizeThreshold {
+		// The retain set answers whether the source still exists, not whether
+		// the connector can download it under the current threshold. Filtering
+		// by size here would let DeleteStale remove a stored document whose
+		// source is still present once the threshold drops below its size.
+		if !c.isAcceptedExtension(file) {
 			continue
 		}
 		documents = append(documents, SlimDocument{SourceID: c.sourceID(file.url)})
@@ -833,9 +837,10 @@ func normalizeWebDAVPath(remotePath string) string {
 }
 
 // webDAVSizeThreshold returns the configured blob size threshold. Both the sync
-// listing and the download bound use it verbatim: a file the threshold allows
-// must sync, and prune must still report a file above it as present, because
-// dropping it would let DeleteStale remove a document whose source still exists.
+// listing and the download bound use it verbatim, so a file the threshold allows
+// must sync. Prune deliberately ignores it: its retain set answers whether the
+// source still exists, and dropping an oversized file there would let
+// DeleteStale remove a stored document whose source is still present.
 func webDAVSizeThreshold() int64 {
 	if n := common.GetEnvInt("BLOB_STORAGE_SIZE_THRESHOLD", 0); n > 0 {
 		return int64(n)
