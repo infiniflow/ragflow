@@ -2,7 +2,13 @@
 
 package migration
 
-import "gorm.io/gorm"
+import (
+	"context"
+
+	"gorm.io/gorm"
+)
+
+func migrateDatasetAvailability(context.Context, *gorm.DB) error { return nil }
 
 func prepareDatasetModels(*gorm.DB) error { return nil }
 

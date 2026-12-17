@@ -46,6 +46,16 @@ func WithRequestCache(ctx context.Context) context.Context { return ctx }
 // ResourcePermissionFilterEnabled reports whether resource permission-bit filtering is available.
 func ResourcePermissionFilterEnabled() bool { return false }
 
+func CheckDatasetFileAccess(context.Context, *gorm.DB, *entity.File) error { return nil }
+
+func ApplyDatasetAvailability(_ context.Context, _, query *gorm.DB, _ string) *gorm.DB {
+	return query
+}
+
+func ApplyDatasetFileAvailability(_ context.Context, _, query *gorm.DB) *gorm.DB {
+	return query
+}
+
 // CheckModelGroupUse keeps the model-group call site edition-independent.
 // Model groups are unsupported in OSS, so the group resolver returns its
 // usual unsupported-reference error after this no-op.

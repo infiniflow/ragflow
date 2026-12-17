@@ -620,6 +620,9 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 		}
 
+		if err := deleteDatasetAvailabilityTxEE(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset availability: %w", err)
+		}
 		if err := tx.Where("id = ?", kb.ID).Delete(&entity.Knowledgebase{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 		}

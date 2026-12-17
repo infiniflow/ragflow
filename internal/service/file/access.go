@@ -52,6 +52,10 @@ func checkFileAccessForOwner(ctx context.Context, file *entity.File, operation p
 	if file.TenantID != tenantID {
 		return permission.ErrResourceNotFound
 	}
+	ctx = permission.WithTenantID(ctx, tenantID)
+	if err := permission.CheckDatasetFileAccess(ctx, dao.DB, file); err != nil {
+		return err
+	}
 	action := permission.ActionRead
 	if operation != permission.OperationRead {
 		action = permission.ActionWrite

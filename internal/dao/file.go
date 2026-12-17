@@ -72,8 +72,8 @@ func (dao *FileDAO) GetByPfID(ctx context.Context, db *gorm.DB, tenantID, pfID s
 	return dao.getByPfID(ctx, db, tenantID, "", pfID, page, pageSize, terms, keywords, excludeSkills, visibilityScopes...)
 }
 
-func (dao *FileDAO) GetByPfIDForOwner(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, pfID string, page, pageSize int, terms []OrderTerm, keywords string, excludeSkills bool) ([]*entity.File, int64, error) {
-	return dao.getByPfID(ctx, db, tenantID, ownerUserID, pfID, page, pageSize, terms, keywords, excludeSkills)
+func (dao *FileDAO) GetByPfIDForOwner(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, pfID string, page, pageSize int, terms []OrderTerm, keywords string, excludeSkills bool, visibilityScopes ...func(*gorm.DB) *gorm.DB) ([]*entity.File, int64, error) {
+	return dao.getByPfID(ctx, db, tenantID, ownerUserID, pfID, page, pageSize, terms, keywords, excludeSkills, visibilityScopes...)
 }
 
 func (dao *FileDAO) getByPfID(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, pfID string, page, pageSize int, terms []OrderTerm, keywords string, excludeSkills bool, visibilityScopes ...func(*gorm.DB) *gorm.DB) ([]*entity.File, int64, error) {

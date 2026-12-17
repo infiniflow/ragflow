@@ -23,6 +23,13 @@ import (
 
 type userIDContextKey struct{}
 type tenantIDContextKey struct{}
+type publicExecutionContextKey struct{}
+
+// WithPublicExecution marks trusted public credentials that must not inherit
+// the backing account's resource ownership.
+func WithPublicExecution(ctx context.Context) context.Context {
+	return context.WithValue(ctx, publicExecutionContextKey{}, true)
+}
 
 var (
 	ErrUnauthenticated    = errors.New("permission: user is required")
@@ -179,6 +186,7 @@ const (
 // independent facts: the resource tenant, creator, and permission owner need
 // not be the same identity.
 type Resource struct {
+	datasetID         string
 	rootFolder        bool
 	integrationItem   string
 	aclID             string // Optional resource ID used to look up grants.
