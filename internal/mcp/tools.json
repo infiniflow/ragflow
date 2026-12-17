@@ -78,7 +78,7 @@
           "type": "integer",
           "minimum": 512,
           "maximum": 100000,
-          "description": "精简时默认整页最多 1600 字符。若 truncated 为 true，可增大上限重查本页"
+          "description": "精简时默认整页最多 1600 字符、每段最多 500 字符。若 truncated 为 true，将 compact 设为 false 并增大或省略 max_chars 后重查本页，可恢复完整段落与整页结果"
         },
         "shared_source": {
           "type": "boolean",

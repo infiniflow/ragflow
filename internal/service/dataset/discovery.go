@@ -101,39 +101,91 @@ func (d *DatasetService) matchDatasetDocuments(ctx context.Context, visible *gor
 	const maxDocs = 512
 	const maxSources = 32
 	db := dao.DB.WithContext(ctx)
+	partial := false
+
+	// Check document readability in batches before the result window, walking
+	// matching candidates in id order. Unreadable candidates cannot consume the
+	// 512-document window and hide readable matches behind them.
 	var docs []struct{ ID, KbID string }
-	q := db.Table("document").Select("id, kb_id").Where("status = ? AND kb_id IN (?)", string(entity.StatusValid), visible.Select("knowledgebase.id"))
-	filter := db.Session(&gorm.Session{NewDB: true})
-	if db.Dialector.Name() == "sqlite" {
-		filter = filter.Where("CAST(parser_config AS TEXT) LIKE '%tag_file_id%'")
-	} else {
-		filter = filter.Where("parser_config LIKE '%tag_file_id%'")
-	}
-	for _, pattern := range patterns {
-		filter = filter.Or("LOWER(name) LIKE ? ESCAPE '!'", pattern)
-	}
-	if err := q.Where(filter).Order("id").Limit(maxDocs + 1).Scan(&docs).Error; err != nil {
-		return nil, false, err
+	cursor := ""
+	for {
+		filter := db.Session(&gorm.Session{NewDB: true})
+		if db.Dialector.Name() == "sqlite" {
+			filter = filter.Where("CAST(parser_config AS TEXT) LIKE '%tag_file_id%'")
+		} else {
+			filter = filter.Where("parser_config LIKE '%tag_file_id%'")
+		}
+		for _, pattern := range patterns {
+			filter = filter.Or("LOWER(name) LIKE ? ESCAPE '!'", pattern)
+		}
+		q := db.Table("document").Select("document.id, document.kb_id").
+			Where("document.status = ? AND document.kb_id IN (?)", string(entity.StatusValid), visible.Select("knowledgebase.id"))
+		if cursor != "" {
+			q = q.Where("document.id > ?", cursor)
+		}
+		var batch []struct{ ID, KbID string }
+		if err := q.Where(filter).Order("document.id").Limit(maxDocs + 1).Scan(&batch).Error; err != nil {
+			return nil, false, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		hasMoreRows := len(batch) > maxDocs
+		if hasMoreRows {
+			batch = batch[:maxDocs]
+		}
+		batchDatasetIDs := make([]string, 0, len(batch))
+		batchDocIDs := make([]string, 0, len(batch))
+		seenDatasets := make(map[string]bool)
+		for _, doc := range batch {
+			batchDocIDs = append(batchDocIDs, doc.ID)
+			if !seenDatasets[doc.KbID] {
+				seenDatasets[doc.KbID] = true
+				batchDatasetIDs = append(batchDatasetIDs, doc.KbID)
+			}
+		}
+		readable, err := permission.ListReadableDocumentIDs(ctx, db, batchDatasetIDs, batchDocIDs)
+		if err != nil {
+			return nil, false, err
+		}
+		readableSet := make(map[string]struct{}, len(readable))
+		for _, id := range readable {
+			readableSet[id] = struct{}{}
+		}
+		for _, doc := range batch {
+			if _, ok := readableSet[doc.ID]; !ok {
+				continue
+			}
+			if len(docs) == maxDocs {
+				partial = true
+				break
+			}
+			docs = append(docs, doc)
+		}
+		if partial {
+			break
+		}
+		if len(docs) == maxDocs {
+			// The window is full; more candidate rows exist in another batch.
+			partial = hasMoreRows
+			break
+		}
+		if !hasMoreRows {
+			break
+		}
+		cursor = batch[len(batch)-1].ID
 	}
 	if len(docs) == 0 {
-		return nil, false, nil
+		return nil, partial, nil
 	}
-	partial := len(docs) > maxDocs
 	var ids, docIDs []string
 	seen := make(map[string]bool)
-	for _, doc := range docs[:min(len(docs), maxDocs)] {
+	for _, doc := range docs {
 		docIDs = append(docIDs, doc.ID)
 		if !seen[doc.KbID] {
 			seen[doc.KbID] = true
 			ids = append(ids, doc.KbID)
 		}
-	}
-	readable, err := permission.ListReadableDocumentIDs(ctx, db, ids, docIDs)
-	if err != nil {
-		return nil, false, err
-	}
-	if len(readable) == 0 {
-		return nil, partial, nil
 	}
 	var sources []struct {
 		KbID         string
@@ -142,7 +194,7 @@ func (d *DatasetService) matchDatasetDocuments(ctx context.Context, visible *gor
 		ParserConfig entity.JSONMap `gorm:"type:longtext"`
 	}
 	// Read titles and tag sources only after checking document permissions.
-	err = db.Table("document").Select("document.kb_id,knowledgebase.tenant_id,document.name,document.parser_config").Joins("JOIN knowledgebase ON knowledgebase.id = document.kb_id").Where("document.id IN ? AND document.kb_id IN ?", readable, ids).Order("document.id").Scan(&sources).Error
+	err := db.Table("document").Select("document.kb_id,knowledgebase.tenant_id,document.name,document.parser_config").Joins("JOIN knowledgebase ON knowledgebase.id = document.kb_id").Where("document.id IN ? AND document.kb_id IN ?", docIDs, ids).Order("document.id").Scan(&sources).Error
 	if err != nil {
 		return nil, false, err
 	}

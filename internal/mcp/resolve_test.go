@@ -94,6 +94,24 @@ func TestResolveDatasets(t *testing.T) {
 	}
 }
 
+func TestResolveDatasetWildcardName(t *testing.T) {
+	var calls [][2]string
+	c := NewServiceConnector(func(_ context.Context, _, _ int, name, keyword string) ([]map[string]any, int64, error) {
+		calls = append(calls, [2]string{name, keyword})
+		if name == "%" {
+			return []map[string]any{{"id": "pct", "name": "%"}}, 1, nil
+		}
+		return []map[string]any{{"id": "wild", "name": "RAD notes"}}, 1, nil
+	}, nil, nil)
+	got, err := c.ResolveDatasets(t.Context(), ResolveRequest{NameHint: "%", Limit: 5})
+	if err != nil || len(got.Datasets) != 1 || got.Datasets[0].ID != "pct" {
+		t.Fatalf("wildcard-name dataset: %+v %v", got, err)
+	}
+	if len(calls) != 2 || calls[0] != [2]string{"%", ""} || calls[1] != [2]string{"", "%"} {
+		t.Fatalf("lookups = %v, want exact-name then partial lookup", calls)
+	}
+}
+
 func TestResolveDatasetEvidence(t *testing.T) {
 	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
 		t.Fatal(err)

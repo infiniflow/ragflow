@@ -2,6 +2,8 @@ package dataset
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 
 	"ragflow/internal/dao"
@@ -50,5 +52,46 @@ func TestFindDatasetCandidates(t *testing.T) {
 	}
 	if _, _, err = ds.FindDatasetCandidates(t.Context(), []string{"差旅"}); err == nil {
 		t.Fatal("unauthenticated discovery")
+	}
+}
+
+func TestFindDatasetCandidatesScansPastUnreadableDocuments(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	const datasetID = "423e4567e89b12d3a456426614174000"
+	insertAggregateTagsKB(t, datasetID, "alice", string(entity.TenantPermissionMe), "", 1)
+	docs := make([]entity.Document, 0, 513)
+	for i := 0; i < 512; i++ {
+		id := fmt.Sprintf("doc-%04d", i)
+		docs = append(docs, entity.Document{
+			ID:           id,
+			KbID:         datasetID,
+			Name:         sptr("needle hidden " + id),
+			UserID:       "bob",
+			CreatedBy:    "bob",
+			ParserConfig: entity.JSONMap{},
+			Status:       sptr(string(entity.StatusValid)),
+		})
+	}
+	docs = append(docs, entity.Document{
+		ID:           "doc-9999",
+		KbID:         datasetID,
+		Name:         sptr("needle readable"),
+		UserID:       "alice",
+		CreatedBy:    "alice",
+		ParserConfig: entity.JSONMap{},
+		Status:       sptr(string(entity.StatusValid)),
+	})
+	if err := dao.DB.CreateInBatches(docs, 200).Error; err != nil {
+		t.Fatalf("insert test documents: %v", err)
+	}
+	ds := testDatasetServiceForAggregateTags(t, func(context.Context, string, string) (map[string]int, error) {
+		return nil, nil
+	})
+	ctx := withDatasetTestContext(t.Context(), "alice", "alice")
+	rows, partial, err := ds.FindDatasetCandidates(ctx, []string{"needle"})
+	if err != nil || partial || len(rows) != 1 || rows[0]["id"] != datasetID ||
+		!slices.Contains(rows[0]["documents"].([]string), "needle") {
+		t.Fatalf("rows=%v partial=%v err=%v", rows, partial, err)
 	}
 }

@@ -59,15 +59,16 @@ func (c *ServiceConnector) ResolveDatasets(ctx context.Context, req ResolveReque
 	out := &ResolveOutput{Datasets: []DatasetCandidate{}}
 	var rows []map[string]any
 	if hint != "" {
-		if strings.Trim(hint, "%_ ") != "" {
-			for _, pair := range [][2]string{{hint, ""}, {"", hint}} {
-				page, total, err := c.listDatasets(ctx, 1, 20, pair[0], pair[1])
-				if err != nil {
-					return nil, err
-				}
-				out.HasMore = out.HasMore || total > int64(len(page))
-				rows = append(rows, page...)
+		// Run the exact-name lookup for every nonblank hint, including names
+		// made only of LIKE wildcard characters such as "%" or "_". Wildcard
+		// escaping applies to the partial lookup inside the listing service.
+		for _, pair := range [][2]string{{hint, ""}, {"", hint}} {
+			page, total, err := c.listDatasets(ctx, 1, 20, pair[0], pair[1])
+			if err != nil {
+				return nil, err
 			}
+			out.HasMore = out.HasMore || total > int64(len(page))
+			rows = append(rows, page...)
 		}
 	} else if len(terms)+len(expanded) > 0 {
 		if c.FindDatasets == nil {

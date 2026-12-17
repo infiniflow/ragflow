@@ -28,7 +28,7 @@ Retrieves relevant chunks from datasets available to the authenticated user. Cal
 | `dataset_ids` | array of strings | Unless searching all | — | Nonempty list of authorized dataset IDs. |
 | `search_all` | boolean | No | `false` | Set to `true` only for an explicit cross-dataset request. Omit `dataset_ids` in that case. |
 | `compact` | boolean | No | `true` | Keep chunk ID, document and dataset IDs and names, similarity, and up to the first 500 characters of each passage. |
-| `shared_source` | boolean | No | `true` | Requires `compact=true`. If at least two hits share the same nonempty document and dataset IDs and names, read these four fields from the top-level `source` once. Otherwise read them from each chunk. |
+| `shared_source` | boolean | No | `true` | Requires `compact=true`. If there are at least two hits and all hits share the same nonempty document and dataset IDs and names, read these four fields from the top-level `source` once. Otherwise read them from each chunk. |
 | `max_chars` | integer | No | 1,600 in compact mode | Limit the entire JSON text to 512–100,000 Unicode code points, including escaping and metadata. |
 | `document_ids` | array of strings | No | All documents in the selected datasets | Limits retrieval to the specified documents. |
 | `page` | integer | No | `1` | Minimum `1`. |

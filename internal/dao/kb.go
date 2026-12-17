@@ -292,7 +292,8 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 	}
 
 	if keywords != "" {
-		query = query.Where("LOWER(knowledgebase.name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
+		escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(keywords))
+		query = query.Where("LOWER(knowledgebase.name) LIKE ? ESCAPE '!'", "%"+escaped+"%")
 	}
 
 	if parserID != "" {

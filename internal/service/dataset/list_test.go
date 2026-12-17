@@ -83,6 +83,22 @@ func TestDatasetServiceListDatasetsIDsAccessibleViaTeamTenant(t *testing.T) {
 	}
 }
 
+func TestDatasetServiceListDatasetsKeywordsMatchLiterally(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-a", "tenant-1", "RAD notes")
+	insertDatasetUpdateKB(t, "kb-b", "tenant-1", "R_D archive")
+
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	data, total, code, err := testDatasetListService(t).ListDatasets(ctx,
+		"", "", 1, 30, []dao.OrderTerm{{Column: "create_time", Desc: true}},
+		"R_D", nil, "", "", nil, 0,
+	)
+	if err != nil || code != common.CodeSuccess || total != 1 || len(data) != 1 || data[0]["id"] != "kb-b" {
+		t.Fatalf("ListDatasets keywords = (%v, total=%d, code=%d, err=%v), want only literal match kb-b", data, total, code, err)
+	}
+}
+
 func TestDatasetServiceListDatasetsAndFiltersUseAuthorizedScope(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)

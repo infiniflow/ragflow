@@ -118,19 +118,34 @@ func diversifyDatasets(indices []int, ids []string, fields map[string]map[string
 	return append(first, rest...)
 }
 
+// evidenceText returns the lowercased text an evidence term is matched
+// against. Elasticsearch/OpenSearch store analyzer tokens (stemmed, space
+// separated) in content_ltks and title_tks, so matching the connector's
+// analyzed query terms against those fields keeps stemming consistent.
+// Infinity maps the same fields to the raw text; an unchanged value falls back
+// to the raw field.
+func evidenceText(raw, analyzed string) string {
+	if analyzed != "" && analyzed != raw {
+		return strings.ToLower(analyzed)
+	}
+	return strings.ToLower(raw)
+}
+
 // evidenceRank orders supported candidates without changing the reported
 // similarity or its threshold. Exact questions take priority over partial hits.
 func evidenceRank(question string, terms []string, chunk map[string]any, score float64) (float64, bool) {
-	body, _ := chunk["content_with_weight"].(string)
-	title, _ := chunk["docnm_kwd"].(string)
-	body = strings.ToLower(body)
-	title = strings.ToLower(title)
+	rawBody, _ := chunk["content_with_weight"].(string)
+	rawTitle, _ := chunk["docnm_kwd"].(string)
+	bodyTokens, _ := chunk["content_ltks"].(string)
+	titleTokens, _ := chunk["title_tks"].(string)
+	body := strings.ToLower(rawBody)
+	evidenceBody := evidenceText(rawBody, bodyTokens)
+	evidenceTitle := evidenceText(rawTitle, titleTokens)
 	hits, early := 0, 0.0
 	for _, term := range terms {
-		pos := strings.Index(body, term)
-		if pos >= 0 || strings.Contains(title, term) {
+		if strings.Contains(evidenceBody, term) || strings.Contains(evidenceTitle, term) {
 			hits++
-			if pos >= 0 {
+			if pos := strings.Index(body, term); pos >= 0 {
 				// Give a term at byte 64 half the weight of a heading match.
 				early += 64 / float64(64+pos)
 			}
@@ -1300,6 +1315,17 @@ func (r *RetrievalSearchRequest) GetFilters() map[string]interface{} {
 
 // RetrievalByChildren aggregates child chunks into parent chunks
 func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, docEngine engine.DocEngine, ctx context.Context) []map[string]interface{} {
+	return retrievalByChildren(chunks, tenantIDs, docEngine, ctx, false)
+}
+
+// RetrievalByChildrenKeepingOrder aggregates child chunks into parent chunks
+// while keeping the caller's order; evidence-ranked pages must not be
+// re-sorted by the children's average similarity during parent expansion.
+func RetrievalByChildrenKeepingOrder(chunks []map[string]interface{}, tenantIDs []string, docEngine engine.DocEngine, ctx context.Context) []map[string]interface{} {
+	return retrievalByChildren(chunks, tenantIDs, docEngine, ctx, true)
+}
+
+func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, docEngine engine.DocEngine, ctx context.Context, keepOrder bool) []map[string]interface{} {
 	common.Info("RetrievalByChildren started", zap.Int("chunks", len(chunks)), zap.Strings("tenantIDs", tenantIDs))
 
 	indexNames := buildIndexNames(tenantIDs)
@@ -1312,29 +1338,37 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	// rows that used hash(mom) without document scope.
 	type childChunk struct {
 		chunk map[string]interface{}
+		order int
 	}
 	type parentKey struct {
 		momID string
 		docID string
 		kbID  string
 	}
+	type orderedChunk struct {
+		chunk map[string]interface{}
+		order int
+	}
 	momChunks := make(map[parentKey][]childChunk)
-	remainingChunks := make([]map[string]interface{}, 0, len(chunks))
+	remaining := make([]orderedChunk, 0, len(chunks))
+	add := func(chunk map[string]interface{}, order int) {
+		remaining = append(remaining, orderedChunk{chunk: chunk, order: order})
+	}
 
-	for _, ck := range chunks {
+	for order, ck := range chunks {
 		momID, ok := ck["mom_id"].(string)
 		if !ok || momID == "" {
-			remainingChunks = append(remainingChunks, ck)
+			add(ck, order)
 			continue
 		}
 		kbID, _ := ck["kb_id"].(string)
 		docID, _ := ck["doc_id"].(string)
 		if docID == "" {
-			remainingChunks = append(remainingChunks, ck)
+			add(ck, order)
 			continue
 		}
 		key := parentKey{momID: momID, docID: docID, kbID: kbID}
-		momChunks[key] = append(momChunks[key], childChunk{chunk: ck})
+		momChunks[key] = append(momChunks[key], childChunk{chunk: ck, order: order})
 	}
 
 	if len(momChunks) == 0 {
@@ -1360,13 +1394,13 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		if err != nil {
 			common.Warn("Failed to get parent chunk", zap.String("momID", momID), zap.Error(err))
 			for _, child := range childList {
-				remainingChunks = append(remainingChunks, child.chunk)
+				add(child.chunk, child.order)
 			}
 			continue
 		}
 		if parentResult == nil || len(parentResult.Chunks) == 0 {
 			for _, child := range childList {
-				remainingChunks = append(remainingChunks, child.chunk)
+				add(child.chunk, child.order)
 			}
 			continue
 		}
@@ -1450,7 +1484,7 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			aggregated["highlight"] = hl
 		}
 
-		remainingChunks = append(remainingChunks, aggregated)
+		add(aggregated, childList[0].order)
 		if engine.Type(docEngine) == engine.EngineOpenGauss {
 			aggregated["vector"] = openGaussParentVector(parentMap, childList[0].chunk["vector"])
 			continue
@@ -1471,17 +1505,23 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 	}
 
-	// Sort by similarity descending
-	for i := 0; i < len(remainingChunks); i++ {
-		for j := i + 1; j < len(remainingChunks); j++ {
-			simI, _ := remainingChunks[i]["similarity"].(float64)
-			simJ, _ := remainingChunks[j]["similarity"].(float64)
-			if simJ > simI {
-				remainingChunks[i], remainingChunks[j] = remainingChunks[j], remainingChunks[i]
-			}
-		}
+	if keepOrder {
+		sort.SliceStable(remaining, func(i, j int) bool {
+			return remaining[i].order < remaining[j].order
+		})
+	} else {
+		// Sort by similarity descending
+		sort.SliceStable(remaining, func(i, j int) bool {
+			simI, _ := remaining[i].chunk["similarity"].(float64)
+			simJ, _ := remaining[j].chunk["similarity"].(float64)
+			return simI > simJ
+		})
 	}
 
+	remainingChunks := make([]map[string]interface{}, 0, len(remaining))
+	for _, entry := range remaining {
+		remainingChunks = append(remainingChunks, entry.chunk)
+	}
 	common.Info("RetrievalByChildren finished", zap.Int("momChunks", len(momChunks)), zap.Int("resultChunks", len(remainingChunks)))
 	return remainingChunks
 }

@@ -2039,4 +2039,54 @@ func TestEvidenceRank(t *testing.T) {
 	if !ok || !partial || a <= b {
 		t.Fatal("exact phrase should precede partial body support")
 	}
+	// Query terms are analyzer tokens (stemmed). Matching them against the
+	// analyzed passage fields keeps a term such as "compani" (company) from
+	// discarding a passage whose raw text spells "Company".
+	if _, ok := evidenceRank("company policy", []string{"compani"}, map[string]any{
+		"content_with_weight": "The company handbook",
+		"content_ltks":        "the compani handbook",
+		"docnm_kwd":           "Rules",
+		"title_tks":           "rule",
+	}, 0.3); !ok {
+		t.Fatal("stemmed term must match analyzed passage tokens")
+	}
+	if _, ok := evidenceRank("company policy", []string{"compani"}, map[string]any{
+		"content_with_weight": "The company handbook",
+		"docnm_kwd":           "Company Rules",
+		"title_tks":           "compani rule",
+	}, 0.3); !ok {
+		t.Fatal("stemmed term must match analyzed title tokens")
+	}
+	// Infinity aliases content_ltks/title_tks to the raw strings, so raw text
+	// matching (including CJK substrings) must keep working when the fields are
+	// not tokenized.
+	if _, ok := evidenceRank("差旅怎么报销", []string{"差旅"}, map[string]any{
+		"content_with_weight": "差旅报销制度",
+		"content_ltks":        "差旅报销制度",
+		"docnm_kwd":           "制度",
+		"title_tks":           "制度",
+	}, 0.3); !ok {
+		t.Fatal("raw analyzer fields must still match CJK substrings")
+	}
+}
+
+func TestRetrievalByChildrenKeepingOrderPreservesEvidenceOrder(t *testing.T) {
+	docEngine := &parentChunkScopeEngine{
+		engineType: engine.EngineElasticsearch,
+		parentChunk: map[string]interface{}{
+			"id": "parent", "doc_id": "doc-a", "kb_id": "kb-1", "content_with_weight": "parent text",
+		},
+	}
+	chunks := []map[string]interface{}{
+		{"chunk_id": "child", "mom_id": "parent", "doc_id": "doc-a", "kb_id": "kb-1", "similarity": 0.4, "term_similarity": 0.4, "vector_similarity": 0.4},
+		{"chunk_id": "plain", "doc_id": "doc-b", "kb_id": "kb-1", "content_with_weight": "plain text", "similarity": 0.9},
+	}
+	got := RetrievalByChildrenKeepingOrder(chunks, []string{"tenant-1"}, docEngine, t.Context())
+	if len(got) != 2 || got[0]["chunk_id"] != "parent" || got[1]["chunk_id"] != "plain" {
+		t.Fatalf("ordered result = %#v, want parent then plain", got)
+	}
+	sorted := RetrievalByChildren(chunks, []string{"tenant-1"}, docEngine, t.Context())
+	if len(sorted) != 2 || sorted[0]["chunk_id"] != "plain" || sorted[1]["chunk_id"] != "parent" {
+		t.Fatalf("similarity-sorted result = %#v, want plain then parent", sorted)
+	}
 }
