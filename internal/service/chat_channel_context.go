@@ -54,6 +54,14 @@ func PrepareChatChannelCompletion(ctx context.Context, execution ChatChannelExec
 	if err := validateChannelBinding(ctx, channel.ChatID, channel.AgentID); err != nil {
 		return ctx, "", err
 	}
+	if !agent {
+		if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: targetID}, permission.OperationRun); err != nil {
+			return ctx, "", err
+		}
+	}
+	if err := dao.RepairChatChannelConversation(ctx, dao.DB, targetID, channel.ID, execution.ChatID, agent); err != nil {
+		return ctx, "", err
+	}
 	sessionID := channelSessionID(targetID, channel.ID, execution.ChatID)
 	if agent {
 		session, err := dao.NewAPI4ConversationDAO().GetMetadataBySessionID(ctx, dao.DB, sessionID, targetID)
@@ -69,9 +77,6 @@ func PrepareChatChannelCompletion(ctx context.Context, execution ChatChannelExec
 		ctx = WithAgentSessionID(ctx, sessionID)
 		ctx = context.WithValue(ctx, channelAgentRunContextKey{}, true)
 		return withAgentChannelName(ctx, channel.Name), sessionID, nil
-	}
-	if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: targetID}, permission.OperationRun); err != nil {
-		return ctx, "", err
 	}
 	session, err := NewChatSessionService().GetOrCreateForChannel(ctx, targetID, channel.ID, execution.ChatID, question, channel.Name)
 	if err != nil {
