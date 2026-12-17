@@ -284,6 +284,10 @@ func (o *OneCLITool) gatewayBase(ctx context.Context) (string, error) {
 	return scheme + "://" + strings.TrimSuffix(session.Gateway.Address, standardPort), nil
 }
 
+// errOnecliCleartext marks a request that would send the session token over
+// plain http to a public address.
+var errOnecliCleartext = errors.New("onecli: cleartext to a public address")
+
 // send performs one request to OneCLI. The URL passes the SSRF guard and the
 // connection is pinned to the validated IP. Redirects are never followed, so
 // the session token cannot be forwarded to another host, and nothing is
@@ -292,6 +296,13 @@ func (o *OneCLITool) send(ctx context.Context, method, rawURL, body string, head
 	_, pinnedIP, err := o.resolve(rawURL)
 	if err != nil {
 		return nil, err
+	}
+	// Plain http would carry the session token in cleartext, so it is allowed
+	// only toward a non-public address (a self-hosted OneCLI, which the SSRF
+	// guard admits only with ALLOW_ANY_HOST). The check uses the pinned IP,
+	// the address that is actually dialed.
+	if !strings.HasPrefix(strings.ToLower(rawURL), "https://") && !isNonGlobalIP(pinnedIP) {
+		return nil, errOnecliCleartext
 	}
 	client := o.helper.pinnedClient(pinnedIP)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -465,6 +476,8 @@ func onecliSessionError(status int, raw []byte) error {
 // includes the address or the transport error text.
 func onecliTransportError(what string, err error) error {
 	switch {
+	case errors.Is(err, errOnecliCleartext):
+		return fmt.Errorf("onecli: %s is at a public address without https, so the session token would be sent unencrypted; use an https:// address", what)
 	case errors.Is(err, ErrSSRFBlocked):
 		return fmt.Errorf("onecli: %s is at a private address, which is blocked; set ALLOW_ANY_HOST to reach a self-hosted OneCLI", what)
 	case errors.Is(err, context.Canceled):

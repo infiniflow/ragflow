@@ -536,6 +536,52 @@ func TestOneCLI_PrivateAPIAddressIsBlockedByTheSSRFGuard(t *testing.T) {
 	}
 }
 
+func TestOneCLI_PlainHTTPToAPublicAddressIsRefused(t *testing.T) {
+	publicIP := net.ParseIP("93.184.216.34")
+
+	t.Run("the OneCLI API", func(t *testing.T) {
+		fake := newOnecliFake(t)
+		resolve := func(string) (string, net.IP, error) { return "onecli.example", publicIP, nil }
+		tool := newOneCLITool(nil, onecliTestToken, "http://onecli.example", resolve)
+		env, raw := onecliRun(t, tool, map[string]any{"url": "https://" + onecliTestHost + "/v1/items"})
+		if !strings.Contains(env.Error, "the OneCLI API is at a public address without https") {
+			t.Errorf("_ERROR = %q, want the cleartext refusal", env.Error)
+		}
+		if strings.Contains(raw, onecliTestToken) || strings.Contains(raw, "onecli.example") {
+			t.Errorf("result leaks the token or the address: %s", raw)
+		}
+		if len(fake.auth) != 0 {
+			t.Errorf("the token was sent %d time(s), want 0", len(fake.auth))
+		}
+	})
+
+	t.Run("the gateway named by the API", func(t *testing.T) {
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"gateway":{"address":"gw.example:80","scheme":"http"}}`))
+		}))
+		defer api.Close()
+		resolve := func(rawURL string) (string, net.IP, error) {
+			u, err := url.Parse(rawURL)
+			if err != nil {
+				return "", nil, err
+			}
+			if u.Hostname() == "gw.example" {
+				return u.Hostname(), publicIP, nil
+			}
+			return u.Hostname(), net.ParseIP("127.0.0.1"), nil
+		}
+		tool := newOneCLITool(nil, onecliTestToken, api.URL, resolve)
+		env, raw := onecliRun(t, tool, map[string]any{"url": "https://" + onecliTestHost + "/v1/items"})
+		if !strings.Contains(env.Error, "the OneCLI gateway is at a public address without https") {
+			t.Errorf("_ERROR = %q, want the cleartext refusal", env.Error)
+		}
+		if strings.Contains(raw, onecliTestToken) || strings.Contains(raw, "gw.example") {
+			t.Errorf("result leaks the token or the address: %s", raw)
+		}
+	})
+}
+
 func TestOneCLI_GatewayAddressFromTheAPIIsChecked(t *testing.T) {
 	for _, address := range []string{"", "evil.test/path:80", "user@evil.test:80", "evil.test"} {
 		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

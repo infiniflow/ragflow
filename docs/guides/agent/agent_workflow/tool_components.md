@@ -1017,8 +1017,9 @@ The tool returns a JSON object with the HTTP `status` and the response `body` as
 
 #### Security boundaries
 
-- Requests are sent once, without retries or redirects, to HTTPS addresses only.
+- The API call itself must use HTTPS, and it is sent once, without retries or redirects.
 - The session token is sent only to the OneCLI API and gateway, is not part of the arguments the model sees, and is removed from the tool's output.
+- The OneCLI API and gateway must use HTTPS when they are at a public address. Plain `http://` is accepted only for a self-hosted OneCLI at a private or local address, where the session token travels unencrypted inside that network.
 - An API that echoes request headers in its response returns the injected credential to the Agent. Give a session only the services that Agent needs.
 - A self-hosted OneCLI on a private network address is blocked by default, like any private address. Set `ALLOW_ANY_HOST=1` in `docker/.env` to allow it.
 
