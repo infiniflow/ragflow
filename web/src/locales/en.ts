@@ -158,6 +158,7 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: 'Help',
+      teamInvitation: 'Team invitation',
     },
     home: {
       banner: 'Featured updates',

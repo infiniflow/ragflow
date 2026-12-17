@@ -137,6 +137,7 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: '帮助',
+      teamInvitation: '团队邀请',
     },
     home: {
       banner: '精选动态',

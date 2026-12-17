@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { HelpMenu } from './help-menu';
 
 const mockFetch = jest.fn();
@@ -30,7 +31,9 @@ function renderHelpMenu() {
 
   return render(
     <QueryClientProvider client={queryClient}>
-      <HelpMenu />
+      <TooltipProvider delayDuration={0}>
+        <HelpMenu />
+      </TooltipProvider>
     </QueryClientProvider>,
   );
 }
@@ -119,5 +122,16 @@ describe('HelpMenu', () => {
       screen.getByRole('menuitem', { name: 'header.github' }),
     ).toBeInTheDocument();
     expect(screen.queryByText('97,280')).not.toBeInTheDocument();
+  });
+
+  it('shows a RAGFlow tooltip for Help instead of a native title', async () => {
+    renderHelpMenu();
+
+    const button = screen.getByRole('button', { name: 'header.help' });
+    expect(button).not.toHaveAttribute('title');
+
+    fireEvent.focus(button);
+
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('header.help');
   });
 });
