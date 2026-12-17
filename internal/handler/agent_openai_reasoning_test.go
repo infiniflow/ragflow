@@ -80,6 +80,16 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node, structur
 		components[id] = map[string]any{"obj": map[string]any{"component_name": "Message", "params": map[string]any{"text": template}}, "upstream": []string{"model"}}
 	}
 	dsl := entity.JSONMap{"components": components, "path": append([]string{"begin", "model"}, downstream...)}
+	if field, ok := strings.CutPrefix(structured, "runtime_"); ok {
+		var value any = true
+		if field == "output_structure" {
+			value = map[string]any{"tag": "string"}
+		}
+		dsl["globals"] = map[string]any{"begin@" + field: value}
+		components["begin"].(map[string]any)["obj"].(map[string]any)["params"] = map[string]any{
+			"inputs": map[string]any{field: map[string]any{"type": "text"}},
+		}
+	}
 	for _, row := range []any{
 		&entity.User{ID: "user-1", Nickname: "owner", Email: "owner@example.com"},
 		&entity.Tenant{ID: "user-1", Name: sptr("tenant")},
@@ -113,6 +123,8 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 		{"LLM", false, "json_output"}, {"Generate", false, "json_output"},
 		{"LLM", false, "output_structure"}, {"Agent", false, "output_structure"},
 		{"Agent", true, "outputs"},
+		{"LLM", false, "runtime_json_output"}, {"LLM", false, "runtime_output_structure"},
+		{"Generate", false, "runtime_json_output"}, {"Generate", false, "runtime_output_structure"},
 	} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/shared=%t/structured=%s/stream=%t", tc.node, tc.shared, tc.structured, stream), func(t *testing.T) {
