@@ -1050,6 +1050,10 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 // SearchResponse Elasticsearch search response
 type SearchResponse struct {
+	TimedOut bool `json:"timed_out"`
+	Shards   struct {
+		Failed int `json:"failed"`
+	} `json:"_shards"`
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`
@@ -1069,6 +1073,17 @@ type SearchResponse struct {
 		} `json:"hits"`
 	} `json:"hits"`
 	Aggregations map[string]interface{} `json:"aggregations"`
+}
+
+// An HTTP 200 response can still omit hits from a timed-out or failed shard.
+func (r *SearchResponse) checkComplete() error {
+	if r.TimedOut {
+		return fmt.Errorf("elasticsearch search timed out")
+	}
+	if r.Shards.Failed > 0 {
+		return fmt.Errorf("elasticsearch search: %d failed shards", r.Shards.Failed)
+	}
+	return nil
 }
 
 // Elasticsearch 9 omits dense vectors from _source by default. Request them
@@ -1529,6 +1544,7 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		e.client.Search.WithContext(ctx),
 		e.client.Search.WithIndex(indexName),
 		e.client.Search.WithBody(bytes.NewReader(payload)),
+		e.client.Search.WithAllowPartialSearchResults(false),
 		e.client.Search.WithTrackTotalHits(true),
 	)
 	if err != nil {
@@ -1562,6 +1578,9 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 	var esResp SearchResponse
 	if err = json.NewDecoder(res.Body).Decode(&esResp); err != nil {
 		common.Warn("Elasticsearch failed to parse response", zap.String("index", indexName), zap.Error(err))
+		return nil, 0, err
+	}
+	if err := esResp.checkComplete(); err != nil {
 		return nil, 0, err
 	}
 
@@ -1777,6 +1796,7 @@ func (e *Engine) executeSearchRequest(
 		e.client.Search.WithContext(ctx),
 		e.client.Search.WithIndex(req.IndexNames...),
 		e.client.Search.WithBody(&buf),
+		e.client.Search.WithAllowPartialSearchResults(false),
 		e.client.Search.WithTrackTotalHits(trackTotalHits),
 	)
 	if err != nil {
@@ -1792,6 +1812,9 @@ func (e *Engine) executeSearchRequest(
 	var esResp SearchResponse
 	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
 		return SearchResponse{}, fmt.Errorf("elasticsearch failed to parse response: %w", err)
+	}
+	if err := esResp.checkComplete(); err != nil {
+		return SearchResponse{}, err
 	}
 	return esResp, nil
 }
