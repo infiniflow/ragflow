@@ -16,6 +16,7 @@
 
 import { PageFrame } from '@/components/page-frame';
 import { SettingsFormLayout } from '@/components/settings-form-layout';
+import { TruncatedText } from '@/components/truncated-text';
 import { Button } from '@/components/ui/button';
 import { Form } from '@/components/ui/form';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -25,7 +26,7 @@ import { formatKindLabel } from '@/utils/compilation-template-util';
 import { TFunction } from 'i18next';
 import { Plus, Trash2 } from 'lucide-react';
 import { FormEvent, useCallback, useMemo, useState } from 'react';
-import { useWatch } from 'react-hook-form';
+import { useFieldArray, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { BlueprintSection } from './components/blueprint-section';
@@ -36,6 +37,7 @@ import {
   CompilationTemplateEditorView,
   createDefaultTemplate,
 } from './constant';
+import { getAvailableKindOptions } from './hooks/use-available-kind-options';
 import { CompilationTemplateGroupSaveResult } from './hooks/use-compilation-template-group-submit';
 import { useEditNextCompilationTemplateGroup } from './hooks/use-edit-next-compilation-template-group';
 import { TemplateSchemaType } from './schema';
@@ -85,6 +87,11 @@ export function CompilationTemplateGroupEditor({
   );
   const [selectedTemplateIndex, setSelectedTemplateIndex] = useState(0);
 
+  const { fields, append, remove } = useFieldArray({
+    control: form.control,
+    name: 'templates',
+    keyName: 'fieldKey',
+  });
   const allFormValues = useWatch({ control: form.control });
   const templates = useMemo(
     () => (allFormValues?.templates ?? []) as TemplateSchemaType[],
@@ -95,30 +102,13 @@ export function CompilationTemplateGroupEditor({
     Math.max(templates.length - 1, 0),
   );
 
-  const selectedKind = useWatch({
-    control: form.control,
-    name: `templates.${activeTemplateIndex}.kind`,
-  });
-  const templateName = useWatch({
-    control: form.control,
-    name: `templates.${activeTemplateIndex}.name`,
-  });
-
-  const isArtifacts = selectedKind === CompilationTemplateKind.Artifacts;
+  const activeTemplate = templates[activeTemplateIndex];
+  const isArtifacts =
+    activeTemplate?.kind === CompilationTemplateKind.Artifacts;
   const templateSelectionDisabled = Boolean(lockedTemplate);
-  const canAddTemplate = useMemo(() => {
-    if (templateSelectionDisabled) return false;
-    const usedKinds = new Set(
-      templates
-        .map((template) => template?.kind)
-        .filter((kind): kind is string => Boolean(kind)),
-    );
-    if (usedKinds.has(CompilationTemplateKind.Artifacts)) return false;
-    return (
-      kindOptions.length === 0 ||
-      kindOptions.some((option) => !usedKinds.has(option.value))
-    );
-  }, [kindOptions, templateSelectionDisabled, templates]);
+  const canAddTemplate =
+    !templateSelectionDisabled &&
+    getAvailableKindOptions(templates, kindOptions).length > 0;
 
   const handleSelectTemplate = useCallback((value: string) => {
     const index = Number(value);
@@ -128,35 +118,24 @@ export function CompilationTemplateGroupEditor({
   }, []);
 
   const handleAddTemplate = useCallback(() => {
-    const currentTemplates = form.getValues('templates') ?? [];
-    const nextIndex = currentTemplates.length;
-    form.setValue('templates', [...currentTemplates, createDefaultTemplate()], {
-      shouldDirty: true,
-      shouldValidate: false,
-    });
+    if (!canAddTemplate) return;
+    const nextIndex = (form.getValues('templates') ?? []).length;
+    append(createDefaultTemplate(), { shouldFocus: false });
     setSelectedTemplateIndex(nextIndex);
-  }, [form]);
+  }, [append, canAddTemplate, form]);
 
   const handleRemoveTemplate = useCallback(() => {
     const currentTemplates = form.getValues('templates') ?? [];
-    if (currentTemplates.length <= 1) return;
+    if (templateSelectionDisabled || currentTemplates.length <= 1) return;
     const removeIndex = Math.min(
       selectedTemplateIndex,
       currentTemplates.length - 1,
     );
-    const nextTemplates = currentTemplates.filter(
-      (_, index) => index !== removeIndex,
+    remove(removeIndex);
+    setSelectedTemplateIndex(
+      Math.min(removeIndex, currentTemplates.length - 2),
     );
-    form.setValue('templates', nextTemplates, {
-      shouldDirty: true,
-      shouldValidate: false,
-    });
-    setSelectedTemplateIndex((previousIndex) =>
-      previousIndex > removeIndex
-        ? previousIndex - 1
-        : Math.min(previousIndex, nextTemplates.length - 1),
-    );
-  }, [form, selectedTemplateIndex]);
+  }, [form, remove, selectedTemplateIndex, templateSelectionDisabled]);
 
   const handleSave = useMemo(
     () => form.handleSubmit(onSubmit),
@@ -178,7 +157,7 @@ export function CompilationTemplateGroupEditor({
           {!sidebarCollapsed && (
             <CompilationTemplateEditorSidebar
               activeView={activeView}
-              templateName={templateName}
+              templateName={activeTemplate?.name}
               onViewChange={setActiveView}
               onCollapse={onSidebarCollapse}
             />
@@ -210,15 +189,28 @@ export function CompilationTemplateGroupEditor({
                           className="min-w-0 flex-1"
                         >
                           <TabsList className="max-w-full justify-start overflow-x-auto">
-                            {templates.map((template, index) => (
-                              <TabsTrigger
-                                key={template.id ?? `template-${index}`}
-                                value={String(index)}
-                                className="flex-none"
-                              >
-                                {getTemplateLabel(t, template, index)}
-                              </TabsTrigger>
-                            ))}
+                            {templates.map((template, index) => {
+                              const label = getTemplateLabel(
+                                t,
+                                template,
+                                index,
+                              );
+                              return (
+                                <TabsTrigger
+                                  key={fields[index]?.fieldKey ?? index}
+                                  value={String(index)}
+                                  title={label}
+                                  className="flex-none"
+                                >
+                                  <TruncatedText
+                                    as="span"
+                                    className="min-w-0 max-w-40 truncate"
+                                  >
+                                    {label}
+                                  </TruncatedText>
+                                </TabsTrigger>
+                              );
+                            })}
                           </TabsList>
                         </Tabs>
                         {!templateSelectionDisabled && (
@@ -252,7 +244,10 @@ export function CompilationTemplateGroupEditor({
                       </div>
                     )}
                     <TemplateConfiguration
-                      key={activeTemplateIndex}
+                      key={
+                        fields[activeTemplateIndex]?.fieldKey ??
+                        activeTemplateIndex
+                      }
                       form={form}
                       builtins={builtins}
                       kindOptions={kindOptions}

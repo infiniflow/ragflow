@@ -15,10 +15,30 @@
  */
 
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { CompilationTemplateKind } from '@/constants/compilation';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useForm } from 'react-hook-form';
 import { MemoryRouter, Route, Routes as RouterRoutes } from 'react-router';
 import { CompilationTemplateGroupEditor } from '.';
+import { buildFormSchema } from './schema';
+
+const mockTemplateKinds = [
+  CompilationTemplateKind.Artifacts,
+  CompilationTemplateKind.KnowledgeGraph,
+  CompilationTemplateKind.MindMap,
+  CompilationTemplateKind.PageIndex,
+  CompilationTemplateKind.Tree,
+  'timeline',
+];
+
+const makeTemplate = (kind: string, name = kind) => ({
+  id: `template-${kind}`,
+  kind,
+  name,
+  description: '',
+  config: { kind, mode: 'entity' },
+});
 
 const mockUseForm = jest.fn();
 const mockSubmit = jest.fn();
@@ -32,7 +52,10 @@ jest.mock('react-i18next', () => ({
 jest.mock('./hooks/use-edit-next-compilation-template-group', () => ({
   useEditNextCompilationTemplateGroup: () => ({
     form: mockUseForm(),
-    kindOptions: [],
+    kindOptions: mockTemplateKinds.map((kind) => ({
+      label: kind,
+      value: kind,
+    })),
     builtins: [],
     onSubmit: mockSubmit,
     isLoading: false,
@@ -51,7 +74,10 @@ jest.mock('./components/template-configuration', () => ({
     templateSelectionDisabled?: boolean;
     selectedTemplateIndex?: number;
   }) => {
-    const { register } = jest.requireActual('react-hook-form').useFormContext();
+    const {
+      register,
+      formState: { errors },
+    } = jest.requireActual('react-hook-form').useFormContext();
 
     return (
       <>
@@ -62,6 +88,11 @@ jest.mock('./components/template-configuration', () => ({
           aria-label="Template name"
           {...register(`templates.${selectedTemplateIndex}.name`)}
         />
+        {errors.templates?.[selectedTemplateIndex]?.name && (
+          <span role="alert">
+            {errors.templates[selectedTemplateIndex].name.message}
+          </span>
+        )}
         <span data-testid="template-selection-disabled">
           {String(templateSelectionDisabled)}
         </span>
@@ -259,6 +290,127 @@ describe('CompilationTemplateGroupEditor', () => {
     expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
       'Graph template',
     );
+  });
+
+  it('disables Add when only the incompatible Wiki kind remains', () => {
+    mockUseForm.mockImplementation(() =>
+      useForm({
+        defaultValues: {
+          templates: mockTemplateKinds
+            .filter((kind) => kind !== CompilationTemplateKind.Artifacts)
+            .map((kind) => makeTemplate(kind)),
+        },
+      }),
+    );
+    renderEditor();
+
+    const add = screen.getByRole('button', {
+      name: 'knowledgeCompilation.addTemplate',
+    });
+    expect(add).toBeDisabled();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'knowledgeCompilation.removeTemplate',
+      }),
+    );
+    expect(add).toBeEnabled();
+  });
+
+  it('disables Add for a group containing Wiki', () => {
+    mockUseForm.mockImplementation(() =>
+      useForm({
+        defaultValues: {
+          templates: [makeTemplate(CompilationTemplateKind.Artifacts)],
+        },
+      }),
+    );
+    renderEditor();
+
+    expect(
+      screen.getByRole('button', {
+        name: 'knowledgeCompilation.addTemplate',
+      }),
+    ).toBeDisabled();
+  });
+
+  it('removes stale errors when a template shifts into a removed index', async () => {
+    const survivor = makeTemplate(CompilationTemplateKind.MindMap, 'Mind map');
+    mockUseForm.mockImplementation(() =>
+      useForm({
+        defaultValues: {
+          templates: [
+            makeTemplate(CompilationTemplateKind.KnowledgeGraph, ''),
+            survivor,
+            makeTemplate(CompilationTemplateKind.PageIndex, ''),
+          ],
+        },
+        mode: 'onChange',
+        resolver: zodResolver(buildFormSchema((key) => key)),
+      }),
+    );
+    renderEditor();
+
+    const save = screen.getByRole('button', { name: 'common.save' });
+    const remove = screen.getByRole('button', {
+      name: 'knowledgeCompilation.removeTemplate',
+    });
+    fireEvent.click(save);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'knowledgeCompilation.templateNameRequired',
+    );
+
+    fireEvent.click(remove);
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      'Mind map',
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'PageIndex' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'knowledgeCompilation.templateNameRequired',
+    );
+    fireEvent.click(remove);
+
+    const add = screen.getByRole('button', {
+      name: 'knowledgeCompilation.addTemplate',
+    });
+    fireEvent.click(add);
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      '',
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'knowledgeCompilation.removeTemplate',
+      }),
+    );
+
+    fireEvent.click(save);
+    await waitFor(() => {
+      expect(mockSubmit).toHaveBeenCalledWith(
+        { templates: [survivor] },
+        expect.anything(),
+      );
+    });
+  });
+
+  it('retains the full text of a width-constrained tab label', () => {
+    const longName = '很长的模板名称WithNoSpaces'.repeat(16);
+    mockUseForm.mockImplementation(() =>
+      useForm({
+        defaultValues: {
+          templates: [
+            makeTemplate(CompilationTemplateKind.KnowledgeGraph, longName),
+          ],
+        },
+      }),
+    );
+    renderEditor();
+
+    const tab = screen.getByRole('tab', { name: longName });
+    expect(tab).toHaveAttribute('title', longName);
+    expect(screen.getByText(longName)).toHaveClass('truncate');
   });
 
   it('disables template selection only for a home-page locked template', () => {
