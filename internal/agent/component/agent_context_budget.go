@@ -27,6 +27,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/agent/chat"
+	"ragflow/internal/entity/models"
 	"ragflow/internal/tokenizer"
 )
 
@@ -64,13 +65,17 @@ func (m *roundLimitedChatModel) fitModelInput(input []*schema.Message) ([]*schem
 	if budget <= 0 {
 		return nil, fmt.Errorf("%w by tool definitions and reserved output tokens", errAgentContextBudgetExceeded)
 	}
-	if modelInputTokens(input) <= budget {
+	total := m.modelInputTokens(input)
+	if total <= budget {
 		return input, nil
 	}
 
-	fitted, fits := trimAgentHistory(input, budget)
+	fitted, fits := m.trimAgentHistory(input, budget)
 	if fits {
 		return fitted, nil
+	}
+	if len(fitted) != len(input) {
+		total = m.modelInputTokens(fitted)
 	}
 	// Reduce the largest results first. If several are oversized, earlier
 	// ones may be omitted entirely so later results can retain a preview.
@@ -100,22 +105,36 @@ func (m *roundLimitedChatModel) fitModelInput(input []*schema.Message) ([]*schem
 		}
 		setToolOutput(&copied, omission)
 		// Keep small results when the omission notice would cost more.
-		if modelInputTokens([]*schema.Message{original}) <= modelInputTokens([]*schema.Message{&copied}) {
+		before := m.modelInputTokens([]*schema.Message{original})
+		after := m.modelInputTokens([]*schema.Message{&copied})
+		if before <= after {
 			continue
 		}
 		fitted[r.index] = &copied
-		if !anySearch && r.fitPreview(fitted, budget) {
+		// Only this result changed. Use its delta to skip full request scans
+		// until a fit is possible, then verify across JSON token boundaries.
+		total -= before - after
+		if total > budget {
+			continue
+		}
+		resultBudget := budget - total + after
+		if !anySearch && m.fitToolPreview(r, &copied, resultBudget) && m.modelInputTokens(fitted) <= budget {
 			return fitted, nil
 		}
 		setToolOutput(&copied, omission)
-		if modelInputTokens(fitted) <= budget {
+		total = m.modelInputTokens(fitted)
+		if total <= budget {
 			return fitted, nil
 		}
+	}
+	// Deltas can overestimate the final size at token boundaries.
+	if m.modelInputTokens(fitted) <= budget {
+		return fitted, nil
 	}
 	return nil, fmt.Errorf("%w after trimming history and omitting tool outputs; shorten the conversation or select a larger context window", errAgentContextBudgetExceeded)
 }
 
-func trimAgentHistory(input []*schema.Message, budget int) ([]*schema.Message, bool) {
+func (m *roundLimitedChatModel) trimAgentHistory(input []*schema.Message, budget int) ([]*schema.Message, bool) {
 	// A user message starts a turn. Keep the system prefix and never split
 	// an assistant's calls from their results or drop the last user turn.
 	start := 0
@@ -137,7 +156,7 @@ func trimAgentHistory(input []*schema.Message, budget int) ([]*schema.Message, b
 	suffix := func(i int) []*schema.Message {
 		return append(input[:start:start], input[turns[i]:]...)
 	}
-	cut := sort.Search(len(turns), func(i int) bool { return modelInputTokens(suffix(i)) <= budget })
+	cut := sort.Search(len(turns), func(i int) bool { return m.modelInputTokens(suffix(i)) <= budget })
 	return suffix(min(cut, len(turns)-1)), cut < len(turns)
 }
 
@@ -187,10 +206,10 @@ func setToolOutput(msg *schema.Message, text string) {
 	}
 }
 
-func (r toolOutput) fitPreview(fitted []*schema.Message, budget int) bool {
-	msg := fitted[r.index]
+func (m *roundLimitedChatModel) fitToolPreview(r toolOutput, msg *schema.Message, budget int) bool {
+	single := []*schema.Message{msg}
 	setToolOutput(msg, "")
-	space := budget - modelInputTokens(fitted)
+	space := budget - m.modelInputTokens(single)
 	if space <= 0 {
 		return false
 	}
@@ -207,7 +226,7 @@ func (r toolOutput) fitPreview(fitted []*schema.Message, budget int) bool {
 		})
 		text := string(encoded)
 		setToolOutput(msg, text)
-		if modelInputTokens(fitted) > budget {
+		if m.modelInputTokens(single) > budget {
 			return ""
 		}
 		return text
@@ -237,13 +256,18 @@ func searchToolPreview(text string, encodeIfFits func(string) string) string {
 }
 
 // Media cost depends on the provider, not the length of a base64 data URI.
-func modelInputTokens(messages []*schema.Message) int {
+func (m *roundLimitedChatModel) modelInputTokens(messages []*schema.Message) int {
+	inner, ok := m.ToolCallingChatModel.(*models.EinoChatModel)
+	replay := ok && inner.ReplaysAssistantReasoning()
 	textOnly := append([]*schema.Message(nil), messages...)
 	for i, msg := range messages {
-		if msg == nil || len(msg.UserInputMultiContent) == 0 {
+		if msg == nil || (len(msg.UserInputMultiContent) == 0 && msg.ReasoningContent == "") {
 			continue
 		}
 		copied := *msg
+		if !replay || msg.Role != schema.Assistant {
+			copied.ReasoningContent = ""
+		}
 		copied.UserInputMultiContent = nil
 		for _, part := range msg.UserInputMultiContent {
 			if part.Type == schema.ChatMessagePartTypeText {

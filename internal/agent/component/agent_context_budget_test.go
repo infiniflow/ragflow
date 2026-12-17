@@ -546,3 +546,70 @@ func TestAgentContextBudgetRefreshesMemberWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentContextBudgetCountsOnlyTransmittedReasoning(t *testing.T) {
+	if err := models.InitProviderManager("../../../conf/models"); err != nil {
+		t.Fatal(err)
+	}
+	trace := strings.Repeat(" reasoning", 4000)
+	call := schema.AssistantMessage("", []schema.ToolCall{{ID: "id", Function: schema.FunctionCall{Name: "lookup", Arguments: "{}"}}})
+	call.ReasoningContent = trace
+	input := []*schema.Message{schema.UserMessage("question"), call, {Role: schema.Tool, ToolCallID: "id", Content: "answer"}}
+	for _, tc := range []struct {
+		driver, name string
+		replay       bool
+	}{
+		{"OpenAI-API-Compatible", "MiniMax-M3", false},
+		{"MiniMax", "MiniMax-M3", true},
+		{"MiniMax", "MiniMax-M2", false},
+	} {
+		t.Run(tc.driver+"/"+tc.name, func(t *testing.T) {
+			limit := 4096
+			m, err := buildRoundLimitedModel(t.Context(), AgentParam{Driver: tc.driver, ModelID: tc.name, APIKey: "synthetic", BaseURL: "https://example.com", contextLength: 8192, MaxTokens: &limit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := m.fitModelInput(input)
+			if tc.replay {
+				if err == nil {
+					t.Fatal("replayed reasoning did not consume budget")
+				}
+			} else if err != nil || got[1] != call || got[2] != input[2] {
+				t.Fatalf("unsent reasoning displaced evidence: %v", err)
+			}
+			if call.ReasoningContent != trace {
+				t.Fatal("original reasoning changed")
+			}
+		})
+	}
+}
+
+type budgetMarshalCounter int
+
+func (c *budgetMarshalCounter) MarshalJSON() ([]byte, error) {
+	(*c)++
+	return []byte("0"), nil
+}
+
+func TestAgentContextBudgetAvoidsRescanningUnchangedMessages(t *testing.T) {
+	var scans budgetMarshalCounter
+	user := schema.UserMessage("compare")
+	user.Extra = map[string]any{"counter": &scans}
+	input := []*schema.Message{user}
+	for i := 0; i < 16; i++ {
+		input = append(input, &schema.Message{Role: schema.Tool, ToolName: "lookup", ToolCallID: fmt.Sprint(i), Content: strings.Repeat(" result", 2000)})
+	}
+	m := roundLimitedChatModel{contextLength: 1600}
+	got, err := m.fitModelInput(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("unchanged user message encoded %d times", scans)
+	if scans == 0 || scans > 4 {
+		t.Errorf("unchanged user message encoded %d times", scans)
+	}
+	encoded, _ := json.Marshal(got)
+	if tokenizer.NumTokensFromString(string(encoded)) > 1552 || len(got) != len(input) {
+		t.Fatal("invalid fitted request")
+	}
+}
