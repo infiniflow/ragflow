@@ -92,13 +92,21 @@ func (f *fakeEngine) Search(_ context.Context, req *types.SearchRequest) (*types
 
 // applyEngineFilters mirrors the production engine's bool.filter handling for the
 // clauses the knowledge_compile reader relies on: doc_id IN (terms) and exists.
-// Other clauses (scope_kwd, type_kwd, slug_kwd, available_int, …) are
+// Other clauses (type_kwd, slug_kwd, available_int, …) are
 // pass-through. It never mutates the input slice.
 func applyEngineFilters(chunks []map[string]interface{}, filter map[string]interface{}) []map[string]interface{} {
 	if len(filter) == 0 {
 		return chunks
 	}
 	out := chunks
+	if scope, ok := filter["scope_kwd"].(string); ok {
+		out = nil
+		for _, row := range chunks {
+			if value, set := row["scope_kwd"]; !set || value == scope {
+				out = append(out, row)
+			}
+		}
+	}
 	if raw, ok := filter["doc_id"]; ok {
 		ids := docIDSet(raw)
 		if len(ids) > 0 {

@@ -630,8 +630,14 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		variants []string
 	}
 	byDoc := make(map[string]*docState, len(entries))
+	replaced := make(map[string][]string)
 	for _, e := range entries {
 		et := EventType(e.EventType)
+		// A reparse can delete the old output and finish with a different
+		// variant in this same batch. Retire the old graph even in that case.
+		if et == EventTypeDeleted {
+			replaced[e.DocID] = nil
+		}
 		st := byDoc[e.DocID]
 		if st == nil {
 			byDoc[e.DocID] = &docState{winEvent: et, variants: e.Variants}
@@ -692,13 +698,10 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", "No document products require merging")
 		return nil
 	}
-	deletedSet := make(map[string]bool, len(deleted))
-	for _, d := range deleted {
-		deletedSet[d] = true
-	}
 	retractedDocIDs := append([]string(nil), deleted...)
 	for _, entry := range disabled {
 		retractedDocIDs = append(retractedDocIDs, entry.DocID)
+		replaced[entry.DocID] = nil
 	}
 	retractedDocIDs = common.DeduplicateSorted(retractedDocIDs)
 	wikiDiff, err := c.prepareWikiContributionDiff(ctx, tenant, kb, completed, retractedDocIDs)
@@ -708,10 +711,45 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.10, "comparing_knowledge_contributions",
 		fmt.Sprintf("Comparing knowledge contributions: %d affected page(s)", len(wikiDiff.affectedKeys)))
 	wikiOnly := len(completed) > 0
+
+	// A completed variant replaces all of that document's previous contributions,
+	// including names or edges absent from its new output. An empty variant list
+	// covers all variants. Deleted and disabled documents contribute no products.
+	var incoming []kccommon.Product
 	for _, entry := range completed {
-		if len(entry.Variants) != 1 || !variantsContain(entry.Variants, "wiki") {
+		variants := entry.Variants
+		if len(variants) != 1 || variants[0] != string(kccommon.VariantWiki) {
 			wikiOnly = false
-			break
+		}
+		_, deletedEarlier := replaced[entry.DocID]
+		if !deletedEarlier && (len(variants) == 0 || variantsContain(variants, string(kccommon.VariantStructure)) ||
+			variantsContain(variants, string(kccommon.VariantMindmap))) {
+			replaced[entry.DocID] = variants
+		}
+		for _, product := range productsForVariants(wikiDiff.productsByDoc[entry.DocID], variants) {
+			if product.Variant != kccommon.VariantWiki {
+				incoming = append(incoming, product)
+			}
+		}
+	}
+
+	// Disabled documents retain their compiled rows for re-enabling.
+	if len(deleted) > 0 {
+		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.12, "deleting", fmt.Sprintf("Deleting products for %d document(s)", len(deleted)))
+		if err := c.withWriteLock(ctx, kb, token, func() error {
+			return c.writer.DeleteDocLevelForDocs(ctx, tenant, kb, deleted)
+		}); err != nil {
+			return err
+		}
+	}
+	// Recompute shared structure rows before StripMergedSources removes the
+	// source IDs that identify them. Keep the read and write under one fence.
+	if len(replaced) > 0 {
+		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.28, "merging_structure", fmt.Sprintf("Updating structure for %d document(s)", len(replaced)))
+		if err := c.withWriteLock(ctx, kb, token, func() error {
+			return c.writer.MergeStructure(ctx, tenant, kb, incoming, replaced)
+		}); err != nil {
+			return err
 		}
 	}
 	if len(retractedDocIDs) == 0 && wikiOnly && len(wikiDiff.affectedKeys) == 0 {
@@ -720,65 +758,15 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 			delete(c.tombs[kb], docID)
 		}
 		c.mu.Unlock()
-		c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", "Knowledge contributions are unchanged; no dataset pages require updating")
+		c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", "No dataset Wiki pages require updating")
 		return nil
 	}
 
-	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.12, "deleting", fmt.Sprintf("Deleting products for %d document(s)", len(deleted)))
-
-	// --- Retraction (sequential DocEngine calls, no in-memory load) ---
-	// Deleted and disabled docs are handled before completion merges. Their
-	// dataset-level contributions are removed without loading document products:
-	//   - deleted docs also lose their document-level compiled products;
-	//   - disabled docs retain document-level products for a later re-enable.
-	// The DocEngine does the dataset-level work in two calls:
-	//   1. DeleteDocLevelForDocs drops every per-document (doc-level) product of
-	//      deleted docs in a single engine call.
-	//   2. StripMergedSources removes the deleted doc ids from the source_doc_ids
-	//      array of every dataset-level merged product and deletes any product
-	//      whose array became empty.
-	// A merged product referencing several deleted docs is pruned in one pass,
-	// and an emptied product is removed exactly once.
-	if len(deleted) > 0 || len(disabled) > 0 {
+	if len(retractedDocIDs) > 0 {
 		delIDs := retractedDocIDs
-		// Each destructive write runs under the scheduler's per-dataset
-		// write/rebuild lock with the generation check performed INSIDE the lock,
-		// so a rewrite can neither land between the check and the write nor
-		// interleave with the write itself (it must wait for this lock). This
-		// closes the TOCTOU window where a worker past its fence could repopulate
-		// storage the rebuild just cleared.
-		if len(deleted) > 0 {
-			if err := c.withWriteLock(ctx, kb, token, func() error {
-				return c.writer.DeleteDocLevelForDocs(ctx, tenant, kb, deleted)
-			}); err != nil {
-				if errors.Is(err, errClaimSuperseded) {
-					common.Info("knowledge_compile: batch stale before delete, aborting (rewrite barrier)",
-						zap.String("dataset_id", kb))
-				}
-				return err
-			}
-		}
-		// The second destructive call is its own locked section: a rewrite can
-		// land between the two, in which case the stale batch must not apply its
-		// second side effect under the new generation.
 		if err := c.withWriteLock(ctx, kb, token, func() error {
 			return c.writer.StripMergedSources(ctx, tenant, kb, delIDs)
 		}); err != nil {
-			if errors.Is(err, errClaimSuperseded) {
-				common.Info("knowledge_compile: batch stale before strip, aborting (rewrite barrier)",
-					zap.String("dataset_id", kb))
-			}
-			return err
-		}
-		// G3: structure ghost cleanup — remove structure dataset rows whose only
-		// source docs were just deleted. Also a locked destructive write.
-		if err := c.withWriteLock(ctx, kb, token, func() error {
-			return c.writer.DeleteStructureForDocs(ctx, tenant, kb, delIDs)
-		}); err != nil {
-			if errors.Is(err, errClaimSuperseded) {
-				common.Info("knowledge_compile: batch stale before structure ghost cleanup, aborting (rewrite barrier)",
-					zap.String("dataset_id", kb))
-			}
 			return err
 		}
 		if err := c.removeNavLocked(ctx, tenant, kb, token, delIDs); err != nil {
@@ -816,31 +804,6 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		return fmt.Errorf("knowledge_compile: dataset-level LLM deduper unavailable for kb %s (tenant %s): %s", kb, tenant, factoryErr)
 	}
 
-	// --- Completion merge ---
-	// Load only the per-document products of the completed (and not deleted)
-	// docs — bounded by this batch, never the whole KB. A doc that is both
-	// completed and deleted is a stale tombstone: the deletion wins, so we skip
-	// its completion.
-	var incoming []kccommon.Product
-	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.28, "loading_products", fmt.Sprintf("Loading products for %d document(s)", len(completed)))
-	for _, e := range completed {
-		if deletedSet[e.DocID] {
-			continue
-		}
-		docProducts := wikiDiff.productsByDoc[e.DocID]
-		// A0-4: the event's Variants are the authoritative dispatch signal — route
-		// ONLY the products whose variant the compiler actually produced for this
-		// doc. A doc re-compiled under a new template may still hold stale
-		// doc-level rows of an earlier variant in storage; without this gate those
-		// would leak into the nav/structure paths despite the event asking only
-		// for, say, wiki. Legacy events with empty Variants keep all products.
-		selected := productsForVariants(docProducts, e.Variants)
-		for _, product := range selected {
-			if product.Variant != kccommon.VariantWiki {
-				incoming = append(incoming, product)
-			}
-		}
-	}
 	if len(wikiDiff.affectedKeys) > 0 {
 		reader, ok := c.reader.(documentWikiPageReader)
 		if !ok {
@@ -875,21 +838,6 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 			return err
 		}
 	}
-
-	// G1+G2: dataset-level structure merge and build-time stamp, both under the
-	// claim-fenced write lock (B7 applies to structure writes too): a worker
-	// invalidated by CancelInflight must not write structure rows after a rebuild
-	// has cleared them.
-	if err := c.withWriteLock(ctx, kb, token, func() error {
-		return c.mergeStructureDataset(ctx, tenant, kb, incoming)
-	}); err != nil {
-		if errors.Is(err, errClaimSuperseded) {
-			common.Info("knowledge_compile: batch stale before structure merge, aborting (rewrite barrier)",
-				zap.String("dataset_id", kb))
-		}
-		return err
-	}
-	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.50, "merging_structure", fmt.Sprintf("Merging structure products: %d", len(incoming)))
 
 	// wiki_incremental port (M1): the dataset-level merge only processes wiki
 	// PAGES. A wiki doc yields both page and section products (Meta.kind
@@ -1672,120 +1620,85 @@ func structureEntityNavLine(payloadJSON string) string {
 	return desc
 }
 
-// mergeStructureDataset performs the dataset-level structure merge (G1/G4): it
-// groups the structure products of a batch by name, folds their
-// descriptions and source doc/chunk sets into one StructureBucket per group, and
-// writes scope_kwd="dataset" rows via WriteMergedStructure. This mirrors
-// dataset_structure_merger._merge_bucket but is a self-contained from-scratch
-// path (B3: the legacy unified merge never aggregated structure by name).
-func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string, products []kccommon.Product) error {
-	products = kccommon.FilterOrphanRelations(products)
-	common.Info("knowledge_compile: mergeStructureDataset entry",
-		zap.String("kb_id", kb),
-		zap.Int("products", len(products)))
-	// Bucket by (template, lower(name), compile kind) for entities and
-	// (template, lower(from), lower(type), lower(to), compile kind) for relations —
-	// relations have no "name" and must not be silently dropped (review issue 3),
-	// and the relation type + compile kind keep distinct structure kinds and
-	// distinct relation types from collapsing into one dataset row.
-	type ekey struct{ template, name, ckwd string }
-	type rkey struct{ template, from, typ, to, ckwd string }
-	entByKey := make(map[ekey]*StructureBucket, 16)
-	relByKey := make(map[rkey]*StructureBucket, 16)
-	// The authoritative (dataset_structure_merger._do_build) merges EVERY
-	// structure-kind doc row unconditionally — dataset scope is driven by the
-	// task type (structure_graph/timeline/structure_mindmap), NOT by a template
-	// Config["dataset_merge"] flag (that was a stale concept). So
-	// structure/mindmap entity/relation products always enter the dataset merge.
+// structureProductBucket identifies the dataset row a document contributes to.
+// Entity types can become more specific. Relation types and direction are fixed.
+func structureProductBucket(p kccommon.Product) (structureBucket, bool) {
+	if p.Variant != kccommon.VariantStructure && p.Variant != kccommon.VariantMindmap {
+		return structureBucket{}, false
+	}
+	kind := enginetypes.CanonicalCompilationKind(kccommon.FirstNonEmpty(p.Kind, kccommon.MetaString(p.Meta, "compile_kwd")))
+	if kind == "" {
+		kind = compileKwdForVariant(p.Variant)
+	}
+	b := structureBucket{CompileKwd: kind, TemplateID: p.TemplateID, TemplateKind: p.Kind}
+	from := strings.TrimSpace(kccommon.MetaString(p.Meta, "from"))
+	to := strings.TrimSpace(kccommon.MetaString(p.Meta, "to"))
+	if kccommon.MetaString(p.Meta, "kind") == "relation" || from != "" || to != "" {
+		if from == "" || to == "" {
+			return structureBucket{}, false
+		}
+		b.FromEntity, b.ToEntity = from, to
+		b.Name, b.Type = from+" -> "+to, "relation"
+		b.RelationType = kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "relation_type"), kccommon.MetaString(p.Meta, "type"), "related")
+	} else {
+		b.Name = strings.TrimSpace(kccommon.MetaString(p.Meta, "name"))
+		b.Type = kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "entity_type"), kccommon.MetaString(p.Meta, "type"))
+	}
+	return b, b.Name != ""
+}
+
+// structureBuckets folds current document products in a stable order, independent
+// of the order of batch delivery and of the engine's scan order. An edge may
+// reference an unchanged entity from an earlier batch.
+func structureBuckets(products []kccommon.Product, existing map[string]bool) []structureBucket {
+	products = kccommon.FilterOrphanRelations(products, func(p kccommon.Product, name string) bool {
+		b, ok := structureProductBucket(p)
+		return ok && existing[b.entityKey(name)]
+	})
+	sort.SliceStable(products, func(i, j int) bool {
+		if products[i].DocID != products[j].DocID {
+			return products[i].DocID < products[j].DocID
+		}
+		return products[i].ID < products[j].ID
+	})
+	index := make(map[string]int)
+	var buckets []structureBucket
 	for _, p := range products {
-		if p.Variant != kccommon.VariantStructure && p.Variant != kccommon.VariantMindmap {
+		b, ok := structureProductBucket(p)
+		if !ok {
 			continue
 		}
-		// Dataset rows retain the producing compilation kind. Extraction shape
-		// is separate metadata and does not determine the stored kind.
-		ckwd := enginetypes.CanonicalCompilationKind(kccommon.FirstNonEmpty(p.Kind, kccommon.MetaString(p.Meta, "compile_kwd")))
-		if ckwd == "" {
-			ckwd = compileKwdForVariant(p.Variant)
+		key := b.key()
+		idx, found := index[key]
+		if !found {
+			idx = len(buckets)
+			index[key] = idx
+			buckets = append(buckets, b)
+		} else if b.FromEntity == "" {
+			buckets[idx].Type = preferredStructureEntityType(buckets[idx].Type, b.Type)
 		}
-		kind := kccommon.MetaString(p.Meta, "kind")
-		template := structureTemplateIdentity(p.TemplateID, p.Kind)
-		from := kccommon.MetaString(p.Meta, "from")
-		to := kccommon.MetaString(p.Meta, "to")
-		if kind == "relation" || (from != "" && to != "") {
-			from = strings.TrimSpace(from)
-			to = strings.TrimSpace(to)
-			// Skip a relation with an incomplete endpoint pair: writing a bucket
-			// like "A -> " would let multiple malformed relations collapse into
-			// the same dataset row.
-			if from == "" || to == "" {
-				continue
-			}
-			relType := kccommon.MetaString(p.Meta, "relation_type")
-			if relType == "" {
-				relType = kccommon.MetaString(p.Meta, "type")
-			}
-			if relType == "" {
-				relType = "related"
-			}
-			k := rkey{template: template, from: normalizedStructureEntityName(from), typ: structureRelationType(relType), to: normalizedStructureEntityName(to), ckwd: ckwd}
-			b := relByKey[k]
-			if b == nil {
-				b = &StructureBucket{Name: from + " -> " + to, Type: "relation", FromEntity: from, ToEntity: to, CompileKwd: ckwd, TemplateID: p.TemplateID, TemplateKind: p.Kind, RelationType: relType}
-				relByKey[k] = b
-			}
-			appendBucket(b, p)
+		appendBucket(&buckets[idx], p)
+	}
+	for i := range buckets {
+		b := &buckets[i]
+		if b.FromEntity == "" {
 			continue
 		}
-		// entity bucket
-		name := kccommon.MetaString(p.Meta, "name")
-		typ := kccommon.MetaString(p.Meta, "entity_type")
-		if typ == "" {
-			typ = kccommon.MetaString(p.Meta, "type")
+		if idx, ok := index[b.entityKey(b.FromEntity)]; ok {
+			b.FromEntity = buckets[idx].Name
 		}
-		if name == "" {
-			continue
+		if idx, ok := index[b.entityKey(b.ToEntity)]; ok {
+			b.ToEntity = buckets[idx].Name
 		}
-		k := ekey{template: template, name: normalizedStructureEntityName(name), ckwd: ckwd}
-		b := entByKey[k]
-		if b == nil {
-			b = &StructureBucket{Name: name, Type: typ, CompileKwd: ckwd, TemplateID: p.TemplateID, TemplateKind: p.Kind}
-			entByKey[k] = b
-		} else {
-			b.Type = preferredStructureEntityType(b.Type, typ)
-		}
-		appendBucket(b, p)
+		b.Name = b.FromEntity + " -> " + b.ToEntity
 	}
-	for key, bucket := range relByKey {
-		if entity := entByKey[ekey{template: key.template, name: key.from, ckwd: key.ckwd}]; entity != nil {
-			bucket.FromEntity = entity.Name
-		}
-		if entity := entByKey[ekey{template: key.template, name: key.to, ckwd: key.ckwd}]; entity != nil {
-			bucket.ToEntity = entity.Name
-		}
-		bucket.Name = bucket.FromEntity + " -> " + bucket.ToEntity
-	}
-	buckets := make([]StructureBucket, 0, len(entByKey)+len(relByKey))
-	for _, b := range entByKey {
-		buckets = append(buckets, *b)
-	}
-	for _, b := range relByKey {
-		buckets = append(buckets, *b)
-	}
-	common.Info("knowledge_compile: mergeStructureDataset buckets",
-		zap.String("kb_id", kb),
-		zap.Int("entities", len(entByKey)),
-		zap.Int("relations", len(relByKey)),
-		zap.Int("total_buckets", len(buckets)))
-	if len(buckets) == 0 {
-		return nil
-	}
-	sort.Slice(buckets, func(i, j int) bool {
+	sort.SliceStable(buckets, func(i, j int) bool {
 		if buckets[i].Name != buckets[j].Name {
 			return buckets[i].Name < buckets[j].Name
 		}
 		return buckets[i].Type < buckets[j].Type
 	})
-	return c.writer.WriteMergedStructure(ctx, tenant, kb, buckets)
+	return buckets
 }
 
 func normalizedStructureEntityName(name string) string {
@@ -1820,7 +1733,7 @@ func structureTemplateIdentity(templateID, templateKind string) string {
 // description, unions its source doc/chunk ids, and folds its vector into a true
 // element-wise running mean (review issue 13). VecCount tracks how many vectors
 // have been folded so the mean is order-independent.
-func appendBucket(b *StructureBucket, p kccommon.Product) {
+func appendBucket(b *structureBucket, p kccommon.Product) {
 	// The product's Content is the doc row's full content_with_weight JSON
 	// (e.g. {"category":"Person","description":"…","name":"…","type":"entity"}),
 	// NOT the plain-text description. Extract the "description" field so the
@@ -1856,11 +1769,7 @@ func appendBucket(b *StructureBucket, p kccommon.Product) {
 	}
 	b.SourceDocIDs = common.AppendUnique(b.SourceDocIDs, []string{p.DocID})
 	b.SourceChunkIDs = common.AppendUnique(b.SourceChunkIDs, kccommon.MetaStringSlice(p.Meta, "source_chunk_ids"))
-	// mention_count_int: sum the per-entity mention counts (
-	// _struct_merge_graph_entities sums mention_count across the merged entities).
-	// Each entity product carries mention_count ≥ 1 (structure compile.go L231);
-	// mindmap entities carry none, so they contribute a default of 0 and are
-	// simply not stamped (mention_count_int is omitted when 0).
+	// Sum counts from the source rows. Mind maps may have no mention count.
 	if mc, ok := kccommon.MetaInt(p.Meta, "mention_count"); ok && mc > 0 {
 		b.MentionCount += int(mc)
 	}

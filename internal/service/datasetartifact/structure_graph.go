@@ -243,19 +243,14 @@ func graphMentionCount(row map[string]interface{}) (int, bool) {
 			return 0, false
 		}
 	}
-	switch n := v.(type) {
-	case int:
-		return n, true
-	case int64:
-		return int(n), true
-	case float64:
-		return int(n), true
-	case json.Number:
-		if i, err := n.Int64(); err == nil {
-			return int(i), true
+	if n, ok := v.(json.Number); ok {
+		i, err := n.Int64()
+		if err != nil {
+			return 0, false
 		}
+		return int(i), true
 	}
-	return 0, false
+	return common.GetInt(v)
 }
 
 // projectRelation mirrors _struct_graph_relation + project_relation.

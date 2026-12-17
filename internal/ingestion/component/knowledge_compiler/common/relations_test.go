@@ -10,7 +10,7 @@ func TestFilterOrphanRelations(t *testing.T) {
 		{Variant: VariantStructure, TemplateID: "graph", Meta: map[string]any{"kind": "relation", "from": "A", "to": "Missing"}},
 	}
 
-	filtered := FilterOrphanRelations(products)
+	filtered := FilterOrphanRelations(products, nil)
 	if len(filtered) != 3 {
 		t.Fatalf("got %d products, want 3", len(filtered))
 	}
@@ -24,7 +24,7 @@ func TestFilterOrphanRelationsScopesTemplates(t *testing.T) {
 		{Variant: VariantStructure, TemplateID: "graph", Meta: map[string]any{"kind": "entity", "name": "A"}},
 		{Variant: VariantStructure, TemplateID: "other_graph", Meta: map[string]any{"kind": "relation", "from": "A", "to": "B"}},
 	}
-	if got := FilterOrphanRelations(products); len(got) != 1 {
+	if got := FilterOrphanRelations(products, nil); len(got) != 1 {
 		t.Fatalf("relation satisfied by another template: got %d products, want 1", len(got))
 	}
 }

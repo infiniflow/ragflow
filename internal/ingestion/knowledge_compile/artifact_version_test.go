@@ -431,7 +431,7 @@ func TestDeleteMergedForVariantRecordsStructureAndNavRemovals(t *testing.T) {
 	}
 }
 
-// structureCleanupEngine answers the three scans DeleteStructureForDocs makes: the
+// structureCleanupEngine answers the three scans MergeStructure makes: the
 // ghost scan (one row whose only source document is being deleted), the
 // marker-survives check (none left), and the marker read-back that names the
 // build marker before it goes.
@@ -456,17 +456,17 @@ func (e *structureCleanupEngine) Search(_ context.Context, req *types.SearchRequ
 	return &types.SearchResult{}, nil
 }
 
-// TestDeleteStructureForDocsRecordsGhostAndMarkerRemovals pins the document-delete
+// TestMergeStructureRecordsGhostAndMarkerRemovals pins the document-delete
 // cleanup: the ghost row and the now-empty kind's build marker are dataset-level
 // rows, so both retractions have to reach the history or a restore brings them
 // back.
-func TestDeleteStructureForDocsRecordsGhostAndMarkerRemovals(t *testing.T) {
+func TestMergeStructureRecordsGhostAndMarkerRemovals(t *testing.T) {
 	stub := installArtifactHistory(t, 9)
 	engine := &structureCleanupEngine{fakeEngine: &fakeEngine{engineType: "infinity"}}
 	writer := engineWriter{eng: engine, artifactRemovalRecorder: stub.recordRemovals, artifactVersionRecorder: stub.recordVersions}
 
-	if err := writer.DeleteStructureForDocs(WithArtifactVersion(context.Background(), 5), "tenant-1", "kb-1", []string{"doc-1"}); err != nil {
-		t.Fatalf("DeleteStructureForDocs: %v", err)
+	if err := writer.MergeStructure(WithArtifactVersion(context.Background(), 5), "tenant-1", "kb-1", nil, map[string][]string{"doc-1": nil}); err != nil {
+		t.Fatalf("MergeStructure: %v", err)
 	}
 	got := stub.removals[5]
 	sort.Strings(got)

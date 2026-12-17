@@ -1071,6 +1071,20 @@ type SearchResponse struct {
 	Aggregations map[string]interface{} `json:"aggregations"`
 }
 
+// Elasticsearch 9 omits dense vectors from _source by default. Request them
+// through fields so both search and scroll can recover them with mergeHitFields.
+func addVectorFields(body map[string]any, selectFields []string) {
+	var vectors []string
+	for _, field := range selectFields {
+		if strings.HasSuffix(field, "_vec") {
+			vectors = append(vectors, field)
+		}
+	}
+	if len(vectors) > 0 {
+		body["fields"] = vectors
+	}
+}
+
 // Search executes a unified search across the requested indices. Ordinary
 // searches fail when any index request fails, without returning partial results.
 func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
@@ -1299,15 +1313,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 				}
 			}
 		}
-		var vectorFields []string
-		for _, f := range selectFields {
-			if strings.HasSuffix(f, "_vec") {
-				vectorFields = append(vectorFields, f)
-			}
-		}
-		if len(vectorFields) > 0 {
-			queryBody["fields"] = vectorFields
-		}
+		addVectorFields(queryBody, selectFields)
 	} else {
 		// No explicit SelectFields - use match_all, but add pagerank_fld/tag_fld for scoring if needed
 		if hasTextMatch || hasVectorMatch {

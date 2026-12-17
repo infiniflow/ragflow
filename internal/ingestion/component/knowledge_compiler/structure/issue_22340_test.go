@@ -225,7 +225,7 @@ func TestIssue22340_EndToEndRelationExtraction(t *testing.T) {
 	}
 
 	// Verify FilterOrphanRelations preserves both relations (previously dropped to 0)
-	filtered := common.FilterOrphanRelations(rows)
+	filtered := common.FilterOrphanRelations(rows, nil)
 	var preservedRelations int
 	for _, p := range filtered {
 		if p.Meta["kind"] == "relation" {

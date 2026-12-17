@@ -95,6 +95,7 @@ func (e *Engine) walk(ctx context.Context, req *types.SearchRequest, visit func(
 	}
 	if len(req.SelectFields) > 0 {
 		body["_source"] = req.SelectFields
+		addVectorFields(body, req.SelectFields)
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
