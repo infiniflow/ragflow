@@ -342,17 +342,38 @@ func AgentMessageEventsSuppressedRun(ctx context.Context) bool {
 	return state.runSuppressed
 }
 
+// MessageContentSplitter presents reasoning separately and returns the answer.
+// Each model reference needs its own parser for tags split across chunks.
+type MessageContentSplitter func(content, reasoning string, final bool) string
+
+type messageSplitterKey struct{}
+
+func WithMessageContentSplitter(ctx context.Context, create func(string) MessageContentSplitter) context.Context {
+	return context.WithValue(ctx, messageSplitterKey{}, create)
+}
+
+func MessageSplitterFromContext(ctx context.Context) func(string) MessageContentSplitter {
+	create, _ := ctx.Value(messageSplitterKey{}).(func(string) MessageContentSplitter)
+	return create
+}
+
+// MarkCanvasMessageEmitted prevents the terminal fallback from replaying
+// a response that only emitted reasoning.
+func MarkCanvasMessageEmitted(ctx context.Context) {
+	if state, ok := ctx.Value(agentMessageEmitterCtxKey{}).(*agentMessageEmitterState); ok && state != nil {
+		state.mu.Lock()
+		state.emitted = true
+		state.runEmitted = true
+		state.mu.Unlock()
+	}
+}
+
 // EmitCanvasMessageEvent emits one presented Message event and falls back to
 // the plain-content callback when no event callback is installed.
 func EmitCanvasMessageEvent(ctx context.Context, content string, startToThink, endToThink bool) bool {
 	if emit, ok := ctx.Value(canvasMessageEventEmitterCtxKey{}).(CanvasMessageEventEmitter); ok && emit != nil {
 		emit(content, startToThink, endToThink)
-		if state, ok := ctx.Value(agentMessageEmitterCtxKey{}).(*agentMessageEmitterState); ok && state != nil {
-			state.mu.Lock()
-			state.emitted = true
-			state.runEmitted = true
-			state.mu.Unlock()
-		}
+		MarkCanvasMessageEmitted(ctx)
 		return true
 	}
 	if startToThink || endToThink {

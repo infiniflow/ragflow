@@ -1,0 +1,208 @@
+//go:build !desktop
+
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package handler
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"gorm.io/gorm"
+
+	"ragflow/internal/agent/canvas"
+	"ragflow/internal/common"
+	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
+	"ragflow/internal/service"
+	"ragflow/internal/tokenizer"
+)
+
+const deferredLiteral = "<think>literal</think>:"
+
+func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, node string, shared bool) int {
+	t.Helper()
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.APIToken{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { sqlDB.Close() })
+	downstream := []string{"m1"}
+	if shared {
+		downstream = append(downstream, "m2")
+	}
+	prompt, model := "user_prompt", "test-model"
+	if node == "Generate" {
+		prompt, model = "prompt", "test-model@OpenAI-API-Compatible"
+	}
+	components := map[string]any{
+		"begin": map[string]any{"obj": map[string]any{"component_name": "Begin", "params": map[string]any{}}, "downstream": []string{"model"}},
+		"model": map[string]any{"obj": map[string]any{"component_name": node, "params": map[string]any{
+			"llm_id": model, "driver": "OpenAI-API-Compatible", "api_key": "test", "base_url": endpoint + "/v1", prompt: "hi", "cite": false, "max_retries": 0,
+		}}, "upstream": []string{"begin"}, "downstream": downstream},
+	}
+
+	template := deferredLiteral + "{model@content}/{model@content}"
+	for _, id := range downstream {
+		components[id] = map[string]any{"obj": map[string]any{"component_name": "Message", "params": map[string]any{"text": template}}, "upstream": []string{"model"}}
+	}
+	dsl := entity.JSONMap{"components": components, "path": append([]string{"begin", "model"}, downstream...)}
+	for _, row := range []any{
+		&entity.User{ID: "user-1", Nickname: "owner", Email: "owner@example.com"},
+		&entity.Tenant{ID: "user-1", Name: sptr("tenant")},
+		&entity.UserTenant{ID: "link", UserID: "user-1", TenantID: "user-1", Role: "owner", Status: sptr("1")},
+		&entity.TenantModelProvider{ID: "provider", UserID: "user-1", ProviderName: "OpenAI-API-Compatible", TenantID: "user-1"},
+		&entity.TenantModelInstance{ID: "instance", InstanceName: "local", ProviderID: "provider", APIKey: "test", Extra: fmt.Sprintf(`{"base_url":"%s/v1"}`, endpoint)},
+		&entity.TenantModel{ID: "test-model", ModelName: "test-model", ProviderID: "provider", InstanceID: "instance", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
+		&entity.UserCanvas{ID: "agent", UserID: "user-1", TenantID: sptr("user-1"), Title: sptr("test"), Permission: "me", CanvasType: sptr("agent"), CanvasCategory: "agent_canvas", DSL: dsl},
+		&entity.UserCanvasVersion{ID: "v1", UserCanvasID: "agent", Title: sptr("v1"), DSL: dsl},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return len(downstream)
+}
+
+func TestAgentOpenAIMessageReasoning(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	if err := models.InitProviderManager("../../conf/models"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		node   string
+		shared bool
+	}{{"Agent", false}, {"LLM", false}, {"Generate", false}, {"Agent", true}, {"LLM", true}, {"Generate", true}} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/shared=%t/stream=%t", tc.node, tc.shared, stream), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var req struct {
+						Stream bool `json:"stream"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Error(err)
+						return
+					}
+					if req.Stream != (!tc.shared || tc.node == "Agent") {
+						t.Errorf("unexpected model stream=%t", req.Stream)
+					}
+					if !req.Stream {
+						w.Header().Set("Content-Type", "application/json")
+						fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","reasoning_content":"plan","content":"42"},"finish_reason":"stop"}]}`)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					for _, part := range []string{"<thi", "nk>plan</thi", "nk>42"} {
+						fmt.Fprintf(w, `data: {"choices":[{"index":0,"delta":{"content":%q}}]}`+"\n\n", part)
+					}
+					fmt.Fprint(w, "data: [DONE]\n\n")
+				}))
+				defer server.Close()
+				c, w, db := setupGinContextWithUserAndDB(t, "POST", "/api/v1/agents/chat/completions")
+				n := seedDeferredModelCanvas(t, db, server.URL, tc.node, tc.shared)
+				c.Request.Header.Set("Content-Type", "application/json")
+				c.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)))
+				h := &AgentHandler{chatRunner: service.NewAgentService()}
+				h.AgentChatCompletions(c)
+				checkAgentCompletion(t, w, stream, strings.Repeat(deferredLiteral+"42/42", n), strings.Repeat("planplan", n), false)
+			})
+		}
+	}
+}
+
+func TestAgentOpenAIReasoningEvents(t *testing.T) {
+	for _, events := range [][]canvas.RunEvent{
+		{
+			{Type: "message", Data: `{"start_to_think":true}`},
+			{Type: "message", Data: `{"content":"d"}`},
+			{Type: "message", Data: `{"content":"raft"}`},
+			{Type: "message", Data: `{"end_to_think":true}`},
+			{Type: "message", Data: `{"content":"42"}`},
+		},
+		{
+			{Type: "message", Data: `{"thinking":"d"}`},
+			{Type: "message", Data: `{"content":"42"}`}, // A parallel sibling answers between reasoning deltas.
+			{Type: "message", Data: `{"thinking":"raft"}`},
+		},
+	} {
+		events = append(events, canvas.RunEvent{Type: "message_end", Data: `{"reference":{"chunks":[]}}`})
+		for _, stream := range []bool{false, true} {
+			c, w := setupGinContextWithUser("POST", "/api/v1/agents/chat/completions", fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream))
+			h := &AgentHandler{chatRunner: &stubChatRunner{events: events}}
+			h.AgentChatCompletions(c)
+			checkAgentCompletion(t, w, stream, "42", "draft", true)
+		}
+	}
+}
+
+func checkAgentCompletion(t *testing.T, w *httptest.ResponseRecorder, stream bool, wantContent, wantReasoning string, wantReference bool) {
+	t.Helper()
+	var content, reasoning string
+	var final map[string]any
+	var reference any
+	if stream {
+		chunks, done := decodeOpenAICompatStream(t, w.Body.String())
+		if !done || len(chunks) == 0 {
+			t.Fatal(w.Body.String())
+		}
+		for _, chunk := range chunks {
+			delta := chunk["choices"].([]any)[0].(map[string]any)["delta"].(map[string]any)
+			if s, ok := delta["reasoning_content"].(string); ok {
+				if delta["content"] != nil {
+					t.Errorf("expected null content: %v", delta)
+				}
+				reasoning += s
+			}
+			if s, ok := delta["content"].(string); ok {
+				content += s
+			}
+			if delta["reference"] != nil {
+				reference = delta["reference"]
+			}
+		}
+		final = chunks[len(chunks)-1]
+	} else {
+		if err := json.Unmarshal(w.Body.Bytes(), &final); err != nil || final["choices"] == nil {
+			t.Fatal(w.Body.String())
+		}
+		msg := final["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
+		content, _ = msg["content"].(string)
+		reasoning, _ = msg["reasoning_content"].(string)
+		reference = msg["reference"]
+	}
+	if content != wantContent || reasoning != wantReasoning {
+		t.Errorf("stream=%t content=%q reasoning=%q, want %q and %q", stream, content, reasoning, wantContent, wantReasoning)
+	}
+	if (wantReference && reference == nil) || final["choices"].([]any)[0].(map[string]any)["finish_reason"] != "stop" {
+		t.Fatal(w.Body.String())
+	}
+	usage := final["usage"].(map[string]any)
+	tokens := tokenizer.NumTokensFromString(wantReasoning)
+	if int(usage["completion_tokens_details"].(map[string]any)["reasoning_tokens"].(float64)) != tokens || int(usage["completion_tokens"].(float64)) != tokens+tokenizer.NumTokensFromString(wantContent) {
+		t.Errorf("usage=%v", usage)
+	}
+}

@@ -160,6 +160,35 @@ func openAICompatMessagesFromContext(ctx context.Context) []map[string]interface
 	return messages
 }
 
+func newMessageContentSplitter(emitReasoning func(string)) runtime.MessageContentSplitter {
+	var state ThinkStreamState
+	thinking := false
+	return func(content, thought string, final bool) string {
+		var answer, reasoning strings.Builder
+		reasoning.WriteString(thought)
+		var deltas []ThinkDelta
+		if content != "" {
+			deltas = processThinkDelta(&state, content, 0)
+		}
+		if final {
+			deltas = append(deltas, FlushRemaining(&state)...)
+		}
+		for _, delta := range deltas {
+			if delta.Kind == ThinkDeltaMarker {
+				thinking = delta.Value == thinkOpen
+			} else if thinking {
+				reasoning.WriteString(delta.Value)
+			} else {
+				answer.WriteString(delta.Value)
+			}
+		}
+		if reasoning.Len() > 0 {
+			emitReasoning(reasoning.String())
+		}
+		return answer.String()
+	}
+}
+
 func emitAgentMessageEvents(emit func(string, string), answer, thinking string, reference any) {
 	for _, ev := range buildAgentMessageEvents(answer, thinking, reference) {
 		data, _ := json.Marshal(ev)
@@ -2524,6 +2553,22 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				EndToThink:   endToThink,
 			})
 		})
+
+		// A typed reasoning event stays unambiguous when sibling Messages interleave.
+		if len(openAICompatMessagesFromContext(ctx)) > 0 {
+			messageCtx := ctx2
+			ctx2 = runtime.WithMessageContentSplitter(ctx2, func(ref string) runtime.MessageContentSplitter {
+				id, field, _ := strings.Cut(ref, "@")
+				name := c.Components[id].Obj.ComponentName
+				if field != "content" || !(strings.EqualFold(name, "Agent") || canvas.IsLLMComponent(name)) {
+					return nil
+				}
+				return newMessageContentSplitter(func(thought string) {
+					emitAgentMessageEvent(emit, canvas.MessageEvent{Thinking: thought})
+					runtime.MarkCanvasMessageEmitted(messageCtx)
+				})
+			})
+		}
 
 		// Seed initial env/sys values from the Canvas DSL globals.
 		// Python's self.globals dict stores "sys.*" and "env.*" under

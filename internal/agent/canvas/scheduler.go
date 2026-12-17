@@ -906,6 +906,11 @@ func hasStructuredOutput(params map[string]any) bool {
 	return false
 }
 
+// IsLLMComponent includes the legacy Generate alias, which delegates to LLM.
+func IsLLMComponent(name string) bool {
+	return strings.EqualFold(name, "LLM") || strings.EqualFold(name, "Generate")
+}
+
 func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runtime.ComponentExecutionOptions {
 	deferToMessage := directMessageDownstream(c, cpnID)
 	if c != nil {
@@ -915,7 +920,7 @@ func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runt
 		}
 	}
 	isAgent := strings.EqualFold(name, "Agent")
-	isLLM := strings.EqualFold(name, "LLM") || strings.EqualFold(name, "Generate")
+	isLLM := IsLLMComponent(name)
 	deferLLM := false
 	if isLLM && deferToMessage && c != nil {
 		comp, ok := c.Components[cpnID]
