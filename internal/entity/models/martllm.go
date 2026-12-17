@@ -61,6 +61,7 @@ type martLLMModelListItem struct {
 	MaxOutputTokens *int     `json:"max_output_tokens"`
 	Endpoints       []string `json:"endpoints"`
 	InputModalities []string `json:"input_modalities"`
+	SupportsTools   bool     `json:"supports_tools"`
 }
 
 // ListModels lists MartLLM's models. A model whose endpoints include
@@ -68,7 +69,7 @@ type martLLMModelListItem struct {
 // input_modalities include "image", so models outside the shipped catalogue
 // get accurate types. A model that names no endpoints falls back to
 // name-inferred types. Models in the MartLLM catalogue keep the catalogue's
-// types.
+// types. A model listed with supports_tools is marked tool-capable.
 func (m *MartLLMModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
 	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
@@ -113,6 +114,9 @@ func (m *MartLLMModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 		}
 		if len(model.ModelTypes) == 0 {
 			continue
+		}
+		if item.SupportsTools {
+			model.Features = []string{FeatureTools}
 		}
 		if item.ContextLength != nil && *item.ContextLength > 0 {
 			model.ContextLength = item.ContextLength

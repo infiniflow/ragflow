@@ -199,6 +199,27 @@ func TestMartLLMListModelsKeepsCatalogueTypes(t *testing.T) {
 	}
 }
 
+// TestMartLLMCatalogueListsToolFeature tests that every shipped chat model is
+// serialized with the tool feature the model settings page reads.
+func TestMartLLMCatalogueListsToolFeature(t *testing.T) {
+	saved := GetProviderManager()
+	defer setProviderManager(saved)
+	dir, restore := setupProviderTestDir(t, "martllm.json")
+	defer restore()
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+	list, err := GetProviderManager().ListModels(martLLMProviderName)
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	for _, m := range list {
+		if features, _ := m["features"].([]string); !slices.Contains(features, FeatureTools) {
+			t.Errorf("%v features=%v, want %s", m["name"], m["features"], FeatureTools)
+		}
+	}
+}
+
 // TestMartLLMListModelsReadsListedCapabilities tests that models outside the
 // catalogue take their types from the listed endpoints and input modalities,
 // and their limits from context_length and max_output_tokens.
@@ -208,7 +229,7 @@ func TestMartLLMListModelsReadsListedCapabilities(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
-				{"id": "anthropic/claude-opus-4.6", "endpoints": chatEndpoints, "input_modalities": []string{"text", "image"}, "context_length": 1000000, "max_output_tokens": 128000},
+				{"id": "anthropic/claude-opus-4.6", "endpoints": chatEndpoints, "input_modalities": []string{"text", "image"}, "context_length": 1000000, "max_output_tokens": 128000, "supports_tools": true},
 				{"id": "deepseek/deepseek-v4-pro", "endpoints": chatEndpoints, "input_modalities": []string{"text"}},
 				{"id": "acme/image-model", "endpoints": []string{"/v1/images/generations"}, "input_modalities": []string{"text"}},
 			},
@@ -231,7 +252,13 @@ func TestMartLLMListModelsReadsListedCapabilities(t *testing.T) {
 	if opus.ContextLength == nil || *opus.ContextLength != 1000000 || opus.MaxOutput == nil || *opus.MaxOutput != 128000 {
 		t.Errorf("claude-opus-4.6 limits=%v/%v, want 1000000/128000", opus.ContextLength, opus.MaxOutput)
 	}
+	if !slices.Contains(opus.Features, FeatureTools) {
+		t.Errorf("claude-opus-4.6 features=%v, want %s", opus.Features, FeatureTools)
+	}
 	ds := got["deepseek/deepseek-v4-pro"]
+	if len(ds.Features) != 0 {
+		t.Errorf("deepseek-v4-pro features=%v, want none (listing does not declare tools)", ds.Features)
+	}
 	if slices.Contains(ds.ModelTypes, "vision") || !slices.Contains(ds.ModelTypes, "chat") {
 		t.Errorf("deepseek-v4-pro types=%v, want chat only", ds.ModelTypes)
 	}
