@@ -67,7 +67,10 @@ func limitRetrieval(out *mcp.RetrievalOutput, req mcp.RetrievalRequest) error {
 			if err != nil {
 				return err
 			}
-			reserve[j] = utf8.RuneCount(b) + 1
+			reserve[j] = utf8.RuneCount(b)
+			if j > 0 {
+				reserve[j]++ // Comma before this preview.
+			}
 			if j < last {
 				reserve[j] += reserve[j+1]
 			}

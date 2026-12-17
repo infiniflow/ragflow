@@ -115,8 +115,21 @@ func TestMCPRetrievalReservesTwoChunkCitations(t *testing.T) {
 		{"id": 0, "document_id": strings.Repeat("d", 32), "content": escaped},
 		{"id": 1, "document_id": strings.Repeat("e", 32), "content": strings.Repeat("中😀", 400)},
 	}
-	req := mcp.RetrievalRequest{Compact: true, MaxChars: 900}
-	out := mcpRetrievalResult(req, []string{"a"}, &service.SearchDatasetsResponse{Chunks: chunks, Total: 2}, nil, nil)
+	req := mcp.RetrievalRequest{Compact: true}
+	resp := &service.SearchDatasetsResponse{Chunks: chunks, Total: 2}
+	preview := mcpRetrievalResult(req, []string{"a"}, resp, nil, nil)
+	for _, chunk := range preview.Chunks {
+		chunk["content"] = string([]rune(chunk["content"].(string))[:80])
+	}
+	preview.Pagination["returned_count"] = 2
+	preview.Pagination["omitted_chunks"] = 0
+	preview.Pagination["truncated"] = true
+	b, err := json.Marshal(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.MaxChars = utf8.RuneCount(b)
+	out := mcpRetrievalResult(req, []string{"a"}, resp, nil, nil)
 	if err := limitRetrieval(out, req); err != nil {
 		t.Fatal(err)
 	}
