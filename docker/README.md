@@ -148,6 +148,9 @@ The Go services use NATS JetStream for ingestion, synchronization, memory, and k
 - `NATS_MONITORING_PORT`
   The NATS monitoring port published on the Docker host. Defaults to `8222` on `127.0.0.1` (override the host bind address with `NATS_BIND_ADDR`).
 
+> [!NOTE]
+> NATS JetStream and its HTTP monitoring endpoint run without authentication. On Docker Engine versions earlier than `28.0.0`, neighboring hosts on the same layer-2 network can still reach loopback-published container ports unless blocked by a host firewall. Use Docker Engine `>= 28.0.0` or add a host firewall rule blocking external/L2 access to ports `4222` and `8222`.
+
 ### ClickHouse
 
 - `CLICKHOUSE_TCP_PORT`
