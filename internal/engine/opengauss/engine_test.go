@@ -28,6 +28,35 @@ import (
 	"ragflow/internal/server/config"
 )
 
+func TestPDFOutlineCodec(t *testing.T) {
+	engine := new(Engine)
+	const field = "__outline__"
+	for _, outline := range []any{
+		[]any{map[string]any{"title": "目录\n\"A\"", "depth": 1.0}},
+		[]any{}, nil, "", "[invalid",
+	} {
+		row, err := engine.normalizeChunk(map[string]any{field: outline})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decodeColumnValue("chunk", field, row[field]); !reflect.DeepEqual(got, outline) {
+			t.Errorf("round trip = %#v, want %#v", got, outline)
+		}
+	}
+	const text = `[{"title":"A"}]`
+	for _, input := range []any{text, []map[string]any{{"title": "A"}}} {
+		if got, err := engine.encodeUpdateValue("chunk", field, input); err != nil || got != text {
+			t.Fatalf("encoded outline = %#v, %v", got, err)
+		}
+	}
+	if _, err := engine.encodeUpdateValue("chunk", field, []any{make(chan int)}); err == nil {
+		t.Fatal("expected invalid outline to fail encoding")
+	}
+	if got := decodeColumnValue("chunk", "content_with_weight", text); got != text {
+		t.Fatalf("unexpected conversion of ordinary text: %#v", got)
+	}
+}
+
 func TestScopedReportShapes(t *testing.T) {
 	engine := new(Engine)
 	tables := map[string][]string{"ragflow_reports": {"east"}}
