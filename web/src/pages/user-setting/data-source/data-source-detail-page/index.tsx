@@ -20,6 +20,7 @@ import {
   FormFieldConfig,
   FormFieldType,
 } from '@/components/dynamic-form';
+import { FeatureGate } from '@/components/feature-gate';
 import { PageFrame } from '@/components/page-frame';
 import { SettingsFormContainer } from '@/components/settings-form-container';
 import { Button } from '@/components/ui/button';
@@ -338,4 +339,10 @@ const SourceDetailPage = () => {
     </div>
   );
 };
-export default SourceDetailPage;
+export default function SourceDetailRoutePage() {
+  return (
+    <FeatureGate feature="dataSourceSync">
+      <SourceDetailPage />
+    </FeatureGate>
+  );
+}

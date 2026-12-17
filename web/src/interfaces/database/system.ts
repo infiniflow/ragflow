@@ -25,6 +25,8 @@ export interface ILangfuseConfig {
 export interface ISystemConfig {
   disablePasswordLogin: boolean;
   registerEnabled: number | boolean;
+  chatChannelsEnabled?: boolean;
+  dataSourceSyncEnabled?: boolean;
   emailVerificationEnabled: boolean;
   upload_size_limit: number;
   apiKeyMaxCount?: number;

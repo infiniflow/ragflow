@@ -18,6 +18,15 @@ import { useUpdateKnowledge } from '@/hooks/use-knowledge-request';
 import { renderHook } from '@testing-library/react';
 import { useSaveDatasetSetting } from './hooks';
 
+let mockFeatureFlags = {
+  loading: false,
+  chatChannelsEnabled: true,
+  dataSourceSyncEnabled: true,
+};
+
+jest.mock('@/hooks/use-system-request', () => ({
+  useFeatureFlags: () => mockFeatureFlags,
+}));
 jest.mock('@/hooks/use-knowledge-request', () => ({
   useFetchDatasetPipelineConfiguration: jest.fn(),
   useUpdateKnowledge: jest.fn(),
@@ -34,6 +43,11 @@ const mockUseUpdateKnowledge = jest.mocked(useUpdateKnowledge);
 describe('useSaveDatasetSetting parser_config metadata scoping', () => {
   beforeEach(() => {
     mockUseUpdateKnowledge.mockReset();
+    mockFeatureFlags = {
+      loading: false,
+      chatChannelsEnabled: true,
+      dataSourceSyncEnabled: true,
+    };
   });
 
   function setup() {
@@ -110,6 +124,11 @@ describe('useSaveDatasetSetting parser_config metadata scoping', () => {
 describe('useSaveDatasetSetting pipeline_version_id passthrough', () => {
   beforeEach(() => {
     mockUseUpdateKnowledge.mockReset();
+    mockFeatureFlags = {
+      loading: false,
+      chatChannelsEnabled: true,
+      dataSourceSyncEnabled: true,
+    };
   });
 
   function setup() {
@@ -162,5 +181,25 @@ describe('useSaveDatasetSetting pipeline_version_id passthrough', () => {
     const payload = saveKnowledgeConfiguration.mock.calls[0][0];
     expect(payload.pipeline_version_id).toBeUndefined();
     expect(payload.pipeline_id).toBeUndefined();
+  });
+
+  it('omits connectors from the save payload when data source sync is disabled', async () => {
+    mockFeatureFlags = {
+      loading: false,
+      chatChannelsEnabled: true,
+      dataSourceSyncEnabled: false,
+    };
+    const { handleSave, saveKnowledgeConfiguration } = setup();
+
+    await handleSave({
+      name: 'Renamed',
+      parse_type: 1,
+      parser_id: 'naive',
+      connectors: [{ id: 'conn-1', auto_parse: '1' }],
+    } as never);
+
+    const payload = saveKnowledgeConfiguration.mock.calls[0][0];
+    expect(payload.name).toBe('Renamed');
+    expect('connectors' in payload).toBe(false);
   });
 });
