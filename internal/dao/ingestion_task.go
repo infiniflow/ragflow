@@ -59,10 +59,41 @@ func (dao *IngestionTaskDAO) Create(ctx context.Context, db *gorm.DB, ingestionT
 	return ingestionTask, nil
 }
 
-// UpdateStatusIfCurrent updates the task status if its current status matches any of the given fromStatuses.
+// ErrStaleIngestionRun means the delivery no longer owns this task. It can
+// be acknowledged without executing or settling the replacement.
+var ErrStaleIngestionRun = errors.New("ingestion task is bound to another run")
+
+type ingestionRunKey struct{ taskID string }
+
+// WithIngestionRun scopes worker reads and transitions to one published run.
+// A context can also carry work for other tasks, so key the binding by task ID.
+func WithIngestionRun(ctx context.Context, taskID, runID string) context.Context {
+	key := ingestionRunKey{taskID}
+	if runID == "" || ctx.Value(key) == runID {
+		return ctx
+	}
+	return context.WithValue(ctx, key, runID)
+}
+
+func checkedIngestionRun(ctx context.Context, task *entity.IngestionTask, err error) (*entity.IngestionTask, error) {
+	if err != nil {
+		return nil, err
+	}
+	expected, bound := ctx.Value(ingestionRunKey{task.ID}).(string)
+	if bound && (task.PipelineLogID == nil || *task.PipelineLogID != expected) {
+		return nil, ErrStaleIngestionRun
+	}
+	return task, nil
+}
+
+// UpdateStatusIfCurrent checks both the status and any run bound to this delivery.
+// A retry can reach the same status between a worker's read and its write.
 func (dao *IngestionTaskDAO) UpdateStatusIfCurrent(ctx context.Context, db *gorm.DB, taskID string, fromStatuses []string, toStatus string) (bool, error) {
 	if len(fromStatuses) == 0 {
 		return false, nil
+	}
+	if runID, ok := ctx.Value(ingestionRunKey{taskID}).(string); ok {
+		db = db.Where("pipeline_log_id = ?", runID)
 	}
 	result := db.WithContext(ctx).Model(&entity.IngestionTask{}).
 		Where("id = ? AND status IN (?)", taskID, fromStatuses).
@@ -212,7 +243,7 @@ func (dao *IngestionTaskDAO) ListByStatus(ctx context.Context, db *gorm.DB, stat
 func (dao *IngestionTaskDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.IngestionTask, error) {
 	var task *entity.IngestionTask
 	err := db.WithContext(ctx).Take(&task, "id = ?", id).Error
-	return task, err
+	return checkedIngestionRun(ctx, task, err)
 }
 
 // GetByIDForUpdate fetches and locks a task for a short ownership-establishment
@@ -224,7 +255,7 @@ func (dao *IngestionTaskDAO) GetByIDForUpdate(ctx context.Context, db *gorm.DB, 
 		Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("id = ?", id).
 		Take(&task).Error
-	return task, err
+	return checkedIngestionRun(ctx, task, err)
 }
 
 // GetByDocumentID returns the latest ingestion task for a document. Historical

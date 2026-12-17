@@ -18,7 +18,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -662,5 +664,132 @@ func TestHandleAndExecute_RunningEventCarriesWorkerName(t *testing.T) {
 	}
 	if ev.Worker != "worker-3" {
 		t.Errorf("running event Worker = %q, want worker-3", ev.Worker)
+	}
+}
+
+// A retry reuses the ingestion_task row. Deliver the old wire payload after
+// the new run is bound, then deliver the replacement's own message.
+func TestHandleAndExecute_StaleRun(t *testing.T) {
+	for _, status := range []string{common.CREATED, common.SCHEDULED, common.RUNNING, common.STOPPING} {
+		t.Run(status, func(t *testing.T) {
+			id := seedDeliveryTask(t).ID
+			if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", id).Update("status", status).Error; err != nil {
+				t.Fatal(err)
+			}
+			worker := newUnitIngestor("stale-run", 1)
+			progress := &capturingProgressBeginner{}
+			worker.progressAttemptStarter = progress
+			calls := 0
+			worker.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+				calls++
+				return errors.New("old delivery ran the replacement")
+			}
+			deliver := func(runID string) {
+				t.Helper()
+				handle := &fakeTaskHandle{}
+				data := fmt.Sprintf(`{"task_type":"ingestion_task","task_id":%q,"run_id":%q}`, id, runID)
+				if err := json.Unmarshal([]byte(data), &handle.msg); err != nil {
+					t.Fatal(err)
+				}
+				worker.handleAndExecute(nil, handle)
+				if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+					t.Fatalf("run %s: acks=%d nacks=%d", runID, handle.acks.Load(), handle.nacks.Load())
+				}
+			}
+			getTask := func() *entity.IngestionTask {
+				t.Helper()
+				task, err := worker.ingestionTaskSvc.GetTask(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return task
+			}
+
+			deliver("previous-run")
+			task := getTask()
+			if task.Status != status || calls != 0 || len(progress.attemptIDs) != 0 {
+				t.Fatalf("stale delivery: %s -> %s, executions=%d, attempts=%d", status, task.Status, calls, len(progress.attemptIDs))
+			}
+			if status == common.STOPPING {
+				return
+			}
+			worker.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+				calls++
+				return nil
+			}
+			deliver(*task.PipelineLogID)
+			if got := getTask().Status; got != common.COMPLETED || calls != 1 || len(progress.attemptIDs) != 1 {
+				t.Fatalf("replacement: status=%s, executions=%d, attempts=%d", got, calls, len(progress.attemptIDs))
+			}
+		})
+	}
+}
+
+func seedDeliveryTask(t *testing.T) *entity.IngestionTask {
+	t.Helper()
+	db := testutil.SetupTestDB(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	t.Cleanup(testutil.ReplaceDBForTest(t, db))
+	_, _, _, id := testutil.SeedTestData(t, db)
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), db, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task
+}
+
+// A delivery can also lose ownership during execution. Even a message with
+// no run ID must stick to the binding it loaded, including on detached writes.
+func TestHandleAndExecute_ReboundWhileRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+		result error
+	}{
+		{"complete", false, nil},
+		{"panic", false, nil},
+		{"failed", false, errors.New("parse failed")},
+		{"timed out", false, context.DeadlineExceeded},
+		{"cancelled", false, context.Canceled},
+		{"unversioned", true, errors.New("parse failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := seedDeliveryTask(t)
+			msg := common.TaskMessage{TaskType: common.TaskTypeIngestionTask, TaskID: task.ID}
+			if !tc.legacy {
+				msg.RunID = *task.PipelineLogID
+			}
+			worker := newUnitIngestor("rebind", 1)
+			worker.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
+				if err := dao.NewIngestionTaskDAO().UpdatePipelineLogID(ctx, dao.DB, task.ID, "replacement"); err != nil {
+					t.Fatal(err)
+				}
+				if err := dao.DB.Model(&entity.Document{}).Where("id = ?", task.DocumentID).Update("progress", 0.5).Error; err != nil {
+					t.Fatal(err)
+				}
+				if tc.name == "panic" {
+					panic("failed after replacement")
+				}
+				return tc.result
+			}
+			handle := &fakeTaskHandle{msg: msg}
+			worker.handleAndExecute(nil, handle)
+
+			current, err := worker.ingestionTaskSvc.GetTask(t.Context(), task.ID)
+			if err != nil || current.Status != common.RUNNING || current.PipelineLogID == nil || *current.PipelineLogID != "replacement" {
+				t.Fatalf("unexpected replacement state: %+v, err=%v", current, err)
+			}
+			var doc entity.Document
+			if err := dao.DB.First(&doc, "id = ?", task.DocumentID).Error; err != nil || doc.Progress != 0.5 {
+				t.Fatalf("replacement progress = %v, err=%v", doc.Progress, err)
+			}
+			if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+				t.Fatalf("acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+			}
+		})
 	}
 }

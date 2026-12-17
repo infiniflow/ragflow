@@ -112,6 +112,10 @@ func TestScheduleCreatedTasksEmitsScheduledWithPublishedQueue(t *testing.T) {
 		t.Fatalf("ScheduleCreatedTasks: %v", err)
 	}
 
+	task, err := svc.GetTask(t.Context(), "task-rec")
+	if err != nil || task.PipelineLogID == nil || len(publisher.messages) != 1 || publisher.messages[0].RunID != *task.PipelineLogID {
+		t.Fatalf("recovery published %+v for task %+v, err=%v", publisher.messages, task, err)
+	}
 	ev := waitForScheduledEvent(t, rec)
 	if ev.NatsQueue != publisher.subject {
 		t.Fatalf("recovery SCHEDULED NatsQueue = %q, want %q", ev.NatsQueue, publisher.subject)

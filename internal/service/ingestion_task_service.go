@@ -412,6 +412,10 @@ func (s *IngestionTaskService) TransitionTaskToRunning(ctx context.Context, task
 	if err != nil {
 		return nil, err
 	}
+	// A wake-up without a run ID adopts the binding it first observed.
+	if task.PipelineLogID != nil {
+		ctx = dao.WithIngestionRun(ctx, taskID, *task.PipelineLogID)
+	}
 	switch task.Status {
 	case common.CREATED, common.SCHEDULED:
 		task, err = s.transitionFrom(ctx, taskID, []string{common.CREATED, common.SCHEDULED}, common.RUNNING)
@@ -433,6 +437,15 @@ func (s *IngestionTaskService) TransitionTaskToRunning(ctx context.Context, task
 	}
 }
 
+// Scope document writes in the UPDATE itself: a retry may already have
+// reset the same document for another run by the time the worker returns.
+func documentForRun(db *gorm.DB, task *entity.IngestionTask) *gorm.DB {
+	if task.PipelineLogID == nil || *task.PipelineLogID == "" {
+		return db
+	}
+	return db.Where("EXISTS (SELECT 1 FROM ingestion_task WHERE id = ? AND pipeline_log_id = ?)", task.ID, *task.PipelineLogID)
+}
+
 // PrepareValidatedRun performs the document and run-log initialization only
 // after ReloadAndValidateRunIdentity has accepted the task's captured binding.
 // Committed chunk/token counts must survive redelivery so ApplyDocCounts rolls
@@ -441,7 +454,7 @@ func (s *IngestionTaskService) PrepareValidatedRun(ctx context.Context, task *en
 	if task == nil {
 		return
 	}
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, task.DocumentID, map[string]interface{}{
+	if err := s.documentDAO.UpdateByID(ctx, documentForRun(dao.DB, task), task.DocumentID, map[string]interface{}{
 		"progress":         float64(0),
 		"process_duration": float64(0),
 		"process_begin_at": time.Now(),
@@ -957,7 +970,7 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 				s.settlePublishFailure(ctx, existing)
 				return nil, err
 			}
-			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing.ID)
+			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing)
 		case common.FAILED, common.STOPPED:
 			boundLogID, err := s.retryWithFreshRunIdentity(ctx, existing, kbCache)
 			if err != nil {
@@ -977,7 +990,7 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 				s.settlePublishFailure(ctx, existing)
 				return nil, err
 			}
-			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing.ID)
+			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing)
 		default:
 			return nil, fmt.Errorf("document id %s already exists, status: %s, task id: %s", task.DocumentID, existing.Status, existing.ID)
 		}
@@ -999,7 +1012,7 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 		s.settlePublishFailure(ctx, created)
 		return nil, err
 	}
-	return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), created.ID)
+	return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), created)
 }
 
 // retryWithFreshRunIdentity reopens a terminal task for a new run. The status
@@ -1073,7 +1086,12 @@ func (s *IngestionTaskService) rollbackCreatedTask(ctx context.Context, taskID s
 // claim the task first and move it to RUNNING; the log write below is scoped to
 // the unstarted from-state, so it never regresses a row the worker already
 // advanced.
-func (s *IngestionTaskService) markScheduledAfterPublish(ctx context.Context, taskID string) (*entity.IngestionTask, error) {
+func (s *IngestionTaskService) markScheduledAfterPublish(ctx context.Context, published *entity.IngestionTask) (*entity.IngestionTask, error) {
+	taskID := published.ID
+	if published.PipelineLogID != nil {
+		// The publish can return after a worker failed this run and it was retried.
+		ctx = dao.WithIngestionRun(ctx, taskID, *published.PipelineLogID)
+	}
 	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, dao.DB, taskID, []string{common.CREATED}, common.SCHEDULED)
 	if err != nil {
 		return nil, err
@@ -1129,7 +1147,7 @@ func (s *IngestionTaskService) ScheduleCreatedTasks(ctx context.Context) error {
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("schedule created task %s: %w", task.ID, err))
 			continue
 		}
-		if _, err := s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), task.ID); err != nil {
+		if _, err := s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), task); err != nil {
 			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("mark task %s scheduled: %w", task.ID, err))
 		}
 	}
@@ -1142,6 +1160,9 @@ func (s *IngestionTaskService) ScheduleCreatedTasks(ctx context.Context) error {
 func (s *IngestionTaskService) settlePublishFailure(ctx context.Context, task *entity.IngestionTask) {
 	if task == nil {
 		return
+	}
+	if task.PipelineLogID != nil {
+		ctx = dao.WithIngestionRun(ctx, task.ID, *task.PipelineLogID)
 	}
 	if err := s.markFailed(ctx, task.ID, "Task publish failed."); err != nil {
 		common.Error(fmt.Sprintf("mark task %s failed after publish failure", task.ID), err)
@@ -1205,6 +1226,9 @@ func (s *IngestionTaskService) enqueueTask(ctx context.Context, task *entity.Ing
 	taskMessage := common.TaskMessage{
 		TaskID:   task.ID,
 		TaskType: common.TaskTypeIngestionTask,
+	}
+	if taskMessage.TaskType == common.TaskTypeIngestionTask && task.PipelineLogID != nil {
+		taskMessage.RunID = *task.PipelineLogID
 	}
 	if err := s.taskPublisher.PublishTaskMessage(subject, taskMessage); err != nil {
 		return "", err
@@ -1620,7 +1644,7 @@ func (s *IngestionTaskService) FinalizeStoppingTask(ctx context.Context, taskID 
 		// resetting the document progress, leaving the UI stuck at 0. Repair
 		// that leftover state; other terminal statuses are left untouched.
 		if task.Status == common.STOPPED {
-			s.resetStoppedDocumentProgress(ctx, task)
+			s.ResetTerminalProgress(ctx, task)
 		}
 		return nil
 	}
@@ -1639,15 +1663,13 @@ func (s *IngestionTaskService) FinalizeStoppingTask(ctx context.Context, taskID 
 
 	// The UI reads document.progress for the in-progress bar; a finalized
 	// task must leave it at -1 just like the worker-driven cancel path.
-	s.resetStoppedDocumentProgress(ctx, updated)
+	s.ResetTerminalProgress(ctx, updated)
 	return nil
 }
 
-// resetStoppedDocumentProgress best-effort resets a stopped task's document
-// progress to -1 so the UI no longer shows an in-progress bar. It mirrors
-// DocumentService.UpdateRunState without importing that package (which would
-// create an import cycle), and is safe to call repeatedly.
-func (s *IngestionTaskService) resetStoppedDocumentProgress(ctx context.Context, task *entity.IngestionTask) {
+// ResetTerminalProgress clears the document gauge on stop or timeout
+// without resetting progress recorded by a subsequent retry.
+func (s *IngestionTaskService) ResetTerminalProgress(ctx context.Context, task *entity.IngestionTask) {
 	if task == nil || task.DocumentID == "" || s.documentDAO == nil {
 		return
 	}
@@ -1659,7 +1681,7 @@ func (s *IngestionTaskService) resetStoppedDocumentProgress(ctx context.Context,
 		}
 		updates["process_duration"] = duration
 	}
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, task.DocumentID, updates); err != nil {
-		common.Warn(fmt.Sprintf("reset progress for stopped task %s document %s: %v", task.ID, task.DocumentID, err))
+	if err := s.documentDAO.UpdateByID(ctx, documentForRun(dao.DB, task), task.DocumentID, updates); err != nil {
+		common.Warn(fmt.Sprintf("reset progress for task %s document %s: %v", task.ID, task.DocumentID, err))
 	}
 }
