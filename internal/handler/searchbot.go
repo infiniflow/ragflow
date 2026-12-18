@@ -133,7 +133,7 @@ func (h *SearchBotHandler) SetAskService(svc *service.AskService) { h.askSvc = s
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/related-questions [post]
 func (h *SearchBotHandler) Handle(c *gin.Context) {
-	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(permission.WithPublicExecution(c.Request.Context())))
+	markPublicExecution(c)
 	ctx := c.Request.Context()
 
 	var req SearchBotRequest
@@ -168,7 +168,7 @@ func (h *SearchBotHandler) Handle(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/retrieval [post]
 func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
-	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(permission.WithPublicExecution(c.Request.Context())))
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_query")
 	defer common.FinishOperationLog(c)
 
@@ -249,7 +249,7 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/ask [post]
 func (h *SearchBotHandler) Ask(c *gin.Context) {
-	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(permission.WithPublicExecution(c.Request.Context())))
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_answer")
 	defer common.FinishOperationLog(c)
 
@@ -391,7 +391,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/mindmap [post]
 func (h *SearchBotHandler) MindMap(c *gin.Context) {
-	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(permission.WithPublicExecution(c.Request.Context())))
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_mindmap")
 	defer common.FinishOperationLog(c)
 

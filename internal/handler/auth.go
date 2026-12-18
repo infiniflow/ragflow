@@ -157,7 +157,3 @@ func setAuthIdentity(c *gin.Context, identity *service.AuthIdentity) {
 	c.Set("tenant_id", identity.TenantID)
 	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), identity.User.ID, identity.TenantID))
 }
-
-func markPublicExecution(c *gin.Context) {
-	c.Request = c.Request.WithContext(permission.WithPublicExecution(c.Request.Context()))
-}
