@@ -91,9 +91,13 @@ func TestConsumeAgentEventsReturnsLastMessage(t *testing.T) {
 	}()
 
 	counts := map[string]int{}
-	final, evidence, err := consumeAgentEvents(context.Background(), iter, noopDelta, counts, nil, nil)
+	var steps []string
+	final, evidence, err := consumeAgentEvents(context.Background(), iter, Input{OnDelta: noopDelta, ToolCallCounts: counts, OnTool: func(id, name, status string) { steps = append(steps, id+"/"+name+"/"+status) }})
 	if err != nil {
 		t.Fatalf("consumeAgentEvents error: %v", err)
+	}
+	if strings.Join(steps, ",") != "call-1/grep_chunks/running,call-1/grep_chunks/completed" {
+		t.Fatalf("incorrect step sequence: %v", steps)
 	}
 	if final != deliverable {
 		t.Errorf("final = %q, want exactly the last assistant message %q", final, deliverable)
@@ -106,6 +110,31 @@ func TestConsumeAgentEventsReturnsLastMessage(t *testing.T) {
 	}
 }
 
+func TestConsumeAgentEventsStreamsToolProgress(t *testing.T) {
+	reader, writer := schema.Pipe[*schema.Message](2)
+	writer.Send(&schema.Message{ToolCalls: []schema.ToolCall{{ID: "c", Function: schema.FunctionCall{Name: "grep_chunks", Arguments: "{"}}}}, nil)
+	writer.Send(&schema.Message{Content: "checking", ToolCalls: []schema.ToolCall{{Function: schema.FunctionCall{Arguments: "}"}}}}, nil)
+	writer.Close()
+	iter, gen := adk.NewAsyncIteratorPair[*adk.AgentEvent]()
+	go func() {
+		defer gen.Close()
+		gen.Send(&adk.AgentEvent{Output: &adk.AgentOutput{MessageOutput: &adk.TypedMessageVariant[*schema.Message]{Role: schema.Assistant, IsStreaming: true, MessageStream: reader}}})
+		gen.Send(toolResultEvent("c", "result"))
+	}()
+	var events []string
+	_, _, err := consumeAgentEvents(t.Context(), iter, Input{
+		OnDelta: func(_, text string) {
+			if text != "" {
+				events = append(events, text)
+			}
+		},
+		OnTool: func(id, name, status string) { events = append(events, id+"/"+name+"/"+status) },
+	})
+	if err != nil || strings.Join(events, ",") != "c/grep_chunks/running,checking,c/grep_chunks/completed" {
+		t.Fatalf("events: %v, err: %v", events, err)
+	}
+}
+
 // A run that ENDS on a streamed turn must return that message's chunks joined.
 func TestConsumeAgentEventsStreamedLastMessage(t *testing.T) {
 	iter, gen := adk.NewAsyncIteratorPair[*adk.AgentEvent]()
@@ -115,7 +144,7 @@ func TestConsumeAgentEventsStreamedLastMessage(t *testing.T) {
 		gen.Close()
 	}()
 
-	final, _, err := consumeAgentEvents(context.Background(), iter, noopDelta, nil, nil, nil)
+	final, _, err := consumeAgentEvents(context.Background(), iter, Input{OnDelta: noopDelta})
 	if err != nil {
 		t.Fatalf("consumeAgentEvents error: %v", err)
 	}
@@ -167,11 +196,10 @@ func TestConsumeAgentEventsStreamsEverythingAsThinking(t *testing.T) {
 		gen.Close()
 	}()
 
-	final, _, err := consumeAgentEvents(context.Background(), iter,
-		func(contentDelta, thinkingDelta string) {
-			answers.WriteString(contentDelta)
-			thinkings.WriteString(thinkingDelta)
-		}, nil, nil, nil)
+	final, _, err := consumeAgentEvents(context.Background(), iter, Input{OnDelta: func(contentDelta, thinkingDelta string) {
+		answers.WriteString(contentDelta)
+		thinkings.WriteString(thinkingDelta)
+	}})
 	if err != nil {
 		t.Fatalf("consumeAgentEvents: %v", err)
 	}
@@ -197,11 +225,10 @@ func TestConsumeAgentEventsStreamsSingleMessageLive(t *testing.T) {
 		gen.Send(streamedMsgEvent([]string{only}))
 		gen.Close()
 	}()
-	if _, _, err := consumeAgentEvents(context.Background(), iter,
-		func(contentDelta, thinkingDelta string) {
-			answers.WriteString(contentDelta)
-			thinkings.WriteString(thinkingDelta)
-		}, nil, nil, nil); err != nil {
+	if _, _, err := consumeAgentEvents(context.Background(), iter, Input{OnDelta: func(contentDelta, thinkingDelta string) {
+		answers.WriteString(contentDelta)
+		thinkings.WriteString(thinkingDelta)
+	}}); err != nil {
 		t.Fatalf("consumeAgentEvents: %v", err)
 	}
 	if thinkings.String() != only {

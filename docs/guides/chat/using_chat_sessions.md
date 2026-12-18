@@ -15,7 +15,7 @@ A Chat can contain multiple conversations. Each conversation maintains its own c
 
 ## Create and Manage conversations
 
-Click **+** in the conversation list to create a conversation. After you send the first message, the system generates a conversation name from the conversation.
+Click **New conversation** in the left sidebar to start a conversation. After you send the first message, the system generates a conversation name from the conversation.
 
 You can perform the following conversation operations:
 
@@ -39,13 +39,13 @@ Chat generates an answer using the current conversation history together with th
 
 Open the mode selector beside the message box and choose **Naive** or **Agentic** before sending a question. Use Naive for straightforward retrieval questions and Agentic for investigations or comparisons across documents.
 
-The corresponding settings are under **Chat setting > Advanced settings > Naive** and **Agentic**. Expanding one of those settings groups does not select the mode for your question. See [Chat Configuration](./chat_configuration.md) to configure each flow.
+The corresponding settings are under **Configuration > Advanced settings > Naive** and **Agentic**. Expanding one of those settings groups does not select the mode for your question. See [Chat Configuration](./chat_configuration.md) to configure each flow.
 
 ## Use Web Search
 
 When a web search provider is configured, the message box shows a globe-shaped web search control. Enable it before sending a question that needs public web information; turn it off when web search is not needed.
 
-If the control is missing, open **Chat setting > Advanced settings > Web search provider**, select a provider, complete its required API key field, and click **Save**. Providers that require no key only need to be selected and saved. See [Configure Web Search](./chat_configuration.md#configure-web-search).
+If the control is missing, open **Configuration > Advanced settings > Web search provider**, select a provider, complete its required API key field, and click **Save**. Providers that require no key only need to be selected and saved. See [Configure Web Search](./chat_configuration.md#configure-web-search).
 
 ## Upload Files
 

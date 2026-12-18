@@ -65,6 +65,10 @@ const (
 	S3SecretKey = "ragflowembeddedsecret"
 	// S3Region is what the gateway reports to S3 clients.
 	S3Region = "us-east-1"
+
+	// S3HealthPath is the gateway's unauthenticated liveness route; the
+	// storage health check probes it (config.SetMinioHealthPath below).
+	S3HealthPath = "/healthz"
 )
 
 // Directory names under the data directory. They are part of the on-disk
@@ -343,6 +347,7 @@ func startS3(ctx context.Context, dataDir string) (endpoint string, stop func() 
 			RootUserSecret:    S3SecretKey,
 			Region:            S3Region,
 			Ports:             []string{addr},
+			HealthPath:        S3HealthPath,
 			MaxConnections:    256,
 			MaxRequests:       256,
 			MultipartMaxParts: 10000,

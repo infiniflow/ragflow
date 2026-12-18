@@ -295,9 +295,9 @@ var errorMarkerRE = regexp.MustCompile(`\*\*ERROR\*\*`)
 // FullQuestion rewrites the latest user question in light of prior
 // conversation context (pronouns, dates, follow-ups). Falls back to the
 // latest user message on LLM error.
-// When language is empty, the original language is preserved (matching Python).
+// When language is empty, the original language is preserved.
 //
-// The prompt structure mirrors Python's full_question():
+// Prompt structure:
 //   - System: fullQuestionTmpl (instructions, examples, conversation)
 //   - User: "Output: "
 func FullQuestion(

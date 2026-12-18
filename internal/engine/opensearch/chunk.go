@@ -141,6 +141,10 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	return e.insertChunks(ctx, chunks, baseName, datasetID, language, "wait_for")
 }
 
+func (e *Engine) RefreshChunkIndex(ctx context.Context, index string) error {
+	return esoscommon.RefreshChunkIndex(ctx, e.client.Perform, index)
+}
+
 // InsertChunksNoRefresh inserts chunks without waiting for an index refresh:
 // they become visible on the index's normal refresh cycle (the KB index ships
 // with refresh_interval=1000ms), so the difference is at most a second of
@@ -264,7 +268,10 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		buf.WriteByte('\n')
 
 		// Document line: work with a copy to avoid mutating the original
-		docCopy := esoscommon.CopyFields(doc)
+		docCopy, err := esoscommon.CopyChunkFields(doc)
+		if err != nil {
+			return nil, err
+		}
 		docCopy["kb_id"] = datasetID
 		if !isMemoryIndex && docCopy["available_int"] == nil {
 			docCopy["available_int"] = 1
@@ -467,7 +474,10 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 		return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, chunkID)
 	}
 
-	doc := esoscommon.CopyFields(newValue)
+	doc, err := esoscommon.CopyChunkFields(newValue)
+	if err != nil {
+		return err
+	}
 	delete(doc, "id")
 
 	removeValue, _ := doc["remove"]
@@ -559,11 +569,35 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 // update/delete by query into an unfiltered one over the whole index.
 
 // mustNotExistsClauses renders field and existence exclusions.
+//
+// The value is either one condition map, negated as a whole, or a list of
+// condition maps, each negated on its own. The list form carries independent
+// exclusions: negating their conjunction would let a doc that satisfies only
+// one of them through.
 func mustNotExistsClauses(value interface{}) []map[string]interface{} {
-	exclusions, ok := value.(map[string]interface{})
-	if !ok {
-		return nil
+	switch exclusions := value.(type) {
+	case map[string]interface{}:
+		return mustNotClausesFor(exclusions)
+	case []interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, item := range exclusions {
+			if exclusion, ok := item.(map[string]interface{}); ok {
+				clauses = append(clauses, mustNotClausesFor(exclusion)...)
+			}
+		}
+		return clauses
+	case []map[string]interface{}:
+		clauses := make([]map[string]interface{}, 0, len(exclusions))
+		for _, exclusion := range exclusions {
+			clauses = append(clauses, mustNotClausesFor(exclusion)...)
+		}
+		return clauses
 	}
+	return nil
+}
+
+// mustNotClausesFor renders one exclusion condition as must_not clauses.
+func mustNotClausesFor(exclusions map[string]interface{}) []map[string]interface{} {
 	if field, ok := exclusions["exists"]; ok && len(exclusions) == 1 {
 		return []map[string]interface{}{{"exists": map[string]interface{}{"field": field}}}
 	}
@@ -1255,8 +1289,9 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
 			// OpenSearch omits _score (returns null) when explicit sort is
-			// combined with top-level min_score unless track_scores is enabled.
-			if _, hasTopMinScore := queryBody["min_score"]; hasTopMinScore {
+			// combined with top-level min_score unless track_scores is enabled;
+			// a caller that reads the score as relevance asks for it directly.
+			if _, hasTopMinScore := queryBody["min_score"]; hasTopMinScore || req.TrackScores {
 				queryBody["track_scores"] = true
 			}
 		}
@@ -1885,7 +1920,25 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 			}
 			continue
 		}
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range clause. The memory index answers as-of / window queries on its
+		// numeric timestamp companions this way, so OpenSearch has to render the
+		// same shape Elasticsearch does — dropping the value here would lose the
+		// clause silently and widen the query. Any other map value is refused
+		// instead of being turned into a term query the engine would reject.
+		if bounds, isMap := v.(map[string]interface{}); isMap && k != "must_not" {
+			if rangeClause, ok := esoscommon.NumericRangeClause(k, bounds); ok {
+				filterClauses = append(filterClauses, rangeClause)
+			}
+			continue
+		}
 		if k == "must_not" {
+			// The recursion that expands the exclusion runs on logical field
+			// names, so a memory index has to map them first or the exclusion
+			// would address a column the index does not have.
+			if isMemoryIndex {
+				v = esoscommon.MapMemoryMessageESExclusions(v)
+			}
 			for _, clause := range mustNotExistsClauses(v) {
 				mustNotClauses = append(mustNotClauses, clause)
 			}
@@ -2599,15 +2652,16 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 	if err != nil {
 		return err
 	}
-	if exists {
-		return nil
-	}
 
-	body := map[string]interface{}{
-		"properties": map[string]interface{}{
-			fieldName: esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.OSVectorField),
-		},
+	// The extra storage fields are re-sent on every call: adding a property is
+	// idempotent in OpenSearch, and an index created before the fact-type and
+	// consolidation columns existed must gain them here (dynamic mapping would
+	// guess the consolidated_at type from the first write).
+	properties := esoscommon.MemoryMessageExtraProperties()
+	if !exists {
+		properties[fieldName] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.OSVectorField)
 	}
+	body := map[string]interface{}{"properties": properties}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal memory vector mapping: %w", err)
