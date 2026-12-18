@@ -60,7 +60,8 @@ os:
   password: '${OPENSEARCH_PASSWORD:-infini_rag_flow_OS_01}'
   # Authentication mode: 'basic' (default) uses username/password above;
   # 'aws_sigv4' signs every request with the AWS default credential chain and
-  # ignores username/password.
+  # ignores username/password. aws_sigv4 requires https:// os.hosts; http://
+  # endpoints are rejected at startup.
   auth_type: '${OS_AUTH_TYPE:-basic}'
   # Optional aws_sigv4 overrides. Leave them commented so the AWS default
   # chain resolves the region/service.

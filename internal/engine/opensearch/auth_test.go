@@ -51,6 +51,10 @@ func stubAWSConfig(t *testing.T, cfg aws.Config, err error) {
 	}
 }
 
+func newSigV4OSConfig() *opensearch.Config {
+	return &opensearch.Config{Addresses: []string{"https://os.example:9200"}}
+}
+
 func TestApplyOpenSearchAuthBasic(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -86,7 +90,7 @@ func TestApplyOpenSearchAuthSigV4(t *testing.T) {
 		Credentials: credentials.NewStaticCredentialsProvider("AKID", "SECRET", "TOKEN"),
 	}, nil)
 
-	osCfg := &opensearch.Config{}
+	osCfg := newSigV4OSConfig()
 	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
 		AuthType:  "aws_sigv4",
 		Username:  "ignored-user",
@@ -101,6 +105,45 @@ func TestApplyOpenSearchAuthSigV4(t *testing.T) {
 	}
 	if osCfg.Username != "" || osCfg.Password != "" {
 		t.Fatalf("aws_sigv4 must clear basic credentials, got %q/%q", osCfg.Username, osCfg.Password)
+	}
+}
+
+func TestApplyOpenSearchAuthSigV4RequiresHTTPS(t *testing.T) {
+	previous := loadAWSConfig
+	t.Cleanup(func() { loadAWSConfig = previous })
+
+	called := false
+	loadAWSConfig = func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+		called = true
+		return aws.Config{
+			Region:      "us-east-2",
+			Credentials: credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""),
+		}, nil
+	}
+
+	for _, tc := range []struct {
+		name  string
+		hosts string
+	}{
+		{name: "http", hosts: "http://os.example:9200"},
+		{name: "no scheme", hosts: "os.example:9200"},
+		{name: "mixed", hosts: "https://good.example:9200,http://bad.example:9200"},
+		{name: "other scheme", hosts: "ftp://os.example:9200"},
+		{name: "default host", hosts: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called = false
+			err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
+				AuthType: "aws_sigv4",
+				Hosts:    tc.hosts,
+			}, &opensearch.Config{Addresses: parseAddresses(tc.hosts)})
+			if err == nil || !strings.Contains(err.Error(), "requires https:// os.hosts") {
+				t.Fatalf("applyOpenSearchAuth() error = %v, want https:// os.hosts error", err)
+			}
+			if called {
+				t.Fatal("non-HTTPS endpoint must be rejected before loading AWS config")
+			}
+		})
 	}
 }
 
@@ -126,7 +169,7 @@ func TestApplyOpenSearchAuthSigV4PassesConfiguredRegion(t *testing.T) {
 	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
 		AuthType:  "aws_sigv4",
 		AWSRegion: "eu-west-1",
-	}, &opensearch.Config{})
+	}, newSigV4OSConfig())
 	if err != nil {
 		t.Fatalf("applyOpenSearchAuth() error = %v", err)
 	}
@@ -138,7 +181,7 @@ func TestApplyOpenSearchAuthSigV4PassesConfiguredRegion(t *testing.T) {
 func TestApplyOpenSearchAuthRejectsUnknownType(t *testing.T) {
 	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
 		AuthType: "aws_sigv4_typo",
-	}, &opensearch.Config{})
+	}, newSigV4OSConfig())
 	if err == nil || !strings.Contains(err.Error(), "unsupported OpenSearch auth_type") {
 		t.Fatalf("applyOpenSearchAuth() error = %v, want unsupported auth_type", err)
 	}
@@ -151,7 +194,7 @@ func TestApplyOpenSearchAuthSigV4RequiresRegion(t *testing.T) {
 
 	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
 		AuthType: "aws_sigv4",
-	}, &opensearch.Config{})
+	}, newSigV4OSConfig())
 	if err == nil || !strings.Contains(err.Error(), "requires a region") {
 		t.Fatalf("applyOpenSearchAuth() error = %v, want missing region", err)
 	}
@@ -162,7 +205,7 @@ func TestApplyOpenSearchAuthSigV4RequiresCredentials(t *testing.T) {
 
 	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
 		AuthType: "aws_sigv4",
-	}, &opensearch.Config{})
+	}, newSigV4OSConfig())
 	if err == nil || !strings.Contains(err.Error(), "found no AWS credentials") {
 		t.Fatalf("applyOpenSearchAuth() error = %v, want missing credentials", err)
 	}
@@ -176,7 +219,7 @@ func TestApplyOpenSearchAuthSigV4CredentialRetrievalError(t *testing.T) {
 
 	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
 		AuthType: "aws_sigv4",
-	}, &opensearch.Config{})
+	}, newSigV4OSConfig())
 	if err == nil || !strings.Contains(err.Error(), "could not load AWS credentials") {
 		t.Fatalf("applyOpenSearchAuth() error = %v, want credential retrieval error", err)
 	}
@@ -190,7 +233,7 @@ func TestApplyOpenSearchAuthSigV4RejectsEmptyCredentials(t *testing.T) {
 
 	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
 		AuthType: "aws_sigv4",
-	}, &opensearch.Config{})
+	}, newSigV4OSConfig())
 	if err == nil || !strings.Contains(err.Error(), "found no AWS credentials") {
 		t.Fatalf("applyOpenSearchAuth() error = %v, want empty credentials error", err)
 	}
@@ -201,7 +244,7 @@ func TestApplyOpenSearchAuthSigV4LoadError(t *testing.T) {
 
 	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
 		AuthType: "aws_sigv4",
-	}, &opensearch.Config{})
+	}, newSigV4OSConfig())
 	if err == nil || !strings.Contains(err.Error(), "load AWS config") {
 		t.Fatalf("applyOpenSearchAuth() error = %v, want load error", err)
 	}

@@ -83,6 +83,10 @@ os:
   # aws_service: 'es'
 ```
 
+`aws_sigv4` requires an `https://` `os.hosts` endpoint. `http://` addresses are
+rejected at start-up because signed headers and temporary session tokens must
+not be sent in clear text.
+
 Credentials come from the AWS default chain: environment variables, the shared
 config/credentials files, EKS IRSA (`AWS_ROLE_ARN` +
 `AWS_WEB_IDENTITY_TOKEN_FILE`), ECS task role, or EC2 instance role. In this

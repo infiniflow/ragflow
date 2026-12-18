@@ -19,6 +19,7 @@ package opensearch
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -66,6 +67,10 @@ func applyOpenSearchAuth(ctx context.Context, cfg config.OpenSearchConfig, osCfg
 }
 
 func applyOpenSearchSigV4(ctx context.Context, cfg config.OpenSearchConfig, osCfg *opensearch.Config) error {
+	if err := validateSigV4Addresses(osCfg.Addresses); err != nil {
+		return err
+	}
+
 	service := strings.TrimSpace(cfg.AWSService)
 	if service == "" {
 		service = defaultOpenSearchAWSService
@@ -102,5 +107,22 @@ func applyOpenSearchSigV4(ctx context.Context, cfg config.OpenSearchConfig, osCf
 	}
 	osCfg.Signer = signer
 	osCfg.Username, osCfg.Password = "", ""
+	return nil
+}
+
+// validateSigV4Addresses requires explicit https:// endpoints before SigV4 is
+// enabled. A signed request carries an Authorization header and, for role
+// credentials, X-Amz-Security-Token; sending those over plaintext HTTP would
+// expose them to anyone on the network path.
+func validateSigV4Addresses(addresses []string) error {
+	if len(addresses) == 0 {
+		return fmt.Errorf("OpenSearch aws_sigv4 requires https:// os.hosts addresses: no hosts configured")
+	}
+	for _, raw := range addresses {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || !strings.EqualFold(u.Scheme, "https") {
+			return fmt.Errorf("OpenSearch aws_sigv4 requires https:// os.hosts addresses, got %q", raw)
+		}
+	}
 	return nil
 }

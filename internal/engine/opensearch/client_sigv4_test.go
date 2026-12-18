@@ -17,8 +17,11 @@
 package opensearch
 
 import (
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -39,7 +42,7 @@ func TestNewEngineAWSSigV4SignsRequests(t *testing.T) {
 	var authHeaders []string
 	var contentSHAHeaders []string
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
 		contentSHAHeaders = append(contentSHAHeaders, r.Header.Get("X-Amz-Content-Sha256"))
@@ -59,12 +62,19 @@ func TestNewEngineAWSSigV4SignsRequests(t *testing.T) {
 	}))
 	defer server.Close()
 
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caPath, certPEM, 0o600); err != nil {
+		t.Fatalf("write test CA: %v", err)
+	}
+
 	_, err := NewEngine(t.Context(), config.OpenSearchConfig{
-		Hosts:     server.URL,
-		Username:  "ignored-user",
-		Password:  "ignored-password",
-		AuthType:  "aws_sigv4",
-		AWSRegion: "us-east-2",
+		Hosts:      server.URL,
+		Username:   "ignored-user",
+		Password:   "ignored-password",
+		AuthType:   "aws_sigv4",
+		AWSRegion:  "us-east-2",
+		CACertPath: caPath,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine() error = %v", err)
@@ -88,5 +98,21 @@ func TestNewEngineAWSSigV4SignsRequests(t *testing.T) {
 		if strings.TrimSpace(contentSHAHeaders[i]) == "" {
 			t.Fatalf("request %d is missing X-Amz-Content-Sha256", i)
 		}
+	}
+}
+
+func TestNewEngineAWSSigV4RejectsHTTP(t *testing.T) {
+	stubAWSConfig(t, aws.Config{
+		Region:      "us-east-2",
+		Credentials: credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""),
+	}, nil)
+
+	_, err := NewEngine(t.Context(), config.OpenSearchConfig{
+		Hosts:     "http://os.example:9200",
+		AuthType:  "aws_sigv4",
+		AWSRegion: "us-east-2",
+	})
+	if err == nil || !strings.Contains(err.Error(), "requires https:// os.hosts") {
+		t.Fatalf("NewEngine() error = %v, want https:// os.hosts error", err)
 	}
 }
