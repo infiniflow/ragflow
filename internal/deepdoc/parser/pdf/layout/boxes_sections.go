@@ -195,6 +195,9 @@ func SectionsToJSON(sections []pdf.Section) []map[string]any {
 			"_pdf_positions": positions,
 			"image":          s.Image,
 		}
+		if s.FigureCaption != "" {
+			result[i]["figure_caption"] = s.FigureCaption
+		}
 	}
 	return result
 }

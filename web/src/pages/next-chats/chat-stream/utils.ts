@@ -5,20 +5,15 @@ import { omit } from 'lodash';
 import { PrologueMessageIdPrefix } from './constants';
 
 /** Builds the assistant message that replaces the trailing placeholder. */
-export function buildAssistantMessageFromAnswer(
-  answer: IAnswer,
-  clientKey?: string,
-): IMessage {
-  const id = buildMessageUuid({ id: answer.id, role: MessageType.Assistant });
+export function buildAssistantMessageFromAnswer(answer: IAnswer): IMessage {
   return {
     role: MessageType.Assistant,
     content: answer.answer,
     reference: answer.reference,
-    id,
+    id: buildMessageUuid({ id: answer.id, role: MessageType.Assistant }),
     prompt: answer.prompt,
     audio_binary: answer.audio_binary,
     ...omit(answer, 'reference'),
-    ...(clientKey ? { clientKey } : {}),
   } as IMessage;
 }
 
@@ -27,73 +22,41 @@ export function buildAssistantMessageFromAnswer(
  * streamed answer will progressively fill in.
  */
 export function buildQuestionAndPlaceholder(message: IMessage): IMessage[] {
-  const id = buildMessageUuid(message);
-  const clientKey = message.clientKey ?? id;
   return [
     {
       ...message,
-      id,
-      clientKey,
+      id: buildMessageUuid(message),
       awaitingServerId: true,
     },
     {
       role: MessageType.Assistant,
       content: '',
       conversationId: message.conversationId,
-      id,
-      clientKey,
+      id: buildMessageUuid({ ...message, role: MessageType.Assistant }),
     } as IMessage,
   ];
 }
 
 /**
- * Server messages don't carry the locally uploaded `File` instances or the
- * local `clientKey` assigned before the server issued a turn ID. Re-attach
- * both so attachments and virtualizer keys survive a server refresh.
+ * Server messages don't carry the locally uploaded `File` instances. Re-attach
+ * them by message id so attachments survive a server refresh.
  */
 export function mergeLocalFiles(
   serverMessages: IMessage[],
   localMessages: IMessage[],
 ): IMessage[] {
-  const localByRoleId = new Map(
-    localMessages.map((x) => [`${x.role}_${x.id}`, x] as const),
+  const filesMap = new Map(
+    localMessages.filter((x) => x.files?.length).map((x) => [x.id, x.files]),
   );
 
-  if (localByRoleId.size === 0) {
+  if (filesMap.size === 0) {
     return serverMessages;
   }
 
-  return serverMessages.map((x) => {
-    const local = localByRoleId.get(`${x.role}_${x.id}`);
-    if (!local) return x;
-    return {
-      ...x,
-      ...(local.clientKey ? { clientKey: local.clientKey } : {}),
-      ...(local.files?.length ? { files: local.files } : {}),
-      ...(!x.turn_view && !x.has_turn_view && local.turn_view?.blocks?.length
-        ? { turn_view: local.turn_view }
-        : {}),
-    };
-  });
-}
-
-export const ToolLabelKeys: Record<string, string> = {
-  search_semantic_chunks: 'chat.turn.toolSemanticSearch',
-  search_bm25_chunks: 'chat.turn.toolKeywordSearch',
-  grep_chunks: 'chat.turn.toolGrepChunks',
-  list_chunks: 'chat.turn.toolListChunks',
-  web_search: 'chat.turn.toolWebSearch',
-};
-
-const LiveTurnPhases = new Set([
-  'starting',
-  'running',
-  'waiting_input',
-  'stopping',
-]);
-
-export function isLiveTurnPhase(phase?: string): boolean {
-  return Boolean(phase) && LiveTurnPhases.has(phase as string);
+  return serverMessages.map((x) => ({
+    ...x,
+    files: filesMap.get(x.id) ?? x.files,
+  }));
 }
 
 export function buildPrologueMessageId(conversationId: string) {

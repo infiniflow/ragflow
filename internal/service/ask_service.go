@@ -94,8 +94,7 @@ type StreamingLLM interface {
 }
 
 // llmErrorMessage converts a raw LLM driver error into a user-facing message,
-// mirroring Python's completion error handling which appends an API-Key hint
-// when the provider rejects the credentials.
+// appending an API-Key hint when the provider rejects the credentials.
 func llmErrorMessage(err error) string {
 	if err == nil {
 		return "LLM call failed"

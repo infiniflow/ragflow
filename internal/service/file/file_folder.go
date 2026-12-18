@@ -171,8 +171,7 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfI
 	}, nil
 }
 
-// initDatasetDocs initializes dataset documents for tenant
-// This matches Python's FileService.init_dataset_docs method
+// initDatasetDocs initializes dataset documents for tenant.
 func (s *FileService) initDatasetDocs(ctx context.Context, rootID, tenantID string) error {
 	return s.fileDAO.InitDatasetDocs(ctx, dao.DB, rootID, tenantID, s.file2DocumentDAO)
 }

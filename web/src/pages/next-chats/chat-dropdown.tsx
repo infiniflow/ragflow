@@ -2,6 +2,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -86,9 +87,8 @@ export function ChatDropdown({
                   ),
                 }}
               >
-                <DropdownMenuItem
+                <DeleteDropdownMenuItem
                   justifyBetween={false}
-                  className="text-state-error"
                   onSelect={(e) => {
                     e.preventDefault();
                   }}
@@ -97,7 +97,7 @@ export function ChatDropdown({
                   }}
                 >
                   <Trash2 /> {t('common.delete')}
-                </DropdownMenuItem>
+                </DeleteDropdownMenuItem>
               </ConfirmDeleteDialog>
             </>
           }

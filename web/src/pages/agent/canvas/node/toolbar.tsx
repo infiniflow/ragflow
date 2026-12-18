@@ -100,12 +100,14 @@ export function ToolBar({
                 <Copy className="size-3.5" />
               </IconWrapper>
             )}
-            <IconWrapper
-              className="hover:text-state-error hover:border-state-error"
+            <Button
+              variant="delete"
+              size="icon"
+              className="size-7 p-0 bg-bg-component"
               onClick={deleteNode}
             >
               <Trash2 className="size-3.5" />
-            </IconWrapper>
+            </Button>
           </section>
         </TooltipContent>
       )}

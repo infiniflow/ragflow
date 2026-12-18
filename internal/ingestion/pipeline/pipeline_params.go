@@ -154,6 +154,9 @@ func cleanComponentParams(schemas []ComponentParamsSchema, rawConfig map[string]
 		for k := range s.ParamsDefaults {
 			keys[k] = struct{}{}
 		}
+		if strings.HasSuffix(s.ComponentName, "Chunker") {
+			keys[schema.ImageStrategyKey] = struct{}{}
+		}
 		if s.ComponentName == schema.ComponentNameGeneralChunker {
 			keys["delimiters"] = struct{}{}
 		}
@@ -327,7 +330,7 @@ func normalizeExtractorOverrides(raw map[string]any) map[string]any {
 // This ensures all components from the current pipeline are present while
 // stripping stale params from other pipelines. Invalid DSL returns an error.
 func BuildParserConfig(dslJSON []byte, rawConfig map[string]interface{}) (entity.JSONMap, error) {
-	schemas, err := ExtractAllComponentParams(dslJSON)
+	schemas, err := extractComponentParams(dslJSON, rawConfig)
 	if err != nil {
 		return nil, err
 	}

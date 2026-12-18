@@ -7,7 +7,7 @@ import { buildMessageListWithUuid } from '@/utils/chat';
 import { IMessage, Message } from '@/interfaces/database/chat';
 import notification from '@/utils/notification';
 import { trim } from 'lodash';
-import { type RefObject, useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { v4 as uuid } from 'uuid';
@@ -25,7 +25,7 @@ import {
 } from '../chat-stream/store';
 import { resolveResendOptions } from '../utils';
 import { useCreateConversationBeforeSendMessage } from './use-chat-url';
-import { useSmartAutoScroll } from './use-smart-auto-scroll';
+import { useRegenerationAutoScroll } from './use-regeneration-auto-scroll';
 import { useFindPrologueFromDialogList } from './use-select-conversation-list';
 import { useUploadFile } from './use-upload-file';
 
@@ -47,7 +47,7 @@ export const useCurrentChatSession = () => {
   const { virtualizer, scrollToBottom } = useVirtualMessages(
     messages,
     messageContainerRef,
-    { resetKey: conversationId, disableAutoFollow: true },
+    { resetKey: conversationId },
   );
 
   const ensureSession = useChatStreamStore((state) => state.ensureSession);
@@ -72,12 +72,7 @@ export const useCurrentChatSession = () => {
   };
 };
 
-export const useSendMessage = (
-  userId: string,
-  activeTurnId?: string,
-  composerRef?: RefObject<HTMLDivElement>,
-  trailingSpacerRef?: RefObject<HTMLDivElement>,
-) => {
+export const useSendMessage = (userId: string, activeTurnId?: string) => {
   const { conversationId } = useGetChatSearchParams();
   const { t } = useTranslation();
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
@@ -87,8 +82,13 @@ export const useSendMessage = (
 
   const { id: chatId } = useParams();
   const { data: currentDialog } = useFetchChat();
-  const { messages, isStreaming, virtualizer, messageContainerRef } =
-    useCurrentChatSession();
+  const {
+    messages,
+    isStreaming,
+    virtualizer,
+    messageContainerRef,
+    scrollToBottom,
+  } = useCurrentChatSession();
 
   const appendQuestion = useChatStreamStore((state) => state.appendQuestion);
   const removeMessageFromStore = useChatStreamStore(
@@ -158,16 +158,12 @@ export const useSendMessage = (
     [conversationId, removeMessageFromStore],
   );
 
-  const { isAtBottom, scrollNewTurnToTop, pauseAutoFollow, jumpToBottom } =
-    useSmartAutoScroll({
-      conversationId,
-      messages,
-      isStreaming,
-      containerRef: messageContainerRef,
-      composerRef,
-      trailingSpacerRef,
-      virtualizer,
-    });
+  const { startAutoScroll } = useRegenerationAutoScroll({
+    conversationId,
+    messages,
+    isStreaming,
+    containerRef: messageContainerRef,
+  });
 
   // Regenerating re-asks the same question as a new turn instead of rewriting
   // the original exchange, so every earlier answer stays in the transcript.
@@ -189,7 +185,7 @@ export const useSendMessage = (
         conversationId,
       };
 
-      scrollNewTurnToTop(conversationId, questionMessage.id);
+      startAutoScroll();
       appendQuestion(conversationId, questionMessage);
       sendMessage({
         message: questionMessage,
@@ -205,7 +201,7 @@ export const useSendMessage = (
       isStreaming,
       appendQuestion,
       sendMessage,
-      scrollNewTurnToTop,
+      startAutoScroll,
       restoring,
     ],
   );
@@ -276,10 +272,6 @@ export const useSendMessage = (
         );
       }
 
-      // Smoothly glide the newly submitted user message to the top of the
-      // viewport with a dynamic bottom runway (Gemini-style).
-      scrollNewTurnToTop(targetConversationId, id);
-
       // Route the question to the conversation it was asked in, not whichever
       // is currently displayed.
       appendQuestion(targetConversationId, questionMessage);
@@ -299,6 +291,9 @@ export const useSendMessage = (
       });
 
       clearFiles();
+
+      // Auto scroll to bottom when sending new message
+      requestAnimationFrame(scrollToBottom);
     },
     [
       value,
@@ -308,13 +303,13 @@ export const useSendMessage = (
       conversationId,
       makeEntry,
       createConversationBeforeSendMessage,
-      scrollNewTurnToTop,
       appendQuestion,
       hydrateFromServer,
       files,
       clearFiles,
       setValue,
       sendMessage,
+      scrollToBottom,
     ],
   );
 
@@ -353,8 +348,5 @@ export const useSendMessage = (
     hydrateFromServer,
     stopOutputMessage,
     sendQueuedMessage,
-    isAtBottom,
-    jumpToBottom,
-    pauseAutoFollow,
   };
 };

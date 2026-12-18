@@ -97,8 +97,7 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 		}
 
 		if auth == "" {
-			// Mirror Python's login_required(auth_types=AUTH_BETA): any auth
-			// failure on beta endpoints is a business error, not an HTTP 401.
+			// Any auth failure on beta endpoints returns a business error, not an HTTP 401.
 			common.RespondError(c, common.CodeDataError, "Authorization is not valid!")
 			c.Abort()
 			return
@@ -141,7 +140,7 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		// Mirror Python's login_required(auth_types=AUTH_BETA).
+		// Reject unresolved credentials with a business error rather than HTTP 401.
 		common.RespondError(c, common.CodeDataError, "Authorization is not valid!")
 		c.Abort()
 	}

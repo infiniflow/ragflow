@@ -9,8 +9,6 @@
 // (raptor.go::resolveTreeOrder) — the branching factor of the RAPTOR tree
 // (the B+ tree "order"): the average chunk count per level-0 cluster. It
 // defaults to DefaultTreeOrder.
-//
-// See PORT_PLAN.md §3.3.
 package tree
 
 import (

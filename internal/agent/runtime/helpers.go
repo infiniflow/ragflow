@@ -14,8 +14,7 @@
 //  limitations under the License.
 //
 
-// Package runtime implements Cross-cutting helpers that replace Python's `rag/flow/base.py:ProcessBase`
-// wrapper (lines 33-63). Three call-site concerns are extracted into plain
+// Package runtime provides cross-cutting call-site helpers as plain
 // higher-order functions:
 //
 //	(a) timeout enforcement         -> WithTimeout
@@ -27,15 +26,8 @@
 // Both `internal/ingestion/pipeline` and `internal/agent/canvas` compose
 // them at the DAG-node / goroutine boundary.
 //
-// LOSSY MAPPING (plan §8 R1):
-//
-// Python `ProcessBase._invoke` is wrapped by BOTH `asyncio.wait_for` AND
-// the `@timeout` decorator — a dual-layer timeout to catch different
-// failure modes. Go's `context.WithTimeout` collapses this into a single
-// layer; `WithTimeout` covers the outer one (asyncio.wait_for equivalent).
-// The inner `@timeout` decorator has no Go equivalent and is not
-// replicated here. If a future requirement needs the inner layer,
-// `WithTimeout` can be nested at the call site.
+// WithTimeout enforces a single context.WithTimeout deadline; callers needing
+// nested timeouts can compose WithTimeout at the call site.
 package runtime
 
 import (
@@ -47,8 +39,7 @@ import (
 
 // ProgressPhase classifies a component lifecycle event emitted by
 // TrackProgress. The integer values are stable and persisted in the
-// ingestion_task_log.phase column, so they are part of the data contract
-// (see internal/ingestion/pipeline PROGRESS_LOG_RESUME_PLAN §5.1):
+// ingestion_task_log.phase column, so they are part of the data contract:
 //
 //	PhaseEnter = 0  component just started
 //	PhaseExit  = 1  component finished cleanly
@@ -67,13 +58,13 @@ const (
 // Component is the node id (cpnID) — the unique identifier of the node in
 // the DSL graph, NOT the component class name. Class names cannot
 // disambiguate multiple instances of the same class, so sinks must key on
-// Component for attribution, ordering, and GROUP BY (plan §5.1).
+// Component for attribution, ordering, and GROUP BY.
 //
 // Err is non-nil only when Phase == PhaseError.
 //
 // ProgressEvent deliberately does NOT carry the component's output:
 // resume is owned by the framework's eino checkpoint, so progress is
-// purely observational (plan §5.1 / §5.3). Keeping the event free of
+// purely observational. Keeping the event free of
 // output also avoids serializing large payloads on every event.
 //
 // Concrete sinks (ingestion task-log writer, in-memory test recorder)
@@ -156,9 +147,6 @@ func TrackProgress(cpnID string, cb ProgressCallback, fn func() error) error {
 //
 // NOTES:
 //
-//   - This function implements ONLY the outer timeout layer that
-//     Python `ProcessBase` enforces via `asyncio.wait_for`. The inner
-//     `@timeout` decorator is not replicated in Go (see plan §8 R1).
 //   - fn MUST NOT retain or use the ctx past return; once fn returns
 //     the child context's cancel func is invoked by WithTimeout.
 func WithTimeout(ctx context.Context, d time.Duration, fn func(ctx context.Context) error) error {

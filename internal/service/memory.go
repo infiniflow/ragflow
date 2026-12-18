@@ -125,10 +125,6 @@ You are an expert at analyzing conversations to extract structured memory.
 `
 
 // TYPE_INSTRUCTIONS contains specific instructions for each memory type extraction.
-// Kept in lockstep with Python's memory/utils/prompt_util.py TYPE_INSTRUCTIONS —
-// both implementations drive the same extraction contract, and a rule present on
-// only one side (e.g. the semantic Default line) drifts extraction behavior across
-// languages (see #18415).
 var TYPE_INSTRUCTIONS = map[string]string{
 	"semantic": `
 **EXTRACT SEMANTIC KNOWLEDGE:**
@@ -556,9 +552,9 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 	if err := permission.NewDatabaseChecker(s.db).CheckFeature(ctx, "memory", permission.ActionWrite); err != nil {
 		return nil, err
 	}
-	// Resolve tenant model IDs, mirroring Python's ensure_tenant_model_ids_for_params.
-	// Resolution failure is non-fatal (e.g. Builtin models that have no
-	// tenant_model row) — we leave the tenant_*_id fields nil and proceed.
+	// Resolve tenant model IDs. Resolution failure is non-fatal (e.g. Builtin
+	// models that have no tenant_model row) — leave the tenant_*_id fields nil
+	// and proceed.
 	modelFactory := NewModelFactory()
 	if req.LLMID != "" && req.TenantLLMID == nil {
 		info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat, req.LLMID)
@@ -735,9 +731,8 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 		updateDict["permissions"] = perm
 	}
 
-	// Resolve tenant model IDs when llm_id / embd_id is provided, mirroring
-	// Python's ensure_tenant_model_ids_for_params. The frontend sends model
-	// names (or model_id UUIDs); the backend must resolve them to
+	// Resolve tenant model IDs when llm_id / embd_id is provided. The frontend
+	// sends model names (or model_id UUIDs); the backend must resolve them to
 	// tenant_model row IDs so downstream code that depends on
 	// tenant_llm_id / tenant_embd_id stays consistent after an update.
 	// Resolution failure is non-fatal (e.g. Builtin models).
@@ -1080,9 +1075,9 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, memoryID string) error
 	return nil
 }
 
-// ForgetMessage marks a memory message as forgotten by setting forget_at.
-// This mirrors Python memory_api_service.forget_message and keeps the message
-// record for retention/cleanup policies instead of deleting it immediately.
+// ForgetMessage marks a memory message as forgotten by setting forget_at,
+// keeping the message record for retention/cleanup policies instead of
+// deleting it immediately.
 func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, messageID int64) error {
 	memory, err := s.memoryWithAccess(ctx, memoryID, permission.OperationUpdate)
 	if err != nil {
@@ -1347,11 +1342,9 @@ func memorySearchEmbeddingKey(memory *entity.Memory) string {
 }
 
 // memoryMessageNotForgottenCondition returns the filter that hides forgotten
-// messages, i.e. records whose forget_at is set. Python's message store
-// connectors apply the same default (hide_forgotten=True), for example
-// memory/utils/es_conn.py and memory/utils/ob_conn.py, so memory retrievals
-// must skip these records regardless of the backing engine. OceanBase's memory
-// handling adds the same must_not when the caller leaves it absent.
+// messages, i.e. records whose forget_at is set, so memory retrievals skip
+// forgotten records across all backing engines. OceanBase's memory handling
+// adds the same must_not when the caller leaves it absent.
 func memoryMessageNotForgottenCondition() map[string]interface{} {
 	return map[string]interface{}{
 		"must_not": map[string]interface{}{"exists": "forget_at"},
@@ -1391,10 +1384,8 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	if _, ok := conditionDict["status"]; !ok {
 		conditionDict["status"] = 1
 	}
-	// SearchMessage hides forgotten messages by default, matching Python's
-	// MessageService.search_message which relies on hide_forgotten=True in the
-	// store connectors. Without this, non-OceanBase engines return records
-	// whose forget_at is set.
+	// Hide forgotten messages by default so non-OceanBase engines do not
+	// return records whose forget_at is set.
 	for key, value := range memoryMessageNotForgottenCondition() {
 		if _, present := conditionDict[key]; !present {
 			conditionDict[key] = value
@@ -1640,8 +1631,7 @@ func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question str
 	if err != nil {
 		return nil, err
 	}
-	// Query: true — the memory store is searched by question (Python
-	// memory/services/query.py uses emb_mdl.encode_queries).
+	// Query: true — the memory store is searched by question.
 	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{question}, Query: true}, &models.EmbeddingConfig{Dimension: 0}, nil)
 	if err != nil {
 		return nil, err
@@ -1697,10 +1687,8 @@ func (s *MemoryService) getRecentMessage(ctx context.Context, memories []*entity
 	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
 		conditionDict["session_id"] = sessionID
 	}
-	// Hide forgotten messages by default, matching Python's
-	// MessageService.get_recent_messages which relies on hide_forgotten=True in
-	// the store connectors. Without this, non-OceanBase engines return records
-	// whose forget_at is set.
+	// Hide forgotten messages by default so non-OceanBase engines do not
+	// return records whose forget_at is set.
 	for key, value := range memoryMessageNotForgottenCondition() {
 		if _, present := conditionDict[key]; !present {
 			conditionDict[key] = value
@@ -2200,13 +2188,12 @@ func memoryMessageKey(value interface{}) string {
 }
 
 // sortMemoryExtractMessages orders the extracts grouped under one raw message
-// by the combined key (valid_at desc, message_id asc), porting the Python fix
-// in memory/services/messages.py (PR #21246). The engine query only sorts by
-// valid_at, so facts sharing a second-granularity valid_at — the common case,
-// since extraction stamps them with the conversation time — come back in
-// storage order, which reshuffles whenever a document is rewritten (e.g. an
-// enable/disable toggle). Two stable passes mirror the Python sort calls:
-// the tie-breaker ascending first, then the primary key descending.
+// by the combined key (valid_at desc, message_id asc). The engine query only
+// sorts by valid_at, so facts sharing a second-granularity valid_at — the
+// common case, since extraction stamps them with the conversation time — come
+// back in storage order, which reshuffles whenever a document is rewritten
+// (e.g. an enable/disable toggle). Two stable passes apply the tie-breaker
+// ascending first, then the primary key descending.
 func sortMemoryExtractMessages(extracts []map[string]interface{}) {
 	sort.SliceStable(extracts, func(i, j int) bool {
 		return memoryMessageIDSortKey(extracts[i]["message_id"]) < memoryMessageIDSortKey(extracts[j]["message_id"])
@@ -2219,7 +2206,7 @@ func sortMemoryExtractMessages(extracts []map[string]interface{}) {
 // memoryMessageIDSortKey renders a message_id as a number for ordering.
 // Elasticsearch returns it as a JSON number and Infinity as a string, so a
 // plain string comparison would order "10" before "9". Missing or unparseable
-// values sort first, matching Python's _message_id_sort_key.
+// values sort first (-1).
 func memoryMessageIDSortKey(value interface{}) int64 {
 	switch v := value.(type) {
 	case int64:
@@ -2238,8 +2225,7 @@ func memoryMessageIDSortKey(value interface{}) int64 {
 
 // memoryValidAtSortKey renders valid_at as a comparable string. Timestamps
 // are stored normalized as "YYYY-MM-DD HH:mm:ss", so lexicographic order is
-// chronological order. Missing values become "", sorting oldest, matching
-// Python's _valid_at_sort_key.
+// chronological order. Missing values become "", sorting oldest.
 func memoryValidAtSortKey(value interface{}) string {
 	if value == nil {
 		return ""

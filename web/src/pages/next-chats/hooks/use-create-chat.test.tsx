@@ -10,8 +10,10 @@ jest.mock('@/hooks/common-hooks', () => ({
 jest.mock('@/hooks/logic-hooks/navigate-hooks', () => ({
   useNavigatePage: jest.fn(),
 }));
+const mockDefaultLlmId = '2d8ff0a97d75431c8c91526549939328';
+
 jest.mock('@/hooks/use-llm-request', () => ({
-  useFetchDefaultModelDictionary: () => ({ llm_id: 'default-model' }),
+  useFetchDefaultModelDictionary: () => ({ llm_id: mockDefaultLlmId }),
 }));
 jest.mock('@/services/next-chat-service', () => ({
   __esModule: true,
@@ -66,7 +68,11 @@ describe('useCreateChatDialog', () => {
       expect(mockHideCreateChatModal).toHaveBeenCalledTimes(1);
     });
     expect(mockChatService.default.createChat).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'New chat', llm_id: 'default-model' }),
+      expect.objectContaining({
+        name: 'New chat',
+        llm_id: mockDefaultLlmId,
+        tenant_llm_id: mockDefaultLlmId,
+      }),
     );
     expect(mockNavigateToChat).toHaveBeenCalledWith('new-chat-id');
     expect(mockNavigateToChat.mock.results[0].value).toHaveBeenCalledTimes(1);

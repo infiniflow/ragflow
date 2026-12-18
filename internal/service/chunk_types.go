@@ -18,11 +18,13 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 )
 
 // RetrievalTestRequest retrieval test request
@@ -231,6 +233,8 @@ type UpdateChunkRequest struct {
 	ExpectedVersion *int `json:"expected_version,omitempty"`
 }
 
+var ErrChunkHasChildren = errors.New("delete all children of the parent chunk together")
+
 // RemoveChunksRequest request for removing chunks
 type RemoveChunksRequest struct {
 	DatasetID string   `json:"-"`
@@ -243,12 +247,13 @@ type RemoveChunksRequest struct {
 // It decouples the ask pipeline (KbPrompt, ChunksFormat) from the raw
 // map[string]interface{} that flows through the retrieval engine.
 type SourcedChunk struct {
-	ID               string                 // chunk_id or id
-	Content          string                 // content_with_weight or content
-	DocID            string                 // doc_id or document_id
-	DocName          string                 // docnm_kwd or document_name
-	DatasetID        string                 // kb_id or dataset_id
-	ImageID          string                 // image_id or img_id
+	ID               string // chunk_id or id
+	Content          string // content_with_weight or content
+	DocID            string // doc_id or document_id
+	DocName          string // docnm_kwd or document_name
+	DatasetID        string // kb_id or dataset_id
+	ImageID          string // image_id or img_id
+	ImageRefs        []entity.ChunkImageRef
 	Positions        string                 // positions or position_int
 	URL              string                 // url
 	Similarity       float64                // similarity score
@@ -273,6 +278,7 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 			DocName:          getStr(ck, "docnm_kwd", "document_name"),
 			DatasetID:        getStr(ck, "kb_id", "dataset_id"),
 			ImageID:          getStr(ck, "image_id", "img_id"),
+			ImageRefs:        entity.DecodeChunkImageRefs(ck),
 			Positions:        getStr(ck, "positions", "position_int"),
 			URL:              getStr(ck, "url"),
 			Similarity:       getFloat(ck, "similarity"),
