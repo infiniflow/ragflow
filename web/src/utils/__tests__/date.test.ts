@@ -106,8 +106,20 @@ describe('formatSecondsToHumanReadable', () => {
     expect(formatSecondsToHumanReadable(3661)).toBe('1h 1m 1s');
   });
 
-  test('returns "0s" for negative or non-numeric input', () => {
+  test('carries rounding across minute and hour boundaries', () => {
+    expect(formatSecondsToHumanReadable(59.9999)).toBe('1m');
+    expect(formatSecondsToHumanReadable(3599.9999)).toBe('1h');
+  });
+
+  test('omits zero seconds when sub-millisecond remainder rounds to zero', () => {
+    expect(formatSecondsToHumanReadable(60.0001)).toBe('1m');
+    expect(formatSecondsToHumanReadable(0.0001)).toBe('0s');
+  });
+
+  test('returns "0s" for negative or non-finite input', () => {
     expect(formatSecondsToHumanReadable(-5)).toBe('0s');
     expect(formatSecondsToHumanReadable(NaN)).toBe('0s');
+    expect(formatSecondsToHumanReadable(Infinity)).toBe('0s');
+    expect(formatSecondsToHumanReadable(-Infinity)).toBe('0s');
   });
 });
