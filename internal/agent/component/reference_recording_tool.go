@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -39,6 +40,23 @@ const maxToolLogInvocations = 64
 
 var sensitiveToolLogText = regexp.MustCompile(`(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|authorization|auth|token|password|secret)(["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:bearer|basic)\s+[^\s,}]+|[^"'\s,}]+)`)
 var bearerToolLogText = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[^\s"',}]+`)
+
+// decodeToolLogJSON decodes exactly one JSON value and keeps numbers as
+// json.Number. Tool arguments and results carry 64-bit identifiers (retrieval
+// ids, timestamps) that a float64 round trip would round; re-marshaling a
+// json.Number writes the original literal back. Trailing bytes are rejected so
+// malformed payloads still take the [UNPARSEABLE INPUT] path.
+func decodeToolLogJSON(payload string, target any) error {
+	decoder := json.NewDecoder(strings.NewReader(payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("unexpected data after the JSON value")
+	}
+	return nil
+}
 
 type toolInvocationRecorder struct {
 	mu      sync.Mutex
@@ -76,7 +94,7 @@ func (t *toolInvocationRecordingTool) InvokableRun(ctx context.Context, argsJSON
 	observationErr = err
 	finished := time.Now()
 	args := map[string]any{}
-	if json.Unmarshal([]byte(argsJSON), &args) != nil {
+	if decodeToolLogJSON(argsJSON, &args) != nil {
 		args = map[string]any{"input": "[UNPARSEABLE INPUT]"}
 	}
 	status := "success"
@@ -84,7 +102,7 @@ func (t *toolInvocationRecordingTool) InvokableRun(ctx context.Context, argsJSON
 		status = "error"
 	} else {
 		var envelope map[string]any
-		if json.Unmarshal([]byte(result), &envelope) == nil && envelope["_ERROR"] != nil {
+		if decodeToolLogJSON(result, &envelope) == nil && envelope["_ERROR"] != nil {
 			status = "error"
 			if message := strings.TrimSpace(fmt.Sprint(envelope["_ERROR"])); message != "" {
 				observationErr = fmt.Errorf("tool failed: %s", message)
@@ -164,7 +182,7 @@ func redactToolLogValue(value any) any {
 
 func redactToolLogText(value string) string {
 	var structured any
-	if json.Unmarshal([]byte(value), &structured) == nil {
+	if decodeToolLogJSON(value, &structured) == nil {
 		if redacted, err := json.Marshal(redactToolLogValue(structured)); err == nil {
 			return string(redacted)
 		}
