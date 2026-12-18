@@ -84,9 +84,8 @@ const buttonVariants = cva(
         `,
 
         delete: `
-          text-text-secondary
-          hover:bg-state-error-5 hover:text-state-error
-          focus-visible:text-state-error focus-visible:bg-state-error-5
+          text-state-error
+          hover:bg-state-error/10 focus-visible:bg-state-error/10
         `,
 
         metallic: `

@@ -113,10 +113,7 @@ export function VariableTable({
             >
               <Pencil />
             </Button>
-            <Button
-              className="bg-transparent text-foreground  hover:bg-muted-foreground hover:text-foreground"
-              onClick={() => deleteRecord(idx)}
-            >
+            <Button variant="delete" onClick={() => deleteRecord(idx)}>
               <Trash2 />
             </Button>
           </div>

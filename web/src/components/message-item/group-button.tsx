@@ -35,13 +35,13 @@ import {
 } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DeleteDropdownMenuItem } from '../delete-dropdown-menu-item';
 import FeedbackDialog from '../feedback-dialog';
 import { PromptDialog } from '../prompt-dialog';
 import { Button } from '../ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { useRemoveMessage, useSendFeedback, useSpeech } from './hooks';
@@ -225,13 +225,12 @@ export const UserGroupButton = ({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              className="text-state-error"
+            <DeleteDropdownMenuItem
               onSelect={onRemoveMessage}
               disabled={loading || deleteDisabled}
             >
               {t('common.delete')}
-            </DropdownMenuItem>
+            </DeleteDropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       )}

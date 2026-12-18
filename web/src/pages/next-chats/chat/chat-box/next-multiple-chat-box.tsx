@@ -255,7 +255,7 @@ const ChatCard = forwardRef(function ChatCard(
             </Tooltip>
             {chatBoxIds.length > 1 && (
               <Button
-                variant="ghost"
+                variant="delete"
                 size="icon-sm"
                 disabled={isAnyBoxLoading}
                 onClick={handleRemoveChatBox}

@@ -125,7 +125,7 @@ function LevelItem({
         <Button
           className="self-end"
           type="button"
-          variant={'ghost'}
+          variant="delete"
           size="sm"
           onClick={handleRemove}
         >
@@ -215,10 +215,10 @@ function RulesFieldArray({ name }: RulesFieldArrayProps) {
               {fields.length > 1 && (
                 <Button
                   type="button"
-                  variant={'ghost'}
+                  variant="delete"
                   size="sm"
                   onClick={handleRemoveCard}
-                  className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                  className="h-7 w-7 p-0"
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
