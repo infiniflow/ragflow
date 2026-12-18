@@ -165,9 +165,8 @@ Deployment lokal mendukung Docker dan menjalankan dari sumber. Docker cocok untu
 
    ```bash
    cd ragflow/docker
-   git checkout v1.1.0
-   docker compose -f docker-compose.yml up -d
-   ```
+   git checkout v1.0.0
+   docker compose -f docker-compose.yml up -d   ```
 
    > RAGFlow 1.0 open source uses CPU inference for DeepDoc layout analysis, OCR, and table recognition.
 
@@ -188,7 +187,7 @@ Lihat [panduan mulai cepat](./docs/quickstart.mdx) untuk detail selengkapnya.
 
 #### ⚙️ Konfigurasi dan Penyesuaian Docker
 
-Docker menggunakan `docker/.env` dan `docker/docker-compose.yml`. Ikuti [panduan konfigurasi Docker](./docker/README.md) untuk image, port, kata sandi, mesin dokumen, dan sumber image model. Untuk dukungan platform dan build dari sumber, lihat [panduan build image Go](./docs/develop/build_docker_image.mdx). macOS saat ini tidak didukung.
+Docker menggunakan `docker/.env` dan `docker/docker-compose.yml`. Ikuti [panduan konfigurasi Docker](./docker/README.md) untuk image, port, kata sandi, mesin dokumen, dan sumber image model. Untuk dukungan platform dan build dari sumber, lihat [panduan build image Go](./docs/develop/Untuk dukungan platform dan build dari sumber, lihat [panduan build image Go](./docs/develop/build_docker_image.md).). macOS saat ini tidak didukung.
 
 ### 🔨 Menjalankan dari Sumber
 
