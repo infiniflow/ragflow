@@ -11,12 +11,11 @@ import { useCanSendAgentSession } from '@/ee/pages/agent/use-can-send-agent-sess
 import { useUploadAgentFileWithProgress } from '@/hooks/use-agent-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IAgentLogResponse } from '@/interfaces/database/agent';
-import { IMessage } from '@/interfaces/database/chat';
 import DebugContent from '@/pages/agent/debug-content';
 import { useAwaitComponentData } from '@/pages/agent/hooks/use-chat-logic';
 import { BeginQuery } from '@/pages/agent/interface';
 import { ParameterDialog } from '@/pages/agent/share/parameter-dialog';
-import { buildReferenceObject } from '@/utils/chat';
+import { buildMessageListWithUuid, buildReferenceObject } from '@/utils/chat';
 import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useExploreUrlParams } from '../hooks/use-explore-url-params';
@@ -151,8 +150,14 @@ export function SessionChat({ session }: SessionChatProps) {
       return;
     }
     if (sessionId && session?.id === sessionId && session?.message) {
-      const messages = session.message;
-      setDerivedMessages(messages as IMessage[]);
+      const messages = session.message.map((message) => ({
+        ...message,
+        role:
+          message.role === 'assistant'
+            ? MessageType.Assistant
+            : MessageType.User,
+      }));
+      setDerivedMessages(buildMessageListWithUuid(messages));
     }
   }, [session?.id, session?.message, sessionId, setDerivedMessages]);
 

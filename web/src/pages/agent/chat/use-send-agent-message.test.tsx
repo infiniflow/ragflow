@@ -193,22 +193,25 @@ describe('findMessageFromList memory errors', () => {
   });
 });
 
-it('ends recorded reasoning before the answer even if a code fence is unclosed', () => {
-  const marker = messageFrame('session-a', '');
-  const frames = [
-    {
-      ...marker,
-      data: { ...marker.data, start_to_think: true },
-    },
-    messageFrame('session-a', 'Reasoning\n~~~xml\n'),
-    {
-      ...marker,
-      data: { ...marker.data, end_to_think: true },
-    },
-    messageFrame('session-a', 'Visible answer.'),
-  ];
+it.each(['Reasoning\n~~~xml\n', 'Reasoning\n~~~xml\nexample\n~~~'])(
+  'ends recorded reasoning before the answer for %j',
+  (reasoning) => {
+    const marker = messageFrame('session-a', '');
+    const frames = [
+      {
+        ...marker,
+        data: { ...marker.data, start_to_think: true },
+      },
+      messageFrame('session-a', reasoning),
+      {
+        ...marker,
+        data: { ...marker.data, end_to_think: true },
+      },
+      messageFrame('session-a', 'Visible answer.'),
+    ];
 
-  expect(removeThinkSection(findMessageFromList(frames).content)).toBe(
-    'Visible answer.',
-  );
-});
+    expect(removeThinkSection(findMessageFromList(frames).content)).toBe(
+      'Visible answer.',
+    );
+  },
+);

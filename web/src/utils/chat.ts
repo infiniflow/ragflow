@@ -17,6 +17,7 @@
 import {
   ChatVariableEnabledField,
   EmptyConversationId,
+  MessageType,
 } from '@/constants/chat';
 import {
   IMessage,
@@ -47,10 +48,20 @@ export const buildMessageUuid = (message: Partial<Message | IMessage>) => {
 
 export const buildMessageListWithUuid = (messages?: Message[]) => {
   return (
-    messages?.map((x: Message | IMessage) => ({
-      ...x,
-      id: buildMessageUuid(x),
-    })) ?? []
+    messages?.map((message) => {
+      const phase = message.phase ?? message.status;
+      const storedLegacyAnswer =
+        message.role === MessageType.Assistant &&
+        !message.turn_view_version &&
+        (!phase || phase === 'completed' || phase === 'interrupted');
+      return {
+        ...message,
+        id: buildMessageUuid(message),
+        content: storedLegacyAnswer
+          ? restoreStoredThinkingBoundary(message.content)
+          : message.content,
+      };
+    }) ?? []
   );
 };
 
@@ -274,15 +285,41 @@ function* markdownFenceRanges(text: string): Generator<MarkdownFenceRange> {
   }
 }
 
-/** Serialize an explicit stream boundary outside any unfinished reasoning fence. */
+/** Serialize the stream boundary on a line outside any reasoning fence. */
 export function closeStreamedThinking(text: string) {
-  for (const { closingFence } of markdownFenceRanges(text)) {
+  const newline = /[\r\n]$/.test(text) ? '' : '\n';
+  let lastFenceEnd: number | undefined;
+  for (const { end, closingFence } of markdownFenceRanges(text)) {
     if (closingFence) {
-      const newline = text.endsWith('\n') || text.endsWith('\r') ? '' : '\n';
       return text + newline + closingFence + '\n</think>';
     }
+    lastFenceEnd = end;
+  }
+  if (lastFenceEnd !== undefined && !text.slice(lastFenceEnd).trim()) {
+    return text + newline + '</think>';
   }
   return text + '</think>';
+}
+
+function restoreStoredThinkingBoundary(text: string) {
+  if (!text?.startsWith('<think>')) return text;
+
+  // Completed legacy history serialized the wrapper before Markdown parsing.
+  // Only repair a unique closing tag in a fence that reaches the end. Multiple
+  // closing tags may include literal examples, so the boundary is ambiguous.
+  const tag = '</think>';
+  const boundary = text.indexOf(tag);
+  if (boundary < 0 || boundary !== text.lastIndexOf(tag)) return text;
+  const answer = text.slice(boundary + tag.length);
+  if (!answer.trim()) return text;
+
+  for (const fence of markdownFenceRanges(text)) {
+    if (fence.start > boundary) break;
+    if (fence.closingFence && boundary < fence.end) {
+      return closeStreamedThinking(text.slice(0, boundary)) + '\n\n' + answer;
+    }
+  }
+  return text;
 }
 
 function* matchOutsideMarkdownFences(text: string, pattern: RegExp) {

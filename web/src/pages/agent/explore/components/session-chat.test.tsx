@@ -1,6 +1,7 @@
 import { act, fireEvent, render } from '@testing-library/react';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AgentSessionSource } from '@/constants/agent';
+import { removeThinkSection } from '@/utils/chat';
 import { SessionChat } from './session-chat';
 
 // Keep imported bindings out of type positions in this jest.mock file.
@@ -295,6 +296,29 @@ describe('SessionChat message hydration', () => {
     selectSession(view, sessionDetail('session-1', persistedQuestion));
 
     expect(mockSetDerivedMessages).toHaveBeenLastCalledWith(persistedQuestion);
+  });
+
+  it('restores a saved answer after a legacy reasoning fence', () => {
+    const id = 'historical-answer';
+    renderSessionChat({
+      sessionId: 'saved-session',
+      isNew: 'false',
+      session: {
+        id: 'saved-session',
+        source: null,
+        message: [
+          {
+            id,
+            role: 'assistant',
+            content: '<think>Reasoning\n~~~xml\nexample\n</think>Saved answer.',
+          },
+        ],
+      },
+    });
+
+    const [messages] = mockSetDerivedMessages.mock.lastCall ?? [];
+    expect(messages[0].id).toBe(id);
+    expect(removeThinkSection(messages[0].content)).toBe('Saved answer.');
   });
 
   it('hydrates the selected session when the input is empty', async () => {

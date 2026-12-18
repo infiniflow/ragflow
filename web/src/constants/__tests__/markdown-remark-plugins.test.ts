@@ -52,6 +52,9 @@ it.each([
   '报价 $100 (incl. tax), $80 (discount)',
   '报价 $100 / $200',
   'Cost $100bn and budget $200bn.',
+  '$100M (incl. tax), $80M (discount)',
+  '$100M/year and $200M/year',
+  '$100M / year, $200M / year',
   '$100 for A and $200 for B',
   '$1,234.50; $2,000.00',
   '$100 和 $200',
@@ -71,6 +74,8 @@ it.each([
   '$2m-1$3',
   '$2m/3$4',
   '$2m / 3$4',
+  '$2m/x$4',
+  '$2m (x + 1)$3',
   '求解 $100x$ 后填写答案',
   '计算 $x^2 + 1$ 再核对美元金额',
 ])('keeps an actual inline formula in %s', (source) => {

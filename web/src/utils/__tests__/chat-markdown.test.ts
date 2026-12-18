@@ -1,4 +1,6 @@
+import { MessageType } from '@/constants/chat';
 import {
+  buildMessageListWithUuid,
   escapeUnmatchedAngleBrackets,
   mergeAnswerChunk,
   removeThinkSection,
@@ -135,4 +137,70 @@ it('retains prose after an unfinished tag on a preceding line', () => {
   expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(content))).toBe(
     '&lt;b\nAdditional prose stays visible.\n&gt; <em>aside</em>',
   );
+});
+
+it.each([
+  'Reasoning\n~~~xml\nexample\n~~~',
+  'Reasoning\n~~~xml\nexample\n',
+  'Reasoning\r\n~~~xml\r\nexample\r\n~~~',
+])('keeps the end event off the delimiter line for %j', (reasoning) => {
+  const streamed = [
+    { start_to_think: true },
+    { answer: reasoning },
+    { end_to_think: true },
+    { answer: 'Draft answer.' },
+  ].reduce(mergeAnswerChunk, '');
+
+  expect(removeThinkSection(streamed)).toBe('Draft answer.');
+  const completed = mergeAnswerChunk(streamed, {
+    answer: 'Final answer.',
+    final: true,
+  });
+  expect(removeThinkSection(completed)).toBe('Final answer.');
+  expect(replaceThinkToSection(completed)).toContain(
+    '</details>\n\nFinal answer.',
+  );
+  expect(replaceThinkToSection(completed)).toContain('example');
+});
+
+it.each([
+  '<think>Reasoning\n~~~xml\nexample\n</think>Final answer.',
+  '<think>Reasoning\n~~~xml\nexample\n~~~</think>Final answer.',
+])('recovers the answer when loading a saved legacy reply: %j', (content) => {
+  const [message] = buildMessageListWithUuid([
+    { id: 'stored-answer', role: MessageType.Assistant, content },
+  ]);
+
+  expect(message.id).toBe('stored-answer');
+  expect(removeThinkSection(message.content)).toBe('Final answer.');
+  expect(replaceThinkToSection(message.content)).toContain(
+    '</details>\n\nFinal answer.',
+  );
+});
+
+it.each([
+  '~~~xml\n<think>example</think>\n~~~\nFinal answer.',
+  '<think>Reasoning\n~~~xml\n</think>\n~~~\n</think>Final answer.',
+  '<think>Reasoning\n~~~xml\n</think>\n</think>Ambiguous text.',
+])('does not reinterpret literal or ambiguous history: %j', (content) => {
+  const [message] = buildMessageListWithUuid([
+    { role: MessageType.Assistant, content },
+  ]);
+
+  expect(message.content).toBe(content);
+});
+
+it('does not reinterpret an incomplete or structured historical turn', () => {
+  const content = '<think>Reasoning\n~~~xml\nexample\n</think>Possible answer.';
+  const messages = buildMessageListWithUuid([
+    { role: MessageType.Assistant, content, phase: 'running' },
+    { role: MessageType.Assistant, content, turn_view_version: 1 },
+    { role: MessageType.User, content },
+  ]);
+
+  expect(messages.map((message) => message.content)).toEqual([
+    content,
+    content,
+    content,
+  ]);
 });
