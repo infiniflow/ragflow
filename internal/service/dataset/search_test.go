@@ -336,6 +336,7 @@ type pageSearchEngine struct {
 	data                  compilationSearchEngine
 	searches, parentReads int
 	parentLimit           int
+	failDataset           string
 	failBatch             bool
 	failRead              int
 	parentErr             error
@@ -345,6 +346,15 @@ func (e *pageSearchEngine) Search(ctx context.Context, req *types.SearchRequest)
 	if req.IncludeUnavailable {
 		e.parentReads++
 		e.parentLimit = req.Limit
+		if e.failDataset != "" && slices.Contains(req.KbIDs, e.failDataset) {
+			if len(req.KbIDs) == 1 {
+				return nil, e.parentErr
+			}
+			// Infinity suppresses one table's error when another returns hits.
+			partial := *req
+			partial.KbIDs = slices.DeleteFunc(slices.Clone(req.KbIDs), func(id string) bool { return id == e.failDataset })
+			return e.data.Search(ctx, &partial)
+		}
 		if (e.failBatch && req.Limit > 1) || e.parentReads == e.failRead {
 			return nil, e.parentErr
 		}
@@ -505,7 +515,7 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy parent cannot displace another dataset", func(t *testing.T) {
+	t.Run("Infinity parent reads across datasets", func(t *testing.T) {
 		if err := db.Create(&entity.Knowledgebase{ID: "kb2", TenantID: owner, CreatedBy: owner, UserID: owner, Permission: "me", Status: sptr(string(entity.StatusValid))}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -518,16 +528,24 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		// The unrelated p in kb2 sorts ahead of q and fits both flat ID lists.
 		e.data.rows = []map[string]any{a, b, inSecondDataset(hit("x", "q", 0.8)), inSecondDataset(hit("y", "q", 0.6)),
 			p, inSecondDataset(parent("p")), inSecondDataset(parent("q"))}
+		req := service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb", "kb2"}, Page: new(2), PageSize: new(1)}
+		e.failDataset, e.parentErr = "kb2", errors.New("second table failed")
+		r, err := svc.SearchDatasets(ctx, &req)
+		e.failDataset = ""
+		if r != nil || !errors.Is(err, e.parentErr) || !strings.Contains(err.Error(), "restart") {
+			t.Fatalf("partial page=%v err=%v, want the table error and a restart", r, err)
+		}
+
 		e.parentReads = 0
-		r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb", "kb2"}, Page: new(2), PageSize: new(1)})
+		r, err = svc.SearchDatasets(ctx, &req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(r.Chunks) != 1 || r.Chunks[0]["id"] != "q" || r.Chunks[0]["dataset_id"] != "kb2" || r.Total != 2 || len(r.DocAggs) != 2 || r.DocAggs[0]["count"] != 1 || r.DocAggs[1]["count"] != 1 {
 			t.Fatalf("page 2=%v total=%d doc_aggs=%v, want q and one match per document", r.Chunks, r.Total, r.DocAggs)
 		}
-		if e.parentReads != 1 || e.parentLimit != 2 {
-			t.Fatalf("parent reads=%d limit=%d, want one read limited to two", e.parentReads, e.parentLimit)
+		if e.parentReads != 2 || e.parentLimit != 1 {
+			t.Fatalf("parent reads=%d limit=%d, want one read per dataset limited to one", e.parentReads, e.parentLimit)
 		}
 
 		e.data.rows = append(e.data.rows, flat)

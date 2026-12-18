@@ -1489,6 +1489,7 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 }
 
 func (s *RetrievalService) loadDatasetParents(ctx context.Context, indices []string, keys []parentKey, groups map[parentKey]*datasetParent) error {
+	var keySets [][]parentKey
 	switch engine.Type(s.docEngine) {
 	case engine.EngineOceanBase, engine.EngineSeekDB, engine.EngineSereneDB, engine.EngineVastbase:
 		// These stores support flat filters. Keep the row limit local to
@@ -1498,9 +1499,22 @@ func (s *RetrievalService) loadDatasetParents(ctx context.Context, indices []str
 				return err
 			}
 		}
+		return nil
+	case engine.EngineInfinity:
+		// Infinity can hide a failed table read when another dataset returns hits.
+		byDataset := make(map[string][]parentKey)
+		for _, key := range keys {
+			byDataset[key.kbID] = append(byDataset[key.kbID], key)
+		}
+		for _, kbID := range slices.Sorted(maps.Keys(byDataset)) {
+			keySets = append(keySets, byDataset[kbID])
+		}
 	default:
+		keySets = [][]parentKey{keys}
+	}
+	for _, set := range keySets {
 		// Bound the number of boolean clauses (ES expands id to id OR _id).
-		for batch := range slices.Chunk(keys, 128) {
+		for batch := range slices.Chunk(set, 128) {
 			if err := s.loadParentBatch(ctx, indices, batch, groups, false); err != nil {
 				return err
 			}
