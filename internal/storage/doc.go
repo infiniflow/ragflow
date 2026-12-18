@@ -23,13 +23,12 @@
 //
 // # Deliberately non-uniform path folding
 //
-// resolveBucketAndPath intentionally differs per backend. The pre-migration
-// Python connectors (rag/utils/minio_conn.py and rag/utils/s3_conn.py, both
-// removed in #20289) folded object keys differently — minio only inserted
-// the logical bucket as a path segment in single-bucket mode, while s3
-// inserted it whenever a prefix was configured — and the Go ports preserved
-// each vendor's semantics so that keys written before the migration keep
-// resolving after it. The table below is the contract; do not "unify" it.
+// resolveBucketAndPath intentionally differs per backend. Historically,
+// minio only inserted the logical bucket as a path segment in single-bucket
+// mode, while s3 inserted it whenever a prefix was configured; this package
+// preserves each backend's folding semantics so that pre-existing object
+// keys continue to resolve. The table below is the contract; do not "unify"
+// it.
 //
 //	                      | minio              | s3                  | oss
 //	----------------------+--------------------+---------------------+---------------------
@@ -54,10 +53,9 @@
 // (minio.health_path, default /minio/health/live) and requires HTTP 200
 // to confirm endpoint liveness without issuing S3 bucket requests. The
 // s3Base health check uploads a probe object to
-// <bucket or "health-check-bucket">/<prefix>/txtxtxtxt1, matching the
-// pre-migration Python S3 connector. The difference is intentional: a
-// write-based probe also verifies write permissions, but it requires them,
-// so read-only credentials make MinIO-style and S3-style deployments report
-// health differently. Callers must not treat a false from one engine as
-// comparable to a false from the other.
+// <bucket or "health-check-bucket">/<prefix>/txtxtxtxt1. The difference is
+// intentional: a write-based probe also verifies write permissions, but it
+// requires them, so read-only credentials make MinIO-style and S3-style
+// deployments report health differently. Callers must not treat a false from
+// one engine as comparable to a false from the other.
 package storage
