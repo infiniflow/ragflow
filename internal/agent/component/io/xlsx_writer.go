@@ -211,7 +211,7 @@ func WriteXLSX(content string, _ XLSXOptions) ([]byte, error) {
 		tables = []xlsxTable{{sheetName: "Data", rows: [][]any{{content}}}}
 	}
 	used := make(map[string]bool)
-	for _, t := range tables {
+	for i, t := range tables {
 		name := t.sheetName
 		// Ensure unique sheet names: on collision append _1, _2, ...
 		// to the original name, truncating it in characters so the
@@ -236,7 +236,11 @@ func WriteXLSX(content string, _ XLSXOptions) ([]byte, error) {
 			key = strings.ToLower(name)
 		}
 		used[key] = true
-		if _, err := f.NewSheet(name); err != nil {
+		if i == 0 {
+			if err := f.SetSheetName(f.GetSheetName(0), name); err != nil {
+				return nil, fmt.Errorf("xlsx: rename first sheet to %q: %w", name, err)
+			}
+		} else if _, err := f.NewSheet(name); err != nil {
 			return nil, fmt.Errorf("xlsx: new sheet %q: %w", name, err)
 		}
 
@@ -257,10 +261,6 @@ func WriteXLSX(content string, _ XLSXOptions) ([]byte, error) {
 			}
 			row++
 		}
-	}
-	// Drop the default sheet; the workbook always has real sheets here.
-	if err := f.DeleteSheet("Sheet1"); err != nil {
-		return nil, fmt.Errorf("xlsx: delete default sheet: %w", err)
 	}
 
 	var buf bytes.Buffer
