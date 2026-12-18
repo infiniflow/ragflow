@@ -15,6 +15,7 @@
  */
 
 import AvatarNameDescription from '@/components/avatar-name-description';
+import { CrossLanguageFormField } from '@/components/cross-language-form-field';
 import { SettingsFormLayout } from '@/components/settings-form-layout';
 import { KnowledgeBaseFormField } from '@/components/knowledge-base-item';
 import { LlmSettingFieldItems } from '@/components/llm-setting-items/next';
@@ -58,6 +59,10 @@ import {
   useRevalidatePersistedModels,
   useSearchSettingFormSchema,
 } from './search-setting-hooks';
+import {
+  normalizeSearchLanguages,
+  searchLanguageUpdate,
+} from './search-languages';
 
 interface SearchSettingProps {
   onClose: () => void;
@@ -120,7 +125,9 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
           parameter: llm_setting?.parameter || '',
           ...resolveInitialLlmSetting(llm_setting),
         },
-        chat_settingcross_languages: [],
+        cross_languages: normalizeSearchLanguages(
+          search_config?.cross_languages,
+        ),
         highlight: false,
         keyword: false,
         related_search: search_config?.related_search || false,
@@ -180,6 +187,7 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
         keywords_similarity_weight,
         use_rerank,
         rerank_id,
+        cross_languages,
         ...other_config
       } = search_config;
       const llmSetting = {
@@ -198,6 +206,10 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
         ...other_formdata,
         search_config: {
           ...other_config,
+          ...searchLanguageUpdate(
+            data?.search_config?.cross_languages,
+            cross_languages,
+          ),
           chat_id: llm_setting.llm_id,
           keywords_similarity_weight,
           rerank_id: use_rerank ? rerank_id : '',
@@ -306,6 +318,10 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
                       ></RerankFormFields>
                     </>
                   )}
+                  <CrossLanguageFormField
+                    name="search_config.cross_languages"
+                    tooltip={t('search.crossLanguageTip')}
+                  />
                   <LlmSettingFieldItems
                     prefix="search_config.llm_setting"
                     showCollapse

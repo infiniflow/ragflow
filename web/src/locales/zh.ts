@@ -3988,6 +3988,8 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
     },
     search: {
       searchApps: '搜索',
+      crossLanguageTip:
+        '翻译时会将查询发送给当前工作空间的默认聊天模型。未指定工作空间时，使用第一个数据集所在工作空间的默认模型。无权使用模型或翻译失败时，按原始查询检索。',
       createSearch: '创建查询',
       searchGreeting: '今天我能为你做些什么？',
       profile: '隐藏个人资料',

@@ -4563,6 +4563,8 @@ Important structured information may include: names, dates, locations, events, k
     },
     search: {
       searchApps: 'Search apps',
+      crossLanguageTip:
+        'Translation sends the query to the active workspace’s default chat model, or the first dataset’s default if no workspace is active. Without model access or if translation fails, search uses the original query.',
       createSearch: 'Create search',
       searchGreeting: 'How can I help you today ？',
       profile: 'Hide Profile',
