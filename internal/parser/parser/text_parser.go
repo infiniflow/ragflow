@@ -24,6 +24,8 @@
 //
 // TextParser decodes and normalizes text&code input, then emits one parser
 // unit. Chunk boundaries belong to GeneralChunker, not to this parser.
+// SubRip (.srt) and WebVTT (.vtt) files are in this family too: for them the
+// unit is the spoken transcript (subtitle_parser.go), not the raw cue file.
 
 package parser
 
@@ -48,13 +50,17 @@ func NewTextParser() *TextParser {
 // delimiter or token budget is applied here.
 func (p *TextParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	decoded, encName := charset.DecodeToUTF8(data, "text/plain")
+	text := normalizeTextNewlines(string(decoded))
+	if isSubtitleFilename(filename) {
+		text = subtitleTranscript(text)
+	}
 	return ParseResult{
 		File: map[string]any{
 			"name":     filename,
 			"size":     len(data),
 			"encoding": encName,
 		},
-		JSON: []DocItem{NewTextJSONItem(normalizeTextNewlines(string(decoded)))},
+		JSON: []DocItem{NewTextJSONItem(text)},
 	}
 }
 
