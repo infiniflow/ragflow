@@ -302,6 +302,15 @@ export function usePersistCanvasBackground() {
       };
       const save = saveRef.current;
       const generation = leavingId ? bumpDepartureGeneration(leavingId) : 0;
+      if (leavingId) {
+        // Reentry reads this map while the leave save is still in flight.
+        // Record this departure's color now so an older remembered color
+        // cannot replace it.
+        unfinishedDeparture.set(leavingId, {
+          setting: { ...canvasBackground },
+          generation,
+        });
+      }
       pendingRef.current = false;
       if (runningRef.current) abandonRef.current = true;
       // A new mounted session of this same canvas. Unmount leaves the ref
