@@ -129,14 +129,18 @@ func TestSearchDatasetsDebugAfterParentPromotion(t *testing.T) {
 		{"id": "weak", "doc_id": "doc", "kb_id": "kb", "available_int": 1, "_score": 0.1},
 		{"id": "parent", "doc_id": "doc", "kb_id": "kb", "available_int": 0, "content_with_weight": "parent text"},
 	}}
-	got, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{
-		Question: "hello", DatasetIDs: []string{kb.ID}, Debug: true,
-	})
+	req := service.SearchDatasetsRequest{Question: "hello", DatasetIDs: []string{kb.ID}}
+	plain, err := svc.SearchDatasets(ctx, &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Debug = true
+	got, err := svc.SearchDatasets(ctx, &req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := got.Debug
-	if len(got.Chunks) != 1 || got.Chunks[0]["id"] != "parent" || got.Total != 2 ||
+	if len(got.Chunks) != 1 || got.Chunks[0]["id"] != "parent" || got.Total != plain.Total ||
 		d == nil || d.Funnel.Candidates != 3 || d.Funnel.AfterThreshold != 2 || d.Funnel.Returned != 1 ||
 		len(d.Dropped) != 1 || d.Dropped[0].ChunkID != "weak" {
 		t.Fatalf("chunks=%v total=%d debug=%+v", got.Chunks, got.Total, d)

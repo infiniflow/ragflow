@@ -423,14 +423,14 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		} else {
 			filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
 		}
-		if retrievalResult.Debug != nil {
-			retrievalResult.Debug.Funnel.Returned = len(filteredChunks)
-		}
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
 
 		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))
 
 		pyChunks := common.ConvertFloatsToPyFormat(filteredChunks).([]map[string]interface{})
+		if retrievalResult.Debug != nil {
+			retrievalResult.Debug.Funnel.Returned = len(pyChunks)
+		}
 
 		return &service.SearchDatasetsResponse{
 			Chunks:  pyChunks,
