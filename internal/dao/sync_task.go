@@ -31,28 +31,28 @@ import (
 )
 
 const (
-	// TaskTypeSync is the Python-compatible SYNC task type.
+	// TaskTypeSync is the SYNC task type stored in sync_logs.
 	TaskTypeSync = "sync"
-	// TaskTypePrune is the Python-compatible PRUNE task type.
+	// TaskTypePrune is the PRUNE task type stored in sync_logs.
 	TaskTypePrune = "prune"
-	// SyncStatusSchedule is the Python TaskStatus.SCHEDULE value for sync_logs.
+	// SyncStatusSchedule is the scheduled TaskStatus value for sync_logs.
 	SyncStatusSchedule = "5"
-	// SyncStatusRunning is the Python TaskStatus.RUNNING value for sync_logs.
+	// SyncStatusRunning is the running TaskStatus value for sync_logs.
 	SyncStatusRunning = "1"
-	// SyncStatusCancel is the Python TaskStatus.CANCEL value for sync_logs.
+	// SyncStatusCancel is the cancelled TaskStatus value for sync_logs.
 	SyncStatusCancel = "2"
-	// SyncStatusDone is the Python TaskStatus.DONE value for sync_logs.
+	// SyncStatusDone is the completed TaskStatus value for sync_logs.
 	SyncStatusDone = "3"
-	// SyncStatusFail is the Python TaskStatus.FAIL value for sync_logs.
+	// SyncStatusFail is the failed TaskStatus value for sync_logs.
 	SyncStatusFail = "4"
 )
 
-// SyncTask is the Python-compatible sync task row.
+// SyncTask represents a sync task row backed by sync_logs.
 type SyncTask struct {
 	entity.SyncLogs `gorm:"embedded"`
 }
 
-// TableName returns the Python-compatible sync task table.
+// TableName returns the database table name for SyncTask.
 func (SyncTask) TableName() string {
 	return "sync_logs"
 }
@@ -703,7 +703,7 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 	return recovered, nil
 }
 
-// createScheduledTask creates the next Python-compatible scheduled task.
+// createScheduledTask creates the next scheduled task row in sync_logs.
 func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, fetchRetrySet string, totalDocsIndexed int64) (string, error) {
 	var existing entity.SyncLogs
 	err := tx.WithContext(ctx).

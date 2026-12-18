@@ -16,7 +16,6 @@
 
 // Package dao implements the data access layer
 // This file implements Memory-related database operations
-// Consistent with Python memory_service.py
 package dao
 
 import (
@@ -28,7 +27,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// Memory type bit flag constants, consistent with Python MemoryType enum
+// Memory type bit flag constants
 const (
 	MemoryTypeRaw        = 0b0001 // Raw memory (binary: 0001)
 	MemoryTypeSemantic   = 0b0010 // Semantic memory (binary: 0010)
