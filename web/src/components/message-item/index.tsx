@@ -15,6 +15,7 @@
  */
 
 import { MessageType } from '@/constants/chat';
+import ChatModeFallbackNotice from '@/ee/components/chat-mode-fallback-notice';
 import { IRegenerateMessage, IRemoveMessageById } from '@/hooks/logic-hooks';
 import {
   IMessage,
@@ -218,6 +219,9 @@ const MessageItem = ({
               isUser ? 'items-end' : 'items-stretch',
             )}
           >
+            {isAssistant && (
+              <ChatModeFallbackNotice fallback={item.mode_fallback} />
+            )}
             {processView}
 
             {isUser && isEditing ? (

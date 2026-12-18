@@ -3,6 +3,8 @@ import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { AgentListItemType } from '@/interfaces/database/agent';
 import { Routes } from '@/routes';
 import {
+  CirclePile,
+  DatabaseZap,
   LucideBotMessageSquare,
   LucideHome,
   LucideLayoutGrid,
@@ -11,6 +13,8 @@ import {
   LucideServer,
   LucideSparkles,
   LucideUserGroup,
+  MessagesSquare,
+  PackageSearch,
 } from 'lucide-react';
 import { useMemo, type ComponentType } from 'react';
 import { useLocation } from 'react-router';
@@ -149,22 +153,38 @@ export const IntegrationsNavItem = {
 // Page-level pill tabs rendered above the list pages of a sidebar group.
 export interface PageTabGroup {
   key: NavItemKey.Context | NavItemKey.Application;
-  tabs: { path: string; labelKey: string }[];
+  tabs: { path: string; labelKey: string; icon?: NavIcon }[];
 }
 
 export const PageTabGroups: PageTabGroup[] = [
   {
     key: NavItemKey.Context,
     tabs: [
-      { path: Routes.Datasets, labelKey: 'header.dataset' },
-      { path: Routes.Memories, labelKey: 'header.memories' },
+      {
+        path: Routes.Datasets,
+        labelKey: 'header.dataset',
+        icon: DatabaseZap,
+      },
+      {
+        path: Routes.Memories,
+        labelKey: 'header.memories',
+        icon: CirclePile,
+      },
     ],
   },
   {
     key: NavItemKey.Application,
     tabs: [
-      { path: Routes.Chats, labelKey: 'header.chat' },
-      { path: Routes.Searches, labelKey: 'header.search' },
+      {
+        path: Routes.Chats,
+        labelKey: 'header.chat',
+        icon: MessagesSquare,
+      },
+      {
+        path: Routes.Searches,
+        labelKey: 'header.search',
+        icon: PackageSearch,
+      },
     ],
   },
 ];

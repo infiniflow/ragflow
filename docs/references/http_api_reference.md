@@ -330,6 +330,8 @@ curl --request POST \
 
 #### Response
 
+In OpenAI-compatible mode, direct Agent responses and model output presented by a Message node return reasoning in the optional `reasoning_content` field, separate from the answer in `content`. Read these fields from `choices[0].delta` when streaming or `choices[0].message` otherwise. A reasoning-only delta has `content: null`.
+
 Stream:
 
 ```json
