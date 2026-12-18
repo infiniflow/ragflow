@@ -539,9 +539,9 @@ func mapChatConfigToInference(cfg *ChatConfig) *bedrockInferenceConfig {
 }
 
 // stringContent normalises Message.Content (interface{}) into a single
-// string. Multimodal content arrays are rejected here because this PR
-// only ships the text-only chat path; image/document blocks will be
-// added in a follow-on along with vision Bedrock model routing.
+// string. Multimodal content arrays are rejected here because only the
+// text-only chat path is implemented; image/document blocks require vision
+// Bedrock model routing.
 func stringContent(content interface{}) (string, error) {
 	switch v := content.(type) {
 	case nil:
@@ -860,8 +860,8 @@ func lookupBedrockEventHeader(headers eventstream.Headers, name string) string {
 //
 //	{"delta": {"text": "..."}, "contentBlockIndex": 0}
 //
-// Other delta variants (toolUse, etc.) are ignored because text is
-// the only content type this PR ships.
+// Other delta variants (toolUse, etc.) are ignored because only text
+// deltas are handled.
 type bedrockDeltaEnvelope struct {
 	Delta struct {
 		Text string `json:"text"`

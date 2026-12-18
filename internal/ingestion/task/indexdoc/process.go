@@ -64,7 +64,7 @@ func GetEmbeddingTokenConsumption(output map[string]any) int {
 // Note: kb_id is intentionally NOT stamped here. It is an index-physical
 // concern owned by the search engine at the write boundary (ES chunk.go
 // InsertChunks and Infinity chunk.go InsertChunks both set kb_id = datasetID),
-// so ingestion never carries the index schema for it. See issue #17371.
+// so ingestion never carries the index schema for it.
 func ProcessChunksForPipeline(
 	chunks []map[string]any,
 	docID string,

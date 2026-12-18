@@ -442,7 +442,7 @@ func (c *GeneralChunkerComponent) chunkDOCX(ctx context.Context, upstream schema
 	splitPattern := primaryPattern
 	if recordGrouped {
 		// Grouped records join paragraphs with "\n"; bare "\n" in the default
-		// delimiter list must not re-split them (#20496).
+		// delimiter list must not re-split them.
 		splitPattern = chunk.CompileDelimiterListPattern(c.param.Delimiters)
 	}
 	if !customDelimiter && !recordGrouped {

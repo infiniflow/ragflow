@@ -122,10 +122,9 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 }
 
 func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int) (string, int, error) {
-	// Aggregate prompt/completion/total across all tool-calling rounds.
-	// Mirrors Python PR #16420 fix: previously the total was overwritten
-	// each round; now we accumulate so multi-round tool conversations
-	// report the correct grand total.
+	// Aggregate prompt/completion/total across all tool-calling rounds instead
+	// of overwriting each round, so multi-round tool conversations report the
+	// grand total.
 	var totalTokens int
 	aggUsage := &TokenUsage{}
 

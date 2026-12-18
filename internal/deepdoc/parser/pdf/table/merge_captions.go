@@ -151,9 +151,9 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 			continue
 		}
 		// A DLA table-caption label over a lowercase line that continues an
-		// unfinished body sentence is a paragraph tail, not a caption (#21884).
-		// The detector labels body text directly above a table as "table
-		// caption" (the reported 27-page RAG paper, Table 1), while real
+		// unfinished body sentence is a paragraph tail, not a caption.
+		// The detector can label body text directly above a table as "table
+		// caption", while real
 		// multi-line captions also continue with lowercase lines ("ering,
 		// lateral gathering, ..."), so the label alone cannot decide. Keep the
 		// prose as body text: merging it would move the sentence into the
@@ -208,8 +208,8 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 			// Non-table target (figure): keep the historical raw-text
 			// concatenation. The <caption> element is table-specific; wrapping a
 			// figure section's text in it would emit meaningless HTML in a figure
-			// section (which carries an image, not a table). Figure captions are
-			// out of this PR's scope, so preserve their pre-existing behavior.
+			// section (which carries an image, not a table). Preserve the
+			// pre-existing behavior for figure captions.
 			appendRawCaptions(&sections[idx], texts)
 		}
 		// Either way the caption's text now lives in this section's chunk, so its
@@ -245,10 +245,9 @@ const maxCaptionGap = 40000.0
 // The vertical part is edge-to-edge because a parent's CENTRE says nothing
 // about adjacency: a caption just above a 69pt diagram is 12pt from that
 // diagram's edge but further from its centre than from the centre of a short
-// equation on the other side of the caption (go_bug
-// diagram-caption-attached-to-equation, issue #21389), and a caption above a
+// equation on the other side of the caption, and a caption above a
 // tall cross-page table is hundreds of points from the table's centre while
-// touching its edge (go_bug tall-table-caption-dropped). The horizontal part
+// touching its edge. The horizontal part
 // compares centres so that a narrow caption above a wide table is ranked by
 // how far it is from the table's middle, not punished twice for the table's
 // width.

@@ -686,8 +686,8 @@ func quoteMetaDSNValue(v string) string {
 const customMySQLTLSConfig = "ragflow-mysql-custom"
 
 // buildMySQLMetaDSN builds the go-sql-driver/mysql DSN for the metadata
-// database. `tls` is optional: managed MySQL offerings often require TLS
-// (issue #22714). The built-in modes are passed through verbatim; `custom`
+// database. `tls` is optional, as managed MySQL offerings often require TLS.
+// The built-in modes are passed through verbatim; `custom`
 // verifies the server certificate against a PEM CA bundle in `tls_ca_file`
 // in addition to the system roots. go-sql-driver has no
 // allowPublicKeyRetrieval option: it requests the RSA public key itself

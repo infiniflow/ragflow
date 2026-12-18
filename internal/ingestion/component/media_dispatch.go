@@ -432,9 +432,8 @@ func describeImage(
 	// --- Optional VLM description ---
 	// An explicit enhancement language wins; otherwise captions follow the
 	// knowledge base language, which also drives tokenization. The family
-	// setup's lang is not consulted here: it is an OCR engine input (see
-	// pdf_vision_dispatch.go) and its old implicit default was the subject of
-	// issue #20727.
+	// setup's lang is not consulted here because it is an OCR engine input
+	// (see pdf_vision_dispatch.go).
 	lang := resolveVisionLanguage(inputs, vision.language)
 	if tenantID == "" {
 		return "", []string{"image VLM enhancement skipped: tenant ID is missing"}

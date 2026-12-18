@@ -217,7 +217,7 @@ func maybeDispatchVisionEnhancement(
 	// An explicit enhancement language wins; otherwise captions follow the
 	// knowledge base language, which also drives tokenization. The family
 	// setup's lang is an OCR engine parameter (pdf_vision_dispatch.go), not an
-	// input here — see issue #20727.
+	// input here.
 	language := resolveVisionLanguage(inputs, vision.language)
 
 	// Collect visual resources. Items whose text already
