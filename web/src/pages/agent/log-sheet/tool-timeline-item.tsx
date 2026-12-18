@@ -46,6 +46,7 @@ type IToolIcon =
   | Operator.AnySearchSearch
   | Operator.AnySearchDiscover
   | Operator.AnySearchExtract
+  | Operator.OneCLIRequest
   | Operator.Datacircle
   | Operator.Wikipedia
   | Operator.YahooFinance

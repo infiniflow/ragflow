@@ -3134,6 +3134,15 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       anySearchDiscover: 'AnySearch 领域发现',
       anySearchDiscoverDescription:
         '列出 AnySearch 当前支持的领域，以及各领域可用的垂直标签和参数，便于智能体选择有效的标签。',
+      oneCLIRequest: 'OneCLI',
+      oneCLIRequestDescription:
+        '让智能体在不持有密钥的情况下调用 API。请求经由 OneCLI 网关发出，由网关从您的保管库中加入密钥。只能访问您授予该智能体会话的服务，在 OneCLI 中结束或暂停会话即可停止调用。',
+      oneCLISessionToken: '会话令牌',
+      oneCLISessionTokenTip:
+        'OneCLI 智能体会话的令牌，以 oc_agent_ 开头。它不是 API Key：仅对该会话被授予的服务有效，会话结束后即失效。',
+      oneCLIApiUrl: 'OneCLI API 地址',
+      oneCLIApiUrlTip:
+        '使用 OneCLI Cloud 时留空。自托管 OneCLI 请填写其 API 地址。',
       anySearchExtract: 'AnySearch 网页提取',
       anySearchExtractDescription:
         '通过 AnySearch 读取单个网页并返回其文本。支持 HTML、文本、JSON 和 Markdown（不支持 PDF 或 Office 文件）。无需 API Key 即可使用。',
@@ -3658,6 +3667,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         anySearchSearch: '正在使用 AnySearch 搜索',
         anySearchDiscover: '正在查询 AnySearch 垂直领域',
         anySearchExtract: '正在使用 AnySearch 读取网页',
+        oneCLIRequest: '正在通过 OneCLI 调用 API',
         tavilyExtract: '读取网页内容',
         exeSQL: '查询数据库',
         google: '正在网上搜索',
