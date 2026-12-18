@@ -24,6 +24,38 @@ func newOpenAIForTest(baseURL string) *OpenAIModel {
 	)
 }
 
+func TestApplyOpenAIParams(t *testing.T) {
+	mk := func() map[string]any {
+		return map[string]any{"temperature": 0.5, "top_p": 0.9, "max_tokens": 100}
+	}
+
+	for _, name := range []string{"gpt-4o", "GPT-4.1-mini", "gpt-35-turbo"} {
+		classic := mk()
+		applyOpenAIParams(classic, name)
+		if classic["temperature"] != 0.5 || classic["top_p"] != 0.9 || classic["max_tokens"] != 100 {
+			t.Errorf("%s body changed: %v", name, classic)
+		}
+	}
+
+	for _, name := range []string{"gpt-5", "gpt-5.6-sol", "o3-mini", "my-deploy"} {
+		modern := mk()
+		applyOpenAIParams(modern, name)
+		assertReasoningBody(t, name, modern)
+	}
+}
+
+func assertReasoningBody(t *testing.T, name string, modern map[string]any) {
+	t.Helper()
+	for _, k := range []string{"temperature", "top_p", "max_tokens"} {
+		if _, ok := modern[k]; ok {
+			t.Errorf("%s: %s kept: %v", name, k, modern)
+		}
+	}
+	if modern["max_completion_tokens"] != 100 {
+		t.Errorf("%s: max_completion_tokens=%v want 100", name, modern["max_completion_tokens"])
+	}
+}
+
 func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 	raw, err := os.ReadFile("../../../conf/models/openai.json")
 	if err != nil {

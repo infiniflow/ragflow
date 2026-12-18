@@ -105,6 +105,34 @@ func TestAzureName(t *testing.T) {
 	}
 }
 
+func TestApplyAzureParams(t *testing.T) {
+	build := func() map[string]any {
+		return map[string]any{"temperature": 0.2, "top_p": 0.9, "max_tokens": 10}
+	}
+	// Custom or classic deployment names keep configured values.
+	for _, name := range []string{"prod-chat", "gpt-4o", "gpt-35-turbo", "my-o-deploy"} {
+		b := build()
+		applyAzureParams(b, name)
+		if b["temperature"] != 0.2 || b["top_p"] != 0.9 || b["max_tokens"] != 10 {
+			t.Errorf("%s: body=%v want unchanged", name, b)
+		}
+	}
+	// Names positively identifying reasoning models are adjusted.
+	for _, name := range []string{"gpt-5", "GPT-5-mini", "o1", "o3-mini", "o4-mini"} {
+		b := build()
+		applyAzureParams(b, name)
+		if _, ok := b["temperature"]; ok {
+			t.Errorf("%s: temperature kept", name)
+		}
+		if _, ok := b["top_p"]; ok {
+			t.Errorf("%s: top_p kept", name)
+		}
+		if _, ok := b["max_tokens"]; ok || b["max_completion_tokens"] != 10 {
+			t.Errorf("%s: body=%v want max_completion_tokens", name, b)
+		}
+	}
+}
+
 func TestAzureChatHappyPath(t *testing.T) {
 	withSSRFBypass(t)
 	ctx := t.Context()
@@ -116,8 +144,8 @@ func TestAzureChatHappyPath(t *testing.T) {
 		if body["stream"] != false {
 			t.Errorf("stream=%v want false", body["stream"])
 		}
-		if body["temperature"] != float64(1) {
-			t.Errorf("temperature=%v want 1", body["temperature"])
+		if _, ok := body["temperature"]; ok {
+			t.Errorf("temperature=%v want omitted when unset", body["temperature"])
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"choices": []map[string]interface{}{{
