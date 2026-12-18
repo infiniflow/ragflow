@@ -56,6 +56,22 @@ func TestGoogleMessagePartsSendsDataURLImageInline(t *testing.T) {
 	}
 }
 
+func TestGoogleMessagePartsAcceptsUnpaddedBase64DataURL(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	parts, err := googleMessageParts([]interface{}{
+		map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,iVBORw0KGgo"}},
+	})
+	if err != nil {
+		t.Fatalf("googleMessageParts: %v", err)
+	}
+	if len(parts) != 1 || parts[0].InlineData == nil {
+		t.Fatalf("parts = %+v, want one inlineData part", parts)
+	}
+	if !bytes.Equal(parts[0].InlineData.Data, png) {
+		t.Errorf("Data = %x, want decoded PNG header %x", parts[0].InlineData.Data, png)
+	}
+}
+
 func TestGoogleMessagePartsKeepsRemoteImageURL(t *testing.T) {
 	parts, err := googleMessageParts([]interface{}{
 		map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://example.com/figure.png"}},

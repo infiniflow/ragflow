@@ -333,9 +333,13 @@ func googleImagePart(imageURL string) (*genai.Part, error) {
 	if !found || header == "" || payload == "" {
 		return nil, fmt.Errorf("gemini: unsupported image data URL, want data:<mime>;base64,<data>")
 	}
+	// The ingestion side accepts padded and unpadded standard base64.
 	data, err := base64.StdEncoding.DecodeString(payload)
 	if err != nil {
-		return nil, fmt.Errorf("gemini: invalid base64 image data: %w", err)
+		var rawErr error
+		if data, rawErr = base64.RawStdEncoding.DecodeString(payload); rawErr != nil {
+			return nil, fmt.Errorf("gemini: invalid base64 image data: %w", err)
+		}
 	}
 	return genai.NewPartFromBytes(data, header), nil
 }
