@@ -786,7 +786,7 @@ def test_documents_update_parser_config_contract(rest_client, create_dataset, tm
         ({"delimiter": "`##`"}, 0, ""),
         ({"delimiter": 1}, 102, "Field: <parser_config.delimiter> - Message: <Input should be a valid string> - Value: <1>"),
         ({"task_page_size": -1}, 102, "Field: <parser_config.task_page_size> - Message: <Input should be greater than or equal to 1> - Value: <-1>"),
-        ({"task_page_size": 0}, 102, "Field: <parser_config.task_page_size> - Message: <Input should be greater than or equal to 1> - Value: <0>"),
+        ({"task_page_size": 0}, 0, ""),
         ({"task_page_size": 100000000}, 0, ""),
         ({"task_page_size": 3.14}, 102, "Field: <parser_config.task_page_size> - Message: <Input should be a valid integer> - Value: <3.14>"),
         ({"task_page_size": "1024"}, 102, "Field: <parser_config.task_page_size> - Message: <Input should be a valid integer> - Value: <1024>"),
@@ -836,6 +836,11 @@ def test_documents_update_parser_config_contract(rest_client, create_dataset, tm
                         for sub_key, sub_value in value.items():
                             assert doc_parser_config[key][sub_key] == sub_value, (parser_config, list_body)
                     else:
+                        if key == "task_page_size" and value == 0:
+                            # 0 is the dialog's "unset" sentinel: the request model
+                            # normalizes it to None and the save persists that.
+                            assert doc_parser_config.get(key) is None, (parser_config, list_body)
+                            continue
                         assert doc_parser_config[key] == value, (parser_config, list_body)
         else:
             if IS_GO_PROXY:
