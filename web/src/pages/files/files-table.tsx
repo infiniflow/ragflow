@@ -20,7 +20,10 @@ import { RenameDialog } from '@/components/rename-dialog';
 import { ResourceMetadata } from '@/components/resource-metadata';
 import { TableEmpty, TableSkeleton } from '@/components/table-skeleton';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import {
+  SelectAllCheckbox,
+  SelectRowCheckbox,
+} from '@/components/ui/selection-checkbox';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import {
   TableBody,
@@ -131,24 +134,33 @@ export function FilesTable({
   const columns: ColumnDef<IFile>[] = [
     {
       id: 'select',
-      header: ({ table }) => (
-        <Checkbox
-          checked={
-            table.getIsAllPageRowsSelected() ||
-            (table.getIsSomePageRowsSelected() && 'indeterminate')
-          }
-          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          aria-label="Select all"
-        />
-      ),
-      cell: ({ row }) => (
-        <Checkbox
-          checked={row.getIsSelected()}
-          onCheckedChange={(value) => row.toggleSelected(!!value)}
-          aria-label="Select row"
-          disabled={!row.getCanSelect()}
-        />
-      ),
+      header: ({ table }) => {
+        const isAllSelected = table.getIsAllPageRowsSelected();
+        const isSomeSelected = table.getIsSomePageRowsSelected();
+        return (
+          <SelectAllCheckbox
+            visible={isAllSelected || isSomeSelected}
+            checked={isAllSelected || (isSomeSelected && 'indeterminate')}
+            onCheckedChange={() =>
+              table.toggleAllPageRowsSelected(!isAllSelected && !isSomeSelected)
+            }
+            aria-label="Select all"
+          />
+        );
+      },
+      cell: ({ row, table }) => {
+        const isSelectionActive =
+          table.getIsAllPageRowsSelected() || table.getIsSomePageRowsSelected();
+        return (
+          <SelectRowCheckbox
+            selectionActive={isSelectionActive}
+            checked={row.getIsSelected()}
+            onCheckedChange={(value) => row.toggleSelected(!!value)}
+            aria-label="Select row"
+            disabled={!row.getCanSelect()}
+          />
+        );
+      },
       enableSorting: false,
       enableHiding: false,
     },

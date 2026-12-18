@@ -1,7 +1,7 @@
 import Image from '@/components/image';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
+import { SelectRowCheckbox } from '@/components/ui/selection-checkbox';
 import { Switch } from '@/components/ui/switch';
 import {
   Tooltip,
@@ -25,6 +25,7 @@ interface IProps {
   item: IChunk;
   canEditDocument: boolean;
   checked: boolean;
+  selectionActive: boolean;
   switchChunk: (available?: number, chunkIds?: string[]) => Promise<void>;
   editChunk: (chunkId: string) => void;
   removeChunk: (chunkId: string) => void;
@@ -39,6 +40,7 @@ const ChunkCard = ({
   item,
   canEditDocument,
   checked,
+  selectionActive,
   handleCheckboxClick,
   editChunk,
   removeChunk,
@@ -132,8 +134,9 @@ const ChunkCard = ({
       </div>
 
       <div className="flex items-start justify-between gap-2.5">
-        <Checkbox
+        <SelectRowCheckbox
           className="mt-1"
+          selectionActive={selectionActive}
           onCheckedChange={handleCheck}
           checked={checked}
           disabled={!canEditDocument}
