@@ -1665,8 +1665,8 @@ func ontologyTermFilter(filter map[string]interface{}, key, value string) {
 //
 // The shared graph projection drops them on purpose: the artifacts tree does not
 // render quotes and claim/evidence compilation keeps its own panel, so carrying
-// the field into every artifacts response would be payload nobody reads
-// (claim_evidence.md §8). The ontology views are the exception, because "where
+// the field into every artifacts response would be payload nobody reads. The
+// ontology views are the exception, because "where
 // in the source does this come from" is the question they exist to answer — and
 // only the ontology drill-downs call this.
 //

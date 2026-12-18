@@ -127,7 +127,7 @@ type StructureBucket struct {
 	// CompileKwd is the canonical knowledge compilation kind for this bucket:
 	// structureCompileKind normalizes it through types.CanonicalCompilationKind,
 	// so distinct spellings of one structure never collide in a dataset
-	// namespace (plan §1.1).
+	// namespace.
 	CompileKwd string
 	// TemplateID is the compilation template id (compilation_template_ids[0]) that
 	// produced this bucket. Stamped on the dataset row so read/delete paths can
