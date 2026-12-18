@@ -108,7 +108,7 @@ func TestGeneratedQuestionChangesInvalidateEmbeddingCache(t *testing.T) {
 		return []schema.ChunkDoc{doc}
 	}
 	for i, question := range []string{"First question?", "Changed question?", "Changed question?"} {
-		out, _, err := comp.embedChunks(t.Context(), "tenant", "kb", "", chunk(question), store)
+		out, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "", chunk(question), store)
 		if err != nil {
 			t.Fatalf("pass %d: %v", i, err)
 		}

@@ -23,6 +23,7 @@ import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { Permission } from '@/ee/constants/team';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
+import { builtinParserOptions } from '@/hooks/use-parser-options';
 import {
   AgentListItem,
   AgentListItemType,
@@ -1341,11 +1342,10 @@ export const useFetchBuiltinPipelines = (requestedAccessUserId?: string) => {
     },
   });
 
-  const options =
-    data?.canvas?.map((item) => ({
-      label: item.title,
-      value: item.id,
-    })) ?? [];
+  // options feeds the parser pickers, so it keeps the parsing family only; the
+  // catalog itself (data.canvas) also lists memory pipelines, which are canvases
+  // a user can open but never a parsing method.
+  const options = builtinParserOptions(data?.canvas);
 
   return { data, loading, isError, options };
 };
