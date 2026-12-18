@@ -1,4 +1,3 @@
-import { ChatCollapsible } from '@/components/chat-collapsible';
 import MarkdownContent from '@/components/markdown-content';
 import { Button } from '@/components/ui/button';
 import TurnQuestionCard from '@/ee/components/turn-question-card';
@@ -9,26 +8,19 @@ import type {
   TurnBlock,
   TurnView,
 } from '@/interfaces/database/chat';
-import { cn } from '@/lib/utils';
 import { fetchTurnView } from '@/services/chat-completion-stream';
 import {
-  AlertCircle,
-  Brain,
   Check,
+  ChevronRight,
   Clock3,
   CornerDownRight,
-  FileSearch,
-  Globe,
-  ListTree,
-  Search,
-  Sparkles,
+  LoaderCircle,
   Terminal,
-  Wrench,
+  Search,
 } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useChatStreamStore } from './store';
-import { isLiveTurnPhase, ToolLabelKeys } from './utils';
 
 const CommandTitles: Record<string, string> = {
   running: 'chat.turn.commandRunning',
@@ -47,85 +39,51 @@ type Props = {
   canSend: boolean;
 };
 
-function formatDuration(ms?: number): string {
-  if (ms === undefined || ms < 0) return '';
-  if (ms === 0) return '<1ms';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
-}
-
-function ToolStepIcon({ block }: { block: TurnBlock }) {
-  const iconClass = 'shrink-0 text-text-disabled';
-  if (block.stage === 'shell') {
-    return <Terminal size={13} className={iconClass} />;
-  }
-  const tool = (block.tool || block.stage || '').toLowerCase();
-  if (tool.includes('grep')) {
-    return <FileSearch size={13} className={iconClass} />;
-  }
-  if (tool.includes('list')) {
-    return <ListTree size={13} className={iconClass} />;
-  }
-  if (tool.includes('web') || tool.includes('internet')) {
-    return <Globe size={13} className={iconClass} />;
-  }
-  if (tool.includes('search') || tool.includes('retriev')) {
-    return <Search size={13} className={iconClass} />;
-  }
-  return <Wrench size={13} className={iconClass} />;
-}
-
-function StepStatusIcon({
-  status,
-  label,
+function Disclosure({
+  id,
+  sessionId,
+  title,
+  children,
+  open = false,
 }: {
-  status?: string;
-  label?: string;
+  id: string;
+  sessionId: string;
+  title: ReactNode;
+  children: ReactNode;
+  open?: boolean;
 }) {
-  if (status === 'running') {
-    return (
-      <span className="inline-flex items-center">
-        <span
-          className="size-1.5 shrink-0 rounded-full bg-accent-primary motion-safe:animate-pulse"
-          aria-hidden="true"
+  const expanded = useChatStreamStore(
+    (s) => s.sessions[sessionId]?.expanded?.[id] ?? open,
+  );
+  const toggle = () => {
+    const state = useChatStreamStore.getState();
+    state.patchSession(sessionId, {
+      expanded: { ...state.sessions[sessionId]?.expanded, [id]: !expanded },
+    });
+  };
+  return (
+    <div className="min-w-0">
+      <Button
+        variant="static"
+        size="auto"
+        type="button"
+        aria-expanded={expanded}
+        onClick={toggle}
+        className="flex max-w-full min-w-0 items-center gap-2 rounded-md py-1 text-left text-sm whitespace-normal text-text-secondary hover:text-text-primary"
+      >
+        <ChevronRight
+          size={14}
+          className={expanded ? 'shrink-0 rotate-90' : 'shrink-0'}
         />
-        {label && <span className="sr-only">{label}</span>}
-      </span>
-    );
-  }
-  if (status === 'failed') {
-    return (
-      <span className="inline-flex items-center">
-        <AlertCircle
-          size={12}
-          className="shrink-0 text-state-error"
-          aria-hidden="true"
-        />
-        {label && <span className="sr-only">{label}</span>}
-      </span>
-    );
-  }
-  if (status === 'interrupted') {
-    return (
-      <span className="inline-flex items-center gap-1 text-[11px] text-text-disabled">
-        <AlertCircle size={12} className="shrink-0" aria-hidden="true" />
-        {label && <span>{label}</span>}
-      </span>
-    );
-  }
-  if (status === 'completed') {
-    return (
-      <span className="inline-flex items-center">
-        <Check
-          size={12}
-          className="shrink-0 text-state-success"
-          aria-hidden="true"
-        />
-        {label && <span className="sr-only">{label}</span>}
-      </span>
-    );
-  }
-  return null;
+        {title}
+      </Button>
+      {expanded && (
+        <div className="ml-1.5 min-w-0 border-l border-border-default pl-4 text-sm break-words">
+          {children}
+        </div>
+      )}
+    </div>
+  );
 }
 
 const ProcessBlock = memo(function ProcessStep({
@@ -134,62 +92,42 @@ const ProcessBlock = memo(function ProcessStep({
   turnId,
   reference,
   clickDocumentButton,
-  isLiveStep = false,
-}: { block: TurnBlock; turnId: string; isLiveStep?: boolean } & Pick<
+}: { block: TurnBlock; turnId: string } & Pick<
   Props,
   'sessionId' | 'reference' | 'clickDocumentButton'
 >) {
   const { t } = useTranslation();
-  const id = `${turnId}/${block.block_id}`;
-  const userExpanded = useChatStreamStore(
-    (s) => s.sessions[sessionId]?.expanded?.[id],
-  );
-  const handleToggle = useCallback(
-    (nextOpen: boolean) => {
-      const state = useChatStreamStore.getState();
-      state.patchSession(sessionId, {
-        expanded: { ...state.sessions[sessionId]?.expanded, [id]: nextOpen },
-      });
-    },
-    [id, sessionId],
-  );
-
-  const duration = formatDuration(block.duration_ms);
-
-  if (block.kind === 'truncated') {
+  const id = turnId + '/' + block.block_id;
+  const ms = block.duration_ms ?? 0;
+  const duration =
+    ms < 1 ? '' : ms < 100 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+  if (block.kind === 'truncated')
     return (
-      <p className="py-0.5 text-xs text-text-disabled">
+      <p className="text-text-secondary">
         {t('chat.turn.truncated', {
           count: block.omitted_blocks ?? 0,
           bytes: block.omitted_bytes,
         })}
       </p>
     );
-  }
-
-  if (block.kind === 'error') {
+  if (block.kind === 'error')
     return (
-      <p
-        role="alert"
-        className="my-1 rounded-lg border border-state-error/30 bg-state-error-5 px-3 py-2 text-xs text-state-error break-words"
-      >
+      <p role="alert" className="break-words">
         {block.message}
       </p>
     );
-  }
-
   if (block.kind === 'interaction') {
     const action = block.interaction;
     if (!action || action.kind === 'question') return null;
     return (
-      <div className="my-1.5 flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 rounded-lg border border-border-default bg-bg-card px-3 py-2 text-xs">
+      <div className="my-2 flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 rounded-lg bg-bg-card px-3 py-2">
         {action.kind === 'steer' && (
           <span className="inline-flex items-center gap-1 font-medium text-text-secondary">
             <CornerDownRight className="size-3.5" />
             {t('chat.turn.steer')}
           </span>
         )}
-        <span className="min-w-0 flex-1 basis-48 whitespace-pre-wrap break-words text-text-primary">
+        <span className="min-w-0 flex-1 basis-48 whitespace-pre-wrap break-words">
           {action.summary}
         </span>
         <span
@@ -202,69 +140,40 @@ const ProcessBlock = memo(function ProcessStep({
       </div>
     );
   }
-
-  if (block.kind === 'answer') {
-    return (
-      <MarkdownContent
-        structured
-        loading={false}
-        content={block.text ?? ''}
-        reference={reference}
-        clickDocumentButton={clickDocumentButton}
-      />
-    );
-  }
-
   if (block.kind === 'tool') {
-    const statusText = t(
+    const status = t(
       block.status === 'failed'
         ? 'chat.turn.toolFailed'
         : `chat.turn.${block.status}`,
       { defaultValue: block.status ?? '' },
     );
-
     if (block.stage === 'shell') {
       const command = block.args?.replace(/ …$/, '') || t('chat.turn.command');
-      const titleKey = CommandTitles[block.status ?? ''];
+      const title = CommandTitles[block.status ?? ''];
+      const elapsed = block.duration_ms === 0 ? '<1ms' : duration;
       return (
-        <ChatCollapsible
-          open={userExpanded ?? isLiveStep}
-          onToggle={handleToggle}
-          triggerClassName="w-full py-1"
-          testId={`process-step-${block.block_id}`}
-          trigger={
-            <span className="flex min-w-0 flex-1 items-center gap-2">
-              <ToolStepIcon block={block} />
+        <Disclosure
+          id={id}
+          sessionId={sessionId}
+          title={
+            <>
+              <Terminal size={14} className="shrink-0" />
               <span
-                className={cn(
-                  'min-w-0 truncate font-mono text-xs',
-                  block.status === 'failed'
-                    ? 'text-state-error'
-                    : 'text-text-secondary',
-                )}
+                className={`min-w-0 break-words ${block.status === 'failed' ? 'text-state-error' : ''}`}
               >
-                {titleKey ? t(titleKey, { command }) : command}
+                {title ? t(title, { command }) : command}
               </span>
-              <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                <StepStatusIcon status={block.status} label={statusText} />
-                {duration && (
-                  <span className="tabular-nums text-[11px] text-text-disabled">
-                    {duration}
-                  </span>
-                )}
-              </span>
-            </span>
+              {elapsed && (
+                <span className="shrink-0 text-xs tabular-nums">{elapsed}</span>
+              )}
+            </>
           }
         >
-          <div className="my-1 flex flex-col gap-1.5 rounded-lg border border-border-default bg-bg-card px-3 py-2">
-            {block.args && (
-              <code className="font-mono text-xs break-all text-text-primary">
-                {block.args}
-              </code>
-            )}
+          <div className="my-1 flex flex-col gap-1.5 rounded-lg bg-bg-card px-3 py-2">
+            {block.args && <code className="break-all">{block.args}</code>}
             <div className="flex items-center gap-1.5 text-xs text-text-secondary">
-              <StepStatusIcon status={block.status} />
-              <span>{statusText}</span>
+              {block.status === 'completed' && <Check size={13} />}
+              {status}
               {block.exit_code != null && (
                 <span>
                   · {t('chat.turn.exitCode', { code: block.exit_code })}
@@ -272,126 +181,75 @@ const ProcessBlock = memo(function ProcessStep({
               )}
             </div>
           </div>
-        </ChatCollapsible>
+        </Disclosure>
       );
     }
-
-    const rawTool = block.tool || block.stage || '';
-    const semanticLabel = ToolLabelKeys[rawTool]
-      ? t(ToolLabelKeys[rawTool])
-      : rawTool;
-    const hasDetails = Boolean(block.args || block.summary);
-
-    if (!hasDetails) {
-      return (
-        <div className="flex min-w-0 items-center gap-2 py-1 pl-5 text-xs text-text-secondary">
-          <ToolStepIcon block={block} />
-          <span className="min-w-0 truncate">{semanticLabel}</span>
-          <span className="ml-auto flex shrink-0 items-center gap-1.5">
-            <StepStatusIcon status={block.status} label={statusText} />
-            {duration && (
-              <span className="tabular-nums text-[11px] text-text-disabled">
-                {duration}
-              </span>
-            )}
-          </span>
-        </div>
-      );
-    }
-
     return (
-      <ChatCollapsible
-        open={userExpanded ?? isLiveStep}
-        onToggle={handleToggle}
-        triggerClassName="w-full py-1"
-        testId={`process-step-${block.block_id}`}
-        trigger={
-          <span className="flex min-w-0 flex-1 items-center gap-2">
-            <ToolStepIcon block={block} />
-            <span
-              className="max-w-[55%] truncate font-medium text-text-secondary"
-              title={semanticLabel}
-            >
-              {semanticLabel}
+      <Disclosure
+        id={id}
+        sessionId={sessionId}
+        title={
+          <>
+            <Search size={14} />
+            <span className="min-w-0 break-all">
+              {block.tool || block.stage}
             </span>
-            {block.summary && (
-              <span className="min-w-0 flex-1 truncate text-text-disabled">
-                {block.summary}
-              </span>
-            )}
-            <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              <StepStatusIcon status={block.status} label={statusText} />
-              {duration && (
-                <span className="tabular-nums text-[11px] text-text-disabled">
-                  {duration}
-                </span>
-              )}
-            </span>
-          </span>
+            <span>{status}</span>
+            {duration}
+          </>
         }
       >
-        <div className="my-1 flex flex-col gap-1.5 rounded-lg border border-border-default bg-bg-card px-3 py-2 text-xs">
-          {block.args && (
-            <code className="block max-h-32 overflow-auto font-mono whitespace-pre-wrap break-all text-text-secondary">
-              {block.args}
-            </code>
-          )}
-          {block.summary && (
-            <p className="m-0 whitespace-pre-wrap break-words text-text-primary">
-              {block.summary}
-            </p>
-          )}
-        </div>
-      </ChatCollapsible>
+        {block.args && (
+          <code className="whitespace-pre-wrap break-all">{block.args}</code>
+        )}
+        <p className="whitespace-pre-wrap break-words">{block.summary}</p>
+      </Disclosure>
     );
   }
-
-  // Reasoning block: stays compactly previewed only while actively streaming
-  // as the current step; auto-collapses once finished or superseded.
-  const reasoningOpen = userExpanded ?? isLiveStep;
-
+  const content = (
+    <MarkdownContent
+      structured
+      loading={false}
+      content={block.text ?? ''}
+      reference={reference}
+      clickDocumentButton={clickDocumentButton}
+    />
+  );
+  if (block.kind === 'answer') return content;
   return (
-    <ChatCollapsible
-      open={reasoningOpen}
-      onToggle={handleToggle}
-      triggerClassName="w-full py-1"
-      testId={`process-step-${block.block_id}`}
-      trigger={
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          <Brain size={13} className="shrink-0 text-text-disabled" />
-          <span className="min-w-0 truncate">
-            {t(
-              isLiveStep && block.duration_ms === undefined
-                ? 'chat.thinking'
-                : 'chat.turn.reasoning',
-            )}
-          </span>
-          {duration && (
-            <span className="ml-auto shrink-0 tabular-nums text-[11px] text-text-disabled">
-              {duration}
-            </span>
-          )}
-        </span>
+    <Disclosure
+      id={id}
+      sessionId={sessionId}
+      title={
+        <>
+          {t(
+            block.duration_ms === undefined
+              ? 'chat.thinking'
+              : 'chat.turn.reasoning',
+          )}{' '}
+          {duration}
+        </>
       }
     >
-      <div
-        className={cn(
-          'text-xs leading-relaxed text-text-secondary',
-          isLiveStep && 'max-h-28 overflow-y-auto pr-1 scrollbar-auto',
-        )}
-      >
-        <MarkdownContent
-          structured
-          loading={false}
-          content={block.text ?? ''}
-          reference={reference}
-          clickDocumentButton={clickDocumentButton}
-          hideLoadingDots
-        />
-      </div>
-    </ChatCollapsible>
+      {content}
+    </Disclosure>
   );
 });
+
+function workGroups(blocks: TurnBlock[]) {
+  const groups: TurnBlock[][] = [];
+  let current: TurnBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind === 'tool' || block.kind === 'reasoning') {
+      if (!current.length) groups.push(current);
+      current.push(block);
+    } else {
+      groups.push([block]);
+      current = [];
+    }
+  }
+  return groups;
+}
 
 export function ChatTurnView({
   item,
@@ -407,52 +265,16 @@ export function ChatTurnView({
   const [loaded, setLoaded] = useState<TurnView>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-
   const phase = item.phase ?? item.status;
-  const live = isLiveTurnPhase(phase);
-
+  const live =
+    phase === 'running' ||
+    phase === 'starting' ||
+    phase === 'waiting_input' ||
+    phase === 'stopping';
+  const open = useChatStreamStore(
+    (s) => s.sessions[sessionId]?.expanded?.[turnId] ?? live,
+  );
   const view = item.turn_view ?? loaded;
-  const blocks = useMemo(() => view?.blocks ?? [], [view?.blocks]);
-
-  const activityBlocks = useMemo(
-    () => blocks.filter((block) => block.kind !== 'error'),
-    [blocks],
-  );
-  const errorBlocks = useMemo(
-    () => blocks.filter((block) => block.kind === 'error'),
-    [blocks],
-  );
-  const steerBlocks = useMemo(
-    () => blocks.filter((block) => block.interaction?.kind === 'steer'),
-    [blocks],
-  );
-
-  // Stay expanded while live and no answer text is currently streaming, then
-  // auto-collapse once answer text begins streaming or the turn finishes. If a
-  // follow-up tool round closes an intermediate answer (`TurnStream.closeAnswer`
-  // clears `item.content` and moves it into an `answer` block), the panel
-  // re-expands to surface the new tool step and archived intermediate answer.
-  // Always honors the user's explicit expand/collapse choice.
-  const isProcessActive = live && !item.content?.trim();
-
-  const userOpen = useChatStreamStore(
-    (s) => s.sessions[sessionId]?.expanded?.[turnId],
-  );
-  const open = userOpen ?? isProcessActive;
-
-  const handleToggleTurn = useCallback(
-    (nextOpen: boolean) => {
-      const state = useChatStreamStore.getState();
-      state.patchSession(sessionId, {
-        expanded: {
-          ...state.sessions[sessionId]?.expanded,
-          [turnId]: nextOpen,
-        },
-      });
-    },
-    [sessionId, turnId],
-  );
-
   useEffect(() => {
     if (
       !open ||
@@ -461,15 +283,13 @@ export function ChatTurnView({
       !item.has_turn_view ||
       item.turn_view ||
       loaded
-    ) {
+    )
       return;
-    }
     let active = true;
     void fetchTurnView(chatId, sessionId, turnId)
       .then((data) => {
-        if (active && data?.version === 1 && data.turn_id === turnId) {
+        if (active && data?.version === 1 && data.turn_id === turnId)
           setLoaded(data);
-        }
       })
       .catch(() => {
         if (active) setFailed(true);
@@ -486,119 +306,93 @@ export function ChatTurnView({
     item.turn_view,
     open,
     retry,
+    canSend,
     loaded,
   ]);
-
-  const retryLoad = useCallback(() => {
+  const blocks = view?.blocks ?? [];
+  const duration = Math.round(
+    (view?.elapsed_ms ?? item.elapsed_ms ?? 0) / 1000,
+  );
+  const title = live
+    ? t(`chat.turn.${phase}`)
+    : duration
+      ? t('chat.turn.elapsed', { seconds: duration })
+      : t('chat.turn.process');
+  const render = (block: TurnBlock) => (
+    <ProcessBlock
+      key={block.block_id}
+      turnId={turnId}
+      sessionId={sessionId}
+      block={block}
+      reference={reference}
+      clickDocumentButton={clickDocumentButton}
+    />
+  );
+  const retryLoad = () => {
     setFailed(false);
     setRetry((value) => value + 1);
-  }, []);
-
-  const summaryLabel = useMemo(() => {
-    const tools = activityBlocks.filter((b) => b.kind === 'tool');
-    const commands = tools.filter((b) => b.stage === 'shell').length;
-    const regularTools = tools.length - commands;
-    const hasReasoning = activityBlocks.some((b) => b.kind === 'reasoning');
-    const seconds = Math.round(
-      (view?.elapsed_ms ?? item.elapsed_ms ?? 0) / 1000,
-    );
-
-    const parts: string[] = [];
-    if (hasReasoning) parts.push(t('chat.turn.reasoning'));
-    if (regularTools > 0)
-      parts.push(t('chat.turn.tools', { count: regularTools }));
-    if (commands > 0) parts.push(t('chat.turn.commands', { count: commands }));
-
-    if (parts.length > 0) {
-      if (!live && seconds > 0) {
-        parts.push(`${seconds}s`);
-      }
-      return parts.join(' · ');
-    }
-
-    if (live) return t('chat.turn.process');
-    return seconds > 0
-      ? t('chat.turn.elapsed', { seconds })
-      : t('chat.turn.process');
-  }, [activityBlocks, item.elapsed_ms, live, t, view?.elapsed_ms]);
-
-  const showActivityPanel =
-    activityBlocks.length > 0 || (item.has_turn_view && !view);
-
+  };
   const problem =
     item.error_code === 'save_failed'
       ? 'unsaved'
       : item.incomplete
         ? 'unknown'
         : phase;
-
-  const lastActivityIndex = activityBlocks.length - 1;
-
   return (
     <>
-      {showActivityPanel && (
-        <ChatCollapsible
-          open={open}
-          onToggle={handleToggleTurn}
-          className="mb-1"
-          testId="chat-turn-activity"
-          trigger={
-            <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
-              {isProcessActive ? (
-                <Sparkles
-                  size={13}
-                  className="shrink-0 text-accent-primary motion-safe:animate-pulse"
-                />
+      {(live || blocks.length > 0 || (item.has_turn_view && !view)) && (
+        <Disclosure
+          id={turnId}
+          sessionId={sessionId}
+          open={live}
+          title={
+            <>
+              {live ? (
+                <LoaderCircle size={14} className="motion-safe:animate-spin" />
               ) : (
-                <Clock3 size={13} className="shrink-0 text-text-disabled" />
+                <Clock3 size={14} />
               )}
-              <span className="truncate">{summaryLabel}</span>
-            </span>
+              {title}
+            </>
           }
-          contentClassName="space-y-0.5 py-1"
         >
           {failed && !view && (
             <Button variant="ghost" size="sm" onClick={retryLoad}>
               {t('chat.turn.retry')}
             </Button>
           )}
-          {activityBlocks.map((block, idx) => (
-            <ProcessBlock
-              key={block.block_id}
-              turnId={turnId}
-              sessionId={sessionId}
-              block={block}
-              reference={reference}
-              clickDocumentButton={clickDocumentButton}
-              isLiveStep={isProcessActive && idx === lastActivityIndex}
-            />
-          ))}
-        </ChatCollapsible>
+          {workGroups(blocks.filter((block) => block.kind !== 'error')).map(
+            (group) => {
+              if (group.length === 1) return render(group[0]);
+              const tools = group.filter((b) => b.kind === 'tool');
+              const commands = tools.filter((b) => b.stage === 'shell').length;
+              const summary = [
+                tools.length > commands &&
+                  t('chat.turn.tools', { count: tools.length - commands }),
+                commands > 0 && t('chat.turn.commands', { count: commands }),
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <Disclosure
+                  key={group[0].block_id}
+                  id={`${turnId}/group/${group[0].block_id}`}
+                  sessionId={sessionId}
+                  open={live}
+                  title={summary || t('chat.turn.reasoning')}
+                >
+                  {group.map(render)}
+                </Disclosure>
+              );
+            },
+          )}
+        </Disclosure>
       )}
-
       {!open &&
-        steerBlocks.map((block) => (
-          <ProcessBlock
-            key={block.block_id}
-            turnId={turnId}
-            sessionId={sessionId}
-            block={block}
-            reference={reference}
-            clickDocumentButton={clickDocumentButton}
-          />
-        ))}
-
-      {errorBlocks.map((block) => (
-        <ProcessBlock
-          key={block.block_id}
-          turnId={turnId}
-          sessionId={sessionId}
-          block={block}
-          reference={reference}
-          clickDocumentButton={clickDocumentButton}
-        />
-      ))}
-
+        blocks
+          .filter((block) => block.interaction?.kind === 'steer')
+          .map(render)}
+      {blocks.filter((block) => block.kind === 'error').map(render)}
       {problem &&
         [
           'failed',
@@ -608,11 +402,10 @@ export function ChatTurnView({
           'unsaved',
           'recovering',
         ].includes(problem) && (
-          <p role="status" className="text-xs text-text-secondary">
+          <p role="status" className="text-sm text-text-secondary">
             {t(`chat.turn.${problem}`)}
           </p>
         )}
-
       {canSend && item.interaction?.kind === 'question' && item.attempt_id && (
         <TurnQuestionCard
           key={item.interaction.request_id}
