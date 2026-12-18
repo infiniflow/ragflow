@@ -1,3 +1,5 @@
+/** @jest-environment node */
+
 /*
  *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
  *
@@ -13,8 +15,6 @@
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
  */
-
-/** @jest-environment node */
 
 import JSZip from 'jszip';
 import { normalizeEpubEncoding } from '../epub-util';
