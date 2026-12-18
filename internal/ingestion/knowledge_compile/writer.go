@@ -871,9 +871,9 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 			SelectFields: []string{"id", "source_doc_ids", "compile_kwd"},
 			// Match dataset-scope entity/relation rows across ALL structure kinds
 			// (timeline/graph/memory_facts/mindmap), which now each stamp their
-			// raw compile_kwd; type_kwd ∈ {entity,relation} + scope_kwd
-			// =dataset is the kind-agnostic predicate (plan §1, §4.2).
-
+			// raw compile_kwd; type_kwd ∈ {entity,relation} + scope_kwd=dataset
+			// is the kind-agnostic predicate: it selects those rows whichever
+			// template produced them.
 			Filter: map[string]interface{}{
 				"kb_id":               kb,
 				"scope_kwd":           "dataset",
