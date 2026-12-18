@@ -630,9 +630,8 @@ func azureBlobETag(rawETag string) string {
 	return strings.Trim(strings.TrimSpace(rawETag), `"`)
 }
 
+// truncateAzureBlobMessage caps msg by runes: a byte cut can split a
+// multi-byte character.
 func truncateAzureBlobMessage(msg string) string {
-	if len(msg) > azureBlobErrorMessageLimit {
-		return msg[:azureBlobErrorMessageLimit]
-	}
-	return msg
+	return truncateRunes(msg, azureBlobErrorMessageLimit)
 }
