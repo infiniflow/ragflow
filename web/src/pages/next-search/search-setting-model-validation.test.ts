@@ -62,7 +62,6 @@ const formData = {
     keywords_similarity_weight: 0.7,
     web_search: false,
     similarity_threshold: 0.2,
-    use_kg: false,
     rerank_id: groupRef,
     use_rerank: true,
     summary: false,

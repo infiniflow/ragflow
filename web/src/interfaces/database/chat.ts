@@ -62,7 +62,6 @@ export interface PromptConfig {
   quote: boolean;
   keyword: boolean;
   refine_multiturn: boolean;
-  use_kg: boolean;
   reasoning?: boolean;
   cross_languages?: Array<string>;
   agentic_rag?: AgenticRagOverride | null;
