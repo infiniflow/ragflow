@@ -42,6 +42,7 @@ export function AgentTabGroup({
         return {
           value: config.canvasCategory,
           label: t(`flow.${config.labelKey}`),
+          icon: <config.icon className="size-4" />,
         };
       }),
     [t],

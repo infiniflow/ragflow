@@ -23,13 +23,6 @@ import (
 
 type userIDContextKey struct{}
 type tenantIDContextKey struct{}
-type publicExecutionContextKey struct{}
-
-// WithPublicExecution marks trusted public credentials that must not inherit
-// the backing account's resource ownership.
-func WithPublicExecution(ctx context.Context) context.Context {
-	return context.WithValue(ctx, publicExecutionContextKey{}, true)
-}
 
 var (
 	ErrUnauthenticated    = errors.New("permission: user is required")

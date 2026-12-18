@@ -3578,6 +3578,15 @@ Best for: Documents with flowing, contextually connected content — such as boo
       anySearchExtract: 'AnySearch Extract',
       anySearchExtractDescription:
         'Reads one web page through AnySearch and returns its text. Supports HTML, text, JSON and Markdown (not PDF or Office files). Works without an API key.',
+      oneCLIRequest: 'OneCLI',
+      oneCLIRequestDescription:
+        'Lets the Agent call an API without holding its key. The request goes through the OneCLI gateway, which adds the key from your vault. Only the services you gave the agent session can be reached, and ending or pausing the session in OneCLI stops the calls.',
+      oneCLISessionToken: 'Session token',
+      oneCLISessionTokenTip:
+        'The token of a OneCLI agent session. It starts with oc_agent_. It is not an API key: it works only for the services the session was given, until the session ends.',
+      oneCLIApiUrl: 'OneCLI API URL',
+      oneCLIApiUrlTip:
+        'Leave empty for OneCLI Cloud. For a self-hosted OneCLI, enter the address of its API.',
       anySearchExtractUrl: 'URL',
       anySearchExtractUrlTip:
         'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
@@ -4190,6 +4199,7 @@ This process aggregates variables from multiple branches into a single variable 
         anySearchSearch: 'Searching with AnySearch',
         anySearchDiscover: 'Looking up AnySearch verticals',
         anySearchExtract: 'Reading the page with AnySearch',
+        oneCLIRequest: 'Calling an API through OneCLI',
         tavilyExtract: 'Reading the page',
         exeSQL: 'Querying database',
         google: 'Searching the web',
@@ -4556,6 +4566,10 @@ Important structured information may include: names, dates, locations, events, k
       exitBulkManage: 'Exit bulk manage',
       selected: 'Selected',
       noServerSelected: 'Please select at least one MCP server',
+      preset: 'Preset',
+      presetPlaceholder: 'Select a preset (optional)',
+      presetTokenTip: 'Enter your API key in Authorization Token.',
+      getApiKey: 'Get an API key',
     },
     search: {
       searchApps: 'Search apps',

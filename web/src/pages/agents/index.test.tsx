@@ -158,7 +158,7 @@ describe('Agents tabs', () => {
     );
   });
 
-  it('renders text-only tabs below Studio and beside the toolbar', () => {
+  it('renders icon tabs below Studio and beside the toolbar', () => {
     renderAgents();
 
     const heading = screen.getByRole('heading', { name: 'Studio' });
@@ -185,8 +185,14 @@ describe('Agents tabs', () => {
       toolbar.parentElement,
     );
 
-    for (const label of ['Compilation', 'Pipeline', 'Workflow']) {
-      expect(screen.getByText(label).querySelector('svg')).toBeNull();
+    for (const [label, iconClass] of [
+      ['Compilation', 'lucide-shapes'],
+      ['Pipeline', 'lucide-route'],
+      ['Workflow', 'lucide-network'],
+    ]) {
+      expect(screen.getByText(label).querySelector('svg')).toHaveClass(
+        iconClass,
+      );
     }
   });
 

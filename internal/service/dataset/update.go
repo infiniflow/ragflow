@@ -325,12 +325,21 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				return errors.New(message)
 			}
 			if effectiveEmbdID != "" && tenantEmbdID == "" {
-				target, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, effectiveEmbdID)
-				if err == nil {
-					tenantEmbdID = target.ID
+				if _, isGroup := common.ParseGroupModelRef(effectiveEmbdID); isGroup {
+					// Keep the gp- reference so retrieval keeps failing over across
+					// the group; resolving it would pin one picked member.
+					tenantEmbdID = effectiveEmbdID
+				} else {
+					target, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, effectiveEmbdID)
+					if err == nil {
+						tenantEmbdID = target.ID
+					}
 				}
 			}
-			updates["embd_id"] = effectiveEmbdID
+			// embd_id is authoritative: persist the resolved row id / gp-
+			// reference there too, keeping tenant_embd_id in sync.
+			authoritativeEmbdID := service.ModelWriteRef(effectiveEmbdID, tenantEmbdID)
+			updates["embd_id"] = authoritativeEmbdID
 			updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
 		}
 
@@ -537,9 +546,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			var membership entity.UserTenant
 			if tenantErr := tx.Where("user_id = ? AND tenant_id = ? AND status = ?", userID, lockedKB.TenantID, entity.TenantMembershipStatusJoined).Take(&membership).Error; tenantErr == nil {
 				llmID = membership.LLMID
-				if membership.TenantLLMID != nil && strings.TrimSpace(*membership.TenantLLMID) != "" {
-					llmID = strings.TrimSpace(*membership.TenantLLMID)
-				}
 			}
 			effectiveParserConfig = service.ApplyComponentScopedParserConfig(
 				effectiveParserConfig,

@@ -342,17 +342,73 @@ func AgentMessageEventsSuppressedRun(ctx context.Context) bool {
 	return state.runSuppressed
 }
 
+// MessageContentSplitter presents reasoning separately and returns the answer.
+// Each model reference needs its own parser for tags split across chunks.
+type MessageContentSplitter func(content, reasoning string, final bool) string
+
+type messageSplitterKey struct{}
+
+// Each invocation records only its output mode, never the message text.
+// Parallel branches can publish modes while other Messages read them.
+type messageSplitters struct {
+	parent *messageSplitters
+	create func(structured bool) MessageContentSplitter
+	modes  sync.Map // model content reference -> structured
+}
+
+func WithMessageContentSplitter(ctx context.Context, create func(bool) MessageContentSplitter) context.Context {
+	return context.WithValue(ctx, messageSplitterKey{}, &messageSplitters{create: create})
+}
+
+// WithParallelMessageScope isolates model IDs reused by concurrent items.
+// Messages can still reference models from the enclosing workflow.
+func WithParallelMessageScope(ctx context.Context) context.Context {
+	parent, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters)
+	if parent == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, messageSplitterKey{}, &messageSplitters{create: parent.create, parent: parent})
+}
+
+// SetMessageOutputMode records the mode before Message can open a deferred stream.
+func SetMessageOutputMode(ctx context.Context, ref string, structured bool) {
+	if m, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters); m != nil {
+		m.modes.Store(ref, structured)
+	}
+}
+
+func MessageSplitterFromContext(ctx context.Context) func(string) MessageContentSplitter {
+	m, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters)
+	if m == nil {
+		return nil
+	}
+	return func(ref string) MessageContentSplitter {
+		for scope := m; scope != nil; scope = scope.parent {
+			if mode, ok := scope.modes.Load(ref); ok {
+				return scope.create(mode.(bool))
+			}
+		}
+		return nil
+	}
+}
+
+// MarkCanvasMessageEmitted prevents the terminal fallback from replaying
+// a response that only emitted reasoning.
+func MarkCanvasMessageEmitted(ctx context.Context) {
+	if state, ok := ctx.Value(agentMessageEmitterCtxKey{}).(*agentMessageEmitterState); ok && state != nil {
+		state.mu.Lock()
+		state.emitted = true
+		state.runEmitted = true
+		state.mu.Unlock()
+	}
+}
+
 // EmitCanvasMessageEvent emits one presented Message event and falls back to
 // the plain-content callback when no event callback is installed.
 func EmitCanvasMessageEvent(ctx context.Context, content string, startToThink, endToThink bool) bool {
 	if emit, ok := ctx.Value(canvasMessageEventEmitterCtxKey{}).(CanvasMessageEventEmitter); ok && emit != nil {
 		emit(content, startToThink, endToThink)
-		if state, ok := ctx.Value(agentMessageEmitterCtxKey{}).(*agentMessageEmitterState); ok && state != nil {
-			state.mu.Lock()
-			state.emitted = true
-			state.runEmitted = true
-			state.mu.Unlock()
-		}
+		MarkCanvasMessageEmitted(ctx)
 		return true
 	}
 	if startToThink || endToThink {
