@@ -23,6 +23,21 @@ import (
 
 type userIDContextKey struct{}
 type tenantIDContextKey struct{}
+type publicExecutionContextKey struct{}
+
+// WithPublicExecution marks delegated or public execution independently of identity.
+func WithPublicExecution(ctx context.Context) context.Context {
+	return context.WithValue(ctx, publicExecutionContextKey{}, true)
+}
+
+// IsPublicExecution reports whether the caller represents an external consumer.
+func IsPublicExecution(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	public, _ := ctx.Value(publicExecutionContextKey{}).(bool)
+	return public
+}
 
 var (
 	ErrUnauthenticated    = errors.New("permission: user is required")

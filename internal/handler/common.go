@@ -43,6 +43,11 @@ func respondPermissionError(c *gin.Context, err error, hideResource bool) {
 }
 
 func respondPermissionErrorIf(c *gin.Context, err error, hideResource bool) bool {
+	var coded *common.CodedError
+	if errors.As(err, &coded) && coded.Code == common.CodeForbidden {
+		common.RespondError(c, coded.Code, coded.Message)
+		return true
+	}
 	if !permissionresponse.IsPermissionError(err) {
 		return false
 	}

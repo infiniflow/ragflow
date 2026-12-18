@@ -1,6 +1,7 @@
 import { ReactNode } from 'react';
 
 type ChatDropdownGuardProps = {
+  resourceId: string;
   showPrivilegeModal(): void;
   canManage: boolean;
   canDelete: boolean;

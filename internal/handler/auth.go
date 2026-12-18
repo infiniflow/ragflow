@@ -134,6 +134,7 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 				return
 			}
 			setAuthIdentity(c, identity)
+			markPublicExecution(c)
 			c.Set("auth_via_beta_token", true)
 			if identity.APIToken != nil && identity.APIToken.DialogID != nil {
 				c.Set("agent_id", *identity.APIToken.DialogID)
@@ -155,4 +156,8 @@ func setAuthIdentity(c *gin.Context, identity *service.AuthIdentity) {
 	c.Set("user_id", identity.User.ID)
 	c.Set("tenant_id", identity.TenantID)
 	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), identity.User.ID, identity.TenantID))
+}
+
+func markPublicExecution(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.WithPublicExecution(c.Request.Context()))
 }

@@ -36,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"ragflow/internal/license"
+	"ragflow/internal/permission"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -117,6 +118,7 @@ func (h *AgentHandler) componentInputForm(ctx context.Context, dslMap map[string
 // Agent debug requires read access. include_model_inputs adds request-local
 // model-input diagnostics without requiring write access.
 func (h *AgentHandler) DebugComponent(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(c.Request.Context()))
 	common.StartOperationLog(c, "request_agent_component_debug")
 	defer common.FinishOperationLog(c)
 
@@ -166,6 +168,15 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 	if service.IsIngestionCanvas(cv) && !service.IngestionPipelinePreviewEnabled() {
 		respondFeatureDisabled(c, license.ErrFeatureDisabled)
 		return
+	}
+
+	if cv.CanvasCategory == "agent_canvas" {
+		ctx, err := permission.AdmitBotExecution(c.Request.Context(), dao.DB, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID})
+		if err != nil {
+			respondCodedError(c, err)
+			return
+		}
+		c.Request = c.Request.WithContext(ctx)
 	}
 
 	name, err := dsl.ExtractComponentName(cv.DSL, componentID)
