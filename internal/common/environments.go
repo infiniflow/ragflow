@@ -362,6 +362,15 @@ const (
 	// far longer than the 30s default for one image.
 	EnvVisionChatTimeout = "VISION_CHAT_TIMEOUT"
 
+	// EnvVisionEnhancePDFTables controls whether PDF table items are sent to
+	// the vision model during parser media enhancement:
+	//   - "fallback" (default): skip VLM for PDF tables that already carry a
+	//     complete, non-garbled TableData grid; keep VLM for scanned, sparse,
+	//     empty, or garbled tables.
+	//   - "always": enhance every PDF table carrying a crop region or image.
+	//   - "never": skip VLM for all PDF table items.
+	EnvVisionEnhancePDFTables = "VISION_ENHANCE_PDF_TABLES"
+
 	// EnvDeepDocModelDir points the in-process (Go) DeepDoc backend at the
 	// model snapshot (see common.DeepDocModelFiles); mirrors
 	// the RAGFlow default model dir (internal/rag/res/deepdoc).

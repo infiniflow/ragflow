@@ -32,6 +32,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"go.uber.org/zap"
 
@@ -39,6 +40,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	pdflayout "ragflow/internal/deepdoc/parser/pdf/layout"
+	pdfutil "ragflow/internal/deepdoc/parser/pdf/util"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
@@ -76,6 +78,89 @@ func visionChatTimeout() time.Duration {
 		return time.Duration(n) * time.Second
 	}
 	return defaultVisionChatTimeout
+}
+
+const (
+	pdfTableVisionFallback = "fallback"
+	pdfTableVisionAlways   = "always"
+	pdfTableVisionNever    = "never"
+)
+
+// pdfTableVisionMode reads VISION_ENHANCE_PDF_TABLES and returns one of:
+//   - "fallback" (default): skip VLM for PDF tables that already have a
+//     complete, non-garbled structured TableData grid; keep VLM for scanned,
+//     sparse, empty, or garbled tables;
+//   - "always": send every PDF table with a crop region or image to VLM;
+//   - "never": skip VLM for all PDF table items.
+func pdfTableVisionMode() string {
+	switch strings.ToLower(strings.TrimSpace(common.GetEnv(common.EnvVisionEnhancePDFTables))) {
+	case pdfTableVisionAlways:
+		return pdfTableVisionAlways
+	case pdfTableVisionNever:
+		return pdfTableVisionNever
+	default:
+		return pdfTableVisionFallback
+	}
+}
+
+// hasCompleteExtractedTable reports whether a parsed table item carries a
+// complete, readable structured TableData grid so VLM enhancement can be
+// skipped in "fallback" mode. Never applies to image/equation items.
+func hasCompleteExtractedTable(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	if kd, ok := m["doc_type_kwd"].(string); ok && kd != "" && kd != "table" {
+		return false
+	}
+	var td *entity.TableData
+	switch v := m["table"].(type) {
+	case *entity.TableData:
+		td = v
+	case entity.TableData:
+		td = &v
+	}
+	if td == nil || len(td.Grid) == 0 {
+		return false
+	}
+
+	totalCells := 0
+	nonEmptyCells := 0
+	nonSpaceRunes := 0
+	var textBuilder strings.Builder
+	for _, row := range td.Grid {
+		for _, cell := range row {
+			if cell.Covered {
+				continue
+			}
+			totalCells++
+			trimmed := strings.TrimSpace(cell.Text)
+			if trimmed == "" {
+				continue
+			}
+			nonEmptyCells++
+			for _, r := range trimmed {
+				if !unicode.IsSpace(r) {
+					nonSpaceRunes++
+				}
+			}
+			if textBuilder.Len() > 0 {
+				textBuilder.WriteByte(' ')
+			}
+			textBuilder.WriteString(trimmed)
+		}
+	}
+	if totalCells == 0 || nonEmptyCells < 2 {
+		return false
+	}
+	if nonSpaceRunes < 10 && nonEmptyCells*2 < totalCells {
+		return false
+	}
+	text := textBuilder.String()
+	if pdfutil.IsGarbledText(text, 0.3) || pdfutil.PdfOxideUnmappedGarbled(text) {
+		return false
+	}
+	return true
 }
 
 // backendDescribedKey marks items whose text already carries a backend-provided
@@ -223,11 +308,21 @@ func maybeDispatchVisionEnhancement(
 	// Collect visual resources. Items whose text already
 	// carries a backend-provided description (MinerU vlm_description) are
 	// skipped to avoid a duplicate second description and an extra VLM call.
+	tableVisionMode := pdfTableVisionMode()
 	var items []int
 	for i, rawItem := range dispatched.JSON {
 		m := rawItem.ToMap()
 		if isBackendDescribed(m) {
 			continue
+		}
+		kd, _ := m["doc_type_kwd"].(string)
+		if fileType == utility.FileTypePDF && kd == "table" {
+			if tableVisionMode == pdfTableVisionNever {
+				continue
+			}
+			if tableVisionMode == pdfTableVisionFallback && hasCompleteExtractedTable(m) {
+				continue
+			}
 		}
 		if img, _ := m["image"].(string); img != "" {
 			items = append(items, i)
@@ -237,7 +332,6 @@ func maybeDispatchVisionEnhancement(
 			items = append(items, i)
 			continue
 		}
-		kd, _ := m["doc_type_kwd"].(string)
 		if kd == "image" && fileType == utility.FileTypePDF && m["media_omitted"] == true {
 			continue
 		}
