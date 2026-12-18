@@ -34,6 +34,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { SharedFrom } from '@/constants/chat';
 import { useSetModalState } from '@/hooks/common-hooks';
+import {
+  bumpCanvasDraftEpoch,
+  enqueueCanvasDraft,
+} from '@/hooks/canvas-draft-queue';
 import { useFetchAgent, useSaveAgent } from '@/hooks/use-agent-request';
 import {
   ModelResourceAccessUserIdContext,
@@ -192,20 +196,23 @@ export default function Agent() {
 
   const handleSaveWidgetSettings = useCallback(
     async (widgetSettings: WidgetSettings) => {
-      if (!canEdit) return;
+      if (!canEdit || !id) return;
 
-      const dsl = buildDslData();
-
-      return saveAgent({
-        id: id!,
-        title: agentDetail.title,
-        dsl: {
-          ...dsl,
-          globals: {
-            ...dsl.globals,
-            [AgentWidgetSettingsGlobalKey]: widgetSettings,
+      return enqueueCanvasDraft(id, async () => {
+        const dsl = buildDslData();
+        const saved = await saveAgent({
+          id,
+          title: agentDetail.title,
+          dsl: {
+            ...dsl,
+            globals: {
+              ...dsl.globals,
+              [AgentWidgetSettingsGlobalKey]: widgetSettings,
+            },
           },
-        },
+        });
+        if (saved?.code === 0) bumpCanvasDraftEpoch(id);
+        return saved;
       });
     },
     [agentDetail.title, buildDslData, canEdit, id, saveAgent],

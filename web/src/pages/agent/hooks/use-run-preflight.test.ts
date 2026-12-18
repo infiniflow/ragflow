@@ -26,6 +26,7 @@ import {
 
 const mockSaveAgent = jest.fn();
 const mockBuildDslData = jest.fn();
+const mockLoadDepartingCanvasDsl = jest.fn();
 
 const mockResolveValidIds = jest.fn().mockResolvedValue(new Set(['model']));
 jest.mock('@/hooks/use-llm-request', () => ({
@@ -41,6 +42,10 @@ jest.mock('@/hooks/use-agent-request', () => ({
 }));
 jest.mock('./use-build-dsl', () => ({
   useBuildDslData: () => ({ buildDslData: mockBuildDslData }),
+}));
+jest.mock('./canvas-background-detail', () => ({
+  loadDepartingCanvasDsl: (...args: unknown[]) =>
+    mockLoadDepartingCanvasDsl(...args),
 }));
 jest.mock('react-router', () => ({ useParams: () => ({ id: 'agent-1' }) }));
 jest.mock('@/components/ui/message', () => ({
@@ -68,6 +73,7 @@ describe('Run preflight', () => {
     jest.clearAllMocks();
     resetCanvasDraftQueueForTests();
     mockSaveAgent.mockResolvedValue({ code: 0 });
+    mockLoadDepartingCanvasDsl.mockReset();
     mockBuildDslData.mockImplementation((nodes, _params, surface) => ({
       nodes,
       edges: surface?.edges,
@@ -319,6 +325,49 @@ describe('Run preflight', () => {
     });
 
     expect(mockSaveAgent).not.toHaveBeenCalled();
+  });
+
+  it('patches a background onto the saved graph instead of the live one', async () => {
+    const savedGraph = {
+      nodes: [{ id: 'saved' }],
+      edges: [{ id: 'saved-edge' }],
+    };
+    useGraphStore.setState({
+      nodes: [{ id: 'live' } as never],
+      edges: [{ id: 'live-edge' } as never],
+    });
+    mockLoadDepartingCanvasDsl.mockResolvedValue({
+      graph: savedGraph,
+      components: {},
+      globals: {},
+      variables: {},
+    });
+    const { result } = renderHook(() => useSaveGraph());
+
+    await act(async () => {
+      await result.current.saveGraph(
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        {
+          omitTitle: true,
+          backgroundOnly: true,
+          canvasBackground: { mode: 'color', color: '#ff0000' } as never,
+        },
+      );
+    });
+
+    expect(mockBuildDslData).toHaveBeenCalledWith(
+      savedGraph.nodes,
+      undefined,
+      expect.objectContaining({
+        edges: savedGraph.edges,
+        omitTitle: true,
+      }),
+    );
+    expect(mockSaveAgent.mock.calls[0][0].title).toBeUndefined();
   });
 
   it('validates explicit nextNodes before opening chat', async () => {

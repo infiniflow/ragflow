@@ -42,6 +42,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router';
 import useGraphStore from '../store';
 import { collectCanvasIssues } from '../utils/canvas-checklist';
+import { loadDepartingCanvasDsl } from './canvas-background-detail';
 import { CanvasDslSurface, useBuildDslData } from './use-build-dsl';
 
 export const useSaveGraph = (
@@ -82,13 +83,29 @@ export const useSaveGraph = (
           return { code: 0 };
         }
         try {
+          let nodes = currentNodes;
+          let saveSurface = surface;
+          if (surface?.backgroundOnly) {
+            const fresh = await loadDepartingCanvasDsl(id);
+            const graph = fresh?.graph;
+            if (!fresh || !graph || !surface.canvasBackground) {
+              return { code: 1 };
+            }
+            nodes = graph.nodes;
+            saveSurface = {
+              ...surface,
+              edges: graph.edges,
+              dsl: fresh,
+              omitTitle: true,
+            };
+          }
           const params: Record<string, any> = {
             id,
-            dsl: buildDslData(currentNodes, otherParam, surface),
+            dsl: buildDslData(nodes, otherParam, saveSurface),
           };
           // Detached background flushes close over the title from when the
           // color was chosen. Leaving it out keeps a rename that already landed.
-          if (!surface?.omitTitle) {
+          if (!saveSurface?.omitTitle) {
             params.title = data.title;
           }
 

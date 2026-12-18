@@ -210,9 +210,10 @@ export function usePersistCanvasBackground() {
           ? currentDepartureGeneration(agentId)
           : 0;
         const editAtSubmit = live.canvasBackgroundEdit ?? 0;
+        const chosenBackground = { ...live.canvasBackground };
         if (agentId) {
           submittedBackground.set(agentId, {
-            setting: { ...live.canvasBackground },
+            setting: chosenBackground,
             editAtSubmit,
             revisionAtSubmit: revision,
             settled: false,
@@ -225,7 +226,11 @@ export function usePersistCanvasBackground() {
           undefined,
           true,
           undefined,
-          { omitTitle: true },
+          {
+            omitTitle: true,
+            backgroundOnly: true,
+            canvasBackground: chosenBackground,
+          },
         );
         if (result?.code !== 0) {
           if (agentId) submittedBackground.delete(agentId);

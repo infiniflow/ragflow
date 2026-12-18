@@ -102,7 +102,10 @@ describe('usePersistCanvasBackground', () => {
       undefined,
       true,
       undefined,
-      { omitTitle: true },
+      expect.objectContaining({
+        omitTitle: true,
+        backgroundOnly: true,
+      }),
     );
   });
 
@@ -384,7 +387,10 @@ describe('usePersistCanvasBackground', () => {
       undefined,
       true,
       undefined,
-      { omitTitle: true },
+      expect.objectContaining({
+        omitTitle: true,
+        backgroundOnly: true,
+      }),
     );
     expect(useGraphStore.getState().canvasBackground).toEqual({
       mode: CanvasBackgroundMode.Color,
@@ -483,7 +489,10 @@ describe('usePersistCanvasBackground', () => {
       undefined,
       true,
       undefined,
-      { omitTitle: true },
+      expect.objectContaining({
+        omitTitle: true,
+        backgroundOnly: true,
+      }),
     );
   });
 

@@ -41,6 +41,9 @@ export type CanvasDslSurface = {
   omitTitle?: boolean;
   // Departure snapshots are stale once any later draft write commits.
   expectedDraftEpoch?: number;
+  // Patch only the background onto the DSL read inside the draft queue.
+  // The live graph is not sent, so a newer draft is not replaced by this write.
+  backgroundOnly?: boolean;
 };
 
 // A leave flush passes the DSL it just loaded. That copy wins over the detail
