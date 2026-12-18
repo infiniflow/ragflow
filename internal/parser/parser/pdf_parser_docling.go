@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -15,9 +14,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ledongthuc/pdf"
 	"go.uber.org/zap"
 
+	"ragflow/internal/deepdoc/parser/pdf/safereader"
 	models "ragflow/internal/entity/models"
 )
 
@@ -739,7 +738,7 @@ func doclingReaderPageCount(data []byte) int {
 	if len(data) == 0 {
 		return 0
 	}
-	reader, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
+	reader, err := safereader.New(data)
 	if err != nil {
 		return 0
 	}
