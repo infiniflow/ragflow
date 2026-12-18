@@ -1,4 +1,4 @@
-# There are 6 fix-capable jobs and 5 pure-check jobs in pre-commit, plus a
+# There are 7 fix-capable jobs and 5 pure-check jobs in pre-commit, plus a
 # CI-only `web-checks` hook at the bottom of this file.
 # Dual-mode pre-commit: by default (local dev) jobs fix and stage changes
 # (`stage_fixed: true` batches the `git add` per job to avoid the index lock
@@ -70,6 +70,23 @@ pre-commit:
           fi
         else
           gofmt -w {staged_files}
+        fi
+    - name: go-license-header
+      glob: "*.go"
+      stage_fixed: true
+      run: |
+        if [ "${LEFTHOOK_CHECK_ONLY:-}" = "1" ]; then
+          if [ -n "${RAGFLOW_GO_TAGS:-}" ]; then
+            go run -tags "$RAGFLOW_GO_TAGS" ./tools/licensecheck -- {staged_files}
+          else
+            go run ./tools/licensecheck -- {staged_files}
+          fi
+        else
+          if [ -n "${RAGFLOW_GO_TAGS:-}" ]; then
+            go run -tags "$RAGFLOW_GO_TAGS" ./tools/licensecheck --fix -- {staged_files}
+          else
+            go run ./tools/licensecheck --fix -- {staged_files}
+          fi
         fi
     - name: check-yaml
       run: python3 tools/hooks/check_files.py yaml
