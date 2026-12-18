@@ -4,6 +4,7 @@ import {
   WebSearchProvider,
 } from '@/constants/chat';
 import { IAttachment } from '@/hooks/use-send-message';
+import type { IChunkImageRef } from './dataset';
 
 export interface IDocumentDownloadInfo {
   doc_id: string;
@@ -269,6 +270,7 @@ export interface IReferenceChunk {
   kb_id?: string;
   image_id: string;
   img_id?: string;
+  image_refs?: IChunkImageRef[];
   similarity: number;
   vector_similarity: number;
   term_similarity: number;

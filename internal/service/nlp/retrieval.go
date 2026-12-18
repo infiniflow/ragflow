@@ -34,6 +34,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
@@ -610,6 +611,9 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		} else {
 			resultChunk["image_id"] = ""
 		}
+		if refs := entity.StoredChunkImageRefs(chunk); len(refs) > 0 {
+			resultChunk[entity.ChunkImageRefsKey] = refs
+		}
 		if v, ok := chunk["position_int"]; ok && v != nil {
 			resultChunk["positions"] = v
 		} else {
@@ -1067,7 +1071,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 
 	// Build Source field list
 	src := []string{
-		"docnm_kwd", "content_ltks", "kb_id", "img_id", "title_tks", "important_kwd", "position_int",
+		"docnm_kwd", "content_ltks", "kb_id", "img_id", "extra", "title_tks", "important_kwd", "position_int",
 		"doc_id", "chunk_order_int", "page_num_int", "top_int", "create_timestamp_flt", "type_kwd", "knowledge_graph_kwd",
 		// Fields the projection below reads off each chunk. This list IS the ES
 		// _source filter, so omitting one returns it empty even though the
@@ -1464,9 +1468,15 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	// Fetch parent chunks and aggregate
 	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
 	vectorSize := 1024
+	var parentFields []string
+	if engine.Type(docEngine) == engine.EngineInfinity {
+		// Infinity's default projection omits extra, where parent images live.
+		parentFields = []string{"id", "content_with_weight", "doc_id", "docnm_kwd", "kb_id", "img_id", "position_int", "doc_type_kwd", "extra"}
+	}
 	for key, childList := range momChunks {
 		momID := key.momID
 		parentResult, err := docEngine.Search(ctx, &types.SearchRequest{
+			SelectFields:       parentFields,
 			IndexNames:         indexNames,
 			KbIDs:              []string{key.kbID},
 			Limit:              1,
@@ -1560,6 +1570,9 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			"term_similarity":     avgTermSim,
 			"positions":           parentMap["position_int"],
 			"doc_type_kwd":        docTypeKwd,
+		}
+		if refs := entity.StoredChunkImageRefs(parentMap); len(refs) > 0 {
+			aggregated[entity.ChunkImageRefsKey] = refs
 		}
 		childMaps := make([]map[string]interface{}, 0, len(childList))
 		for _, child := range childList {

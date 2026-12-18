@@ -1,3 +1,5 @@
+import { ChunkerMediaOptions } from '@/components/chunker-image-options';
+import { extendChunkerImageSchema } from '@/components/chunker-image-schema';
 import { FormFieldType, RenderField } from '@/components/dynamic-form';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
@@ -58,19 +60,26 @@ const rulesSchema = z.array(
   }),
 );
 
-export const FormSchema = z.object({
-  method: z.nativeEnum(TitleChunkerMethod),
-  hierarchyHierarchy: z.string().optional(),
-  hierarchyGroup: z.string().optional(),
-  include_heading_content: z.boolean().optional(),
-  root_chunk_as_heading: z.boolean().optional(),
-  hierarchyRules: rulesSchema,
-  groupRules: rulesSchema,
-  hierarchyChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
-  groupChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
-  table_context_size: z.number().int().nonnegative().optional(),
-  image_context_size: z.number().int().nonnegative().optional(),
-});
+export const FormSchema = extendChunkerImageSchema(
+  z.object({
+    method: z.nativeEnum(TitleChunkerMethod),
+    hierarchyHierarchy: z.string().optional(),
+    hierarchyGroup: z.string().optional(),
+    include_heading_content: z.boolean().optional(),
+    root_chunk_as_heading: z.boolean().optional(),
+    hierarchyRules: rulesSchema,
+    groupRules: rulesSchema,
+    hierarchyChunkTokenCap: z.coerce
+      .number()
+      .int()
+      .min(128)
+      .max(8000)
+      .optional(),
+    groupChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
+    table_context_size: z.number().int().nonnegative().optional(),
+    image_context_size: z.number().int().nonnegative().optional(),
+  }),
+);
 
 export enum TitleChunkerRulesField {
   Hierarchy = 'hierarchyRules',
@@ -378,22 +387,7 @@ const TitleChunkerForm = ({
             )}
           />
         )}
-        <SliderInputFormField
-          name="table_context_size"
-          max={256}
-          min={0}
-          integer
-          label={t('knowledgeConfiguration.tableContextWindow')}
-          tooltip={t('knowledgeConfiguration.tableContextWindowTip')}
-        />
-        <SliderInputFormField
-          name="image_context_size"
-          max={256}
-          min={0}
-          integer
-          label={t('knowledgeConfiguration.imageContextWindow')}
-          tooltip={t('knowledgeConfiguration.imageContextWindowTip')}
-        />
+        <ChunkerMediaOptions />
         <RAGFlowFormItem
           name={'hierarchyHierarchy'}
           label={''}

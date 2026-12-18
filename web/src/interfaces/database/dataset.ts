@@ -153,6 +153,16 @@ export interface ITenantInfo {
 
 export type ChunkDocType = 'image' | 'table' | 'text';
 
+export interface IChunkImageRef {
+  image_id: string;
+  text_offset: number;
+  caption?: string;
+  page?: number;
+  positions?: number[][];
+  row_index?: number;
+  column_index?: number;
+}
+
 export interface IChunk {
   available_int: number; // Whether to enable, 0: not enabled, 1: enabled
   chunk_id: string;
@@ -165,6 +175,7 @@ export interface IChunk {
   doc_type_kwd?: ChunkDocType;
   document_url?: string;
   image_id: string;
+  image_refs?: IChunkImageRef[];
   important_kwd?: string[];
   question_kwd?: string[]; // keywords
   tag_kwd?: string[];
@@ -179,6 +190,7 @@ export interface ITestingChunk {
   document_id: string;
   document_keyword: string;
   image_id: string;
+  image_refs?: IChunkImageRef[];
   important_keywords: any[];
   questions?: any[];
   dataset_id: string;
