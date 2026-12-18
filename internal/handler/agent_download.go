@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Gap A — `GET /api/v1/agents/download`.
 //
 // Reads the authenticated caller's downloads bucket and streams the selected

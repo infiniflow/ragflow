@@ -630,7 +630,7 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 	case "dev_get_metadata":
 		return c.DevGetMetadataCommand(commandCount, cmd)
 	default:
-		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
+		return c.executeEEUserCommand(commandCount, cmd)
 	}
 }
 

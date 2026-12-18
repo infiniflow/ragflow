@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 // DSL bridge — single wire shape for the agent canvas.
 //
 // The RAGFlow agent DSL has exactly one canonical wire shape, used
@@ -32,6 +48,7 @@
 import { Edge } from '@xyflow/react';
 
 import { parseCanvasBackground } from '@/components/canvas/canvas-background';
+import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import { EmptyDsl, Operator } from '@/constants/agent';
 import { FileType } from '@/constants/file';
 import {
@@ -196,7 +213,7 @@ export const graphToDsl = (
   globalVariables?: Record<string, GlobalVariableType>,
   canvasBackground?: CanvasBackgroundSetting,
 ): DSL => {
-  const filteredNodes = currentNodes
+  const nodes = currentNodes
     .filter((n) => n.data?.label !== Operator.Placeholder)
     .map(stripMarkdownTocOption);
   const filteredEdges = currentEdges.filter((edge) => {
@@ -208,6 +225,13 @@ export const graphToDsl = (
     );
   });
 
+  // Rewiring can hide an existing strategy without a form change. Normalize
+  // both saved representations, preserving disconnected drafts.
+  const filteredNodes = nodes.map((node) =>
+    node.data?.form?.image_strategy === undefined
+      ? node
+      : (withChunkerImageDefaults(node, nodes, filteredEdges) ?? node),
+  );
   const dslComponents = buildDslComponentsByGraph(
     filteredNodes,
     filteredEdges,
@@ -264,7 +288,13 @@ export const inferIsAgentFromImport = (raw: Record<string, any>): boolean => {
   const graph = raw?.graph;
   if (graph && Array.isArray(graph.nodes)) {
     const labels = (graph.nodes as any[]).map((n: any) => n?.data?.label);
-    if (labels.includes(Operator.File) && labels.includes(Operator.Parser)) {
+    // A memory pipeline has no File/Parser pair: its entry node is
+    // MemoryMessage and it feeds a Compiler.
+    if (
+      (labels.includes(Operator.File) && labels.includes(Operator.Parser)) ||
+      (labels.includes(Operator.MemoryMessage) &&
+        labels.includes(Operator.Compiler))
+    ) {
       return false;
     }
     return true;
