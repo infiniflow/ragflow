@@ -74,7 +74,7 @@ type SearchBotRetrievalTestRequest struct {
 	KeywordsSimilarityWeight *float64               `json:"keywords_similarity_weight,omitempty"`
 }
 
-// UnmarshalJSON accepts both kb_id (Python API) and kb_ids (Go compatibility).
+// UnmarshalJSON accepts both kb_id and kb_ids.
 func (r *SearchBotRetrievalTestRequest) UnmarshalJSON(data []byte) error {
 	type Alias SearchBotRetrievalTestRequest
 	aux := struct {
@@ -468,7 +468,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 
 // SearchBotDetail returns the public share-page bootstrap payload for a
 // search app. The route is mounted under apiNoAuth but still requires a beta
-// token, matching Python's AUTH_BETA flow.
+// API token.
 func (h *SearchBotHandler) SearchBotDetail(c *gin.Context) {
 	ctx := c.Request.Context()
 	searchID := strings.TrimSpace(c.Query("search_id"))
@@ -552,7 +552,7 @@ func sseError(message string) string {
 	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
-// sseMarker matches Python dialog_service.py think-tag marker format:
+// sseMarker formats a think-tag SSE marker event:
 //
 //	{"answer": "", "reference": {}, "final": false, "start_to_think": true}
 func sseMarker(marker string) string {
@@ -588,9 +588,8 @@ func (w *ginSSEWriter) Write(c *gin.Context, data string) bool {
 	return !clientGone && writeErr == nil && c.Request.Context().Err() == nil
 }
 
-// toRetrievalServiceRequest maps the handler DTO to the service DTO.
-// The two structs differ in KbIDs (StringSlice → []string) and
-// MetaDataFilter (→ Filter) to maintain Python API compatibility.
+// toRetrievalServiceRequest maps the handler DTO to the service DTO,
+// converting KbIDs (StringSlice → []string) and MetaDataFilter (→ Filter).
 func toRetrievalServiceRequest(h *SearchBotRetrievalTestRequest) *service.RetrievalTestRequest {
 	return &service.RetrievalTestRequest{
 		Datasets:               common.StringSlice(h.KbIDs),

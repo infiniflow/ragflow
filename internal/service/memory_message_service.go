@@ -42,7 +42,7 @@
 //
 //  1. For each memory id: look up the Memory (via MemoryService).
 //  2. Generate a raw_message_id from Redis auto-increment (namespace "memory").
-//  3. Build the raw_message envelope (mirrors Python:344-386).
+//  3. Build the raw_message envelope.
 //  4. Insert the UI Task and durable MemoryTask rows atomically.
 //  5. Call embed_and_save on the memory + [raw_message].
 //  6. Publish a task-id wake-up for the async extractor.
@@ -67,9 +67,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// MemoryMessage is the message payload used to queue memory persistence. It
-// mirrors the Python `message_dict` built in
-// agent/component/message.py:_save_to_memory:
+// MemoryMessage is the message payload used to queue memory persistence:
 //
 //	{
 //	  "user_id":        str,
@@ -396,7 +394,7 @@ func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemo
 
 // embedAndSaveMessages embeds every message's content with the memory's
 // embedding model and inserts the batch into the memory's chunk store,
-// creating the index on first use. Mirrors Python embed_and_save.
+// creating the index on first use.
 func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *CreateMemoryResponse, messages []map[string]any) error {
 	if mem == nil {
 		return errors.New("memory not found")

@@ -16,7 +16,6 @@
 
 // Package handler contains all HTTP request handlers
 // This file implements Memory-related API endpoint handlers
-// Each method corresponds to an API endpoint in the Python memory_api.py
 package handler
 
 import (
@@ -37,7 +36,6 @@ import (
 
 // MemoryHandler handles Memory-related HTTP requests
 // Responsible for processing all Memory-related HTTP requests
-// Each method corresponds to an API endpoint, implementing the same logic as Python memory_api.py
 type MemoryHandler struct {
 	memoryService *service.MemoryService // Reference to Memory business service layer
 }
@@ -826,7 +824,6 @@ func (h *MemoryHandler) GetMessages(c *gin.Context) {
 //   - bool: true if it's an argument error, false otherwise
 func isArgumentError(msg string) bool {
 	// Define list of argument error prefixes
-	// Matches Python ArgumentException error messages
 	argumentErrorPrefixes := []string{
 		"memory name cannot be empty",  // Python: "Memory name cannot be empty or whitespace."
 		"name cannot be empty",         // ValidateName trimmed-empty case

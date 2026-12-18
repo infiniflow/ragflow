@@ -1,5 +1,5 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import TableChunkerForm from './index';
 
 jest.mock('react-i18next', () => ({
@@ -70,13 +70,14 @@ describe('TableChunkerForm', () => {
     );
   });
 
-  it('emits numeric rows_per_chunk and boolean include_header when edited', () => {
+  it('keeps the image strategy when editing the row count and header', async () => {
     const onValuesChange = jest.fn();
     const node = {
       id: 'TableChunker:FastFoxesJump',
       data: {
         form: {
           rows_per_chunk: 5,
+          image_strategy: 'references',
           include_header: true,
         },
       },
@@ -94,6 +95,9 @@ describe('TableChunkerForm', () => {
 
     const input = screen.getByRole('spinbutton') as HTMLInputElement;
     expect(input.value).toBe('5');
+    expect(screen.getByRole('combobox')).toHaveTextContent(
+      'knowledgeConfiguration.imageReferences',
+    );
 
     fireEvent.change(input, { target: { value: '10' } });
     expect(onValuesChange).toHaveBeenLastCalledWith(
@@ -105,8 +109,14 @@ describe('TableChunkerForm', () => {
     });
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-checked', 'false');
-    expect(onValuesChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({ include_header: false }),
+    await waitFor(() =>
+      expect(onValuesChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          rows_per_chunk: 10,
+          include_header: false,
+          image_strategy: 'references',
+        }),
+      ),
     );
   });
 });

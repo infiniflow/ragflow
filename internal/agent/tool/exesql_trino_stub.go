@@ -66,9 +66,7 @@ func splitTrinoCatalogSchema(db string) (catalog, schema string) {
 	return db, "default"
 }
 
-// trinoDSN builds a Trino DSN from the project's exesql connection
-// params. Honours the Python-side quirks documented in
-// design doc §10.1 + gap analysis §11.4.1 row 5c.
+// trinoDSN builds a Trino DSN from the project's exesql connection params.
 func trinoDSN(p exesqlConnParams) string {
 	scheme := "http"
 	if common.GetEnv(common.EnvTrinoUseTls) != "" {
