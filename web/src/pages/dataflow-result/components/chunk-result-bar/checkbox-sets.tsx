@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { Trash2 } from 'lucide-react';
@@ -42,13 +43,15 @@ export default function CheckboxSets(props: ICheckboxSetProps) {
       </div>
       {isSelected && (
         <>
-          <div
-            className="flex items-center cursor-pointer text-red-400 hover:text-red-500"
+          <Button
+            variant="delete"
+            size="auto"
+            className="gap-1 p-0"
             onClick={handleDeleteClick}
           >
             <Trash2 size={16} />
-            <span className="block ml-1">{t('chunk.delete')}</span>
-          </div>
+            <span>{t('chunk.delete')}</span>
+          </Button>
         </>
       )}
     </div>

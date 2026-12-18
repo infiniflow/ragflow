@@ -195,7 +195,7 @@ const TokenChunkerForm = ({
                     </div>
                     <Button
                       type="button"
-                      variant={'ghost'}
+                      variant="delete"
                       onClick={() => remove(index)}
                     >
                       <Trash2 />
@@ -262,7 +262,7 @@ const TokenChunkerForm = ({
 
                     <Button
                       type="button"
-                      variant="ghost"
+                      variant="delete"
                       onClick={() => childrenDelimiters.remove(index)}
                     >
                       <Trash2 />

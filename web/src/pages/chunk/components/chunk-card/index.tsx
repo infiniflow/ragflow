@@ -211,14 +211,14 @@ const ChunkCard = ({
                 the last action in the column where a destructive control belongs. */}
             <ChunkVersionEntry chunkId={item.chunk_id} docId={item.doc_id} />
             <Button
-              variant="ghost"
+              variant="delete"
               size="icon-xs"
               aria-label={t('common.delete')}
               title={t('common.delete')}
               onClick={handleDeleteClick}
               disabled={!canEditDocument}
             >
-              <Trash2 className="size-4 text-state-error" />
+              <Trash2 className="size-4" />
             </Button>
           </div>
         </div>

@@ -207,7 +207,7 @@ function QueueEntry({
               <Button
                 type="button"
                 aria-label={t('common.remove')}
-                variant="ghost"
+                variant="delete"
                 size="icon-sm"
                 onClick={remove}
               >

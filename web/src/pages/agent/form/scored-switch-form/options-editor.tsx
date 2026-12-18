@@ -60,7 +60,7 @@ export function ScoredSwitchOptions({ nodeId }: { nodeId?: string }) {
             </span>
             <Button
               type="button"
-              variant="ghost"
+              variant="delete"
               size="sm"
               className="w-9 p-0"
               disabled={fields.length <= 2}

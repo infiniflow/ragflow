@@ -692,9 +692,8 @@ const SkillsPage: React.FC = () => {
                               <Pencil className="size-4" />
                             </Button>
                             <Button
-                              variant="ghost"
+                              variant="delete"
                               size="icon"
-                              className="h-8 w-8 text-text-secondary hover:text-red-500"
                               onClick={(e: React.MouseEvent) =>
                                 openDeleteSpaceModal(space, e)
                               }
@@ -823,9 +822,8 @@ const SkillsPage: React.FC = () => {
                               <Pencil className="size-4" />
                             </Button>
                             <Button
-                              variant="ghost"
+                              variant="delete"
                               size="icon"
-                              className="h-8 w-8 text-text-secondary hover:text-red-500"
                               onClick={(e: React.MouseEvent) =>
                                 openDeleteSpaceModal(space, e)
                               }
@@ -1134,9 +1132,8 @@ const SkillsPage: React.FC = () => {
                         <Eye className="size-4" />
                       </Button>
                       <Button
-                        variant="ghost"
+                        variant="delete"
                         size="icon"
-                        className="h-8 w-8 text-text-secondary hover:text-red-500"
                         onClick={(e: React.MouseEvent) => {
                           e.stopPropagation();
                           handleDelete(
