@@ -81,6 +81,18 @@ func (e *Ingestor) beginProgressAttempt(ctx context.Context, task *entity.Ingest
 // when Kvrocks is unavailable the authoritative MySQL run state still drives
 // the UI, so a failure here is only logged by ingestprogress.
 func (e *Ingestor) markProgressTerminal(ctx context.Context, task *entity.IngestionTask, status string) {
+	e.writeProgressTerminal(ctx, task, status, true)
+}
+
+// settleProgressOfSettledTask flips the snapshot of a run whose task is
+// already terminal. The delivery that settled the task may have died before
+// this write, and every later delivery stops at the terminal branch, so this
+// one has to finish it - without the attempt token it never carried.
+func (e *Ingestor) settleProgressOfSettledTask(ctx context.Context, task *entity.IngestionTask, status string) {
+	e.writeProgressTerminal(ctx, task, status, false)
+}
+
+func (e *Ingestor) writeProgressTerminal(ctx context.Context, task *entity.IngestionTask, status string, fenced bool) {
 	if e == nil || e.deps.KV == nil || task == nil || task.PipelineLogID == nil {
 		return
 	}
@@ -88,5 +100,10 @@ func (e *Ingestor) markProgressTerminal(ctx context.Context, task *entity.Ingest
 	if label == "" {
 		return
 	}
-	ingestprogress.New(e.deps.KV).MarkTerminal(ctx, *task.PipelineLogID, task.DocumentID, task.DatasetID, label)
+	store := ingestprogress.New(e.deps.KV)
+	if fenced {
+		store.MarkTerminal(ctx, *task.PipelineLogID, task.DocumentID, task.DatasetID, label)
+		return
+	}
+	store.MarkSettled(ctx, *task.PipelineLogID, task.DocumentID, task.DatasetID, label)
 }

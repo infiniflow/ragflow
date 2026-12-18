@@ -332,6 +332,19 @@ func (s *Store) setPhase(ctx context.Context, id, docID, datasetID, attemptID, c
 // call with a different status is ignored: the first settlement wins, matching
 // the authoritative run row's one-way status transition.
 func (s *Store) MarkTerminal(ctx context.Context, id, docID, datasetID, status string) bool {
+	return s.markTerminal(ctx, id, docID, datasetID, status, true)
+}
+
+// MarkSettled flips the snapshot to a terminal status on behalf of a delivery
+// that finds the run already settled. Such a delivery has no attempt token:
+// the execution that ran it is gone, and the run admits no further attempt, so
+// the run identity is the only ownership claim left - and enough, because no
+// newer execution can be rolled back by this write.
+func (s *Store) MarkSettled(ctx context.Context, id, docID, datasetID, status string) bool {
+	return s.markTerminal(ctx, id, docID, datasetID, status, false)
+}
+
+func (s *Store) markTerminal(ctx context.Context, id, docID, datasetID, status string, fenced bool) bool {
 	if s == nil || s.kv == nil || id == "" || !isTerminal(status) {
 		return false
 	}
@@ -354,7 +367,7 @@ func (s *Store) MarkTerminal(ctx context.Context, id, docID, datasetID, status s
 		if isTerminal(snap.Status) {
 			return true
 		}
-		if snap.AttemptID != attemptID {
+		if fenced && snap.AttemptID != attemptID {
 			return false // terminal from a superseded execution is ignored
 		}
 	}
