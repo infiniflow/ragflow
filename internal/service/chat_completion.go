@@ -403,6 +403,10 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		}
 		if final.Phase == turnFailed {
 			display = tail
+			// The error block is persisted in turn history. Never store raw
+			// upstream/driver error text here — it may carry connection strings,
+			// tokens, or stack details. Keep a client-safe reason only; the
+			// precise cause stays in server logs and the transient failure frame.
 			view.Blocks = append(view.Blocks, turnBlock{BlockID: "error", AttemptID: turn.AttemptID, Kind: "error", ErrorCode: turn.ErrorCode, Message: "Generation failed"})
 		}
 		if final.Phase != turnCompleted {

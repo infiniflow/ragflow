@@ -210,9 +210,9 @@ const TimeRangePicker = ({
         <Button
           id={id}
           variant="outline"
-          className="group bg-muted-foreground/10 hover:bg-muted-foreground/10 border-input w-full justify-between px-3 font-normal outline-offset-0 outline-none focus-visible:outline-[3px]"
+          className="group bg-bg-input hover:bg-bg-input border-input w-full justify-between px-3 font-normal outline-offset-0 outline-none focus-visible:outline-[3px]"
         >
-          <span className={cn('truncate', !date && 'text-muted-foreground')}>
+          <span className={cn('truncate', !date && 'text-text-secondary')}>
             {date?.from ? (
               date.to ? (
                 <>
@@ -228,7 +228,7 @@ const TimeRangePicker = ({
           </span>
           <CalendarIcon
             size={16}
-            className="text-muted-foreground/80 group-hover:text-foreground shrink-0 transition-colors"
+            className="text-text-secondary/80 group-hover:text-foreground shrink-0 transition-colors"
             aria-hidden="true"
           />
         </Button>
