@@ -35,9 +35,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
-
-const defaultCopyrightYear = "2026"
 
 const ossHeaderTemplate = "//\n" +
 	"//  Copyright %s The InfiniFlow Authors. All Rights Reserved.\n" +
@@ -59,17 +58,13 @@ type headerSpec struct {
 	name        string
 	template    string
 	canonicalRe *regexp.Regexp
-	defaultYear string
 }
 
 func (s headerSpec) render(year string) string {
-	if year == "" {
-		year = s.defaultYear
-	}
 	return fmt.Sprintf(s.template, year)
 }
 
-func buildHeaderSpec(name, template, defaultYear string) headerSpec {
+func buildHeaderSpec(name, template string) headerSpec {
 	parts := strings.Split(template, "%s")
 	var pat strings.Builder
 	pat.WriteString(`\A`)
@@ -86,12 +81,11 @@ func buildHeaderSpec(name, template, defaultYear string) headerSpec {
 		name:        name,
 		template:    template,
 		canonicalRe: regexp.MustCompile(pat.String()),
-		defaultYear: defaultYear,
 	}
 }
 
 var (
-	ossHeaderSpec = buildHeaderSpec("Apache-2.0", ossHeaderTemplate, defaultCopyrightYear)
+	ossHeaderSpec = buildHeaderSpec("Apache-2.0", ossHeaderTemplate)
 
 	// Official Go generated-file marker (https://go.dev/s/generatedcode).
 	generatedCommentRe = regexp.MustCompile(`^// Code generated .* DO NOT EDIT\.$`)
@@ -154,15 +148,15 @@ var (
 var defaultTrees = []string{"cmd", "internal", "tools", "test"}
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, time.Now()))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdout, stderr io.Writer, now time.Time) int {
 	fs := flag.NewFlagSet("licensecheck", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fix := fs.Bool("fix", false, "rewrite non-compliant Go files in place")
 	all := fs.Bool("all", false, "scan standard repository Go trees (cmd, internal, tools, test)")
-	year := fs.String("year", defaultCopyrightYear, "default 4-digit copyright year for newly inserted headers")
+	year := fs.String("year", now.UTC().Format("2006"), "fallback copyright year for headers without a year (current UTC year by default)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -336,10 +330,6 @@ func processFile(path string, src []byte, defaultYear string, wantFix bool) (fil
 	if !active {
 		return fileResult{skipped: true}, nil
 	}
-	if defaultYear != "" {
-		spec.defaultYear = defaultYear
-	}
-
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, path, src, parser.PackageClauseOnly|parser.ParseComments)
 	if err != nil {
@@ -362,7 +352,7 @@ func processFile(path string, src []byte, defaultYear string, wantFix bool) (fil
 		return fileResult{ok: false, reason: reason}, nil
 	}
 
-	fixed, err := normalizeHeader(src, fset, file, pkgOffset, spec)
+	fixed, err := normalizeHeader(src, fset, file, pkgOffset, spec, defaultYear)
 	if err != nil {
 		return fileResult{}, err
 	}
@@ -524,14 +514,14 @@ type byteSpan struct {
 	end   int
 }
 
-func normalizeHeader(src []byte, fset *token.FileSet, file *ast.File, pkgOffset int, spec headerSpec) ([]byte, error) {
+func normalizeHeader(src []byte, fset *token.FileSet, file *ast.File, pkgOffset int, spec headerSpec, defaultYear string) ([]byte, error) {
 	if hasThirdPartyCopyright(file, fset, pkgOffset) {
 		return nil, errors.New("third-party copyright header requires manual review")
 	}
 
 	year := extractCopyrightYear(file, fset, pkgOffset)
 	if year == "" {
-		year = spec.defaultYear
+		year = defaultYear
 	}
 
 	pre := string(src[:pkgOffset])

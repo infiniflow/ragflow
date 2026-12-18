@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func canonicalOSS(year string) string {
@@ -298,27 +299,44 @@ func TestEnterpriseFilesSkippedInOSSBuild(t *testing.T) {
 }
 
 func TestCLICheckAndFix(t *testing.T) {
+	utcPlusEight := time.FixedZone("UTC+8", 8*60*60)
+	before := time.Date(2027, time.January, 1, 7, 59, 59, 0, utcPlusEight)
+	after := before.Add(time.Second)
+
+	t.Run("before UTC rollover", func(t *testing.T) {
+		testCLICheckAndFix(t, before, "", "2026")
+	})
+	t.Run("after UTC rollover", func(t *testing.T) {
+		testCLICheckAndFix(t, after, "", "2027")
+	})
+	t.Run("preserves existing year after rollover", func(t *testing.T) {
+		testCLICheckAndFix(t, after, "// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.\n\n", "2025")
+	})
+}
+
+func testCLICheckAndFix(t *testing.T, now time.Time, existingHeader, wantYear string) {
+	t.Helper()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "sample.go")
 	orig := "package sample\n\nfunc Hello() string { return \"hi\" }\n"
-	if err := os.WriteFile(target, []byte(orig), 0o644); err != nil {
+	if err := os.WriteFile(target, []byte(existingHeader+orig), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{target}, &stdout, &stderr); code != 1 {
+	if code := run([]string{target}, &stdout, &stderr, now); code != 1 {
 		t.Fatalf("check exit = %d, want 1 (stderr=%s)", code, stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"--fix", target}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"--fix", target}, &stdout, &stderr, now); code != 0 {
 		t.Fatalf("fix exit = %d, want 0 (stderr=%s)", code, stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{target}, &stdout, &stderr); code != 0 {
+	if code := run([]string{target}, &stdout, &stderr, now); code != 0 {
 		t.Fatalf("re-check exit = %d, want 0 (stderr=%s)", code, stderr.String())
 	}
 
@@ -326,7 +344,7 @@ func TestCLICheckAndFix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != canonicalOSS("2026")+orig {
+	if string(got) != canonicalOSS(wantYear)+orig {
 		t.Fatalf("fixed file mismatch:\n%s", string(got))
 	}
 }
