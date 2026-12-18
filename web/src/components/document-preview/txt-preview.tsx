@@ -76,35 +76,42 @@ export const TxtPreviewer = ({ className, url }: TxtPreviewerProps) => {
     return null;
   };
 
-  const fetchTxt = async () => {
-    setLoading(true);
-    const res = await request(url, {
-      method: 'GET',
-      responseType: 'blob',
-      onError: (err: any) => {
-        message.error('Failed to load file');
-        console.error('Error loading file:', err);
-      },
-    });
-    // Handles UTF-8/UTF-16 (BOM) as well as GB2312/GBK files
-    const text = await decodeBlobText(res.data);
-    const businessError = extractBusinessError(text);
-    if (businessError) {
-      message.error(businessError);
-      setData('');
+  useEffect(() => {
+    if (!url) {
       setLoading(false);
+      setData('');
       return;
     }
-    setData(text);
-    setLoading(false);
-  };
-  useEffect(() => {
-    if (url) {
-      fetchTxt();
-    } else {
+    let cancelled = false;
+    const fetchTxt = async () => {
+      setLoading(true);
+      const res = await request(url, {
+        method: 'GET',
+        responseType: 'blob',
+        onError: (err: any) => {
+          if (cancelled) return;
+          message.error('Failed to load file');
+          console.error('Error loading file:', err);
+        },
+      });
+      if (cancelled) return;
+      // Handles UTF-8/UTF-16 (BOM) as well as GB2312/GBK files
+      const text = await decodeBlobText(res.data);
+      if (cancelled) return;
+      const businessError = extractBusinessError(text);
+      if (businessError) {
+        message.error(businessError);
+        setData('');
+        setLoading(false);
+        return;
+      }
+      setData(text);
       setLoading(false);
-      setData('');
-    }
+    };
+    fetchTxt();
+    return () => {
+      cancelled = true;
+    };
   }, [url]);
   return (
     <div
