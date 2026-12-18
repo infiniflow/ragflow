@@ -465,3 +465,6 @@ func (p *TableChunkerParam) Validate() error {
 	}
 	return nil
 }
+
+// CSVQAPairs is set internally for parsers whose downstream consumers are all Q&A chunkers.
+const CSVQAPairs = "_csv_qa_pairs"
