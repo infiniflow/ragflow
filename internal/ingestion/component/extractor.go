@@ -1989,9 +1989,9 @@ func extractorContextLengthUncached(ctx context.Context, db *gorm.DB, llmID stri
 	return modelcontext.ResolveModelContentLength(ctx, db, tid, llmID, "", "")
 }
 
-// defaultChatModelRef returns the tenant's default chat model reference —
-// the tenant_model UUID when one is pinned, otherwise the composite
-// "model@provider" id — or "" when the tenant has no default chat model.
+// defaultChatModelRef returns the tenant's default chat model reference from
+// the authoritative llm_id column (backfilled to a tenant_model UUID or gp-
+// group reference), or "" when the tenant has no default chat model.
 func defaultChatModelRef(ctx context.Context, db *gorm.DB, tenantID string) string {
 	if db == nil {
 		// No database to read the tenant's default chat model from.
@@ -2000,9 +2000,6 @@ func defaultChatModelRef(ctx context.Context, db *gorm.DB, tenantID string) stri
 	membership, err := resolveDefaultModelMembership(ctx, db, tenantID)
 	if err != nil || membership == nil {
 		return ""
-	}
-	if membership.TenantLLMID != nil && *membership.TenantLLMID != "" {
-		return *membership.TenantLLMID
 	}
 	return membership.LLMID
 }

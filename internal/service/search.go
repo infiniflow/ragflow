@@ -491,9 +491,6 @@ func BuildAskStreamOptions(searchID string, searchConfig map[string]interface{})
 	if value, ok := searchConfigMapValue(searchConfig["meta_data_filter"]); ok {
 		opts.Filter = value
 	}
-	if value, ok := stringFromSearchConfig(searchConfig["tenant_rerank_id"]); ok {
-		opts.TenantRerankID = &value
-	}
 	if value, ok := stringFromSearchConfig(searchConfig["rerank_id"]); ok {
 		opts.RerankID = &value
 	}
