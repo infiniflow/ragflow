@@ -48,6 +48,8 @@ jest.mock('../../utils', () => ({
 }));
 
 import { CanvasBackgroundMode } from '@/interfaces/database/agent';
+import * as agentUtils from '../../utils';
+import { buildDslGlobalVariables as realBuildDslGlobalVariables } from '../../utils/build-dsl-components';
 import * as bridge from '../dsl-bridge';
 const REACT_FLOW_NODE_INTERNALS = new Set(['dragging', 'selected', 'measured']);
 const REACT_FLOW_EDGE_INTERNALS = new Set(['isHovered']);
@@ -496,6 +498,9 @@ describe('graphToDsl canvasBackground', () => {
   });
 
   it('keeps the live background on a variable-save build', () => {
+    jest
+      .mocked(agentUtils.buildDslGlobalVariables)
+      .mockImplementationOnce(realBuildDslGlobalVariables);
     const live = {
       mode: CanvasBackgroundMode.Image,
       image: 'data:image/jpeg;base64,aaaa',
@@ -511,7 +516,10 @@ describe('graphToDsl canvasBackground', () => {
 
     expect(saved.canvasBackground).toEqual(live);
     expect(saved.variables).toEqual(nextVariables);
-    expect(saved.globals).toEqual(globals);
+    expect(saved.globals).toEqual({
+      ...globals,
+      'env.topic': 'tax',
+    });
     expect(saved.globals).not.toHaveProperty('canvasBackground');
   });
 });

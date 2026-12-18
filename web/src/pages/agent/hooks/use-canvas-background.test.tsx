@@ -137,18 +137,17 @@ describe('usePersistCanvasBackground', () => {
 
     expect(mockLoadDepartingCanvasDsl).toHaveBeenCalledWith('agent-a');
     expect(mockSaveGraph).toHaveBeenCalledWith(
-      nodes,
+      undefined,
       undefined,
       undefined,
       true,
       undefined,
       {
-        edges: [{ id: 'e1' }],
+        backgroundOnly: true,
         canvasBackground: {
           mode: CanvasBackgroundMode.Color,
           color: '#f4f4f5',
         },
-        dsl: freshDsl,
         omitTitle: true,
         expectedDraftEpoch: 0,
       },
@@ -276,17 +275,18 @@ describe('usePersistCanvasBackground', () => {
     });
 
     expect(mockSaveGraph).toHaveBeenCalledWith(
-      nodes,
+      undefined,
       undefined,
       undefined,
       true,
       undefined,
       expect.objectContaining({
+        backgroundOnly: true,
         canvasBackground: {
           mode: CanvasBackgroundMode.Color,
           color: '#f4f4f5',
         },
-        dsl: freshDsl,
+        omitTitle: true,
       }),
     );
     expect(useGraphStore.getState().nodes).toEqual([{ id: 'canvas-c' }]);

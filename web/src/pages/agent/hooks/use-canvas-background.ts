@@ -379,11 +379,10 @@ export function usePersistCanvasBackground() {
         if (runningRef.current) abandonRef.current = true;
         return;
       }
-      // Copy the graph before the next canvas clears the store. The wait below
-      // lets an in-flight variable save finish. The graph copy is what gets
-      // written, on top of the DSL loaded after that wait.
-      const nodes = live.nodes.slice();
-      const edges = live.edges.slice();
+      // The wait lets an in-flight variable save finish. The write that follows
+      // reads the DSL again inside the draft queue and changes only the
+      // background, so a newer graph from this tab or another is not replaced
+      // by the snapshot from when this editor left.
       const canvasBackground: CanvasBackgroundSetting = {
         ...live.canvasBackground,
       };
@@ -449,15 +448,14 @@ export function usePersistCanvasBackground() {
           return;
         }
         const result = await save(
-          nodes,
+          undefined,
           undefined,
           undefined,
           true,
           undefined,
           {
-            edges,
+            backgroundOnly: true,
             canvasBackground,
-            dsl,
             omitTitle: true,
             expectedDraftEpoch,
           },

@@ -18,7 +18,12 @@ export const CanvasBackgroundPresets = [
   '#0f2744',
 ] as const;
 
-const MaxImageCharacters = 1_800_000;
+// common.DefaultMaxJSONRequestBodyBytes is 1 MiB for the whole JSON request.
+// A background image has to leave room for the rest of the canvas DSL, or
+// Save, Publish, Run, and import reject the payload before any graph is stored.
+const JsonRequestBudget = 1 << 20;
+const CanvasDslReserve = 256 << 10;
+const MaxImageCharacters = JsonRequestBudget - CanvasDslReserve;
 const JpegDataUrl = /^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i;
 
 const LightHeaderChrome = 'canvas-header-on-light';
@@ -159,10 +164,16 @@ export async function readCanvasBackgroundImage(file: File): Promise<string> {
     throw new Error('invalid-image');
   }
   try {
-    const dataUrl = renderJpeg(bitmap, 1600, 0.82);
-    if (dataUrl.length <= MaxImageCharacters) return dataUrl;
-    const smaller = renderJpeg(bitmap, 1280, 0.6);
-    if (smaller.length <= MaxImageCharacters) return smaller;
+    const attempts: Array<[number, number]> = [
+      [1600, 0.82],
+      [1280, 0.6],
+      [960, 0.55],
+      [640, 0.45],
+    ];
+    for (const [edge, quality] of attempts) {
+      const dataUrl = renderJpeg(bitmap, edge, quality);
+      if (dataUrl.length <= MaxImageCharacters) return dataUrl;
+    }
     throw new Error('too-large');
   } finally {
     bitmap.close();
