@@ -128,8 +128,10 @@ func TestMigrateFromVersion11UpgradesZeroCopySchema(t *testing.T) {
 	if err := db.AutoMigrate(&entity.DatabaseVersion{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&entity.DatabaseVersion{ID: 11, Summary: "Prior database version"}).Error; err != nil {
-		t.Fatal(err)
+	for id := 0; id <= 11; id++ {
+		if err := recordVersion(db, id, "Prior database version"); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := Migrate(t.Context(), db); err != nil {

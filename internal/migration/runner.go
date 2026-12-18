@@ -66,6 +66,15 @@ func NeedsMigration(ctx context.Context, db *gorm.DB, allowNewerDatabase bool) (
 		common.Warn(fmt.Sprintf("Starting with database version %06d and application database version %06d. The application may not work correctly", latest, appDatabaseVersion))
 	}
 	if latest == appDatabaseVersion {
+		applied, err := readAppliedVersions(ctx, db)
+		if err != nil {
+			return false, err
+		}
+		for id := range steps {
+			if !slices.Contains(applied, id) {
+				return true, nil
+			}
+		}
 		return dao.ConnectorIdentitySchemaNeedsMigration(ctx, db), nil
 	}
 	return false, nil
@@ -113,8 +122,12 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 			return err
 		}
 	}
+	applied, err := readAppliedVersions(ctx, db)
+	if err != nil {
+		return err
+	}
 	for _, step := range ordered {
-		if step.id <= latest {
+		if slices.Contains(applied, step.id) {
 			continue
 		}
 		if err := step.apply(ctx, db); err != nil {
@@ -125,6 +138,14 @@ func migrate(ctx context.Context, db *gorm.DB, baseline func(context.Context, *g
 		}
 	}
 	return nil
+}
+
+func readAppliedVersions(ctx context.Context, db *gorm.DB) ([]int, error) {
+	var ids []int
+	if err := db.WithContext(ctx).Model(&entity.DatabaseVersion{}).Pluck("id", &ids).Error; err != nil {
+		return nil, fmt.Errorf("read applied database migrations: %w", err)
+	}
+	return ids, nil
 }
 
 func readVersion(ctx context.Context, db *gorm.DB) (latest int, initialized bool, err error) {

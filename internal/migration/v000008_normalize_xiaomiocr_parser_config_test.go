@@ -28,8 +28,10 @@ func TestMigrateXiaomiOCRPDFConfigs(t *testing.T) {
 	if err := db.AutoMigrate(&entity.DatabaseVersion{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordVersion(db, 7, "Record the documents a version's pages were built from"); err != nil {
-		t.Fatal(err)
+	for id := 0; id <= 7; id++ {
+		if err := recordVersion(db, id, "Prior database version"); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	const selector = "SeerRay-Lab/Xiaomi-OCR-0@default@XiaomiOCR"
