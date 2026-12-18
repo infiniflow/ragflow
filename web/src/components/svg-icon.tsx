@@ -162,6 +162,7 @@ const svgIcons = [
   LLMFactory.Vuto,
   LLMFactory.Infer,
   LLMFactory.AtmoRouter,
+  LLMFactory.AtlasCloud,
   LLMFactory.AMDTokenLab,
   LLMFactory.BF16,
 ];
