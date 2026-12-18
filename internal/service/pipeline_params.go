@@ -139,17 +139,20 @@ func ResolveComponentParamsDefaults(ctx context.Context, parserID string, pipeli
 
 // ValidateDatasetEmbeddingModels checks that all knowledge bases in the list
 // either have an embedding model or none do, and that they all resolve to the
-// same base embedding model name (e.g. "BAAI/bge-m3"). Embedding references
-// are resolved through tenant_model first, so datasets storing a raw
-// tenant_model id and datasets storing a legacy "model@instance@provider"
-// composite compare equal when they point at the same model.
+// same base embedding model name (e.g. "BAAI/bge-m3"). The tenant_embd_id
+// column is authoritative; transaction.EmbeddingModelRef is the single reader
+// shared with the resolver, so the "has embedding" decision and the resolved
+// base name cannot disagree about which column carries the reference. Records
+// still holding only a legacy "model@instance@provider" composite keep working
+// through that reader's fallback.
 func ValidateDatasetEmbeddingModels(ctx context.Context, db *gorm.DB, kbs []*entity.Knowledgebase) error {
 	embdNames := make(map[string]struct{})
 	hasEmbd := false
 	noEmbd := false
 	names := transaction.NewEmbeddingBaseNameResolver(dao.NewKnowledgebaseDAO().EmbeddingBaseName)
 	for _, kb := range kbs {
-		if kb.EmbdID != "" {
+		id, raw := transaction.EmbeddingModelRef(kb)
+		if id != "" || raw != "" {
 			hasEmbd = true
 			embdNames[names.Resolve(ctx, db, kb)] = struct{}{}
 		} else {
@@ -168,7 +171,12 @@ func ValidateDatasetEmbeddingModels(ctx context.Context, db *gorm.DB, kbs []*ent
 func getEmbdIDs(kbs []*entity.Knowledgebase) []string {
 	ids := make([]string, len(kbs))
 	for i, kb := range kbs {
-		ids[i] = kb.EmbdID
+		id, raw := transaction.EmbeddingModelRef(kb)
+		if id != "" {
+			ids[i] = id
+		} else {
+			ids[i] = raw
+		}
 	}
 	return ids
 }

@@ -734,15 +734,13 @@ func wikiMapVectorSizeResolver(tenantID, datasetID string) func(context.Context)
 	}
 }
 
-// datasetEmbeddingID mirrors embedding binding for a compile task
-// kb.tenant_embd_id wins, else kb.embd_id, and an empty id leaves the embedder to
-// its tenant-default fallback.
+// datasetEmbeddingID returns the dataset's embedding model reference for a
+// compile task. embd_id is the authoritative column (backfilled to a
+// tenant_model row id); an empty value leaves the embedder to its tenant-default
+// fallback.
 func datasetEmbeddingID(kb *entity.Knowledgebase) string {
 	if kb == nil {
 		return ""
-	}
-	if kb.TenantEmbdID != nil && strings.TrimSpace(*kb.TenantEmbdID) != "" {
-		return *kb.TenantEmbdID
 	}
 	return kb.EmbdID
 }
