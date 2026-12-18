@@ -155,6 +155,7 @@ const svgIcons = [
   LLMFactory.Scaleway,
   LLMFactory.TeamoRouter,
   LLMFactory.Straitly,
+  LLMFactory.AssetFeed,
   LLMFactory.Sarvam,
   LLMFactory.UncensoredLabs,
   LLMFactory.Lunomi,
