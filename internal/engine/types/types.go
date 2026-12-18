@@ -47,6 +47,9 @@ type SearchRequest struct {
 	Filter             map[string]interface{} // Filters for search
 	IncludeUnavailable bool                   // Do not add the retrieval-only available_int=1 default
 
+	// RejectPartialResults requires a complete response from Elasticsearch.
+	RejectPartialResults bool
+
 	// Match expressions
 	MatchExprs []interface{} // List of match expressions: [matchText, matchDense, fusionExpr]
 

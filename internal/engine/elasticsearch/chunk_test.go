@@ -494,6 +494,51 @@ func TestBuildBoolQueryFromConditionIDFilter(t *testing.T) {
 	}, []string{"id", "_id"}, "terms")
 }
 
+func TestSearchRejectsIncompleteExactLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		body      string
+		wantError bool
+	}{
+		{"failed shard", `{"timed_out":false,"_shards":{"total":2,"successful":1,"failed":1},"hits":{"total":{"value":1},"hits":[{"_id":"p","_source":{"id":"p"}}]}}`, true},
+		{"timeout", `{"timed_out":true,"_shards":{"total":2,"successful":2,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`, true},
+		{"missing parent in complete response", `{"timed_out":false,"_shards":{"total":2,"successful":2,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.URL.Query().Get("allow_partial_search_results"); got != "false" {
+					t.Errorf("allow_partial_search_results = %q, want false", got)
+				}
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				w.Header().Set("Content-Type", "application/json")
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+
+			client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng := &Engine{client: client}
+			result, err := eng.Search(context.Background(), &types.SearchRequest{
+				IndexNames:           []string{"ragflow_t1"},
+				Limit:                2,
+				Filter:               map[string]interface{}{"id": []string{"p", "q"}},
+				RejectPartialResults: true,
+			})
+			if tc.wantError {
+				if result != nil || err == nil || !strings.Contains(err.Error(), "incomplete search results") {
+					t.Fatalf("expected incomplete search error without a result, got result=%+v err=%v", result, err)
+				}
+			} else if err != nil || result == nil || result.Total != 0 || len(result.Chunks) != 0 {
+				t.Fatalf("expected successful empty result, got result=%+v err=%v", result, err)
+			}
+		})
+	}
+}
+
 // TestRankFeatureDoesNotWidenChunkIDScope pins why id must be a filter clause:
 // Search appends rank_feature queries to bool.should, so an id restriction
 // living in that slot is satisfied by the rank feature alone once

@@ -1557,12 +1557,13 @@ func (s *RetrievalService) loadParentBatch(ctx context.Context, indices []string
 		filter["or"] = clauses
 	}
 	result, err := s.docEngine.Search(ctx, &types.SearchRequest{
-		IndexNames:         indices,
-		KbIDs:              slices.Sorted(maps.Keys(kbs)),
-		Filter:             filter,
-		IncludeUnavailable: true,
-		Limit:              len(keys),
-		SelectFields:       []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd"},
+		IndexNames:           indices,
+		KbIDs:                slices.Sorted(maps.Keys(kbs)),
+		Filter:               filter,
+		IncludeUnavailable:   true,
+		RejectPartialResults: true,
+		Limit:                len(keys),
+		SelectFields:         []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd"},
 	})
 	if err != nil {
 		if len(keys) == 1 || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

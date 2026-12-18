@@ -1050,6 +1050,10 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 // SearchResponse Elasticsearch search response
 type SearchResponse struct {
+	TimedOut bool `json:"timed_out"`
+	Shards   struct {
+		Failed int `json:"failed"`
+	} `json:"_shards"`
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`
@@ -1351,7 +1355,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		// each iteration a fresh bytes.NewReader.
 		payload := append([]byte(nil), buf.Bytes()...)
 		for _, indexName := range req.IndexNames {
-			searchChunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload)
+			searchChunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload, req.RejectPartialResults)
 			if esErr != nil {
 				return nil, fmt.Errorf("elasticsearch: search index %q: %w", indexName, esErr)
 			}
@@ -1498,7 +1502,7 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 	perIndex := make([][]map[string]interface{}, len(req.IndexNames))
 	var totalHits int64
 	for i, indexName := range req.IndexNames {
-		chunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload)
+		chunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload, false)
 		if esErr != nil {
 			return nil, fmt.Errorf("elasticsearch: regexp search index %q: %w", indexName, esErr)
 		}
@@ -1518,8 +1522,8 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
-func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
-	res, err := e.client.Search(
+func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte, rejectPartial bool) ([]map[string]interface{}, int64, error) {
+	res, err := e.searchWithCompleteness(rejectPartial,
 		e.client.Search.WithContext(ctx),
 		e.client.Search.WithIndex(indexName),
 		e.client.Search.WithBody(bytes.NewReader(payload)),
@@ -1559,7 +1563,24 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		return nil, 0, err
 	}
 
+	if err := esResp.checkCompleteness(rejectPartial); err != nil {
+		return nil, 0, err
+	}
 	return convertESResponse(&esResp, ""), esResp.Hits.Total.Value, nil
+}
+
+func (e *Engine) searchWithCompleteness(rejectPartial bool, opts ...func(*esapi.SearchRequest)) (*esapi.Response, error) {
+	if rejectPartial {
+		opts = append(opts, e.client.Search.WithAllowPartialSearchResults(false))
+	}
+	return e.client.Search(opts...)
+}
+
+func (r *SearchResponse) checkCompleteness(rejectPartial bool) error {
+	if rejectPartial && (r.TimedOut || r.Shards.Failed > 0) {
+		return fmt.Errorf("elasticsearch returned incomplete search results (timed_out=%t, failed_shards=%d)", r.TimedOut, r.Shards.Failed)
+	}
+	return nil
 }
 
 // searchAfterFetcher issues one ES search request with the given batch
@@ -1767,7 +1788,7 @@ func (e *Engine) executeSearchRequest(
 		return SearchResponse{}, fmt.Errorf("error encoding query: %w", err)
 	}
 
-	res, err := e.client.Search(
+	res, err := e.searchWithCompleteness(req.RejectPartialResults,
 		e.client.Search.WithContext(ctx),
 		e.client.Search.WithIndex(req.IndexNames...),
 		e.client.Search.WithBody(&buf),
@@ -1786,6 +1807,9 @@ func (e *Engine) executeSearchRequest(
 	var esResp SearchResponse
 	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
 		return SearchResponse{}, fmt.Errorf("elasticsearch failed to parse response: %w", err)
+	}
+	if err := esResp.checkCompleteness(req.RejectPartialResults); err != nil {
+		return SearchResponse{}, err
 	}
 	return esResp, nil
 }
