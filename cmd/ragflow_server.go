@@ -83,6 +83,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	validateFlags := registerEEFlags(app, args)
 
 	modes := []string{"admin", "api", "ingestor", "syncer", "chatter", "migrate"}
+	modes = append(modes, editionServerModes()...)
 	modeFlags := make([]*bool, len(modes))
 	for i, mode := range modes {
 		modeFlags[i] = app.Flag(mode, fmt.Sprintf("Enable %s mode", mode)).Bool()
@@ -239,6 +240,11 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	serverName := "ragflow_standalone"
 	if arguments.Mode != nil {
 		serverType = bootstrap.GetServerType(arguments)
+		if serverType == common.ServerTypeUnknown {
+			if editionType, ok := editionServerType(*arguments.Mode); ok {
+				serverType = editionType
+			}
+		}
 		serverName = bootstrap.TempServerName(serverType, arguments.Name)
 	}
 
@@ -302,9 +308,13 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 
 	if serverType != common.ServerTypeStandalone {
 		arguments.Name = globalConfig.GetServerName(*arguments.Mode)
-		serverName, err = bootstrap.ResolveServerName(*arguments.Mode, arguments.Name, port)
-		if err != nil {
-			return err
+		if editionName, ok := editionResolveServerName(*arguments.Mode, arguments.Name, port); ok {
+			serverName = editionName
+		} else {
+			serverName, err = bootstrap.ResolveServerName(*arguments.Mode, arguments.Name, port)
+			if err != nil {
+				return err
+			}
 		}
 		arguments.Name = &serverName
 	}
@@ -382,6 +392,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	}
 	if serverType == common.ServerTypeMigrate {
 		return nil
+	}
+	if handled, err := runEditionMode(ctx, cancel, serverName, serverType, arguments); handled {
+		return err
 	}
 	if err = models.InitProviderManager(filepath.Join(utility.ConfDir(), "models")); err != nil {
 		return fmt.Errorf("load model providers: %w", err)
