@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -337,15 +353,20 @@ export default {
       llmTooltip: '分析对话内容，提取关键信息，并生成结构化的记忆摘要。',
       embeddingModelTooltip:
         '将文本转换为数值向量，用于语义相似度搜索和记忆检索。',
+      decisionModel: '决策模型',
+      decisionModelTooltip:
+        '可选。这是决策模型，不是对话模型：它以标签概率作答，因此承担两件事——在行被合并前先做筛选（识别重复陈述、矛盾内容与闲聊，避免写成新的观察），以及对召回结果重排。留空则不筛选、并保持融合后的召回顺序。',
+      rerankModel: '重排模型',
+      rerankModelTooltip:
+        '可选的兜底项。仅在未配置决策模型时用于对召回结果重排；两者都配置时以决策模型为准（判定更精确）。',
       embeddingModelError: '记忆类型为必填项，且"原始"类型不可删除。',
       memoryTypeTooltip: `原始: 用户与智能体之间的原始对话内容（默认必需）。
-语义记忆: 关于用户和世界的通用知识和事实。
-情景记忆: 带时间戳的特定事件和经历记录。
-程序记忆: 学习的技能、习惯和自动化程序。`,
+记忆事实: 抽取对话中的事实，并构建 hindsight 风格的事实图。`,
       raw: '原始',
-      semantic: '语义',
-      episodic: '情景',
-      procedural: '程序',
+      memoryFacts: '记忆事实',
+      memoryPipeline: '编译流水线',
+      memoryPipelineTip:
+        '选择用于抽取该记忆的内置流水线。默认使用记忆事实：它抽取对话中的事实并构建事实图。',
       editName: '编辑名称',
       memory: '记忆',
       createMemory: '创建记忆',
@@ -374,6 +395,26 @@ export default {
         source: '来源',
         enable: '启用',
         action: '操作',
+        observations: '观察',
+        observationsDescription:
+          '事实与笔记会被归纳为观察：重复的陈述补充证据，变化的值更新结论。',
+        noObservations: '暂无观察。',
+        observationSources: '{{count}} 条来源',
+        consolidateNow: '立即归纳',
+        consolidationQueued: '已提交归纳任务。',
+        retryFailedRows: '重试失败行',
+        consolidationResetQueued: '已清除失败行并提交归纳任务。',
+        consolidationQueueFailed: '提交归纳任务失败。',
+        consolidationIdle: '已是最新',
+        consolidationPending: '待归纳',
+        consolidationWaiting: '归纳等待中',
+        consolidationExhausted: '已耗尽重试',
+        consolidationRunning: '归纳中',
+        consolidationFailed: '归纳失败',
+        consolidatedAt: '最近归纳时间',
+        neverConsolidated: '尚未归纳',
+        consolidationAttempts: '尝试次数',
+        consolidationError: '最近错误',
       },
       config: {
         titleDescription: '在这里更新您的记忆配置，特别是大语言模型和提示词。',
@@ -756,9 +797,17 @@ export default {
       theDocumentBeingParsedCannotBeDeleted: '正在解析的文档不能被删除',
     },
     knowledgeConfiguration: {
+      imageStrategy: '图片处理策略',
+      imageStandard: '标准',
+      imageStandardDescription:
+        '沿用当前分块器默认的图片处理方式。更改后需重新解析已有文档。',
+      imageReferences: '图片引用',
+      imageReferencesDescription:
+        '将图片关联到所在正文，在检索结果和聊天引用中一同展示。更改后需重新解析已有文档。',
       builtInSuffix: '内置',
       builtInBadge: '内置',
-      builtInPipelines: 'Built-in pipelines',
+      builtInPipelines: '内置解析流程',
+      builtin: '内置',
       parserSelectPlaceholder: '选择解析方式',
       parserOptionUnavailable: '不可用',
       parserOptionUnavailableMessage:
@@ -1019,6 +1068,8 @@ export default {
       maxClusterTip: '最多可创建的聚类数。',
       entityTypes: 'Entity 类型',
       compilationTemplate: '算子',
+      templateGroups: '模板组',
+      builtinCompilers: '内建编译器',
       compilationTemplateRequired: '请选择算子',
       compilationTemplateUnavailable:
         '所选算子不可用（已删除或无权限），请重新选择',
@@ -1068,6 +1119,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       top: '前n条',
     },
     chunk: {
+      documentFigure: '文档图片',
+      figureUnavailable: '图片暂不可用',
+      fullFigureContent: '展开完整正文',
       noChange: '内容未变化，未提交修改。',
       processingTip: '已提交，后台正在处理。',
       chunk: '解析块',
@@ -2450,6 +2504,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       rechunkRules: '重分片规则',
       rechunkRulesPlaceholder:
         '描述此知识编译任务下，LLM 应如何合并和划分源 Chunk。',
+      outputFields: '输出字段',
+      outputFieldsTip:
+        '本节要求模型额外输出的字段，由模板声明并渲染进响应格式。它们属于编译产出行，在模板中编辑，不随分组各自修改。',
+      outputFieldRequired: '必填',
       configuration: '配置',
       jsonPreview: 'JSON 预览',
       compilationTitleSuffix: '的知识库',
@@ -2608,6 +2666,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       pleaseUploadAtLeastOneFile: '请上传至少一个文件',
     },
     flow: {
+      manualChunker: 'Manual Chunker',
+      oneChunker: 'One Chunker',
+      qAChunker: 'QA Chunker',
+      pageChunker: 'Page Chunker',
       exportCurrentPage: '导出当页',
       agentCategory: '智能体分类',
       created: '创建于',
@@ -3743,15 +3805,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       titleChunker: 'Title Chunker',
       manualChunkerDescription:
         '手册类文档分块方式，适用于产品手册、用户指南等，可根据文档结构进行分块并保留必要的上下文。',
-      oneChunkerDescription: '此 Chunker 无需额外配置。',
-      qAChunkerDescription: '此 Chunker 无需额外配置。',
+      oneChunkerDescription: '将整篇文档合为一个分块。',
+      qAChunkerDescription: '每组问题和答案生成一个分块。',
       tableChunkerDescription: '此 Chunker 无需额外配置。',
-      pageChunkerDescription: '此 Chunker 无需额外配置。',
+      pageChunkerDescription: '保留解析器提供的页面或幻灯片边界。',
       extractor: 'Extractor',
       extractorDescription:
         '使用 LLM 从文档块（例如摘要、分类等）中提取结构化见解。',
       compiler: 'Compiler',
       compilerDescription: '使用知识编译模板将文档块编译为知识工件。',
+      memoryMessage: '会话消息',
+      memoryMessageDescription:
+        '记忆流水线的入口：把记忆任务正在处理的会话发布给下游抽取节点。',
       outputFormat: '输出格式',
       fileFormatOptions: {
         pdf: 'PDF',
@@ -3850,6 +3915,14 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       },
       cancel: '取消',
       filenameEmbeddingWeight: '文件名 Embedding 权重',
+      memoryWindowChars: '窗口字符数',
+      memoryWindowCharsTip:
+        '一段对话按该字符数切成编译单元，切点落在段落、换行或句子边界，不会把一句话切开。默认 3000，与 hindsight 的 retain 分块一致。',
+      memoryWindowTurns: '窗口轮数上限',
+      memoryWindowTurnsTip: '单个窗口最多包含的对话轮数。默认 30。',
+      memoryWindowGapMinutes: '会话间隔（分钟）',
+      memoryWindowGapMinutesTip:
+        '两轮之间的静默超过该分钟数即视为另一次会话。默认 30。',
       switchPromptMessage: '提示词将发生变化，请确认是否放弃已有提示词？',
       structuredOutput: {
         configuration: '配置',

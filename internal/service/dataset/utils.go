@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -18,9 +34,9 @@ import (
 )
 
 // pipelineVersionOutdated reports whether a dataset pinned pipeline version is
-// still the latest of its canvas (design section 6.3 D1/D2/D3). It is purely
-// informational: a non-latest version remains fully usable. BuiltIn datasets or
-// datasets without a pinned version are never outdated.
+// still the latest of its canvas. It is purely informational: a non-latest
+// version remains fully usable. BuiltIn datasets or datasets without a pinned
+// version are never outdated.
 func pipelineVersionOutdated(ctx context.Context, pipelineID, versionID *string) bool {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
 		return false
@@ -82,8 +98,8 @@ func latestVersionIDsByCanvas(ctx context.Context, kbs []*entity.KnowledgebaseLi
 }
 
 func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.KnowledgebaseListItem) map[string]interface{} {
-	// avatar/language/description keys are always present (null when unset),
-	// matching Python's full-row dict response.
+	// avatar/language/description keys are always present (null when unset)
+	// to preserve the full-row response contract.
 	item := map[string]interface{}{
 		"id":                         kb.ID,
 		"user_id":                    kb.UserID,
@@ -116,23 +132,22 @@ func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.Knowledge
 	if kb.PipelineVersionID != nil {
 		item["pipeline_version_id"] = *kb.PipelineVersionID
 	}
-	// Design section 6.3 (! indicator): true when a pinned version is no longer
-	// the latest of its canvas. Purely informational; never blocks parsing.
+	// True when a pinned version is no longer the latest of its canvas. Purely
+	// informational; never blocks parsing.
 	item["pipeline_version_outdated"] = pipelineVersionOutdatedBatch(latestByCanvas, kb.PipelineID, kb.PipelineVersionID)
 	return item
 }
 
 func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]interface{} {
-	// embd_id is authoritative and holds a tenant_model row id (or gp-
-	// reference). Surface the concrete model name instead of the raw id, as the
-	// list endpoint does.
-	embeddingModel := service.ResolveTenantModelDisplayName(ctx, dao.DB, kb.EmbdID, kb.EmbdID, map[string]string{})
+	// embd_id is authoritative: it already holds the tenant_model row id (or
+	// gp- reference). Return it as stored without resolving it back to a
+	// display name.
 	item := map[string]interface{}{
 		"id":                         kb.ID,
 		"user_id":                    kb.UserID,
 		"tenant_id":                  kb.TenantID,
 		"name":                       kb.Name,
-		"embedding_model":            embeddingModel,
+		"embedding_model":            kb.EmbdID,
 		"permission":                 kb.Permission,
 		"created_by":                 kb.CreatedBy,
 		"document_count":             kb.DocNum,
@@ -169,8 +184,8 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 	if kb.PipelineVersionID != nil {
 		item["pipeline_version_id"] = *kb.PipelineVersionID
 	}
-	// Design section 6.3 (! indicator): true when a pinned version is no longer
-	// the latest of its canvas. Purely informational; never blocks parsing.
+	// True when a pinned version is no longer the latest of its canvas. Purely
+	// informational; never blocks parsing.
 	item["pipeline_version_outdated"] = pipelineVersionOutdated(ctx, kb.PipelineID, kb.PipelineVersionID)
 	if kb.GraphragTaskID != nil {
 		item["graphrag_task_id"] = *kb.GraphragTaskID

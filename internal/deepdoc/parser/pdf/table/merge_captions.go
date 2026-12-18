@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -205,11 +221,6 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 		if sections[idx].LayoutType == pdf.LayoutTypeTable {
 			injectCaption(&sections[idx], texts)
 		} else {
-			// Non-table target (figure): keep the historical raw-text
-			// concatenation. The <caption> element is table-specific; wrapping a
-			// figure section's text in it would emit meaningless HTML in a figure
-			// section (which carries an image, not a table). Figure captions are
-			// out of this PR's scope, so preserve their pre-existing behavior.
 			appendRawCaptions(&sections[idx], texts)
 		}
 		// Either way the caption's text now lives in this section's chunk, so its
@@ -458,10 +469,11 @@ func appendRawCaptions(target *pdf.Section, captions []string) {
 	if b.Len() == 0 {
 		return
 	}
+	target.FigureCaption = b.String()
 	if target.Text != "" {
-		target.Text += "\n" + b.String()
+		target.Text += "\n" + target.FigureCaption
 	} else {
-		target.Text = b.String()
+		target.Text = target.FigureCaption
 	}
 }
 

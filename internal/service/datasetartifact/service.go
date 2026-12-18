@@ -3,6 +3,9 @@
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
 //  Unless required by applicable law or agreed to in writing, software
 //  distributed under the License is distributed on an "AS IS" BASIS,
@@ -247,13 +250,11 @@ func wikiPageOrderBy() *types.OrderByExpr {
 
 // ListWikiPages lists wiki pages for a dataset with optional page_type/topic/
 // keywords filters and pagination. keywords is a case-insensitive substring
-// match over title/slug/summary, mirroring Python list_wiki_pages.
+// match over title/slug/summary.
 func (s *DatasetArtifactService) ListWikiPages(ctx context.Context, tenantID, datasetID, pageType, topic, keywords string, page, pageSize int) ([]WikiPageItem, int64, error) {
-	// Only surface the merged dataset-level pages. Each unique (page_type, slug)
-	// can also have a per-document source row (available_int=0); without this
-	// filter the same entity/concept would appear once per source doc. Python's
-	// list_wiki_pages has no such duplication because its writer emits one row
-	// per page, so mirror that by selecting the merged rows (available_int=1).
+	// Only surface the merged dataset-level pages (available_int=1). Each unique
+	// (page_type, slug) can also have a per-document source row (available_int=0);
+	// without this filter the same entity/concept would appear once per source doc.
 	filter := map[string]interface{}{
 		"type_kwd":      []string{CompileKwdWikiPage},
 		"available_int": 1, // merged dataset-level rows only (see engine available_int handling)
@@ -442,10 +443,9 @@ type WikiPageDetail struct {
 
 // GetWikiPage returns a single wiki page by page_type and slug.
 func (s *DatasetArtifactService) GetWikiPage(ctx context.Context, tenantID, datasetID, pageType, slug string) (*WikiPageDetail, error) {
-	// Match Python's get_wiki_page contract (dataset_api_service.py): slug_kwd
-	// is stored as the full "<page_type>/<slug>" form, and list_wiki_pages
-	// returns the bare slug. Reconstruct the full form deterministically so the
-	// filter matches the stored value exactly.
+	// slug_kwd is stored as the full "<page_type>/<slug>" form while
+	// ListWikiPages returns the bare slug. Reconstruct the full form
+	// deterministically so the filter matches the stored value exactly.
 	slugKwd := pageType + "/" + slug
 	filter := map[string]interface{}{
 		"type_kwd":      []string{CompileKwdWikiPage},
@@ -2115,16 +2115,14 @@ func toStringSlice(v interface{}) []string {
 var claimRowTypes = []string{"claim", "fact", "conclusion"}
 
 // ListDocumentStructureClaims pages one document's claim/evidence rows
-// (entity_type_kwd="claim"), mirroring Python
-// structure_graph_common.list_claim_rows + chunk_api.get_document_structure_claims.
+// (entity_type_kwd="claim").
 //
-// “chunkIDs“ narrows the page to claims sourced from those chunks — the tree
+// `chunkIDs` narrows the page to claims sourced from those chunks — the tree
 // UI passes a leaf cluster's members when the user expands it; without it the
-// endpoint pages the whole document. “templateID“ scopes by
-// compilation_template_ids; unlike Python we deliberately do NOT narrow by
-// compile_kwd on top of it: rows of one template always share one stamped
-// compile_kwd, so the template id alone scopes identically (Python's own
-// lookup there is documented as best-effort).
+// endpoint pages the whole document. `templateID` scopes by
+// compilation_template_ids without additionally narrowing by compile_kwd: rows
+// of one template always share one stamped compile_kwd, so the template id
+// alone scopes identically.
 func (s *DatasetArtifactService) ListDocumentStructureClaims(ctx context.Context, tenantID, datasetID, documentID, templateID string, chunkIDs []string, offset, limit int) ([]map[string]interface{}, int64, error) {
 	if limit < 1 {
 		limit = 1

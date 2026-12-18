@@ -53,6 +53,12 @@ type SearchRequest struct {
 	// Sorting and ranking
 	OrderBy     *OrderByExpr       // Order by expression (asc/desc on fields)
 	RankFeature map[string]float64 // Rank features for learning to rank
+	// TrackScores asks the engine to compute relevance scores even when an
+	// explicit sort is given. ES and OpenSearch drop _score (report null) once a
+	// field sort is applied unless tracking is requested, so any caller that
+	// reads the per-hit relevance after sorting — memory's per-arm fusion, for
+	// one — must set this. It costs the scoring pass, so it stays opt-in.
+	TrackScores bool
 }
 
 // SearchResult unified search result for all engines

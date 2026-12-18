@@ -76,12 +76,10 @@ export const IntegrationActionButton = ({
   ...props
 }: IntegrationActionButtonProps) => (
   <Button
-    variant="ghost"
+    variant={danger ? 'delete' : 'ghost'}
     className={cn(
       'rounded-lg px-2 py-1 bg-transparent',
-      danger
-        ? 'hover:bg-state-error-5 hover:text-state-error'
-        : 'hover:bg-bg-card',
+      !danger && 'hover:bg-bg-card',
       className,
     )}
     {...props}

@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
-	"go.uber.org/zap"
 	"google.golang.org/api/iterator"
 )
 
@@ -272,20 +271,12 @@ func (m *GCSStorage) Copy(ctx context.Context, srcBucket, srcObject, destBucket,
 
 // Move moves an object from source to destination
 func (m *GCSStorage) Move(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
-	if m.Copy(ctx, srcBucket, srcPath, destBucket, destPath) {
-		if err := m.Remove(ctx, srcBucket, srcPath); err != nil {
-			common.Warn("Failed to remove source object after copy", zap.String("bucket", srcBucket), zap.String("key", srcPath), zap.Error(err))
-			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			err = m.Remove(rollbackCtx, destBucket, destPath)
-			if err != nil {
-				common.Warn("Failed to roll back copied destination object", zap.String("bucket", destBucket), zap.String("key", destPath), zap.Error(err))
-			}
-			return false
-		}
-		return true
-	}
-	return false
+	return moveWithRollback(ctx, srcBucket, srcPath, destBucket, destPath,
+		func() bool { return m.ObjExist(ctx, srcBucket, srcPath) },
+		func() bool { return m.Copy(ctx, srcBucket, srcPath, destBucket, destPath) },
+		func(rctx context.Context) error { return m.Remove(rctx, srcBucket, srcPath) },
+		func(rctx context.Context) error { return m.Remove(rctx, destBucket, destPath) },
+	)
 }
 
 func (m *GCSStorage) Close() error {
