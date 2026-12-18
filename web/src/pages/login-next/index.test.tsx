@@ -17,11 +17,14 @@ jest.mock('@/hooks/use-system-request', () => ({
 
 jest.mock('@/hooks/auth-hooks', () => ({
   useAuth: () => ({ isLogin: false }),
+  useOAuthLoginError: jest.fn(),
 }));
 
 jest.mock('@/hooks/use-login-request', () => ({
   useLogin: () => ({ login: jest.fn(), loading: false }),
   useRegister: () => ({ register: jest.fn(), loading: false }),
+  useLoginChannels: () => ({ channels: [], loading: false }),
+  useLoginWithChannel: () => jest.fn(),
 }));
 
 jest.mock('react-router', () => ({
@@ -38,6 +41,7 @@ jest.mock('react-i18next', () => ({
 }));
 
 jest.mock('@/utils', () => ({ rsaPsw: jest.fn() }));
+jest.mock('@/components/svg-icon', () => () => null);
 jest.mock('@/components/spotlight', () => () => null);
 jest.mock('./bg', () => ({ BgSvg: () => null }));
 jest.mock('./card', () => ({

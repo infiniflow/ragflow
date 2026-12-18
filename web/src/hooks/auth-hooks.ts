@@ -14,11 +14,14 @@
  *  limitations under the License.
  */
 
+import message from '@/components/ui/message';
 import { useEnterpriseAuthRedirect } from '@/ee/hooks/auth-hooks-private';
 import authorizationUtil, {
   type CredentialStorage,
 } from '@/utils/authorization-util';
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router';
 
 export const useAuth = (
   credentialStorage: CredentialStorage = authorizationUtil,
@@ -32,4 +35,33 @@ export const useAuth = (
   }, [credentialStorage]);
 
   return { isLogin, redirectUrl };
+};
+
+enum OAuthLoginError {
+  Cancelled = 'sso_cancelled',
+  SessionExpired = 'sso_session_expired',
+  NotPermitted = 'sso_not_permitted',
+}
+
+const OAuthLoginErrorMessageKeys: Record<string, string> = {
+  [OAuthLoginError.Cancelled]: 'login.ssoCancelled',
+  [OAuthLoginError.SessionExpired]: 'login.ssoSessionExpired',
+  [OAuthLoginError.NotPermitted]: 'login.ssoNotPermitted',
+};
+
+/** Shows the localized message for the `?error=` code an SSO callback redirect carries and removes it from the URL. */
+export const useOAuthLoginError = () => {
+  const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const error = searchParams.get('error');
+
+  useEffect(() => {
+    if (!error) {
+      return;
+    }
+    message.error(t(OAuthLoginErrorMessageKeys[error] ?? 'login.ssoFailed'));
+    const next = new URLSearchParams(searchParams);
+    next.delete('error');
+    setSearchParams(next, { replace: true });
+  }, [error, searchParams, setSearchParams, t]);
 };

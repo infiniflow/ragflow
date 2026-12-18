@@ -60,9 +60,8 @@ func billingEnforceApps(_ *gin.Context, _ string) bool { return true }
 // storage quota.
 func billingEnforceStorage(_ *gin.Context, _ string, _ int64) bool { return true }
 
-// isOAuthLoginNoRoute reports the OAuth login URL with an empty channel: the
-// Python API resolves it to a Werkzeug MethodNotAllowed, and the community
-// edition has no OAuth routes, so HandleNoRoute has to reproduce that body.
+// isOAuthLoginNoRoute reports the OAuth login URL with an empty channel, which
+// matches no route; HandleNoRoute answers it with a MethodNotAllowed body.
 func isOAuthLoginNoRoute(c *gin.Context) bool {
 	return c.Request.Method == http.MethodGet && c.Request.URL.Path == "/api/v1/auth/login/"
 }

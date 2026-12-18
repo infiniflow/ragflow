@@ -22,6 +22,7 @@ import '../tailwind.css';
 import App from './app';
 import './global.less';
 import { initLanguage } from './locales/config';
+import { storeAuthorizationFromSsoLogin } from './utils/authorization-util';
 import { fetchDeploymentType } from '@/ee/services/deployment-service';
 
 // Vite dispatches `vite:preloadError` when a lazily imported chunk fails to
@@ -42,7 +43,8 @@ window.addEventListener('vite:preloadError', (event) => {
   window.location.reload();
 });
 
-initLanguage()
+storeAuthorizationFromSsoLogin()
+  .then(() => initLanguage())
   .then(() => fetchDeploymentType())
   .then(() => {
     ReactDOM.createRoot(document.getElementById('root')!).render(
