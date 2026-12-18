@@ -249,8 +249,8 @@ var utf8BOM = []byte("\ufeff")
 
 // DecodeToUTF8 converts arbitrary data bytes into UTF-8.
 // If data is already valid UTF-8, it returns data untouched with encoding "utf-8".
-// A leading byte-order mark is dropped on every path, as Python's decode_text
-// does, so it never leaks into the first heading, CSV header, or JSON token.
+// A leading byte-order mark is dropped on every path so it never leaks into
+// the first heading, CSV header, or JSON token.
 // hint can be:
 //   - An explicit charset label (e.g. "gbk", "gb2312", "big5", from MIME headers)
 //   - A MIME Content-Type (e.g. "text/html", "application/xhtml+xml", "text/csv", "text/plain")

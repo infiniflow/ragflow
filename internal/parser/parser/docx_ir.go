@@ -492,10 +492,9 @@ func pushDOCXHeading(stack []docxHeading, level int, text string) []docxHeading 
 	return append(stack, docxHeading{level: level, text: text})
 }
 
-// docxHeadingLocationCaption renders the heading outline as a table
-// location caption, mirroring Python's Docx.__get_nearest_title, which
-// injected "<caption>Table Location: {hierarchy}</caption>" into the table
-// HTML. It returns "" when the table sits under no heading.
+// docxHeadingLocationCaption renders the heading outline as a
+// "Table Location: {hierarchy}" table caption. It returns "" when the
+// table sits under no heading.
 func docxHeadingLocationCaption(headings []docxHeading) string {
 	if len(headings) == 0 {
 		return ""

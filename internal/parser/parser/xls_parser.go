@@ -89,9 +89,7 @@ func (p *XLSParser) ParseWithResult(ctx context.Context, filename string, data [
 		// Continue with the local BIFF8 parser.
 	default:
 		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for XLS; treat them as the default BIFF8 path,
-		// matching Python's behaviour where parse_method is irrelevant
-		// for spreadsheet processing.
+		// are meaningless for XLS; fall through to the default BIFF8 path.
 	}
 
 	items, sheetsCount, err := parseBIFF8Bytes(ctx, data)
