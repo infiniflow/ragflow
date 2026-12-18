@@ -33,9 +33,19 @@ export const MemoryOptions = (t: TFunction) => [
 // matches DefaultMemoryTypes() on the server.
 export const defaultMemoryTypes = [MemoryType.Facts];
 // raw is always stored by the API, so the pipeline selector offers only the
-// extraction pipeline a user can opt into.
+// extraction pipeline a user can opt into. The built-in tag mirrors the dataset
+// parser dropdown's leaf label (name + built-in badge).
 export const memoryPipelineOptions = (t: TFunction) =>
-  MemoryOptions(t).filter((option) => option.value !== MemoryType.Raw);
+  MemoryOptions(t)
+    .filter((option) => option.value !== MemoryType.Raw)
+    .map((option) => ({
+      ...option,
+      suffix: (
+        <span className="ml-1 rounded-md bg-bg-card px-1.5 py-0.5 text-xs text-text-secondary">
+          {t('knowledgeConfiguration.builtInSuffix').trim()}
+        </span>
+      ),
+    }));
 // The selection is what the compiler is asked to produce, so it belongs in the
 // create form rather than being fixed.
 export const createMemoryFields = (t: TFunction) =>

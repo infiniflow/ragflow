@@ -394,10 +394,10 @@ export default {
       memoryTypeTooltip: `Raw: The raw dialogue content between the user and the agent (Required by default).
 Memory facts: Facts extracted from the conversation, built into a hindsight-style fact graph.`,
       raw: 'raw',
-      memoryFacts: 'memory facts',
+      memoryFacts: 'Memory Facts',
       memoryPipeline: 'Compilation pipeline',
       memoryPipelineTip:
-        'Which built-in pipeline extracts this memory. memory facts is the default: it extracts the facts in the conversation and builds the fact graph.',
+        'Which built-in pipeline extracts this memory. Memory Facts is the default: it extracts the facts in the conversation and builds the fact graph.',
       editName: 'Edit name',
       memory: 'Memory',
       createMemory: 'Create memory',
