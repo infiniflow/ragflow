@@ -206,18 +206,25 @@ func (p *MetaFilterPushdownPlan) SourceFields() []string {
 // nothing to check it is ExtractDocIDs, and the query it read was the same one
 // as before.
 //
-// An error means the hits could not be judged; the caller declines the
-// push-down rather than return a pruned result it cannot vouch for.
+// A result it judged is never nil, not even when nothing survives: the query
+// ran and every hit was weighed, which is as definitive as a search that
+// matched nothing. nil comes back only with an error, which means the hits
+// could not be judged at all and the caller declines the push-down rather than
+// return a pruned result it cannot vouch for.
 func (p *MetaFilterPushdownPlan) VerifiedDocIDs(response map[string]interface{}) ([]string, error) {
 	if !p.needsStoredDates() {
-		return ExtractDocIDs(response), nil
+		docIDs := ExtractDocIDs(response)
+		if docIDs == nil {
+			return nil, errUnusableResponse
+		}
+		return docIDs, nil
 	}
 
 	hits, _, usable := searchHits(response)
 	if !usable {
 		return nil, errUnusableResponse
 	}
-	var docIDs []string
+	docIDs := make([]string, 0, len(hits))
 	for _, hit := range hits {
 		docID := docIDOfHit(hit)
 		if docID == "" {

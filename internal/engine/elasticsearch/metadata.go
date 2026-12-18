@@ -855,15 +855,9 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 		return nil
 	}
 
-	// Extract doc IDs before the cap check so we can use uniqueDocIDs to
-	// detect silent truncation when the ES total isn't available.
-	docIDs := metafilter.ExtractDocIDs(result)
-	if docIDs == nil {
-		// nil is the engine's "push-down not viable" signal; a successful
-		// query with no hits is a definitive empty result.
-		docIDs = []string{}
-	}
-	uniqueDocIDs := esoscommon.DedupeStrings(docIDs)
+	// Doc IDs come out before the cap check, so silent truncation can still be
+	// detected from the slice itself when the reported total is unavailable.
+	uniqueDocIDs := esoscommon.DedupeStrings(metafilter.ExtractDocIDs(result))
 
 	// Detect silent truncation: the push-down is a fast path, not the
 	// system of record. If the query matched more than metaPushdownMaxSize
@@ -902,10 +896,11 @@ func (e *Engine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB,
 			zap.Strings("kbIDs", kbIDs), zap.Error(err))
 		return nil
 	}
-	// A result the verification empties returns nil, the same as a search that
-	// matched nothing, so the caller filters in memory. Making it an empty
-	// slice here would be a definitive "no documents" built on a convention
-	// the push-down does not use for zero hits either (issue #23514).
+	// A result the verification empties is as definitive as a search that
+	// matched nothing: the query ran, every hit was judged, and no document
+	// survived. nil is this method's "push-down not viable" signal, so the
+	// empty answer has to be an empty slice, or the caller scans the whole
+	// metadata set in memory for a filter that is already answered.
 	return verified
 }
 

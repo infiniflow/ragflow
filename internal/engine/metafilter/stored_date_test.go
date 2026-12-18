@@ -266,3 +266,63 @@ func TestVerifiedDocIDsKeepsAMemberThatIsNotADay(t *testing.T) {
 		t.Fatalf("doc IDs = %v, want the day and the midnight the membership names, not the afternoon", got)
 	}
 }
+
+// A verification that drops every candidate still answers the question: the
+// query ran, each hit was weighed against its stored value, and no document
+// holds the day. An empty slice says so; nil would send the caller back to
+// scan the whole metadata set for a filter already answered.
+func TestVerifiedDocIDsEmptiedByTheCheckIsDefinitive(t *testing.T) {
+	plan, err := PlanPushdown([]map[string]interface{}{
+		{"key": "date", "op": "=", "value": "2026-04-23"},
+	}, "and", dateTypedField)
+	if err != nil {
+		t.Fatalf("PlanPushdown: %v", err)
+	}
+	response := map[string]interface{}{"hits": map[string]interface{}{"hits": []interface{}{
+		map[string]interface{}{
+			"_id":             "doc-midnight",
+			"matched_queries": []interface{}{"c0"},
+			"_source":         map[string]interface{}{"meta_fields": map[string]interface{}{"date": "2026-04-23T00:00:00"}},
+		},
+	}}}
+	docIDs, err := plan.VerifiedDocIDs(response)
+	if err != nil {
+		t.Fatalf("VerifiedDocIDs: %v", err)
+	}
+	if docIDs == nil {
+		t.Fatal("doc IDs = nil, want an empty slice: the check emptied a result it could judge")
+	}
+	if len(docIDs) != 0 {
+		t.Fatalf("doc IDs = %v, want none: the stored instant is not the stored day", docIDs)
+	}
+}
+
+// A response whose shape cannot be read is not an empty result. Either way the
+// caller falls back, but it has to be told why, so the two never collapse into
+// the same answer.
+func TestVerifiedDocIDsRefusesAnUnusableResponse(t *testing.T) {
+	for name, response := range map[string]map[string]interface{}{
+		"no hits root":    {},
+		"hits not a list": {"hits": map[string]interface{}{"hits": "none"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, withCheck := range []bool{true, false} {
+				conditions := []map[string]interface{}{{"key": "author", "op": "=", "value": "alice"}}
+				if withCheck {
+					conditions = []map[string]interface{}{{"key": "date", "op": "=", "value": "2026-04-23"}}
+				}
+				plan, err := PlanPushdown(conditions, "and", dateTypedField)
+				if err != nil {
+					t.Fatalf("PlanPushdown: %v", err)
+				}
+				docIDs, err := plan.VerifiedDocIDs(response)
+				if err == nil {
+					t.Fatalf("stored check %v: VerifiedDocIDs error = nil, want the response refused", withCheck)
+				}
+				if docIDs != nil {
+					t.Fatalf("stored check %v: doc IDs = %v, want nil with the error", withCheck, docIDs)
+				}
+			}
+		})
+	}
+}

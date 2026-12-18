@@ -499,3 +499,33 @@ func TestMetadataPushdownJudgesTheCapBeforeVerifying(t *testing.T) {
 		t.Fatalf("doc IDs = %d ids, want the fallback: the page was full and the total unknown", len(got))
 	}
 }
+
+// A result the verification empties is still an answer. The index cannot tell
+// a stored day from that day's midnight, so the hit comes back and the stored
+// value decides; when nothing survives, the caller must get the empty slice
+// that says "no document holds that day" rather than nil, which would send it
+// to scan the whole metadata set for a filter already answered.
+func TestMetadataPushdownEmptiedByTheStoredValueIsDefinitive(t *testing.T) {
+	db := kbOnlyDB(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		if r.Method == http.MethodHead {
+			return
+		}
+		if serveMetaMapping(w, r) {
+			return
+		}
+		fmt.Fprint(w, `{"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-midnight",`+
+			`"matched_queries":["c0"],"_source":{"id":"doc-midnight","meta_fields":{"date":"2026-04-23T00:00:00"}}}]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "date", "op": "=", "value": "2026-04-23"}}
+	got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and")
+	if got == nil {
+		t.Fatal("result emptied by the stored value = nil, want non-nil empty slice so callers treat it as definitive")
+	}
+	if len(got) != 0 {
+		t.Fatalf("result = %v, want empty: the stored instant is not the stored day", got)
+	}
+}
