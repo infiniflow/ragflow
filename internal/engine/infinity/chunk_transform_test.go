@@ -543,6 +543,22 @@ func TestDecodeVarcharJSONFieldsRoundTripsTagFeatures(t *testing.T) {
 	}
 }
 
+func TestFormatRankFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		weight float64
+		want   string
+	}{
+		{0.25, "tag_feas^finance^0.25"},
+		{0.75, "tag_feas^finance^0.75"},
+		{1.125, "tag_feas^finance^1.125"},
+		{4, "tag_feas^finance^4"},
+	} {
+		if got := formatRankFeatures(map[string]float64{"finance": tc.weight}); got != tc.want {
+			t.Errorf("query weight %g formatted as %q, want %q", tc.weight, got, tc.want)
+		}
+	}
+}
+
 // TestDecodeVarcharJSONFieldsEmptyAndPreDecoded covers empty/nil text (→ {}),
 // an already decoded value, and that pagerank_fea is left untouched.
 func TestDecodeVarcharJSONFieldsEmptyAndPreDecoded(t *testing.T) {

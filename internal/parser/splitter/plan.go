@@ -15,7 +15,6 @@
 package splitter
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -23,8 +22,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ledongthuc/pdf"
-
+	"ragflow/internal/deepdoc/parser/pdf/safereader"
 	doctype "ragflow/internal/deepdoc/parser/type"
 )
 
@@ -43,7 +41,7 @@ func GetPDFPageCount(ctx context.Context, pdfData []byte) int {
 	if ctx.Err() != nil {
 		return 0
 	}
-	r, err := pdf.NewReader(bytes.NewReader(pdfData), int64(len(pdfData)))
+	r, err := safereader.New(pdfData)
 	if err != nil {
 		return 0
 	}

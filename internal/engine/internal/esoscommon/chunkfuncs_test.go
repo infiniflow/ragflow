@@ -162,17 +162,24 @@ func TestFormatOrderedTagFeas(t *testing.T) {
 	if _, ok := esoscommon.FormatOrderedTagFeas(nil); ok {
 		t.Error("nil should be false")
 	}
-	// map[string]int sorted by score desc, key asc tiebreak
-	raw, ok := esoscommon.FormatOrderedTagFeas(map[string]int{"b": 1, "a": 2})
-	if !ok {
-		t.Fatal("map should encode")
-	}
-	var dec map[string]int
-	if err := json.Unmarshal(raw, &dec); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if dec["a"] != 2 || dec["b"] != 1 {
-		t.Errorf("ordering/values wrong: %v", dec)
+	for _, tc := range []struct {
+		input any
+		want  string
+	}{
+		{map[string]int{"a": 1, "b": 2}, `{"b":2,"a":1}`},
+		{
+			map[string]float64{"finance": 0.25, "travel": 0.4, "books": 0.25, "food": 4},
+			`{"food":4,"travel":0.4,"books":0.25,"finance":0.25}`,
+		},
+		{
+			map[string]any{"low": json.Number("0.25"), "high": json.Number("8.7"), "mid": 5.6, "whole": int64(9007199254740993)},
+			`{"whole":9007199254740993,"high":8.7,"mid":5.6,"low":0.25}`,
+		},
+	} {
+		raw, ok := esoscommon.FormatOrderedTagFeas(tc.input)
+		if !ok || string(raw) != tc.want {
+			t.Errorf("FormatOrderedTagFeas(%v) = (%s, %v), want (%s, true)", tc.input, raw, ok, tc.want)
+		}
 	}
 	// empty map -> "{}" with ok true
 	if raw, ok := esoscommon.FormatOrderedTagFeas(map[string]int{}); !ok || string(raw) != "{}" {

@@ -82,7 +82,7 @@ export function DynamicPageRange({ prefix }: CommonProps) {
             <Button
               className="ml-4"
               size="icon"
-              variant="outline"
+              variant="delete"
               type="button"
               onClick={() => remove(index)}
             >

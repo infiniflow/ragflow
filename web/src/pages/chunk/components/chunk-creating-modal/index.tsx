@@ -1,6 +1,11 @@
 import EditTag from '@/components/edit-tag';
 import { FileUploader } from '@/components/file-uploader';
 import Image from '@/components/image';
+import { TagFeatureItem } from '@/components/tag-feature-item';
+import {
+  transformTagFeaturesArrayToObject,
+  transformTagFeaturesObjectToArray,
+} from '@/components/tag-feature-item/utils';
 import Divider from '@/components/ui/divider';
 import {
   Form,
@@ -26,11 +31,6 @@ import type { ChunkDocType } from '@/interfaces/database/dataset';
 import React, { useCallback, useEffect, useState } from 'react';
 import { FieldValues, FormProvider, useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import {
-  transformTagFeaturesArrayToObject,
-  transformTagFeaturesObjectToArray,
-} from '../../utils';
-import { TagFeatureItem } from './tag-feature-item';
 
 interface kFProps {
   doc_id: string;
@@ -287,9 +287,6 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
               {t('chunk.enabled')}
               <Switch checked={checked} onCheckedChange={handleCheck} />
             </div>
-            {/* <div className="flex items-center gap-1" onClick={handleRemove}>
-              <Trash2 size={16} /> {t('common.delete')}
-            </div> */}
           </Space>
         </section>
       )}

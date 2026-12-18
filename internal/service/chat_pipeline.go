@@ -426,20 +426,11 @@ func (s *ChatPipelineService) AsyncChat(
 	// The engine dispatch hands the caller's identity to the engine runs below;
 	// the regular pipeline phases read it from ctx themselves.
 	userID := permission.UserIDFromContext(ctx)
-	// mode 8 needs a configured shared Codex app-server AND a dialog model that
-	// speaks the Responses wire API. Without either, fall back to the regular
-	// pipeline (and never leak an unconfigured engine to a caller) — the honest
-	// reading of "the engine it asked for is not available here", mirroring how a
-	// level-5 turn with no KBs drops to the regular branch.
 	if selectedEngine == engineCodex {
-		if !codexConfigured() {
-			common.WarnCtx(ctx, "codex (mode 8) requested but no codex.endpoint/mcp_public_base is configured; using the regular pipeline",
-				zap.String("chat_id", chat.ID))
-			selectedEngine = ""
-		} else if !s.codexResponsesCapable(ctx, userID, chat) {
-			common.WarnCtx(ctx, "codex (mode 8) requires a Responses-API dialog model; using the regular pipeline",
-				zap.String("chat_id", chat.ID))
-			selectedEngine = ""
+		var fallback *chatModeFallback
+		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs)
+		if report, _ := ctx.Value(reportChatModeFallbackKey{}).(func(*chatModeFallback)); fallback != nil && report != nil {
+			report(fallback)
 		}
 	}
 	if exec := currentExecution(ctx); exec != nil && selectedEngine != engineCodex {
@@ -5724,6 +5715,14 @@ const reasoningLevelCodex = 8
 // agenticEngine names the engine a turn runs on. The zero value means the regular
 // chat pipeline.
 type agenticEngine string
+
+type chatModeFallback struct {
+	Reason     string `json:"reason"`
+	ActualMode string `json:"actual_mode"`
+}
+
+// The completion writer observes mode changes before the pipeline starts streaming.
+type reportChatModeFallbackKey struct{}
 
 const (
 	// engineAgenticRAG is mode 5: the plain eino ReAct explorer (direct answer).

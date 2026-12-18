@@ -2,6 +2,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -89,9 +90,8 @@ export function DatasetDropdown({
                 }}
                 title={t('deleteModal.delDataset')}
               >
-                <DropdownMenuItem
+                <DeleteDropdownMenuItem
                   justifyBetween={false}
-                  className="text-state-error"
                   onSelect={(e) => {
                     e.preventDefault();
                   }}
@@ -100,7 +100,7 @@ export function DatasetDropdown({
                   }}
                 >
                   <Trash2 /> {t('common.delete')}
-                </DropdownMenuItem>
+                </DeleteDropdownMenuItem>
               </ConfirmDeleteDialog>
             </>
           }

@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
-	"ragflow/internal/utility"
 	"sort"
 	"time"
 
@@ -117,6 +116,7 @@ type dueSyncTaskRow struct {
 	ConnectorRefreshFreq int64          `gorm:"column:connector_refresh_freq"`
 	ConnectorPruneFreq   int64          `gorm:"column:connector_prune_freq"`
 	ConnectorConfig      entity.JSONMap `gorm:"column:connector_config"`
+	ConnectorSource      string         `gorm:"column:connector_source"`
 }
 
 // ScheduledSyncTask contains one scheduled task and its connector scheduling settings.
@@ -125,6 +125,7 @@ type ScheduledSyncTask struct {
 	ConnectorRefreshFreq int64
 	ConnectorPruneFreq   int64
 	ConnectorConfig      entity.JSONMap
+	ConnectorSource      string
 }
 
 // ScheduledSyncTaskCursor identifies the last row from a scheduled task page.
@@ -147,7 +148,7 @@ func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor 
 	var rows []dueSyncTaskRow
 	query := d.db.WithContext(ctx).
 		Model(&entity.SyncLogs{}).
-		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config").
+		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config, connector.source AS connector_source").
 		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
 		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
 		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
@@ -168,6 +169,7 @@ func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor 
 			ConnectorRefreshFreq: row.ConnectorRefreshFreq,
 			ConnectorPruneFreq:   row.ConnectorPruneFreq,
 			ConnectorConfig:      row.ConnectorConfig,
+			ConnectorSource:      row.ConnectorSource,
 		})
 	}
 	return tasks, nil
@@ -178,7 +180,7 @@ func (d *SyncTaskDAO) GetScheduledTask(ctx context.Context, taskID string) (Sche
 	var row dueSyncTaskRow
 	if err := d.db.WithContext(ctx).
 		Model(&entity.SyncLogs{}).
-		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config").
+		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config, connector.source AS connector_source").
 		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
 		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
 		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
@@ -191,6 +193,7 @@ func (d *SyncTaskDAO) GetScheduledTask(ctx context.Context, taskID string) (Sche
 		ConnectorRefreshFreq: row.ConnectorRefreshFreq,
 		ConnectorPruneFreq:   row.ConnectorPruneFreq,
 		ConnectorConfig:      row.ConnectorConfig,
+		ConnectorSource:      row.ConnectorSource,
 	}, nil
 }
 
@@ -628,7 +631,7 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
 		}
-		if !utility.ConfigBool(taskContext.Connector.Config, "sync_deleted_files") {
+		if !SyncDeletedFilesEnabled(taskContext.Connector.Source, taskContext.Connector.Config) {
 			return nil
 		}
 		var err error

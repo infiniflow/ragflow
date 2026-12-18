@@ -394,6 +394,15 @@ func (s *MCPService) GetMCPServer(ctx context.Context, mcpID string) (*entity.MC
 }
 
 func (s *MCPService) ExportMCPServer(ctx context.Context, mcpID string) (*ExportMCPServerResponse, common.ErrorCode, error) {
+	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(ctx, permission.ResourceRef{Kind: permission.ResourceKindMCPServer, ID: mcpID})
+	if err != nil {
+		code, normalized := permissionresponse.NormalizeHidden(err)
+		return nil, code, normalized
+	}
+	if access.PermissionMask&permission.ResourcePermissionOwner == 0 {
+		code, normalized := permissionresponse.NormalizeHidden(permission.ErrPermissionDenied)
+		return nil, code, normalized
+	}
 	server, code, err := s.GetMCPServer(ctx, mcpID)
 	if err != nil {
 		return nil, code, err
@@ -551,10 +560,10 @@ func headerOrVariablesChanged(req UpdateMCPServerRequest) bool {
 	return false
 }
 
-// ListMCPServers lists MCP servers belonging to a tenant the caller can use.
+// ListMCPServers lists usable MCP servers, optionally scoped to a tenant.
 func (s *MCPService) ListMCPServers(ctx context.Context, requestedTenantID, accessUserID string, ids []string, keywords string, page, pageSize int, orderby string, desc bool) (*ListMCPServersResponse, common.ErrorCode, error) {
 	tenantID := strings.TrimSpace(requestedTenantID)
-	if tenantID == "" {
+	if tenantID == "" && strings.TrimSpace(accessUserID) != "" {
 		var err error
 		tenantID, err = requireCurrentTenantID(ctx)
 		if errors.Is(err, permission.ErrMembershipNotFound) {
@@ -564,9 +573,12 @@ func (s *MCPService) ListMCPServers(ctx context.Context, requestedTenantID, acce
 			code, normalized := permissionresponse.NormalizeHidden(err)
 			return nil, code, normalized
 		}
-	} else if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
-		code, normalized := permissionresponse.NormalizeHidden(err)
-		return nil, code, normalized
+	}
+	if tenantID != "" {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
+			code, normalized := permissionresponse.NormalizeHidden(err)
+			return nil, code, normalized
+		}
 	}
 
 	checker := permission.NewDatabaseChecker(dao.DB)

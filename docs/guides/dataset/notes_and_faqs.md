@@ -119,7 +119,6 @@ A checklist for accelerating document parsing and indexing.
 
 Please note that some of your settings may consume a large amount of time. If you often find document parsing time-consuming, use the following checklist:
 
-- On the dataset configuration page, turn off **Use RAPTOR to enhance retrieval**.
-- Extracting the knowledge graph (GraphRAG) is time-consuming.
-- On the dataset configuration page, disable **Auto keyword** and **Auto question**, because both depend on the LLM.
-- v0.17.0+: If all PDFs in your dataset are pure text and do not require compute-intensive processing such as OCR (optical character recognition), TSR (table structure recognition), or DLA (document layout analysis), select **Naive** instead of **DeepDoc** or other time-consuming large model options in the **Document parser** drop-down menu. This significantly reduces document parsing time. In the RAGFlow open-source 1.0 release, DeepDoc performs these operations with CPU inference.
+- For parsing only, use a pipeline without **Compiler**. Knowledge compilation adds processing time.
+- In **Extractor**, disable keyword, question, summary, or metadata generation you do not need.
+- For text-based PDFs, use **Parser > PDF > Parser** to select **Naive** for simple text extraction when layout and OCR are unnecessary.

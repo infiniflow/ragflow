@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -36,10 +37,11 @@ import (
 // a random port and returns its host/port.
 func newEmbeddedNatsServer(t *testing.T) (string, int) {
 	t.Helper()
+	storeDir := t.TempDir()
 	opts := &server.Options{
 		Port:      -1,
 		JetStream: true,
-		StoreDir:  t.TempDir(),
+		StoreDir:  storeDir,
 		NoLog:     true,
 		NoSigs:    true,
 	}
@@ -55,6 +57,20 @@ func newEmbeddedNatsServer(t *testing.T) (string, int) {
 	t.Cleanup(func() {
 		ns.Shutdown()
 		ns.WaitForShutdown()
+		// WaitForShutdown stops the server goroutines but a late JetStream
+		// consumer/stream state file handle can still make testing.T's TempDir
+		// RemoveAll fail with "directory not empty". Retry until the store dir
+		// is removable so the framework cleanup becomes a no-op.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if err := os.RemoveAll(storeDir); err == nil {
+				break
+			} else if time.Now().After(deadline) {
+				t.Errorf("remove JetStream store dir %s: %v", storeDir, err)
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	})
 	addr := ns.Addr().(*net.TCPAddr)
 	return "127.0.0.1", addr.Port

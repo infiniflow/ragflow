@@ -1,4 +1,5 @@
 import { FilterCollection } from '@/components/list-filter-bar/interface';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { PageFrame } from '@/components/page-frame';
 import SvgIcon from '@/components/svg-icon';
 import { useIsDarkTheme } from '@/components/theme-provider';
@@ -286,7 +287,7 @@ const FileLogsPage: FC = () => {
       />
 
       {/* Table */}
-      {active === LogTabs.DATASOURCE_LOGS ? (
+      {!IS_DESKTOP_BUILD && active === LogTabs.DATASOURCE_LOGS ? (
         <DataSourceLogsTable datasetId={datasetId} />
       ) : (
         <FileLogsTable

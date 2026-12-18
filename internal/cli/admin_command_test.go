@@ -28,6 +28,33 @@ import (
 	"testing"
 )
 
+func TestAdminActivateUserSendsEmailAndBoolean(t *testing.T) {
+	var requests atomic.Int32
+	client := newTestHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if r.Method != http.MethodPut || r.URL.Path != "/api/v1/admin/users/user@example.com/status" || body["enabled"] != false {
+			t.Errorf("activation request = %s %s %v", r.Method, r.URL, body)
+		}
+		io.WriteString(w, `{"code":0}`)
+	}))
+	client.LoginToken = new("admin-token")
+	c := &CLI{Config: &CommandLineConfig{CLIMode: AdminMode}, AdminServerClient: client}
+	cmd, err := NewParser("ALTER USER ACTIVE 'user@example.com' off;").Parse(AdminMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecuteCommand(1, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requests = %d, want 1", got)
+	}
+}
+
 func TestAdminListUserAgentsCommandPassesOptions(t *testing.T) {
 	tests := []struct {
 		options, query, message string

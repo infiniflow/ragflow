@@ -151,6 +151,7 @@ export enum Operator {
   AnySearchSearch = 'AnySearchSearch',
   AnySearchDiscover = 'AnySearchDiscover',
   AnySearchExtract = 'AnySearchExtract',
+  OneCLIRequest = 'OneCLIRequest',
   Datacircle = 'Datacircle',
   DocGenerator = 'DocGenerator',
   Placeholder = 'Placeholder',

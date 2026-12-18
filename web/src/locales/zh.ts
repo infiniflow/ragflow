@@ -137,6 +137,7 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: '帮助',
+      teamInvitation: '团队邀请',
     },
     home: {
       banner: '精选动态',
@@ -437,6 +438,28 @@ export default {
       noMoreData: '没有更多数据了',
       parserRequired: '分块方法必填',
       dataFlowRequired: '数据流必填',
+      dataSource: '数据来源',
+      dataSourceStandard: '标准',
+      dataSourceStandardHint: '创建后上传文件',
+      dataSourceFolder: '本地文件夹',
+      dataSourceFolderHint: '原处索引，不复制（桌面版）',
+      folderPath: '文件夹',
+      folderPathPlaceholder: '请选择文件夹',
+      pickFolder: '选择…',
+      pickFolderUnavailable:
+        '当前环境无法打开文件夹选择框，请直接输入绝对路径。',
+      folderBrowserTitle: '选择文件夹',
+      folderBrowserHint:
+        '在运行桌面后端的机器上浏览目录，原处索引所选文件夹，不复制文件。',
+      folderBrowserRoots: '磁盘',
+      folderBrowserUp: '上一级',
+      folderBrowserSelect: '选择此文件夹',
+      folderBrowserEmpty: '没有子文件夹',
+      folderBrowserLoading: '正在读取目录…',
+      folderBrowserFailed: '无法读取该目录。',
+      attachFolderFailed:
+        '数据集已创建，但文件夹关联失败；请进入数据集重新添加来源。',
+      folderPathRequired: '请先选择本地文件夹',
     },
     knowledgeDetails: {
       infoFields: {
@@ -446,6 +469,8 @@ export default {
         create_time: '创建时间',
         update_time: '更新时间',
       },
+      sourceRoot: '全部文件',
+      sourceDirectory: '所在目录',
       continueUpload: '继续上传',
       uploadPipelineDeletedTitle: '解析 Pipeline 不可用',
       uploadPipelineDeletedContent:
@@ -1032,7 +1057,7 @@ export default {
       tagName: '标签',
       tagMessage: '请选择标签',
       frequency: '频次',
-      frequencyMinMessage: '频次最小为 {{min}}',
+      frequencyPositiveMessage: '频次必须大于 0',
       frequencyMaxMessage: '频次最大为 {{max}}',
       searchTags: '搜索标签',
       tagCloud: '云',
@@ -1502,6 +1527,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       rssDescription:
         '连接公开的 RSS 或 Atom feed，并将 feed 条目同步到知识库。',
       confluenceDescription: '连接你的 Confluence 工作区以搜索文档内容。',
+      filesystemDescription: '直接索引本机上的文件夹，不复制文件。',
       s3Description: ' 连接你的 AWS S3 存储桶以导入和同步文件。',
       google_cloud_storageDescription:
         '连接你的 Google Cloud Storage 存储桶以导入和同步文件。',
@@ -1995,6 +2021,16 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       profilePage: '个人资料',
       preferences: '偏好设置',
       displayLanguage: '显示语言',
+      workingDirectory: '工作目录',
+      workingDirectoryDescription:
+        'RAGFlow 在这里保存数据库、对象存储与日志。保存只是记录选择：重启应用后才会使用新目录。',
+      workingDirectoryNoMigration:
+        '现有数据不会自动迁移：新目录从空开始，旧目录保持不变。',
+      workingDirectoryPick: '选择…',
+      workingDirectorySave: '保存',
+      workingDirectorySaved: '工作目录已保存',
+      workingDirectorySaveFailed: '工作目录保存失败',
+      workingDirectoryRestart: '已保存。重启应用后将使用新的工作目录。',
       avatar: '头像',
       avatarTip: '这会在你的个人主页展示',
       profileDescription: '在此更新您的照片和个人详细信息。',
@@ -3130,6 +3166,15 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       anySearchDiscover: 'AnySearch 领域发现',
       anySearchDiscoverDescription:
         '列出 AnySearch 当前支持的领域，以及各领域可用的垂直标签和参数，便于智能体选择有效的标签。',
+      oneCLIRequest: 'OneCLI',
+      oneCLIRequestDescription:
+        '让智能体在不持有密钥的情况下调用 API。请求经由 OneCLI 网关发出，由网关从您的保管库中加入密钥。只能访问您授予该智能体会话的服务，在 OneCLI 中结束或暂停会话即可停止调用。',
+      oneCLISessionToken: '会话令牌',
+      oneCLISessionTokenTip:
+        'OneCLI 智能体会话的令牌，以 oc_agent_ 开头。它不是 API Key：仅对该会话被授予的服务有效，会话结束后即失效。',
+      oneCLIApiUrl: 'OneCLI API 地址',
+      oneCLIApiUrlTip:
+        '使用 OneCLI Cloud 时留空。自托管 OneCLI 请填写其 API 地址。',
       anySearchExtract: 'AnySearch 网页提取',
       anySearchExtractDescription:
         '通过 AnySearch 读取单个网页并返回其文本。支持 HTML、文本、JSON 和 Markdown（不支持 PDF 或 Office 文件）。无需 API Key 即可使用。',
@@ -3654,6 +3699,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         anySearchSearch: '正在使用 AnySearch 搜索',
         anySearchDiscover: '正在查询 AnySearch 垂直领域',
         anySearchExtract: '正在使用 AnySearch 读取网页',
+        oneCLIRequest: '正在通过 OneCLI 调用 API',
         tavilyExtract: '读取网页内容',
         exeSQL: '查询数据库',
         google: '正在网上搜索',
@@ -3988,6 +4034,10 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       bulkManage: '批量管理',
       exitBulkManage: '退出批量管理',
       noServerSelected: '请至少选择一个 MCP 服务器',
+      preset: '预设',
+      presetPlaceholder: '选择预设（可选）',
+      presetTokenTip: '请在 Authorization Token 中填写你的 API 密钥。',
+      getApiKey: '获取 API 密钥',
     },
     search: {
       searchApps: '搜索',

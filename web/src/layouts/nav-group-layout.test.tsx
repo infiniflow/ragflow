@@ -24,13 +24,13 @@ function renderListPage(pathname: string) {
 
 describe('NavGroupLayout list page header', () => {
   it.each([
-    ['/datasets', 'header.dataset', 'sidebar.context'],
-    ['/memories', 'header.memories', 'sidebar.context'],
-    ['/chats', 'header.chat', 'sidebar.application'],
-    ['/searches', 'header.search', 'sidebar.application'],
+    ['/datasets', 'header.dataset', 'sidebar.context', true],
+    ['/memories', 'header.memories', 'sidebar.context', true],
+    ['/chats', 'header.chat', 'sidebar.application', true],
+    ['/searches', 'header.search', 'sidebar.application', true],
   ])(
     'renders %s with the title above tabs and the toolbar on the same row',
-    (pathname, tabLabel, title) => {
+    (pathname, tabLabel, title, hasTabIcon) => {
       renderListPage(pathname);
 
       const heading = screen.getByRole('heading', { name: title });
@@ -50,7 +50,11 @@ describe('NavGroupLayout list page header', () => {
         'md:justify-between',
       );
       expect(heading.querySelector('svg')).not.toBeInTheDocument();
-      expect(tab.querySelector('svg')).not.toBeInTheDocument();
+      if (hasTabIcon) {
+        expect(tab.querySelector('svg')).toBeInTheDocument();
+      } else {
+        expect(tab.querySelector('svg')).not.toBeInTheDocument();
+      }
     },
   );
 });

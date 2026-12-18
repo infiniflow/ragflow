@@ -241,6 +241,42 @@ func TestDispatchAdaptiveChapterPDF_ExecuteSplit(t *testing.T) {
 	}
 }
 
+// A panic inside a chapter worker must be converted into a task error. The
+// task-level recovery lives in the service package and cannot catch a panic
+// raised in this goroutine, so without a local recover the whole test binary
+// (and, in production, the worker process) would crash.
+func TestDispatchAdaptiveChapterPDF_ChapterPanicDoesNotCrash(t *testing.T) {
+	orig := pdfChapterDispatchSingle
+	defer func() { pdfChapterDispatchSingle = orig }()
+
+	pdfChapterDispatchSingle = func(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
+		panic("simulated backend panic")
+	}
+
+	pdfData := makeTestPDF(6)
+	setup := schema.ParserSetup{
+		"enable_adaptive_chapter_split": true,
+		"chapter_split_threshold":       4,
+		"chapter_max_pages":             3,
+		"chapter_min_pages":             2,
+		"chapter_concurrency":           2,
+	}
+	normalize := func(r parser.ParseResult) parser.ParseResult { return r }
+
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("chapter panic escaped dispatchAdaptiveChapterPDF: %v", r)
+		}
+	}()
+	_, handled, err := dispatchAdaptiveChapterPDF(t.Context(), nil, "bigdoc.pdf", pdfData, "tenant-1", setup, normalize)
+	if !handled {
+		t.Error("expected handled=true when a chapter panics")
+	}
+	if err == nil {
+		t.Fatal("expected an error from the panicking chapter, got nil")
+	}
+}
+
 func TestResolveSplitOptions_JSONTypes(t *testing.T) {
 	setup := schema.ParserSetup{
 		"chapter_split_threshold": float64(150),

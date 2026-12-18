@@ -289,15 +289,15 @@ Start with **Processed text**. To use **Questions**, first enable **Auto-questio
 
 **Pipeline** means using a custom **Ingestion Pipeline** as the dataset's parsing method. It is suitable for scenarios that require custom document processing logic or complex processing flows.
 
-Create and publish the pipeline in **Agent > Ingestion pipeline** before applying it to a Dataset. A saved draft alone is not selectable for parsing.
+Create and publish the pipeline in **Studio > Pipeline** before applying it to a Dataset. A saved draft alone is not selectable for parsing.
 
 1. Configure the pipeline, click **Save draft**, and resolve any **Checklist** issues.
 2. Click **Publish** and confirm to create a version.
 3. Open the Dataset's **Configuration > Parsing mode**.
 4. Expand the custom pipeline and select the published version you want to use within the same dropdown. There is no separate Version selector. **No published versions** means you must publish the pipeline first. Entries marked **Built in** can be selected directly.
-5. Click **Save**, then parse a sample document to validate the result.
+5. Click **Save**. If prompted to apply the settings to existing files, choose **Yes** to update them, then reparse a sample document.
 
-The Dataset retains its selected version when another version is published. To apply an update, select the new version in **Parsing mode**, save, and reparse the documents that need the updated processing. Existing chunks are not regenerated automatically.
+Publishing a version does not change the Dataset's selected version. To update existing files, select the new version, save, choose **Yes** when asked to apply the settings, then reparse the files. This replaces file-specific parser settings; **No** keeps them unchanged.
 
 > Note: For pipeline creation, node configuration, and flow orchestration, see [**Ingestion Pipeline**](../agent/ingestion_pipeline/create_ingestion_pipeline.md).
 
@@ -305,7 +305,7 @@ The Dataset retains its selected version when another version is published. To a
 
 Open **Extractor > Metadata > Settings** to configure metadata automatically generated during document parsing. Enable the **Metadata** switch for the settings to take effect during processing. The system supports two types of metadata: **Generation** and **Built-in**. You can configure them separately as needed.
 
-> Note: Changes in **Metadata generation settings** only take effect for newly parsed documents later. They do not automatically update documents that have already completed parsing. To apply the new configuration to existing documents, parse the relevant documents again.
+> To update existing documents, save the Dataset configuration, choose **Yes** when asked to apply parser settings, then reparse the files. This replaces their file-specific parser settings.
 
 #### Generation: Custom Metadata Generation
 

@@ -31,19 +31,33 @@ func Hash128(data string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// SyncState is the source-side state a synced document already records.
+type SyncState struct {
+	// Fingerprint is the stored content hash (content_hash).
+	Fingerprint string
+	// Revision is the cheap source revision (source_revision). It is empty for
+	// documents that predate revision tracking.
+	Revision string
+	// Locator is the stored source path (source_locator). It is empty for
+	// documents whose bytes RAGFlow holds.
+	Locator string
+}
+
 // ResolvedDocumentID contains legacy and new connector document IDs.
 type ResolvedDocumentID struct {
 	DocID             string
 	LegacyID          string
 	NewID             string
 	StoredFingerprint string
+	StoredRevision    string
+	StoredLocator     string
 }
 
 // DocumentStore reads existing connector documents.
 type DocumentStore interface {
 	ListIDs(ctx context.Context, kbID, sourceType string) (map[string]struct{}, error)
 	ListFingerprintsBySourceType(ctx context.Context, kbID, sourceType string) (map[string]string, error)
-	GetFingerprintsByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]string, error)
+	GetSyncStatesByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]SyncState, error)
 }
 
 // DocumentIDResolver applies Python-compatible legacy/new ID rules.
@@ -66,16 +80,24 @@ func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sou
 	legacyID := Hash128(connectorID + ":" + sourceID)
 	newID := Hash128(kbID + ":" + connectorID + ":" + sourceID)
 
-	fingerprints, err := r.store.GetFingerprintsByIDs(ctx, kbID, sourceType, []string{legacyID, newID})
+	states, err := r.store.GetSyncStatesByIDs(ctx, kbID, sourceType, []string{legacyID, newID})
 	if err != nil {
 		return ResolvedDocumentID{}, err
 	}
 
 	docID := newID
-	if _, ok := fingerprints[legacyID]; ok {
+	if _, ok := states[legacyID]; ok {
 		docID = legacyID
 	}
-	return ResolvedDocumentID{DocID: docID, LegacyID: legacyID, NewID: newID, StoredFingerprint: fingerprints[docID]}, nil
+	state := states[docID]
+	return ResolvedDocumentID{
+		DocID:             docID,
+		LegacyID:          legacyID,
+		NewID:             newID,
+		StoredFingerprint: state.Fingerprint,
+		StoredRevision:    state.Revision,
+		StoredLocator:     state.Locator,
+	}, nil
 }
 
 // GormDocumentStore reads documents from the current GORM database.
@@ -121,22 +143,29 @@ func (s *GormDocumentStore) ListFingerprintsBySourceType(ctx context.Context, kb
 	return result, nil
 }
 
-// GetFingerprintsByIDs returns fingerprints for the requested candidate IDs.
-func (s *GormDocumentStore) GetFingerprintsByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]string, error) {
+// GetSyncStatesByIDs returns the stored source-side state for the requested
+// candidate IDs.
+func (s *GormDocumentStore) GetSyncStatesByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]SyncState, error) {
 	var docs []entity.Document
 	if err := dao.GetDB().WithContext(ctx).
-		Select("id", "content_hash").
+		Select("id", "content_hash", "source_revision", "source_locator").
 		Where("kb_id = ? AND source_type = ? AND id IN ?", kbID, sourceType, ids).
 		Find(&docs).Error; err != nil {
 		return nil, err
 	}
-	result := make(map[string]string, len(docs))
+	result := make(map[string]SyncState, len(docs))
 	for _, doc := range docs {
-		if doc.ContentHash == nil {
-			result[doc.ID] = ""
-			continue
+		state := SyncState{}
+		if doc.ContentHash != nil {
+			state.Fingerprint = *doc.ContentHash
 		}
-		result[doc.ID] = *doc.ContentHash
+		if doc.SourceRevision != nil {
+			state.Revision = *doc.SourceRevision
+		}
+		if doc.SourceLocator != nil {
+			state.Locator = *doc.SourceLocator
+		}
+		result[doc.ID] = state
 	}
 	return result, nil
 }

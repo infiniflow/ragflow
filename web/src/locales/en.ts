@@ -158,6 +158,7 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: 'Help',
+      teamInvitation: 'Team invitation',
     },
     home: {
       banner: 'Featured updates',
@@ -482,6 +483,28 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       noMoreData: `That's all. Nothing more.`,
       parserRequired: 'Chunk method is required',
       dataFlowRequired: 'Data flow is required',
+      dataSource: 'Data source',
+      dataSourceStandard: 'Standard',
+      dataSourceStandardHint: 'Upload files after creation',
+      dataSourceFolder: 'Local folder',
+      dataSourceFolderHint: 'Index in place, no copy (desktop)',
+      folderPath: 'Folder',
+      folderPathPlaceholder: 'Choose a folder',
+      pickFolder: 'Choose…',
+      pickFolderUnavailable:
+        'The folder dialog is unavailable here; type the absolute path instead.',
+      folderBrowserTitle: 'Choose a folder',
+      folderBrowserHint:
+        'Browse the machine that runs the desktop backend and pick the folder to index in place.',
+      folderBrowserRoots: 'Volumes',
+      folderBrowserUp: 'Up',
+      folderBrowserSelect: 'Select this folder',
+      folderBrowserEmpty: 'No subfolders',
+      folderBrowserLoading: 'Reading folders…',
+      folderBrowserFailed: 'Could not read this folder.',
+      attachFolderFailed:
+        'The dataset was created but the folder could not be attached; open the dataset and add the source again.',
+      folderPathRequired: 'Choose a local folder first',
     },
     knowledgeDetails: {
       infoFields: {
@@ -491,6 +514,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         create_time: 'Created at',
         update_time: 'Updated at',
       },
+      sourceRoot: 'All files',
+      sourceDirectory: 'Folder',
       continueUpload: 'Continue upload',
       uploadPipelineDeletedTitle: 'Parsing pipeline unavailable',
       uploadPipelineDeletedContent:
@@ -1125,7 +1150,7 @@ Paragraphs:
       tagName: 'Tag',
       tagMessage: 'Please select a tag',
       frequency: 'Frequency',
-      frequencyMinMessage: 'Frequency must be at least {{min}}',
+      frequencyPositiveMessage: 'Frequency must be greater than 0',
       frequencyMaxMessage: 'Frequency must be at most {{max}}',
       searchTags: 'Search tags',
       tagCloud: 'Cloud',
@@ -1919,6 +1944,8 @@ Example: Virtual Hosted Style`,
         'Connect to a public RSS or Atom feed and sync feed entries into your dataset.',
       confluenceDescription:
         'Integrate your Confluence workspace to search documentation.',
+      filesystemDescription:
+        'Index a folder on this computer in place, without copying the files.',
       s3Description:
         'Connect to your AWS S3 bucket to import and sync stored files.',
       google_cloud_storageDescription:
@@ -2374,6 +2401,17 @@ Example: Virtual Hosted Style`,
       profilePage: 'Profile',
       preferences: 'Preferences',
       displayLanguage: 'Display language',
+      workingDirectory: 'Working directory',
+      workingDirectoryDescription:
+        'Where RAGFlow keeps its database, object store and logs. Saving only records the choice: restart the app to use it.',
+      workingDirectoryNoMigration:
+        'Existing data is not moved. The new directory starts empty and the old one is left untouched.',
+      workingDirectoryPick: 'Choose…',
+      workingDirectorySave: 'Save',
+      workingDirectorySaved: 'Working directory saved',
+      workingDirectorySaveFailed: 'Could not save the working directory',
+      workingDirectoryRestart:
+        'Saved. Restart the app to use the new working directory.',
       avatar: 'Avatar',
       avatarTip: 'This will be displayed on your profile.',
       profileDescription: 'Update your photo and personal details here.',
@@ -3572,6 +3610,15 @@ Best for: Documents with flowing, contextually connected content — such as boo
       anySearchExtract: 'AnySearch Extract',
       anySearchExtractDescription:
         'Reads one web page through AnySearch and returns its text. Supports HTML, text, JSON and Markdown (not PDF or Office files). Works without an API key.',
+      oneCLIRequest: 'OneCLI',
+      oneCLIRequestDescription:
+        'Lets the Agent call an API without holding its key. The request goes through the OneCLI gateway, which adds the key from your vault. Only the services you gave the agent session can be reached, and ending or pausing the session in OneCLI stops the calls.',
+      oneCLISessionToken: 'Session token',
+      oneCLISessionTokenTip:
+        'The token of a OneCLI agent session. It starts with oc_agent_. It is not an API key: it works only for the services the session was given, until the session ends.',
+      oneCLIApiUrl: 'OneCLI API URL',
+      oneCLIApiUrlTip:
+        'Leave empty for OneCLI Cloud. For a self-hosted OneCLI, enter the address of its API.',
       anySearchExtractUrl: 'URL',
       anySearchExtractUrlTip:
         'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
@@ -4184,6 +4231,7 @@ This process aggregates variables from multiple branches into a single variable 
         anySearchSearch: 'Searching with AnySearch',
         anySearchDiscover: 'Looking up AnySearch verticals',
         anySearchExtract: 'Reading the page with AnySearch',
+        oneCLIRequest: 'Calling an API through OneCLI',
         tavilyExtract: 'Reading the page',
         exeSQL: 'Querying database',
         google: 'Searching the web',
@@ -4562,6 +4610,10 @@ Important structured information may include: names, dates, locations, events, k
       exitBulkManage: 'Exit bulk manage',
       selected: 'Selected',
       noServerSelected: 'Please select at least one MCP server',
+      preset: 'Preset',
+      presetPlaceholder: 'Select a preset (optional)',
+      presetTokenTip: 'Enter your API key in Authorization Token.',
+      getApiKey: 'Get an API key',
     },
     search: {
       searchApps: 'Search apps',

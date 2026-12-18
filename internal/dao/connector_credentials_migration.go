@@ -18,10 +18,12 @@ package dao
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -95,8 +97,21 @@ func migrateConnectorCredentials(ctx context.Context, db *gorm.DB) error {
 // updateConnectorConfigIfUnchanged writes newConfig only while the row still
 // holds oldConfig, so it never overwrites a change made after the read.
 func updateConnectorConfigIfUnchanged(ctx context.Context, db *gorm.DB, id, oldConfig, newConfig string) (bool, error) {
-	result := db.WithContext(ctx).Table("connector").
-		Where("id = ? AND config = ?", id, oldConfig).
-		Update("config", newConfig)
-	return result.RowsAffected == 1, result.Error
+	// The baseline can run before the revision column is introduced. No worker
+	// starts against that schema; subsequent credential writes share its fence.
+	if !db.WithContext(ctx).Migrator().HasColumn(&connectorConfigRevision{}, "ConfigRevision") {
+		result := db.WithContext(ctx).Table("connector").Where("id = ? AND config = ?", id, oldConfig).Update("config", newConfig)
+		return result.RowsAffected == 1, result.Error
+	}
+	var updated bool
+	err := WithConnectorRevisionLock(ctx, db, id, -1, func(tx *gorm.DB, connector *entity.Connector) error {
+		result := tx.Table("connector").Where("id = ? AND config = ?", id, oldConfig).
+			Updates(map[string]interface{}{"config": newConfig, "config_revision": connector.ConfigRevision + 1})
+		updated = result.RowsAffected == 1
+		return result.Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return updated, err
 }

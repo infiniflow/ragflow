@@ -88,7 +88,7 @@ function ParserItem({ name, index, canRemove, onRemove }: ParserItemProps) {
           canRemove ? (
             <Button
               type="button"
-              variant="ghost"
+              variant="delete"
               size="icon-xs"
               onClick={handleRemove}
             >

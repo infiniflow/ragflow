@@ -327,9 +327,10 @@ func TestSetModelSettings_WithModelID(t *testing.T) {
 		t.Fatalf("failed to retrieve owner membership: %v", err)
 	}
 
-	expectedDefaultModel := "gpt-4o@dummy@OpenAI"
-	if membership.LLMID != expectedDefaultModel {
-		t.Errorf("expected owner default LLM to be %q, got %q", expectedDefaultModel, membership.LLMID)
+	// The owner membership now stores the resolved row id in both the
+	// authoritative llm_id and the dual-written tenant_llm_id column.
+	if membership.LLMID != modelID {
+		t.Errorf("expected owner default LLM to be %q, got %q", modelID, membership.LLMID)
 	}
 	if membership.TenantLLMID == nil || *membership.TenantLLMID != modelID {
 		t.Errorf("expected owner tenant_llm_id to be %q, got %v", modelID, membership.TenantLLMID)

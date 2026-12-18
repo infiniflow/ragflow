@@ -41,6 +41,8 @@ type EmbeddingCheckResponse struct {
 
 // SearchDatasetsRequest is the request structure for searching chunks across datasets.
 type SearchDatasetsRequest struct {
+	DiversifyDatasets        bool                   `json:"-"`
+	BoostEvidence            bool                   `json:"-"`
 	DatasetIDs               []string               `json:"dataset_ids" binding:"required"`
 	Question                 string                 `json:"question" binding:"required"`
 	Page                     *int                   `json:"page,omitempty"`

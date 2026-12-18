@@ -2,6 +2,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -79,9 +80,8 @@ export function MemoryDropdown({
                   ),
                 }}
               >
-                <DropdownMenuItem
+                <DeleteDropdownMenuItem
                   justifyBetween={false}
-                  className="text-state-error"
                   onSelect={(e) => {
                     e.preventDefault();
                   }}
@@ -90,7 +90,7 @@ export function MemoryDropdown({
                   }}
                 >
                   <Trash2 /> {t('common.delete')}
-                </DropdownMenuItem>
+                </DeleteDropdownMenuItem>
               </ConfirmDeleteDialog>
             </>
           }

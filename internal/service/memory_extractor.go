@@ -663,11 +663,9 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// the conversation, and each window adds its own index.
 	sourceID := taskID
 
-	// Python prefers tenant_llm_id and falls back to llm_id.
+	// llm_id is authoritative (backfilled to a tenant_model UUID or gp- group
+	// reference); the legacy tenant_llm_id column is no longer read.
 	llmRef := mem.LLMID
-	if mem.TenantLLMID != nil && *mem.TenantLLMID != "" {
-		llmRef = *mem.TenantLLMID
-	}
 	runCtx := permission.WithTenantID(ctx, mem.TenantID)
 	_ = s.updateTaskProgress(ctx, taskID, 0.15, "Prepared conversation and models.")
 
@@ -690,6 +688,7 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 				return nil, err
 			}
 			return nil, err
+
 		}
 		collected = append(collected, items...)
 	}
