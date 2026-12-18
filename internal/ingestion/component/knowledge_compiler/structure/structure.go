@@ -187,21 +187,39 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 				mapDone()
 				return nil
 			}
-			nodes, edges, err := extractHypergraph(ctx, deps, cfg, nodePrompt, edgePromptTmpl, packed)
+			checkpointKey, err := memoryBatchCheckpointKey(deps, cfg, nodePrompt, edgePromptTmpl, gateMode, packed, batchIDs)
 			if err != nil {
 				return err
 			}
-			// Evidence gate (mirrors _struct_process_batch): validate
-			// quotes while the batch's source text is still in hand. It is
-			// pure validation — no embedding — so it stays inside the worker,
-			// and the vectors buildRows builds later are computed from the
-			// surviving payload. Relations are gated only when the template
-			// asked them to carry evidence.
-			textByID := batchTextByID(batch)
-			if len(textByID) > 0 {
-				nodes, _, _ = ValidatePayloadEvidence(nodes, textByID, gateMode)
-				if len(edges) > 0 && RelationExpectsEvidence(parserConfig) {
-					edges, _, _ = ValidatePayloadEvidence(edges, textByID, gateMode)
+			cached, found, err := loadMemoryBatchCheckpoint(ctx, deps.MapCheckpoints, checkpointKey)
+			if err != nil {
+				return err
+			}
+			var nodes, edges []map[string]any
+			if found {
+				nodes, edges = cached.Nodes, cached.Edges
+				runtime.ReportProgressMessage(ctx, "Compiler", fmt.Sprintf(
+					"%s-template: restored batch %d/%d from checkpoint", compileType, i+1, len(batches)))
+			} else {
+				nodes, edges, err = extractHypergraph(ctx, deps, cfg, nodePrompt, edgePromptTmpl, packed)
+				if err != nil {
+					return err
+				}
+				// Evidence gate (mirrors _struct_process_batch): validate
+				// quotes while the batch's source text is still in hand. It is
+				// pure validation — no embedding — so it stays inside the worker,
+				// and the vectors buildRows builds later are computed from the
+				// surviving payload. Relations are gated only when the template
+				// asked them to carry evidence.
+				textByID := batchTextByID(batch)
+				if len(textByID) > 0 {
+					nodes, _, _ = ValidatePayloadEvidence(nodes, textByID, gateMode)
+					if len(edges) > 0 && RelationExpectsEvidence(parserConfig) {
+						edges, _, _ = ValidatePayloadEvidence(edges, textByID, gateMode)
+					}
+				}
+				if err := saveMemoryBatchCheckpoint(ctx, deps.MapCheckpoints, checkpointKey, memoryBatchCheckpoint{Nodes: nodes, Edges: edges}); err != nil {
+					return err
 				}
 			}
 			// Keep embedding out of the compiler-pool worker. buildRows calls

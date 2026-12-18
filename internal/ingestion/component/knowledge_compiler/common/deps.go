@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -226,17 +227,26 @@ type RedisClient interface {
 	// Minimal lock surface; full API added in M8.
 }
 
+// MapCheckpointStore persists successful MAP batches until a memory task can
+// finish its ordered embedding and deduplication phases.
+type MapCheckpointStore interface {
+	Get(context.Context, string) (string, error)
+	Set(context.Context, string, string, time.Duration) bool
+}
+
 // Deps bundles the runtime capabilities a variant needs. All fields are
 // interfaces so tests inject stubs; production wiring lives in
 // internal/ingestion/task (see PORT_PLAN.md §4 dependency injection seam).
 type Deps struct {
 	// Progress is the fraction budget allocated to this compilation template.
-	Progress      progress.Window
-	Chat          ChatInvoker
-	Embed         Embedder
-	Tokenizer     Tokenizer
-	HistoricalKNN HistoricalKNN // optional (wiki)
-	WikiPages     WikiPageStore // optional (wiki)
+	Progress             progress.Window
+	MapCheckpoints       MapCheckpointStore
+	MapCheckpointAttempt int
+	Chat                 ChatInvoker
+	Embed                Embedder
+	Tokenizer            Tokenizer
+	HistoricalKNN        HistoricalKNN // optional (wiki)
+	WikiPages            WikiPageStore // optional (wiki)
 	// WikiMapVersions requires BOTH TenantID and DatasetID on every access:
 	// the DocStore-backed store keys its rows ragflow_<tenant_id>/<kb_id> and
 	// fails loudly on an empty scope.

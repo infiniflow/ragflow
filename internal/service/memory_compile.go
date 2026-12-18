@@ -217,6 +217,9 @@ func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *Creat
 	deps.TenantID = mem.TenantID
 	deps.DatasetID = memoryCompileScope(mem.ID)
 	deps.Progress = progress.Window{Span: 1}
+	if s.kvrocksClient != nil {
+		deps.MapCheckpoints = s.kvrocksClient
+	}
 
 	param := kccommon.Param{
 		LLMID:          llmRef,
@@ -263,6 +266,7 @@ func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *Creat
 	// tree/page_index/claim compilation (a heading chunk carries no claim), so
 	// the expectation is declared here rather than in the shared compiler.
 	for attempt := 1; attempt <= memoryEmptyExtractionRetries && len(items) == 0; attempt++ {
+		deps.MapCheckpointAttempt = attempt
 		common.Warn(fmt.Sprintf(
 			"memory: %s extracted nothing from %s (%d rune(s), attempt %d/%d), re-reading the window",
 			kind, sourceID, memoryChunkRunes(chunks), attempt, memoryEmptyExtractionRetries,
