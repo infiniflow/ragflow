@@ -465,8 +465,11 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	searchResult, err := s.Search(ctx, searchReq)
 	if err != nil {
 		if req.PromoteParents {
+			if errors.Is(err, ErrEmbeddingModelSide) {
+				return nil, &datasetSearchError{message: "query embedding failed", cause: err}
+			}
 			common.Warn("Failed to retrieve dataset candidates", zap.Error(err))
-			return nil, &datasetRankingError{stage: "candidate search", cause: err}
+			return nil, &datasetSearchError{message: "candidate search failed, restart the search from page one", cause: err}
 		}
 		return nil, fmt.Errorf("search failed: %w", err)
 	}
@@ -681,7 +684,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		validIdx, parents, err = s.rankDatasetParents(ctx, req.TenantIDs, searchResult, validIdx, sim, keepOrder)
 		if err != nil {
 			common.Warn("Failed to resolve dataset parents", zap.Error(err))
-			return nil, &datasetRankingError{stage: "parent lookup", cause: err}
+			return nil, &datasetSearchError{message: "parent lookup failed, restart the search from page one", cause: err}
 		}
 	}
 
@@ -1422,17 +1425,14 @@ func (r *RetrievalSearchRequest) GetFilters() map[string]interface{} {
 	return filters
 }
 
-// Dataset handlers send Error() to clients. Keep the engine cause available to errors.Is.
-type datasetRankingError struct {
-	stage string
-	cause error
+// Dataset handlers send Error() to clients. Keep the underlying cause available to errors.Is.
+type datasetSearchError struct {
+	message string
+	cause   error
 }
 
-func (e *datasetRankingError) Error() string {
-	return e.stage + " failed, restart the search from page one"
-}
-
-func (e *datasetRankingError) Unwrap() error { return e.cause }
+func (e *datasetSearchError) Error() string { return e.message }
+func (e *datasetSearchError) Unwrap() error { return e.cause }
 
 type parentKey struct {
 	momID string

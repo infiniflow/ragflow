@@ -1302,6 +1302,7 @@ type captureSearchDocEngine struct {
 	engineType    string
 	searchRequest *types.SearchRequest
 	result        *types.SearchResult
+	searchErr     error
 }
 
 func (e *captureSearchDocEngine) GetType() string {
@@ -1310,6 +1311,9 @@ func (e *captureSearchDocEngine) GetType() string {
 
 func (e *captureSearchDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.searchRequest = req
+	if e.searchErr != nil {
+		return nil, e.searchErr
+	}
 	if e.result != nil {
 		return e.result, nil
 	}
@@ -1334,9 +1338,15 @@ func (e *captureSearchDocEngine) GetScores(map[string]interface{}) map[string]fl
 	return map[string]float64{}
 }
 
-type captureEmbeddingDriver struct{ modelModule.ModelDriver }
+type captureEmbeddingDriver struct {
+	modelModule.ModelDriver
+	err error
+}
 
 func (d *captureEmbeddingDriver) Embed(_ context.Context, _ *string, _ modelModule.EmbedRequest, _ *modelModule.APIConfig, _ *modelModule.EmbeddingConfig, _ *common.ModelUsage) ([]modelModule.EmbeddingData, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
 	return []modelModule.EmbeddingData{{Embedding: []float64{0.1, 0.2}}}, nil
 }
 
@@ -1431,6 +1441,47 @@ func TestSearchDenseFallbackContract(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPromotedRetrievalDistinguishesEmbeddingAndCandidateFailures(t *testing.T) {
+	if GetQueryBuilder() == nil {
+		globalQueryBuilder = NewQueryBuilder()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		embed   bool
+		message string
+	}{
+		{"embedding provider", true, "query embedding failed"},
+		{"candidate engine", false, "candidate search failed, restart the search from page one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := errors.New("internal upstream diagnostic")
+			driver := &captureEmbeddingDriver{}
+			docEngine := &captureSearchDocEngine{engineType: string(engine.EngineElasticsearch)}
+			if tc.embed {
+				driver.err = cause
+			} else {
+				docEngine.searchErr = cause
+			}
+			svc := NewRetrievalService(docEngine, nil)
+			result, err := svc.Retrieval(t.Context(), &RetrievalRequest{
+				Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"kb-1"},
+				Page: 2, PageSize: 1, PromoteParents: true,
+				EmbeddingModel: &modelModule.EmbeddingModel{ModelDriver: driver},
+			})
+			if result != nil || err == nil || err.Error() != tc.message || !errors.Is(err, cause) {
+				t.Fatalf("result=%v err=%v; want %q with original cause", result, err, tc.message)
+			}
+			if errors.Is(err, ErrEmbeddingModelSide) != tc.embed {
+				t.Fatalf("embedding error identity lost or misclassified: %v", err)
+			}
+			if (docEngine.searchRequest != nil) == tc.embed {
+				t.Fatalf("candidate search should run only after query embedding succeeds")
+			}
+		})
 	}
 }
 
