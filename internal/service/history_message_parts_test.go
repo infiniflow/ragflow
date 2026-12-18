@@ -141,6 +141,23 @@ func TestHistoryMessagePartsShareOneCitationContext(t *testing.T) {
 	if second["text"] != "Vedi  per il dettaglio, anno [2024]." {
 		t.Fatalf("second part = %q", second["text"])
 	}
+
+	// The same message split the other way round: a client may send the bare
+	// repetition before the part that cites it. The answer is one answer
+	// whichever part carries the citation, so the context has to be read
+	// across every part before any part is cleaned.
+	reversed := []interface{}{
+		map[string]interface{}{"type": "text", "text": "Vedi [2] per il dettaglio, anno [2024]."},
+		map[string]interface{}{"type": "text", "text": "La delibera [ID:2] e\u0300 passata."},
+	}
+	back, ok := historyMessageContentValue("assistant", reversed).([]interface{})
+	if !ok || len(back) != 2 {
+		t.Fatalf("content value = %#v", back)
+	}
+	early, _ := back[0].(map[string]interface{})
+	if early["text"] != "Vedi  per il dettaglio, anno [2024]." {
+		t.Fatalf("part before the citation = %q, want the repetition gone and the year kept", early["text"])
+	}
 }
 
 // TestHistoryMessageContentValueShapes pins that the helper returns the shape
