@@ -1565,7 +1565,7 @@ func (s *RetrievalService) loadParentBatch(ctx context.Context, indices []string
 		IncludeUnavailable:   true,
 		RejectPartialResults: true,
 		Limit:                len(keys),
-		SelectFields:         []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd"},
+		SelectFields:         []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd", "extra"},
 	})
 	if err != nil {
 		if len(keys) == 1 || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

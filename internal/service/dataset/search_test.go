@@ -388,6 +388,7 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		return map[string]any{"id": id, "doc_id": "doc", "kb_id": "kb", "docnm_kwd": "source", "available_int": 0, "content_with_weight": "parent " + id}
 	}
 	p, q := parent("p"), parent("q")
+	entity.SetChunkImageRefs(p, []entity.ChunkImageRef{{ImageID: "kb-parent-image", TextOffset: 2}})
 	a, b, c := hit("a", "p", 0.95), hit("b", "p", 0.85), hit("c", "q", 0.70)
 	flat := hit("flat", "", 0.92)
 	wrong := parent("p")
@@ -417,6 +418,12 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 				var got []string
 				for _, ck := range r.Chunks {
 					got = append(got, fmt.Sprintf("%s@%.2f", ck["id"], ck["similarity"]))
+					if ck["id"] == "p" {
+						refs := entity.DecodeChunkImageRefs(ck)
+						if len(refs) != 1 || refs[0].ImageID != "kb-parent-image" || refs[0].TextOffset != 2 {
+							t.Fatalf("promoted parent lost its stored image references: %v", refs)
+						}
+					}
 				}
 				if !slices.Equal(got, want) || r.Total != int64(len(tc.want)) || len(r.DocAggs) != 1 || r.DocAggs[0]["count"] != len(tc.want) {
 					t.Errorf("page=%d size=%d got %v total=%d doc_aggs=%v, want %v total=%d", page, size, got, r.Total, r.DocAggs, want, len(tc.want))
@@ -455,7 +462,7 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 			reads int
 		}{
 			{context.Canceled, 1},
-			{context.DeadlineExceeded, 1},
+			{fmt.Errorf("backend checkout expired: %w", context.DeadlineExceeded), 1},
 			{errors.New("engine unavailable"), 2},
 		} {
 			e.parentReads, e.failBatch, e.failRead, e.parentErr = 0, true, 2, tc.err
