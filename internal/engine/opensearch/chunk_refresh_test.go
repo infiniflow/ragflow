@@ -17,9 +17,12 @@
 package opensearch
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"ragflow/internal/engine/types"
 
 	"github.com/opensearch-project/opensearch-go/v4"
 )
@@ -81,5 +84,51 @@ func TestInsertChunksNoRefreshOmitsRefreshParam(t *testing.T) {
 	}
 	if refresh[0] != "" {
 		t.Fatalf("refresh param = %q, want it omitted so the index decides", refresh[0])
+	}
+}
+
+// An insert whose response is lost or unreadable may still have been applied by
+// the cluster. The adapter must mark that outcome unknown, so the caller keeps
+// the state it reserved for the write instead of treating the row as absent.
+func TestInsertChunksMarksAnUnknownOutcome(t *testing.T) {
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+		close   bool
+	}{
+		{
+			name: "unreadable_response",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"took":`))
+			},
+		},
+		{
+			name:    "transport_failure",
+			handler: func(w http.ResponseWriter, r *http.Request) {},
+			close:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(tc.handler)
+			address := server.URL
+			if tc.close {
+				server.Close()
+			} else {
+				t.Cleanup(server.Close)
+			}
+			client, err := opensearch.NewClient(opensearch.Config{
+				Addresses:    []string{address},
+				DisableRetry: true,
+			})
+			if err != nil {
+				t.Fatalf("new opensearch client: %v", err)
+			}
+			engine := &Engine{client: client}
+			if _, err := engine.InsertChunksNoRefresh(t.Context(), oneChunk(), "ragflow_tenant", "kb-1", ""); !errors.Is(err, types.ErrInsertOutcomeUnknown) {
+				t.Fatalf("InsertChunksNoRefresh error = %v, want ErrInsertOutcomeUnknown", err)
+			}
+		})
 	}
 }

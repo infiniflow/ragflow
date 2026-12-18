@@ -403,13 +403,16 @@ func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (ma
 
 	resp, err := e.client.Perform(req)
 	if err != nil {
-		return nil, fmt.Errorf("bulk request failed: %w", err)
+		// The request may have reached the cluster before the transport
+		// failed, so the write is not known to be absent.
+		return nil, fmt.Errorf("bulk request failed: %w: %w", types.ErrInsertOutcomeUnknown, err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read bulk response: %w", err)
+		// The cluster already accepted the request; only the response was lost.
+		return nil, fmt.Errorf("failed to read bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
 	}
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("bulk error (status %d): %s", resp.StatusCode, string(respBody))
@@ -417,7 +420,9 @@ func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (ma
 
 	var result map[string]interface{}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse bulk response: %w", err)
+		// The bulk request was already executed: the documents are stored
+		// even though the response could not be read.
+		return nil, fmt.Errorf("failed to parse bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
 	}
 	return result, nil
 }

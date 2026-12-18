@@ -1371,6 +1371,8 @@ func TestChunkStorePlanCoversOnlyTheModelItPrepared(t *testing.T) {
 // still-bound model: the switch can fail after the creation, and the row then
 // keeps naming the previous model. A table that only declared the new model's
 // vector column rejects both the previous model's inserts and its searches.
+// The still-bound model's column is declared first, so no insert racing the
+// switch reaches a store that lacks the column of the model the row names.
 func TestUpdateDatasetCreatesMissingStoreUsableByPreviousModelWhenSwitchFails(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
@@ -1401,8 +1403,91 @@ func TestUpdateDatasetCreatesMissingStoreUsableByPreviousModelWhenSwitchFails(t 
 	if kb.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
 		t.Fatalf("embd_id = %q, want the previous model kept", kb.EmbdID)
 	}
-	if len(eng.vectorSizes) != 2 || eng.vectorSizes[0] != 1024 || eng.vectorSizes[1] != 384 {
-		t.Fatalf("chunk store vector sizes = %v, want the new model's 1024 column then the still-bound model's 384 column", eng.vectorSizes)
+	if len(eng.vectorSizes) != 2 || eng.vectorSizes[0] != 384 || eng.vectorSizes[1] != 1024 {
+		t.Fatalf("chunk store vector sizes = %v, want the still-bound model's 384 column then the new model's 1024 column", eng.vectorSizes)
+	}
+}
+
+// A still-bound model whose dimension cannot be probed cannot encode a chunk
+// anyway, so it must not block switching away from it: the switch proceeds and
+// the store is created for the new model alone.
+func TestUpdateDatasetSkipsUnprobeablePreviousModelColumn(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	eng := &recordingChunkStoreEngine{storeMissing: true}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	svc.embeddingDimension = func(_ context.Context, _, embdID string) (int, error) {
+		if embdID == "BAAI/bge-large-zh-v1.5@Builtin" {
+			return 0, errors.New("previous provider is gone")
+		}
+		return 1024, nil
+	}
+
+	model := "BAAI/bge-m3@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset = (%d, %v), want success", code, err)
+	}
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.EmbdID != model {
+		t.Fatalf("embd_id = %q, want the committed model %q", kb.EmbdID, model)
+	}
+	if len(eng.vectorSizes) != 1 || eng.vectorSizes[0] != 1024 {
+		t.Fatalf("chunk store vector sizes = %v, want only the new model's 1024 column", eng.vectorSizes)
+	}
+}
+
+// A creation failure after the still-bound model's dimension was probed aborts
+// the switch before the new model's store is created: the row keeps the old
+// model, and the retry repeats the same preparation instead of committing a
+// switch that leaves the bound model without its vector column.
+func TestUpdateDatasetAbortsSwitchWhenPreviousModelPreparationFails(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	eng := &recordingChunkStoreEngine{
+		storeMissing: true,
+		err:          errors.New("column creation failed"),
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	svc.embeddingDimension = func(_ context.Context, _, embdID string) (int, error) {
+		if embdID == "BAAI/bge-large-zh-v1.5@Builtin" {
+			return 384, nil
+		}
+		return 1024, nil
+	}
+
+	model := "BAAI/bge-m3@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model})
+	if err == nil || code != common.CodeServerError {
+		t.Fatalf("UpdateDataset = (%d, %v), want a server error", code, err)
+	}
+	if !strings.Contains(err.Error(), "still-bound embedding model") {
+		t.Fatalf("error %q does not name the still-bound model", err)
+	}
+	if eng.calls != 2 {
+		t.Fatalf("chunk store calls = %d, want the two attempts for the still-bound model only", eng.calls)
+	}
+	for i, size := range eng.vectorSizes {
+		if size != 384 {
+			t.Fatalf("chunk store vector sizes = %v (call %d = %d), want only the still-bound model's 384 column", eng.vectorSizes, i, size)
+		}
+	}
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
+		t.Fatalf("embd_id = %q, want the previous model kept", kb.EmbdID)
 	}
 }
 

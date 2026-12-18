@@ -761,6 +761,20 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	var recoveredTaskIDs []string
 	if pendingEmbdID != "" {
 		if storePlan.createEmbdID != "" && updatedKB != nil && updatedKB.ChunkNum == 0 {
+			// The store is created for the still-bound model first. The row
+			// names that model until the switch commits, so an insert can reach
+			// the new store at any point; creating the store with its vector
+			// column first leaves no window in which the bound model's inserts
+			// hit an undeclared column. Its probe failure is tolerated (see
+			// ensureBoundChunkStoreForEmbedding); a creation failure aborts the
+			// switch, so a retry repeats the same preparation.
+			if previousKB != nil && previousKB.EmbdID != "" && previousKB.EmbdID != storePlan.createEmbdID {
+				if keepErr := d.ensureBoundChunkStoreForEmbedding(ctx, updatedKB, previousKB.EmbdID); keepErr != nil {
+					return nil, common.CodeServerError, fmt.Errorf(
+						"dataset settings were saved, but the chunk store for the still-bound embedding model %s could not be prepared and the embedding model was not switched; retry the request: %w",
+						previousKB.EmbdID, keepErr)
+				}
+			}
 			if createErr := d.ensureCommittedChunkStoreForEmbedding(ctx, updatedKB, storePlan.createEmbdID); createErr != nil {
 				// This request never wrote the binding, so a retry prepares the
 				// store again. Which model the row names by now is not stated: a
@@ -768,21 +782,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				return nil, common.CodeServerError, fmt.Errorf(
 					"dataset settings were saved, but the chunk store for embedding model %s could not be created and the embedding model was not switched; retry the request to switch: %w",
 					storePlan.createEmbdID, createErr)
-			}
-			// A store created for the model being switched to must also accept
-			// the still-bound model: the switch below can fail, and the row then
-			// keeps naming the previous model. Its vectors go to a column that
-			// was never declared, so both retrieval and inserts fail. Adding that
-			// column is additive and matches what a switch keeps on an existing
-			// store. Best effort: a model whose provider cannot be probed cannot
-			// encode a chunk anyway, and it must not block switching away from it.
-			if previousKB != nil && previousKB.EmbdID != "" && previousKB.EmbdID != storePlan.createEmbdID {
-				if keepErr := d.ensureChunkStoreForEmbedding(ctx, updatedKB, previousKB.EmbdID); keepErr != nil {
-					common.Warn("dataset update: failed to prepare the still-bound embedding model in the new chunk store",
-						zap.String("dataset_id", datasetID),
-						zap.String("embd_id", previousKB.EmbdID),
-						zap.Error(keepErr))
-				}
 			}
 		}
 		// Recovered tasks are read before the binding moves: a failed read after
@@ -1190,7 +1189,7 @@ func (d *DatasetService) commitEmbeddingBinding(ctx context.Context, previous, k
 // add missing columns, and Elasticsearch leaves an existing chunk index
 // untouched.
 func (d *DatasetService) ensureChunkStoreForEmbedding(ctx context.Context, kb *entity.Knowledgebase, embdID string) error {
-	return d.ensureChunkStore(ctx, kb, embdID, false)
+	return d.ensureChunkStore(ctx, kb, embdID, false, false)
 }
 
 // ensureCommittedChunkStoreForEmbedding creates the missing store of a model
@@ -1201,10 +1200,22 @@ func (d *DatasetService) ensureChunkStoreForEmbedding(ctx context.Context, kb *e
 // built with. An edit that lands after that read behaves like one made once the
 // store exists, which keeps the analyzer it was created with.
 func (d *DatasetService) ensureCommittedChunkStoreForEmbedding(ctx context.Context, kb *entity.Knowledgebase, embdID string) error {
-	return d.ensureChunkStore(ctx, kb, embdID, true)
+	return d.ensureChunkStore(ctx, kb, embdID, true, false)
 }
 
-func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowledgebase, embdID string, reloadBeforeCreate bool) error {
+// ensureBoundChunkStoreForEmbedding prepares the chunk store for the model the
+// row still binds while a switch is pending, before the store is created for
+// the model being switched to. The row names that model until the switch
+// commits, so its vector column must exist first; otherwise an insert racing
+// the switch hits an undeclared column. A probe failure is tolerated: a model
+// whose provider cannot be probed cannot encode a chunk, and it must not block
+// switching away from it. A creation failure after the probe succeeded is
+// returned, so the switch is not left with the bound model's column missing.
+func (d *DatasetService) ensureBoundChunkStoreForEmbedding(ctx context.Context, kb *entity.Knowledgebase, embdID string) error {
+	return d.ensureChunkStore(ctx, kb, embdID, true, true)
+}
+
+func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowledgebase, embdID string, reloadBeforeCreate, tolerateUnprobeable bool) error {
 	if d.docEngine == nil || kb == nil {
 		return nil
 	}
@@ -1217,6 +1228,11 @@ func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowle
 	}
 	dimension, err := probe(ctx, kb.TenantID, embdID)
 	if err != nil {
+		if tolerateUnprobeable {
+			common.Warn("chunk store: still-bound embedding model cannot be probed, its vector column is not declared",
+				zap.String("dataset_id", kb.ID), zap.String("embd_id", embdID), zap.Error(err))
+			return nil
+		}
 		return fmt.Errorf("resolve embedding dimension for %s: %w", embdID, err)
 	}
 	createKB := kb
