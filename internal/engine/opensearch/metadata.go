@@ -81,6 +81,11 @@ func (e *Engine) CreateMetadataStore(ctx context.Context, tenantID string) error
 		return fmt.Errorf("metadata index creation not acknowledged")
 	}
 
+	// A fresh index under a name the cache has already answered for: its
+	// mapping starts over, so what was read about the previous one is wrong
+	// rather than stale.
+	e.metaFieldKinds.Forget(indexName)
+
 	return nil
 }
 

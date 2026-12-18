@@ -58,20 +58,22 @@ type metaFieldKindsEntry struct {
 // correctly matches nothing.
 //
 // verifyAbsent names the fields whose answer decides the query. One of those
-// coming back absent from a cached mapping is read again before it is
-// believed, because dynamic mapping adds a field when its first value is
-// written and the cache would otherwise call a field that has just appeared
-// absent for as long as its entry lives.
+// missing from a cached index's mapping is read again before it is believed,
+// because dynamic mapping adds a field when its first value is written and the
+// cache would otherwise call a field that has just appeared absent for as long
+// as its entry lives. The question is asked of each index on its own: a field
+// another index maps is still new to this one, and merging first would hide
+// that behind the type its neighbour reported.
 //
 // An error means no resolver. The caller then builds with none, and the
 // conditions whose answer depends on a type decline on their own.
 func (k *MetaFieldKinds) Resolver(ctx context.Context, indexNames []string, fetch MappingFetcher, verifyAbsent []string) (metafilter.FieldKindResolver, error) {
-	merged, fromCache, err := k.mergedKinds(ctx, indexNames, fetch, false)
+	merged, cachedAbsence, err := k.mergedKinds(ctx, indexNames, fetch, verifyAbsent, false)
 	if err != nil {
 		return nil, err
 	}
-	if fromCache && anyAbsent(merged, verifyAbsent) {
-		merged, _, err = k.mergedKinds(ctx, indexNames, fetch, true)
+	if cachedAbsence {
+		merged, _, err = k.mergedKinds(ctx, indexNames, fetch, verifyAbsent, true)
 		if err != nil {
 			return nil, err
 		}
@@ -97,16 +99,19 @@ func anyAbsent(merged map[string]metafilter.FieldKind, paths []string) bool {
 // mergedKinds reads every index and keeps, per field, the one type they agree
 // on. A field some indices do not have is not a disagreement: a clause on a
 // field an index does not map simply matches nothing there. It also reports
-// whether any index was served from the cache.
-func (k *MetaFieldKinds) mergedKinds(ctx context.Context, indexNames []string, fetch MappingFetcher, force bool) (map[string]metafilter.FieldKind, bool, error) {
+// whether a cached index was missing one of the fields whose answer decides
+// the query, which is the one absence worth a second read.
+func (k *MetaFieldKinds) mergedKinds(ctx context.Context, indexNames []string, fetch MappingFetcher, verifyAbsent []string, force bool) (map[string]metafilter.FieldKind, bool, error) {
 	merged := make(map[string]metafilter.FieldKind)
-	servedFromCache := false
+	cachedAbsence := false
 	for _, indexName := range indexNames {
 		kinds, cached, err := k.kindsFor(ctx, indexName, fetch, force)
 		if err != nil {
 			return nil, false, err
 		}
-		servedFromCache = servedFromCache || cached
+		if cached && anyAbsent(kinds, verifyAbsent) {
+			cachedAbsence = true
+		}
 		for path, kind := range kinds {
 			if seen, ok := merged[path]; ok && seen != kind {
 				merged[path] = metafilter.FieldKindUnknown
@@ -115,7 +120,16 @@ func (k *MetaFieldKinds) mergedKinds(ctx context.Context, indexNames []string, f
 			merged[path] = kind
 		}
 	}
-	return merged, servedFromCache, nil
+	return merged, cachedAbsence, nil
+}
+
+// Forget drops what was read about an index. An index created under a name the
+// cache has an entry for is not the index that entry describes: the mapping
+// starts over, and so must the answer about it.
+func (k *MetaFieldKinds) Forget(indexName string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.entries, indexName)
 }
 
 func (k *MetaFieldKinds) kindsFor(ctx context.Context, indexName string, fetch MappingFetcher, force bool) (map[string]metafilter.FieldKind, bool, error) {

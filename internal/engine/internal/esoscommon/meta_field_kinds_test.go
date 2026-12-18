@@ -144,3 +144,73 @@ func TestResolverFailsWhenAMappingIsUnreadable(t *testing.T) {
 		t.Fatal("a resolver that answers unknown everywhere hides the failure")
 	}
 }
+
+// A decisive field another index maps is still new to the index that lacks it.
+// Dynamic mapping adds a field when its first value is written, so an index
+// answered from the cache without that field has to be read again - and
+// merging first would hide the gap behind the type its neighbour reported.
+func TestResolverReadsAgainWhenOneCachedIndexLacksTheField(t *testing.T) {
+	reads := map[string]int{}
+	writtenToB := false
+	fetch := func(_ context.Context, indexName string) (map[string]interface{}, error) {
+		reads[indexName]++
+		if indexName == "b" && !writtenToB {
+			return mappingOf(t, indexName, `{"author":{"type":"text"}}`), nil
+		}
+		return mappingOf(t, indexName, `{"date":{"type":"date"}}`), nil
+	}
+
+	kinds := &MetaFieldKinds{}
+	decisive := []string{"meta_fields.date"}
+	if _, err := kinds.Resolver(context.Background(), []string{"a", "b"}, fetch, decisive); err != nil {
+		t.Fatal(err)
+	}
+	// The first pass read both indices: a maps the field, b does not.
+	if reads["a"] != 1 || reads["b"] != 1 {
+		t.Fatalf("first pass reads = %v, want one each", reads)
+	}
+
+	// b now holds a document with the field. The cached entry predates it, so
+	// the second resolve must read b again instead of trusting a's answer.
+	writtenToB = true
+	resolve, err := kinds.Resolver(context.Background(), []string{"a", "b"}, fetch, decisive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads["b"] < 2 {
+		t.Fatalf("b was read %d times, want a second read: a's date must not stand in for b's", reads["b"])
+	}
+	if got := resolve("meta_fields.date"); got != metafilter.FieldKindDate {
+		t.Fatalf("date = %v, want date", got)
+	}
+}
+
+// An index created under a name the cache has an entry for is not the index
+// that entry describes. Dropping and recreating it starts the mapping over, so
+// the engines forget the name when they create it.
+func TestForgetDropsWhatWasReadAboutAnIndex(t *testing.T) {
+	reads := 0
+	fetch := func(_ context.Context, indexName string) (map[string]interface{}, error) {
+		reads++
+		return mappingOf(t, indexName, `{"date":{"type":"date"}}`), nil
+	}
+
+	kinds := &MetaFieldKinds{}
+	if _, err := kinds.Resolver(context.Background(), []string{"a"}, fetch, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kinds.Resolver(context.Background(), []string{"a"}, fetch, nil); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Fatalf("reads = %d, want the cache to answer the second resolve", reads)
+	}
+
+	kinds.Forget("a")
+	if _, err := kinds.Resolver(context.Background(), []string{"a"}, fetch, nil); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 2 {
+		t.Fatalf("reads = %d, want the mapping read again after Forget", reads)
+	}
+}
