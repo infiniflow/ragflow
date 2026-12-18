@@ -104,6 +104,11 @@ func getEnvDuration(key string, def time.Duration) time.Duration {
 	return v
 }
 
+// GetRemoteFileDownloadTimeout returns the default HTTP timeout for remote file downloads.
+func GetRemoteFileDownloadTimeout() time.Duration {
+	return getEnvDuration(EnvRemoteFileDownloadTimeout, 60*time.Second)
+}
+
 // SandboxArtifactBucket is the object-storage bucket that holds
 // code-exec sandbox artifacts, served back through
 // /api/v1/documents/artifact/<name>.
@@ -148,6 +153,7 @@ const (
 	EnvMaxJSONContentLength              = "MAX_JSON_CONTENT_LENGTH"
 	EnvMaxMultipartContentLength         = "MAX_MULTIPART_CONTENT_LENGTH"
 	EnvMaxDocumentUploadSize             = "MAX_DOCUMENT_UPLOAD_SIZE"
+	EnvRemoteFileDownloadTimeout         = "REMOTE_FILE_DOWNLOAD_TIMEOUT"
 	EnvRAGFlowDictPath                   = "RAGFLOW_DICT_PATH"
 	EnvDefaultSuperuserEmail             = "DEFAULT_SUPERUSER_EMAIL"
 	EnvDefaultSuperuserNickname          = "DEFAULT_SUPERUSER_NICKNAME"
