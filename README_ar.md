@@ -167,8 +167,8 @@
 3. انتقل إلى دليل Docker، وانتقل إلى وسم الإصدار، ثم شغّل الخدمات:
 
    ```bash
-   cd ragflow/docker
-   git checkout v1.1.0
+    cd ragflow/docker
+   git checkout v1.0.0
    docker compose -f docker-compose.yml up -d
    ```
 
@@ -191,7 +191,7 @@
 
 #### ⚙️ إعداد Docker وتعديله
 
-يستخدم نشر Docker الملفين `docker/.env` و`docker/docker-compose.yml`. اتبع [دليل إعداد Docker](./docker/README.md) لإعداد الصورة والمنافذ وكلمات المرور ومحرك المستندات ومصدر صور النماذج. ولدعم المنصات وبناء الصورة من المصدر، راجع [دليل بناء صورة Go ودعم المنصات](./docs/develop/build_docker_image.mdx). نظام macOS غير مدعوم حاليًا.
+يستخدم نشر Docker الملفين `docker/.env` و`docker/docker-compose.yml`. اتبع [دليل إعداد Docker](./docker/README.md) لإعداد الصورة والمنافذ وكلمات المرور ومحرك المستندات ومصدر صور النماذج. ولدعم المنصات وبناء الصورة من المصدر، راجع [دليل بناء صورة Go ودعم المنصات](./docs/develop/build_docker_image.md). نظام macOS غير مدعوم حاليًا.
 
 ### 🔨 التشغيل من المصدر
 
