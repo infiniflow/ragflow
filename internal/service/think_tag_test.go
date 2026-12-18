@@ -390,6 +390,77 @@ func TestFlushRemaining_MarksBufferedReasoning(t *testing.T) {
 	}
 }
 
+// Residual carry at the end of a reasoning-only stream keeps its section so a
+// partial tag never leaks into the answer channel.
+func TestFlushRemaining_MarksResidualCarryAsReasoning(t *testing.T) {
+	state := &ThinkStreamState{}
+	state.EnterReasoning()
+	_ = NextThinkDelta(state, "plan<", 1000)
+
+	deltas := FlushRemaining(state)
+	var reasoning, answer strings.Builder
+	for _, d := range deltas {
+		if d.Kind != ThinkDeltaText {
+			continue
+		}
+		if d.Reasoning {
+			reasoning.WriteString(d.Value)
+		} else {
+			answer.WriteString(d.Value)
+		}
+	}
+	if reasoning.String() != "plan<" || answer.String() != "" {
+		t.Fatalf("reasoning=%q answer=%q, deltas=%+v", reasoning.String(), answer.String(), deltas)
+	}
+}
+
+// The carry keeps the section it was captured in even when the caller closes
+// the reasoning channel before flushing.
+func TestFlushRemaining_KeepsCarryReasoningAfterExitReasoning(t *testing.T) {
+	state := &ThinkStreamState{}
+	state.EnterReasoning()
+	_ = NextThinkDelta(state, "plan<", 1000)
+	state.ExitReasoning()
+
+	deltas := FlushRemaining(state)
+	var reasoning, answer strings.Builder
+	for _, d := range deltas {
+		if d.Kind != ThinkDeltaText {
+			continue
+		}
+		if d.Reasoning {
+			reasoning.WriteString(d.Value)
+		} else {
+			answer.WriteString(d.Value)
+		}
+	}
+	if reasoning.String() != "plan<" || answer.String() != "" {
+		t.Fatalf("reasoning=%q answer=%q, deltas=%+v", reasoning.String(), answer.String(), deltas)
+	}
+}
+
+// An answer-side carry stays answer text.
+func TestFlushRemaining_KeepsResidualCarryAsAnswer(t *testing.T) {
+	state := &ThinkStreamState{}
+	_ = NextThinkDelta(state, "answer<", 1000)
+
+	deltas := FlushRemaining(state)
+	var reasoning, answer strings.Builder
+	for _, d := range deltas {
+		if d.Kind != ThinkDeltaText {
+			continue
+		}
+		if d.Reasoning {
+			reasoning.WriteString(d.Value)
+		} else {
+			answer.WriteString(d.Value)
+		}
+	}
+	if reasoning.String() != "" || answer.String() != "answer<" {
+		t.Fatalf("reasoning=%q answer=%q, deltas=%+v", reasoning.String(), answer.String(), deltas)
+	}
+}
+
 func TestExtractReasoning_LastBlock(t *testing.T) {
 	raw := "<think>first step</think>answer<think>second step</think>done"
 	if got := ExtractReasoning(raw); got != "second step" {

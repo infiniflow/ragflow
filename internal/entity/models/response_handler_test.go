@@ -79,3 +79,47 @@ func TestHandleStreamingResponseTruncatedStream(t *testing.T) {
 		t.Fatalf("expected truncation error, got %v", err)
 	}
 }
+
+// A driver-provided reasoning_content must win over an inline think block,
+// while the inline block is still stripped from the answer.
+func TestExtractContentAndChoicesPrefersDriverReasoning(t *testing.T) {
+	result := map[string]any{
+		"choices": []any{
+			map[string]any{
+				"message": map[string]any{
+					"reasoning_content": "provider plan",
+					"content":           "<think>inline plan</think>answer",
+				},
+			},
+		},
+	}
+
+	content, reason, _ := extractContentAndChoices(result)
+	if content == nil || *content != "answer" {
+		t.Fatalf("content=%v, want answer", content)
+	}
+	if reason == nil || *reason != "provider plan" {
+		t.Fatalf("reason=%v, want provider plan", reason)
+	}
+}
+
+// Without a dedicated reasoning field the inline think block is still used.
+func TestExtractContentAndChoicesFallsBackToInlineThink(t *testing.T) {
+	result := map[string]any{
+		"choices": []any{
+			map[string]any{
+				"message": map[string]any{
+					"content": "<think>inline plan</think>answer",
+				},
+			},
+		},
+	}
+
+	content, reason, _ := extractContentAndChoices(result)
+	if content == nil || *content != "answer" {
+		t.Fatalf("content=%v, want answer", content)
+	}
+	if reason == nil || *reason != "inline plan" {
+		t.Fatalf("reason=%v, want inline plan", reason)
+	}
+}

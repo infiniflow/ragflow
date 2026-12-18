@@ -48,6 +48,9 @@ type ThinkStreamState struct {
 	answerBuffer string
 	// carry holds text at the end of a chunk that may be a partial <think> or </think> prefix.
 	carry string
+	// carryReasoning records the section the current carry belongs to so a
+	// later flush routes it to the same channel even after ExitReasoning.
+	carryReasoning bool
 	// inReasoning tracks whether the model is currently streaming reasoning chunks
 	// (via a dedicated reason field).  Kept separate from inThink, which tracks
 	// <think>/</think> tag boundaries parsed from the text stream itself.
@@ -292,6 +295,15 @@ func processThinkDelta(state *ThinkStreamState, newPart string, minTokens int) [
 		break
 	}
 
+	// Record which section the residual carry belongs to. A deferred </think>
+	// (closePending) already ended the think section even though inThink is
+	// cleared only when the marker is emitted.
+	if state.carry != "" {
+		state.carryReasoning = state.inReasoning || (state.inThink && !state.closePending)
+	} else {
+		state.carryReasoning = false
+	}
+
 	return deltas
 }
 
@@ -320,8 +332,9 @@ func FlushRemaining(state *ThinkStreamState) []ThinkDelta {
 		state.pendingAfterClose = ""
 	}
 	if state.carry != "" {
-		deltas = append(deltas, ThinkDelta{Kind: ThinkDeltaText, Value: state.carry})
+		deltas = append(deltas, ThinkDelta{Kind: ThinkDeltaText, Value: state.carry, Reasoning: state.carryReasoning})
 		state.carry = ""
+		state.carryReasoning = false
 	}
 	return deltas
 }
