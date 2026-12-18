@@ -52,7 +52,7 @@ import (
 //
 // The full FileService also has UploadFile, but it is consumed by
 // the FileHandler (handler/file.go), not by any agent handler, so
-// the interface deliberately does NOT list it. (Code review CR1.)
+// the interface deliberately does NOT list it.
 type agentFileService interface {
 	DownloadAgentFile(ctx context.Context, location string) ([]byte, error)
 	// UploadInfos stores raw bytes in the per-user downloads bucket and
@@ -1100,7 +1100,7 @@ func userInputMeta(userInput any) []zap.Field {
 // SSE stream of `data: {...}` frames terminated by `data:[DONE]`. The streaming
 // branch clears the server write deadline first: http.Server.WriteTimeout bounds
 // the whole response rather than idle time, so a long agent run would otherwise
-// be cut off mid-stream (issue #21649).
+// be cut off mid-stream.
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	common.StartOperationLog(c, "request_agent_chat_completion")
 	defer common.FinishOperationLog(c)
@@ -1273,10 +1273,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		}
 		if !emitted {
 			// Canvas produced no events (e.g. empty query). Echo the
-			// session_id so the client can resume the conversation
-			// (fixes #15169). The [DONE] terminator must be emitted
-			// after this branch because the canvas never sends a
-			// "done" event on this path.
+			// session_id so the client can resume the conversation.
+			// The [DONE] terminator must be emitted after this branch
+			// because the canvas never sends a "done" event on this path.
 			common.Info("empty agent output - returning session_id",
 				zap.String("agent_id", req.AgentID),
 				zap.String("session_id", req.SessionID),
@@ -1310,7 +1309,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	// This path computes the whole answer before its first — and only — write,
 	// so it is bounded by http.Server.WriteTimeout just like the stream branch.
 	// Clear the deadline here too, otherwise a long agent run loses its JSON
-	// response with "write tcp ... i/o timeout" (issue #21649). Same reasoning
+	// response with "write tcp ... i/o timeout". Same reasoning
 	// as the non-stream branch of chat_session.go.
 	clearResponseWriteDeadline(c)
 	var fullContent string
@@ -1351,7 +1350,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 					reference[k] = v
 				}
 			}
-			// #4: collect structured_output from node_finished events
+			// Collect structured_output from node_finished events
 			// (Python: agent_api.py:1628-1633).
 			if ev.Type == "node_finished" {
 				if outputs, ok := evData["outputs"].(map[string]any); ok {
@@ -1362,7 +1361,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 					}
 				}
 			}
-			// #5: capture run_usage from workflow_finished events
+			// Capture run_usage from workflow_finished events
 			// (Python: agent_api.py:1641-1644).
 			if ev.Type == "workflow_finished" {
 				if u := evData["usage"]; u != nil {
@@ -1390,8 +1389,8 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 
 	if !hasEvents || finalAns == nil {
 		// Canvas produced no events (e.g. empty query). Echo the
-		// session_id so the client can resume the conversation
-		// (fixes #15169). Python returns get_result(data={"session_id": session_id}).
+		// session_id so the client can resume the conversation.
+		// Python returns get_result(data={"session_id": session_id}).
 		common.Info("empty agent output - returning session_id",
 			zap.String("agent_id", req.AgentID),
 			zap.String("session_id", req.SessionID),

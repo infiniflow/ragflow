@@ -735,7 +735,7 @@ func safeJSONMap(raw json.RawMessage) entity.JSONMap {
 	return value
 }
 
-// ---------- import + test (this PR's additions) ----------
+// ---------- import + test ----------
 
 // Sentinel errors mapped by the handler to Python's response codes for the
 // import / test endpoints. Per-server CRUD errors stay inside CreateMCPServer.

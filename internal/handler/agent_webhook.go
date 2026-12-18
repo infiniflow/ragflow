@@ -55,8 +55,7 @@ package handler
 //     ValueError("Invalid Content-Type...")`).
 //   - Webhook trace shape (webhook-trace-<id>-logs in Redis) matches
 //     the python append_webhook_trace at agent_api.py:2073-2091 so the
-//     eventual /webhook/logs poll PR can consume this writer
-//     unchanged.
+//     /webhook/logs polling endpoint can consume this writer unchanged.
 
 import (
 	"bytes"
@@ -202,11 +201,10 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 		return
 	}
 
-	// 6a. Body size DoS hardening (security review MEDIUM-1). The
-	// security validator above checks the Content-Length header, but
-	// that header is attacker-controllable. Wrap the actual stream
-	// reader with http.MaxBytesReader so io.ReadAll inside
-	// parseWebhookRequest is bounded by the same parsed limit.
+	// 6a. Body size DoS hardening: the security validator above checks
+	// the Content-Length header, but that header is attacker-controllable.
+	// Wrap the actual stream reader with http.MaxBytesReader so io.ReadAll
+	// inside parseWebhookRequest is bounded by the same parsed limit.
 	// Errors here surface as ErrWebhookContentTypeMismatch-shaped 102
 	// so the operator sees the failure mode consistently with the
 	// header check.

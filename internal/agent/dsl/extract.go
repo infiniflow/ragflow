@@ -41,7 +41,7 @@ import "fmt"
 // Type errors (params or inputs is e.g. a list or a string) are NOT
 // collapsed into ErrMissingInputForm — they would mask a contract
 // violation in the DSL and let DebugComponent run against corrupt
-// data. CodeRabbit PR review #1 on PR #16403.
+// data.
 func ExtractComponentInputForm(dsl map[string]any, componentID string) (map[string]any, error) {
 	comp, err := navigateToComponent(dsl, componentID)
 	if err != nil {
@@ -73,8 +73,7 @@ func ExtractComponentInputForm(dsl map[string]any, componentID string) (map[stri
 // ExtractComponentParams returns the params map stored at
 // `dsl["components"][componentID]["obj"]["params"]`. The debug handler
 // uses this to build the inputs map for the runtime Component.Invoke
-// call. Type errors collapse to ErrMalformedDSL (CodeRabbit PR
-// review #1).
+// call. Type errors collapse to ErrMalformedDSL.
 func ExtractComponentParams(dsl map[string]any, componentID string) (map[string]any, error) {
 	comp, err := navigateToComponent(dsl, componentID)
 	if err != nil {

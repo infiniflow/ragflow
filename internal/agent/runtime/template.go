@@ -32,10 +32,9 @@ import (
 )
 
 // VarRefPattern matches the RAGFlow variable reference syntax.
-// Matches agent/component/base.py variable_ref_patt exactly after
-// PR #16792 (which widened cpn_id from [a-zA-Z:0-9]+ to
-// [a-zA-Z0-9_:]+ to accept underscores in frontend-emitted ids as
-// well as colons in legacy DSL ids).
+// Matches agent/component/base.py variable_ref_patt exactly (cpn_id
+// accepts [a-zA-Z0-9_:]+ so both underscores in frontend-emitted ids
+// and colons in legacy DSL ids are supported).
 //
 // Pattern:
 //

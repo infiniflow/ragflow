@@ -33,7 +33,7 @@ import (
 // by the packages that also need component's own test doubles.
 
 // EffectiveContextLength returns maxLength if positive, otherwise 8192.
-// Mirrors Python's LLM.effective_context_length in PR #16413 — prevents
+// Mirrors Python's LLM.effective_context_length — prevents
 // zero/negative context windows from silently trimming all prompt content.
 func EffectiveContextLength(maxLength int) int {
 	if maxLength > 0 {
@@ -43,8 +43,7 @@ func EffectiveContextLength(maxLength int) int {
 }
 
 // ContextFitBudget returns 97% of the effective context length as the
-// token budget for message_fit_in. Mirrors Python's LLM.context_fit_budget
-// in PR #16413.
+// token budget for message_fit_in. Mirrors Python's LLM.context_fit_budget.
 func ContextFitBudget(maxLength int) int {
 	return int(float64(EffectiveContextLength(maxLength)) * 0.97)
 }
@@ -117,7 +116,7 @@ func payloadCommons(p schema.MessageInputPart) []*schema.MessagePartCommon {
 // FitMessages applies message_fit_in semantics to the given messages and
 // validates that the result ends with a non-empty user turn. Returns the
 // fitted messages and an error string (empty on success).
-// Mirrors Python's LLM.fit_messages in PR #16413.
+// Mirrors Python's LLM.fit_messages.
 func FitMessages(systemPrompt string, msgs []schema.Message, maxLength int) ([]schema.Message, string) {
 	// Deep-copy msgs (mirrors Python's deepcopy) to avoid mutating caller's slice.
 	// Copy the WHOLE message first: the fitted history must keep every field the

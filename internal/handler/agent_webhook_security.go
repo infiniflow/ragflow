@@ -78,21 +78,18 @@ const (
 // allow_anonymous opt-in" branch of validateWebhookSecurity.
 // Sharing one error prevents a probe from distinguishing the two
 // states (and therefore from learning whether a canvas has any
-// security config at all) — the whole point of PR #14890's
-// fail-closed default. PR review round 5 (#2) — the previous
-// form leaked that distinction via two different messages.
+// security config at all) under the fail-closed default — using two
+// different messages would leak that distinction.
 var errWebhookFailClosed = errors.New(
 	"webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks",
 )
 
 // validateWebhookSecurity is the orchestrator.
 //
-// PR #14890 changed the python default: empty/nil security cfg
-// is no longer "allowed by default" — it must be a non-empty
-// dict, and `auth_type == "none"` requires an explicit
-// `allow_anonymous: true` opt-in. The previous "fail open" default
-// let unauthenticated callers hit any webhook by simply omitting
-// the security block.
+// The security cfg is fail-closed: an empty/nil cfg is rejected,
+// and `auth_type == "none"` requires an explicit
+// `allow_anonymous: true` opt-in. Without this, unauthenticated
+// callers could hit any webhook by omitting the security block.
 //
 // Sub-validators run in the python-defined order:
 //  1. validateMaxBodySize
@@ -154,11 +151,10 @@ func validateMaxBodySize(c *gin.Context, cfg map[string]any) error {
 // user request; note this DIVERGES from the python reference
 // (agent_api.py:1643 uses binary 1 KB = 1 024 B).
 //
-// Overflow guard (CodeRabbit PR review #3 on PR #16403): a very
-// large configured n (e.g. "10000000mb") would otherwise overflow
-// `n * bytesPerMB` and wrap to a small positive number, bypassing
-// the 10 MB cap. We check the parsed number against the cap before
-// multiplying.
+// Overflow guard: a very large configured n (e.g. "10000000mb")
+// would otherwise overflow `n * bytesPerMB` and wrap to a small
+// positive number, bypassing the 10 MB cap. We check the parsed
+// number against the cap before multiplying.
 func parseMaxBodySize(cfg map[string]any) (int64, error) {
 	rawValue, exists := cfg["max_body_size"]
 	if !exists || rawValue == nil {
@@ -311,10 +307,9 @@ func validateRateLimit(ctx context.Context, canvasID string, cfg map[string]any)
 	return nil
 }
 
-// validateAuth dispatches on auth_type. `auth_type == "none"`
-// (or unset) used to allow every request by default — a fail-open
-// security posture. PR #14890 closed that gap: anonymous
-// webhook access is now allowed only when the operator sets
+// validateAuth dispatches on auth_type. To avoid a fail-open
+// security posture when `auth_type == "none"` (or unset), anonymous
+// webhook access is allowed only when the operator sets
 // `allow_anonymous: true` on the security block (mirrors
 // python agent_api.py:1659-1664).
 func validateAuth(c *gin.Context, cfg map[string]any) error {
@@ -322,7 +317,7 @@ func validateAuth(c *gin.Context, cfg map[string]any) error {
 	if authType == "" || authType == "none" {
 		if !isTruthyAllowAnonymous(cfg) {
 			// Same sentinel as the missing-security-block branch
-			// above; see errWebhookFailClosed. PR review round 5 (#2).
+			// above; see errWebhookFailClosed.
 			return errWebhookFailClosed
 		}
 		return nil
@@ -372,10 +367,9 @@ func isTruthyAllowAnonymous(cfg map[string]any) bool {
 
 // validateTokenAuth mirrors python agent_api.py:1725-1733.
 //
-// An empty configured `token_value` previously meant "accept any
-// request without that header". We now require both header and
-// value to be non-empty configured secrets, otherwise the request
-// is rejected as misconfigured. CodeRabbit PR review #4.
+// Both `token_header` and `token_value` must be non-empty configured
+// secrets; an empty `token_value` is rejected as misconfigured rather
+// than accepted.
 func validateTokenAuth(c *gin.Context, cfg map[string]any) error {
 	rawToken, _ := cfg["token"].(map[string]any)
 	if rawToken == nil {
@@ -395,7 +389,7 @@ func validateTokenAuth(c *gin.Context, cfg map[string]any) error {
 // validateBasicAuth mirrors python agent_api.py:1735-1743. We use
 // gin's c.Request.BasicAuth() which parses the Authorization header
 // and returns the (user, pass, ok) triple. Empty configured
-// username/password are now rejected (CodeRabbit PR review #4).
+// username/password are rejected as misconfigured.
 func validateBasicAuth(c *gin.Context, cfg map[string]any) error {
 	rawBasic, _ := cfg["basic_auth"].(map[string]any)
 	if rawBasic == nil {

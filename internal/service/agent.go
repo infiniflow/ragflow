@@ -829,7 +829,7 @@ func (s *AgentService) ListAgents(ctx context.Context, keywords string, page, pa
 	// Groups-only mode: canvas_category is exactly ["compilation_template_group"].
 	// Template groups are always the caller's own, so they are only visible when
 	// the caller is an effective owner; otherwise (e.g. owner_ids names another
-	// user) return an empty list (review Major).
+	// user) return an empty list.
 	if len(categories) == 1 && wantsGroups {
 		if len(ownerIDs) > 0 && !sliceContains(effectiveOwnerIDs, userID) {
 			return &ListAgentsResponse{Canvas: []json.RawMessage{}, Total: 0}, common.CodeSuccess, nil

@@ -2186,7 +2186,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		// Mirror Python chunk_api.py: `tag_kwd` is only persisted when the
 		// caller actually supplied it. Omitting the field when absent avoids
 		// a Go/Python behavioural divergence on chunks that were not tagged
-		// at write time. See issue #20138.
+		// at write time.
 		chunkData["tag_kwd"] = req.TagKwd
 	}
 	if tagFeas != nil {

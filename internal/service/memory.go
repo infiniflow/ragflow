@@ -128,7 +128,7 @@ You are an expert at analyzing conversations to extract structured memory.
 // Kept in lockstep with Python's memory/utils/prompt_util.py TYPE_INSTRUCTIONS —
 // both implementations drive the same extraction contract, and a rule present on
 // only one side (e.g. the semantic Default line) drifts extraction behavior across
-// languages (see #18415).
+// languages.
 var TYPE_INSTRUCTIONS = map[string]string{
 	"semantic": `
 **EXTRACT SEMANTIC KNOWLEDGE:**
@@ -2200,11 +2200,11 @@ func memoryMessageKey(value interface{}) string {
 }
 
 // sortMemoryExtractMessages orders the extracts grouped under one raw message
-// by the combined key (valid_at desc, message_id asc), porting the Python fix
-// in memory/services/messages.py (PR #21246). The engine query only sorts by
-// valid_at, so facts sharing a second-granularity valid_at — the common case,
-// since extraction stamps them with the conversation time — come back in
-// storage order, which reshuffles whenever a document is rewritten (e.g. an
+// by the combined key (valid_at desc, message_id asc), matching Python's
+// memory/services/messages.py. The engine query only sorts by valid_at, so
+// facts sharing a second-granularity valid_at — the common case, since
+// extraction stamps them with the conversation time — come back in storage
+// order, which reshuffles whenever a document is rewritten (e.g. an
 // enable/disable toggle). Two stable passes mirror the Python sort calls:
 // the tie-breaker ascending first, then the primary key descending.
 func sortMemoryExtractMessages(extracts []map[string]interface{}) {
