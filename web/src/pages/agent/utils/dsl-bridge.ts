@@ -22,6 +22,7 @@
 //   {
 //     "globals":    {...},
 //     "graph":      { "nodes": [...], "edges": [...] },   // React-Flow
+//     "canvasBackground": { "mode": "default"|"color"|"image" }, // editor surface
 //     "variables":  {...},
 //     "components": { "<Name>:<UUID>": {                   // execution topology
 //       "downstream": [...], "upstream": [...],
@@ -46,10 +47,13 @@
 
 import { Edge } from '@xyflow/react';
 
+import { parseCanvasBackground } from '@/components/canvas/canvas-background';
 import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import { EmptyDsl, Operator } from '@/constants/agent';
 import { FileType } from '@/constants/file';
 import {
+  CanvasBackgroundMode,
+  CanvasBackgroundSetting,
   DSL,
   DSLComponents,
   GlobalVariableType,
@@ -153,6 +157,8 @@ export const importDsl = (
     components = seed.components as DSLComponents;
   }
 
+  const canvasBackground = parseCanvasBackground(rawParsed.canvasBackground);
+
   return {
     ...seed,
     graph,
@@ -162,6 +168,9 @@ export const importDsl = (
     path: rawParsed.path ?? seed.path,
     variables: rawParsed.variables ?? seed.variables,
     globals: rawParsed.globals ?? seed.globals,
+    ...(canvasBackground.mode === CanvasBackgroundMode.Default
+      ? {}
+      : { canvasBackground }),
   } as unknown as DSL;
 };
 
@@ -202,6 +211,7 @@ export const graphToDsl = (
   currentEdges: Edge[],
   oldDsl: DSL,
   globalVariables?: Record<string, GlobalVariableType>,
+  canvasBackground?: CanvasBackgroundSetting,
 ): DSL => {
   const nodes = currentNodes
     .filter((n) => n.data?.label !== Operator.Placeholder)
@@ -237,6 +247,11 @@ export const graphToDsl = (
     ...globals,
     graph: { nodes: filteredNodes, edges: filteredEdges },
     components: dslComponents,
+    // Live editor value wins over a stale fetched DSL. Omitted means the
+    // caller is not the editor save path and must keep oldDsl as-is.
+    ...(canvasBackground !== undefined
+      ? { canvasBackground: parseCanvasBackground(canvasBackground) }
+      : {}),
   };
 };
 
@@ -252,12 +267,14 @@ export const exportDsl = (
   currentEdges: Edge[],
   oldDsl: DSL,
   globalVariables?: Record<string, GlobalVariableType>,
+  canvasBackground?: CanvasBackgroundSetting,
 ): Record<string, any> => {
   return graphToDsl(
     currentNodes,
     currentEdges,
     oldDsl,
     globalVariables,
+    canvasBackground,
   ) as Record<string, any>;
 };
 

@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { parseCanvasBackground } from '@/components/canvas/canvas-background';
 import { useFetchPipelineDslByPipelineId } from '@/hooks/use-agent-request';
 import { DSL } from '@/interfaces/database/agent';
 import { useEffect, useLayoutEffect } from 'react';
@@ -35,7 +36,7 @@ export const useFetchBuiltinPipelineDataOnMount = () => {
   // so nothing from a previously opened canvas leaks into this one.
   useLayoutEffect(() => {
     if (id) {
-      setGraphInfo({ nodes: [], edges: [] });
+      setGraphInfo({ nodes: [], edges: [], replaceCanvasBackground: true });
     }
   }, [id, setGraphInfo]);
 
@@ -43,7 +44,10 @@ export const useFetchBuiltinPipelineDataOnMount = () => {
     if (!dsl?.graph) {
       return;
     }
-    setGraphInfo(dslToGraph(dsl as DSL));
+    setGraphInfo({
+      ...dslToGraph(dsl as DSL),
+      canvasBackground: parseCanvasBackground((dsl as DSL).canvasBackground),
+    });
   }, [setGraphInfo, dsl]);
 
   // The store is a module-level singleton shared with the editing canvas:
@@ -51,7 +55,7 @@ export const useFetchBuiltinPipelineDataOnMount = () => {
   // stale form-sheet target cannot survive the page switch.
   useEffect(() => {
     return () => {
-      setGraphInfo({ nodes: [], edges: [] });
+      setGraphInfo({ nodes: [], edges: [], replaceCanvasBackground: true });
       setClickedNodeId('');
     };
   }, [setGraphInfo, setClickedNodeId]);

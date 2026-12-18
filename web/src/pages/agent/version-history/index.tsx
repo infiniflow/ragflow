@@ -15,6 +15,7 @@
  */
 
 import { AgentBackground } from '@/components/canvas/background';
+import { parseCanvasBackground } from '@/components/canvas/canvas-background';
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import Spotlight from '@/components/spotlight';
@@ -138,6 +139,7 @@ export default function AgentVersionHistory() {
       edges: dsl.graph.edges ?? [],
       globals: dsl.globals ?? {},
       variables: dsl.variables ?? {},
+      canvasBackground: parseCanvasBackground(dsl.canvasBackground),
     };
   }, [agent?.dsl]);
 
@@ -428,7 +430,9 @@ export default function AgentVersionHistory() {
                         nodesConnectable={false}
                         elementsSelectable={false}
                       >
-                        <AgentBackground></AgentBackground>
+                        <AgentBackground
+                          setting={previewSnapshot?.canvasBackground}
+                        ></AgentBackground>
                         <Spotlight className="z-0" opcity={0.7} coverage={70} />
                       </ReactFlow>
                     </CanvasSnapshotContext.Provider>

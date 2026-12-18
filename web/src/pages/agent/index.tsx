@@ -14,6 +14,8 @@
  *  limitations under the License.
  */
 
+import { canvasHeaderChrome } from '@/components/canvas/canvas-background';
+import './canvas-header-chrome.css';
 import { PipelinePreview } from '@/ee/pages/agent/pipeline-preview';
 import EmbedDialog, {
   defaultWidgetSettings,
@@ -32,6 +34,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { SharedFrom } from '@/constants/chat';
 import { useSetModalState } from '@/hooks/common-hooks';
+import {
+  bumpCanvasDraftEpoch,
+  enqueueCanvasDraft,
+} from '@/hooks/canvas-draft-queue';
 import { useFetchAgent, useSaveAgent } from '@/hooks/use-agent-request';
 import {
   ModelResourceAccessUserIdContext,
@@ -49,6 +55,7 @@ import {
   ScreenShare,
   Upload,
 } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { ComponentPropsWithoutRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
@@ -69,6 +76,7 @@ import {
   useWatchAgentChange,
 } from './hooks/use-save-graph';
 import { OnlineUsers } from '@/ee/pages/agent/online-users';
+import useGraphStore from './store';
 import { useAgentHistoryManager } from './use-agent-history-manager';
 import WebhookSheet from './webhook-sheet';
 
@@ -128,6 +136,8 @@ export default function Agent() {
     useShowEmbedModal();
   const time = useWatchAgentChange(chatDrawerVisible);
   const isWebhookMode = useIsWebhookMode();
+  const canvasBackground = useGraphStore((state) => state.canvasBackground);
+  const headerChrome = canvasHeaderChrome(canvasBackground);
 
   const {
     visible: webhookTestSheetVisible,
@@ -186,20 +196,23 @@ export default function Agent() {
 
   const handleSaveWidgetSettings = useCallback(
     async (widgetSettings: WidgetSettings) => {
-      if (!canEdit) return;
+      if (!canEdit || !id) return;
 
-      const dsl = buildDslData();
-
-      return saveAgent({
-        id: id!,
-        title: agentDetail.title,
-        dsl: {
-          ...dsl,
-          globals: {
-            ...dsl.globals,
-            [AgentWidgetSettingsGlobalKey]: widgetSettings,
+      return enqueueCanvasDraft(id, async () => {
+        const dsl = buildDslData();
+        const saved = await saveAgent({
+          id,
+          title: agentDetail.title,
+          dsl: {
+            ...dsl,
+            globals: {
+              ...dsl.globals,
+              [AgentWidgetSettingsGlobalKey]: widgetSettings,
+            },
           },
-        },
+        });
+        if (saved?.code === 0) bumpCanvasDraftEpoch(id);
+        return saved;
       });
     },
     [agentDetail.title, buildDslData, canEdit, id, saveAgent],
@@ -208,13 +221,18 @@ export default function Agent() {
   return (
     <section className="h-full" data-testid="agent-detail">
       <PageFrame className="relative">
-        <PageHeader className="absolute inset-x-0 top-0 z-10 bg-transparent pl-0">
-          <section>
+        <PageHeader
+          className={cn(
+            'absolute inset-x-0 top-0 z-10 bg-transparent pl-0',
+            headerChrome.header,
+          )}
+        >
+          <section className={headerChrome.plate}>
             <div className="text-xs text-text-secondary pl-2.5">
               {t('flow.autosaved')} {time}
             </div>
           </section>
-          <div className="flex items-center gap-5">
+          <div className={cn('flex items-center gap-5', headerChrome.plate)}>
             <OnlineUsers></OnlineUsers>
             <AgentEditGuard canEdit={canEdit}>
               <ButtonLoading

@@ -48,7 +48,8 @@ export const useCanvasReadonly = () => useContext(CanvasReadonlyContext);
 // history page. Variable-resolution hooks prefer it over the live canvas
 // store so a previewed version resolves variables against its own graph
 // instead of the current draft.
-export type CanvasSnapshot = IGraph & Pick<DSL, 'globals' | 'variables'>;
+export type CanvasSnapshot = IGraph &
+  Pick<DSL, 'globals' | 'variables' | 'canvasBackground'>;
 
 export const CanvasSnapshotContext = createContext<CanvasSnapshot | null>(null);
 
