@@ -744,7 +744,8 @@ func (p *Parser) buildTextBoxes(ctx context.Context, pageImg image.Image,
 					ocrParts = append(ocrParts, t.Text)
 				}
 			}
-			result[j.boxIdx].Text = strings.TrimSpace(strings.Join(ocrParts, " "))
+			// Table joins use edge whitespace to distinguish a word break from a line wrap.
+			result[j.boxIdx].Text = strings.Join(ocrParts, " ")
 		}
 	}
 	filtered := result[:0]

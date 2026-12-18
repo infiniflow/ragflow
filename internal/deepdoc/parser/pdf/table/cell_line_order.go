@@ -5,9 +5,38 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
+
+// Boxes on distinct lines can overlap by less than half the shorter height.
+func distinctCellLines(upper, lower pdf.TextBox) bool {
+	height := min(upper.Bottom-upper.Top, lower.Bottom-lower.Top)
+	return height > 0 && upper.Bottom-lower.Top < height/2
+}
+
+func joinsWrappedHan(r rune) bool {
+	return unicode.Is(unicode.Han, r) || unicode.IsDigit(r) ||
+		strings.ContainsRune("，。、；：！？（）【】《》〈〉「」『』〔〕［］“”‘’—…", r)
+}
+
+// Only suppress a synthetic space across vertically distinct, horizontally
+// overlapping lines. Inspect the raw text so authored whitespace survives.
+func wrappedCellSeparator(upper, lower pdf.TextBox) string {
+	if !distinctCellLines(upper, lower) ||
+		max(upper.X0, lower.X0) >= min(upper.X1, lower.X1) {
+		return " "
+	}
+	left, _ := utf8.DecodeLastRuneInString(upper.Text)
+	right, _ := utf8.DecodeRuneInString(lower.Text)
+	if (unicode.Is(unicode.Han, left) && joinsWrappedHan(right)) ||
+		(unicode.Is(unicode.Han, right) && joinsWrappedHan(left)) {
+		return ""
+	}
+	return " "
+}
 
 // Capture incoming order before sortRFirstly sorts every annotated row by X.
 func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]string {
@@ -40,7 +69,7 @@ func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]string 
 		height := min(upper.Bottom-upper.Top, lower.Bottom-lower.Top)
 		// Their centres must be on distinct lines, with no room for another
 		// line above, below or between them in the model row.
-		if height <= 0 || upper.Bottom-lower.Top >= height/2 ||
+		if !distinctCellLines(upper, lower) ||
 			max(upper.Top-upper.RTop, upper.RBott-lower.Bottom, lower.Top-upper.Bottom) >= height {
 			continue
 		}
@@ -67,7 +96,7 @@ func twoLineCellOrders(boxes []pdf.TextBox, crop image.Image) map[[2]int]string 
 		}
 		if complete {
 			a, b := strings.TrimSpace(upper.Text), strings.TrimSpace(lower.Text)
-			orders[key] = a + " " + b
+			orders[key] = a + wrappedCellSeparator(upper, lower) + b
 		}
 	}
 	return orders

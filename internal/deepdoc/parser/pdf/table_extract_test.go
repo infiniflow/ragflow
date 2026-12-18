@@ -458,6 +458,10 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 	crossing := upper
 	crossing.X1 = 113
 	pair := []pdf.TextBox{upper, lower}
+	hanUpper, hanLower := upper, lower
+	hanUpper.Text, hanLower.Text = "偏差批次", "记录"
+	overlappingHanUpper := hanUpper
+	overlappingHanUpper.Top, overlappingHanUpper.Bottom = 25, 46
 	// The third box's centre is past x=100, but its left edge overlaps the cell.
 	overlapping := pdf.TextBox{Text: "wide", X0: 75, X1: 145, Top: 18, Bottom: 30}
 	touching := overlapping
@@ -470,6 +474,8 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 		want      string
 	}{
 		{"first row and first column", []int{10, 70}, pair, "", "upper lower"},
+		{"wrapped Chinese text", []int{10, 70}, []pdf.TextBox{hanUpper, hanLower}, "", "偏差批次记录"},
+		{"wrapped Chinese text with overlapping boxes", []int{10, 70}, []pdf.TextBox{overlappingHanUpper, hanLower}, "", "偏差批次记录"},
 		{"ink on first interior row", []int{10, 70}, pair, "", "lower upper"},
 		{"ink on first interior column", []int{10, 70}, pair, "", "lower upper"},
 		{"antialiased border fringe", []int{10, 70}, pair, "", "upper lower"},

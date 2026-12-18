@@ -1,9 +1,11 @@
 package pdf
 
 import (
+	"testing"
+
+	tbl "ragflow/internal/deepdoc/parser/pdf/table"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 	util "ragflow/internal/deepdoc/parser/pdf/util"
-	"testing"
 )
 
 // TestOCRMergeChars_FullCoverage: embedded chars fill the detect box.
@@ -65,6 +67,40 @@ func TestOCRMergeChars_PartialCoverage(t *testing.T) {
 	// Box B has no chars → OCR.
 	if boxes[1].Text != "OCR-filled" {
 		t.Errorf("box 1: expected 'OCR-filled', got %q", boxes[1].Text)
+	}
+}
+
+func TestOCRMergeChars_WrappedTableCellWhitespace(t *testing.T) {
+	for _, tc := range []struct {
+		name, recognized, native, want string
+		nativeTop                      float64
+	}{
+		{"trailing recognized space", "批次 ", "记录", "批次 记录", 20},
+		{"leading recognized space", " 记录", "批次", "批次 记录", 5},
+		{"no recognized space", "批次", "记录", "批次记录", 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &MockDocAnalyzer{
+				Healthy: true,
+				OCRBoxes: []pdf.OCRBox{
+					{X0: 2, Y0: 5, X1: 75, Y1: 5, X2: 75, Y2: 15, X3: 2, Y3: 15},
+					{X0: 2, Y0: 20, X1: 75, Y1: 20, X2: 75, Y2: 30, X3: 2, Y3: 30},
+				},
+				OCRTexts: []pdf.OCRText{{Text: tc.recognized, Confidence: 0.99}},
+			}
+			chars := []pdf.TextChar{{X0: 4, X1: 18, Top: tc.nativeTop, Bottom: tc.nativeTop + 10, Text: tc.native}}
+			boxes := NewParser(pdf.DefaultParserConfig()).ocrMergeChars(t.Context(), testPageImg(), chars, mock, 0, 1)
+			if len(boxes) != 2 {
+				t.Fatalf("got %d boxes, want 2", len(boxes))
+			}
+			for i := range boxes {
+				boxes[i].HasTableAnnotations = true
+			}
+			rows := tbl.GroupBoxesByRC(boxes)
+			if len(rows) != 1 || len(rows[0]) != 1 || rows[0][0].Text != tc.want {
+				t.Fatalf("got cells %v, want one cell with %q", rows, tc.want)
+			}
+		})
 	}
 }
 
