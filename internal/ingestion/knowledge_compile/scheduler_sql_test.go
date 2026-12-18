@@ -62,6 +62,19 @@ func TestSQLSchedulerSupersededRunRespectsDocumentAvailability(t *testing.T) {
 	if err := s.Publish(ctx, "tenant", "kb", "disabled", string(EventTypeDisabled), []string{"tree"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// A transient read failure must not lose the staged variants. Retrying
+	// starts a new transaction and checks availability again.
+	reads := 0
+	if err := s.db.Callback().Query().Before("gorm:query").Register("fail_first_status_read", func(tx *gorm.DB) {
+		if tx.Statement.Table == (entity.Document{}).TableName() {
+			reads++
+			if reads == 1 {
+				tx.AddError(errors.New("temporary status read failure"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 	late := WithSupersededRun(ctx)
 	for _, id := range []string{"disabled", "active", "missing"} {
 		if err := s.Publish(late, "tenant", "kb", id, string(EventTypeCompleted), []string{"tree", "wiki"}, nil); err != nil {

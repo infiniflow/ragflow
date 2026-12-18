@@ -274,6 +274,24 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 	if s.db == nil {
 		return nil
 	}
+	// Only a superseded run has no later opportunity to reconstruct the
+	// removed variants. Retry the durable append before returning to the
+	// worker. A failed wake-up after commit must not enqueue another row.
+	superseded := entry.EventType == string(EventTypeCompleted) && ctx.Value(supersededRunKey{}) == true
+	retries := 0
+	if superseded {
+		retries = common.DefaultRetryMax
+	}
+	err := common.RetryWithBackoff(ctx, retries, 100*time.Millisecond, func() error {
+		return s.appendEntry(ctx, tenantID, datasetID, entry, superseded)
+	})
+	if err != nil {
+		return err
+	}
+	return s.notify(ctx, datasetID)
+}
+
+func (s *mysqlScheduler) appendEntry(ctx context.Context, tenantID, datasetID string, entry BacklogEntry, checkAvailability bool) error {
 	// KnowledgeCompileDataset.dataset_id is the PRIMARY KEY, so the SELECT ... FOR
 	// UPDATE below also takes an InnoDB gap lock for a not-yet-existing dataset;
 	// concurrent publishers for the same dataset serialize on that lock and the
@@ -281,7 +299,7 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 	// or inserts exactly one row, and the append below runs under the same row
 	// lock so concurrent appends from different publishers cannot interleave.
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if entry.EventType == string(EventTypeCompleted) && ctx.Value(supersededRunKey{}) == true {
+		if checkAvailability {
 			// A disable can have reached the backlog (or been consumed)
 			// since this run wrote its products. Serialize the availability
 			// check with the append, retaining the old variants for removal.
@@ -333,7 +351,7 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 		zap.String("tenant_id", tenantID),
 		zap.String("doc_id", entry.DocID),
 		zap.String("event_type", entry.EventType))
-	return s.notify(ctx, datasetID)
+	return nil
 }
 
 // WithDatasetLock executes fn under an exclusive per-dataset row lock. It locks
