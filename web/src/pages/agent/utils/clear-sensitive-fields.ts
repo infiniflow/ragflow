@@ -2,6 +2,7 @@ import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 import { isOctenOperator } from './octen-tool-name';
+import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import {
   agentToolFunctionName,
   isTinyFishOperator,
@@ -132,29 +133,44 @@ function normalizedToolKey(value: string) {
   return value.trim().toLowerCase();
 }
 
+// A tool whose secret can also arrive through an Agent's `tool_params`.
+type ToolParamsSecretOwner = {
+  isOperator(value: unknown): boolean;
+  isToolRecord(tool: unknown): boolean;
+};
+
+const toolParamsSecretOwners: ToolParamsSecretOwner[] = [
+  { isOperator: isTinyFishOperator, isToolRecord: isTinyFishToolRecord },
+  // For OneCLI `api_key` holds the agent session's token.
+  { isOperator: isOneCLIOperator, isToolRecord: isOneCLIToolRecord },
+];
+
 // Agent params may also carry per-tool settings in `tool_params`, keyed by the
 // tool name the Agent lists (BuildAll reads `tool_params[name]`). Blank the
-// TinyFish entries there, keyed by an alias or by a TinyFish tool's own name.
-function clearTinyFishToolParams(value: Record<string, any>) {
+// owner's entries there, keyed by an alias or by one of its tools' own name.
+function clearToolParamsSecrets(
+  value: Record<string, any>,
+  { isOperator, isToolRecord }: ToolParamsSecretOwner,
+) {
   const toolParams = value.tool_params;
   if (!isPlainObject(toolParams)) {
     return;
   }
 
-  const tinyFishNames = new Set<string>();
+  const ownedNames = new Set<string>();
   const tools = Array.isArray(value.tools) ? value.tools : [];
   for (const tool of tools) {
     if (typeof tool === 'string') {
-      if (isTinyFishOperator(tool)) {
-        tinyFishNames.add(normalizedToolKey(tool));
+      if (isOperator(tool)) {
+        ownedNames.add(normalizedToolKey(tool));
       }
-    } else if (isTinyFishToolRecord(tool)) {
+    } else if (isToolRecord(tool)) {
       for (const name of [
         agentToolFunctionName(tool),
         embeddedToolName(tool),
       ]) {
         if (name) {
-          tinyFishNames.add(normalizedToolKey(name));
+          ownedNames.add(normalizedToolKey(name));
         }
       }
     }
@@ -170,11 +186,17 @@ function clearTinyFishToolParams(value: Record<string, any>) {
     }
     // An entry may name its own component; the Agent then builds the tool
     // listed under this key from it, as BuildByName does for a function name.
-    // Otherwise the key or the tool it belongs to decides.
-    const buildsTinyFish = embeddedToolName(entry)
-      ? isTinyFishToolRecord({ ...entry, function_name: key })
-      : isTinyFishOperator(key) || tinyFishNames.has(normalizedToolKey(key));
-    if (buildsTinyFish) {
+    // Otherwise the key or the tool it belongs to decides. BuildByName reads
+    // only `component_name` from these params, so `name` or `tool_name` on an
+    // entry must not change which tool the entry is taken for.
+    const entryComponent =
+      typeof entry.component_name === 'string'
+        ? entry.component_name.trim()
+        : '';
+    const buildsOwnedTool = entryComponent
+      ? isToolRecord({ component_name: entryComponent, function_name: key })
+      : isOperator(key) || ownedNames.has(normalizedToolKey(key));
+    if (buildsOwnedTool) {
       sanitized[key] = { ...entry, api_key: '' };
       changed = true;
     }
@@ -199,6 +221,7 @@ export function clearSensitiveFields<T>(obj: T): T {
         isAnySearchOperator(embeddedToolName(value)) ||
         isPerplexityOperator(embeddedToolName(value)) ||
         isTinyFishToolRecord(value) ||
+        isOneCLIToolRecord(value) ||
         isSearchApiOperator(embeddedToolName(value)) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
@@ -223,10 +246,13 @@ export function clearSensitiveFields<T>(obj: T): T {
       };
     }
 
-    const sanitizedToolParams = clearTinyFishToolParams(value);
-    if (sanitizedToolParams) {
-      // Keep sanitizing the rest of this object (its tools, forms, etc.).
-      return clearSensitiveFields(sanitizedToolParams);
+    for (const owner of toolParamsSecretOwners) {
+      const sanitizedToolParams = clearToolParamsSecrets(value, owner);
+      if (sanitizedToolParams) {
+        // Keep sanitizing the rest of this object (its other tool_params
+        // entries, tools, forms, etc.).
+        return clearSensitiveFields(sanitizedToolParams);
+      }
     }
 
     const sanitizedWebhookForm = clearWebhookSecrets(value);

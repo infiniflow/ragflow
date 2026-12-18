@@ -20,6 +20,7 @@ jest.mock('@/constants/agent', () => ({
     Retrieval: 'Retrieval',
     SpecStreamSearch: 'SpecStreamSearch',
     SpecStreamExtract: 'SpecStreamExtract',
+    OneCLIRequest: 'OneCLIRequest',
   },
   AgentDialogueMode: { Webhook: 'Webhook' },
 }));
@@ -489,6 +490,118 @@ describe('clearSensitiveFields', () => {
       expect(dsl.tools[0].params.api_key).toBe('tinyfish-tool-secret');
     },
   );
+
+  it('clears a OneCLI session token from an Agent tool and keeps the API address', () => {
+    const tool = (componentName: string) => ({
+      component_name: componentName,
+      name: 'OneCLI',
+      params: {
+        api_key: 'oc_agent_session-token',
+        api_url: 'https://onecli.example.test',
+      },
+    });
+    const dsl = {
+      graph: {
+        nodes: [
+          {
+            data: {
+              label: 'Agent',
+              form: { tools: [tool('OneCLIRequest'), tool('onecli_request')] },
+            },
+          },
+        ],
+      },
+      components: {
+        'Agent:0': {
+          obj: {
+            component_name: 'Agent',
+            params: { tools: [tool('OneCLIRequest'), tool(' onecli ')] },
+          },
+        },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl);
+
+    for (const sanitizedTool of [
+      ...sanitized.graph.nodes[0].data.form.tools,
+      ...sanitized.components['Agent:0'].obj.params.tools,
+    ]) {
+      expect(sanitizedTool.params).toEqual({
+        api_key: '',
+        api_url: 'https://onecli.example.test',
+      });
+    }
+    expect(JSON.stringify(sanitized)).not.toContain('oc_agent_');
+    expect(dsl.graph.nodes[0].data.form.tools[0].params.api_key).toBe(
+      'oc_agent_session-token',
+    );
+  });
+
+  it('clears a OneCLI session token built by function_name or kept in tool_params', () => {
+    const dsl = {
+      tools: [
+        {
+          component_name: 'CustomCall',
+          function_name: 'onecli',
+          params: { api_key: 'oc_agent_via-function-name' },
+        },
+        { component_name: 'OneCLIRequest', function_name: 'api_call' },
+        {
+          component_name: 'Retrieval',
+          function_name: 'onecli',
+          params: { api_key: 'retrieval-setting' },
+        },
+        'kb_lookup',
+        'crm_call',
+      ],
+      tool_params: {
+        onecli: { api_key: 'oc_agent_alias-keyed' },
+        api_call: { api_key: 'oc_agent_named' },
+        crm_call: {
+          component_name: 'OneCLIRequest',
+          api_key: 'oc_agent_direct',
+        },
+        kb_lookup: { component_name: 'Retrieval', api_key: 'kept-setting' },
+        tinyfish: { api_key: 'tinyfish-secret' },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl) as any;
+
+    expect(sanitized.tools[0].params.api_key).toBe('');
+    expect(sanitized.tools[2].params.api_key).toBe('retrieval-setting');
+    expect(sanitized.tool_params.onecli.api_key).toBe('');
+    expect(sanitized.tool_params.api_call.api_key).toBe('');
+    expect(sanitized.tool_params.crm_call).toEqual({
+      component_name: 'OneCLIRequest',
+      api_key: '',
+    });
+    expect(sanitized.tool_params.kb_lookup.api_key).toBe('kept-setting');
+    // Both owners of tool_params secrets are cleared in one pass.
+    expect(sanitized.tool_params.tinyfish.api_key).toBe('');
+    expect(JSON.stringify(sanitized)).not.toContain('oc_agent_');
+  });
+
+  it('clears a tool_params token when the entry carries a misleading name', () => {
+    // BuildByName reads only component_name from these params, so `name` and
+    // `tool_name` do not change which tool the key builds.
+    const dsl = {
+      tools: ['onecli', 'tinyfish'],
+      tool_params: {
+        onecli: { name: 'perplexity', api_key: 'oc_agent_named-otherwise' },
+        tinyfish: { tool_name: 'Retrieval', api_key: 'tinyfish-secret' },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl) as any;
+
+    expect(sanitized.tool_params.onecli).toEqual({
+      name: 'perplexity',
+      api_key: '',
+    });
+    expect(sanitized.tool_params.tinyfish.api_key).toBe('');
+  });
 
   it('clears a UI operator without a Go tool that builds TinyFish by function_name', () => {
     const dsl = {

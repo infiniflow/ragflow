@@ -19,6 +19,7 @@ import TinyFishSearchForm from './tinyfish-form';
 import AnySearchDiscoverForm from './anysearch-discover-form';
 import AnySearchExtractForm from './anysearch-extract-form';
 import AnySearchSearchForm from './anysearch-search-form';
+import OneCLIRequestForm from './onecli-form';
 import YouComForm from './youcom-form';
 import PerplexityForm from './perplexity-form';
 import PubMedForm from './pubmed-form';
@@ -66,6 +67,7 @@ export const ToolFormConfigMap = {
   [Operator.SpecStreamExtract]: ApiKeyToolForm,
   [Operator.AnySearchSearch]: AnySearchSearchForm,
   [Operator.AnySearchDiscover]: AnySearchDiscoverForm,
+  [Operator.OneCLIRequest]: OneCLIRequestForm,
   [Operator.AnySearchExtract]: AnySearchExtractForm,
   [Operator.Datacircle]: DatacircleForm,
 };

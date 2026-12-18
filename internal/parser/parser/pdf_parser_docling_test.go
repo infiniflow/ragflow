@@ -386,6 +386,28 @@ func TestDoclingReaderPageCount(t *testing.T) {
 	}
 }
 
+// corruptXrefTestPDF carries an xref stream with a FlateDecode filter but
+// invalid zlib bytes. The pure-Go reader panics on it instead of returning an
+// error; every call site must absorb that panic. Shared by the docling and
+// SoMark tests in this package.
+func corruptXrefTestPDF() []byte {
+	return []byte("%PDF-1.5\n" +
+		"1 0 obj\n<< /Type /XRef /Size 2 /W [1 2 1] /Length 5 /Filter /FlateDecode >>\n" +
+		"stream\nXXXXX\nendstream\nendobj\n" +
+		"trailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n9\n%%EOF\n")
+}
+
+func TestDoclingReaderPageCount_CorruptXrefDoesNotPanic(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("doclingReaderPageCount panicked on a corrupt xref stream: %v", r)
+		}
+	}()
+	if got := doclingReaderPageCount(corruptXrefTestPDF()); got != 0 {
+		t.Fatalf("doclingReaderPageCount = %d, want 0 for an unreadable PDF", got)
+	}
+}
+
 // buildDoclingPDFWithCount emits a minimal valid PDF whose /Pages /Count is
 // the supplied value, mirroring the deepdoc plaintext test fixture.
 func buildDoclingPDFWithCount(t *testing.T, count int) []byte {

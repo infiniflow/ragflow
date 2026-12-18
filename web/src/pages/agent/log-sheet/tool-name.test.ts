@@ -12,6 +12,7 @@ jest.mock('@/constants/agent', () => ({
     AnySearchSearch: 'AnySearchSearch',
     AnySearchDiscover: 'AnySearchDiscover',
     AnySearchExtract: 'AnySearchExtract',
+    OneCLIRequest: 'OneCLIRequest',
   },
 }));
 
@@ -100,6 +101,13 @@ describe('getToolOperatorName', () => {
     'maps the AnySearch Extract timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.AnySearchExtract);
+    },
+  );
+
+  it.each(['OneCLIRequest', 'onecli_request'])(
+    'maps the OneCLI timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.OneCLIRequest);
     },
   );
 

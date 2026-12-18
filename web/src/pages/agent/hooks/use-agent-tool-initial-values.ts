@@ -121,6 +121,8 @@ export function useAgentToolInitialValues() {
           return omit(initialValues, 'query', 'outputs');
         case Operator.AnySearchDiscover:
           return { api_key: '' };
+        case Operator.OneCLIRequest:
+          return { api_key: '', api_url: '' };
         case Operator.AnySearchExtract:
           return pick(initialValues, 'api_key');
         case Operator.Datacircle:

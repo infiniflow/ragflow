@@ -249,6 +249,17 @@ func TestSoMarkPagePointSizesReadsPageBox(t *testing.T) {
 	}
 }
 
+func TestSoMarkPagePointSizes_CorruptXrefDoesNotPanic(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("soMarkPagePointSizes panicked on a corrupt xref stream: %v", r)
+		}
+	}()
+	if got := soMarkPagePointSizes(corruptXrefTestPDF()); got != nil {
+		t.Fatalf("soMarkPagePointSizes = %v, want nil for an unreadable PDF", got)
+	}
+}
+
 func TestSoMarkPositionsRescaledFromPixelsToPoints(t *testing.T) {
 	// SoMark reports bbox in its rendered pixel space (page_size {w,h});
 	// RAGFlow positions are PDF points. An A4 page (~595x842 pt) rendered by

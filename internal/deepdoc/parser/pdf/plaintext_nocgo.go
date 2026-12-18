@@ -17,12 +17,10 @@
 package pdf
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 
-	"github.com/ledongthuc/pdf"
-
+	"ragflow/internal/deepdoc/parser/pdf/safereader"
 	"ragflow/internal/utility"
 )
 
@@ -42,8 +40,7 @@ func PlainText(data []byte, pages [][]int) ([]map[string]any, int, error) {
 	if len(data) == 0 {
 		return nil, 0, nil
 	}
-	reader := bytes.NewReader(data)
-	pdfReader, err := pdf.NewReader(reader, int64(len(data)))
+	pdfReader, err := safereader.New(data)
 	if err != nil {
 		return nil, 0, fmt.Errorf("deepdoc/pdf: plain_text open: %w", err)
 	}
