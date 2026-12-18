@@ -314,3 +314,18 @@ func everyMemberIsAnInstant(value interface{}, kind FieldKind) bool {
 	}
 	return true
 }
+
+// scalarMember reports whether a membership member is a value the stored
+// metadata can hold. It is the shape the metadata condition validator demands
+// and the shape the in-memory filter can render; anything else - a list, an
+// object - reads as the empty string there, which no stored value is.
+func scalarMember(value interface{}) bool {
+	switch value.(type) {
+	case string, bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64:
+		return true
+	}
+	return false
+}

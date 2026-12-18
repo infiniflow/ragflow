@@ -247,6 +247,20 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (*Translate
 			if len(v) == 0 {
 				return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("operator %q requires at least one value", op), FilterClause: flt}
 			}
+			if setOps[op] {
+				for _, member := range v {
+					if scalarMember(member) {
+						continue
+					}
+					// The metadata condition validator refuses a member that
+					// is not a scalar, and the in-memory filter reads one as
+					// the empty string, which no stored value is. A clause
+					// built from its rendered form - "[a]" - would select a
+					// document that stores that text, so the whole condition
+					// is refused here too.
+					return nil, &UnsupportedMetaFilterError{Reason: fmt.Sprintf("operator %q requires scalar members", op), FilterClause: flt}
+				}
+			}
 		}
 	}
 

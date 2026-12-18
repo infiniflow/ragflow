@@ -753,3 +753,24 @@ func TestTranslateInOnDateTypedFieldKeepsAnAllInstantList(t *testing.T) {
 		t.Fatalf("Must = %#v, want one clause", got.Must)
 	}
 }
+
+// A member that is not a scalar has no stored value to match: the metadata
+// condition validator refuses it, and the in-memory filter renders it as the
+// empty string. A clause built from its Go rendering would select a document
+// that happens to store that text, so the condition is refused.
+func TestTranslateMembershipWithANonScalarMemberIsRefused(t *testing.T) {
+	for name, members := range map[string][]interface{}{
+		"a list inside the list": {[]interface{}{"a"}, "b"},
+		"an object":              {map[string]interface{}{"a": 1}},
+		"a nil member":           {nil, "b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, op := range []string{"in", "not in"} {
+				got, err := NewMetaFilterTranslator().Translate(map[string]interface{}{"key": "author", "op": op, "value": members})
+				if err == nil {
+					t.Fatalf("%s: Translate error = nil, want the member refused; built %#v / %#v", op, got.Must, got.MustNot)
+				}
+			}
+		})
+	}
+}
