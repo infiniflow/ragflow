@@ -51,7 +51,7 @@ export const Spin: React.FC<SpinProps> = ({
         >
           <div
             className={cn(
-              'rounded-full border-muted-foreground border-2 border-t-transparent animate-spin',
+              'rounded-full border-text-secondary border-2 border-t-transparent animate-spin',
               sizeClasses[size],
             )}
           ></div>

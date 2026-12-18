@@ -146,7 +146,7 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
                     <span>{t('chunk.question')}</span>
                     <HoverCard>
                       <HoverCardTrigger asChild>
-                        <span className="text-xs mt-[-3px] text-center scale-[90%] font-thin text-primary cursor-pointer rounded-full w-[16px] h-[16px] border-muted-foreground/50 border">
+                        <span className="text-xs mt-[-3px] text-center scale-[90%] font-thin text-primary cursor-pointer rounded-full w-[16px] h-[16px] border-text-secondary/50 border">
                           ?
                         </span>
                       </HoverCardTrigger>

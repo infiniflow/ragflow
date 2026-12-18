@@ -114,7 +114,7 @@ export const GroupedSelectWithSecondaryMenu = React.forwardRef<
           aria-expanded={open}
           className={cn(
             '!bg-bg-input hover:bg-background border-input w-full  justify-between px-3 font-normal outline-offset-0 outline-none focus-visible:outline-[3px] [&_svg]:pointer-events-auto',
-            !stringValue && 'text-muted-foreground',
+            !stringValue && 'text-text-secondary',
           )}
           {...props}
         >
@@ -125,7 +125,7 @@ export const GroupedSelectWithSecondaryMenu = React.forwardRef<
               <span className="text-accent-primary">{selectedItem?.label}</span>
             </div>
           ) : (
-            <span className="text-muted-foreground">
+            <span className="text-text-secondary">
               {placeholder || t('common.selectPlaceholder')}
             </span>
           )}
@@ -133,7 +133,7 @@ export const GroupedSelectWithSecondaryMenu = React.forwardRef<
             {stringValue && (
               <>
                 <XIcon
-                  className="h-4 mx-2 cursor-pointer text-muted-foreground"
+                  className="h-4 mx-2 cursor-pointer text-text-secondary"
                   onClick={handleClear}
                 />
                 <Separator
@@ -144,7 +144,7 @@ export const GroupedSelectWithSecondaryMenu = React.forwardRef<
             )}
             <ChevronDownIcon
               size={16}
-              className="text-muted-foreground/80 shrink-0 ml-2"
+              className="text-text-secondary/80 shrink-0 ml-2"
               aria-hidden="true"
             />
           </div>
@@ -188,9 +188,7 @@ export const GroupedSelectWithSecondaryMenu = React.forwardRef<
                           className="flex items-center justify-between cursor-default"
                         >
                           {option.label}
-                          <span className="ml-auto text-muted-foreground">
-                            ›
-                          </span>
+                          <span className="ml-auto text-text-secondary">›</span>
                         </CommandItem>
                       </HoverCardTrigger>
                       <HoverCardContent

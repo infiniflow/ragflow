@@ -523,7 +523,7 @@ const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
                       e.stopPropagation();
                       handleClear();
                     }}
-                    className="mr-2 text-muted-foreground hover:text-foreground"
+                    className="mr-2 text-text-secondary hover:text-foreground"
                   >
                     {clearIcon || '✕'}
                   </button>
@@ -531,7 +531,7 @@ const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
 
                 <div className="cursor-pointer">
                   {suffixIcon || (
-                    <Clock size={16} className="text-muted-foreground" />
+                    <Clock size={16} className="text-text-secondary" />
                   )}
                 </div>
               </div>
@@ -550,7 +550,7 @@ const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
             avoidCollisions={true}
           >
             <div className="flex items-center space-x-0">
-              {/* <Clock className="text-muted-foreground" size={16} /> */}
+              {/* <Clock className="text-text-secondary" size={16} /> */}
               <div className="flex space-x-2">
                 {/* Hour selection */}
                 <div className="flex flex-col">

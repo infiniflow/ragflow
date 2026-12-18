@@ -399,7 +399,7 @@ function StepperDescription({
     <div
       data-slot="stepper-description"
       data-state={state}
-      className={cn('text-muted-foreground text-sm', className)}
+      className={cn('text-text-secondary text-sm', className)}
     >
       {children}
     </div>

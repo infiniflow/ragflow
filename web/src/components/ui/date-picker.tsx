@@ -272,7 +272,7 @@ const DatePicker = forwardRef<HTMLInputElement, DatePickerProps>(
                 className={cn(
                   'text-sm ',
                   isSelected && 'bg-primary text-primary-foreground',
-                  !isCurrentDecade && 'text-muted-foreground opacity-50',
+                  !isCurrentDecade && 'text-text-secondary opacity-50',
                   !isSelected && isCurrentDecade && 'hover:bg-accent',
                 )}
                 onClick={() => handleYearSelect(year)}
@@ -419,7 +419,7 @@ const DatePicker = forwardRef<HTMLInputElement, DatePickerProps>(
                 {...props}
               />
               <CalendarIcon
-                className="absolute right-3 top-1/2 transform -translate-y-1/2 text-muted-foreground/80 group-hover:text-foreground shrink-0 transition-colors pointer-events-none"
+                className="absolute right-3 top-1/2 transform -translate-y-1/2 text-text-secondary/80 group-hover:text-foreground shrink-0 transition-colors pointer-events-none"
                 size={16}
               />
             </div>

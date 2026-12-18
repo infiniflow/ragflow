@@ -982,7 +982,7 @@ function AdminSandboxSettings() {
 
           {testResult === null ? (
             <div className="flex items-center justify-center py-8">
-              <LucideLoader2 className="w-8 h-8 animate-spin text-muted-foreground" />
+              <LucideLoader2 className="w-8 h-8 animate-spin text-text-secondary" />
             </div>
           ) : (
             <div className="space-y-4">
@@ -1027,7 +1027,7 @@ function AdminSandboxSettings() {
                   {/* Standard output */}
                   {testResult.details.stdout && (
                     <div className="p-3 bg-muted rounded">
-                      <p className="text-xs font-medium mb-2 text-muted-foreground">
+                      <p className="text-xs font-medium mb-2 text-text-secondary">
                         {t(
                           'admin.sandboxSettingsPage.testConnectionResultModal.stdout',
                         )}

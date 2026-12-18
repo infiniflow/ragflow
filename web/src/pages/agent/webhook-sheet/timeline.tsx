@@ -233,7 +233,7 @@ export const WorkFlowTimeline = ({
                     <div className="absolute inset-0 z-10 flex items-center justify-center ">
                       <div
                         className={cn('rounded-full w-6 h-6', {
-                          ' border-muted-foreground border-2 border-t-transparent animate-spin ':
+                          ' border-text-secondary border-2 border-t-transparent animate-spin ':
                             !finishNodeIds.includes(x.data.component_id) &&
                             sendLoading,
                         })}
