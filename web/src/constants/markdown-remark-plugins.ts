@@ -38,17 +38,19 @@ export const remarkCurrencyAmounts: Plugin<[], Root> = () => (tree, file) => {
     ) {
       return;
     }
-    const tail = literal.slice(amount.length, -1);
+    const tail = node.value.slice(amount.length - 1);
     // A unit, prose separator, or range delimiter distinguishes a pair of
     // amounts from arithmetic such as $2+2$ or a numeric formula like $100$.
     if (
-      /^(?:[kmbt]|[bm]n|mm)(?=[\s,.;:!?，。；：、（(/-])/i.test(tail) ||
+      /^(?:[kmbt]|[bm]n|mm)(?=[ \t]*[-–—~～/][ \t]*$|[ \t]*[.,;:!?，。；：、（]|\s+\p{L})/iu.test(
+        tail,
+      ) ||
       /^[ \t]*[\p{Script=Han}，、：；（,;:%!?]/u.test(tail) ||
       /^\s+\p{L}{2}/u.test(tail) ||
       /^[ \t]*\([ \t]*(?:\p{Script=Han}|\p{L}{2})/u.test(tail) ||
       /^[ \t]+$|^[ \t]*[-–—~～/][ \t]*$/.test(tail)
     ) {
-      parent.children[index] = { type: 'text', value: literal };
+      parent.children[index] = { type: 'text', value: '$' + node.value + '$' };
     }
   });
 };

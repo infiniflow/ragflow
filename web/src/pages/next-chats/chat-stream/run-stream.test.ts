@@ -15,6 +15,7 @@ import outcomes from './turn-results.fixture.json';
 
 const mockRequest = jest.fn();
 const mockLookup = jest.fn();
+const mockHistory = jest.fn();
 const mockGetChat = jest.fn();
 const mockInterrupt = jest.fn();
 let mockIdentity = 'owner';
@@ -34,9 +35,7 @@ jest.mock('@/ee/services/chat-interaction', () => ({
 jest.mock('@/services/chat-completion-stream', () => ({
   requestChatCompletionStream: (...args: unknown[]) => mockRequest(...args),
   fetchTurn: (...args: unknown[]) => mockLookup(...args),
-  fetchSessionHistory: async () => [
-    { role: 'user', content: 'first', id: 'q1' },
-  ],
+  fetchSessionHistory: (...args: unknown[]) => mockHistory(...args),
   interruptTurn: (...args: unknown[]) => mockInterrupt(...args),
   parseCompletionEventStream: ({ body }: { body: unknown }) => body,
 }));
@@ -72,6 +71,7 @@ const enqueue = (key: string) =>
 beforeEach(() => {
   jest.resetAllMocks();
   mockIdentity = 'owner';
+  mockHistory.mockResolvedValue([{ role: 'user', content: 'first', id: 'q1' }]);
   useChatStreamStore.setState({ sessions: {} });
   state().ensureSession('s', 'c');
   state().appendQuestion('s', {
@@ -630,5 +630,41 @@ test.each(['direct', 'stale', 'check'])(
       'third',
       'second',
     ]);
+  },
+);
+
+test.each(['stream reconciliation', 'draft recovery'])(
+  'preserves an earlier message render key during %s',
+  async (recovery) => {
+    const earlier = {
+      role: MessageType.Assistant,
+      id: 'server-id',
+      renderKey: 'assistant_client-id',
+      content: 'Earlier answer.',
+    };
+    const history = [
+      { role: earlier.role, id: earlier.id, content: earlier.content },
+    ];
+    if (recovery === 'draft recovery') {
+      await send();
+      enqueue('queued');
+    }
+    state().patchSession('s', { messages: [earlier, ...session().messages] });
+    mockHistory.mockResolvedValueOnce(history);
+    mockLookup.mockResolvedValueOnce({
+      creation: 'created',
+      phase: 'completed',
+      saved: true,
+      released: true,
+    });
+    if (recovery === 'stream reconciliation') {
+      mockRequest.mockResolvedValueOnce(response([]));
+      await send();
+    } else {
+      await checkQueuedMessage(session().queue![0]);
+    }
+
+    expect(mockHistory).toHaveBeenCalledWith('c', 's');
+    expect(session().messages).toEqual([earlier]);
   },
 );

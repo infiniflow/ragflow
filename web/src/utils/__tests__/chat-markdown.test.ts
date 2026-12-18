@@ -1,5 +1,6 @@
 import {
   escapeUnmatchedAngleBrackets,
+  mergeAnswerChunk,
   removeThinkSection,
   replaceThinkToSection,
   unescapeAngleBrackets,
@@ -85,4 +86,53 @@ it('protects an unfinished tag without consuming later prose', () => {
       escapeUnmatchedAngleBrackets('<b\n不能丢失的正文\n> <em>合法标签</em>'),
     ),
   ).toBe('&lt;b\n不能丢失的正文\n&gt; <em>合法标签</em>');
+});
+
+it('keeps the final answer outside a fence left open by streamed reasoning', () => {
+  const content = [
+    { start_to_think: true },
+    { answer: 'Source checks.\n\n~~~xml\n</think>\n' },
+    { end_to_think: true },
+    { answer: 'Initial answer.' },
+    { final: true, answer: 'Final answer.' },
+  ].reduce(mergeAnswerChunk, '');
+
+  expect(removeThinkSection(content)).toBe('Final answer.');
+  expect(replaceThinkToSection(content, 'Thinking')).toBe(
+    '<details class="think"><summary>Thinking</summary>Source checks.\n\n~~~xml\n</think>\n~~~\n</details>\n\nFinal answer.',
+  );
+});
+
+it('does not preserve literal fence tags as streamed reasoning on final replacement', () => {
+  const previous = '~~~xml\n<think>Only a code example</think>\n~~~';
+  expect(
+    mergeAnswerChunk(previous, { final: true, answer: 'Final answer.' }),
+  ).toBe('Final answer.');
+});
+
+it.each([
+  '- - -\n  ~~~xml\n<think>literal</think>\n  ~~~\n\n正文',
+  '> ~~~xml\r\n> <think>literal</think>\r\n> ~~~\r\n\r\n正文',
+])(
+  'preserves fenced examples across thematic breaks and CRLF: %s',
+  (content) => {
+    expect(removeThinkSection(content)).toBe(content);
+    expect(replaceThinkToSection(content)).toBe(content);
+  },
+);
+
+it.each([
+  '<a\nhref="https://example.com">link</a>',
+  '<a title="Source"\r\nhref="https://example.com"\r\n>link</a>',
+])('preserves complete tags with a multiline attribute: %s', (content) => {
+  expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(content))).toBe(
+    content,
+  );
+});
+
+it('retains prose after an unfinished tag on a preceding line', () => {
+  const content = '<b\nAdditional prose stays visible.\n> <em>aside</em>';
+  expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(content))).toBe(
+    '&lt;b\nAdditional prose stays visible.\n&gt; <em>aside</em>',
+  );
 });

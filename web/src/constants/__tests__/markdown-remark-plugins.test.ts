@@ -22,7 +22,7 @@ jest.mock('unist-util-visit', () => ({
   },
 }));
 
-function transformPair(source: string) {
+function transformPair(source: string, normalizedValue?: string) {
   const start = source.indexOf('$');
   const end = source.indexOf('$', start + 1) + 1;
   const point = (offset: number) => ({ line: 1, column: offset + 1, offset });
@@ -31,7 +31,7 @@ function transformPair(source: string) {
     children: [
       {
         type: 'inlineMath',
-        value: source.slice(start + 1, end - 1),
+        value: normalizedValue ?? source.slice(start + 1, end - 1),
         position: { start: point(start), end: point(end) },
       },
     ],
@@ -68,8 +68,20 @@ it.each([
   '计算 $2+2$ 后填写 4',
   '$100$200',
   '公式 $2m$3是下一项',
+  '$2m-1$3',
+  '$2m/3$4',
+  '$2m / 3$4',
   '求解 $100x$ 后填写答案',
   '计算 $x^2 + 1$ 再核对美元金额',
 ])('keeps an actual inline formula in %s', (source) => {
   expect(transformPair(source).type).toBe('inlineMath');
+});
+
+it('restores normalized inline content without the next blockquote marker', () => {
+  const source = '> $100 for A\n> and $200 for B';
+  // remark-math removes the blockquote continuation prefix from node.value.
+  expect(transformPair(source, '100 for A\nand ')).toEqual({
+    type: 'text',
+    value: '$100 for A\nand $',
+  });
 });

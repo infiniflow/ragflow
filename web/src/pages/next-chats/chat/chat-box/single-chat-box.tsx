@@ -21,6 +21,7 @@ import { useShowInternet } from '../use-show-internet';
 import { ChatTurnView } from '../../chat-stream/turn-view';
 import { ChatQueue } from '../../chat-stream/queue';
 import { useChatStreamStore } from '../../chat-stream/store';
+import { mergeLocalMessageState } from '../../chat-stream/utils';
 import {
   fetchSessionHistory,
   fetchTurn,
@@ -177,9 +178,13 @@ export function SingleChatBox({ conversation }: IProps) {
             conversation.chat_id,
             conversationId,
           );
-          if (pending())
+          const latest = pending();
+          if (latest)
             state.patchSession(conversationId, {
-              messages: buildMessageListWithUuid(messages),
+              messages: mergeLocalMessageState(
+                buildMessageListWithUuid(messages),
+                latest.messages,
+              ),
               paused: true,
               priority: undefined,
               dispatchBlocked: turn.creation === 'created' && !turn.saved,

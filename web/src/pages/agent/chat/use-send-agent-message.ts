@@ -16,6 +16,7 @@ import {
 import { Message } from '@/interfaces/database/chat';
 import i18n from '@/locales/config';
 import api from '@/utils/api';
+import { closeStreamedThinking } from '@/utils/chat';
 import { get } from 'lodash';
 import trim from 'lodash/trim';
 import {
@@ -77,7 +78,7 @@ export function findMessageFromList(eventList: IEventList) {
 
     if (end_to_think === true) {
       endIndex = idx;
-      nextContent += content + '</think>';
+      nextContent = closeStreamedThinking(nextContent + (content ?? ''));
       return;
     }
 

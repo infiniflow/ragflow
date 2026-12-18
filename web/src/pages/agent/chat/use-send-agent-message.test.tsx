@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { MessageEventType } from '@/hooks/use-send-message';
 import { MessageType } from '@/constants/chat';
+import { removeThinkSection } from '@/utils/chat';
 import {
   findMessageFromList,
   useSendAgentMessage,
@@ -72,9 +73,11 @@ jest.mock('../hooks/use-get-begin-query', () => ({
 
 const messageFrame = (sessionId: string, content: string) => ({
   event: MessageEventType.Message,
-  data: { content, session_id: sessionId },
+  data: { content, session_id: sessionId, audio_binary: '', outputs: {} },
   message_id: 'message-1',
   session_id: sessionId,
+  created_at: 0,
+  task_id: 'task-1',
 });
 
 const renderSendAgentMessage = (activeSessionId: string | undefined) =>
@@ -188,4 +191,24 @@ describe('findMessageFromList memory errors', () => {
     mockAnswerList = [{ ...messageFrame('session-a', 'hello'), event, data }];
     expect(findMessageFromList(mockAnswerList).memory_error).toBe(expected);
   });
+});
+
+it('ends recorded reasoning before the answer even if a code fence is unclosed', () => {
+  const marker = messageFrame('session-a', '');
+  const frames = [
+    {
+      ...marker,
+      data: { ...marker.data, start_to_think: true },
+    },
+    messageFrame('session-a', 'Reasoning\n~~~xml\n'),
+    {
+      ...marker,
+      data: { ...marker.data, end_to_think: true },
+    },
+    messageFrame('session-a', 'Visible answer.'),
+  ];
+
+  expect(removeThinkSection(findMessageFromList(frames).content)).toBe(
+    'Visible answer.',
+  );
 });
