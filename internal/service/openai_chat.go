@@ -49,11 +49,11 @@ type OpenAIRequest struct {
 	IncludeRefMetadata bool
 	MetadataFields     []string
 	MetadataCondition  map[string]interface{}
-	// Internet not plumbed — matches Python's openai_api.py behavior.
+	// Internet search is not plumbed on the OpenAI-compatible chat endpoint.
 	GenerationConfig map[string]interface{}
 }
 
-// FormattedChunk is a normalized chunk matching Python's chunks_format output.
+// FormattedChunk is a normalized chunk in the canonical response schema.
 type FormattedChunk struct {
 	ID               string      `json:"id"`
 	Content          string      `json:"content"`
@@ -72,7 +72,7 @@ type FormattedChunk struct {
 }
 
 // OpenAICompletionResponse is the non-streaming response payload.
-// The reasoning_tokens quirk (openai_api.py:348-352) lives in the c.JSON call.
+// reasoning_tokens formatting is handled by the HTTP response serializer.
 type OpenAICompletionResponse struct {
 	Model            string
 	Content          string
@@ -624,7 +624,7 @@ func openAIChatKwargs(req *OpenAIChatRequest, needReference bool, docIDsStr stri
 	return kwargs
 }
 
-// extractGenerationConfig mirrors Python's extract_generation_config.
+// extractGenerationConfig extracts explicit sampling/length parameters from the request.
 func extractGenerationConfig(req *OpenAIChatRequest) map[string]interface{} {
 	cfg := make(map[string]interface{})
 	if req.Temperature != nil {
@@ -723,7 +723,7 @@ func strVal(v interface{}) string {
 	return ""
 }
 
-// formatChunks normalizes chunk fields to a canonical schema, matching Python's chunks_format.
+// formatChunks normalizes chunk fields to a canonical response schema.
 func formatChunks(chunks []map[string]interface{}) []FormattedChunk {
 	out := make([]FormattedChunk, 0, len(chunks))
 	for _, chunk := range chunks {
@@ -748,10 +748,8 @@ func formatChunks(chunks []map[string]interface{}) []FormattedChunk {
 }
 
 // enrichChunksWithDocumentMetadata enriches chunks with document metadata.
-// Mirrors Python's enrich_chunks_with_document_metadata() in
-// api/utils/reference_metadata_utils.py.
 // When fields is a non-nil empty slice (explicitly provided as []), enrichment
-// is skipped — matching Python's behavior for {"fields": []}.
+// is skipped.
 func (s *OpenAIChatService) enrichChunksWithDocumentMetadata(ctx context.Context, chunks []FormattedChunk, tenantID string, include bool, fields []string) {
 	if !include || len(chunks) == 0 || s == nil || s.pipeline.MetadataSvc == nil {
 		return

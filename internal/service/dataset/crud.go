@@ -375,8 +375,8 @@ func (d *DatasetService) GetDataset(ctx context.Context, datasetID string) (map[
 		return nil, common.CodeDataError, errors.New("lack of \"Dataset ID\"")
 	}
 
-	// Mirror Python's get_dataset: no UUID validation up front — any unknown
-	// or malformed id simply fails the permission check.
+	// No UUID validation up front: any unknown or malformed id fails the
+	// lookup/permission check with the normalized hidden error.
 	normalizedID, err := normalizeDatasetID(datasetID)
 	if err != nil {
 		code, permissionErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)

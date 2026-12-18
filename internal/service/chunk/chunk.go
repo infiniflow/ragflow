@@ -651,8 +651,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	}
 	targetTenantID := kb.TenantID
 
-	// Verify the document belongs to the dataset, mirroring Python's get_chunk
-	// (DocumentService.query(id=document_id, kb_id=dataset_id)).
+	// Verify the document belongs to the requested dataset.
 	doc, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, req.DocumentID)
 	if err != nil || doc == nil {
 		return nil, fmt.Errorf("document not found")
@@ -999,7 +998,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 	// KbIDs is pinned to the document's own dataset: searching every KB of the
 	// tenant also returned rows whose KB context is a different dataset (chunks
 	// carry img_id "<kb_id>-<chunk_id>"), so a document of dataset A could list
-	// dataset B's chunks. Mirrors Python's [dataset_id] scope.
+	// dataset B's chunks.
 	searchReq := &types.SearchRequest{
 		IndexNames:         []string{indexName},
 		MatchExprs:         matchExprs,
@@ -1166,7 +1165,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 	}
 	ingestionStatus := doc.IngestionStatusWith(taskStatus)
 
-	// Build document info, mirroring Python's _map_doc key renames:
+	// Build document info using API response field names:
 	// kb_id→dataset_id, parser_id→chunk_method, token_num→token_count,
 	// chunk_num→chunk_count.
 	timeFormat := "2006-01-02T15:04:05"
@@ -2172,7 +2171,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	chunkData := map[string]interface{}{
 		"id":                   chunkID,
 		"content_with_weight":  req.Content,
-		"doc_type_kwd":         "text", // Python chunk_api.py:1225; the image branch below overrides it
+		"doc_type_kwd":         "text", // default to text; the image branch below overrides it
 		"chunk_order_int":      chunkOrder,
 		"important_kwd":        importantKeywords,
 		"question_kwd":         questionKwd,
@@ -2183,19 +2182,16 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		"doc_id":               req.DocumentID,
 	}
 	if req.TagKwd != nil {
-		// Mirror Python chunk_api.py: `tag_kwd` is only persisted when the
-		// caller actually supplied it. Omitting the field when absent avoids
-		// a Go/Python behavioural divergence on chunks that were not tagged
-		// at write time. See issue #20138.
+		// Only persist `tag_kwd` when the caller actually supplied it so untagged
+		// chunks do not carry an empty tag field at write time. See issue #20138.
 		chunkData["tag_kwd"] = req.TagKwd
 	}
 	if tagFeas != nil {
 		chunkData["tag_feas"] = tagFeas
 	}
 	if kb.Pagerank != 0 {
-		// Python's chunk_api.create stamps the dataset's pagerank on a manually
-		// added chunk (`if kb.pagerank: d["pagerank_fea"] = kb.pagerank`); a
-		// chunk that skipped it would rank at 0 until the setting is re-saved.
+		// Stamp the dataset's pagerank on a manually added chunk; skipping it
+		// would leave the chunk ranked at 0 until the setting is re-saved.
 		chunkData[common.PAGERANK_FLD] = kb.Pagerank
 	}
 

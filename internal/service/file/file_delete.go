@@ -58,8 +58,7 @@ func (s *FileService) DeleteFiles(ctx context.Context, fileIDs []string) error {
 	return nil
 }
 
-// deleteSingleFile deletes a single file (not folder)
-// Matches Python's _delete_single_file function
+// deleteSingleFile deletes a single file (not folder).
 func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File) error {
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if err := removeFileObject(ctx, storageImpl, file); err != nil {
@@ -100,7 +99,7 @@ func (s *FileService) deleteSingleFileRecords(ctx context.Context, file *entity.
 			}
 		}
 
-		// Delete file2document mapping (outside the loop, called once - matching Python behavior)
+		// Delete all file2document mappings for the file once outside the loop.
 		if err = s.file2DocumentDAO.DeleteByFileID(ctx, dao.DB, file.ID); err != nil {
 			return fmt.Errorf("failed to delete file2document mapping: %w", err)
 		}
@@ -115,8 +114,7 @@ func (s *FileService) deleteSingleFileRecords(ctx context.Context, file *entity.
 	return nil
 }
 
-// deleteFolderRecursive recursively deletes a folder and its contents
-// Matches Python's _delete_folder_recursive function
+// deleteFolderRecursive recursively deletes a folder and its contents.
 func (s *FileService) deleteFolderRecursive(ctx context.Context, folder *entity.File) error {
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {

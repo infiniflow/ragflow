@@ -187,10 +187,8 @@ func TestOpenAI_MergeThenBuild_AllGenerationParamsReachChatConfig(t *testing.T) 
 
 // bindToolsFires pins the condition logic at chat_pipeline.go:241 — the
 // BindTools block fires only when BOTH toolcall_session AND tools are
-// present AND non-nil. Mirrors Python's `if toolcall_session and
-// tools:` (dialog_service.py:584-585), which short-circuits to false
-// on None. Without the explicit nil-check in the Go code, a present-
-// with-nil value would flip hasSession/hasTools to true and call
+// present AND non-nil. Without the explicit nil-check in the Go code, a
+// present-with-nil value would flip hasSession/hasTools to true and call
 // BindTools(nil, nil) — a no-op in the generic wrapper but a behavior
 // change vs. Python's truthy short-circuit.
 func bindToolsFires(kwargs map[string]interface{}) bool {

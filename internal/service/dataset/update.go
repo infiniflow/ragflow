@@ -750,8 +750,8 @@ func (d *DatasetService) updateDatasetPagerankChunks(ctx context.Context, update
 		err = d.docEngine.UpdateChunks(newCtx, map[string]interface{}{"exists": common.PAGERANK_FLD}, map[string]interface{}{"remove": common.PAGERANK_FLD}, update.index, update.datasetID)
 	}
 	if errors.Is(err, types.ErrIndexNotFound) {
-		// Python's docStoreConn.update logs and returns False on a missing
-		// index; the dataset-level pagerank update tolerates it.
+		// Tolerate a missing index on dataset-level pagerank updates (e.g., before
+		// any document has been indexed for this dataset).
 		return nil
 	}
 	return err

@@ -662,9 +662,8 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		} else {
 			resultChunk["row_id"] = nil
 		}
-		// Mirrors rag/nlp/search.py's chunk.get("tag_kwd", []): neither side
-		// selects tag_kwd (this file's src, search.py's default src), so the
-		// engine never returns it even when a legacy chunk carries it.
+		// Retrieval select fields omit tag_kwd, so the engine never returns it
+		// here; keep the response key present as an empty slice.
 		resultChunk["tag_kwd"] = []string{}
 
 		vectorColumn := common.VectorColumnName(dim)
@@ -963,11 +962,11 @@ func buildRetrievalFusionExpr(docEngineType string, topn int, vectorSimilarityWe
 		return buildInfinityFusionExpr(topn, vectorSimilarityWeight)
 	}
 
-	// Matches rag/nlp/search.py:331 — every backend but Infinity takes this fixed
-	// pair, so the first search is a vector recall pass and the caller's
-	// vector_similarity_weight is applied afterwards, by RerankWithKNN
-	// (tkWeight = 1-vw, vtWeight = vw). Feeding it in here instead ranks the
-	// window by BM25 and cuts a different top-N than the reference does.
+	// Every backend except Infinity uses this fixed pair so the first search
+	// acts as a vector recall pass and the caller's vector_similarity_weight is
+	// applied afterwards by RerankWithKNN (tkWeight = 1-vw, vtWeight = vw).
+	// Feeding vector_similarity_weight in here would rank the window by BM25
+	// and cut a different top-N candidate set.
 	return &types.FusionExpr{
 		Method: "weighted_sum",
 		TopN:   topn,
@@ -977,14 +976,14 @@ func buildRetrievalFusionExpr(docEngineType string, topn int, vectorSimilarityWe
 	}
 }
 
-// esFusionWeights is the pair the reference gives every non-Infinity backend
-// (rag/nlp/search.py:331). 0.001 rather than 0 keeps a lexical leg for engines
-// that reject a zero weight.
+// esFusionWeights is the fixed fusion weight pair used for every non-Infinity
+// backend. 0.001 rather than 0 keeps a lexical leg for engines that reject a
+// zero weight.
 const esFusionWeights = "0.001,1"
 
-// minMatch mirrors Python's `min_match = vector_similarity_weight < 0.8`
-// (rag/nlp/search.py:773): a search that is almost entirely vector-weighted asks
-// the text leg for nothing in particular, so its keyword query matches on any term
+// minMatch returns 0 when vector_similarity_weight >= 0.8 and withMatch
+// otherwise: a search that is almost entirely vector-weighted asks the text
+// leg for nothing in particular, so its keyword query matches on any term
 // instead of a share of them (0.3 first, 0.1 on the looser retry).
 func minMatch(vectorSimilarityWeight *float64, withMatch float64) float64 {
 	if vectorSimilarityWeight != nil && *vectorSimilarityWeight >= 0.8 {
@@ -1081,8 +1080,8 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		"question_tks", "question_kwd",
 		// Rank-feature inputs. The reranker reads them off searchResult.Field,
 		// which is the engine's projection of exactly this list, so leaving them
-		// out scored every chunk at pagerank 0 and dropped the tag-feature
-		// weight entirely. Python's default src carries both.
+		// out would score every chunk at pagerank 0 and drop the tag-feature
+		// weight entirely.
 		common.PAGERANK_FLD, common.TAG_FLD,
 		"_score",
 	}
@@ -1351,11 +1350,10 @@ func (s *RetrievalService) GetVector(ctx context.Context, txt string, embModel *
 	embeddingConfig := &models.EmbeddingConfig{
 		Dimension: 0,
 	}
-	// Query: true mirrors Python Dealer.get_vector (rag/nlp/search.py:75-82),
-	// which embeds the search text with emb_mdl.encode_queries — the asymmetric
-	// query encoding (Cohere search_query / Voyage query / Jina retrieval.query
-	// / NVIDIA query). Embedding it as a document would put the query vector in
-	// the wrong space for those providers.
+	// Query: true selects the asymmetric query encoding (Cohere search_query /
+	// Voyage query / Jina retrieval.query / NVIDIA query). Embedding the search
+	// text as a document would place the query vector in the wrong space for
+	// those providers.
 	embeddings, err := embModel.Embed(ctx, models.EmbedRequest{Texts: []string{txt}, Query: true}, embeddingConfig, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: query embedding failed: %w", ErrEmbeddingModelSide, err)
@@ -1819,8 +1817,7 @@ func (s *RetrievalService) FetchChunkVectors(ctx context.Context, chunkIDs []str
 				}
 			}
 		case string:
-			// Tab-separated floats (mirrors Python's split("\t") in
-			// search.py:435-437 when Infinity returns vectors as a string).
+			// Tab-separated floats when Infinity returns vectors as a string.
 			parts := strings.Split(v, "\t")
 			vec = make([]float64, 0, len(parts))
 			for _, p := range parts {

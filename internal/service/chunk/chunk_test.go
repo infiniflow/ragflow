@@ -1393,7 +1393,7 @@ func TestAddChunkSuccess(t *testing.T) {
 		t.Fatalf("InsertChunks language = %q, want %q", engine.insertLanguage, language)
 	}
 
-	// A manually added text chunk must carry doc_type_kwd (Python chunk_api.py:1225):
+	// A manually added text chunk must carry doc_type_kwd:
 	// the management chunk list selects source chunks by that field, so a missing
 	// value would hide the chunk from the list.
 	if inserted["doc_type_kwd"] != "text" {

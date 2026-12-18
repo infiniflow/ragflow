@@ -184,9 +184,9 @@ func readDeploymentUploadData(r io.Reader, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-// UploadInfos mirrors Python's upload_info file branch: store raw bytes in the
-// per-user downloads bucket and return lightweight upload descriptors instead
-// of creating full File rows in the file-management tree.
+// UploadInfos stores raw uploaded file bytes in the per-user downloads bucket
+// and returns lightweight upload descriptors instead of creating full File rows
+// in the file-management tree.
 func (s *FileService) UploadInfos(ctx context.Context, files []*multipart.FileHeader) ([]map[string]interface{}, error) {
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
@@ -250,8 +250,8 @@ func (s *FileService) parseFilePath(filename string) []string {
 	return result
 }
 
-// toUploadInfoResponse converts a newly-uploaded file record to the shape
-// Python's upload_info endpoint returns.
+// toUploadInfoResponse converts a newly-uploaded file record to the
+// upload_info endpoint response shape.
 func (s *FileService) toUploadInfoResponse(file *entity.File, mimeType string) map[string]interface{} {
 	ext := ""
 	if idx := strings.LastIndex(file.Name, "."); idx >= 0 {

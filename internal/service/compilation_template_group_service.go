@@ -118,10 +118,10 @@ func (s *CompilationTemplateGroupService) GetSaved(ctx context.Context, groupID 
 	return s.buildGroupItem(ctx, tenantID, group)
 }
 
-// CreateGroup creates a group plus its child templates. Mirrors Python
-// create_group(). It returns a GroupValidationError for payload/scope problems.
-// The group and all child writes are committed atomically so a mid-way failure
-// cannot leave a partially-populated group behind.
+// CreateGroup creates a group plus its child templates. It returns a
+// GroupValidationError for payload/scope problems. The group and all child
+// writes are committed atomically so a mid-way failure cannot leave a
+// partially-populated group behind.
 func (s *CompilationTemplateGroupService) CreateGroup(ctx context.Context, req *GroupRequest) (*GroupListItem, error) {
 	creatorID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	if creatorID == "" {
@@ -168,8 +168,8 @@ func (s *CompilationTemplateGroupService) CreateGroup(ctx context.Context, req *
 }
 
 // UpdateGroup applies a partial update to a group and reconciles its child
-// templates. Mirrors Python update_group(). The field update and child
-// reconciliation are committed atomically.
+// templates. The field update and child reconciliation are committed
+// atomically.
 func (s *CompilationTemplateGroupService) UpdateGroup(ctx context.Context, groupID string, req *GroupRequest) (*GroupListItem, error) {
 	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	if userID == "" {
@@ -331,8 +331,9 @@ func (s *CompilationTemplateGroupService) buildGroupItem(ctx context.Context, te
 	}, nil
 }
 
-// deriveScope mirrors Python _derive_scope: one wiki child => dataset scope,
-// otherwise file scope (with a wiki-combination guard and re-chunk tree guard).
+// deriveScope infers the group scope from its children: a single wiki child
+// yields dataset scope, otherwise file scope (with wiki-combination and
+// single re-chunk tree guards).
 func (s *CompilationTemplateGroupService) deriveScope(templates []*GroupTemplate) (string, error) {
 	if len(templates) == 0 {
 		return "", groupValidationErrorf("a template group must contain at least one template.")
@@ -355,7 +356,7 @@ func (s *CompilationTemplateGroupService) deriveScope(templates []*GroupTemplate
 	return groupScopeFile, nil
 }
 
-// enforceSingleRechunkTree mirrors Python _enforce_single_rechunk_tree.
+// enforceSingleRechunkTree ensures at most one tree template enables re-chunking.
 func (s *CompilationTemplateGroupService) enforceSingleRechunkTree(templates []*GroupTemplate) error {
 	rechunkTrees := 0
 	for _, t := range templates {
@@ -373,8 +374,7 @@ func (s *CompilationTemplateGroupService) enforceSingleRechunkTree(templates []*
 	return nil
 }
 
-// validateGroupPayload mirrors Python _validate_group_payload in the group
-// blueprint.
+// validateGroupPayload validates incoming group fields and child templates.
 func validateGroupPayload(req *GroupRequest, requireAll bool) error {
 	if requireAll {
 		if strings.TrimSpace(req.Name) == "" {
@@ -535,9 +535,9 @@ func (s *CompilationTemplateGroupService) reconcileChildren(ctx context.Context,
 		if err := s.templateDAO.UpdateStatusByID(ctx, db, c.ID, string(entity.StatusInvalid)); err != nil {
 			return err
 		}
-		// Mirror Python _purge_stale_invalid_children: permanently drop
-		// any stale invalid non-builtin template of the same name, scoped to
-		// this group so a same-named template in another group is untouched.
+		// Permanently drop any stale invalid non-builtin template of the same
+		// name, scoped to this group so a same-named template in another group
+		// is untouched.
 		if c.Name != "" && !c.IsBuiltin {
 			if err := s.templateDAO.HardDeleteOrphansByName(ctx, db, tenantID, groupID, c.Name); err != nil {
 				return err
