@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import { Button } from '@/components/ui/button';
 import { EnterpriseOperatorForm } from '@/ee/pages/agent/form/enterprise-operator-form';
 import { ParserFormContent } from '@/ee/components/pipeline-operator-content';
@@ -69,8 +70,9 @@ const FormSheet = ({
   readOnly = false,
 }: IModalProps<any> & IProps) => {
   const operatorName: Operator = node?.data.label as Operator;
-  const { clickedToolId, getAgentToolById } = useGraphStore();
+  const { clickedToolId, getAgentToolById, nodes, edges } = useGraphStore();
 
+  const formNode = withChunkerImageDefaults(node, nodes, edges);
   const currentFormMap = FormConfigMap[operatorName];
   const OperatorForm = currentFormMap?.component ?? EnterpriseOperatorForm;
   const isMcp = useIsMcp(operatorName);
@@ -162,7 +164,14 @@ const FormSheet = ({
             >
               <AgentFormContext.Provider value={node}>
                 <ParserFormContent node={node}>
-                  <OperatorForm node={node} key={node?.id}></OperatorForm>
+                  <OperatorForm
+                    node={formNode}
+                    key={
+                      formNode?.data.form?.image_strategy === undefined
+                        ? node?.id
+                        : node?.id + '-images'
+                    }
+                  ></OperatorForm>
                 </ParserFormContent>
               </AgentFormContext.Provider>
             </fieldset>

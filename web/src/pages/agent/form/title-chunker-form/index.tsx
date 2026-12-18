@@ -14,6 +14,8 @@
  *  limitations under the License.
  */
 
+import { ChunkerMediaOptions } from '@/components/chunker-image-options';
+import { extendChunkerImageSchema } from '@/components/chunker-image-schema';
 import { FormFieldType, RenderField } from '@/components/dynamic-form';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
@@ -74,19 +76,26 @@ const rulesSchema = z.array(
   }),
 );
 
-export const FormSchema = z.object({
-  method: z.nativeEnum(TitleChunkerMethod),
-  hierarchyHierarchy: z.string().optional(),
-  hierarchyGroup: z.string().optional(),
-  include_heading_content: z.boolean().optional(),
-  root_chunk_as_heading: z.boolean().optional(),
-  hierarchyRules: rulesSchema,
-  groupRules: rulesSchema,
-  hierarchyChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
-  groupChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
-  table_context_size: z.number().int().nonnegative().optional(),
-  image_context_size: z.number().int().nonnegative().optional(),
-});
+export const FormSchema = extendChunkerImageSchema(
+  z.object({
+    method: z.nativeEnum(TitleChunkerMethod),
+    hierarchyHierarchy: z.string().optional(),
+    hierarchyGroup: z.string().optional(),
+    include_heading_content: z.boolean().optional(),
+    root_chunk_as_heading: z.boolean().optional(),
+    hierarchyRules: rulesSchema,
+    groupRules: rulesSchema,
+    hierarchyChunkTokenCap: z.coerce
+      .number()
+      .int()
+      .min(128)
+      .max(8000)
+      .optional(),
+    groupChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
+    table_context_size: z.number().int().nonnegative().optional(),
+    image_context_size: z.number().int().nonnegative().optional(),
+  }),
+);
 
 export enum TitleChunkerRulesField {
   Hierarchy = 'hierarchyRules',
@@ -141,7 +150,7 @@ function LevelItem({
         <Button
           className="self-end"
           type="button"
-          variant={'ghost'}
+          variant="delete"
           size="sm"
           onClick={handleRemove}
         >
@@ -231,10 +240,10 @@ function RulesFieldArray({ name }: RulesFieldArrayProps) {
               {fields.length > 1 && (
                 <Button
                   type="button"
-                  variant={'ghost'}
+                  variant="delete"
                   size="sm"
                   onClick={handleRemoveCard}
-                  className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                  className="h-7 w-7 p-0"
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
@@ -394,22 +403,7 @@ const TitleChunkerForm = ({
             )}
           />
         )}
-        <SliderInputFormField
-          name="table_context_size"
-          max={256}
-          min={0}
-          integer
-          label={t('knowledgeConfiguration.tableContextWindow')}
-          tooltip={t('knowledgeConfiguration.tableContextWindowTip')}
-        />
-        <SliderInputFormField
-          name="image_context_size"
-          max={256}
-          min={0}
-          integer
-          label={t('knowledgeConfiguration.imageContextWindow')}
-          tooltip={t('knowledgeConfiguration.imageContextWindowTip')}
-        />
+        <ChunkerMediaOptions />
         <RAGFlowFormItem
           name={'hierarchyHierarchy'}
           label={''}

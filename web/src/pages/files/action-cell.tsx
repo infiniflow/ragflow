@@ -224,11 +224,7 @@ export function ActionCell({
             ),
           }}
         >
-          <Button
-            variant="transparent"
-            className="border-none hover:bg-bg-card text-text-primary"
-            size="icon-sm"
-          >
+          <Button variant="delete" size="icon-sm">
             <Trash2 />
           </Button>
         </ConfirmDeleteDialog>

@@ -72,7 +72,7 @@ const DynamicExample = ({ name }: DynamicExampleProps) => {
               ) : (
                 <Button
                   type="button"
-                  variant={'ghost'}
+                  variant="delete"
                   onClick={() => remove(index)}
                 >
                   <Trash2 />

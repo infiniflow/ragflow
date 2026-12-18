@@ -60,9 +60,19 @@ export function normalizeTokenChunkerFormValues<T extends Record<string, any>>(
   values: T,
   { seedLegacyDelimiter = true } = {},
 ) {
+  const { image_table_context_window: combinedWindow, ...rest } = values;
   return {
-    ...values,
-    delimiter_mode: values.delimiter_mode === 'one' ? 'one' : 'delimiter',
+    ...rest,
+    table_context_size: Number(
+      values.table_context_size ?? combinedWindow ?? 0,
+    ),
+    image_context_size: Number(
+      values.image_context_size ?? combinedWindow ?? 0,
+    ),
+    delimiter_mode:
+      values.delimiter_mode === 'one'
+        ? ('one' as const)
+        : ('delimiter' as const),
     delimiters:
       seedLegacyDelimiter &&
       shouldSeedDefaultDelimiter(values.delimiter_mode, values.delimiters)
@@ -80,9 +90,7 @@ export function transformTokenChunkerParams(
   params: TokenChunkerFormSchemaType,
   { seedLegacyDelimiter = true } = {},
 ) {
-  const { image_table_context_window, ...rest } =
-    normalizeTokenChunkerFormValues(params, { seedLegacyDelimiter });
-  const imageTableContextWindow = Number(image_table_context_window || 0);
+  const rest = normalizeTokenChunkerFormValues(params, { seedLegacyDelimiter });
   return {
     ...rest,
     // Keep the configured values in 'one' mode too: the chunker ignores them
@@ -92,8 +100,6 @@ export function transformTokenChunkerParams(
     delimiters: rest.delimiters.map(
       ({ value }: { value?: string }) => value ?? '',
     ),
-    table_context_size: imageTableContextWindow,
-    image_context_size: imageTableContextWindow,
 
     // Unset children delimiters if this option is not enabled
     children_delimiters: rest.enable_children
@@ -128,13 +134,10 @@ export function transformGeneralChunkerParams(
 ) {
   // The general chunker never had the legacy 'token_size' tab, so an empty
   // delimiter list is always a deliberate choice — skip the legacy re-seed.
-  const result = omit(
+  return omit(
     transformTokenChunkerParams(params, { seedLegacyDelimiter: false }),
     ['delimiter_mode'],
   );
-  result.table_context_size = Number(params.table_context_size || 0);
-  result.image_context_size = Number(params.image_context_size || 0);
-  return result;
 }
 
 // Resolve active heading settings and preserve independent media-context budgets.

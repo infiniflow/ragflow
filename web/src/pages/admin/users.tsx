@@ -369,9 +369,8 @@ function AdminUserManagement() {
                     <LucideUserLock />
                   </Button>
                   <Button
-                    variant="danger"
+                    variant="delete"
                     size="icon"
-                    className="border-0"
                     onClick={() => {
                       setUserToMakeAction(row.original);
                       setDeleteModalOpen(true);

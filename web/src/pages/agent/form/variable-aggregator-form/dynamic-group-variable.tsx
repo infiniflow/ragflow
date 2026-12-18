@@ -65,7 +65,7 @@ export function DynamicGroupVariable({
             <Input></Input>
           </RAGFlowFormItem>
           <Button
-            variant={'ghost'}
+            variant="delete"
             type="button"
             className="hidden group-hover:block"
             onClick={() => removeParent(parentIndex)}
@@ -107,7 +107,7 @@ export function DynamicGroupVariable({
               }}
             ></QueryVariable>
             <Button
-              variant={'ghost'}
+              variant="delete"
               type="button"
               onClick={() => remove(index)}
             >

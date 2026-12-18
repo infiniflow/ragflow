@@ -39,9 +39,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// fillConfigDefaultLLM mirrors Python CompilationTemplateService.
-// fill_config_default_llm: when the config has no explicit llm_id it lazily
-// fills the current member's default chat model id (read-side only; the DB row is left
+// fillConfigDefaultLLM lazily fills the current member's default chat model id
+// when the config has no explicit llm_id (read-side only; the DB row is left
 // untouched).
 func fillConfigDefaultLLM(ctx context.Context, config entity.JSONMap, tenantID string) entity.JSONMap {
 	if len(config) == 0 || tenantID == "" {
@@ -283,8 +282,8 @@ func ValidateTemplatePayload(req map[string]interface{}, requireAll bool) error 
 	return nil
 }
 
-// sortBuiltins mirrors Python _sort_builtins: empty-kind entries first, then by
-// display name.
+// sortBuiltins orders built-in templates with empty-kind entries first, then
+// by display name.
 func (s *CompilationTemplateService) sortBuiltins(templates []*BuiltinTemplate) []*BuiltinTemplate {
 	sort.SliceStable(templates, func(i, j int) bool {
 		emptyI := templates[i].Kind == "empty" || templates[i].ID == "empty"

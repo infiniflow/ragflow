@@ -111,8 +111,8 @@ export function ScoredSwitchTasks({
             </span>
             <Button
               type="button"
-              variant="ghost"
-              className="h-8 px-2 text-state-error"
+              variant="delete"
+              className="h-8 px-2"
               onClick={() => write(tasks.filter((item) => item.id !== task.id))}
             >
               <Trash2 className="size-4" />

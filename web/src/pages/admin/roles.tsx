@@ -213,7 +213,7 @@ function AdminRoles() {
                     </div>
 
                     <Button
-                      variant="ghost"
+                      variant="delete"
                       size="icon"
                       className="ml-auto opacity-0 group-hover/role:opacity-100 group-focus-within/role:opacity-100"
                       disabled={deleteRoleMutation.isPending}

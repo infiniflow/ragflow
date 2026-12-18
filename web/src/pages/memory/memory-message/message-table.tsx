@@ -355,7 +355,7 @@ export function MemoryTable({
                 variant={'delete'}
                 disabled={disabledRowFunc(row)}
                 className="bg-transparent"
-                aria-label="Edit"
+                aria-label="Delete"
                 onClick={() => {
                   handleClickDeleteMessage(row.original);
                 }}

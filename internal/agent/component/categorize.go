@@ -60,7 +60,7 @@ type CategorizeParam struct {
 	BaseURL                  string
 }
 
-// CategorizeOutput mirrors the outputs map (per plan §2.11.3 row 6):
+// CategorizeOutput mirrors the outputs map:
 //
 //	"category" string             — chosen category name (or default if
 //	                                model returned something not in list)

@@ -779,6 +779,9 @@ func appendHTMLImageItem(out *[]map[string]any, state *htmlWalkState, src string
 	}
 	if state.refOnly && ref != nil {
 		item["media_ref"] = ref
+		if state.ctx != nil && state.ctx.Value(inlineImagesKey{}) == true && item["text"] != "" {
+			item["alt"] = item["text"]
+		}
 	}
 	if parentTableID != "" {
 		item["parent_table_id"] = parentTableID

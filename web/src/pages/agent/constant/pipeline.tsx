@@ -180,7 +180,8 @@ export const initialTokenChunkerValues = {
     { value: '！' },
     { value: '？' },
   ],
-  image_table_context_window: 0,
+  table_context_size: 0,
+  image_context_size: 0,
   enable_children: false,
   children_delimiters: [],
 };

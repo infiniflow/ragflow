@@ -165,8 +165,8 @@ export const GlobalParamSheet = (props: IGlobalParamModalProps) => {
                           onOk={() => handleDeleteGlobalVariable(key)}
                         >
                           <Button
-                            variant={'secondary'}
-                            className="bg-transparent hidden text-text-secondary border-none group-hover:bg-bg-card group-hover:text-text-primary group-hover:border group-hover:block"
+                            variant="delete"
+                            className="hidden group-hover:block"
                             onClick={stopPropagation}
                           >
                             <Trash2 className="w-4 h-4" />

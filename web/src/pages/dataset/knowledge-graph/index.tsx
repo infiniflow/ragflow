@@ -38,7 +38,7 @@ const KnowledgeGraph: React.FC = () => {
         <Button
           variant="outline"
           size="sm"
-          className="absolute right-5 top-5 z-50"
+          className="absolute right-5 top-5 z-50 text-state-error hover:bg-state-error/10 hover:text-state-error focus-visible:bg-state-error/10 focus-visible:text-state-error"
         >
           <LucideTrash2 />
           {t('common.delete')}

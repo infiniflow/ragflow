@@ -113,8 +113,8 @@ describe('isSingleInstanceOperator', () => {
     expect(isSingleInstanceOperator(Operator.GeneralChunker)).toBe(true);
   });
 
-  it('leaves multi-instance operators unchecked', () => {
-    expect(isSingleInstanceOperator(Operator.Extractor)).toBe(false);
+  it('limits extraction to one instance and leaves agents unrestricted', () => {
+    expect(isSingleInstanceOperator(Operator.Extractor)).toBe(true);
     expect(isSingleInstanceOperator(Operator.Agent)).toBe(false);
   });
 });

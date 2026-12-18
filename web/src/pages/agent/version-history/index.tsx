@@ -393,7 +393,7 @@ export default function AgentVersionHistory() {
                         tooltip={t('flow.version.delete')}
                       >
                         <Button
-                          variant={'ghost'}
+                          variant="delete"
                           aria-label={t('flow.version.delete')}
                           onClick={requestDelete}
                           disabled={!selectedId || deleting}

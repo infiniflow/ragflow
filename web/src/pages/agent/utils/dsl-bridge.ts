@@ -46,6 +46,7 @@
 
 import { Edge } from '@xyflow/react';
 
+import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import { EmptyDsl, Operator } from '@/constants/agent';
 import { FileType } from '@/constants/file';
 import {
@@ -202,7 +203,7 @@ export const graphToDsl = (
   oldDsl: DSL,
   globalVariables?: Record<string, GlobalVariableType>,
 ): DSL => {
-  const filteredNodes = currentNodes
+  const nodes = currentNodes
     .filter((n) => n.data?.label !== Operator.Placeholder)
     .map(stripMarkdownTocOption);
   const filteredEdges = currentEdges.filter((edge) => {
@@ -214,6 +215,13 @@ export const graphToDsl = (
     );
   });
 
+  // Rewiring can hide an existing strategy without a form change. Normalize
+  // both saved representations, preserving disconnected drafts.
+  const filteredNodes = nodes.map((node) =>
+    node.data?.form?.image_strategy === undefined
+      ? node
+      : (withChunkerImageDefaults(node, nodes, filteredEdges) ?? node),
+  );
   const dslComponents = buildDslComponentsByGraph(
     filteredNodes,
     filteredEdges,

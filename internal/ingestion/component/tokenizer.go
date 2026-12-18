@@ -14,8 +14,7 @@
 //  limitations under the License.
 //
 
-// Tokenizer ingestion component (Phase 2.4 of
-// port-rag-flow-pipeline-to-go.md §4). It computes (a) full-text token
+// Tokenizer ingestion component. It computes (a) full-text token
 // counts via the Go tokenizer package and (b) embedding vectors via
 // the tenant's embedding model.
 //
@@ -44,10 +43,9 @@
 //	the resolution path depends on tenant/DAO context that lives
 //	in `internal/service`, and importing `internal/service` from
 //	`internal/ingestion/component` would invert the dependency
-//	direction (plan §3 import graph: ingestion → agent/runtime
-//	only). The injection point is `DefaultEmbedderResolver`
-//	(package-level var); the ingestion task package wires it in
-//	its init() and tests inject a stub via the test-only
+//	direction (ingestion depends on agent/runtime only). The injection point is
+//	`DefaultEmbedderResolver` (package-level var); the ingestion task package
+//	wires it in its init() and tests inject a stub via the test-only
 //	NewTokenizerComponentWithResolver. When no resolver is
 //	available the component short-circuits the embedding branch
 //
@@ -55,17 +53,12 @@
 //
 //		side enforces via `LLMBundle` constructor.
 //
-//	  - BATCHED EMBEDDING (plan §AD-5a): matched. The path
-//	    chunks calls by `settings.EMBEDDING_BATCH_SIZE` (default 16)
-//	    and uses an async semaphore (`embed_limiter`). The Go port
-//	    issues ONE `Encode([]string)` call with the entire chunk
-//	    list (AD-5a calls out "embedding calls batched, not fanned").
-//	    Drivers that need to chunk internally can do so — the wire
-//	    call is one round-trip.
+//	  - BATCHED EMBEDDING: issues ONE `Encode([]string)` call with the entire
+//	    chunk list rather than fanning out per chunk. Drivers that need to chunk
+//	    internally can do so — the wire call is one round-trip.
 //
-//	  - TRACKING: TrackProgress, TrackElapsed. See
-//	    `internal/agent/runtime/helpers.go` (plan Â§1 Phase 1).
-//	    `internal/agent/runtime/helpers.go` (plan §1 Phase 1).
+//	  - TRACKING: TrackProgress, TrackElapsed (see
+//	    `internal/agent/runtime/helpers.go`).
 //
 //	  - WHAT IS NOT PORTED:
 //
@@ -1144,9 +1137,8 @@ func cloneInputs(m map[string]any) map[string]any {
 
 func intPtr(v int) *int { return &v }
 
-// init registers Tokenizer under CategoryIngestion (plan §4
-// Phase 2.4). The metadata drives Phase 4's GET /api/v1/components
-// listing.
+// init registers Tokenizer under CategoryIngestion. The metadata drives the
+// GET /api/v1/components listing.
 func init() {
 	c := &TokenizerComponent{}
 	runtime.MustRegister(ComponentNameTokenizer, runtime.CategoryIngestion,

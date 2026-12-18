@@ -18,6 +18,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import { FileIcon } from '@/components/icon-font';
 import { MoreButton } from '@/components/more-button';
 import {
@@ -161,7 +162,7 @@ export function DatasetActionCell({
           <MoreButton aria-label={t('knowledgeDetails.action')} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-40">
-          <DropdownMenuLabel className="flex items-center justify-between gap-4 font-normal text-text-secondary hover:text-text-primary">
+          <DropdownMenuLabel className="flex items-center justify-between gap-4 rounded-xl font-normal text-text-secondary transition-colors hover:bg-bg-card hover:text-text-primary">
             <span className="flex items-center gap-2">
               <span
                 className={cn(
@@ -222,17 +223,16 @@ export function DatasetActionCell({
               ),
             }}
           >
-            <DropdownMenuItem
+            <DeleteDropdownMenuItem
               data-testid="document-delete"
               justifyBetween={false}
-              className="text-state-error"
               disabled={actionDisabled}
               onSelect={handleKeepMenuOpen}
               onClick={handleMenuItemClick}
             >
               <Trash2 />
               {t('common.delete')}
-            </DropdownMenuItem>
+            </DeleteDropdownMenuItem>
           </ConfirmDeleteDialog>
         </DropdownMenuContent>
       </DropdownMenu>

@@ -15,10 +15,10 @@
  */
 
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { AgentSessionSource } from '@/constants/agent';
@@ -77,8 +77,7 @@ export function SessionDropdown({
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <ConfirmDeleteDialog onOk={handleDelete}>
-          <DropdownMenuItem
-            className="text-state-error"
+          <DeleteDropdownMenuItem
             onSelect={(e) => {
               e.preventDefault();
             }}
@@ -87,7 +86,7 @@ export function SessionDropdown({
             }}
           >
             {t('common.delete')} <Trash2 />
-          </DropdownMenuItem>
+          </DeleteDropdownMenuItem>
         </ConfirmDeleteDialog>
       </DropdownMenuContent>
     </DropdownMenu>

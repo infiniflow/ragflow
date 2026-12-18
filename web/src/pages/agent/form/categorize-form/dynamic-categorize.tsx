@@ -232,7 +232,7 @@ const DynamicCategorize = ({ nodeId }: IProps) => {
               <CollapsibleTrigger asChild>
                 <div className="flex gap-4">
                   <Button
-                    variant="ghost"
+                    variant="delete"
                     size="sm"
                     className="w-9 p-0"
                     onClick={handleRemove(index)}

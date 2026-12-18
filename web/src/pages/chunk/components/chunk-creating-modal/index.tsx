@@ -303,9 +303,6 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
               {t('chunk.enabled')}
               <Switch checked={checked} onCheckedChange={handleCheck} />
             </div>
-            {/* <div className="flex items-center gap-1" onClick={handleRemove}>
-              <Trash2 size={16} /> {t('common.delete')}
-            </div> */}
           </Space>
         </section>
       )}
