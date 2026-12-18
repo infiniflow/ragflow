@@ -18,6 +18,7 @@ package component
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"sort"
 	"strings"
@@ -191,6 +192,7 @@ func TestListOperations_NthNegative(t *testing.T) {
 		{n: -1, want: []any{"d"}},
 		{n: -4, want: []any{"a"}},
 		{n: -5, want: []any{}},
+		{n: math.MinInt, want: []any{}},
 	} {
 		c, err := NewListOperationsComponent(map[string]any{
 			"query":      "cpn_0@xs",
