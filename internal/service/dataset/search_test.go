@@ -475,11 +475,14 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 			t.Fatalf("first page=%v err=%v", first, err)
 		}
 		req.Page = new(2)
-		e.parentReads, e.failRead, e.parentErr = 0, 1, errors.New("read failed")
+		e.parentReads, e.failRead, e.parentErr = 0, 1, errors.New("parent storage detail")
 		defer func() { e.failRead = 0 }()
 		r, err := svc.SearchDatasets(ctx, &req)
 		if r != nil || !errors.Is(err, e.parentErr) || !strings.Contains(err.Error(), "restart") || e.parentReads != 1 {
 			t.Fatalf("failed page=%v err=%v reads=%d", r, err, e.parentReads)
+		}
+		if strings.Contains(err.Error(), e.parentErr.Error()) {
+			t.Fatal("parent storage details included in the client message")
 		}
 		r, err = svc.SearchDatasets(ctx, &req)
 		if err != nil || r.Total != 2 || len(r.Chunks) != 1 || r.Chunks[0]["id"] != "later" {

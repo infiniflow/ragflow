@@ -672,7 +672,8 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		keepOrder := req.EvidenceQuery != "" || req.DiversifyDatasets
 		validIdx, parents, err = s.rankDatasetParents(ctx, req.TenantIDs, searchResult, validIdx, sim, keepOrder)
 		if err != nil {
-			return nil, fmt.Errorf("parent lookup failed, restart the search from page one: %w", err)
+			common.Warn("Failed to resolve dataset parents", zap.Error(err))
+			return nil, &parentLookupError{cause: err}
 		}
 	}
 
@@ -1410,6 +1411,17 @@ func (r *RetrievalSearchRequest) GetFilters() map[string]interface{} {
 	}
 	return filters
 }
+
+// Dataset handlers send Error() to clients. Keep the engine cause available to errors.Is.
+type parentLookupError struct {
+	cause error
+}
+
+func (e *parentLookupError) Error() string {
+	return "parent lookup failed, restart the search from page one"
+}
+
+func (e *parentLookupError) Unwrap() error { return e.cause }
 
 type parentKey struct {
 	momID string
