@@ -50,6 +50,7 @@ export interface PromptConfig {
   cross_languages?: Array<string>;
   agentic_rag?: AgenticRagOverride | null;
   anysearch_api_key?: string;
+  autom_api_key?: string;
   brave_api_key?: string;
   exa_api_key?: string;
   firecrawl_api_key?: string;
