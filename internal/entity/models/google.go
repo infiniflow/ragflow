@@ -339,7 +339,7 @@ func googleGenerateContentConfig(modelName string, chatModelConfig *ChatConfig, 
 		if chatModelConfig.Stop != nil {
 			cfg.StopSequences = *chatModelConfig.Stop
 		}
-		if chatModelConfig.Thinking != nil && *chatModelConfig.Thinking && googleSupportsThinking(modelName) {
+		if googleThinkingEnabled(chatModelConfig) && googleSupportsThinking(modelName) {
 			cfg.ThinkingConfig = &genai.ThinkingConfig{IncludeThoughts: true}
 		}
 		if tools := googleTools(chatModelConfig.Tools); len(tools) > 0 {
@@ -354,6 +354,12 @@ func googleGenerateContentConfig(modelName string, chatModelConfig *ChatConfig, 
 		return nil, nil
 	}
 	return cfg, nil
+}
+
+// googleThinkingEnabled reports whether the caller asked for thinking. Image
+// models can return thought parts without it; those are not reasoning to show.
+func googleThinkingEnabled(chatModelConfig *ChatConfig) bool {
+	return chatModelConfig != nil && chatModelConfig.Thinking != nil && *chatModelConfig.Thinking
 }
 
 // googleSupportsThinking reports whether a Gemini model accepts thinkingConfig.
@@ -551,8 +557,10 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	recordResponseUsage(modelUsage, response.ResponseID, googleUsageFromMetadata(response.UsageMetadata), "chat")
 
 	chatResponse := &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response.FunctionCalls())}
-	if thoughts := googleThoughtText(response); thoughts != "" {
-		chatResponse.ReasonContent = &thoughts
+	if googleThinkingEnabled(chatModelConfig) {
+		if thoughts := googleThoughtText(response); thoughts != "" {
+			chatResponse.ReasonContent = &thoughts
+		}
 	}
 	return chatResponse, nil
 }
@@ -613,7 +621,10 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 
 		// response.Text() already skips thought parts, so only the parts
 		// Gemini flags as thoughts are reasoning.
-		responseContent := googleThoughtText(response)
+		var responseContent string
+		if googleThinkingEnabled(chatModelConfig) {
+			responseContent = googleThoughtText(response)
+		}
 
 		if responseContent != "" {
 			common.Info(fmt.Sprintf("Thinking: %s", responseContent))
