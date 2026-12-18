@@ -50,3 +50,9 @@ export const shouldDisableEeDataSourceField = (_fieldName: string): boolean =>
 /** Maps the filled form to the backend source the connector uses. */
 export const resolveEeDataSourceSource = (values: any): string | undefined =>
   values?.source;
+
+/** Adapts submitted values for edition-specific connection forms. */
+export const prepareEeDataSourceValues = (values: any, storedValues: any) => {
+  void storedValues;
+  return values;
+};

@@ -354,16 +354,25 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				return errors.New(message)
 			}
 			if effectiveEmbdID != "" && tenantEmbdID == "" {
-				target, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, effectiveEmbdID)
-				if err == nil {
-					tenantEmbdID = target.ID
+				if _, isGroup := common.ParseGroupModelRef(effectiveEmbdID); isGroup {
+					// Keep the gp- reference so retrieval keeps failing over across
+					// the group; resolving it would pin one picked member.
+					tenantEmbdID = effectiveEmbdID
+				} else {
+					target, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, effectiveEmbdID)
+					if err == nil {
+						tenantEmbdID = target.ID
+					}
 				}
 			}
+			// embd_id is authoritative: persist the resolved row id / gp-
+			// reference there too, keeping tenant_embd_id in sync.
+			authoritativeEmbdID := service.ModelWriteRef(effectiveEmbdID, tenantEmbdID)
 			switch {
 			case effectiveEmbdID == lockedKB.EmbdID:
 				// Nothing can fail after this transaction that would need the binding
 				// to move, so it is updated like every other field.
-				updates["embd_id"] = effectiveEmbdID
+				updates["embd_id"] = authoritativeEmbdID
 				updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
 			case lockedKB.ChunkNum != 0:
 				// The probe ran against the row preflight read. Chunks committed
@@ -376,7 +385,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 					txCode = common.CodeServerError
 					return errors.New("dataset changed while the embedding model was being prepared; retry the request")
 				}
-				updates["embd_id"] = effectiveEmbdID
+				updates["embd_id"] = authoritativeEmbdID
 				updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
 			default:
 				// An empty dataset keeps the previous binding here. An existing store
@@ -384,7 +393,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				// afterwards, and only a successful creation commits the switch. A
 				// failed one therefore leaves a row whose retry still prepares the
 				// store instead of skipping it as an unchanged model.
-				pendingEmbdID = effectiveEmbdID
+				pendingEmbdID = authoritativeEmbdID
 				pendingTenantEmbdID = stringPtrIfNotEmpty(tenantEmbdID)
 				chunkStoreEmbdID = effectiveEmbdID
 			}
@@ -610,9 +619,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			var membership entity.UserTenant
 			if tenantErr := tx.Where("user_id = ? AND tenant_id = ? AND status = ?", userID, lockedKB.TenantID, entity.TenantMembershipStatusJoined).Take(&membership).Error; tenantErr == nil {
 				llmID = membership.LLMID
-				if membership.TenantLLMID != nil && strings.TrimSpace(*membership.TenantLLMID) != "" {
-					llmID = strings.TrimSpace(*membership.TenantLLMID)
-				}
 			}
 			effectiveParserConfig = service.ApplyComponentScopedParserConfig(
 				effectiveParserConfig,

@@ -21,6 +21,7 @@ import { ReactNode, useCallback } from 'react';
 export interface PillToggleGroupOption {
   value: string;
   label: ReactNode;
+  icon?: ReactNode;
 }
 
 // Single-select pill-style tab group built on the shared ToggleGroup. Unlike
@@ -61,6 +62,7 @@ export function PillToggleGroup({
           value={option.value}
           className="flex-initial rounded-full border-0.5 border-border-default px-4 text-text-disabled first:rounded-l-full last:rounded-r-full hover:text-text-primary data-[state=on]:bg-bg-card data-[state=on]:text-text-primary"
         >
+          {option.icon}
           {option.label}
         </ToggleGroupItem>
       ))}

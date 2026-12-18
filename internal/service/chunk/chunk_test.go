@@ -86,9 +86,6 @@ func TestHydrateChunkVectors_NoDim(t *testing.T) {
 }
 
 func TestKnowledgebaseEmbeddingKey(t *testing.T) {
-	tenantEmbdID := "42"
-	staleTenantEmbdID := "stale-id"
-
 	tests := []struct {
 		name     string
 		kb       *entity.Knowledgebase
@@ -96,23 +93,14 @@ func TestKnowledgebaseEmbeddingKey(t *testing.T) {
 		want     string
 	}{
 		{
-			name: "resolves tenant embedding id to base model name",
+			name: "resolves authoritative embedding id to base model name",
 			kb: &entity.Knowledgebase{
-				EmbdID:       "shared-model",
-				TenantEmbdID: &tenantEmbdID,
+				EmbdID: "42",
 			},
 			want: "embd:BAAI/bge-m3",
 		},
 		{
-			name: "stale tenant embedding id falls back to composite base name",
-			kb: &entity.Knowledgebase{
-				EmbdID:       "BAAI/bge-m3@1@SILICONFLOW",
-				TenantEmbdID: &staleTenantEmbdID,
-			},
-			want: "embd:BAAI/bge-m3",
-		},
-		{
-			name: "uses embd id without tenant embedding id",
+			name: "uses embd id as-is",
 			kb: &entity.Knowledgebase{
 				EmbdID: "shared-model",
 			},
@@ -123,14 +111,6 @@ func TestKnowledgebaseEmbeddingKey(t *testing.T) {
 			kb:       &entity.Knowledgebase{},
 			tenantID: "tenant-1",
 			want:     "default:tenant-1",
-		},
-		{
-			name: "ignores non-positive tenant embedding id",
-			kb: &entity.Knowledgebase{
-				EmbdID:       "shared-model",
-				TenantEmbdID: func() *string { s := ""; return &s }(),
-			},
-			want: "embd:shared-model",
 		},
 		{
 			name: "legacy composite reduces to base model name",

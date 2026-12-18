@@ -18,12 +18,14 @@ import { FileUploadProps } from '@/components/file-upload';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
 import { AgentCategory, AgentGlobals } from '@/constants/agent';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { Permission } from '@/ee/constants/team';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
 import {
   AgentListItem,
+  AgentListItemType,
   DSL,
   IAgentLogResponse,
   IAgentLogsRequest,
@@ -36,10 +38,12 @@ import {
   ITraceData,
   IWebhookTrace,
 } from '@/interfaces/database/agent';
+import { ICompilationTemplateGroup } from '@/interfaces/database/compilation-template';
 import { IAgentWebhookTraceRequest } from '@/interfaces/request/agent';
 import i18n from '@/locales/config';
 import { IInputs } from '@/pages/agent/interface';
 import { useGetSharedChatSearchParams } from '@/pages/next-chats/hooks/use-send-shared-message';
+import { compilationTemplateGroupService } from '@/services/compilation-template-group-service';
 import agentService, {
   createAgentSession,
   deleteAgentSession,
@@ -258,6 +262,42 @@ export const useFetchAgentListByPage = (canvasCategory?: string) => {
     },
     gcTime: 0,
     queryFn: async () => {
+      if (IS_DESKTOP_BUILD) {
+        // Desktop Studio keeps compilation templates and built-in ingestion
+        // pipelines, but has no workflow canvases and no generic /agents API.
+        if (canvasCategory === AgentListItemType.CompilationTemplateGroup) {
+          const { data } = await compilationTemplateGroupService.listGroups(
+            {
+              params: {
+                keywords: debouncedSearchString || '',
+                page: pagination.current,
+                page_size: pagination.pageSize,
+              },
+            },
+            true,
+          );
+          const groups = (data?.data?.groups ??
+            []) as unknown as ICompilationTemplateGroup[];
+          return {
+            canvas: groups.map((group) => ({
+              ...group,
+              type: AgentListItemType.CompilationTemplateGroup,
+            })) as unknown as AgentListItem[],
+            total: Number(data?.data?.total ?? groups.length),
+          };
+        }
+        if (canvasCategory === AgentCategory.DataflowCanvas) {
+          const { data } = await agentService.listAgents(
+            {
+              params: requestParams,
+            },
+            true,
+          );
+          return data?.data ?? { canvas: [], total: 0 };
+        }
+        return { canvas: [], total: 0 };
+      }
+
       const { data } = await agentService.listAgents(
         {
           params: requestParams,
@@ -475,6 +515,7 @@ export const useFetchAgentTags = (canvasCategory?: string) => {
     queryKey: AgentKeys.tags(canvasCategory),
     initialData: [],
     gcTime: 0,
+    enabled: !IS_DESKTOP_BUILD,
     queryFn: async () => {
       const { data } = await agentService.listAgentTags(
         {
@@ -915,7 +956,7 @@ export const useFetchCanvasVersionList = (canvasId?: string) => {
   } = useQuery({
     ...canvasVersionListQuery(canvasId),
     gcTime: 0,
-    enabled: !!canvasId,
+    enabled: !IS_DESKTOP_BUILD && !!canvasId,
   });
 
   return { data, loading, isError };
@@ -1237,6 +1278,7 @@ export const useFetchAgentFilters = (canvasCategory?: string) => {
       total: 0,
     },
     gcTime: 0,
+    enabled: !IS_DESKTOP_BUILD,
     queryFn: async () => {
       const { data } = await agentService.listAgents(
         {

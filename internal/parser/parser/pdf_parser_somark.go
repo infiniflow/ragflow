@@ -17,6 +17,7 @@ import (
 	pdfreader "github.com/ledongthuc/pdf"
 
 	"ragflow/internal/common"
+	"ragflow/internal/deepdoc/parser/pdf/safereader"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/utility"
 )
@@ -477,7 +478,7 @@ func soMarkPagePixelSize(raw any) (float64, float64) {
 // soMarkPagePointSizes reads the visible [width, height] of each page in PDF points.
 // A nil result or a zero entry means positions for that page are omitted.
 func soMarkPagePointSizes(data []byte) [][2]float64 {
-	r, err := pdfreader.NewReader(bytes.NewReader(data), int64(len(data)))
+	r, err := safereader.New(data)
 	if err != nil {
 		return nil
 	}

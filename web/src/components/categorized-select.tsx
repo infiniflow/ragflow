@@ -79,9 +79,9 @@ export function CategorizedSelect({
         className="mb-3"
         options={categories.map((category) => ({
           value: category.value,
+          icon: category.icon,
           label: (
             <span className="flex items-center gap-2">
-              {category.icon}
               <span>{category.label}</span>
               {category.count !== undefined && (
                 <span className="rounded bg-accent-primary/10 px-1.5 text-xs tabular-nums text-accent-primary">

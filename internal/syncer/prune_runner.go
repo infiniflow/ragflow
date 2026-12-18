@@ -84,7 +84,17 @@ func (r *PruneRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, 
 		}
 		for _, doc := range batch.Documents {
 			sourceIDs[doc.SourceID] = struct{}{}
-			service.AddRetainDocumentID(retain, taskContext.Knowledgebase.ID, taskContext.Connector.ID, doc.SourceID)
+			if policy := service.SyncIdentityPolicyFromContext(ctx); policy != nil {
+				docID, err := policy.Retain(ctx, doc.SourceID)
+				if err != nil {
+					return "", err
+				}
+				if docID != "" {
+					retain[docID] = struct{}{}
+				}
+			} else {
+				service.AddRetainDocumentID(retain, taskContext.Knowledgebase.ID, taskContext.Connector.ID, doc.SourceID)
+			}
 		}
 	}
 

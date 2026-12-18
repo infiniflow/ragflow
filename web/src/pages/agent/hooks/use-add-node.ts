@@ -220,6 +220,7 @@ export const useInitializeOperatorParams = () => {
       [Operator.AnySearchSearch]: initialAnySearchSearchValues,
       [Operator.AnySearchExtract]: initialAnySearchExtractValues,
       [Operator.AnySearchDiscover]: { api_key: '' },
+      [Operator.OneCLIRequest]: { api_key: '', api_url: '' },
       [Operator.Datacircle]: initialDatacircleValues,
       [Operator.UserFillUp]: initialUserFillUpValues,
       [Operator.StringTransform]: initialStringTransformValues,

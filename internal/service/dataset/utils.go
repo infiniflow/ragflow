@@ -123,12 +123,16 @@ func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.Knowledge
 }
 
 func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]interface{} {
+	// embd_id is authoritative and holds a tenant_model row id (or gp-
+	// reference). Surface the concrete model name instead of the raw id, as the
+	// list endpoint does.
+	embeddingModel := service.ResolveTenantModelDisplayName(ctx, dao.DB, kb.EmbdID, kb.EmbdID, map[string]string{})
 	item := map[string]interface{}{
 		"id":                         kb.ID,
 		"user_id":                    kb.UserID,
 		"tenant_id":                  kb.TenantID,
 		"name":                       kb.Name,
-		"embedding_model":            kb.EmbdID,
+		"embedding_model":            embeddingModel,
 		"permission":                 kb.Permission,
 		"created_by":                 kb.CreatedBy,
 		"document_count":             kb.DocNum,

@@ -74,8 +74,10 @@ type RetrySeedCapable interface {
 type SourceDocument struct {
 	SourceID           string
 	SemanticIdentifier string
-	Extension          string
-	Blob               []byte
+	// DisplayName preserves a source's path in metadata; storage keys use a sanitized filename.
+	DisplayName string
+	Extension   string
+	Blob        []byte
 	// Locator is the source-native path of a document whose bytes stay at the
 	// source. It is empty for sources that always hand over bytes, and for a
 	// reference import it is what the document stores instead of an object key.
@@ -110,20 +112,21 @@ type SyncCheckpoint struct {
 
 // SyncCheckpointState is the running checkpoint for one sync task.
 type SyncCheckpointState struct {
-	Version       int             `json:"version"`
-	TaskID        string          `json:"task_id"`
-	ConnectorID   string          `json:"connector_id"`
-	KBID          string          `json:"kb_id"`
-	WindowStart   *time.Time      `json:"window_start,omitempty"`
-	WindowEnd     time.Time       `json:"window_end"`
-	NextCommitSeq int64           `json:"next_commit_seq"`
-	Checkpoint    *SyncCheckpoint `json:"checkpoint,omitempty"`
-	RestartCount  int             `json:"restart_count,omitempty"`
-	Added         int64           `json:"added,omitempty"`
-	Updated       int64           `json:"updated,omitempty"`
-	Skipped       int64           `json:"skipped,omitempty"`
-	ErrorCount    int64           `json:"error_count,omitempty"`
-	ErrorMsg      string          `json:"error_msg,omitempty"`
+	Version        int             `json:"version"`
+	TaskID         string          `json:"task_id"`
+	ConnectorID    string          `json:"connector_id"`
+	ConfigRevision int64           `json:"config_revision"`
+	KBID           string          `json:"kb_id"`
+	WindowStart    *time.Time      `json:"window_start,omitempty"`
+	WindowEnd      time.Time       `json:"window_end"`
+	NextCommitSeq  int64           `json:"next_commit_seq"`
+	Checkpoint     *SyncCheckpoint `json:"checkpoint,omitempty"`
+	RestartCount   int             `json:"restart_count,omitempty"`
+	Added          int64           `json:"added,omitempty"`
+	Updated        int64           `json:"updated,omitempty"`
+	Skipped        int64           `json:"skipped,omitempty"`
+	ErrorCount     int64           `json:"error_count,omitempty"`
+	ErrorMsg       string          `json:"error_msg,omitempty"`
 }
 
 // SyncRequest describes one fixed sync window.

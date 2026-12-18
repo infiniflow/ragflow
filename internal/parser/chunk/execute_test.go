@@ -16,7 +16,10 @@
 
 package chunk
 
-import "testing"
+import (
+	"testing"
+	"unicode/utf8"
+)
 
 func TestRun_SentenceSplitHandlesASCIIBoundaries(t *testing.T) {
 	ctx, err := Run("One. Two! Three? Four;", ChunkOptions{SplitStrategy: "sentence"})
@@ -49,5 +52,72 @@ func TestRun_PostprocessHonorsTypedNumericOptions(t *testing.T) {
 	}
 	if ctx.ResultChunks[0].Content != "a bb ccc" {
 		t.Errorf("merged content = %q, want %q", ctx.ResultChunks[0].Content, "a bb ccc")
+	}
+}
+
+func TestRun_FilterDroppingAllChunksReturnsEmpty(t *testing.T) {
+	ctx, err := Run("ab\ncd", ChunkOptions{
+		SplitStrategy:   "paragraph",
+		FilterMinLength: 5,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(ctx.SplitChunks) != 2 {
+		t.Fatalf("SplitChunks = %d, want 2", len(ctx.SplitChunks))
+	}
+	if len(ctx.ResultChunks) != 0 {
+		t.Fatalf("ResultChunks = %v, want empty when filter drops all chunks", ctx.ResultChunks)
+	}
+}
+
+func TestRun_ChunkSizeCountsRunesAcrossStrategies(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		opts ChunkOptions
+	}{
+		{
+			name: "sentence",
+			text: "你好世界。再见！",
+			opts: ChunkOptions{SplitStrategy: "sentence"},
+		},
+		{
+			name: "paragraph",
+			text: "你好世界\n再见",
+			opts: ChunkOptions{SplitStrategy: "paragraph"},
+		},
+		{
+			name: "char",
+			text: "你好",
+			opts: ChunkOptions{SplitStrategy: "char"},
+		},
+		{
+			name: "postprocess-merge-filter",
+			text: "你好世界\n再见",
+			opts: ChunkOptions{
+				SplitStrategy:   "paragraph",
+				MergeTargetSize: 10,
+				FilterMinLength: 2,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, err := Run(tc.text, tc.opts)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if len(ctx.ResultChunks) == 0 {
+				t.Fatal("expected non-empty ResultChunks")
+			}
+			for i, c := range ctx.ResultChunks {
+				want := utf8.RuneCountInString(c.Content)
+				if c.Size != want {
+					t.Errorf("chunk[%d] (%q) Size = %d, want %d runes", i, c.Content, c.Size, want)
+				}
+			}
+		})
 	}
 }

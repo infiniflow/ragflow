@@ -164,7 +164,6 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		"    crossLanguages=%v\n"+
 		"    searchID=%v\n"+
 		"    filter=%v\n"+
-		"    tenantRerankID=%v\n"+
 		"    rerankID=%v\n"+
 		"    keyword=%v\n"+
 		"    similarityThreshold=%v, vectorSimilarityWeight=%v",
@@ -172,7 +171,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		common.PtrString(req.Page), common.PtrString(req.Size), req.DocIDs,
 		common.PtrString(req.UseKG), common.PtrString(req.TopK), req.CrossLanguages, common.PtrString(req.SearchID),
 		req.Filter,
-		common.PtrString(req.TenantRerankID), common.PtrString(req.RerankID),
+		common.PtrString(req.RerankID),
 		common.PtrString(req.Keyword),
 		common.PtrString(req.SimilarityThreshold), common.PtrString(req.VectorSimilarityWeight)))
 
@@ -229,8 +228,10 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	var searchConfig map[string]interface{}
 	var searchTenantID string
 	filter := req.Filter
-	tenantRerankID := req.TenantRerankID
 	rerankID := req.RerankID
+	// tenant_rerank_id is still accepted from older callers; the authoritative
+	// rerank_id wins whenever both are present.
+	tenantRerankID := req.TenantRerankID
 	rerankCandidatesCount := 64
 	if req.RerankCandidatesCount != nil {
 		rerankCandidatesCount = *req.RerankCandidatesCount
@@ -257,14 +258,14 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 			if searchMetaFilter, ok := searchConfigMap(searchConfig["meta_data_filter"]); ok {
 				filter = searchMetaFilter
 			}
-			if tenantRerankID == nil || strings.TrimSpace(*tenantRerankID) == "" {
-				if configuredTenantRerankID, ok := searchConfig["tenant_rerank_id"].(string); ok && strings.TrimSpace(configuredTenantRerankID) != "" {
-					tenantRerankID = &configuredTenantRerankID
-				}
-			}
 			if rerankID == nil || strings.TrimSpace(*rerankID) == "" {
 				if configuredRerankID, ok := searchConfig["rerank_id"].(string); ok && strings.TrimSpace(configuredRerankID) != "" {
 					rerankID = &configuredRerankID
+				}
+			}
+			if tenantRerankID == nil || strings.TrimSpace(*tenantRerankID) == "" {
+				if configuredTenantRerankID, ok := searchConfig["tenant_rerank_id"].(string); ok && strings.TrimSpace(configuredTenantRerankID) != "" {
+					tenantRerankID = &configuredTenantRerankID
 				}
 			}
 			chatID, _ = searchConfig["chat_id"].(string)
@@ -368,17 +369,14 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 
 	// Effective embedding and rerank references. The group failover keys on
 	// these; an empty reference (tenant default fallback) stays single-attempt.
-	var embdRef string
-	if kbRecords[0].TenantEmbdID != nil && *kbRecords[0].TenantEmbdID != "" {
-		embdRef = *kbRecords[0].TenantEmbdID
-	} else if kbRecords[0].EmbdID != "" {
-		embdRef = kbRecords[0].EmbdID
-	}
+	embdRef := kbRecords[0].EmbdID
 	rerankField := "rerank_id"
 	selectedRerankID := rerankID
-	if tenantRerankID != nil && *tenantRerankID != "" {
-		rerankField = "tenant_rerank_id"
-		selectedRerankID = tenantRerankID
+	if selectedRerankID == nil || strings.TrimSpace(*selectedRerankID) == "" {
+		if tenantRerankID != nil && strings.TrimSpace(*tenantRerankID) != "" {
+			selectedRerankID = tenantRerankID
+			rerankField = "tenant_rerank_id"
+		}
 	}
 	var rerankRef string
 	rerankTenantID := tenantIDs[0]
@@ -400,12 +398,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 	resolveEmbedding := func(ctx context.Context) (*models.EmbeddingModel, error) {
 		var embeddingModel *models.EmbeddingModel
 		var resolveErr error
-		if kbRecords[0].TenantEmbdID != nil && *kbRecords[0].TenantEmbdID != "" {
-			embeddingModel, resolveErr = modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), *kbRecords[0].TenantEmbdID)
-			if resolveErr != nil {
-				return nil, fmt.Errorf("failed to get embedding model by tenant_embd_id: %w", resolveErr)
-			}
-		} else if kbRecords[0].EmbdID != "" {
+		if kbRecords[0].EmbdID != "" {
 			embeddingModel, resolveErr = modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), kbRecords[0].EmbdID)
 			if resolveErr != nil {
 				return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", resolveErr)
@@ -589,7 +582,7 @@ func resolveSearchbotRetrievalParams(req *service.RetrievalTestRequest, searchCo
 // through different provider instances or storage forms (tenant_model id vs
 // legacy composite name) retrieve together.
 func knowledgebaseEmbeddingKey(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase, tenantID string, names *transaction.EmbeddingBaseNameResolver) string {
-	if strings.TrimSpace(kb.EmbdID) == "" && (kb.TenantEmbdID == nil || strings.TrimSpace(*kb.TenantEmbdID) == "") {
+	if strings.TrimSpace(kb.EmbdID) == "" {
 		return fmt.Sprintf("default:%s", tenantID)
 	}
 	return "embd:" + names.Resolve(ctx, db, kb)

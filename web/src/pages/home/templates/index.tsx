@@ -1,5 +1,7 @@
 import { PillToggleGroup } from '@/components/pill-toggle-group';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { FlowType } from '@/constants/agent';
+import { FlowTypeConfig } from '@/constants/flow-type';
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CompilationView } from './compilation-view';
@@ -11,14 +13,19 @@ export function Templates() {
   const [activeTab, setActiveTab] = useState(FlowType.Compiler);
 
   const tabOptions = useMemo(
-    () => [
-      {
-        value: FlowType.Compiler,
-        label: t('flow.tabList.compilationOperator'),
-      },
-      { value: FlowType.Flow, label: t('flow.tabList.ingestionPipeline') },
-      { value: FlowType.Agent, label: t('flow.tabList.workflow') },
-    ],
+    () =>
+      [
+        FlowType.Compiler,
+        FlowType.Flow,
+        ...(IS_DESKTOP_BUILD ? [] : [FlowType.Agent]),
+      ].map((flowType) => {
+        const config = FlowTypeConfig[flowType];
+        return {
+          value: flowType,
+          label: t(`flow.${config.labelKey}`),
+          icon: <config.icon className="size-4" />,
+        };
+      }),
     [t],
   );
 
@@ -38,7 +45,7 @@ export function Templates() {
         className="mb-6 gap-3"
       />
       {activeTab === FlowType.Compiler && <CompilationView />}
-      {activeTab === FlowType.Agent && <WorkflowView />}
+      {!IS_DESKTOP_BUILD && activeTab === FlowType.Agent && <WorkflowView />}
       {activeTab === FlowType.Flow && <PipelineView />}
     </section>
   );

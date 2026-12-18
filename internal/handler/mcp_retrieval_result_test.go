@@ -37,7 +37,7 @@ func TestMCPRetrievalResult(t *testing.T) {
 	}
 	empty := mcpRetrievalResult(req, []string{"dataset"}, &service.SearchDatasetsResponse{}, nil, nil)
 	b, _ = json.Marshal(empty)
-	if empty["chunks"] == nil || string(b) == "" {
+	if empty.Chunks == nil || string(b) == "" {
 		t.Fatalf("empty: %s", b)
 	}
 }

@@ -25,6 +25,7 @@ import { FormSchema as ParserFormSchema } from '../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../form/variable-assigner-form/schema';
 import { isEmptyMessageContent } from '../utils';
 import { isOctenOperator } from './octen-tool-name';
+import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import { isTinyFishOperator } from './tinyfish-tool-name';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 
@@ -116,7 +117,8 @@ function isApiKeyRequiredOperator(value: unknown): boolean {
     ApiKeyRequiredOperators.includes(value) ||
     isPerplexityOperator(value) ||
     isOctenOperator(value) ||
-    isTinyFishOperator(value)
+    isTinyFishOperator(value) ||
+    isOneCLIOperator(value)
   );
 }
 
@@ -782,7 +784,11 @@ export function collectCanvasIssues({
         const toolNode = findToolCanvasNode(edges, nodeMap, node.id);
         for (const tool of form.tools) {
           const isRetrieval = tool?.component_name === Operator.Retrieval;
-          const needsApiKey = isApiKeyRequiredOperator(embeddedToolName(tool));
+          // OneCLI is also built from a record whose function name is
+          // `onecli` under a component the Go registry does not know.
+          const needsApiKey =
+            isApiKeyRequiredOperator(embeddedToolName(tool)) ||
+            isOneCLIToolRecord(tool);
           // Point at the concrete tool under the concrete agent — the Tool
           // canvas node's own name is just the operator label (legacy canvases
           // even carry the raw i18n key), which says nothing about which tool

@@ -1035,7 +1035,7 @@ func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *e
 	for _, message := range messages {
 		for key := range message {
 			switch key {
-			case "id", "role", "content", "content_display", "status", "thumbup", "feedback", "created_at", "prompt", "usage", "elapsed_ms", "reference", "files", "doc_ids", "audio_binary", "turn_id", "error_code", "has_turn_view", "turn_view_version", "tool_call_counts", "tool_call_errors":
+			case "id", "role", "content", "content_display", "status", "thumbup", "feedback", "created_at", "prompt", "usage", "elapsed_ms", "reference", "files", "doc_ids", "audio_binary", "turn_id", "error_code", "has_turn_view", "turn_view_version", "tool_call_counts", "tool_call_errors", "mode_fallback":
 			default:
 				delete(message, key)
 			}
@@ -1691,6 +1691,7 @@ type sseAnswerChunk struct {
 	StartToThink bool                   `json:"start_to_think,omitempty"`
 	EndToThink   bool                   `json:"end_to_think,omitempty"`
 	ThinkEvent   interface{}            `json:"think_event,omitempty"`
+	ModeFallback *chatModeFallback      `json:"mode_fallback,omitempty"`
 	// What the turn cost. Only the final event carries it: a delta is partial
 	// and would need merging, and a zero total would render as "0 tokens",
 	// which reads as a measurement rather than an absence.
@@ -1853,6 +1854,7 @@ func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
 		EndToThink:   endToThink,
 		ThinkEvent:   ans["think_event"],
 	}
+	chunk.ModeFallback, _ = ans["mode_fallback"].(*chatModeFallback)
 	if v, ok := ans["elapsed_seconds"].(float64); ok {
 		chunk.ElapsedSeconds = v
 	}

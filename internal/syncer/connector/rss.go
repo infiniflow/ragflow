@@ -34,7 +34,6 @@ import (
 
 	"ragflow/internal/utility"
 
-	"github.com/zeebo/xxh3"
 	"golang.org/x/text/encoding/ianaindex"
 )
 
@@ -112,7 +111,7 @@ func (c *RSSConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncS
 			continue
 		}
 		// RSS items may omit their publication date. Let the sync runner
-		// use the content fingerprint to detect changes for those items.
+		// use the fingerprint to detect changes for those items.
 		if !request.FromBeginning && request.WindowStart != nil &&
 			!entry.updatedAt.IsZero() && !entry.updatedAt.After(*request.WindowStart) {
 			continue
@@ -295,7 +294,6 @@ func (e rssEntry) semanticIdentifier() string {
 // toSourceDocument converts one feed entry into the syncer model.
 func (e rssEntry) toSourceDocument(feedURL string) SourceDocument {
 	body := e.renderText()
-	fingerprint := rssFingerprint(body)
 	metadata := map[string]any{"feed_url": feedURL}
 	if e.link != "" {
 		metadata["link"] = e.link
@@ -314,7 +312,8 @@ func (e rssEntry) toSourceDocument(feedURL string) SourceDocument {
 		UpdatedAt:          e.updatedAt,
 		SizeBytes:          int64(len(body)),
 		Metadata:           metadata,
-		Fingerprint:        fingerprint,
+		// The runner skips metadata writes too when the fingerprint matches.
+		Fingerprint: stableFingerprint(map[string]any{"text": body, "metadata": metadata}),
 	}
 }
 
@@ -470,12 +469,6 @@ func parseAtomXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, er
 // withDefaults fills missing stable fields with deterministic fallbacks.
 func (e rssEntry) withDefaults() rssEntry {
 	return e
-}
-
-// rssFingerprint returns a deterministic body fingerprint.
-func rssFingerprint(body string) string {
-	sum := xxh3.Hash128([]byte(body)).Bytes()
-	return hex.EncodeToString(sum[:])
 }
 
 // rssCategories returns RSS category labels.

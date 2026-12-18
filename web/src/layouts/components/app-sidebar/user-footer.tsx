@@ -14,6 +14,7 @@ import {
   EnterpriseHeaderTicketsLink,
   EnterpriseHeaderUpgradeBadge,
 } from '@/ee/layouts/components/header-enterprise';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { useLogout } from '@/hooks/use-login-request';
 import {
@@ -95,15 +96,6 @@ export function UserFooter() {
     >
       <div
         className={cn(
-          'flex items-center justify-center gap-1',
-          !collapsed && 'md:justify-end',
-        )}
-      >
-        <EnterpriseHeaderTicketsLink />
-      </div>
-
-      <div
-        className={cn(
           'flex items-center gap-1 max-md:flex-col',
           collapsed && 'md:flex-col',
         )}
@@ -171,22 +163,26 @@ export function UserFooter() {
 
             <DropdownMenuSeparator />
             <ThemeOptions />
-            <DropdownMenuSeparator />
-
-            <DropdownMenuItem
-              justifyBetween={false}
-              className="px-3 py-2.5 [&_svg]:size-3.5"
-              onClick={handleLogout}
-            >
-              <LucideLogOut />
-              {t('setting.logout')}
-            </DropdownMenuItem>
+            {!IS_DESKTOP_BUILD && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  justifyBetween={false}
+                  className="px-3 py-2.5 [&_svg]:size-3.5"
+                  onClick={handleLogout}
+                >
+                  <LucideLogOut />
+                  {t('setting.logout')}
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
 
         <div className={cn('hidden shrink-0', !collapsed && 'md:block')}>
           <EnterpriseHeaderUpgradeBadge />
         </div>
+        <EnterpriseHeaderTicketsLink />
         {hasNotification && <BellButton className="!size-8" />}
         <HelpMenu />
       </div>

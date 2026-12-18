@@ -439,7 +439,7 @@ func TestUpdateMemoryManagerRequiresShareToChangePermissions(t *testing.T) {
 	}
 }
 
-func TestListMemoriesUsesTenantModelIDForDisplayName(t *testing.T) {
+func TestListMemoriesUsesAuthoritativeModelIDForDisplayName(t *testing.T) {
 	setupMemoryMessageTestDB(t)
 
 	if err := dao.DB.Create(&entity.User{ID: "user-1", Nickname: "Owner"}).Error; err != nil {
@@ -481,18 +481,14 @@ func TestListMemoriesUsesTenantModelIDForDisplayName(t *testing.T) {
 		t.Fatalf("seed embedding model: %v", err)
 	}
 
-	tenantLLMID := "tenant-llm-1"
-	tenantEmbdID := "tenant-embd-1"
 	if err := dao.DB.Create(&entity.Memory{
 		ID:               "mem-with-tenant-models",
 		Name:             "With tenant models",
 		TenantID:         "user-1",
 		MemoryType:       dao.MemoryTypeRaw,
 		StorageType:      "table",
-		LLMID:            "gpt-4o@OpenAI",
-		TenantLLMID:      &tenantLLMID,
-		EmbdID:           "text-embedding-3-small@OpenAI",
-		TenantEmbdID:     &tenantEmbdID,
+		LLMID:            "tenant-llm-1",
+		EmbdID:           "tenant-embd-1",
 		Permissions:      string(TenantPermissionMe),
 		ForgettingPolicy: string(ForgettingPolicyFIFO),
 	}).Error; err != nil {

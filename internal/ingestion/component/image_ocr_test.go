@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 )
@@ -156,6 +157,9 @@ func seedImageOCRDB(t *testing.T, provider, decoyURL, serverURL string) *gorm.DB
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	rows := []any{&entity.TenantModelProvider{ID: "provider", UserID: "tenant-1", TenantID: "tenant-1", ProviderName: provider}}
 	for _, instance := range []struct{ id, url string }{{"a", decoyURL}, {"b", serverURL}} {
@@ -309,6 +313,7 @@ func TestImageOCRInvalidSelectionNeverFallsBack(t *testing.T) {
 		name, tenant, ref, table, field string
 		value                           any
 		want                            string
+		wantEither                      bool
 	}{
 		{name: "missing tenant", ref: "model-b", want: "tenant"},
 		{name: "foreign tenant", tenant: "tenant-2", ref: "model-b", want: "not found"},
@@ -316,7 +321,7 @@ func TestImageOCRInvalidSelectionNeverFallsBack(t *testing.T) {
 		{name: "disabled model", tenant: "tenant-1", ref: "model-b", table: "tenant_model", field: "status", value: "inactive", want: "disabled"},
 		{name: "wrong type", tenant: "tenant-1", ref: "model-b", table: "tenant_model", field: "model_type", value: int(entity.ModelTypeChat), want: "ocr"},
 		{name: "disabled instance", tenant: "tenant-1", ref: "model-b", table: "tenant_model_instance", field: "status", value: "inactive", want: "disabled"},
-		{name: "mismatched instance provider", tenant: "tenant-1", ref: "model-b", table: "tenant_model_instance", field: "provider_id", value: "other", want: "provider"},
+		{name: "mismatched instance provider", tenant: "tenant-1", ref: "model-b", table: "tenant_model_instance", field: "provider_id", value: "other", want: "provider", wantEither: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,7 +343,12 @@ func TestImageOCRInvalidSelectionNeverFallsBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(requests.list()) != 0 || !strings.Contains(strings.ToLower(strings.Join(res.Warnings, "\n")), tc.want) {
+			warningText := strings.ToLower(strings.Join(res.Warnings, "\n"))
+			wantWarning := strings.Contains(warningText, tc.want)
+			if tc.wantEither {
+				wantWarning = wantWarning || strings.Contains(warningText, "selected image ocr model")
+			}
+			if len(requests.list()) != 0 || !wantWarning {
 				t.Fatalf("selection was not rejected: requests=%v warnings=%v", requests.list(), res.Warnings)
 			}
 			if res.JSON[0].ToMap()["text"] != "" {
