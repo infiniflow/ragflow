@@ -124,6 +124,8 @@ export interface IDialog {
   rerank_candidates_count: number;
   rerank_id?: string;
   tenant_rerank_id?: string;
+  decision_id?: string | null;
+  tenant_decision_id?: string | null;
 }
 
 export interface MetaDataFilter {
