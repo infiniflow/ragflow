@@ -412,9 +412,6 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 			}
 		}()
 	}
-	if err = server.InitVariables(kvrocks.Get()); err != nil {
-		common.Warn("Failed to initialize server variables from Redis, using defaults", zap.Error(err))
-	}
 
 	needTokenizer := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI || serverType == common.ServerTypeIngestion
 	if needTokenizer {
