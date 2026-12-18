@@ -74,8 +74,7 @@ type ChatMindMapRequest struct {
 func (h *ChatHandler) ListChats(c *gin.Context) {
 	// Parse query parameters
 	keywords := c.Query("keywords")
-	// Exact id and name filters take precedence over the fuzzy keyword
-	// search, as in the Python route and the API reference.
+	// Exact id and name filters take precedence over fuzzy keyword search.
 	id := c.Query("id")
 	name := c.Query("name")
 	if id != "" || name != "" {
@@ -128,7 +127,7 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 
-	// List chats - default to valid status "1" (same as Python StatusEnum.VALID.value)
+	// List chats - default to valid status "1"
 	result, err := h.chatService.ListChats(ctx, "1", keywords, id, name, page, pageSize, terms, ownerIDs, permissionFilter)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
@@ -143,7 +142,7 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 
 // Create creates a chat.
 // @Summary Create Chat
-// @Description Create a chat, aligned with Python POST /api/v1/chats.
+// @Description Create a chat.
 // @Tags chat
 // @Param request body service.CreateChatRequest true "chat configuration"
 // @Success 200 {object} map[string]interface{}
@@ -350,7 +349,7 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 // @Success 200 {object} service.GetChatResponse
 // @Router /api/v1/chats/{chat_id} [get]
 func (h *ChatHandler) GetChat(c *gin.Context) {
-	// Get chat_id from path parameter (same as Python <chat_id>)
+	// Get chat_id from path parameter
 	chatID := c.Param("chat_id")
 	if chatID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "chat_id is required")
@@ -369,7 +368,7 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 		return
 	}
 
-	// Build response (same as Python _build_chat_response)
+	// Build response
 	// The service already returns GetChatResponse with DatasetIDs and KBNames
 	result := map[string]interface{}{
 		"config_version":             chat.ConfigVersion,

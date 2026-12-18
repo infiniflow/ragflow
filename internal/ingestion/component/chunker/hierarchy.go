@@ -22,8 +22,8 @@
 //     chunks include the heading texts of all ancestor nodes).
 //
 //     tree-build pass is sequential; the subtree-to-chunk conversion
-//     runs across 2 goroutines, then results are merged in DFS
-//     traversal order (deterministic, plan §8 R8).
+//     runs across 2 goroutines, then results are merged in deterministic DFS
+//     traversal order.
 //
 //   - buildTree performs a stack-tracked descent into a tree where each node has a
 //     level, title indexes (only headings), body indexes (only the
@@ -141,7 +141,7 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	if err != nil {
 		return inputErrorOutput(err), nil
 	}
-	records := extractLineRecords(upstream)
+	records := p.titleRecords(parentCtx, upstream, false)
 	common.Debug("chunker stage",
 		zap.String("component", "Chunker"),
 		zap.String("variant", "hierarchy"),
@@ -150,7 +150,7 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	if len(records) == 0 {
 		return emptyOutputs(), nil
 	}
-	attachTitleMediaContext(records, p.TableContextSize, p.ImageContextSize)
+
 	ctx := newLevelContext(records, outlineFromUpstream(upstream), p)
 	levels := ctx.Levels()
 	// Count heading level distribution for debugging.

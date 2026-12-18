@@ -502,7 +502,7 @@ const (
 	// SAME question shape (noul) and measured on the same 68 labelled passages:
 	// relevance@0.15 gives precision 0.80 / recall 0.71 against the head's
 	// 0.62 / 0.36, and unlike the head it reacts to a passage that says what is
-	// missing (0.01 vs 0.94). See plans/20261016-decision-model-judge-task.md §9.
+	// missing (0.01 vs 0.94).
 	//
 	// EnvDecisionBackend selects the judge: "decision-api" replaces the head
 	// everywhere the filter asks for a verdict. Empty keeps the default wording.

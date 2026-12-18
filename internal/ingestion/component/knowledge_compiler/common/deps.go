@@ -236,7 +236,7 @@ type MapCheckpointStore interface {
 
 // Deps bundles the runtime capabilities a variant needs. All fields are
 // interfaces so tests inject stubs; production wiring lives in
-// internal/ingestion/task (see PORT_PLAN.md §4 dependency injection seam).
+// internal/ingestion/task.
 type Deps struct {
 	// Progress is the fraction budget allocated to this compilation template.
 	Progress             progress.Window

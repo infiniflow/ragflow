@@ -979,8 +979,8 @@ func requestField[T any](value *T, present bool) *T {
 	return value
 }
 
-// validateDocumentName mirrors Python's validate_document_name: length check
-// (101), then extension check (101), then duplicate check (102).
+// validateDocumentName checks the new document name in order: length check
+// (101), extension check (101), then duplicate check (102).
 func (s *DocumentService) validateDocumentName(ctx context.Context, doc *entity.Document, newName string) (common.ErrorCode, error) {
 	if err := common.ValidateNameRunes(newName, common.NameLimit255); err != nil {
 		return common.CodeArgumentError, err
@@ -1455,15 +1455,15 @@ func (s *DocumentService) toUpdateDatasetDocumentResponse(ctx context.Context, d
 	}, nil
 }
 
-// validDocumentChunkMethods mirrors Python's UpdateDocumentReq chunk_method set.
+// validDocumentChunkMethods lists the allowed chunk_method values for document updates.
 var validDocumentChunkMethods = map[string]bool{
 	"naive": true, "manual": true, "qa": true, "table": true, "paper": true,
 	"book": true, "laws": true, "presentation": true, "picture": true,
 	"one": true, "knowledge_graph": true, "email": true, "tag": true,
 }
 
-// pythonFloatRepr formats a float the way Python's str()/repr() does:
-// integral floats keep a trailing ".0".
+// pythonFloatRepr formats a float so integral values keep a trailing ".0"
+// (e.g. 1.0) and non-integral values use compact general notation.
 func pythonFloatRepr(v float64) string {
 	if v == math.Trunc(v) {
 		return fmt.Sprintf("%.1f", v)
@@ -1471,8 +1471,9 @@ func pythonFloatRepr(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
-// pyRepr renders a decoded JSON value the way Python's repr() does, for
-// pydantic-style "Field: <f> - Message: <m> - Value: <v>" contract messages.
+// pyRepr renders a decoded JSON value (None, True/False, single-quoted
+// strings) for "Field: <f> - Message: <m> - Value: <v>" validation error
+// messages.
 func pyRepr(v interface{}) string {
 	switch typed := v.(type) {
 	case nil:

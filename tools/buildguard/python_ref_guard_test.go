@@ -34,6 +34,13 @@ var stalePythonRefs = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)rag/svr`),
 	regexp.MustCompile(`(?i)db_models\.py`),
 	regexp.MustCompile(`(?i)bot_api\.py`),
+	regexp.MustCompile(`(?i)dialog_service\.py`),
+	regexp.MustCompile(`(?i)chat_api\.py`),
+	regexp.MustCompile(`(?i)dataset_api_service\.py`),
+	regexp.MustCompile(`(?i)provider_api_service\.py`),
+	regexp.MustCompile(`(?i)chunk_api\.py`),
+	regexp.MustCompile(`(?i)canvas_service\.py`),
+	regexp.MustCompile(`(?i)memory/services/`),
 	regexp.MustCompile(`(?i)\bpeewee\b`),
 	regexp.MustCompile(`(?i)\bpdfminer\b`),
 }

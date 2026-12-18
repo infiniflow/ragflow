@@ -124,7 +124,7 @@ func TestGetDocumentImageConvertsStoredTIFF(t *testing.T) {
 	svc := NewDocumentService()
 	svc.docEngine = engine
 
-	data, err := svc.GetDocumentImageForDocument(ctx, "doc-tiff-image", imageID)
+	data, err := svc.GetDocumentImageForDocument(ctx, "doc-tiff-image", imageID, "")
 	if err != nil {
 		t.Fatalf("GetDocumentImageForDocument() error = %v", err)
 	}

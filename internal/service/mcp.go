@@ -299,10 +299,9 @@ func restoreMCPMaskedCredentials(server *entity.MCPServer, url string, headers, 
 	return nil
 }
 
-// jsonValueString renders the scalar JSON values that can occur in an MCP
-// variable map. Python's string.Template.safe_substitute stringifies these
-// values before replacing a placeholder; the original values remain in the
-// JSON map for persistence. Compound values are left unavailable because
+// jsonValueString renders scalar JSON values from an MCP variable map into
+// strings for template substitution while preserving the original values in
+// the JSON map for persistence. Compound values are left unavailable because
 // there is no stable header representation for them.
 func jsonValueString(value interface{}) (string, bool) {
 	switch value := value.(type) {
@@ -737,7 +736,7 @@ func safeJSONMap(raw json.RawMessage) entity.JSONMap {
 
 // ---------- import + test (this PR's additions) ----------
 
-// Sentinel errors mapped by the handler to Python's response codes for the
+// Sentinel errors mapped by the handler to API response codes for the
 // import / test endpoints. Per-server CRUD errors stay inside CreateMCPServer.
 var (
 	ErrMCPInvalidType = errors.New("unsupported MCP server type")
@@ -746,8 +745,7 @@ var (
 	ErrMCPTestFailed  = errors.New("MCP test failed")
 )
 
-// ImportResult is a single per-server outcome in the bulk import response,
-// matching the shape returned by Python's import_multiple.
+// ImportResult is a single per-server outcome in the bulk import response.
 type ImportResult struct {
 	Server  string `json:"server"`
 	Success bool   `json:"success"`

@@ -117,9 +117,7 @@ describe('isSingleInstanceOperator', () => {
     expect(isSingleInstanceOperator(Operator.GeneralChunker)).toBe(true);
   });
 
-  it('leaves multi-instance operators unchecked', () => {
-    // The extractor is single-instance (one extraction stage per pipeline);
-    // the expectation below was stale and contradicted SingleOperators.
+  it('limits extraction to one instance and leaves agents unrestricted', () => {
     expect(isSingleInstanceOperator(Operator.Extractor)).toBe(true);
     expect(isSingleInstanceOperator(Operator.Agent)).toBe(false);
   });

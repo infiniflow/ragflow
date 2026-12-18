@@ -2,10 +2,14 @@ package esoscommon_test
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 )
 
 func TestIsASCIILetter(t *testing.T) {
@@ -62,6 +66,23 @@ func TestCopyFields(t *testing.T) {
 	c["a"] = 2
 	if src["a"] != 1 {
 		t.Error("CopyFields must be a shallow copy (top-level writes must not affect src)")
+	}
+}
+
+func TestChunkExtraTextEncoding(t *testing.T) {
+	const encoded = `{"image_refs":[],"producer":"pdf"}`
+	row := map[string]any{"extra": map[string]any{"producer": "pdf", "image_refs": []any{}}}
+	for _, input := range []map[string]any{row, {"extra": entity.JSONMap{"producer": "pdf", "image_refs": []any{}}}, {"extra": encoded}} {
+		doc, err := esoscommon.CopyChunkFields(input)
+		if err != nil || doc["extra"] != encoded {
+			t.Fatalf("extra = %#v, err = %v", doc["extra"], err)
+		}
+	}
+	if _, ok := row["extra"].(map[string]any); !ok {
+		t.Fatal("encoding mutated the original chunk")
+	}
+	if _, err := esoscommon.CopyChunkFields(map[string]any{"extra": map[string]any{"bad": make(chan int)}}); err == nil {
+		t.Fatal("unencodable extra must fail the write")
 	}
 }
 
@@ -410,4 +431,30 @@ func TestMemoryMessageBasePropertiesCoverTheEnvelope(t *testing.T) {
 	if _, ok := properties[esoscommon.MemoryMessageVectorField(128)]; !ok {
 		t.Fatal("factory mapping dropped the vector field")
 	}
+}
+
+func TestRefreshChunkIndex(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		{200, `{"_shards":{"failed":0}}`, true},
+		{404, `{"error":{"type":"index_not_found_exception"}}`, true},
+		{404, `{}`, false},
+		{200, `{"_shards":{"failed":1}}`, false},
+		{200, `{}`, false},
+		{503, `{"_shards":{"failed":0}}`, false},
+	} {
+		err := esoscommon.RefreshChunkIndex(t.Context(), func(r *http.Request) (*http.Response, error) {
+			if r.Method != "POST" || r.URL.Path != "/ragflow_test/_refresh" {
+				t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+			}
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		}, "ragflow_test")
+		if (err == nil) != tc.ok {
+			t.Errorf("response %d %s: %v", tc.status, tc.body, err)
+		}
+	}
+
 }

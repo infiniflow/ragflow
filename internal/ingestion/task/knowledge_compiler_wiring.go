@@ -50,7 +50,7 @@ import (
 // is deliberately DB-independent: it owns the compile schema but not the model
 // resolution or the storage engine. The DepsResolver seam is injected here, at
 // the task-package level, so the component never imports internal/service
-// directly (which would invert the dependency direction — see PORT_PLAN.md §4).
+// directly (which would invert the dependency direction).
 //
 // The component returns its compiled knowledge units as chunk-aligned docs merged
 // into the upstream chunk stream, so it needs no separate writer: the caller

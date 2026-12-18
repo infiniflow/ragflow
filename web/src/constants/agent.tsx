@@ -165,6 +165,8 @@ export enum Operator {
   GeneralChunker = 'GeneralChunker',
   TokenChunker = 'TokenChunker',
   TitleChunker = 'TitleChunker',
+  GroupTitleChunker = 'GroupTitleChunker',
+  HierarchyTitleChunker = 'HierarchyTitleChunker',
   ManualChunker = 'ManualChunker',
   TableChunker = 'TableChunker',
   QAChunker = 'QAChunker',

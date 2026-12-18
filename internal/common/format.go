@@ -187,6 +187,23 @@ func IsValidString(v interface{}) bool {
 	return ok && str != ""
 }
 
+// ParentChunkID returns the deterministic parent row identifier. NUL
+// separators make the dataset, document, and parent-text boundaries
+// unambiguous.
+func ParentChunkID(datasetID, docID, mom, imageIdentity string) string {
+	hasher := xxhash.New()
+	_, _ = hasher.WriteString(datasetID)
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.WriteString(docID)
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.WriteString(mom)
+	if imageIdentity != "" {
+		_, _ = hasher.Write([]byte{0})
+		_, _ = hasher.WriteString(imageIdentity)
+	}
+	return fmt.Sprintf("%016x", hasher.Sum64())
+}
+
 // ChunkID generates a deterministic chunk identifier matching Python's:
 //
 //	xxhash.xxh64((content_with_weight + str(doc_id)).encode("utf-8", "surrogatepass")).hexdigest()

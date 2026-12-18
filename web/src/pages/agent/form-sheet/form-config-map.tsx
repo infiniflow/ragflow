@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 import { Operator } from '../constant';
+import { ChunkerImageForm } from '../form/chunker-image-form';
 import AgentForm from '../form/agent-form';
 import ArXivForm from '../form/arxiv-form';
 import BeginForm from '../form/begin-form';
@@ -67,8 +68,6 @@ type OperatorFormConfig = {
   component: ComponentType<INextOperatorForm>;
 };
 
-// Not every operator has a config form (e.g. QAChunker/OneChunker/
-// PageChunker); consumers fall back to empty content.
 export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   [Operator.Begin]: {
     component: BeginForm,
@@ -233,6 +232,11 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   [Operator.Tokenizer]: {
     component: TokenizerForm,
   },
+  [Operator.GroupTitleChunker]: { component: ChunkerImageForm },
+  [Operator.HierarchyTitleChunker]: { component: ChunkerImageForm },
+  [Operator.QAChunker]: { component: ChunkerImageForm },
+  [Operator.OneChunker]: { component: ChunkerImageForm },
+  [Operator.PageChunker]: { component: ChunkerImageForm },
   [Operator.GeneralChunker]: {
     component: (props: INextOperatorForm) => (
       <TokenChunkerForm {...props} isGeneralChunker />

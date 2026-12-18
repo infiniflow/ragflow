@@ -106,8 +106,8 @@ var errPermanentMemoryTask = errors.New("memory: permanent task failure")
 // conversation. Embedding failures are not marked: they fail the task directly.
 var errMemoryChatCall = errors.New("memory: chat model call failed")
 
-// memoryNoExtractionProgress is the task progress message Python reports when
-// the extraction produced nothing, including after a failed model call.
+// memoryNoExtractionProgress is the task progress message reported when
+// extraction produces nothing, including after a failed model call.
 const memoryNoExtractionProgress = "No memory extracted from raw message."
 
 // classifyMemoryTaskDependencyError marks confirmed missing or unusable
@@ -688,7 +688,6 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 				return nil, err
 			}
 			return nil, err
-
 		}
 		collected = append(collected, items...)
 	}
