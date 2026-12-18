@@ -26,10 +26,14 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/chunkcache"
+	"ragflow/internal/ingestion/component"
 	ingestionpipeline "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
@@ -837,6 +841,11 @@ func (s *IngestionTaskService) Remove(ctx context.Context, taskID string, userID
 			}
 		}
 	}
+	if _, _, terminal := terminalRunSettlement(task.Status); terminal {
+		if err := s.SettleImageUploads(ctx, task); err != nil {
+			return nil, err
+		}
+	}
 	info, err := s.ingestionTaskDAO.Delete(ctx, dao.DB, taskID, userID)
 	if err != nil {
 		return nil, err
@@ -1024,6 +1033,9 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 			}
 			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing.ID)
 		case common.FAILED, common.STOPPED:
+			if err := s.SettleImageUploads(ctx, existing); err != nil {
+				return nil, fmt.Errorf("settle previous image uploads: %w", err)
+			}
 			boundLogID, err := s.retryWithFreshRunIdentity(ctx, existing, kbCache)
 			if err != nil {
 				return nil, fmt.Errorf("retry run identity for task %s: %w", existing.ID, err)
@@ -1772,4 +1784,22 @@ func (s *IngestionTaskService) resetStoppedDocumentProgress(ctx context.Context,
 	if err := s.documentDAO.UpdateByID(ctx, dao.DB, task.DocumentID, updates); err != nil {
 		common.Warn(fmt.Sprintf("reset progress for stopped task %s document %s: %v", task.ID, task.DocumentID, err))
 	}
+}
+
+func (*IngestionTaskService) SettleImageUploads(ctx context.Context, task *entity.IngestionTask) error {
+	run := component.NewImageUploadRun(task, chunkcache.Client())
+	return run.Settle(ctx, func(refs []entity.ImageRefOwner) error {
+		if dao.DB == nil {
+			return errors.New("chunk image cleanup requires the dataset database")
+		}
+		tenantID, err := dao.GetTenantIDByKBID(ctx, dao.DB, task.DatasetID)
+		if err != nil {
+			return err
+		}
+		eng, index := engine.Get(), IndexName(tenantID)
+		if err := chunkversion.RefreshImageOwners(ctx, eng, index); err != nil {
+			return err
+		}
+		return chunkversion.ReclaimImageRefs(ctx, eng, index, task.DatasetID, task.DocumentID, refs)
+	})
 }

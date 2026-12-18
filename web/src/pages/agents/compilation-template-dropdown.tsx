@@ -2,10 +2,10 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { ICompilationTemplateGroup } from '@/interfaces/database/compilation-template';
@@ -43,14 +43,13 @@ export function CompilationTemplateDropdown({
           }}
           onOk={handleDelete}
         >
-          <DropdownMenuItem
-            className="text-state-error"
+          <DeleteDropdownMenuItem
             onSelect={(e) => e.preventDefault()}
             onClick={(e) => e.stopPropagation()}
           >
             {t('common.delete')}
             <Trash2 className="size-4" />
-          </DropdownMenuItem>
+          </DeleteDropdownMenuItem>
         </ConfirmDeleteDialog>
       </DropdownMenuContent>
     </DropdownMenu>

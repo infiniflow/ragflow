@@ -135,8 +135,7 @@ func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 		}
 	}
 	// Use SafeJSONMarshal to handle non-serializable values (funcs,
-	// channels) that may have leaked into SSE payload maps. Mirrors
-	// the Python PR #14210 _canvas_json_default fallback in agent_api.py.
+	// channels) that may have leaked into SSE payload maps.
 	b, err := runtime.SafeJSONMarshal(payload)
 	if err != nil {
 		return err
@@ -318,13 +317,11 @@ func (s *BotService) ChatbotCompletion(
 
 	// 2. Resolve or create the session row.
 	if req.SessionID == "" {
-		// Seed a new session. An empty question is the opening handshake;
-		// a supplied question continues through the normal generation path.
-		// Mirrors python
-		// async_iframe_completion (conversation_service.py:324-334):
-		// the share page calls this endpoint once with an empty
-		// question to obtain a session_id, then sends the real
-		// questions with that session_id.
+		// Seed a new session. An empty question is the opening handshake:
+		// the share page calls this endpoint once with an empty question to
+		// obtain a session_id, then sends real questions with that
+		// session_id. A supplied question continues through the normal
+		// generation path.
 		prologue, err := compliance.FilterOutput(ctx, stringFromMap(dialog.PromptConfig, "prologue"))
 		if err != nil {
 			return nil, common.CodeServerError, err
@@ -350,13 +347,12 @@ func (s *BotService) ChatbotCompletion(
 
 		req.SessionID = session.ID
 		if req.Question == "" {
-			// Mirror python async_iframe_completion
-			// (conversation_service.py:324-334): a request without a
-			// session_id is the share page's opening handshake — the
-			// front-end sends an empty question only to obtain a session.
-			// Persist the prologue-seeded session and stream the prologue
-			// back WITHOUT invoking the pipeline; running the model here
-			// would fabricate a reply to a message the user never sent.
+			// A request without a session_id and with an empty question is
+			// the share page's opening handshake — the front-end sends an
+			// empty question only to obtain a session. Persist the
+			// prologue-seeded session and stream the prologue back WITHOUT
+			// invoking the pipeline; running the model here would fabricate
+			// a reply to a message the user never sent.
 			out := make(chan ChatbotSSEFrame, 2)
 			go func() {
 				defer close(out)
@@ -455,9 +451,8 @@ func (s *BotService) ChatbotCompletion(
 	return s.streamChatbotTurn(context.WithValue(ctx, executionKey{}, execution), session, turn, results), common.CodeSuccess, nil
 }
 
-// streamChatbotTurn translates pipeline results into python-shaped
-// chatbot SSE frames and persists the finished turn. It mirrors
-// conversation_service.py structure_answer:
+// streamChatbotTurn translates pipeline results into chatbot SSE frames and
+// persists the finished turn:
 //
 //   - Every non-final frame forwards only its own delta with an empty
 //     reference object; only the final frame carries the retrieval
@@ -610,11 +605,10 @@ func (s *BotService) streamChatbotTurn(
 			// (chat_pipeline.go ChatStreamlyWithTools callback) routes
 			// in-think text through the Reasoning field so the
 			// OpenAI-compat SSE handler can map it to
-			// delta.reasoning_content. Python delivers reasoning as
-			// <think>-wrapped answer stream text in both modes
-			// (rag/llm/chat_model.py), so forward it as stream text
-			// here; dropping it would leave the widget's think block
-			// empty and persist history without the reasoning.
+			// delta.reasoning_content. Forward Reasoning as stream text
+			// here so the widget receives <think>-wrapped reasoning in
+			// both modes; dropping it would leave the widget's think
+			// block empty and persist history without the reasoning.
 			delta := res.Answer
 			if delta == "" {
 				delta = res.Reasoning
@@ -626,9 +620,8 @@ func (s *BotService) streamChatbotTurn(
 				// result today; tracking it here keeps finalRef
 				// correct if a mid-stream result ever carries one.
 				// Intermediate frames still send an empty reference
-				// object for wire parity with python
-				// async_iframe_completion — only the final frame
-				// carries the retrieval reference.
+				// object — only the final frame carries the
+				// retrieval reference.
 				finalRef = res.Reference
 			}
 			if !sendFrame(ChatbotSSEFrame{
@@ -648,12 +641,10 @@ func (s *BotService) streamChatbotTurn(
 
 // buildChatbotPipelineMessages projects the session.Message JSON
 // array plus the new user question onto the message shape
-// ChatPipelineService.AsyncChat expects. Mirrors the filtering in
-// python async_iframe_completion (conversation_service.py:341-356):
-// system turns are dropped and a leading assistant turn (the seeded
-// prologue) is dropped so the first message the LLM sees is a user
-// turn. Tolerates an empty / malformed Message column by starting
-// from just the new question.
+// ChatPipelineService.AsyncChat expects. System turns are dropped
+// and a leading assistant turn (the seeded prologue) is dropped so
+// the first message the LLM sees is a user turn. Tolerates an empty
+// / malformed Message column by starting from just the new question.
 func buildChatbotPipelineMessages(raw json.RawMessage, question, messageID string) []map[string]interface{} {
 	turns := parseChatbotTurns(raw)
 	turns = append(turns, map[string]any{

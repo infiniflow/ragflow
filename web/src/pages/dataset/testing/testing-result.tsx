@@ -4,6 +4,7 @@ import { FilterButton } from '@/components/list-filter-bar';
 import { FilterPopover } from '@/components/list-filter-bar/filter-popover';
 import { FilterCollection } from '@/components/list-filter-bar/interface';
 import { Card } from '@/components/ui/card';
+import { ChunkImages } from '@/components/chunk-images';
 import { useTranslate } from '@/hooks/common-hooks';
 import { useTestRetrieval } from '@/hooks/use-knowledge-request';
 import { ITestingChunk } from '@/interfaces/database/dataset';
@@ -86,18 +87,26 @@ export function TestingResult({
                 <article key={x.id}>
                   <Card className="px-5 py-2.5 bg-transparent shadow-none">
                     <ChunkTitle item={x}></ChunkTitle>
-                    <div
-                      className={classNames(
-                        '!mt-2.5 overflow-x-auto scrollbar-thin whitespace-pre-wrap text-base',
-                        '[&_em]:text-accent-primary [&_em]:not-italic',
-                        '[&_table]:w-full [&_table]:min-w-max [&_table]:border-collapse [&_table]:text-sm',
-                        '[&_th]:border [&_th]:border-border-button [&_th]:bg-bg-card [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
-                        '[&_td]:border [&_td]:border-border-button [&_td]:px-2 [&_td]:py-1 [&_td]:whitespace-nowrap',
-                      )}
-                      dangerouslySetInnerHTML={{
-                        __html: sanitizeChunkText(x.highlight || x.content),
-                      }}
-                    />
+                    <ChunkImages
+                      content={x.content}
+                      refs={x.image_refs}
+                      documentId={x.document_id}
+                      chunkId={x.id}
+                      showExcerpt
+                    >
+                      <div
+                        className={classNames(
+                          '!mt-2.5 overflow-x-auto scrollbar-thin whitespace-pre-wrap text-base',
+                          '[&_em]:text-accent-primary [&_em]:not-italic',
+                          '[&_table]:w-full [&_table]:min-w-max [&_table]:border-collapse [&_table]:text-sm',
+                          '[&_th]:border [&_th]:border-border-button [&_th]:bg-bg-card [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
+                          '[&_td]:border [&_td]:border-border-button [&_td]:px-2 [&_td]:py-1 [&_td]:whitespace-nowrap',
+                        )}
+                        dangerouslySetInnerHTML={{
+                          __html: sanitizeChunkText(x.highlight || x.content),
+                        }}
+                      />
+                    </ChunkImages>
                     <div className="mt-2.5 text-right text-xs text-text-secondary">
                       {x.document_keyword}
                     </div>

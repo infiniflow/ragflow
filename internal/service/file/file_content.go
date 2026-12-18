@@ -37,8 +37,7 @@ import (
 	"strings"
 )
 
-// GetFileContent gets file metadata and checks permission for download
-// Matches Python's file_api_service.get_file_content function
+// GetFileContent gets file metadata and checks permission for download.
 func (s *FileService) GetFileContent(ctx context.Context, fileID string) (*entity.File, error) {
 	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil || file == nil {
@@ -77,8 +76,7 @@ func (s *FileService) ReadMirroredFile(ctx context.Context, file *entity.File) (
 	return data, nil
 }
 
-// GetStorageAddress gets storage address for a file (fallback for when direct blob is empty)
-// Matches Python's File2DocumentService.get_storage_address function
+// GetStorageAddress gets storage address for a file (fallback for when direct blob is empty).
 func (s *FileService) GetStorageAddress(ctx context.Context, fileID string) (*StorageAddress, error) {
 	// Get file2document mapping
 	f2d, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
@@ -163,7 +161,6 @@ func (s *FileService) DownloadAgentFile(ctx context.Context, location string) ([
 //
 // Blobs are stored directly in "{created_by}-downloads/{id}" in object
 // storage WITHOUT a corresponding File entity row in the database.
-// Mirrors Python's FileService.get_files → get_blob(user_id, file_id).
 func (s *FileService) GetFileContents(ctx context.Context, fileDicts []map[string]interface{}) (texts []string, images []string, err error) {
 	uid := permission.UserIDFromContext(ctx)
 	if uid == "" {

@@ -28,10 +28,12 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	kvrocks "ragflow/internal/engine/kvrocks"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/mediacache"
 	"ragflow/internal/parser/media"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
@@ -191,6 +193,14 @@ func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
 			}
 			v := child.Obj.Params["image_context_size"]
 			childOverride, _ := overrides[target].(map[string]any)
+			strategy := child.Obj.Params[schema.ImageStrategyKey]
+			if selected, ok := childOverride[schema.ImageStrategyKey]; ok {
+				strategy = selected
+			}
+			if strategy == schema.ImageReferences {
+				budget = 0
+				break
+			}
 			if n, ok := childOverride["image_context_size"]; ok {
 				v = n
 			}
@@ -267,7 +277,16 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	var compileOpts []canvas.CompileOption
 	// Run-level setups (keyed by cpnID) override the DSL-baked component
 	// setups at compile time (higher priority; see canvas.WithOverrideParams).
-	if effective := p.componentOverrides(overrideParams); len(effective) > 0 {
+	effective := p.componentOverrides(overrideParams)
+	enabled, err := p.prepareImageNodes(effective)
+	if err != nil {
+		return nil, err
+	}
+	if run := component.ImageUploadRunFromContext(ctx); enabled && run != nil {
+		run.Enabled = true
+		ctx = parser.WithInlineImages(ctx)
+	}
+	if len(effective) > 0 {
 		compileOpts = append(compileOpts, canvas.WithOverrideParams(effective))
 	}
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)

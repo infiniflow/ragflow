@@ -24,8 +24,7 @@
 // laya_config.json next to the checkpoint (special token ids, instruction
 // templates, language routing, head format, temperature). It is read, never
 // hardcoded: mmBERT has no [MASK] token, so a literal-name lookup resolves to
-// the unk id and moves every marker without anything raising
-// (DEPLOY_CONTRACT.md §一, §七).
+// the unk id and moves every marker without raising an error.
 package decisionhead
 
 import (
@@ -154,7 +153,7 @@ func parseCodePoint(spec string) (rune, error) {
 // (here always the question), cjk_ratio(text) > threshold -> "zh", else "en";
 // an empty text falls back. The ratio counts runes, not bytes, and the text is
 // measured alone — joining fields with spaces shifts the denominator and flips
-// borderline samples (DEPLOY_CONTRACT.md §3.4).
+// borderline samples.
 func (c *Contract) RouteLang(question string) string {
 	if strings.TrimSpace(question) == "" {
 		return c.LangRule.Fallback

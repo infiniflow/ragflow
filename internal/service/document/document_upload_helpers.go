@@ -22,7 +22,7 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
-// contentHashHex mirrors Python xxhash.xxh128(blob).hexdigest().
+// contentHashHex returns the lowercase hex-encoded 128-bit XXH3 hash of blob.
 func contentHashHex(blob []byte) string {
 	sum := xxh3.Hash128(blob).Bytes()
 	return hex.EncodeToString(sum[:])

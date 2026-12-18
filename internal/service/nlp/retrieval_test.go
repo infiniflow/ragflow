@@ -1219,6 +1219,9 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 	} {
 		docEngine.engineType = tc.engineType
 		got = RetrievalByChildren([]map[string]interface{}{child, sibling}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
+		if tc.engineType == engine.EngineInfinity && !slices.Contains(docEngine.parentSearch.SelectFields, "extra") {
+			t.Fatal("Infinity parent lookup must request stored image references")
+		}
 		if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
 			t.Fatalf("%s retrieval result = %#v, want aggregated parent", tc.engineType, got)
 		}

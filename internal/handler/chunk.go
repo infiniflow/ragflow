@@ -647,6 +647,10 @@ func (h *ChunkHandler) RemoveChunks(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	deletedCount, err := h.chunkService.RemoveChunks(ctx, &req)
+	if errors.Is(err, service.ErrChunkHasChildren) {
+		common.Respond(c, http.StatusConflict, common.CodeArgumentError, nil, err.Error())
+		return
+	}
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
 			return

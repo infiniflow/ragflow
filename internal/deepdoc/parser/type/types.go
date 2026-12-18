@@ -178,13 +178,14 @@ type Position struct {
 
 // Section represents a text segment with its spatial position on a PDF page.
 type Section struct {
-	Text        string
-	PositionTag string
-	LayoutType  string
-	DocTypeKwd  string // "text"/"table"/"image" — assigned during post-processing
-	Positions   []Position
-	TableItem   *TableItem
-	Image       string // base64-encoded cropped page image
+	Text          string
+	PositionTag   string
+	LayoutType    string
+	DocTypeKwd    string // "text"/"table"/"image" — assigned during post-processing
+	Positions     []Position
+	TableItem     *TableItem
+	Image         string // base64-encoded cropped page image
+	FigureCaption string
 }
 
 // CollectFigures returns all sections with LayoutType "figure".

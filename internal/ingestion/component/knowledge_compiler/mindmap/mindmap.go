@@ -22,8 +22,8 @@
 // and shaped into the {"id","children"} mind-map tree. The tree emits as one
 // product per node with parent links.
 //
-// Per PORT_PLAN.md the Markdown source is the LLM's reply, NOT the source
-// document Markdown, so the Parser component is not reused.
+// The Markdown source is the LLM's reply, not the source document Markdown,
+// so the Parser component is not reused.
 package mindmap
 
 import (
@@ -165,8 +165,8 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 }
 
 // treeToProducts flattens the shaped mind-map tree into entity/relation Products
-// so mindmap participates in dataset-level merge exactly like graph (plan §1.2,
-// aligning with dataset_structure_merger which merges
+// so mindmap participates in dataset-level merge exactly like graph (aligning
+// with dataset_structure_merger, which merges
 // knowledge_graph_kwd IN {entity,relation} rows for structure_mindmap too).
 //
 // Mapping:

@@ -30,8 +30,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Synonym provides synonym lookup functionality
-// Reference: rag/nlp/synonym.py Dealer class
+// Synonym provides synonym lookup functionality.
 type Synonym struct {
 	lookupNum  atomic.Int64
 	loadTm     time.Time
@@ -47,8 +46,7 @@ type Client interface {
 	Get(key string) (string, error)
 }
 
-// NewSynonym creates a new Synonym instance
-// Reference: synonym.py Dealer.__init__
+// NewSynonym creates a new Synonym instance.
 // wordnetDir: path to wordnet directory (e.g., "/usr/share/infinity/resource/wordnet").
 //
 //	If empty, WordNet will not be initialized.
@@ -114,8 +112,7 @@ func NewSynonym(redis Client, resPath string, wordnetDir string) *Synonym {
 	return s
 }
 
-// load loads synonyms from Redis if available
-// Reference: synonym.py Dealer.load
+// load loads synonyms from Redis if available.
 func (s *Synonym) load() {
 	//if s.redis == nil {
 	//	return
@@ -152,8 +149,7 @@ var (
 	alphaOnlyRe  = regexp.MustCompile(`^[a-z]+$`)
 )
 
-// Lookup looks up synonyms for a given token
-// Reference: synonym.py Dealer.lookup
+// Lookup looks up synonyms for a given token.
 func (s *Synonym) Lookup(tk string, topN int) []string {
 	if tk == "" {
 		return []string{}

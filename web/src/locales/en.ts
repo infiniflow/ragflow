@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -822,6 +838,13 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       reRankModelWaring: 'Re-rank model is very time consuming.',
     },
     knowledgeConfiguration: {
+      imageStrategy: 'Image strategy',
+      imageStandard: 'Standard',
+      imageStandardDescription:
+        'Use the default image handling for this chunker. Reparse existing documents to apply changes.',
+      imageReferences: 'Image references',
+      imageReferencesDescription:
+        'Show images with their surrounding text in retrieval results and chat citations. Reparse existing documents to apply changes.',
       builtInSuffix: 'Built in',
       builtInBadge: 'Built in',
       builtInPipelines: 'Built-in pipelines',
@@ -1164,6 +1187,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       top: 'Top',
     },
     chunk: {
+      documentFigure: 'Document figure',
+      figureUnavailable: 'Image unavailable',
+      fullFigureContent: 'Show full chunk',
       noChange: 'No changes were made; nothing was submitted.',
       processingTip:
         'Submitted. The chunk is being processed in the background.',
@@ -3057,6 +3083,10 @@ Example: Virtual Hosted Style`,
       pleaseUploadAtLeastOneFile: 'Please upload at least one file',
     },
     flow: {
+      manualChunker: 'Manual Chunker',
+      oneChunker: 'One Chunker',
+      qAChunker: 'QA Chunker',
+      pageChunker: 'Page Chunker',
       exportCurrentPage: 'Export current page',
       tags: 'Tags',
       agentCategory: 'Agent category',
@@ -4286,14 +4316,12 @@ This process aggregates variables from multiple branches into a single variable 
       titleChunker: 'Title Chunker',
       manualChunkerDescription:
         'A chunking method for manual-style documents such as product manuals and user guides, with structure-aware splitting that preserves relevant context.',
-      oneChunkerDescription:
-        'No additional configuration is required for this chunker.',
-      qAChunkerDescription:
-        'No additional configuration is required for this chunker.',
+      oneChunkerDescription: 'Keep the document in one chunk.',
+      qAChunkerDescription: 'Create a chunk for each question and answer.',
       tableChunkerDescription:
         'No additional configuration is required for this chunker.',
       pageChunkerDescription:
-        'No additional configuration is required for this chunker.',
+        'Keep the page or slide boundaries provided by the parser.',
       extractor: 'Extractor',
       extractorDescription:
         'Use an LLM to extract structured insights from document chunks—such as summaries, classifications, etc.',

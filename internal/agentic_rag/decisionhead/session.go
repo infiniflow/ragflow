@@ -21,14 +21,13 @@ package decisionhead
 // session.go runs the decision-head ONNX graph in-process. It owns three things the
 // rest of the package must not reimplement: the process-global ONNX Runtime
 // environment, the single-flight gate (see `single`), and the tensor plumbing
-// between a Sequence and the model's fixed I/O contract
-// (DEPLOY_CONTRACT.md §四).
+// between a Sequence and the model's fixed I/O contract.
 //
 // The graph is 5-in/2-out: input_ids, attention_mask, marker_pos, marker_mask
 // and qtype in; logits and act_probs out. Only `logits` is trained and read.
 // `act_probs` is requested because the graph emits it, and dropped on the floor
-// because its head was never supervised (§五) — surfacing it would invite a
-// caller to route on random numbers.
+// because its head was never supervised — surfacing it would invite a caller to
+// route on random numbers.
 //
 // The package imports onnxruntime_go (cgo), so this file is gated the same way
 // as the DeepDoc native backend; every build and test path in build.sh passes

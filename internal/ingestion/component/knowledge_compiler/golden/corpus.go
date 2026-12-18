@@ -15,8 +15,7 @@
 //
 
 // Package golden holds the canonical, committed sample corpus and the
-// structural-metric helpers used by the knowledge_compiler golden gates
-// (PORT_PLAN.md 缺口 C / 缺口 E).
+// structural-metric helpers used by the knowledge_compiler golden gates.
 //
 // The corpus is intentionally small and stable so that Go-side product counts
 // and clustering structure can be LOCKED as a required CI gate. When a live

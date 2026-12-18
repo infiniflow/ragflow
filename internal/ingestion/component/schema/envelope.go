@@ -19,6 +19,7 @@ package schema
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -144,6 +145,8 @@ func decodeChunkRows(dst, src []ChunkDoc) error {
 		if err != nil {
 			return err
 		}
+		// Figures are runtime-only and do not pass through the wire format.
+		dst[i].Figures = slices.Clone(row.Figures)
 	}
 	return nil
 }

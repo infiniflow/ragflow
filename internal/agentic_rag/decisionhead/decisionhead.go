@@ -43,8 +43,7 @@ import (
 )
 
 // qtypeNoul is the sufficiency decision. It is the only question type this
-// package issues, and the only one the shipped checkpoint was trained on
-// (DEPLOY_CONTRACT.md §三).
+// package issues, and the only one the shipped checkpoint was trained on.
 const qtypeNoul = "noul"
 
 // Verdict is the outcome for one segment of one chunk. Judged distinguishes a
@@ -251,8 +250,7 @@ func unjudged(segments []string) []Verdict {
 //
 // The language is routed from the QUESTION, once per chunk, not per segment and
 // not from the state: the same evidence with a Chinese and an English question
-// lands in two different distributions and the calibration drifts
-// (DEPLOY_CONTRACT.md §3.4).
+// lands in two different distributions and the calibration drifts.
 func (j *judge) decide(ctx context.Context, question string, segments []string) []Verdict {
 	out := unjudged(segments)
 	lang := j.contract.RouteLang(question)

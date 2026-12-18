@@ -45,11 +45,11 @@ var noulOptions = []string{"false", "true"}
 // are shortened TOGETHER (never one alone, or the options stop being
 // comparable) and the head keeps at least 8 tokens. The state takes the room
 // left under max_len and a trailing [SEP] is appended before the whole thing is
-// truncated; markers past max_len are dropped (DEPLOY_CONTRACT.md §四).
+// truncated; markers past max_len are dropped.
 //
 // Every span goes through both scrub layers, so neither a literal marker nor one
 // that only appears after tokenisation can shift the marker positions, and a
-// separator cannot be injected into the structure (§3.2).
+// separator cannot be injected into the structure.
 func BuildSequence(enc tokenizer.MetaspaceEncoder, c *Contract, qtype, instructions string, optionTexts []string, state string) (Sequence, error) {
 	qtypeID, err := c.qtypeID(qtype)
 	if err != nil {

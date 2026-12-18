@@ -25,12 +25,11 @@ import (
 // IndexExcludedKeys names payload keys that must never reach the embedding or
 // the BM25 columns.
 //
-// "evidence" carries verbatim source quotes for claim/evidence compilation
-// (see rag/advanced_rag/knowlege_compile/claim_evidence.md). Feeding it into
-// the vector would embed a mixed "claim + raw source" unit instead of the
-// claim the geometric layer is meant to index, and a []any of maps would
-// stringify to Go map syntax and pollute the tokens. It is kept out of BM25 in
-// the first phase too, so the payload change stays isolated from any recall
+// "evidence" carries verbatim source quotes for claim/evidence compilation.
+// Feeding it into the vector would embed a mixed "claim + raw source" unit
+// instead of the claim the geometric layer is meant to index, and a []any of
+// maps would stringify to Go map syntax and pollute the tokens. It is also
+// kept out of BM25 so recall stays isolated from raw evidence payloads.
 // change.
 // "source_chunk_ids" and "mention_count" are bookkeeping, not semantics: the
 // ids are opaque hex that tokenizes into garbage terms and drifts the vector,

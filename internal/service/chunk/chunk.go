@@ -28,7 +28,9 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"maps"
 	"math"
+	"slices"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
@@ -54,6 +56,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/dao/transaction"
 	"ragflow/internal/engine"
+	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/knowledge_compile"
@@ -651,8 +654,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	}
 	targetTenantID := kb.TenantID
 
-	// Verify the document belongs to the dataset, mirroring Python's get_chunk
-	// (DocumentService.query(id=document_id, kb_id=dataset_id)).
+	// Verify the document belongs to the requested dataset.
 	doc, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, req.DocumentID)
 	if err != nil || doc == nil {
 		return nil, fmt.Errorf("document not found")
@@ -711,6 +713,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	if _, ok := result["content_with_weight"]; ok {
 		delete(result, "content")
 	}
+	entity.ProjectChunkImageRefs(result)
 	return &service.GetChunkResponse{Chunk: result}, nil
 }
 
@@ -999,7 +1002,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 	// KbIDs is pinned to the document's own dataset: searching every KB of the
 	// tenant also returned rows whose KB context is a different dataset (chunks
 	// carry img_id "<kb_id>-<chunk_id>"), so a document of dataset A could list
-	// dataset B's chunks. Mirrors Python's [dataset_id] scope.
+	// dataset B's chunks.
 	searchReq := &types.SearchRequest{
 		IndexNames:         []string{indexName},
 		MatchExprs:         matchExprs,
@@ -1012,6 +1015,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 			"id",
 			"content_with_weight",
 			"img_id",
+			"extra",
 			"position_int",
 			// Read back only to emit the `available` boolean.
 			"available_int",
@@ -1079,9 +1083,12 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 			availableInt = stored
 		}
 		result["available"] = availableInt != 0
+		if refs := entity.StoredChunkImageRefs(chunk); len(refs) > 0 {
+			result[entity.ChunkImageRefsKey] = refs
+		}
 		skipFields := map[string]bool{
 			"_id": true, "authors": true, "_score": true, "SCORE": true, "available_int": true,
-			"important_kwd_empty_count": true, "kb_id": true, "mom_id": true, "page_num_int": true,
+			"important_kwd_empty_count": true, "kb_id": true, "mom_id": true, "page_num_int": true, "extra": true,
 		}
 		for k, v := range chunk {
 			if skipFields[k] || strings.HasSuffix(k, "_vec") || strings.Contains(k, "_sm_") || strings.HasSuffix(k, "_ltks") || strings.HasSuffix(k, "_tks") {
@@ -1166,7 +1173,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 	}
 	ingestionStatus := doc.IngestionStatusWith(taskStatus)
 
-	// Build document info, mirroring Python's _map_doc key renames:
+	// Build document info using API response field names:
 	// kb_id→dataset_id, parser_id→chunk_method, token_num→token_count,
 	// chunk_num→chunk_count.
 	timeFormat := "2006-01-02T15:04:05"
@@ -1511,6 +1518,7 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 			return err
 		}
 		d["content_with_weight"] = *req.Content
+		reanchorChunkImages(existing, d)
 	} else {
 		d["content_with_weight"] = chunkStoredContent(existing)
 	}
@@ -1609,12 +1617,6 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// Always include id
 	d["id"] = req.ChunkID
 
-	// Call update
-	condition := map[string]interface{}{
-		"id":     req.ChunkID,
-		"doc_id": req.DocumentID,
-	}
-
 	// The derived columns are produced before anything is written, for the same
 	// reason the vector is: an engine row holding the new text with stale tokens
 	// or a stale vector ranks by terms and semantics the chunk no longer has,
@@ -1637,6 +1639,7 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 		}
 	}
 
+	condition := map[string]any{"id": req.ChunkID, "doc_id": req.DocumentID}
 	// An edit carrying expected_version CASes the chunk's history version: the
 	// edition that keeps history locks the latest row, rejects a stale base version
 	// before the chunk is touched, and commits the new version, its body and the
@@ -1712,6 +1715,117 @@ func chunkStringSlice(value interface{}) []string {
 	}
 }
 
+type chunkDeleteScope struct {
+	unlock func()
+	ids    []string
+	hidden int64
+	images []entity.ImageRefOwner
+}
+
+// Only a parent holding image references needs ownership protection.
+// Individual children can be deleted until the last one releases the parent.
+func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docID string, ids []string) (chunkDeleteScope, error) {
+	scope := chunkDeleteScope{ids: slices.Clone(ids)}
+	// Read ownership under the deletion lock. An overlapping delete may
+	// have already removed a hidden parent and counted it.
+	key := "chunk-image-delete:" + docID
+	local, err := acquireChunkEditLock(ctx, key)
+	if err != nil {
+		return scope, err
+	}
+	scope.unlock = func() { local.unlock(); releaseChunkEditLock(key) }
+	if lock := kvrocks.NewDistributedLock(key, "", 2*time.Minute, 0); lock != nil {
+		if err := lock.SpinAcquire(ctx); err != nil {
+			return scope, err
+		}
+		release := scope.unlock
+		scope.unlock = func() {
+			defer release()
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			lock.Release(cleanup)
+		}
+	}
+
+	if len(ids) == 0 {
+		scope.images, err = chunkversion.CollectImageRefs(ctx, s.docEngine, index, kbID, docID)
+		return scope, err
+	}
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+
+	// MaterializeParentChunks numbers every image owner in the parent range,
+	// even for pipelines without a tokenizer.
+	missing := map[string]bool{}
+	parents := map[string][]entity.ImageRefOwner{}
+	req := &types.SearchRequest{IndexNames: []string{index}, KbIDs: []string{kbID}, IncludeUnavailable: true,
+		SelectFields: []string{"id", "doc_id", "mom_id", "chunk_order_int", "extra"}}
+	read := func(targets map[string]bool) error {
+		req.Filter = map[string]any{"doc_id": docID, "id": slices.Collect(maps.Keys(targets))}
+		return engine.WalkRows(ctx, s.docEngine, req, func(rows []map[string]any) error {
+			for _, row := range rows {
+				id := common.FirstEngineString(row["id"])
+				if !targets[id] || common.FirstEngineString(row["doc_id"]) != docID {
+					continue
+				}
+				if parent := common.FirstEngineString(row["mom_id"]); selected[id] && parent != "" && !selected[parent] {
+					missing[parent] = true
+				}
+				refs := entity.ChunkImageOwners(row)
+				order, _ := common.GetInt(row["chunk_order_int"])
+				if len(refs) > 0 && order >= common.ParentChunkOrderBase {
+					parents[id] = refs
+				} else if selected[id] {
+					scope.images = append(scope.images, refs...)
+				}
+			}
+			return nil
+		})
+	}
+	if err := read(selected); err != nil {
+		if errors.Is(err, types.ErrIndexNotFound) {
+			return scope, nil
+		}
+		return scope, err
+	}
+	if len(missing) > 0 {
+		if err := read(missing); err != nil {
+			return scope, err
+		}
+	}
+	if len(parents) == 0 {
+		return scope, nil
+	}
+	req.Filter = map[string]any{"doc_id": docID, "mom_id": slices.Collect(maps.Keys(parents))}
+	req.SelectFields = []string{"id", "doc_id", "mom_id"}
+	err = engine.WalkRows(ctx, s.docEngine, req, func(rows []map[string]any) error {
+		for _, row := range rows {
+			parent := common.FirstEngineString(row["mom_id"])
+			if len(parents[parent]) == 0 || common.FirstEngineString(row["doc_id"]) != docID || selected[common.FirstEngineString(row["id"])] {
+				continue
+			}
+			if selected[parent] {
+				return service.ErrChunkHasChildren
+			}
+			delete(parents, parent)
+		}
+		return nil
+	})
+	if err != nil {
+		return scope, err
+	}
+	for _, id := range slices.Sorted(maps.Keys(parents)) {
+		if !selected[id] {
+			scope.ids = append(scope.ids, id)
+		}
+		scope.images = append(scope.images, parents[id]...)
+		scope.hidden++
+	}
+	return scope, nil
+}
+
 func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChunksRequest) (int64, error) {
 	if s.docEngine == nil {
 		return 0, fmt.Errorf("doc engine not initialized")
@@ -1743,32 +1857,40 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	}
 	targetTenantID := kb.TenantID
 
-	indexName := fmt.Sprintf("ragflow_%s", targetTenantID)
-
-	// Build condition
-	condition := make(map[string]interface{})
-	switch {
-	case len(req.ChunkIDs) > 0 && req.DeleteAll:
+	indexName := service.IndexName(targetTenantID)
+	ids := req.ChunkIDs
+	if len(ids) != 0 && req.DeleteAll {
 		return 0, fmt.Errorf("chunk_ids and delete_all are mutually exclusive")
-	case len(req.ChunkIDs) > 0:
-		// Delete specific chunks - convert []string to []interface{} for buildFilterFromCondition
-		chunkIDsIf := make([]interface{}, len(req.ChunkIDs))
-		for i, id := range req.ChunkIDs {
-			chunkIDsIf[i] = id
-		}
-		condition["id"] = chunkIDsIf
-		condition["doc_id"] = req.DocID
-	case req.DeleteAll:
-		// Delete all chunks for this document
-		condition["doc_id"] = req.DocID
-	default:
+	}
+	if len(ids) == 0 && !req.DeleteAll {
 		return 0, nil
 	}
 
-	// A removal an earlier process left unfinished is settled first, so this one
-	// builds on a timeline that agrees with the store - and so the note it is about
-	// to write supersedes nothing it has not already finished.
 	document.SweepChunkDeleteIntents(ctx, s.docEngine, req.DocID)
+	removal, err := s.resolveChunkDelete(ctx, indexName, doc.KbID, doc.ID, ids)
+	if removal.unlock != nil {
+		defer removal.unlock()
+	}
+	if err != nil {
+		return 0, err
+	}
+	if req.DeleteAll {
+		// A concurrent deletion may have changed the visible count while we
+		// waited for the lock. The engine count also includes hidden rows.
+		doc, err = docDAO.GetByID(ctx, dao.DB, req.DocID)
+		if err != nil || doc == nil || doc.KbID != req.DatasetID {
+			return 0, fmt.Errorf("document not found")
+		}
+	}
+	ids = removal.ids
+	condition := map[string]any{"doc_id": doc.ID}
+	if !req.DeleteAll {
+		terms := make([]any, len(ids))
+		for i, id := range ids {
+			terms[i] = id
+		}
+		condition["id"] = terms
+	}
 
 	// The number is taken before the rows go: the version and the tombstones are
 	// written afterwards, and they have to carry the number the removal belongs to
@@ -1778,7 +1900,7 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	if err != nil {
 		return 0, fmt.Errorf("failed to reserve the version of the chunk removal: %w", err)
 	}
-	scope, scopeErr := document.EncodeChunkDeleteScope(req.ChunkIDs)
+	scope, scopeErr := document.EncodeChunkDeleteScope(ids)
 	if scopeErr != nil {
 		releaseChunkDeleteVersion(ctx, doc.KbID, version)
 		return 0, scopeErr
@@ -1794,6 +1916,13 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	}
 
 	deletedCount, err := s.docEngine.DeleteChunks(ctx, condition, indexName, doc.KbID)
+	if len(removal.images) > 0 && (deletedCount > 0 || err != nil) {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := chunkversion.ReclaimImageRefs(cleanupCtx, s.docEngine, indexName, doc.KbID, doc.ID, removal.images); err != nil {
+			common.Warn("Could not reclaim deleted chunk images", zap.Error(err))
+		}
+	}
 	if err != nil {
 		// The engine may have removed part of the scope before refusing, so the note
 		// stays: the sweep finishes the removal the caller asked for instead of
@@ -1809,7 +1938,11 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		return 0, nil
 	}
 
-	if err = s.decrementChunkStats(req.DocID, doc.KbID, 0, deletedCount, 0); err != nil {
+	sourceCount := max(0, deletedCount-removal.hidden)
+	if req.DeleteAll {
+		sourceCount = min(sourceCount, doc.ChunkNum)
+	}
+	if err = s.decrementChunkStats(req.DocID, doc.KbID, 0, sourceCount, 0); err != nil {
 		// The note stays for the same reason: the rows are gone and the version that
 		// says so is not written yet.
 		return deletedCount, fmt.Errorf("failed to update chunk stats: %w", err)
@@ -1821,7 +1954,7 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	// The change set names the chunks that went away. Clearing a whole
 	// document's chunks is one entry: the ids are in the engine, already gone
 	// by the time the tombstones are written.
-	changes := document.ChunkDeleteChanges(req.DocID, documentName(doc), req.ChunkIDs, req.DeleteAll)
+	changes := document.ChunkDeleteChanges(req.DocID, documentName(doc), ids, req.DeleteAll)
 	// The version lands on the number reserved above, so the tombstones carry it:
 	// they are anchored at the version the removal was recorded under.
 	historyVersion, err := chunkHistoryVersionAt(ctx, req.DatasetID, version, changes)
@@ -1840,7 +1973,7 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		if req.DeleteAll {
 			tombstoneErr = chunkversion.AppendDocumentTombstones(ctx, dao.DB, req.DatasetID, req.DocID, historyVersion, deletedBy)
 		} else {
-			tombstoneErr = chunkversion.AppendTombstones(ctx, dao.DB, req.DatasetID, req.DocID, historyVersion, req.ChunkIDs, deletedBy)
+			tombstoneErr = chunkversion.AppendTombstones(ctx, dao.DB, req.DatasetID, req.DocID, historyVersion, ids, deletedBy)
 		}
 		if tombstoneErr != nil {
 			// The version naming the removal is already written and the chunks are
@@ -1858,7 +1991,7 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 				zap.Error(tombstoneErr))
 		}
 	}
-	s.markWikiDirty(ctx, targetTenantID, doc.KbID, req.DocID, req.ChunkIDs, historyVersion)
+	s.markWikiDirty(ctx, targetTenantID, doc.KbID, req.DocID, ids, historyVersion)
 	// The note is dropped only once the version that describes the removal exists
 	// and its tombstones landed - a removal the timeline cannot name, or one whose
 	// deletions the history does not carry, is what the sweep is for.
@@ -2172,7 +2305,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	chunkData := map[string]interface{}{
 		"id":                   chunkID,
 		"content_with_weight":  req.Content,
-		"doc_type_kwd":         "text", // Python chunk_api.py:1225; the image branch below overrides it
+		"doc_type_kwd":         "text", // default to text; the image branch below overrides it
 		"chunk_order_int":      chunkOrder,
 		"important_kwd":        importantKeywords,
 		"question_kwd":         questionKwd,
@@ -2183,19 +2316,16 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		"doc_id":               req.DocumentID,
 	}
 	if req.TagKwd != nil {
-		// Mirror Python chunk_api.py: `tag_kwd` is only persisted when the
-		// caller actually supplied it. Omitting the field when absent avoids
-		// a Go/Python behavioural divergence on chunks that were not tagged
-		// at write time. See issue #20138.
+		// Only persist `tag_kwd` when the caller actually supplied it so untagged
+		// chunks do not carry an empty tag field at write time. See issue #20138.
 		chunkData["tag_kwd"] = req.TagKwd
 	}
 	if tagFeas != nil {
 		chunkData["tag_feas"] = tagFeas
 	}
 	if kb.Pagerank != 0 {
-		// Python's chunk_api.create stamps the dataset's pagerank on a manually
-		// added chunk (`if kb.pagerank: d["pagerank_fea"] = kb.pagerank`); a
-		// chunk that skipped it would rank at 0 until the setting is re-saved.
+		// Stamp the dataset's pagerank on a manually added chunk; skipping it
+		// would leave the chunk ranked at 0 until the setting is re-saved.
 		chunkData[common.PAGERANK_FLD] = kb.Pagerank
 	}
 

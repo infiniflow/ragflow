@@ -20,8 +20,6 @@
 // RAPTOR implementation;
 // the name "watershed" reflects what the code actually does, which is not
 // agglomerative hierarchical clustering.
-//
-// See PORT_PLAN.md §3.3 and the M6 validation gate (缺口 C).
 package tree
 
 import (
