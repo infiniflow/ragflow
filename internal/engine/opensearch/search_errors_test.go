@@ -169,3 +169,49 @@ type failedSearchReader struct{ err error }
 
 // Read surfaces the injected error after any preceding response prefix has been read.
 func (r failedSearchReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestSearchRejectsIncompleteExactLookup(t *testing.T) {
+	const partial = `{"timed_out":false,"_shards":{"total":2,"successful":1,"failed":1},"hits":{"total":{"value":1},"hits":[{"_id":"p","_source":{"id":"p"}}]}}`
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		strict    bool
+		wantError bool
+		wantHits  int
+	}{
+		{"failed shard", 200, partial, true, true, 0},
+		{"timeout", 200, `{"timed_out":true,"_shards":{"total":2,"successful":2,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`, true, true, 0},
+		{"unavailable shard", 200, `{"timed_out":false,"_shards":{"total":3,"successful":2,"skipped":1,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`, true, true, 0},
+		{"missing parent with pre-filtered shard", 200, `{"timed_out":false,"_shards":{"total":2,"successful":2,"skipped":1,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`, true, false, 0},
+		{"missing index", 404, `{"error":{"type":"index_not_found_exception"},"status":404}`, true, false, 0},
+		{"ordinary search retains cluster policy", 200, partial, false, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				query := r.URL.Query()
+				if tc.strict {
+					if got := query.Get("allow_partial_search_results"); got != "false" {
+						t.Errorf("allow_partial_search_results = %q, want false", got)
+					}
+				} else if query.Has("allow_partial_search_results") {
+					t.Error("ordinary search overrides cluster partial-results policy")
+				}
+				return searchErrorResponse(tc.status, tc.body), nil
+			})
+			result, err := engine.Search(t.Context(), &types.SearchRequest{
+				IndexNames:           []string{"tenant"},
+				Limit:                2,
+				Filter:               map[string]any{"id": []string{"p", "q"}},
+				RejectPartialResults: tc.strict,
+			})
+			if tc.wantError {
+				if result != nil || err == nil || !strings.Contains(err.Error(), "incomplete search results") {
+					t.Fatalf("result=%+v err=%v, want incomplete search error without results", result, err)
+				}
+			} else if err != nil || result == nil || result.Total != int64(tc.wantHits) || len(result.Chunks) != tc.wantHits {
+				t.Fatalf("result=%+v err=%v, want %d hits", result, err, tc.wantHits)
+			}
+		})
+	}
+}

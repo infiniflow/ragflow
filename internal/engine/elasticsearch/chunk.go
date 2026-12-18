@@ -1050,10 +1050,7 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 // SearchResponse Elasticsearch search response
 type SearchResponse struct {
-	TimedOut bool `json:"timed_out"`
-	Shards   struct {
-		Failed int `json:"failed"`
-	} `json:"_shards"`
+	esoscommon.SearchCompleteness
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`
@@ -1563,7 +1560,7 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		return nil, 0, err
 	}
 
-	if err := esResp.checkCompleteness(rejectPartial); err != nil {
+	if err := esResp.CheckCompleteness(rejectPartial); err != nil {
 		return nil, 0, err
 	}
 	return convertESResponse(&esResp, ""), esResp.Hits.Total.Value, nil
@@ -1574,13 +1571,6 @@ func (e *Engine) searchWithCompleteness(rejectPartial bool, opts ...func(*esapi.
 		opts = append(opts, e.client.Search.WithAllowPartialSearchResults(false))
 	}
 	return e.client.Search(opts...)
-}
-
-func (r *SearchResponse) checkCompleteness(rejectPartial bool) error {
-	if rejectPartial && (r.TimedOut || r.Shards.Failed > 0) {
-		return fmt.Errorf("elasticsearch returned incomplete search results (timed_out=%t, failed_shards=%d)", r.TimedOut, r.Shards.Failed)
-	}
-	return nil
 }
 
 // searchAfterFetcher issues one ES search request with the given batch
@@ -1808,7 +1798,7 @@ func (e *Engine) executeSearchRequest(
 	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
 		return SearchResponse{}, fmt.Errorf("elasticsearch failed to parse response: %w", err)
 	}
-	if err := esResp.checkCompleteness(req.RejectPartialResults); err != nil {
+	if err := esResp.CheckCompleteness(req.RejectPartialResults); err != nil {
 		return SearchResponse{}, err
 	}
 	return esResp, nil

@@ -501,6 +501,8 @@ func TestSearchRejectsIncompleteExactLookup(t *testing.T) {
 		wantError bool
 	}{
 		{"failed shard", `{"timed_out":false,"_shards":{"total":2,"successful":1,"failed":1},"hits":{"total":{"value":1},"hits":[{"_id":"p","_source":{"id":"p"}}]}}`, true},
+		{"unavailable shard", `{"timed_out":false,"_shards":{"total":3,"successful":2,"skipped":1,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`, true},
+		{"pre-filtered shard", `{"timed_out":false,"_shards":{"total":2,"successful":2,"skipped":1,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`, false},
 		{"timeout", `{"timed_out":true,"_shards":{"total":2,"successful":2,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`, true},
 		{"missing parent in complete response", `{"timed_out":false,"_shards":{"total":2,"successful":2,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`, false},
 	} {
