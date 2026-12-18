@@ -544,7 +544,7 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 	// Mirror Python @validate_request("file_ids", "kb_ids"): a key absent from
 	// the body returns ARGUMENT_ERROR (101) without data and with the aggregated
 	// message. Python's check is key-presence based, so an explicit empty list
-	// is valid — e.g. kb_ids: [] in replace mode unlinks all datasets.
+	// is valid; replacement removals must also be named explicitly.
 	var missing []string
 	if req.FileIDs == nil {
 		missing = append(missing, "file_ids")
@@ -579,6 +579,10 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 // use DATA_ERROR (102), matching Python's get_data_error_result in convert();
 // any other (internal) error is reported as a server error.
 func linkToDatasetsErrorCode(err error) common.ErrorCode {
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		return coded.Code
+	}
 	switch {
 	case errors.Is(err, permission.ErrUnauthenticated), errors.Is(err, permission.ErrMembershipNotFound),
 		errors.Is(err, permission.ErrPermissionDenied), errors.Is(err, permission.ErrResourceNotFound):

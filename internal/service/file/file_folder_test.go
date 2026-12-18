@@ -465,7 +465,7 @@ func insertFolderTestDocument(t *testing.T, id, kbID, name string) {
 		KbID:         kbID,
 		ParserID:     "naive",
 		ParserConfig: entity.JSONMap{},
-		CreatedBy:    "user-1",
+		CreatedBy:    "tenant-1",
 		Name:         sptr(name),
 		Location:     sptr(name),
 		Type:         "pdf",
@@ -492,8 +492,18 @@ func insertFolderTestFile2Document(t *testing.T, id, fileID, docID string) {
 // every linked document, not just the first one.
 func TestMoveFilesRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	db := setupFolderTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestDocument(t, "doc-1", "kb-1", "old.pdf")
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-2", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestDocument(t, "doc-2", "kb-2", "old.pdf")
 	insertFolderTestFile2Document(t, "f2d-1", "file-1", "doc-1")
 	insertFolderTestFile2Document(t, "f2d-2", "file-1", "doc-2")
@@ -563,7 +573,14 @@ func TestMoveFilesRenameRejectsOverlongName(t *testing.T) {
 // linked documents keep stale names.
 func TestRenameLinkedDocumentsLookupErrorPropagates(t *testing.T) {
 	db := setupFolderTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestDocument(t, "doc-1", "kb-1", "old.pdf")
 	insertFolderTestFile2Document(t, "f2d-1", "file-1", "doc-1")
 

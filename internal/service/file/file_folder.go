@@ -75,6 +75,7 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfI
 	if tenantID == "" {
 		return nil, permission.ErrInvalidPermission
 	}
+	ctx = permission.WithTenantID(ctx, tenantID)
 	// If pfID is empty, get root folder and initialize dataset docs
 	if pfID == "" {
 		rootFolder, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
@@ -116,7 +117,9 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfI
 
 	// Filter by file owner in SQL before counting and paginating.
 	excludeSkills := folder.ID == folder.ParentID
-	files, total, err := s.fileDAO.GetByPfIDForOwner(ctx, dao.DB, tenantID, accessUserID, pfID, page, pageSize, terms, keywords, excludeSkills)
+	files, total, err := s.fileDAO.GetByPfIDForOwner(ctx, dao.DB, tenantID, accessUserID, pfID, page, pageSize, terms, keywords, excludeSkills, func(query *gorm.DB) *gorm.DB {
+		return permission.ApplyDatasetFileAvailability(ctx, dao.DB, query)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -532,7 +535,11 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 		if file.TenantID == "" {
 			return errors.New("tenant not found")
 		}
-		if err := s.checkFileTreeAccess(ctx, file, permission.OperationUpdate); err != nil {
+		documentOperation := permission.Operation("")
+		if newName != "" {
+			documentOperation = permission.OperationUpdate
+		}
+		if err := s.checkFileTreeAccess(ctx, file, permission.OperationUpdate, documentOperation); err != nil {
 			return err
 		}
 	}

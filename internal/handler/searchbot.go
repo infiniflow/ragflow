@@ -133,6 +133,7 @@ func (h *SearchBotHandler) SetAskService(svc *service.AskService) { h.askSvc = s
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/related-questions [post]
 func (h *SearchBotHandler) Handle(c *gin.Context) {
+	markPublicExecution(c)
 	ctx := c.Request.Context()
 
 	var req SearchBotRequest
@@ -167,6 +168,7 @@ func (h *SearchBotHandler) Handle(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/retrieval [post]
 func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_query")
 	defer common.FinishOperationLog(c)
 
@@ -247,6 +249,7 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/ask [post]
 func (h *SearchBotHandler) Ask(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_answer")
 	defer common.FinishOperationLog(c)
 
@@ -387,6 +390,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/mindmap [post]
 func (h *SearchBotHandler) MindMap(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_mindmap")
 	defer common.FinishOperationLog(c)
 
@@ -484,6 +488,7 @@ func (h *SearchBotHandler) SearchBotDetail(c *gin.Context) {
 		return
 	}
 	setAuthIdentity(c, identity)
+	c.Request = c.Request.WithContext(permission.WithPublicExecution(c.Request.Context()))
 	ctx = c.Request.Context()
 	c.Set("auth_via_beta_token", true)
 	if h.searchSvc == nil {

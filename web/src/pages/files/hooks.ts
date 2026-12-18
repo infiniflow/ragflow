@@ -98,6 +98,12 @@ export const useHandleConnectToKnowledge = () => {
       const ret = await connectToKnowledge({
         fileIds: documentIds,
         kbIds: kbsInfo.map((kb) => kb.kb_id),
+        removeKbIds:
+          mode === 'replace'
+            ? initialValue.filter(
+                (id) => !kbsInfo.some((kb) => kb.kb_id === id),
+              )
+            : [],
         mode,
         kbsInfo,
       });
@@ -107,7 +113,13 @@ export const useHandleConnectToKnowledge = () => {
       }
       return ret;
     },
-    [connectToKnowledge, hideConnectToKnowledgeModal, documentIds, mode],
+    [
+      connectToKnowledge,
+      hideConnectToKnowledgeModal,
+      documentIds,
+      mode,
+      initialValue,
+    ],
   );
 
   const handleShowConnectToKnowledgeModal = useCallback(

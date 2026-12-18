@@ -631,14 +631,18 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 
 		// Delete the KB folder file record.
 		if err := tx.Unscoped().
-			Where("source_type = ? AND type = ? AND name = ? AND tenant_id = ?",
-				string(entity.FileSourceKnowledgebase), "folder", kb.Name, kb.TenantID).
+			Where("type = ? AND dataset_id = ? AND tenant_id = ?",
+				"folder", kb.ID, kb.TenantID).
 			Delete(&entity.File{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 		}
 
+		// Delete first to serialize timer writes on the dataset row before cleanup.
 		if err := tx.Where("id = ?", kb.ID).Delete(&entity.Knowledgebase{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+		}
+		if err := deleteDatasetAvailabilityTxEE(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset availability: %w", err)
 		}
 		// The recorded metadata field types are scoped to this dataset: nothing can
 		// write against them once its row is gone, and a dataset recreated under the

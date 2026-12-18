@@ -52,6 +52,10 @@ func checkFileAccessForOwner(ctx context.Context, file *entity.File, operation p
 	if file.TenantID != tenantID {
 		return permission.ErrResourceNotFound
 	}
+	ctx = permission.WithTenantID(ctx, tenantID)
+	if err := permission.CheckDatasetFileAccess(ctx, dao.DB, file); err != nil {
+		return err
+	}
 	action := permission.ActionRead
 	if operation != permission.OperationRead {
 		action = permission.ActionWrite
@@ -71,7 +75,7 @@ func checkFileAccessForOwner(ctx context.Context, file *entity.File, operation p
 	return nil
 }
 
-func (s *FileService) checkFileTreeAccess(ctx context.Context, file *entity.File, operation permission.Operation) error {
+func (s *FileService) checkFileTreeAccess(ctx context.Context, file *entity.File, operation, documentOperation permission.Operation) error {
 	if file == nil {
 		return permission.ErrResourceNotFound
 	}
@@ -84,10 +88,30 @@ func (s *FileService) checkFileTreeAccess(ctx context.Context, file *entity.File
 		entries = append(entries, descendants...)
 	}
 
+	fileIDs := make([]string, 0, len(entries))
 	for i := range entries {
 		if err := checkFileAccess(ctx, &entries[i], operation); err != nil {
 			return err
 		}
+		fileIDs = append(fileIDs, entries[i].ID)
 	}
-	return nil
+	if documentOperation == "" {
+		return nil
+	}
+	// File ownership does not authorize mutations to linked dataset documents.
+	var documentIDs []string
+	for start := 0; start < len(fileIDs); start += 500 {
+		var chunk []string
+		if err := dao.DB.WithContext(ctx).Model(&entity.File2Document{}).
+			Where("file_id IN ?", fileIDs[start:min(start+500, len(fileIDs))]).
+			Where("document_id IS NOT NULL").Pluck("document_id", &chunk).Error; err != nil {
+			return err
+		}
+		documentIDs = append(documentIDs, chunk...)
+	}
+	refs := make([]permission.ResourceRef, 0, len(documentIDs))
+	for _, id := range documentIDs {
+		refs = append(refs, permission.ResourceRef{Kind: permission.ResourceKindDocument, ID: id})
+	}
+	return permission.CheckResources(ctx, permission.NewDatabaseChecker(dao.DB), refs, documentOperation)
 }

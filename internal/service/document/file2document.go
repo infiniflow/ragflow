@@ -68,15 +68,27 @@ func NewFile2DocumentService() *File2DocumentService {
 
 // LinkToDatasetsRequest is the body for POST /files/link-to-datasets.
 type LinkToDatasetsRequest struct {
-	FileIDs []string `json:"file_ids"`
-	KbIDs   []string `json:"kb_ids"`
+	FileIDs     []string `json:"file_ids"`
+	KbIDs       []string `json:"kb_ids"`
+	RemoveKbIDs []string `json:"remove_kb_ids"`
 }
 
-// LinkToDatasets validates inputs, expands folders, checks permissions, and
-// schedules convertFiles in a goroutine — mirroring Python convert().
+// LinkToDatasets validates all affected resources before converting files.
 //
 // Missing resources return sentinel errors; runtime failures retain their cause.
 func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDatasetsRequest, mode string) error {
+	if mode == "replace" && req.RemoveKbIDs == nil || mode == "add" && len(req.RemoveKbIDs) > 0 {
+		return common.NewCodedError(common.CodeArgumentError, "replace requires remove_kb_ids; add cannot remove datasets")
+	}
+	removedKBIDs := make(map[string]bool, len(req.RemoveKbIDs))
+	for _, id := range req.RemoveKbIDs {
+		removedKBIDs[id] = true
+	}
+	for _, id := range req.KbIDs {
+		if removedKBIDs[id] {
+			return common.NewCodedError(common.CodeArgumentError, "a dataset cannot be added and removed together")
+		}
+	}
 	// ── 1. Validate files exist ───────────────────────────────────────────────
 	files, err := s.fileDAO.GetByIDs(ctx, dao.DB, req.FileIDs)
 	if err != nil {
@@ -115,6 +127,9 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDa
 		}
 		if file == nil || file.TenantID != tenantID {
 			return permission.ErrResourceNotFound
+		}
+		if err := permission.CheckDatasetFileAccess(ctx, dao.DB, file); err != nil {
+			return err
 		}
 		if file.ParentID == file.ID || (file.SourceType == string(entity.FileSourceKnowledgebase) && file.UserID == "") {
 			return nil
@@ -167,33 +182,45 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDa
 		}
 	}
 
-	// ── 6. Run conversion in background (fire-and-forget) ────────────────────
-	kbIDs := req.KbIDs
-	go func() {
-		newCtx := context.WithoutCancel(ctx)
-		if err := s.convertFiles(newCtx, allFileIDs, kbIDs, mode); err != nil {
-			common.Warn("file2document.convertFiles failed",
-				zap.Strings("file_ids", allFileIDs),
-				zap.Strings("kb_ids", kbIDs),
-				zap.Error(err))
+	// Validate explicit removals before any conversion can mutate documents.
+	checker := permission.NewDatabaseChecker(dao.DB)
+	for _, fileID := range allFileIDs {
+		if len(removedKBIDs) == 0 {
+			break
 		}
-	}()
+		mappings, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
+		if err != nil {
+			return err
+		}
+		for _, mapping := range mappings {
+			if mapping.DocumentID == nil {
+				continue
+			}
+			doc, err := s.documentDAO.GetByID(ctx, dao.DB, *mapping.DocumentID)
+			if err != nil {
+				return err
+			}
+			if removedKBIDs[doc.KbID] {
+				if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDocument, ID: doc.ID}, permission.OperationDeleteContent); err != nil {
+					return err
+				}
+			}
+		}
+	}
 
-	return nil
+	return s.convertFiles(ctx, allFileIDs, req.KbIDs, req.RemoveKbIDs)
 }
 
-// convertFiles mirrors Python _convert_files: keep existing links, remove links
-// outside the requested KBs in replace mode, then add any missing links.
-func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs []string, mode string) error {
+// convertFiles preserves unmentioned links and removes only explicit selections.
+func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs, removeKbIDs []string) error {
 	// The settings the created documents run under are recorded under the upload
 	// version each dataset allocates at the end: the sink holds them until then.
 	ctx = datasetversion.WithStateSink(ctx)
 	userID := permission.UserIDFromContext(ctx)
-	replaceExisting := mode != "add"
 	kbIDs = dedupeStrings(kbIDs)
-	requestedKBIDs := make(map[string]struct{}, len(kbIDs))
-	for _, kbID := range kbIDs {
-		requestedKBIDs[kbID] = struct{}{}
+	removedKBIDs := make(map[string]struct{}, len(removeKbIDs))
+	for _, kbID := range removeKbIDs {
+		removedKBIDs[kbID] = struct{}{}
 	}
 	// Datasets this request actually added documents to. The version is
 	// recorded per dataset at the end: one request is one change, however many
@@ -216,7 +243,7 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 	for _, fileID := range fileIDs {
 		mappings, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 		if err != nil {
-			common.Warn("convertFiles: GetByFileID failed", zap.String("fileID", fileID), zap.Error(err))
+			return fmt.Errorf("load file links: %w", err)
 		}
 
 		existingKBIDs := make(map[string]struct{})
@@ -225,28 +252,30 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 				continue
 			}
 			doc, getErr := s.documentDAO.GetByID(ctx, dao.DB, *m.DocumentID)
-			if getErr != nil || doc == nil {
-				continue
+			if getErr != nil {
+				return fmt.Errorf("load linked document: %w", getErr)
+			}
+			if doc == nil {
+				return permission.ErrResourceNotFound
 			}
 			existingKBIDs[doc.KbID] = struct{}{}
-			if replaceExisting {
-				if _, exists := requestedKBIDs[doc.KbID]; exists {
-					continue
-				}
+			if _, remove := removedKBIDs[doc.KbID]; remove {
 				if err = s.documentSvc.RemoveDocumentKeepFile(ctx, doc.ID); err != nil {
-					common.Warn("convertFiles: RemoveDocumentKeepFile failed", zap.String("docID", doc.ID), zap.Error(err))
-					continue
+					return fmt.Errorf("remove linked document %s: %w", doc.ID, err)
 				}
 				if err = s.file2DocumentDAO.DeleteByDocumentID(ctx, dao.DB, doc.ID); err != nil {
-					common.Warn("convertFiles: DeleteByDocumentID failed", zap.String("docID", doc.ID), zap.Error(err))
+					return fmt.Errorf("remove document link %s: %w", doc.ID, err)
 				}
 			}
 		}
 
 		// Reload the source file.
 		file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
-		if err != nil || file == nil {
-			continue
+		if err != nil {
+			return err
+		}
+		if file == nil {
+			return ErrLinkFileNotFound
 		}
 
 		// Create a document + mapping in each target KB.
@@ -255,8 +284,11 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 				continue
 			}
 			kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbID)
-			if err != nil || kb == nil {
-				continue
+			if err != nil {
+				return err
+			}
+			if kb == nil {
+				return ErrLinkDatasetNotFound
 			}
 
 			// Mirror Python duplicate_name: generate a non-colliding document
@@ -264,9 +296,7 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 			// duplicate-name documents in the same KB.
 			docName, err := s.documentSvc.UniqueDocumentName(ctx, kbID, file.Name)
 			if err != nil {
-				common.Warn("convertFiles: UniqueDocumentName failed",
-					zap.String("kbID", kbID), zap.String("fileID", fileID), zap.Error(err))
-				continue
+				return fmt.Errorf("name linked document: %w", err)
 			}
 
 			selection, parserConfig := resolveDocumentParser(ctx, kb, docName, utility.FileType(file.Type), cloneParserConfigForDocument(kb.ParserConfig))
