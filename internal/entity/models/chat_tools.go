@@ -500,7 +500,11 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		}
 	}
 	commitRound(&cfg, exceedTokens)
-	warnIfTruncated(ctx, nil, exceedFinishReason)
+	if err == nil {
+		// Only a successfully delivered final answer can be described as
+		// truncated; a failed attempt may be retried by the caller.
+		warnIfTruncated(ctx, nil, exceedFinishReason)
+	}
 	return totalTokens, err
 }
 
