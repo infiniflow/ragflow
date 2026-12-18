@@ -45,6 +45,10 @@ type Engine struct {
 }
 
 func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, error) {
+	if err := validateOpenSearchIndexSettings(osConfig.IndexSettings); err != nil {
+		return nil, err
+	}
+
 	tlsConfig := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		InsecureSkipVerify: osConfig.InsecureSkipVerify,
@@ -280,6 +284,9 @@ func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPat
 	}
 
 	normalizeDynamicMapping(mapping)
+	if err := e.applyIndexSettings(indexTypeForTemplate(templateName, indexPattern, mappingFileName), mapping); err != nil {
+		return err
+	}
 
 	templateBody := map[string]interface{}{
 		"index_patterns": []string{indexPattern},

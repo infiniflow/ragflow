@@ -48,6 +48,17 @@ type OpenSearchConfig struct {
 	ClientCertPath string `mapstructure:"client_cert_path"`
 	// ClientKeyPath is the optional path to a PEM client private key for mTLS.
 	ClientKeyPath string `mapstructure:"client_key_path"`
+	// IndexSettings configures shard and replica counts per OpenSearch index
+	// type (chunk, doc_meta, skill, memory). Unset fields keep the defaults
+	// declared by each mapping.
+	IndexSettings map[string]OpenSearchIndexSettings `mapstructure:"index_settings"`
+}
+
+// OpenSearchIndexSettings holds optional OpenSearch index settings. Pointers
+// distinguish an omitted setting from an explicit zero value.
+type OpenSearchIndexSettings struct {
+	NumberOfShards   *int `mapstructure:"number_of_shards"`
+	NumberOfReplicas *int `mapstructure:"number_of_replicas"`
 }
 
 // OceanBaseConfig mirrors the existing oceanbase/seekdb service_conf.yaml
@@ -121,7 +132,9 @@ type VastbaseConfig struct {
 func (c *Config) ParseDocEngineConfig(v *viper.Viper) error {
 	c.parseInfinityConfig(v)
 	c.parseElasticsearchConfig(v)
-	c.parseOpenSearchConfig(v)
+	if err := c.parseOpenSearchConfig(v); err != nil {
+		return err
+	}
 	c.parseOceanBaseConfig(v, "oceanbase", &c.docEngine.OceanBase)
 	c.parseOceanBaseConfig(v, "seekdb", &c.docEngine.SeekDB)
 	c.parseSereneDBConfig(v)
@@ -390,7 +403,7 @@ func (e ElasticsearchConfig) ExportConfigs() map[string]interface{} {
 	return esConfigs
 }
 
-func (c *Config) parseOpenSearchConfig(v *viper.Viper) {
+func (c *Config) parseOpenSearchConfig(v *viper.Viper) error {
 	c.docEngine.OpenSearch.Hosts = "http://localhost:1201"
 	c.docEngine.OpenSearch.Username = "admin"
 	c.docEngine.OpenSearch.Password = "infini_rag_flow_OS_01"
@@ -421,6 +434,119 @@ func (c *Config) parseOpenSearchConfig(v *viper.Viper) {
 	if v.IsSet("os.client_key_path") {
 		c.docEngine.OpenSearch.ClientKeyPath = v.GetString("os.client_key_path")
 	}
+
+	indexSettings, err := parseOpenSearchIndexSettings(v)
+	if err != nil {
+		return err
+	}
+	c.docEngine.OpenSearch.IndexSettings = indexSettings
+	return nil
+}
+
+var openSearchIndexTypes = map[string]struct{}{
+	"chunk":    {},
+	"doc_meta": {},
+	"skill":    {},
+	"memory":   {},
+}
+
+func parseOpenSearchIndexSettings(v *viper.Viper) (map[string]OpenSearchIndexSettings, error) {
+	raw := v.Get("os.index_settings")
+	if raw == nil {
+		return nil, nil
+	}
+	entries, ok := configStringMap(raw)
+	if !ok {
+		return nil, fmt.Errorf("os.index_settings must be a mapping")
+	}
+
+	settings := make(map[string]OpenSearchIndexSettings)
+	for rawIndexType, rawSettings := range entries {
+		indexType := strings.ToLower(rawIndexType)
+		if _, known := openSearchIndexTypes[indexType]; !known {
+			continue
+		}
+		fields, ok := configStringMap(rawSettings)
+		if !ok {
+			return nil, fmt.Errorf("os.index_settings.%s must be a mapping", indexType)
+		}
+		var parsed OpenSearchIndexSettings
+		for rawKey, rawValue := range fields {
+			switch strings.ToLower(rawKey) {
+			case "number_of_shards":
+				n, ok := configStrictInt(rawValue)
+				if !ok {
+					return nil, fmt.Errorf("os.index_settings.%s.number_of_shards must be an integer", indexType)
+				}
+				if n < 1 {
+					return nil, fmt.Errorf("os.index_settings.%s.number_of_shards must be at least 1, got %d", indexType, n)
+				}
+				parsed.NumberOfShards = &n
+			case "number_of_replicas":
+				n, ok := configStrictInt(rawValue)
+				if !ok {
+					return nil, fmt.Errorf("os.index_settings.%s.number_of_replicas must be an integer", indexType)
+				}
+				if n < 0 {
+					return nil, fmt.Errorf("os.index_settings.%s.number_of_replicas must be non-negative, got %d", indexType, n)
+				}
+				parsed.NumberOfReplicas = &n
+			}
+		}
+		if parsed.NumberOfShards != nil || parsed.NumberOfReplicas != nil {
+			settings[indexType] = parsed
+		}
+	}
+	if len(settings) == 0 {
+		return nil, nil
+	}
+	return settings, nil
+}
+
+func configStringMap(value interface{}) (map[string]interface{}, bool) {
+	switch m := value.(type) {
+	case map[string]interface{}:
+		return m, true
+	case map[interface{}]interface{}:
+		out := make(map[string]interface{}, len(m))
+		for k, v := range m {
+			key, ok := k.(string)
+			if !ok {
+				return nil, false
+			}
+			out[key] = v
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func configStrictInt(value interface{}) (int, bool) {
+	switch n := value.(type) {
+	case int:
+		return n, true
+	case int8:
+		return int(n), true
+	case int16:
+		return int(n), true
+	case int32:
+		return int(n), true
+	case int64:
+		return int(n), true
+	case uint:
+		return int(n), true
+	case uint8:
+		return int(n), true
+	case uint16:
+		return int(n), true
+	case uint32:
+		return int(n), true
+	case uint64:
+		return int(n), true
+	default:
+		return 0, false
+	}
 }
 
 func (c *Config) GetOpenSearchConfig() OpenSearchConfig {
@@ -441,6 +567,24 @@ func (o OpenSearchConfig) ExportConfigs() map[string]interface{} {
 	}
 	if o.ClientKeyPath != "" {
 		osConfigs["client_key_path"] = o.ClientKeyPath
+	}
+	if len(o.IndexSettings) > 0 {
+		indexSettings := make(map[string]interface{}, len(o.IndexSettings))
+		for indexType, settings := range o.IndexSettings {
+			entry := make(map[string]interface{})
+			if settings.NumberOfShards != nil {
+				entry["number_of_shards"] = *settings.NumberOfShards
+			}
+			if settings.NumberOfReplicas != nil {
+				entry["number_of_replicas"] = *settings.NumberOfReplicas
+			}
+			if len(entry) > 0 {
+				indexSettings[indexType] = entry
+			}
+		}
+		if len(indexSettings) > 0 {
+			osConfigs["index_settings"] = indexSettings
+		}
 	}
 	return osConfigs
 }
