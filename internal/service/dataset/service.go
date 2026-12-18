@@ -31,6 +31,12 @@ type DatasetService struct {
 	checkpointLoader syncCheckpointLoader
 	// progressReader reads the running-state snapshot. Tests inject a fake.
 	progressReader progressReader
+	// metadataEnricher reads a document's metadata for the chunks a retrieval
+	// returns. It is a field so tests can inject one built on their own doc
+	// engine: the production one resolves the engine globally, which no test
+	// sets, and an enricher that silently does nothing would make a test that
+	// watches for absent metadata pass for the wrong reason.
+	metadataEnricher docMetadataEnricher
 	// tagVocabularyLoader resolves the selectable-tag vocabulary for a tag
 	// source file (parser_config.tags.tag_file_id). It is a field so tests can
 	// inject a fake; in production it defaults to
@@ -56,6 +62,7 @@ func NewDatasetService() *DatasetService {
 		docEngine:        engine.Get(),
 		embeddingCache:   utility.NewEmbeddingLRU(1000),
 		progressReader:   ingestprogress.Default(),
+		metadataEnricher: service.NewMetadataService(),
 	}
 	if loader, ok := engine.GetMessageQueueEngine().(syncCheckpointLoader); ok {
 		datasetService.checkpointLoader = loader

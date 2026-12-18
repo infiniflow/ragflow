@@ -1,6 +1,10 @@
 package service
 
-import "fmt"
+import (
+	"fmt"
+
+	"ragflow/internal/common"
+)
 
 // CheckEmbeddingRequest is the request structure for checking embedding compatibility.
 type CheckEmbeddingRequest struct {
@@ -64,8 +68,54 @@ type SearchDatasetsRequest struct {
 	KeywordsSimilarityWeight *float64               `json:"keywords_similarity_weight,omitempty"`
 	VectorSimilarityWeight   *float64               `json:"vector_similarity_weight,omitempty"`
 	IncludeCompiledChunks    *bool                  `json:"include_knowledge_compilation,omitempty"`
+	IncludeMetadata          *bool                  `json:"include_metadata,omitempty"`
+	MetadataFields           []string               `json:"metadata_fields,omitempty"`
+	ReferenceMetadata        *ReferenceMetadata     `json:"reference_metadata,omitempty"`
 
 	KnowledgeCompilationScope string `json:"knowledge_compilation_scope,omitempty"`
+}
+
+// ReferenceMetadata selects the document metadata attached to retrieved chunks.
+type ReferenceMetadata struct {
+	Include *bool    `json:"include,omitempty"`
+	Fields  []string `json:"fields,omitempty"`
+}
+
+// DocumentMetadataSelection reports whether retrieved chunks get a
+// document_metadata object and which metadata keys it keeps (nil keeps every
+// key). The selection is read from the request alone: include_metadata and
+// metadata_fields take precedence over the nested reference_metadata, and a
+// search_id contributes nothing, so a saved search app cannot attach metadata
+// to a page that has no way to ask for it or to show it.
+func (req *SearchDatasetsRequest) DocumentMetadataSelection() (bool, []string) {
+	payload := map[string]interface{}{}
+	if ref := req.ReferenceMetadata; ref != nil {
+		nested := map[string]interface{}{}
+		if ref.Include != nil {
+			nested["include"] = *ref.Include
+		}
+		if ref.Fields != nil {
+			nested["fields"] = metadataFieldSelection(ref.Fields)
+		}
+		payload["reference_metadata"] = nested
+	}
+	if req.IncludeMetadata != nil {
+		payload["include_metadata"] = *req.IncludeMetadata
+	}
+	if req.MetadataFields != nil {
+		payload["metadata_fields"] = metadataFieldSelection(req.MetadataFields)
+	}
+	return common.ResolveReferenceMetadata(payload, nil)
+}
+
+// metadataFieldSelection is the shape ResolveReferenceMetadata reads a field
+// selection in.
+func metadataFieldSelection(fields []string) []interface{} {
+	out := make([]interface{}, len(fields))
+	for i, field := range fields {
+		out[i] = field
+	}
+	return out
 }
 
 // SearchDatasetsResponse is the response structure for dataset search results.
@@ -99,6 +149,9 @@ type SearchDatasetRequest struct {
 	KeywordsSimilarityWeight *float64               `json:"keywords_similarity_weight,omitempty"`
 	VectorSimilarityWeight   *float64               `json:"vector_similarity_weight,omitempty"`
 	IncludeCompiledChunks    *bool                  `json:"include_knowledge_compilation,omitempty"`
+	IncludeMetadata          *bool                  `json:"include_metadata,omitempty"`
+	MetadataFields           []string               `json:"metadata_fields,omitempty"`
+	ReferenceMetadata        *ReferenceMetadata     `json:"reference_metadata,omitempty"`
 
 	KnowledgeCompilationScope string `json:"knowledge_compilation_scope,omitempty"`
 }
@@ -131,6 +184,9 @@ func (req *SearchDatasetRequest) ToSearchDatasetsRequest(datasetID string) *Sear
 		KeywordsSimilarityWeight: req.KeywordsSimilarityWeight,
 		VectorSimilarityWeight:   req.VectorSimilarityWeight,
 		IncludeCompiledChunks:    req.IncludeCompiledChunks,
+		IncludeMetadata:          req.IncludeMetadata,
+		MetadataFields:           req.MetadataFields,
+		ReferenceMetadata:        req.ReferenceMetadata,
 
 		KnowledgeCompilationScope: req.KnowledgeCompilationScope,
 	}
