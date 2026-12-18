@@ -40,7 +40,7 @@ import (
 // even for models with tight limits, at the cost of more, smaller sub-calls.
 const maxWindowUsage = 0.2
 
-// Merge prompts, verbatim from . The merge is driven by
+// Merge prompts used by the LLM duplicate judge. The merge is driven by
 // the user-supplied prompts; the decision instruction lets us branch on the
 // LLM's verdict via GenJSON.
 const mergeSystemPrompt = `You are an intelligent data merging assistant.
@@ -222,6 +222,19 @@ func (d *LLMMergeDecider) Decide(ctx context.Context, existing, incoming common.
 		}
 		return DecisionMerge, replacement, nil
 	}
+	// An exact (from,type,to) match is the relation's logical identity, even
+	// when the two payloads describe the same edge differently. Collapse it
+	// deterministically instead of leaving it to the vector/LLM judge: the
+	// doc-level row ID hashes the whole payload, so two descriptions of one
+	// triple would otherwise become two graph edges.
+	if d.sameRelationTriple(existing, incoming) {
+		merged := mergeRelationsByTriple(existing, incoming)
+		replacement, err := d.BuildReplacement(ctx, existing, incoming, merged)
+		if err != nil {
+			return DecisionKeepBoth, common.Product{}, err
+		}
+		return DecisionMerge, replacement, nil
+	}
 	if bestScore < d.Threshold {
 		return DecisionKeepBoth, common.Product{}, nil
 	}
@@ -281,16 +294,96 @@ func mergeEntitiesByName(existing, incoming common.Product) map[string]any {
 		}
 	}
 	merged["type"] = preferredEntityType(stringOf(existingPayload["type"]), stringOf(incomingPayload["type"]))
+	mergePayloadDescriptions(merged, existingPayload, incomingPayload)
+	merged["aliases"] = unionOrdered(toStrings(merged["aliases"]), toStrings(incomingPayload["aliases"]))
+	return merged
+}
+
+// mergePayloadDescriptions concatenates distinct descriptions in first-seen
+// order, mirroring the dataset-level merge's description fold.
+func mergePayloadDescriptions(merged, existingPayload, incomingPayload map[string]any) {
 	left := strings.TrimSpace(stringOf(existingPayload["description"]))
 	right := strings.TrimSpace(stringOf(incomingPayload["description"]))
-	if left != "" && right != "" && !strings.EqualFold(left, right) {
+	switch {
+	case left != "" && right != "" && !strings.EqualFold(left, right):
 		merged["description"] = left + "\n" + right
-	} else if left != "" {
+	case left != "":
 		merged["description"] = left
-	} else if right != "" {
+	case right != "":
 		merged["description"] = right
 	}
-	merged["aliases"] = unionOrdered(toStrings(merged["aliases"]), toStrings(incomingPayload["aliases"]))
+}
+
+// relationTripleValue returns the normalized (from,type,to) identity of a
+// relation product. Meta columns are authoritative; payload aliases are the
+// fallback for products that have not gone through buildRows.
+func relationTripleValue(p common.Product, srcMember, tgtMember string) string {
+	from := strings.TrimSpace(stringOf(p.Meta["from"]))
+	to := strings.TrimSpace(stringOf(p.Meta["to"]))
+	typ := strings.TrimSpace(stringOf(p.Meta["relation_type"]))
+	payload := parsePayload(p.Content)
+	if payload != nil {
+		if from == "" {
+			from = relationEndpoint(payload, srcMember, sourceEndpointAliases...)
+		}
+		if to == "" {
+			to = relationEndpoint(payload, tgtMember, targetEndpointAliases...)
+		}
+		if typ == "" {
+			typ = relationType(payload)
+		}
+	}
+	from, to, typ = normalizedEntityName(from), normalizedEntityName(to), normalizedEntityName(typ)
+	if from == "" || to == "" || typ == "" {
+		return ""
+	}
+	return from + "\x00" + typ + "\x00" + to
+}
+
+// sameRelationTriple reports whether both rows describe the same logical edge
+// within one document.
+func (d *LLMMergeDecider) sameRelationTriple(existing, incoming common.Product) bool {
+	if existing.DocID != "" && incoming.DocID != "" && existing.DocID != incoming.DocID {
+		return false
+	}
+	return d.sameRelationTripleIdentity(existing, incoming)
+}
+
+// sameRelationTripleIdentity ignores document provenance: dataset-level merges
+// intentionally fold the same edge contributed by different documents.
+func (d *LLMMergeDecider) sameRelationTripleIdentity(existing, incoming common.Product) bool {
+	if kind, _ := existing.Meta["kind"].(string); kind != "relation" {
+		return false
+	}
+	if kind, _ := incoming.Meta["kind"].(string); kind != "relation" {
+		return false
+	}
+	left := relationTripleValue(existing, d.SourceMember, d.TargetMember)
+	return left != "" && left == relationTripleValue(incoming, d.SourceMember, d.TargetMember)
+}
+
+// mergeRelationsByTriple folds two same-triple relation payloads into one:
+// distinct descriptions are concatenated and source_chunk_ids are unioned so
+// the surviving doc-level row keeps all evidence.
+func mergeRelationsByTriple(existing, incoming common.Product) map[string]any {
+	merged := parsePayload(existing.Content)
+	if merged == nil {
+		merged = map[string]any{}
+	}
+	existingPayload := parsePayload(existing.Content)
+	incomingPayload := parsePayload(incoming.Content)
+	// Capture provenance before the scalar-fill loop: stringOf returns "" for
+	// list values, so the loop would otherwise replace the existing list.
+	existingChunkIDs := toStrings(merged["source_chunk_ids"])
+	for key, value := range incomingPayload {
+		if _, exists := merged[key]; !exists || strings.TrimSpace(stringOf(merged[key])) == "" {
+			merged[key] = value
+		}
+	}
+	mergePayloadDescriptions(merged, existingPayload, incomingPayload)
+	if ids := unionOrdered(existingChunkIDs, toStrings(incomingPayload["source_chunk_ids"])); len(ids) > 0 {
+		merged["source_chunk_ids"] = ids
+	}
 	return merged
 }
 
@@ -348,6 +441,10 @@ type MergePairInput struct {
 	Index    int
 	Existing string
 	Incoming string
+	// Optional full rows; when set, exact relation triples are collapsed
+	// deterministically before the LLM batch runs.
+	ExistingProduct *common.Product
+	IncomingProduct *common.Product
 }
 
 // BatchMergeResult is the judge's verdict for one pair.
@@ -371,6 +468,36 @@ func (d *LLMMergeDecider) DecideBatch(ctx context.Context, pairs []MergePairInpu
 	if len(pairs) == 0 {
 		return nil, nil
 	}
+	out := make([]BatchMergeResult, len(pairs))
+	pending := make([]MergePairInput, 0, len(pairs))
+	slots := make([]int, 0, len(pairs))
+	for i, p := range pairs {
+		if p.ExistingProduct != nil && p.IncomingProduct != nil &&
+			d.sameRelationTripleIdentity(*p.ExistingProduct, *p.IncomingProduct) {
+			out[i] = BatchMergeResult{
+				Index:      p.Index,
+				Duplicated: true,
+				Merged:     mergeRelationsByTriple(*p.ExistingProduct, *p.IncomingProduct),
+			}
+			continue
+		}
+		pending = append(pending, p)
+		slots = append(slots, i)
+	}
+	if len(pending) == 0 {
+		return out, nil
+	}
+	judged, err := d.decideBatchLLM(ctx, pending)
+	if err != nil {
+		return nil, err
+	}
+	for j, result := range judged {
+		out[slots[j]] = result
+	}
+	return out, nil
+}
+
+func (d *LLMMergeDecider) decideBatchLLM(ctx context.Context, pairs []MergePairInput) ([]BatchMergeResult, error) {
 	if d.maxBatchTotal <= 0 && d.maxBatchOutput <= 0 {
 		return mergePairsBatch(ctx, d.Chat, d.LLMID, pairs)
 	}
@@ -857,14 +984,17 @@ func NewGroupedDeduper(decider MergeDecider) *GroupedDeduper {
 	return &GroupedDeduper{decider: decider, stores: map[string]*common.MemStore{}, entityByName: map[string]string{}}
 }
 
-// groupKey returns the graph identity used by the in-run deduper.
+// groupKey returns the graph identity used by the in-run deduper. Relations
+// are bucketed by the full normalized triple so different predicate types on
+// the same endpoints never enter the same candidate pool.
 func groupKey(row common.Product) string {
 	if kind, _ := row.Meta["kind"].(string); kind == "entity" {
 		return "entity"
 	}
 	from, _ := row.Meta["from"].(string)
 	to, _ := row.Meta["to"].(string)
-	return "relation\x00" + normalizedEntityName(from) + "\x00" + normalizedEntityName(to)
+	typ, _ := row.Meta["relation_type"].(string)
+	return "relation\x00" + normalizedEntityName(from) + "\x00" + normalizedEntityName(typ) + "\x00" + normalizedEntityName(to)
 }
 
 // Add folds one row into its endpoint bucket. Safe for concurrent use, but

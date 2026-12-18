@@ -34,6 +34,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// graphArtifactPageType is the legacy dataset-level graph artifact page type.
+// Dataset-level graph editing was removed; graph edits target document-level
+// rows through the document structure graph endpoint.
+const graphArtifactPageType = "graph"
+
 // DatasetArtifactHandler exposes the knowledge-compilation artifact REST APIs
 // backed by DatasetArtifactService.
 type DatasetArtifactHandler struct {
@@ -262,6 +267,11 @@ func (h *DatasetArtifactHandler) UpdateArtifact(c *gin.Context) {
 	common.StartOperationLog(c, "update_dataset_artifact")
 	defer common.FinishOperationLog(c)
 
+	if c.Param("page_type") == graphArtifactPageType {
+		common.RespondError(c, common.CodeForbidden, "dataset-level graph editing is not supported; edit document-level graph rows instead")
+		return
+	}
+
 	user, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
 	if tenantID == "" {
 		return
@@ -334,6 +344,10 @@ func (h *DatasetArtifactHandler) UpdateArtifact(c *gin.Context) {
 // GetArtifact handles GET /artifacts/<page_type>/<slug> — single wiki page.
 // The slug may contain nested path segments, such as location/长社.
 func (h *DatasetArtifactHandler) GetArtifact(c *gin.Context) {
+	if c.Param("page_type") == graphArtifactPageType {
+		common.RespondError(c, common.CodeForbidden, "dataset-level graph artifact reading is not supported")
+		return
+	}
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
 	if tenantID == "" {
 		return
@@ -807,37 +821,4 @@ func (h *DatasetArtifactHandler) GetDocumentClaims(c *gin.Context) {
 		return
 	}
 	common.RespondSuccess(c, gin.H{"claims": claims, "total": total, "offset": offset, "limit": limit}, "success")
-}
-
-// DeleteDocumentGraph handles DELETE /documents/<document_id>/structure/graph — delete document structure graph.
-func (h *DatasetArtifactHandler) DeleteDocumentGraph(c *gin.Context) {
-	common.StartOperationLog(c, "delete_dataset_document_graph")
-	defer common.FinishOperationLog(c)
-
-	_, code, msg := GetUser(c)
-	if code != common.CodeSuccess {
-		common.RespondError(c, code, msg)
-		return
-	}
-	datasetID := c.Param("dataset_id")
-	documentID := c.Param("document_id")
-	kb, err := h.datasetSvc.GetKnowledgebaseByID(c.Request.Context(), datasetID)
-	if err != nil || kb == nil {
-		if err != nil && !dao.IsNotFoundErr(err) {
-			common.RespondError(c, common.CodeServerError, "failed to resolve dataset")
-		} else {
-			common.RespondError(c, common.CodeNotFound, "dataset not found")
-		}
-		return
-	}
-	if err := checkDocumentGraphWrite(c, documentID); err != nil {
-		respondPermissionError(c, err, true)
-		return
-	}
-	n, err := h.svc.DeleteDocumentGraph(c.Request.Context(), kb.TenantID, datasetID, documentID)
-	if err != nil {
-		common.RespondError(c, common.CodeDataError, err.Error())
-		return
-	}
-	common.RespondSuccess(c, gin.H{"deleted": n}, "success")
 }

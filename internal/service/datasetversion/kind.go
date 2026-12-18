@@ -19,34 +19,32 @@ package datasetversion
 import "ragflow/internal/entity"
 
 // contentKinds are the version kinds a dataset's content produces: documents,
-// chunks, and compiled wiki pages. They record that the content changed, not the
-// configuration, so the configuration snapshot they carry is the one the change
-// was made under rather than something to write back. Whether a restore also
-// moves the content is the separate question RestoresContent answers.
-var contentKinds = map[string]struct{}{
-	entity.DatasetVersionKindUpload:           {},
-	entity.DatasetVersionKindDelete:           {},
-	entity.DatasetVersionKindParse:            {},
-	entity.DatasetVersionKindChunk:            {},
-	entity.DatasetVersionKindChunkAdd:         {},
-	entity.DatasetVersionKindChunkUpdate:      {},
-	entity.DatasetVersionKindChunkDelete:      {},
-	entity.DatasetVersionKindChunkRestore:     {},
-	entity.DatasetVersionKindChunkEnable:      {},
-	entity.DatasetVersionKindChunkDisable:     {},
-	entity.DatasetVersionKindDocumentRename:   {},
-	entity.DatasetVersionKindDocumentMetadata: {},
-	entity.DatasetVersionKindDocumentStatus:   {},
-	entity.DatasetVersionKindDocumentEnable:   {},
-	entity.DatasetVersionKindDocumentDisable:  {},
-	entity.DatasetVersionKindArtifactEdit:     {},
-	entity.DatasetVersionKindArtifactRegen:    {},
+// chunks, and compiled artifacts (wiki pages, graphs, structure rows). They
+// record that the content changed, not the configuration, so the configuration
+// snapshot they carry is the one the change was made under rather than
+// something to write back. Every recorded kind is content except the
+// configuration and restore kinds below.
+var contentKinds = contentKindsOf(recordedVersionKinds)
+
+func contentKindsOf(kinds map[string]struct{}) map[string]struct{} {
+	nonContent := map[string]struct{}{
+		entity.DatasetVersionKindBaseline:       {},
+		entity.DatasetVersionKindRestore:        {},
+		entity.DatasetVersionKindDatasetConfig:  {},
+		entity.DatasetVersionKindDocumentConfig: {},
+	}
+	out := make(map[string]struct{}, len(kinds))
+	for kind := range kinds {
+		if _, skip := nonContent[kind]; skip {
+			continue
+		}
+		out[kind] = struct{}{}
+	}
+	return out
 }
 
 // IsContentKind reports whether kind describes a content change - documents,
-// chunks, or compiled wiki pages. It classifies a version for its label and its
-// change set; whether a restore moves content is a different question, answered
-// by RestoresContent.
+// chunks, or compiled artifacts.
 func IsContentKind(kind string) bool {
 	_, ok := contentKinds[kind]
 	return ok

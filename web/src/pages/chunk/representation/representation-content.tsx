@@ -16,12 +16,13 @@
 
 import { ExpandableSearchInput } from '@/components/expandable-search-input';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
-import { KnowledgeGraphView } from '@/components/structure-graph/knowledge-graph-view';
 import {
+  type ClickableEdge,
   type ClickableNode,
   RepresentationRenderer,
 } from '@/components/structure-graph/representation-renderer';
 import { SkeletonCard } from '@/components/skeleton-card';
+import { GraphEditKnowledgeView } from '@/ee/pages/chunk/graph-edit-knowledge-view';
 import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
 import { type useGraphEntitySearch } from './hooks/use-graph-entity-search';
@@ -29,11 +30,19 @@ import { type useGraphEntitySearch } from './hooks/use-graph-entity-search';
 type RepresentationContentProps = {
   graphSearch: ReturnType<typeof useGraphEntitySearch>;
   onNodeClick: (node: ClickableNode) => void;
+  onEdgeClick?: (edge: ClickableEdge) => void;
+  canEditDocument?: boolean;
+  datasetId?: string;
+  documentId?: string;
 };
 
 export function RepresentationContent({
   graphSearch,
   onNodeClick,
+  onEdgeClick,
+  canEditDocument,
+  datasetId,
+  documentId,
 }: RepresentationContentProps) {
   const { t } = useTranslation();
   const {
@@ -62,7 +71,7 @@ export function RepresentationContent({
       )}
     >
       {showGraphView ? (
-        <KnowledgeGraphView
+        <GraphEditKnowledgeView
           template={selectedTemplate}
           entityOptions={entityOptions}
           searchValue={graphSelectValue}
@@ -72,6 +81,10 @@ export function RepresentationContent({
           onSelectEntity={handleSelectEntity}
           onSearch={handleNoMatchEnter}
           onNodeClick={onNodeClick}
+          onEdgeClick={onEdgeClick}
+          canEditDocument={canEditDocument}
+          datasetId={datasetId}
+          documentId={documentId}
         />
       ) : (
         <>
@@ -106,6 +119,7 @@ export function RepresentationContent({
             <RepresentationRenderer
               template={selectedTemplate}
               onNodeClick={onNodeClick}
+              onEdgeClick={onEdgeClick}
               highlightNodeId={highlightNodeId}
               totalEntities={data?.total_entities}
               returnedEntities={data?.returned_entities}

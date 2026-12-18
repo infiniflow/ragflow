@@ -18,6 +18,13 @@
 
 package datasetartifact
 
+import "context"
+
 // additionalDatasetStructureKinds is empty without the extended structure kinds:
 // a dataset structure request only resolves the kinds the community palette holds.
 var additionalDatasetStructureKinds map[string]string
+
+// Document graph editing is only available in the enterprise edition.
+func documentGraphEditVersion(_ context.Context, _, _ string) (int64, error) {
+	return 0, nil
+}

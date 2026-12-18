@@ -96,9 +96,10 @@ func (c DatasetVersionChange) Identity() string {
 const (
 	DatasetVersionChangeEntityDocument = "document"
 	DatasetVersionChangeEntityChunk    = "chunk"
-	// DatasetVersionChangeEntityArtifact is a compiled wiki page: a wiki_page
-	// entry in the document engine with no document row behind it, named by its
-	// page file id (<dataset>/<page_type>/<slug>).
+	// DatasetVersionChangeEntityArtifact is a compiled artifact (a wiki page or
+	// a dataset graph): an artifact entry in the document engine with no
+	// document row behind it, named by its page file id
+	// (<dataset>/<page_type>/<slug>).
 	DatasetVersionChangeEntityArtifact = "artifact"
 )
 

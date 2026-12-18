@@ -16,7 +16,12 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 
-import { ViewMode, ViewModeLabelKeyMap, VisibleViewModes } from './constants';
+import {
+  firstAvailableViewMode,
+  ViewMode,
+  ViewModeLabelKeyMap,
+  VisibleViewModes,
+} from './constants';
 import { ViewModeNav } from './view-mode-nav';
 
 jest.mock('react-i18next', () => ({
@@ -87,6 +92,22 @@ describe('ViewModeNav', () => {
     );
 
     expect(defaultProps.onViewModeChange).toHaveBeenCalledWith(ViewMode.Graph);
+  });
+
+  it('picks the first artifact view in menu order that has data', () => {
+    expect(firstAvailableViewMode({})).toBeNull();
+    expect(firstAvailableViewMode({ graph: true, wiki: true })).toBe(
+      ViewMode.LlmWiki,
+    );
+    expect(firstAvailableViewMode({ graph: true, mindmap: true })).toBe(
+      ViewMode.Graph,
+    );
+    const timeline = (Object.values(ViewMode) as string[]).find(
+      (mode) => mode === 'timeline',
+    );
+    if (timeline) {
+      expect(firstAvailableViewMode({ timeline: true })).toBe(timeline);
+    }
   });
 
   it('collapses the options and reports expansion changes', () => {
