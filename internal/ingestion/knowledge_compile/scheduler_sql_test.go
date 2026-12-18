@@ -46,6 +46,40 @@ func assertSQLQueueCounts(t *testing.T, s *mysqlScheduler, datasetID string, bac
 	}
 }
 
+func TestSQLSchedulerSupersededRunRespectsDocumentAvailability(t *testing.T) {
+	s := newSQLTestScheduler(t)
+	if err := s.db.AutoMigrate(&entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	for id, status := range map[string]string{"active": "1", "disabled": "0"} {
+		if err := s.db.Create(&entity.Document{ID: id, KbID: "kb", Status: &status, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The backlog is last-event-wins. A late completion must not undo a
+	// disable, even if its earlier event has already been consumed.
+	ctx := t.Context()
+	if err := s.Publish(ctx, "tenant", "kb", "disabled", string(EventTypeDisabled), []string{"tree"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	late := WithSupersededRun(ctx)
+	for _, id := range []string{"disabled", "active", "missing"} {
+		if err := s.Publish(late, "tenant", "kb", id, string(EventTypeCompleted), []string{"tree", "wiki"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim, ok, err := s.Claim(ctx, "kb")
+	if err != nil || !ok || len(claim.Entries) != 4 {
+		t.Fatalf("claim=%+v ok=%v err=%v", claim, ok, err)
+	}
+	for i, want := range []EventType{EventTypeDisabled, EventTypeCompleted, EventTypeDeleted} {
+		entry := claim.Entries[i+1]
+		if EventType(entry.EventType) != want || !reflect.DeepEqual(entry.Variants, []string{"tree", "wiki"}) {
+			t.Errorf("late entry=%+v, want %s with both variants", entry, want)
+		}
+	}
+}
+
 func TestSQLSchedulerPreservesDuplicatesAndClosedBatches(t *testing.T) {
 	s := newSQLTestScheduler(t)
 	s.claimBatchSize = 2

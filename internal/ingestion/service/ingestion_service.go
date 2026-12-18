@@ -1044,7 +1044,7 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 	if errors.Is(err, dao.ErrStaleIngestionRun) {
 		// The index changes are already committed. A retry cannot rediscover
 		// a removed variant, so hand it off without settling the new run.
-		e.publishPendingCompileEvent(ctx, task)
+		e.publishPendingCompileEvent(knowledge_compile.WithSupersededRun(ctx), task)
 		return true
 	}
 	if err != nil {
