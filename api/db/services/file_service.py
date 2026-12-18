@@ -595,12 +595,15 @@ class FileService(CommonService):
 
         safe_parent_path = sanitize_path(parent_path)
 
-        # Merge parser_config_override with KB parser_config if provided
+        # Merge parser_config_override with KB parser_config if provided. The
+        # derived table schema keys belong to the dataset only; copying them
+        # into every document row multiplies a large config for no reader.
         base_parser_config = kb.parser_config or {}
         if parser_config_override and isinstance(parser_config_override, dict):
             merged_parser_config = {**base_parser_config, **parser_config_override}
         else:
             merged_parser_config = base_parser_config
+        merged_parser_config = KnowledgebaseService.document_parser_config(merged_parser_config)
 
         err, files = [], []
         for file in file_objs:

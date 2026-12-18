@@ -377,9 +377,9 @@ class KnowledgebaseService(CommonService):
             return None
         return kbs[0]
 
-    # Keys the table parser recomputes from scratch on every parse. They describe
-    # the current columns of the dataset's files, so a deep-merge would keep
-    # columns that no longer exist and can never be removed again.
+    # Keys the table parser derives from the columns it has seen. They are
+    # merged incrementally across documents and parse tasks, and cleared only at
+    # the dataset's reset boundary (delete_field_map).
     PARSER_DERIVED_CONFIG_KEYS = frozenset({"field_map", "table_column_names"})
 
     @classmethod
@@ -406,13 +406,17 @@ class KnowledgebaseService(CommonService):
             raise LookupError(f"dataset({id}) not found.")
 
         def dfs_update(old, new):
-            # Deep update of nested configuration
+            # Deep update of nested configuration. Derived keys are additive so
+            # one document/task does not erase columns contributed by another;
+            # delete_field_map resets both keys when the dataset is cleared.
             for k, v in new.items():
-                if k in cls.PARSER_DERIVED_CONFIG_KEYS or k not in old:
+                if k not in old:
                     old[k] = v
                     continue
                 if isinstance(v, dict) and isinstance(old[k], dict):
                     dfs_update(old[k], v)
+                elif isinstance(v, list) and isinstance(old[k], list):
+                    old[k] = list(dict.fromkeys([*old[k], *v]))
                 else:
                     old[k] = v
 

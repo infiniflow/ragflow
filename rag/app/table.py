@@ -176,7 +176,7 @@ class Excel(ExcelParser):
         if has_complex_structure:
             return self._parse_multi_level_headers(ws, rows)
         else:
-            return self._parse_simple_headers(rows)
+            return self._parse_simple_headers(ws, rows)
 
     def _has_complex_header_structure(self, ws, rows):
         if len(rows) < 1:
@@ -204,8 +204,7 @@ class Excel(ExcelParser):
             return False
         return header_like_cells >= data_like_cells
 
-    @staticmethod
-    def _used_column_count(rows):
+    def _used_column_count(self, ws):
         """Return the 1-based width of the sheet's used range.
 
         openpyxl materialises a cell object for every column the worksheet
@@ -214,25 +213,20 @@ class Excel(ExcelParser):
         with four real columns can therefore yield 16384 cell objects per row,
         16380 of them empty. Those trailing cells are not columns.
 
-        Bound the width by the last column holding a value in any row: a real
-        trailing column whose header cell is blank keeps its position, while
-        columns that are empty from the header down are dropped.
+        The bound comes from the same used-column scan the read layer applies
+        (``RAGFlowExcelParser._get_actual_column_count``): real values,
+        populated merged spans, and single-cell images. Scanning physical cell
+        values alone would drop a trailing column that header or row extraction
+        resolves from a merge anchor or places an in-cell image into.
         """
-        width = 0
-        for row in rows:
-            for idx in range(len(row) - 1, -1, -1):
-                value = row[idx].value
-                if value is not None and str(value).strip() != "":
-                    width = max(width, idx + 1)
-                    break
-        return width
+        return self._get_actual_column_count(ws)
 
-    def _parse_simple_headers(self, rows):
+    def _parse_simple_headers(self, ws, rows):
         if not rows:
             return [], 0
         header_row = rows[0]
         final_headers = []
-        for i in range(self._used_column_count(rows)):
+        for i in range(self._used_column_count(ws)):
             cell = header_row[i] if i < len(header_row) else None
             header_value = str(cell.value).strip() if cell is not None and cell.value is not None else ""
             # Blank cells inside the used range keep a placeholder name so data
@@ -245,7 +239,7 @@ class Excel(ExcelParser):
             return [], 0
         header_rows = self._detect_header_rows(rows)
         if header_rows == 1:
-            return self._parse_simple_headers(rows)
+            return self._parse_simple_headers(ws, rows)
         else:
             return self._build_hierarchical_headers(ws, rows, header_rows), header_rows
 
@@ -284,7 +278,7 @@ class Excel(ExcelParser):
 
     def _build_hierarchical_headers(self, ws, rows, header_rows):
         headers = []
-        max_col = self._used_column_count(rows)
+        max_col = self._used_column_count(ws)
         merged_ranges = list(ws.merged_cells.ranges)
         for col_idx in range(max_col):
             header_parts = []
@@ -613,7 +607,10 @@ def chunk(filename, binary=None, from_page=0, to_page=MAXIMUM_TASK_PAGE_NUMBER, 
 
     logging.debug(f"Field map (merged across sheets): {merged_field_map}")
     kb_id = kwargs.get("kb_id")
-    if kb_id:
+    # A task range can land past the last data row (e.g. the trailing range
+    # queued for an exact multiple of the page size); contributing an empty
+    # schema would erase what other documents/tasks published.
+    if kb_id and sheet_specs:
         KnowledgebaseService.update_parser_config(
             kb_id,
             {"field_map": merged_field_map, "table_column_names": merged_table_column_names},

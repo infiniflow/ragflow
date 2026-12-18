@@ -13,12 +13,12 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-"""update_parser_config must replace table-parser derived keys, not merge them.
+"""Table-parser derived keys merge additively and reset at the schema boundary.
 
-``field_map`` and ``table_column_names`` are recomputed from the dataset's
-files on every parse. A deep merge kept columns from earlier parses forever:
-once a sheet with an inflated ``<dimension>`` produced thousands of ``Column_N``
-names, no later parse and no delete_field_map call could remove them.
+``field_map`` and ``table_column_names`` collect columns from every document
+and parse task contributing to the dataset. Replacing them would erase the
+schema of another document or of an earlier task in the same workbook, while
+``delete_field_map`` clears both keys when the dataset is reset.
 """
 
 import ast
@@ -65,7 +65,7 @@ def _load_update_parser_config():
             return True
 
     module = ast.Module(body=nodes, type_ignores=[])
-    ns = {"DB": type("DB", (), {"connection_context": staticmethod(lambda: (lambda fn: fn))}), "LookupError": LookupError}
+    ns = {"DB": type("DB", (), {"connection_context": staticmethod(lambda: lambda fn: fn)}), "LookupError": LookupError}
     exec(compile(module, str(src_path), "exec"), ns)  # noqa: S102 - exec'ing AST-extracted methods from our own source
     cls = type(
         "KnowledgebaseService",
@@ -82,7 +82,7 @@ def _load_update_parser_config():
     return cls, state
 
 
-def test_derived_keys_are_replaced_not_merged():
+def test_derived_keys_are_merged_additively():
     cls, state = _load_update_parser_config()
     state["parser_config"] = {
         "field_map": {"old": "Old"},
@@ -90,10 +90,24 @@ def test_derived_keys_are_replaced_not_merged():
         "chunk_token_num": 128,
     }
 
-    cls.update_parser_config("kb", {"field_map": {"new": "New"}, "table_column_names": ["New"]})
+    cls.update_parser_config("kb", {"field_map": {"new": "New"}, "table_column_names": ["New", "Old"]})
 
-    assert state["parser_config"]["field_map"] == {"new": "New"}
-    assert state["parser_config"]["table_column_names"] == ["New"]
+    assert state["parser_config"]["field_map"] == {"old": "Old", "new": "New"}
+    assert state["parser_config"]["table_column_names"] == ["Old", "Column_5", "Column_6", "New"]
+
+
+def test_empty_task_contribution_keeps_existing_schema():
+    """A trailing task that parsed no rows must not erase the dataset schema."""
+    cls, state = _load_update_parser_config()
+    state["parser_config"] = {
+        "field_map": {"a": "A"},
+        "table_column_names": ["a"],
+    }
+
+    cls.update_parser_config("kb", {"field_map": {}, "table_column_names": []})
+
+    assert state["parser_config"]["field_map"] == {"a": "A"}
+    assert state["parser_config"]["table_column_names"] == ["a"]
 
 
 def test_other_keys_still_deep_merge():
@@ -123,9 +137,7 @@ def test_delete_field_map_clears_both_derived_keys():
 def test_document_parser_config_drops_derived_keys():
     cls, _ = _load_update_parser_config()
 
-    out = cls.document_parser_config(
-        {"field_map": {"a": "A"}, "table_column_names": ["a"], "chunk_token_num": 128}
-    )
+    out = cls.document_parser_config({"field_map": {"a": "A"}, "table_column_names": ["a"], "chunk_token_num": 128})
 
     assert out == {"chunk_token_num": 128}
 

@@ -181,6 +181,17 @@ class RAGFlowExcelParser:
         return wb
 
     @staticmethod
+    def _image_cell_span(img):
+        """Return an image's 1-based (row_from, col_from, row_to, col_to)."""
+        anchor = img.anchor
+        r1, c1 = anchor._from.row + 1, anchor._from.col + 1
+        if hasattr(anchor, "_to"):
+            r2, c2 = anchor._to.row + 1, anchor._to.col + 1
+        else:
+            r2, c2 = r1, c1
+        return r1, c1, r2, c2
+
+    @staticmethod
     def _extract_images_from_worksheet(ws, sheetname=None):
         """
         Extract images from a worksheet and enrich them with vision-based descriptions.
@@ -198,18 +209,8 @@ class RAGFlowExcelParser:
                 img_bytes = img._data()
                 lazy_img = LazyImage([img_bytes])
 
-                anchor = img.anchor
-                if hasattr(anchor, "_from") and hasattr(anchor, "_to"):
-                    r1, c1 = anchor._from.row + 1, anchor._from.col + 1
-                    r2, c2 = anchor._to.row + 1, anchor._to.col + 1
-                    if r1 == r2 and c1 == c2:
-                        span = "single_cell"
-                    else:
-                        span = "multi_cell"
-                else:
-                    r1, c1 = anchor._from.row + 1, anchor._from.col + 1
-                    r2, c2 = r1, c1
-                    span = "single_cell"
+                r1, c1, r2, c2 = RAGFlowExcelParser._image_cell_span(img)
+                span = "single_cell" if r1 == r2 and c1 == c2 else "multi_cell"
 
                 item = {
                     "sheet": sheetname or ws.title,
@@ -256,7 +257,7 @@ class RAGFlowExcelParser:
 
     @staticmethod
     def _get_actual_column_count(ws):
-        """Return the last column holding a value in any row.
+        """Return the last column the table parser actually consumes.
 
         A worksheet's ``<dimension>`` tag records the used range, and Excel
         inflates it whenever a style is applied to a far column even with no
@@ -265,14 +266,31 @@ class RAGFlowExcelParser:
         sheet can yield 16384 cells per row: slow to walk and, before this
         bound, thousands of phantom columns for header parsing to name.
 
+        Width comes from real content only: a materialized cell holding a
+        non-whitespace value, a populated merged range (the table parser
+        resolves every cell of the span from its anchor), or a single-cell
+        image (placed into its anchored row/column by the table parser).
         Only materialized cells are inspected, so this costs one pass over the
-        cells that actually exist rather than one per declared column.
+        cells that exist rather than one per declared column.
         """
         highest = 0
         for (_row_idx, col_idx), cell in ws._cells.items():
             value = cell.value
             if value is not None and str(value).strip():
                 highest = max(highest, col_idx)
+
+        for merged_range in getattr(getattr(ws, "merged_cells", None), "ranges", ()):
+            anchor = ws._cells.get((merged_range.min_row, merged_range.min_col))
+            if anchor is not None and anchor.value is not None and str(anchor.value).strip():
+                highest = max(highest, merged_range.max_col)
+
+        for img in getattr(ws, "_images", ()) or ():
+            try:
+                r1, c1, r2, c2 = RAGFlowExcelParser._image_cell_span(img)
+            except (AttributeError, IndexError, TypeError):
+                continue
+            if r1 == r2 and c1 == c2:
+                highest = max(highest, c1)
         return highest
 
     @staticmethod
