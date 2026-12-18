@@ -16,6 +16,7 @@ export const useCreateChatDialog = () => {
   const { t } = useTranslation();
   const defaultModelDictionary =
     useFetchDefaultModelDictionary(createChatVisible);
+  const defaultLlmId = defaultModelDictionary?.llm_id ?? '';
 
   const InitialData = useMemo(
     () => ({
@@ -39,15 +40,15 @@ export const useCreateChatDialog = () => {
           { key: 'date', optional: true },
         ],
       },
-      llm_id: defaultModelDictionary?.llm_id,
-      tenant_llm_id: defaultModelDictionary?.llm_id,
+      llm_id: defaultLlmId,
+      tenant_llm_id: defaultLlmId,
       llm_setting: {},
       similarity_threshold: 0.2,
       keywords_similarity_weight: 0.7,
       top_n: 8,
       rerank_candidates_count: 64,
     }),
-    [t, defaultModelDictionary?.llm_id],
+    [t, defaultLlmId],
   );
 
   const onCreateChatOk = useCallback(

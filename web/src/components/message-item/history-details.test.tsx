@@ -26,7 +26,9 @@ jest.mock('../next-message-item/uploaded-message-files', () => ({
   UploadedMessageFiles: () => null,
 }));
 jest.mock('./group-button', () => ({
-  AssistantGroupButton: () => <div data-testid="assistant-actions" />,
+  AssistantGroupButton: ({ prompt }: { prompt?: string }) => (
+    <div data-testid="prompt-details">{prompt}</div>
+  ),
   UserGroupButton: () => null,
 }));
 jest.mock('react-i18next', () => ({
@@ -42,12 +44,13 @@ jest.mock('react-i18next', () => ({
 }));
 
 describe('History answer details', () => {
-  it('preserves API message details for the usage footer', () => {
+  it('preserves API message details for the prompt action and usage footer', () => {
     const [message] = buildMessageListWithUuid([
       {
         id: 'turn-1',
         role: MessageType.Assistant,
         content: 'Saved answer',
+        prompt: 'Saved system prompt',
         usage: {
           prompt_tokens: 896,
           cached_input_tokens: 672,
@@ -66,7 +69,9 @@ describe('History answer details', () => {
       />,
     );
 
-    expect(screen.getByTestId('assistant-actions')).toBeInTheDocument();
+    expect(screen.getByTestId('prompt-details')).toHaveTextContent(
+      'Saved system prompt',
+    );
     expect(screen.getByTestId('turn-usage')).toHaveTextContent(
       '967 tokens (896 input, 71 output) · Cache hit 672 (75.0%) · 4.2 seconds',
     );

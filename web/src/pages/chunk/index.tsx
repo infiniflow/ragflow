@@ -414,7 +414,10 @@ function Chunk() {
                         canEditDocument={canEditDocument}
                         switchChunk={handleSwitchChunk}
                         removeChunk={handleRemoveChunk}
-                        checked={selectedChunkIds.length === data.length}
+                        checked={
+                          data.length > 0 &&
+                          selectedChunkIds.length === data.length
+                        }
                         selectedChunkIds={selectedChunkIds}
                       />
                     </div>
@@ -539,6 +542,7 @@ function ChunkVirtualList({
                 editChunk={editChunk}
                 removeChunk={removeChunk}
                 checked={selectedChunkIds.some((x) => x === item.chunk_id)}
+                selectionActive={selectedChunkIds.length > 0}
                 handleCheckboxClick={handleCheckboxClick}
                 switchChunk={switchChunk}
                 clickChunkCard={clickChunkCard}
