@@ -3129,7 +3129,7 @@ func agentRunReferencePayload(c *canvas.Canvas, state *canvas.CanvasState, legac
 				continue
 			}
 			hasAgent = true
-			if enabled, _ := component.Obj.Params["cite"].(bool); enabled {
+			if enabled, configured := component.Obj.Params["cite"].(bool); !configured || enabled {
 				cite = true
 				break
 			}
