@@ -440,3 +440,11 @@ func TestFixRefusesSymlink(t *testing.T) {
 		t.Fatalf("target=%q, err=%v", got, err)
 	}
 }
+
+func TestRepositoryGoLicenseHeaders(t *testing.T) {
+	t.Chdir("../..")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--all"}, &stdout, &stderr, time.Now()); code != 0 {
+		t.Fatal(stderr.String())
+	}
+}
