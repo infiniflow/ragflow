@@ -310,20 +310,14 @@ func HybridSimilarity(
 	return sim, tsim, vsim
 }
 
-// TokenSimilarity calculates token-based similarity
+// TokenSimilarity calculates token-based similarity between query tokens and
+// each candidate chunk's token sequence.
 func TokenSimilarity(atks []string, btkss [][]string, qb *QueryBuilder, language string) []float64 {
+	if len(btkss) == 0 {
+		return []float64{}
+	}
 	atksDict, atksKeyOrder := tokensToDict(atks, qb, language)
-	btkssDicts := make([]map[string]float64, len(btkss))
-	for i, btks := range btkss {
-		btkssDicts[i], _ = tokensToDict(btks, qb, language)
-	}
-
-	similarities := make([]float64, len(btkssDicts))
-	for i, btkDict := range btkssDicts {
-		similarities[i] = tokenDictSimilarity(atksDict, btkDict, atksKeyOrder)
-	}
-
-	return similarities
+	return scoreCandidateTokens(atksDict, atksKeyOrder, btkss)
 }
 
 // tokensToDict converts tokens to a weighted dictionary.
@@ -331,7 +325,7 @@ func TokenSimilarity(atks []string, btkss [][]string, qb *QueryBuilder, language
 func tokensToDict(tks []string, qb *QueryBuilder, language string) (map[string]float64, []string) {
 	d := make(map[string]float64)
 	var keyOrder []string
-	if qb == nil || qb.termWeight == nil {
+	if qb == nil || qb.termWeight == nil || len(tks) == 0 {
 		return d, keyOrder
 	}
 	wts := qb.termWeight.Weights(tks, false, language)
@@ -356,46 +350,138 @@ func tokensToDict(tks []string, qb *QueryBuilder, language string) (map[string]f
 	return d, keyOrder
 }
 
-// tokenDictSimilarity calculates similarity between two token dictionaries.
-// Uses the query key order (from tokensToDict) to match Python's dict insertion order.
-// Python iterates dict.items() in insertion order (guaranteed since Python 3.7).
-// Floating-point addition is non-associative, so the iteration order matters.
-func tokenDictSimilarity(qtwt, dtwt map[string]float64, qKeyOrder []string) float64 {
-	if len(qtwt) == 0 || len(dtwt) == 0 {
-		return 0.0
+// scoreCandidateTokens scores each candidate token sequence against a weighted
+// query dictionary without computing discarded candidate weights or per-candidate maps.
+// qKeyOrder must list each unique key of qtwt in deterministic insertion order
+// (as produced by tokensToDict) so float64 summation stays bit-exact.
+func scoreCandidateTokens(qtwt map[string]float64, qKeyOrder []string, btkss [][]string) []float64 {
+	if len(btkss) == 0 {
+		return []float64{}
+	}
+	similarities := make([]float64, len(btkss))
+	if len(qtwt) == 0 || len(qKeyOrder) == 0 {
+		return similarities
 	}
 
-	// Use qKeyOrder if provided, otherwise fall back to sorted keys
-	keys := qKeyOrder
-	if len(keys) == 0 {
-		keys = make([]string, 0, len(qtwt))
-		for k := range qtwt {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-	}
-
-	// s = sum of query weights for matching tokens
-	// NOTE: Use naive left-to-right summation (not PairwiseSum) to match Python's
-	// exact float64 behavior in query.py similarity(). Python iterates dict.items()
-	// in insertion order with simple +=, which is left-to-right accumulation.
-	s := 1e-9
-	matchCount := 0
-	for _, t := range keys {
-		if _, ok := dtwt[t]; ok {
-			s += qtwt[t]
-			matchCount++
-		}
-	}
-
-	// q = sum of all query weights (L1 normalization)
+	m := len(qKeyOrder)
+	termIndex := make(map[string]int, m)
+	weights := make([]float64, m)
 	q := 1e-9
-	for _, t := range keys {
-		q += qtwt[t]
+
+	// Stack-local prefilter arrays reject non-matching unigrams and bigrams
+	// before map lookups or bigram concatenation.
+	var maxLenByFirst [256]int
+	var lenMaskByFirst [256]uint64
+	var lastByte [256]bool
+	emptyKeyIdx := -1
+
+	for i, k := range qKeyOrder {
+		w := qtwt[k]
+		termIndex[k] = i
+		weights[i] = w
+		q += w
+
+		kl := len(k)
+		if kl == 0 {
+			emptyKeyIdx = i
+			continue
+		}
+		b0 := k[0]
+		if kl > maxLenByFirst[b0] {
+			maxLenByFirst[b0] = kl
+		}
+		if kl < 64 {
+			lenMaskByFirst[b0] |= uint64(1) << uint(kl)
+		}
+		lastByte[k[kl-1]] = true
 	}
 
-	result := s / q
-	return result
+	zeroScore := 1e-9 / q
+	allScore := q / q
+
+	matched := make([]bool, m)
+	var stackBuf [64]byte
+	buf := stackBuf[:0]
+
+	for i, btks := range btkss {
+		if len(btks) == 0 {
+			continue
+		}
+		clear(matched)
+		matchedCount := 0
+		lastIdx := len(btks) - 1
+
+		for j, tk := range btks {
+			tl := len(tk)
+			if tl == 0 {
+				if emptyKeyIdx >= 0 && !matched[emptyKeyIdx] {
+					matched[emptyKeyIdx] = true
+					matchedCount++
+					if matchedCount == m {
+						break
+					}
+				}
+				continue
+			}
+
+			b0 := tk[0]
+			maxLen := maxLenByFirst[b0]
+			if maxLen == 0 {
+				continue
+			}
+			lm := lenMaskByFirst[b0]
+
+			if tl <= maxLen && (tl >= 64 || (lm&(uint64(1)<<uint(tl))) != 0) && lastByte[tk[tl-1]] {
+				if idx, ok := termIndex[tk]; ok && !matched[idx] {
+					matched[idx] = true
+					matchedCount++
+					if matchedCount == m {
+						break
+					}
+				}
+			}
+
+			if j < lastIdx && tl < maxLen {
+				next := btks[j+1]
+				nl := len(next)
+				if nl > 0 && nl <= maxLen-tl {
+					tot := tl + nl
+					if (tot >= 64 || (lm&(uint64(1)<<uint(tot))) != 0) && lastByte[next[nl-1]] {
+						buf = append(buf[:0], tk...)
+						buf = append(buf, next...)
+						if idx, ok := termIndex[string(buf)]; ok && !matched[idx] {
+							matched[idx] = true
+							matchedCount++
+							if matchedCount == m {
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if matchedCount == 0 {
+			similarities[i] = zeroScore
+			continue
+		}
+		if matchedCount == m {
+			similarities[i] = allScore
+			continue
+		}
+
+		// Use naive left-to-right summation in query key insertion order to
+		// preserve exact float64 accumulation order.
+		s := 1e-9
+		for k, w := range weights {
+			if matched[k] {
+				s += w
+			}
+		}
+		similarities[i] = s / q
+	}
+
+	return similarities
 }
 
 // ArgsortDescending returns indices sorted by values in descending order
