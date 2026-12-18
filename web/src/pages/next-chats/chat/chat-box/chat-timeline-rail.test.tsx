@@ -272,4 +272,22 @@ describe('ChatTimelineRail', () => {
       jest.useRealTimers();
     }
   });
+
+  it('renders the tick rail before the panel in DOM order for natural Tab navigation', () => {
+    render(
+      <ChatTimelineRail
+        messages={makeTranscript()}
+        containerRef={{ current: null }}
+        isStreaming={false}
+        onJumpToMessage={jest.fn()}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+
+    const ticks = screen.getByTestId('chat-timeline-ticks');
+    const panel = screen.getByTestId('chat-timeline-panel');
+    expect(
+      ticks.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
 });

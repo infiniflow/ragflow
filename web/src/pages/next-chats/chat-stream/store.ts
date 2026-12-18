@@ -325,12 +325,28 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 awaitingServerId: false,
               };
             }
-            messages.push(
-              buildAssistantMessageFromAnswer(
-                answer,
-                previousAssistant?.clientKey,
-              ),
+            const nextAssistant = buildAssistantMessageFromAnswer(
+              answer,
+              previousAssistant?.clientKey,
             );
+            // If the live stream rendered reasoning/process blocks and the
+            // terminal frame pruned them to an empty array (e.g. agentic runs
+            // where the streamed draft matched the final answer), keep the
+            // streamed blocks so the process panel folds shut consistently
+            // instead of disappearing when generation finishes.
+            if (
+              previousAssistant?.turn_view?.blocks?.length &&
+              nextAssistant.turn_view &&
+              nextAssistant.turn_view.blocks.length === 0 &&
+              nextAssistant.turn_view.turn_id ===
+                previousAssistant.turn_view.turn_id
+            ) {
+              nextAssistant.turn_view = {
+                ...nextAssistant.turn_view,
+                blocks: previousAssistant.turn_view.blocks,
+              };
+            }
+            messages.push(nextAssistant);
             return {
               sessions: {
                 ...state.sessions,

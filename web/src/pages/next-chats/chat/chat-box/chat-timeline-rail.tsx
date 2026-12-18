@@ -438,6 +438,45 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
       data-testid="chat-timeline-rail"
       className="pointer-events-none absolute top-1/2 right-3 z-20 hidden -translate-y-1/2 items-center xl:flex"
     >
+      {/* Minimal right-edge tick rail — rendered before the popover in DOM
+          order so focusing a tick opens the panel and pressing Tab flows
+          naturally into the panel's search and turn controls. */}
+      <div
+        data-testid="chat-timeline-ticks"
+        onMouseEnter={openPanel}
+        onMouseLeave={scheduleClosePanel}
+        onFocus={openPanel}
+        onBlur={scheduleClosePanel}
+        className="pointer-events-auto flex max-h-[60vh] flex-col items-end gap-1.5 overflow-y-auto rounded-full py-2 pl-2 pr-0.5 scrollbar-none"
+      >
+        {turns.map((turn, idx) => {
+          const isActive = idx === activeTurnIdx;
+          return (
+            <button
+              key={turn.key}
+              type="button"
+              onClick={handleSelectTurn(turn, idx)}
+              aria-label={`${turn.turnNumber}. ${turn.preview}`}
+              title={turn.preview}
+              data-testid={`chat-timeline-tick-${idx}`}
+              className="group/tick flex h-2.5 items-center justify-end py-1"
+            >
+              <span
+                className={cn(
+                  'block h-[3px] rounded-full transition-all duration-200 ease-chat-smooth motion-reduce:transition-none',
+                  isActive
+                    ? 'w-5 bg-accent-primary'
+                    : turn.hasError
+                      ? 'w-2.5 bg-state-error/70 group-hover/tick:w-4 group-hover/tick:bg-state-error'
+                      : 'w-2.5 bg-border-button group-hover/tick:w-4 group-hover/tick:bg-text-secondary',
+                  turn.isLive && 'bg-accent-primary motion-safe:animate-pulse',
+                )}
+              />
+            </button>
+          );
+        })}
+      </div>
+
       {/* Floating expanded outline popover — positioned outside the tick rail's
           flow box and strictly non-interactive until the tick rail opens it, so
           hovering over chat content to the left of the ticks never triggers it. */}
@@ -589,43 +628,6 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
             </ul>
           )}
         </div>
-      </div>
-
-      {/* Minimal right-edge tick rail — the sole hover trigger when closed */}
-      <div
-        data-testid="chat-timeline-ticks"
-        onMouseEnter={openPanel}
-        onMouseLeave={scheduleClosePanel}
-        onFocus={openPanel}
-        onBlur={scheduleClosePanel}
-        className="pointer-events-auto flex max-h-[60vh] flex-col items-end gap-1.5 overflow-y-auto rounded-full py-2 pl-2 pr-0.5 scrollbar-none"
-      >
-        {turns.map((turn, idx) => {
-          const isActive = idx === activeTurnIdx;
-          return (
-            <button
-              key={turn.key}
-              type="button"
-              onClick={handleSelectTurn(turn, idx)}
-              aria-label={`${turn.turnNumber}. ${turn.preview}`}
-              title={turn.preview}
-              data-testid={`chat-timeline-tick-${idx}`}
-              className="group/tick flex h-2.5 items-center justify-end py-1"
-            >
-              <span
-                className={cn(
-                  'block h-[3px] rounded-full transition-all duration-200 ease-chat-smooth motion-reduce:transition-none',
-                  isActive
-                    ? 'w-5 bg-accent-primary'
-                    : turn.hasError
-                      ? 'w-2.5 bg-state-error/70 group-hover/tick:w-4 group-hover/tick:bg-state-error'
-                      : 'w-2.5 bg-border-button group-hover/tick:w-4 group-hover/tick:bg-text-secondary',
-                  turn.isLive && 'bg-accent-primary motion-safe:animate-pulse',
-                )}
-              />
-            </button>
-          );
-        })}
       </div>
     </nav>
   );

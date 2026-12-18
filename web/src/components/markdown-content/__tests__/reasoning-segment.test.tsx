@@ -52,6 +52,31 @@ describe('splitReasoningSegments', () => {
       { kind: 'markdown', text: md },
     ]);
   });
+
+  it('matches exact closing backtick run length for inline code spans', () => {
+    const single = '`example ``` <think> text`\n\nVisible paragraph.';
+    expect(splitReasoningSegments(single)).toEqual([
+      { kind: 'markdown', text: single },
+    ]);
+
+    const double = 'Example: ``a```b ` <think>hidden</think> c`` done.';
+    expect(splitReasoningSegments(double)).toEqual([
+      { kind: 'markdown', text: double },
+    ]);
+  });
+
+  it('ignores reasoning tags inside 4-space indented code blocks', () => {
+    const md = 'Example:\n\n    <think>\n    sample\n\nVisible paragraph.';
+    expect(splitReasoningSegments(md)).toEqual([
+      { kind: 'markdown', text: md },
+    ]);
+
+    const retrieving =
+      'Example:\n\n    <retrieving>\n    query\n\nVisible paragraph.';
+    expect(splitReasoningSegments(retrieving)).toEqual([
+      { kind: 'markdown', text: retrieving },
+    ]);
+  });
 });
 
 describe('ReasoningSegment auto-collapse', () => {

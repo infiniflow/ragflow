@@ -10,22 +10,53 @@ export type ContentSegment =
 
 const OpenReasoningTagReg = /^<(think|retrieving)>/i;
 const FenceLineStartReg = /^ {0,3}(`{3,}|~{3,})/;
+const IndentedCodeLineReg = /^(?: {4}|\t)/;
+
+/**
+ * Finds the end index of the next backtick run whose exact length equals
+ * `tickLen` (CommonMark code span closing rule), or -1 if none exists.
+ */
+function findClosingBacktickRun(
+  content: string,
+  from: number,
+  tickLen: number,
+): number {
+  const len = content.length;
+  let pos = from;
+  while (pos < len) {
+    if (content[pos] === '`') {
+      let runEnd = pos;
+      while (runEnd < len && content[runEnd] === '`') runEnd++;
+      if (runEnd - pos === tickLen) {
+        return runEnd;
+      }
+      pos = runEnd;
+      continue;
+    }
+    pos++;
+  }
+  return -1;
+}
 
 /**
  * Splits legacy `<think>` and `<retrieving>` blocks out of a streamed answer so
  * they render with smooth auto-collapsing disclosures instead of static native
- * `<details>` elements. Ignores literal tags inside fenced code blocks and
- * inline backtick code spans while preserving support for unclosed streams.
+ * `<details>` elements. Ignores literal tags inside fenced code blocks,
+ * indented code blocks, and inline backtick code spans while preserving
+ * support for unclosed streams.
  */
 export function splitReasoningSegments(content: string): ContentSegment[] {
   if (!content || !/<(?:think|retrieving)>/i.test(content)) {
     return [{ kind: 'markdown', text: content }];
   }
 
+  const lower = content.toLowerCase();
   const segments: ContentSegment[] = [];
   let mdStart = 0;
   let i = 0;
   const len = content.length;
+  let prevLineBlank = true;
+  let inIndentedCode = false;
 
   const flushMarkdown = (end: number) => {
     if (end > mdStart) {
@@ -37,16 +68,34 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
   };
 
   while (i < len) {
-    // Skip fenced code blocks (``` or ~~~) at line starts.
+    // At line starts, handle fenced code blocks and CommonMark indented code blocks.
     if (i === 0 || content[i - 1] === '\n') {
       const lineEnd = content.indexOf('\n', i);
+      const nextLineStart = lineEnd === -1 ? len : lineEnd + 1;
       const line = content.slice(i, lineEnd === -1 ? len : lineEnd);
+
+      if (line.trim().length === 0) {
+        prevLineBlank = true;
+        i = nextLineStart;
+        continue;
+      }
+
+      if ((prevLineBlank || inIndentedCode) && IndentedCodeLineReg.test(line)) {
+        inIndentedCode = true;
+        prevLineBlank = false;
+        i = nextLineStart;
+        continue;
+      }
+
+      inIndentedCode = false;
+      prevLineBlank = false;
+
       const fenceMatch = FenceLineStartReg.exec(line);
       if (fenceMatch) {
         const fenceChar = fenceMatch[1][0];
         const fenceLen = fenceMatch[1].length;
         const closeReg = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`);
-        let pos = lineEnd === -1 ? len : lineEnd + 1;
+        let pos = nextLineStart;
         while (pos < len) {
           const nextEnd = content.indexOf('\n', pos);
           const nextLine = content.slice(pos, nextEnd === -1 ? len : nextEnd);
@@ -60,13 +109,13 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
       }
     }
 
-    // Skip inline code spans (`...`).
+    // Skip inline code spans (`...`), matching complete backtick runs of equal length.
     if (content[i] === '`') {
       let tickEnd = i;
       while (tickEnd < len && content[tickEnd] === '`') tickEnd++;
-      const delim = content.slice(i, tickEnd);
-      const closeIdx = content.indexOf(delim, tickEnd);
-      i = closeIdx === -1 ? tickEnd : closeIdx + delim.length;
+      const tickLen = tickEnd - i;
+      const closedEnd = findClosingBacktickRun(content, tickEnd, tickLen);
+      i = closedEnd === -1 ? tickEnd : closedEnd;
       continue;
     }
 
@@ -77,7 +126,7 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
         const kind = openMatch[1].toLowerCase() as 'think' | 'retrieving';
         const bodyStart = i + openMatch[0].length;
         const closeTag = `</${kind}>`;
-        const closeIdx = content.toLowerCase().indexOf(closeTag, bodyStart);
+        const closeIdx = lower.indexOf(closeTag, bodyStart);
         const closed = closeIdx !== -1;
         const body = closed
           ? content.slice(bodyStart, closeIdx)
@@ -89,6 +138,8 @@ export function splitReasoningSegments(content: string): ContentSegment[] {
 
         i = closed ? closeIdx + closeTag.length : len;
         mdStart = i;
+        prevLineBlank = i === 0 || content[i - 1] === '\n';
+        inIndentedCode = false;
         continue;
       }
     }

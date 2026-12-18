@@ -1,3 +1,5 @@
+import { MessageType } from '@/constants/chat';
+import { MessageVirtualizer } from '@/hooks/use-virtual-messages';
 import { IMessage } from '@/interfaces/database/chat';
 import {
   RefObject,
@@ -10,6 +12,9 @@ import {
 
 const AtBottomThresholdPx = 64;
 const ReattachBottomThresholdPx = 20;
+const MinTurnScrollDurationMs = 280;
+const MaxTurnScrollDurationMs = 440;
+const ProgrammaticScrollTolerancePx = 4;
 
 interface UseSmartAutoScrollOptions {
   conversationId: string;
@@ -17,6 +22,8 @@ interface UseSmartAutoScrollOptions {
   isStreaming: boolean;
   containerRef: RefObject<HTMLDivElement>;
   composerRef?: RefObject<HTMLDivElement>;
+  trailingSpacerRef?: RefObject<HTMLDivElement>;
+  virtualizer?: MessageVirtualizer;
 }
 
 function getDistanceFromBottom(container: HTMLDivElement): number {
@@ -26,11 +33,110 @@ function getDistanceFromBottom(container: HTMLDivElement): number {
   );
 }
 
+function getContainerVerticalPadding(container: HTMLDivElement): {
+  paddingTop: number;
+  paddingBottom: number;
+} {
+  if (typeof window === 'undefined' || !window.getComputedStyle) {
+    return { paddingTop: 0, paddingBottom: 0 };
+  }
+  const style = window.getComputedStyle(container);
+  return {
+    paddingTop: parseFloat(style.paddingTop) || 0,
+    paddingBottom: parseFloat(style.paddingBottom) || 0,
+  };
+}
+
+function setElementHeightPx(
+  element: HTMLDivElement | null | undefined,
+  heightPx: number,
+) {
+  if (!element) return;
+  const nextHeight = `${heightPx}px`;
+  if (element.style.height !== nextHeight) {
+    element.style.height = nextHeight;
+  }
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function easeOutQuart(t: number): number {
+  return 1 - Math.pow(1 - t, 4);
+}
+
+function findUserMessageIndex(
+  messages: IMessage[],
+  targetKey: string | null,
+): number {
+  if (!targetKey) return -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (
+      msg.role === MessageType.User &&
+      (msg.clientKey === targetKey || msg.id === targetKey)
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findLatestUserMessageKey(messages: IMessage[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg.role === MessageType.User) {
+      return msg.clientKey ?? msg.id ?? null;
+    }
+  }
+  return null;
+}
+
+function measurePinnedTurn(
+  container: HTMLDivElement,
+  virtualizer: MessageVirtualizer | undefined,
+  userIndex: number,
+  pinnedKey: string,
+): { userStart: number; totalListHeight: number } | null {
+  if (virtualizer && typeof virtualizer.getTotalSize === 'function') {
+    const totalListHeight = virtualizer.getTotalSize();
+    const item = virtualizer.measurementsCache?.[userIndex];
+    if (item) {
+      return { userStart: item.start, totalListHeight };
+    }
+  }
+
+  const listNode = container.firstElementChild as HTMLElement | null;
+  if (!listNode) return null;
+  const escapedKey =
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(pinnedKey)
+      : pinnedKey.replace(/["\\]/g, '\\$&');
+  const userNode = container.querySelector(
+    `[data-index="${userIndex}"], [data-message-id="${escapedKey}"][data-message-role="user"]`,
+  ) as HTMLElement | null;
+  if (!userNode) return null;
+
+  const listRect = listNode.getBoundingClientRect();
+  const userRect = userNode.getBoundingClientRect();
+  const userStart = Math.max(0, userRect.top - listRect.top);
+  const totalListHeight =
+    listNode.offsetHeight || listRect.height || container.scrollHeight;
+  return { userStart, totalListHeight };
+}
+
 /**
- * Keeps the transcript pinned to its real scrollHeight while a turn is
- * streaming (compensating for ResizeObserver lag in virtualized lists and
- * composer height changes), yields immediately on upward user scroll without
- * snapping back, and reports `isAtBottom` for the jump-to-bottom control.
+ * Manages Gemini-style chat scrolling and bottom auto-follow:
+ * - On a newly submitted turn (when a trailing spacer is mounted), expands a
+ *   dynamic bottom runway so the user's question smoothly glides to the top of
+ *   the viewport with an ease-out rAF animation, then shrinks the spacer
+ *   pixel-for-pixel as the answer streams so the question stays rock-solid.
+ * - Once an answer exceeds one viewport height, lets the reader stay at the top
+ *   of the response while surfacing `isAtBottom = false` for the jump button;
+ *   clicking jump-to-bottom or scrolling to the bottom re-attaches live follow.
+ * - Yields immediately on any manual scroll (wheel, touch, pointer, keyboard).
  */
 export function useSmartAutoScroll({
   conversationId,
@@ -38,38 +144,244 @@ export function useSmartAutoScroll({
   isStreaming,
   containerRef,
   composerRef,
+  trailingSpacerRef,
+  virtualizer,
 }: UseSmartAutoScrollOptions) {
-  const shouldFollowRef = useRef(false);
+  const shouldFollowRef = useRef(isStreaming);
   const pendingFollowConversationIdRef = useRef<string | null>(null);
+  const needsInitialScrollRef = useRef(messages.length === 0);
+  const pinnedTurnKeyRef = useRef<string | null>(null);
+  const pendingPinRef = useRef<{
+    conversationId: string;
+    messageKey: string;
+  } | null>(null);
+  const needsTurnScrollRef = useRef(false);
+  const animFrameRef = useRef<number | null>(null);
+  const animatingTopRef = useRef(false);
+  const expectedScrollTopRef = useRef(0);
+  const spacerHeightRef = useRef(0);
+
   const conversationIdRef = useRef(conversationId);
+  const messagesRef = useRef(messages);
+  const virtualizerRef = useRef(virtualizer);
   const suppressReattachRef = useRef(false);
   const isStreamingRef = useRef(isStreaming);
   const isAtBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const [isAtBottom, setIsAtBottom] = useState(true);
 
-  const startAutoScroll = useCallback((targetConversationId?: string) => {
-    shouldFollowRef.current = true;
-    // Only record a pending follow target when starting a stream for a
-    // different conversation whose route switch has not committed yet.
-    pendingFollowConversationIdRef.current =
-      targetConversationId && targetConversationId !== conversationIdRef.current
-        ? targetConversationId
-        : null;
-    suppressReattachRef.current = false;
-    isAtBottomRef.current = true;
-    setIsAtBottom(true);
+  const cancelTurnScrollAnimation = useCallback(() => {
+    if (animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    animatingTopRef.current = false;
   }, []);
 
+  const clearTrailingSpacer = useCallback(() => {
+    setElementHeightPx(trailingSpacerRef?.current, 0);
+    spacerHeightRef.current = 0;
+  }, [trailingSpacerRef]);
+
+  const syncTrailingSpacer = useCallback((): {
+    userStart: number;
+    spacerHeight: number;
+  } | null => {
+    const container = containerRef.current;
+    const pinnedKey = pinnedTurnKeyRef.current;
+    if (!container || !pinnedKey) {
+      clearTrailingSpacer();
+      return null;
+    }
+
+    const userIndex = findUserMessageIndex(messagesRef.current, pinnedKey);
+    if (userIndex < 0) {
+      pinnedTurnKeyRef.current = null;
+      needsTurnScrollRef.current = false;
+      clearTrailingSpacer();
+      return null;
+    }
+
+    const metrics = measurePinnedTurn(
+      container,
+      virtualizerRef.current,
+      userIndex,
+      pinnedKey,
+    );
+    if (!metrics) return null;
+
+    const { paddingTop, paddingBottom } =
+      getContainerVerticalPadding(container);
+    const availableHeight = Math.max(
+      0,
+      container.clientHeight - paddingTop - paddingBottom,
+    );
+    const turnHeight = Math.max(0, metrics.totalListHeight - metrics.userStart);
+    // When the user message is already at offset 0 (first message with no
+    // prologue), no bottom runway is needed to position it at the top.
+    const spacerHeight =
+      metrics.userStart <= 0
+        ? 0
+        : Math.max(0, Math.ceil(availableHeight - turnHeight));
+
+    setElementHeightPx(trailingSpacerRef?.current, spacerHeight);
+    spacerHeightRef.current = spacerHeight;
+
+    return { userStart: metrics.userStart, spacerHeight };
+  }, [clearTrailingSpacer, containerRef, trailingSpacerRef]);
+
+  const animateToPinnedTurn = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const initial = syncTrailingSpacer();
+    if (!initial) return;
+
+    cancelTurnScrollAnimation();
+
+    const startTop = container.scrollTop;
+    const initialTarget = initial.userStart;
+    const distance = Math.abs(initialTarget - startTop);
+
+    if (distance < 2 || prefersReducedMotion()) {
+      container.scrollTop = initialTarget;
+      lastScrollTopRef.current = container.scrollTop;
+      expectedScrollTopRef.current = container.scrollTop;
+      const nearBottom =
+        getDistanceFromBottom(container) <= AtBottomThresholdPx;
+      isAtBottomRef.current = nearBottom;
+      setIsAtBottom(nearBottom);
+      return;
+    }
+
+    const duration = Math.min(
+      MaxTurnScrollDurationMs,
+      Math.max(MinTurnScrollDurationMs, 220 + distance * 0.22),
+    );
+    const startTime = performance.now();
+    animatingTopRef.current = true;
+    expectedScrollTopRef.current = startTop;
+    isAtBottomRef.current = true;
+    setIsAtBottom(true);
+
+    const step = () => {
+      if (!animatingTopRef.current) return;
+      const currentContainer = containerRef.current;
+      if (!currentContainer) {
+        cancelTurnScrollAnimation();
+        return;
+      }
+
+      const live = syncTrailingSpacer();
+      if (!live) {
+        cancelTurnScrollAnimation();
+        return;
+      }
+
+      const elapsed = Math.max(0, performance.now() - startTime);
+      const progress = Math.min(1, elapsed / duration);
+      const eased = easeOutQuart(progress);
+      const targetTop = live.userStart;
+      const nextTop =
+        progress >= 1 ? targetTop : startTop + (targetTop - startTop) * eased;
+
+      currentContainer.scrollTop = nextTop;
+      lastScrollTopRef.current = currentContainer.scrollTop;
+      expectedScrollTopRef.current = currentContainer.scrollTop;
+
+      if (progress >= 1) {
+        animFrameRef.current = null;
+        animatingTopRef.current = false;
+        const nearBottom =
+          getDistanceFromBottom(currentContainer) <= AtBottomThresholdPx;
+        isAtBottomRef.current = nearBottom;
+        setIsAtBottom(nearBottom);
+        return;
+      }
+
+      animFrameRef.current = requestAnimationFrame(step);
+    };
+
+    animFrameRef.current = requestAnimationFrame(step);
+  }, [cancelTurnScrollAnimation, containerRef, syncTrailingSpacer]);
+
+  const startAutoScroll = useCallback(
+    (targetConversationId?: string) => {
+      cancelTurnScrollAnimation();
+      pinnedTurnKeyRef.current = null;
+      pendingPinRef.current = null;
+      needsTurnScrollRef.current = false;
+      needsInitialScrollRef.current = false;
+      clearTrailingSpacer();
+
+      shouldFollowRef.current = true;
+      // Only record a pending follow target when starting a stream for a
+      // different conversation whose route switch has not committed yet.
+      pendingFollowConversationIdRef.current =
+        targetConversationId &&
+        targetConversationId !== conversationIdRef.current
+          ? targetConversationId
+          : null;
+      suppressReattachRef.current = false;
+      isAtBottomRef.current = true;
+      setIsAtBottom(true);
+    },
+    [cancelTurnScrollAnimation, clearTrailingSpacer],
+  );
+
+  const scrollNewTurnToTop = useCallback(
+    (targetConversationId: string | undefined, messageKey: string) => {
+      // Without a mounted bottom runway spacer, scrolling the latest question
+      // to the top of the viewport is clamped by scrollHeight; fall back to
+      // classic bottom auto-follow.
+      if (!trailingSpacerRef?.current) {
+        startAutoScroll(targetConversationId);
+        return;
+      }
+
+      cancelTurnScrollAnimation();
+      shouldFollowRef.current = false;
+      pendingFollowConversationIdRef.current = null;
+      needsInitialScrollRef.current = false;
+      suppressReattachRef.current = false;
+      isAtBottomRef.current = true;
+      setIsAtBottom(true);
+
+      if (
+        targetConversationId &&
+        targetConversationId !== conversationIdRef.current
+      ) {
+        pendingPinRef.current = {
+          conversationId: targetConversationId,
+          messageKey,
+        };
+        pinnedTurnKeyRef.current = null;
+        needsTurnScrollRef.current = false;
+        return;
+      }
+
+      pendingPinRef.current = null;
+      pinnedTurnKeyRef.current = messageKey;
+      needsTurnScrollRef.current = true;
+    },
+    [cancelTurnScrollAnimation, startAutoScroll, trailingSpacerRef],
+  );
+
   const pauseAutoFollow = useCallback(() => {
+    cancelTurnScrollAnimation();
     shouldFollowRef.current = false;
     pendingFollowConversationIdRef.current = null;
+    needsTurnScrollRef.current = false;
+    needsInitialScrollRef.current = false;
     suppressReattachRef.current = true;
-  }, []);
+  }, [cancelTurnScrollAnimation]);
 
   const jumpToBottom = useCallback(() => {
     const container = containerRef.current;
     if (!container) return;
+    cancelTurnScrollAnimation();
+    needsTurnScrollRef.current = false;
+    needsInitialScrollRef.current = false;
     shouldFollowRef.current = isStreamingRef.current;
     suppressReattachRef.current = false;
     isAtBottomRef.current = true;
@@ -81,7 +393,7 @@ export function useSmartAutoScroll({
       behavior: isStreamingRef.current ? 'auto' : 'smooth',
     });
     lastScrollTopRef.current = container.scrollTop;
-  }, [containerRef]);
+  }, [cancelTurnScrollAnimation, containerRef]);
 
   useEffect(() => {
     conversationIdRef.current = conversationId;
@@ -90,8 +402,8 @@ export function useSmartAutoScroll({
 
     lastScrollTopRef.current = container.scrollTop;
 
-    // Preserve a follow request started right before a new conversation's
-    // route change committed, and discard it if the user navigated elsewhere.
+    // Preserve a follow or turn-top pin request started right before a new
+    // conversation's route change committed, and discard it on unrelated jumps.
     if (pendingFollowConversationIdRef.current) {
       if (pendingFollowConversationIdRef.current === conversationId) {
         shouldFollowRef.current = true;
@@ -99,11 +411,57 @@ export function useSmartAutoScroll({
       pendingFollowConversationIdRef.current = null;
     }
 
+    if (pendingPinRef.current) {
+      if (pendingPinRef.current.conversationId === conversationId) {
+        pinnedTurnKeyRef.current = pendingPinRef.current.messageKey;
+        needsTurnScrollRef.current = true;
+        needsInitialScrollRef.current = false;
+      } else {
+        pinnedTurnKeyRef.current = null;
+        needsTurnScrollRef.current = false;
+        clearTrailingSpacer();
+      }
+      pendingPinRef.current = null;
+    }
+
+    if (!pinnedTurnKeyRef.current && !needsTurnScrollRef.current) {
+      if (messagesRef.current.length === 0) {
+        // First open of a conversation whose history has not hydrated yet:
+        // land at the bottom as soon as the first snapshot arrives.
+        needsInitialScrollRef.current = true;
+      } else {
+        needsInitialScrollRef.current = false;
+      }
+
+      // Opening or switching back to a session whose turn is already live
+      // must immediately attach follow mode instead of waiting for an
+      // idle -> streaming edge.
+      if (isStreamingRef.current && !suppressReattachRef.current) {
+        shouldFollowRef.current = true;
+        container.scrollTo({ top: container.scrollHeight });
+        lastScrollTopRef.current = container.scrollTop;
+        isAtBottomRef.current = true;
+        setIsAtBottom(true);
+      }
+    }
+
+    // Start the glide after `useVirtualMessages`'s resetKey effect finishes so
+    // an initial scrollToEnd on conversation creation cannot clobber it.
+    if (
+      needsTurnScrollRef.current &&
+      findUserMessageIndex(messagesRef.current, pinnedTurnKeyRef.current) >= 0
+    ) {
+      needsTurnScrollRef.current = false;
+      animateToPinnedTurn();
+    }
+
     const handleWheel = (event: WheelEvent) => {
       // Ignore pure horizontal panning (e.g. wide tables or code blocks).
       if (event.deltaY === 0 && event.deltaX !== 0) {
         return;
       }
+      cancelTurnScrollAnimation();
+      needsInitialScrollRef.current = false;
       if (event.deltaY <= 0) {
         shouldFollowRef.current = false;
         suppressReattachRef.current = true;
@@ -113,12 +471,31 @@ export function useSmartAutoScroll({
     };
 
     const stopFollowing = () => {
+      cancelTurnScrollAnimation();
+      needsInitialScrollRef.current = false;
       shouldFollowRef.current = false;
       suppressReattachRef.current = true;
     };
 
     const handleScroll = () => {
       const currentTop = container.scrollTop;
+
+      if (animatingTopRef.current) {
+        // Ignore our own rAF scroll writes; cancel immediately if the user
+        // dragged the scrollbar thumb or pressed a scroll key mid-glide.
+        if (
+          Math.abs(currentTop - expectedScrollTopRef.current) >
+          ProgrammaticScrollTolerancePx
+        ) {
+          cancelTurnScrollAnimation();
+          shouldFollowRef.current = false;
+          suppressReattachRef.current = true;
+        } else {
+          lastScrollTopRef.current = currentTop;
+          return;
+        }
+      }
+
       const scrolledUp = currentTop < lastScrollTopRef.current;
       lastScrollTopRef.current = currentTop;
 
@@ -137,10 +514,14 @@ export function useSmartAutoScroll({
         suppressReattachRef.current = false;
         return;
       }
+      // Only re-attach bottom follow once the trailing turn spacer is gone
+      // (the response actually exceeded one viewport and the user scrolled to
+      // its live tail).
       if (
         isStreamingRef.current &&
         !suppressReattachRef.current &&
-        !scrolledUp
+        !scrolledUp &&
+        spacerHeightRef.current === 0
       ) {
         shouldFollowRef.current = true;
       }
@@ -152,17 +533,29 @@ export function useSmartAutoScroll({
     container.addEventListener('scroll', handleScroll, { passive: true });
 
     return () => {
+      cancelTurnScrollAnimation();
       shouldFollowRef.current = false;
       suppressReattachRef.current = false;
+      pinnedTurnKeyRef.current = null;
+      needsTurnScrollRef.current = false;
+      clearTrailingSpacer();
       container.removeEventListener('wheel', handleWheel);
       container.removeEventListener('touchstart', stopFollowing);
       container.removeEventListener('pointerdown', stopFollowing);
       container.removeEventListener('scroll', handleScroll);
     };
-  }, [conversationId, containerRef]);
+  }, [
+    animateToPinnedTurn,
+    cancelTurnScrollAnimation,
+    clearTrailingSpacer,
+    conversationId,
+    containerRef,
+  ]);
 
-  // Compensate scrollTop when the composer / queue bar grows or shrinks,
-  // but only while anchored near the bottom so reading history never jumps.
+  // Compensate scrollTop when the composer / queue bar grows or shrinks:
+  // - When a turn is pinned at the top with active runway, shrink/grow the
+  //   trailing spacer so the user message stays rock-solid at the top.
+  // - Otherwise, compensate only while anchored near the bottom.
   useEffect(() => {
     const wrapper = composerRef?.current;
     const container = containerRef.current;
@@ -173,27 +566,48 @@ export function useSmartAutoScroll({
       const delta = wrapper.clientHeight - previousHeight;
       previousHeight = wrapper.clientHeight;
       if (delta === 0) return;
+
+      if (pinnedTurnKeyRef.current && spacerHeightRef.current > 0) {
+        syncTrailingSpacer();
+        return;
+      }
+
+      if (shouldFollowRef.current) {
+        // Keep pinned to the real bottom on both growth and shrink; applying a
+        // negative delta after the browser already clamped scrollTop would pull
+        // the viewport above the bottom and detach auto-follow.
+        container.scrollTo({ top: container.scrollHeight });
+        lastScrollTopRef.current = container.scrollTop;
+        isAtBottomRef.current = true;
+        return;
+      }
+
       // Evaluate anchoring against the pre-resize distance because the
       // ResizeObserver fires after layout has already shrunk/grown `container`.
       const preResizeDistance = Math.max(
         0,
         getDistanceFromBottom(container) - delta,
       );
-      const anchored =
-        shouldFollowRef.current || preResizeDistance <= AtBottomThresholdPx;
-      if (anchored) {
-        container.scrollTop += delta;
+      if (preResizeDistance <= AtBottomThresholdPx) {
+        if (delta > 0) {
+          container.scrollTop += delta;
+        } else {
+          container.scrollTop = Math.max(
+            0,
+            container.scrollHeight - container.clientHeight,
+          );
+        }
         lastScrollTopRef.current = container.scrollTop;
       }
     });
 
     observer.observe(wrapper);
     return () => observer.disconnect();
-  }, [composerRef, containerRef]);
+  }, [composerRef, containerRef, syncTrailingSpacer]);
 
-  // Follow async height growth (e.g., virtualizer re-measurement, expanding
-  // process blocks, code blocks, images) while pinned to bottom, and keep
-  // `isAtBottom` accurate when idle content expands without firing scroll.
+  // Keep the trailing spacer synchronized with virtualizer re-measurements,
+  // streaming answer growth, and viewport resizes, and keep `isAtBottom`
+  // accurate when content expands without firing scroll.
   useEffect(() => {
     const container = containerRef.current;
     const contentNode = container?.firstElementChild;
@@ -203,11 +617,18 @@ export function useSmartAutoScroll({
 
     let rafId: number | null = null;
     const observer = new ResizeObserver(() => {
+      if (pinnedTurnKeyRef.current) {
+        syncTrailingSpacer();
+      }
       if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
         const currentContainer = containerRef.current;
         if (!currentContainer) return;
+        if (pinnedTurnKeyRef.current) {
+          syncTrailingSpacer();
+        }
+        if (animatingTopRef.current) return;
         if (shouldFollowRef.current) {
           currentContainer.scrollTo({
             top: currentContainer.scrollHeight,
@@ -224,13 +645,19 @@ export function useSmartAutoScroll({
     });
 
     observer.observe(contentNode);
+    observer.observe(container);
     return () => {
       observer.disconnect();
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
       }
     };
-  }, [conversationId, containerRef]);
+  }, [conversationId, containerRef, syncTrailingSpacer]);
+
+  useLayoutEffect(() => {
+    messagesRef.current = messages;
+    virtualizerRef.current = virtualizer;
+  });
 
   useLayoutEffect(() => {
     const wasStreaming = isStreamingRef.current;
@@ -239,15 +666,67 @@ export function useSmartAutoScroll({
     const container = containerRef.current;
     if (!container) return;
 
-    // Automatically follow when a queued message drains into a new stream
+    // Automatically scroll when a queued message drains into a new stream
     // while the user was already anchored near the bottom prior to append.
     if (
       !wasStreaming &&
       isStreaming &&
       isAtBottomRef.current &&
-      !suppressReattachRef.current
+      !suppressReattachRef.current &&
+      !needsTurnScrollRef.current &&
+      !pendingPinRef.current
     ) {
-      shouldFollowRef.current = true;
+      const latestUserKey = findLatestUserMessageKey(messages);
+      if (
+        latestUserKey &&
+        latestUserKey !== pinnedTurnKeyRef.current &&
+        trailingSpacerRef?.current
+      ) {
+        pinnedTurnKeyRef.current = latestUserKey;
+        needsTurnScrollRef.current = true;
+        shouldFollowRef.current = false;
+      } else if (!pinnedTurnKeyRef.current) {
+        shouldFollowRef.current = true;
+      }
+    }
+
+    if (pinnedTurnKeyRef.current) {
+      syncTrailingSpacer();
+    }
+
+    if (
+      needsTurnScrollRef.current &&
+      findUserMessageIndex(messages, pinnedTurnKeyRef.current) >= 0
+    ) {
+      needsTurnScrollRef.current = false;
+      needsInitialScrollRef.current = false;
+      animateToPinnedTurn();
+      return;
+    }
+
+    if (animatingTopRef.current) {
+      return;
+    }
+
+    // Position the transcript at the bottom when a conversation's initial
+    // history snapshot arrives asynchronously after mount/switch.
+    if (
+      needsInitialScrollRef.current &&
+      messages.length > 0 &&
+      !pendingPinRef.current &&
+      !pinnedTurnKeyRef.current
+    ) {
+      needsInitialScrollRef.current = false;
+      if (!suppressReattachRef.current) {
+        container.scrollTo({ top: container.scrollHeight });
+        lastScrollTopRef.current = container.scrollTop;
+        isAtBottomRef.current = true;
+        setIsAtBottom(true);
+        if (isStreaming) {
+          shouldFollowRef.current = true;
+        }
+        return;
+      }
     }
 
     if (shouldFollowRef.current) {
@@ -264,11 +743,19 @@ export function useSmartAutoScroll({
     const nearBottom = getDistanceFromBottom(container) <= AtBottomThresholdPx;
     isAtBottomRef.current = nearBottom;
     setIsAtBottom(nearBottom);
-  }, [messages, isStreaming, containerRef]);
+  }, [
+    animateToPinnedTurn,
+    containerRef,
+    isStreaming,
+    messages,
+    syncTrailingSpacer,
+    trailingSpacerRef,
+  ]);
 
   return {
     isAtBottom,
     startAutoScroll,
+    scrollNewTurnToTop,
     pauseAutoFollow,
     jumpToBottom,
   };

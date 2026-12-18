@@ -105,4 +105,58 @@ describe('useSmoothStreamText', () => {
       cancelSpy.mockRestore();
     }
   });
+
+  it('clamps displayedLen when streaming content resets and grows without flashing or rewinding', () => {
+    const queue: FrameRequestCallback[] = [];
+    const rafSpy = jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        queue.push(cb);
+        return queue.length;
+      });
+    const cancelSpy = jest
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation(() => {});
+
+    try {
+      const { result, rerender } = renderHook(
+        ({ text, loading }) => useSmoothStreamText(text, loading),
+        { initialProps: { text: 'Intermediate answer text', loading: true } },
+      );
+
+      let now = 100;
+      while (queue.length > 0) {
+        const cb = queue.shift()!;
+        now += 50;
+        act(() => {
+          cb(now);
+        });
+      }
+      expect(result.current).toBe('Intermediate answer text');
+
+      // TurnStream.closeAnswer() clears content before the final answer streams.
+      rerender({ text: '', loading: true });
+      expect(result.current).toBe('');
+
+      // Next chunk arrives immediately (before any rAF runs): must start from 0,
+      // never flash the full chunk and then rewind on the next rAF tick.
+      rerender({ text: 'Final answer', loading: true });
+      expect(result.current).toBe('');
+
+      let prevLen = 0;
+      while (queue.length > 0) {
+        const cb = queue.shift()!;
+        now += 32;
+        act(() => {
+          cb(now);
+        });
+        expect(result.current.length).toBeGreaterThanOrEqual(prevLen);
+        prevLen = result.current.length;
+      }
+      expect(result.current).toBe('Final answer');
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
 });

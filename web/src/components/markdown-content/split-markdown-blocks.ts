@@ -1,13 +1,12 @@
 const ReferenceDefReg = /(?:^|\n)\s*\[[^\]]+\]:\s*\S/;
 const FenceStartReg = /^\s{0,3}(`{3,}|~{3,})/;
-const MathDollarLineReg = /^\s*\$\$\s*$/;
+const MathDollarLineReg = /^\s*(\${2,})\s*$/;
 const MathBracketOpenReg = /^\s*\\\[\s*$/;
 const MathBracketCloseReg = /^\s*\\\]\s*$/;
 const HtmlBlockOpenReg =
-  /<(?:details|table|div|section|ul|ol|pre|blockquote)\b/gi;
+  /<(?:details|table|div|section|article|aside|header|footer|main|nav|figure|figcaption|ul|ol|dl|pre|blockquote|form|fieldset|address|hgroup|search)\b/gi;
 const HtmlBlockCloseReg =
-  /<\/(?:details|table|div|section|ul|ol|pre|blockquote)>/gi;
-const InlineCodeSpanReg = /`[^`]*`/g;
+  /<\/(?:details|table|div|section|article|aside|header|footer|main|nav|figure|figcaption|ul|ol|dl|pre|blockquote|form|fieldset|address|hgroup|search)>/gi;
 const ListItemStartReg = /^\s{0,3}(?:[-*+]|\d+[.)])\s/;
 const IndentedContinuationReg = /^(?: {2,}|\t)/;
 const IndentedCodeLineReg = /^(?: {4}|\t)/;
@@ -22,11 +21,84 @@ function findNextNonEmptyLine(lines: string[], fromIndex: number): string {
   return '';
 }
 
+/** Strips CommonMark inline code spans (matching exact backtick run lengths). */
+function stripInlineCodeSpans(line: string): string {
+  if (!line.includes('`')) return line;
+  let out = '';
+  let i = 0;
+  const len = line.length;
+  while (i < len) {
+    if (line[i] === '`') {
+      let tickEnd = i;
+      while (tickEnd < len && line[tickEnd] === '`') tickEnd++;
+      const tickLen = tickEnd - i;
+      let pos = tickEnd;
+      let closedAt = -1;
+      while (pos < len) {
+        if (line[pos] === '`') {
+          let runEnd = pos;
+          while (runEnd < len && line[runEnd] === '`') runEnd++;
+          if (runEnd - pos === tickLen) {
+            closedAt = runEnd;
+            break;
+          }
+          pos = runEnd;
+          continue;
+        }
+        pos++;
+      }
+      if (closedAt !== -1) {
+        i = closedAt;
+        continue;
+      }
+      out += line.slice(i, tickEnd);
+      i = tickEnd;
+      continue;
+    }
+    out += line[i];
+    i++;
+  }
+  return out;
+}
+
+/**
+ * Strips HTML comment text from a single line while updating whether an HTML
+ * comment remains open past the end of the line.
+ */
+function stripHtmlCommentsOnLine(
+  line: string,
+  inComment: boolean,
+): { visible: string; inComment: boolean } {
+  let visible = '';
+  let pos = 0;
+  let open = inComment;
+  while (pos < line.length) {
+    if (open) {
+      const closeIdx = line.indexOf('-->', pos);
+      if (closeIdx === -1) {
+        return { visible, inComment: true };
+      }
+      pos = closeIdx + 3;
+      open = false;
+    } else {
+      const openIdx = line.indexOf('<!--', pos);
+      if (openIdx === -1) {
+        visible += line.slice(pos);
+        return { visible, inComment: false };
+      }
+      visible += line.slice(pos, openIdx);
+      pos = openIdx + 4;
+      open = true;
+    }
+  }
+  return { visible, inComment: open };
+}
+
 /**
  * Splits a Markdown string into independent top-level blocks on blank lines
- * while keeping fenced code blocks, display math (`$$` / `\[...\]`), raw
- * HTML `<details>`/`<table>` blocks, loose/nested lists, and multi-paragraph
- * blockquotes intact.
+ * while keeping fenced code blocks, display math (`$$+` / `\[...\]`), raw
+ * HTML container blocks and HTML comments, loose/nested lists, indented code,
+ * and multi-paragraph blockquotes intact.
  *
  * Used to memoize completed prefix blocks during streaming so each 60fps tick
  * only re-parses the trailing active block instead of the full transcript.
@@ -45,8 +117,9 @@ export function splitMarkdownBlocks(content: string): string[] {
 
   let fenceChar = '';
   let fenceLen = 0;
-  let inDollarMath = false;
+  let mathDollarLen = 0;
   let inBracketMath = false;
+  let inHtmlComment = false;
   let htmlDepth = 0;
   let inList = false;
   let lastNonEmptyLine = '';
@@ -67,8 +140,9 @@ export function splitMarkdownBlocks(content: string): string[] {
     // Check blank line boundary only when outside multi-line containers.
     if (
       !fenceChar &&
-      !inDollarMath &&
+      mathDollarLen === 0 &&
       !inBracketMath &&
+      !inHtmlComment &&
       htmlDepth === 0 &&
       line.trim().length === 0
     ) {
@@ -114,38 +188,51 @@ export function splitMarkdownBlocks(content: string): string[] {
       continue;
     }
 
-    const fenceMatch = FenceStartReg.exec(line);
-    if (fenceMatch) {
-      fenceChar = fenceMatch[1][0];
-      fenceLen = fenceMatch[1].length;
-      continue;
+    if (!inHtmlComment) {
+      const fenceMatch = FenceStartReg.exec(line);
+      if (fenceMatch) {
+        fenceChar = fenceMatch[1][0];
+        fenceLen = fenceMatch[1].length;
+        continue;
+      }
+
+      // Track standalone $$+ / \[...\] display math blocks (preserving opening fence length).
+      const mathDollarMatch = MathDollarLineReg.exec(line);
+      if (mathDollarMatch) {
+        const len = mathDollarMatch[1].length;
+        if (mathDollarLen === 0) {
+          mathDollarLen = len;
+        } else if (len >= mathDollarLen) {
+          mathDollarLen = 0;
+        }
+        continue;
+      }
+      if (!inBracketMath && MathBracketOpenReg.test(line)) {
+        inBracketMath = true;
+        continue;
+      }
+      if (inBracketMath && MathBracketCloseReg.test(line)) {
+        inBracketMath = false;
+        continue;
+      }
     }
 
-    // Track standalone $$ / \[...\] display math blocks.
-    if (MathDollarLineReg.test(line)) {
-      inDollarMath = !inDollarMath;
-      continue;
-    }
-    if (!inBracketMath && MathBracketOpenReg.test(line)) {
-      inBracketMath = true;
-      continue;
-    }
-    if (inBracketMath && MathBracketCloseReg.test(line)) {
-      inBracketMath = false;
-      continue;
-    }
+    // Track HTML comments and raw HTML container depth, ignoring inline code spans.
+    const lineWithoutInlineCode = stripInlineCodeSpans(line);
+    const commentState = stripHtmlCommentsOnLine(
+      lineWithoutInlineCode,
+      inHtmlComment,
+    );
+    inHtmlComment = commentState.inComment;
 
-    // Track raw HTML <details> / <table> depth, ignoring tags inside inline code spans.
-    const lineWithoutInlineCode = line.includes('`')
-      ? line.replace(InlineCodeSpanReg, '')
-      : line;
-    const opens = lineWithoutInlineCode.match(HtmlBlockOpenReg)?.length ?? 0;
-    const closes = lineWithoutInlineCode.match(HtmlBlockCloseReg)?.length ?? 0;
+    const visibleLine = commentState.visible;
+    const opens = visibleLine.match(HtmlBlockOpenReg)?.length ?? 0;
+    const closes = visibleLine.match(HtmlBlockCloseReg)?.length ?? 0;
     if (opens || closes) {
       htmlDepth = Math.max(0, htmlDepth + opens - closes);
     }
 
-    if (ListItemStartReg.test(line)) {
+    if (!inHtmlComment && ListItemStartReg.test(line)) {
       inList = true;
     }
   }

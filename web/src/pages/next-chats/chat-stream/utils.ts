@@ -70,6 +70,9 @@ export function mergeLocalFiles(
       ...x,
       ...(local.clientKey ? { clientKey: local.clientKey } : {}),
       ...(local.files?.length ? { files: local.files } : {}),
+      ...(!x.turn_view && !x.has_turn_view && local.turn_view?.blocks?.length
+        ? { turn_view: local.turn_view }
+        : {}),
     };
   });
 }

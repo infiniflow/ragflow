@@ -76,6 +76,7 @@ export const useSendMessage = (
   userId: string,
   activeTurnId?: string,
   composerRef?: RefObject<HTMLDivElement>,
+  trailingSpacerRef?: RefObject<HTMLDivElement>,
 ) => {
   const { conversationId } = useGetChatSearchParams();
   const { t } = useTranslation();
@@ -157,13 +158,15 @@ export const useSendMessage = (
     [conversationId, removeMessageFromStore],
   );
 
-  const { isAtBottom, startAutoScroll, pauseAutoFollow, jumpToBottom } =
+  const { isAtBottom, scrollNewTurnToTop, pauseAutoFollow, jumpToBottom } =
     useSmartAutoScroll({
       conversationId,
       messages,
       isStreaming,
       containerRef: messageContainerRef,
       composerRef,
+      trailingSpacerRef,
+      virtualizer,
     });
 
   // Regenerating re-asks the same question as a new turn instead of rewriting
@@ -186,7 +189,7 @@ export const useSendMessage = (
         conversationId,
       };
 
-      startAutoScroll(conversationId);
+      scrollNewTurnToTop(conversationId, questionMessage.id);
       appendQuestion(conversationId, questionMessage);
       sendMessage({
         message: questionMessage,
@@ -202,7 +205,7 @@ export const useSendMessage = (
       isStreaming,
       appendQuestion,
       sendMessage,
-      startAutoScroll,
+      scrollNewTurnToTop,
       restoring,
     ],
   );
@@ -273,9 +276,9 @@ export const useSendMessage = (
         );
       }
 
-      // Pin to bottom through the whole streaming lifecycle so the assistant
-      // avatar and expanding answer never sink below the composer.
-      startAutoScroll(targetConversationId);
+      // Smoothly glide the newly submitted user message to the top of the
+      // viewport with a dynamic bottom runway (Gemini-style).
+      scrollNewTurnToTop(targetConversationId, id);
 
       // Route the question to the conversation it was asked in, not whichever
       // is currently displayed.
@@ -305,7 +308,7 @@ export const useSendMessage = (
       conversationId,
       makeEntry,
       createConversationBeforeSendMessage,
-      startAutoScroll,
+      scrollNewTurnToTop,
       appendQuestion,
       hydrateFromServer,
       files,

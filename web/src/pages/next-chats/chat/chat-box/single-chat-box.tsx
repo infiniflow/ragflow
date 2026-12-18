@@ -36,6 +36,7 @@ interface IProps {
 export function SingleChatBox({ conversation }: IProps) {
   const { data: userInfo } = useFetchUserInfo();
   const composerWrapperRef = useRef<HTMLDivElement>(null);
+  const trailingSpacerRef = useRef<HTMLDivElement>(null);
   const {
     value,
     virtualizer,
@@ -60,6 +61,7 @@ export function SingleChatBox({ conversation }: IProps) {
     userInfo.id,
     conversation.active_turn_id,
     composerWrapperRef,
+    trailingSpacerRef,
   );
   const { data: currentDialog } = useFetchChat();
   const { conversationId, isNew } = useGetChatSearchParams();
@@ -93,9 +95,14 @@ export function SingleChatBox({ conversation }: IProps) {
     !isReadOnlyConversation &&
     sessionAccess.canSend;
 
-  const [highlightedMessageId, setHighlightedMessageId] = useState<
-    string | null
-  >(null);
+  const [highlightedTarget, setHighlightedTarget] = useState<{
+    conversationId: string;
+    messageId: string;
+  } | null>(null);
+  const highlightedMessageId =
+    highlightedTarget?.conversationId === conversationId
+      ? highlightedTarget.messageId
+      : null;
   const highlightTimerRef = useRef<number | null>(null);
   const jumpRefineTimerRef = useRef<number | null>(null);
 
@@ -103,12 +110,14 @@ export function SingleChatBox({ conversation }: IProps) {
     return () => {
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
       }
       if (jumpRefineTimerRef.current !== null) {
         window.clearTimeout(jumpRefineTimerRef.current);
+        jumpRefineTimerRef.current = null;
       }
     };
-  }, []);
+  }, [conversationId]);
 
   const handleJumpToMessage = useCallback(
     (messageIndex: number, messageId: string) => {
@@ -131,16 +140,16 @@ export function SingleChatBox({ conversation }: IProps) {
         }, 260);
       }
 
-      setHighlightedMessageId(messageId);
+      setHighlightedTarget({ conversationId, messageId });
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
       }
       highlightTimerRef.current = window.setTimeout(() => {
         highlightTimerRef.current = null;
-        setHighlightedMessageId(null);
+        setHighlightedTarget(null);
       }, 1100);
     },
-    [pauseAutoFollow, virtualizer],
+    [conversationId, pauseAutoFollow, virtualizer],
   );
 
   const handleJumpToBottom = useCallback(() => {
@@ -344,6 +353,13 @@ export function SingleChatBox({ conversation }: IProps) {
             items={messages ?? []}
             virtualizer={virtualizer}
             renderItem={renderMessageItem}
+          />
+          <div
+            ref={trailingSpacerRef}
+            aria-hidden="true"
+            data-testid="chat-turn-spacer"
+            className="shrink-0"
+            style={{ height: 0 }}
           />
         </div>
 

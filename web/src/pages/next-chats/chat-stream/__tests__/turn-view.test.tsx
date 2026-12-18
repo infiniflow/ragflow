@@ -338,6 +338,168 @@ describe('ChatTurnView auto-collapse', () => {
     expect(stepToggle('t1')).toHaveAttribute('aria-expanded', 'false');
     expect(stepToggle('t2')).toHaveAttribute('aria-expanded', 'true');
   });
+
+  it('transitions from live content back to expanded process when a follow-up tool archives an intermediate answer', () => {
+    const { rerender } = render(
+      <ChatTurnView
+        item={makeTurnMessage({
+          content: 'Checking one more table...',
+          turn_view: {
+            version: 1,
+            turn_id: 'turn-1',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 't1',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'grep_chunks',
+                status: 'completed',
+              },
+            ],
+          },
+        })}
+        chatId="chat-1"
+        sessionId="session-1"
+        userId="user-1"
+        reference={{ chunks: [], doc_aggs: [], total: 0 }}
+        canSend
+      />,
+    );
+
+    const getTurnToggle = () =>
+      screen.getByTestId('chat-turn-activity').querySelector('button');
+    expect(getTurnToggle()).toHaveAttribute('aria-expanded', 'false');
+
+    rerender(
+      <ChatTurnView
+        item={makeTurnMessage({
+          content: '',
+          turn_view: {
+            version: 1,
+            turn_id: 'turn-1',
+            phase: 'running',
+            blocks: [
+              {
+                block_id: 't1',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'grep_chunks',
+                status: 'completed',
+              },
+              {
+                block_id: 'ans1',
+                attempt_id: 'a1',
+                kind: 'answer',
+                text: 'Checking one more table...',
+              },
+              {
+                block_id: 't2',
+                attempt_id: 'a1',
+                kind: 'tool',
+                tool: 'search_semantic_chunks',
+                status: 'running',
+              },
+            ],
+          },
+        })}
+        chatId="chat-1"
+        sessionId="session-1"
+        userId="user-1"
+        reference={{ chunks: [], doc_aggs: [], total: 0 }}
+        canSend
+      />,
+    );
+
+    expect(getTurnToggle()).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('preserves streamed reasoning blocks in store when the terminal frame returns empty blocks so thinking folds consistently', () => {
+    const store = useChatStreamStore.getState();
+    const controller = new AbortController();
+    store.ensureSession('session-1', 'chat-1');
+    store.appendQuestion('session-1', {
+      id: 'm1',
+      role: MessageType.User,
+      content: 'e',
+      conversationId: 'session-1',
+    });
+    store.beginStream('session-1', controller);
+
+    // Live frame shows a reasoning block.
+    store.applyAnswer(
+      'session-1',
+      {
+        id: 'm1',
+        answer: '',
+        turn_id: 'turn-1',
+        phase: 'running',
+        turn_view_version: 1,
+        turn_view: {
+          version: 1,
+          turn_id: 'turn-1',
+          phase: 'running',
+          blocks: [
+            {
+              block_id: 'b1',
+              attempt_id: 'a1',
+              kind: 'reasoning',
+              text: 'Streamed thinking draft...',
+            },
+          ],
+        },
+      },
+      controller,
+    );
+
+    // Terminal frame arrives with empty turn_view.blocks (deduplicated by backend).
+    store.applyAnswer(
+      'session-1',
+      {
+        id: 'm1',
+        answer: 'Final answer',
+        turn_id: 'turn-1',
+        phase: 'completed',
+        turn_view_version: 1,
+        turn_view: {
+          version: 1,
+          turn_id: 'turn-1',
+          phase: 'completed',
+          elapsed_ms: 800,
+          blocks: [],
+        },
+      },
+      controller,
+    );
+    store.endStream('session-1', controller);
+
+    const saved = useChatStreamStore
+      .getState()
+      .sessions['session-1']?.messages.at(-1);
+    expect(saved).toBeDefined();
+    if (!saved) return;
+    expect(saved.turn_view?.blocks).toHaveLength(1);
+    expect(saved.turn_view?.blocks[0]).toMatchObject({
+      kind: 'reasoning',
+      text: 'Streamed thinking draft...',
+    });
+
+    // Renders collapsed above the final answer, matching tool-call behavior.
+    render(
+      <ChatTurnView
+        item={saved}
+        chatId="chat-1"
+        sessionId="session-1"
+        userId="user-1"
+        reference={{ chunks: [], doc_aggs: [], total: 0 }}
+        canSend
+      />,
+    );
+    const turnToggle = screen
+      .getByTestId('chat-turn-activity')
+      .querySelector('button');
+    expect(turnToggle).toHaveAttribute('aria-expanded', 'false');
+  });
 });
 
 describe('ChatWorkingBar', () => {

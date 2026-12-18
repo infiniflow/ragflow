@@ -518,4 +518,502 @@ describe('useSmartAutoScroll', () => {
       global.ResizeObserver = OriginalRO;
     }
   });
+
+  it('smoothly glides a newly sent user message to the top and shrinks the trailing spacer as the answer streams', () => {
+    let now = 1000;
+    const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => now);
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    const cancelSpy = jest
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation(() => {});
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 1400,
+        clientHeight: 600,
+        scrollTop: 800,
+      });
+      const containerRef = { current: container.el };
+      const spacer = document.createElement('div');
+      const spacerRef = { current: spacer };
+
+      let totalSize = 1400;
+      const measurements: Array<{ start: number; size: number; end: number }> =
+        [
+          { start: 0, size: 700, end: 700 },
+          { start: 700, size: 700, end: 1400 },
+        ];
+      const virtualizer = {
+        getTotalSize: () => totalSize,
+        get measurementsCache() {
+          return measurements;
+        },
+      } as unknown as Parameters<typeof useSmartAutoScroll>[0]['virtualizer'];
+
+      const initialMessages: IMessage[] = [
+        { id: 'u1', role: MessageType.User, content: 'Old Q' },
+        { id: 'a1', role: MessageType.Assistant, content: 'Old A' },
+      ];
+
+      const { result, rerender } = renderHook(
+        ({ messages, isStreaming }) =>
+          useSmartAutoScroll({
+            conversationId: 'conv-1',
+            messages,
+            isStreaming,
+            containerRef,
+            trailingSpacerRef: spacerRef,
+            virtualizer,
+          }),
+        { initialProps: { messages: initialMessages, isStreaming: false } },
+      );
+
+      // Submit new question 'u2': user message (80px) + assistant placeholder (40px).
+      act(() => {
+        result.current.scrollNewTurnToTop('conv-1', 'u2');
+      });
+
+      totalSize = 1520;
+      measurements.push(
+        { start: 1400, size: 80, end: 1480 },
+        { start: 1480, size: 40, end: 1520 },
+      );
+      // With spacer = 600 - 120 = 480, total scrollHeight = 1520 + 480 = 2000 (max scrollTop = 1400).
+      container.setScrollHeight(2000);
+
+      rerender({
+        messages: [
+          ...initialMessages,
+          {
+            id: 'u2',
+            clientKey: 'u2',
+            role: MessageType.User,
+            content: 'New Q',
+          },
+          {
+            id: 'u2',
+            clientKey: 'u2',
+            role: MessageType.Assistant,
+            content: '',
+          },
+        ],
+        isStreaming: true,
+      });
+
+      // Spacer sized synchronously so target userStart=1400 is reachable.
+      expect(spacer.style.height).toBe('480px');
+      expect(rafQueue.length).toBe(1);
+
+      // Mid-animation frame (~150ms): scrollTop glides monotonically toward 1400.
+      now = 1150;
+      act(() => {
+        rafQueue.shift()?.(now);
+      });
+      expect(container.el.scrollTop).toBeGreaterThan(800);
+      expect(container.el.scrollTop).toBeLessThan(1400);
+
+      // Final frame (>= duration): lands cleanly at userStart=1400.
+      now = 1600;
+      act(() => {
+        rafQueue.shift()?.(now);
+      });
+      expect(container.el.scrollTop).toBe(1400);
+      expect(result.current.isAtBottom).toBe(true);
+
+      // Streaming answer grows by +200px (turnHeight=320px): spacer shrinks to 280px,
+      // scrollHeight remains 2000px and scrollTop stays pinned at 1400px with zero movement.
+      totalSize = 1720;
+      measurements[3] = { start: 1480, size: 240, end: 1720 };
+      rerender({
+        messages: [
+          ...initialMessages,
+          {
+            id: 'u2',
+            clientKey: 'u2',
+            role: MessageType.User,
+            content: 'New Q',
+          },
+          {
+            id: 'u2',
+            clientKey: 'u2',
+            role: MessageType.Assistant,
+            content: 'Streaming chunk...',
+          },
+        ],
+        isStreaming: true,
+      });
+      expect(spacer.style.height).toBe('280px');
+      expect(container.el.scrollTop).toBe(1400);
+      expect(result.current.isAtBottom).toBe(true);
+
+      // Answer grows beyond one viewport (turnHeight=800px > 600px):
+      // spacer clamps to 0px, scrollTop stays at user question (1400px),
+      // and isAtBottom flips to false so the jump-to-bottom button appears.
+      totalSize = 2200;
+      measurements[3] = { start: 1480, size: 720, end: 2200 };
+      container.setScrollHeight(2200);
+      rerender({
+        messages: [
+          ...initialMessages,
+          {
+            id: 'u2',
+            clientKey: 'u2',
+            role: MessageType.User,
+            content: 'New Q',
+          },
+          {
+            id: 'u2',
+            clientKey: 'u2',
+            role: MessageType.Assistant,
+            content: 'Very long streaming answer...',
+          },
+        ],
+        isStreaming: true,
+      });
+      expect(spacer.style.height).toBe('0px');
+      expect(container.el.scrollTop).toBe(1400);
+      expect(result.current.isAtBottom).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('cancels the in-flight turn-top glide immediately when the user wheels upward', () => {
+    let now = 2000;
+    const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => now);
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    const cancelSpy = jest
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation(() => {});
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 1800,
+        clientHeight: 600,
+        scrollTop: 600,
+      });
+      const containerRef = { current: container.el };
+      const spacer = document.createElement('div');
+      const spacerRef = { current: spacer };
+      const virtualizer = {
+        getTotalSize: () => 1320,
+        measurementsCache: [
+          { start: 0, size: 1200, end: 1200 },
+          { start: 1200, size: 80, end: 1280 },
+          { start: 1280, size: 40, end: 1320 },
+        ],
+      } as unknown as Parameters<typeof useSmartAutoScroll>[0]['virtualizer'];
+
+      const { result, rerender } = renderHook(
+        ({ messages, isStreaming }) =>
+          useSmartAutoScroll({
+            conversationId: 'conv-1',
+            messages,
+            isStreaming,
+            containerRef,
+            trailingSpacerRef: spacerRef,
+            virtualizer,
+          }),
+        {
+          initialProps: {
+            messages: [
+              { id: 'a0', role: MessageType.Assistant, content: 'old' },
+            ] as IMessage[],
+            isStreaming: false,
+          },
+        },
+      );
+
+      act(() => {
+        result.current.scrollNewTurnToTop('conv-1', 'u2');
+      });
+
+      rerender({
+        messages: [
+          { id: 'a0', role: MessageType.Assistant, content: 'old' },
+          { id: 'u2', clientKey: 'u2', role: MessageType.User, content: 'q2' },
+          {
+            id: 'u2',
+            clientKey: 'u2',
+            role: MessageType.Assistant,
+            content: '',
+          },
+        ],
+        isStreaming: true,
+      });
+
+      // Step one frame partway through the animation.
+      now = 2100;
+      act(() => {
+        rafQueue.shift()?.(now);
+      });
+      const midTop = container.el.scrollTop;
+      expect(midTop).toBeGreaterThan(600);
+      expect(midTop).toBeLessThan(1200);
+
+      // User wheels up mid-animation -> must cancel immediately.
+      act(() => {
+        container.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+      });
+      expect(cancelSpy).toHaveBeenCalled();
+
+      // Any queued callback is a no-op once cancelled.
+      now = 2600;
+      act(() => {
+        rafQueue.shift()?.(now);
+      });
+      expect(container.el.scrollTop).toBe(midTop);
+    } finally {
+      nowSpy.mockRestore();
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('preserves scrollNewTurnToTop across a new-conversation route switch and clears spacer on switch away', () => {
+    const originalMatchMedia = window.matchMedia;
+    // Enable reduced motion so scrollNewTurnToTop snaps synchronously for assertion.
+    window.matchMedia = jest.fn().mockReturnValue({
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    });
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 700,
+        clientHeight: 600,
+        scrollTop: 0,
+      });
+      const containerRef = { current: container.el };
+      const spacer = document.createElement('div');
+      const spacerRef = { current: spacer };
+      const virtualizer = {
+        getTotalSize: () => 220,
+        measurementsCache: [
+          { start: 0, size: 100, end: 100 }, // prologue
+          { start: 100, size: 80, end: 180 }, // first user question
+          { start: 180, size: 40, end: 220 }, // assistant placeholder
+        ],
+      } as unknown as Parameters<typeof useSmartAutoScroll>[0]['virtualizer'];
+
+      const { result, rerender } = renderHook(
+        ({ conversationId, messages, isStreaming }) =>
+          useSmartAutoScroll({
+            conversationId,
+            messages,
+            isStreaming,
+            containerRef,
+            trailingSpacerRef: spacerRef,
+            virtualizer,
+          }),
+        {
+          initialProps: {
+            conversationId: '',
+            messages: [] as IMessage[],
+            isStreaming: false,
+          },
+        },
+      );
+
+      act(() => {
+        result.current.scrollNewTurnToTop('conv-new', 'q1');
+      });
+
+      rerender({
+        conversationId: 'conv-new',
+        messages: [
+          { id: 'p0', role: MessageType.Assistant, content: 'Welcome!' },
+          { id: 'q1', clientKey: 'q1', role: MessageType.User, content: 'Hi' },
+          {
+            id: 'q1',
+            clientKey: 'q1',
+            role: MessageType.Assistant,
+            content: '',
+          },
+        ],
+        isStreaming: true,
+      });
+
+      expect(spacer.style.height).toBe('480px');
+      expect(container.el.scrollTop).toBe(100);
+
+      // Switching to another historical conversation must clear the trailing spacer.
+      rerender({
+        conversationId: 'conv-other',
+        messages: [
+          { id: 'old-u', role: MessageType.User, content: 'History' },
+          { id: 'old-a', role: MessageType.Assistant, content: 'Answer' },
+        ],
+        isStreaming: false,
+      });
+      expect(spacer.style.height).toBe('0px');
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it('scrolls to the bottom when a conversation hydrates history asynchronously after mount', () => {
+    const container = createScrollContainer({
+      scrollHeight: 0,
+      clientHeight: 500,
+      scrollTop: 0,
+    });
+    const containerRef = { current: container.el };
+
+    const { result, rerender } = renderHook(
+      ({ messages, isStreaming }) =>
+        useSmartAutoScroll({
+          conversationId: 'conv-history',
+          messages,
+          isStreaming,
+          containerRef,
+        }),
+      { initialProps: { messages: [] as IMessage[], isStreaming: false } },
+    );
+
+    // Async history hydration arrives without changing conversationId.
+    container.setScrollHeight(2400);
+    rerender({
+      messages: [
+        { id: 'u1', role: MessageType.User, content: 'Old Q' },
+        { id: 'a1', role: MessageType.Assistant, content: 'Long history A' },
+      ],
+      isStreaming: false,
+    });
+
+    expect(container.scrollTo).toHaveBeenCalledWith({ top: 2400 });
+    expect(result.current.isAtBottom).toBe(true);
+  });
+
+  it('immediately follows chunks when mounting into an already-streaming conversation', () => {
+    const container = createScrollContainer({
+      scrollHeight: 1200,
+      clientHeight: 500,
+      scrollTop: 700,
+    });
+    const containerRef = { current: container.el };
+
+    const { rerender } = renderHook(
+      ({ messages, isStreaming }) =>
+        useSmartAutoScroll({
+          conversationId: 'conv-live',
+          messages,
+          isStreaming,
+          containerRef,
+        }),
+      {
+        initialProps: {
+          messages: [
+            { id: 'u1', role: MessageType.User, content: 'Q' },
+            { id: 'a1', role: MessageType.Assistant, content: 'Chunk 1' },
+          ] as IMessage[],
+          isStreaming: true,
+        },
+      },
+    );
+
+    container.scrollTo.mockClear();
+
+    container.setScrollHeight(1420);
+    rerender({
+      messages: [
+        { id: 'u1', role: MessageType.User, content: 'Q' },
+        { id: 'a1', role: MessageType.Assistant, content: 'Chunk 1 + 2' },
+      ],
+      isStreaming: true,
+    });
+
+    expect(container.scrollTo).toHaveBeenCalledWith({ top: 1420 });
+  });
+
+  it('stays pinned to the bottom when the composer shrinks during live auto-follow', () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const OriginalRO = global.ResizeObserver;
+    global.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+
+    try {
+      const container = createScrollContainer({
+        scrollHeight: 1200,
+        clientHeight: 400,
+        scrollTop: 800,
+      });
+      const containerRef = { current: container.el };
+      const composer = document.createElement('div');
+      let composerHeight = 200;
+      Object.defineProperty(composer, 'clientHeight', {
+        get: () => composerHeight,
+        configurable: true,
+      });
+
+      const { rerender } = renderHook(
+        ({ messages, isStreaming }) =>
+          useSmartAutoScroll({
+            conversationId: 'conv-shrink',
+            messages,
+            isStreaming,
+            containerRef,
+            composerRef: { current: composer },
+          }),
+        {
+          initialProps: {
+            messages: [
+              { id: 'a1', role: MessageType.Assistant, content: 'Live...' },
+            ] as IMessage[],
+            isStreaming: true,
+          },
+        },
+      );
+
+      // Composer shrinks by 120px (e.g. queue bar disappears): browser expands
+      // container.clientHeight and clamps scrollTop to 680 before observer fires.
+      composerHeight = 80;
+      Object.defineProperty(container.el, 'clientHeight', {
+        get: () => 520,
+        configurable: true,
+      });
+      container.setScrollTop(680);
+      container.scrollTo.mockClear();
+
+      act(() => {
+        callbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+
+      // Must pin to scrollHeight rather than subtracting delta again and detaching.
+      expect(container.scrollTo).toHaveBeenCalledWith({ top: 1200 });
+
+      container.setScrollHeight(1360);
+      rerender({
+        messages: [
+          { id: 'a1', role: MessageType.Assistant, content: 'Live... more' },
+        ],
+        isStreaming: true,
+      });
+      expect(container.scrollTo).toHaveBeenLastCalledWith({ top: 1360 });
+    } finally {
+      global.ResizeObserver = OriginalRO;
+    }
+  });
 });

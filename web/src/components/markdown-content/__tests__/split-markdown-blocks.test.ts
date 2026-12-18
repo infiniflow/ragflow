@@ -130,4 +130,33 @@ describe('splitMarkdownBlocks', () => {
       'Done.',
     ]);
   });
+
+  it('keeps multi-line HTML comments spanning blank lines intact', () => {
+    const md = '<!--\n\ninternal note\n\n-->\n\nAnswer text.';
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      '<!--\n\ninternal note\n\n-->',
+      'Answer text.',
+    ]);
+  });
+
+  it('keeps display-math fences longer than two dollars intact across blank lines', () => {
+    const md = 'Intro\n\n$$$\nx = 1\n\ny = 2\n$$$\n\nOutro';
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      'Intro',
+      '$$$\nx = 1\n\ny = 2\n$$$',
+      'Outro',
+    ]);
+  });
+
+  it('keeps semantic HTML containers like <article> intact across blank lines', () => {
+    const md = 'Intro\n\n<article>\n\n<p>one</p>\n\n</article>\n\nOutro';
+
+    expect(splitMarkdownBlocks(md)).toEqual([
+      'Intro',
+      '<article>\n\n<p>one</p>\n\n</article>',
+      'Outro',
+    ]);
+  });
 });
