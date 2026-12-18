@@ -169,6 +169,12 @@ func (p *Parser) extractOutlines(engine pdf.PDFEngine) []pdf.Outline {
 func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 	docAnalyzer pdf.DocAnalyzer, tb pdf.TableBuilder,
 ) pageResult {
+	return p.processPageWithRenderer(ctx, engine, nil, pg, docAnalyzer, tb)
+}
+
+func (p *Parser) processPageWithRenderer(ctx context.Context, engine pdf.PDFEngine, renderer PageRenderer, pg int,
+	docAnalyzer pdf.DocAnalyzer, tb pdf.TableBuilder,
+) pageResult {
 	// Stamp the page number up front so replay DocAnalyzers can route their
 	// per-page lookups in BOTH the OCR path (processPageBoxes -> OCRDetect/
 	// OCRRecognize) and the DLA/TSR path (enrichOnePageWithDeepDoc also stamps
@@ -200,7 +206,15 @@ func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 
 	// First pass: render at the default DLA DPI (216 DPI).
 	common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "render start"))
-	pageImg, renderErr := p.renderPageToImage(ctx, engine, pg)
+	var (
+		pageImg   image.Image
+		renderErr error
+	)
+	if renderer != nil {
+		pageImg, renderErr = renderer.RenderPage(pg, pdf.DlaDPI)
+	} else {
+		pageImg, renderErr = p.renderPageToImage(ctx, engine, pg)
+	}
 	common.Info("deepdoc pdf parse: stage", zap.Int("page", pg), zap.String("stage", "render done"))
 	pageZoom := pdf.DlaScale
 	var ocrBoxes []pdf.TextBox
@@ -233,7 +247,15 @@ func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 		retryZoom := math.Min(p.Config.Zoom*pdf.DlaScale, maxRetryZoom)
 		common.Debug("deepdoc pdf parse: per-page zoom retry",
 			zap.Int("page", pg), zap.Float64("zoom", retryZoom))
-		retryImg, retryRenderErr := p.renderAtDPI(ctx, engine, pg, retryZoom*72)
+		var (
+			retryImg       image.Image
+			retryRenderErr error
+		)
+		if renderer != nil {
+			retryImg, retryRenderErr = renderer.RenderPage(pg, retryZoom*72)
+		} else {
+			retryImg, retryRenderErr = p.renderAtDPI(ctx, engine, pg, retryZoom*72)
+		}
 		if retryRenderErr == nil && retryImg != nil {
 			ocrBoxes, updatedChars, ocrUsed = p.processPageBoxes(ctx, retryImg, chars, pg, retryRenderErr, isScanNoise, docAnalyzer, retryZoom)
 			annotated, pageTables, dlaRegions = p.enrichOnePageWithDeepDoc(
@@ -398,11 +420,28 @@ func (p *Parser) runPageWorkers(ctx context.Context, engine pdf.PDFEngine,
 	resultCh := make(chan pageTaskResult, len(pages))
 	progress := &pageProgress{total: len(pages), onDone: p.Config.OnPageDone}
 
+	// Open a document-scoped PageRenderer once so PDFium reuses one
+	// FPDF_DOCUMENT handle across every page of this parse instead of
+	// copying and reloading the PDF bytes on every page.
+	var renderer PageRenderer
+	if engine != nil {
+		var rerr error
+		renderer, rerr = OpenPageRenderer(engine)
+		if rerr != nil {
+			common.Warn("deepdoc pdf parse: open reusable page renderer failed; falling back to per-page render",
+				zap.Error(rerr))
+			renderer = nil
+		} else if renderer != nil {
+			defer renderer.Close()
+		}
+	}
+
 	submitted := 0
 	for _, pg := range pages {
 		task := pageTask{
 			parser:      p,
 			engine:      engine,
+			renderer:    renderer,
 			pageNumber:  pg,
 			docAnalyzer: docAnalyzer,
 			tb:          tb,
