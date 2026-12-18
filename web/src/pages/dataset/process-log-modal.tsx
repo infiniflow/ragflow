@@ -52,7 +52,6 @@ interface ProcessLogModalProps {
   logInfo: ILogInfo;
   title: string;
   translateKey?: string;
-  detailsLabel?: string;
   datasetId?: string;
   logId?: string;
 }
@@ -119,7 +118,6 @@ export const ProcessLogContent: React.FC<ProcessLogContentProps> = ({
   visible,
   logInfo: initData,
   translateKey,
-  detailsLabel,
   datasetId,
   logId,
 }) => {
