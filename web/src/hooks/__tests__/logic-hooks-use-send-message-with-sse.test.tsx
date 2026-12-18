@@ -212,4 +212,78 @@ describe('useSendMessageWithSse', () => {
     expect(result.current.answer.conversationId).toBe('session-1');
     expect(result.current.done).toBe(true);
   });
+
+  it('surfaces a code:500 frame as an error instead of merging it into the answer', async () => {
+    const reason = 'model group "g1" has no available model';
+    const read = jest
+      .fn()
+      .mockResolvedValueOnce({
+        done: false,
+        value: { data: JSON.stringify({ code: 0, data: { answer: 'Hel' } }) },
+      })
+      .mockResolvedValueOnce({
+        done: false,
+        value: {
+          data: JSON.stringify({
+            code: 500,
+            message: reason,
+            data: { answer: reason },
+          }),
+        },
+      })
+      .mockResolvedValueOnce({ done: true });
+    mockResponse(read);
+    const { result } = renderHook(() => useSendMessageWithSse());
+
+    let result_: Awaited<ReturnType<typeof result.current.send>>;
+    await act(async () => {
+      result_ = await result.current.send('/completion', {
+        session_id: 'session-1',
+      });
+    });
+
+    // The failed frame is not rendered as assistant text.
+    expect(result.current.answer.answer).toBe('Hel');
+    // The precise reason is bound to this call's result, not a hook-wide slot.
+    expect(result_?.error).toBe(reason);
+  });
+
+  it('keeps a failed send error isolated from a later successful send', async () => {
+    const reason = 'model group "g1" has no available model';
+    const failingRead = jest
+      .fn()
+      .mockResolvedValueOnce({
+        done: false,
+        value: {
+          data: JSON.stringify({ code: 500, message: reason, data: {} }),
+        },
+      })
+      .mockResolvedValueOnce({ done: true });
+    const failingResponse = mockResponse(failingRead);
+    const okRead = jest
+      .fn()
+      .mockResolvedValueOnce({
+        done: false,
+        value: { data: JSON.stringify({ data: { answer: 'OK' } }) },
+      })
+      .mockResolvedValueOnce({ done: true });
+    const okResponse = mockResponse(okRead);
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(failingResponse)
+      .mockResolvedValueOnce(okResponse);
+    const { result } = renderHook(() => useSendMessageWithSse());
+
+    let failed: Awaited<ReturnType<typeof result.current.send>>;
+    let succeeded: Awaited<ReturnType<typeof result.current.send>>;
+    await act(async () => {
+      failed = await result.current.send('/completion', {});
+      succeeded = await result.current.send('/completion', {});
+    });
+
+    // Each call owns its terminal outcome; the later success neither clears
+    // nor inherits the earlier failure.
+    expect(failed?.error).toBe(reason);
+    expect(succeeded?.error).toBeUndefined();
+  });
 });

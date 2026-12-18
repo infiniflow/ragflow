@@ -439,11 +439,8 @@ func oauth2TokenErrorDetail(body []byte) string {
 			return payload.Error
 		}
 	}
-	text := strings.TrimSpace(string(body))
-	if len(text) > 200 {
-		text = text[:200]
-	}
-	return text
+	// Cap by runes: a byte cut can split a multi-byte character.
+	return truncateRunes(strings.TrimSpace(string(body)), 200)
 }
 
 // apiURL builds the full Salesforce REST URL for a service-relative path from

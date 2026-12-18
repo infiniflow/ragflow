@@ -41,7 +41,7 @@ const Divider: React.FC<DividerProps> = ({
   const directionClass = direction === 'horizontal' ? 'flex-row' : 'flex-col';
   const colorClass = color.startsWith('border-') ? color : `border-${color}`;
   const marginClass = margin || '';
-  const textClass = 'px-4 text-sm text-muted-foreground';
+  const textClass = 'px-4 text-sm text-text-secondary';
 
   // Default vertical style
   if (direction === 'vertical') {
