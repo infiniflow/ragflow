@@ -22,7 +22,8 @@ import (
 // Two passes:
 //  1. LLM pass — group summary/root products by title; for a group with ≥2
 //     members and ≥2 distinct descriptions, ask the LLM for a concise distinct
-//     title per node (best-effort: a failed group keeps its titles).
+//     title per node (best-effort: a failed group keeps its titles). Multiple
+//     qualifying groups fan out concurrently via runBatches.
 //  2. Deterministic pass — walk every product in slice order and suffix any
 //     repeated title with " (n)", enforcing the distinctness contract even
 //     when the LLM output collides or the call failed.
@@ -52,6 +53,11 @@ func rewriteDuplicateTreeNames(ctx context.Context, deps common.Deps, llmID stri
 		titles = append(titles, t)
 	}
 	sort.Strings(titles)
+	type titleGroup struct {
+		title string
+		idxs  []int
+	}
+	var work []titleGroup
 	for _, title := range titles {
 		idxs := groups[title]
 		if len(idxs) < 2 {
@@ -64,8 +70,47 @@ func rewriteDuplicateTreeNames(ctx context.Context, deps common.Deps, llmID stri
 		if len(descSet) < 2 {
 			continue
 		}
-		if err := rewriteTitleGroup(ctx, deps, llmID, title, products, idxs); err != nil {
-			rfcommon.Warn("tree: duplicate title rewrite failed, keeping titles", zap.String("title", title), zap.Error(err))
+		work = append(work, titleGroup{title: title, idxs: idxs})
+	}
+
+	if len(work) > 0 && ctx.Err() == nil {
+		groupRewrites := make([][]string, len(work))
+		if len(work) == 1 {
+			rewrites, err := fetchTitleGroupRewrites(ctx, deps, llmID, work[0].title, products, work[0].idxs)
+			if err != nil {
+				rfcommon.Warn("tree: duplicate title rewrite failed, keeping titles", zap.String("title", work[0].title), zap.Error(err))
+			} else {
+				groupRewrites[0] = rewrites
+			}
+		} else {
+			jobs := make([]func() error, len(work))
+			for g := range work {
+				g := g
+				group := work[g]
+				jobs[g] = func() error {
+					if ctx.Err() != nil {
+						return nil
+					}
+					rewrites, err := fetchTitleGroupRewrites(ctx, deps, llmID, group.title, products, group.idxs)
+					if err != nil {
+						rfcommon.Warn("tree: duplicate title rewrite failed, keeping titles", zap.String("title", group.title), zap.Error(err))
+						return nil
+					}
+					groupRewrites[g] = rewrites
+					return nil
+				}
+			}
+			_ = runBatches(ctx, jobs)
+		}
+
+		// Apply rewrites on the caller goroutine in deterministic group order.
+		for g, group := range work {
+			for pos, newTitle := range groupRewrites[g] {
+				if newTitle == "" {
+					continue
+				}
+				setProductTitle(&products[group.idxs[pos]], newTitle)
+			}
 		}
 	}
 
@@ -118,9 +163,11 @@ type renameOut struct {
 	Name string `json:"name"`
 }
 
-// rewriteTitleGroup asks the LLM for one distinct title per member of a
-// duplicate-title group and applies the results.
-func rewriteTitleGroup(ctx context.Context, deps common.Deps, llmID, title string, products []common.Product, idxs []int) error {
+// fetchTitleGroupRewrites asks the LLM for one distinct title per member of a
+// duplicate-title group and returns a slice aligned with idxs (empty entries
+// keep the existing title). It only reads products so multiple groups can run
+// concurrently without mutating shared state.
+func fetchTitleGroupRewrites(ctx context.Context, deps common.Deps, llmID, title string, products []common.Product, idxs []int) ([]string, error) {
 	type renameItem struct {
 		ID          string `json:"id"`
 		Description string `json:"description"`
@@ -132,7 +179,7 @@ func rewriteTitleGroup(ctx context.Context, deps common.Deps, llmID, title strin
 	}
 	itemsJSON, err := json.Marshal(items)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	prompt := "The following tree nodes currently have the same title but describe different content. " +
 		"Give each node a concise, distinct human-readable title. Preserve the original language, " +
@@ -152,16 +199,17 @@ func rewriteTitleGroup(ctx context.Context, deps common.Deps, llmID, title strin
 	}
 	resp, err := deps.Chat.Chat(ctx, req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp == nil || strings.TrimSpace(resp.Content) == "" {
-		return fmt.Errorf("empty rename response")
+		return nil, fmt.Errorf("empty rename response")
 	}
 
 	var rewrites []renameOut
 	if err := unmarshalRenames(resp.Content, &rewrites); err != nil {
-		return err
+		return nil, err
 	}
+	resolved := make([]string, len(idxs))
 	for _, r := range rewrites {
 		newTitle := strings.TrimSpace(r.Name)
 		if newTitle == "" {
@@ -172,9 +220,9 @@ func rewriteTitleGroup(ctx context.Context, deps common.Deps, llmID, title strin
 			// A hallucinated id must not touch an unrelated product.
 			continue
 		}
-		setProductTitle(&products[idxs[pos]], newTitle)
+		resolved[pos] = newTitle
 	}
-	return nil
+	return resolved, nil
 }
 
 // unmarshalRenames parses the LLM rename array, tolerating code fences.

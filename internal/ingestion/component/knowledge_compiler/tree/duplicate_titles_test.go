@@ -2,8 +2,11 @@ package tree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -157,5 +160,214 @@ func TestRewriteDuplicatesNoop(t *testing.T) {
 	}
 	if products[0].Meta["title"] != "Alpha" || products[1].Meta["title"] != "Beta" {
 		t.Errorf("titles changed on noop: %v / %v", products[0].Meta["title"], products[1].Meta["title"])
+	}
+}
+
+// titleGroupChat is a goroutine-safe chat double keyed by the group's
+// "Current title: <name>" line in the rename prompt.
+type titleGroupChat struct {
+	calls     atomic.Int32
+	responses map[string]string
+	errs      map[string]error
+}
+
+func (c *titleGroupChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+	c.calls.Add(1)
+	title := extractPromptTitle(req.UserPrompt)
+	if err := c.errs[title]; err != nil {
+		return nil, err
+	}
+	return &common.ChatResponse{Content: c.responses[title]}, nil
+}
+
+func extractPromptTitle(prompt string) string {
+	const marker = "Current title: "
+	idx := strings.Index(prompt, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := prompt[idx+len(marker):]
+	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+		return strings.TrimSpace(rest[:nl])
+	}
+	return strings.TrimSpace(rest)
+}
+
+func TestRewriteDuplicateTreeNamesParallelViaBatchSubmitter(t *testing.T) {
+	previous := batchSubmitter
+	defer SetBatchSubmitter(previous)
+
+	var submitCalls, submittedJobs atomic.Int32
+	SetBatchSubmitter(func(_ context.Context, jobs []func() error) error {
+		submitCalls.Add(1)
+		submittedJobs.Add(int32(len(jobs)))
+		var wg sync.WaitGroup
+		wg.Add(len(jobs))
+		for _, job := range jobs {
+			job := job
+			go func() {
+				defer wg.Done()
+				_ = job()
+			}()
+		}
+		wg.Wait()
+		return nil
+	})
+
+	chat := &titleGroupChat{
+		responses: map[string]string{
+			"Alpha": `[{"id":"0","name":"Alpha Plan"},{"id":"1","name":"Alpha Report"}]`,
+			"Beta":  `[{"id":"0","name":"Beta Design"},{"id":"1","name":"Beta Audit"}]`,
+			"Gamma": `[{"id":"0","name":"Gamma Scope"},{"id":"1","name":"Gamma Metrics"}]`,
+		},
+	}
+	products := []common.Product{
+		summaryProduct("Gamma", "scope overview"),
+		summaryProduct("Alpha", "quarterly planning"),
+		summaryProduct("Solo", "unique section"),
+		summaryProduct("Beta", "system design"),
+		summaryProduct("Same", "identical body"),
+		summaryProduct("Alpha", "annual report"),
+		summaryProduct("Same", "identical body"),
+		summaryProduct("Gamma", "runtime metrics"),
+		summaryProduct("Beta", "security audit"),
+	}
+
+	rewriteDuplicateTreeNames(context.Background(), common.Deps{Chat: chat}, "llm-1", products)
+
+	if got := submitCalls.Load(); got != 1 {
+		t.Fatalf("batchSubmitter calls = %d, want 1", got)
+	}
+	if got := submittedJobs.Load(); got != 3 {
+		t.Fatalf("submitted jobs = %d, want 3", got)
+	}
+	if got := chat.calls.Load(); got != 3 {
+		t.Fatalf("LLM calls = %d, want 3", got)
+	}
+
+	wantTitles := []string{
+		"Gamma Scope",
+		"Alpha Plan",
+		"Solo",
+		"Beta Design",
+		"Same",
+		"Alpha Report",
+		"Same (2)",
+		"Gamma Metrics",
+		"Beta Audit",
+	}
+	for i, want := range wantTitles {
+		if got := products[i].Meta["title"]; got != want {
+			t.Errorf("products[%d] title = %v, want %q", i, got, want)
+		}
+		if !strings.HasPrefix(products[i].Content, want+"\n") {
+			t.Errorf("products[%d] content = %q, want first line %q", i, products[i].Content, want)
+		}
+	}
+}
+
+func TestRewriteDuplicateTreeNamesPartialFailureIsBestEffort(t *testing.T) {
+	previous := batchSubmitter
+	defer SetBatchSubmitter(previous)
+
+	var jobErrs atomic.Int32
+	SetBatchSubmitter(func(_ context.Context, jobs []func() error) error {
+		var wg sync.WaitGroup
+		wg.Add(len(jobs))
+		for _, job := range jobs {
+			job := job
+			go func() {
+				defer wg.Done()
+				if err := job(); err != nil {
+					jobErrs.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		return nil
+	})
+
+	chat := &titleGroupChat{
+		responses: map[string]string{
+			"Alpha": `[{"id":"0","name":"Alpha One"},{"id":"1","name":"Alpha Two"}]`,
+			"Gamma": `[{"id":"0","name":"Gamma One"},{"id":"1","name":"Gamma Two"}]`,
+		},
+		errs: map[string]error{
+			"Beta": errors.New("beta llm failed"),
+		},
+	}
+	products := []common.Product{
+		summaryProduct("Alpha", "alpha first"),
+		summaryProduct("Beta", "beta first"),
+		summaryProduct("Gamma", "gamma first"),
+		summaryProduct("Alpha", "alpha second"),
+		summaryProduct("Beta", "beta second"),
+		summaryProduct("Gamma", "gamma second"),
+	}
+
+	rewriteDuplicateTreeNames(context.Background(), common.Deps{Chat: chat}, "llm-1", products)
+
+	if got := jobErrs.Load(); got != 0 {
+		t.Fatalf("batch job returned %d non-nil errors, want 0 (best-effort)", got)
+	}
+	wantTitles := []string{
+		"Alpha One",
+		"Beta",
+		"Gamma One",
+		"Alpha Two",
+		"Beta (2)",
+		"Gamma Two",
+	}
+	for i, want := range wantTitles {
+		if got := products[i].Meta["title"]; got != want {
+			t.Errorf("products[%d] title = %v, want %q", i, got, want)
+		}
+	}
+}
+
+func TestRewriteDuplicateTreeNamesCanceledContextSkipsLLM(t *testing.T) {
+	previous := batchSubmitter
+	defer SetBatchSubmitter(previous)
+
+	var submitCalls atomic.Int32
+	SetBatchSubmitter(func(_ context.Context, jobs []func() error) error {
+		submitCalls.Add(1)
+		for _, job := range jobs {
+			if err := job(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	chat := &titleGroupChat{
+		responses: map[string]string{
+			"Alpha": `[{"id":"0","name":"Alpha One"},{"id":"1","name":"Alpha Two"}]`,
+			"Beta":  `[{"id":"0","name":"Beta One"},{"id":"1","name":"Beta Two"}]`,
+		},
+	}
+	products := []common.Product{
+		summaryProduct("Alpha", "alpha first"),
+		summaryProduct("Alpha", "alpha second"),
+		summaryProduct("Beta", "beta first"),
+		summaryProduct("Beta", "beta second"),
+	}
+
+	rewriteDuplicateTreeNames(ctx, common.Deps{Chat: chat}, "llm-1", products)
+
+	if got := submitCalls.Load(); got != 0 {
+		t.Fatalf("batchSubmitter calls = %d, want 0 on canceled context", got)
+	}
+	if got := chat.calls.Load(); got != 0 {
+		t.Fatalf("LLM calls = %d, want 0 on canceled context", got)
+	}
+	wantTitles := []string{"Alpha", "Alpha (2)", "Beta", "Beta (2)"}
+	for i, want := range wantTitles {
+		if got := products[i].Meta["title"]; got != want {
+			t.Errorf("products[%d] title = %v, want %q", i, got, want)
+		}
 	}
 }
