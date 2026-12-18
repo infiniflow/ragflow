@@ -717,8 +717,10 @@ func (c *BigQueryConnector) rowToSourceDocument(row map[string]any, schema []big
 			semanticID = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(bigQueryValueString(value), "\n", " "), "\r", " "))
 			if semanticID == "" {
 				semanticID = "bigquery_record"
-			} else if len(semanticID) > 100 {
-				semanticID = semanticID[:100]
+			} else {
+				// Cap by runes: a byte cut can split a multi-byte character
+				// and leave an invalid UTF-8 document name.
+				semanticID = truncateRunes(semanticID, 100)
 			}
 		}
 	}

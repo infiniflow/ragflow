@@ -486,8 +486,10 @@ func (c *PostgreSQLConnector) rowToSourceDocument(row map[string]any, orderedCol
 			semanticID = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(fmt.Sprint(value), "\n", " "), "\r", " "))
 			if semanticID == "" {
 				semanticID = "database_record"
-			} else if len(semanticID) > 100 {
-				semanticID = semanticID[:100]
+			} else {
+				// Cap by runes: a byte cut can split a multi-byte character
+				// and leave an invalid UTF-8 document name.
+				semanticID = truncateRunes(semanticID, 100)
 			}
 		}
 	}
