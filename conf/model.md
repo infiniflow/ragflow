@@ -187,6 +187,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Demon Route** | OpenAI-compatible router |
 | **EmpirioLabs AI** | AI inference provider |
 | **FuturMix** | Multi-provider aggregator |
+| **GenMagic** | Multi-provider OpenAI-compatible API serving 450+ text, vision, image, and video models at https://genmagic.co/api/v1 |
 | **GiteeAI** | Chinese aggregator |
 | **GreenNode** | VNG Cloud model-as-a-service: OpenAI-compatible chat, embedding and rerank for self-hosted (GLM, Qwen, Gemma) and third-party (DeepSeek, MiniMax, Kimi, Claude, GPT, etc.) models, with a 10 requests/minute default account limit |
 | **GreenPT** | GLM-based models |
