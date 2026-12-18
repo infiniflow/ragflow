@@ -14,9 +14,7 @@ import ast
 import textwrap
 from pathlib import Path
 
-TASK_EXECUTOR = (
-    Path(__file__).resolve().parents[4] / "rag" / "svr" / "task_executor.py"
-)
+TASK_EXECUTOR = Path(__file__).resolve().parents[4] / "rag" / "svr" / "task_executor.py"
 SOURCE = TASK_EXECUTOR.read_text()
 TREE = ast.parse(SOURCE)
 
@@ -43,18 +41,13 @@ def test_no_get_task_call_in_do_handle_task():
         if isinstance(node, ast.Call):
             f = node.func
             if isinstance(f, ast.Attribute) and f.attr == "get_task":
-                raise AssertionError(
-                    "do_handle_task calls TaskService.get_task (has write side effects)"
-                )
+                raise AssertionError("do_handle_task calls TaskService.get_task (has write side effects)")
 
 
 def test_callback_wrapper_records_failure_signal():
     """A local wrapper around set_progress must record prog < 0."""
     func = _do_handle_task()
-    wrappers = [
-        n for n in func.body
-        if isinstance(n, ast.FunctionDef) and n.name == "progress_callback"
-    ]
+    wrappers = [n for n in func.body if isinstance(n, ast.FunctionDef) and n.name == "progress_callback"]
     assert wrappers, "progress_callback wrapper not defined in do_handle_task"
     src = ast.get_source_segment(SOURCE, wrappers[0])
     assert "prog is not None and prog < 0" in src, "wrapper does not detect prog < 0"
@@ -78,14 +71,9 @@ def test_empty_chunk_branch_guards_on_failure_signal():
 
 def _extract_runtime_harness() -> str:
     """Build an executable harness from the REAL wrapper and branch source."""
-    wrapper = next(
-        n for n in _do_handle_task().body
-        if isinstance(n, ast.FunctionDef) and n.name == "progress_callback"
-    )
+    wrapper = next(n for n in _do_handle_task().body if isinstance(n, ast.FunctionDef) and n.name == "progress_callback")
     wrapper_src = textwrap.dedent(ast.get_source_segment(SOURCE, wrapper))
-    branch_src = textwrap.dedent(
-        ast.get_source_segment(SOURCE, _empty_chunk_if(_do_handle_task()))
-    )
+    branch_src = textwrap.dedent(ast.get_source_segment(SOURCE, _empty_chunk_if(_do_handle_task())))
     branch_src = textwrap.indent(branch_src, "    ").rstrip()
     assert branch_src.endswith("return"), "extracted branch should end in return"
     branch_src = branch_src[: -len("return")] + "return calls"
@@ -93,20 +81,16 @@ def _extract_runtime_harness() -> str:
         "def simulate(fail_first):\n"
         "    calls = []\n"
         "\n"
-        "    def _set_progress(prog=None, msg=\"Processing...\"):\n"
+        '    def _set_progress(prog=None, msg="Processing..."):\n'
         "        calls.append(prog)\n"
         "\n"
-        "    run_state = {\"failure_signaled\": False}\n"
-        "\n"
-        + textwrap.indent(wrapper_src, "    ")
-        + "\n\n"
+        '    run_state = {"failure_signaled": False}\n'
+        "\n" + textwrap.indent(wrapper_src, "    ") + "\n\n"
         "    if fail_first:\n"
-        "        progress_callback(-1, msg=\"parser exploded\")\n"
+        '        progress_callback(-1, msg="parser exploded")\n'
         "\n"
         "    chunks = []\n"
-        "    task_document_name = \"doc.pdf\"\n"
-        + branch_src
-        + "\n"
+        '    task_document_name = "doc.pdf"\n' + branch_src + "\n"
     )
 
 
@@ -131,3 +115,149 @@ def test_runtime_genuinely_empty_document_completes():
     second = _run_simulation(False)
     assert first == second, "simulation is not deterministic"
     assert first == [1.0], f"expected [1.0], got {first}"
+
+
+# ---------------------------------------------------------------------------
+# The default Python worker (TE_RUN_MODE=0) runs TaskManager.run_refactored_task
+# -> TaskHandler, not do_handle_task. The same guarantee has to hold there: a
+# parser that reported -1 and produced no chunks must not be completed at 1.0
+# by the refactored handler's empty-chunk branch.
+# ---------------------------------------------------------------------------
+
+REFACTOR_DIR = Path(__file__).resolve().parents[4] / "rag" / "svr" / "task_executor_refactor"
+CONTEXT_SOURCE = (REFACTOR_DIR / "task_context.py").read_text()
+HANDLER_SOURCE = (REFACTOR_DIR / "task_handler.py").read_text()
+PDF_PARSER_SOURCE = (Path(__file__).resolve().parents[4] / "deepdoc" / "parser" / "pdf_parser.py").read_text()
+
+
+def _refactored_empty_chunk_if() -> ast.If:
+    """Find the ``if not chunks:`` guard in TaskHandler._run_standard_chunking_impl."""
+    tree = ast.parse(HANDLER_SOURCE)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run_standard_chunking_impl":
+            for child in ast.walk(node):
+                if isinstance(child, ast.If) and isinstance(child.test, ast.UnaryOp):
+                    operand = child.test.operand
+                    if isinstance(operand, ast.Name) and operand.id == "chunks":
+                        return child
+    raise AssertionError("refactored empty-chunk branch not found")
+
+
+def _failure_guard(branch: ast.If) -> ast.If:
+    """Find the ``if ctx.failure_signaled:`` guard inside the empty-chunk branch."""
+    for node in branch.body:
+        if isinstance(node, ast.If):
+            segment = ast.get_source_segment(HANDLER_SOURCE, node) or ""
+            if "failure_signaled" in segment:
+                return node
+    raise AssertionError("refactored empty-chunk branch has no failure guard")
+
+
+def test_refactored_context_records_failure_signal():
+    """TaskContext's bound callback must record prog < 0 and expose it."""
+    tree = ast.parse(CONTEXT_SOURCE)
+    init = next(
+        (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "__init__"),
+        None,
+    )
+    assert init is not None
+    wrappers = [n for n in init.body if isinstance(n, ast.FunctionDef) and n.name == "_progress_cb"]
+    assert wrappers, "TaskContext.__init__ does not wrap the bound progress callback"
+    src = ast.get_source_segment(CONTEXT_SOURCE, wrappers[0])
+    assert "prog is not None and prog < 0" in src, "wrapper does not detect negative progress"
+    assert "self._failure_signaled = True" in src, "wrapper does not record the failure"
+    assert "bound_progress(prog=prog, msg=msg)" in src, "wrapper must forward to the bound callback"
+    assert "def failure_signaled" in CONTEXT_SOURCE, "TaskContext does not expose failure_signaled"
+
+
+def test_refactored_empty_chunk_branch_keeps_failure():
+    """The refactored branch must not write 1.0 once a failure was signaled."""
+    branch = _refactored_empty_chunk_if()
+    guard = _failure_guard(branch)
+    then_src = " ".join(ast.get_source_segment(HANDLER_SOURCE, n) or "" for n in guard.body)
+    assert "1.0" not in then_src, "failure path must not write progress=1.0"
+    assert "return" in then_src, "failure path must return before the completion write"
+    after_guard = branch.body[branch.body.index(guard) + 1 :]
+    assert after_guard, "no clean-empty completion path left after the guard"
+    after_src = " ".join(ast.get_source_segment(HANDLER_SOURCE, n) or "" for n in after_guard)
+    assert "prog=1.0" in after_src, "clean empty result must still complete at 1.0"
+
+
+def _extract_refactored_harness() -> str:
+    branch_src = textwrap.dedent(ast.get_source_segment(HANDLER_SOURCE, _refactored_empty_chunk_if()))
+    return (
+        "import asyncio\n"
+        "\n"
+        "def timer():\n"
+        "    return 0.0\n"
+        "\n"
+        "class Recorder:\n"
+        "    def __init__(self):\n"
+        "        self.records = []\n"
+        "    def record(self, key, value):\n"
+        "        self.records.append((key, value))\n"
+        "\n"
+        "class Ctx:\n"
+        "    def __init__(self, calls, failure_signaled):\n"
+        "        self.name = 'doc.pdf'\n"
+        "        self.calls = calls\n"
+        "        self.failure_signaled = failure_signaled\n"
+        "        self.recording_context = Recorder()\n"
+        "    def progress_cb(self, prog=None, msg='Processing...'):\n"
+        "        self.calls.append(prog)\n"
+        "\n"
+        "class Handler:\n"
+        "    async def _run_document_post_chunking_if_last(self, *args):\n"
+        "        return True\n"
+        "\n"
+        "async def run_branch(ctx, chunks, embedding_model, vector_size, task_start_ts, self):\n" + textwrap.indent(branch_src, "    ") + "\n"
+        "async def simulate(failure_signaled):\n"
+        "    calls = []\n"
+        "    ctx = Ctx(calls, failure_signaled)\n"
+        "    await run_branch(ctx, [], None, 0, 0.0, Handler())\n"
+        "    return calls, ctx.recording_context.records\n"
+    )
+
+
+def _run_refactored_simulation(failure_signaled: bool):
+    import asyncio
+
+    namespace = {}
+    exec(_extract_refactored_harness(), namespace)
+    return asyncio.run(namespace["simulate"](failure_signaled))
+
+
+def test_refactored_failed_parser_keeps_failure_state():
+    """Default worker: parser reported -1, zero chunks -> no progress=1.0."""
+    first = _run_refactored_simulation(True)
+    second = _run_refactored_simulation(True)
+    assert first == second, "simulation is not deterministic"
+    calls, records = first
+    assert 1.0 not in calls, f"progress=1.0 written over a failure: {calls}"
+    assert calls == [None], f"expected one message-only update, got {calls}"
+    assert ("task_status", "failed") in records, f"task not recorded as failed: {records}"
+
+
+def test_refactored_clean_empty_document_completes():
+    """Default worker: no failure, zero chunks -> terminal progress=1.0."""
+    first = _run_refactored_simulation(False)
+    second = _run_refactored_simulation(False)
+    assert first == second, "simulation is not deterministic"
+    calls, records = first
+    assert calls == [None, 1.0], f"expected message then 1.0, got {calls}"
+    assert ("task_status", "completed") in records, f"task not recorded as completed: {records}"
+
+
+def test_vision_parser_no_text_diagnostic_is_not_terminal():
+    """VisionParser's empty-batch diagnostic must not carry progress=1.0."""
+    tree = ast.parse(PDF_PARSER_SOURCE)
+    diagnostics = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and node.args:
+            segment = ast.get_source_segment(PDF_PARSER_SOURCE, node) or ""
+            if "vision model returned no text" in segment:
+                diagnostics.append(node.args[0])
+    assert diagnostics, "VisionParser no-text diagnostic not found"
+    for first_arg in diagnostics:
+        assert not (isinstance(first_arg, ast.Constant) and first_arg.value == 1.0), "VisionParser still reports the no-text diagnostic at progress=1.0"
+        assert isinstance(first_arg, ast.Constant) and first_arg.value is None, "VisionParser's no-text diagnostic should carry no progress value"
