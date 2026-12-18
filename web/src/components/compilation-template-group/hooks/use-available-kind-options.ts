@@ -15,55 +15,50 @@
  */
 
 import { CompilationTemplateKind } from '@/constants/compilation';
-import { FormSchemaType } from '../schema';
 import { useMemo } from 'react';
 import { UseFormReturn, useWatch } from 'react-hook-form';
+import { FormSchemaType, TemplateSchemaType } from '../schema';
+
+type KindOption = { label: string; value: string };
+
+export const getAvailableKindOptions = (
+  templates: Pick<TemplateSchemaType, 'kind'>[],
+  kindOptions: KindOption[],
+  selectedTemplateIndex?: number,
+) => {
+  const selectedKind =
+    selectedTemplateIndex === undefined
+      ? undefined
+      : templates[selectedTemplateIndex]?.kind;
+  const otherTemplates = templates.filter(
+    (_, index) => index !== selectedTemplateIndex,
+  );
+  const usedKinds = new Set(otherTemplates.map((template) => template.kind));
+  const hasWiki = usedKinds.has(CompilationTemplateKind.Artifacts);
+
+  return kindOptions.filter(({ value }) => {
+    if (value === selectedKind) return true;
+    if (hasWiki || usedKinds.has(value)) return false;
+    return (
+      value !== CompilationTemplateKind.Artifacts || otherTemplates.length === 0
+    );
+  });
+};
 
 export const useAvailableKindOptions = (
   form: UseFormReturn<FormSchemaType>,
-  kindOptions: { label: string; value: string }[],
+  kindOptions: KindOption[],
   selectedTemplateIndex: number,
 ) => {
-  const kind = useWatch({
-    control: form.control,
-    name: `templates.${selectedTemplateIndex}.kind`,
-  });
-
   const templates = useWatch({ control: form.control, name: 'templates' });
 
-  const availableKindOptions = useMemo(() => {
-    const otherSelectedKinds = new Set(
-      templates
-        ?.filter((_, index) => index !== selectedTemplateIndex)
-        .map((template) => template.kind)
-        .filter((value): value is string => Boolean(value)) ?? [],
-    );
-
-    const hasOtherNonArtifactsKind = Array.from(otherSelectedKinds).some(
-      (value) => value !== CompilationTemplateKind.Artifacts,
-    );
-    const hasOtherArtifactsKind = otherSelectedKinds.has(
-      CompilationTemplateKind.Artifacts,
-    );
-
-    return kindOptions.filter((option) => {
-      if (option.value === kind) return true;
-      if (otherSelectedKinds.has(option.value)) return false;
-      if (
-        hasOtherNonArtifactsKind &&
-        option.value === CompilationTemplateKind.Artifacts
-      ) {
-        return false;
-      }
-      if (
-        hasOtherArtifactsKind &&
-        option.value !== CompilationTemplateKind.Artifacts
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [kindOptions, kind, selectedTemplateIndex, templates]);
-
-  return availableKindOptions;
+  return useMemo(
+    () =>
+      getAvailableKindOptions(
+        templates ?? [],
+        kindOptions,
+        selectedTemplateIndex,
+      ),
+    [kindOptions, selectedTemplateIndex, templates],
+  );
 };
