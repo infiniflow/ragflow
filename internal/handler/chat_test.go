@@ -178,6 +178,31 @@ func TestPatchChatHandlerSuccess(t *testing.T) {
 	}
 }
 
+func TestChatUpdateRejectsRoundedCompressionBudget(t *testing.T) {
+	db := setupChatHandlerTestDB(t)
+	createChatHandlerTestChat(t, db, "chat-1", "user-1")
+	h := NewChatHandler(service.NewChatService(), service.NewUserService())
+	for _, method := range []string{"PUT", "PATCH"} {
+		for _, literal := range []string{"1.00000000000000001", "1e-400", "128"} {
+			payload := `{"prompt_config":{"knowledge_compression_tokens":` + literal + `}}`
+			c, w := setupGinContextWithUser(method, "/api/v1/chats/chat-1", payload)
+			c.Params = []gin.Param{{Key: "chat_id", Value: "chat-1"}}
+			if method == "PUT" {
+				h.UpdateChat(c)
+			} else {
+				h.PatchChat(c)
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if (resp["code"] == float64(common.CodeSuccess)) != (literal == "128") {
+				t.Errorf("%s budget %s: code=%v message=%v", method, literal, resp["code"], resp["message"])
+			}
+		}
+	}
+}
+
 func TestUpdateChatHandlerRejectsNonOwner(t *testing.T) {
 	db := setupChatHandlerTestDB(t)
 	createChatHandlerTestChat(t, db, "chat-1", "tenant-2")

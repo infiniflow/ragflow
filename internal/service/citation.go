@@ -429,6 +429,10 @@ var slotCitationPattern = regexp.MustCompile(`(?i)\[\s*(?:ID\s*[:： ]*\s*)?slot
 // it, and no chunk resolves through it, so it must be normalized defensively.
 var rangeCitationPattern = regexp.MustCompile(`(?i)\[\s*ID\s*[:： ]*\s*([0-9]+)\s*[-–—~～]\s*([0-9]+)\s*\]`)
 
+// Retain a trailing URL, even if the scheme is split across deltas.
+// Otherwise a query parameter can look like a standalone ref.
+var citationStreamURLTail = regexp.MustCompile(`(?i)\bhttps?:(?:/|//[^\s<>()]*)?$`)
+
 // Keep an unfinished citation until its closing delimiter arrives. Retaining
 // the trailing word also preserves the word boundaries used by refN markers.
 var citationStreamTailPattern = regexp.MustCompile(`(?i)[\[(【][\s*idslotref:=：0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}–—~～-]*$|#{1,2}(?:[0-9]+\$?)?$|\bref\s*[:=]?\s*[0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]*$|\w+$`)
@@ -445,28 +449,77 @@ func stripCitations(text string) string {
 	return text
 }
 
+// A nil scope leaves standard retrieval unchanged. Compressed prompts keep
+// the original pool positions even when a passage in the middle is omitted.
+type citationScope []bool
+
+func (scope citationScope) filter(text string) string {
+	text = RepairBadCitationFormats(text)
+	if scope == nil {
+		return text
+	}
+	return CitationMarkerPattern.ReplaceAllStringFunc(text, func(marker string) string {
+		digits := CitationMarkerPattern.FindStringSubmatch(marker)[1]
+		i, err := strconv.Atoi(normalizeArabicDigits(digits))
+		if err != nil || i >= len(scope) {
+			// An ordinary bracketed year or number need not be a citation.
+			if !strings.HasPrefix(marker, "[ID:") {
+				return marker
+			}
+			return ""
+		}
+		if !scope[i] {
+			return ""
+		}
+		return marker
+	})
+}
+
+// Keep slots aligned for InsertCitations. An empty row has no ID to hydrate
+// and no vector to score. The full rows remain available for opening links.
+func (scope citationScope) scoringChunks(chunks []map[string]any) []map[string]any {
+	if scope == nil {
+		return chunks
+	}
+	scoring := make([]map[string]any, len(chunks))
+	for i, chunk := range chunks {
+		if i < len(scope) && scope[i] {
+			scoring[i] = chunk
+		} else {
+			scoring[i] = map[string]any{}
+		}
+	}
+	return scoring
+}
+
 type citationStreamFilter struct {
 	pending string
+	scope   citationScope
+}
+
+func (f *citationStreamFilter) filter(text string) string {
+	if f.scope != nil {
+		return f.scope.filter(text)
+	}
+	return stripCitations(text)
 }
 
 func (f *citationStreamFilter) write(delta string) string {
 	f.pending += delta
 	end := len(f.pending)
 	if tail := citationStreamTailPattern.FindStringIndex(f.pending); tail != nil {
-		// A complete URL can end in a query parameter such as `?ref=12`.
-		// Keep that span together so URL context is still available when
-		// stripCitations checks the standalone ref marker.
-		if !citationIndexInsideURL(f.pending, tail[0]) {
-			end = tail[0]
-		}
+		end = tail[0]
 	}
-	text := stripCitations(f.pending[:end])
+	if url := citationStreamURLTail.FindStringIndex(f.pending); url != nil {
+		end = min(end, url[0])
+	}
+	text := f.filter(f.pending[:end])
 	f.pending = f.pending[end:]
 	return text
 }
 
 func (f *citationStreamFilter) flush() string {
-	text := stripCitations(f.pending)
+	text := f.filter(f.pending)
 	f.pending = ""
 	return text
 }

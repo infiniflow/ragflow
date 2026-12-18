@@ -452,7 +452,11 @@ func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
 	}
 
 	var req map[string]interface{}
-	if err := c.ShouldBindJSON(&req); err != nil {
+	// Match Create: preserve the literal until the token budget has
+	// been checked. Decoding to float64 can turn a fraction into zero.
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.UseNumber()
+	if err := decoder.Decode(&req); err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
