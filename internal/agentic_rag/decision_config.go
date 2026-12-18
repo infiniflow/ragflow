@@ -27,6 +27,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 )
@@ -34,7 +35,8 @@ import (
 // The judge used to be a process-wide singleton built from the environment.
 // It is now resolved per run from what the operator configured in the UI:
 //
-//	chat.decision_id  ->  user_tenant.decision_id  ->  the env-configured backend
+//	chat.decision_id -> user_tenant.decision_id -> Tenant/system role default
+//	-> the env-configured backend
 //
 // The env backend stays as the last step so an existing deployment keeps its
 // behaviour until it configures a model in the UI, and so a run that carries no
@@ -106,8 +108,8 @@ func resolveDecisionBackend(ctx context.Context) *decisionBackend {
 	}
 
 	// The cache key carries the tenant: a model id resolved for one tenant
-	// carries that tenant's credential and endpoint, and buildDecisionBackendFromModel's
-	// ownership check only runs on a miss. Keyed by model id alone, a second
+	// carries that tenant's credential and endpoint, and the authorization
+	// check only runs on a miss. Keyed by model id alone, a second
 	// tenant that names the same id within the TTL would receive the first
 	// tenant's backend without the check ever running.
 	cacheKey := scope.tenantID + "\x00" + scope.userID + "\x00" + modelID
@@ -119,9 +121,9 @@ func resolveDecisionBackend(ctx context.Context) *decisionBackend {
 		return entry.backend
 	}
 
-	backend := buildDecisionBackendFromModel(ctx, scope, modelID)
+	backend := buildDecisionBackendFromResolvedModel(ctx, scope, modelID, "")
 	if backend == nil {
-		// An explicit selection must not send evidence to another provider.
+		// An explicit selection must not send evidence to an inaccessible provider.
 		// Leave failures uncached so a repaired configuration takes effect.
 		return nil
 	}
@@ -132,8 +134,8 @@ func resolveDecisionBackend(ctx context.Context) *decisionBackend {
 	return backend
 }
 
-// decisionModelIDFor resolves the configured model id: the chat's own override
-// first, then the tenant default.
+// decisionModelIDFor resolves the configured model id: the chat's own override,
+// the user's explicit choice, then Tenant and system role defaults.
 func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 	if dao.DB == nil {
 		// No database at all (CLI, unit tests): there is no configuration to
@@ -144,9 +146,10 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 	if scope.chatID != "" {
 		var chat entity.Chat
 		if err := dao.DB.Where("id = ?", scope.chatID).First(&chat).Error; err == nil {
-			if id := resolvedDecisionID(chat.TenantDecisionID, chat.DecisionID); id != "" {
-				warnDecisionGroupRef(ctx, id)
-				return id
+			if chat.DecisionID != nil {
+				if id := strings.TrimSpace(*chat.DecisionID); id != "" {
+					return id
+				}
 			}
 		}
 	}
@@ -160,87 +163,112 @@ func decisionModelIDFor(ctx context.Context, scope decisionScope) string {
 			membership, err = membershipDAO.GetOwnerByTenantID(ctx, dao.DB, scope.tenantID)
 		}
 		if err == nil && membership != nil {
-			if id := resolvedDecisionID(membership.TenantDecisionID, membership.DecisionID); id != "" {
-				warnDecisionGroupRef(ctx, id)
+			if membership.DecisionID != nil {
+				if id := strings.TrimSpace(*membership.DecisionID); id != "" {
+					return id
+				}
+			}
+			if id, roleErr := decisionRoleDefaultModelReference(ctx, dao.DB, scope.tenantID, membership); roleErr == nil && id != "" {
 				return id
+			} else if roleErr != nil {
+				common.WarnCtx(ctx, "agentic_rag: load role default decision model", zap.Error(roleErr))
 			}
 		}
 	}
 	return ""
 }
 
-// warnDecisionGroupRef surfaces a configuration gap: the decision backend
-// does not participate in model groups — it looks the id up as a single
-// tenant_model row and has no group failover — so a gp- reference can never
-// resolve to a member and the judge uses its local fallback.
-// The warning makes that visible instead of silently swallowing the
-// misconfiguration.
-func warnDecisionGroupRef(ctx context.Context, id string) {
-	if _, isGroup := common.ParseGroupModelRef(id); isGroup {
-		common.WarnCtx(ctx, "decision: a gp- model-group reference is configured, but the decision backend does not support model groups or their failover; it will use the local fallback",
-			zap.String("decision_ref", id))
-	}
-}
-
-// resolvedDecisionID prefers the resolved tenant_model row id over the value the
-// operator typed.
-//
-// DecisionID holds whatever the caller sent — typically the composite
-// "name@provider@type" string — while TenantDecisionID holds the row id that
-// string resolved to at save time, which is what the model lookup keys on. Older
-// rows stored the row id in DecisionID, so that stays the fallback rather than
-// being ignored.
-func resolvedDecisionID(rowID, requested *string) string {
-	if rowID != nil {
-		if id := strings.TrimSpace(*rowID); id != "" {
-			return id
-		}
-	}
-	if requested != nil {
-		return strings.TrimSpace(*requested)
-	}
-	return ""
-}
-
 // buildDecisionBackendFromModel turns a configured model row into a backend.
 //
-// The credential and the endpoint live on the model's INSTANCE, not on the
-// model row: several tenants can share one instance, and re-keying the instance
-// must not mean re-picking the model. Returns nil when the row is missing, of
-// the wrong type, or belongs to another tenant — all of which mean "this
-// configuration is not usable", not "the judge is down".
+// The credential and endpoint live on the model's instance, not on the model
+// row. Returns nil when the row is missing, has the wrong type, or the current
+// run is not authorized to use it; those mean "configuration unavailable",
+// not "the judge is down".
 func buildDecisionBackendFromModel(ctx context.Context, scope decisionScope, modelID string) *decisionBackend {
+	return buildDecisionBackendFromResolvedModel(ctx, scope, modelID, "")
+}
+
+// buildDecisionBackendFromResolvedModel is the group-aware core. memberID is the
+// concrete tenant_model row the backend came from when modelID is a gp- group
+// reference; the failover loop uses it to retire exactly that member. A plain
+// model ID leaves it empty, which keeps failover a no-op for non-group mounts.
+func buildDecisionBackendFromResolvedModel(ctx context.Context, scope decisionScope, modelID, memberID string) *decisionBackend {
 	if dao.DB == nil {
 		return nil
 	}
 
 	var model entity.TenantModel
-	if err := dao.DB.Where("id = ? AND status = ?", modelID, "active").First(&model).Error; err != nil {
-		common.WarnCtx(ctx, "agentic_rag: configured decision model not found",
-			zap.String("model_id", modelID), zap.Error(err))
-		return nil
-	}
-	if entity.ModelType(model.ModelType).Has(entity.ModelTypeDecision) == false {
-		common.WarnCtx(ctx, "agentic_rag: configured model is not a decision model",
-			zap.String("model_id", modelID), zap.Int("model_type", model.ModelType))
-		return nil
-	}
-
 	var instance entity.TenantModelInstance
-	if err := dao.DB.Where("id = ? AND status = ?", model.InstanceID, "active").First(&instance).Error; err != nil {
-		common.WarnCtx(ctx, "agentic_rag: active decision model instance not found",
-			zap.String("instance_id", model.InstanceID), zap.Error(err))
-		return nil
-	}
-
-	// The model row carries no tenant column, so ownership is checked through
-	// its provider. Skipping the check when the run has no tenant is deliberate:
-	// a CLI or test run has no tenant to match and must not lose its judge.
 	var provider entity.TenantModelProvider
-	if err := dao.DB.Where("id = ?", instance.ProviderID).First(&provider).Error; err != nil ||
-		(scope.tenantID != "" && provider.TenantID != scope.tenantID) {
-		common.WarnCtx(ctx, "agentic_rag: decision model provider is missing or belongs to another tenant",
-			zap.String("model_id", modelID), zap.String("tenant_id", scope.tenantID))
+	if groupID, ok := common.ParseGroupModelRef(modelID); ok {
+		if err := authorizeDecisionModelGroupUse(ctx, scope, groupID); err != nil {
+			common.WarnCtx(ctx, "agentic_rag: decision model group is not accessible",
+				zap.String("group_id", groupID), zap.Error(err))
+			return nil
+		}
+		members, err := transaction.ListActiveGroupMembers(ctx, dao.DB, groupID, entity.ModelTypeDecision)
+		if err != nil {
+			common.WarnCtx(ctx, "agentic_rag: list decision model group members",
+				zap.String("group_id", groupID), zap.Error(err))
+			return nil
+		}
+		for _, candidate := range members {
+			if candidate == nil || !entity.ModelType(candidate.ModelType).Has(entity.ModelTypeDecision) {
+				continue
+			}
+			var candidateInstance entity.TenantModelInstance
+			if err := dao.DB.Where("id = ? AND status = ?", candidate.InstanceID, "active").First(&candidateInstance).Error; err != nil {
+				continue
+			}
+			var candidateProvider entity.TenantModelProvider
+			if err := dao.DB.Where("id = ?", candidate.ProviderID).First(&candidateProvider).Error; err != nil {
+				continue
+			}
+			if candidate.ProviderID != candidateProvider.ID || candidate.InstanceID != candidateInstance.ID || candidateInstance.ProviderID != candidateProvider.ID {
+				continue
+			}
+			if err := authorizeDecisionModelUse(ctx, scope, &candidateProvider, &candidateInstance, candidate); err != nil {
+				continue
+			}
+			model, instance, provider = *candidate, candidateInstance, candidateProvider
+			modelID, memberID = candidate.ID, candidate.ID
+			break
+		}
+		if model.ID == "" {
+			common.WarnCtx(ctx, "agentic_rag: decision model group has no accessible active member",
+				zap.String("group_id", groupID))
+			return nil
+		}
+	} else {
+		if err := dao.DB.Where("id = ? AND status = ?", modelID, "active").First(&model).Error; err != nil {
+			common.WarnCtx(ctx, "agentic_rag: configured decision model not found",
+				zap.String("model_id", modelID), zap.Error(err))
+			return nil
+		}
+		if !entity.ModelType(model.ModelType).Has(entity.ModelTypeDecision) {
+			common.WarnCtx(ctx, "agentic_rag: configured model is not a decision model",
+				zap.String("model_id", modelID), zap.Int("model_type", model.ModelType))
+			return nil
+		}
+		if err := dao.DB.Where("id = ? AND status = ?", model.InstanceID, "active").First(&instance).Error; err != nil {
+			common.WarnCtx(ctx, "agentic_rag: active decision model instance not found",
+				zap.String("instance_id", model.InstanceID), zap.Error(err))
+			return nil
+		}
+		if err := dao.DB.Where("id = ?", instance.ProviderID).First(&provider).Error; err != nil {
+			common.WarnCtx(ctx, "agentic_rag: decision model provider is missing",
+				zap.String("model_id", modelID), zap.String("tenant_id", scope.tenantID), zap.Error(err))
+			return nil
+		}
+		if err := authorizeDecisionModelUse(ctx, scope, &provider, &instance, &model); err != nil {
+			common.WarnCtx(ctx, "agentic_rag: decision model is not accessible",
+				zap.String("model_id", modelID), zap.String("tenant_id", scope.tenantID), zap.Error(err))
+			return nil
+		}
+	}
+	if model.ProviderID != provider.ID || model.InstanceID != instance.ID || instance.ProviderID != provider.ID {
+		common.WarnCtx(ctx, "agentic_rag: decision model/provider/instance relationship is inconsistent",
+			zap.String("model_id", model.ID), zap.String("instance_id", instance.ID), zap.String("provider_id", provider.ID))
 		return nil
 	}
 
@@ -265,6 +293,7 @@ func buildDecisionBackendFromModel(ctx context.Context, scope decisionScope, mod
 	backend.driver = driver
 	backend.providerName = provider.ProviderName
 	backend.instanceID = instance.ID
+	backend.memberID = memberID
 	backend.apiConfig.Region = new(extra["region"])
 	backend.apiConfig.BaseURL = new(baseURL)
 	common.InfoCtx(ctx, "agentic_rag: decision model resolved from configuration",

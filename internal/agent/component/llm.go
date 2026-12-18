@@ -23,7 +23,7 @@
 // Model invocation is abstracted behind a small ChatInvoker interface so
 // tests can inject a stub without touching the network. The default
 // ChatInvoker is built around models.NewEinoChatModel so production paths
-// flow through the eino bridge (plan §2.11.6 D1).
+// flow through the eino bridge.
 package component
 
 import (
@@ -144,7 +144,7 @@ type LLMInput struct {
 	Thinking                 string // "enabled" | "disabled"
 }
 
-// LLMOutput mirrors the outputs map (per plan §2.11.3 row 5):
+// LLMOutput mirrors the outputs map:
 //
 //	"content" string, "model" string, "stopped" bool, "tokens" int
 //
@@ -171,7 +171,7 @@ type ChatInvokeResponse = chat.Response
 
 // SetDefaultChatInvoker delegates to the shared chat package singleton (test
 // helper). Pass nil to restore the "not configured" state. The production
-// einoChatInvoker is registered at boot in cmd/server_main.go.
+// einoChatInvoker is registered at boot in cmd/ragflow_server.go.
 func SetDefaultChatInvoker(inv ChatInvoker) {
 	if inv == nil {
 		chat.SetDefaultInvoker(nil)
@@ -746,30 +746,32 @@ func (c *LLMComponent) invokeStreamNow(ctx context.Context, db *gorm.DB, inputs 
 	}
 
 	resp, usedReq, err := streamChatWithGroupFailover(ctx, db, fo, inv, req,
-		func(delta string, isThink bool) error {
+		func(delta string, isThink bool) (bool, error) {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
-			if sink != nil {
-				if isThink {
-					sink("", delta)
-				} else {
-					sink(delta, "")
-				}
+			if sink == nil || delta == "" {
+				return false, nil
 			}
-			return nil
+			if isThink {
+				sink("", delta)
+			} else {
+				sink(delta, "")
+			}
+			return true, nil
 		},
-		func(thinking, content string) error {
-			if sink != nil {
-				if thinking != "" {
-					sink("", thinking)
-				}
-				if content != "" {
-					sink(content, "")
-				}
+		func(thinking, content string) (bool, error) {
+			if sink == nil {
+				return false, nil
 			}
-			return nil
-		})
+			if thinking != "" {
+				sink("", thinking)
+			}
+			if content != "" {
+				sink(content, "")
+			}
+			return thinking != "" || content != "", nil
+		}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("component: LLM.Invoke: %w", err)
 	}
@@ -1105,12 +1107,12 @@ func (c *LLMComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[strin
 		}
 
 		resp, _, err := streamChatWithGroupFailover(ctx, db, fo, inv, req,
-			func(delta string, isThink bool) error {
+			func(delta string, isThink bool) (bool, error) {
 				if ctx.Err() != nil {
-					return ctx.Err()
+					return false, ctx.Err()
 				}
 				if delta == "" {
-					return nil
+					return false, nil
 				}
 				chunk := map[string]any{}
 				if isThink {
@@ -1120,23 +1122,23 @@ func (c *LLMComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[strin
 				}
 				select {
 				case out <- chunk:
-					return nil
+					return true, nil
 				case <-ctx.Done():
-					return ctx.Err()
+					return false, ctx.Err()
 				}
 			},
-			func(thinking, content string) error {
+			func(thinking, content string) (bool, error) {
 				chunk := map[string]any{
 					"thinking": thinking,
 					"content":  content,
 				}
 				select {
 				case out <- chunk:
-					return nil
+					return thinking != "" || content != "", nil
 				case <-ctx.Done():
-					return ctx.Err()
+					return false, ctx.Err()
 				}
-			})
+			}, nil)
 
 		if err != nil {
 			select {
@@ -1427,7 +1429,7 @@ func userMessageWithImages(user string, images []string) schema.Message {
 //	"base_url"    → "BaseURL"
 //
 // The v1 fixtures in internal/agent/dsl/testdata use the
-// short forms; without these aliases the v1→v2 conversion (plan §2.5)
+// short forms; without these aliases the v1→v2 conversion
 // would have to be run before the factory builds the component, which
 // the e2e compile+invoke path doesn't do.
 func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {

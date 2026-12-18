@@ -155,6 +155,10 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	return e.insertChunks(ctx, chunks, baseName, datasetID, language, "wait_for")
 }
 
+func (e *Engine) RefreshChunkIndex(ctx context.Context, index string) error {
+	return esoscommon.RefreshChunkIndex(ctx, e.client.Perform, index)
+}
+
 // InsertChunksNoRefresh inserts chunks without waiting for an index refresh:
 // they become visible on the index's normal refresh cycle (the KB index ships
 // with refresh_interval=1000ms), so the difference is at most a second of
@@ -295,7 +299,10 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		buf.WriteByte('\n')
 
 		// Document line: work with a copy to avoid mutating the original
-		docCopy := esoscommon.CopyFields(doc)
+		docCopy, err := esoscommon.CopyChunkFields(doc)
+		if err != nil {
+			return nil, err
+		}
 		docCopy["kb_id"] = datasetID
 		if !isMemoryIndex && docCopy["available_int"] == nil {
 			docCopy["available_int"] = 1
@@ -557,7 +564,10 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 		return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, chunkID)
 	}
 
-	doc := esoscommon.CopyFields(newValue)
+	doc, err := esoscommon.CopyChunkFields(newValue)
+	if err != nil {
+		return err
+	}
 	delete(doc, "id")
 
 	removeValue, _ := doc["remove"]

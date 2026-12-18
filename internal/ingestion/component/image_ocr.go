@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -58,29 +60,38 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 			return nil, fmt.Errorf("selected image OCR instance is disabled")
 		}
 		target := &selectedImageOCRTarget{driver: resolved.driver, modelName: model.ModelName, modelID: model.ID, apiConfig: resolved.apiConfig}
-		if !isPaddleOCRDriver(target.driver) {
-			return nil, fmt.Errorf("selected image OCR requires a PaddleOCR model")
+		resolver, ok := target.driver.(modelModule.ImageOCREndpointResolver)
+		if !ok {
+			return nil, fmt.Errorf("selected image OCR: unsupported OCR driver %q", target.driver.Name())
 		}
 		baseURL := strings.TrimSpace(stringValue(target.apiConfig.BaseURL))
-		if baseURL == "" {
-			baseURL = modelModule.ProviderJSONConfigValueFromAPIConfig(target.apiConfig,
-				"paddleocr_base_url", "PADDLEOCR_BASE_URL", "paddleocr_api_url", "PADDLEOCR_API_URL")
-		}
-		if baseURL == "" && target.driver.Name() == "paddleocr" {
-			if provider := dao.GetModelProviderManager().FindProvider("PaddleOCR"); provider != nil {
-				baseURL = strings.TrimSpace(provider.URL["default"])
-				if baseURL != "" {
-					// An explicitly selected cloud model may still use its catalog
-					// endpoint. Make that choice observable without logging secrets.
-					common.WarnCtx(ctx, "selected image OCR falls back to cloud provider default endpoint",
-						zap.String("tenant_id", tenantID),
-						zap.String("model_id", model.ID),
-						zap.String("instance_id", instance.ID))
+		// PaddleOCR keeps its historical endpoint resolution and observable
+		// fallback warning here (it needs the request context and tenant IDs).
+		if isPaddleOCRDriver(target.driver) {
+			if baseURL == "" {
+				baseURL = modelModule.ProviderJSONConfigValueFromAPIConfig(target.apiConfig,
+					"paddleocr_base_url", "PADDLEOCR_BASE_URL", "paddleocr_api_url", "PADDLEOCR_API_URL")
+			}
+			if baseURL == "" && target.driver.Name() == "paddleocr" {
+				if provider := dao.GetModelProviderManager().FindProvider("PaddleOCR"); provider != nil {
+					baseURL = strings.TrimSpace(provider.URL["default"])
+					if baseURL != "" {
+						common.WarnCtx(ctx, "selected image OCR falls back to cloud provider default endpoint",
+							zap.String("tenant_id", tenantID),
+							zap.String("model_id", model.ID),
+							zap.String("instance_id", instance.ID))
+					}
 				}
 			}
-		}
-		if baseURL == "" {
-			return nil, fmt.Errorf("selected image OCR instance has no base URL")
+			if baseURL == "" {
+				return nil, fmt.Errorf("selected image OCR instance has no base URL")
+			}
+		} else {
+			endpoint, err := resolver.ResolveImageOCREndpoint(target.apiConfig)
+			if err != nil || strings.TrimSpace(endpoint) == "" {
+				return nil, fmt.Errorf("selected image OCR instance has no usable endpoint")
+			}
+			baseURL = endpoint
 		}
 		target.apiConfig.BaseURL = &baseURL
 		return target, nil

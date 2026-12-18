@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -39,9 +55,9 @@ type Message struct {
 	ReasoningContent string `json:"-"`
 }
 
-// ToolCallSession mirrors Python's common.mcp_tool_call_conn.ToolCallSession protocol.
+// ToolCallSession executes tools within the calling turn deadline.
 type ToolCallSession interface {
-	ToolCall(name string, arguments map[string]interface{}) (string, error)
+	ToolCall(ctx context.Context, name string, arguments map[string]interface{}) (string, error)
 }
 
 // ModelDriver interface for model functionality
@@ -80,6 +96,17 @@ type ModelDriver interface {
 	ShowTask(ctx context.Context, taskID string, apiConfig *APIConfig) (*TaskResponse, error)
 
 	Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error)
+}
+
+// ImageOCREndpointResolver is an optional capability: the driver declares it
+// can parse images and resolves its own endpoint from configuration sources —
+// the instance URL, structured credentials, or a catalog-registered default
+// endpoint. An empty result or error means no safe endpoint and the caller must
+// fail explicitly. It must never fall back to process environment variables or
+// hardcoded localhost/default URLs for an explicitly selected image OCR model;
+// those sources belong to connection verification, not to parsing selection.
+type ImageOCREndpointResolver interface {
+	ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error)
 }
 
 type ChatResponse struct {

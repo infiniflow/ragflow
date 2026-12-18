@@ -14,6 +14,10 @@
  *  limitations under the License.
  */
 
+import {
+  chunkerImageValues,
+  withPipelineImageDefaults,
+} from '@/components/chunker-image-schema';
 import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
 import { Operator } from '@/constants/agent';
 import { additionalParserGlobalOptions } from '@/ee/utils/parser-global-options';
@@ -240,11 +244,10 @@ export function transformExtractorConfigToForm(
 /**
  * Converts TokenChunker config from API/DSL format to form format.
  * DSL:  { delimiters: ["\n"], overlapped_percent: 0.1, table_context_size: 10, image_context_size: 20 }
- * Form: { delimiters: [{ value: "\n" }], overlapped_percent: 10, image_table_context_window: 15, enable_children: false }
+ * Form: { delimiters: [{ value: "\n" }], overlapped_percent: 10, table_context_size: 10, image_context_size: 20, enable_children: false }
  */
-function transformTokenChunkerConfigToForm(
+function tokenChunkerFormFields(
   config: Record<string, any> | undefined,
-  { seedLegacyDelimiter = true } = {},
 ): Record<string, any> {
   if (!config) return {};
 
@@ -267,20 +270,18 @@ function transformTokenChunkerConfigToForm(
     result.overlapped_percent = Math.round(config.overlapped_percent * 100);
   }
 
-  // Merge table_context_size and image_context_size into image_table_context_window
-  const tableSize = Number(config.table_context_size ?? 0);
-  const imageSize = Number(config.image_context_size ?? 0);
-  result.image_table_context_window = Math.max(tableSize, imageSize);
+  return result;
+}
 
-  const normalized = normalizeTokenChunkerFormValues(result, {
-    seedLegacyDelimiter,
-  });
-
-  // Clean up DSL-only fields not in form schema
-  delete normalized.table_context_size;
-  delete normalized.image_context_size;
-
-  return normalized;
+function transformTokenChunkerConfigToForm(
+  config: Record<string, any> | undefined,
+  { seedLegacyDelimiter = true } = {},
+): Record<string, any> {
+  return config
+    ? normalizeTokenChunkerFormValues(tokenChunkerFormFields(config), {
+        seedLegacyDelimiter,
+      })
+    : {};
 }
 
 function transformGeneralChunkerConfigToForm(
@@ -291,9 +292,6 @@ function transformGeneralChunkerConfigToForm(
   const result = transformTokenChunkerConfigToForm(config, {
     seedLegacyDelimiter: false,
   });
-  result.table_context_size = Number(config?.table_context_size ?? 0);
-  result.image_context_size = Number(config?.image_context_size ?? 0);
-  delete result.image_table_context_window;
   delete result.delimiter_mode;
   return result;
 }
@@ -509,7 +507,7 @@ export function normalizeOperatorForm(
     case Operator.TokenChunker:
       return {
         ...cloneDeep(initialTokenChunkerValues),
-        ...rawForm,
+        ...(rawForm ? normalizeTokenChunkerFormValues(rawForm) : {}),
       };
     case Operator.GeneralChunker:
       return {
@@ -556,7 +554,10 @@ export function mergePipelineOperatorForm(
       applyExtractorDefinition(values, nodeForm),
     );
   }
-  const merged = normalizeOperatorForm(operatorId, values);
+  const merged = normalizeOperatorForm(operatorId, {
+    ...chunkerImageValues(nodeForm ?? {}),
+    ...values,
+  });
   if (operatorType !== Operator.Parser) {
     return merged;
   }
@@ -603,7 +604,10 @@ export function buildOperatorNode(
     // user overrides from API (now also form format)
     Object.assign(
       rawForm,
-      transformApiConfigToForm(operatorType, apiConfig), // Convert API config to form format, then merge (DSL template is baseline, API overrides)
+      // Normalize after merging so sparse overrides inherit the template's windows and delimiters.
+      operatorType === Operator.TokenChunker
+        ? tokenChunkerFormFields(apiConfig)
+        : transformApiConfigToForm(operatorType, apiConfig),
     );
   }
 
@@ -635,9 +639,10 @@ export function buildPipelineOperatorNodes(
     return [];
   }
 
+  const { nodes, edges } = dsl.graph;
   // Build source → target map from edges (pipeline is linear)
   const sourceToTarget = new Map<string, string>();
-  for (const edge of dsl.graph.edges) {
+  for (const edge of edges) {
     sourceToTarget.set(edge.source, edge.target);
   }
 
@@ -651,18 +656,19 @@ export function buildPipelineOperatorNodes(
 
   // Build a lookup from node ID → node
   const nodeById = new Map<string, RAGFlowNodeType>();
-  for (const node of dsl.graph.nodes) {
+  for (const node of nodes) {
     nodeById.set(node.id, node);
   }
 
   // Map ordered IDs to nodes, excluding File
-  return orderedIds
+  const orderedNodes = orderedIds
     .filter((id) => id !== FileNodeId)
     .map((id) => nodeById.get(id))
     .filter((node): node is RAGFlowNodeType => node !== undefined)
     .map((node) =>
       buildOperatorNode(node, pipelineParserConfig, dsl.components),
     );
+  return withPipelineImageDefaults(orderedNodes);
 }
 
 /**

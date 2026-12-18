@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -603,7 +619,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		if !isPipeline && doc.Name != nil {
 			family := componentpkg.ParserFileFamily(utility.GetFileExtension(*doc.Name))
 			if family != "" {
-				if declared, found := configDeclaredFamily(cleaned, family); found && !declared {
+				if declared, found := configDeclaredFamily(cleaned, family); found && !declared && !isImplicitGeneralParserFamily(effParserID, family) {
 					return nil, common.CodeDataError, fmt.Errorf("selected pipeline does not support file type %q", family)
 				}
 			}
@@ -958,8 +974,8 @@ func requestField[T any](value *T, present bool) *T {
 	return value
 }
 
-// validateDocumentName mirrors Python's validate_document_name: length check
-// (101), then extension check (101), then duplicate check (102).
+// validateDocumentName checks the new document name in order: length check
+// (101), extension check (101), then duplicate check (102).
 func (s *DocumentService) validateDocumentName(ctx context.Context, doc *entity.Document, newName string) (common.ErrorCode, error) {
 	if err := common.ValidateNameRunes(newName, common.NameLimit255); err != nil {
 		return common.CodeArgumentError, err
@@ -1434,15 +1450,15 @@ func (s *DocumentService) toUpdateDatasetDocumentResponse(ctx context.Context, d
 	}, nil
 }
 
-// validDocumentChunkMethods mirrors Python's UpdateDocumentReq chunk_method set.
+// validDocumentChunkMethods lists the allowed chunk_method values for document updates.
 var validDocumentChunkMethods = map[string]bool{
 	"naive": true, "manual": true, "qa": true, "table": true, "paper": true,
 	"book": true, "laws": true, "presentation": true, "picture": true,
 	"one": true, "knowledge_graph": true, "email": true, "tag": true,
 }
 
-// pythonFloatRepr formats a float the way Python's str()/repr() does:
-// integral floats keep a trailing ".0".
+// pythonFloatRepr formats a float so integral values keep a trailing ".0"
+// (e.g. 1.0) and non-integral values use compact general notation.
 func pythonFloatRepr(v float64) string {
 	if v == math.Trunc(v) {
 		return fmt.Sprintf("%.1f", v)
@@ -1450,8 +1466,9 @@ func pythonFloatRepr(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
-// pyRepr renders a decoded JSON value the way Python's repr() does, for
-// pydantic-style "Field: <f> - Message: <m> - Value: <v>" contract messages.
+// pyRepr renders a decoded JSON value (None, True/False, single-quoted
+// strings) for "Field: <f> - Message: <m> - Value: <v>" validation error
+// messages.
 func pyRepr(v interface{}) string {
 	switch typed := v.(type) {
 	case nil:

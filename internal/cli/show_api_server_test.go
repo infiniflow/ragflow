@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package cli
 
@@ -33,7 +34,7 @@ func TestShowAPIServerInServiceModes(t *testing.T) {
 			}
 			t.Cleanup(func() { c.line.Close() })
 
-			cmd, err := NewParser("SHOW API SERVER 'default';").Parse(c.Config.CLIMode)
+			cmd, err := NewParser("SHOW API CLIENT 'default';").Parse(c.Config.CLIMode)
 			if err != nil {
 				t.Fatal(err)
 			}

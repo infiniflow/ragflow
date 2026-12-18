@@ -71,16 +71,14 @@ var (
 
 var errPermanentMemoryTask = errors.New("memory: permanent task failure")
 
-// errMemoryChatCall marks a failed chat model call, for example an exhausted
-// quota. Python's chat models answer such failures in band ("**ERROR**: ..."),
-// which leaves the extraction empty and completes the task with
-// "No memory extracted from raw message." instead of failing it, so Go reports
-// the same outcome instead of retrying or failing the task. Embedding failures
-// are not marked: Python raises there and fails the task.
+// errMemoryChatCall marks a failed chat model call (e.g. an exhausted quota).
+// Chat model failures leave the extraction empty and complete the task with
+// "No memory extracted from raw message." instead of retrying or failing the
+// task. Embedding failures are not marked and fail the task.
 var errMemoryChatCall = errors.New("memory: chat model call failed")
 
-// memoryNoExtractionProgress is the task progress message Python reports when
-// the extraction produced nothing, including after a failed model call.
+// memoryNoExtractionProgress is the task progress message reported when
+// extraction produces nothing, including after a failed model call.
 const memoryNoExtractionProgress = "No memory extracted from raw message."
 
 // classifyMemoryTaskDependencyError marks confirmed missing or unusable
@@ -474,9 +472,9 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	return nil
 }
 
-// extractByLLM mirrors Python extract_by_llm: build the system/user
-// prompts from the memory config, chat with the configured model, and
-// parse the JSON result into per-type extracted items.
+// extractByLLM builds the system/user prompts from the memory config, chats
+// with the configured model, and parses the JSON result into per-type
+// extracted items.
 func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, extractTypes []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
 	systemPrompt := ""
 	if mem.SystemPrompt != nil {
@@ -498,11 +496,9 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 		messages = append(messages, models.Message{Role: "user", Content: PromptAssembler{}.AssembleUserPrompt(conversation, now, now)})
 	}
 
-	// Python prefers tenant_llm_id and falls back to llm_id.
+	// llm_id is authoritative (backfilled to a tenant_model UUID or gp- group
+	// reference); the legacy tenant_llm_id column is no longer read.
 	llmRef := mem.LLMID
-	if mem.TenantLLMID != nil && *mem.TenantLLMID != "" {
-		llmRef = *mem.TenantLLMID
-	}
 	// The classification pre-resolve also seeds the failover orchestration:
 	// its model becomes the first attempt, so a successful classification
 	// probe is never thrown away and re-resolved against a possibly different

@@ -1,7 +1,23 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package knowledge_compiler implements the KnowledgeCompiler ingestion
 // component: a single runtime.Component that dispatches to one of the
 // knowledge-compile variants (structure / wiki / tree / mindmap) based on the
-// `variant` param. See PORT_PLAN.md for the full design.
+// `variant` param.
 package knowledge_compiler
 
 import (
@@ -637,11 +653,11 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.T
 		}
 
 	case common.VariantMindmap:
-		// Mindmap now emits entity/relation rows (plan §1.2) so it participates in
-		// dataset-level merge exactly like graph: each node is an entity,
-		// each parent→child edge is a relation. Reuse the shared structure-graph
-		// column contract (type_kwd + from/to_entity_kwd + name_kwd +
-		// entity_type_kwd + mention_count_int). The relation type lives in the
+		// Mindmap emits entity/relation rows so it participates in dataset-level
+		// merge exactly like graph: each node is an entity, each parent→child edge
+		// is a relation. Reuse the shared structure-graph column contract
+		// (type_kwd + from/to_entity_kwd + name_kwd + entity_type_kwd +
+		// mention_count_int). The relation type lives in the
 		// content_with_weight payload ({"from","to","type"}), matching
 		// NOT a dedicated relation_type_kwd column.
 		return applyStructureGraphColumns(doc, p, kind)

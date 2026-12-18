@@ -39,7 +39,7 @@ func TestDeleteUserPreservesAdminRestrictions(t *testing.T) {
 			if err := db.Create(user).Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := NewService().DeleteUser(t.Context(), user.Email); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, err := NewService().DeleteUser(t.Context(), user.ID); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error=%v", err)
 			}
 			if _, err := dao.NewUserDAO().GetByID(t.Context(), db, user.ID); err != nil {
@@ -53,8 +53,8 @@ func TestDeleteUserCleanupWarningsPrecedeDone(t *testing.T) {
 	models := []interface{}{
 		&entity.User{}, &entity.Tenant{}, &entity.UserTenant{},
 		&entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.File{}, &entity.File2Document{},
-		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ConversationReference{},
-		&entity.API4Conversation{}, &entity.API4ConversationMessage{}, &entity.API4ConversationReference{},
+		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{},
+		&entity.API4Conversation{}, &entity.API4ConversationMessage{},
 		&entity.ChatChannel{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{},
 		&entity.Search{}, &entity.Memory{}, &entity.MemoryTask{}, &entity.MCPServer{},
 		&entity.SkillSearchConfig{},
@@ -78,7 +78,7 @@ func TestDeleteUserCleanupWarningsPrecedeDone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := NewService().DeleteUser(t.Context(), user.Email)
+	result, err := NewService().DeleteUser(t.Context(), user.ID)
 	if err != nil {
 		t.Fatalf("DeleteUser: %v", err)
 	}

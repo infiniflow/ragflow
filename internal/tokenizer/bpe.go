@@ -917,7 +917,7 @@ func LoadQwenBPECounter() (Counter, error) {
 
 // MetaspaceEncoder encodes text with a Metaspace-flavored BPE tokenizer.json
 // (the mmBERT family). It is the text -> token-id half of the decision-head
-// model's input contract (DEPLOY_CONTRACT.md §三): the ONNX graph consumes ids
+// model's input contract: the ONNX graph consumes ids
 // and marker positions are absolute indices into that id sequence, so a
 // one-token drift moves every marker without anything raising. The deploy
 // golden examples in the model directory are the only proof the encoding is
