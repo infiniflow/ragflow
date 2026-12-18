@@ -86,6 +86,13 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 		fileType := utility.FilenameType(filename)
 
 		fileObjNames := s.parseFilePath(filename)
+		// A separator-only name ("/", "//") trims to no components, so the
+		// folder walk finds nothing while the parent-only id list still has
+		// one entry; the indexing below would then read idList[-1]. Reject it
+		// here, before anything is indexed or written.
+		if len(fileObjNames) == 0 {
+			return nil, fmt.Errorf("invalid filename %q", filename)
+		}
 
 		var idList []string
 		idList, err = s.fileDAO.GetIDListByID(ctx, dao.DB, parentID, fileObjNames, 1, []string{parentID})
