@@ -300,6 +300,14 @@ function useSetDoneRecord() {
   };
 }
 
+export type CompletionResult = {
+  response?: Response;
+  data?: ResponseType;
+  // Precise failure message from a code:500 frame, scoped to this send call.
+  // Absent means the stream completed normally.
+  error?: string;
+};
+
 export const useSendMessageWithSse = () => {
   const [answer, setAnswer] = useState<IAnswer>({} as IAnswer);
   const [done, setDone] = useState(true);
@@ -307,16 +315,6 @@ export const useSendMessageWithSse = () => {
     useSetDoneRecord();
   const timer = useRef<any>();
   const sseRef = useRef<AbortController>();
-  // Failure frames (code:500) are protocol errors, not assistant text. Keep
-  // their precise message in a ref so callers can surface it as an error
-  // instead of rendering "**ERROR**: ..." as a normal answer.
-  const streamErrorRef = useRef<string>();
-
-  const takeStreamError = useCallback(() => {
-    const error = streamErrorRef.current;
-    streamErrorRef.current = undefined;
-    return error;
-  }, []);
 
   const initializeSseRef = useCallback(() => {
     sseRef.current = new AbortController();
@@ -348,9 +346,11 @@ export const useSendMessageWithSse = () => {
       url: string,
       body: any,
       controller?: AbortController,
-    ): Promise<{ response: Response; data: ResponseType } | undefined> => {
+    ): Promise<CompletionResult | undefined> => {
       initializeSseRef();
-      streamErrorRef.current = undefined;
+      // Failure frames are scoped to this call so overlapping sends cannot
+      // consume or clear each other's error.
+      let streamError: string | undefined;
       try {
         setDoneValue(body, false);
         const response = await fetch(url, {
@@ -383,8 +383,7 @@ export const useSendMessageWithSse = () => {
               try {
                 const val = JSON.parse(value?.data || '');
                 if (val?.code === 500) {
-                  streamErrorRef.current =
-                    val?.message || 'Chat request failed';
+                  streamError = val?.message || 'Chat request failed';
                   continue;
                 }
                 const d = val?.data;
@@ -409,12 +408,14 @@ export const useSendMessageWithSse = () => {
         }
         setDoneValue(body, true);
         resetAnswer();
-        return { data: await res, response };
+        const data = await res;
+        return { data, response, error: streamError };
       } catch {
         setDoneValue(body, true);
 
         resetAnswer();
-        // Swallow fetch errors silently
+        // Preserve a stream failure even if the cloned JSON body rejects.
+        if (streamError) return { error: streamError };
       }
     },
     [initializeSseRef, setDoneValue, resetAnswer],
@@ -434,7 +435,6 @@ export const useSendMessageWithSse = () => {
     resetAnswer,
     stopOutputMessage,
     clearDoneRecord,
-    takeStreamError,
   };
 };
 

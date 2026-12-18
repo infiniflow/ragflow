@@ -10,12 +10,16 @@ import { useFetchExternalChatInfo } from '@/hooks/use-chat-request';
 import { Message } from '@/interfaces/database/chat';
 import { get } from 'lodash';
 import trim from 'lodash/trim';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { v4 as uuid } from 'uuid';
 
 const isCompletionError = (res: any) =>
-  res && (res?.response.status !== 200 || res?.data?.code !== 0);
+  res &&
+  (res?.error ||
+    res?.response === undefined ||
+    res?.response?.status !== 200 ||
+    res?.data?.code !== 0);
 
 export const useSendButtonDisabled = (value: string) => {
   return trim(value) === '';
@@ -23,11 +27,18 @@ export const useSendButtonDisabled = (value: string) => {
 
 export const useGetSharedChatSearchParams = () => {
   const [searchParams] = useSearchParams();
+  // useSearchParams returns a new object each render. Key the memo on the
+  // serialized query so the handshake effect does not fire on every render.
+  const search = searchParams.toString();
   const data_prefix = 'data_';
-  const data = Object.fromEntries(
-    Array.from(searchParams.entries())
-      .filter(([key]) => key.startsWith(data_prefix))
-      .map(([key, value]) => [key.replace(data_prefix, ''), value]),
+  const data = useMemo(
+    () =>
+      Object.fromEntries(
+        Array.from(new URLSearchParams(search).entries())
+          .filter(([key]) => key.startsWith(data_prefix))
+          .map(([key, value]) => [key.replace(data_prefix, ''), value]),
+      ),
+    [search],
   );
   return {
     from: searchParams.get('from') as SharedFrom,
@@ -50,8 +61,7 @@ export const useSendSharedMessage = () => {
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
   const completionUrl = `/api/v1/${from === SharedFrom.Agent ? 'agentbots' : 'chatbots'}/${conversationId}/completions`;
   const { data: chatInfo } = useFetchExternalChatInfo();
-  const { send, answer, done, stopOutputMessage, takeStreamError } =
-    useSendMessageWithSse();
+  const { send, answer, done, stopOutputMessage } = useSendMessageWithSse();
   const {
     derivedMessages,
     removeLatestMessage,
@@ -81,15 +91,9 @@ export const useSendSharedMessage = () => {
         ...(chatInfo?.llm_id ? { model_name: chatInfo.llm_id } : {}),
       });
 
-      const streamError = takeStreamError();
-      if (streamError) {
-        message.error(streamError);
-        setValue(msg.content);
-        removeLatestMessage();
-        return;
-      }
       if (isCompletionError(res)) {
-        // cancel loading
+        message.error(res?.error ?? res?.data?.message ?? 'Unknown error');
+        // Cancel loading and restore this send's draft/question.
         setValue(msg.content);
         removeLatestMessage();
       }
@@ -102,7 +106,6 @@ export const useSendSharedMessage = () => {
       setValue,
       removeLatestMessage,
       chatInfo,
-      takeStreamError,
     ],
   );
 
@@ -120,17 +123,11 @@ export const useSendSharedMessage = () => {
   const fetchSessionId = useCallback(async () => {
     const payload = { question: '' };
     const ret = await send(completionUrl, { ...payload, ...data });
-    const streamError = takeStreamError();
-    if (streamError) {
-      message.error(streamError);
-      setHasError(true);
-      return;
-    }
     if (isCompletionError(ret)) {
-      message.error(ret?.data.message ?? 'Unknown error');
+      message.error(ret?.error ?? ret?.data?.message ?? 'Unknown error');
       setHasError(true);
     }
-  }, [send, completionUrl, data, takeStreamError]);
+  }, [send, completionUrl, data]);
 
   useEffect(() => {
     fetchSessionId();

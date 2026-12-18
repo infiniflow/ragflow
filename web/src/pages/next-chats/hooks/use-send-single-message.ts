@@ -1,4 +1,5 @@
 import { NextMessageInputOnPressEnterParameter } from '@/components/message-input/next';
+import uiMessage from '@/components/ui/message';
 import { MessageType } from '@/constants/chat';
 import {
   useHandleMessageInputChange,
@@ -90,10 +91,13 @@ export function useSendSingleMessage({
         controller,
       );
 
-      if (res && (res?.response.status !== 200 || res?.data?.code !== 0)) {
-        // cancel loading
+      if (
+        res?.error ||
+        (res && (res.response?.status !== 200 || res?.data?.code !== 0))
+      ) {
+        // Surface the failure and cancel loading for this send.
+        uiMessage.error(res?.error ?? res?.data?.message ?? 'Unknown error');
         setValue(message.content);
-        console.info('removeLatestMessage111');
         removeLatestMessage();
       }
     },
