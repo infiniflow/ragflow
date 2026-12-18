@@ -288,6 +288,34 @@ func TestEnsureChunkStoreRemovesTheStoreWhenTheDatasetIsDeletedDuringCreation(t 
 	}
 }
 
+// When the dataset is deleted during a creation that fails twice, the partial
+// store from the attempts is still removed before the error is returned.
+func TestEnsureChunkStoreRemovesPartialStoreWhenDeletedAndCreationFails(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	eng := &recordingChunkStoreEngine{err: errors.New("index build failed")}
+	eng.onCreate = func() {
+		if err := dao.DB.Where("id = ?", "kb-1").Delete(&entity.Knowledgebase{}).Error; err != nil {
+			t.Errorf("delete dataset: %v", err)
+		}
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	svc.embeddingDimension = func(context.Context, string, string) (int, error) { return 1024, nil }
+	err := svc.ensureChunkStoreForEmbedding(t.Context(),
+		&entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1"}, "BAAI/bge-m3@Builtin")
+	if err == nil || !strings.Contains(err.Error(), "prepare chunk store") {
+		t.Fatalf("ensureChunkStoreForEmbedding = %v, want the creation failure", err)
+	}
+	if eng.calls != 2 {
+		t.Fatalf("chunk store creations = %d, want 2 attempts", eng.calls)
+	}
+	if eng.cleanupCalls != 1 {
+		t.Fatalf("chunk store cleanup calls = %d, want the partial store removed", eng.cleanupCalls)
+	}
+}
+
 // A client that disconnects while the store is being prepared must not leave
 // the dataset on a model whose store was never prepared: the preparation runs
 // before the commit, so the cancelled attempt changes nothing and the retry

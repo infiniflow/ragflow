@@ -1495,3 +1495,78 @@ func TestMemoryMappingTopUpSendsOnlyMissingColumns(t *testing.T) {
 		t.Fatalf("an existing column was re-sent: %s", puts[0])
 	}
 }
+
+// TestMemoryMappingTopUpHandlesIndexWithoutProperties pins the existing-index
+// case where the mapping carries no properties key: the index exists, so the
+// missing vector column must still be sent instead of being treated as a 404.
+func TestMemoryMappingTopUpHandlesIndexWithoutProperties(t *testing.T) {
+	indexName := "memory_empty"
+	vectorSize := 1024
+	vectorField := esoscommon.MemoryMessageVectorField(vectorSize)
+
+	var puts []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping"):
+			// Existing index, mappings present but without a properties key.
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				indexName: map[string]interface{}{
+					"mappings": map[string]interface{}{},
+				},
+			})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/_mapping"):
+			body, _ := io.ReadAll(r.Body)
+			puts = append(puts, string(body))
+			_, _ = w.Write([]byte(`{"acknowledged":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatalf("elasticsearch.NewClient: %v", err)
+	}
+	engine := &Engine{client: client}
+	if err := engine.ensureVectorFieldMapping(t.Context(), indexName, vectorSize); err != nil {
+		t.Fatalf("ensureVectorFieldMapping: %v", err)
+	}
+	if len(puts) != 1 {
+		t.Fatalf("mapping updates = %d, want 1", len(puts))
+	}
+	var body struct {
+		Properties map[string]interface{} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(puts[0]), &body); err != nil {
+		t.Fatalf("decode mapping update: %v", err)
+	}
+	if _, ok := body.Properties[vectorField]; !ok {
+		t.Fatalf("missing vector field not added: %s", puts[0])
+	}
+}
+
+// TestEnsureVectorFieldMappingFailsWhenIndexVanishes verifies a 404 from the
+// mapping read is reported so the caller retries preparation rather than
+// recording a store that does not exist.
+func TestEnsureVectorFieldMappingFailsWhenIndexVanishes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"reason":"no such index"}}`))
+	}))
+	defer server.Close()
+
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatalf("elasticsearch.NewClient: %v", err)
+	}
+	engine := &Engine{client: client}
+	err = engine.ensureVectorFieldMapping(t.Context(), "memory_gone", 1024)
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("ensureVectorFieldMapping error = %v, want index not found", err)
+	}
+}

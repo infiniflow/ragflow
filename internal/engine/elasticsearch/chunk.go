@@ -2715,45 +2715,46 @@ func (e *Engine) GetScores(knnResult map[string]interface{}) map[string]float64 
 // loadSkillMapping loads the skill index mapping from config file
 
 // memoryMessageIndexProperties returns the stored properties of one index, so a
-// caller can add only the columns the index does not have yet. An empty map with
-// a nil error means the index does not exist.
-func (e *Engine) memoryMessageIndexProperties(ctx context.Context, indexName string) (map[string]interface{}, error) {
+// caller can add only the columns the index does not have yet. exists is false
+// only for a 404; an existing index without a properties key yields a nil map
+// with exists true, so the caller still adds the missing columns.
+func (e *Engine) memoryMessageIndexProperties(ctx context.Context, indexName string) (map[string]interface{}, bool, error) {
 	req := esapi.IndicesGetMappingRequest{
 		Index: []string{indexName},
 	}
 	res, err := req.Do(ctx, e.client)
 	defer closeESBody(res)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get index mapping: %w", err)
+		return nil, false, fmt.Errorf("failed to get index mapping: %w", err)
 	}
 
 	if res.StatusCode == http.StatusNotFound {
-		return nil, nil
+		return nil, false, nil
 	}
 	if res.IsError() {
 		bodyBytes, _ := io.ReadAll(res.Body)
 		reason := extractErrorReason(bodyBytes)
 		if reason != "" {
-			return nil, fmt.Errorf("elasticsearch error getting index mapping %s: %s", indexName, reason)
+			return nil, false, fmt.Errorf("elasticsearch error getting index mapping %s: %s", indexName, reason)
 		}
-		return nil, fmt.Errorf("elasticsearch returned error getting index mapping %s: %s, body: %s", indexName, res.Status(), string(bodyBytes))
+		return nil, false, fmt.Errorf("elasticsearch returned error getting index mapping %s: %s, body: %s", indexName, res.Status(), string(bodyBytes))
 	}
 
 	var mappings map[string]interface{}
 	if err := json.NewDecoder(res.Body).Decode(&mappings); err != nil {
-		return nil, fmt.Errorf("failed to decode index mapping: %w", err)
+		return nil, false, fmt.Errorf("failed to decode index mapping: %w", err)
 	}
 
 	indexMapping, ok := mappings[indexName].(map[string]interface{})
 	if !ok {
-		return nil, nil
+		return nil, true, nil
 	}
 	mapping, ok := indexMapping["mappings"].(map[string]interface{})
 	if !ok {
-		return nil, nil
+		return nil, true, nil
 	}
 	properties, _ := mapping["properties"].(map[string]interface{})
-	return properties, nil
+	return properties, true, nil
 }
 
 // ensureVectorFieldMapping maps q_<size>_vec as a dense_vector field. A field
@@ -2768,14 +2769,15 @@ func (e *Engine) ensureVectorFieldMapping(ctx context.Context, indexName string,
 	}
 
 	fieldName := esoscommon.MemoryMessageVectorField(vectorSize)
-	stored, err := e.memoryMessageIndexProperties(ctx, indexName)
+	stored, exists, err := e.memoryMessageIndexProperties(ctx, indexName)
 	if err != nil {
 		return err
 	}
-	if stored == nil {
-		// The index is gone (or was never created): there is nothing to amend.
-		// Creation builds the full mapping from GetMemoryMessageMapping.
-		return nil
+	if !exists {
+		// The index vanished between the caller's existence check and this
+		// mapping read; report an error so the caller retries preparation
+		// instead of recording a store that does not exist.
+		return fmt.Errorf("elasticsearch index %s not found while ensuring %s mapping", indexName, fieldName)
 	}
 
 	if property, ok := stored[fieldName].(map[string]interface{}); ok {

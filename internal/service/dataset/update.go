@@ -1267,6 +1267,14 @@ func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowle
 		// the same request again. Retrying here keeps a transient failure from
 		// leaving a store a later request would accept as ready.
 		if retryErr := d.createChunkStore(ctx, createKB, dimension); retryErr != nil {
+			// Both attempts may have left a partially built store behind; when
+			// the dataset was deleted in the meantime, remove it before
+			// returning so no rowless store survives.
+			if d.kbDAO != nil {
+				if _, getErr := d.kbDAO.GetByID(ctx, dao.DB, kb.ID); dao.IsNotFoundErr(getErr) {
+					d.deleteDatasetEngineData(ctx, kb)
+				}
+			}
 			return fmt.Errorf("prepare chunk store for embedding model %s: %w", embdID, retryErr)
 		}
 	}
