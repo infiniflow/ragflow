@@ -285,6 +285,13 @@ async def update_document(tenant_id, dataset_id, document_id):
     # not remove the existing chunks.
     if update_doc_req.parser_config:
         _normalize_parser_config_compilation_template_group_ids(req["parser_config"])
+        # Persist the value the request model accepted, not the raw one. The
+        # dialog sends 0 for an unset task_page_size and UpdateDocumentReq maps
+        # that sentinel to None; writing the raw 0 back would turn "unset" into
+        # an explicit 0 and hand it to the parser queue.
+        raw_parser_config = req.get("parser_config")
+        if isinstance(raw_parser_config, dict) and "task_page_size" in raw_parser_config:
+            raw_parser_config["task_page_size"] = update_doc_req.parser_config.task_page_size
         DocumentService.update_parser_config(doc.id, req["parser_config"])
 
     # A non-empty pipeline_id selects pipeline parsing; an explicitly empty
