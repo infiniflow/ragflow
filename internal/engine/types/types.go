@@ -47,7 +47,8 @@ type SearchRequest struct {
 	Filter             map[string]interface{} // Filters for search
 	IncludeUnavailable bool                   // Do not add the retrieval-only available_int=1 default
 
-	// RejectPartialResults requires a complete response from Elasticsearch or OpenSearch.
+	// RejectPartialResults disallows known incomplete search responses from engines
+	// that can otherwise return results alongside backend failures.
 	RejectPartialResults bool
 
 	// Match expressions

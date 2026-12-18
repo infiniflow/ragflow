@@ -1418,6 +1418,28 @@ func TestSearchDenseFallbackContract(t *testing.T) {
 	}
 }
 
+func TestSearchKeepsCompletenessPolicyAcrossFallbacks(t *testing.T) {
+	if GetQueryBuilder() == nil {
+		globalQueryBuilder = NewQueryBuilder()
+	}
+	for _, strict := range []bool{false, true} {
+		docEngine := &retryCaptureEngine{engineType: string(engine.EngineInfinity), totals: []int64{0, 0, 1}}
+		_, err := NewRetrievalService(docEngine, nil).Search(t.Context(), &RetrievalSearchRequest{
+			Question: "employee policy", TenantIDs: []string{"tenant"}, KbIDs: []string{"kb"},
+			EmbeddingModel:       &modelModule.EmbeddingModel{ModelDriver: &captureEmbeddingDriver{}},
+			rejectPartialResults: strict,
+		})
+		if err != nil || len(docEngine.requests) != 3 {
+			t.Fatalf("strict=%v: search calls=%d err=%v; want initial, relaxed and dense-only", strict, len(docEngine.requests), err)
+		}
+		for i, req := range docEngine.requests {
+			if req.RejectPartialResults != strict {
+				t.Errorf("strict=%v: search call %d set RejectPartialResults=%v", strict, i+1, req.RejectPartialResults)
+			}
+		}
+	}
+}
+
 func TestSearchWithoutLexicalExpressionRetries(t *testing.T) {
 	if GetQueryBuilder() == nil {
 		globalQueryBuilder = NewQueryBuilder()

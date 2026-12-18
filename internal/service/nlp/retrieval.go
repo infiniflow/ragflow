@@ -457,12 +457,17 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		VectorSimilarityWeight: req.VectorSimilarityWeight,
 		Highlight:              req.Highlight,
 		AllowDenseFallback:     req.AllowDenseFallback,
+		rejectPartialResults:   req.PromoteParents,
 		VectorOnly:             req.VectorOnly,
 		Filter:                 req.Filter,
 		Language:               req.Language,
 	}
 	searchResult, err := s.Search(ctx, searchReq)
 	if err != nil {
+		if req.PromoteParents {
+			common.Warn("Failed to retrieve dataset candidates", zap.Error(err))
+			return nil, &datasetRankingError{stage: "candidate search", cause: err}
+		}
 		return nil, fmt.Errorf("search failed: %w", err)
 	}
 	// Prune deleted chunks
@@ -676,7 +681,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		validIdx, parents, err = s.rankDatasetParents(ctx, req.TenantIDs, searchResult, validIdx, sim, keepOrder)
 		if err != nil {
 			common.Warn("Failed to resolve dataset parents", zap.Error(err))
-			return nil, &parentLookupError{cause: err}
+			return nil, &datasetRankingError{stage: "parent lookup", cause: err}
 		}
 	}
 
@@ -955,6 +960,8 @@ type RetrievalSearchRequest struct {
 	EmbeddingModel         *models.EmbeddingModel
 	VectorSimilarityWeight *float64
 	AllowDenseFallback     *bool
+	// Parent-ranked pages must not be computed from an incomplete candidate set.
+	rejectPartialResults bool
 	// Language is the dataset language ("" = English).
 	Language string
 }
@@ -1108,12 +1115,13 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 
 	// Build base engine request with common fields.
 	searchRequest := &types.SearchRequest{
-		IndexNames:   buildIndexNames(req.TenantIDs),
-		KbIDs:        req.KbIDs,
-		Offset:       pg * pageSize,
-		Limit:        limit,
-		Filter:       filters,
-		SelectFields: src,
+		IndexNames:           buildIndexNames(req.TenantIDs),
+		KbIDs:                req.KbIDs,
+		Offset:               pg * pageSize,
+		Limit:                limit,
+		Filter:               filters,
+		SelectFields:         src,
+		RejectPartialResults: req.rejectPartialResults,
 	}
 
 	// queryVector tracks the query vector for reranking
@@ -1415,15 +1423,16 @@ func (r *RetrievalSearchRequest) GetFilters() map[string]interface{} {
 }
 
 // Dataset handlers send Error() to clients. Keep the engine cause available to errors.Is.
-type parentLookupError struct {
+type datasetRankingError struct {
+	stage string
 	cause error
 }
 
-func (e *parentLookupError) Error() string {
-	return "parent lookup failed, restart the search from page one"
+func (e *datasetRankingError) Error() string {
+	return e.stage + " failed, restart the search from page one"
 }
 
-func (e *parentLookupError) Unwrap() error { return e.cause }
+func (e *datasetRankingError) Unwrap() error { return e.cause }
 
 type parentKey struct {
 	momID string

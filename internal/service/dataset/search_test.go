@@ -340,6 +340,7 @@ type pageSearchEngine struct {
 	failBatch             bool
 	failRead              int
 	parentErr             error
+	candidateErr          error
 }
 
 func (e *pageSearchEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
@@ -360,6 +361,15 @@ func (e *pageSearchEngine) Search(ctx context.Context, req *types.SearchRequest)
 		}
 	} else {
 		e.searches++
+		if e.candidateErr != nil {
+			if req.RejectPartialResults {
+				return nil, e.candidateErr
+			}
+			// A permissive search can return hits from just the healthy table.
+			partial := *req
+			partial.Limit = 1
+			return e.data.Search(ctx, &partial)
+		}
 	}
 	return e.data.Search(ctx, req)
 }
@@ -439,6 +449,20 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 			check(len(tc.want)+1, 1, nil)
 		})
 	}
+
+	t.Run("partial candidate search cannot create a parent page", func(t *testing.T) {
+		e.data.rows = []map[string]any{a, b, c, p, q}
+		e.searches, e.parentReads = 0, 0
+		e.candidateErr = errors.New("candidate table query failed")
+		defer func() { e.candidateErr = nil }()
+		r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{
+			Question: "alpha", DatasetIDs: []string{"kb"}, PageSize: new(2),
+		})
+		if r != nil || !errors.Is(err, e.candidateErr) || strings.Contains(err.Error(), e.candidateErr.Error()) || e.searches != 1 || e.parentReads != 0 {
+			t.Fatalf("response=%v err=%v searches=%d parent reads=%d; want failed candidate search before any parent read",
+				r, err, e.searches, e.parentReads)
+		}
+	})
 
 	t.Run("batch failure recovers each family", func(t *testing.T) {
 		e.data.rows = []map[string]any{a, b, c, p, q}
