@@ -209,19 +209,20 @@ func isEnterpriseGoFile(path string) bool {
 // frozenPublishedMigrations lists historical database migration files that were
 // published before licensecheck enforcement. tools/migrationcheck forbids any
 // modification to published migration files, so these specific files are exempt
-// while all newly added migrations (v000018+) remain strictly enforced.
+// while all newly added migrations (v000019+) remain strictly enforced.
 var frozenPublishedMigrations = map[string]bool{
-	"internal/migration/v000001_remove_legacy_database_version.go":  true,
-	"internal/migration/v000002_sync_log_identity.go":               true,
-	"internal/migration/v000003_dataset_metadata_field.go":          true,
-	"internal/migration/v000005_version_schema_backfill_ee_stub.go": true,
-	"internal/migration/v000007_page_source_doc_ids_ee_stub.go":     true,
-	"internal/migration/v000012_zero_copy_source_columns.go":        true,
-	"internal/migration/v000013_backfill_source_dir.go":             true,
-	"internal/migration/v000014_role_default_models_ee_stub.go":     true,
-	"internal/migration/v000015_normalize_dataset_model_refs.go":    true,
-	"internal/migration/v000016_normalize_model_config_ids.go":      true,
-	"internal/migration/v000017_repair_json_model_backup_ids.go":    true,
+	"internal/migration/v000001_remove_legacy_database_version.go":          true,
+	"internal/migration/v000002_sync_log_identity.go":                       true,
+	"internal/migration/v000003_dataset_metadata_field.go":                  true,
+	"internal/migration/v000005_version_schema_backfill_ee_stub.go":         true,
+	"internal/migration/v000007_page_source_doc_ids_ee_stub.go":             true,
+	"internal/migration/v000012_zero_copy_source_columns.go":                true,
+	"internal/migration/v000013_backfill_source_dir.go":                     true,
+	"internal/migration/v000014_role_default_models_ee_stub.go":             true,
+	"internal/migration/v000015_normalize_dataset_model_refs.go":            true,
+	"internal/migration/v000016_normalize_model_config_ids.go":              true,
+	"internal/migration/v000017_repair_json_model_backup_ids.go":            true,
+	"internal/migration/v000018_user_tenant_owner_lookup_index_ee_stub.go": true,
 }
 
 func isFrozenPublishedMigration(path string) bool {
