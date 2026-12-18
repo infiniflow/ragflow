@@ -49,14 +49,14 @@ class TestCleanRejections:
     @pytest.mark.parametrize(
         "value",
         [
-            -1,                 # negative: ge=1 violation, NOT unset
-            1.5,                # fraction: must not truncate to 1
-            float("inf"),       # non-finite: must not raise OverflowError
+            -1,  # negative: ge=1 violation, NOT unset
+            1.5,  # fraction: must not truncate to 1
+            float("inf"),  # non-finite: must not raise OverflowError
             float("-inf"),
-            math.nan,           # not-a-number payload
-            "not-a-number",     # unparseable string
-            "0",                # string zero: only the numeric sentinel is remapped
-            [0],                # wrong container type
+            math.nan,  # not-a-number payload
+            "not-a-number",  # unparseable string
+            "0",  # string zero: only the numeric sentinel is remapped
+            [0],  # wrong container type
         ],
     )
     def test_rejected_with_validation_error(self, value):
@@ -69,14 +69,10 @@ class TestEndToEndRequestModel:
         """End to end at the request boundary: 0 lands as None on the
         nested ParserConfig, and sibling fields survive the same update -
         the exact save that was blocked by issue #19039."""
-        req = UpdateDocumentReq.model_validate(
-            {"parser_config": {"task_page_size": 0, "chunk_token_num": 256}}
-        )
+        req = UpdateDocumentReq.model_validate({"parser_config": {"task_page_size": 0, "chunk_token_num": 256}})
         assert req.parser_config.task_page_size is None
         assert req.parser_config.chunk_token_num == 256
 
     def test_invalid_value_through_update_document_req_is_422(self):
         with pytest.raises(ValidationError):
-            UpdateDocumentReq.model_validate(
-                {"parser_config": {"task_page_size": "not-a-number"}}
-            )
+            UpdateDocumentReq.model_validate({"parser_config": {"task_page_size": "not-a-number"}})
