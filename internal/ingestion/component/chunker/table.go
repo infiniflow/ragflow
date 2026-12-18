@@ -302,7 +302,7 @@ func cellGrid(rows [][]string) [][]entity.TableCell {
 // it on ChunkDoc.TableData; items without it (pre-upgrade HTML markup or
 // non-table records) return nil and pass through unchanged. Re-chunk always
 // re-parses from the source document, so a payload never arrives with HTML
-// but no TableData, and no HTML fallback is performed (decision §9.1).
+// but no TableData, and no HTML fallback is performed.
 func tableDataOf(item schema.ChunkDoc) *entity.TableData {
 	return item.TableData
 }

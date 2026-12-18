@@ -26,8 +26,8 @@ type EvidenceGateMode string
 
 const (
 	// EvidenceGateSoft keeps the claim with its evidence dropped — the default,
-	// because enumeration / multi-hop questions degrade badly when facts are
-	// discarded (see claim_evidence.md §4.2).
+	// because enumeration and multi-hop questions degrade badly when facts are
+	// discarded.
 	EvidenceGateSoft EvidenceGateMode = "soft"
 	// EvidenceGateHard drops the claim along with its evidence, the behaviour
 	// the ISC paper validated on single-document dialogue QA.
