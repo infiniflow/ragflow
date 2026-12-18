@@ -544,11 +544,9 @@ func sleepForAzureDevOps(ctx context.Context, delay time.Duration) error {
 }
 
 func truncateAzureDevOpsBody(body []byte) string {
+	// Cap by runes: a byte cut can split a multi-byte character.
 	const limit = 300
-	if len(body) > limit {
-		return string(body[:limit])
-	}
-	return string(body)
+	return truncateRunes(string(body), limit)
 }
 
 // listRepositories resolves the repositories to index, deterministically ordered.
