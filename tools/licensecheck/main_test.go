@@ -441,6 +441,25 @@ func TestFixRefusesSymlink(t *testing.T) {
 	}
 }
 
+func TestFrozenPublishedMigrationsExempt(t *testing.T) {
+	res, err := processFile("internal/migration/v000001_remove_legacy_database_version.go", []byte("package migration\n"), "2026", false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.skipped {
+		t.Fatal("expected frozen published migration to be skipped")
+	}
+
+	// Future migrations must still be enforced.
+	res2, err := processFile("internal/migration/v000018_future_migration.go", []byte("package migration\n"), "2026", false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res2.skipped || res2.ok {
+		t.Fatalf("expected new migration without header to fail, got skipped=%v ok=%v", res2.skipped, res2.ok)
+	}
+}
+
 func TestRepositoryGoLicenseHeaders(t *testing.T) {
 	t.Chdir("../..")
 	var stdout, stderr bytes.Buffer
