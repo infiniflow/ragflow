@@ -35,9 +35,6 @@ class Session(Base):
                 self.agent_id = None
                 self.__session_type = "agent"
         super().__init__(rag, res_dict)
-        # Agent history uses "message" while chat history uses "messages".
-        if res_dict.get("agent_id") is not None and "messages" not in res_dict and isinstance(res_dict.get("message"), list):
-            self.messages = self.message
 
     def ask(
         self,

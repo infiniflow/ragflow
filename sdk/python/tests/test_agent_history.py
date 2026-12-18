@@ -39,3 +39,15 @@ def test_chat_history_uses_plural_field():
     rag.get.return_value.json.return_value = {"code": 0, "data": [{"chat_id": "c", "messages": turns}]}
 
     assert Chat(rag, {"id": "c"}).list_sessions()[0].messages == turns
+
+
+def test_metadata_only_session_has_no_transcript_or_synthetic_greeting():
+    rag = MagicMock()
+    row = {"id": "s", "name": "Restricted", "source": "agent"}
+    rag.get.return_value.json.return_value = {"code": 0, "data": [row]}
+
+    (session,) = Agent(rag, {"id": "a"}).list_sessions()
+
+    assert session.id == "s"
+    assert session.messages is None
+    assert "messages" not in row
