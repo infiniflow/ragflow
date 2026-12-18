@@ -142,6 +142,9 @@ func TestGoogleGenerateContentConfigThinkingOnlyForThinkingModels(t *testing.T) 
 		"models/gemini-2.0-flash-lite":        false,
 		"gemini-1.5-pro":                      false,
 		"gemma-3-27b-it":                      false,
+		"gemini-2.5-flash-image":              false,
+		"gemini-2.5-flash-image-preview":      false,
+		"gemini-3.1-flash-image":              true,
 	} {
 		cfg, err := googleGenerateContentConfig(model, &ChatConfig{Thinking: &thinking}, nil)
 		if err != nil {
@@ -151,5 +154,30 @@ func TestGoogleGenerateContentConfigThinkingOnlyForThinkingModels(t *testing.T) 
 		if got != want {
 			t.Errorf("%s: thinkingConfig set = %v, want %v", model, got, want)
 		}
+	}
+}
+
+func TestGoogleModelChatThinkingReturnsThoughtParts(t *testing.T) {
+	withSSRFBypass(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"The user asks for a capital.","thought":true},{"text":"Paris."}]}}]}`))
+	}))
+	defer srv.Close()
+
+	model := NewGoogleModel(map[string]string{"default": srv.URL}, URLSuffix{})
+	apiKey := "test-api-key"
+	thinking := true
+	resp, err := model.ChatWithMessages(t.Context(), "gemini-2.5-flash", []Message{{Role: "user", Content: "hi"}},
+		&APIConfig{ApiKey: &apiKey}, &ChatConfig{Thinking: &thinking}, nil)
+	if err != nil {
+		t.Fatalf("ChatWithMessages: %v", err)
+	}
+	if resp.Answer == nil || *resp.Answer != "Paris." {
+		t.Errorf("answer = %v, want %q", resp.Answer, "Paris.")
+	}
+	if resp.ReasonContent == nil || *resp.ReasonContent != "The user asks for a capital." {
+		t.Errorf("reason content = %v, want the thought part only", resp.ReasonContent)
 	}
 }

@@ -357,7 +357,8 @@ func googleGenerateContentConfig(modelName string, chatModelConfig *ChatConfig, 
 }
 
 // googleSupportsThinking reports whether a Gemini model accepts thinkingConfig.
-// Gemini 1.x and 2.0 models reject it, except the 2.0 thinking experiments.
+// Gemini 1.x and 2.0 models reject it, except the 2.0 thinking experiments,
+// and so does gemini-2.5-flash-image.
 func googleSupportsThinking(modelName string) bool {
 	name := strings.ToLower(strings.TrimSpace(modelName))
 	name = name[strings.LastIndex(name, "/")+1:]
@@ -366,6 +367,9 @@ func googleSupportsThinking(modelName string) bool {
 	}
 	if strings.Contains(name, "thinking") {
 		return true
+	}
+	if name == "gemini-2.5-flash-image" || strings.HasPrefix(name, "gemini-2.5-flash-image-") {
+		return false
 	}
 	return !strings.HasPrefix(name, "gemini-1.") && !strings.HasPrefix(name, "gemini-2.0") && name != "gemini-pro" && name != "gemini-pro-vision"
 }
@@ -546,7 +550,11 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	answer := response.Text()
 	recordResponseUsage(modelUsage, response.ResponseID, googleUsageFromMetadata(response.UsageMetadata), "chat")
 
-	return &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response.FunctionCalls())}, nil
+	chatResponse := &ChatResponse{Answer: &answer, ToolCalls: googleToolCalls(response.FunctionCalls())}
+	if thoughts := googleThoughtText(response); thoughts != "" {
+		chatResponse.ReasonContent = &thoughts
+	}
+	return chatResponse, nil
 }
 
 // ChatStreamlyWithSender sends messages and streams response via sender function (best performance, no channel)
