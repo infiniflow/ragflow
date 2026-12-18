@@ -130,7 +130,7 @@ func backfillDatasetModelRefs(ctx context.Context, db *gorm.DB) (int, error) {
 		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
 			return batchDB.Transaction(func(tx *gorm.DB) error {
 				for _, row := range rows {
-					config, ok := parseParserConfig(row.ParserConfig)
+					config, ok := DecodeMigrationParserConfig(row.ParserConfig)
 					if !ok {
 						continue
 					}

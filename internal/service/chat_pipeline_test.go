@@ -607,10 +607,10 @@ func TestHydrateChunkVectors_NilKbinfosNoop(t *testing.T) {
 	}
 }
 
-// TestVectorSignalHelpers pins the Python parity that a zero vector is NOT
-// hydrated content: dialog_service.py:93-95 skips a chunk only when
-// `any(x for x in v)`, so a placeholder of zeros must still be queued for the
-// engine fetch. Without that, the agentic path — whose evidence chunks carry no
+// TestVectorSignalHelpers pins that a zero vector is NOT hydrated content:
+// hydration skips a chunk only when at least one element is non-zero, so a
+// placeholder of zeros must still be queued for the engine fetch. Without that,
+// the agentic path — whose evidence chunks carry no
 // `vector` key at all — left every chunk at zero similarity, and
 // insertCitations could never cite anything, so agentic answers came back with
 // no references while naive answers (real vectors inline) had them.
@@ -875,11 +875,10 @@ func TestDecorateAnswer_QuoteDisabledKeepsChunks(t *testing.T) {
 
 // --- normalizeInternetFlag / shouldUseWebSearch parity with Python ---
 
-// TestNormalizeInternetFlag_PythonParity pins the three-state return of
-// the Go port against every input shape _normalize_internet_flag accepts
-// in dialog_service.py:108-119. The key user-visible additions vs the
-// previous Go implementation are the truthy aliases "yes" / "on" / "1"
-// and the explicit falsy aliases "no" / "off" / "0" / "".
+// TestNormalizeInternetFlag_PythonParity verifies the three-state return for
+// every input shape accepted by normalizeInternetFlag, including truthy
+// aliases ("yes" / "on" / "1") and explicit falsy aliases ("no" / "off" / "0"
+// / "").
 func TestNormalizeInternetFlag_PythonParity(t *testing.T) {
 	tRue, fAlse := true, false
 	cases := []struct {
@@ -939,9 +938,8 @@ func TestNormalizeInternetFlag_PythonParity(t *testing.T) {
 }
 
 // TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet pins the two
-// conjuncts of Python's _should_use_web_search (dialog_service.py:122-126):
-// tavily_api_key must be set on prompt_config AND the internet flag must
-// normalize to explicit true.
+// conditions for enabling web search: tavily_api_key must be set on
+// prompt_config AND the internet flag must normalize to explicit true.
 func TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet(t *testing.T) {
 	svc := &ChatPipelineService{}
 	withTavily := &entity.Chat{
@@ -986,9 +984,9 @@ func TestShouldUseWebSearch_RequiresTavilyAndTruthyInternet(t *testing.T) {
 	}
 }
 
-// --- P5 SQL retrieval parity helpers (Python use_sql alignment) ---
+// --- SQL retrieval helpers ---
 
-// TestStripISOTimestamps verifies the dialog_service.py:1309 cleanup.
+// TestStripISOTimestamps verifies ISO timestamp cleanup in rendered SQL rows.
 // The pattern `T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+Z)?\|` strips the
 // timestamp + trailing pipe; the leading pipe/space is preserved (the
 // function is meant to operate on the cell boundary). Python's
@@ -1017,8 +1015,8 @@ func TestStripISOTimestamps(t *testing.T) {
 	}
 }
 
-// TestMapColumnName exercises the map_column_name algorithm at
-// dialog_service.py:1238-1280.
+// TestMapColumnName exercises column-name mapping from SQL result columns to
+// display fields.
 func TestMapColumnName(t *testing.T) {
 	fieldMap := map[string]interface{}{
 		"title":      "Title",
@@ -1059,7 +1057,7 @@ func TestMapColumnName(t *testing.T) {
 	}
 }
 
-// TestChunkKBIDForDoc mirrors _chunk_kb_id_for_doc at dialog_service.py:56-59.
+// TestChunkKBIDForDoc verifies knowledge-base ID extraction from chunk maps.
 func TestChunkKBIDForDoc(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -1127,8 +1125,8 @@ func TestChunkKBIDForDoc(t *testing.T) {
 	}
 }
 
-// TestCleanCellValue verifies the per-cell rendering at
-// dialog_service.py:1298 (remove_redundant_spaces + replace None with space).
+// TestCleanCellValue verifies per-cell rendering (collapsing redundant spaces
+// and replacing nil/None values with a space).
 func TestCleanCellValue(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1179,8 +1177,8 @@ func TestExtractSourceColumnIndexes(t *testing.T) {
 	}
 }
 
-// TestBuildChunkFetchSQL verifies the WHERE-clause extraction and SQL
-// construction at dialog_service.py:1321-1331.
+// TestBuildChunkFetchSQL verifies WHERE-clause extraction and chunk-fetch SQL
+// construction.
 func TestBuildChunkFetchSQL(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -1301,7 +1299,7 @@ func TestExpectedDocNameColumn(t *testing.T) {
 	}
 }
 
-// TestIsAggregateSQL matches the regex from dialog_service.py:974.
+// TestIsAggregateSQL verifies aggregate SQL detection.
 func TestIsAggregateSQL(t *testing.T) {
 	cases := []struct {
 		sql  string

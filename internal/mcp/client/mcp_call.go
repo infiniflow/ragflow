@@ -17,14 +17,17 @@
 package mcpclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"ragflow/internal/utility"
+	"strings"
 	"time"
+
+	"ragflow/internal/utility"
 )
 
 // CallOptions controls a single tools/call invocation. The same
@@ -47,21 +50,12 @@ type CallOptions struct {
 	AllowPrivateHosts bool
 }
 
-// CallResult is the parsed tools/call response. The MCP spec
-// (2025-03-26 §4.3) defines the result envelope as
-// { "content": [ ... ], "isError": bool } where each content
-// entry is one of {type: "text", text: "..."} or {type:
-// "image"|"audio"|"resource", ...}.
-//
-// For the Phase 3.7 milestone the Go side surfaces Text
-// (concatenated text content) and the structured content list
-// so callers can branch on type when they care. IsError is
-// surfaced so a tool that returns a structured error message
-// (rather than a JSON-RPC error) is still distinguishable.
+// CallResult preserves both MCP channels. Text is the single model-facing representation.
 type CallResult struct {
-	Text    string           `json:"text"`
-	Content []map[string]any `json:"content"`
-	IsError bool             `json:"is_error"`
+	Text              string           `json:"text"`
+	StructuredContent json.RawMessage  `json:"structuredContent,omitempty"`
+	Content           []map[string]any `json:"content"`
+	IsError           bool             `json:"is_error"`
 }
 
 // CallTool invokes an MCP tool by name. URL safety is enforced
@@ -109,13 +103,18 @@ func CallTool(ctx context.Context, opts CallOptions) (*CallResult, error) {
 		// declaring the legacy SSE transport get the legacy path.
 		return callToolStreamableHTTP(connectCtx, opts.URL, headers, opts.HTTPClient, opts.ToolName, opts.Arguments, opts.Timeout)
 	case TransportSSE:
-		result, err := requestSSE(connectCtx, opts.URL, headers, opts.HTTPClient, "tools/call", map[string]any{
-			"name": opts.ToolName, "arguments": opts.Arguments,
-		}, opts.AllowPrivateHosts)
-		if err != nil {
-			return nil, err
-		}
-		return parseCallResult(result)
+		return withSSESession(connectCtx, opts.URL, headers, opts.HTTPClient, opts.AllowPrivateHosts, func(send sessionRequest) (*CallResult, error) {
+			resp, err := send(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: 1, Method: "tools/call", Params: map[string]any{
+				"name": opts.ToolName, "arguments": opts.Arguments,
+			}})
+			if err != nil {
+				return nil, err
+			}
+			if resp.Error != nil {
+				return nil, formatMCPError("tools/call", resp.Error)
+			}
+			return parseCallResult(resp.Result)
+		})
 	default:
 		return nil, fmt.Errorf("unsupported MCP server type: %s", opts.ServerType)
 	}
@@ -184,15 +183,17 @@ func parseCallResult(raw json.RawMessage) (*CallResult, error) {
 		return &CallResult{}, nil
 	}
 	var envelope struct {
-		Content []map[string]any `json:"content"`
-		IsError bool             `json:"isError"`
+		StructuredContent json.RawMessage  `json:"structuredContent,omitempty"`
+		Content           []map[string]any `json:"content"`
+		IsError           bool             `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return nil, fmt.Errorf("parse tools/call result: %w", err)
 	}
 	out := &CallResult{
-		Content: envelope.Content,
-		IsError: envelope.IsError,
+		Content:           envelope.Content,
+		StructuredContent: envelope.StructuredContent,
+		IsError:           envelope.IsError,
 	}
 	for _, block := range envelope.Content {
 		t, _ := block["type"].(string)
@@ -205,6 +206,13 @@ func parseCallResult(raw json.RawMessage) (*CallResult, error) {
 			}
 			out.Text += s
 		}
+	}
+	if strings.TrimSpace(out.Text) == "" && len(out.StructuredContent) > 0 && string(out.StructuredContent) != "null" {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, out.StructuredContent); err != nil {
+			return nil, err
+		}
+		out.Text = buf.String()
 	}
 	return out, nil
 }

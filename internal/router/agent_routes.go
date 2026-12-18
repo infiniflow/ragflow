@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Package router contains the HTTP route registration helpers used by
 // cmd/ragflow. This file is the dedicated registration site for the
 // agent canvas endpoints.

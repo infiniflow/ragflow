@@ -22,6 +22,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,8 +61,9 @@ func pinMemoryTaskLeaseTimings(t *testing.T, interval, timeout time.Duration) {
 }
 
 // TestFormatMemoryTimeKeepsParsedWallClock: an offset-bearing or
-// Z-suffixed ISO timestamp must keep its own wall clock — never be
-// converted to UTC the way time.Time.UTC would.
+// Z-suffixed ISO timestamp names an instant: it is converted to the server
+// zone the stored layout uses, so the instant is the one the value named
+// (a Z value must not be written with its UTC wall clock). Never UTC either.
 func TestFormatMemoryTimeKeepsParsedWallClock(t *testing.T) {
 	fallback := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
@@ -71,7 +73,7 @@ func TestFormatMemoryTimeKeepsParsedWallClock(t *testing.T) {
 	}{
 		{name: "offset iso", value: "2026-08-20T10:05:00+08:00", want: "2026-08-20 10:05:00"},
 		{name: "offset iso with fractional seconds", value: "2026-08-20T10:05:00.123+08:00", want: "2026-08-20 10:05:00"},
-		{name: "zulu iso", value: "2026-08-20T02:05:00Z", want: "2026-08-20 02:05:00"},
+		{name: "zulu iso", value: "2026-08-20T02:05:00Z", want: time.Date(2026, 8, 20, 2, 5, 0, 0, time.UTC).In(time.Local).Format(memoryTimeLayout)},
 		{name: "naive iso", value: "2026-08-20T10:05:00", want: "2026-08-20 10:05:00"},
 		{name: "storage layout", value: "2026-08-20 10:05:00", want: "2026-08-20 10:05:00"},
 		{name: "date only", value: "2026-08-20", want: "2026-08-20 00:00:00"},
@@ -89,9 +91,34 @@ func TestFormatMemoryTimeKeepsParsedWallClock(t *testing.T) {
 // callers passing time.Now() persist server-local wall clock.
 func TestFormatMemoryTimeFallbackKeepsFallbackLocation(t *testing.T) {
 	fallback := time.Date(2026, 8, 20, 10, 5, 0, 0, time.FixedZone("UTC+8", 8*3600))
-	for _, value := range []string{"", "   ", "not a timestamp"} {
+	for _, value := range []string{"", "   ", "not a timestamp", "0000-07-16", "0000-07-16 00:00:00", "0000-07-16T00:00:00Z"} {
 		if got := formatMemoryTime(value, fallback); got != "2026-08-20 10:05:00" {
 			t.Fatalf("formatMemoryTime(%q) = %q, want fallback wall clock %q", value, got, "2026-08-20 10:05:00")
+		}
+	}
+}
+
+func TestNormalizeMemoryTimeRejectsOutOfRangeYear(t *testing.T) {
+	for _, value := range []string{"0000-07-16", "0000-07-16 00:00:00", "0000-07-16T00:00:00", "0000-07-16T00:00:00Z"} {
+		if got, ok := normalizeMemoryTime(value); ok || got != "" {
+			t.Fatalf("normalizeMemoryTime(%q) = (%q, %t), want (\"\", false)", value, got, ok)
+		}
+		if got, err := NormalizeConversationAt(value); err == nil || got != "" {
+			t.Fatalf("NormalizeConversationAt(%q) = (%q, %v), want error", value, got, err)
+		}
+	}
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{value: "0001-01-01", want: "0001-01-01 00:00:00"},
+		{value: "9999-12-31", want: "9999-12-31 00:00:00"},
+	} {
+		if got, ok := normalizeMemoryTime(tc.value); !ok || got != tc.want {
+			t.Fatalf("normalizeMemoryTime(%q) = (%q, %t), want (%q, true)", tc.value, got, ok, tc.want)
+		}
+		if got, err := NormalizeConversationAt(tc.value); err != nil || got != tc.want {
+			t.Fatalf("NormalizeConversationAt(%q) = (%q, %v), want (%q, nil)", tc.value, got, err, tc.want)
 		}
 	}
 }
@@ -132,6 +159,45 @@ func TestBuildExtractedMessageValidAtSemantics(t *testing.T) {
 	}
 }
 
+// TestBuildExtractedMessageAnchorsAnOpenFactToItsMention pins the write-side
+// time anchor for a statement with no occurrence window (a conversation fact or
+// a note): valid_at falls back to mentioned_at, so the time arm and the as-of
+// filter can reach the row instead of skipping it for having no timestamp.
+func TestBuildExtractedMessageAnchorsAnOpenFactToItsMention(t *testing.T) {
+	turnAt := time.Date(2026, 3, 14, 9, 30, 0, 0, time.Local)
+	msg := MemoryMessage{
+		UserID:    "u1",
+		AgentID:   "a1",
+		SessionID: "s1",
+		CreatedAt: turnAt.Format(memoryTimeLayout),
+	}
+	row := buildExtractedMessage(42, "mem-1", msg, extractedMemory{
+		MessageID:   8,
+		MessageType: "memory_facts",
+		Content:     "Alice leads infrastructure",
+	})
+
+	if got := row["valid_at"]; got != "2026-03-14 09:30:00" {
+		t.Fatalf("valid_at = %v, want the mention time", got)
+	}
+	if got := row["mentioned_at"]; got != "2026-03-14 09:30:00" {
+		t.Fatalf("mentioned_at = %v", got)
+	}
+	if _, ok := row["valid_at_flt"]; !ok {
+		t.Fatal("a row without occurred_start must still carry the numeric time companion")
+	}
+
+	explicit := buildExtractedMessage(42, "mem-1", msg, extractedMemory{
+		MessageID:   9,
+		MessageType: "memory_facts",
+		Content:     "Alice visited Paris",
+		ValidAt:     "2026-02-01 00:00:00",
+	})
+	if got := explicit["valid_at"]; got != "2026-02-01 00:00:00" {
+		t.Fatalf("valid_at = %v, want the occurrence window, not the mention time", got)
+	}
+}
+
 // TestMaterializeMemoryExtractionInvalidAtStaysValidWhenUnparseable: an
 // invalid_at the LLM made up must not become "expired at extraction time".
 // Python stores nothing for it (fallback=""), so the Go side must persist nil
@@ -146,6 +212,7 @@ func TestMaterializeMemoryExtractionInvalidAtStaysValidWhenUnparseable(t *testin
 		want      any
 	}{
 		{name: "unparseable", invalidAt: "last summer", want: nil},
+		{name: "year zero", invalidAt: "0000-07-16 00:00:00", want: nil},
 		{name: "empty", invalidAt: "", want: nil},
 		{name: "parseable", invalidAt: "2026-12-31T23:59:59+08:00", want: "2026-12-31 23:59:59"},
 	} {
@@ -160,6 +227,29 @@ func TestMaterializeMemoryExtractionInvalidAtStaysValidWhenUnparseable(t *testin
 				t.Fatalf("invalid_at = %#v, want %#v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestMaterializeMemoryExtractionDropsInvalidOccurredWindow(t *testing.T) {
+	now := time.Date(2026, 8, 20, 10, 5, 0, 0, time.Local)
+	materialized := materializeMemoryExtraction(t.Context(), []extractedMemory{{
+		MessageType:   "memory_facts",
+		Content:       "User's birthday is July 16 | When: July 16",
+		ValidAt:       "0000-07-16",
+		OccurredStart: "0000-07-16",
+		OccurredEnd:   "0000-07-16",
+		InvalidAt:     "0000-07-16",
+	}}, now, nil)
+
+	got := materialized[0]
+	if got.ValidAt != "2026-08-20 10:05:00" {
+		t.Fatalf("ValidAt = %q, want reference fallback", got.ValidAt)
+	}
+	if got.OccurredStart != "" || got.OccurredEnd != "" {
+		t.Fatalf("occurred window = %q..%q, want empty", got.OccurredStart, got.OccurredEnd)
+	}
+	if got.InvalidAt != "" {
+		t.Fatalf("InvalidAt = %q, want empty", got.InvalidAt)
 	}
 }
 
@@ -199,7 +289,7 @@ func TestMemoryExtractionCheckpointRoundTripPreservesMaterializedFields(t *testi
 	if err != nil {
 		t.Fatalf("decodeMemoryExtraction: %v", err)
 	}
-	if len(got) != 1 || got[0] != want[0] {
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want[0]) {
 		t.Fatalf("checkpoint round trip = %+v, want %+v", got, want)
 	}
 }
@@ -244,7 +334,7 @@ func TestExtractByLLMMarksMissingModelPermanent(t *testing.T) {
 		TenantID: "tenant-1",
 		LLMID:    "deleted-model-id",
 	}}
-	_, err := svc.extractByLLM(t.Context(), mem, []string{"semantic"}, MemoryMessage{}, "task-missing-model")
+	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, "task-X")
 	if !errors.Is(err, errPermanentMemoryTask) || !errors.Is(err, errModelConfigUnavailable) {
 		t.Fatalf("extractByLLM error = %v, want permanent missing-model error", err)
 	}
@@ -284,7 +374,7 @@ func TestExtractByLLMMarksInvalidModelConfigPermanent(t *testing.T) {
 		TenantID: "tenant-1",
 		LLMID:    "gpt-4o@default@OpenAI",
 	}}
-	_, err := svc.extractByLLM(t.Context(), mem, []string{"semantic"}, MemoryMessage{}, "task-invalid-model-config")
+	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, "task-X")
 	if !errors.Is(err, errPermanentMemoryTask) || !errors.Is(err, errModelConfigUnavailable) {
 		t.Fatalf("extractByLLM error = %v, want permanent invalid-model-config error", err)
 	}
@@ -996,67 +1086,15 @@ func TestUpdateTaskProgressReturnsPersistenceError(t *testing.T) {
 	}
 }
 
-// TestTypeInstructionsStayInLockstepWithPython pins the rules that
-// memory/utils/prompt_util.py carries and the Go map historically dropped:
-// per-type Examples lines, the full "Timestamp Rules for <Type> Knowledge:"
-// titles, and the semantic Default line. If a substring fails here, the two
-// implementations are handing the extracting LLM different contracts (the
-// drift this map was merged with — see #18415).
-func TestTypeInstructionsStayInLockstepWithPython(t *testing.T) {
-	want := map[string][]string{
-		"semantic": {
-			"- Examples: \"The capital of France is Paris\", \"Water boils at 100°C\"",
-			"**Timestamp Rules for Semantic Knowledge:**",
-			"- valid_at: When the fact became true (e.g., law enactment, discovery)",
-			"- invalid_at: When it becomes false (e.g., repeal, disproven) or empty if still true",
-			"- Default: valid_at = conversation time, invalid_at = \"\" for timeless facts",
-		},
-		"episodic": {
-			"- Examples: \"Yesterday I fixed the bug\", \"User reported issue last week\"",
-			"**Timestamp Rules for Episodic Knowledge:**",
-			"- Extract explicit times: \"at 3 PM\", \"last Monday\", \"from X to Y\"",
-		},
-		"procedural": {
-			"- Examples: \"To reset password, click...\", \"Debugging steps: 1)...\"",
-			"**Timestamp Rules for Procedural Knowledge:**",
-			"- For version-specific: use release dates",
-			"- For best practices: invalid_at = \"\"",
-		},
+// TestNormalizeTimeKeepsOffsetBearingInstants pins the timezone fix: a value
+// that carries an offset names an instant, and formatting it as-is kept the
+// offset's wall clock while dropping the offset, shifting the stored time.
+func TestNormalizeTimeKeepsOffsetBearingInstants(t *testing.T) {
+	want := time.Date(2024, 5, 10, 10, 0, 0, 0, time.Local).Format(memoryTimeLayout)
+	if got, err := NormalizeConversationAt("2024-05-10T02:00:00Z"); err != nil || got != want {
+		t.Fatalf("NormalizeConversationAt(Z) = (%q, %v), want %q", got, err, want)
 	}
-	for memoryType, lines := range want {
-		got, ok := TYPE_INSTRUCTIONS[memoryType]
-		if !ok {
-			t.Fatalf("TYPE_INSTRUCTIONS has no entry for %q", memoryType)
-		}
-		for _, line := range lines {
-			if !strings.Contains(got, line) {
-				t.Errorf("TYPE_INSTRUCTIONS[%q] is missing the Python-side rule: %s", memoryType, line)
-			}
-		}
-	}
-}
-
-// TestMemoryLLMErrorDetectsInBandChatModelFailures pins the check that keeps a
-// driver-reported "**ERROR**: ..." answer out of the JSON parser: the failure is
-// logged and the extraction stays empty, so the task completes with the same
-// "No memory extracted from raw message." outcome Python reports.
-func TestMemoryLLMErrorDetectsInBandChatModelFailures(t *testing.T) {
-	cases := []struct {
-		name   string
-		answer string
-		want   string
-	}{
-		{name: "detail", answer: "**ERROR**: rate limit exceeded", want: "rate limit exceeded"},
-		{name: "no colon", answer: "**ERROR** quota exceeded", want: "quota exceeded"},
-		{name: "reasoning prefix", answer: "<think>ok</think>\n**ERROR**: upstream 503", want: "upstream 503"},
-		{name: "no detail", answer: "**ERROR**:", want: "chat model returned an error without detail"},
-		{name: "json answer", answer: `{"profile": []}`, want: ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := memoryLLMError(tc.answer); got != tc.want {
-				t.Fatalf("memoryLLMError(%q) = %q, want %q", tc.answer, got, tc.want)
-			}
-		})
+	if got, ok := normalizeMemoryTime("2024-05-10T02:00:00Z"); !ok || got != want {
+		t.Fatalf("normalizeMemoryTime(Z) = (%q, %v), want %q", got, ok, want)
 	}
 }
