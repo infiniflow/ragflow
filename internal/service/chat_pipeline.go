@@ -1163,9 +1163,8 @@ func (s *ChatPipelineService) AsyncChat(
 		//      the final event (e.g. the OpenAI-compatible endpoint) would
 		//      otherwise see an empty reply.
 		if emptyResponseApplies(len(knowledges), attachments, hasImageAttachments) {
-			if len(visible) > 0 {
-				err := errors.New("no retrieved passage fits the knowledge budget. Increase knowledge_compression_tokens or free up prompt space.")
-				sendResult(AsyncChatResult{Answer: "**ERROR**: " + err.Error(), generationErr: err, Final: true})
+			if visible.budgetExhausted(attachments, hasImageAttachments) {
+				sendResult(knowledgeBudgetFailure())
 				return
 			}
 			if emptyResp, ok := promptConfig["empty_response"].(string); ok && emptyResp != "" {
@@ -1273,6 +1272,10 @@ func (s *ChatPipelineService) AsyncChat(
 		usedTokenCount, llmMessages := s.messageFitIn(llmMessages, int(float64(modelMaxTokens)*0.95))
 		if fitted := s.stringContent(llmMessages[0]); visible != nil && fitted != systemPrompt {
 			visible.restrictToPrompt(fitted, knowledges)
+			if visible.budgetExhausted(attachments, hasImageAttachments) {
+				sendResult(knowledgeBudgetFailure())
+				return
+			}
 		}
 		for i := range llmMessages[:len(llmMessages)-1] {
 			llmMessages[i], err = s.chatHistoryMessage(ctx, llmMessages[i], modelType, factoryName)
@@ -2705,6 +2708,17 @@ func gateImageAttachments(llmID, modelType string, images []string) (kept []stri
 	return images, attached
 }
 
+// A non-empty scope records actual retrieval, even if no complete passage
+// survived compression or final fitting. Attachments can stand on their own.
+func (scope citationScope) budgetExhausted(attachments string, hasImages bool) bool {
+	return len(scope) > 0 && !slices.Contains(scope, true) && attachments == "" && !hasImages
+}
+
+func knowledgeBudgetFailure() AsyncChatResult {
+	err := errors.New("no retrieved passage fits the knowledge budget. Increase knowledge_compression_tokens or free up prompt space.")
+	return AsyncChatResult{Answer: "**ERROR**: " + err.Error(), generationErr: err, Final: true}
+}
+
 // emptyResponseApplies reports whether the configured empty-response
 // fallback should short-circuit the LLM call: only when retrieval found
 // nothing AND the message carries no attachment context (text or images)
@@ -3093,24 +3107,21 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 	return result
 }
 
-// formatPrompt substitutes {key} placeholders in a prompt string.
+// Replace only slots in the original template. Substituted text, including
+// retrieved passages, can itself contain strings such as "{knowledge}".
+var promptSlot = regexp.MustCompile(`\{[^{}]+\}`)
+
 func (s *ChatPipelineService) formatPrompt(template string, kwargs map[string]interface{}) string {
-	result := template
-	for key, value := range kwargs {
-		placeholder := "{" + key + "}"
-		if strings.Contains(result, placeholder) {
-			strVal := fmt.Sprintf("%v", value)
-			result = strings.ReplaceAll(result, placeholder, strVal)
+	return promptSlot.ReplaceAllStringFunc(template, func(slot string) string {
+		key := slot[1 : len(slot)-1]
+		if value, ok := kwargs[key]; ok {
+			return fmt.Sprint(value)
 		}
-	}
-	// Replace any remaining {unknown} placeholders with empty string.
-	for _, key := range []string{"knowledge", "quote"} {
-		placeholder := "{" + key + "}"
-		if strings.Contains(result, placeholder) {
-			result = strings.ReplaceAll(result, placeholder, " ")
+		if key == "knowledge" || key == "quote" {
+			return " "
 		}
-	}
-	return result
+		return slot
+	})
 }
 
 // messageFitIn trims messages to fit within a token budget.

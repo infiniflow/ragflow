@@ -1086,7 +1086,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 	return s.buildRESTChatResponse(ctx, updatedChat), nil
 }
 
-// Chat creation uses Decoder.UseNumber. Parse its integers before any float
+// Chat writes use Decoder.UseNumber. Parse integers before any float
 // conversion so a fraction cannot round to a valid token count.
 func knowledgeCompressionTokens(value any) (int, bool) {
 	// Stored JSON and browser settings read numbers as binary64.
@@ -1098,7 +1098,7 @@ func knowledgeCompressionTokens(value any) (int, bool) {
 		}
 		return int(i), true
 	}
-	// Updates and configurations loaded from storage use native numbers.
+	// Configuration loaded from storage uses native numbers.
 	tokens, ok := common.ToIntNum(value)
 	number, _ := common.ToFloat(value)
 	if !ok || tokens < 0 || number > maxSafeInteger || float64(tokens) != number {

@@ -295,17 +295,17 @@ func TestKnowledgeCompressionTokenSetting(t *testing.T) {
 	}
 }
 
-func TestKnowledgeCompressionCreateJSON(t *testing.T) {
+func TestKnowledgeCompressionRequestJSON(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
 		want int
 	}{
-		{"0", 0}, {"1024", 1024}, {"-1", -1}, {"1.5", -1},
+		{"0", 0}, {"1024", 1024}, {"-1", -1}, {"1.5", -1}, {"1e-400", -1}, {"1.00000000000000001", -1},
 		{"9007199254740992", -1}, {"9223372036854775807", -1}, {"9223372036854775808", -1}, {"9007199254740992.1", -1},
 		{`"1024"`, -1}, {"true", -1}, {"null", -1},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
-			// The REST create handler preserves JSON numbers, unlike an ordinary Unmarshal.
+			// The REST handlers preserve the original JSON number.
 			decoder := json.NewDecoder(strings.NewReader(`{"prompt_config":{"knowledge_compression_tokens":` + tc.raw + `}}`))
 			decoder.UseNumber()
 			var request map[string]any
@@ -333,6 +333,23 @@ func TestKnowledgeCompressionCreateJSON(t *testing.T) {
 	}
 }
 
+func TestKnowledgeCompressionLiteralParameters(t *testing.T) {
+	svc := &ChatPipelineService{}
+	const template = "{topic} / {knowledge} / {quote} / {other}"
+	// Neither the parameter nor the retrieved text is part of the template.
+	// Whichever key is visited first, recursive replacement corrupts one.
+	params := map[string]any{"topic": "use {knowledge}", "knowledge": "read {topic}"}
+	got := svc.formatPrompt(template, params)
+	if got != "use {knowledge} / read {topic} /   / {other}" {
+		t.Fatalf("expanded parameter content: %q", got)
+	}
+	base := "use {knowledge} /   /   / {other}"
+	want := 1000 - tokenizer.NumTokensFromString(base)
+	if got := svc.knowledgeTokenBudget(1000, template, params, false, 0); got != want {
+		t.Fatalf("remaining knowledge budget = %d, want %d", got, want)
+	}
+}
+
 func TestKnowledgeCompressionSharesTotalAcrossSlots(t *testing.T) {
 	svc := &ChatPipelineService{}
 	info := map[string]any{"chunks": []map[string]any{{"content": strings.Repeat("policy ", 300)}}}
@@ -347,11 +364,11 @@ func TestKnowledgeCompressionSharesTotalAcrossSlots(t *testing.T) {
 	// An enabled cap smaller than the number of slots cannot fall back to
 	// uncapped retrieval or look like an empty search.
 	c := newKnowledgeCompression(1, "{knowledge}{knowledge}")
-	if got := svc.kbPrompt(info, 8192, "policy", c); len(got) != 0 || len(c.visible) == 0 {
+	if got := svc.kbPrompt(info, 8192, "policy", c); len(got) != 0 || !c.visible.budgetExhausted("", false) {
 		t.Fatalf("tiny cap: got %v with scope %v", got, c.visible)
 	}
 	miss := newKnowledgeCompression(1, "{knowledge}")
-	if got := svc.kbPrompt(nil, 8192, "policy", miss); len(got) != 0 || len(miss.visible) != 0 {
+	if got := svc.kbPrompt(nil, 8192, "policy", miss); len(got) != 0 || len(miss.visible) != 0 || miss.visible.budgetExhausted("", false) {
 		t.Fatalf("empty search: got %v with scope %v", got, miss.visible)
 	}
 }
@@ -425,6 +442,12 @@ func TestKnowledgeCompressionFittedScope(t *testing.T) {
 	} {
 		mask := citationScope{false, true, true}
 		mask.restrictToPrompt(tc.prompt, blocks)
+		if got := mask.budgetExhausted("", false); got != (tc.want == "") {
+			t.Fatalf("unexpected budget refusal %t for scope %v", got, mask)
+		}
+		if mask.budgetExhausted("file contents", false) || mask.budgetExhausted("", true) {
+			t.Fatal("attachments should still reach the model")
+		}
 		if got := mask.filter("[ID:0][ID:1][ID:2]"); got != tc.want {
 			t.Fatalf("got %q, want %q", got, tc.want)
 		}
