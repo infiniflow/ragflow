@@ -3,7 +3,10 @@
 package elasticsearch
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"reflect"
 	"sort"
 	"testing"
@@ -11,6 +14,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"ragflow/internal/engine/metafilter"
 	"ragflow/internal/entity"
 )
 
@@ -171,15 +175,91 @@ func TestMetadataPushdownOnDateFieldsIntegration(t *testing.T) {
 
 	t.Run("a field no index holds matches nothing", func(t *testing.T) {
 		// The clause is built and the search runs - the field is absent, not
-		// of an unknown type - and it matches nothing. Zero hits are returned
-		// as nil today, so the caller still filters in memory and also finds
-		// nothing; the issue is #23514 and it is not this change's to fix.
-		if got := pushdown([]string{"kb-date"}, []map[string]interface{}{
+		// of an unknown type - and it matches nothing. That empty answer is
+		// definitive: the query ran and no document holds the field, so the
+		// caller is spared a metadata scan that would find nothing either.
+		got := pushdown([]string{"kb-date"}, []map[string]interface{}{
 			{"key": "publication_date", "op": "=", "value": "2026-04-23"},
-		}, "and"); len(got) != 0 {
+		}, "and")
+		if got == nil {
+			t.Error("doc IDs = nil, want an empty slice: the search ran and answered")
+		}
+		if len(got) != 0 {
 			t.Errorf("doc IDs = %v, want nothing", got)
 		}
 	})
+
+	t.Run("the clause built without the mapping finds nothing on the same index", func(t *testing.T) {
+		// The whole case for the change, on one index, in one run: what this
+		// index answers to the clause built from the operand's shape alone,
+		// and what it answers to the clause built from its mapping.
+		//
+		// A `.keyword` term is what an exact match falls back to. A date
+		// property has no such sub-field, so the search is accepted and
+		// matches nothing - and an empty answer is now definitive, so the
+		// service reports no documents rather than filtering in memory.
+		keywordTerm := map[string]interface{}{"query": map[string]interface{}{"bool": map[string]interface{}{"filter": []map[string]interface{}{
+			{"terms": map[string]interface{}{"kb_id": []string{"kb-date"}}},
+			{"term": map[string]interface{}{"meta_fields.date.keyword": map[string]interface{}{"value": "2026-04-23", "case_insensitive": true}}},
+		}}}}
+		withoutMapping := searchIDs(t, engine, "ragflow_doc_meta_t-pd-date", keywordTerm)
+		t.Logf("clause without the mapping, returned IDs = %v", withoutMapping)
+		if len(withoutMapping) != 0 {
+			t.Fatalf("the keyword term returned %v: this index does not have that sub-field", withoutMapping)
+		}
+
+		// The clause built from the mapping: the day as the instant it names.
+		// The index answers with every document stored inside that day, which
+		// is more than the condition asks for, so the candidates are the ones
+		// the stored value then decides between.
+		pinned := map[string]interface{}{"query": map[string]interface{}{"bool": map[string]interface{}{"filter": []map[string]interface{}{
+			{"terms": map[string]interface{}{"kb_id": []string{"kb-date"}}},
+			{"range": map[string]interface{}{"meta_fields.date": map[string]interface{}{
+				"gte": "2026-04-23T00:00:00.000", "lte": "2026-04-23T00:00:00.000", "format": "strict_date_optional_time",
+			}}},
+		}}}}
+		candidates := searchIDs(t, engine, "ragflow_doc_meta_t-pd-date", pinned)
+		sort.Strings(candidates)
+		t.Logf("clause from the mapping, candidate IDs = %v", candidates)
+		if !contains(candidates, "doc-day") || !contains(candidates, "doc-midnight") {
+			t.Fatalf("candidate IDs = %v, want the day and the midnight the range cannot tell apart", candidates)
+		}
+
+		returned := pushdown([]string{"kb-date"}, equals, "and")
+		t.Logf("after the stored value is read, returned IDs = %v", returned)
+		if !reflect.DeepEqual(returned, []string{"doc-day"}) {
+			t.Fatalf("returned IDs = %v, want [doc-day]", returned)
+		}
+	})
+}
+
+// searchIDs runs one query body against one index and returns the ids it
+// matched, so a test can say what the index itself answers rather than what
+// the push-down made of it.
+func searchIDs(t *testing.T, engine *Engine, indexName string, body map[string]interface{}) []string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(body); err != nil {
+		t.Fatal(err)
+	}
+	res, err := engine.client.Search(
+		engine.client.Search.WithContext(t.Context()),
+		engine.client.Search.WithIndex(indexName),
+		engine.client.Search.WithBody(&buf),
+	)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	defer res.Body.Close()
+	if res.IsError() {
+		bodyBytes, _ := io.ReadAll(res.Body)
+		t.Fatalf("search returned %s: %s", res.Status(), bodyBytes)
+	}
+	var decoded map[string]interface{}
+	if err := json.NewDecoder(res.Body).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	return metafilter.ExtractDocIDs(decoded)
 }
 
 func contains(values []string, want string) bool {
