@@ -596,7 +596,7 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 
 // memoryTranscriptQuota is the generic share of an ordinary page given to
 // verbatim transcript passages. It is a source budget, not a query-intent rule.
-const memoryTranscriptQuota = 12
+const memoryTranscriptQuota = 6
 
 func memoryRawQuotaFor(params map[string]interface{}, offset int) int {
 	if _, explicit := params["raw_quota"]; explicit {
