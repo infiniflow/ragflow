@@ -248,6 +248,7 @@ class TestDocumentsList:
 
 
 class TestDocumentListSDKTypes:
+    @pytest.mark.p2
     def test_list_preserves_document_timestamps(self):
         rows = [
             {
