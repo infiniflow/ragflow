@@ -18,6 +18,7 @@ import message from '@/components/ui/message';
 import { act, renderHook } from '@testing-library/react';
 import useGraphStore from '../store';
 import * as checklist from '../utils/canvas-checklist';
+import { resetCanvasDraftQueueForTests } from '@/hooks/canvas-draft-queue';
 import {
   useSaveGraph,
   useSaveGraphBeforeOpeningDebugDrawer,
@@ -65,7 +66,12 @@ const node = (label: string, form: Record<string, unknown>) =>
 describe('Run preflight', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    resetCanvasDraftQueueForTests();
     mockSaveAgent.mockResolvedValue({ code: 0 });
+    mockBuildDslData.mockImplementation((nodes, _params, surface) => ({
+      nodes,
+      edges: surface?.edges,
+    }));
     useGraphStore.setState({ nodes: [], edges: [], editedNodeFormIds: [] });
   });
 
@@ -225,6 +231,94 @@ describe('Run preflight', () => {
     expect(mockSaveAgent).not.toHaveBeenCalled();
     expect(show).not.toHaveBeenCalled();
     expect(message.error).not.toHaveBeenCalled();
+  });
+
+  it('saves the edges Run already validated when the live graph changes', async () => {
+    const checkedEdges = [{ id: 'kept' }];
+    useGraphStore.setState({
+      nodes: [node('Agent', { llm_id: 'model' })],
+      edges: checkedEdges,
+      canvasLoadEpoch: 1,
+    });
+    mockResolveValidIds.mockImplementationOnce(async () => {
+      useGraphStore.setState({ edges: [] });
+      return new Set(['model']);
+    });
+    const show = jest.fn();
+    const { result } = renderHook(() =>
+      useSaveGraphBeforeOpeningDebugDrawer(show),
+    );
+
+    await act(async () => {
+      await result.current.handleRun();
+    });
+
+    expect(mockBuildDslData).toHaveBeenCalledWith(
+      expect.any(Array),
+      undefined,
+      expect.objectContaining({ edges: checkedEdges }),
+    );
+    expect(mockSaveAgent).toHaveBeenCalled();
+    expect(show).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a newer draft only after the background save already in flight', async () => {
+    let releaseSave: (result: { code: number }) => void = () => {};
+    mockSaveAgent.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseSave = resolve;
+        }),
+    );
+    let graph = 'N0';
+    mockBuildDslData.mockImplementation(() => ({ graph }));
+    const { result } = renderHook(() => useSaveGraph());
+    let firstSave: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      firstSave = result.current.saveGraph();
+      await Promise.resolve();
+    });
+    expect(mockSaveAgent).toHaveBeenCalledTimes(1);
+    expect(mockSaveAgent.mock.calls[0][0].dsl).toEqual({ graph: 'N0' });
+    expect(mockSaveAgent.mock.calls[0][0].title).toBe('Draft');
+
+    graph = 'N1';
+    let secondSave: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      secondSave = result.current.saveGraph();
+      await Promise.resolve();
+    });
+    expect(mockSaveAgent).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      releaseSave({ code: 0 });
+      await firstSave;
+      await secondSave;
+    });
+
+    expect(mockSaveAgent).toHaveBeenCalledTimes(2);
+    expect(mockSaveAgent.mock.calls[1][0].dsl).toEqual({ graph: 'N1' });
+  });
+
+  it('omits the title and skips a departure snapshot superseded by a newer draft', async () => {
+    const { result } = renderHook(() => useSaveGraph());
+    await act(async () => {
+      await result.current.saveGraph();
+    });
+    mockSaveAgent.mockClear();
+
+    await act(async () => {
+      await result.current.saveGraph(
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        { omitTitle: true, expectedDraftEpoch: 0 },
+      );
+    });
+
+    expect(mockSaveAgent).not.toHaveBeenCalled();
   });
 
   it('validates explicit nextNodes before opening chat', async () => {

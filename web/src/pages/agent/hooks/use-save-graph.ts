@@ -29,6 +29,11 @@ import {
   GlobalVariableType,
   RAGFlowNodeType,
 } from '@/interfaces/database/agent';
+import {
+  bumpCanvasDraftEpoch,
+  canvasDraftEpoch,
+  enqueueCanvasDraft,
+} from '@/hooks/canvas-draft-queue';
 import { formatDate } from '@/utils/date';
 import i18n from '@/locales/config';
 import { useQueryClient } from '@tanstack/react-query';
@@ -69,36 +74,50 @@ export const useSaveGraph = (
         return;
       }
 
-      try {
-        const params: Record<string, any> = {
-          id,
-          title: data.title,
-          dsl: buildDslData(currentNodes, otherParam, surface),
-        };
+      return enqueueCanvasDraft(id, async () => {
+        if (
+          surface?.expectedDraftEpoch !== undefined &&
+          canvasDraftEpoch(id) !== surface.expectedDraftEpoch
+        ) {
+          return { code: 0 };
+        }
+        try {
+          const params: Record<string, any> = {
+            id,
+            dsl: buildDslData(currentNodes, otherParam, surface),
+          };
+          // Detached background flushes close over the title from when the
+          // color was chosen. Leaving it out keeps a rename that already landed.
+          if (!surface?.omitTitle) {
+            params.title = data.title;
+          }
 
-        if (release) {
-          params.release = 'true';
-        }
-        // Both the debounced auto-save and the explicit Save button pass
-        // autosave:true so the backend refreshes only the live draft and never
-        // mints a new version. Only publishing (release) writes a version row,
-        // optionally carrying an alias into user_canvas_version.
-        if (autosave) {
-          params.autosave = true;
-        }
-        if (alias) {
-          params.alias = alias;
-        }
+          if (release) {
+            params.release = 'true';
+          }
+          // Both the debounced auto-save and the explicit Save button pass
+          // autosave:true so the backend refreshes only the live draft and never
+          // mints a new version. Only publishing (release) writes a version row,
+          // optionally carrying an alias into user_canvas_version.
+          if (autosave) {
+            params.autosave = true;
+          }
+          if (alias) {
+            params.alias = alias;
+          }
 
-        return await saveAgent(params);
-      } catch (error) {
-        message.error(
-          error instanceof Error && error.message
-            ? error.message
-            : i18n.t('message.requestError'),
-        );
-        return undefined;
-      }
+          const saved = await saveAgent(params);
+          if (saved?.code === 0) bumpCanvasDraftEpoch(id);
+          return saved;
+        } catch (error) {
+          message.error(
+            error instanceof Error && error.message
+              ? error.message
+              : i18n.t('message.requestError'),
+          );
+          return undefined;
+        }
+      });
     },
     [id, data.title, buildDslData, saveAgent, canEdit],
   );
@@ -156,7 +175,17 @@ export const useSaveGraphBeforeOpeningDebugDrawer = (show: () => void) => {
         return;
       }
       if (canEdit) {
-        const saveRet = await saveGraph(nextNodes, undefined, undefined, true);
+        const saveRet = await saveGraph(
+          inputs.nodes,
+          undefined,
+          undefined,
+          true,
+          undefined,
+          {
+            edges: inputs.edges,
+            canvasBackground: useGraphStore.getState().canvasBackground,
+          },
+        );
         if (saveRet?.code !== 0) return;
       }
 

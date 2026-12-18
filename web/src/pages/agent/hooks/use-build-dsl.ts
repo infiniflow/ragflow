@@ -33,9 +33,14 @@ import { graphToDsl } from '../utils/dsl-bridge';
 // the next canvas by the time a waited save is allowed to run.
 // `dsl`, when set, is a detail read taken after that canvas left the screen.
 export type CanvasDslSurface = {
-  edges: Edge[];
-  canvasBackground: CanvasBackgroundSetting;
+  edges?: Edge[];
+  canvasBackground?: CanvasBackgroundSetting;
   dsl?: DSL;
+  // Background flushes must not send the title closed over when the color was
+  // chosen. A rename that lands while they wait would otherwise be reverted.
+  omitTitle?: boolean;
+  // Departure snapshots are stale once any later draft write commits.
+  expectedDraftEpoch?: number;
 };
 
 // A leave flush passes the DSL it just loaded. That copy wins over the detail

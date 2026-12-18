@@ -1,5 +1,6 @@
 import { canvasBackgroundKey } from '@/components/canvas/canvas-background';
 import message from '@/components/ui/message';
+import { canvasDraftEpoch } from '@/hooks/canvas-draft-queue';
 import { AgentApiAction, AgentKeys } from '@/hooks/use-agent-request';
 import { CanvasBackgroundSetting, DSL } from '@/interfaces/database/agent';
 import i18n from '@/locales/config';
@@ -22,10 +23,20 @@ type RememberedDeparture = {
   generation: number;
 };
 
+// The color already handed to a save request. Reopening the canvas before that
+// request commits must show this color, not the older detail cache.
+type SubmittedBackground = {
+  setting: CanvasBackgroundSetting;
+  editAtSubmit: number;
+  revisionAtSubmit: number;
+  settled: boolean;
+};
+
 // A failed leave keeps the chosen background until that canvas is opened again.
 // Each write bumps a per-canvas generation so an older save cannot erase it.
 const unfinishedDeparture = new Map<string, RememberedDeparture>();
 const departureGeneration = new Map<string, number>();
+const submittedBackground = new Map<string, SubmittedBackground>();
 
 function currentDepartureGeneration(canvasId: string) {
   return departureGeneration.get(canvasId) ?? 0;
@@ -59,6 +70,7 @@ function finishDeparture(
 export function resetDepartingBackgroundForTests() {
   unfinishedDeparture.clear();
   departureGeneration.clear();
+  submittedBackground.clear();
 }
 
 const delay = (ms: number) =>
@@ -197,14 +209,26 @@ export function usePersistCanvasBackground() {
         const ownedGeneration = agentId
           ? currentDepartureGeneration(agentId)
           : 0;
+        const editAtSubmit = live.canvasBackgroundEdit ?? 0;
+        if (agentId) {
+          submittedBackground.set(agentId, {
+            setting: { ...live.canvasBackground },
+            editAtSubmit,
+            revisionAtSubmit: revision,
+            settled: false,
+          });
+        }
         pendingRef.current = false;
         const result = await saveRef.current(
           undefined,
           undefined,
           undefined,
           true,
+          undefined,
+          { omitTitle: true },
         );
         if (result?.code !== 0) {
+          if (agentId) submittedBackground.delete(agentId);
           if (
             revisionRef.current === revision &&
             agentId &&
@@ -223,6 +247,30 @@ export function usePersistCanvasBackground() {
           currentDepartureGeneration(agentId) === ownedGeneration
         ) {
           unfinishedDeparture.delete(agentId);
+        }
+        const submitted = agentId
+          ? submittedBackground.get(agentId)
+          : undefined;
+        if (
+          agentId &&
+          submitted &&
+          submitted.editAtSubmit === editAtSubmit &&
+          submitted.revisionAtSubmit === revision
+        ) {
+          const open = useGraphStore.getState();
+          const sameCanvas =
+            open.canvasLoadEpoch === epoch && idRef.current === agentId;
+          if (sameCanvas && (open.canvasBackgroundEdit ?? 0) === editAtSubmit) {
+            open.acknowledgeCanvasBackground(editAtSubmit);
+            submittedBackground.delete(agentId);
+          } else if (
+            sameCanvas &&
+            (open.canvasBackgroundEdit ?? 0) !== editAtSubmit
+          ) {
+            submittedBackground.delete(agentId);
+          } else {
+            submittedBackground.set(agentId, { ...submitted, settled: true });
+          }
         }
         const after = useGraphStore.getState();
         if (
@@ -247,6 +295,40 @@ export function usePersistCanvasBackground() {
     idRef.current = id;
     mountedRef.current = true;
     const revisionAtEntry = canvasRevisionRef.current.get(id ?? '') ?? 0;
+    if (id && submittedBackground.has(id)) {
+      const submittedAtEntry = submittedBackground.get(id);
+      window.setTimeout(() => {
+        if (
+          !mountedRef.current ||
+          idRef.current !== id ||
+          sessionRef.current !== session ||
+          !submittedAtEntry
+        ) {
+          return;
+        }
+        const current = submittedBackground.get(id);
+        if (!current) return;
+        if (
+          (canvasRevisionRef.current.get(id) ?? 0) !== current.revisionAtSubmit
+        ) {
+          submittedBackground.delete(id);
+          return;
+        }
+        const held = useGraphStore
+          .getState()
+          .holdSubmittedCanvasBackground(current.setting, current.editAtSubmit);
+        if (!held) {
+          submittedBackground.delete(id);
+          return;
+        }
+        if (current.settled) {
+          useGraphStore
+            .getState()
+            .acknowledgeCanvasBackground(current.editAtSubmit);
+          submittedBackground.delete(id);
+        }
+      }, 0);
+    }
     if (id && unfinishedDeparture.has(id)) {
       window.setTimeout(() => {
         if (
@@ -302,6 +384,7 @@ export function usePersistCanvasBackground() {
       };
       const save = saveRef.current;
       const generation = leavingId ? bumpDepartureGeneration(leavingId) : 0;
+      const expectedDraftEpoch = leavingId ? canvasDraftEpoch(leavingId) : 0;
       if (leavingId) {
         // Reentry reads this map while the leave save is still in flight.
         // Record this departure's color now so an older remembered color
@@ -370,6 +453,8 @@ export function usePersistCanvasBackground() {
             edges,
             canvasBackground,
             dsl,
+            omitTitle: true,
+            expectedDraftEpoch,
           },
         );
         const saved = !!result && result.code === 0;
@@ -391,6 +476,7 @@ export function usePersistCanvasBackground() {
       if (idRef.current) {
         const previous = canvasRevisionRef.current.get(idRef.current) ?? 0;
         canvasRevisionRef.current.set(idRef.current, previous + 1);
+        submittedBackground.delete(idRef.current);
       }
       pendingCanvasRef.current = idRef.current;
       pendingEpochRef.current = useGraphStore.getState().canvasLoadEpoch;
