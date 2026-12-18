@@ -525,8 +525,8 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 // RemoveDocumentKeepFile removes a document's chunks/metadata and the document
 // row, decrementing the KB counters (doc_num/chunk_num/token_num), WITHOUT
 // deleting the underlying file record, its storage blob, or its file2document
-// mappings. Mirrors Python DocumentService.remove_document — the caller is
-// responsible for cleaning up the file2document mappings separately.
+// mappings; the caller is responsible for cleaning up the file2document
+// mappings separately.
 //
 // Chunk + metadata cleanup is delegated to deleteDocEngineData so the keep-
 // file path matches deleteDocumentFull. The doc_deleted event is published
@@ -590,9 +590,8 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 }
 
 // InsertDocument creates a document row and increments the owning KB's doc_num
-// counter in a single transaction. Mirrors Python DocumentService.insert, which
-// updates dataset/document counters on insert. The document's ID and timestamps
-// are populated by the caller / model hooks before insertion.
+// counter in a single transaction. The document's ID and timestamps are
+// populated by the caller / model hooks before insertion.
 func (s *DocumentService) InsertDocument(ctx context.Context, doc *entity.Document) error {
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return s.insertDocumentTx(ctx, tx, doc)

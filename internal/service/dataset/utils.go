@@ -82,8 +82,8 @@ func latestVersionIDsByCanvas(ctx context.Context, kbs []*entity.KnowledgebaseLi
 }
 
 func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.KnowledgebaseListItem) map[string]interface{} {
-	// avatar/language/description keys are always present (null when unset),
-	// matching Python's full-row dict response.
+	// avatar/language/description keys are always present (null when unset)
+	// to preserve the full-row response contract.
 	item := map[string]interface{}{
 		"id":                         kb.ID,
 		"user_id":                    kb.UserID,

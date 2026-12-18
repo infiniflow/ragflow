@@ -195,12 +195,11 @@ var (
 
 	// ErrPreviewDocumentNotFound covers both "document row missing" and
 	// "caller may not read this document" so the preview endpoint cannot be
-	// used to probe foreign document IDs. Mirrors the Python preview route.
+	// used to probe foreign document IDs.
 	ErrPreviewDocumentNotFound = errors.New("document not found")
 	// ErrPreviewFileEmpty marks a document whose backing object has zero
-	// bytes; the handler maps it to Python's "This file is empty."
-	// preview response, so the sentinel text itself is never sent to
-	// clients.
+	// bytes; the handler maps it to the "This file is empty." preview
+	// response, so the sentinel text itself is never sent to clients.
 	ErrPreviewFileEmpty = errors.New("preview file empty")
 	// ErrPreviewNotReady marks a type whose preview artifact has not been
 	// generated yet, typically because ingestion is still running or failed.

@@ -345,12 +345,11 @@ func splitInlineThink(answer, thinking string) (string, string) {
 	return answer, thinking
 }
 
-// agentSessionMessageContent mirrors how Python's canvas_service.completion
-// accumulates the persisted assistant message: reasoning streams first,
-// bracketed by start_to_think/end_to_think markers, so the stored content
-// keeps the thinking segment wrapped in <think> tags. The chat UI refetches
-// the session message list after streaming and needs those tags for
-// MarkdownContent to render the "thought" section (chat.thought).
+// agentSessionMessageContent builds the persisted assistant message: reasoning
+// streams first, bracketed by start_to_think/end_to_think markers, so the
+// stored content keeps the thinking segment wrapped in <think> tags. The chat
+// UI refetches the session message list after streaming and needs those tags
+// for MarkdownContent to render the "thought" section (chat.thought).
 func agentSessionMessageContent(answer, thinking string) string {
 	if thinking == "" {
 		return answer
@@ -537,9 +536,7 @@ func NewAgentServiceWithOptions(
 	}
 }
 
-// ListTemplates returns every canvas template. Mirrors Python
-// agent_api.list_agent_template, which iterates CanvasTemplateService.get_all()
-// and serialises each row.
+// ListTemplates returns every canvas template from the template store.
 func (s *AgentService) ListTemplates(ctx context.Context) ([]*entity.CanvasTemplate, error) {
 	return s.canvasTemplateDAO.GetAll(ctx, dao.DB)
 }
@@ -577,8 +574,7 @@ type ListAgentsResponse struct {
 }
 
 // AgentItemType discriminates the two kinds of canvas items in the merged
-// /agents response, mirroring Python _COMPILATION_TEMPLATE_GROUP_CATEGORY and
-// the frontend AgentListItem union.
+// /agents response, aligned with the frontend AgentListItem union.
 const (
 	AgentItemTypeAgent = "agent"
 	AgentItemTypeGroup = CompilationTemplateGroupCategory // "compilation_template_group"
@@ -586,7 +582,7 @@ const (
 
 // CompilationTemplateGroupCategory is the synthetic canvas_category the
 // frontend uses to filter compilation template groups through the merged
-// /agents endpoint. Mirrors Python _COMPILATION_TEMPLATE_GROUP_CATEGORY.
+// /agents endpoint.
 const CompilationTemplateGroupCategory = "compilation_template_group"
 
 // AgentOwnerFilter is one owner option in the agents filter response.
@@ -799,7 +795,6 @@ func toAgentItem(c *dao.UserCanvasListItem) *AgentItem {
 }
 
 // ListAgents returns agent canvases visible to the authenticated caller.
-// Mirrors Python agent_api.list_agents, then delegates to the DAO.
 func (s *AgentService) ListAgents(ctx context.Context, keywords string, page, pageSize int, terms []dao.OrderTerm, ownerIDs []string, canvasCategory, canvasType string, tags []string, permissionFilter int32) (*ListAgentsResponse, common.ErrorCode, error) {
 	userID := permission.UserIDFromContext(ctx)
 	if canvasCategory != "agent_canvas" && canvasCategory != "dataflow_canvas" {
@@ -817,13 +812,13 @@ func (s *AgentService) ListAgents(ctx context.Context, keywords string, page, pa
 	effectiveOwnerIDs := ownerIDs
 
 	// A canvas entry is either an agent (user_canvas) or a compilation template
-	// group. Python splits canvas_category on commas and, when the tenant is the
-	// sole effective owner, merges the caller's template groups into the list.
+	// group. Split canvas_category on commas and, when the caller is an
+	// effective owner, merge their template groups into the list.
 	categories := splitCategoryList(canvasCategory)
 	wantsGroups := sliceContains(categories, CompilationTemplateGroupCategory)
 	agentCategories := filterCategory(categories, CompilationTemplateGroupCategory)
-	// Merge mode mirrors Python: no category, no canvas_type, no tags -> the
-	// caller's template groups are interleaved with agents by update_time.
+	// Merge mode: with no category, canvas_type, or tags filter, interleave the
+	// caller's template groups with agents by update_time.
 	mergeMode := len(categories) == 0 && canvasType == "" && len(tags) == 0
 
 	// Groups-only mode: canvas_category is exactly ["compilation_template_group"].
@@ -1052,7 +1047,7 @@ func marshalAgentItem(item *AgentItem) json.RawMessage {
 }
 
 // marshalGroupTemplate renders a compilation template child to the read-side
-// shape the frontend group card expects (mirrors Python _to_saved_dict).
+// shape the frontend group card expects.
 func marshalGroupTemplate(c *entity.CompilationTemplate) json.RawMessage {
 	item := map[string]interface{}{
 		"id":          c.ID,
@@ -1290,7 +1285,6 @@ func (s *AgentService) GetAgent(ctx context.Context, canvasID string) (*entity.U
 
 // GetLastPublishTime returns the update_time of the most recently updated
 // released version, or nil when the canvas has never been published.
-// Mirrors the last_publish_time computation in Python's get_agent handler.
 func (s *AgentService) GetLastPublishTime(ctx context.Context, canvasID string) (*int64, error) {
 	version, err := s.versionDAO.GetLatestReleased(ctx, dao.DB, canvasID)
 	if err != nil {
@@ -1365,11 +1359,9 @@ func (s *AgentService) UpdateAgent(ctx context.Context, canvasID string, patch m
 	}
 
 	// Publish flow: the front-end sends release ("true"/true) together with
-	// dsl via PUT, and Python's update_agent coerces it with
-	// `bool(req.get("release", ""))` — any non-empty string is truthy.
-	// Mirror that here so the canvas row and the new version row both carry
-	// the release flag; an absent release keeps parity with Python, which
-	// always writes the coerced value (False when missing).
+	// dsl via PUT, where any non-empty string is truthy. Keep the canvas row
+	// and the new version row aligned on the coerced release flag (false when
+	// omitted).
 	release := false
 	if value, ok := patch["release"]; ok && value != nil {
 		switch v := value.(type) {
@@ -2417,8 +2409,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 
 		// Install a per-run token usage sink so every LLM call inside
 		// this turn records its token usage (the sink is read at the end
-		// and emitted in workflow_finished). Mirrors Python's
-		// Canvas.run() installing token_usage_sink + langfuse_run_attrs.
+		// and emitted in workflow_finished).
 		ctx = tokenizer.WithRunUsage(ctx)
 
 		// Extract the event channel + metadata injected by Runner.Run.
@@ -2452,8 +2443,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		}
 
 		// Install per-run Langfuse correlation attrs so LLM calls inside
-		// this turn are grouped by session/user. Mirrors Python's
-		// Canvas.run() setting langfuse_run_attrs.
+		// this turn are grouped by session/user.
 		ctx = tokenizer.WithRunAttrs(ctx, &tokenizer.RunAttrs{
 			SessionID: sessionID,
 			UserID:    userID,
@@ -2539,8 +2529,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 			return nil, err
 		}
 		// Close MCP tool adapters and any other closeable resources
-		// held by the canvas after execution completes. Mirrors
-		// Python's finally: canvas.close() in canvas_service.py.
+		// held by the canvas after execution completes.
 		defer c.Close()
 
 		// Store events channel + run metadata on the context so the
@@ -2581,11 +2570,11 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		}
 
 		// Seed initial env/sys values from the Canvas DSL globals.
-		// Python's self.globals dict stores "sys.*" and "env.*" under
-		// their full dotted keys; the Go port splits these into Sys /
-		// Env / Globals maps so GetVar("env.counter") can look up
-		// Env["counter"] directly. Without seeding, Env starts empty
-		// and every env.* reference resolves to nil (unresolved ref).
+		// DSL globals store "sys.*" and "env.*" under their full dotted
+		// keys; split these into Sys / Env / Globals maps so
+		// GetVar("env.counter") can look up Env["counter"] directly.
+		// Without seeding, Env starts empty and every env.* reference
+		// resolves to nil (unresolved ref).
 		if c.Globals != nil {
 			for k, v := range c.Globals {
 				if strings.HasPrefix(k, "sys.") {
@@ -2935,10 +2924,8 @@ func (s *AgentService) createAgentRunSession(
 	return s.api4ConversationDAO.Create(ctx, dao.DB, session)
 }
 
-// deriveAgentSessionName mirrors Python's
-// `req.get("name") or (query[:250] if query else "") or ""` — the
-// session name defaults to the first 250 runes of the user's input
-// so the exploration sidebar shows a meaningful title.
+// deriveAgentSessionName defaults the session name to the first 250 runes of
+// the user's input so the exploration sidebar shows a meaningful title.
 func deriveAgentSessionName(userInput any) string {
 	var text string
 	if m, ok := userInput.(map[string]any); ok {
@@ -3382,9 +3369,8 @@ func pythonHistoryRepr(value any) string {
 	}
 }
 
-// pythonOutputKeyPriority reconstructs the order produced by Python's
-// ComponentParamBase output dictionaries: declared business outputs first,
-// followed by the timing fields added by ComponentBase.invoke(). Message
+// pythonOutputKeyPriority orders component output keys with declared business
+// outputs first, followed by component invocation timing fields. Message
 // declares content then downloads, which is the terminal payload most often
 // persisted in conversation history.
 func pythonOutputKeyPriority(key string) int {

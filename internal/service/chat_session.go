@@ -738,9 +738,9 @@ type feedbackChunkRow struct {
 }
 
 // applyChunkFeedback records a thumb vote against the chunks that produced a
-// session message. It mirrors Python's ChunkFeedbackService.apply_feedback:
-// feature-flagged by CHUNK_FEEDBACK_ENABLED, split by relevance unless
-// CHUNK_FEEDBACK_WEIGHTING=uniform, and clamped through the document engine.
+// session message. It is feature-flagged by CHUNK_FEEDBACK_ENABLED, split by
+// relevance unless CHUNK_FEEDBACK_WEIGHTING=uniform, and clamped through the
+// document engine.
 func (s *ChatSessionService) applyChunkFeedback(ctx context.Context, tenantID string, reference map[string]interface{}, isPositive bool) (map[string]interface{}, error) {
 	if !chunkFeedbackEnabled() {
 		common.Debug("Chunk feedback feature is disabled")
@@ -1455,7 +1455,8 @@ func (s *ChatSessionService) normalizeCompletionMessages(
 	return requestMsg, messageID, nil
 }
 
-// buildDefaultCompletionDialog mirrors Python _build_default_completion_dialog.
+// buildDefaultCompletionDialog constructs a default Chat config for standalone
+// completions when no dialog is specified.
 func (s *ChatSessionService) buildDefaultCompletionDialog(tenantID string) *entity.Chat {
 	return &entity.Chat{
 		TenantID:               tenantID,
@@ -1672,7 +1673,7 @@ func (s *ChatSessionService) checkTenantLLMAPIKey(ctx context.Context, tenantID,
 	return true, nil
 }
 
-// sseAnswerChunk has deterministic JSON field order matching Python's structure_answer output.
+// sseAnswerChunk is the SSE response payload with deterministic JSON field order.
 type sseAnswerChunk struct {
 	turnFrame
 	Answer string `json:"answer"`
@@ -1726,8 +1727,8 @@ type sseWrapper struct {
 	Data    interface{} `json:"data"`
 }
 
-// marshalJSONWithSpaces marshals v to JSON and adds spaces after ':' and ','
-// to match Python's json.dumps format.
+// marshalJSONWithSpaces marshals v to JSON with spaces after ':' and ',' to
+// preserve the expected SSE wire formatting.
 func marshalJSONWithSpaces(v interface{}) string {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -1762,8 +1763,8 @@ func addJSONSpacesOutsideStrings(data []byte) string {
 	return b.String()
 }
 
-// sanitizeJSONFloats recursively replaces NaN/Infinity with nil.
-// Matches Python's _sanitize_json_floats in chat_api.py.
+// sanitizeJSONFloats recursively replaces NaN/Infinity with nil so JSON
+// marshaling never fails on non-finite floats.
 func sanitizeJSONFloats(v interface{}) interface{} {
 	switch val := v.(type) {
 	case float64:

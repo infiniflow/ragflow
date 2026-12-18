@@ -1612,10 +1612,8 @@ func TestUpdateDataset_SwitchCanvasToBuiltinValidatesAgainstBuiltin(t *testing.T
 
 // TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity pins Python's guard: the
 // engine capability is consulted ONLY when the requested pagerank differs from
-// the stored one (`if "pagerank" in req and req["pagerank"] != kb.pagerank`,
-// dataset_api_service.py:392). A settings form re-sending the value the dataset
-// already has must not fail on a non-ES engine; a real change still must
-// (Python's own tests assert that message:
+// the stored one. A settings form re-sending the value the dataset already has
+// must not fail on a non-ES engine; a real change still must (returning:
 // test/testcases/restful_api/test_datasets.py:620).
 func TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
