@@ -88,7 +88,7 @@
 - 2026-11-06 RAGFlow 1.0.0을 출시했습니다.
 - 2026-09-29 RAGFlow 1.0.0-rc1을 출시했습니다.
 - 2026-09-10 사이트맵을 통한 웹 콘텐츠 수집을 추가했습니다.
-- 2026-08-19 Knowledge Compilation을 도입했습니다. 문서 및 데이터셋 수준에서 Wiki, Graph, Tree, PageIndex, Mind Map, Timeline, Skills를 생성할 수 있습니다.
+- 2026-08-19 Knowledge Compilation을 도입했습니다. 문서 및 데이터셋 수준에서 Wiki, Graph, Tree, PageIndex, Mind Map, Skills를 생성할 수 있습니다.
 - 2026-08-19 Low, Medium, High, Ultra 사고 모드를 지원하는 Agentic RAG를 도입했습니다.
 - 2026-07-02 Google BigQuery 데이터 소스 수집 및 증분 동기화를 추가했습니다.
 
@@ -108,7 +108,7 @@
 
 ### 🧩 **지식 컴파일(Knowledge Compilation)**
 
-- 문서와 데이터셋의 콘텐츠를 Wiki, Graph, Tree, PageIndex, Mind Map, Timeline, Skills 등의 구조화된 지식 산출물로 정리합니다.
+- 문서와 데이터셋의 콘텐츠를 Wiki, Graph, Tree, PageIndex, Mind Map, Skills 등의 구조화된 지식 산출물로 정리합니다.
 - 컴파일 모델과 처리 규칙을 설정하고 산출물을 확인, 업데이트, 재생성할 수 있습니다.
 
 ### 🧠 **Agentic Retrieval**

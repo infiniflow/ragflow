@@ -87,7 +87,7 @@ Yerel dağıtım için [Yerel Dağıtım](#-yerel-dağıtım) bölümüne bakın
 - 2026-11-06 RAGFlow 1.0.0 yayımlandı.
 - 2026-09-29 RAGFlow 1.0.0-rc1 yayımlandı.
 - 2026-09-10 Site haritaları üzerinden web içeriği alımı eklendi.
-- 2026-08-19 Belge ve veri kümesi düzeyinde Wiki, Graph, Tree, PageIndex, Mind Map, Timeline ve Skills üretmek için Knowledge Compilation tanıtıldı.
+- 2026-08-19 Belge ve veri kümesi düzeyinde Wiki, Graph, Tree, PageIndex, Mind Map ve Skills üretmek için Knowledge Compilation tanıtıldı.
 - 2026-08-19 Low, Medium, High ve Ultra düşünme modlarına sahip Agentic RAG tanıtıldı.
 - 2026-07-02 Google BigQuery veri kaynağı alımı ve artımlı eşitleme eklendi.
 
@@ -107,7 +107,7 @@ Diğer güncellemeler için [tam sürüm notlarına](https://ragflow.io/docs/dev
 
 ### 🧩 **Bilgi Derleme (Knowledge Compilation)**
 
-- Belge ve veri kümesi içeriğini Wiki, Graph, Tree, PageIndex, Mind Map, Timeline ve Skills gibi yapılandırılmış bilgi çıktılarına dönüştürün.
+- Belge ve veri kümesi içeriğini Wiki, Graph, Tree, PageIndex, Mind Map ve Skills gibi yapılandırılmış bilgi çıktılarına dönüştürün.
 - Derleme modellerini ve işleme kurallarını yapılandırın; bilgi çıktılarını görüntüleyin, güncelleyin veya yeniden oluşturun.
 
 ### 🧠 **Agentic Retrieval**

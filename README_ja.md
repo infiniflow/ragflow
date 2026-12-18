@@ -87,7 +87,7 @@
 - 2026-11-06 RAGFlow 1.0.0 をリリース。
 - 2026-09-29 RAGFlow 1.0.0-rc1 をリリース。
 - 2026-09-10 SitemapによるWebコンテンツの取り込みに対応。
-- 2026-08-19 Knowledge Compilationを導入。ドキュメントおよびデータセット単位でWiki、Graph、Tree、PageIndex、Mind Map、Timeline、Skillsを生成できます。
+- 2026-08-19 Knowledge Compilationを導入。ドキュメントおよびデータセット単位でWiki、Graph、Tree、PageIndex、Mind Map、Skillsを生成できます。
 - 2026-08-19 Low、Medium、High、Ultraの思考モードを備えたAgentic RAGを導入。
 - 2026-07-02 Google BigQueryデータソースの取り込みと増分同期に対応。
 
@@ -107,7 +107,7 @@
 
 ### 🧩 **ナレッジコンパイル（Knowledge Compilation）**
 
-- ドキュメントやデータセットのコンテンツを、Wiki、Graph、Tree、PageIndex、Mind Map、Timeline、Skills などの構造化された成果物に整理します。
+- ドキュメントやデータセットのコンテンツを、Wiki、Graph、Tree、PageIndex、Mind Map、Skills などの構造化された成果物に整理します。
 - コンパイルモデルと処理ルールを設定し、成果物の表示、更新、再生成を行えます。
 
 ### 🧠 **Agentic Retrieval**

@@ -87,7 +87,7 @@ For local deployment, see [Local Deployment](#-local-deployment).
 - 2026-11-06 RAGFlow 1.0.0 released.
 - 2026-09-29 RAGFlow 1.0.0-rc1 released.
 - 2026-09-10 Added website content ingestion through sitemaps.
-- 2026-08-19 Introduced Knowledge Compilation to generate Wikis, Graphs, Trees, PageIndex, Mind Maps, Timelines, and Skills at the document and dataset levels.
+- 2026-08-19 Introduced Knowledge Compilation to generate Wikis, Graphs, Trees, PageIndex, Mind Maps, and Skills at the document and dataset levels.
 - 2026-08-19 Introduced Agentic RAG with Low, Medium, High, and Ultra thinking modes.
 - 2026-07-02 Added Google BigQuery data source ingestion and incremental synchronization.
 
@@ -109,7 +109,7 @@ See the [full release notes](https://ragflow.io/docs/dev/release_notes) for more
 ### 🧩 **Knowledge Compilation**
 
 - Compile content at the document and dataset levels into structured knowledge artifacts.
-- Use compilation templates to generate Wikis, Graphs, Trees, PageIndex, Mind Maps, Timelines, and Skills for different knowledge organization and reuse needs.
+- Use compilation templates to generate Wikis, Graphs, Trees, PageIndex, Mind Maps, and Skills for different knowledge organization and reuse needs.
 - Configure compilation models and processing rules, and view, update, and regenerate knowledge artifacts.
 
 ### 🧠 **Agentic Retrieval**

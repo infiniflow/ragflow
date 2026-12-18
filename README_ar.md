@@ -87,7 +87,7 @@
 - 2026-11-06 إصدار RAGFlow 1.0.0.
 - 2026-09-29 إصدار RAGFlow 1.0.0-rc1.
 - 2026-09-10 إضافة استيعاب محتوى الويب عبر خرائط المواقع.
-- 2026-08-19 إطلاق Knowledge Compilation لإنشاء Wiki وGraph وTree وPageIndex وMind Map وTimeline وSkills على مستوى المستند ومجموعة البيانات.
+- 2026-08-19 إطلاق Knowledge Compilation لإنشاء Wiki وGraph وTree وPageIndex وMind Map وSkills على مستوى المستند ومجموعة البيانات.
 - 2026-08-19 إطلاق Agentic RAG مع أوضاع التفكير Low وMedium وHigh وUltra.
 - 2026-07-02 إضافة استيعاب مصادر بيانات Google BigQuery والمزامنة التدريجية.
 
@@ -108,7 +108,7 @@
 
 ### 🧩 **تجميع المعرفة (Knowledge Compilation)**
 
-- يحوّل المحتوى على مستوى المستند ومجموعة البيانات إلى مخرجات معرفية منظمة، مثل Wiki وGraph وTree وPageIndex وMind Map وTimeline وSkills.
+- يحوّل المحتوى على مستوى المستند ومجموعة البيانات إلى مخرجات معرفية منظمة، مثل Wiki وGraph وTree وPageIndex وMind Map وSkills.
 - يتيح ضبط نماذج التجميع وقواعد المعالجة، ثم عرض المخرجات وتحديثها وإعادة إنشائها.
 
 ### 🧠 **الاسترجاع الوكيلي (Agentic Retrieval)**
