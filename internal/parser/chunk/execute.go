@@ -87,7 +87,7 @@ func Run(text string, opts ChunkOptions) (*ChunkContext, error) {
 			return ctx, fmt.Errorf("%s: finish: %w", stageNames[i], err)
 		}
 	}
-	if len(ctx.ResultChunks) == 0 && len(ctx.SplitChunks) > 0 {
+	if len(postCfg) == 0 && len(ctx.SplitChunks) > 0 {
 		ctx.ResultChunks = ctx.SplitChunks
 	}
 	return ctx, nil

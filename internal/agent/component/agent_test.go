@@ -1734,6 +1734,148 @@ func TestAgent_MultipleRetrievalToolsUseFunctionName(t *testing.T) {
 	}
 }
 
+func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
+	cases := []struct {
+		name      string
+		component string
+		key       string
+		args      string
+		wantErr   string
+	}{
+		// A 2001-rune query fails after the key check and before any request.
+		{"tinyfish", "TinyFishSearch", "tinyfish", `{"query":"` + strings.Repeat("a", 2001) + `"}`, "query must be at most"},
+		// An unknown time_range fails after the key check and before any request.
+		{"octen", "OctenSearch", "octen", `{"query":"ragflow","time_range":"bogus"}`, "time_range"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := agentParamFromMap(map[string]any{
+				"tools": []any{map[string]any{"component_name": tc.component}},
+				"tool_params": map[string]any{
+					tc.key: map[string]any{"api_key": "configured-key"},
+				},
+			})
+			tools, err := buildAgentTools(t.Context(), p)
+			if err != nil {
+				t.Fatalf("buildAgentTools: %v", err)
+			}
+			if len(tools) != 1 {
+				t.Fatalf("len(tools) = %d, want 1", len(tools))
+			}
+			invokable, ok := tools[0].(einotool.InvokableTool)
+			if !ok {
+				t.Fatalf("tool %T is not invokable", tools[0])
+			}
+			out, err := invokable.InvokableRun(t.Context(), tc.args)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if strings.Contains(out, "api_key is required") {
+				t.Fatalf("canonical tool_params key was dropped: %s", out)
+			}
+			if !strings.Contains(out, tc.wantErr) {
+				t.Fatalf("output = %s, want error containing %q", out, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
+	cases := map[string]map[string]any{
+		// The shape the Agent form saves: the session token sits in the tool's
+		// own params under api_key.
+		"tool record params": {
+			"tools": []any{map[string]any{
+				"component_name": "OneCLIRequest",
+				"name":           "OneCLI",
+				"params": map[string]any{
+					"api_key": "oc_agent_configured-token",
+					"api_url": "",
+				},
+			}},
+		},
+		// The Canvas alias keeps settings stored under the registry name.
+		"canonical tool_params": {
+			"tools": []any{map[string]any{"component_name": "OneCLIRequest"}},
+			"tool_params": map[string]any{
+				"onecli": map[string]any{"api_key": "oc_agent_configured-token"},
+			},
+		},
+	}
+	for name, params := range cases {
+		t.Run(name, func(t *testing.T) {
+			tools, err := buildAgentTools(t.Context(), agentParamFromMap(params))
+			if err != nil {
+				t.Fatalf("buildAgentTools: %v", err)
+			}
+			if len(tools) != 1 {
+				t.Fatalf("len(tools) = %d, want 1", len(tools))
+			}
+			info, err := tools[0].Info(t.Context())
+			if err != nil {
+				t.Fatalf("tool.Info: %v", err)
+			}
+			if info.Name != "onecli_request" {
+				t.Fatalf("tool name = %q, want onecli_request", info.Name)
+			}
+			invokable, ok := tools[0].(einotool.InvokableTool)
+			if !ok {
+				t.Fatalf("tool %T is not invokable", tools[0])
+			}
+			// A plain http address fails after the token check and before any request.
+			out, err := invokable.InvokableRun(t.Context(), `{"url":"http://api.example.test/"}`)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if strings.Contains(out, "session token") {
+				t.Fatalf("the configured session token was dropped: %s", out)
+			}
+			if !strings.Contains(out, "must start with https://") {
+				t.Fatalf("output = %s, want the https error", out)
+			}
+		})
+	}
+}
+
+func TestAgent_RetrievalToolsNamedLikeTinyFishAliasesStayDistinct(t *testing.T) {
+	p := AgentParam{
+		Tools: []string{"tinyfish", "tinyfish_search"},
+		ToolParams: map[string]map[string]any{
+			"tinyfish": {
+				"component_name": "Retrieval",
+				"function_name":  "tinyfish",
+				"description":    "First retrieval.",
+				"kb_ids":         []any{"kb-a"},
+			},
+			"tinyfish_search": {
+				"component_name": "Retrieval",
+				"function_name":  "tinyfish_search",
+				"description":    "Second retrieval.",
+				"kb_ids":         []any{"kb-b"},
+			},
+		},
+		MaxRounds: 1,
+	}
+	tools, err := buildAgentTools(t.Context(), p)
+	if err != nil {
+		t.Fatalf("buildAgentTools: %v", err)
+	}
+	if len(tools) != 2 {
+		t.Fatalf("len(tools) = %d, want 2", len(tools))
+	}
+	names := make(map[string]bool)
+	for _, tool := range tools {
+		info, err := tool.Info(t.Context())
+		if err != nil {
+			t.Fatalf("tool.Info: %v", err)
+		}
+		names[info.Name] = true
+	}
+	if !names["tinyfish"] || !names["tinyfish_search"] {
+		t.Fatalf("expected distinct retrieval tool names, got %v", names)
+	}
+}
+
 type fakeAgentRetrievalService struct {
 	chunks []agenttool.RetrievalChunk
 }

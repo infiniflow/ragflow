@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 /**
  * Module-level store for the single-chat SSE stream.
  *
@@ -8,6 +24,7 @@
  * stopped.
  */
 import { IAnswer, IMessage } from '@/interfaces/database/chat';
+import type { ChatCompletionStreamParams } from '@/services/chat-completion-stream';
 import { MessageType } from '@/constants/chat';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
@@ -19,32 +36,68 @@ import {
   mergeLocalFiles,
 } from './utils';
 
+export type QueuedMessage = ChatCompletionStreamParams & {
+  clientMessageId: string;
+  chatId: string;
+  userId: string;
+  tenantId: string;
+  modelId: string;
+  datasets: string[];
+  replacement?: Pick<
+    QueuedMessage,
+    'configVersion' | 'modelId' | 'llmSetting' | 'datasets'
+  >;
+  state?:
+    | 'unknown'
+    | 'not_found'
+    | 'changed'
+    | 'sending'
+    | 'rejected'
+    | 'attachment_unavailable'
+    | 'waiting'
+    | 'steering';
+  operationId?: string;
+  targetTurnId?: string;
+  editing?: boolean;
+};
+
 export type ChatStreamSession = {
+  queue?: QueuedMessage[];
+  paused?: boolean;
+  dispatchBlocked?: boolean;
+  ownerId?: string;
+  identity?: object;
+  current?: QueuedMessage;
+  lastOptions?: Pick<QueuedMessage, 'enableThinking' | 'enableInternet'>;
+  priority?: string;
+  expanded?: Record<string, boolean>;
   chatId: string;
   messages: IMessage[];
   isStreaming: boolean;
   abortController?: AbortController;
-  // Text of a question whose stream failed. Held per session because the
-  // failure can land while the user is on another conversation or page, where
-  // restoring the input box directly would either be a no-op or type into the
-  // wrong session's input.
-  pendingInput?: string;
   lastActiveAt: number;
 };
 
 export type ChatStreamState = {
   sessions: Record<string, ChatStreamSession>;
+  patchSession(conversationId: string, patch: Partial<ChatStreamSession>): void;
 
   ensureSession(conversationId: string, chatId: string): void;
   seedPrologue(conversationId: string, chatId: string, prologue: string): void;
   hydrateFromServer(conversationId: string, messages: IMessage[]): void;
   appendQuestion(conversationId: string, message: IMessage): void;
-  beginStream(conversationId: string, controller: AbortController): boolean;
-  applyAnswer(conversationId: string, answer: IAnswer): void;
-  failStream(conversationId: string, pendingInput: string): void;
-  consumePendingInput(conversationId: string): void;
+  beginStream(
+    conversationId: string,
+    controller: AbortController,
+    current?: QueuedMessage,
+  ): boolean;
+  applyAnswer(
+    conversationId: string,
+    answer: IAnswer,
+    controller?: AbortController,
+  ): void;
   removeMessageById(conversationId: string, messageId: string): void;
-  endStream(conversationId: string): void;
+  endStream(conversationId: string, controller?: AbortController): void;
   stopStream(conversationId: string): void;
   removeSessions(conversationIds: string[]): void;
 };
@@ -72,7 +125,12 @@ function evictIdleSessions(
   if (ids.length <= MaxCachedChatSessions) return sessions;
 
   const evictable = ids
-    .filter((id) => id !== protectedId && !sessions[id].isStreaming)
+    .filter(
+      (id) =>
+        id !== protectedId &&
+        !sessions[id].isStreaming &&
+        !sessions[id].queue?.length,
+    )
     .sort((a, b) => sessions[a].lastActiveAt - sessions[b].lastActiveAt);
 
   const removeCount = ids.length - MaxCachedChatSessions;
@@ -87,6 +145,15 @@ export const useChatStreamStore = create<ChatStreamState>()(
   devtools(
     (set, get) => ({
       sessions: {},
+
+      patchSession: (id, patch) =>
+        set((state) => {
+          const previous = state.sessions[id];
+          if (!previous) return state;
+          return {
+            sessions: { ...state.sessions, [id]: { ...previous, ...patch } },
+          };
+        }),
 
       ensureSession: (conversationId, chatId) => {
         if (!conversationId) return;
@@ -207,7 +274,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
         );
       },
 
-      beginStream: (conversationId, controller) => {
+      beginStream: (conversationId, controller, current) => {
         if (!conversationId) return false;
         // Guard against a duplicate start (StrictMode, double submit).
         if (get().sessions[conversationId]?.isStreaming) return false;
@@ -222,7 +289,14 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 [conversationId]: {
                   ...previous,
                   isStreaming: true,
+                  dispatchBlocked: false,
+                  paused: previous.queue?.length ? previous.paused : false,
                   abortController: controller,
+                  current,
+                  lastOptions: {
+                    enableThinking: current?.enableThinking,
+                    enableInternet: current?.enableInternet,
+                  },
                   lastActiveAt: Date.now(),
                 },
               },
@@ -234,7 +308,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
         return true;
       },
 
-      applyAnswer: (conversationId, answer) => {
+      applyAnswer: (conversationId, answer, controller) => {
         if (!conversationId) return;
         set(
           (state) => {
@@ -245,7 +319,11 @@ export const useChatStreamStore = create<ChatStreamState>()(
             // this also guards the case where the in-flight question (and its
             // placeholder) were just deleted: without it, the flush would slice
             // off whatever message is now last.
-            if (!previous.isStreaming) return state;
+            if (
+              !previous.isStreaming ||
+              (controller && controller !== previous.abortController)
+            )
+              return state;
             const messages = previous.messages.slice(0, -1);
             const question = messages.at(-1);
             // The server assigns the turn ID for question-only requests.
@@ -278,49 +356,6 @@ export const useChatStreamStore = create<ChatStreamState>()(
         );
       },
 
-      // Drops the failed question/placeholder pair and parks the question text
-      // on the session so it can be handed back to the input box whenever the
-      // user is (or returns to) this conversation.
-      failStream: (conversationId, pendingInput) => {
-        if (!conversationId) return;
-        set(
-          (state) => {
-            const previous = state.sessions[conversationId];
-            if (!previous) return state;
-            return {
-              sessions: {
-                ...state.sessions,
-                [conversationId]: {
-                  ...previous,
-                  messages: previous.messages.slice(0, -2),
-                  pendingInput,
-                },
-              },
-            };
-          },
-          false,
-          'failStream',
-        );
-      },
-
-      consumePendingInput: (conversationId) => {
-        if (!conversationId) return;
-        set(
-          (state) => {
-            const previous = state.sessions[conversationId];
-            if (!previous?.pendingInput) return state;
-            return {
-              sessions: {
-                ...state.sessions,
-                [conversationId]: { ...previous, pendingInput: undefined },
-              },
-            };
-          },
-          false,
-          'consumePendingInput',
-        );
-      },
-
       removeMessageById: (conversationId, messageId) => {
         if (!conversationId) return;
 
@@ -350,12 +385,13 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   // Close the session right here instead of waiting for the
                   // reader's endStream, so the abort's trailing flush can't
                   // write the deleted answer back into the list.
-                  isStreaming: removingStreamedQuestion
-                    ? false
-                    : previous.isStreaming,
-                  abortController: removingStreamedQuestion
-                    ? undefined
-                    : previous.abortController,
+                  ...(removingStreamedQuestion && {
+                    isStreaming: false,
+                    abortController: undefined,
+                    current: undefined,
+                    priority: undefined,
+                    paused: true,
+                  }),
                 },
               },
             };
@@ -365,12 +401,16 @@ export const useChatStreamStore = create<ChatStreamState>()(
         );
       },
 
-      endStream: (conversationId) => {
+      endStream: (conversationId, controller) => {
         if (!conversationId) return;
         set(
           (state) => {
             const previous = state.sessions[conversationId];
-            if (!previous) return state;
+            if (
+              !previous ||
+              (controller && previous.abortController !== controller)
+            )
+              return state;
             return {
               sessions: {
                 ...state.sessions,
@@ -378,6 +418,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   ...previous,
                   isStreaming: false,
                   abortController: undefined,
+                  current: undefined,
                 },
               },
             };
@@ -389,6 +430,10 @@ export const useChatStreamStore = create<ChatStreamState>()(
 
       stopStream: (conversationId) => {
         if (!conversationId) return;
+        get().patchSession(conversationId, {
+          paused: true,
+          priority: undefined,
+        });
         get().sessions[conversationId]?.abortController?.abort();
       },
 
@@ -425,11 +470,5 @@ export function useChatStreamMessages(conversationId: string) {
 export function useIsChatStreaming(conversationId: string) {
   return useChatStreamStore(
     (state) => state.sessions[conversationId]?.isStreaming ?? false,
-  );
-}
-
-export function useChatPendingInput(conversationId: string) {
-  return useChatStreamStore(
-    (state) => state.sessions[conversationId]?.pendingInput,
   );
 }

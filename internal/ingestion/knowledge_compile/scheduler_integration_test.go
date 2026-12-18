@@ -1,12 +1,26 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build integration
 
 package knowledge_compile
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"reflect"
 	"sync"
@@ -14,10 +28,10 @@ import (
 	"time"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 func TestMySQLSchedulerQueues_Integration(t *testing.T) {
@@ -25,7 +39,7 @@ func TestMySQLSchedulerQueues_Integration(t *testing.T) {
 	if dsn == "" {
 		t.Skip("RAGFLOW_TEST_MYSQL_DSN unset: requires an empty MySQL test database")
 	}
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,15 +68,10 @@ func TestMySQLSchedulerQueues_Integration(t *testing.T) {
 	if err := s.Publish(t.Context(), "tenant", "kb", "first", "doc_completed", []string{"wiki"}, []string{"Wiki"}); err != nil {
 		t.Fatal(err)
 	}
-	var sqlLog bytes.Buffer
-	dryRun := db.Session(&gorm.Session{
-		DryRun: true,
-		Logger: logger.New(log.New(&sqlLog, "", 0), logger.Config{LogLevel: logger.Info}),
-	})
+	dryRun := db.Session(&gorm.Session{DryRun: true})
 	if _, _, err := s.findClaimableID(t.Context(), dryRun, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("MySQL candidate query: %s", sqlLog.String())
 
 	const publishers = 4
 	const eventsPerPublisher = 16

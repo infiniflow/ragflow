@@ -186,6 +186,8 @@ const (
 	TokenIngestors
 	TokenSyncer
 	TokenSyncers
+	TokenDeepDoc
+	TokenDeepDocs
 	TokenStart
 	TokenStop
 	TokenIngestion
@@ -222,6 +224,7 @@ const (
 	TokenWarn
 	TokenError
 	TokenFatal
+	TokenResync
 	TokenPanic
 	TokenBy
 	TokenDate

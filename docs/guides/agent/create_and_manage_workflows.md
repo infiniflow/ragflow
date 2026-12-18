@@ -12,13 +12,13 @@ sidebar_custom_props: {
 
 ## Open the Workflow List
 
-Click **Agent** in the top navigation bar, then select **Workflow**. Each card represents a workflow. Click a card to open its canvas and continue editing.
+Open **Studio > Workflow**. Each card represents a workflow. Click a card to open its canvas and continue editing.
 
 Select the category before creating an application. This chapter covers Workflow. For document processing, see [Create an Ingestion Pipeline](./ingestion_pipeline/create_ingestion_pipeline.md). For compilation templates, see [Knowledge Compilation](../knowledge_compilation/overview.md).
 
 ## Create from Blank Workflow
 
-1. Open **Agent > Workflow**.
+1. Open **Studio > Workflow**.
 2. Open the **+** creation menu in the upper-right corner and choose **Create from blank**. On an empty list, you can use the **Create from blank** entry directly.
 
    ![Workflow category and Create from blank entry](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_an_agent_from_blank_1.jpg)
@@ -34,7 +34,7 @@ Each workflow has one Begin component. Begin is the entry point and cannot be de
 
 Templates provide components and connections for common tasks. Select one that is close to your task, then replace its models, datasets, prompts, and tool settings with resources available to your account.
 
-1. Open **Agent > Workflow** and choose **Create from template** from the creation menu.
+1. Open **Studio > Workflow** and choose **Create from template** from the creation menu.
 
    ![Workflow Create from template entry](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_from_a_template_2.jpg)
 

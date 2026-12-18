@@ -161,7 +161,8 @@ func buildNodeBodyWithOptions(ctx context.Context, cpnID, name, displayName stri
 		// without the runtime.Component interface needing to expose Name().
 		// The factory returns the class name as the DSL's `component_name`
 		// field, which is also what ComponentBase.Name() would have returned.
-		body := realComponentBodyWithOptions(cpnID, name, displayName, comp, opts)
+		obj := CanvasComponentObj{ComponentName: name, Params: params}
+		body := realComponentBodyWithOptions(cpnID, obj, displayName, comp, opts)
 		return withExceptionHandler(cpnID, params, body), nil
 	}
 	// Fallback: no factory registered. This path is only exercised by
@@ -280,15 +281,22 @@ func legacyNoOpBody(cpnID string) nodeBodyFn {
 // key it is overwritten with the canvas-controlled value to keep
 // attribution authoritative.
 func realComponentBody(cpnID, componentClass, displayName string, comp runtime.Component) nodeBodyFn {
-	return realComponentBodyWithOptions(cpnID, componentClass, displayName, comp, runtime.ComponentExecutionOptions{})
+	return realComponentBodyWithOptions(cpnID, CanvasComponentObj{ComponentName: componentClass}, displayName, comp, runtime.ComponentExecutionOptions{})
 }
 
-func realComponentBodyWithOptions(cpnID, componentClass, displayName string, comp runtime.Component, opts runtime.ComponentExecutionOptions) nodeBodyFn {
+func realComponentBodyWithOptions(cpnID string, obj CanvasComponentObj, displayName string, comp runtime.Component, opts runtime.ComponentExecutionOptions) nodeBodyFn {
+	componentClass := obj.ComponentName
+	isModel := strings.EqualFold(componentClass, "Agent") || isLLMComponent(componentClass)
 	logName := strings.TrimSpace(displayName)
 	if logName == "" {
 		logName = cpnID
 	}
 	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
+		if isModel {
+			// Record the effective mode before a deferred stream can reach Message,
+			// whether the model runs in the outer graph or a Loop/Parallel body.
+			runtime.SetMessageOutputMode(ctx, cpnID+"@content", obj.structuredMessageOutput(in))
+		}
 		// The framework imposes no wall-clock deadline on component execution.
 		// Long-running components (notably knowledge compilation, which fans out
 		// over many model calls) exceed any fixed ceiling and would otherwise

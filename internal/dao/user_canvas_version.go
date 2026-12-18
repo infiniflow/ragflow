@@ -51,7 +51,7 @@ var ErrPipelineVersionMissing = errors.New("pipeline version missing or not owne
 var ErrPipelineVersionEmpty = errors.New("version information is missing")
 
 // userFacingVersionHint is appended to every Missing-state error so the runtime
-// parse path can surface a human-readable instruction (design section 6.2, C4).
+// parse path can surface a human-readable instruction.
 const userFacingVersionHint = "pipeline version does not exist. Please select a version again"
 
 // MaxCanvasVersions is the per-canvas cap on the number of DSL versions (K=64,
@@ -137,9 +137,9 @@ type SaveOrReplaceLatestVersionOptions struct {
 	Release      bool
 	SameDSL      func(entity.JSONMap) bool
 	// ForceNew bypasses the same-DSL in-place refresh so a manual Save always
-	// INSERTs a fresh version row (design §5.1: every manual Save yields a new
-	// version, even when the DSL is byte-identical to the previous one). When
-	// false, an unchanged DSL refreshes the latest row in place as before.
+	// INSERTs a fresh version row, even when the DSL is byte-identical to the
+	// previous one. When false, an unchanged DSL refreshes the latest row in
+	// place.
 	ForceNew bool
 }
 
@@ -322,15 +322,14 @@ func (dao *UserCanvasVersionDAO) DeleteTx(ctx context.Context, tx *gorm.DB, vers
 }
 
 // pipelineVersionReferenceTables are the tables that can pin a canvas
-// version through their pipeline_version_id column (design B4 sticky
-// snapshot). The reference scan on delete is scoped to exactly these
-// (design section 12 A4).
+// version through their pipeline_version_id column. The reference scan on
+// delete is scoped to exactly these tables.
 var pipelineVersionReferenceTables = []string{"knowledgebase", "document"}
 
 // CountPipelineVersionReferences returns how many rows across the version
 // reference tables pin the given version. Used by DeleteVersion so callers
 // can warn that deleting the version will leave those bindings in a Missing
-// state (design section 6.2 / A4).
+// state.
 func (dao *UserCanvasVersionDAO) CountPipelineVersionReferences(ctx context.Context, db *gorm.DB, versionID string) (int64, error) {
 	var total int64
 	for _, table := range pipelineVersionReferenceTables {
@@ -370,8 +369,8 @@ type UserCanvasVersionPatch struct {
 
 // UpdateTx updates mutable metadata fields of an existing version (alias,
 // title, description) without touching its DSL or creating a new version. It
-// is the backing store for the version PATCH endpoint (design G2/§4.4): alias
-// editing must never produce a new version row or alter the pinned DSL. When
+// is the backing store for the version PATCH endpoint: alias editing must never
+// produce a new version row or alter the pinned DSL. When
 // the patch is empty it is a no-op. Returns ErrUserCanvasVersionNotFound when
 // the target row does not exist.
 func (dao *UserCanvasVersionDAO) UpdateTx(ctx context.Context, tx *gorm.DB, id string, patch UserCanvasVersionPatch) error {

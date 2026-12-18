@@ -57,9 +57,8 @@ type TaskContext struct {
 	Tenant entity.Tenant
 
 	PipelineID string
-	// PipelineVersionID pins the canvas version to execute (design section 5
-	// sticky snapshot). Empty means the latest version (or legacy canvas DSL)
-	// is used at runtime (design section 6.2).
+	// PipelineVersionID pins the canvas version to execute. Empty means the
+	// latest version (or legacy canvas DSL) is used at runtime.
 	PipelineVersionID string
 	File              any
 
@@ -162,7 +161,7 @@ func resolvePipelineID(doc *entity.Document) string {
 
 // resolvePipelineVersionID resolves the pinned canvas version for a document.
 // Returns "" when the document has no pinned version, so the runtime falls
-// back to the latest version (design section 6.2).
+// back to the latest version.
 func resolvePipelineVersionID(doc *entity.Document) string {
 	if doc != nil && doc.PipelineVersionID != nil {
 		return strings.TrimSpace(*doc.PipelineVersionID)

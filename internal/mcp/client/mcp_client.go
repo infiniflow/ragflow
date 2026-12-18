@@ -122,7 +122,7 @@ func FetchTools(ctx context.Context, opts FetchOptions) ([]Tool, error) {
 	case TransportStreamableHTTP:
 		return fetchToolsStreamableHTTP(connectCtx, opts.URL, headers, opts.HTTPClient, opts.Timeout)
 	case TransportSSE:
-		return fetchToolsSSE(connectCtx, opts.URL, headers, opts.HTTPClient, opts.AllowPrivateHosts)
+		return withSSESession(connectCtx, opts.URL, headers, opts.HTTPClient, opts.AllowPrivateHosts, listTools)
 	default:
 		return nil, fmt.Errorf("unsupported MCP server type: %s", opts.ServerType)
 	}
@@ -263,6 +263,8 @@ func streamableSessionCleanupBudget(timeout time.Duration) time.Duration {
 	return min(timeout, maxStreamableSessionCleanupTimeout)
 }
 
+type sessionRequest func(jsonRPCRequest) (*jsonRPCResponse, error)
+
 func fetchToolsStreamableHTTP(ctx context.Context, endpoint string, headers map[string]string, client *http.Client, cleanupTimeout time.Duration) ([]Tool, error) {
 	sessionID, initRes, err := streamableSend(ctx, client, endpoint, "", headers, jsonRPCRequest{
 		JSONRPC: jsonRPCVersion,
@@ -287,18 +289,10 @@ func fetchToolsStreamableHTTP(ctx context.Context, endpoint string, headers map[
 		return nil, err
 	}
 
-	_, listRes, err := streamableSend(ctx, client, endpoint, sessionID, headers, jsonRPCRequest{
-		JSONRPC: jsonRPCVersion,
-		ID:      1,
-		Method:  "tools/list",
-	}, true)
-	if err != nil {
-		return nil, err
-	}
-	if listRes.Error != nil {
-		return nil, formatMCPError("tools/list", listRes.Error)
-	}
-	return parseToolsResult(listRes.Result)
+	return listTools(func(req jsonRPCRequest) (*jsonRPCResponse, error) {
+		_, resp, err := streamableSend(ctx, client, endpoint, sessionID, headers, req, true)
+		return resp, err
+	})
 }
 
 func terminateStreamableSessionBestEffort(ctx context.Context, client *http.Client, endpoint, sessionID string, headers map[string]string, timeout time.Duration) {
@@ -400,7 +394,7 @@ func streamableSend(ctx context.Context, client *http.Client, endpoint, sessionI
 		}
 		return sessionID, r, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return sessionID, nil, fmt.Errorf("read MCP response: %w", err)
 	}
@@ -413,19 +407,12 @@ func streamableSend(ctx context.Context, client *http.Client, endpoint, sessionI
 
 // ---------- SSE transport ----------
 
-func fetchToolsSSE(ctx context.Context, endpoint string, headers map[string]string, client *http.Client, allowPrivateHosts bool) ([]Tool, error) {
-	result, err := requestSSE(ctx, endpoint, headers, client, "tools/list", nil, allowPrivateHosts)
-	if err != nil {
-		return nil, err
-	}
-	return parseToolsResult(result)
-}
-
-// requestSSE initializes a session and performs one JSON-RPC request.
-func requestSSE(ctx context.Context, endpoint string, headers map[string]string, client *http.Client, method string, params any, allowPrivateHosts bool) (json.RawMessage, error) {
+// withSSESession keeps the endpoint and response dispatcher alive across pages.
+func withSSESession[T any](ctx context.Context, endpoint string, headers map[string]string, client *http.Client, allowPrivateHosts bool, run func(sessionRequest) (T, error)) (T, error) {
+	var zero T
 	streamReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build SSE request: %w", err)
+		return zero, fmt.Errorf("build SSE request: %w", err)
 	}
 	streamReq.Header.Set("Accept", "text/event-stream")
 	streamReq.Header.Set("Cache-Control", "no-cache")
@@ -438,12 +425,12 @@ func requestSSE(ctx context.Context, endpoint string, headers map[string]string,
 	// codeql[go/request-forgery] False positive: the SSE endpoint is
 	streamResp, err := client.Do(streamReq)
 	if err != nil {
-		return nil, mapMCPConnectionError(err)
+		return zero, mapMCPConnectionError(err)
 	}
 	if streamResp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(streamResp.Body, 1<<20))
 		streamResp.Body.Close()
-		return nil, fmt.Errorf("MCP SSE handshake returned HTTP %d: %s", streamResp.StatusCode, strings.TrimSpace(string(body)))
+		return zero, fmt.Errorf("MCP SSE handshake returned HTTP %d: %s", streamResp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	stream := newSSEReader(streamResp.Body)
@@ -451,7 +438,7 @@ func requestSSE(ctx context.Context, endpoint string, headers map[string]string,
 
 	postURL, err := waitForEndpoint(ctx, stream, endpoint)
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
 
 	// The endpoint event can hand us an arbitrary absolute URL. A
@@ -464,7 +451,7 @@ func requestSSE(ctx context.Context, endpoint string, headers map[string]string,
 	// SSE endpoint host, preventing unrelated internal redirection.
 	postClient := client
 	if postHost, postIP, vErr := AssertMCPURLSafeSameOrigin(postURL, endpoint, allowPrivateHosts); vErr != nil {
-		return nil, vErr
+		return zero, vErr
 	} else if u, perr := url.Parse(postURL); perr == nil && u.Hostname() != "" {
 		if !strings.EqualFold(u.Hostname(), originalHost(endpoint)) {
 			postClient = utility.PinnedHTTPClient(postHost, postIP, sseTimeoutFrom(ctx))
@@ -508,36 +495,26 @@ func requestSSE(ctx context.Context, endpoint string, headers map[string]string,
 		return nil
 	}
 
-	// Register the waiter BEFORE issuing the POST so a fast server that
-	// pushes its response before our wait() call doesn't drop the delivery.
-	initWaiter := pending.register(0)
-	if err = postOnce(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: 0, Method: "initialize", Params: initializeParams()}); err != nil {
-		pending.cancel(0)
-		return nil, err
+	// Register before POST so a fast response cannot outrun its waiter.
+	send := func(req jsonRPCRequest) (*jsonRPCResponse, error) {
+		waiter := pending.register(req.ID)
+		if err := postOnce(req); err != nil {
+			pending.cancel(req.ID)
+			return nil, err
+		}
+		return pending.await(ctx, waiter, streamDone)
 	}
-	initRes, err := pending.await(ctx, initWaiter, streamDone)
+	initRes, err := send(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: 0, Method: "initialize", Params: initializeParams()})
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
 	if initRes.Error != nil {
-		return nil, formatMCPError("initialize", initRes.Error)
+		return zero, formatMCPError("initialize", initRes.Error)
 	}
-	if err = postOnce(jsonRPCRequest{JSONRPC: jsonRPCVersion, Method: "notifications/initialized"}); err != nil {
-		return nil, err
+	if err := postOnce(jsonRPCRequest{JSONRPC: jsonRPCVersion, Method: "notifications/initialized"}); err != nil {
+		return zero, err
 	}
-	listWaiter := pending.register(1)
-	if err = postOnce(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: 1, Method: method, Params: params}); err != nil {
-		pending.cancel(1)
-		return nil, err
-	}
-	listRes, err := pending.await(ctx, listWaiter, streamDone)
-	if err != nil {
-		return nil, err
-	}
-	if listRes.Error != nil {
-		return nil, formatMCPError(method, listRes.Error)
-	}
-	return listRes.Result, nil
+	return run(send)
 }
 
 // waitForEndpoint reads SSE events until an "endpoint" event arrives and
@@ -821,35 +798,59 @@ func parseJSONRPC(raw []byte, wantID interface{}) (*jsonRPCResponse, error) {
 	return res, nil
 }
 
-func parseToolsResult(raw json.RawMessage) ([]Tool, error) {
-	if len(raw) == 0 {
-		return []Tool{}, nil
-	}
-	var envelope struct {
-		Tools []map[string]interface{} `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return nil, fmt.Errorf("parse tools result: %w", err)
-	}
-	tools := make([]Tool, 0, len(envelope.Tools))
-	for _, rawMap := range envelope.Tools {
-		name, _ := rawMap["name"].(string)
-		if name == "" {
-			continue
+const maxResponseBytes = 8 << 20
+
+// listTools follows opaque cursors in the initialized session. Keep the
+// aggregate catalog within the same byte budget as a single response.
+func listTools(send sessionRequest) ([]Tool, error) {
+	tools := []Tool{}
+	seen := make(map[string]bool)
+	remaining := maxResponseBytes
+	req := jsonRPCRequest{JSONRPC: jsonRPCVersion, Method: "tools/list"}
+	for id := 1; ; id++ {
+		req.ID = id
+		res, err := send(req)
+		if err != nil {
+			return nil, err
 		}
-		desc, _ := rawMap["description"].(string)
-		var schema map[string]interface{}
-		if s, ok := rawMap["inputSchema"].(map[string]interface{}); ok {
-			schema = s
+		if res.Error != nil {
+			return nil, formatMCPError(req.Method, res.Error)
 		}
-		tools = append(tools, Tool{
-			Name:        name,
-			Description: desc,
-			InputSchema: schema,
-			Raw:         rawMap,
-		})
+		remaining -= len(res.Result)
+		if remaining < 0 {
+			return nil, errors.New("MCP tool catalog exceeds 8 MiB")
+		}
+		var envelope struct {
+			Tools      []map[string]any `json:"tools"`
+			NextCursor string           `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(res.Result, &envelope); err != nil {
+			return nil, fmt.Errorf("parse tools result: %w", err)
+		}
+		for _, rawMap := range envelope.Tools {
+			name, _ := rawMap["name"].(string)
+			if name == "" {
+				continue
+			}
+			desc, _ := rawMap["description"].(string)
+			schema, _ := rawMap["inputSchema"].(map[string]any)
+			tools = append(tools, Tool{
+				Name:        name,
+				Description: desc,
+				InputSchema: schema,
+				Raw:         rawMap,
+			})
+		}
+		cursor := envelope.NextCursor
+		if cursor == "" {
+			return tools, nil
+		}
+		if seen[cursor] {
+			return nil, errors.New("MCP tools/list returned a repeated cursor")
+		}
+		seen[cursor] = true
+		req.Params = map[string]string{"cursor": cursor}
 	}
-	return tools, nil
 }
 
 func formatMCPError(method string, e *jsonRPCError) error {

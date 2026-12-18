@@ -120,12 +120,11 @@ func TestWikiPageStoreReturnsMetadataWithoutFetchingBody(t *testing.T) {
 	}
 }
 
-// TestDatasetEmbeddingIDBindsTheDatasetModel mirrors Python's compile-task
-// binding: the tenant-level model wins over the dataset's own, a blank tenant id
-// falls back to the dataset model, and an empty id defers to the tenant default.
+// TestDatasetEmbeddingIDBindsTheDatasetModel verifies that the compile task
+// binds the authoritative embd_id column directly; the legacy tenant_embd_id
+// column is no longer consulted.
 func TestDatasetEmbeddingIDBindsTheDatasetModel(t *testing.T) {
 	tenantModel := "tenant-model-1"
-	blank := "  "
 
 	tests := []struct {
 		name string
@@ -135,13 +134,8 @@ func TestDatasetEmbeddingIDBindsTheDatasetModel(t *testing.T) {
 		{name: "nil knowledgebase", kb: nil, want: ""},
 		{name: "dataset model", kb: &entity.Knowledgebase{EmbdID: "bge-large"}, want: "bge-large"},
 		{
-			name: "tenant model wins",
+			name: "tenant column is ignored",
 			kb:   &entity.Knowledgebase{EmbdID: "bge-large", TenantEmbdID: &tenantModel},
-			want: "tenant-model-1",
-		},
-		{
-			name: "blank tenant model falls back",
-			kb:   &entity.Knowledgebase{EmbdID: "bge-large", TenantEmbdID: &blank},
 			want: "bge-large",
 		},
 	}

@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 )
 
@@ -43,6 +44,9 @@ func (e *fakeCitationEngine) Search(_ context.Context, req *enginetypes.SearchRe
 	docIDs, _ := req.Filter["doc_id"].([]string)
 	result := &enginetypes.SearchResult{}
 	for _, chunk := range e.chunks {
+		if ids, ok := req.Filter["id"].([]string); ok && !slices.Contains(ids, chunk["id"].(string)) {
+			continue
+		}
 		docID, _ := chunk["doc_id"].(string)
 		if docIDs == nil || slices.Contains(docIDs, docID) {
 			result.Chunks = append(result.Chunks, chunk)
@@ -133,13 +137,34 @@ func TestBuildAgenticReferenceAppliesDocumentScope(t *testing.T) {
 	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb1": "tenant-1"})
 	docIDs := []string{"allowed-doc"}
 	answer := `PDF evidence. (doc: allowed.pdf, doc_id: allowed-doc, chunk_id: c-pdf, snippet: "PDF evidence")`
-	ref, marked := (&ChatPipelineService{}).buildAgenticReference(ctx, []string{"kb1"}, docIDs, answer, agentic_rag.NewEvidenceRegistry())
+	draft := agenticDraft{answer: answer}
+	ref := (&ChatPipelineService{}).buildAgenticReference(ctx, []string{"kb1"}, docIDs, &draft, agentic_rag.NewEvidenceRegistry())
+	marked := draft.answer
 	if len(de.requests) != 1 || !reflect.DeepEqual(de.requests[0].Filter["doc_id"], docIDs) {
 		t.Fatalf("citation lookup did not apply document scope %v: %v", docIDs, de.requests)
 	}
 	chunks, ok := ref["chunks"].([]map[string]interface{})
 	if !ok || len(chunks) != 1 || chunks[0]["id"] != "c-pdf" || marked != "PDF evidence. [ID:0]" {
 		t.Fatalf("expected the allowed chunk at citation index 0, got reference %v and answer %q", ref, marked)
+	}
+}
+
+func TestNativeChatAgenticCitationOrder(t *testing.T) {
+	engine := &fakeCitationEngine{chunks: []map[string]any{{"id": "c1", "doc_id": "d1"}, {"id": "c3", "doc_id": "d3"}}}
+	useCitationTestEngine(t, engine)
+	registry := agentic_rag.NewEvidenceRegistry()
+	for _, id := range []string{"c1", "c2", "c3"} {
+		registry.Stamp(id)
+	}
+	draft := agenticDraft{blocks: []turnBlock{{BlockID: "r1", Kind: "reasoning", Text: "A [ID:2]"}}, answer: "B [ID:0] C [ID:1]"}
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb": "tenant"})
+	reference := (&ChatPipelineService{}).buildAgenticReference(ctx, []string{"kb"}, nil, &draft, registry)
+	chunks, ok := reference["chunks"].([]map[string]any)
+	if !ok || len(chunks) != 2 || chunks[0]["id"] != "c3" || chunks[1]["id"] != "c1" {
+		t.Fatalf("unexpected citation order: %v", reference)
+	}
+	if draft.blocks[0].Text != "A [ID:0]" || draft.answer != "B [ID:1] C " || len(engine.requests) != 1 {
+		t.Fatalf("draft=%+v, refs=%v", draft, reference)
 	}
 }
 
@@ -155,7 +180,9 @@ func TestBuildAgenticReferenceRetainsWebChunkCitations(t *testing.T) {
 			registry.StampWebResult(web)
 			registry.StampWebResult(agentic_rag.WebResult{URL: "https://example.com/uncited", Content: "Other facts."})
 			s := &ChatPipelineService{}
-			reference, marked := s.buildAgenticReference(t.Context(), []string{"kb"}, nil, answer, registry)
+			draft := agenticDraft{answer: answer}
+			reference := s.buildAgenticReference(t.Context(), []string{"kb"}, nil, &draft, registry)
+			marked := draft.answer
 			if !strings.Contains(marked, "[ID:0]") || strings.Contains(marked, "[ID:1]") {
 				t.Errorf("citation was not compacted to its reference position: %q", marked)
 			}
@@ -778,5 +805,22 @@ func TestCitationStreamFilterHoldsRefMarkersAcrossDeltas(t *testing.T) {
 	}
 	if got := filter.write("14] continues."); got != " continues." {
 		t.Fatalf("completed ref marker leaked into stream: %q", got)
+	}
+}
+
+func TestAgenticCitationResolvesParentImages(t *testing.T) {
+	parent := map[string]any{"id": "mom", "doc_id": "doc", "kb_id": []any{"kb"}, "content_with_weight": "full"}
+	entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-img"}})
+	de := &fakeCitationEngine{chunks: []map[string]any{{"id": "child", "doc_id": "doc", "kb_id": "kb", "mom_id": "mom"}, parent}}
+	useCitationTestEngine(t, de)
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb": "tenant"})
+	rows := fetchChunksByIDs(ctx, []string{"kb"}, []string{"child"})
+	if len(rows) != 1 || rows[0]["id"] != "child" || rows[0]["chunk_id"] != "mom" || len(entity.StoredChunkImageRefs(rows[0])) != 1 || len(de.requests) != 2 || !de.requests[1].IncludeUnavailable {
+		t.Fatalf("missing parent citation: %v", rows)
+	}
+	parent["doc_id"] = "different"
+	rows = fetchChunksByIDs(ctx, []string{"kb"}, []string{"child"})
+	if len(rows) != 1 || len(entity.StoredChunkImageRefs(rows[0])) != 0 {
+		t.Fatal("parent crossed document boundary")
 	}
 }

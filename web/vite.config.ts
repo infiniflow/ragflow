@@ -37,10 +37,47 @@ function resolveMinify(value: string | undefined): MinifyValue {
   return 'terser';
 }
 
+async function isDesktopBackendRunning(): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 250);
+  try {
+    const response = await fetch('http://127.0.0.1:9380/api/v1/capabilities', {
+      signal: controller.signal,
+    });
+    if (!response.ok) return false;
+    const payload = (await response.json()) as {
+      data?: { desktop?: boolean };
+    };
+    return Boolean(payload?.data?.desktop);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveDesktopTarget(
+  mode: string,
+  command: string,
+  env: Record<string, string>,
+): Promise<boolean> {
+  const explicit = process.env.VITE_TARGET || env.VITE_TARGET || '';
+  if (explicit === 'desktop') return true;
+  if (explicit === 'server') return false;
+  if (mode === 'desktop') return true;
+  // In `vite` dev the target follows the running backend, so `npm run dev`
+  // against bin/ragflow-desktop gets the desktop route table instead of the
+  // server login/admin routes. Explicit VITE_TARGET or `npm run dev:desktop`
+  // also works when the backend is started later.
+  if (command === 'serve') return isDesktopBackendRunning();
+  return false;
+}
+
 // https://vitejs.dev/config/
-export default defineConfig(({ command, mode }) => {
+export default defineConfig(async ({ mode, command }) => {
   // Load env from .env file (also loads .env.local, .env.[mode], .env.[mode].local)
   const env = loadEnv(mode, process.cwd(), '');
+  const desktopTarget = await resolveDesktopTarget(mode, command, env);
 
   // The frontend serves only the Go backend.
   const proxy = {
@@ -85,21 +122,38 @@ export default defineConfig(({ command, mode }) => {
           },
         ],
       }),
-      // Its dev middleware rewrites iframe HTML requests to the SPA entry.
-      command === 'build' &&
-        createHtmlPlugin({
-          inject: {
-            data: {
-              title: appName,
-            },
+      createHtmlPlugin({
+        inject: {
+          data: {
+            title: appName,
           },
-        }),
+        },
+      }),
       inspectorServer(),
     ],
+    define: {
+      __DESKTOP_TARGET__: JSON.stringify(desktopTarget),
+    },
     resolve: {
       alias: {
+        // Desktop builds use a trimmed route table; server builds keep the
+        // complete route tree unchanged.
+        '@/routes': path.resolve(
+          __dirname,
+          desktopTarget ? './src/routes.desktop.tsx' : './src/routes.tsx',
+        ),
         // Mirror the backend's stub.go / *_ee.go split: OSS resolves the
         // logical seam to no-op stubs, while EE uses real src/ee files.
+        // Desktop has no login/logout mutations; shared shell hooks use a
+        // no-op seam so the login request module is not bundled.
+        ...(desktopTarget
+          ? {
+              '@/hooks/use-login-request': path.resolve(
+                __dirname,
+                './src/hooks/desktop-session.ts',
+              ),
+            }
+          : {}),
         '@/ee': path.resolve(__dirname, './src/ee-stub'),
         '@': path.resolve(__dirname, './src'),
         '@parent': path.resolve(__dirname, '../'),
