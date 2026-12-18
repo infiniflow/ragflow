@@ -2742,22 +2742,22 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 			_ = s.runTracker.AttachCheckpoint(ctx2, runID, cpID)
 		}
 
-		// Collect thinking and references from the state snapshot.
+		// Collect references from the state snapshot.
 		// node_finished events are already emitted per-node by the
 		// statePost wrappers in scheduler.go.
-		var thinking string
 		var legacyReference []interface{}
 		now := float64(time.Now().UnixNano()) / 1e9
 		for _, bucket := range state.Snapshot() {
-			if v, ok := bucket["thinking"].(string); ok && v != "" && thinking == "" {
-				thinking = v
-			}
 			if v, ok := bucket["reference"].([]interface{}); ok {
 				legacyReference = append(legacyReference, v...)
 			}
 		}
 		referencePayload := agentRunReferencePayload(c, state, legacyReference)
-		assistantOutput := terminalCanvasOutput(c, state, workflowOutput, runStartedAt)
+		assistantOutput, assistantNodeID := terminalCanvasSelection(c, state, workflowOutput, runStartedAt)
+		// The saved reasoning belongs to the node that produced the selected
+		// answer, never to whichever state bucket the map iteration visits first
+		// (#20614).
+		thinking := agentRunThinking(c, state, assistantNodeID)
 		// The selected Message owns the answer, including empty text when it
 		// intentionally selected attachments only.
 		answer, _ := assistantOutput["content"].(string)
@@ -3216,6 +3216,18 @@ func terminalCanvasOutput(
 	workflowOutput map[string]any,
 	runStartedAt time.Time,
 ) map[string]any {
+	output, _ := terminalCanvasSelection(c, state, workflowOutput, runStartedAt)
+	return output
+}
+
+// terminalCanvasSelection is terminalCanvasOutput plus the id of the node
+// whose output was selected ("" when nothing was selected).
+func terminalCanvasSelection(
+	c *canvas.Canvas,
+	state *canvas.CanvasState,
+	workflowOutput map[string]any,
+	runStartedAt time.Time,
+) (map[string]any, string) {
 	terminalIDs := make([]string, 0)
 	messageIDs := make([]string, 0)
 	if c != nil {
@@ -3237,7 +3249,7 @@ func terminalCanvasOutput(
 	sort.Strings(messageIDs)
 	for _, cpnID := range terminalIDs {
 		if output, ok := workflowOutput[cpnID].(map[string]any); ok && len(output) > 0 {
-			return cloneCanvasOutput(output)
+			return cloneCanvasOutput(output), cpnID
 		}
 	}
 	if state != nil {
@@ -3247,27 +3259,28 @@ func terminalCanvasOutput(
 				created, _ := output["_created_time"].(string)
 				createdAt, err := time.Parse(time.RFC3339Nano, created)
 				if err == nil && !createdAt.Before(runStartedAt) {
-					return cloneCanvasOutput(output)
+					return cloneCanvasOutput(output), cpnID
 				}
 			}
 		}
 		// A Message may have emitted a prompt before the next node paused.
 		// Persist that partial answer, but never replay an earlier turn.
 		var partial map[string]any
+		partialID := ""
 		latest := runStartedAt
 		for _, cpnID := range messageIDs {
 			output := snapshot[cpnID]
 			created, _ := output["_created_time"].(string)
 			createdAt, err := time.Parse(time.RFC3339Nano, created)
 			if err == nil && !createdAt.Before(latest) {
-				partial, latest = output, createdAt
+				partial, partialID, latest = output, cpnID, createdAt
 			}
 		}
 		if partial != nil {
-			return cloneCanvasOutput(partial)
+			return cloneCanvasOutput(partial), partialID
 		}
 	}
-	return map[string]any{}
+	return map[string]any{}, ""
 }
 
 func cloneCanvasOutput(input map[string]any) map[string]any {
@@ -3548,4 +3561,77 @@ func (s *AgentService) CancelSessionRun(ctx context.Context, sessionID string) e
 	// an idempotent no-op. Publishing a session-scoped marker here would race
 	// completed-run cleanup and could cancel a later run that reuses sessionID.
 	return nil
+}
+
+// agentRunThinking returns the reasoning saved with a run's selected answer.
+//
+// RunAgent used to keep the first non-empty "thinking" value while ranging
+// over state.Snapshot(), a Go map, so an intermediate Agent's reasoning could
+// be saved (and replayed) next to the final answer, and the choice could
+// change between runs (#20614). The reasoning is now attributed to the node
+// that produced the selected answer:
+//   - when the selected node recorded its own "thinking" (a terminal Agent,
+//     including a deferred one whose result the Message wrote back), that
+//     value is used, even when it is empty;
+//   - when the selected node is a Message, the source is the last node the
+//     Message template references that recorded "thinking", because that is
+//     the node whose answer ends the rendered message. Nodes the template
+//     does not reference (other branches, earlier rewrites) are ignored;
+//   - otherwise no reasoning is saved.
+//
+// No timestamp cutoff is applied, so reasoning from an Agent that ran before
+// an interruption is still attributed after the resume.
+func agentRunThinking(c *canvas.Canvas, state *canvas.CanvasState, selectedID string) string {
+	if c == nil || state == nil || selectedID == "" {
+		return ""
+	}
+	thinking, _ := nodeThinking(c, state.Snapshot(), selectedID, 0)
+	return thinking
+}
+
+func nodeThinking(c *canvas.Canvas, snapshot map[string]map[string]any, cpnID string, depth int) (string, bool) {
+	if bucket := snapshot[cpnID]; bucket != nil {
+		if v, ok := bucket["thinking"].(string); ok {
+			return v, true
+		}
+	}
+	component, ok := c.Components[cpnID]
+	if !ok || depth > 8 || !strings.EqualFold(component.Obj.ComponentName, "Message") {
+		return "", false
+	}
+	thinking, found := "", false
+	for _, match := range runtime.VarRefPattern.FindAllStringSubmatch(messageTemplateText(component.Obj.Params), -1) {
+		ref := match[1]
+		nodeID, _, hasField := strings.Cut(ref, "@")
+		if !hasField || nodeID == cpnID {
+			continue
+		}
+		if v, ok := nodeThinking(c, snapshot, nodeID, depth+1); ok {
+			thinking, found = v, true
+		}
+	}
+	return thinking, found
+}
+
+// messageTemplateText mirrors the Message component's template parameter:
+// "text", or "content" as a string or list of strings.
+func messageTemplateText(params map[string]any) string {
+	if v, ok := params["text"].(string); ok && v != "" {
+		return v
+	}
+	switch v := params["content"].(type) {
+	case string:
+		return v
+	case []string:
+		return strings.Join(v, "")
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, "")
+	}
+	return ""
 }
