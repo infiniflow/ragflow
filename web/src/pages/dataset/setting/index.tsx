@@ -42,7 +42,7 @@ import {
 import { FieldErrors, useForm, useFormState, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import ChunkMethodLearnMore from './chunk-method-learn-more';
-import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { useFeatureFlags } from '@/hooks/use-system-request';
 import LinkDataSource, {
   IDataSourceNodeProps,
 } from './components/link-data-source';
@@ -76,6 +76,7 @@ export default function DatasetSetting() {
 
 function DatasetSettingForm() {
   const { t } = useTranslation();
+  const { loading: featureLoading, dataSourceSyncEnabled } = useFeatureFlags();
 
   const validation = useRef<{ missing: boolean; components?: DSLComponents }>({
     missing: false,
@@ -434,7 +435,7 @@ function DatasetSettingForm() {
                   </div>
                   <GeneralForm></GeneralForm>
 
-                  {!IS_DESKTOP_BUILD && (
+                  {!featureLoading && dataSourceSyncEnabled && (
                     <>
                       <Divider />
                       <LinkDataSource

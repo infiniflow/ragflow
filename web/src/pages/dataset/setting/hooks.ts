@@ -4,6 +4,7 @@ import {
   useFetchDatasetPipelineConfiguration,
   useUpdateKnowledge,
 } from '@/hooks/use-knowledge-request';
+import { useFeatureFlags } from '@/hooks/use-system-request';
 import { IConnector } from '@/interfaces/database/dataset';
 import { useDataSourceInfo } from '@/pages/user-setting/data-source/constant';
 import {
@@ -83,6 +84,7 @@ export const useFetchDatasetSettingOnMount = (
 
 export const useSaveDatasetSetting = (components?: DSLComponents) => {
   const { saveKnowledgeConfiguration, loading } = useUpdateKnowledge();
+  const { dataSourceSyncEnabled } = useFeatureFlags();
 
   const handleSave = useCallback(
     async (
@@ -95,6 +97,9 @@ export const useSaveDatasetSetting = (components?: DSLComponents) => {
       parserConfigDefaults?: Record<string, any>,
     ) => {
       const payload: Record<string, any> = { ...values };
+      if (!dataSourceSyncEnabled) {
+        delete payload.connectors;
+      }
 
       // Apply forward transforms to parser_config if in pipeline mode. Each node
       // (e.g. Extractor:AutoExtractDefault) already carries its own modular
@@ -121,7 +126,7 @@ export const useSaveDatasetSetting = (components?: DSLComponents) => {
       }
       return saveKnowledgeConfiguration(payload);
     },
-    [saveKnowledgeConfiguration, components],
+    [saveKnowledgeConfiguration, components, dataSourceSyncEnabled],
   );
 
   return { handleSave, loading };

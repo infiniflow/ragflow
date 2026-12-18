@@ -32,6 +32,7 @@ type Config struct {
 
 	admin     AdminConfig
 	apiServer APIServerConfig
+	features  FeaturesConfig
 	syncer    SyncerConfig
 	ingestor  IngestorConfig
 	deepdoc   DeepDocConfig
