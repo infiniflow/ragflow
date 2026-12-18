@@ -393,6 +393,16 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			Debug:                      req.Debug,
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
 		}
+		// Keep the resolved document selection separate from the dataset IDs
+		// added to the engine filter. An empty selection admits no artifacts.
+		if req.Debug && includeDatasetProducts && (len(documentIDs) > 0 || len(metadataFilter) > 0) {
+			retrievalReq.DebugSourceDocIDs = make(map[string]bool, len(docIDs))
+			for _, id := range docIDs {
+				if id != service.NoMatchDocIDSentinel {
+					retrievalReq.DebugSourceDocIDs[id] = true
+				}
+			}
+		}
 		if req.BoostEvidence {
 			retrievalReq.EvidenceQuery = question
 		}
@@ -429,7 +439,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 
 		pyChunks := common.ConvertFloatsToPyFormat(filteredChunks).([]map[string]interface{})
 		if retrievalResult.Debug != nil {
-			retrievalResult.Debug.Funnel.Returned = len(pyChunks)
+			// Parent promotion collapses ordinary children only. Preserve
+			// the exclusion of unrelated dataset artifacts from the page count.
+			retrievalResult.Debug.Funnel.Returned -= len(retrievalResult.Chunks) - len(pyChunks)
 		}
 
 		return &service.SearchDatasetsResponse{

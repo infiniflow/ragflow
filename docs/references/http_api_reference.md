@@ -2688,6 +2688,7 @@ With `"debug": true`, the following example shows the extra field inside `data`.
         "dropped_total": 1,
         "dropped": [
             {
+                "dataset_id": "kb-1",
                 "chunk_id": "weak",
                 "similarity": 0.1,
                 "term_similarity": 0.1,
@@ -2701,8 +2702,9 @@ With `"debug": true`, the following example shows the extra field inside `data`.
 
 - `candidates` counts chunks scored after document and engine filtering and removal of stale hits.
 - `after_threshold` counts scores at or above the effective post-scoring threshold. This threshold is zero when the vector weight is zero.
-- `returned` counts chunks on the requested page after merging children into parents. In the example, two matching children share one parent.
-- `dropped_total` counts all candidates below the threshold. `dropped` lists up to 20 of them in descending score order, using the same score fields as returned chunks. Pagination and parent merging do not count as drops.
+- With a document or metadata selection, diagnostics count a dataset artifact only when its `source_doc_ids` intersect the selected readable documents. This applies to all three counts and the rejection list. Diagnostics do not change the result page.
+- `returned` counts in-scope chunks on the requested page after merging children into parents. In the example, two matching children share one parent.
+- `dropped_total` counts all candidates below the threshold. `dropped` lists up to 20 of them in descending score order, using the same score fields as returned chunks. Use `dataset_id` and `chunk_id` together to identify a rejection across datasets. Pagination and parent merging do not count as drops.
 
 Success:
 

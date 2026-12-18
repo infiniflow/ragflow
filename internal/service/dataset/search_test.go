@@ -147,6 +147,72 @@ func TestSearchDatasetsDebugAfterParentPromotion(t *testing.T) {
 	}
 }
 
+func TestSearchDatasetsDebugCompilationScope(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := nlp.InitQueryBuilder(""); err != nil {
+		t.Fatal(err)
+	}
+	ctx := withDatasetTestContext(t.Context(), "user-1", "user-1")
+	ensureDatasetTestMembership(t, "user-1", "user-1", "owner")
+	kb := &entity.Knowledgebase{ID: "kb", TenantID: "user-1", CreatedBy: "user-1", Permission: "me", Status: sptr(string(entity.StatusValid))}
+	if err := db.Create(kb).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertMessageDocument(t, kb.ID, "selected")
+	insertMessageDocument(t, kb.ID, "other")
+	artifact := func(id string, score float64, sources ...string) map[string]any {
+		return map[string]any{
+			"id": id, "doc_id": kb.ID, "kb_id": kb.ID, "available_int": 1,
+			"compile_kwd": "graph", "scope_kwd": "dataset", "source_doc_ids": sources, "_score": score,
+		}
+	}
+	svc := NewDatasetService()
+	svc.docEngine = &compilationSearchEngine{rows: []map[string]any{
+		artifact("pass", 0.9, "selected"), artifact("other-pass", 0.8, "other"),
+		artifact("other-drop", 0.19, "other"), artifact("no-source", 0.15),
+		artifact("drop", 0.1, "other", "selected"),
+	}}
+	for _, tc := range []struct {
+		name                         string
+		docs                         []string
+		candidates, passing, dropped int
+	}{
+		{"unfiltered", nil, 5, 2, 3},
+		{"selected", []string{"selected"}, 2, 1, 1},
+		{"empty selection", []string{"missing"}, 0, 0, 0},
+		{"metadata miss", nil, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{kb.ID}, DocumentIDs: tc.docs}
+			if tc.name == "metadata miss" {
+				req.MetadataCondition = map[string]any{"conditions": []any{
+					map[string]any{"name": "author", "comparison_operator": "=", "value": "absent"},
+				}}
+			}
+			plain, err := svc.SearchDatasets(ctx, &req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Debug = true
+			got, err := svc.SearchDatasets(ctx, &req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := got.Debug
+			got.Debug = nil
+			if !reflect.DeepEqual(got, plain) {
+				t.Fatalf("diagnostics changed results: got %+v, want %+v", got, plain)
+			}
+			if d == nil || d.Funnel.Candidates != tc.candidates || d.Funnel.AfterThreshold != tc.passing ||
+				d.Funnel.Returned != tc.passing || d.DroppedTotal != tc.dropped || len(d.Dropped) != tc.dropped ||
+				(tc.dropped == 1 && d.Dropped[0].ChunkID != "drop") {
+				t.Fatalf("unexpected scoped diagnostics: %+v", d)
+			}
+		})
+	}
+}
+
 func TestSearchDatasetRequestToSearchDatasetsRequest(t *testing.T) {
 	page := 2
 	pageSize := 15

@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -240,6 +241,41 @@ func TestRetrievalDebugThresholdAndPagination(t *testing.T) {
 	}
 }
 
+type openGaussDebugEngine struct{ retrievalCountEngine }
+
+func (*openGaussDebugEngine) GetType() string { return string(engine.EngineOpenGauss) }
+
+func TestRetrievalDebugDatasetIdentity(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1", "doc-2")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	eng := &openGaussDebugEngine{retrievalCountEngine{rows: []map[string]any{
+		{"id": "same", "doc_id": "doc-1", "kb_id": "a", "content_ltks": "unrelated"},
+		{"id": "same", "doc_id": "doc-2", "kb_id": "b", "content_ltks": "unrelated"},
+	}}}
+	got, err := NewRetrievalService(eng, &dao.DocumentDAO{}).Retrieval(t.Context(), &RetrievalRequest{
+		Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"a", "b"}, Debug: true,
+		SimilarityThreshold: new(0.9), VectorSimilarityWeight: new(1.0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(got.Debug.Dropped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dropped []map[string]any
+	if err := json.Unmarshal(data, &dropped); err != nil {
+		t.Fatal(err)
+	}
+	if len(dropped) != 2 || dropped[0]["chunk_id"] != "same" || dropped[1]["chunk_id"] != "same" ||
+		dropped[0]["dataset_id"] != "a" || dropped[1]["dataset_id"] != "b" {
+		t.Fatalf("ambiguous drops: %s", data)
+	}
+}
+
 func TestRetrievalDebugAllDropped(t *testing.T) {
 	newRetrievalTestDB(t, "doc-1")
 	oldQueryBuilder := globalQueryBuilder
@@ -255,12 +291,22 @@ func TestRetrievalDebugAllDropped(t *testing.T) {
 	// An exact text match must not boost a rejected hit into the top 20.
 	eng.rows[0]["content_with_weight"] = "alpha"
 	threshold, weight := 0.5, 1.0
-	got, err := NewRetrievalService(eng, &dao.DocumentDAO{}).Retrieval(t.Context(), &RetrievalRequest{
-		Question: "alpha", EvidenceQuery: "alpha", TenantIDs: []string{"tenant-1"}, Debug: true,
+	svc := NewRetrievalService(eng, &dao.DocumentDAO{})
+	req := RetrievalRequest{
+		Question: "alpha", EvidenceQuery: "alpha", TenantIDs: []string{"tenant-1"},
 		SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight,
-	})
+	}
+	plain, err := svc.Retrieval(t.Context(), &req)
 	if err != nil {
 		t.Fatal(err)
+	}
+	req.Debug = true
+	got, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Chunks) != 0 || len(got.Chunks) != 0 || plain.Total != 0 || got.Total != 0 {
+		t.Fatal("evidence ranking bypassed the raw threshold")
 	}
 	d := got.Debug
 	if d == nil || d.Funnel.Candidates != 25 || d.Funnel.AfterThreshold != 0 || d.Funnel.Returned != 0 ||

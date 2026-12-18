@@ -87,6 +87,7 @@ type RetrievalRequest struct {
 	Aggs                       *bool
 	Highlight                  *bool
 	Debug                      bool
+	DebugSourceDocIDs          map[string]bool // nil for an unrestricted diagnostic window
 	AllowDenseFallback         *bool
 	Filter                     map[string]interface{}
 	// VectorOnly, when true, runs the dense leg alone: no text match expression
@@ -333,8 +334,9 @@ type RetrievalDebug struct {
 	Dropped                []DroppedChunk `json:"dropped"`
 }
 
-// DroppedChunk exposes only the public ID and scores of a rejected candidate.
+// DroppedChunk identifies a rejected candidate by dataset and public chunk ID.
 type DroppedChunk struct {
+	DatasetID        string  `json:"dataset_id"`
 	ChunkID          string  `json:"chunk_id"`
 	Similarity       float64 `json:"similarity"`
 	TermSimilarity   float64 `json:"term_similarity"`
@@ -359,6 +361,48 @@ func postScoreThreshold(threshold, vectorWeight float64) float64 {
 		return 0
 	}
 	return threshold
+}
+
+func (r *RetrievalRequest) inDebugScope(chunk map[string]any) bool {
+	if r.DebugSourceDocIDs == nil || common.FirstEngineString(chunk["compile_kwd"]) == "" ||
+		common.FirstEngineString(chunk["doc_id"]) != common.FirstEngineString(chunk["kb_id"]) {
+		return true
+	}
+	for _, id := range firstStringSlice(chunk["source_doc_ids"]) {
+		if r.DebugSourceDocIDs[id] {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *RetrievalDebug) recordScores(req *RetrievalRequest, result *RetrievalSearchResult, sim, term, vector []float64) {
+	var rejected []int
+	for i, score := range sim {
+		if !req.inDebugScope(result.Field[result.IDs[i]]) {
+			continue
+		}
+		d.Funnel.Candidates++
+		if score >= d.SimilarityThreshold {
+			d.Funnel.AfterThreshold++
+		} else {
+			rejected = append(rejected, i)
+		}
+	}
+	// Evidence boosts order hits but never change the score used for filtering.
+	d.DroppedTotal = len(rejected)
+	sort.SliceStable(rejected, func(i, j int) bool { return sim[rejected[i]] > sim[rejected[j]] })
+	for _, i := range rejected[:min(len(rejected), maxDroppedChunks)] {
+		key := result.IDs[i]
+		d.Dropped = append(d.Dropped, DroppedChunk{
+			DatasetID:        common.FirstEngineString(result.Field[key]["kb_id"]),
+			ChunkID:          result.publicChunkID(key),
+			Similarity:       sim[i],
+			TermSimilarity:   term[i],
+			VectorSimilarity: vector[i],
+			Reason:           "below_similarity_threshold",
+		})
+	}
 }
 
 // Retrieval window limits. They bound the candidate set one request may ask the
@@ -545,10 +589,8 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		}
 		terms = evidenceTerms(req.EvidenceQuery, searchResult.Keywords)
 	}
-	postThreshold := postScoreThreshold(threshold, *req.VectorSimilarityWeight)
 	for i, s := range sim {
-		// Rank passing hits only so diagnostics keep rejected hits in similarity order.
-		if len(terms) > 0 && s >= postThreshold && i < len(searchResult.IDs) {
+		if len(terms) > 0 && i < len(searchResult.IDs) {
 			chunk := searchResult.Field[searchResult.IDs[i]]
 			s, _ = evidenceRank(req.EvidenceQuery, terms, chunk, s)
 		}
@@ -559,26 +601,15 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return idxScores[i].score > idxScores[j].score
 	})
 
-	// Get valid indices where score >= postThreshold
+	postThreshold := postScoreThreshold(threshold, *req.VectorSimilarityWeight)
 	validIdx := make([]int, 0)
 	for _, is := range idxScores {
 		if sim[is.idx] >= postThreshold {
 			validIdx = append(validIdx, is.idx)
-		} else if debug := result.Debug; debug != nil && len(debug.Dropped) < maxDroppedChunks && is.idx < len(searchResult.IDs) {
-			i := is.idx
-			debug.Dropped = append(debug.Dropped, DroppedChunk{
-				ChunkID:          searchResult.publicChunkID(searchResult.IDs[i]),
-				Similarity:       sim[i],
-				TermSimilarity:   termSimilarity[i],
-				VectorSimilarity: vectorSimilarity[i],
-				Reason:           "below_similarity_threshold",
-			})
 		}
 	}
-	if debug := result.Debug; debug != nil {
-		debug.Funnel.Candidates = len(sim)
-		debug.Funnel.AfterThreshold = len(validIdx)
-		debug.DroppedTotal = len(sim) - len(validIdx)
+	if result.Debug != nil {
+		result.Debug.recordScores(req, searchResult, sim, termSimilarity, vectorSimilarity)
 	}
 	if len(validIdx) == 0 {
 		return result, nil
@@ -741,7 +772,11 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	result.DocAggs = docAggs
 	result.Total = total
 	if result.Debug != nil {
-		result.Debug.Funnel.Returned = len(filteredChunks)
+		for _, chunk := range filteredChunks {
+			if req.inDebugScope(chunk) {
+				result.Debug.Funnel.Returned++
+			}
+		}
 	}
 	return result, nil
 }
