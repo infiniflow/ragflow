@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
 	servicepkg "ragflow/internal/service"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 	documentpkg "ragflow/internal/service/document"
 	"ragflow/internal/service/ingestprogress"
@@ -114,8 +115,8 @@ type Ingestor struct {
 	// (e.g. tests that don't exercise it).
 	memorySvc *servicepkg.MemoryMessageService
 
-	// knowledgeCompile is the dataset-level post-processing consumer (§11,
-	// Option E) owned by this ingestor. It is driven by kcConcurrency owned
+	// knowledgeCompile is the dataset-level post-processing consumer owned by
+	// this ingestor. It is driven by kcConcurrency owned
 	// worker goroutines, each running the Consumer's Run loop (poll MySQL
 	// scheduling rows + NATS notify → claim closed batch → merge → ack). The
 	// MySQL knowledge_compile_docs and its queue tables are the scheduling
@@ -399,6 +400,7 @@ func (e *Ingestor) taskReconcileLoop() {
 			if err := e.reconcileStaleTasks(e.ctx); err != nil && !errors.Is(err, context.Canceled) {
 				common.Warn(fmt.Sprintf("reconcile stranded SCHEDULED tasks: %v", err))
 			}
+			chunkversion.RetryImageCleanup(e.ctx, e.deps.Engine, e.deps.KV)
 		}
 	}
 }
@@ -585,8 +587,7 @@ func (e *Ingestor) SetKnowledgeCompileModelConfig(llmID, embedding string) {
 // store (MySQL scheduling tables + NATS notify subject), builds the
 // Consumer, and starts the owned compile-worker pool. The consumer is driven by
 // the ingestor's own goroutine set — kcConcurrency compileLoop workers, each
-// running the Consumer's Run loop (see §11.7 of knowledge_compile_design.md) —
-// so its lifecycle shares the ingestor's. Best-effort: any provisioning failure
+// running the Consumer's Run loop — so its lifecycle shares the ingestor's. Best-effort: any provisioning failure
 // is logged and the pipeline continues to write available_int=0 compiled
 // chunks; they just won't be merged until a scheduler is available.
 func (e *Ingestor) startDatasetKnowledgeCompile() {
@@ -608,7 +609,7 @@ func (e *Ingestor) startDatasetKnowledgeCompile() {
 	// kcConcurrency owned workers, each running its own Run loop. Concurrency is
 	// bounded by the goroutine count itself (no extra semaphore). Different
 	// datasets compile in parallel while the same dataset is serialized by its
-	// MySQL claim row — preserving the §11 invariant that merged dedup stays
+	// MySQL claim row — preserving the invariant that merged dedup stays
 	// O(unique pairs) instead of O(N).
 	for i := int32(0); i < n; i++ {
 		e.compileWg.Add(1)

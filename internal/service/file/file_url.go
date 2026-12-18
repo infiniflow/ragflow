@@ -18,9 +18,8 @@ const maxUploadFilenameBytes = 255
 // UploadFromURL fetches a remote URL, saves the content to the current user's
 // downloads bucket, and returns the file metadata map.
 //
-// The remote fetch is SSRF-guarded (mirrors Python's assert_url_is_safe): the
-// scheme must be http/https and every address the host resolves to must be
-// globally routable; the validated IP is pinned for the actual connection — and
+// The remote fetch is SSRF-guarded: the scheme must be http/https and every
+// address the host resolves to must be globally routable; the validated IP is pinned for the actual connection — and
 // re-validated on each redirect hop — to defeat DNS-rebinding. The HTTP client
 // carries connect and overall timeouts, and the response body is bounded with
 // truncation detection so an oversized file is rejected rather than silently

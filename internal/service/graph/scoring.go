@@ -28,7 +28,6 @@ import (
 )
 
 // AnalyzeNHopPaths decomposes N-hop paths into edges with distance-decayed scores.
-// Python equivalent: rag/graphrag/search.py lines 172-187
 func AnalyzeNHopPaths(entsFromQuery map[string]*KGEntity) map[Edge]EdgeScore {
 	nhopPathes := make(map[Edge]EdgeScore)
 	for _, ent := range entsFromQuery {
@@ -51,7 +50,7 @@ func AnalyzeNHopPaths(entsFromQuery map[string]*KGEntity) map[Edge]EdgeScore {
 }
 
 // DoubleHitBoost doubles the similarity of entities found in both
-// keyword search and type search. Python equivalent: lines 194-198
+// keyword search and type search.
 func DoubleHitBoost(entsFromQuery map[string]*KGEntity, entsFromTypes map[string]struct{}) {
 	for ent := range entsFromQuery {
 		if _, ok := entsFromTypes[ent]; ok {
@@ -62,7 +61,6 @@ func DoubleHitBoost(entsFromQuery map[string]*KGEntity, entsFromTypes map[string
 
 // FuseRelationScores integrates N-hop contributions and type boosts
 // into relation scores. New edges from N-hop are added as relations.
-// Python equivalent: lines 200-222
 func FuseRelationScores(
 	relsFromText map[Edge]*KGRelation,
 	entsFromTypes map[string]struct{},
@@ -101,7 +99,6 @@ func FuseRelationScores(
 }
 
 // SortAndTrimEntities sorts entities by sim*pagerank and takes top N.
-// Python equivalent: lines 224-225
 func SortAndTrimEntities(entsFromQuery map[string]*KGEntity, topN int) []ScoredEntity {
 	if topN <= 0 {
 		topN = 6
@@ -124,7 +121,6 @@ func SortAndTrimEntities(entsFromQuery map[string]*KGEntity, topN int) []ScoredE
 }
 
 // SortAndTrimRelations sorts relations by sim*pagerank and takes top N.
-// Python equivalent: lines 226-227
 func SortAndTrimRelations(relsFromText map[Edge]*KGRelation, topN int) []ScoredRelation {
 	if topN <= 0 {
 		topN = 6
@@ -160,8 +156,7 @@ func TrimContentToTokenLimit(s string, limit int) string {
 }
 
 // formatCSVLine formats fields as a single CSV record with trailing newline.
-// Handles commas, quotes, and newlines in field values correctly — unlike fmt.Sprintf.
-// Matches Python: pd.DataFrame(...).to_csv() quoting behavior.
+// Handles commas, quotes, and newlines in field values properly via encoding/csv.
 func formatCSVLine(fields ...string) string {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
@@ -173,7 +168,6 @@ func formatCSVLine(fields ...string) string {
 // FilterChunksByScore filters chunks where _score >= threshold.
 // Chunks missing _score are treated as score=0.
 // Pure function — no I/O, no external dependencies.
-// Matches Python: _ent_info_from_ and _relation_info_from_ sim_thr filtering.
 func FilterChunksByScore(chunks []map[string]interface{}, threshold float64) []map[string]interface{} {
 	if threshold <= 0 || len(chunks) == 0 {
 		return chunks
@@ -236,7 +230,6 @@ func FormatRelationsToCSV(relations []ScoredRelation, maxToken int) (csv string,
 }
 
 // BuildContent assembles the final knowledge graph content string.
-// Python equivalent: lines 267-291
 func BuildContent(
 	entities []ScoredEntity,
 	relations []ScoredRelation,
@@ -247,8 +240,8 @@ func BuildContent(
 	return entityCSV + relCSV
 }
 
-// extractDescription tries to parse a description from a JSON-like string.
-// Python equivalent: json.loads(desc).get("description", "")
+// extractDescription extracts the "description" field if desc is a JSON object,
+// otherwise returns desc as-is.
 func extractDescription(desc string) string {
 	if desc == "" {
 		return ""
