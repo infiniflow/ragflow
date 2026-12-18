@@ -26,6 +26,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io"
@@ -54,95 +55,20 @@ const ossHeaderTemplate = "//\n" +
 	"//  limitations under the License.\n" +
 	"//\n"
 
-type headerSpec struct {
-	name        string
-	template    string
-	canonicalRe *regexp.Regexp
-}
-
-func (s headerSpec) render(year string) string {
-	return fmt.Sprintf(s.template, year)
-}
-
-func buildHeaderSpec(name, template string) headerSpec {
-	parts := strings.Split(template, "%s")
-	var pat strings.Builder
-	pat.WriteString(`\A`)
-	for i, part := range parts {
-		if i > 0 {
-			pat.WriteString(`20[0-9]{2}`)
-		}
-		pat.WriteString(regexp.QuoteMeta(part))
-	}
-	// Require exactly one blank line separating the license block from whatever
-	// follows (build constraints, package doc comment, or package clause).
-	pat.WriteString(`\n`)
-	return headerSpec{
-		name:        name,
-		template:    template,
-		canonicalRe: regexp.MustCompile(pat.String()),
-	}
+func renderHeader(year string) string {
+	return fmt.Sprintf(ossHeaderTemplate, year)
 }
 
 var (
-	ossHeaderSpec = buildHeaderSpec("Apache-2.0", ossHeaderTemplate)
-
+	canonicalRe = regexp.MustCompile(`\A` + strings.Replace(regexp.QuoteMeta(ossHeaderTemplate), "%s", `20[0-9]{2}`, 1) + `\n`)
 	// Official Go generated-file marker (https://go.dev/s/generatedcode).
 	generatedCommentRe = regexp.MustCompile(`^// Code generated .* DO NOT EDIT\.$`)
 	yearRe             = regexp.MustCompile(`\b(20[0-9]{2})\b`)
-	// Lines that unequivocally belong to a license or copyright header block.
-	licenseMarkerRes = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)licensed under the apache license`),
-		regexp.MustCompile(`(?i)spdx-license-identifier\s*:`),
-		regexp.MustCompile(`(?i)http://www\.apache\.org/licenses/license-2\.0`),
-		regexp.MustCompile(`(?i)https://www\.apache\.org/licenses/license-2\.0`),
-		regexp.MustCompile(`(?i)limitations under the license\.`),
-		regexp.MustCompile(`(?i)without warranties or conditions of any kind`),
-		regexp.MustCompile(`(?i)proprietary and confidential`),
-		regexp.MustCompile(`(?i)commercial license agreement`),
-		regexp.MustCompile(`(?i)unauthorized copying,\s*modification,\s*distribution`),
-		regexp.MustCompile(`(?i)copyright\s+(\(c\)\s+)?(20[0-9]{2}\s+)?(the\s+)?(infiniflow|ragflow)`),
-	}
-	licenseLineRes = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)^\s*copyright\b`),
-		regexp.MustCompile(`(?i)^\s*spdx-license-identifier\s*:`),
-		regexp.MustCompile(`(?i)^\s*licensed under\b`),
-		regexp.MustCompile(`(?i)^\s*(you may not )?use this file except in compliance`),
-		regexp.MustCompile(`(?i)^\s*(you may obtain a )?copy of the license at\b`),
-		regexp.MustCompile(`(?i)^\s*https?://www\.apache\.org/licenses/license-2\.0`),
-		regexp.MustCompile(`(?i)^\s*unless required by applicable law or agreed to in writing`),
-		regexp.MustCompile(`(?i)^\s*distributed under the license is distributed on an`),
-		regexp.MustCompile(`(?i)^\s*without warranties or conditions of any kind`),
-		regexp.MustCompile(`(?i)^\s*see the license for the specific language governing`),
-		regexp.MustCompile(`(?i)^\s*limitations under the license\.?\s*$`),
-		// Malformed MIT/BSD boilerplate occasionally pasted into Apache headers.
-		regexp.MustCompile(`(?i)^\s*including without limitation the rights`),
-		regexp.MustCompile(`(?i)^\s*publish,\s*distribute,\s*sublicense`),
-		regexp.MustCompile(`(?i)^\s*and to permit persons to whom the software`),
-		regexp.MustCompile(`(?i)^\s*subject to the following conditions`),
-		regexp.MustCompile(`(?i)^\s*the above copyright notice`),
-		regexp.MustCompile(`(?i)^\s*in all copies or substantial portions`),
-		regexp.MustCompile(`(?i)^\s*the software is provided`),
-		regexp.MustCompile(`(?i)^\s*express or implied,\s*including`),
-		regexp.MustCompile(`(?i)^\s*warranties,\s*including`),
-		regexp.MustCompile(`(?i)^\s*(merchantability|fitness for a particular purpose)`),
-		regexp.MustCompile(`(?i)^\s*noninfringement\.?\s+in no event`),
-		regexp.MustCompile(`(?i)^\s*authors or copyright holders`),
-		regexp.MustCompile(`(?i)^\s*liable for any claim`),
-		regexp.MustCompile(`(?i)^\s*liability,\s*whether in an action`),
-		regexp.MustCompile(`(?i)^\s*(of contract,\s*tort|from,\s*out of or in connection)`),
-		regexp.MustCompile(`(?i)^\s*(with the software or the use|dealings in the software)`),
-		regexp.MustCompile(`(?i)proprietary and confidential`),
-		regexp.MustCompile(`(?i)commercial license agreement`),
-		regexp.MustCompile(`(?i)^\s*this file is (part of|licensed under)\b`),
-		regexp.MustCompile(`(?i)^\s*not sold, under\b`),
-		regexp.MustCompile(`(?i)^\s*unauthorized copying,\s*modification,\s*distribution`),
-		regexp.MustCompile(`(?i)^\s*file,\s*via any medium,\s*is strictly prohibited\.?\s*$`),
-		regexp.MustCompile(`(?i)^\s*portions of this file may incorporate code\b`),
-		regexp.MustCompile(`(?i)^\s*which is licensed under the apache license`),
-		regexp.MustCompile(`(?i)^\s*for commercial licensing inquiries:`),
-		regexp.MustCompile(`(?i)^\s*all rights reserved\.?\s*$`),
-	}
+	ownerRe            = regexp.MustCompile(`(?i)^copyright (?:\(c\) )?(?:(20[0-9]{2}) )?(?:(?:the )?(?:infiniflow|ragflow) authors|infiniflow(?:, inc)?)(?:\.)?(?: all rights reserved\.?)?$`)
+	noticeRe           = regexp.MustCompile(`(?i)^(?:copyright\b|©|spdx-|licensed under|license:|permission is hereby granted|redistribution and use|` +
+		`warranties, including|the above copyright notice|the software is provided|this file is licensed|without warranties or conditions|you may not use this file)|` +
+		`proprietary and confidential|commercial license agreement|\b(?:mit|bsd|gnu|mozilla|isc) (?:public )?license\b`)
+	apacheLines = apacheHeaderLines()
 )
 
 var defaultTrees = []string{"cmd", "internal", "tools", "test"}
@@ -189,8 +115,18 @@ func run(args []string, stdout, stderr io.Writer, now time.Time) int {
 	}
 
 	var failures []string
+	needsFix := false
 	fixedCount := 0
 	for _, path := range files {
+		info, err := os.Lstat(path)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", path, err))
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			failures = append(failures, path+": expected a regular file")
+			continue
+		}
 		src, err := os.ReadFile(path)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: read: %v", path, err))
@@ -205,18 +141,14 @@ func run(args []string, stdout, stderr io.Writer, now time.Time) int {
 			continue
 		}
 		if *fix {
-			info, statErr := os.Stat(path)
-			mode := os.FileMode(0o644)
-			if statErr == nil {
-				mode = info.Mode().Perm()
-			}
-			if err := os.WriteFile(path, result.fixed, mode); err != nil {
+			if err := replaceFile(path, result.fixed, info.Mode().Perm()); err != nil {
 				failures = append(failures, fmt.Sprintf("%s: write: %v", path, err))
 				continue
 			}
 			fixedCount++
 			fmt.Fprintf(stdout, "fixed %s\n", path)
 		} else {
+			needsFix = true
 			failures = append(failures, fmt.Sprintf("%s: %s", path, result.reason))
 		}
 	}
@@ -226,13 +158,35 @@ func run(args []string, stdout, stderr io.Writer, now time.Time) int {
 		for _, f := range failures {
 			fmt.Fprintf(stderr, "  %s\n", f)
 		}
-		fmt.Fprintln(stderr, "Run `go run ./tools/licensecheck --fix -- <files>` to normalize headers.")
+		if needsFix {
+			fmt.Fprintln(stderr, "Run `go run ./tools/licensecheck --fix -- <files>` to normalize headers.")
+		}
 		return 1
 	}
 	if *fix && fixedCount > 0 {
 		fmt.Fprintf(stdout, "licensecheck: normalized %d file(s)\n", fixedCount)
 	}
 	return 0
+}
+
+func replaceFile(path string, data []byte, mode fs.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".licensecheck-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 type fileResult struct {
@@ -260,10 +214,6 @@ func shouldSkipPath(path string) bool {
 			continue
 		case "testdata", "vendor", "node_modules", ".git":
 			return true
-		default:
-			if strings.HasPrefix(seg, ".") {
-				return true
-			}
 		}
 	}
 	return false
@@ -284,7 +234,7 @@ func collectGoFiles(targets []string) ([]string, error) {
 	}
 
 	for _, target := range targets {
-		info, err := os.Stat(target)
+		info, err := os.Lstat(target)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				// Deleted files can occasionally appear in path lists; skip them.
@@ -302,7 +252,7 @@ func collectGoFiles(targets []string) ([]string, error) {
 			}
 			if d.IsDir() {
 				name := d.Name()
-				if p != target && (name == "testdata" || name == "vendor" || name == "node_modules" || strings.HasPrefix(name, ".")) {
+				if p != target && (name == "testdata" || name == "vendor" || name == "node_modules" || name == ".git") {
 					return filepath.SkipDir
 				}
 				return nil
@@ -318,18 +268,23 @@ func collectGoFiles(targets []string) ([]string, error) {
 	return files, nil
 }
 
-func selectSpec(path string) (headerSpec, bool) {
-	if isEnterpriseGoFile(path) {
-		return enterpriseHeaderSpec()
+// A filename suffix alone does not exclude a file from community builds.
+func requiresEE(expr constraint.Expr) bool {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		return e.Tag == "ee"
+	case *constraint.AndExpr:
+		return requiresEE(e.X) || requiresEE(e.Y)
+	case *constraint.OrExpr:
+		return requiresEE(e.X) && requiresEE(e.Y)
 	}
-	return ossHeaderSpec, true
+	return false
 }
 
 func processFile(path string, src []byte, defaultYear string, wantFix bool) (fileResult, error) {
-	spec, active := selectSpec(path)
-	if !active {
-		return fileResult{skipped: true}, nil
-	}
+
+	original := src
+	src = bytes.TrimPrefix(src, []byte("\uFEFF"))
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, path, src, parser.PackageClauseOnly|parser.ParseComments)
 	if err != nil {
@@ -345,14 +300,42 @@ func processFile(path string, src []byte, defaultYear string, wantFix bool) (fil
 		return fileResult{skipped: true}, nil
 	}
 
-	// Fast compliance check.
-	if ok, reason := checkCanonical(src, pkgOffset, spec); ok {
-		return fileResult{ok: true}, nil
-	} else if !wantFix {
-		return fileResult{ok: false, reason: reason}, nil
+	if isEnterpriseGoFile(path) {
+		for _, group := range file.Comments {
+			if group == file.Doc {
+				continue
+			}
+			for _, c := range group.List {
+				if constraint.IsGoBuild(c.Text) {
+					expr, err := constraint.Parse(c.Text)
+					if err == nil && requiresEE(expr) {
+						return fileResult{skipped: true}, nil
+					}
+				}
+			}
+		}
+		return fileResult{}, errors.New("enterprise filename requires an ee-only //go:build constraint")
 	}
 
-	fixed, err := normalizeHeader(src, fset, file, pkgOffset, spec, defaultYear)
+	// Fast compliance check.
+	ok, reason := checkCanonical(src, pkgOffset)
+	if ok {
+		if len(src) != len(original) {
+			return fileResult{fixed: src, reason: "remove UTF-8 BOM before license header"}, nil
+		}
+		return fileResult{ok: true}, nil
+	}
+	year, err := reviewHeader(file)
+	if err != nil {
+		return fileResult{}, err
+	}
+	if !wantFix {
+		return fileResult{reason: reason}, nil
+	}
+	if year == "" {
+		year = defaultYear
+	}
+	fixed, err := normalizeHeader(src, fset, file, pkgOffset, year)
 	if err != nil {
 		return fileResult{}, err
 	}
@@ -364,7 +347,7 @@ func processFile(path string, src []byte, defaultYear string, wantFix bool) (fil
 		return fileResult{}, fmt.Errorf("internal error: rewritten file failed to parse: %w", err)
 	}
 	pkgOffset2 := fset2.Position(file2.Package).Offset
-	if ok, reason := checkCanonical(fixed, pkgOffset2, spec); !ok {
+	if ok, reason := checkCanonical(fixed, pkgOffset2); !ok {
 		return fileResult{}, fmt.Errorf("internal error: rewritten file still non-compliant (%s)", reason)
 	}
 	return fileResult{ok: false, fixed: fixed}, nil
@@ -384,14 +367,14 @@ func isGeneratedFile(file *ast.File, fset *token.FileSet, pkgOffset int) bool {
 	return false
 }
 
-func checkCanonical(src []byte, pkgOffset int, spec headerSpec) (bool, string) {
+func checkCanonical(src []byte, pkgOffset int) (bool, string) {
 	pre := src[:pkgOffset]
 	if bytes.Contains(pre, []byte("\r\n")) {
 		return false, "file header contains CRLF line endings; expected LF"
 	}
-	loc := spec.canonicalRe.FindIndex(pre)
+	loc := canonicalRe.FindIndex(pre)
 	if loc == nil || loc[0] != 0 {
-		return false, fmt.Sprintf("missing or non-canonical %s license header at top of file", spec.name)
+		return false, "missing or non-canonical Apache-2.0 license header at top of file"
 	}
 	// Reject double blank lines immediately after the canonical header.
 	rest := pre[loc[1]:]
@@ -429,36 +412,43 @@ func stripCommentPrefix(line string) string {
 	return strings.TrimSpace(s)
 }
 
-func isLicenseMarkerLine(line string) bool {
-	if isBuildDirective(strings.TrimSpace(line)) {
-		return false
+func apacheHeaderLines() map[string]bool {
+	// Accept exact wording variants found in existing Apache headers.
+	// Matching arbitrary prefixes here could remove adjacent documentation.
+	lines := map[string]bool{
+		"You may obtain a copy of copy of the License at":                                    true,
+		"You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0": true,
+		`You may not the License is distributed on an "AS IS" BASIS,`:                        true,
+		"See the specific language governing permissions and limitations":                    true,
+		"under the License.": true,
+		"you may not use the file except in compliance with the License.":       true,
+		"WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, or express or implied.":  true,
+		"you may not use this file except under the License.":                   true,
+		"See the License for the specific language of permissions and":          true,
+		"Licensed under the Apache License, Version 2.0.":                       true,
+		"SPDX-License-Identifier: Apache-2.0":                                   true,
+		"Licensed under the Apache License, Version 2.0 (License); you may not": true,
+		"use this file except in compliance with the License. You may obtain a": true,
+		"copy of the License at http://www.apache.org/licenses/LICENSE-2.0":     true,
+		"https://www.apache.org/licenses/LICENSE-2.0":                           true,
 	}
-	body := stripCommentPrefix(line)
-	if body == "" {
-		return false
-	}
-	for _, re := range licenseMarkerRes {
-		if re.MatchString(body) {
-			return true
+	for _, line := range strings.Split(ossHeaderTemplate, "\n") {
+		body := stripCommentPrefix(line)
+		if body != "" && !strings.Contains(body, "%s") {
+			lines[body] = true
 		}
 	}
-	return false
+	return lines
+}
+
+func isLicenseMarkerLine(line string) bool {
+	body := stripCommentPrefix(line)
+	return noticeRe.MatchString(body) || apacheLines[body]
 }
 
 func isLicenseLine(line string) bool {
-	if isBuildDirective(strings.TrimSpace(line)) {
-		return false
-	}
 	body := stripCommentPrefix(line)
-	if body == "" {
-		return false
-	}
-	for _, re := range licenseLineRes {
-		if re.MatchString(body) {
-			return true
-		}
-	}
-	return false
+	return ownerRe.MatchString(body) || apacheLines[body]
 }
 
 func isBareCommentDivider(text string) bool {
@@ -466,47 +456,31 @@ func isBareCommentDivider(text string) bool {
 	return s == "//" || s == "*"
 }
 
-func hasThirdPartyCopyright(file *ast.File, fset *token.FileSet, pkgOffset int) bool {
-	for _, cg := range file.Comments {
-		if fset.Position(cg.End()).Offset > pkgOffset {
-			continue
-		}
-		for _, c := range cg.List {
-			for _, line := range strings.Split(c.Text, "\n") {
-				body := stripCommentPrefix(line)
-				low := strings.ToLower(body)
-				// Match actual copyright declarations ("Copyright ...") rather than
-				// boilerplate prose ("The above copyright notice...", "COPYRIGHT HOLDERS").
-				if strings.HasPrefix(low, "copyright") &&
-					!strings.Contains(low, "infiniflow") &&
-					!strings.Contains(low, "ragflow") {
-					return true
-				}
+// Only recognized project notices may be rewritten. A second declaration
+// or an unfamiliar license needs a human decision even in check-only mode.
+func reviewHeader(file *ast.File) (string, error) {
+	var year string
+	seenOwner := false
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			if strings.HasPrefix(comment.Text, "/*") && containsLicenseMarker(comment.Text) && !blockCommentIsPureLicense(comment.Text) {
+				return "", errors.New("mixed license block requires manual review")
 			}
-		}
-	}
-	return false
-}
-
-func extractCopyrightYear(file *ast.File, fset *token.FileSet, pkgOffset int) string {
-	for _, cg := range file.Comments {
-		if fset.Position(cg.End()).Offset > pkgOffset {
-			continue
-		}
-		for _, c := range cg.List {
-			for _, line := range strings.Split(c.Text, "\n") {
+			for _, line := range strings.Split(comment.Text, "\n") {
 				body := stripCommentPrefix(line)
-				low := strings.ToLower(body)
-				if strings.Contains(low, "copyright") &&
-					(strings.Contains(low, "infiniflow") || strings.Contains(low, "ragflow")) {
-					if m := yearRe.FindStringSubmatch(body); len(m) == 2 {
-						return m[1]
+				if match := ownerRe.FindStringSubmatch(body); match != nil {
+					if seenOwner {
+						return "", errors.New("multiple copyright notices require manual review")
 					}
+					seenOwner = true
+					year = match[1]
+				} else if noticeRe.MatchString(body) && !apacheLines[body] {
+					return "", errors.New("unrecognized license or third-party copyright requires manual review")
 				}
 			}
 		}
 	}
-	return ""
+	return year, nil
 }
 
 type byteSpan struct {
@@ -514,16 +488,7 @@ type byteSpan struct {
 	end   int
 }
 
-func normalizeHeader(src []byte, fset *token.FileSet, file *ast.File, pkgOffset int, spec headerSpec, defaultYear string) ([]byte, error) {
-	if hasThirdPartyCopyright(file, fset, pkgOffset) {
-		return nil, errors.New("third-party copyright header requires manual review")
-	}
-
-	year := extractCopyrightYear(file, fset, pkgOffset)
-	if year == "" {
-		year = defaultYear
-	}
-
+func normalizeHeader(src []byte, fset *token.FileSet, file *ast.File, pkgOffset int, year string) ([]byte, error) {
 	pre := string(src[:pkgOffset])
 	hadCRLF := strings.Contains(pre, "\r\n")
 	if hadCRLF {
@@ -561,24 +526,11 @@ func normalizeHeader(src []byte, fset *token.FileSet, file *ast.File, pkgOffset 
 			continue
 		}
 
-		// Handle /* ... */ block comments.
-		if len(cg.List) == 1 && strings.HasPrefix(cg.List[0].Text, "/*") {
-			if !blockCommentIsPureLicense(cg.List[0].Text) {
-				return nil, errors.New("block comment mixes license text with other comments; requires manual review")
-			}
-			start := fset.Position(cg.Pos()).Offset
-			end := consumeLineBreak(pre, cgEnd)
-			removals = append(removals, byteSpan{start: start, end: end})
-			continue
-		}
-
-		// Handle // line comment groups line-by-line so an attached build
-		// directive or doc comment in the same group is never dropped.
 		n := len(cg.List)
 		remove := make([]bool, n)
 		firstLic, lastLic := -1, -1
 		for i, c := range cg.List {
-			if isLicenseLine(c.Text) {
+			if isLicenseLine(c.Text) || (strings.HasPrefix(c.Text, "/*") && containsLicenseMarker(c.Text)) {
 				remove[i] = true
 				if firstLic == -1 {
 					firstLic = i
@@ -617,8 +569,8 @@ func normalizeHeader(src []byte, fset *token.FileSet, file *ast.File, pkgOffset 
 	cleanedPre = tidyPreamble(cleanedPre)
 
 	var out bytes.Buffer
-	out.Grow(len(src) + len(spec.template) + 16)
-	out.WriteString(spec.render(year))
+	out.Grow(len(src) + len(ossHeaderTemplate) + 16)
+	out.WriteString(renderHeader(year))
 	out.WriteByte('\n')
 	out.WriteString(cleanedPre)
 	out.Write(src[pkgOffset:])

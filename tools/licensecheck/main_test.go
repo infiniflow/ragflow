@@ -29,7 +29,7 @@ import (
 )
 
 func canonicalOSS(year string) string {
-	return ossHeaderSpec.render(year) + "\n"
+	return renderHeader(year) + "\n"
 }
 
 func stripCommentsAST(t *testing.T, src []byte) string {
@@ -56,6 +56,12 @@ func TestProcessFileOSS(t *testing.T) {
 		wantErr     string
 		wantFixed   string
 	}{
+		{
+			name:      "remove BOM before canonical header",
+			path:      "internal/foo/bom.go",
+			input:     "\uFEFF" + canonicalOSS("2025") + "package foo\n",
+			wantFixed: canonicalOSS("2025") + "package foo\n",
+		},
 		{
 			name:   "canonical 2026 passes",
 			path:   "internal/foo/bar.go",
@@ -142,7 +148,7 @@ func TestProcessFileOSS(t *testing.T) {
 			wantFixed: canonicalOSS("2026") + "//go:build cgo\n\npackage foo\n",
 		},
 		{
-			name: "proprietary header in OSS file replaced with Apache-2.0",
+			name: "proprietary header requires review",
 			path: "internal/cli/admin_command_test.go",
 			input: "//\n" +
 				"//  Copyright (c) 2026 InfiniFlow. All rights reserved.\n" +
@@ -154,7 +160,7 @@ func TestProcessFileOSS(t *testing.T) {
 				"//  file, via any medium, is strictly prohibited.\n" +
 				"//\n\n" +
 				"package cli\n",
-			wantFixed: canonicalOSS("2026") + "package cli\n",
+			wantErr: "manual review",
 		},
 		{
 			name: "missing copyright line normalized",
@@ -198,7 +204,7 @@ func TestProcessFileOSS(t *testing.T) {
 			wantFixed: canonicalOSS("2026") + "package tokenizer\n",
 		},
 		{
-			name: "apache header with pasted MIT disclaimer normalized",
+			name: "mixed MIT and Apache terms require review",
 			path: "internal/parser/parser/delimiter.go",
 			input: "//\n" +
 				"// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.\n" +
@@ -220,7 +226,7 @@ func TestProcessFileOSS(t *testing.T) {
 				"// DEALINGS IN THE SOFTWARE.\n" +
 				"//\n\n" +
 				"package parser\n",
-			wantFixed: canonicalOSS("2026") + "package parser\n",
+			wantErr: "manual review",
 		},
 		{
 			name:    "third-party copyright refuses auto-rewrite",
@@ -233,6 +239,9 @@ func TestProcessFileOSS(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			checkRes, err := processFile(tc.path, []byte(tc.input), "2026", false)
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("check error = %v, want %q", err, tc.wantErr)
+			}
 			if tc.wantErr == "" && err != nil {
 				t.Fatalf("check returned unexpected error: %v", err)
 			}
@@ -286,9 +295,9 @@ func TestIsEnterpriseGoFile(t *testing.T) {
 	}
 }
 
-func TestEnterpriseFilesSkippedInOSSBuild(t *testing.T) {
+func TestEnterpriseFilesSkippedByOSSCheck(t *testing.T) {
 	for _, p := range []string{"internal/admin/foo_ee.go", "internal/admin/foo_ee_test.go", "internal/admin/foo_ee_integration_test.go"} {
-		res, err := processFile(p, []byte("package admin\n"), "2026", false)
+		res, err := processFile(p, []byte("//go:build ee && integration\n\npackage admin\n"), "2026", false)
 		if err != nil {
 			t.Fatalf("%s: unexpected err: %v", p, err)
 		}
@@ -346,5 +355,88 @@ func testCLICheckAndFix(t *testing.T, now time.Time, existingHeader, wantYear st
 	}
 	if string(got) != canonicalOSS(wantYear)+orig {
 		t.Fatalf("fixed file mismatch:\n%s", string(got))
+	}
+}
+
+func TestUnsafeHeadersRequireReview(t *testing.T) {
+	for _, header := range []string{
+		"// SPDX-License-Identifier: MIT",
+		"// SPDX-License-Identifier: Apache-2.0 OR MIT",
+		"// Copyright 2024-2026 The InfiniFlow Authors.",
+		"// Copyright 2024, 2026 The InfiniFlow Authors.",
+		"// Copyright 2025 The InfiniFlow Authors.\n// Copyright 2026 The InfiniFlow Authors.",
+		"/* Copyright 2025 The InfiniFlow Authors.\nPackage foo provides helpers. */\n// Extra doc.",
+		canonicalOSS("2026") + "// Copyright 2020 Other Authors.",
+	} {
+		src := []byte(header + "\n\npackage foo\n")
+		for _, fix := range []bool{false, true} {
+			result, err := processFile("foo.go", src, "2026", fix)
+			if err == nil || !strings.Contains(err.Error(), "manual review") || result.fixed != nil {
+				t.Errorf("header %q, fix=%v: result=%v, error=%v", header, fix, result, err)
+			}
+		}
+	}
+}
+
+func TestEnterpriseSuffixRequiresConstraint(t *testing.T) {
+	for _, prefix := range []string{"", "//go:build !ee\n\n", "//go:build ee || linux\n\n"} {
+		if _, err := processFile("foo_ee.go", []byte(prefix+"package foo\n"), "2026", true); err == nil {
+			t.Errorf("accepted enterprise suffix with %q", prefix)
+		}
+	}
+}
+
+func TestFixPreservesDocumentationAndMode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".hidden")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "foo.go")
+	const doc = "// This file is part of a large test suite.\npackage foo\n"
+	src := "\uFEFF// Copyright 2025 The InfiniFlow Authors.\r\n" + doc
+	if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--fix", dir}, &stdout, &stderr, time.Now()); code != 0 {
+		t.Fatal(stderr.String())
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != canonicalOSS("2025")+doc {
+		t.Fatalf("unexpected rewrite: %s", got)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Mode() != after.Mode() || os.SameFile(before, after) {
+		t.Fatal("expected replacement with original permissions")
+	}
+}
+
+func TestFixRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "link.go")
+	target := filepath.Join(dir, "target.txt")
+	const original = "package foo\n"
+	if err := os.WriteFile(target, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skip(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--fix", path}, &stdout, &stderr, time.Now()); code != 1 || !strings.Contains(stderr.String(), "regular file") {
+		t.Fatalf("exit=%d, stderr=%s", code, stderr.String())
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != original {
+		t.Fatalf("target=%q, err=%v", got, err)
 	}
 }
