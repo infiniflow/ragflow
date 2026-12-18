@@ -202,7 +202,7 @@ const TokenChunkerForm = ({
               <div className="text-sm font-medium">
                 {t('flow.oneChunkTitle')}
               </div>
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-text-secondary">
                 {t('flow.oneChunkDescription')}
               </p>
             </div>

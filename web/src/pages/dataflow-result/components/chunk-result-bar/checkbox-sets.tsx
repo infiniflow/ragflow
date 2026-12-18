@@ -27,13 +27,13 @@ export default function CheckboxSets(props: ICheckboxSetProps) {
 
   return (
     <div className="flex gap-[40px] py-4 px-2">
-      <div className="group flex items-center gap-3 cursor-pointer text-muted-foreground hover:text-text-primary">
+      <div className="group flex items-center gap-3 cursor-pointer text-text-secondary hover:text-text-primary">
         <SelectAllCheckbox
           id="all_chunks_checkbox"
           visible={isSelected}
           onCheckedChange={handleSelectAllCheck}
           checked={checked ? true : isSelected ? 'indeterminate' : false}
-          className=" data-[state=checked]:bg-text-primary data-[state=checked]:border-text-primary data-[state=checked]:text-bg-base  border-muted-foreground text-muted-foreground hover:text-bg-base hover:border-text-primary "
+          className=" data-[state=checked]:bg-text-primary data-[state=checked]:border-text-primary data-[state=checked]:text-bg-base  border-text-secondary text-text-secondary hover:text-bg-base hover:border-text-primary "
         />
         <Label htmlFor="all_chunks_checkbox">{t('chunk.selectAll')}</Label>
       </div>

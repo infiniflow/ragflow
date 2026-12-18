@@ -151,9 +151,9 @@ export const TransferList = memo(function ({
                   }
                 >
                   {item.selected ? (
-                    <SquareCheckIcon className="h-5 w-5 text-muted-foreground/50" />
+                    <SquareCheckIcon className="h-5 w-5 text-text-secondary/50" />
                   ) : (
-                    <SquareIcon className="h-5 w-5 text-muted-foreground/50" />
+                    <SquareIcon className="h-5 w-5 text-text-secondary/50" />
                   )}
                   {item.label}
                 </button>
@@ -199,9 +199,9 @@ export const TransferList = memo(function ({
                   {item.disabled ? (
                     <span className="size-4"></span>
                   ) : item.selected ? (
-                    <SquareCheckIcon className="h-4 w-4 text-muted-foreground/50" />
+                    <SquareCheckIcon className="h-4 w-4 text-text-secondary/50" />
                   ) : (
-                    <SquareIcon className="h-4 w-4 text-muted-foreground/50" />
+                    <SquareIcon className="h-4 w-4 text-text-secondary/50" />
                   )}
                   {item.label}
                 </button>

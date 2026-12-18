@@ -29,7 +29,7 @@ export default function ChunkResultBar({
   };
   return (
     <div className="flex gap-2">
-      <div className="flex items-center gap-1 bg-bg-card text-muted-foreground w-fit h-[35px] rounded-md p-1">
+      <div className="flex items-center gap-1 bg-bg-card text-text-secondary w-fit h-[35px] rounded-md p-1">
         {textSelectOptions.map((option) => (
           <div
             key={option.value}
@@ -50,7 +50,7 @@ export default function ChunkResultBar({
         <Button
           onClick={() => createChunk('')}
           variant={'secondary'}
-          className="bg-bg-card text-muted-foreground hover:bg-bg-card"
+          className="bg-bg-card text-text-secondary hover:bg-bg-card"
         >
           <Plus size={44} />
         </Button>

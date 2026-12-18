@@ -230,7 +230,7 @@ export function InputForm({ onOk, loading }: InputFormProps) {
                           <b className="block font-medium">
                             {t('knowledgeList.dataSourceStandard')}
                           </b>
-                          <span className="text-muted-foreground">
+                          <span className="text-text-secondary">
                             {t('knowledgeList.dataSourceStandardHint')}
                           </span>
                         </span>
@@ -241,7 +241,7 @@ export function InputForm({ onOk, loading }: InputFormProps) {
                           <b className="block font-medium">
                             {t('knowledgeList.dataSourceFolder')}
                           </b>
-                          <span className="text-muted-foreground">
+                          <span className="text-text-secondary">
                             {t('knowledgeList.dataSourceFolderHint')}
                           </span>
                         </span>

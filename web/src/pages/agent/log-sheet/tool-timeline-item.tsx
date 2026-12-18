@@ -128,7 +128,7 @@ const ToolTimelineItem = ({
                   <div className="absolute inset-0 z-10 flex items-center justify-center ">
                     <div
                       className={cn('rounded-full w-6 h-6', {
-                        ' border-muted-foreground border-2 border-t-transparent animate-spin ':
+                        ' border-text-secondary border-2 border-t-transparent animate-spin ':
                           idx >= filteredTools.length - 1 &&
                           tool.result === '...' &&
                           sendLoading,
@@ -221,7 +221,7 @@ const ToolTimelineItem = ({
                                   <div className="text-sm font-medium leading-none">
                                     {key}
                                   </div>
-                                  <div className="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-muted-foreground mt-1">
+                                  <div className="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-text-secondary mt-1">
                                     {typeof val === 'string'
                                       ? val
                                       : JSON.stringify(val)}

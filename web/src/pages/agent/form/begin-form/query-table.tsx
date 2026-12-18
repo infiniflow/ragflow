@@ -101,7 +101,7 @@ export function QueryTable({ data = [], deleteRecord, showModal }: IProps) {
         return (
           <div>
             <Button
-              className="bg-transparent text-foreground  hover:bg-muted-foreground hover:text-foreground"
+              className="bg-transparent text-foreground  hover:bg-border-button hover:text-foreground"
               onClick={() => showModal(idx, record)}
             >
               <Pencil />

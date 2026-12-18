@@ -174,7 +174,7 @@ function AdminRoles() {
 
                       <div className="text-sm text-text-secondary break-words">
                         {role.description || (
-                          <i className="text-muted-foreground">
+                          <i className="text-text-secondary">
                             {t('admin.noDescription')}
                           </i>
                         )}

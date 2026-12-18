@@ -461,7 +461,7 @@ function DatasetSettingForm() {
                     <FormLabel className="text-sm text-text-secondary whitespace-wrap w-1/4">
                       {t('knowledgeConfiguration.parsingMode')}
                     </FormLabel>
-                    <div className="text-muted-foreground w-3/4">
+                    <div className="text-text-secondary w-3/4">
                       <FormField
                         control={form.control}
                         name={
