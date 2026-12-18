@@ -1069,6 +1069,8 @@ This endpoint supports three creation modes via the optional `type` query parame
 - `type=web`: Crawl a web page and save it as a document.
 - `type=empty`: Create an empty virtual document by name.
 
+For `type=web`, each outbound HTTP request has a 10-second timeout that includes reading the response body. For slow sources, set `WEB_DOCUMENT_FETCH_TIMEOUT` on the RAGFlow server to a duration such as `90s` or `2m`. For Docker Compose, add it to `docker/.env` and recreate the RAGFlow service. The dataset per-file limit still applies.
+
 #### Request
 
 - Method: POST

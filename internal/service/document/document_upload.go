@@ -469,7 +469,7 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 		return nil, common.CodeServerError, err
 	}
 
-	blob, headers, _, err := utility.FetchRemoteFileSafely(ctx, url, common.GetMaxDocumentUploadBytes())
+	blob, headers, _, err := utility.FetchRemoteFileSafelyWithTimeout(ctx, url, common.GetMaxDocumentUploadBytes(), common.GetWebDocumentFetchTimeout())
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
