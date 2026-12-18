@@ -991,3 +991,195 @@ func TestPretokenPunctPattern(t *testing.T) {
 		}
 	}
 }
+
+// TestPretokenStopWordBoundary verifies that Pretoken inserts a mergeBreak
+// sentinel when removing stop words, preserving token positions so that
+// TokenMerge does not merge across the deleted boundary.
+func TestPretokenStopWordBoundary(t *testing.T) {
+	d := NewTermWeightDealer("")
+
+	t.Run("stop word produces sentinel", func(t *testing.T) {
+		tokens := d.Pretoken("是", true, true, "")
+		// "是" is a single-character stop word; Pretoken should leave a mergeBreak sentinel
+		foundSentinel := false
+		for _, tk := range tokens {
+			if tk == mergeBreak {
+				foundSentinel = true
+			}
+		}
+		if !foundSentinel {
+			t.Error("Pretoken should insert mergeBreak when removing a stop word")
+		}
+		for _, tk := range tokens {
+			if tk == "是" {
+				t.Error(`Stop word "是" should not appear in output`)
+			}
+		}
+	})
+
+	t.Run("stpwd=false produces no sentinel", func(t *testing.T) {
+		tokens := d.Pretoken("是", true, false, "")
+		for _, tk := range tokens {
+			if tk == mergeBreak {
+				t.Error("mergeBreak should not appear when stpwd=false")
+			}
+		}
+	})
+
+	t.Run("single digit produces sentinel when num=false", func(t *testing.T) {
+		tokens := d.Pretoken("5", false, true, "")
+		foundSentinel := false
+		for _, tk := range tokens {
+			if tk == mergeBreak {
+				foundSentinel = true
+			}
+		}
+		if !foundSentinel {
+			t.Error("Pretoken should insert mergeBreak when removing a single digit")
+		}
+	})
+
+	t.Run("single digit kept when num=true, no sentinel", func(t *testing.T) {
+		tokens := d.Pretoken("5", true, true, "")
+		for _, tk := range tokens {
+			if tk == mergeBreak {
+				t.Error("mergeBreak should not appear when num=true and digit is kept")
+			}
+		}
+	})
+}
+
+// TestTokenMergeStopWordBoundary verifies that TokenMerge never merges
+// tokens across a mergeBreak sentinel, preventing phrases that bridge
+// deleted stop words and cannot match the indexed token stream.
+func TestTokenMergeStopWordBoundary(t *testing.T) {
+	d := NewTermWeightDealer("")
+
+	t.Run("does not merge across sentinel", func(t *testing.T) {
+		// Simulates Pretoken output for "谢国良是干" where "是" was removed:
+		// tokens are ["谢", "国", "良", mergeBreak, "干"]
+		tks := []string{"谢", "国", "良", mergeBreak, "干"}
+		result := d.TokenMerge(tks)
+
+		// The entity phrase "谢 国 良" should be separate from "干"
+		containsBadPhrase := false
+		for _, r := range result {
+			if r == "谢 国 良 干" {
+				containsBadPhrase = true
+			}
+		}
+		if containsBadPhrase {
+			t.Error("TokenMerge must not produce a phrase spanning a mergeBreak sentinel")
+		}
+
+		// The entity phrase should still be formed
+		containsEntity := false
+		containsPredicate := false
+		for _, r := range result {
+			if r == "谢 国 良" {
+				containsEntity = true
+			}
+			if r == "干" {
+				containsPredicate = true
+			}
+		}
+		if !containsEntity {
+			t.Error(`TokenMerge should still form the entity phrase "谢 国 良"`)
+		}
+		if !containsPredicate {
+			t.Error(`TokenMerge should keep "干" as a separate term`)
+		}
+
+		// No sentinel should leak into the output
+		for _, r := range result {
+			if r == mergeBreak {
+				t.Error("mergeBreak sentinel must not appear in TokenMerge output")
+			}
+		}
+	})
+
+	t.Run("sentinel at start", func(t *testing.T) {
+		tks := []string{mergeBreak, "谢", "国", "良"}
+		result := d.TokenMerge(tks)
+		for _, r := range result {
+			if r == mergeBreak {
+				t.Error("mergeBreak must not appear in output")
+			}
+		}
+		if len(result) == 0 {
+			t.Error("Expected non-empty result")
+		}
+	})
+
+	t.Run("sentinel at end", func(t *testing.T) {
+		tks := []string{"谢", "国", "良", mergeBreak}
+		result := d.TokenMerge(tks)
+		for _, r := range result {
+			if r == mergeBreak {
+				t.Error("mergeBreak must not appear in output")
+			}
+		}
+	})
+
+	t.Run("multiple sentinels", func(t *testing.T) {
+		tks := []string{"谢", mergeBreak, "国", mergeBreak, "良"}
+		result := d.TokenMerge(tks)
+		for _, r := range result {
+			if r == mergeBreak {
+				t.Error("mergeBreak must not appear in output")
+			}
+		}
+		// Each token should be separate (no merging across sentinels)
+		badPhrase := false
+		for _, r := range result {
+			if strings.Contains(r, " ") && (strings.Contains(r, "谢") || strings.Contains(r, "国") || strings.Contains(r, "良")) {
+				badPhrase = true
+			}
+		}
+		if badPhrase {
+			t.Error("Tokens separated by sentinels should not be merged")
+		}
+	})
+
+	t.Run("only sentinel", func(t *testing.T) {
+		tks := []string{mergeBreak}
+		result := d.TokenMerge(tks)
+		if len(result) != 0 {
+			t.Errorf("Expected empty result for only sentinel, got %v", result)
+		}
+	})
+
+	t.Run("within-segment merging unchanged", func(t *testing.T) {
+		// No sentinels — original merging rules should apply unchanged
+		result := d.TokenMerge([]string{"谢", "国", "良"})
+		expected := []string{"谢 国 良"}
+		if !reflect.DeepEqual(result, expected) {
+			t.Errorf("Within-segment merge failed: got %v, want %v", result, expected)
+		}
+	})
+
+	t.Run("special case preserved within segment", func(t *testing.T) {
+		// The "多 工位" special case should work within a segment
+		result := d.TokenMerge([]string{"多", "工位"})
+		expected := []string{"多 工位"}
+		if !reflect.DeepEqual(result, expected) {
+			t.Errorf("Special case merge failed: got %v, want %v", result, expected)
+		}
+	})
+
+	t.Run("special case applies after sentinel", func(t *testing.T) {
+		// After a sentinel boundary, the first token of the new segment
+		// should still trigger the special case
+		tks := []string{mergeBreak, "多", "工位"}
+		result := d.TokenMerge(tks)
+		found := false
+		for _, r := range result {
+			if r == "多 工位" {
+				found = true
+			}
+		}
+		if !found {
+			t.Error("Special case should apply to first token of segment after sentinel")
+		}
+	})
+}
