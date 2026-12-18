@@ -64,8 +64,7 @@ type OCIStorageConnector struct {
 	downloadObject func(ctx context.Context, key string, sizeThreshold int64) ([]byte, error)
 }
 
-// NewOCIStorageConnector creates an OCI Object Storage connector from
-// Python-compatible config.
+// NewOCIStorageConnector creates an OCI Object Storage connector from connector config.
 func NewOCIStorageConnector(config map[string]any) (*OCIStorageConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := configInt(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])), defaultOCIStorageBatchSize)

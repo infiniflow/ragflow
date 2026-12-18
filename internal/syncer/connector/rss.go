@@ -59,7 +59,7 @@ type RSSConnector struct {
 	entries   []rssEntry
 }
 
-// NewRSSConnector creates an RSS connector from Python-compatible config.
+// NewRSSConnector creates an RSS connector from connector config.
 func NewRSSConnector(config map[string]any) (*RSSConnector, error) {
 	feedURL, _ := config["feed_url"].(string)
 	batchSize := configInt(config["batch_size"], defaultRSSBatchSize)

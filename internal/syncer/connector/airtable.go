@@ -60,7 +60,7 @@ type AirtableConnector struct {
 	downloadFile func(ctx context.Context, rawURL string) ([]byte, error)
 }
 
-// NewAirtableConnector creates an Airtable connector from Python-compatible config.
+// NewAirtableConnector creates an Airtable connector from connector config.
 func NewAirtableConnector(config map[string]any) (*AirtableConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := airtableBatchSize(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])))

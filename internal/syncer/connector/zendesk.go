@@ -59,7 +59,7 @@ type ZendeskConnector struct {
 	doJSON func(ctx context.Context, endpoint string, query url.Values, out any) error
 }
 
-// NewZendeskConnector creates a Zendesk connector from Python-compatible config.
+// NewZendeskConnector creates a Zendesk connector from connector config.
 func NewZendeskConnector(config map[string]any) (*ZendeskConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	contentType := strings.ToLower(strings.TrimSpace(firstNonEmpty(stringConfig(config["zendesk_content_type"]), zendeskContentTypeArticles)))

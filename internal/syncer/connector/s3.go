@@ -66,7 +66,7 @@ type S3Connector struct {
 	downloadObject func(ctx context.Context, key string, sizeThreshold int64) ([]byte, error)
 }
 
-// NewS3Connector creates an AWS S3 connector from Python-compatible config.
+// NewS3Connector creates an AWS S3 connector from connector config.
 func NewS3Connector(config map[string]any) (*S3Connector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := configInt(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])), defaultS3BatchSize)
