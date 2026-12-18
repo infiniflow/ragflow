@@ -1,0 +1,35 @@
+.container {
+  max-width: 100%;
+}
+
+.rendered {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+
+  [data-chunk-math='display'] {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  :global(.katex-display) {
+    margin: 0.5em 0;
+  }
+}
+
+.collapsed {
+  // Line clamping alone does not constrain block formulas or HTML tables.
+  max-height: 4.5em;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.original {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  margin: 0;
+}

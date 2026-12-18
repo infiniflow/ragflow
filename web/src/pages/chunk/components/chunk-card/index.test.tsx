@@ -54,6 +54,68 @@ const item = {
 };
 
 describe('ChunkCard', () => {
+  it('renders math without changing the source passed to the existing editor', () => {
+    const source = '<table><tr><td>$x_1$</td></tr></table>\\ $';
+    const chunk = { ...item, content_with_weight: source };
+    const editChunk = jest.fn();
+    const clickChunkCard = jest.fn();
+    const { container } = render(
+      <ChunkCard
+        item={chunk}
+        canEditDocument={true}
+        checked={false}
+        switchChunk={jest.fn()}
+        editChunk={editChunk}
+        removeChunk={jest.fn()}
+        handleCheckboxClick={jest.fn()}
+        selected={false}
+        clickChunkCard={clickChunkCard}
+        textMode={ChunkTextMode.Ellipse}
+      />,
+    );
+
+    expect(container.querySelector('td .katex')).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'chunk.expandContent' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'chunk.originalView' }));
+    expect(container.querySelector('[data-chunk-original]')?.textContent).toBe(
+      source,
+    );
+    expect(clickChunkCard).not.toHaveBeenCalled();
+    expect(editChunk).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'common.edit' }));
+    expect(editChunk).toHaveBeenCalledWith('chunk-1');
+    expect(chunk.content_with_weight).toBe(source);
+    fireEvent.click(container.querySelector('[data-chunk-original]')!);
+    expect(clickChunkCard).toHaveBeenCalledWith('chunk-1');
+  });
+
+  it('keeps source viewing available without edit permissions', () => {
+    const editChunk = jest.fn();
+    const { container } = render(
+      <ChunkCard
+        item={{ ...item, content_with_weight: '$x_1$' }}
+        canEditDocument={false}
+        checked={false}
+        switchChunk={jest.fn()}
+        editChunk={editChunk}
+        removeChunk={jest.fn()}
+        handleCheckboxClick={jest.fn()}
+        selected={false}
+        clickChunkCard={jest.fn()}
+        textMode={ChunkTextMode.Full}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'chunk.originalView' }));
+    expect(container.querySelector('[data-chunk-original]')?.textContent).toBe(
+      '$x_1$',
+    );
+    expect(screen.getByRole('button', { name: 'common.edit' })).toBeDisabled();
+    expect(editChunk).not.toHaveBeenCalled();
+  });
+
   it('disables the switch until its request completes', async () => {
     let resolveSwitch: () => void = () => {};
     const switchChunk = jest.fn(

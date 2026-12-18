@@ -12,13 +12,13 @@ import { ChunkDetailEntry } from '@/ee/pages/chunk/components/chunk-card/chunk-d
 import { ChunkVersionEntry } from '@/ee/pages/chunk/parsed-result/add-knowledge/components/knowledge-chunk/components/chunk-creating-modal/chunk-version-entry';
 import type { ChunkDocType, IChunk } from '@/interfaces/database/dataset';
 import { cn } from '@/lib/utils';
-import { sanitizeChunkText } from '@/utils/dom-util';
 import { CheckedState } from '@radix-ui/react-checkbox';
 import classNames from 'classnames';
 import { PenLine, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChunkTextMode } from '../../constant';
+import ChunkContent from '../chunk-content';
 import styles from './index.module.less';
 
 interface IProps {
@@ -169,14 +169,10 @@ const ChunkCard = ({
         )}
 
         <section className={cn(styles.content, 'flex-1')}>
-          <div
-            dangerouslySetInnerHTML={{
-              __html: sanitizeChunkText(item.content_with_weight),
-            }}
-            className={classNames(
-              'whitespace-pre-wrap break-words',
-              textMode === ChunkTextMode.Ellipse && 'line-clamp-3',
-            )}
+          <ChunkContent
+            key={item.chunk_id}
+            content={item.content_with_weight}
+            textMode={textMode}
           />
         </section>
 
