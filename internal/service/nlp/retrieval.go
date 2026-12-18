@@ -533,6 +533,11 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
 
+	validIdx, err = s.filterImageDescriptions(ctx, searchResult, validIdx)
+	if err != nil {
+		return nil, err
+	}
+
 	// A multi-dataset question can have disjoint vocabulary in each source.
 	// Promote the first qualifying hit per requested dataset before slicing.
 	if req.DiversifyDatasets {
@@ -1413,6 +1418,78 @@ func ImageEvidence(chunk map[string]any) string {
 	return ImageDescriptionPrefix + strings.Join(descriptions, ImageDescriptionPrefix)
 }
 
+// Check description candidates before paging so an unavailable passage
+// cannot displace a valid hit. Grouping rechecks ownership when reading the body.
+func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *RetrievalSearchResult, ranked []int) ([]int, error) {
+	type match struct{ doc, owner, image string }
+	pending := make(map[string]map[match]int)
+	rejected := make(map[int]bool)
+	for _, i := range ranked {
+		row := result.Field[result.IDs[i]]
+		if row["extra"] == nil {
+			continue
+		}
+		id := entity.SourceImageID(row)
+		if id == "" {
+			continue
+		}
+		rejected[i] = true
+		parent := common.FirstEngineString(row["mom_id"])
+		kb := common.FirstEngineString(row["kb_id"])
+		doc := common.FirstEngineString(row["doc_id"])
+		if kb == "" || doc == "" || parent == "" || common.FirstEngineString(row["content_with_weight"]) == "" {
+			continue
+		}
+		if pending[kb] == nil {
+			pending[kb] = make(map[match]int)
+		}
+		key := match{doc, parent, id}
+		if _, seen := pending[kb][key]; !seen {
+			pending[kb][key] = i
+		}
+	}
+	for kb, candidates := range pending {
+		owners := make(map[string]bool)
+		for key := range candidates {
+			owners[key.owner] = true
+		}
+		for ids := range slices.Chunk(slices.Collect(maps.Keys(owners)), 512) {
+			err := engine.WalkRows(ctx, s.docEngine, &types.SearchRequest{
+				IndexNames: result.IndexNames, KbIDs: []string{kb}, IncludeUnavailable: true,
+				SelectFields: []string{"id", "doc_id", "kb_id", "extra", "available_int", "chunk_order_int"},
+				Filter:       map[string]any{"id": ids},
+			}, func(rows []map[string]any) error {
+				for _, row := range rows {
+					if common.FirstEngineString(row["kb_id"]) != kb || disabledImageOwner(row) {
+						continue
+					}
+					key := match{doc: common.FirstEngineString(row["doc_id"]), owner: common.FirstEngineString(row["id"])}
+					for _, ref := range entity.StoredChunkImageRefs(row) {
+						key.image = ref.ImageID
+						if i, ok := candidates[key]; ok {
+							delete(rejected, i)
+						}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, fmt.Errorf("check image owners: %w", err)
+			}
+		}
+	}
+	if len(rejected) == 0 {
+		return ranked, nil
+	}
+	return slices.DeleteFunc(ranked, func(i int) bool { return rejected[i] }), nil
+}
+
+func disabledImageOwner(row map[string]any) bool {
+	order, _ := common.GetInt(row["chunk_order_int"])
+	available, ok := common.GetInt(row["available_int"])
+	return ok && available == 0 && order < common.ParentChunkOrderBase
+}
+
 // RetrievalByChildren aggregates child chunks into parent chunks
 func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, docEngine engine.DocEngine, ctx context.Context) []map[string]interface{} {
 	return retrievalByChildren(chunks, tenantIDs, docEngine, ctx, false)
@@ -1524,7 +1601,7 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 		order, _ := common.GetInt(parentMap["chunk_order_int"])
 		hidden := order >= common.ParentChunkOrderBase
-		indices = attachImageMatches(group, parentMap, chunks, indices, hidden)
+		indices = attachImageMatches(group, parentMap, chunks, indices)
 		if len(indices) == 0 {
 			continue
 		}
@@ -1544,6 +1621,11 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		if group["matched_image_descriptions"] != nil && !hidden {
 			best := childList[0]
 			score, _ := best["similarity"].(float64)
+			for _, child := range childList[1:] {
+				if v, ok := child["similarity"].(float64); ok && v > score {
+					best, score = child, v
+				}
+			}
 			if own, ok := group["similarity"].(float64); !ok || score > own {
 				for _, field := range []string{"similarity", "term_similarity", "vector_similarity", "vector", "content_ltks", "important_kwd"} {
 					group[field] = best[field]
@@ -1642,13 +1724,12 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 
 // Keep only matches belonging to the current owner. Retrieval rank and
 // document order are independent, so annotate each reference in place.
-func attachImageMatches(group, owner map[string]any, chunks []map[string]any, indices []int, hidden bool) []int {
+func attachImageMatches(group, owner map[string]any, chunks []map[string]any, indices []int) []int {
 	refs := entity.DecodeChunkImageRefs(owner)
 	if len(refs) > 0 {
 		group[entity.ChunkImageRefsKey] = refs
 	}
-	available, hasStatus := common.GetInt(owner["available_int"])
-	disabled := hasStatus && available == 0 && !hidden
+	disabled := disabledImageOwner(owner)
 	var descriptions []string
 	indices = slices.DeleteFunc(indices, func(index int) bool {
 		hit := chunks[index]

@@ -2238,6 +2238,32 @@ func TestImageDescriptionRetrieval(t *testing.T) {
 	}
 }
 
+func TestImageDescriptionPagination(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	old := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = old }()
+	owner := map[string]any{"id": "p", "doc_id": "doc-1", "kb_id": "kb", "available_int": 0}
+	entity.SetChunkImageRefs(owner, []entity.ChunkImageRef{{ImageID: "kb-A"}})
+	eng := &retrievalCountEngine{rows: []map[string]any{
+		{"id": "child", "doc_id": "doc-1", "kb_id": "kb", "mom_id": "p", "extra": map[string]any{"source_image_id": "kb-A"}, "content_with_weight": "chart", "_score": 0.99},
+		{"id": "text", "doc_id": "doc-1", "kb_id": "kb", "content_with_weight": "chart", "_score": 0.8},
+		owner,
+	}}
+	svc := NewRetrievalService(eng, &dao.DocumentDAO{})
+	threshold, weight, aggs := 0.1, 0.9, false
+	for _, tc := range []struct {
+		order int
+		want  string
+	}{{0, "text"}, {common.ParentChunkOrderBase, "child"}} {
+		owner["chunk_order_int"] = tc.order
+		got, err := svc.Retrieval(t.Context(), &RetrievalRequest{Question: "chart", TenantIDs: []string{"tenant"}, Page: 1, PageSize: 1, SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight, Aggs: &aggs})
+		if err != nil || len(got.Chunks) != 1 || got.Chunks[0]["chunk_id"] != tc.want {
+			t.Fatalf("want %s, got %+v err=%v", tc.want, got, err)
+		}
+	}
+}
+
 func TestImageDescriptionVisibleOwner(t *testing.T) {
 	parent := map[string]any{"id": "p", "doc_id": "d", "kb_id": "kb", "content_with_weight": "original", "available_int": 1, "doc_type_kwd": "table", "img_id": "kb-preview"}
 	refs := []entity.ChunkImageRef{{ImageID: "kb-A"}}
@@ -2273,6 +2299,13 @@ func TestImageDescriptionVisibleOwner(t *testing.T) {
 	}
 	if body["similarity"] != 0.6 || body["matched_image_descriptions"] != nil {
 		t.Error("retrieval mutated original hit")
+	}
+	weak := maps.Clone(hit)
+	weak["source_image_id"], weak["similarity"], weak["vector"] = "kb-B", 0.3, []float64{0, 1}
+	body["image_refs"] = append(refs, entity.ChunkImageRef{ImageID: "kb-B"})
+	got := RetrievalByChildrenKeepingOrder([]map[string]any{weak, plain, hit, body}, []string{"tenant"}, eng, t.Context())
+	if len(got) != 2 || got[0]["chunk_id"] != "p" || got[0]["similarity"] != 0.9 || !reflect.DeepEqual(got[0]["vector"], hit["vector"]) {
+		t.Fatalf("wrong winning evidence: %v", got)
 	}
 	orphan := maps.Clone(hit)
 	delete(orphan, "mom_id")

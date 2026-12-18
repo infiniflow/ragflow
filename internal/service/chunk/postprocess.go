@@ -586,6 +586,9 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	row := make(map[string]any, len(existing)+len(d))
 	for k, v := range existing {
 		if bodyChanged && isDerivedColumn(k) {
+			if k == "extra" && entity.SourceImageID(existing) != "" {
+				row[k] = v
+			}
 			continue
 		}
 		row[k] = v

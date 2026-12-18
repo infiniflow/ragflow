@@ -184,7 +184,7 @@ func TestKBPromptRendersPythonBlockShape(t *testing.T) {
 		},
 	}
 
-	blocks := svc.kbPrompt(map[string]interface{}{"chunks": chunks}, 8000)
+	blocks := svc.kbPrompt(map[string]interface{}{"chunks": chunks}, 8000, 8000)
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %d, want 2", len(blocks))
 	}
@@ -222,7 +222,7 @@ func TestImageDescriptionPrompt(t *testing.T) {
 			chunks := []map[string]any{{"content_with_weight": "Original text", "matched_image_descriptions": []string{tc.description}}}
 			input := NewSourcedChunks(chunks)
 			ask := KbPrompt(input, 100)
-			chat := strings.Join((&ChatPipelineService{}).kbPrompt(map[string]any{"chunks": chunks}, 100), "")
+			chat := strings.Join((&ChatPipelineService{}).kbPrompt(map[string]any{"chunks": chunks}, 100, 100), "")
 			for _, got := range []string{ask, chat} {
 				if !strings.Contains(got, "Original text") || strings.Contains(got, "ERR_10086") != tc.want {
 					t.Errorf("wrong evidence: %s", got)
@@ -235,10 +235,18 @@ func TestImageDescriptionPrompt(t *testing.T) {
 	}
 }
 
+func TestImageEvidenceReservesQuestion(t *testing.T) {
+	rows := []map[string]any{{"content_with_weight": "passage", "matched_image_descriptions": []string{"description"}}}
+	got := strings.Join((&ChatPipelineService{}).kbPrompt(map[string]any{"chunks": rows}, 100, 0), "")
+	if !strings.Contains(got, "passage") || strings.Contains(got, "description") {
+		t.Fatal(got)
+	}
+}
+
 func TestImageDescriptionPreservesPassages(t *testing.T) {
 	rows := []map[string]any{{"content_with_weight": "first", "matched_image_descriptions": []string{strings.Repeat(" evidence", 31)}}, {"content_with_weight": "second " + strings.Repeat(" result", 20)}, {"content_with_weight": "third"}}
 	ask := KbPrompt(NewSourcedChunks(rows), 60)
-	chat := strings.Join((&ChatPipelineService{}).kbPrompt(map[string]any{"chunks": rows}, 60), "")
+	chat := strings.Join((&ChatPipelineService{}).kbPrompt(map[string]any{"chunks": rows}, 60, 60), "")
 	for _, got := range []string{ask, chat} {
 		if !strings.Contains(got, "third") || strings.Contains(got, "evidence") {
 			t.Errorf("lost original passage: %q", got)
