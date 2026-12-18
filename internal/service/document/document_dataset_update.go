@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -915,18 +931,22 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, dat
 		if req.ChunkMethod == nil || strings.TrimSpace(*req.ChunkMethod) == "" {
 			return common.CodeDataError, errors.New("`chunk_method` (empty string) is not valid")
 		}
-		registry, err := pipelinepkg.DefaultRegistry()
-		if err != nil {
-			return common.CodeDataError, fmt.Errorf("builtin pipeline registry: %w", err)
-		}
-		if !registry.IsValid(*req.ChunkMethod) {
-			return common.CodeDataError, fmt.Errorf("unknown builtin parser_id: %s", strings.TrimSpace(*req.ChunkMethod))
+		if err := validateDatasetParserID(*req.ChunkMethod); err != nil {
+			return common.CodeDataError, err
 		}
 	}
 
 	if present["parse_type"] || present["parser_id"] || present["pipeline_id"] {
 		if _, err := service.FromRequest(req.ParseType, req.ParserID, req.PipelineID); err != nil {
 			return common.CodeDataError, err
+		}
+		// The explicit selection block names the same thing chunk_method does,
+		// so it must clear the same bar: a document parses with a dataset
+		// pipeline, never with a memory pipeline that declares no file family.
+		if req.ParseType != nil && *req.ParseType == int(service.ParseModeBuiltIn) && req.ParserID != nil {
+			if err := validateDatasetParserID(*req.ParserID); err != nil {
+				return common.CodeDataError, err
+			}
 		}
 	}
 	if present["name"] {
@@ -951,6 +971,23 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, dat
 
 	return common.CodeSuccess, nil
 }
+
+// validateDatasetParserID rejects a parser_id that does not name a dataset
+// parsing pipeline. Memory pipelines register as builtin templates too, but they
+// consume memory messages and declare no file family, so a document bound to one
+// never parses; the file-family check cannot catch it because a pipeline that
+// declares no family at all has nothing to fail against.
+func validateDatasetParserID(parserID string) error {
+	registry, err := pipelinepkg.DefaultRegistry()
+	if err != nil {
+		return fmt.Errorf("builtin pipeline registry: %w", err)
+	}
+	if _, ok := registry.DatasetTemplate(parserID); !ok {
+		return fmt.Errorf("unknown builtin parser_id: %s", strings.TrimSpace(parserID))
+	}
+	return nil
+}
+
 func requestField[T any](value *T, present bool) *T {
 	if !present {
 		return nil

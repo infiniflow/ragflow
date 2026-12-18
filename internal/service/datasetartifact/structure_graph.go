@@ -3,6 +3,15 @@
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package datasetartifact
@@ -708,10 +717,10 @@ func resolveDatasetStructureKind(kind string) string {
 		// user-facing "mindmap" to the canonical compilation kind
 		// "mind_map" (the template kind, which is what read/delete paths match on).
 		return "mind_map"
-	case "session_essence":
-		return "session_essence"
-	case "session_graph":
-		return "session_graph"
+	case "memory_notes":
+		return "memory_notes"
+	case "memory_facts":
+		return "memory_facts"
 	}
 	return additionalDatasetStructureKinds[k]
 }
