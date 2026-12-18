@@ -12,12 +12,6 @@ import (
 	"ragflow/internal/harness/graph/types"
 )
 
-// ForkContextKey is used to pass the ForkConfig's ModelOverride/ToolOverride
-// through context to node-level wrappers during true replay.
-// This is a spare key; the actual model/tool substitution during engine
-// re-execution is done by the caller via agent-level middleware.
-type ForkContextKey struct{}
-
 // ForkConfig configures a fork operation.
 type ForkConfig struct {
 	// Store is the event source for the original trace.
