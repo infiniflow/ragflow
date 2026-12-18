@@ -17,8 +17,13 @@
 package chunk
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,7 +32,178 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/service/dataset"
 )
+
+func TestSearchAppCrossLanguages(t *testing.T) {
+	t.Run("same tenant", func(t *testing.T) {
+		testSearchAppCrossLanguages(t, "team", "team")
+	})
+	if common.GetRAGFlowType() != common.EnterpriseEdition {
+		t.Run("cross tenant", func(t *testing.T) {
+			testSearchAppCrossLanguages(t, "dataset-team", "member")
+		})
+	}
+}
+
+func testSearchAppCrossLanguages(t *testing.T, datasetTenantID, userID string) {
+	t.Helper()
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	if err := db.AutoMigrate(&entity.Search{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
+	insertChunkTestKB(t, "kb", datasetTenantID)
+	insertChunkTestDoc(t, "doc", "kb")
+	if datasetTenantID != "team" {
+		insertChunkTestUserTenant(t, "team", "team")
+		insertChunkTestUserTenant(t, userID, datasetTenantID)
+		insertChunkTestUserTenant(t, userID, "team")
+		insertChunkTestUserTenant(t, userID, userID)
+	}
+	ctx := chunkTestContext(t, userID, userID)
+
+	// Only the search app's tenant has a translation model.
+	prompts := make(chan string, 1)
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != "translator" || len(body.Messages) != 2 {
+			t.Errorf("unexpected translation request: %+v, %v", body, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		select {
+		case prompts <- body.Messages[1].Content:
+		default:
+			t.Error("unexpected duplicate translation")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"What is\r\nRAG?\n===\nWas ist\nRAG?"}}]}`)
+	}))
+	defer llm.Close()
+	valid := string(entity.StatusValid)
+	app := &entity.Search{ID: "app", TenantID: "team", UserID: userID, CreatedBy: userID, Status: &valid,
+		SearchConfig: entity.JSONMap{"chat_id": " team-model ", "cross_languages": []any{" English ", nil, " ", 42, "German"}}}
+	for _, row := range []any{
+		app,
+		&entity.TenantModelProvider{ID: "provider", UserID: "team", TenantID: "team", ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "local", APIKey: "test", Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, llm.URL)},
+		&entity.TenantModel{ID: "team-model", ProviderID: "provider", InstanceID: "instance", ModelName: "translator", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	checkTranslation := func(t *testing.T, want string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "failed to get embedding model") {
+			t.Fatalf("expected retrieval to reach the unconfigured embedding model, got %v", err)
+		}
+		select {
+		case prompt := <-prompts:
+			prompt = strings.ReplaceAll(prompt, "\r\n", "\n")
+			if want == "" || !strings.Contains(prompt, "example\n===\n"+want+"\n") {
+				t.Errorf("unexpected translation prompt: %q", prompt)
+			}
+		default:
+			if want != "" {
+				t.Fatalf("missing translation into %s", want)
+			}
+		}
+	}
+	t.Run("summary", func(t *testing.T) {
+		opts := service.BuildAskStreamOptions(app.ID, app.SearchConfig)
+		if !slices.Equal(opts.CrossLanguages, []string{"English", "German"}) {
+			t.Fatalf("unexpected summary languages: %v", opts.CrossLanguages)
+		}
+		_, err := NewChunkService().RetrievalTest(ctx, &service.RetrievalTestRequest{
+			Question: "example", Datasets: []string{"kb"}, SearchID: &opts.SearchID, CrossLanguages: opts.CrossLanguages,
+		})
+		checkTranslation(t, "English, German", err)
+	})
+	saveConfig := func(t *testing.T, chatID string, languages any) {
+		t.Helper()
+		config := entity.JSONMap{"chat_id": chatID, "cross_languages": languages}
+		if err := db.Model(&entity.Search{}).Where("id = ?", app.ID).Update("search_config", config).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := app.SearchConfig["cross_languages"]
+	for _, tc := range []struct {
+		name       string
+		configured any
+		requested  []string
+		want       string
+	}{
+		{"saved languages", saved, nil, "English, German"},
+		{"blank request", saved, []string{" "}, "English, German"},
+		{"explicit languages", saved, []string{" French ", ""}, "French"},
+		{"empty saved list", []string{}, []string{"French"}, "French"},
+		{"disabled", []string{}, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saveConfig(t, " team-model ", tc.configured)
+			t.Run("dataset", func(t *testing.T) {
+				_, err := dataset.NewDatasetService().SearchDatasets(ctx, &service.SearchDatasetsRequest{
+					Question: "example", DatasetIDs: []string{"kb"}, SearchID: &app.ID, CrossLanguages: tc.requested,
+				})
+				checkTranslation(t, tc.want, err)
+			})
+			t.Run("searchbot", func(t *testing.T) {
+				_, err := NewChunkService().RetrievalTest(ctx, &service.RetrievalTestRequest{
+					Question: "example", Datasets: []string{"kb"}, SearchID: &app.ID, CrossLanguages: tc.requested,
+				})
+				checkTranslation(t, tc.want, err)
+			})
+		})
+	}
+	if err := db.Model(&entity.UserTenant{}).Where("user_id = ? AND tenant_id = ?", userID, "team").
+		Update("tenant_llm_id", "team-model").Error; err != nil {
+		t.Fatal(err)
+	}
+	if datasetTenantID == "team" {
+		t.Run("direct dataset search uses dataset default", func(t *testing.T) {
+			_, err := dataset.NewDatasetService().SearchDatasets(ctx, &service.SearchDatasetsRequest{
+				Question: "example", DatasetIDs: []string{"kb"}, CrossLanguages: []string{"French"},
+			})
+			checkTranslation(t, "French", err)
+		})
+		t.Run("direct chunk retrieval uses dataset default", func(t *testing.T) {
+			_, err := NewChunkService().RetrievalTest(ctx, &service.RetrievalTestRequest{
+				Question: "example", Datasets: []string{"kb"}, CrossLanguages: []string{"French"},
+			})
+			checkTranslation(t, "French", err)
+		})
+	}
+	for _, tc := range []struct{ name, chatID, want string }{
+		{"tenant default", "", "English, German"},
+		{"stale model", "missing-model", "English, German"},
+		{"missing group", "gp-0123456789abcdef0123456789abcdef", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saveConfig(t, tc.chatID, saved)
+			_, err := NewChunkService().RetrievalTest(ctx, &service.RetrievalTestRequest{
+				Question: "example", Datasets: []string{"kb"}, SearchID: &app.ID,
+			})
+			checkTranslation(t, tc.want, err)
+		})
+	}
+	if datasetTenantID == app.TenantID {
+		t.Run("multiline translations", func(t *testing.T) {
+			got, err := service.CrossLanguages(ctx, app.TenantID, "team-model", "What is RAG?", []string{"English", "German"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != "What is RAG?\nWas ist RAG?" {
+				t.Errorf("unexpected translated question: %q", got)
+			}
+		})
+	}
+}
 
 func TestRetrievalTestResolvesSavedRerankerInSearchTenant(t *testing.T) {
 	db := setupChunkTestDB(t)

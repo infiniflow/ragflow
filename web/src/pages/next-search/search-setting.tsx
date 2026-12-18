@@ -15,6 +15,7 @@
  */
 
 import AvatarNameDescription from '@/components/avatar-name-description';
+import { CrossLanguageFormField } from '@/components/cross-language-form-field';
 import { SettingsFormLayout } from '@/components/settings-form-layout';
 import { KnowledgeBaseFormField } from '@/components/knowledge-base-item';
 import { LlmSettingFieldItems } from '@/components/llm-setting-items/next';
@@ -120,7 +121,9 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
           parameter: llm_setting?.parameter || '',
           ...resolveInitialLlmSetting(llm_setting),
         },
-        chat_settingcross_languages: [],
+        cross_languages: Array.isArray(search_config?.cross_languages)
+          ? search_config.cross_languages
+          : [],
         highlight: false,
         keyword: false,
         related_search: search_config?.related_search || false,
@@ -151,11 +154,12 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
 
   const { updateSearch } = useUpdateSearch();
   const [formSubmitLoading, setFormSubmitLoading] = useState(false);
+  const saveDisabled = formSubmitLoading || (llmRequired && !modelsFetched);
   const { data: systemSetting } = useFetchTenantInfo();
   const onSubmit = async (
     formData: IUpdateSearchProps & { tenant_id: string },
   ) => {
-    if (!canEdit) return;
+    if (!canEdit || saveDisabled) return;
     try {
       setFormSubmitLoading(true);
       const {
@@ -231,7 +235,7 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
         <Button
           data-testid="search-settings-save"
           type="submit"
-          disabled={formSubmitLoading}
+          disabled={saveDisabled}
         >
           {formSubmitLoading && (
             <div className="size-4">
@@ -272,6 +276,7 @@ function SearchSetting({ onClose, data }: SearchSettingProps) {
                     accessUserId={data?.user_id}
                   ></KnowledgeBaseFormField>
                   <MetadataFilter prefix="search_config."></MetadataFilter>
+                  <CrossLanguageFormField name="search_config.cross_languages" />
                   <SimilaritySliderFormField
                     isTooltipShown
                     similarityName="search_config.similarity_threshold"

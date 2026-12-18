@@ -57,7 +57,7 @@ const formData = {
     chat_id: '',
     highlight: false,
     keyword: false,
-    chat_settingcross_languages: [],
+    cross_languages: [],
   },
 };
 
@@ -68,10 +68,49 @@ function modelState(validIds: Set<string>, isSettled: boolean) {
 describe('useSearchSettingFormSchema model-group readiness', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    rerankState = modelState(new Set([groupRef]), true);
     llmState = modelState(new Set(['llm-id']), true);
     mockUseModelValidIds.mockImplementation((modelTypes: string[]) =>
       modelTypes.includes('rerank') ? rerankState : llmState,
     );
+  });
+
+  it.each([
+    ['', 'search.modelRequired'],
+    ['deleted', 'common.modelUnavailable'],
+  ])(
+    'rejects model "%s" when only cross-language search is enabled',
+    (llm_id, message) => {
+      const { result } = renderHook(() => useSearchSettingFormSchema());
+      const parsed = result.current.formSchema.safeParse({
+        ...formData,
+        search_config: {
+          ...formData.search_config,
+          llm_setting: { llm_id },
+          cross_languages: ['English'],
+        },
+      });
+      expect(parsed.success).toBe(false);
+      if (parsed.success) return;
+      expect(parsed.error.issues).toContainEqual(
+        expect.objectContaining({
+          path: ['search_config', 'llm_setting', 'llm_id'],
+          message,
+        }),
+      );
+    },
+  );
+
+  it('allows an absent model with no selected languages', () => {
+    const { result } = renderHook(() => useSearchSettingFormSchema());
+    const parsed = result.current.formSchema.safeParse({
+      ...formData,
+      search_config: {
+        ...formData.search_config,
+        llm_setting: { llm_id: '' },
+      },
+    });
+    expect(parsed.success).toBe(true);
   });
 
   it('does not flag a group while its compatible IDs are still loading', () => {
@@ -111,5 +150,20 @@ describe('useSearchSettingFormSchema model-group readiness', () => {
 
     expect(result.current.modelsFetched).toBe(true);
     expect(result.current.formSchema.safeParse(formData).success).toBe(true);
+  });
+
+  it('accepts an available model for cross-language search', () => {
+    const { result } = renderHook(() => useSearchSettingFormSchema());
+
+    expect(result.current.modelsFetched).toBe(true);
+    expect(
+      result.current.formSchema.safeParse({
+        ...formData,
+        search_config: {
+          ...formData.search_config,
+          cross_languages: ['German'],
+        },
+      }).success,
+    ).toBe(true);
   });
 });

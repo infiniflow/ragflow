@@ -23,6 +23,12 @@ Select Datasets based on the intended use case of the Search. Avoid adding large
 
 Use **Metadata** to restrict retrieval by document metadata. Available fields depend on the selected Datasets. This setting filters content; it is not a switch for displaying metadata in results.
 
+## Cross-language search
+
+Select the languages used in your Datasets and choose a [Model](#model) to translate each query before retrieval. For example, if your documents are in English and German, select both languages so a query in either language can find documents in both.
+
+This setting also applies to shared and embedded searches, AI summaries, and query mindmaps. Translation can increase latency and model usage. If translation fails, Search uses the original query. Leave the language list empty to skip translation.
+
 ## Similarity threshold
 
 Sets the minimum similarity threshold for search results. The UI displays this on a percentage scale: `20` means 20%. It is used to filter out chunks that have low relevance to the query.
@@ -68,12 +74,12 @@ Enable it if search accuracy is the priority. Leave it disabled if response spee
 
 ## Model
 
-Use **Model** below **Rerank model** to select the LLM used by Search's generated content, such as **AI summary**, **Enable related search**, and **Show query mindmap**. This is separate from the embedding model used to retrieve content and the rerank model used to order results.
+Select an available LLM under **Model** below **Rerank model**. Search requires this model for **Cross-language search**, **AI summary**, **Enable related search**, and **Show query mindmap**. The embedding and rerank models are configured separately.
 
 1. Add and verify an available LLM in **Integrations > Models**.
 2. Select **Configuration** in the left sidebar and choose the model under **Model**.
-3. Enable the generation features you need and click **Save**.
-4. Submit a representative query and review the generated content along with its source results.
+3. Choose the search features you need and click **Save**.
+4. Submit a representative query and review the results and any generated content.
 
 ## Model Settings
 

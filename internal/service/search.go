@@ -22,6 +22,7 @@ import (
 	"math"
 	"strings"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
@@ -477,7 +478,7 @@ func BuildAskStreamOptions(searchID string, searchConfig map[string]interface{})
 	opts := AskStreamOptions{
 		SearchID:       searchID,
 		DocIDs:         stringSliceFromSearchConfig(searchConfig["doc_ids"]),
-		CrossLanguages: stringSliceFromSearchConfig(searchConfig["cross_languages"]),
+		CrossLanguages: ResolveCrossLanguages(nil, searchConfig),
 	}
 	if value, ok := searchConfig["use_kg"].(bool); ok {
 		opts.UseKG = &value
@@ -545,6 +546,36 @@ func searchConfigMapValue(value interface{}) (map[string]interface{}, bool) {
 	default:
 		return nil, false
 	}
+}
+
+// ResolveCrossLanguages prefers nonblank request languages over the saved search list.
+func ResolveCrossLanguages(requested []string, searchConfig map[string]any) []string {
+	if languages := stringSliceFromSearchConfig(requested); len(languages) > 0 {
+		return languages
+	}
+	return stringSliceFromSearchConfig(searchConfig["cross_languages"])
+}
+
+// TranslateSearchQuestion uses the saved app's chat model when available.
+func TranslateSearchQuestion(ctx context.Context, question string, languages []string, datasetTenantID, searchTenantID, chatID string) string {
+	if len(languages) == 0 {
+		return question
+	}
+	tenantID := datasetTenantID
+	modelID := ""
+	if owner := strings.TrimSpace(searchTenantID); owner != "" {
+		// WithTenantID preserves the active tenant, which may differ from the
+		// owner of the authorized search app and its saved model.
+		tenantID = owner
+		modelID = strings.TrimSpace(chatID)
+		ctx = permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), owner)
+	}
+	translated, err := CrossLanguages(ctx, tenantID, modelID, question, languages)
+	if err != nil {
+		common.Warn("Failed to translate question", zap.String("llmID", modelID), zap.Error(err))
+		return question
+	}
+	return translated
 }
 
 func stringSliceFromSearchConfig(value interface{}) []string {

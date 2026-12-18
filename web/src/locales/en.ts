@@ -4582,7 +4582,7 @@ Important structured information may include: names, dates, locations, events, k
       rerankModelRequired: 'Rerank model is required when rerank is enabled',
       AISummary: 'AI summary',
       modelRequired:
-        'Model is required when AI summary, related search, or query mindmap is enabled',
+        'Select a model to use cross-language search, AI summary, related search, or query mindmap.',
       enableWebSearch: 'Enable web search',
       enableRelatedSearch: 'Enable related search',
       showQueryMindmap: 'Show query mindmap',

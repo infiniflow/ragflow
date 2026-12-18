@@ -107,7 +107,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 		metadataFilter = map[string]interface{}{"method": "manual", "logic": req.MetadataCondition["logic"], "manual": manual}
 	}
-	crossLanguages := req.CrossLanguages
 	documentIDs := req.DocumentIDs
 	if documentIDs == nil {
 		documentIDs = req.DocIDs
@@ -145,7 +144,8 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 
 	// Override request fields with values from saved search config
-	var chatID string
+	var searchConfig map[string]any
+	var chatID, searchTenantID string
 	rerankCtx := permission.WithTenantID(ctx, tenantIDs[0])
 	rerankFailoverTenantID := tenantIDs[0]
 	if searchID != "" {
@@ -168,7 +168,10 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			common.Warn("Invalid search_id", zap.String("searchID", searchID))
 			return nil, fmt.Errorf("invalid search_id")
 		}
-		if searchConfig, ok := searchDetail["search_config"].(map[string]interface{}); ok && searchConfig != nil {
+		searchConfig, _ = searchDetail["search_config"].(map[string]any)
+		if searchConfig != nil {
+			searchTenantID, _ = searchDetail["tenant_id"].(string)
+			searchTenantID = strings.TrimSpace(searchTenantID)
 			rerankCandidatesCount = 100
 			if scMetadataFilter, ok := searchConfig["meta_data_filter"].(map[string]interface{}); ok {
 				metadataFilter = scMetadataFilter
@@ -193,22 +196,12 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			if scUseKG, ok := searchConfig["use_kg"].(bool); ok {
 				useKG = scUseKG
 			}
-			if scLangs, ok := searchConfig["cross_languages"].([]interface{}); ok {
-				crossLanguages = make([]string, len(scLangs))
-				for i, l := range scLangs {
-					if s, ok := l.(string); ok {
-						crossLanguages[i] = s
-					}
-				}
-			}
 			if scKeyword, ok := searchConfig["keyword"].(bool); ok {
 				keyword = scKeyword
 			}
 			if scRerankID, ok := searchConfig["rerank_id"].(string); ok {
 				rerankID = scRerankID
 				if rerankID != "" {
-					searchTenantID, _ := searchDetail["tenant_id"].(string)
-					searchTenantID = strings.TrimSpace(searchTenantID)
 					if searchTenantID == "" {
 						return nil, fmt.Errorf("search %s has no tenant", searchID)
 					}
@@ -330,15 +323,8 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	elideDocScope := coveredAllDocuments && len(docIDs) == listedDocuments
 
 	// Apply cross_languages and keyword extraction
-	modifiedQuestion := question
-	if len(crossLanguages) > 0 {
-		translated, err := service.CrossLanguages(ctx, tenantIDs[0], "", question, crossLanguages)
-		if err != nil {
-			common.Warn("Failed to translate question", zap.String("llmID", ""), zap.Error(err))
-		} else {
-			modifiedQuestion = translated
-		}
-	}
+	crossLanguages := service.ResolveCrossLanguages(req.CrossLanguages, searchConfig)
+	modifiedQuestion := service.TranslateSearchQuestion(ctx, question, crossLanguages, tenantIDs[0], searchTenantID, chatID)
 	if keyword {
 		auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
 		// Group failover: a gp- default model whose member fails the keyword

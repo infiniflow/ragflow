@@ -160,6 +160,7 @@ func mindMapRetrievalRequest(question string, kbIDs common.StringSlice, searchID
 		SimilarityThreshold:    &similarityThreshold,
 		VectorSimilarityWeight: &vectorSimilarityWeight,
 		DocIDs:                 stringSliceFromConfig(searchConfig, "doc_ids"),
+		CrossLanguages:         service.ResolveCrossLanguages(nil, searchConfig),
 		Filter:                 mapFromConfig(searchConfig, "meta_data_filter"),
 	}
 	if searchID != "" {
