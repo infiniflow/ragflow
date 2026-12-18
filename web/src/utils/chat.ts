@@ -155,30 +155,160 @@ export const preprocessLaTeX = (content: string) => {
   return inlineProcessedContent;
 };
 
+type MarkdownContainer = 'quote' | number;
+
+const markdownQuotePrefix = /^ {0,3}>[ \t]?/;
+const markdownListPrefix = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/;
+const markdownFence = /^([ \t]*)(`{3,}|~{3,})(.*)$/;
+
+function expandMarkdownTabs(line: string): string {
+  if (!line.includes('\t')) return line;
+
+  let added = 0;
+  return line.replace(/\t/g, (_tab, offset: number) => {
+    const spaces = 4 - ((offset + added) % 4);
+    added += spaces - 1;
+    return ' '.repeat(spaces);
+  });
+}
+
+function continueMarkdownContainers(
+  line: string,
+  containers: MarkdownContainer[],
+): string | undefined {
+  for (const container of containers) {
+    if (container === 'quote') {
+      const quote = markdownQuotePrefix.exec(line);
+      if (!quote) return undefined;
+      line = line.slice(quote[0].length);
+    } else {
+      const indent = /^[ \t]*/.exec(line)![0].length;
+      if (line.trim() && indent < container) return undefined;
+      line = line.slice(container);
+    }
+  }
+  return line;
+}
+
+/** Match fences in the order of their enclosing quotes and list items. */
+function* markdownFenceRanges(text: string) {
+  if (!text.includes('```') && !text.includes('~~~')) return;
+
+  let open:
+    | { start: number; fence: string; containers: MarkdownContainer[] }
+    | undefined;
+  let inheritedContainers: MarkdownContainer[] = [];
+  for (const line of text.matchAll(/^[^\r\n]*/gm)) {
+    const whole = line[0];
+    // Tab columns affect container indentation. Keep source offsets unexpanded.
+    const expanded = expandMarkdownTabs(whole);
+
+    if (open) {
+      const continued = continueMarkdownContainers(expanded, open.containers);
+      if (continued !== undefined) {
+        const match = markdownFence.exec(continued);
+        if (
+          match &&
+          match[1].length <= 3 &&
+          match[2][0] === open.fence[0] &&
+          match[2].length >= open.fence.length &&
+          !match[3].trim()
+        ) {
+          yield { start: open.start, end: line.index + whole.length };
+          open = undefined;
+        }
+        continue;
+      }
+
+      yield { start: open.start, end: line.index };
+      open = undefined;
+    }
+
+    let content = continueMarkdownContainers(expanded, inheritedContainers);
+    while (content === undefined) {
+      inheritedContainers.pop();
+      content = continueMarkdownContainers(expanded, inheritedContainers);
+    }
+    const containers = inheritedContainers.slice();
+    while (content) {
+      const quote = markdownQuotePrefix.exec(content);
+      const prefix = quote ?? markdownListPrefix.exec(content);
+      if (!prefix) break;
+      const width = prefix[0].length;
+      containers.push(quote ? 'quote' : width);
+      content = content.slice(width);
+    }
+    inheritedContainers = containers;
+    const match = markdownFence.exec(content);
+    if (!match) continue;
+    const [, indent, fence, tail] = match;
+    if (fence[0] === '`' && tail.includes('`')) continue;
+    open = {
+      start: line.index,
+      fence,
+      containers:
+        indent.length > 3 ? [...containers, indent.length] : containers,
+    };
+  }
+  if (open) yield { start: open.start, end: text.length };
+}
+
+function* matchOutsideMarkdownFences(text: string, pattern: RegExp) {
+  const fences = markdownFenceRanges(text);
+  let fence = fences.next().value;
+  for (const match of text.matchAll(pattern)) {
+    while (fence && match.index >= fence.end) fence = fences.next().value;
+    if (!fence || match.index < fence.start) yield match;
+  }
+}
+
+function transformThinkBlocks(
+  text: string,
+  render: (content: string) => string,
+) {
+  if (!text.includes('<think>')) return text;
+
+  const sections: string[] = [];
+  let cursor = 0;
+  let start: number | undefined;
+  for (const tag of matchOutsideMarkdownFences(text, /<\/?think>/g)) {
+    if (tag[0] === '<think>') {
+      start ??= tag.index;
+    } else if (start !== undefined) {
+      sections.push(
+        text.slice(cursor, start),
+        render(text.slice(start + '<think>'.length, tag.index)),
+      );
+      cursor = tag.index + tag[0].length;
+      start = undefined;
+    }
+  }
+
+  if (start === undefined) {
+    sections.push(text.slice(cursor));
+  } else {
+    sections.push(
+      text.slice(cursor, start),
+      render(text.slice(start + '<think>'.length)),
+    );
+  }
+  return sections.join('');
+}
+
 export function replaceThinkToSection(
   text: string = '',
   summary: string = 'Thinking...',
 ) {
-  const pattern = /<think>([\s\S]*?)<\/think>/g;
-
-  // An empty think section (the model replied without reasoning) must not
-  // render as a bare "Thinking..." strip above the answer.
-  const result = text.replace(pattern, (_match, thinkContent: string) =>
-    thinkContent.trim().length === 0
+  // An empty reasoning block does not need a disclosure row.
+  return transformThinkBlocks(text, (content) =>
+    content.trim().length === 0
       ? ''
-      : `<details class="think"><summary>${summary}</summary>${thinkContent}</details>`,
+      : `<details class="think"><summary>${summary}</summary>${content}</details>`,
   );
-
-  return result;
 }
 
-// Strip <think> reasoning blocks so only the answer text remains.
-// The second replace handles a streaming message whose block is still unclosed.
 export function removeThinkSection(text: string = '') {
-  return text
-    .replace(/<think>[\s\S]*?<\/think>/g, '')
-    .replace(/<think>[\s\S]*$/, '')
-    .trim();
+  return transformThinkBlocks(text, () => '').trim();
 }
 
 export function replaceRetrievingToSection(text: string = '') {
@@ -205,19 +335,20 @@ const GT_MARKER = '\u27E8GT\u27E9';
  * matched <...> tags are left intact for DOMPurify to handle.
  */
 export function escapeUnmatchedAngleBrackets(content: string): string {
-  if (!content) return content;
+  if (!content.includes('<') && !content.includes('>')) return content;
 
   const segments: string[] = [];
   const tags: string[] = [];
   let lastIndex = 0;
 
-  const regex = /<[^>]*>/g;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(content)) !== null) {
+  // Match one HTML tag with complete attributes, never the prose or next
+  // paragraph after an unfinished tag in a streamed chunk.
+  const regex =
+    /<\/?[a-zA-Z][\w:-]*(?:[ \t]+[\w:.-]+(?:[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*'|[^\s"'=<>]+))?)*[ \t]*\/?>/g;
+  for (const match of matchOutsideMarkdownFences(content, regex)) {
     segments.push(content.slice(lastIndex, match.index));
     tags.push(match[0]);
-    lastIndex = regex.lastIndex;
+    lastIndex = match.index + match[0].length;
   }
   segments.push(content.slice(lastIndex));
 

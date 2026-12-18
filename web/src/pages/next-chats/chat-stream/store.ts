@@ -17,7 +17,7 @@ import {
   buildAssistantMessageFromAnswer,
   buildPrologueMessageId,
   buildQuestionAndPlaceholder,
-  mergeLocalFiles,
+  mergeLocalMessageState,
 } from './utils';
 
 export type QueuedMessage = ChatCompletionStreamParams & {
@@ -79,6 +79,7 @@ export type ChatStreamState = {
     conversationId: string,
     answer: IAnswer,
     controller?: AbortController,
+    dispatchBlocked?: boolean,
   ): void;
   removeMessageById(conversationId: string, messageId: string): void;
   endStream(conversationId: string, controller?: AbortController): void;
@@ -214,7 +215,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   ...state.sessions,
                   [conversationId]: {
                     ...(previous ?? createSession('')),
-                    messages: mergeLocalFiles(
+                    messages: mergeLocalMessageState(
                       messages,
                       previous?.messages ?? [],
                     ),
@@ -292,7 +293,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
         return true;
       },
 
-      applyAnswer: (conversationId, answer, controller) => {
+      applyAnswer: (conversationId, answer, controller, dispatchBlocked) => {
         if (!conversationId) return;
         set(
           (state) => {
@@ -323,13 +324,17 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 awaitingServerId: false,
               };
             }
-            messages.push(buildAssistantMessageFromAnswer(answer));
+            messages.push({
+              ...buildAssistantMessageFromAnswer(answer),
+              renderKey: previous.messages.at(-1)?.renderKey,
+            });
             return {
               sessions: {
                 ...state.sessions,
                 [conversationId]: {
                   ...previous,
                   messages,
+                  dispatchBlocked: dispatchBlocked ?? previous.dispatchBlocked,
                   lastActiveAt: Date.now(),
                 },
               },

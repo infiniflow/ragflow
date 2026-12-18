@@ -28,11 +28,23 @@ import { downloadFileFromBlob } from '@/utils/file-util';
 import request from '@/utils/request';
 import DOMPurify from 'dompurify';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import Markdown, { defaultUrlTransform } from 'react-markdown';
-import SyntaxHighlighter from 'react-syntax-highlighter';
-import rehypeKatex from 'rehype-katex';
+import { defaultUrlTransform, type UrlTransform } from 'react-markdown';
+import {
+  MarkdownCode,
+  MarkdownPre,
+  MarkdownStreaming,
+} from '../markdown-content/code';
+import {
+  MarkdownReferencePreview,
+  MarkdownReferenceRenderer,
+  MarkdownReferenceText,
+  MemoMarkdown,
+} from '../markdown-content/reference-text';
 import rehypeRaw from 'rehype-raw';
-import { RehypeSanitizeAssistantMarkdown } from '@/constants/markdown-rehype-plugins';
+import {
+  RehypeKatex,
+  RehypeSanitizeAssistantMarkdown,
+} from '@/constants/markdown-rehype-plugins';
 import { visitParents } from 'unist-util-visit-parents';
 
 import { useTranslation } from 'react-i18next';
@@ -42,7 +54,6 @@ import 'katex/dist/katex.min.css'; // `rehype-katex` does not import the CSS for
 import {
   buildCitationDisplayMap,
   currentReg,
-  decodeAngleBracketEntities,
   escapeUnmatchedAngleBrackets,
   parseCitationIndex,
   preprocessLaTeX,
@@ -240,28 +251,48 @@ const MarkdownImage = ({ src, alt, title }: any) => {
   return <SafeImg src={src} alt={alt} title={title} />;
 };
 
-const MarkdownCode = (props: any) => {
-  const { children, className, ...rest } = props;
-  const restProps = omit(rest, 'node');
-  const match = /language-(\w+)/.exec(className || '');
-  // Code content is literal for react-markdown, so the &lt;/&gt; entities
-  // restored by unescapeAngleBrackets survive parsing; decode them back.
-  const codeText = decodeAngleBracketEntities(String(children));
-  return match ? (
-    <SyntaxHighlighter
-      {...restProps}
-      PreTag="div"
-      language={match[1]}
-      wrapLongLines
-    >
-      {codeText.replace(/\n$/, '')}
-    </SyntaxHighlighter>
-  ) : (
-    <code {...restProps} className={classNames(className, 'text-wrap')}>
-      {codeText}
-    </code>
-  );
+const rehypeWrapReference = () => {
+  return function wrapTextTransform(tree: any) {
+    visitParents(tree, 'text', (node, ancestors) => {
+      const latestAncestor = ancestors.at(-1);
+      if (
+        latestAncestor.tagName !== 'custom-typography' &&
+        latestAncestor.tagName !== 'code'
+      ) {
+        node.type = 'element';
+        node.tagName = 'custom-typography';
+        node.properties = {};
+        node.children = [{ type: 'text', value: node.value }];
+      }
+    });
+  };
 };
+
+const MarkdownRehypePluginsLite = [
+  rehypeRaw,
+  RehypeSanitizeAssistantMarkdown,
+  rehypeWrapReference,
+];
+const MarkdownRehypePlugins = [...MarkdownRehypePluginsLite, RehypeKatex];
+
+const markdownURL: UrlTransform = (url, key) => {
+  if (
+    key === 'src' &&
+    /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,/.test(url)
+  ) {
+    return url;
+  }
+  return defaultUrlTransform(url);
+};
+
+const markdownComponents = {
+  p: MarkdownParagraph,
+  'custom-typography': MarkdownReferenceText,
+  a: MarkdownAnchor,
+  img: MarkdownImage,
+  pre: MarkdownPre,
+  code: MarkdownCode,
+} as any;
 
 // TODO: The display of the table is inconsistent with the display previously placed in the MessageItem.
 function MarkdownContent({
@@ -354,23 +385,6 @@ function MarkdownContent({
       },
     [clickDocumentButton],
   );
-
-  const rehypeWrapReference = () => {
-    return function wrapTextTransform(tree: any) {
-      visitParents(tree, 'text', (node, ancestors) => {
-        const latestAncestor = ancestors.at(-1);
-        if (
-          latestAncestor.tagName !== 'custom-typography' &&
-          latestAncestor.tagName !== 'code'
-        ) {
-          node.type = 'element';
-          node.tagName = 'custom-typography';
-          node.properties = {};
-          node.children = [{ type: 'text', value: node.value }];
-        }
-      });
-    };
-  };
 
   const getReferenceInfo = useCallback(
     (chunkKey: CitationKey) => {
@@ -529,7 +543,9 @@ function MarkdownContent({
               {chunkItem && (
                 <HoverCardPrimitive.Portal>
                   <HoverCardContent className="max-w-3xl">
-                    {renderPopoverContent(chunkKey)}
+                    <MarkdownReferencePreview
+                      render={() => renderPopoverContent(chunkKey)}
+                    />
                   </HoverCardContent>
                 </HoverCardPrimitive.Portal>
               )}
@@ -543,51 +559,27 @@ function MarkdownContent({
     [citationDisplayMap, loading, reference?.chunks, renderPopoverContent],
   );
 
-  const MarkdownCustomTypography = useCallback(
-    ({ children }: { children: string }) => renderReference(children),
-    [renderReference],
-  );
-
   const dir = getDirAttribute(content?.replace(currentReg, ''));
   const showLoadingDots = useLoadingPause(loading, content);
 
   return (
     <div dir={dir} className={styles.markdownContentWrapper}>
-      <Markdown
-        rehypePlugins={
-          disableMath
-            ? [rehypeRaw, RehypeSanitizeAssistantMarkdown, rehypeWrapReference]
-            : [
-                rehypeRaw,
-                RehypeSanitizeAssistantMarkdown,
-                rehypeWrapReference,
-                rehypeKatex,
-              ]
-        }
-        remarkPlugins={
-          disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
-        }
-        urlTransform={(url, key) => {
-          if (
-            key === 'src' &&
-            /^data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,/.test(url)
-          ) {
-            return url;
-          }
-          return defaultUrlTransform(url);
-        }}
-        components={
-          {
-            p: MarkdownParagraph,
-            'custom-typography': MarkdownCustomTypography,
-            a: MarkdownAnchor,
-            img: MarkdownImage,
-            code: MarkdownCode,
-          } as any
-        }
-      >
-        {contentWithCursor}
-      </Markdown>
+      <MarkdownStreaming.Provider value={loading}>
+        <MarkdownReferenceRenderer.Provider value={renderReference}>
+          <MemoMarkdown
+            rehypePlugins={
+              disableMath ? MarkdownRehypePluginsLite : MarkdownRehypePlugins
+            }
+            remarkPlugins={
+              disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
+            }
+            urlTransform={markdownURL}
+            components={markdownComponents}
+          >
+            {contentWithCursor}
+          </MemoMarkdown>
+        </MarkdownReferenceRenderer.Provider>
+      </MarkdownStreaming.Provider>
       {showLoadingDots && (
         <LoadingDots className="ml-1 inline-block text-text-secondary" />
       )}

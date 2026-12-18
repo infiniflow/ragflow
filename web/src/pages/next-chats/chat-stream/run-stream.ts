@@ -511,6 +511,24 @@ async function reconcile(
   });
 }
 
+const yieldToBrowser = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+async function* readFramesWithTaskYields(response: Response) {
+  let framesRead = 0;
+  let readDeadline = performance.now() + 8;
+  for await (const frame of parseCompletionEventStream(response)) {
+    // Apply a frame that's already been read before yielding to the browser.
+    // In particular, a local stop must not overtake a pending terminal frame.
+    yield frame;
+    if (++framesRead >= 256 || performance.now() >= readDeadline) {
+      await yieldToBrowser();
+      framesRead = 0;
+      readDeadline = performance.now() + 8;
+    }
+  }
+}
+
 export async function runChatCompletionStream({
   conversationId: id,
   ...params
@@ -537,13 +555,14 @@ export async function runChatCompletionStream({
   let deleted = false;
   let settledHere = false;
   let reconciled = false;
+  let dispatchBlocked: boolean | undefined;
   const flush = () => {
     clearTimeout(timer);
     timer = undefined;
     if (!dirty || !active()) return;
     dirty = false;
-    store().applyAnswer(id, turn.snapshot(), controller);
-    lastFlush = Date.now();
+    lastFlush = performance.now();
+    store().applyAnswer(id, turn.snapshot(), controller, dispatchBlocked);
   };
   try {
     const response = await requestChatCompletionStream(item, controller.signal);
@@ -556,7 +575,7 @@ export async function runChatCompletionStream({
       if (payload?.data?.error_code === 'attachment_unavailable')
         rejection = 'attachment_unavailable';
     } else {
-      for await (const frame of parseCompletionEventStream(response)) {
+      for await (const frame of readFramesWithTaskYields(response)) {
         if (!active() || controller.signal.aborted) break;
         if (frame.session_id && frame.session_id !== id) continue;
         if (frame.creation === 'deleted') {
@@ -574,26 +593,25 @@ export async function runChatCompletionStream({
           duplicate = true;
           break;
         }
+        const previousPhase = turn.phase;
         if (!turn.push(frame)) continue;
         dirty = true;
-        const delay = AnswerFlushIntervalMs - (Date.now() - lastFlush);
-        if (
-          delay <= 0 ||
-          frame.final ||
+        const urgent =
           frame.interaction ||
-          frame.phase ||
-          frame.error_code
-        )
-          flush();
-        else timer ??= setTimeout(flush, delay);
+          frame.error_code ||
+          (frame.phase && frame.phase !== previousPhase);
+        if (urgent && timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        // Store subscriptions may synchronously schedule React work. Never
+        // publish from the reader's microtask, even when the flush is overdue.
+        const delay = AnswerFlushIntervalMs - (performance.now() - lastFlush);
+        timer ??= setTimeout(flush, urgent ? 0 : Math.max(0, delay));
         if (turn.finished) {
-          if (turn.native && active())
-            store().patchSession(id, {
-              dispatchBlocked:
-                !frame.saved ||
-                !frame.released ||
-                frame.queue_enabled === false,
-            });
+          if (turn.native)
+            dispatchBlocked =
+              !frame.saved || !frame.released || frame.queue_enabled === false;
           break;
         }
       }
@@ -601,7 +619,12 @@ export async function runChatCompletionStream({
   } catch {
     // The creation receipt distinguishes an unsubmitted draft from a lost reply.
   } finally {
-    flush();
+    clearTimeout(timer);
+    // Keep text already read for this owner, even after a local stop.
+    if (dirty && active()) {
+      await yieldToBrowser();
+      flush();
+    }
     try {
       if (active() && deleted) {
         const entry = session(id);

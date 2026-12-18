@@ -22,41 +22,46 @@ export function buildAssistantMessageFromAnswer(answer: IAnswer): IMessage {
  * streamed answer will progressively fill in.
  */
 export function buildQuestionAndPlaceholder(message: IMessage): IMessage[] {
+  const id = buildMessageUuid(message);
   return [
     {
       ...message,
-      id: buildMessageUuid(message),
+      id,
       awaitingServerId: true,
+      renderKey: 'user_' + id,
     },
     {
       role: MessageType.Assistant,
       content: '',
       conversationId: message.conversationId,
-      id: buildMessageUuid({ ...message, role: MessageType.Assistant }),
-    } as IMessage,
+      id,
+      renderKey: 'assistant_' + id,
+    },
   ];
 }
 
-/**
- * Server messages don't carry the locally uploaded `File` instances. Re-attach
- * them by message id so attachments survive a server refresh.
- */
-export function mergeLocalFiles(
+/** Keep client display keys and local files when history IDs are reconciled. */
+export function mergeLocalMessageState(
   serverMessages: IMessage[],
   localMessages: IMessage[],
 ): IMessage[] {
-  const filesMap = new Map(
-    localMessages.filter((x) => x.files?.length).map((x) => [x.id, x.files]),
+  const localById = new Map(
+    localMessages
+      .filter((message) => message.files?.length || message.renderKey)
+      .map((message) => [message.role + '_' + message.id, message]),
   );
 
-  if (filesMap.size === 0) {
-    return serverMessages;
-  }
+  if (localById.size === 0) return serverMessages;
 
-  return serverMessages.map((x) => ({
-    ...x,
-    files: filesMap.get(x.id) ?? x.files,
-  }));
+  return serverMessages.map((message) => {
+    const local = localById.get(message.role + '_' + message.id);
+    if (!local) return message;
+    return {
+      ...message,
+      files: local.files?.length ? local.files : message.files,
+      renderKey: local.renderKey,
+    };
+  });
 }
 
 export function buildPrologueMessageId(conversationId: string) {

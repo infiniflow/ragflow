@@ -28,11 +28,18 @@ import { getDirAttribute } from '@/utils/text-direction';
 import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 import DOMPurify from 'dompurify';
 import { memo, useCallback, useEffect, useMemo } from 'react';
-import Markdown from 'react-markdown';
-import SyntaxHighlighter from 'react-syntax-highlighter';
-import rehypeKatex from 'rehype-katex';
+import { MarkdownCode, MarkdownPre, MarkdownStreaming } from './code';
+import {
+  MarkdownReferencePreview,
+  MarkdownReferenceRenderer,
+  MarkdownReferenceText,
+  MemoMarkdown,
+} from './reference-text';
 import rehypeRaw from 'rehype-raw';
-import { RehypeSanitizeAssistantMarkdown } from '@/constants/markdown-rehype-plugins';
+import {
+  RehypeKatex,
+  RehypeSanitizeAssistantMarkdown,
+} from '@/constants/markdown-rehype-plugins';
 import { visitParents } from 'unist-util-visit-parents';
 
 import { useTranslation } from 'react-i18next';
@@ -42,7 +49,6 @@ import 'katex/dist/katex.min.css'; // `rehype-katex` does not import the CSS for
 import { useFetchDocumentThumbnailsByIds } from '@/hooks/use-document-request';
 import { useLoadingPause } from '@/hooks/use-loading-pause';
 import {
-  decodeAngleBracketEntities,
   escapeUnmatchedAngleBrackets,
   parseCitationIndex,
   preprocessLaTeX,
@@ -52,7 +58,6 @@ import {
   unescapeAngleBrackets,
 } from '@/utils/chat';
 import classNames from 'classnames';
-import { omit } from 'lodash';
 import pipe from 'lodash/fp/pipe';
 import reactStringReplace from 'react-string-replace';
 import { LoadingDots } from '../loading-dots';
@@ -94,35 +99,24 @@ const MarkdownRehypePlugins = [
   rehypeRaw,
   RehypeSanitizeAssistantMarkdown,
   rehypeWrapReference,
-  rehypeKatex,
+  RehypeKatex,
 ];
 
 const MarkdownParagraph = ({ children, ...props }: any) => (
   <p {...props}>{children}</p>
 );
 
-const MarkdownCode = (props: any) => {
-  const { children, className, ...rest } = props;
-  const restProps = omit(rest, 'node');
-  const match = /language-(\w+)/.exec(className || '');
-  // Code content is literal for react-markdown, so the &lt;/&gt; entities
-  // restored by unescapeAngleBrackets survive parsing; decode them back.
-  const codeText = decodeAngleBracketEntities(String(children));
-  return match ? (
-    <SyntaxHighlighter
-      {...restProps}
-      PreTag="div"
-      language={match[1]}
-      wrapLongLines
-    >
-      {codeText.replace(/\n$/, '')}
-    </SyntaxHighlighter>
-  ) : (
-    <code {...restProps} className={classNames(className, 'text-wrap')}>
-      {codeText}
-    </code>
-  );
-};
+const MarkdownRehypePluginsLite = MarkdownRehypePlugins.filter(
+  (plugin) => plugin !== RehypeKatex,
+);
+
+const markdownComponents = {
+  p: MarkdownParagraph,
+  'custom-typography': MarkdownReferenceText,
+  img: SafeImg,
+  pre: MarkdownPre,
+  code: MarkdownCode,
+} as any;
 
 // TODO: The display of the table is inconsistent with the display previously placed in the MessageItem.
 const MarkdownContent = ({
@@ -131,9 +125,11 @@ const MarkdownContent = ({
   content,
   loading,
   structured = false,
+  streaming = loading,
   disableMath = false,
 }: {
   structured?: boolean;
+  streaming?: boolean;
   content: string;
   loading: boolean;
   reference: IReference;
@@ -366,7 +362,9 @@ const MarkdownContent = ({
               {hasReference && (
                 <HoverCardPrimitive.Portal>
                   <HoverCardContent className="max-w-3xl">
-                    {getPopoverContent(chunkIndex)}
+                    <MarkdownReferencePreview
+                      render={() => getPopoverContent(chunkIndex)}
+                    />
                   </HoverCardContent>
                 </HoverCardPrimitive.Portal>
               )}
@@ -389,33 +387,23 @@ const MarkdownContent = ({
   const dir = getDirAttribute(content.replace(citationMarkerReg, ''));
   const showLoadingDots = useLoadingPause(loading, content);
 
-  const markdownComponents = useMemo(
-    () =>
-      ({
-        p: MarkdownParagraph,
-        'custom-typography': ({ children }: { children: string }) =>
-          renderReference(children),
-        img: SafeImg,
-        code: MarkdownCode,
-      }) as any,
-    [renderReference],
-  );
-
   return (
     <div dir={dir} className={styles.markdownContentWrapper}>
-      <Markdown
-        rehypePlugins={
-          disableMath
-            ? MarkdownRehypePlugins.filter((p) => p !== rehypeKatex)
-            : MarkdownRehypePlugins
-        }
-        remarkPlugins={
-          disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
-        }
-        components={markdownComponents}
-      >
-        {contentWithCursor}
-      </Markdown>
+      <MarkdownStreaming.Provider value={streaming}>
+        <MarkdownReferenceRenderer.Provider value={renderReference}>
+          <MemoMarkdown
+            rehypePlugins={
+              disableMath ? MarkdownRehypePluginsLite : MarkdownRehypePlugins
+            }
+            remarkPlugins={
+              disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
+            }
+            components={markdownComponents}
+          >
+            {contentWithCursor}
+          </MemoMarkdown>
+        </MarkdownReferenceRenderer.Provider>
+      </MarkdownStreaming.Provider>
       {showLoadingDots && (
         <LoadingDots className="ml-1 inline-block text-text-secondary" />
       )}

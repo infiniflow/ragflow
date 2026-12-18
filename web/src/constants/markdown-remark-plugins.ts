@@ -17,7 +17,41 @@
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import type { PluggableList } from 'unified';
+import type { Root } from 'mdast';
+import type { PluggableList, Plugin } from 'unified';
+import { visit } from 'unist-util-visit';
+
+export const remarkCurrencyAmounts: Plugin<[], Root> = () => (tree, file) => {
+  const source = String(file);
+  visit(tree, 'inlineMath', (node, index, parent) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start == null || end == null || index === undefined || !parent) return;
+
+    // Only single-dollar pairs whose two delimiters start numeric amounts.
+    const literal = source.slice(start, end);
+    const amount = /^\$\d+(?:[.,]\d+)*/.exec(literal)?.[0];
+    if (
+      !amount ||
+      literal.endsWith('$$') ||
+      !/^\d/.test(source.slice(end, end + 1))
+    ) {
+      return;
+    }
+    const tail = literal.slice(amount.length, -1);
+    // A unit, prose separator, or range delimiter distinguishes a pair of
+    // amounts from arithmetic such as $2+2$ or a numeric formula like $100$.
+    if (
+      /^(?:[kmbt]|[bm]n|mm)(?=[\s,.;:!?，。；：、（(/-])/i.test(tail) ||
+      /^[ \t]*[\p{Script=Han}，、：；（,;:%!?]/u.test(tail) ||
+      /^\s+\p{L}{2}/u.test(tail) ||
+      /^[ \t]*\([ \t]*(?:\p{Script=Han}|\p{L}{2})/u.test(tail) ||
+      /^[ \t]+$|^[ \t]*[-–—~～/][ \t]*$/.test(tail)
+    ) {
+      parent.children[index] = { type: 'text', value: literal };
+    }
+  });
+};
 
 /**
  * GFM + line breaks only (no TeX). For surfaces that do not wire rehype-katex
@@ -37,5 +71,6 @@ export const MarkdownRemarkPluginsLite: PluggableList = [
 export const MarkdownRemarkPlugins: PluggableList = [
   [remarkGfm, { singleTilde: false }],
   remarkMath,
+  remarkCurrencyAmounts,
   remarkBreaks,
 ];

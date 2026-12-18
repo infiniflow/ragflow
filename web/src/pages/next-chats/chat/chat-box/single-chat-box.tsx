@@ -8,7 +8,7 @@ import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { IClientConversation } from '@/interfaces/database/chat';
-import { useEffect } from 'react';
+import { memo, useEffect, type ComponentProps } from 'react';
 import {
   useGetSendButtonDisabled,
   useSendButtonDisabled,
@@ -30,6 +30,46 @@ import { buildMessageListWithUuid } from '@/utils/chat';
 interface IProps {
   conversation: IClientConversation;
 }
+
+type ChatMessageRowProps = Omit<
+  ComponentProps<typeof MessageItem>,
+  'processView'
+> &
+  Pick<
+    ComponentProps<typeof ChatTurnView>,
+    'chatId' | 'sessionId' | 'userId' | 'canSend'
+  > & {
+    showProcess: boolean;
+  };
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  showProcess,
+  chatId,
+  sessionId,
+  userId,
+  canSend,
+  ...message
+}: ChatMessageRowProps) {
+  return (
+    <MessageItem
+      {...message}
+      processView={
+        showProcess ? (
+          <ChatTurnView
+            key={[userId, sessionId, message.item.turn_id, canSend].join('/')}
+            item={message.item}
+            chatId={chatId}
+            sessionId={sessionId}
+            userId={userId}
+            reference={message.reference}
+            clickDocumentButton={message.clickDocumentButton}
+            canSend={canSend}
+          />
+        ) : undefined
+      }
+    />
+  );
+});
 
 export function SingleChatBox({ conversation }: IProps) {
   const { data: userInfo } = useFetchUserInfo();
@@ -205,23 +245,16 @@ export function SingleChatBox({ conversation }: IProps) {
           items={messages ?? []}
           virtualizer={virtualizer}
           renderItem={(message, i) => (
-            <MessageItem
-              processView={
-                message.turn_id &&
+            <ChatMessageRow
+              showProcess={
+                !!message.turn_id &&
                 (message.role === MessageType.Assistant ||
-                  messages[i + 1]?.turn_id !== message.turn_id) ? (
-                  <ChatTurnView
-                    key={`${userInfo.id}/${conversationId}/${message.turn_id}/${canSend}`}
-                    item={message}
-                    chatId={currentDialog.id}
-                    sessionId={conversationId}
-                    userId={userInfo.id}
-                    reference={messageReferences.get(message) ?? EmptyReference}
-                    clickDocumentButton={clickDocumentButton}
-                    canSend={canSend}
-                  />
-                ) : undefined
+                  messages[i + 1]?.turn_id !== message.turn_id)
               }
+              chatId={currentDialog.id}
+              sessionId={conversationId}
+              userId={userInfo.id}
+              canSend={canSend}
               loading={
                 message.role === MessageType.Assistant &&
                 sendLoading &&

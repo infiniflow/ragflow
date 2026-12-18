@@ -1,0 +1,75 @@
+import { remarkCurrencyAmounts } from '../markdown-remark-plugins';
+
+type Root = import('mdast').Root;
+type Processor = import('unified').Processor;
+type VFile = import('vfile').VFile;
+
+jest.mock('remark-breaks', () => jest.fn());
+jest.mock('remark-gfm', () => jest.fn());
+jest.mock('remark-math', () => jest.fn());
+jest.mock('unist-util-visit', () => ({
+  visit: (
+    tree: { children: { type: string; children: { type: string }[] }[] },
+    type: string,
+    visitor: (child: unknown, index: number, parent: unknown) => void,
+  ) => {
+    for (const parent of tree.children) {
+      if (parent.type !== 'paragraph') continue;
+      parent.children.forEach((child, index) => {
+        if (child.type === type) visitor(child, index, parent);
+      });
+    }
+  },
+}));
+
+function transformPair(source: string) {
+  const start = source.indexOf('$');
+  const end = source.indexOf('$', start + 1) + 1;
+  const point = (offset: number) => ({ line: 1, column: offset + 1, offset });
+  const paragraph: Extract<Root['children'][number], { type: 'paragraph' }> = {
+    type: 'paragraph',
+    children: [
+      {
+        type: 'inlineMath',
+        value: source.slice(start + 1, end - 1),
+        position: { start: point(start), end: point(end) },
+      },
+    ],
+  };
+  const tree: Root = { type: 'root', children: [paragraph] };
+  const transform = remarkCurrencyAmounts.call({} as Processor);
+  transform?.(tree, { toString: () => source } as VFile, () => undefined);
+  return paragraph.children[0];
+}
+
+it.each([
+  '营收 $100万，净利 $200万',
+  '成本 $100M，预算 $200M',
+  '成本 $100k，预算 $200B',
+  '价格 $100（含税），折扣后 $80',
+  '区间 $100-$200 元',
+  '报价 $100, $200',
+  '报价 $100 (incl. tax), $80 (discount)',
+  '报价 $100 / $200',
+  'Cost $100bn and budget $200bn.',
+  '$100 for A and $200 for B',
+  '$1,234.50; $2,000.00',
+  '$100 和 $200',
+])('restores monetary delimiters as literal text in %s', (source) => {
+  const start = source.indexOf('$');
+  const end = source.indexOf('$', start + 1) + 1;
+  expect(transformPair(source)).toEqual({
+    type: 'text',
+    value: source.slice(start, end),
+  });
+});
+
+it.each([
+  '计算 $2+2$ 后填写 4',
+  '$100$200',
+  '公式 $2m$3是下一项',
+  '求解 $100x$ 后填写答案',
+  '计算 $x^2 + 1$ 再核对美元金额',
+])('keeps an actual inline formula in %s', (source) => {
+  expect(transformPair(source).type).toBe('inlineMath');
+});

@@ -1,4 +1,5 @@
 import { MessageType } from '@/constants/chat';
+import { waitFor } from '@testing-library/react';
 import {
   changeQueue,
   checkQueuedMessage,
@@ -112,6 +113,150 @@ test('sends 8 → 0 → 5 exactly once and ignores late errors after final', asy
   ]);
   expect(session().queue).toEqual([]);
   expect(mockLookup).not.toHaveBeenCalled();
+});
+
+test('gives a browser task time to run while coalescing a buffered turn', async () => {
+  const length = 8000;
+  let read = 0;
+  const answer = 'x'.repeat(length);
+  const originalKeys = session().messages.map((message) => message.renderKey);
+  const keys = new Set<string>();
+  let publishes = 0;
+  const unsubscribe = useChatStreamStore.subscribe((state, previous) => {
+    const messages = state.sessions.s?.messages;
+    if (!messages || messages === previous.sessions.s?.messages) return;
+    ++publishes;
+    for (const message of messages) {
+      if (message.renderKey) keys.add(message.renderKey);
+    }
+  });
+  function* buffered() {
+    yield frames[0];
+    for (let i = 0; i < length; i++) {
+      read++;
+      yield {
+        ...frames[0],
+        id: 'assigned',
+        seq: i + 2,
+        delta_kind: 'answer',
+        block_id: 'response',
+        answer: 'x',
+      };
+    }
+    yield {
+      ...frames.at(-1),
+      id: 'assigned',
+      seq: length + 2,
+      answer,
+    };
+  }
+  mockRequest.mockResolvedValueOnce(response(buffered()));
+  const run = send();
+  try {
+    const readWhenBrowserRan = await new Promise<number>((resolve) =>
+      setTimeout(() => resolve(read), 0),
+    );
+    expect(readWhenBrowserRan).toBeGreaterThan(0);
+    expect(readWhenBrowserRan).toBeLessThan(length);
+    await run;
+    expect(publishes).toBeLessThan(length / 10);
+    expect(session().messages.at(-1)?.content).toBe(answer);
+    expect(session().messages.map((message) => message.id)).toEqual([
+      'assigned',
+      'assigned',
+    ]);
+    expect([...keys]).toEqual(originalKeys);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test.each([2, 256])(
+  'publishes final frame %i after a late local stop in a hidden tab',
+  async (finalSequence) => {
+    const visibility = jest
+      .spyOn(document, 'visibilityState', 'get')
+      .mockReturnValue('hidden');
+    const frameRequest = jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockReturnValue(0);
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+    const final = frames.at(-1)!;
+    let stopped = false;
+    function* buffered() {
+      yield frames[0];
+      for (let seq = 2; seq < finalSequence; seq++) {
+        yield { ...frames[0], seq };
+      }
+      setTimeout(() => {
+        stopped = true;
+        state().stopStream('s');
+      }, 0);
+      yield { ...final, seq: finalSequence };
+    }
+    mockRequest.mockResolvedValueOnce(response(buffered()));
+    try {
+      await send();
+      expect(stopped).toBe(true);
+      expect(frameRequest).not.toHaveBeenCalled();
+      expect(session().messages.at(-1)).toMatchObject({
+        phase: 'completed',
+        content: final.answer,
+        saved: true,
+        released: true,
+      });
+      expect(mockLookup).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+      frameRequest.mockRestore();
+      visibility.mockRestore();
+    }
+  },
+);
+
+test('flushes the pending partial answer when a local stop aborts the stream', async () => {
+  mockLookup.mockResolvedValue({ creation: 'unknown' });
+  const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+  function* buffered() {
+    yield frames[0];
+    yield {
+      ...frames[0],
+      seq: 2,
+      delta_kind: 'answer',
+      block_id: 'partial',
+      answer: '已读取的最后一批正文',
+    };
+    setTimeout(() => state().stopStream('s'), 0);
+  }
+  mockRequest.mockResolvedValueOnce(response(buffered()));
+  try {
+    const result = await send();
+    expect(result.aborted).toBe(true);
+    expect(session().messages.at(-1)?.content).toBe('已读取的最后一批正文');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('publishes a terminal answer and queue blocking in the same store update', async () => {
+  const blockedPhases: (string | undefined)[] = [];
+  const unsubscribe = useChatStreamStore.subscribe((next, previous) => {
+    if (
+      next.sessions.s.dispatchBlocked &&
+      !previous.sessions.s.dispatchBlocked
+    ) {
+      blockedPhases.push(next.sessions.s.messages.at(-1)?.phase);
+    }
+  });
+  mockRequest.mockResolvedValueOnce(
+    response([...frames.slice(0, -1), { ...frames.at(-1), saved: false }]),
+  );
+  try {
+    await send();
+    expect(blockedPhases).toEqual(['completed']);
+  } finally {
+    unsubscribe();
+  }
 });
 
 test('does not dispatch a queued entry after a terminal queue shutdown', async () => {
@@ -463,7 +608,7 @@ test.each(['direct', 'stale', 'check'])(
     const run = send();
     enqueue('second');
     enqueue('third');
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitFor(() => expect(session().messages.at(-1)?.turn_id).toBe('t1'));
     await sendNow('s', 'third');
     if (path === 'check') {
       const selected = session().queue![1];
