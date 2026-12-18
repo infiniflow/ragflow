@@ -451,7 +451,7 @@ func TestFrozenPublishedMigrationsExempt(t *testing.T) {
 	}
 
 	// Future migrations must still be enforced.
-	res2, err := processFile("internal/migration/v000018_future_migration.go", []byte("package migration\n"), "2026", false)
+	res2, err := processFile("internal/migration/v000019_future_migration.go", []byte("package migration\n"), "2026", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
