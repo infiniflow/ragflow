@@ -321,6 +321,7 @@ func TestWalkProjectsVectorFields(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Walk: %v", err)
 		}
+		server.Close()
 
 		if opens != 1 || nexts != 1 || closes != 1 {
 			t.Fatalf("opens/nexts/closes = %d/%d/%d, want 1/1/1", opens, nexts, closes)
@@ -381,6 +382,7 @@ func TestWalkProjectsVectorFields(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Walk: %v", err)
 		}
+		server.Close()
 
 		if opens != 1 || closes != 1 {
 			t.Fatalf("opens/closes = %d/%d, want 1/1", opens, closes)
