@@ -3271,6 +3271,8 @@ Best for: Documents with flowing, contextually connected content — such as boo
         'Complete all data operation entries before running',
       invokeVariablesIncomplete:
         'Complete all variable mappings before running',
+      invokeUrlMissing: 'Enter a URL before running',
+      invokeUrlInvalid: 'Enter a valid URL before running',
       addField: 'Add option',
       addMessage: 'Add message',
       loop: 'Loop',
@@ -3954,6 +3956,25 @@ Best for: Documents with flowing, contextually connected content — such as boo
       input: 'Input',
       output: 'Output',
       parameter: 'Parameter',
+      invokeParamsHint:
+        'Keys are parameter names and values accept any JSON value. Reference an upstream variable with {"$ref": "variable"}.',
+      invokeParamsQueryHint:
+        'GET and DELETE append these parameters to the URL as query parameters.',
+      invokeParamsBodyHint:
+        'POST and PUT send these parameters as the JSON request body.',
+      invokeParamsInvalidJson: 'Parameters must be valid JSON.',
+      invokeParamsNotObject:
+        'Parameters must be a JSON object keyed by parameter name.',
+      invokeParamsBlankKey: 'Parameter name cannot be empty.',
+      invokeParamsNullValue: 'Value cannot be null.',
+      invokeParamsEmptyValue: 'Value cannot be an empty string.',
+      invokeParamsInvalidRef:
+        'A reference must be written as {"$ref": "variable"} with a non-empty variable name.',
+      invokeParamsInvalidRefType:
+        'The reference type must be "string" or "object".',
+      invokeParamsKeyDuplicate: 'Parameter name already exists.',
+      invokeParamsNameRequired: 'Enter a parameter name.',
+      invokeParamsRefRequired: 'Select a variable to reference.',
       howUseId: 'How to use agent ID?',
       content: 'Content',
       operationResults: 'Operation results',
