@@ -33,6 +33,8 @@ A description match returns the original passage and all its figures. Chat shows
 
 Deleting a description keeps its image. Disabling a passage also hides matches from its descriptions. Deleting the passage removes its descriptions. With configured text children, include any remaining descriptions when deleting the last text child.
 
+**Rolling upgrades and rollback.** Upgrade all retrieval services before ingesting documents with description children. An older reader can return a disabled passage through a still-searchable description. Before downgrading readers, pause ingestion and keep the upgraded readers serving queries while you reparse affected documents with vision enhancement and any parser-provided descriptions disabled, or restore an index from before the upgrade. Verify that no description children remain (check for `extra.source_image_id`) before switching readers.
+
 In a custom pipeline, connect the parser directly to the chunker. In a pipeline with an intermediate Page Chunker that groups slides, set the strategy only on the final chunker. In `parser_config`, use the actual component ID as the key.
 
 ```json

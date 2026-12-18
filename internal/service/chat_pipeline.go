@@ -1098,7 +1098,11 @@ func (s *ChatPipelineService) AsyncChat(
 		systemTemplate, _ := promptConfig["system"].(string)
 		modelMaxOutput, _ := llmModelConfig["max_output"].(int)
 		reserve := completionReserve(chatCfg, modelMaxOutput, modelMaxTokens)
-		knowledges = s.kbPrompt(kbinfos, s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve))
+		budget := s.knowledgeTokenBudget(modelMaxTokens, systemTemplate, kwargs, quote, reserve)
+		// Image evidence is optional. Leave the final user turn intact even
+		// when message fitting uses a smaller window than the model limit.
+		evidenceBudget := s.knowledgeTokenBudget(int(float64(modelMaxTokens)*0.95), systemTemplate, kwargs, quote, reserve+graph.NumTokensFromString(question+attachments))
+		knowledges = s.kbPrompt(kbinfos, budget, evidenceBudget)
 		common.Info("Phase 10: Build LLM Request")
 		common.Debug("Knowledge prompt",
 			zap.String("question", strings.Join(questions, " ")),
@@ -2954,7 +2958,7 @@ func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbin
 // kbPrompt builds knowledge prompt blocks from retrieved chunks, keeping
 // blocks until their tokens, headers included, pass 97% of maxTokens. A
 // non-positive maxTokens leaves no room for any block.
-func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens int) []string {
+func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens, evidenceBudget int) []string {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 	if !ok || len(chunksRaw) == 0 || maxTokens <= 0 {
 		return nil
@@ -3006,7 +3010,7 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 		}
 	}
 
-	appendImageEvidence(result, evidence, int(float64(maxTokens)*0.97)-usedTokenCount)
+	appendImageEvidence(result, evidence, min(evidenceBudget, int(float64(maxTokens)*0.97))-usedTokenCount)
 	return result
 }
 

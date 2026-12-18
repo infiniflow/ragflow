@@ -1951,6 +1951,21 @@ func TestRemoveChunksRejectsInvalidDatasetBeforeMutation(t *testing.T) {
 	}
 }
 
+func (e *familyDeleteEngine) DeleteChunks(ctx context.Context, condition map[string]any, index, kb string) (int64, error) {
+	n, err := e.parseTestDocEngine.DeleteChunks(ctx, condition, index, kb)
+	if ids, ok := condition["id"].([]any); ok {
+		n = 0
+		e.rows = slices.DeleteFunc(e.rows, func(row map[string]any) bool {
+			if row["doc_id"] == condition["doc_id"] && slices.Contains(ids, row["id"]) {
+				n++
+				return true
+			}
+			return false
+		})
+	}
+	return n, err
+}
+
 type familyDeleteEngine struct {
 	parseTestDocEngine
 	rows []map[string]any
@@ -1986,6 +2001,7 @@ func TestRemoveChunksParentScope(t *testing.T) {
 		children  int64
 	}{
 		{"visible owner", []string{"direct"}, []string{"direct", "figure"}, 2},
+		{"partial description delete", []string{"direct"}, []string{"direct"}, 2},
 		{"description only", []string{"figure"}, []string{"figure"}, 1},
 		{"visible owner and child", []string{"direct", "figure"}, []string{"direct", "figure"}, 2},
 		{"body leaves only image descriptions", []string{"body"}, nil, 0},
@@ -2048,10 +2064,19 @@ func TestRemoveChunksParentScope(t *testing.T) {
 				map[string]any{"id": "x", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "one\n"},
 				map[string]any{"id": "z", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "two\n"},
 				map[string]any{"id": "y", "doc_id": "doc-1", "mom_id": "u", "content_with_weight": "two\n"})
-			eng.deleteChunksCount = int64(len(tc.want))
+			if tc.name == "partial description delete" {
+				eng.deleteChunksErr = errors.New("partial delete")
+			}
 			svc := &ChunkService{docEngine: eng, kbDAO: dao.NewKnowledgebaseDAO()}
 			ctx := chunkTestContext(t, "user-1", "tenant-1")
 			_, err := svc.RemoveChunks(ctx, &service.RemoveChunksRequest{DatasetID: "kb-1", DocID: "doc-1", ChunkIDs: tc.ids})
+			if tc.name == "partial description delete" {
+				if err == nil || eng.deleteChunksCalls != 1 || fmt.Sprint(eng.deleteChunksCondition["id"]) != "[figure]" {
+					t.Fatalf("owner deletion attempted after child error: %v %v", eng.deleteChunksCondition, err)
+				}
+				eng.deleteChunksErr = nil
+				_, err = svc.RemoveChunks(ctx, &service.RemoveChunksRequest{DatasetID: "kb-1", DocID: "doc-1", ChunkIDs: tc.ids})
+			}
 			if tc.want == nil {
 				if !errors.Is(err, service.ErrChunkHasChildren) || eng.deleteChunksCalls != 0 {
 					t.Fatalf("parent with surviving children was removed: %v, %d", err, eng.deleteChunksCalls)

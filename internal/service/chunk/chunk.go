@@ -1713,10 +1713,11 @@ func chunkStringSlice(value interface{}) []string {
 }
 
 type chunkDeleteScope struct {
-	unlock func()
-	ids    []string
-	hidden int64
-	images []entity.ImageRefOwner
+	descriptions []any
+	unlock       func()
+	ids          []string
+	hidden       int64
+	images       []entity.ImageRefOwner
 }
 
 // Only a parent holding image references needs ownership protection.
@@ -1744,10 +1745,6 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 		}
 	}
 
-	if len(ids) == 0 {
-		scope.images, err = chunkversion.CollectImageRefs(ctx, s.docEngine, index, kbID, docID)
-		return scope, err
-	}
 	selected := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		selected[id] = true
@@ -1761,11 +1758,22 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 	req := &types.SearchRequest{IndexNames: []string{index}, KbIDs: []string{kbID}, IncludeUnavailable: true,
 		SelectFields: []string{"id", "doc_id", "mom_id", "chunk_order_int", "extra"}}
 	read := func(targets map[string]bool) error {
-		req.Filter = map[string]any{"doc_id": docID, "id": slices.Collect(maps.Keys(targets))}
+		req.Filter = map[string]any{"doc_id": docID}
+		if len(ids) > 0 {
+			req.Filter["id"] = slices.Collect(maps.Keys(targets))
+		}
 		return engine.WalkRows(ctx, s.docEngine, req, func(rows []map[string]any) error {
 			for _, row := range rows {
 				id := common.FirstEngineString(row["id"])
-				if !targets[id] || common.FirstEngineString(row["doc_id"]) != docID {
+				if id == "" || (len(ids) > 0 && !targets[id]) || common.FirstEngineString(row["doc_id"]) != docID {
+					continue
+				}
+				if (len(ids) == 0 || selected[id]) && entity.SourceImageID(row) != "" {
+					scope.descriptions = append(scope.descriptions, id)
+					continue
+				}
+				if len(ids) == 0 {
+					scope.images = append(scope.images, entity.ChunkImageOwners(row)...)
 					continue
 				}
 				if parent := common.FirstEngineString(row["mom_id"]); selected[id] && parent != "" && !selected[parent] {
@@ -1786,6 +1794,9 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 			return scope, nil
 		}
 		return scope, err
+	}
+	if len(ids) == 0 {
+		return scope, nil
 	}
 	if len(missing) > 0 {
 		if err := read(missing); err != nil {
@@ -1809,7 +1820,9 @@ func (s *ChunkService) resolveChunkDelete(ctx context.Context, index, kbID, docI
 			isDescription := entity.SourceImageID(row) != ""
 			if visible[parent] {
 				if isDescription {
-					scope.ids = append(scope.ids, common.FirstEngineString(row["id"]))
+					id := common.FirstEngineString(row["id"])
+					scope.ids = append(scope.ids, id)
+					scope.descriptions = append(scope.descriptions, id)
 				}
 				continue
 			}
@@ -1932,7 +1945,29 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		return 0, fmt.Errorf("the chunk removal could not be recorded: %w", err)
 	}
 
+	// Delete dependents first. A partial engine failure must leave their
+	// owners and images available. The intent above covers both writes.
+	var removedDescriptions int64
+	partialFailure := func(cause error) error {
+		if removedDescriptions == 0 {
+			return cause
+		}
+		return errors.Join(cause, s.decrementChunkStats(doc.ID, doc.KbID, 0, removedDescriptions, 0))
+	}
+	if len(removal.images) > 0 {
+		for batch := range slices.Chunk(removal.descriptions, 512) {
+			n, deleteErr := s.docEngine.DeleteChunks(ctx, map[string]any{"doc_id": doc.ID, "id": batch}, indexName, doc.KbID)
+			removedDescriptions += n
+			if deleteErr != nil {
+				return 0, partialFailure(fmt.Errorf("delete image descriptions: %w", deleteErr))
+			}
+			if n != int64(len(batch)) {
+				return 0, partialFailure(fmt.Errorf("deleted %d of %d image descriptions", n, len(batch)))
+			}
+		}
+	}
 	deletedCount, err := s.docEngine.DeleteChunks(ctx, condition, indexName, doc.KbID)
+	deletedCount += removedDescriptions
 	if len(removal.images) > 0 && (deletedCount > 0 || err != nil) {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
@@ -1944,7 +1979,7 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		// The engine may have removed part of the scope before refusing, so the note
 		// stays: the sweep finishes the removal the caller asked for instead of
 		// leaving rows the history still believes in.
-		return 0, fmt.Errorf("failed to delete chunks: %w", err)
+		return 0, partialFailure(fmt.Errorf("failed to delete chunks: %w", err))
 	}
 	if deletedCount == 0 {
 		// Nothing was there to remove: the number is given back and the note
