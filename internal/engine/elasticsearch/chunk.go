@@ -1285,7 +1285,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 
 	// Add sorting if order_by specified
 	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
-		sort := parseOrderByExpr(req.OrderBy)
+		sort := esoscommon.ParseOrderByExpr(req.OrderBy)
 		if len(sort) > 0 {
 			// A single-index request can resolve the sortable form of `id`
 			// for its target: indices created before the `id` keyword
@@ -1529,7 +1529,7 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 	// When an explicit sort is requested (e.g. a document's reading order), push
 	// it down so the capped first page is deterministic.
 	if req.Sort != nil && len(req.Sort.Fields) > 0 {
-		if sortClause := parseOrderByExpr(req.Sort); len(sortClause) > 0 {
+		if sortClause := esoscommon.ParseOrderByExpr(req.Sort); len(sortClause) > 0 {
 			queryBody["sort"] = sortClause
 		}
 	}
@@ -2912,71 +2912,6 @@ func mergeHitFields(chunk, fields map[string]interface{}) {
 		}
 		chunk[name] = value
 	}
-}
-
-// parseOrderByExpr parses the OrderBy expression into ES sort format
-func parseOrderByExpr(orderBy *types.OrderByExpr) []map[string]interface{} {
-	if orderBy == nil || len(orderBy.Fields) == 0 {
-		return nil
-	}
-
-	var result []map[string]interface{}
-	for _, field := range orderBy.Fields {
-		direction := "asc"
-		if field.Type == types.SortDesc {
-			direction = "desc"
-		}
-
-		// The historical guard "skip id field" assumed `id` was a text-typed
-		// column, which made ES reject sorting on it. RAGFlow's index mappings
-		// (conf/mapping.json dynamic template `kwd`, and the explicit
-		// `conf/doc_meta_es_mapping.json` entry) declare `id` as `keyword` —
-		// so this guard silently dropped the only sort key callers like the
-		// knowledge_compile Reader use for search_after pagination, and
-		// paged scans past index.max_result_window returned empty pages
-		// (#19649). Emit a sort entry for `id` like any other keyword field.
-		//
-		// Indices created before the keyword dynamic template covered `id`
-		// (commit efe6d23d61) still map `id` as `text` with an `id.keyword`
-		// sub-field, where a direct `id` sort fails with a fielddata error.
-		// Those indices are handled upstream of this parser: Search resolves
-		// the sortable form per target index (idSortFieldFor) and rewrites
-		// the emitted entry to `id.keyword`.
-
-		// Special handling for page_num_int and top_int
-		if field.Field == "page_num_int" || field.Field == "top_int" {
-			result = append(result, map[string]interface{}{
-				field.Field: map[string]interface{}{
-					"order":         direction,
-					"unmapped_type": "float",
-					"mode":          "avg",
-					"numeric_type":  "double",
-				},
-			})
-		} else if strings.HasSuffix(field.Field, "_int") || strings.HasSuffix(field.Field, "_flt") {
-			// Fields ending with _int or _flt
-			result = append(result, map[string]interface{}{
-				field.Field: map[string]interface{}{
-					"order":         direction,
-					"unmapped_type": "float",
-				},
-			})
-		} else if field.Field == "_score" || field.Field == "score" {
-			result = append(result, map[string]interface{}{
-				"_score": direction,
-			})
-		} else {
-			// Default: unmapped_type = keyword
-			result = append(result, map[string]interface{}{
-				field.Field: map[string]interface{}{
-					"order":         direction,
-					"unmapped_type": "keyword",
-				},
-			})
-		}
-	}
-
-	return result
 }
 
 // idSortFieldCache memoizes the sortable form of the `id` field per index.

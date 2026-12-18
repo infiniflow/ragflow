@@ -68,10 +68,10 @@ func newMetadataSearchStub(t *testing.T, index, mapping string, searchBodies *[]
 	return server
 }
 
-// TestSearchMetadataEmitsIDSort pins that an Asc("id") OrderBy reaches the
-// metadata search as a real sort entry. The shared esoscommon parser this
-// path once used drops `id` by design, which silently removed the only
-// deterministic sort key metadata pagination had (#19649).
+// TestSearchMetadataEmitsIDSort pins that an AscStored("id") OrderBy reaches the
+// metadata search as a real sort entry. The caller marks the stored id
+// field explicitly with AscStored("id"), so the shared parser emits it and
+// the single-index mapping rewrite can resolve legacy `id.keyword` mappings (#19649).
 func TestSearchMetadataEmitsIDSort(t *testing.T) {
 	const tenant = "metadata_id_sort_keyword"
 	index := esoscommon.BuildMetadataIndexName(tenant)
@@ -86,7 +86,7 @@ func TestSearchMetadataEmitsIDSort(t *testing.T) {
 		Offset:   0,
 		Limit:    10,
 		Filter:   map[string]interface{}{},
-		OrderBy:  (&types.OrderByExpr{}).Asc("id"),
+		OrderBy:  (&types.OrderByExpr{}).AscStored("id"),
 	}); err != nil {
 		t.Fatalf("SearchMetadata: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestSearchMetadataRewritesIDSortForLegacyMapping(t *testing.T) {
 		Offset:   0,
 		Limit:    10,
 		Filter:   map[string]interface{}{},
-		OrderBy:  (&types.OrderByExpr{}).Asc("id"),
+		OrderBy:  (&types.OrderByExpr{}).AscStored("id"),
 	}); err != nil {
 		t.Fatalf("SearchMetadata: %v", err)
 	}

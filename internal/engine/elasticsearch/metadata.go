@@ -623,12 +623,9 @@ func (e *Engine) SearchMetadata(ctx context.Context, req *types.SearchMetadataRe
 
 	// Add sorting if order_by specified
 	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
-		// The shared esoscommon parser drops `id` by design, which silently
-		// removed the only deterministic sort key metadata pagination had —
-		// this path pages with from/size, so an unsorted request can repeat
-		// rows across pages. Use the package parser, which emits `id` like
-		// any other keyword field (#19649).
-		sort := parseOrderByExpr(req.OrderBy)
+		// Shared parser: callers that need an explicit stored `id` sort mark it
+		// with AscStored("id"), so the sort is not dropped on this path.
+		sort := esoscommon.ParseOrderByExpr(req.OrderBy)
 		if len(sort) > 0 {
 			// SearchMetadata always targets one index, so — like Search — it
 			// can resolve the sortable form of `id` for its target: indices
