@@ -85,15 +85,14 @@ func CharsetEncoding(charset string) (encoding.Encoding, bool) {
 	return nil, false
 }
 
-// decodeWithCharset decodes payload under one charset label, rejecting the
-// result when it produces replacement runes (U+FFFD). An empty label is
-// treated as utf-8.
+// decodeWithCharset decodes payload under one charset label, validating UTF-8
+// byte sequences directly for utf-8 and rejecting non-UTF-8 decodes that
+// produce replacement runes (U+FFFD). An empty label is treated as utf-8.
 func decodeWithCharset(payload []byte, charset string) (string, error) {
 	switch canonicalCharsetLabel(charset) {
 	case "utf8", "":
-		s := string(payload)
-		if !strings.ContainsRune(s, '\ufffd') {
-			return s, nil
+		if utf8.Valid(payload) {
+			return string(payload), nil
 		}
 		return "", fmt.Errorf("invalid utf-8")
 	}
