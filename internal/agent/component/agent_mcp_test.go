@@ -333,9 +333,7 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 	if js.Properties == nil {
 		t.Fatal("missing retrieval parameters")
 	}
-	if len(js.OneOf) != 2 {
-		t.Errorf("model received %d scope alternatives, want 2", len(js.OneOf))
-	}
+	checkRetrievalModelRequest(t, info)
 	for _, key := range []string{"search_all", "dataset_ids", "compact", "shared_source", "max_chars"} {
 		if _, ok := js.Properties.Get(key); !ok {
 			t.Errorf("model missing %s", key)
@@ -376,7 +374,55 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 	}
 }
 
-func TestAgentMCPRetrievalDiscoveryErrors(t *testing.T) {
+// Exercise the final provider payload independently of the MCP server schema.
+func checkRetrievalModelRequest(t *testing.T, info *schema.ToolInfo) {
+	t.Helper()
+	var received atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Tools []struct {
+				Function struct {
+					Name       string
+					Parameters map[string]any
+				}
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Tools) != 1 {
+			t.Errorf("invalid model request: %v", err)
+			http.Error(w, "bad request", 400)
+			return
+		}
+		fn := req.Tools[0].Function
+		if fn.Name != info.Name || fn.Parameters["type"] != "object" {
+			t.Errorf("unexpected function: %+v", fn)
+		}
+		for _, key := range []string{"oneOf", "anyOf", "allOf"} {
+			if _, ok := fn.Parameters[key]; ok {
+				t.Errorf("provider received unsupported root %s", key)
+			}
+		}
+		props, _ := fn.Parameters["properties"].(map[string]any)
+		if props["dataset_ids"] == nil || props["search_all"] == nil || props["compact"] == nil {
+			t.Errorf("missing retrieval parameters: %v", props)
+		}
+		received.Store(true)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+	driver := models.NewOpenAIModel(map[string]string{"default": srv.URL}, models.URLSuffix{Chat: "chat/completions"})
+	name, key := "test", "local-only"
+	chat := models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{ApiKey: &key}), nil)
+	bound, err := chat.WithTools([]*schema.ToolInfo{info})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bound.Generate(t.Context(), []*schema.Message{schema.UserMessage("q")}); err != nil || !received.Load() {
+		t.Fatalf("model request: %v", err)
+	}
+}
+
+func TestAgentMCPRetrievalDiscovery(t *testing.T) {
 	// A configured header must not leave the process over plain HTTP.
 	_, err := fetchRetrievalTool(t.Context(), mcpclient.FetchOptions{URL: "http://127.0.0.1/mcp", Headers: map[string]string{"Authorization": "Bearer local-test"}})
 	if err == nil || !strings.Contains(err.Error(), "cleartext") {
@@ -390,6 +436,7 @@ func TestAgentMCPRetrievalDiscoveryErrors(t *testing.T) {
 		var req struct {
 			Method string
 			ID     int
+			Params struct{ Cursor string }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
@@ -402,7 +449,14 @@ func TestAgentMCPRetrievalDiscoveryErrors(t *testing.T) {
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"unselected","inputSchema":{"type":"object"}}]}}`, req.ID)
+			switch {
+			case r.URL.Path == "/paged" && req.Params.Cursor == "":
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[],"nextCursor":"2"}}`, req.ID)
+			case req.Params.Cursor == "2":
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"ragflow_retrieval","inputSchema":{"type":"object"}}]}}`, req.ID)
+			default:
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"unselected","inputSchema":{"type":"object"}}]}}`, req.ID)
+			}
 		default:
 			t.Errorf("unexpected method: %s", req.Method)
 		}
@@ -411,5 +465,9 @@ func TestAgentMCPRetrievalDiscoveryErrors(t *testing.T) {
 	_, err = fetchRetrievalTool(t.Context(), mcpclient.FetchOptions{URL: srv.URL, HTTPClient: srv.Client()})
 	if err == nil || !strings.Contains(err.Error(), "tools/list did not return") {
 		t.Fatalf("missing tool: %v", err)
+	}
+	got, err := fetchRetrievalTool(t.Context(), mcpclient.FetchOptions{URL: srv.URL + "/paged", HTTPClient: srv.Client()})
+	if err != nil || got.Name != "ragflow_retrieval" {
+		t.Fatalf("second page: %v, %v", got, err)
 	}
 }

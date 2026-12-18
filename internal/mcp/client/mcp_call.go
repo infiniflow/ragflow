@@ -103,13 +103,18 @@ func CallTool(ctx context.Context, opts CallOptions) (*CallResult, error) {
 		// declaring the legacy SSE transport get the legacy path.
 		return callToolStreamableHTTP(connectCtx, opts.URL, headers, opts.HTTPClient, opts.ToolName, opts.Arguments, opts.Timeout)
 	case TransportSSE:
-		result, err := requestSSE(connectCtx, opts.URL, headers, opts.HTTPClient, "tools/call", map[string]any{
-			"name": opts.ToolName, "arguments": opts.Arguments,
-		}, opts.AllowPrivateHosts)
-		if err != nil {
-			return nil, err
-		}
-		return parseCallResult(result)
+		return withSSESession(connectCtx, opts.URL, headers, opts.HTTPClient, opts.AllowPrivateHosts, func(send sessionRequest) (*CallResult, error) {
+			resp, err := send(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: 1, Method: "tools/call", Params: map[string]any{
+				"name": opts.ToolName, "arguments": opts.Arguments,
+			}})
+			if err != nil {
+				return nil, err
+			}
+			if resp.Error != nil {
+				return nil, formatMCPError("tools/call", resp.Error)
+			}
+			return parseCallResult(resp.Result)
+		})
 	default:
 		return nil, fmt.Errorf("unsupported MCP server type: %s", opts.ServerType)
 	}

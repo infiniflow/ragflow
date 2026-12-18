@@ -66,7 +66,7 @@ func NewRetrievalService(docEngine engine.DocEngine, documentDAO *dao.DocumentDA
 
 // RetrievalRequest request for retrieval search
 type RetrievalRequest struct {
-	BoostEvidence     bool
+	EvidenceQuery     string // Original question before expansion. Empty disables evidence ranking.
 	DiversifyDatasets bool
 	Question          string
 	TenantIDs         []string
@@ -121,6 +121,12 @@ func diversifyDatasets(indices []int, ids []string, fields map[string]map[string
 // Reuse the authorized search's keywords, which come from a map. Sort a
 // copy before limiting them and include raw words for unstemmed indexes.
 func evidenceTerms(question string, keywords []string) []string {
+	// A standalone number can be an identifier. Keep it intact without
+	// promoting incidental numbers extracted from longer questions.
+	query := strings.TrimSpace(question)
+	if query != "" && strings.IndexFunc(query, func(r rune) bool { return !unicode.IsDigit(r) }) < 0 {
+		return []string{query}
+	}
 	tokens := slices.Clone(keywords)
 	slices.Sort(tokens)
 	var terms []string
@@ -481,16 +487,16 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	}
 	idxScores := make([]idxScore, 0, len(sim))
 	var terms []string
-	if req.BoostEvidence {
+	if req.EvidenceQuery != "" {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		terms = evidenceTerms(req.Question, searchResult.Keywords)
+		terms = evidenceTerms(req.EvidenceQuery, searchResult.Keywords)
 	}
 	for i, s := range sim {
 		if len(terms) > 0 && i < len(searchResult.IDs) {
 			chunk := searchResult.Field[searchResult.IDs[i]]
-			s, _ = evidenceRank(req.Question, terms, chunk, s)
+			s, _ = evidenceRank(req.EvidenceQuery, terms, chunk, s)
 		}
 		idxScores = append(idxScores, idxScore{idx: i, score: s})
 	}

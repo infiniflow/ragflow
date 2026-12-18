@@ -1,7 +1,7 @@
 [
   {
     "name": "ragflow_retrieval",
-    "description": "Retrieve passages from one or more datasets. Pass dataset_ids, or set search_all=true only when explicitly asked to search all datasets. For unknown IDs, use ragflow_list_datasets if available or ask the user. Read citations from source when present, otherwise from each chunk. If pagination.truncated is true, results are partial. For full text, repeat the same scoped query and page with compact=false and omit max_chars. Results may change.",
+    "description": "Retrieve passages from one or more datasets. Choose exactly one scope: pass dataset_ids, or set search_all=true only when explicitly asked to search all datasets. For unknown IDs, use ragflow_list_datasets if available or ask the user. Read citations from source when present, otherwise from each chunk. If pagination.truncated is true, results are partial. For full text, repeat the same scoped query and page with compact=false and omit max_chars. Results may change.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

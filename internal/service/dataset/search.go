@@ -370,7 +370,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			TenantIDs:                  tenantIDs,
 			Question:                   modifiedQuestion,
 			DiversifyDatasets:          req.DiversifyDatasets,
-			BoostEvidence:              req.BoostEvidence,
 			KbIDs:                      datasetIDs,
 			DocIDs:                     docIDs,
 			DocumentPermissionsChecked: true,
@@ -386,6 +385,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			EmbeddingModel:             embeddingModel,
 			Highlight:                  req.Highlight,
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
+		}
+		if req.BoostEvidence {
+			retrievalReq.EvidenceQuery = question
 		}
 		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
 		if elideDocScope {

@@ -123,6 +123,10 @@ func buildAgentMCPTools(ctx context.Context, db *gorm.DB, raw any, timeout time.
 			if err != nil {
 				return nil, fmt.Errorf("MCP server %q: refresh %s: %w", selection.ID, retrievalToolName, err)
 			}
+			// Some model APIs reject root oneOf. Keep the scope instructions and
+			// both parameters here; the MCP server still enforces exclusivity.
+			current.InputSchema = maps.Clone(current.InputSchema)
+			delete(current.InputSchema, "oneOf")
 			selection.Tools[retrievalToolName] = current
 		}
 		for _, name := range slices.Sorted(maps.Keys(selection.Tools)) {

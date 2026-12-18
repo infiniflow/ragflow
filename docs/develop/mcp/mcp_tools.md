@@ -18,7 +18,7 @@ Retrieves relevant chunks from datasets available to the authenticated user. Cal
 
 ### Upgrading saved Agent canvases
 
-When an Agent builds its tools, it refreshes the selected `ragflow_retrieval` description and input schema from the authorized server via `tools/list`. This adds a discovery request even for saved canvases. It leaves the saved canvas and tool selection unchanged. If discovery fails or the tool is unavailable, the Agent reports an error before invoking the model.
+When an Agent builds its tools, it refreshes the selected `ragflow_retrieval` description and input schema from the authorized server via `tools/list`. The client follows pagination cursors in the same session, rejects repeated cursors, and limits the combined tool catalog to 8 MiB. The model receives the scope rule in the tool description and both scope parameters. The server enforces the `oneOf` rule even when the Agent omits it from the model request. It leaves the saved canvas and tool selection unchanged. If discovery fails or the tool is unavailable, the Agent reports an error before invoking the model.
 
 After upgrading, run an existing canvas with a known dataset and check the tool call for `dataset_ids`. Verify that the Agent reads shared citations from `source` and recognizes `pagination.truncated`. Update any custom prompts or external clients that still send only a question or assume full passages.
 

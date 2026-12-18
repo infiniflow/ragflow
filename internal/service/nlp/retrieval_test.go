@@ -2026,6 +2026,7 @@ func TestEvidenceWordBoundaries(t *testing.T) {
 		text, term string
 		want       int
 	}{
+		{"1234567", "123456", -1}, {"invoice 123456", "123456", 8},
 		{"scarcity", "car", -1}, {"cars", "car", -1}, {"scarcity: car", "car", 10},
 		{"中文car说明", "car", 6}, {"差旅报销制度", "报销", 6},
 	} {
@@ -2119,12 +2120,18 @@ func TestRetrievalEvidenceRanking(t *testing.T) {
 	globalQueryBuilder = NewQueryBuilder()
 	defer func() { globalQueryBuilder = oldQueryBuilder }()
 
-	for _, tc := range []struct{ question, body, tokens string }{
-		{"company policy", "How do I update company policy?", "how do i updat compani polici"},
-		{"差旅报销", "公司差旅报销制度", "公司 差旅 报销 制度"},
+	for _, tc := range []struct{ question, expanded, body, tokens string }{
+		{"company policy", "", "How do I update company policy?", "how do i updat compani polici"},
+		{"123456", "", "invoice 123456", "invoice 123456"},
+		{"123456", "123456,123456", "invoice 123456", "invoice 123456"},
+		{"差旅报销", "", "公司差旅报销制度", "公司 差旅 报销 制度"},
 	} {
+		searchQuery := tc.question
+		if tc.expanded != "" {
+			searchQuery = tc.expanded
+		}
 		for _, backend := range []string{"elasticsearch", "infinity"} {
-			t.Run(backend+"/"+tc.question, func(t *testing.T) {
+			t.Run(backend+"/"+searchQuery, func(t *testing.T) {
 				rows := []map[string]any{
 					{"id": "semantic", "doc_id": "doc-1", "content_with_weight": "Vector neighbour", "content_ltks": "vector neighbour", "_score": 0.9},
 					{"id": "exact", "doc_id": "doc-1", "content_with_weight": tc.body, "content_ltks": tc.tokens, "_score": 0.4},
@@ -2136,12 +2143,17 @@ func TestRetrievalEvidenceRanking(t *testing.T) {
 				}
 				svc := NewRetrievalService(de, &dao.DocumentDAO{})
 				threshold, weight, aggs := 0.0, 0.9, false
+				pageSize := 2
 				run := func(boost bool) []map[string]any {
 					t.Helper()
-					result, err := svc.Retrieval(t.Context(), &RetrievalRequest{
-						Question: tc.question, TenantIDs: []string{"tenant-1"}, Page: 1, PageSize: 2,
-						BoostEvidence: boost, SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight, Aggs: &aggs,
-					})
+					req := &RetrievalRequest{
+						Question: searchQuery, TenantIDs: []string{"tenant-1"}, Page: 1, PageSize: pageSize,
+						SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight, Aggs: &aggs,
+					}
+					if boost {
+						req.EvidenceQuery = tc.question
+					}
+					result, err := svc.Retrieval(t.Context(), req)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -2153,6 +2165,10 @@ func TestRetrievalEvidenceRanking(t *testing.T) {
 				}
 				if before[0]["similarity"] != after[1]["similarity"] || before[1]["similarity"] != after[0]["similarity"] {
 					t.Fatal("ranking changed reported similarities")
+				}
+				pageSize = 1
+				if got := run(true); len(got) != 1 || got[0]["chunk_id"] != "exact" {
+					t.Fatalf("expected exact match on first page: %v", got)
 				}
 				threshold = (before[0]["similarity"].(float64) + before[1]["similarity"].(float64)) / 2
 				if got := run(true); len(got) != 1 || got[0]["chunk_id"] != "semantic" {
