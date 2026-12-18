@@ -295,6 +295,7 @@ export interface ITurnUsage {
 
 export interface IAnswer extends ChatTurn {
   answer: string;
+  session_id?: string;
   attachment?: IAttachment;
   downloads?: IDocumentDownloadInfo[];
   reference?: IReference;
