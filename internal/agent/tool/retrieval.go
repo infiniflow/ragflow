@@ -347,14 +347,12 @@ func resolveRetrievalQuery(ctx context.Context, query string) (string, error) {
 	return resolved, nil
 }
 
-// resolveRetrievalUserID resolves the memory user_id filter. Mirrors Python's
-// Retrieval._retrieve_memory: a variable reference — `{sys.user_id}` template
-// or bare `sys.*` / `env.*` / `component@param` form — is looked up in the
-// canvas state; anything else is a literal user id and passes through.
+// resolveRetrievalUserID resolves the memory user_id filter. A variable
+// reference — `{sys.user_id}` template or bare `sys.*` / `env.*` /
+// `component@param` form — is looked up in the canvas state; anything else
+// is a literal user id and passes through.
 //
-// Two deliberate divergences from Python, which resolves only the fully
-// braced form and passes bare refs through literally (agent/tools/retrieval.py
-// `_retrieve_memory`):
+// Resolution rules:
 //
 //   - bare ref forms are resolved too, so a canvas storing `sys.user_id`
 //     unbraced still filters per user; as a corollary, a literal user id
@@ -486,9 +484,7 @@ func resolveRetrievalValue(value any, state *runtime.CanvasState) (any, error) {
 }
 
 // renderChunks concatenates the retrieved chunks into a human-
-// readable content string. Mirrors Python's
-// `kb_prompt(kbinfos, ...)` format: each chunk gets a header
-// line with its ID and document, then the content.
+// readable content string, prefixing each chunk with its `[ID:...]` header.
 func renderChunks(chunks []RetrievalChunk, query string) string {
 	var sb strings.Builder
 	for _, c := range chunks {
