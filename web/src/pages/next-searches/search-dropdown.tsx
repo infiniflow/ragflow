@@ -71,6 +71,7 @@ export function SearchDropdown({
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <SearchDropdownGuard
+          resourceId={dataset.id}
           canManage={canManage}
           showPrivilegeModal={showPrivilegeModal}
           manageItems={

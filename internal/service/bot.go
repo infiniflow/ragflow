@@ -151,6 +151,10 @@ func (s *BotService) AgentbotCompletion(
 		return nil, common.CodeServerError, fmt.Errorf("bot: agent service not wired")
 	}
 	if _, err := s.loadCanvas(ctx, agentID, permission.OperationRun); err != nil {
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			return nil, coded.Code, err
+		}
 		return nil, common.CodeDataError, err
 	}
 	userInput := NormalizeAgentInput(question, req.UserInput)
@@ -164,6 +168,10 @@ func (s *BotService) AgentbotCompletion(
 			req.SessionID, "", userInput, req.Files)
 	}
 	if err != nil {
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			return nil, coded.Code, err
+		}
 		return nil, common.CodeDataError, err
 	}
 	return ch, common.CodeSuccess, nil

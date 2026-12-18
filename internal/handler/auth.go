@@ -135,6 +135,7 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 			}
 			setAuthIdentity(c, identity)
 			c.Set("auth_via_beta_token", true)
+			markPublicExecution(c)
 			if identity.APIToken != nil && identity.APIToken.DialogID != nil {
 				c.Set("agent_id", *identity.APIToken.DialogID)
 			}

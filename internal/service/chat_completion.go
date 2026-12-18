@@ -176,7 +176,12 @@ func (w *completionWriter) fail(err error) (map[string]any, error) {
 		}
 		data = map[string]any{"creation": creation, "error_code": code, "turn_view_version": 1}
 	}
-	w.send(marshalJSONWithSpaces(sseWrapper{Code: 500, Message: err.Error(), Data: data}))
+	responseCode := common.CodeServerError
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		responseCode = coded.Code
+	}
+	w.send(marshalJSONWithSpaces(sseWrapper{Code: int(responseCode), Message: err.Error(), Data: data}))
 	return data, err
 }
 

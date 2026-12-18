@@ -101,7 +101,7 @@ func TestWebhookBigIntReachesCanvasUnrounded(t *testing.T) {
 		}},
 	})
 	loader := &fakeCanvasLoader{canvas: cv, runStarted: make(chan string, 1)}
-	h := newWebhookTestAgentHandler(loader)
+	h := newWebhookTestAgentHandler(t, loader)
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{"order_id":1234567890123456789}`, "application/json")
 
 	h.Webhook(c)
@@ -211,7 +211,7 @@ func TestWebhookMultipartTextFieldsSatisfyTheSchema(t *testing.T) {
 		}},
 	})
 	loader := &fakeCanvasLoader{canvas: cv, runStarted: make(chan string, 1)}
-	h := newWebhookTestAgentHandler(loader)
+	h := newWebhookTestAgentHandler(t, loader)
 	body, contentType := multipartBody(t, [][2]string{{"order_id", "A-1001"}}, nil)
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", body, contentType)
 
@@ -238,7 +238,7 @@ func TestWebhookMultipartStillHonoursContentTypes(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	body, contentType := multipartBody(t, [][2]string{{"order_id", "A-1001"}}, nil)
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", body, contentType)
 
@@ -260,7 +260,7 @@ func TestWebhookMultipartWithFilePartAnswers501(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	body, contentType := multipartBody(t, nil, []string{"attachment"})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", body, contentType)
 
@@ -281,7 +281,7 @@ func TestWebhookBrokenMultipartAnswers400(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	// A part that opens but never reaches a closing boundary: reading it is
 	// where the envelope stops being readable.
 	broken := "--missing\r\nContent-Disposition: form-data; name=\"order_id\"\r\n\r\nA-1001"

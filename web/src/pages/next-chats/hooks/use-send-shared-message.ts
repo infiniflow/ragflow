@@ -55,6 +55,7 @@ export const useSendSharedMessage = () => {
     derivedMessages,
     removeLatestMessage,
     addNewestAnswer,
+    addNewestOneAnswer,
     addNewestQuestion,
     virtualizer,
     messageContainerRef,
@@ -83,7 +84,13 @@ export const useSendSharedMessage = () => {
       if (isCompletionError(res)) {
         // cancel loading
         setValue(message.content);
-        removeLatestMessage();
+        if (res?.response.status === 403 || res?.data?.code === 403) {
+          addNewestAnswer({
+            answer: `403: ${res.data.message || res.response.statusText}`,
+          });
+        } else {
+          removeLatestMessage();
+        }
       }
     },
     [
@@ -93,6 +100,7 @@ export const useSendSharedMessage = () => {
       derivedMessages,
       setValue,
       removeLatestMessage,
+      addNewestAnswer,
       chatInfo,
     ],
   );
@@ -112,10 +120,16 @@ export const useSendSharedMessage = () => {
     const payload = { question: '' };
     const ret = await send(completionUrl, { ...payload, ...data });
     if (isCompletionError(ret)) {
-      message.error(ret?.data.message ?? 'Unknown error');
+      if (ret?.response.status === 403 || ret?.data?.code === 403) {
+        addNewestOneAnswer({
+          answer: `403: ${ret.data.message || ret.response.statusText}`,
+        });
+      } else {
+        message.error(ret?.data.message ?? 'Unknown error');
+      }
       setHasError(true);
     }
-  }, [send, completionUrl]);
+  }, [send, completionUrl, addNewestOneAnswer]);
 
   useEffect(() => {
     fetchSessionId();

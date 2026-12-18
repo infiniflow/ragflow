@@ -399,7 +399,14 @@ export const useSendAgentMessage = ({
 
           // cancel loading
           setValue(message.content);
-          removeLatestMessage();
+          if (res?.response.status === 403 || res?.data?.code === 403) {
+            addNewestOneAnswer({
+              id: message.id,
+              answer: `403: ${msg || res.response.statusText}`,
+            });
+          } else {
+            removeLatestMessage();
+          }
         } else {
           refetch?.(); // pull the message list after sending the message successfully
         }
@@ -419,6 +426,7 @@ export const useSendAgentMessage = ({
       clearUploadResponseList,
       setValue,
       removeLatestMessage,
+      addNewestOneAnswer,
       refetch,
     ],
   );
@@ -433,17 +441,24 @@ export const useSendAgentMessage = ({
       });
       setRequestedSessionId(sessionId ?? null);
       memoryErrorShownRef.current = undefined;
-      await send({
+      const res = await send({
         ...body,
         ...(isShared ? {} : { agent_id: agentId }),
         stream: true,
         session_id: sessionId,
         ...(releaseMode ? { release: releaseMode } : {}),
       });
+      if (res?.response.status === 403 || res?.data?.code === 403) {
+        addNewestOneAnswer({
+          answer: `403: ${res.data.message || res.response.statusText}`,
+        });
+        return;
+      }
       refetch?.();
     },
     [
       addNewestOneQuestion,
+      addNewestOneAnswer,
       agentId,
       isShared,
       refetch,
@@ -532,6 +547,9 @@ export const useSendAgentMessage = ({
       streamSessionId !== undefined &&
       streamSessionId !== activeSessionId
     ) {
+      return;
+    }
+    if ((answerList.at(-1) as { code?: number } | undefined)?.code === 403) {
       return;
     }
     const { content, id, attachment, audio_binary, memory_error, downloads } =
