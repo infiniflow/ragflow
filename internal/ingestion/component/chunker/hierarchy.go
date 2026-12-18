@@ -22,8 +22,8 @@
 //     chunks include the heading texts of all ancestor nodes).
 //
 //     tree-build pass is sequential; the subtree-to-chunk conversion
-//     runs across 2 goroutines, then results are merged in DFS
-//     traversal order (deterministic, plan §8 R8).
+//     runs across 2 goroutines, then results are merged in deterministic DFS
+//     traversal order.
 //
 //   - buildTree performs a stack-tracked descent into a tree where each node has a
 //     level, title indexes (only headings), body indexes (only the

@@ -398,9 +398,8 @@ type AgentService struct {
 	compilationTemplateGroupDAO *dao.CompilationTemplateGroupDAO
 	compilationTemplateDAO      *dao.CompilationTemplateDAO
 
-	// driver is the per-process runner that drives canvas
-	// invocations and produces SSE events. V1 persistence is
-	// in-memory; a follow-up phase moves to Redis per plan §4.9.
+	// runner is the per-process runner that drives canvas invocations and
+	// produces SSE events.
 	runner *canvas.Runner
 
 	// Phase 4.4 V2 — Kvrocks-backed run infrastructure. nil = in-memory
@@ -1243,8 +1242,8 @@ func updatedAgentCanvasCategory(canvasInstance *entity.UserCanvas, updates map[s
 // canvas method. It resolves the caller's tenant set, then asks the DAO
 // to load the canvas subject to the (owner OR team-in-tenant) predicate.
 // On miss or access-deny it returns dao.ErrUserCanvasNotFound so the
-// handler layer can map every "not yours" case to the same 404 envelope
-// — see plan §4.8 IDOR mitigation.
+// handler layer maps every "not yours" case to the same 404 envelope
+// (IDOR mitigation).
 //
 // DAO errors wrap ErrAgentStorageError so mapAgentError classifies them as
 // CodeServerError (500) while retaining the cause. Missing resources keep
@@ -1382,11 +1381,10 @@ func (s *AgentService) UpdateAgent(ctx context.Context, canvasID string, patch m
 	}
 	updates["release"] = release
 
-	// Autosave signal (design §5.1): the front-end sends autosave:true on its
-	// debounced auto-save. An auto-save refreshes ONLY the live draft
-	// (user_canvas.dsl) and must NOT create a new version. A manual Save (no
-	// autosave flag, or autosave:false) must both update the draft and INSERT a
-	// new version row. v5.2 removes the same-DSL in-place refresh dedup, so
+	// Autosave signal: the front-end sends autosave:true on its debounced
+	// auto-save. An auto-save refreshes ONLY the live draft (user_canvas.dsl)
+	// and must NOT create a new version. A manual Save (no autosave flag, or
+	// autosave:false) must both update the draft and INSERT a new version row. v5.2 removes the same-DSL in-place refresh dedup, so
 	// every manual Save produces a version even when the DSL is unchanged.
 	autosave := false
 	if value, ok := patch["autosave"]; ok && value != nil {
@@ -1400,7 +1398,7 @@ func (s *AgentService) UpdateAgent(ctx context.Context, canvasID string, patch m
 		}
 	}
 
-	// Optional alias carried on a manual Save (design §4.4 carry-on path).
+	// Optional alias carried on a manual Save.
 	var aliasPtr *string
 	if value, ok := patch["alias"]; ok && value != nil {
 		alias, ok := value.(string)
@@ -1482,9 +1480,9 @@ func (s *AgentService) UpdateAgent(ctx context.Context, canvasID string, patch m
 		}
 		opts := s.saveOrReplaceVersionOptions(canvasID, dsl, title, nil, aliasPtr, release)
 		// Manual Save (autosave != true) always mints a new version row, even
-		// when the DSL is identical to the previous one (design §5.1). Auto-save
-		// never mints a version, and neither does an ApplyVersion restore; both
-		// leave versionOpts nil so only the live draft is refreshed below.
+		// when the DSL is identical to the previous one. Auto-save never mints
+		// a version, and neither does an ApplyVersion restore; both leave
+		// versionOpts nil so only the live draft is refreshed below.
 		opts.ForceNew = true
 		if !autosave && !applyVersion {
 			versionOpts = &opts
@@ -1763,11 +1761,10 @@ func (s *AgentService) DeleteVersion(ctx context.Context, canvasID, versionID st
 	if row.UserCanvasID != canvasID {
 		return dao.ErrUserCanvasVersionNotFound
 	}
-	// Design B4 / A4: deleting a version is allowed even when bindings
-	// reference it (the B2.1 dialog already confirmed). Referencing bindings
-	// simply fall into the Missing state (design section 6.2). For dataflow
-	// canvases we scan references so the operator gets a warning about the
-	// affected bindings (design section 12 A4, scan scoped to dataflow only).
+	// Deleting a version is allowed even when bindings reference it (the UI
+	// dialog already confirmed). Referencing bindings fall into the Missing
+	// state. For dataflow canvases we scan references so the operator gets a
+	// warning about the affected bindings.
 	if canvas.CanvasCategory == "dataflow_canvas" {
 		if refs, rerr := s.versionDAO.CountPipelineVersionReferences(ctx, dao.DB, versionID); rerr == nil && refs > 0 {
 			common.Warn("delete canvas version still referenced by active bindings; referers will enter Missing state",
@@ -1783,7 +1780,7 @@ func (s *AgentService) DeleteVersion(ctx context.Context, canvasID, versionID st
 
 // UpdateVersion patches mutable metadata (alias/title/description) of a single
 // version of a canvas the user can update. It never changes the DSL and never
-// creates a new version (design G2/§4.4). Returns
+// creates a new version. Returns
 // dao.ErrUserCanvasVersionNotFound when the row does not exist or belongs to a
 // different canvas, and dao.ErrUserCanvasNotFound when the parent canvas is not
 // updatable by the requesting user.
@@ -1869,7 +1866,7 @@ func hasIngestionComponents(dsl map[string]any) bool {
 
 // RunAgent starts a run for the given canvas and returns a channel of
 // orchestrator events the HTTP layer streams back as SSE. The driver owns
-// the wait-for-user cycle (eino interrupt, gap-analysis §11.6.4): the
+// the wait-for-user cycle via eino interrupts: the
 // RunFunc returns an interrupt error when a UserFillUp node pauses the
 // graph, the driver persists the interrupt id keyed by (canvasID,
 // sessionID), and resumes when the next call supplies a non-empty

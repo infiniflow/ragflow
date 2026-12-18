@@ -1507,15 +1507,11 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, canvasID strin
 	}
 	common.Info(fmt.Sprintf("load canvas %s, name %s", canvasID, canvasTitle))
 
-	// dataflow canvases are versioned (design section 6.2). An explicit pin
-	// resolves that exact version; an empty pin resolves the latest version.
-	// A missing or mis-owned version maps to ErrPipelineVersionMissing so the
-	// parse task fails and the file enters an unparseable Missing state (C4).
 	if canvas.CanvasCategory == "dataflow_canvas" {
-		// Dataflow canvases are versioned (design section 6.2). An explicit pin
-		// resolves that exact version; an empty pin resolves the latest published
-		// version. A missing or mis-owned version returns ErrPipelineVersionMissing
-		// so the parse task fails and the file enters an unparseable Missing state.
+		// Dataflow canvases are versioned. An explicit pin resolves that exact
+		// version; an empty pin resolves the latest published version. A missing
+		// or mis-owned version returns ErrPipelineVersionMissing so the parse
+		// task fails and the file enters an unparseable Missing state.
 		raw, resolvedVersionID, verr := dao.LoadCanvasVersionDSL(ctx, s.deps.DB, canvasID, s.taskCtx.PipelineVersionID)
 		if verr != nil {
 			return "", "", verr

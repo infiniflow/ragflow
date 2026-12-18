@@ -29,7 +29,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// Knowledge-compile (§11) subjects, stream, queue group and KV bucket. The
+// Knowledge-compile subjects, stream, queue group and KV bucket. The
 // subject prefix is shared by the stream's Subjects filter and the consumer's
 // FilterSubject, so every published event must sit under knowledge.compile.events.>.
 const (

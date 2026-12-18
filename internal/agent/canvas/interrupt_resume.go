@@ -14,36 +14,16 @@
 //  limitations under the License.
 //
 
-// interrupt_resume.go — eino v0.9.8 interrupt/resume wrappers for the
-// canvas layer.
+// interrupt_resume.go provides eino native interrupt/resume wrappers for the
+// canvas layer:
 //
-// Background (plan §3): the previous "wait for user" mechanism was a
-// sentinel chain (`__wait_for_user__` / `_user_input_provided`) that
-// never actually connected end-to-end — UserFillUpComponent.Invoke did
-// not emit `__wait_for_user__`, so the orchestrator's IsWaitForUser
-// branch never fired. This file replaces the sentinel chain with eino's
-// native interrupt/resume API:
-//
-//   - UserFillUpNodeBody — returns a node func that calls
-//     compose.Interrupt on first execution and reads the user's input
-//     via compose.GetResumeContext on resume.
-//   - IsInterruptError / ExtractInterruptContexts — error-side helpers
-//     used by the orchestrator Driver to detect a wait-for-user signal
-//     and forward it as a `waiting_for_user` SSE event.
-//   - BuildInputSpec — extracts the UserFillUp form-field definition
-//     from DSL params; this is what we attach to compose.Interrupt's
-//     `info` argument so the orchestrator can surface the form schema
-//     to the front-end.
-//
-// v0.9.8 API surface used here (file-level diff against v0.9.5 verified
-// identical for these signatures):
-//
-//	compose.Interrupt(ctx, info) error
-//	compose.GetResumeContext[T any](ctx) (isResumeFlow, hasData bool, data T)
-//	compose.ResumeWithData(ctx, interruptID, data) context.Context
-//	compose.ExtractInterruptInfo(err) (*InterruptInfo, bool)
-//	compose.WithCheckPointID(checkPointID) Option
-//	compose.WithInterruptBeforeNodes(nodes) GraphCompileOption
+//   - UserFillUpNodeBody: calls compose.Interrupt on first execution and reads
+//     user input via compose.GetResumeContext on resume.
+//   - IsInterruptError / ExtractInterruptContexts: error-side helpers used by
+//     the orchestrator driver to detect wait-for-user signals and emit
+//     `waiting_for_user` SSE events.
+//   - BuildInputSpec: extracts UserFillUp form-field definitions from DSL
+//     params so compose.Interrupt can surface the form schema to callers.
 package canvas
 
 import (
@@ -123,11 +103,8 @@ func buildUserFillUpInterruptInfo(ctx context.Context, params map[string]any) ma
 //     fillup.py:66 contract) and the cpnID key (so downstream nodes can
 //     reference `{{user_fill_up_1}}`).
 //
-// Idempotency: the resume branch is the very first thing the node does.
-// Anything we did before the Interrupt call on the first run (we did
-// nothing — no LLM calls, no file writes) cannot be repeated. The
-// "node re-execution from start" risk called out in the plan §5 row 1
-// is therefore a non-issue for UserFillUpNodeBody specifically.
+// Idempotency: the resume branch runs before any side effects, so re-executing
+// the node from the start on resume cannot duplicate LLM calls or writes.
 func UserFillUpNodeBody(cpnID string, params map[string]any) func(ctx context.Context, input map[string]any) (map[string]any, error) {
 	inputSpec := BuildInputSpec(params)
 	body := func(ctx context.Context, input map[string]any) (map[string]any, error) {

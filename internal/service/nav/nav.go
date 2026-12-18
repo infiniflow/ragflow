@@ -18,8 +18,7 @@
 // dependency-light leaf package so that both the agent tool layer
 // (internal/agent/tool) and the concrete implementation
 // (internal/service/nlp) can depend on it without creating an import cycle —
-// mirroring how RetrievalService lives in the agent tool package. See
-// tasks/agentic_search_port_plan.md.
+// mirroring how RetrievalService lives in the agent tool package.
 package nav
 
 import (

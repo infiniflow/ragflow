@@ -691,8 +691,7 @@ func (h *AgentHandler) DeleteVersion(c *gin.Context) {
 }
 
 // PatchVersion patches mutable metadata (alias/title/description) of a single
-// version. It does not change the DSL and does not create a new version
-// (design G2/§4.4).
+// version. It does not change the DSL and does not create a new version.
 // @Summary Patch Agent Version
 // @Tags agents
 // @Accept json
