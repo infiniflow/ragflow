@@ -286,7 +286,7 @@ func TestKnowledgeCompressionTokenSetting(t *testing.T) {
 		value any
 		valid bool
 	}{
-		{0, true}, {512.0, true}, {-1, false}, {2.5, false}, {"128", false}, {true, false}, {nil, false},
+		{0, true}, {512.0, true}, {float64(1<<53 - 1), true}, {float64(1 << 53), false}, {-1, false}, {2.5, false}, {"128", false}, {true, false}, {nil, false},
 	} {
 		err := validatePromptConfigParameters(map[string]any{"knowledge_compression_tokens": tc.value})
 		if (err == nil) != tc.valid {
@@ -301,7 +301,7 @@ func TestKnowledgeCompressionCreateJSON(t *testing.T) {
 		want int
 	}{
 		{"0", 0}, {"1024", 1024}, {"-1", -1}, {"1.5", -1},
-		{"9223372036854775808", -1}, {"9007199254740992.1", -1},
+		{"9007199254740992", -1}, {"9223372036854775807", -1}, {"9223372036854775808", -1}, {"9007199254740992.1", -1},
 		{`"1024"`, -1}, {"true", -1}, {"null", -1},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
@@ -393,5 +393,40 @@ func TestCompressedKnowledgeRestrictsCitationsWithoutRenumbering(t *testing.T) {
 	_, ids := InsertCitationsWithVectors(text, NewSourcedChunks(scoring), [][]float64{{1, 0}}, vectors, sentences, indices)
 	if len(ids) != 1 || ids[0] != 1 || chunks[0]["id"] != "hidden" {
 		t.Fatalf("cited %v, want original ID 1", ids)
+	}
+}
+
+// Fitting keeps a prefix of the system message. A retained header without
+// its passage must not grant permission to cite the original chunk.
+func TestKnowledgeCompressionFittedScope(t *testing.T) {
+	svc := &ChatPipelineService{}
+	blocks := []string{"\nID: 1\nfirst source", "\nID: 2\nsecond source"}
+	inserted := knowledgePrefix + strings.Join(blocks, knowledgeSeparator)
+	first := strings.Repeat("rules ", 256) + knowledgePrefix + blocks[0]
+	original := first + knowledgeSeparator + blocks[1]
+	messages := []map[string]any{
+		{"role": "system", "content": original},
+		{"role": "user", "content": "question"},
+	}
+	limit := tokenizer.NumTokensFromString(first+knowledgeSeparator) + tokenizer.NumTokensFromString("question")
+	_, fitted := svc.messageFitIn(messages, limit)
+	prompt := svc.stringContent(fitted[0])
+	if !strings.Contains(prompt, blocks[0]) || strings.Contains(prompt, blocks[1]) {
+		t.Fatalf("invalid trim fixture: %q", prompt)
+	}
+	for _, tc := range []struct {
+		prompt string
+		want   string
+	}{
+		{prompt, "[ID:1]"},
+		{first + knowledgeSeparator + "\nID: 2\nsecond", "[ID:1]"},
+		{inserted + first, "[ID:1][ID:2]"},
+		{"rules only", ""},
+	} {
+		mask := citationScope{false, true, true}
+		mask.restrictToPrompt(tc.prompt, blocks)
+		if got := mask.filter("[ID:0][ID:1][ID:2]"); got != tc.want {
+			t.Fatalf("got %q, want %q", got, tc.want)
+		}
 	}
 }

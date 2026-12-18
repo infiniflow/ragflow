@@ -48,6 +48,28 @@ func newKnowledgeCompression(tokens int, template string) *knowledgeCompression 
 	return &knowledgeCompression{perInsertion: tokens / knowledgeInsertions(template)}
 }
 
+// Fitting can trim the system message after compression. Match complete
+// blocks in retrieval order, preserving gaps in the original pool. A full
+// copy in an earlier template slot is enough to keep a citation visible.
+func (scope citationScope) restrictToPrompt(prompt string, blocks []string) {
+	for index, kept := range scope {
+		if !kept {
+			continue
+		}
+		if len(blocks) == 0 {
+			clear(scope[index:])
+			return
+		}
+		_, rest, found := strings.Cut(prompt, blocks[0])
+		if !found {
+			clear(scope[index:])
+			return
+		}
+		prompt = rest
+		blocks = blocks[1:]
+	}
+}
+
 type knowledgePassage struct {
 	index        int
 	header, text string

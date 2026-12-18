@@ -429,6 +429,10 @@ var slotCitationPattern = regexp.MustCompile(`(?i)\[\s*(?:ID\s*[:： ]*\s*)?slot
 // it, and no chunk resolves through it, so it must be normalized defensively.
 var rangeCitationPattern = regexp.MustCompile(`(?i)\[\s*ID\s*[:： ]*\s*([0-9]+)\s*[-–—~～]\s*([0-9]+)\s*\]`)
 
+// Retain a trailing URL, even if the scheme is split across deltas.
+// Otherwise a query parameter can look like a standalone ref.
+var citationStreamURLTail = regexp.MustCompile(`(?i)\bhttps?:(?:/|//[^\s<>()]*)?$`)
+
 // Keep an unfinished citation until its closing delimiter arrives. Retaining
 // the trailing word also preserves the word boundaries used by refN markers.
 var citationStreamTailPattern = regexp.MustCompile(`(?i)[\[(【][\s*idslotref:=：0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}–—~～-]*$|#{1,2}(?:[0-9]+\$?)?$|\bref\s*[:=]?\s*[0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]*$|\w+$`)
@@ -504,12 +508,10 @@ func (f *citationStreamFilter) write(delta string) string {
 	f.pending += delta
 	end := len(f.pending)
 	if tail := citationStreamTailPattern.FindStringIndex(f.pending); tail != nil {
-		// A complete URL can end in a query parameter such as `?ref=12`.
-		// Keep that span together so URL context is still available when
-		// stripCitations checks the standalone ref marker.
-		if !citationIndexInsideURL(f.pending, tail[0]) {
-			end = tail[0]
-		}
+		end = tail[0]
+	}
+	if url := citationStreamURLTail.FindStringIndex(f.pending); url != nil {
+		end = min(end, url[0])
 	}
 	text := f.filter(f.pending[:end])
 	f.pending = f.pending[end:]

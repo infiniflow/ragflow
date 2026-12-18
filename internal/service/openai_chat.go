@@ -378,6 +378,10 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 				if ctx.Err() != nil {
 					return
 				}
+				if result.generationErr != nil {
+					_ = sendEvent(OpenAIStreamEvent{Kind: OpenAIEventError, Error: result.generationErr.Error()})
+					return
+				}
 				lastResult = result
 
 				// Think markers only toggle routing state — Python never emits
@@ -478,6 +482,10 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 			return
 		}
 
+		if finalResult.generationErr != nil {
+			s.writeArgError(c, finalResult.generationErr.Error())
+			return
+		}
 		content := strings.TrimSpace(finalResult.Answer)
 		if finalResult.AnswerIsAuthoritative {
 			content = strings.TrimSpace(ExtractVisibleAnswer(finalResult.Answer))
