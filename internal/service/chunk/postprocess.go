@@ -685,7 +685,9 @@ func copyDerivedFields(d, existing, updated map[string]any, skipInputs map[strin
 			d[key] = value
 			continue
 		}
-		if !isDerivedColumn(key) {
+		// -- vector columns are derived too: without them an edited question
+		// -- keeps matching on the embedding of the text it replaced --
+		if !isDerivedColumn(key) && !common.IsVectorColumn(key) {
 			continue
 		}
 		// A skip placeholder exists only to short-circuit the Extractor; it is
