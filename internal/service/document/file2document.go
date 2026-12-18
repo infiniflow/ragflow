@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -37,9 +38,9 @@ import (
 
 // Sentinel errors returned by File2DocumentService for missing resources.
 var (
-	// ErrLinkFileNotFound mirrors Python "File not found!".
+	// ErrLinkFileNotFound indicates the target file does not exist.
 	ErrLinkFileNotFound = errors.New("File not found!")
-	// ErrLinkDatasetNotFound mirrors Python "Can't find this dataset!".
+	// ErrLinkDatasetNotFound indicates the target dataset does not exist.
 	ErrLinkDatasetNotFound = errors.New("Can't find this dataset!")
 )
 
@@ -181,7 +182,7 @@ func (s *File2DocumentService) LinkToDatasets(ctx context.Context, req *LinkToDa
 	return nil
 }
 
-// convertFiles mirrors Python _convert_files: keep existing links, remove links
+// convertFiles updates file-to-dataset links: keep existing links, remove links
 // outside the requested KBs in replace mode, then add any missing links.
 func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs []string, mode string) error {
 	// The settings the created documents run under are recorded under the upload
@@ -201,6 +202,17 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 	// One version per dataset per request, so the change set is collected per
 	// dataset while the files are converted and written with that version.
 	changesByKB := make(map[string][]entity.DatasetVersionChange)
+	// The rows are prepared here - reading the datasets, numbering the names and
+	// resolving the parsers all touch the metadata database - and written by a
+	// single transaction below.
+	type preparedConversion struct {
+		kbID    string
+		fileID  string
+		docName string
+		doc     *entity.Document
+		mapping *entity.File2Document
+	}
+	var prepared []preparedConversion
 	for _, fileID := range fileIDs {
 		mappings, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 		if err != nil {
@@ -247,9 +259,9 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 				continue
 			}
 
-			// Mirror Python duplicate_name: generate a non-colliding document
-			// name within the dataset so that linking does not silently create
-			// duplicate-name documents in the same KB.
+			// Generate a non-colliding document name within the dataset so that
+			// linking does not silently create duplicate-name documents in the
+			// same KB.
 			docName, err := s.documentSvc.UniqueDocumentName(ctx, kbID, file.Name)
 			if err != nil {
 				common.Warn("convertFiles: UniqueDocumentName failed",
@@ -274,48 +286,68 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs 
 				Suffix:            suffix,
 				Size:              file.Size,
 			}
-			if file.Location != nil {
+			// A mirrored file has no object key: the document must carry the
+			// same source address, or it would be created unreadable.
+			if file.SourceLocator != nil && *file.SourceLocator != "" {
+				locator := *file.SourceLocator
+				dir := syncDocumentSourceDir(locator)
+				doc.SourceLocator = &locator
+				doc.SourceDir = &dir
+				doc.SourceType = file.SourceType
+			} else if file.Location != nil {
 				doc.Location = file.Location
 			}
 
-			// InsertDocument creates the row and increments KB doc_num in one
-			// transaction, so a failed insert never leaves a stale counter.
-			if err = s.documentSvc.InsertDocument(ctx, doc); err != nil {
-				common.Warn("convertFiles: InsertDocument failed",
-					zap.String("kbID", kbID), zap.String("fileID", fileID), zap.Error(err))
-				continue
-			}
 			touchedKBIDs[kbID] = struct{}{}
 			changesByKB[kbID] = append(changesByKB[kbID],
 				documentVersionChange(entity.DatasetVersionChangeActionAdd, doc))
-
-			mapping := &entity.File2Document{
-				ID:         common.GenerateUUID(),
-				FileID:     &fileID,
-				DocumentID: &doc.ID,
-			}
-			if err = s.file2DocumentDAO.Create(ctx, dao.DB, mapping); err != nil {
-				common.Warn("convertFiles: Create file2document mapping failed",
-					zap.String("fileID", fileID), zap.String("docID", doc.ID), zap.Error(err))
-			}
+			prepared = append(prepared, preparedConversion{
+				kbID:    kbID,
+				fileID:  fileID,
+				docName: docName,
+				doc:     doc,
+				mapping: &entity.File2Document{
+					ID:         common.GenerateUUID(),
+					FileID:     &fileID,
+					DocumentID: &doc.ID,
+				},
+			})
 		}
 	}
-	for kbID := range touchedKBIDs {
-		// One version per dataset: the states the sink holds for that dataset go
-		// in with it, and the states of the other datasets wait for their own.
-		version, verr := datasetversion.RecordContentVersionChangesOwnTx(ctx, kbID, entity.DatasetVersionKindUpload, changesByKB[kbID])
-		if verr != nil {
-			return verr
-		}
-		if verr := datasetversion.FlushStates(ctx, dao.DB, kbID, version); verr != nil {
-			return verr
+	// Every document this request adds, their file links and one version per
+	// dataset commit together: a conversion is one change to all the datasets it
+	// touches, and half of it would be documents whose addition nothing recorded.
+	if len(prepared) > 0 {
+		if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for _, p := range prepared {
+				if err := s.documentSvc.insertDocumentTx(ctx, tx, p.doc); err != nil {
+					return fmt.Errorf("convertFiles: create document %s in dataset %s: %w", p.docName, p.kbID, err)
+				}
+				if err := s.file2DocumentDAO.Create(ctx, tx, p.mapping); err != nil {
+					return fmt.Errorf("convertFiles: link file %s to document %s: %w", p.fileID, p.doc.ID, err)
+				}
+			}
+			for kbID := range touchedKBIDs {
+				// One version per dataset: the states the sink holds for that
+				// dataset go in with it, and the states of the other datasets
+				// wait for their own.
+				version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kbID, entity.DatasetVersionKindUpload, changesByKB[kbID])
+				if verr != nil {
+					return verr
+				}
+				if verr := datasetversion.FlushStates(ctx, tx, kbID, version); verr != nil {
+					return verr
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 // getAllInnermostFileIDs recursively collects all non-folder file IDs under a folder.
-// Mirrors Python FileService.get_all_innermost_file_ids.
 func (s *File2DocumentService) getAllInnermostFileIDs(ctx context.Context, folderID string) ([]string, error) {
 	children, err := s.fileDAO.ListByParentID(ctx, dao.DB, folderID)
 	if err != nil {

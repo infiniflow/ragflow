@@ -169,7 +169,7 @@ func TestPrefetchEmptyDocumentScopeSkips(t *testing.T) {
 		t.Error("an empty document scope must stop before the search")
 		return nil
 	})
-	ctx := withDocumentScope(context.Background(), []string{})
+	ctx := WithDocumentScope(context.Background(), []string{})
 	pf := prefetchCompiledEvidence(ctx, "tenant-1", []string{"kb1"}, questionMessages("q"))
 	if len(pf.claims) != 0 {
 		t.Errorf("empty scope must yield an empty prefetch, got %+v", pf)

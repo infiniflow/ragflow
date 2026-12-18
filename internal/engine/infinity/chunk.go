@@ -172,6 +172,14 @@ func (e *Engine) createChunkStoreWithDB(db *infinity.Database, baseName, dataset
 				return err
 			}
 		}
+
+		// Memory tables created before observation consolidation lack its
+		// columns; add them so the consolidation pass can write and filter them.
+		if isMemoryIndexName(baseName) {
+			if err := e.ensureMemoryConsolidationColumns(table); err != nil {
+				return fmt.Errorf("failed to reconcile memory consolidation columns: %w", err)
+			}
+		}
 	} else {
 		// Table doesn't exist, create it with vector column in the initial schema
 		common.Info(fmt.Sprintf("Creating table with vector column: %s with dimension %d", vectorColName, vecSize))
@@ -313,6 +321,62 @@ func parserIDFromChunks(chunks []map[string]interface{}) string {
 		}
 	}
 	return ""
+}
+
+// memoryRowExtraColumns are the scheme-neutral memory-row columns beyond the
+// conversation envelope: the merge partition's fact-type axis, the pass stamp,
+// the failure mark and the row's JSON state. Every memory pipeline shares them,
+// so a new pipeline never adds a column. They are declared by
+// message_infinity_mapping.json for new tables; this list lets an existing
+// memory table gain them in place.
+var memoryRowExtraColumns = []struct {
+	Name    string
+	Type    string
+	Default interface{}
+}{
+	{Name: "fact_type_kwd", Type: "varchar", Default: ""},
+	{Name: "consolidated_at", Type: "varchar", Default: ""},
+	{Name: "consolidation_failed_at", Type: "varchar", Default: ""},
+	{Name: "meta", Type: "varchar", Default: ""},
+	// mentioned_at is when the conversation said the row, as opposed to
+	// valid_at, which is when it happened.
+	{Name: "mentioned_at", Type: "varchar", Default: ""},
+	// The validity companions: existing memory tables predate them (new ones
+	// get them from message_infinity_mapping.json), and an as-of / window
+	// filter over a missing column matches nothing.
+	{Name: "valid_at_flt", Type: "float", Default: 0.0},
+	{Name: "invalid_at_flt", Type: "float", Default: 0.0},
+	// occurred_start/occurred_end are the event's own window; valid_at and
+	// invalid_at answer "is this still the current state" instead. The _flt
+	// companions make a "what happened between X and Y" question a range.
+	{Name: "occurred_start", Type: "varchar", Default: ""},
+	{Name: "occurred_start_flt", Type: "float", Default: 0.0},
+	{Name: "occurred_end", Type: "varchar", Default: ""},
+	{Name: "occurred_end_flt", Type: "float", Default: 0.0},
+}
+
+// ensureMemoryConsolidationColumns adds the memory-row columns an existing
+// memory table may predate.
+func (e *Engine) ensureMemoryConsolidationColumns(table *infinity.Table) error {
+	for _, column := range memoryRowExtraColumns {
+		exists, err := e.columnExists(table, column.Name)
+		if err != nil {
+			return fmt.Errorf("check column %s: %w", column.Name, err)
+		}
+		if exists {
+			continue
+		}
+		if _, err := table.AddColumns(infinity.TableSchema{
+			&infinity.ColumnDefinition{
+				Name:     column.Name,
+				DataType: column.Type,
+				Default:  column.Default,
+			},
+		}); err != nil {
+			return fmt.Errorf("add column %s: %w", column.Name, err)
+		}
+	}
+	return nil
 }
 
 // ensureChunkDataColumn adds the column the table parser writes when a table
@@ -586,6 +650,16 @@ func declaredChunkColumns(mappingFileName string) (map[string]bool, error) {
 
 // UpdateChunks updates chunks in a dataset
 // Table name format: {baseName}_{datasetID}
+// chunkUpdateDeleteFields are pipeline-only / transformed fields stripped from
+// the engine update dict at the write boundary. This list must match the
+// ingestion delete list (infinity_conn.py); "summary" is pipeline-only and has
+// no column in Infinity's default table (only summary_with_weight exists).
+var chunkUpdateDeleteFields = []string{
+	"docnm_kwd", "title_tks", "title_sm_tks", "important_kwd", "important_tks",
+	"content_with_weight", "content_ltks", "content_sm_ltks", "authors_tks", "authors_sm_ltks",
+	"question_kwd", "question_tks", "summary",
+}
+
 func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, baseName string, datasetID string) error {
 	tableName := buildChunkTableName(baseName, datasetID)
 	common.Info("InfinityConnection.UpdateChunks called", zap.String("tableName", tableName), zap.Any("condition", condition))
@@ -602,6 +676,11 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 		// silently returns False on a non-existent table).
 		errMsg := strings.ToLower(err.Error())
 		if strings.Contains(errMsg, "not found") || strings.Contains(errMsg, "doesn't exist") {
+			// Tolerated to mirror docStoreConn, but logged: a memory update that
+			// names the wrong table would otherwise look like a successful write.
+			if strings.HasPrefix(tableName, "memory_") {
+				common.Warn(fmt.Sprintf("InfinityConnection.UpdateChunks: memory table %s does not exist; update skipped", tableName))
+			}
 			return nil
 		}
 		return fmt.Errorf("failed to get table %s: %w", tableName, err)
@@ -670,9 +749,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	// Remove original fields that were transformed (they're now in transformed with new names/types)
 	// Also remove intermediate token fields that shouldn't be stored in Infinity
 	// This must match Python's delete list in infinity_conn.py
-	for _, key := range []string{"docnm_kwd", "title_tks", "title_sm_tks", "important_kwd", "important_tks",
-		"content_with_weight", "content_ltks", "content_sm_ltks", "authors_tks", "authors_sm_tks",
-		"question_kwd", "question_tks"} {
+	for _, key := range chunkUpdateDeleteFields {
 		delete(newValue, key)
 	}
 
@@ -742,7 +819,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	}
 
 	// Execute the main update
-	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s, newValue=%v", tableName, filter, newValue))
+	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s", tableName, filter))
 	_, err = table.Update(filter, newValue)
 	if err != nil {
 		common.Warn("Infinity update failed",
@@ -1087,10 +1164,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 
 	orderBy := req.OrderBy
 	mergeMemoryOrder := isMemoryIndex && !hasTextMatch && !hasVectorMatch && orderBy != nil && len(orderBy.Fields) > 0
-	var rankFeature map[string]float64
-	if req.RankFeature != nil {
-		rankFeature = req.RankFeature
-	}
+	rankFeatures := formatRankFeatures(req.RankFeature)
 
 	var fusionExpr *types.FusionExpr
 	if len(req.MatchExprs) > 2 {
@@ -1257,14 +1331,8 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 					extraOptions["filter"] = filterStr
 				}
 
-				if rankFeature != nil {
-					var rankFeaturesList []string
-					for featureName, weight := range rankFeature {
-						rankFeaturesList = append(rankFeaturesList, fmt.Sprintf("%s^%s^%.0f", common.TAG_FLD, featureName, weight))
-					}
-					if len(rankFeaturesList) > 0 {
-						extraOptions["rank_features"] = strings.Join(rankFeaturesList, ",")
-					}
+				if rankFeatures != "" {
+					extraOptions["rank_features"] = rankFeatures
 				}
 
 				if originalQuery != "" {
@@ -1525,6 +1593,14 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		Chunks: allResults,
 		Total:  totalHits,
 	}, nil
+}
+
+func formatRankFeatures(features map[string]float64) string {
+	parts := make([]string, 0, len(features))
+	for name, weight := range features {
+		parts = append(parts, common.TAG_FLD+"^"+name+"^"+strconv.FormatFloat(weight, 'f', -1, 64))
+	}
+	return strings.Join(parts, ",")
 }
 
 func shouldDefaultAvailableFilter(req *types.SearchRequest, isSkillIndex bool) bool {
@@ -2130,6 +2206,9 @@ func applyFieldMappings(chunks []map[string]interface{}) {
 		if val, ok := chunk["message_type_kwd"]; ok {
 			chunk["message_type"] = val
 		}
+		if val, ok := chunk["fact_type_kwd"]; ok {
+			chunk["fact_type"] = val
+		}
 		if val, ok := chunk["status_int"]; ok {
 			chunk["status"] = memoryMessageStatusBool(val)
 		}
@@ -2234,6 +2313,10 @@ func mapMemoryMessageStorageFields(row map[string]interface{}) {
 		row["message_type_kwd"] = val
 		delete(row, "message_type")
 	}
+	if val, ok := row["fact_type"]; ok {
+		row["fact_type_kwd"] = val
+		delete(row, "fact_type")
+	}
 	if val, ok := row["status"]; ok {
 		row["status_int"] = memoryMessageStatusInt(val)
 		delete(row, "status")
@@ -2253,6 +2336,10 @@ func normalizeMemoryMessageRows(rows []map[string]interface{}) {
 		if val, ok := row["message_type_kwd"]; ok {
 			row["message_type"] = val
 			delete(row, "message_type_kwd")
+		}
+		if val, ok := row["fact_type_kwd"]; ok {
+			row["fact_type"] = val
+			delete(row, "fact_type_kwd")
 		}
 		if val, ok := row["status_int"]; ok {
 			row["status"] = memoryMessageStatusBool(val)
@@ -2852,6 +2939,7 @@ func convertSelectFields(output []string, isSkillIndex, isMemoryIndex bool) []st
 		"authors_tks":         "authors",
 		"authors_sm_tks":      "authors",
 		"message_type":        "message_type_kwd",
+		"fact_type":           "fact_type_kwd",
 	}
 	if isMemoryIndex {
 		fieldMapping["status"] = "status_int"
@@ -3223,8 +3311,7 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 
 		if memIndex && k == "session_id_contains" {
 			if text, ok := v.(string); ok {
-				pattern := strings.NewReplacer("'", `\x27`, `"`, `\x22`).Replace(regexp.QuoteMeta(text))
-				cond = append(cond, infinity.RegexFilter("session_id", pattern))
+				cond = append(cond, infinity.RegexFilter("session_id", regexp.QuoteMeta(text)))
 			}
 			continue
 		}
@@ -3236,7 +3323,7 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 				if prefix == "" {
 					continue
 				}
-				pattern := "^" + strings.NewReplacer("'", `\x27`, `"`, `\x22`).Replace(regexp.QuoteMeta(prefix))
+				pattern := "^" + regexp.QuoteMeta(prefix)
 				prefixConditions = append(prefixConditions, infinity.RegexFilter("id", pattern))
 			}
 			if len(prefixConditions) > 0 {
@@ -3245,10 +3332,25 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 			continue
 		}
 
-		// Handle must_not specially
+		// Numeric ranges: a map value carrying comparison operators becomes a
+		// range predicate, spelled the same way the update/delete path spells it
+		// (see buildFilterFromCondition). Without this branch the fallback below
+		// stringifies the map into `valid_at_flt='map[lte:1.9e+09]'`, i.e.
+		// compares a numeric column to a string: the as-of / window filter is
+		// lost, and the whole search can fail on the type mismatch.
+		if bounds, ok := v.(map[string]interface{}); ok && k != "must_not" {
+			if expr := buildNumericRangeCondition(k, bounds); expr != "" {
+				cond = append(cond, expr)
+			}
+			continue
+		}
+
+		// Handle must_not specially. Each exclusion in the list form is
+		// negated on its own: negating their conjunction would let a row that
+		// satisfies only one of them through.
 		if k == "must_not" {
-			if m, ok := v.(map[string]interface{}); ok {
-				if expr := equivalentConditionToStrRaw(m, tableColumns, memIndex); expr != "" {
+			for _, exclusion := range types.FilterExclusions(v) {
+				if expr := equivalentConditionToStrRaw(exclusion, tableColumns, memIndex); expr != "" {
 					cond = append(cond, "NOT ("+expr+")")
 				}
 			}
@@ -3330,6 +3432,8 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 
 		if k == "message_type" {
 			k = "message_type_kwd"
+		} else if k == "fact_type" {
+			k = "fact_type_kwd"
 		} else if k == "status" {
 			k = "status_int"
 		}
@@ -3978,6 +4082,8 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 			d["tag_kwd"] = strings.Join(utility.ConvertToStringSlice(v), "###")
 		case "message_type":
 			d["message_type_kwd"] = v
+		case "fact_type":
+			d["fact_type_kwd"] = v
 		case "status":
 			switch status := v.(type) {
 			case bool:

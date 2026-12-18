@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
 import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { useVisibleIntegrationChildren } from '@/ee/hooks/use-visible-integration-children';
@@ -43,7 +59,7 @@ export function NavItemLink({ item }: { item: NavItem }) {
     <NavItemTooltip collapsed={collapsed} label={t(item.labelKey)}>
       <Button
         asLink
-        to={item.path}
+        to={`${item.path}${item.search ?? ''}`}
         block={!collapsed}
         variant="ghost"
         aria-label={t(item.labelKey)}
@@ -159,8 +175,10 @@ export function CollapsibleNavGroup({
         <ul
           id={id}
           className={cn(
-            'mt-1 flex flex-col gap-1',
-            collapsed ? 'items-center' : 'max-md:items-center md:ps-2.5',
+            'mt-1 flex flex-col gap-1 transition-[padding-inline-start] duration-300 ease-in-out',
+            collapsed
+              ? 'items-center md:ps-0'
+              : 'max-md:items-center md:ps-2.5',
           )}
         >
           {items.map((child) => {
@@ -179,12 +197,12 @@ export function CollapsibleNavGroup({
                     className={cn(
                       'h-9 justify-start gap-2.5 rounded-xl px-3 text-sm',
                       collapsed
-                        ? 'size-9 justify-center p-0'
-                        : 'max-md:size-9 max-md:justify-center max-md:p-0',
+                        ? 'size-10 justify-center p-0'
+                        : 'max-md:size-10 max-md:justify-center max-md:p-0',
                       isChildActive && 'bg-bg-card text-text-primary',
                     )}
                   >
-                    {ChildIcon && <ChildIcon className="size-4 shrink-0" />}
+                    {ChildIcon && <ChildIcon className="size-5 shrink-0" />}
                     <span
                       className={cn(
                         'hidden truncate',

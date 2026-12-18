@@ -69,9 +69,9 @@ func IsUUID(uuid string) bool {
 
 // BaseModelName returns the bare model name of a (possibly composite) model
 // reference by stripping the trailing "@instance@provider" (or "@provider")
-// segments. The split is right-anchored so model names that legitimately
-// contain '@' (e.g. LM Studio quant suffixes) are preserved. Mirrors Python's
-// api/db/services/knowledgebase_service.py _base_model_name (rsplit("@", 2)[0]).
+// segments. The split is right-anchored (rsplit("@", 2)[0] semantics) so
+// model names that legitimately contain '@' (e.g. LM Studio quant suffixes)
+// are preserved.
 func BaseModelName(modelName string) string {
 	if idx := strings.LastIndex(modelName, "@"); idx > 0 {
 		base := modelName[:idx]
@@ -185,6 +185,23 @@ func ParseBytesString(s string) int64 {
 func IsValidString(v interface{}) bool {
 	str, ok := v.(string)
 	return ok && str != ""
+}
+
+// ParentChunkID returns the deterministic parent row identifier. NUL
+// separators make the dataset, document, and parent-text boundaries
+// unambiguous.
+func ParentChunkID(datasetID, docID, mom, imageIdentity string) string {
+	hasher := xxhash.New()
+	_, _ = hasher.WriteString(datasetID)
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.WriteString(docID)
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.WriteString(mom)
+	if imageIdentity != "" {
+		_, _ = hasher.Write([]byte{0})
+		_, _ = hasher.WriteString(imageIdentity)
+	}
+	return fmt.Sprintf("%016x", hasher.Sum64())
 }
 
 // ChunkID generates a deterministic chunk identifier matching Python's:

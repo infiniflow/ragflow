@@ -22,7 +22,23 @@ import (
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/ingestion/component/schema"
 )
+
+// GetStoredChunkEmbeddingText reconstructs the tokenizer input from a stored
+// chunk's original text and terms. It reports whether the input can be rebuilt
+// and contains text that the tokenizer would embed.
+func GetStoredChunkEmbeddingText(chunk schema.ChunkDoc, fields []string) (string, bool) {
+	for _, field := range fields {
+		switch field {
+		case "text", "questions", "keywords":
+		default:
+			return "", false
+		}
+	}
+	content := concatFields(chunk, fields)
+	return content, cleanEmbedText(content) != ""
+}
 
 // EmbedChunkText computes the embedding of a single chunk the way the
 // tokenizer component does for a whole document, so a vector produced outside
@@ -36,10 +52,7 @@ import (
 //     filename_embd_weight (mergeEmbeddingVectors), skipping the title when the
 //     document name is blank — exactly the call sites' rule.
 //
-// The embedded field is the chunk text, i.e. the tokenizer's default
-// fields=["text"]. A knowledgebase that configured the tokenizer to embed other
-// fields (questions, summary, …) is not reproduced here: those inputs are not
-// part of the chunk row an editor changes.
+// The caller supplies the content selected by the tokenizer's fields setting.
 //
 // It returns the engine vector field name ("q_<dim>_vec") together with the
 // vector. An empty field name means the chunk carried nothing to embed (a
@@ -65,6 +78,20 @@ func EmbedChunkText(
 	if strings.TrimSpace(trunc) == "" {
 		trunc = txt
 	}
+	// A blank document name contributes no title vector: the pipeline skips the
+	// title weighting entirely rather than embedding an empty title.
+	hasTitle := strings.TrimSpace(name) != ""
+	var titleVector []float64
+	if hasTitle {
+		results, err := embedder.Encode(ctx, []string{name})
+		if err != nil {
+			return "", nil, fmt.Errorf("embed chunk: encode title: %w", err)
+		}
+		if len(results) != 1 {
+			return "", nil, fmt.Errorf("embed chunk: encode title returned %d vectors for 1 input", len(results))
+		}
+		titleVector = results[0].Vector
+	}
 	contentResults, err := embedder.Encode(ctx, []string{trunc})
 	if err != nil {
 		return "", nil, fmt.Errorf("embed chunk: encode content: %w", err)
@@ -73,18 +100,8 @@ func EmbedChunkText(
 		return "", nil, fmt.Errorf("embed chunk: encode returned %d vectors for 1 input", len(contentResults))
 	}
 	merged := contentResults[0].Vector
-
-	// A blank document name contributes no title vector: the pipeline skips the
-	// title weighting entirely rather than embedding an empty title.
-	if strings.TrimSpace(name) != "" {
-		titleResults, err := embedder.Encode(ctx, []string{name})
-		if err != nil {
-			return "", nil, fmt.Errorf("embed chunk: encode title: %w", err)
-		}
-		if len(titleResults) != 1 {
-			return "", nil, fmt.Errorf("embed chunk: encode title returned %d vectors for 1 input", len(titleResults))
-		}
-		merged, err = mergeEmbeddingVectors(titleResults[0].Vector, contentResults[0].Vector, titleWeight)
+	if hasTitle {
+		merged, err = mergeEmbeddingVectors(titleVector, merged, titleWeight)
 		if err != nil {
 			return "", nil, fmt.Errorf("embed chunk: merge vectors: %w", err)
 		}

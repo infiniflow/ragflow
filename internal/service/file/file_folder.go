@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
@@ -171,8 +187,7 @@ func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfI
 	}, nil
 }
 
-// initDatasetDocs initializes dataset documents for tenant
-// This matches Python's FileService.init_dataset_docs method
+// initDatasetDocs initializes dataset documents for tenant.
 func (s *FileService) initDatasetDocs(ctx context.Context, rootID, tenantID string) error {
 	return s.fileDAO.InitDatasetDocs(ctx, dao.DB, rootID, tenantID, s.file2DocumentDAO)
 }
@@ -689,9 +704,7 @@ func (s *FileService) checkSourcesDisjoint(ctx context.Context, files []*entity.
 
 // renameLinkedDocuments renames every knowledgebase document linked to the
 // given file so the new name is reflected in all linked datasets. Only the
-// document name is synced: the Python reference (_rename_linked_documents in
-// api/apps/services/file_api_service.py) updates no other denormalized field
-// on rename.
+// document name is synced; no other denormalized field is updated on rename.
 func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName string) error {
 	informs, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 	if err != nil {

@@ -63,12 +63,14 @@ var knownChunkColumns = func() map[string]bool {
 
 var memoryFieldToColumn = map[string]string{
 	"message_type": "message_type_kwd",
+	"fact_type":    "fact_type_kwd",
 	"status":       "status_int",
 	"content":      "content_ltks",
 }
 
 var memoryColumnToField = map[string]string{
 	"message_type_kwd": "message_type",
+	"fact_type_kwd":    "fact_type",
 	"status_int":       "status",
 	"content_ltks":     "content",
 }
@@ -370,6 +372,9 @@ func normalizeImportantKeywordFields(fields map[string]interface{}) map[string]i
 
 func encodeUpdateValue(kind, columnName string, value interface{}) (interface{}, error) {
 	if vectorColumnPattern.MatchString(columnName) {
+		if value == nil {
+			return nil, nil
+		}
 		return encodeVector(value)
 	}
 	if kind == "chunk" || kind == "metadata" {

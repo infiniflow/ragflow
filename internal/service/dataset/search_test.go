@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -228,6 +244,7 @@ func matchesKnowledgeCompilationFilter(filter, row map[string]interface{}) bool 
 	return true
 }
 
+// TestFormatDatasetSearchChunksCompilationVisibility verifies visibility of compilation metadata including source_doc_ids.
 func TestFormatDatasetSearchChunksCompilationVisibility(t *testing.T) {
 	enabled, disabled := true, false
 	for _, tt := range []struct {
@@ -241,7 +258,7 @@ func TestFormatDatasetSearchChunksCompilationVisibility(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			chunks := []map[string]interface{}{
-				{"chunk_id": "compiled-1", "content_with_weight": "compiled content", "compile_kwd": "page_index", "vector": []float64{1}},
+				{"chunk_id": "compiled-1", "content_with_weight": "compiled content", "compile_kwd": "page_index", "source_doc_ids": []string{"doc-1"}, "vector": []float64{1}},
 				{"chunk_id": "ordinary-1", "content_with_weight": "ordinary content"},
 			}
 			formatDatasetSearchChunks(chunks, tt.include)
@@ -252,8 +269,18 @@ func TestFormatDatasetSearchChunksCompilationVisibility(t *testing.T) {
 			if present != tt.present || (present && kind != "page_index") {
 				t.Fatalf("compile_kwd = %v, present = %v; want present = %v", kind, present, tt.present)
 			}
+			sourceDocs, hasSourceDocs := chunks[0]["source_doc_ids"]
+			if hasSourceDocs != tt.present {
+				t.Fatalf("source_doc_ids present = %v, want present = %v", hasSourceDocs, tt.present)
+			}
+			if tt.present && !reflect.DeepEqual(sourceDocs, []string{"doc-1"}) {
+				t.Fatalf("source_doc_ids = %v, want [doc-1]", sourceDocs)
+			}
 			if _, present := chunks[1]["compile_kwd"]; present {
 				t.Fatalf("ordinary chunk has compilation marker: %#v", chunks[1])
+			}
+			if _, present := chunks[1]["source_doc_ids"]; present {
+				t.Fatalf("ordinary chunk has source_doc_ids: %#v", chunks[1])
 			}
 			if _, present := chunks[0]["vector"]; present {
 				t.Fatalf("API chunk still has vector: %#v", chunks[0])

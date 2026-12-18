@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -245,9 +261,13 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if method, _ := metadataFilter["method"].(string); method == "manual" && len(docIDs) == 0 {
 		// A bounded metadata selection can be intersected with the ACL in SQL,
 		// avoiding a full readable-document list before the intersection.
-		meta, metaErr := service.NewMetadataService().GetFlattedMetaByKBs(ctx, datasetIDs)
+		// The store is read lazily: the push-down normally answers this in one
+		// query, and a read failure keeps the old behaviour (the shortcut is
+		// skipped and the readable scope is resolved below instead).
+		candidates, metaErr := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter,
+			service.NewMetadataService().Loader(datasetIDs), question, nil, nil, datasetIDs)
 		if metaErr == nil {
-			manualCandidates = service.ApplyMetaDataFilter(ctx, metadataFilter, meta, question, nil, nil, datasetIDs)
+			manualCandidates = candidates
 			const maxMetadataACLCandidates = 1000
 			if len(manualCandidates) > 0 && len(manualCandidates) <= maxMetadataACLCandidates && manualCandidates[0] != service.NoMatchDocIDSentinel {
 				readableIDs, err := service.ListReadableDocumentIDs(ctx, datasetIDs, manualCandidates)
@@ -261,8 +281,15 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 		}
 	}
+	// coveredAllDocuments is set only when the readable list provably equals
+	// every document row of the datasets, read in the same snapshot. The checks
+	// below only narrow docIDs further, so a narrowed list can no longer stand
+	// for the whole dataset and the flag is dropped when the length changes.
+	coveredAllDocuments := false
+	listedDocuments := 0
 	if !metadataApplied {
-		docIDs, err = service.ListReadableDocumentIDs(ctx, datasetIDs, docIDs)
+		docIDs, coveredAllDocuments, err = service.ListReadableDocumentScope(ctx, datasetIDs, docIDs)
+		listedDocuments = len(docIDs)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
 		}
@@ -287,14 +314,20 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 	if !metadataApplied && len(metadataFilter) > 0 && manualCandidates == nil && len(docIDs) > 0 {
 		metadataSvc := service.NewMetadataService()
-		flattedMeta, err := metadataSvc.GetFlattedMetaByKBs(ctx, datasetIDs)
-		if err != nil {
-			common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
-			flattedMeta = make(common.MetaData)
+		// The store is read lazily. A read failure keeps the old behaviour: warn
+		// and filter over an empty view (no results) rather than searching
+		// unfiltered, which would return the documents the user excluded.
+		load := func(ctx context.Context) (common.MetaData, []string, error) {
+			flattedMeta, universe, err := metadataSvc.GetFlattedMetaByKBsWithDocIDs(ctx, datasetIDs)
+			if err != nil {
+				common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
+				return make(common.MetaData), nil, nil
+			}
+			return flattedMeta, universe, nil
 		}
 		// nil means the metadata filter produced no scope at all, so the
 		// request keeps the document scope it came with.
-		if filteredDocIDs := service.ApplyMetaDataFilter(ctx, metadataFilter, flattedMeta, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
+		if filteredDocIDs, _ := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter, load, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
 			docIDs = filteredDocIDs
 		}
 	}
@@ -302,6 +335,15 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		emptyLabels := map[string]float64{}
 		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
 	}
+
+	// A whole-dataset search hands the engine every readable document id as a
+	// doc_id terms filter, which exceeds the terms-query ceiling on a large
+	// corpus. When the readable set provably covers the whole dataset, the id
+	// list says nothing the kb_id filter does not already say, so drop it. A
+	// partial grant keeps the list and with it the per-document restriction, and
+	// so does any narrowing applied above: it can only shrink docIDs, so a
+	// changed length means the list no longer stands for the dataset.
+	elideDocScope := coveredAllDocuments && len(docIDs) == listedDocuments
 
 	// Apply cross_languages and keyword extraction
 	modifiedQuestion := question
@@ -333,19 +375,17 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	metadataSvc := service.NewMetadataService()
 	labels := metadataSvc.LabelQuestion(ctx, modifiedQuestion, kbRecords)
 
-	// Resolve retrieval models under group failover: when exactly one of the
-	// two model references is a gp- group, an invocation failure flips that
-	// group's current member inactive and the whole retrieval retries once on
-	// the next member. With both behind groups the failing side cannot be
-	// told apart from the error alone, so failover only covers the
-	// single-group case.
+	// Each gp- group gets its own failover layer: an embedding failure flips
+	// and cascades the embedding group, a rerank failure flips and cascades the
+	// rerank group. The pipeline is read-only, so replay is safe.
 	embdRef := kbRecords[0].EmbdID
-	failoverType, failoverRef := nlp.RetrievalFailoverTarget(embdRef, rerankID)
+	targets := nlp.RetrievalFailoverTargets(embdRef, rerankID, tenantIDs[0], rerankFailoverTenantID)
 
 	runRetrieval := func(ctx context.Context, embeddingModel *modelModule.EmbeddingModel, rerankModel *modelModule.RerankModel) (*service.SearchDatasetsResponse, error) {
 		retrievalReq := &nlp.RetrievalRequest{
 			TenantIDs:                  tenantIDs,
 			Question:                   modifiedQuestion,
+			DiversifyDatasets:          req.DiversifyDatasets,
 			KbIDs:                      datasetIDs,
 			DocIDs:                     docIDs,
 			DocumentPermissionsChecked: true,
@@ -362,8 +402,13 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			Highlight:                  req.Highlight,
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
 		}
+		if req.BoostEvidence {
+			retrievalReq.EvidenceQuery = question
+		}
 		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
-		if includeDatasetProducts {
+		if elideDocScope {
+			retrievalReq.DocIDs = nil
+		} else if includeDatasetProducts {
 			// Dataset artifacts use dataset IDs instead of source document IDs.
 			retrievalReq.DocIDs = append(slices.Clone(docIDs), datasetIDs...)
 		}
@@ -379,7 +424,14 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
 		}
 
-		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
+		if req.BoostEvidence || req.DiversifyDatasets {
+			// Evidence or diversification ordered this page; parent expansion
+			// must keep that order instead of re-sorting by children's average
+			// similarity.
+			filteredChunks = nlp.RetrievalByChildrenKeepingOrder(filteredChunks, tenantIDs, d.docEngine, ctx)
+		} else {
+			filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
+		}
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
 
 		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))
@@ -394,7 +446,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}, nil
 	}
 
-	if failoverType == 0 {
+	if len(targets) == 0 {
 		// Get embedding model
 		var embeddingModel *modelModule.EmbeddingModel
 		if embdRef != "" {
@@ -414,14 +466,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		return runRetrieval(ctx, embeddingModel, rerankModel)
 	}
 
-	// The retrieval is a read-only pipeline (question embedding, engine
-	// query, optional rerank), so an invocation failure can safely replay it
-	// on the next group member.
-	type retrievalModels struct {
-		embedding *modelModule.EmbeddingModel
-		rerank    *modelModule.RerankModel
-	}
-	resolveModels := func(ctx context.Context) (*retrievalModels, error) {
+	resolveModels := func(ctx context.Context) (*nlp.RetrievalModels, error) {
 		var embeddingModel *modelModule.EmbeddingModel
 		if embdRef != "" {
 			m, rerr := modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), embdRef)
@@ -438,32 +483,18 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 			rerankModel = m
 		}
-		return &retrievalModels{embedding: embeddingModel, rerank: rerankModel}, nil
+		return &nlp.RetrievalModels{Embedding: embeddingModel, Rerank: rerankModel}, nil
 	}
-	// Only flip when the failing side is the model behind the group: document
-	// engine outages and request errors say nothing about the member's health,
-	// so they must not deactivate a healthy member.
-	failoverCanRetry := nlp.RetrievalFailoverCanRetry(failoverType)
 	var result *service.SearchDatasetsResponse
-	failoverTenantID := tenantIDs[0]
-	if failoverType == entity.ModelTypeRerank {
-		failoverTenantID = rerankFailoverTenantID
-	}
-	err = dao.InvokeWithGroupFailover(ctx, dao.DB, failoverTenantID, failoverType, failoverRef,
-		resolveModels, nil,
-		func(ctx context.Context, resolved *retrievalModels) error {
-			resp, invErr := runRetrieval(ctx, resolved.embedding, resolved.rerank)
+	err = nlp.InvokeRetrievalWithFailover(ctx, dao.DB, targets, resolveModels,
+		func(ctx context.Context, resolved *nlp.RetrievalModels) error {
+			resp, invErr := runRetrieval(ctx, resolved.Embedding, resolved.Rerank)
 			if invErr != nil {
 				return invErr
 			}
 			result = resp
 			return nil
-		}, func(m *retrievalModels) string {
-			if failoverType == entity.ModelTypeEmbedding {
-				return m.embedding.ModelID
-			}
-			return m.rerank.ModelID
-		}, failoverCanRetry)
+		})
 	if err != nil {
 		return nil, err
 	}
@@ -484,6 +515,7 @@ func formatDatasetSearchChunks(filteredChunks []map[string]interface{}, includeC
 	for i := range filteredChunks {
 		if includeCompiledChunks != nil && !*includeCompiledChunks {
 			delete(filteredChunks[i], "compile_kwd")
+			delete(filteredChunks[i], "source_doc_ids")
 		}
 		delete(filteredChunks[i], "vector")
 		for oldKey, newKey := range keyMapping {

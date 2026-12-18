@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -28,8 +30,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Synonym provides synonym lookup functionality
-// Reference: rag/nlp/synonym.py Dealer class
+// Synonym provides synonym lookup functionality.
 type Synonym struct {
 	lookupNum  atomic.Int64
 	loadTm     time.Time
@@ -45,8 +46,7 @@ type Client interface {
 	Get(key string) (string, error)
 }
 
-// NewSynonym creates a new Synonym instance
-// Reference: synonym.py Dealer.__init__
+// NewSynonym creates a new Synonym instance.
 // wordnetDir: path to wordnet directory (e.g., "/usr/share/infinity/resource/wordnet").
 //
 //	If empty, WordNet will not be initialized.
@@ -103,10 +103,6 @@ func NewSynonym(redis Client, resPath string, wordnetDir string) *Synonym {
 		common.Warn("Missing synonym.json", zap.Error(err))
 	}
 
-	if redis == nil {
-		common.Warn("Realtime synonym is disabled, since no redis connection.")
-	}
-
 	if len(s.dictionary) == 0 {
 		common.Warn("Fail to load synonym")
 	}
@@ -116,8 +112,7 @@ func NewSynonym(redis Client, resPath string, wordnetDir string) *Synonym {
 	return s
 }
 
-// load loads synonyms from Redis if available
-// Reference: synonym.py Dealer.load
+// load loads synonyms from Redis if available.
 func (s *Synonym) load() {
 	//if s.redis == nil {
 	//	return
@@ -154,8 +149,7 @@ var (
 	alphaOnlyRe  = regexp.MustCompile(`^[a-z]+$`)
 )
 
-// Lookup looks up synonyms for a given token
-// Reference: synonym.py Dealer.lookup
+// Lookup looks up synonyms for a given token.
 func (s *Synonym) Lookup(tk string, topN int) []string {
 	if tk == "" {
 		return []string{}

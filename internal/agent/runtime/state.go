@@ -23,10 +23,10 @@
 // owns the registered component implementations; both read/write
 // CanvasState through this package.
 //
-// Concurrency: a single sync.RWMutex guards every map in CanvasState
-// (plan §2.5 — "start simple"). Helper methods (GetVar / SetVar /
-// ReadVars / Snapshot / etc.) lock internally; callers should not
-// access the exported map fields directly from concurrent run paths.
+// Concurrency: a single sync.RWMutex guards every map in CanvasState.
+// Helper methods (GetVar / SetVar / ReadVars / Snapshot / etc.) lock
+// internally; callers should not access the exported map fields directly from
+// concurrent run paths.
 package runtime
 
 import (
@@ -246,7 +246,7 @@ func (s *CanvasState) UnmarshalJSON(b []byte) error {
 
 // GetVar resolves a variable reference to its current value.
 //
-// Supported forms (matches plan §2.5 + agent/canvas.py:168-239):
+// Supported forms:
 //
 //	"cpn_id@param"        — Outputs[cpn_id][param]
 //	"cpn_id@param.path"   — dot-path traversal on Outputs[cpn_id][param]

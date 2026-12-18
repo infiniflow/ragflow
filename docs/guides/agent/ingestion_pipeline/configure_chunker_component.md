@@ -14,6 +14,31 @@ After **Parser**, choose **Token Chunker** or **Title Chunker** through the outg
 
 The custom pipeline's connection menu offers **Token Chunker** and **Title Chunker**. Built-in previews can display other names, such as **Manual Chunker**; those names are not additional choices in the custom pipeline's add menu. A canvas supports one chunking component, so the menu no longer offers another after one has been added.
 
+## Image strategy
+
+Choose **Image strategy** on the chunker that produces the final chunks. The setting appears when the parser can supply individual figures in reading order or by spreadsheet row. Supported inputs include PDF, Word, HTML, Markdown, slides, EPUB and XLSX. A text-only parse or a page screenshot alone cannot supply inline figures.
+
+- **Standard** (default) uses the chunker's usual handling of images and previews.
+- **Image references** uses the chunker's usual text splitting rules, then places each figure at its original position in the resulting text. Image captions do not count toward the chunk size. For example, if a single chunk contains a description, two diagrams and a conclusion, retrieving the conclusion also returns both diagrams in reading order. Text overlap does not duplicate images. An image without a reliable owner, such as one between ambiguous Q&A pairs, can remain separate.
+
+For XLSX files, choose the built-in **Table** template. In **Parser**, select **DeepDOC** for **Spreadsheet**. Then open **Table Chunker** and set **Image strategy** to **Image references**.
+
+**Table Chunker** uses the worksheet and original data row to match each picture to a chunk. Pictures appear below the table. Pictures anchored to a header or a row without data stay separate. Switching strategies preserves row grouping and the **Include header and caption in each chunk** setting.
+
+Image references work without a vision model. The **Image context window** is hidden in this mode. Its value is retained for switching back to Standard. The **Table context window** still applies where available. Reparse existing documents after changing the strategy.
+
+In a custom pipeline, connect the parser directly to the chunker. In a pipeline with an intermediate Page Chunker that groups slides, set the strategy only on the final chunker. In `parser_config`, use the actual component ID as the key.
+
+```json
+{
+  "TokenChunker:ModernPetsKneel": {
+    "image_strategy": "references",
+    "table_context_size": 128,
+    "image_context_size": 32
+  }
+}
+```
+
 ## Token Chunker
 
 Use token-based chunking for text without reliable section structure. Click the node to open its panel, then choose **Delimiters** to configure splitting or **One** to keep the content together. The splitting controls below are shown in Delimiters mode; One hides them.
@@ -23,7 +48,7 @@ Use token-based chunking for text without reliable section structure. Click the 
 | Delimiters / One | Choose delimiter-based splitting or keep the content as one chunk. |
 | Recommended chunk size | Target chunk length in tokens. Defaults to `512`; the control supports `1`–`2048`. |
 | Overlapped percent (%) | Adds overlapping text between adjacent chunks. Defaults to `0`; the control supports `0`–`30`. |
-| Image & table context window | Number of tokens taken before and after an image or table as context. Defaults to `0`; the slider ranges from `0` to `256`. |
+| Image context window / Table context window | Number of tokens taken before and after an image or table as context. Defaults to `0`; the slider ranges from `0` to `256`. |
 | Delimiters | Defaults to `\n`, `!`, `?`, `;`, `。`, `；`, `！`, and `？`. Each entry is a separate delimiter. Edit or remove entries, or click **Add** for another delimiter; check the **Splits at** preview. |
 | Child chunk are used for retrieval | Splits parent chunks into smaller retrieval chunks using **Child delimiters**, which appear after enabling the switch. Disabled by default. For line-based child chunks, enable it and add `\n`. |
 

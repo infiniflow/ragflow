@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   initialKeywordsSimilarityWeightValue,
   initialSimilarityThresholdValue,
@@ -376,6 +392,84 @@ export const initialSearch1APICrawlValues = {
     json: {
       value: {},
       type: 'object',
+    },
+  },
+};
+
+export enum SearchApiTimePeriod {
+  Any = 'any',
+  LastHour = 'last_hour',
+  LastDay = 'last_day',
+  LastWeek = 'last_week',
+  LastMonth = 'last_month',
+  LastYear = 'last_year',
+}
+
+export const initialSearchApiValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_period: SearchApiTimePeriod.Any,
+  country: 'us',
+  language: 'en',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum OctenTimeRange {
+  Any = 'any',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialOctenSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_range: OctenTimeRange.Any,
+  top_n: 5,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum TinyFishDomainType {
+  Web = 'web',
+  News = 'news',
+  ResearchPaper = 'research_paper',
+}
+
+export const initialTinyFishSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  domain_type: TinyFishDomainType.Web,
+  location: '',
+  language: '',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
     },
   },
 };
@@ -855,8 +949,8 @@ export const initialTavilyValues = {
 export const initialQueritValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
-  count: 10,
-  chunks_per_doc: 3,
+  count: undefined,
+  chunks_per_doc: undefined,
   site_include: [],
   site_exclude: [],
   time_range: '',
@@ -1025,6 +1119,9 @@ export const RestrictedUpstreamMap = {
   [Operator.SofyaSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APISearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APICrawl]: [Operator.Begin],
+  [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.TinyFishSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
@@ -1091,6 +1188,9 @@ export const NodeMap = {
   [Operator.SofyaSearch]: 'ragNode',
   [Operator.Search1APISearch]: 'ragNode',
   [Operator.Search1APICrawl]: 'ragNode',
+  [Operator.TinyFishSearch]: 'ragNode',
+  [Operator.SearchApiSearch]: 'ragNode',
+  [Operator.OctenSearch]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',
@@ -1126,6 +1226,10 @@ export const NodeMap = {
   [Operator.ManualChunker]: 'chunkerNode',
   [Operator.Extractor]: 'contextNode',
   [Operator.Compiler]: 'compilationNode',
+  // The memory pipeline's message node: Begin feeds it the conversation of the
+  // memory task, and it cuts that conversation into the windows the compiler
+  // batches over. It is not a begin node — Begin is.
+  [Operator.MemoryMessage]: 'messageNode',
   [Operator.DataOperations]: 'dataOperationsNode',
   [Operator.ListOperations]: 'listOperationsNode',
   [Operator.VariableAssigner]: 'variableAssignerNode',

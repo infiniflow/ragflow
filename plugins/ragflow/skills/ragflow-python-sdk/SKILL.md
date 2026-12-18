@@ -13,10 +13,10 @@ References: `docs/references/python_api_reference.md`,
 `docs/references/http_api_reference.md`, `sdk/python/ragflow_sdk/`.
 
 ```bash
-python3.13 -m pip install "ragflow-sdk>=1.0.0,<2" openai
+python3.13 -m pip install "ragflow-sdk>=1.1.0,<2" openai
 ```
 
-The repository SDK is version 1.0.0 and requires Python 3.13.
+The repository SDK is version 1.1.0 and requires Python 3.13.
 
 ```python
 import os

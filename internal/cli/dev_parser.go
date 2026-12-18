@@ -375,6 +375,31 @@ func (p *Parser) parseDevRemoveChunk() (*Command, error) {
 }
 
 // Internal CLI for GO
+// parseAPIResyncDataset parses: RESYNC DATASET 'name'
+//
+// Rebuilds the dataset's index by re-ingesting every enabled document.
+func (p *Parser) parseAPIResyncDataset() (*Command, error) {
+	p.nextToken() // consume RESYNC
+
+	if p.curToken.Type != TokenDataset {
+		return nil, fmt.Errorf("expected DATASET after RESYNC, got %s", p.curToken.Value)
+	}
+	p.nextToken()
+
+	datasetName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume the dataset name
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	cmd := NewCommand("api_resync_dataset")
+	cmd.Params["dataset_name"] = datasetName
+	return cmd, nil
+}
+
 // parseDevDropChunkStore parses: DROP CHUNK STORE for Dataset 'name'
 func (p *Parser) parseDevDropChunkStore() (*Command, error) {
 	p.nextToken() // consume CHUNK STORE

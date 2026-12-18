@@ -39,6 +39,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service/nlp"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -411,8 +412,22 @@ func TestNLPRetrievalAdapter_RequestKeepsEveryDatasetTenant(t *testing.T) {
 	}
 }
 
+func TestNLPRetrievalAdapter_SearchRequiresTenantContext(t *testing.T) {
+	adapter := &NLPRetrievalAdapter{svc: &nlp.RetrievalService{}}
+	state := runtime.NewCanvasState("run-1", "session-1")
+	state.SeedIdentity("user-1", "")
+	ctx := runtime.WithState(t.Context(), state)
+
+	_, err := adapter.Search(ctx, nil, RetrievalRequest{
+		Query: "hello", DatasetIDs: []string{"kb-1"}, TenantID: "request-tenant",
+	})
+	if !errors.Is(err, permission.ErrPermissionDenied) {
+		t.Fatalf("Search error = %v, want permission denial for missing tenant context", err)
+	}
+}
+
 func TestNLPRetrievalAdapter_SearchRequiresDatasetUsePermission(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -496,11 +511,9 @@ func TestNLPRetrievalAdapter_ResolveDatasetsUsesDatasetTenants(t *testing.T) {
 }
 
 func TestValidateEmbeddingModelsRejectsDifferentTenantModels(t *testing.T) {
-	firstID := "tenant-embedding-1"
-	secondID := "tenant-embedding-2"
 	err := validateEmbeddingModels(t.Context(), nil, []*entity.Knowledgebase{
-		{ID: "kb-1", TenantID: "tenant-1", TenantEmbdID: &firstID},
-		{ID: "kb-2", TenantID: "tenant-1", TenantEmbdID: &secondID},
+		{ID: "kb-1", TenantID: "tenant-1", EmbdID: "tenant-embedding-1"},
+		{ID: "kb-2", TenantID: "tenant-1", EmbdID: "tenant-embedding-2"},
 	})
 	if err == nil {
 		t.Fatal("expected different tenant embedding models to be rejected")
