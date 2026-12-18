@@ -130,3 +130,26 @@ func TestGoogleModelChatStreamlyNoThinkingLeavesThinkingConfigUnset(t *testing.T
 		t.Errorf("thinkingConfig sent with thinking off: %s", body)
 	}
 }
+
+func TestGoogleGenerateContentConfigThinkingOnlyForThinkingModels(t *testing.T) {
+	thinking := true
+	for model, want := range map[string]bool{
+		"gemini-2.5-flash":                    true,
+		"models/gemini-2.5-pro":               true,
+		"google/gemini-3.5-flash":             true,
+		"gemini-2.0-flash-thinking-exp-01-21": true,
+		"gemini-2.0-flash":                    false,
+		"models/gemini-2.0-flash-lite":        false,
+		"gemini-1.5-pro":                      false,
+		"gemma-3-27b-it":                      false,
+	} {
+		cfg, err := googleGenerateContentConfig(model, &ChatConfig{Thinking: &thinking}, nil)
+		if err != nil {
+			t.Fatalf("%s: googleGenerateContentConfig error = %v", model, err)
+		}
+		got := cfg != nil && cfg.ThinkingConfig != nil
+		if got != want {
+			t.Errorf("%s: thinkingConfig set = %v, want %v", model, got, want)
+		}
+	}
+}

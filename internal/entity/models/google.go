@@ -319,7 +319,7 @@ func googleFunctionResponse(content interface{}) map[string]any {
 	}
 }
 
-func googleGenerateContentConfig(chatModelConfig *ChatConfig, systemInstruction *genai.Content) (*genai.GenerateContentConfig, error) {
+func googleGenerateContentConfig(modelName string, chatModelConfig *ChatConfig, systemInstruction *genai.Content) (*genai.GenerateContentConfig, error) {
 	cfg := &genai.GenerateContentConfig{SystemInstruction: systemInstruction}
 	if chatModelConfig != nil {
 		if chatModelConfig.Temperature != nil {
@@ -339,7 +339,7 @@ func googleGenerateContentConfig(chatModelConfig *ChatConfig, systemInstruction 
 		if chatModelConfig.Stop != nil {
 			cfg.StopSequences = *chatModelConfig.Stop
 		}
-		if chatModelConfig.Thinking != nil && *chatModelConfig.Thinking {
+		if chatModelConfig.Thinking != nil && *chatModelConfig.Thinking && googleSupportsThinking(modelName) {
 			cfg.ThinkingConfig = &genai.ThinkingConfig{IncludeThoughts: true}
 		}
 		if tools := googleTools(chatModelConfig.Tools); len(tools) > 0 {
@@ -354,6 +354,20 @@ func googleGenerateContentConfig(chatModelConfig *ChatConfig, systemInstruction 
 		return nil, nil
 	}
 	return cfg, nil
+}
+
+// googleSupportsThinking reports whether a Gemini model accepts thinkingConfig.
+// Gemini 1.x and 2.0 models reject it, except the 2.0 thinking experiments.
+func googleSupportsThinking(modelName string) bool {
+	name := strings.ToLower(strings.TrimSpace(modelName))
+	name = name[strings.LastIndex(name, "/")+1:]
+	if !strings.HasPrefix(name, "gemini-") {
+		return false
+	}
+	if strings.Contains(name, "thinking") {
+		return true
+	}
+	return !strings.HasPrefix(name, "gemini-1.") && !strings.HasPrefix(name, "gemini-2.0") && name != "gemini-pro" && name != "gemini-pro-vision"
 }
 
 // googleThoughtText joins the text of the parts Gemini marks as thoughts in the
@@ -517,7 +531,7 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	if err != nil {
 		return nil, err
 	}
-	generateContentConfig, err := googleGenerateContentConfig(chatModelConfig, systemInstruction)
+	generateContentConfig, err := googleGenerateContentConfig(modelName, chatModelConfig, systemInstruction)
 	if err != nil {
 		return nil, err
 	}
@@ -564,7 +578,7 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	if err != nil {
 		return err
 	}
-	generateContentConfig, err := googleGenerateContentConfig(chatModelConfig, systemInstruction)
+	generateContentConfig, err := googleGenerateContentConfig(modelName, chatModelConfig, systemInstruction)
 	if err != nil {
 		return err
 	}
