@@ -122,6 +122,7 @@ func PageConcurrency() int {
 type pageTask struct {
 	parser      *Parser
 	engine      pdf.PDFEngine
+	renderer    PageRenderer
 	pageNumber  int
 	docAnalyzer pdf.DocAnalyzer
 	tb          pdf.TableBuilder
@@ -186,7 +187,7 @@ func parserPageWorkerPool() *utility.WorkerPool[pageTask, pageResult] {
 		pagePool = utility.NewWorkerPool(workers, workers*pageWorkerQueueFactor,
 			func(ctx context.Context, task pageTask) (pageResult, error) {
 				defer task.progress.finish()
-				return task.parser.processPage(ctx, task.engine, task.pageNumber,
+				return task.parser.processPageWithRenderer(ctx, task.engine, task.renderer, task.pageNumber,
 					task.docAnalyzer, task.tb), nil
 			})
 	})

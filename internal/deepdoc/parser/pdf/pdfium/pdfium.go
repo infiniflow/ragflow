@@ -201,121 +201,127 @@ func PageSizes(ctx context.Context, pdfData []byte, pageIndexes []int) (sizes ma
 	return
 }
 
+// RenderPage renders zero-based pageIdx from this open PDFium document at dpi,
+// reusing the loaded FPDF_DOCUMENT handle instead of copying and reparsing the
+// PDF bytes on every page. All PDFium calls are serialized by pdfsync.Mu.
+func (d *Document) RenderPage(pageIdx int, dpi float64) (out *image.RGBA, err error) {
+	if d == nil {
+		return nil, errors.New("pdfium: document is closed")
+	}
+	pdfsync.With(func() {
+		if d.handle == nil {
+			err = errors.New("pdfium: document is closed")
+			return
+		}
+		out, err = renderLoadedPage(d.handle, pageIdx, dpi)
+	})
+	return out, err
+}
+
 // RenderPage renders a single page of a PDF to an *image.RGBA at the given DPI.
 // pdfData is the raw PDF bytes, pageIdx is 0-based.
 func RenderPage(pdfData []byte, pageIdx int, dpi float64) (out *image.RGBA, err error) {
+	if len(pdfData) == 0 {
+		return nil, errors.New("pdfium: empty pdf data")
+	}
+	if len(pdfData) > math.MaxInt32 {
+		return nil, fmt.Errorf("pdfium: pdf data length %d exceeds C int limit", len(pdfData))
+	}
 	pdfsync.With(func() {
 		Init()
-		_, page, pw, ph, closeAll, e := openPage(pdfData, pageIdx)
-		if e != nil {
-			err = e
+		cData := C.CBytes(pdfData)
+		defer C.free(cData)
+
+		doc := C.FPDF_LoadMemDocument(cData, C.int(len(pdfData)), nil)
+		if doc == nil {
+			err = fmt.Errorf("pdfium: FPDF_LoadMemDocument returned nil")
 			return
 		}
-		defer closeAll()
+		defer C.FPDF_CloseDocument(doc)
 
-		scale := dpi / 72.0
-		pxW := int(math.Round(pw * scale))
-		pxH := int(math.Round(ph * scale))
-
-		// Reject absurd pages before pdfium allocates the bitmap. RenderPage
-		// holds two buffers at peak: pdfium's pxH*stride bitmap and the
-		// image.NewRGBA copy (4 bytes/pixel each), so budget 8 bytes/pixel.
-		const maxRenderBytes = 1 << 30
-		if int64(pxW)*int64(pxH)*8 > maxRenderBytes {
-			err = fmt.Errorf("pdfium: page %d render buffers %dx%d exceed %d bytes", pageIdx, pxW, pxH, maxRenderBytes)
-			return
-		}
-
-		bitmap := C.FPDFBitmap_Create(C.int(pxW), C.int(pxH), 1) // 1 = RGBA
-		if bitmap == nil {
-			err = fmt.Errorf("pdfium: FPDFBitmap_Create(%d,%d) returned nil", pxW, pxH)
-			return
-		}
-		defer C.FPDFBitmap_Destroy(bitmap)
-
-		// Fill with opaque white before rendering, so transparent areas
-		// (e.g. outside crop box) are white rather than undefined.
-		stride := int(C.FPDFBitmap_GetStride(bitmap))
-		buf := C.FPDFBitmap_GetBuffer(bitmap)
-		if stride <= 0 || buf == nil {
-			err = fmt.Errorf("pdfium: bitmap %dx%d has invalid buffer (stride %d)", pxW, pxH, stride)
-			return
-		}
-		// pdfium owns a pxH*stride byte buffer. Describe it directly instead of
-		// slicing a fixed [1<<30]byte array, which panicked on large pages.
-		pixels := unsafe.Slice((*byte)(buf), pxH*stride)
-		for i := range pixels {
-			pixels[i] = 255
-		}
-
-		// FPDF_ANNOT (0x01) — render annotations.
-		// FPDF_LCD_TEXT (0x02) — upgrade text from pdfium's default grayscale
-		// anti-aliasing to LCD sub-pixel AA, matching Python pdfplumber's
-		// antialiased text more closely. (pdfium anti-aliases by default; 0x02
-		// only refines text AA. It does NOT affect vector/figure rendering, which
-		// is why dense figure pages keep their ~0.7px raster residual.)
-		C.FPDF_RenderPageBitmap(bitmap, page, 0, 0, C.int(pxW), C.int(pxH), 0, 0x01|0x02)
-
-		// pdfium outputs BGRA; convert to RGBA.
-		img := image.NewRGBA(image.Rect(0, 0, pxW, pxH))
-		for y := 0; y < pxH; y++ {
-			for x := 0; x < pxW; x++ {
-				off := y*stride + x*4
-				img.SetRGBA(x, y, color.RGBA{
-					R: pixels[off+2], // B
-					G: pixels[off+1], // G
-					B: pixels[off],   // R
-					A: 255,
-				})
-			}
-		}
-		out = img
+		out, err = renderLoadedPage(doc, pageIdx, dpi)
 	})
-	return
+	return out, err
 }
 
-// openPage opens a document and page, returning post-rotation dimensions
-// and a cleanup function.  Callers must call closeAll() to free resources.
-func openPage(pdfData []byte, pageIdx int) (
-	doc C.FPDF_DOCUMENT,
-	page C.FPDF_PAGE,
-	pw, ph float64,
-	closeAll func(),
-	err error,
-) {
-	cData := C.CBytes(pdfData)
-
-	doc = C.FPDF_LoadMemDocument(unsafe.Pointer(cData), C.int(len(pdfData)), nil)
-	if doc == nil {
-		C.free(cData)
-		err = fmt.Errorf("pdfium: FPDF_LoadMemDocument returned nil")
-		return
+// renderLoadedPage renders pageIdx from an already-open FPDF_DOCUMENT.
+// Caller MUST hold pdfsync.Mu.
+func renderLoadedPage(doc C.FPDF_DOCUMENT, pageIdx int, dpi float64) (*image.RGBA, error) {
+	if pageIdx < 0 {
+		return nil, fmt.Errorf("pdfium: invalid page index %d", pageIdx)
 	}
-
-	page = C.FPDF_LoadPage(doc, C.int(pageIdx))
+	page := C.FPDF_LoadPage(doc, C.int(pageIdx))
 	if page == nil {
-		C.FPDF_CloseDocument(doc)
-		C.free(cData)
-		err = fmt.Errorf("pdfium: FPDF_LoadPage(%d) returned nil", pageIdx)
-		return
+		return nil, fmt.Errorf("pdfium: FPDF_LoadPage(%d) returned nil", pageIdx)
 	}
+	defer C.FPDF_ClosePage(page)
 
-	pw = float64(C.FPDF_GetPageWidth(page))
-	ph = float64(C.FPDF_GetPageHeight(page))
+	pw := float64(C.FPDF_GetPageWidth(page))
+	ph := float64(C.FPDF_GetPageHeight(page))
 	if pw <= 0 || ph <= 0 {
-		C.FPDF_ClosePage(page)
-		C.FPDF_CloseDocument(doc)
-		C.free(cData)
-		err = fmt.Errorf("pdfium: invalid page dimensions %.1fx%.1f", pw, ph)
-		return
+		return nil, fmt.Errorf("pdfium: invalid page dimensions %.1fx%.1f", pw, ph)
+	}
+	if dpi <= 0 || math.IsNaN(dpi) || math.IsInf(dpi, 0) {
+		return nil, fmt.Errorf("pdfium: invalid dpi %v", dpi)
 	}
 
-	closeAll = func() {
-		C.FPDF_ClosePage(page)
-		C.FPDF_CloseDocument(doc)
-		C.free(cData)
+	scale := dpi / 72.0
+	pxW := int(math.Round(pw * scale))
+	pxH := int(math.Round(ph * scale))
+	if pxW <= 0 || pxH <= 0 {
+		return nil, fmt.Errorf("pdfium: page %d invalid pixel dimensions %dx%d", pageIdx, pxW, pxH)
 	}
-	return
+
+	// Reject absurd pages before pdfium allocates the bitmap. RenderPage
+	// holds two buffers at peak: pdfium's pxH*stride bitmap and the
+	// image.NewRGBA copy (4 bytes/pixel each), so budget 8 bytes/pixel.
+	const maxRenderBytes = 1 << 30
+	if int64(pxW)*int64(pxH)*8 > maxRenderBytes {
+		return nil, fmt.Errorf("pdfium: page %d render buffers %dx%d exceed %d bytes", pageIdx, pxW, pxH, maxRenderBytes)
+	}
+
+	bitmap := C.FPDFBitmap_Create(C.int(pxW), C.int(pxH), 1) // 1 = RGBA
+	if bitmap == nil {
+		return nil, fmt.Errorf("pdfium: FPDFBitmap_Create(%d,%d) returned nil", pxW, pxH)
+	}
+	defer C.FPDFBitmap_Destroy(bitmap)
+
+	// Fill with opaque white before rendering, so transparent areas
+	// (e.g. outside crop box) are white rather than undefined.
+	stride := int(C.FPDFBitmap_GetStride(bitmap))
+	buf := C.FPDFBitmap_GetBuffer(bitmap)
+	if stride <= 0 || buf == nil {
+		return nil, fmt.Errorf("pdfium: bitmap %dx%d has invalid buffer (stride %d)", pxW, pxH, stride)
+	}
+	// pdfium owns a pxH*stride byte buffer. Describe it directly instead of
+	// slicing a fixed [1<<30]byte array, which panicked on large pages.
+	pixels := unsafe.Slice((*byte)(buf), pxH*stride)
+	for i := range pixels {
+		pixels[i] = 255
+	}
+
+	// FPDF_ANNOT (0x01) — render annotations.
+	// FPDF_LCD_TEXT (0x02) — upgrade text from pdfium's default grayscale
+	// anti-aliasing to LCD sub-pixel AA, matching Python pdfplumber's
+	// antialiased text more closely. (pdfium anti-aliases by default; 0x02
+	// only refines text AA. It does NOT affect vector/figure rendering, which
+	// is why dense figure pages keep their ~0.7px raster residual.)
+	C.FPDF_RenderPageBitmap(bitmap, page, 0, 0, C.int(pxW), C.int(pxH), 0, 0x01|0x02)
+
+	// pdfium outputs BGRA; convert to RGBA.
+	img := image.NewRGBA(image.Rect(0, 0, pxW, pxH))
+	for y := 0; y < pxH; y++ {
+		for x := 0; x < pxW; x++ {
+			off := y*stride + x*4
+			img.SetRGBA(x, y, color.RGBA{
+				R: pixels[off+2], // B
+				G: pixels[off+1], // G
+				B: pixels[off],   // R
+				A: 255,
+			})
+		}
+	}
+	return img, nil
 }
 
 // ExtractOutlines returns the document outline (bookmarks / table of contents)
