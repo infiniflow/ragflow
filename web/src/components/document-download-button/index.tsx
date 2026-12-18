@@ -89,7 +89,7 @@ export function DocumentDownloadButton({
         <div className="font-medium text-sm truncate">
           {downloadInfo.filename}
         </div>
-        <div className="text-xs text-muted-foreground">{getDocumentType()}</div>
+        <div className="text-xs text-text-secondary">{getDocumentType()}</div>
       </div>
       <Button
         onClick={handleDownload}

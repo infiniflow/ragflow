@@ -31,11 +31,9 @@ import (
 )
 
 const (
-	conversationMessageTable      = "conversation_message"
-	conversationReferenceTable    = "conversation_reference"
-	apiConversationMessageTable   = "api_4_conversation_message"
-	apiConversationReferenceTable = "api_4_conversation_reference"
-	conversationHistoryIDColumn   = "conversation_id"
+	conversationMessageTable    = "conversation_message"
+	apiConversationMessageTable = "api_4_conversation_message"
+	conversationHistoryIDColumn = "conversation_id"
 )
 
 // ConversationHistoryOptions selects message payloads needed by the caller.
@@ -59,12 +57,8 @@ func historyModel(table string) interface{} {
 	switch table {
 	case conversationMessageTable:
 		return &entity.ConversationMessage{}
-	case conversationReferenceTable:
-		return &entity.ConversationReference{}
 	case apiConversationMessageTable:
 		return &entity.API4ConversationMessage{}
-	case apiConversationReferenceTable:
-		return &entity.API4ConversationReference{}
 	default:
 		panic("unknown conversation history table: " + table)
 	}
@@ -80,6 +74,12 @@ type conversationHistoryRow struct {
 // ConversationHistoryUpdate changes only the addressed turn, never synchronizing
 // historical payloads. QuestionID places an answer in its question's reserved slot.
 type ConversationHistoryUpdate struct {
+	Turn     *entity.ChatTurn
+	TurnView string
+	// History receives the committed prefix inside the creation transaction.
+	History           *json.RawMessage
+	Replay            *map[string][]string
+	CheckConfig       func(*gorm.DB, *entity.Chat) error
 	Message           map[string]interface{}
 	QuestionID        string
 	DeleteMessageID   string
@@ -88,6 +88,17 @@ type ConversationHistoryUpdate struct {
 }
 
 func updateConversationHistory(ctx context.Context, db *gorm.DB, messageTable, conversationID string, update ConversationHistoryUpdate) error {
+	if update.Turn != nil {
+		if messageTable != conversationMessageTable || update.Turn.SessionID != conversationID {
+			return errors.New("turn does not belong to the session")
+		}
+		if update.QuestionID != "" {
+			return finishChatTurn(ctx, db, update)
+		}
+		if err := claimChatTurn(ctx, db, update); err != nil {
+			return err
+		}
+	}
 	if update.DeleteMessageID != "" {
 		var question entity.ConversationMessage
 		query := db.WithContext(ctx).Table(messageTable).Where("conversation_id = ? AND message_id = ?", conversationID, update.DeleteMessageID)
@@ -102,6 +113,11 @@ func updateConversationHistory(ctx context.Context, db *gorm.DB, messageTable, c
 		}
 		if err == nil {
 			positions = append(positions, answer.Position)
+		}
+		if messageTable == conversationMessageTable && db.Migrator().HasTable(&entity.ChatTurn{}) {
+			if err := deleteChatTurn(db, conversationID, question.Position); err != nil {
+				return err
+			}
 		}
 		return query.Where("position IN ?", positions).Delete(map[string]interface{}{}).Error
 	}
@@ -157,7 +173,9 @@ func updateConversationHistory(ctx context.Context, db *gorm.DB, messageTable, c
 		}
 	}
 	position := 0
-	if update.QuestionID != "" {
+	if update.Turn != nil {
+		position = update.Turn.Position
+	} else if update.QuestionID != "" {
 		var question entity.ConversationMessage
 		if err := db.WithContext(ctx).Table(messageTable).Select("position").Where("conversation_id = ? AND message_id = ? AND role = ?", conversationID, update.QuestionID, "user").Order("position DESC").Take(&question).Error; err != nil {
 			return err
@@ -244,10 +262,12 @@ func flattenMessage(item json.RawMessage) (entity.ConversationMessageFields, err
 	if metadata == nil {
 		return fields, errors.New("conversation message must be a JSON object")
 	}
+	fields.Reference = metadata["reference"]
+	delete(metadata, "reference")
 	for key, target := range map[string]interface{}{
 		"id": &fields.MessageID, "role": &fields.Role, "status": &fields.Status,
 		"thumbup": &fields.ThumbUp, "feedback": &fields.Feedback, "created_at": &fields.CreatedAt,
-		"prompt": &fields.Prompt, "usage": &fields.Usage, "elapsed_ms": &fields.ElapsedMs, "reference": &fields.Reference,
+		"prompt": &fields.Prompt, "usage": &fields.Usage, "elapsed_ms": &fields.ElapsedMs,
 	} {
 		if value, ok := metadata[key]; ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			if err := json.Unmarshal(value, target); err == nil {
@@ -322,8 +342,8 @@ func messageValues(fields entity.ConversationMessageFields) map[string]interface
 	}
 }
 
-func createHistory(ctx context.Context, db *gorm.DB, table, kind, conversationID string, raw json.RawMessage) error {
-	rows, err := historyRows(kind, conversationID, raw)
+func createHistory(ctx context.Context, db *gorm.DB, table, conversationID string, raw json.RawMessage) error {
+	rows, err := messageHistoryRows(conversationID, raw)
 	if err != nil {
 		return err
 	}
@@ -333,24 +353,20 @@ func createHistory(ctx context.Context, db *gorm.DB, table, kind, conversationID
 	return db.WithContext(ctx).Model(historyModel(table)).CreateInBatches(rows, 100).Error
 }
 
-// historyRows flattens a message or reference payload into child rows. Its
-// positions are the payload indexes, starting from zero.
-func historyRows(kind, conversationID string, raw json.RawMessage) ([]map[string]interface{}, error) {
-	items, err := splitHistory(raw, kind)
+// messageHistoryRows uses the payload indexes as message positions.
+func messageHistoryRows(conversationID string, raw json.RawMessage) ([]map[string]interface{}, error) {
+	items, err := splitHistory(raw, "message")
 	if err != nil {
-		return nil, fmt.Errorf("split %s history: %w", kind, err)
+		return nil, fmt.Errorf("split message history: %w", err)
 	}
 	rows := make([]map[string]interface{}, 0, len(items))
 	for position, item := range items {
-		row := map[string]interface{}{"conversation_id": conversationID, "position": position, "reference": string(item)}
-		if kind == "message" {
-			fields, err := flattenMessage(item)
-			if err != nil {
-				return nil, fmt.Errorf("flatten message %d: %w", position, err)
-			}
-			row = messageValues(fields)
-			row["conversation_id"], row["position"] = conversationID, position
+		fields, err := flattenMessage(item)
+		if err != nil {
+			return nil, fmt.Errorf("flatten message %d: %w", position, err)
 		}
+		row := messageValues(fields)
+		row["conversation_id"], row["position"] = conversationID, position
 		rows = append(rows, row)
 	}
 	return rows, nil
@@ -363,7 +379,7 @@ func loadHistory(ctx context.Context, db *gorm.DB, table string, conversationIDs
 		return result, nil
 	}
 	query := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Table(table).Where("conversation_id IN ?", conversationIDs).Order("conversation_id, position")
-	var omitted []string
+	omitted := []string{"turn_view"}
 	for column, include := range map[string]bool{
 		"reference": options.IncludeReference, "prompt": options.IncludePrompt,
 		"usage": options.IncludeUsage, "elapsed_ms": options.IncludeElapsedMs,
@@ -403,6 +419,9 @@ func loadHistory(ctx context.Context, db *gorm.DB, table string, conversationIDs
 }
 
 func hydrateChatSessions(ctx context.Context, db *gorm.DB, sessions []*entity.ChatSession, options ConversationHistoryOptions) error {
+	if options.NoHistory {
+		return nil
+	}
 	ids := make([]string, 0, len(sessions))
 	for _, session := range sessions {
 		ids = append(ids, session.ID)

@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Package component — vision media enhancement: enriches parsed JSON items
@@ -61,8 +61,9 @@ const (
 	// defaultVisionChatTimeout is the fallback budget for a single VLM call
 	// when VISION_CHAT_TIMEOUT is unset or invalid, so a hung endpoint cannot
 	// occupy one of the concurrency slots indefinitely.
-	defaultVisionChatTimeout = 30 * time.Second
-	visionMediaItemBudget    = 10 * time.Second
+	defaultVisionChatTimeout     = 30 * time.Second
+	visionMediaItemBudget        = 10 * time.Second
+	slideVisionContextTokenLimit = 1024
 )
 
 // visionChatTimeout resolves the per-image VLM call budget from
@@ -237,6 +238,9 @@ func maybeDispatchVisionEnhancement(
 			continue
 		}
 		kd, _ := m["doc_type_kwd"].(string)
+		if kd == "image" && fileType == utility.FileTypePDF && m["media_omitted"] == true {
+			continue
+		}
 		if kd == "image" || kd == "table" {
 			// A page-only position carries no crop region, so it must not
 			// reach the cropper.
@@ -255,6 +259,7 @@ func maybeDispatchVisionEnhancement(
 	// flip members.
 	var prompt string
 	var seed chatModelSeed
+	useDefaultSlidePrompt := false
 	vlmReady := false
 	var resolveErr error
 	if tenantID != "" {
@@ -266,7 +271,12 @@ func maybeDispatchVisionEnhancement(
 		if err == nil {
 			prompt = strings.TrimSpace(vision.systemPrompt)
 			if prompt == "" {
-				prompt, err = figureVisionPromptBuilder(language)
+				if isSlideFileType(fileType) {
+					prompt, err = buildSlideVisionPrompt(language)
+					useDefaultSlidePrompt = err == nil
+				} else {
+					prompt, err = figureVisionPromptBuilder(language)
+				}
 			} else {
 				prompt += "\n\n" + visionResponseLanguageInstruction(language)
 			}
@@ -304,6 +314,7 @@ func maybeDispatchVisionEnhancement(
 	defer cropper.Close()
 	modified := false
 	descriptions := make([]string, len(items))
+	decorative := make([]bool, len(items))
 	failures := make([]string, len(items))
 	mediaFailures := make([]error, len(items))
 	var wg sync.WaitGroup
@@ -340,6 +351,14 @@ func maybeDispatchVisionEnhancement(
 						itemPrompt += fmt.Sprintf("\n\nDocument context (quoted source text): %q", snippet)
 					}
 				}
+			}
+			if isSlideFileType(fileType) {
+				local, _ := item[entity.SlideVisionContextKey].(string)
+				snippet := ""
+				if strings.TrimSpace(local) != "" {
+					snippet = tokenizer.TrimContentToTokenLimit(local, slideVisionContextTokenLimit)
+				}
+				itemPrompt = applySlideVisionContext(itemPrompt, snippet)
 			}
 			if err := cropper.Prepare(ctx, item); err != nil {
 				if ctx.Err() == nil {
@@ -442,7 +461,15 @@ func maybeDispatchVisionEnhancement(
 				failures[slot] = fmt.Sprintf("VLM request failed: %v", ierr)
 				return
 			}
-			descriptions[slot] = extractVisionAnswer(resp)
+			answer := extractVisionAnswer(resp)
+			if useDefaultSlidePrompt {
+				if skipText, dropMedia := classifySlideVisionNoOp(answer); skipText {
+					decorative[slot] = dropMedia
+					descriptions[slot] = ""
+					return
+				}
+			}
+			descriptions[slot] = answer
 			if strings.TrimSpace(descriptions[slot]) == "" {
 				failures[slot] = "VLM returned an empty description"
 			}
@@ -486,6 +513,7 @@ func maybeDispatchVisionEnhancement(
 	// item so it never reaches the chunker.
 	enhanced := make([]parser.DocItem, 0, len(dispatched.JSON)+len(items))
 	slot := 0
+	decorativeItems := 0
 	for itemIdx, item := range dispatched.JSON {
 		clean := item
 		if m := item.ToMap(); isBackendDescribed(m) {
@@ -498,8 +526,16 @@ func maybeDispatchVisionEnhancement(
 			continue
 		}
 		desc := strings.TrimSpace(descriptions[slot])
+		isDeco := decorative[slot]
 		slot++
 		if desc == "" {
+			if isDeco {
+				decorativeItems++
+				m := maps.Clone(clean.ToMap())
+				delete(m, "media_ref")
+				delete(m, "image")
+				clean = parser.DocItemFromMap(m)
+			}
 			enhanced = append(enhanced, clean)
 			continue
 		}
@@ -514,6 +550,10 @@ func maybeDispatchVisionEnhancement(
 			enhanced = append(enhanced, parser.DocItemFromMap(m))
 		}
 		modified = true
+	}
+	if decorativeItems > 0 {
+		common.Debug("vision enhancement: skipped decorative slide images",
+			zap.Int("skipped_items", decorativeItems))
 	}
 	dispatched.JSON = enhanced
 
@@ -535,6 +575,48 @@ func buildFigureVisionPrompt(language string) (string, error) {
 		return "", err
 	}
 	return renderFigureVisionLanguage(template, language), nil
+}
+
+func buildSlideVisionPrompt(language string) (string, error) {
+	template, err := (prompts.EmbeddedPromptLoader{}).Load("vision_llm_slide_describe_prompt")
+	if err != nil {
+		return "", err
+	}
+	return renderFigureVisionLanguage(template, language), nil
+}
+
+func isSlideFileType(fileType utility.FileType) bool {
+	return fileType == utility.FileTypePPTX || fileType == utility.FileTypePPT
+}
+
+func applySlideVisionContext(prompt, slideContext string) string {
+	trimmed := strings.TrimSpace(slideContext)
+	if strings.Contains(prompt, "{{ slide_context }}") || strings.Contains(prompt, "{{slide_context}}") {
+		value := trimmed
+		if value == "" {
+			value = "(none)"
+		}
+		out := strings.ReplaceAll(prompt, "{{ slide_context }}", value)
+		return strings.ReplaceAll(out, "{{slide_context}}", value)
+	}
+	if trimmed == "" {
+		return prompt
+	}
+	return prompt + "\n\nNative slide context (already extracted, do not repeat):\n" + trimmed
+}
+
+func classifySlideVisionNoOp(answer string) (skipText, dropMedia bool) {
+	cleaned := strings.TrimSpace(answer)
+	cleaned = strings.Trim(cleaned, "`\"' ")
+	cleaned = strings.TrimRight(cleaned, ".!。！")
+	switch strings.ToUpper(strings.TrimSpace(cleaned)) {
+	case "DECORATIVE":
+		return true, true
+	case "NONE":
+		return true, false
+	default:
+		return false, false
+	}
 }
 
 func buildVisionMessages(prompt, imageBase64 string) []modelModule.Message {

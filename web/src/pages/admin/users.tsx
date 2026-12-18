@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useContext, useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
@@ -148,8 +164,8 @@ function AdminUserManagement() {
 
   // Change password mutation
   const changePasswordMutation = useMutation({
-    mutationFn: ({ email, password }: { email: string; password: string }) =>
-      updateUserPassword(email, rsaPsw(password) as string),
+    mutationFn: ({ userId, password }: { userId: string; password: string }) =>
+      updateUserPassword(userId, rsaPsw(password) as string),
     onSuccess: () => {
       // message.success(t('admin.passwordChangedSuccessfully'));
       setPasswordModalOpen(false);
@@ -182,13 +198,15 @@ function AdminUserManagement() {
 
   const setSuperuserMutation = useMutation({
     mutationFn: ({
-      email,
+      userId,
       type,
     }: {
-      email: string;
+      userId: string;
       type: 'grant' | 'revoke';
     }) => {
-      return type === 'grant' ? grantSuperuser(email) : revokeSuperuser(email);
+      return type === 'grant'
+        ? grantSuperuser(userId)
+        : revokeSuperuser(userId);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
@@ -198,8 +216,8 @@ function AdminUserManagement() {
 
   // Update user status mutation
   const updateUserStatusMutation = useMutation({
-    mutationFn: (data: { email: string; isActive: boolean }) =>
-      updateUserStatus(data.email, data.isActive ? 'on' : 'off'),
+    mutationFn: ({ userId, isActive }: { userId: string; isActive: boolean }) =>
+      updateUserStatus(userId, isActive),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
     },
@@ -241,7 +259,7 @@ function AdminUserManagement() {
               value={cell.getValue()}
               onValueChange={(value) =>
                 updateUserStatusMutation.mutate({
-                  email: row.original.email,
+                  userId: row.original.id,
                   isActive: parseBooleanish(value),
                 })
               }
@@ -296,7 +314,7 @@ function AdminUserManagement() {
               value={cell.getValue() ? 'superuser' : 'normal'}
               onValueChange={(value) => {
                 setSuperuserMutation.mutate({
-                  email: row.original.email,
+                  userId: row.original.id,
                   type: value === 'superuser' ? 'grant' : 'revoke',
                 });
               }}
@@ -351,9 +369,8 @@ function AdminUserManagement() {
                     <LucideUserLock />
                   </Button>
                   <Button
-                    variant="danger"
+                    variant="delete"
                     size="icon"
-                    className="border-0"
                     onClick={() => {
                       setUserToMakeAction(row.original);
                       setDeleteModalOpen(true);
@@ -601,7 +618,7 @@ function AdminUserManagement() {
               variant="destructive"
               onClick={() =>
                 userToMakeAction &&
-                deleteUserMutation.mutate(userToMakeAction?.email)
+                deleteUserMutation.mutate(userToMakeAction.id)
               }
               disabled={deleteUserMutation.isPending}
               loading={deleteUserMutation.isPending}
@@ -632,7 +649,7 @@ function AdminUserManagement() {
               onSubmit={({ newPassword }) => {
                 if (userToMakeAction) {
                   changePasswordMutation.mutate({
-                    email: userToMakeAction.email,
+                    userId: userToMakeAction.id,
                     password: newPassword,
                   });
                 }

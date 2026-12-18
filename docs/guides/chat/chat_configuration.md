@@ -9,11 +9,11 @@ sidebar_custom_props:
 
 # Chat Configuration
 
-Open a Chat from the **Chat** list, then click the gear icon on the right to open **Chat setting**. Configure the basic fields first, expand **Advanced settings** for additional options, and click **Save** to apply your changes. Use **Cancel** to discard unsaved changes.
+Open a Chat under **Application > Chat**, then select **Configuration** in the left sidebar. Configure the basic fields and **Advanced settings**, then click **Save**.
 
 ## Basic Configuration
 
-The top of **Chat setting** contains the Chat's name, avatar, description, **Model**, **Model settings**, **Opening greeting**, and **Datasets**.
+The top of **Configuration** contains the Chat's name, avatar, description, **LLM Model**, **Model settings**, **Opening greeting**, and **Datasets**.
 
 ### Model
 
@@ -40,19 +40,19 @@ The groups configure how each mode works. To choose the mode for a question, use
 | Setting | Purpose and operation |
 | --- | --- |
 | Show citations | Display references to source content in answers so users can inspect the supporting evidence. Turn it off if citation display is not needed. |
-| Text to speech | Enable spoken playback of answers. Configure an available TTS model in **User settings > Model providers** before using this option. This field is a switch; it is not the model selector. |
+| Text to speech | Enable spoken playback of answers. Configure an available TTS model in **Integrations > Models** before using this option. This field is a switch; it is not the model selector. |
 | Web search provider | Select the search service used when a user enables web search for a question. Complete the provider-specific API key field when required. See [Configure Web Search](#configure-web-search). |
 | Metadata | When available for the selected datasets, set metadata filters to narrow the documents searched. Check the selected datasets and their metadata fields before adding rules. |
 
 ### Configure Web Search
 
-1. Open **Chat setting > Advanced settings**.
+1. Open **Configuration > Advanced settings**.
 2. In **Web search provider**, select the provider you want to use.
 3. Complete the API key field displayed for that provider. Fields marked as required must be filled in. Use the help link below the field if you need to obtain a key; providers that do not require a key can be used without one.
 4. Click **Save**.
 5. Return to the message box. Enable the globe-shaped web search control before sending a question that needs public web information. Turn it off when you want to ask without web search.
 
-<img src="https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/retrieval_augmentation_options_1.jpg" alt="Select a web search provider, enter its required API key, and save the Chat settings" width="520" />
+<img src="https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/retrieval_augmentation_options_1.jpg" alt="Select a web search provider, enter its required API key, and save the Configurations" width="520" />
 
 The screenshot uses Querit as an example. Select your own provider and complete the fields displayed for it.
 
@@ -112,7 +112,7 @@ Expand **Advanced settings > Agentic** to configure the retrieval agent used by 
 
 | Setting | How to use it |
 | --- | --- |
-| Decision model | Select an available decision model for Agentic processing. Configure the model under **User settings > Model providers** before selecting it here. |
+| Decision model | Select an available decision model for Agentic processing. Configure the model under **Integrations > Models** before selecting it here. |
 | Agentic template | Edit the instructions used by the Agentic retrieval agent for this Chat. Begin with the supplied template, then adjust its role, evidence requirements, and answer rules for your scenario. |
 | Reset to default | Restore the supplied Agentic template in the editor. Click **Save** to apply the restored template to the Chat. |
 
@@ -131,6 +131,6 @@ Selecting a mode chooses the flow for the question. Configure that flow in the c
 
 ## Use a Shared Dataset
 
-In **Chat setting > Datasets**, select the shared Dataset, then click **Save**. Select the model for generating answers under **Chat setting > Model**.
+In **Configuration > Datasets**, select the shared Dataset, then click **Save**. Select the model for generating answers under **Configuration > LLM Model**.
 
 See [Team resource permissions](../team/resource_sharing/resource_sharing_and_permissions.md#member-permissions) for access to shared resources and how model use differs between Chat and Dataset parsing.

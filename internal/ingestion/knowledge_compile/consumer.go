@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -46,7 +47,7 @@ import (
 // that never happened.
 var errEngineNotConfigured = errors.New("knowledge_compile: doc engine is not configured; wire ingestion.Deps.Engine at the server assembly point")
 
-// Consumer is the dataset-level post-processing worker (§11.5). Multiple
+// Consumer is the dataset-level post-processing worker. Multiple
 // instances compete on the MySQL scheduling rows; each KB is processed by at
 // most one instance at a time via the per-KB claim (so the same KB is handled
 // by a single worker that serializes the batch). The MySQL row — not the
@@ -158,7 +159,7 @@ func (c *Consumer) StorageDB() *gorm.DB {
 	return c.db
 }
 
-// Run is one owned worker loop (Option E §11.5/§11.7): it wakes on NATS notify
+// Run is one owned worker loop: it wakes on NATS notify
 // and otherwise polls the scheduling table for a claimable KB, then claims the
 // closed batch, processes it, and acks. It returns when ctx is cancelled.
 func (c *Consumer) Run(ctx context.Context) {
@@ -187,7 +188,7 @@ func (c *Consumer) Run(ctx context.Context) {
 			c.tryClaimAndProcess(ctx)
 		case <-sweep.C:
 			// Crash recovery: TryClaim reclaims expired inflight leases
-			// (§11.5) before claiming any ready batch.
+			// before claiming any ready batch.
 			c.tryClaimAndProcess(ctx)
 		}
 	}

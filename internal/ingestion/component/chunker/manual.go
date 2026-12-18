@@ -1,17 +1,19 @@
-//	Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//	Licensed under the Apache License, Version 2.0 (the "License");
-//	you may not use this file except in compliance with the License.
-//	You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//	    http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//	Unless required by applicable law or agreed to in writing, software
-//	distributed under the License is distributed on an "AS IS" BASIS,
-//	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//	See the License for the specific language governing permissions and
-//	limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // ManualChunker groups adjacent records by heading after sorting PDF records
 // by page, top and left. Records with parser-established order or without
 // coordinates retain their input positions. Geometry is the ordering fallback
@@ -108,14 +110,9 @@ func (c *ManualChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs
 	if err != nil {
 		return inputErrorOutput(err), nil
 	}
-	records := extractLineRecords(upstream)
+	records := c.param.titleRecords(ctx, upstream, true)
 	if len(records) == 0 {
 		return emptyOutputs(), nil
-	}
-	// Coordinate-free payloads (docx, plain text) need no resort — and
-	// skipping it keeps the output identical to GroupTitleChunker.
-	if hasPdfPositions(records) {
-		sortRecordsByPosition(records)
 	}
 	// ManualChunker is exempt from the title-family token cap (#18455): it
 	// does not inherit BaseTitleChunker, so it always passes tokenCap=0.

@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package document
 
@@ -156,60 +157,11 @@ func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, in
 	return ids, nil
 }
 
-func (s *DocumentService) loadSourceChunkIDs(ctx context.Context, indexName, datasetID, documentID string, includeUnavailable bool) ([]string, error) {
-	ids := make([]string, 0)
-	for offset := 0; ; offset += sourceChunkAvailabilityBatchSize {
-		searchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
-		result, err := s.docEngine.Search(searchCtx, &enginetypes.SearchRequest{
-			IndexNames:         []string{indexName},
-			KbIDs:              []string{datasetID},
-			Offset:             offset,
-			Limit:              sourceChunkAvailabilityBatchSize,
-			SelectFields:       []string{"id", "compile_kwd", "type_kwd"},
-			Filter:             map[string]any{"doc_id": []string{documentID}},
-			IncludeUnavailable: includeUnavailable,
-		})
-		cancel()
-		if err != nil {
-			return nil, err
-		}
-		if result == nil || len(result.Chunks) == 0 {
-			break
-		}
-		for _, row := range result.Chunks {
-			if enginetypes.IsNavigationRow(row) {
-				continue
-			}
-			if strings.TrimSpace(documentStoreString(row["compile_kwd"])) != "" {
-				continue
-			}
-			if id := strings.TrimSpace(documentStoreString(row["id"])); id != "" {
-				ids = append(ids, id)
-			}
-		}
-		if int64(offset+len(result.Chunks)) >= result.Total {
-			break
-		}
-	}
-	return ids, nil
-}
-
-func (s *DocumentService) deleteSourceChunks(ctx context.Context, tenantID, datasetID, documentID string) error {
-	if s.docEngine == nil {
-		return nil
-	}
-	indexName := fmt.Sprintf("ragflow_%s", tenantID)
-	// Reparse is the migration boundary for parent-child IDs. Include hidden
-	// parent rows so old hash(mom) rows are removed with their children before
-	// new document-scoped rows are written.
-	ids, err := s.loadSourceChunkIDs(ctx, indexName, datasetID, documentID, true)
-	if err != nil || len(ids) == 0 {
-		return err
-	}
+func (s *DocumentService) deleteSourceChunks(ctx context.Context, indexName, datasetID string, ids []string) error {
 	for start := 0; start < len(ids); start += sourceChunkAvailabilityBatchSize {
 		end := min(start+sourceChunkAvailabilityBatchSize, len(ids))
 		batchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
-		_, err = s.docEngine.DeleteChunks(batchCtx, map[string]any{
+		_, err := s.docEngine.DeleteChunks(batchCtx, map[string]any{
 			"id":    ids[start:end],
 			"kb_id": datasetID,
 		}, indexName, datasetID)

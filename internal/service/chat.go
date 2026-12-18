@@ -332,6 +332,9 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		// llm_id is authoritative: persist the resolved row id / gp- reference
+		// there too, keeping tenant_llm_id in sync for the dual-write window.
+		req["llm_id"] = ModelWriteRef(llmID, tenantLLMID)
 		if tenantLLMID != "" {
 			req["tenant_llm_id"] = tenantLLMID
 		}
@@ -343,6 +346,8 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		// rerank_id is authoritative (dual-written with tenant_rerank_id).
+		req["rerank_id"] = ModelWriteRef(rerankID, tenantRerankID)
 		if tenantRerankID != "" {
 			req["tenant_rerank_id"] = tenantRerankID
 		}
@@ -376,10 +381,13 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 	}
 	if stringFromValue(req["llm_id"]) != "" && !isTruthy(req["tenant_llm_id"]) {
 		llmSetting, _ := mapFromValue(req["llm_setting"])
-		tenantLLMID, err := resolveCreateLLMID(ctx, stringFromValue(req["llm_id"]), tenantID, llmSetting)
+		defaultLLMID := stringFromValue(req["llm_id"])
+		tenantLLMID, err := resolveCreateLLMID(ctx, defaultLLMID, tenantID, llmSetting)
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		// llm_id is authoritative (dual-written with tenant_llm_id).
+		req["llm_id"] = ModelWriteRef(defaultLLMID, tenantLLMID)
 		if tenantLLMID != "" {
 			req["tenant_llm_id"] = tenantLLMID
 		}
@@ -1087,6 +1095,8 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if err != nil {
 			return nil, err
 		}
+		// llm_id is authoritative (dual-written with tenant_llm_id).
+		req["llm_id"] = ModelWriteRef(llmID, tenantLLMID)
 		if tenantLLMID != "" {
 			req["tenant_llm_id"] = tenantLLMID
 		}
@@ -1097,13 +1107,21 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if decisionID == "" {
 			// Clearing the override is meaningful: it falls back to the tenant
 			// default rather than disabling the gate for this chat.
+			req["decision_id"] = ""
 			req["tenant_decision_id"] = nil
+		} else if _, isGroup := common.ParseGroupModelRef(decisionID); isGroup {
+			// Keep a gp- group reference intact and authoritative in both
+			// columns: the runtime expands it to the group's current active
+			// decision member and fails over across members.
+			req["decision_id"] = decisionID
+			req["tenant_decision_id"] = decisionID
 		} else {
 			modelFactory := NewModelFactory()
 			target, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, modelTenantID), entity.ModelTypeDecision, decisionID)
 			if err != nil {
 				return nil, fmt.Errorf("`decision_id` %s doesn't exist", decisionID)
 			}
+			req["decision_id"] = ModelWriteRef(decisionID, target.ID)
 			req["tenant_decision_id"] = target.ID
 		}
 	}
@@ -1114,6 +1132,8 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if err != nil {
 			return nil, err
 		}
+		// rerank_id is authoritative (dual-written with tenant_rerank_id).
+		req["rerank_id"] = ModelWriteRef(rerankID, tenantRerankID)
 		if tenantRerankID == "" {
 			req["tenant_rerank_id"] = nil
 		} else {
@@ -1567,8 +1587,9 @@ func (s *ChatService) countRunes(str string) int {
 // Reference: Python _build_chat_response
 type GetChatResponse struct {
 	*entity.Chat
-	DatasetIDs []string `json:"dataset_ids"`
-	KBNames    []string `json:"kb_names"`
+	ConfigVersion string   `json:"config_version"`
+	DatasetIDs    []string `json:"dataset_ids"`
+	KBNames       []string `json:"kb_names"`
 }
 
 // GetChat gets chat detail by ID with permission check
@@ -1589,16 +1610,16 @@ func (s *ChatService) GetChat(ctx context.Context, chatID string) (*GetChatRespo
 		return nil, err
 	}
 	chat.OperatorPermission = access.PermissionMask
+	version := chatConfigVersion(ctx, chat)
 
-	// Step 4: Build response with kb_names (same as Python _build_chat_response)
+	// Step 4: Build response with kb_names
 	// Resolve kb_ids to kb_names
 	kbNames, datasetIDs := s.getDatasetNamesAndIDs(ctx, chat.KBIDs)
 
 	// Normalize fields that the frontend chat-setting form schema requires to
-	// be present and valid. The Python API returns these defaults; the Go
-	// port previously omitted them (rerank_candidates_count=0,
-	// reference_metadata=null), which made the form invalid and silently
-	// blocked Save (no request sent). Mirror Python's defaults without
+	// be present and valid. Omitting them (rerank_candidates_count=0,
+	// reference_metadata=null) makes the form invalid and silently blocks Save
+	// (no request sent). Populate these defaults on the response without
 	// touching the persisted DB row.
 	if chat.RerankCandidatesCount <= 0 {
 		chat.RerankCandidatesCount = 64
@@ -1625,8 +1646,9 @@ func (s *ChatService) GetChat(ctx context.Context, chatID string) (*GetChatRespo
 	}
 
 	return &GetChatResponse{
-		Chat:       chat,
-		DatasetIDs: datasetIDs,
-		KBNames:    kbNames,
+		ConfigVersion: version,
+		Chat:          chat,
+		DatasetIDs:    datasetIDs,
+		KBNames:       kbNames,
 	}, nil
 }

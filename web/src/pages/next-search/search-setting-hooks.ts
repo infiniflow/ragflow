@@ -81,8 +81,18 @@ export const SearchSettingFormSchema = z
 
 export type SearchSettingFormData = z.infer<typeof SearchSettingFormSchema>;
 
-const isModelValidationReady = (state: ReturnType<typeof useModelValidIds>) =>
-  'isSettled' in state ? state.isSettled === true : state.isFetched;
+const isModelValidationReady = (state: ReturnType<typeof useModelValidIds>) => {
+  // The open-source validation state may omit `isSettled` entirely, so keep
+  // the isFetched fallback explicit instead of letting the declared return
+  // type narrow it to `never`.
+  const validationState = state as {
+    isSettled?: boolean;
+    isFetched?: boolean;
+  };
+  return 'isSettled' in validationState
+    ? validationState.isSettled === true
+    : validationState.isFetched === true;
+};
 
 /**
  * Extends the static schema with an existence check against the added-model

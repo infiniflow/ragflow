@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -34,8 +36,7 @@ import (
 //
 //  2. Normalized shape (top-level "name" + "params" + "downstream" /
 //     "upstream"). The output of dslpkg.NormalizeForCanvas, which
-//     is what service.normalisedDSLForRun currently feeds into
-//     buildRunFunc (gap analysis §11.7.4 V2 follow-up chain).
+//     is what service.normalisedDSLForRun feeds into buildRunFunc.
 //
 // The canvas.Canvas struct itself uses IMPORT shape
 // (CanvasComponentObj.ComponentName with json tag
@@ -48,11 +49,9 @@ import (
 // handler's mapAgentError classifies them as CodeServerError
 // (500) while retaining the underlying decoder error.
 //
-// Decoder strategy: direct map walking, NOT JSON round-trip. The
-// Phase 4.4 V2 plan §4.3 originally specified JSON round-trip
-// for the IMPORT shape, but the production path goes through
-// NormalizeForCanvas first (normalized shape), and round-tripping
-// the normalized shape through JSON loses the `name` →
+// Decoder strategy: direct map walking, NOT JSON round-trip. The production
+// path goes through NormalizeForCanvas first (normalized shape), and
+// round-tripping the normalized shape through JSON loses the `name` →
 // `obj.component_name` mapping (json.Unmarshal into Canvas does
 // not coerce flat keys into nested `obj`). Direct map walking
 // handles both shapes without that hazard.

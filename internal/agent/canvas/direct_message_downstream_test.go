@@ -314,7 +314,8 @@ func TestResolveComponentExecutionOptions(t *testing.T) {
 		{"LLM constant template", makeCanvas("LLM", []string{"m0"}, map[string]any{"text": "All done!"}), "LLM", runtime.ComponentExecutionOptions{}},
 		{"LLM referencing other node", makeCanvas("LLM", []string{"m0"}, map[string]any{"text": "{sql_0@result}"}), "LLM", runtime.ComponentExecutionOptions{}},
 		{"LLM multiple messages", makeCanvas("LLM", []string{"m0", "m1"}, map[string]any{"text": "{root@content}"}), "LLM", runtime.ComponentExecutionOptions{}},
-		{"Agent multiple messages", makeCanvas("Agent", []string{"m0", "m1"}, nil), "Agent", runtime.ComponentExecutionOptions{DeferAgentToMessage: true}},
+		{"Agent single message", makeCanvas("Agent", []string{"m0"}, nil), "Agent", runtime.ComponentExecutionOptions{DeferAgentToMessage: true}},
+		{"Agent multiple messages", makeCanvas("Agent", []string{"m0", "m1"}, nil), "Agent", runtime.ComponentExecutionOptions{DeferAgentToMessage: true, ShareAgentResult: true}},
 		{"Agent without message downstream", &Canvas{Components: map[string]CanvasComponent{
 			"root":  {Obj: CanvasComponentObj{ComponentName: "Agent"}, Downstream: []string{"sql_0"}},
 			"sql_0": {Obj: CanvasComponentObj{ComponentName: "ExeSQL"}},
