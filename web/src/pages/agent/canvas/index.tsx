@@ -148,7 +148,7 @@ function CanvasTidyButton({ readOnly }: { readOnly: boolean }) {
         variant="static"
         size="auto"
         type="button"
-        className="react-flow__controls-button border-0 bg-transparent p-0 size-4 text-text-primary hover:bg-bg-base-hover hover:text-text-primary active:bg-bg-base-active"
+        className="react-flow__controls-button border-0 bg-transparent p-0 size-4 text-text-primary hover:bg-bg-base-hover hover:text-text-primary focus-visible:bg-bg-base-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent-primary active:bg-bg-base-active"
         onClick={tidy}
         aria-label={t('flow.tidyUp')}
       >
