@@ -382,6 +382,7 @@ class TestDatasetCreate:
             ("filename_embd_weight_max", {"filename_embd_weight": 1.0}),
             ("task_page_size_min", {"task_page_size": 1}),
             ("task_page_size_None", {"task_page_size": None}),
+            ("task_page_size_zero", {"task_page_size": 0}),
             ("pages", {"pages": [[1, 100]]}),
             ("pages_none", {"pages": None}),
             ("graphrag_true", {"graphrag": {"use_graphrag": True}}),
@@ -432,6 +433,7 @@ class TestDatasetCreate:
             "filename_embd_weight_max",
             "task_page_size_min",
             "task_page_size_None",
+            "task_page_size_zero",
             "pages",
             "pages_none",
             "graphrag_true",
@@ -463,6 +465,8 @@ class TestDatasetCreate:
         payload = {"name": name, "parser_config": parser_config_o}
         dataset = client.create_dataset(**payload)
         for k, v in parser_config.items():
+            if k == "task_page_size" and v == 0:
+                v = None  # the 0 sentinel means "unset" and is stored as null
             if k in {"graphrag", "raptor"}:
                 assert not hasattr(dataset.parser_config, k), str(dataset)
                 continue
@@ -499,7 +503,6 @@ class TestDatasetCreate:
             ("filename_embd_weight_min_limit", {"filename_embd_weight": -1}, "Input should be greater than or equal to 0"),
             ("filename_embd_weight_max_limit", {"filename_embd_weight": 1.1}, "Input should be less than or equal to 1"),
             ("filename_embd_weight_type_invalid", {"filename_embd_weight": "string"}, "Input should be a valid number"),
-            ("task_page_size_min_limit", {"task_page_size": 0}, "Input should be greater than or equal to 1"),
             ("task_page_size_float_not_allowed", {"task_page_size": 3.14}, "Input should be a valid integer"),
             ("task_page_size_type_invalid", {"task_page_size": "string"}, "Input should be a valid integer"),
             ("pages_not_list", {"pages": "1,2"}, "Input should be a valid list"),
@@ -553,7 +556,6 @@ class TestDatasetCreate:
             "filename_embd_weight_min_limit",
             "filename_embd_weight_max_limit",
             "filename_embd_weight_type_invalid",
-            "task_page_size_min_limit",
             "task_page_size_float_not_allowed",
             "task_page_size_type_invalid",
             "pages_not_list",

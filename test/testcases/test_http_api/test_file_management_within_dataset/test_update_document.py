@@ -472,8 +472,8 @@ class TestUpdateDocumentParserConfig:
             pytest.param(
                 "naive",
                 {"task_page_size": 0},
-                102,
-                "Field: <parser_config.task_page_size> - Message: <Input should be greater than or equal to 1> - Value: <0>",
+                0,
+                "",
             ),
             pytest.param(
                 "naive",
@@ -609,6 +609,8 @@ class TestUpdateDocumentParserConfig:
                 assert doc_of_id["parser_config"] == DEFAULT_PARSER_CONFIG
             else:
                 for k, v in parser_config.items():
+                    if k == "task_page_size" and v == 0:
+                        v = None  # the 0 sentinel means "unset" and is stored as null
                     assert doc_of_id["parser_config"][k] == v
         if expected_code != 0 or expected_message:
             assert res["message"] == expected_message
