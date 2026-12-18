@@ -787,7 +787,7 @@ func datasetNameAndID(kb *entity.Knowledgebase) string {
 }
 
 // ListDatasets applies resource permissions before pagination and intersects an optional access user's scope.
-func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page, pageSize int, terms []dao.OrderTerm, keywords string, ownerIDs []string, accessUserID, parserID string, ids []string, permissionFilter int32) ([]map[string]interface{}, int64, common.ErrorCode, error) {
+func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page, pageSize int, terms []dao.OrderTerm, keywords string, ownerIDs []string, accessUserID, parserID string, ids []string, permissionFilter int32, includeParsingStatus bool) ([]map[string]interface{}, int64, common.ErrorCode, error) {
 	id = strings.TrimSpace(id)
 	accessUserID = strings.TrimSpace(accessUserID)
 	if id != "" && len(ids) > 0 {
@@ -983,6 +983,15 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		}
 		item := datasetListItemToMap(latestVersionByCanvas, kb)
 		item["operator_permission"] = operatorPermissions[kb.ID]
+		if includeParsingStatus {
+			status, statusErr := d.documentDAO.GetParsingStatusByKBID(ctx, dao.DB, kb.ID)
+			if statusErr != nil {
+				return nil, 0, common.CodeServerError, fmt.Errorf("database operation failed: %w", statusErr)
+			}
+			for key, value := range status {
+				item[key] = value
+			}
+		}
 		// Mirror the memory list: surface the concrete model display name
 		// (modelName@instance@provider) instead of a raw tenant_model ID.
 		// embd_id is authoritative (backfilled to a tenant_model UUID or gp-
