@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 // bot_completion.go contains the SSE envelope writer and ChatbotCompletion
 // service path for /api/v1/chatbots/<dialog_id>/completions.
@@ -70,6 +70,10 @@ type ChatbotSSEFrame struct {
 	SessionID string         `json:"-"`
 	Done      bool           `json:"-"`
 	Err       error          `json:"-"`
+	// ErrorMessage is the precise, user-facing reason carried by a failed
+	// frame. When set together with Err, WriteChatbotFrame emits it as the
+	// code:500 message and answer instead of a generic string.
+	ErrorMessage string `json:"-"`
 	// Final marks the last answer frame of a turn. It is
 	// rendered as `"final": true` in the data payload so the
 	// front-end replaces (instead of appends to) the
@@ -88,12 +92,17 @@ type ChatbotSSEFrame struct {
 // WriteChatbotFrame emits one SSE frame and flushes the underlying
 // http.ResponseWriter. The frame is `data: <json>\n\n`.
 //
-// Error frames log the failure server-side and use a generic client message.
+// Error frames log the failure server-side. When the frame carries an
+// ErrorMessage it is returned verbatim (code:500) so the client can show the
+// precise reason; otherwise a generic message is used.
 func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 	var payload map[string]any
 	if f.Err != nil {
 		common.Error("Chatbot pipeline failed", f.Err)
-		const clientErrMsg = "an internal error occurred"
+		clientErrMsg := f.ErrorMessage
+		if clientErrMsg == "" {
+			clientErrMsg = "an internal error occurred"
+		}
 		payload = map[string]any{
 			"code":    500,
 			"message": clientErrMsg,
@@ -560,13 +569,28 @@ func (s *BotService) streamChatbotTurn(
 					cancel()
 				}
 				release()
+				if errored {
+					// A pipeline-level failure must reach the client as a
+					// failed frame (code:500) with the precise reason, not
+					// as a normal successful answer. Otherwise the front-end
+					// renders "**ERROR**: ..." as if the model had answered.
+					errorMessage := res.failureText()
+					if errorMessage == "" {
+						errorMessage = "generation failed"
+					}
+					if !sendFrame(ChatbotSSEFrame{
+						Err:          errors.New(errorMessage),
+						ErrorMessage: errorMessage,
+						SessionID:    session.ID,
+					}) {
+						return
+					}
+					continue
+				}
 				finalData := ""
-				if rawAnswer == "" || errored || res.AnswerIsAuthoritative {
+				if rawAnswer == "" || res.AnswerIsAuthoritative {
 					// The final frame is the only carrier of the text
-					// when nothing was streamed as deltas; on a
-					// pipeline-level error it must still carry the
-					// error text even after partial deltas, or the
-					// client would see a silently truncated answer.
+					// when nothing was streamed as deltas.
 					finalData = fullAnswer
 				}
 				if !sendFrame(ChatbotSSEFrame{
