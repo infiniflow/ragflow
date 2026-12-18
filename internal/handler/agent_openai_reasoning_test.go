@@ -21,7 +21,6 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,8 +30,10 @@ import (
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 	"ragflow/internal/tokenizer"
 )
@@ -42,15 +43,15 @@ const deferredLiteral = "<think>literal</think>:"
 
 func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, group, node, structured string, shared bool) int {
 	t.Helper()
-	if err := db.AutoMigrate(&entity.Tenant{}, &entity.APIToken{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
-		t.Fatal(err)
-	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { sqlDB.Close() })
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.APIToken{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
 	downstream := []string{"m1"}
 	if shared {
 		downstream = append(downstream, "m2")
@@ -127,8 +128,12 @@ func seedDeferredModelCanvas(t *testing.T, db *gorm.DB, endpoint, group, node, s
 		&entity.UserCanvasVersion{ID: "v1", UserCanvasID: "agent", Title: sptr("v1"), DSL: dsl},
 	} {
 		if err := db.Create(row).Error; err != nil {
-			t.Fatal(err)
+			t.Fatalf("seed %T: %v", row, err)
 		}
+	}
+	// Prepare permissions after seeding so the fixture reuses the tenant and owner.
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "user-1", "user-1"); err != nil {
+		t.Fatalf("prepare agent permission fixture: %v", err)
 	}
 
 	return items * len(downstream)
@@ -202,10 +207,13 @@ func TestAgentOpenAIMessageReasoning(t *testing.T) {
 					fmt.Fprint(w, "data: [DONE]\n\n")
 				}))
 				defer server.Close()
-				c, w, db := setupGinContextWithUserAndDB(t, "POST", "/api/v1/agents/chat/completions")
+				db := setupHandlerAgentsTestDB(t)
 				n := seedDeferredModelCanvas(t, db, server.URL, tc.group, tc.node, tc.structured, tc.shared)
-				c.Request.Header.Set("Content-Type", "application/json")
-				c.Request.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)))
+				originalDB := dao.DB
+				dao.DB = db
+				t.Cleanup(func() { dao.DB = originalDB })
+				body := fmt.Sprintf(`{"agent_id":"agent","openai-compatible":true,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)
+				c, w := setupGinContextWithUser(http.MethodPost, "/api/v1/agents/chat/completions", body)
 				h := &AgentHandler{chatRunner: service.NewAgentService()}
 				h.AgentChatCompletions(c)
 				wantAnswer := answer

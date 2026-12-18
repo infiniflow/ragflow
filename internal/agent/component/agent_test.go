@@ -1780,6 +1780,63 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 	}
 }
 
+func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
+	cases := map[string]map[string]any{
+		// The shape the Agent form saves: the session token sits in the tool's
+		// own params under api_key.
+		"tool record params": {
+			"tools": []any{map[string]any{
+				"component_name": "OneCLIRequest",
+				"name":           "OneCLI",
+				"params": map[string]any{
+					"api_key": "oc_agent_configured-token",
+					"api_url": "",
+				},
+			}},
+		},
+		// The Canvas alias keeps settings stored under the registry name.
+		"canonical tool_params": {
+			"tools": []any{map[string]any{"component_name": "OneCLIRequest"}},
+			"tool_params": map[string]any{
+				"onecli": map[string]any{"api_key": "oc_agent_configured-token"},
+			},
+		},
+	}
+	for name, params := range cases {
+		t.Run(name, func(t *testing.T) {
+			tools, err := buildAgentTools(t.Context(), agentParamFromMap(params))
+			if err != nil {
+				t.Fatalf("buildAgentTools: %v", err)
+			}
+			if len(tools) != 1 {
+				t.Fatalf("len(tools) = %d, want 1", len(tools))
+			}
+			info, err := tools[0].Info(t.Context())
+			if err != nil {
+				t.Fatalf("tool.Info: %v", err)
+			}
+			if info.Name != "onecli_request" {
+				t.Fatalf("tool name = %q, want onecli_request", info.Name)
+			}
+			invokable, ok := tools[0].(einotool.InvokableTool)
+			if !ok {
+				t.Fatalf("tool %T is not invokable", tools[0])
+			}
+			// A plain http address fails after the token check and before any request.
+			out, err := invokable.InvokableRun(t.Context(), `{"url":"http://api.example.test/"}`)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if strings.Contains(out, "session token") {
+				t.Fatalf("the configured session token was dropped: %s", out)
+			}
+			if !strings.Contains(out, "must start with https://") {
+				t.Fatalf("output = %s, want the https error", out)
+			}
+		})
+	}
+}
+
 func TestAgent_RetrievalToolsNamedLikeTinyFishAliasesStayDistinct(t *testing.T) {
 	p := AgentParam{
 		Tools: []string{"tinyfish", "tinyfish_search"},
