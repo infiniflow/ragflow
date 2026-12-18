@@ -2212,7 +2212,9 @@ func TestDatasetParentLookupLimitsFlatFiltersPerTenant(t *testing.T) {
 	eng := &flatParentEngine{}
 	keys := []parentKey{{"p", "doc-a", "kb-a"}, {"q", "doc-b", "kb-b"}}
 	indices := []string{"ragflow_a", "ragflow_b"}
-	NewRetrievalService(eng, nil).loadDatasetParents(t.Context(), indices, keys, nil)
+	if err := NewRetrievalService(eng, nil).loadDatasetParents(t.Context(), indices, keys, nil); err != nil {
+		t.Fatal(err)
+	}
 	if len(eng.requests) != len(indices) {
 		t.Fatalf("got %d requests, want one per tenant", len(eng.requests))
 	}

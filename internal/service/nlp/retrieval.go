@@ -670,7 +670,10 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		// A promoted parent inherits its first child's evidence or dataset
 		// position. Its reported similarity is still the family mean.
 		keepOrder := req.EvidenceQuery != "" || req.DiversifyDatasets
-		validIdx, parents = s.rankDatasetParents(ctx, req.TenantIDs, searchResult, validIdx, sim, keepOrder)
+		validIdx, parents, err = s.rankDatasetParents(ctx, req.TenantIDs, searchResult, validIdx, sim, keepOrder)
+		if err != nil {
+			return nil, fmt.Errorf("parent lookup failed, restart the search from page one: %w", err)
+		}
 	}
 
 	total := int64(len(validIdx))
@@ -1423,7 +1426,7 @@ type datasetParent struct {
 // rankDatasetParents keeps the first hit of each resolved family as its
 // representative for pagination and document counts. A missing parent leaves
 // every child in place, so it must be resolved before calculating the offsets.
-func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []string, result *RetrievalSearchResult, valid []int, scores []float64, keepOrder bool) ([]int, map[int]*datasetParent) {
+func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []string, result *RetrievalSearchResult, valid []int, scores []float64, keepOrder bool) ([]int, map[int]*datasetParent, error) {
 	groups := make(map[parentKey]*datasetParent)
 	var keys []parentKey
 	for _, i := range valid {
@@ -1445,10 +1448,12 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 		groups[key].children = append(groups[key].children, i)
 	}
 	if len(groups) == 0 {
-		return valid, nil
+		return valid, nil, nil
 	}
 
-	s.loadDatasetParents(ctx, buildIndexNames(tenantIDs), keys, groups)
+	if err := s.loadDatasetParents(ctx, buildIndexNames(tenantIDs), keys, groups); err != nil {
+		return nil, nil, err
+	}
 	parents := make(map[int]*datasetParent)
 	merged := make(map[int]bool)
 	for _, parent := range groups {
@@ -1480,26 +1485,31 @@ func (s *RetrievalService) rankDatasetParents(ctx context.Context, tenantIDs []s
 		}
 		sort.SliceStable(valid, func(i, j int) bool { return score(valid[i]) > score(valid[j]) })
 	}
-	return valid, parents
+	return valid, parents, nil
 }
 
-func (s *RetrievalService) loadDatasetParents(ctx context.Context, indices []string, keys []parentKey, groups map[parentKey]*datasetParent) {
+func (s *RetrievalService) loadDatasetParents(ctx context.Context, indices []string, keys []parentKey, groups map[parentKey]*datasetParent) error {
 	switch engine.Type(s.docEngine) {
 	case engine.EngineOceanBase, engine.EngineSeekDB, engine.EngineSereneDB, engine.EngineVastbase:
 		// These stores support flat filters. Keep the row limit local to
 		// each tenant table, where the chunk ID normally identifies one row.
 		for _, index := range indices {
-			s.loadParentBatch(ctx, []string{index}, keys, groups, true)
+			if err := s.loadParentBatch(ctx, []string{index}, keys, groups, true); err != nil {
+				return err
+			}
 		}
 	default:
 		// Bound the number of boolean clauses (ES expands id to id OR _id).
 		for batch := range slices.Chunk(keys, 128) {
-			s.loadParentBatch(ctx, indices, batch, groups, false)
+			if err := s.loadParentBatch(ctx, indices, batch, groups, false); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func (s *RetrievalService) loadParentBatch(ctx context.Context, indices []string, keys []parentKey, groups map[parentKey]*datasetParent, flat bool) {
+func (s *RetrievalService) loadParentBatch(ctx context.Context, indices []string, keys []parentKey, groups map[parentKey]*datasetParent, flat bool) error {
 	kbs := make(map[string]bool)
 	filter := make(map[string]any)
 	if flat {
@@ -1529,11 +1539,20 @@ func (s *RetrievalService) loadParentBatch(ctx context.Context, indices []string
 		SelectFields:       []string{"id", "doc_id", "kb_id", "docnm_kwd", "content_with_weight", "img_id", "position_int", "doc_type_kwd"},
 	})
 	if err != nil {
-		common.Warn("Failed to get dataset search parents", zap.Error(err))
-		return
+		if len(keys) == 1 || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		// A combined filter can fail even when individual reads work.
+		// Try each family once. A failed single read invalidates page offsets.
+		for i := range keys {
+			if err := s.loadParentBatch(ctx, indices, keys[i:i+1], groups, flat); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if result == nil {
-		return
+		return nil
 	}
 	for _, row := range result.Chunks {
 		key := parentKey{
@@ -1549,7 +1568,7 @@ func (s *RetrievalService) loadParentBatch(ctx context.Context, indices []string
 	// batch before every requested parent is seen. Only a full batch can
 	// mask another match. Halve the batch bound even if no row matched.
 	if len(keys) == 1 || len(result.Chunks) < len(keys) {
-		return
+		return nil
 	}
 	var missing []parentKey
 	for _, key := range keys {
@@ -1558,8 +1577,11 @@ func (s *RetrievalService) loadParentBatch(ctx context.Context, indices []string
 		}
 	}
 	for batch := range slices.Chunk(missing, (len(keys)+1)/2) {
-		s.loadParentBatch(ctx, indices, batch, groups, flat)
+		if err := s.loadParentBatch(ctx, indices, batch, groups, flat); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // RetrievalByChildren aggregates child chunks into parent chunks

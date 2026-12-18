@@ -336,15 +336,17 @@ type pageSearchEngine struct {
 	data                  compilationSearchEngine
 	searches, parentReads int
 	parentLimit           int
-	failParents           bool
+	failBatch             bool
+	failRead              int
+	parentErr             error
 }
 
 func (e *pageSearchEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	if req.IncludeUnavailable {
 		e.parentReads++
 		e.parentLimit = req.Limit
-		if e.failParents {
-			return nil, errors.New("parent lookup failed")
+		if (e.failBatch && req.Limit > 1) || e.parentReads == e.failRead {
+			return nil, e.parentErr
 		}
 	} else {
 		e.searches++
@@ -385,18 +387,16 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 		rows    []map[string]any
 		want    []string
 		parents int
-		fail    bool
 	}{
-		{"siblings", []map[string]any{a, b, c, p, q}, []string{"p@0.90", "q@0.70"}, 2, false},
-		{"rerank after averaging", []map[string]any{a, flat, b, c, hit("low", "p", 0.1), p, q}, []string{"flat@0.92", "p@0.90", "q@0.70"}, 2, false},
-		{"missing", []map[string]any{a, b, c, q}, []string{"a@0.95", "b@0.85", "q@0.70"}, 2, false},
-		{"out of scope", []map[string]any{a, b, c, wrong, q}, []string{"a@0.95", "b@0.85", "q@0.70"}, 2, false},
-		{"lookup error", []map[string]any{a, b, c, p, q}, []string{"a@0.95", "b@0.85", "c@0.70"}, 2, true},
-		{"plain", []map[string]any{flat, hit("other", "", 0.8)}, []string{"flat@0.92", "other@0.80"}, 0, false},
-		{"equal averages", []map[string]any{hit("a", "p", 1), hit("c", "q", 0.75), hit("b", "p", 0.5), q, p}, []string{"p@0.75", "q@0.75"}, 2, false},
+		{"siblings", []map[string]any{a, b, c, p, q}, []string{"p@0.90", "q@0.70"}, 2},
+		{"rerank after averaging", []map[string]any{a, flat, b, c, hit("low", "p", 0.1), p, q}, []string{"flat@0.92", "p@0.90", "q@0.70"}, 2},
+		{"missing", []map[string]any{a, b, c, q}, []string{"a@0.95", "b@0.85", "q@0.70"}, 2},
+		{"out of scope", []map[string]any{a, b, c, wrong, q}, []string{"a@0.95", "b@0.85", "q@0.70"}, 2},
+		{"plain", []map[string]any{flat, hit("other", "", 0.8)}, []string{"flat@0.92", "other@0.80"}, 0},
+		{"equal averages", []map[string]any{hit("a", "p", 1), hit("c", "q", 0.75), hit("b", "p", 0.5), q, p}, []string{"p@0.75", "q@0.75"}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e.data.rows, e.failParents = tc.rows, tc.fail
+			e.data.rows = tc.rows
 			check := func(page, size int, want []string) {
 				t.Helper()
 				e.searches, e.parentReads, e.parentLimit = 0, 0, 0
@@ -422,6 +422,70 @@ func TestSearchDatasetsPaginatesPromotedParents(t *testing.T) {
 			check(len(tc.want)+1, 1, nil)
 		})
 	}
+
+	t.Run("batch failure recovers each family", func(t *testing.T) {
+		e.data.rows = []map[string]any{a, b, c, p, q}
+		e.parentReads, e.failBatch, e.parentErr = 0, true, errors.New("batch failed")
+		defer func() { e.failBatch = false }()
+		r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{
+			Question: "alpha", DatasetIDs: []string{"kb"}, PageSize: new(2),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.parentReads != 3 || r.Total != 2 || len(r.Chunks) != 2 || r.Chunks[0]["id"] != "p" || r.Chunks[1]["id"] != "q" {
+			t.Fatalf("reads=%d total=%d chunks=%v, want one batch and two single reads returning p and q", e.parentReads, r.Total, r.Chunks)
+		}
+	})
+
+	t.Run("batch recovery stops on failure", func(t *testing.T) {
+		e.data.rows = []map[string]any{a, b, c, p, q}
+		for _, tc := range []struct {
+			err   error
+			reads int
+		}{
+			{context.Canceled, 1},
+			{context.DeadlineExceeded, 1},
+			{errors.New("engine unavailable"), 2},
+		} {
+			e.parentReads, e.failBatch, e.failRead, e.parentErr = 0, true, 2, tc.err
+			r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb"}})
+			e.failBatch, e.failRead = false, 0
+			if r != nil || !errors.Is(err, tc.err) || e.parentReads != tc.reads {
+				t.Fatalf("response=%v err=%v reads=%d, want %v after %d reads", r, err, e.parentReads, tc.err, tc.reads)
+			}
+		}
+	})
+
+	t.Run("failed parent read cannot shift page two", func(t *testing.T) {
+		e.data.rows = []map[string]any{a, b, hit("later", "", 0.7), p}
+		req := service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb"}, PageSize: new(1)}
+		first, err := svc.SearchDatasets(ctx, &req)
+		if err != nil || first.Total != 2 || len(first.Chunks) != 1 || first.Chunks[0]["id"] != "p" {
+			t.Fatalf("first page=%v err=%v", first, err)
+		}
+		req.Page = new(2)
+		e.parentReads, e.failRead, e.parentErr = 0, 1, errors.New("read failed")
+		defer func() { e.failRead = 0 }()
+		r, err := svc.SearchDatasets(ctx, &req)
+		if r != nil || !errors.Is(err, e.parentErr) || !strings.Contains(err.Error(), "restart") || e.parentReads != 1 {
+			t.Fatalf("failed page=%v err=%v reads=%d", r, err, e.parentReads)
+		}
+		r, err = svc.SearchDatasets(ctx, &req)
+		if err != nil || r.Total != 2 || len(r.Chunks) != 1 || r.Chunks[0]["id"] != "later" {
+			t.Fatalf("recovered page=%v err=%v", r, err)
+		}
+	})
+
+	t.Run("duplicate recovery propagates failure", func(t *testing.T) {
+		e.data.rows = []map[string]any{a, b, c, p, p, q}
+		e.parentReads, e.failRead, e.parentErr = 0, 2, errors.New("displaced parent read failed")
+		defer func() { e.failRead = 0 }()
+		r, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{"kb"}})
+		if r != nil || !errors.Is(err, e.parentErr) || e.parentReads != 2 {
+			t.Fatalf("partial result=%v err=%v reads=%d", r, err, e.parentReads)
+		}
+	})
 
 	t.Run("evidence order survives parent averaging", func(t *testing.T) {
 		plain := hit("semantic", "", 0.95)
