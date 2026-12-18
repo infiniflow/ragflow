@@ -392,6 +392,10 @@ func minerUContentItem(item map[string]any, sizes map[int][2]float64) map[string
 	}
 	if docType == "table" {
 		projectPDFTable(jsonItem)
+	} else if docType == "image" {
+		if caption := strings.Join(compactStrings(minerUStringList(item[typ+"_caption"])), "\n"); caption != "" {
+			jsonItem["figure_caption"] = caption
+		}
 	}
 	return jsonItem
 }

@@ -220,6 +220,13 @@ export default {
       theDocumentBeingParsedCannotBeDeleted: '正在解析的文件不能被刪除',
     },
     knowledgeConfiguration: {
+      imageStrategy: '圖片處理策略',
+      imageStandard: '標準',
+      imageStandardDescription:
+        '沿用目前分塊器預設的圖片處理方式。變更後需重新解析現有文件。',
+      imageReferences: '圖片引用',
+      imageReferencesDescription:
+        '將圖片與所在內文建立關聯，在檢索結果和聊天引用中一併顯示。變更後需重新解析現有文件。',
       parsingMode: '解析方式',
       builtInSuffix: ' (built in)',
       settings: '設定',
@@ -422,6 +429,9 @@ export default {
         '區塊被聚集成層次化的社區，其中實體和關係透過更高層次的抽象將每個部分連接起來。然後，我們使用 LLM 產生每個社群的摘要，即社群報告。更多資訊：https://www.microsoft.com/en-us/research/blog/graphrag-improving-global-search-via-dynamic-community-selection/',
     },
     chunk: {
+      documentFigure: '文件圖片',
+      figureUnavailable: '圖片暫不可用',
+      fullFigureContent: '展開完整正文',
       chunk: '解析塊',
       createChunk: '建立解析塊',
       editChunk: '編輯解析塊',
@@ -917,6 +927,13 @@ export default {
       destinationFolder: '目標資料夾',
     },
     flow: {
+      pageChunkerDescription: '保留解析器提供的頁面或投影片邊界。',
+      qAChunkerDescription: '每組問題和答案產生一個分塊。',
+      oneChunkerDescription: '將整篇文件合為一個分塊。',
+      manualChunker: 'Manual Chunker',
+      oneChunker: 'One Chunker',
+      qAChunker: 'QA Chunker',
+      pageChunker: 'Page Chunker',
       historyVersion: '版本',
       setting: '設定',
       line: '單行文本',

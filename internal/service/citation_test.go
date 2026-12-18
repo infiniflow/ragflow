@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/agentic_rag"
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 )
 
 type fakeCitationEngine struct {
@@ -41,6 +42,9 @@ func (e *fakeCitationEngine) Search(_ context.Context, req *enginetypes.SearchRe
 	docIDs, _ := req.Filter["doc_id"].([]string)
 	result := &enginetypes.SearchResult{}
 	for _, chunk := range e.chunks {
+		if ids, ok := req.Filter["id"].([]string); ok && !slices.Contains(ids, chunk["id"].(string)) {
+			continue
+		}
 		docID, _ := chunk["doc_id"].(string)
 		if docIDs == nil || slices.Contains(docIDs, docID) {
 			result.Chunks = append(result.Chunks, chunk)
@@ -549,5 +553,22 @@ func TestCitationStreamFilterHoldsRefMarkersAcrossDeltas(t *testing.T) {
 	}
 	if got := filter.write("14] continues."); got != " continues." {
 		t.Fatalf("completed ref marker leaked into stream: %q", got)
+	}
+}
+
+func TestAgenticCitationResolvesParentImages(t *testing.T) {
+	parent := map[string]any{"id": "mom", "doc_id": "doc", "kb_id": []any{"kb"}, "content_with_weight": "full"}
+	entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-img"}})
+	de := &fakeCitationEngine{chunks: []map[string]any{{"id": "child", "doc_id": "doc", "kb_id": "kb", "mom_id": "mom"}, parent}}
+	useCitationTestEngine(t, de)
+	ctx := agentic_rag.WithDatasetTenants(t.Context(), map[string]string{"kb": "tenant"})
+	rows := fetchChunksByIDs(ctx, []string{"kb"}, []string{"child"})
+	if len(rows) != 1 || rows[0]["id"] != "child" || rows[0]["chunk_id"] != "mom" || len(entity.StoredChunkImageRefs(rows[0])) != 1 || len(de.requests) != 2 || !de.requests[1].IncludeUnavailable {
+		t.Fatalf("missing parent citation: %v", rows)
+	}
+	parent["doc_id"] = "different"
+	rows = fetchChunksByIDs(ctx, []string{"kb"}, []string{"child"})
+	if len(rows) != 1 || len(entity.StoredChunkImageRefs(rows[0])) != 0 {
+		t.Fatal("parent crossed document boundary")
 	}
 }

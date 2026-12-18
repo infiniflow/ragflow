@@ -8,6 +8,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { ChunkImages } from '@/components/chunk-images';
 import { ChunkDetailEntry } from '@/ee/pages/chunk/components/chunk-card/chunk-detail-entry';
 import { ChunkVersionEntry } from '@/ee/pages/chunk/parsed-result/add-knowledge/components/knowledge-chunk/components/chunk-creating-modal/chunk-version-entry';
 import type { ChunkDocType, IChunk } from '@/interfaces/database/dataset';
@@ -172,15 +173,23 @@ const ChunkCard = ({
         )}
 
         <section className={cn(styles.content, 'flex-1')}>
-          <div
-            dangerouslySetInnerHTML={{
-              __html: sanitizeChunkText(item.content_with_weight),
-            }}
-            className={classNames(
-              'whitespace-pre-wrap break-words',
-              textMode === ChunkTextMode.Ellipse && 'line-clamp-3',
-            )}
-          />
+          <ChunkImages
+            content={item.content_with_weight}
+            refs={item.image_refs}
+            documentId={item.doc_id}
+            chunkId={item.chunk_id}
+            showExcerpt={textMode === ChunkTextMode.Ellipse}
+          >
+            <div
+              dangerouslySetInnerHTML={{
+                __html: sanitizeChunkText(item.content_with_weight),
+              }}
+              className={classNames(
+                'whitespace-pre-wrap break-words',
+                textMode === ChunkTextMode.Ellipse && 'line-clamp-3',
+              )}
+            />
+          </ChunkImages>
         </section>
 
         <div className="flex w-7 shrink-0 flex-col items-center">

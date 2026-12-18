@@ -1909,27 +1909,5 @@ func (s *ChatSessionService) chunksFormat(reference map[string]interface{}) []ma
 			}
 		}
 	}
-	if len(raw) == 0 {
-		return []map[string]interface{}{}
-	}
-	out := make([]map[string]interface{}, 0, len(raw))
-	for _, chunk := range raw {
-		out = append(out, map[string]interface{}{
-			"id":                getValue(chunk, "chunk_id", "id"),
-			"content":           getValue(chunk, "content", "content_with_weight"),
-			"document_id":       getValue(chunk, "doc_id", "document_id"),
-			"document_name":     getValue(chunk, "docnm_kwd", "document_name"),
-			"dataset_id":        getValue(chunk, "kb_id", "dataset_id"),
-			"image_id":          getValue(chunk, "image_id", "img_id"),
-			"positions":         getValue(chunk, "positions", "position_int"),
-			"url":               chunk["url"],
-			"similarity":        sanitizeJSONFloats(chunk["similarity"]),
-			"vector_similarity": sanitizeJSONFloats(chunk["vector_similarity"]),
-			"term_similarity":   sanitizeJSONFloats(chunk["term_similarity"]),
-			"row_id":            chunk["row_id"],
-			"doc_type":          getValue(chunk, "doc_type_kwd", "doc_type"),
-			"document_metadata": chunk["document_metadata"],
-		})
-	}
-	return out
+	return chunksFormat(raw)
 }

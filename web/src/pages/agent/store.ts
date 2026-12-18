@@ -1,3 +1,4 @@
+import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import type { IAgentForm } from '@/interfaces/database/agent';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import type {} from '@redux-devtools/extension';
@@ -575,6 +576,20 @@ const useGraphStore = create<RFState>()(
             Object.assign(form, cloneDeep(values));
           } else {
             lodashSet(form, path, cloneDeep(values));
+          }
+          // Merge updates cannot remove an option hidden by a parser change.
+          const targets =
+            node.data.label === Operator.Parser ? state.nodes : [node];
+          for (const target of targets) {
+            if (target.data.form?.image_strategy === undefined) continue;
+            const next = withChunkerImageDefaults(
+              target,
+              state.nodes,
+              state.edges,
+            );
+            if (next?.data.form?.image_strategy === undefined) {
+              delete target.data.form.image_strategy;
+            }
           }
         });
 
