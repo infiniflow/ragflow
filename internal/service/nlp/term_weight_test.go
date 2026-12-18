@@ -302,6 +302,102 @@ func TestTokenMerge(t *testing.T) {
 	}
 }
 
+// TestTokenMergeMergeBreak verifies that a merge-break marker (left by
+// Pretoken where a stop word was dropped) is a hard phrase boundary: tokens on
+// either side must never be merged into one phrase. Issue #23055 — a Chinese
+// "entity + stop word + predicate" query was glued into a single phrase that
+// can never match the indexed token stream (stop words are preserved there).
+func TestTokenMergeMergeBreak(t *testing.T) {
+	d := NewTermWeightDealer("")
+
+	// Simulate Pretoken("谢国良是干的"): jieba -> 谢 国 良 是 干 的, then the
+	// stop words 是/的 become merge breaks.
+	t.Run("phrase-split-across-stopword", func(t *testing.T) {
+		tks := []string{"谢", "国", "良", mergeBreak, "干", mergeBreak}
+		got := d.TokenMerge(tks)
+		want := []string{"谢 国 良", "干"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("TokenMerge(%v) = %v, want %v", tks, got, want)
+		}
+		// The entity must stay an independent phrase, not glued to the predicate.
+		if len(got) != 2 {
+			t.Fatalf("expected 2 terms, got %d: %v", len(got), got)
+		}
+		if got[0] != "谢 国 良" {
+			t.Errorf("entity term = %q, want %q", got[0], "谢 国 良")
+		}
+	})
+
+	t.Run("no-break-still-merges", func(t *testing.T) {
+		// Without a marker, the original merging behavior is preserved.
+		got := d.TokenMerge([]string{"a", "b", "c"})
+		if !reflect.DeepEqual(got, []string{"a b c"}) {
+			t.Fatalf("TokenMerge([a b c]) = %v, want [a b c]", got)
+		}
+	})
+
+	t.Run("marker-not-leaked", func(t *testing.T) {
+		// The marker must never appear in the output.
+		got := d.TokenMerge([]string{"谢", mergeBreak, "良"})
+		for _, g := range got {
+			if strings.Contains(g, mergeBreak) {
+				t.Fatalf("TokenMerge leaked merge-break marker in %q", g)
+			}
+		}
+	})
+
+	t.Run("leading-markers-dropped", func(t *testing.T) {
+		// A leading marker means the query began with a stop word; it must not
+		// block the i==0 special-case merge that the same segment without the
+		// leading stop word would get (CodeRabbit review on #23086).
+		got := d.TokenMerge([]string{mergeBreak, "多", "工位"})
+		want := []string{"多 工位"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("TokenMerge([brk 多 工位]) = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("interior-break-splits-special-pair", func(t *testing.T) {
+		// An interior marker still splits the special-case pair: the original
+		// position carried a stop word, so no phrase may span it.
+		got := d.TokenMerge([]string{"多", mergeBreak, "工位"})
+		want := []string{"多", "工位"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("TokenMerge([多 brk 工位]) = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("markers-only", func(t *testing.T) {
+		if got := d.TokenMerge([]string{mergeBreak, mergeBreak}); len(got) != 0 {
+			t.Fatalf("TokenMerge([brk brk]) = %v, want empty", got)
+		}
+	})
+}
+
+// TestPretokenInsertsMergeBreakOnStopWord verifies Pretoken leaves a
+// merge-break marker where it drops a stop word, so TokenMerge cannot bridge
+// the deleted position. Issue #23055.
+func TestPretokenInsertsMergeBreakOnStopWord(t *testing.T) {
+	d := NewTermWeightDealer("")
+
+	got := d.Pretoken("请问 你好 吗", true, true, "")
+	// "请问" and "吗" are stop words -> merge breaks; "你好" is kept.
+	if !containsMergeBreak(got) {
+		t.Fatalf("Pretoken(%q) = %v, expected a merge-break marker for dropped stop words", "请问 你好 吗", got)
+	}
+	// TokenMerge of the result must keep the kept token independent.
+	merged := d.TokenMerge(got)
+	found := false
+	for _, m := range merged {
+		if m == "你好" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("TokenMerge(Pretoken(...)) = %v, expected to keep %q", merged, "你好")
+	}
+}
+
 // TestNer tests named entity recognition
 func TestNer(t *testing.T) {
 	tmpDir := t.TempDir()
