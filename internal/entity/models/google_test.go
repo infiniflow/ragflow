@@ -758,3 +758,58 @@ func TestGoogleModelChatStreamlyReturnsContextErrOnCancel(t *testing.T) {
 		t.Fatalf("ChatStreamlyWithSender err = %v, want context.Canceled (partial=%q)", err, got.String())
 	}
 }
+
+func TestGoogleModelEmbedTaskTypeFollowsQuery(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	baseURL, bodies := captureEmbedBodies(t, `{"embeddings":[{"values":[0.1]}]}`)
+	model := NewGoogleModel(map[string]string{"default": baseURL}, URLSuffix{})
+	apiKey := "test-api-key"
+	apiConfig := &APIConfig{ApiKey: &apiKey}
+
+	// embedRequest returns the single batchEmbedContents entry of call i.
+	embedRequest := func(i int) map[string]interface{} {
+		t.Helper()
+		requests, _ := (*bodies)[i]["requests"].([]interface{})
+		if len(requests) != 1 {
+			t.Fatalf("call %d sent %d embed requests, want 1", i, len(requests))
+		}
+		request, _ := requests[0].(map[string]interface{})
+		return request
+	}
+
+	v1 := "gemini-embedding-001"
+	if _, err := model.Embed(ctx, &v1, EmbedRequest{Texts: []string{"a"}}, apiConfig, &EmbeddingConfig{Dimension: 768}, nil); err != nil {
+		t.Fatalf("Embed(document): %v", err)
+	}
+	if _, err := model.Embed(ctx, &v1, EmbedRequest{Texts: []string{"a"}, Query: true}, apiConfig, nil, nil); err != nil {
+		t.Fatalf("Embed(query): %v", err)
+	}
+	alias := "models/gemini-embedding-001"
+	if _, err := model.Embed(ctx, &alias, EmbedRequest{Texts: []string{"a"}, Query: true}, apiConfig, nil, nil); err != nil {
+		t.Fatalf("Embed(alias query): %v", err)
+	}
+
+	document := embedRequest(0)
+	if got := document["taskType"]; got != "RETRIEVAL_DOCUMENT" {
+		t.Errorf("document taskType = %v, want RETRIEVAL_DOCUMENT", got)
+	}
+	if got := document["outputDimensionality"]; got != float64(768) {
+		t.Errorf("document outputDimensionality = %v, want 768", got)
+	}
+	if got := embedRequest(1)["taskType"]; got != "RETRIEVAL_QUERY" {
+		t.Errorf("query taskType = %v, want RETRIEVAL_QUERY", got)
+	}
+	if got := embedRequest(2)["taskType"]; got != "RETRIEVAL_QUERY" {
+		t.Errorf("alias query taskType = %v, want RETRIEVAL_QUERY", got)
+	}
+
+	// gemini-embedding-2 does not accept taskType, so it must not be sent.
+	v2 := "gemini-embedding-2"
+	if _, err := model.Embed(ctx, &v2, EmbedRequest{Texts: []string{"a"}, Query: true}, apiConfig, nil, nil); err != nil {
+		t.Fatalf("Embed(gemini-embedding-2 query): %v", err)
+	}
+	if got, ok := embedRequest(3)["taskType"]; ok {
+		t.Errorf("gemini-embedding-2 must not send taskType, got %v", got)
+	}
+}
