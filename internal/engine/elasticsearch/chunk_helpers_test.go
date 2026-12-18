@@ -616,6 +616,49 @@ func TestUpdateChunksByQueryFailsOnVersionConflicts(t *testing.T) {
 	}
 }
 
+// An update-by-query that timed out or reported failures still answers 200;
+// the update is incomplete and the caller must see an error.
+func TestUpdateChunksByQueryFailsOnIncompleteResponse(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "timed_out", body: `{"updated":1,"timed_out":true}`, want: "timed_out=true"},
+		{name: "failures", body: `{"updated":1,"failures":[{"cause":"mapping error"}]}`, want: "1 failure(s)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				switch r.Method {
+				case http.MethodHead:
+					w.WriteHeader(http.StatusOK)
+				case http.MethodPost:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(tc.body))
+				default:
+					t.Errorf("method=%s", r.Method)
+					http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+				}
+			}))
+			defer server.Close()
+
+			client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+			if err != nil {
+				t.Fatalf("new elasticsearch client: %v", err)
+			}
+			engine := &Engine{client: client}
+			err = engine.updateChunksByQuery(t.Context(), "ragflow_tenant",
+				map[string]interface{}{"kb_id": "kb-1"},
+				map[string]interface{}{"available_int": 1})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("updateChunksByQuery error = %v, want an incomplete-update failure containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestElasticsearchGetFieldsFiltersAndUsesIDFallback(t *testing.T) {
 	engine := &Engine{}
 	chunks := []map[string]interface{}{

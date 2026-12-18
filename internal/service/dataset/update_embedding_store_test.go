@@ -17,13 +17,15 @@ import (
 
 type recordingChunkStoreEngine struct {
 	fakeChatDocEngine
-	calls      int
-	baseName   string
-	datasetID  string
-	vectorSize int
-	parserID   string
-	language   string
-	err        error
+	calls       int
+	baseName    string
+	datasetID   string
+	vectorSize  int
+	parserID    string
+	language    string
+	vectorSizes []int
+	languages   []string
+	err         error
 	// failCalls limits err to the first N creations; 0 makes it permanent.
 	failCalls int
 	// onCreate runs at the start of every CreateChunkStore call.
@@ -48,6 +50,8 @@ func (e *recordingChunkStoreEngine) CreateChunkStore(_ context.Context, baseName
 	e.calls++
 	e.baseName, e.datasetID, e.vectorSize = baseName, datasetID, vectorSize
 	e.parserID, e.language = parserID, language
+	e.vectorSizes = append(e.vectorSizes, vectorSize)
+	e.languages = append(e.languages, language)
 	if e.onCreate != nil {
 		e.onCreate()
 	}
@@ -390,8 +394,8 @@ func TestUpdateDatasetCreatesMissingChunkStoreAfterCommit(t *testing.T) {
 	if _, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model, Language: &language}); err != nil || code != common.CodeSuccess {
 		t.Fatalf("UpdateDataset = (%d, %v), want success", code, err)
 	}
-	if eng.calls != 1 {
-		t.Fatalf("chunk store calls = %d, want 1", eng.calls)
+	if eng.calls != 2 {
+		t.Fatalf("chunk store calls = %d, want the new model's store and the still-bound model's column", eng.calls)
 	}
 	if eng.language != language {
 		t.Fatalf("chunk store language = %q, want %q", eng.language, language)
@@ -434,8 +438,8 @@ func TestUpdateDatasetDoesNotCreateChunkStoreWhenUpdateIsRejected(t *testing.T) 
 	if _, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Name: &name, EmbeddingModel: &model}); err != nil || code != common.CodeSuccess {
 		t.Fatalf("retry UpdateDataset = (%d, %v), want success", code, err)
 	}
-	if eng.calls != 1 {
-		t.Fatalf("chunk store calls = %d, want 1 on the retry", eng.calls)
+	if eng.calls != 2 {
+		t.Fatalf("chunk store calls = %d, want 2 on the retry", eng.calls)
 	}
 }
 
@@ -545,8 +549,8 @@ func TestUpdateDatasetRetriesCreationBeforeSwitching(t *testing.T) {
 	if _, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model}); err != nil || code != common.CodeSuccess {
 		t.Fatalf("UpdateDataset = (%d, %v), want success", code, err)
 	}
-	if eng.calls != 2 {
-		t.Fatalf("chunk store calls = %d, want 2", eng.calls)
+	if eng.calls != 3 {
+		t.Fatalf("chunk store calls = %d, want 3", eng.calls)
 	}
 	if eng.storeMissing {
 		t.Fatal("store still missing after the repair attempt")
@@ -723,8 +727,8 @@ func TestUpdateDatasetKeepsPreviousBindingWhenProbeFails(t *testing.T) {
 	if _, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model}); err != nil || code != common.CodeSuccess {
 		t.Fatalf("retry UpdateDataset = (%d, %v), want success", code, err)
 	}
-	if eng.calls != 1 {
-		t.Fatalf("chunk store calls = %d, want 1 on the retry", eng.calls)
+	if eng.calls != 2 {
+		t.Fatalf("chunk store calls = %d, want 2 on the retry", eng.calls)
 	}
 	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
 		t.Fatalf("reload dataset: %v", err)
@@ -1360,5 +1364,117 @@ func TestChunkStorePlanCoversOnlyTheModelItPrepared(t *testing.T) {
 				t.Fatalf("covers(%q) = %v, want %v", model, got, tc.want)
 			}
 		})
+	}
+}
+
+// A store created for the model being switched to must also accept the
+// still-bound model: the switch can fail after the creation, and the row then
+// keeps naming the previous model. A table that only declared the new model's
+// vector column rejects both the previous model's inserts and its searches.
+func TestUpdateDatasetCreatesMissingStoreUsableByPreviousModelWhenSwitchFails(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	eng := &recordingChunkStoreEngine{storeMissing: true}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	svc.embeddingDimension = func(_ context.Context, _, embdID string) (int, error) {
+		if embdID == "BAAI/bge-large-zh-v1.5@Builtin" {
+			return 384, nil
+		}
+		return 1024, nil
+	}
+	if err := db.Migrator().DropTable(&entity.SyncLogs{}); err != nil {
+		t.Fatalf("drop sync_logs: %v", err)
+	}
+
+	model := "BAAI/bge-m3@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model}); err == nil || code != common.CodeServerError {
+		t.Fatalf("UpdateDataset = (%d, %v), want a server error", code, err)
+	}
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
+		t.Fatalf("embd_id = %q, want the previous model kept", kb.EmbdID)
+	}
+	if len(eng.vectorSizes) != 2 || eng.vectorSizes[0] != 1024 || eng.vectorSizes[1] != 384 {
+		t.Fatalf("chunk store vector sizes = %v, want the new model's 1024 column then the still-bound model's 384 column", eng.vectorSizes)
+	}
+}
+
+// A language edit committed between this request's transaction and the store
+// creation must reach the analyzer the store is created with: engines fix it
+// at creation, and the row already names the new language.
+func TestUpdateDatasetCreatesMissingStoreWithALanguageEditCommittedDuringTheProbe(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	eng := &recordingChunkStoreEngine{storeMissing: true}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	probed := false
+	svc.embeddingDimension = func(context.Context, string, string) (int, error) {
+		if !probed {
+			probed = true
+			if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("language", "Chinese").Error; err != nil {
+				t.Errorf("commit concurrent language edit: %v", err)
+			}
+		}
+		return 1024, nil
+	}
+
+	model := "BAAI/bge-m3@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset = (%d, %v), want success", code, err)
+	}
+	if len(eng.languages) == 0 || eng.languages[0] != "Chinese" {
+		t.Fatalf("chunk store languages = %v, want the committed Chinese analyzer", eng.languages)
+	}
+}
+
+// A tenant model alias is persisted as its resolved model id. Resubmitting
+// that alias for a rename is not a model change: it must neither probe the
+// provider nor prepare the chunk store.
+func TestUpdateDatasetSkipsStoreWhenResubmittedAliasResolvesToTheStoredModel(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	insertDatasetUpdateModelProvider(t, "provider-1", "tenant-1", "ZHIPU-AI")
+	insertDatasetUpdateModelInstance(t, "instance-1", "provider-1", "test")
+	insertDatasetUpdateTenantModel(t, "aabbccdd11223344aabbccdd11223344", "provider-1", "instance-1", "embedding-2", int(entity.ModelTypeEmbedding))
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").
+		Update("embd_id", "aabbccdd11223344aabbccdd11223344").Error; err != nil {
+		t.Fatalf("seed stored model id: %v", err)
+	}
+
+	eng := &recordingChunkStoreEngine{}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	svc.embeddingDimension = func(context.Context, string, string) (int, error) {
+		t.Fatal("dimension must not be probed when the alias resolves to the stored model")
+		return 0, nil
+	}
+
+	model := "embedding-2@test@ZHIPU-AI"
+	name := "Renamed"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Name: &name, EmbeddingModel: &model}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset = (%d, %v), want success", code, err)
+	}
+	if eng.calls != 0 {
+		t.Fatalf("chunk store calls = %d, want 0 for an alias of the stored model", eng.calls)
+	}
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.Name != name {
+		t.Fatalf("name = %q, want %q", kb.Name, name)
 	}
 }

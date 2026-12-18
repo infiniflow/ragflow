@@ -185,6 +185,16 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		return nil, code, permissionErr
 	}
 
+	// Compare the requested reference by the identity the row stores: a model
+	// alias is persisted as its resolved model id, so resubmitting that alias
+	// is not a model change. Every check below (the dimension guard, the store
+	// plan and the locked-row switch) must see the same identity, otherwise an
+	// unchanged model would probe the provider and fail a rename while it is
+	// down.
+	if embdIDProvided && embdID != "" && kb != nil && embdID != kb.EmbdID {
+		embdID = canonicalEmbeddingModelRef(ctx, kb.TenantID, embdID)
+	}
+
 	// A switch to a model with a different dimension leaves every stored vector
 	// in a column retrieval no longer queries. The console refuses it before
 	// submitting; repeat the dimension half of that check here so an API client
@@ -751,13 +761,28 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 	var recoveredTaskIDs []string
 	if pendingEmbdID != "" {
 		if storePlan.createEmbdID != "" && updatedKB != nil && updatedKB.ChunkNum == 0 {
-			if createErr := d.ensureChunkStoreForEmbedding(ctx, updatedKB, storePlan.createEmbdID); createErr != nil {
+			if createErr := d.ensureCommittedChunkStoreForEmbedding(ctx, updatedKB, storePlan.createEmbdID); createErr != nil {
 				// This request never wrote the binding, so a retry prepares the
 				// store again. Which model the row names by now is not stated: a
 				// concurrent update may have moved it since the transaction.
 				return nil, common.CodeServerError, fmt.Errorf(
 					"dataset settings were saved, but the chunk store for embedding model %s could not be created and the embedding model was not switched; retry the request to switch: %w",
 					storePlan.createEmbdID, createErr)
+			}
+			// A store created for the model being switched to must also accept
+			// the still-bound model: the switch below can fail, and the row then
+			// keeps naming the previous model. Its vectors go to a column that
+			// was never declared, so both retrieval and inserts fail. Adding that
+			// column is additive and matches what a switch keeps on an existing
+			// store. Best effort: a model whose provider cannot be probed cannot
+			// encode a chunk anyway, and it must not block switching away from it.
+			if previousKB != nil && previousKB.EmbdID != "" && previousKB.EmbdID != storePlan.createEmbdID {
+				if keepErr := d.ensureChunkStoreForEmbedding(ctx, updatedKB, previousKB.EmbdID); keepErr != nil {
+					common.Warn("dataset update: failed to prepare the still-bound embedding model in the new chunk store",
+						zap.String("dataset_id", datasetID),
+						zap.String("embd_id", previousKB.EmbdID),
+						zap.Error(keepErr))
+				}
 			}
 		}
 		// Recovered tasks are read before the binding moves: a failed read after
@@ -1165,6 +1190,21 @@ func (d *DatasetService) commitEmbeddingBinding(ctx context.Context, previous, k
 // add missing columns, and Elasticsearch leaves an existing chunk index
 // untouched.
 func (d *DatasetService) ensureChunkStoreForEmbedding(ctx context.Context, kb *entity.Knowledgebase, embdID string) error {
+	return d.ensureChunkStore(ctx, kb, embdID, false)
+}
+
+// ensureCommittedChunkStoreForEmbedding creates the missing store of a model
+// switch after its settings transaction committed. Engines fix the fulltext
+// analyzer and the parser column when they create a store, so the row is read
+// again after the probe, right before the DDL: a language or parser edit
+// committed while this request was in flight must be the one the new store is
+// built with. An edit that lands after that read behaves like one made once the
+// store exists, which keeps the analyzer it was created with.
+func (d *DatasetService) ensureCommittedChunkStoreForEmbedding(ctx context.Context, kb *entity.Knowledgebase, embdID string) error {
+	return d.ensureChunkStore(ctx, kb, embdID, true)
+}
+
+func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowledgebase, embdID string, reloadBeforeCreate bool) error {
 	if d.docEngine == nil || kb == nil {
 		return nil
 	}
@@ -1179,12 +1219,22 @@ func (d *DatasetService) ensureChunkStoreForEmbedding(ctx context.Context, kb *e
 	if err != nil {
 		return fmt.Errorf("resolve embedding dimension for %s: %w", embdID, err)
 	}
-	if err := d.createChunkStore(ctx, kb, dimension); err != nil {
+	createKB := kb
+	if reloadBeforeCreate && d.kbDAO != nil {
+		fresh, readErr := d.kbDAO.GetByID(ctx, dao.DB, kb.ID)
+		if readErr != nil && !dao.IsNotFoundErr(readErr) {
+			return fmt.Errorf("read dataset %s before creating its chunk store: %w", kb.ID, readErr)
+		}
+		if readErr == nil && fresh != nil {
+			createKB = fresh
+		}
+	}
+	if err := d.createChunkStore(ctx, createKB, dimension); err != nil {
 		// Creation is additive on every engine, and the engines that write a
 		// table before its indexes can complete a half-built store by running
 		// the same request again. Retrying here keeps a transient failure from
 		// leaving a store a later request would accept as ready.
-		if retryErr := d.createChunkStore(ctx, kb, dimension); retryErr != nil {
+		if retryErr := d.createChunkStore(ctx, createKB, dimension); retryErr != nil {
 			return fmt.Errorf("prepare chunk store for embedding model %s: %w", embdID, retryErr)
 		}
 	}

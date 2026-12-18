@@ -866,17 +866,23 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 		return fmt.Errorf("elasticsearch update by query error: %s, body: %s", res.Status(), string(bodyBytes))
 	}
 
-	// conflicts=proceed skips a document that changed after the update snapshot
-	// and still answers 200, reporting the skipped documents in
-	// version_conflicts. The caller must not read that as a complete update.
+	// An update-by-query can answer 200 while incomplete: conflicts=proceed
+	// reports a document changed after the snapshot in version_conflicts, and
+	// a partial run reports timed_out or per-shard entries in failures. None of
+	// them is a complete update, so the caller must not read it as success.
 	var result struct {
-		VersionConflicts int `json:"version_conflicts"`
+		VersionConflicts int           `json:"version_conflicts"`
+		TimedOut         bool          `json:"timed_out"`
+		Failures         []interface{} `json:"failures"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
 		return fmt.Errorf("failed to parse update by query response: %w", err)
 	}
 	if result.VersionConflicts > 0 {
 		return fmt.Errorf("elasticsearch update by query skipped %d document(s) due to version conflicts on index %s", result.VersionConflicts, indexName)
+	}
+	if result.TimedOut || len(result.Failures) > 0 {
+		return fmt.Errorf("elasticsearch update by query did not complete on index %s: timed_out=%t, %d failure(s)", indexName, result.TimedOut, len(result.Failures))
 	}
 
 	common.Debug("ElasticsearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))

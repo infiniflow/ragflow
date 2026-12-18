@@ -710,11 +710,18 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 	if err != nil {
 		return err
 	}
-	// conflicts=proceed skips a document that changed after the update snapshot
-	// and still answers 200, reporting the skipped documents in
-	// version_conflicts. The caller must not read that as a complete update.
+	// An update-by-query can answer 200 while incomplete: conflicts=proceed
+	// reports a document changed after the snapshot in version_conflicts, and
+	// a partial run reports timed_out or per-shard entries in failures. None of
+	// them is a complete update, so the caller must not read it as success.
 	if conflicts := updateByQueryVersionConflicts(result); conflicts > 0 {
 		return fmt.Errorf("opensearch update by query skipped %d document(s) due to version conflicts on index %s", conflicts, indexName)
+	}
+	if timedOut, _ := result["timed_out"].(bool); timedOut {
+		return fmt.Errorf("opensearch update by query timed out on index %s", indexName)
+	}
+	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
+		return fmt.Errorf("opensearch update by query reported %d failure(s) on index %s", len(failures), indexName)
 	}
 	common.Debug("OpenSearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))
 	return nil

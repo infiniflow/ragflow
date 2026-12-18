@@ -564,3 +564,25 @@ func (d *DatasetService) verifyEmbeddingAvailability(ctx context.Context, embdID
 	}
 	return true, ""
 }
+
+// canonicalEmbeddingModelRef resolves a requested embedding reference to the
+// identity the dataset row stores. A tenant model alias persists as its model
+// row id, so resubmitting that alias must compare equal to the stored id
+// instead of looking like a model change that probes the provider again. Group
+// references stay intact: resolving one would pin the dataset to a single
+// member and drop failover. An unresolvable reference is returned unchanged so
+// the caller's own availability check reports the error.
+func canonicalEmbeddingModelRef(ctx context.Context, tenantID, modelRef string) string {
+	if modelRef == "" || tenantID == "" {
+		return modelRef
+	}
+	if _, isGroup := common.ParseGroupModelRef(modelRef); isGroup {
+		return modelRef
+	}
+	modelCtx := permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), tenantID)
+	info, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, modelRef)
+	if err != nil || info == nil {
+		return modelRef
+	}
+	return service.ModelWriteRef(modelRef, info.ID)
+}
