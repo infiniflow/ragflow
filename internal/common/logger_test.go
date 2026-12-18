@@ -56,7 +56,7 @@ func TestColoredLineWriteSyncerKeepsFileLinePlain(t *testing.T) {
 	}
 }
 
-func TestLogRequestResponseInfoColorsResponseByOutcome(t *testing.T) {
+func TestLogRequestResponseWarnColorsResponseByOutcome(t *testing.T) {
 	tests := []struct {
 		name              string
 		response          string
@@ -76,11 +76,11 @@ func TestLogRequestResponseInfoColorsResponseByOutcome(t *testing.T) {
 					LineEnding: zapcore.DefaultLineEnding,
 				}),
 				coloredLineWriteSyncer{WriteSyncer: zapcore.AddSync(&output), color: true},
-				zapcore.InfoLevel,
+				zapcore.WarnLevel,
 			)
 			previousLogger := Logger
 			Logger = zap.New(core)
-			LogRequestResponseInfo(`url=https://provider.example payload={"query":"hello"}`, test.response, test.responseSucceeded)
+			logRequestResponseWarn(`url=https://provider.example payload={"query":"hello"}`, test.response, test.responseSucceeded)
 			Logger = previousLogger
 
 			want := ansiBrightCyan + `url=https://provider.example payload={"query":"hello"}` + test.responseColor + " " + test.response + ansiReset + "\n"

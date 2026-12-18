@@ -31,6 +31,12 @@ type ServerArgs struct {
 	// RAGFLOW_DESKTOP_DATA_DIR, then ~/.ragflow/desktop. The server build
 	// never reads it.
 	DataDir *string
+	// DesktopSettingsFile is where the desktop build keeps the working
+	// directory the user picked in the UI. It lives outside the data directory
+	// because it decides which directory that is; nil means "use the platform
+	// config directory" (RAGFLOW_DESKTOP_SETTINGS overrides). The server build
+	// never reads it.
+	DesktopSettingsFile *string
 	// UI, when set, serves the frontend bundled into the desktop build on a
 	// loopback port. UIReadyFile is where that port is published for the window
 	// shell; both are no-ops in the server build.

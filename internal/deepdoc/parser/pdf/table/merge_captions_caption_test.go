@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -6,6 +22,25 @@ import (
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
+
+func TestMergeCaptionsRanksOnlyTableRegionsOnCaptionPage(t *testing.T) {
+	sections := []pdf.Section{
+		{Text: "<table><tr><td>First</td></tr></table>", LayoutType: pdf.LayoutTypeTable,
+			Positions: []pdf.Position{
+				{PageNumbers: []int{0}, Left: 80, Right: 500, Top: 90, Bottom: 780},
+				{PageNumbers: []int{1}, Left: 80, Right: 510, Top: 80, Bottom: 607},
+			}},
+		{Text: "Table 2: Results", LayoutType: pdf.DLALabelTableCaption,
+			Positions: []pdf.Position{{PageNumbers: []int{1}, Left: 105, Right: 190, Top: 625, Bottom: 638}}},
+		{Text: "<table><tr><td>Second</td></tr></table>", LayoutType: pdf.LayoutTypeTable,
+			Positions: []pdf.Position{{PageNumbers: []int{1}, Left: 86, Right: 542, Top: 639, Bottom: 759}}},
+	}
+	got := MergeCaptions(sections)
+	if len(got) != 2 || strings.Contains(got[0].Text, "Table 2") ||
+		!strings.Contains(got[1].Text, "<caption>Table 2: Results</caption>") {
+		t.Fatalf("want the caption on the second table, got %v", textsOf(got))
+	}
+}
 
 // TestMergeCaptions_EmitsCaptionTag locks the fix for go_bug
 // table-html-emission-format: a "table caption" section must be emitted as a

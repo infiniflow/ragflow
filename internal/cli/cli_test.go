@@ -27,6 +27,16 @@ import (
 	"testing"
 )
 
+func TestParseSyncerSetLogLevel(t *testing.T) {
+	cmd, err := NewParser("SET LOG LEVEL DEBUG;").Parse(SyncerMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Type != "syncer_set_log_level" || cmd.Params["level"] != "debug" {
+		t.Fatalf("parsed command = %#v, want syncer_set_log_level with level debug", cmd)
+	}
+}
+
 func TestSanitizeCLIError_StripsSingleQuotedUserInput(t *testing.T) {
 	t.Parallel()
 

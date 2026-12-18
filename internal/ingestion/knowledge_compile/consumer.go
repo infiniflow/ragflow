@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -46,7 +47,7 @@ import (
 // that never happened.
 var errEngineNotConfigured = errors.New("knowledge_compile: doc engine is not configured; wire ingestion.Deps.Engine at the server assembly point")
 
-// Consumer is the dataset-level post-processing worker (§11.5). Multiple
+// Consumer is the dataset-level post-processing worker. Multiple
 // instances compete on the MySQL scheduling rows; each KB is processed by at
 // most one instance at a time via the per-KB claim (so the same KB is handled
 // by a single worker that serializes the batch). The MySQL row — not the
@@ -158,7 +159,7 @@ func (c *Consumer) StorageDB() *gorm.DB {
 	return c.db
 }
 
-// Run is one owned worker loop (Option E §11.5/§11.7): it wakes on NATS notify
+// Run is one owned worker loop: it wakes on NATS notify
 // and otherwise polls the scheduling table for a claimable KB, then claims the
 // closed batch, processes it, and acks. It returns when ctx is cancelled.
 func (c *Consumer) Run(ctx context.Context) {
@@ -187,7 +188,7 @@ func (c *Consumer) Run(ctx context.Context) {
 			c.tryClaimAndProcess(ctx)
 		case <-sweep.C:
 			// Crash recovery: TryClaim reclaims expired inflight leases
-			// (§11.5) before claiming any ready batch.
+			// before claiming any ready batch.
 			c.tryClaimAndProcess(ctx)
 		}
 	}
@@ -1400,6 +1401,10 @@ type mergedWikiPageDeleter interface {
 	DeleteMergedWikiPages(ctx context.Context, tenant, kb string, ids []string) error
 }
 
+type mergedWikiPageLinkUpdater interface {
+	removeMergedWikiLinksToPages(ctx context.Context, tenant, kb string, pages []kccommon.Product) error
+}
+
 // deleteMissingScopedWikiPages removes the merged wiki pages whose contribution
 // was dropped by this batch (present in affectedKeys but no longer in current).
 // It takes the already-loaded merged pages (existingPages) so the merge step can
@@ -1418,6 +1423,7 @@ func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb,
 		}
 	}
 	ids := make([]string, 0)
+	deletedPagesByKey := make(map[string]kccommon.Product)
 	for _, page := range existingPages {
 		key := wikiPageMergeKey(page)
 		if _, scoped := affected[key]; !scoped {
@@ -1425,13 +1431,43 @@ func (c *Consumer) deleteMissingScopedWikiPages(ctx context.Context, tenant, kb,
 		}
 		if _, remains := present[key]; !remains && page.ID != "" {
 			ids = append(ids, page.ID)
+			deletedPagesByKey[key] = page
 		}
 	}
-	if len(ids) == 0 {
+	// Keep link cleanup retryable if the page deletion succeeded but updating
+	// backlinks failed. The previous contribution snapshot still supplies each
+	// affected page identity on retry, even though the merged row is already gone.
+	for key := range affected {
+		if _, remains := present[key]; remains {
+			continue
+		}
+		if _, known := deletedPagesByKey[key]; known {
+			continue
+		}
+		pageType, slug, ok := strings.Cut(key, "\x00")
+		if !ok || pageType == "id" || slug == "" {
+			continue
+		}
+		deletedPagesByKey[key] = kccommon.Product{Meta: map[string]any{"page_type": pageType, "slug": slug}}
+	}
+	if len(deletedPagesByKey) == 0 {
 		return nil, nil
 	}
+	deletedPages := make([]kccommon.Product, 0, len(deletedPagesByKey))
+	for _, page := range deletedPagesByKey {
+		deletedPages = append(deletedPages, page)
+	}
 	if err := c.withWriteLock(ctx, kb, token, func() error {
-		return deleter.DeleteMergedWikiPages(ctx, tenant, kb, ids)
+		if len(ids) > 0 {
+			if err := deleter.DeleteMergedWikiPages(ctx, tenant, kb, ids); err != nil {
+				return err
+			}
+		}
+		updater, ok := c.writer.(mergedWikiPageLinkUpdater)
+		if !ok {
+			return fmt.Errorf("knowledge_compile: Wiki page link cleanup is unsupported")
+		}
+		return updater.removeMergedWikiLinksToPages(ctx, tenant, kb, deletedPages)
 	}); err != nil {
 		return nil, err
 	}

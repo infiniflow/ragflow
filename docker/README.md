@@ -46,8 +46,8 @@ it later does not change an existing account's password.
 ```bash
 # Enter the Docker deployment directory.
 cd ragflow/docker
-# Check out the Go v1.0.0 release tag.
-git checkout v1.0.0
+# Check out the Go v1.1.0 release tag.
+git checkout v1.1.0
 # Start the Go services and their dependencies in the background.
 docker compose -f docker-compose.yml up -d
 ```
@@ -60,7 +60,7 @@ sudo sysctl -w vm.max_map_count=262144
 
 This change is temporary. To preserve it after a reboot, add `vm.max_map_count=262144` to `/etc/sysctl.conf`.
 
-The `v1.0.0-rc1` tag and later release tags use the Go implementation. The server runs migrations and initializes the superuser before starting its services. Open `http://localhost` after the HTTP health check succeeds.
+The `v1.1.0-rc1` tag and later release tags use the Go implementation. The server runs migrations and initializes the superuser before starting its services. Open `http://localhost` after the HTTP health check succeeds.
 
 For local image builds, use the [Go image build guide](../docs/develop/build_docker_image.mdx).
 
@@ -90,7 +90,7 @@ The [.env](./.env) file is the user-facing environment file for the Go deploymen
 ### Elasticsearch
 
 - `STACK_VERSION`
-  The version of Elasticsearch. Defaults to `8.11.3`
+  The version of Elasticsearch. Defaults to `8.19.4`
 - `ES_PORT`
   The port used to expose the Elasticsearch service to the host machine, allowing **external** access to the service running inside the Docker container.  Defaults to `1200`.
 - `ELASTIC_PASSWORD`
@@ -273,6 +273,9 @@ If you want your instance to be available under `https`, follow these steps:
 
    # CentOS/RHEL
    sudo yum install certbot
+
+   # openSUSE
+   sudo zypper install certbot
 
    # Obtain certificates (replace with your actual domain)
    sudo certbot certonly --standalone -d your-ragflow-domain.com

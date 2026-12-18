@@ -1,27 +1,15 @@
 {
   "slides": [
     {
-      "id": "compilation",
-      "image": "home-banner/compilation.svg",
+      "id": "agent-native-database",
+      "image": "home-banner/agent-native-database.png",
       "title": {
-        "zh": "尝试编译模板",
-        "en": "Try compilation cover"
+        "zh": "Agent 原生数据库",
+        "en": "Agent Native Database"
       },
       "description": {
-        "zh": "探索知识编译能力，把文档快速转化为结构化知识。",
-        "en": "Discover a new way to turn your documents into structured knowledge."
-      }
-    },
-    {
-      "id": "retrieval",
-      "image": "home-banner/retrieval.svg",
-      "title": {
-        "zh": "从检索到答案，每一步都清晰",
-        "en": "From retrieval to answers, with clarity"
-      },
-      "description": {
-        "zh": "深入理解你的知识库，让每个回答都有据可循。",
-        "en": "Understand your knowledge base more deeply and ground every answer in traceable evidence."
+        "zh": "构建 Agent 原生的数据基础，让数据结构化、可访问，并为智能检索与决策做好准备。",
+        "en": "Build an agent-native data foundation that makes data structured, accessible, and ready for intelligent retrieval and decision-making."
       }
     }
   ]

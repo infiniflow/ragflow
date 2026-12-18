@@ -23,6 +23,7 @@ export const azureDevOpsConstant = (t: TFunction) => [
     name: 'config.credentials.azure_devops_pat',
     type: FormFieldType.Password,
     required: true,
+    placeholder: 'Azure DevOps personal access token',
     tooltip: t('setting.azureDevOpsPatTip'),
   },
   {
@@ -113,7 +114,7 @@ export const azureDevOpsConstant = (t: TFunction) => [
   {
     label: t('setting.dataSourceFieldIndexMode'),
     name: 'config.index_mode',
-    type: FormFieldType.Segmented,
+    type: FormFieldType.RadioGroup,
     options: [
       {
         label: t('setting.dataSourceOptionOrganization'),
@@ -130,6 +131,7 @@ export const azureDevOpsConstant = (t: TFunction) => [
     label: t('setting.dataSourceFieldProjects'),
     name: 'config.projects',
     type: FormFieldType.Text,
+    placeholder: 'ProjectA, ProjectB',
     customValidate: (val: string, formValues: any) => {
       const index_mode = formValues?.config?.index_mode;
       if (!val?.trim() && index_mode === 'projects') {
@@ -147,6 +149,7 @@ export const azureDevOpsConstant = (t: TFunction) => [
     label: t('setting.dataSourceFieldAzureDevOpsRepositories'),
     name: 'config.repositories',
     type: FormFieldType.Text,
+    placeholder: 'repo-one, repo-two',
     customValidate: (val: string, formValues: any) => {
       const index_mode = formValues?.config?.index_mode;
       if (!val?.trim() && index_mode === 'repositories') {
@@ -175,7 +178,7 @@ export const azureDevOpsConstant = (t: TFunction) => [
   {
     label: t('setting.dataSourceFieldAzureDevOpsContentTypes'),
     name: 'config.content_types',
-    type: FormFieldType.Segmented,
+    type: FormFieldType.RadioGroup,
     options: [
       { label: t('setting.dataSourceOptionCode'), value: 'code' },
       {

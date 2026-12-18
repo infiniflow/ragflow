@@ -17,7 +17,6 @@
 // src/components/ProfilePage.tsx
 import { AvatarUpload } from '@/components/avatar-upload';
 import PasswordInput from '@/components/originui/password-input';
-import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { TruncatedText } from '@/components/truncated-text';
 import { Button } from '@/components/ui/button';
 import {
@@ -30,35 +29,16 @@ import {
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Modal } from '@/components/ui/modal/modal';
-import { useChangeLanguage } from '@/hooks/logic-hooks';
-import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
-import { DEFAULT_LANGUAGE_CODE, supportedLanguages } from '@/locales/config';
-import { TimezoneList } from '@/pages/user-setting/constants';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from 'i18next';
 import { Loader2Icon, PenLine } from 'lucide-react';
-import {
-  type FC,
-  type PropsWithChildren,
-  useCallback,
-  useEffect,
-  useMemo,
-} from 'react';
+import { type FC, useCallback, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
+import { AccountField } from '../components/account-field';
 import { NICKNAME_MAX_LENGTH, NICKNAME_PATTERN } from './constants';
 import { EditType, modalTitle, useProfile } from './hooks/use-profile';
-
-const timezoneOptions = TimezoneList.map(({ name }) => ({
-  value: name,
-  label: name,
-}));
-
-const languageOptions = supportedLanguages.map(({ code, displayName }) => ({
-  value: code,
-  label: displayName,
-}));
 
 const baseSchema = z.object({
   userName: z
@@ -71,10 +51,6 @@ const baseSchema = z.object({
     .regex(NICKNAME_PATTERN, {
       message: t('setting.usernameInvalidCharacters'),
     }),
-  timeZone: z
-    .string()
-    .trim()
-    .min(1, { message: t('setting.timezonePlaceholder') }),
 });
 
 const nameSchema = baseSchema.extend({
@@ -116,27 +92,6 @@ const passwordSchema = baseSchema
       });
     }
   });
-
-type ProfileFieldProps = PropsWithChildren<{
-  label: string;
-  controlId?: string;
-}>;
-
-function ProfileField({ label, controlId, children }: ProfileFieldProps) {
-  const LabelTag = controlId ? 'label' : 'span';
-
-  return (
-    <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-start gap-4 sm:grid-cols-[9rem_minmax(0,1fr)] lg:grid-cols-[12rem_minmax(0,1fr)]">
-      <LabelTag
-        htmlFor={controlId}
-        className="pt-1.5 text-sm font-medium text-text-secondary"
-      >
-        {label}
-      </LabelTag>
-      <div className="min-w-0">{children}</div>
-    </div>
-  );
-}
 
 type ProfileValueProps = {
   value: string;
@@ -183,17 +138,9 @@ const ProfilePage: FC = () => {
     handleSave,
     handleAvatarUpload,
   } = useProfile();
-  const changeLanguage = useChangeLanguage();
-  const {
-    data: { language = DEFAULT_LANGUAGE_CODE },
-  } = useFetchUserInfo();
 
   const handleNameEdit = useCallback(() => {
     handleEditClick(EditType.editName);
-  }, [handleEditClick]);
-
-  const handleTimeZoneEdit = useCallback(() => {
-    handleEditClick(EditType.editTimeZone);
   }, [handleEditClick]);
 
   const handlePasswordEdit = useCallback(() => {
@@ -206,48 +153,36 @@ const ProfilePage: FC = () => {
     ),
     defaultValues: {
       userName: '',
-      timeZone: '',
     },
   });
   useEffect(() => {
     form.reset({ ...editForm, currPasswd: undefined });
   }, [editForm, form]);
 
-  const timezone = useMemo(() => {
-    const tz = TimezoneList.find((tz) => tz.name === profile.timeZone);
-    return tz?.name ?? '';
-  }, [profile.timeZone]);
-
   return (
     <article className="h-full w-full min-w-0 overflow-y-auto">
-      <h2 className="text-2xl font-medium text-text-primary">{t('profile')}</h2>
+      <h2 className="text-2xl font-medium text-text-primary">
+        {t('profilePage')}
+      </h2>
 
       <div className="mt-12 space-y-11">
-        <ProfileField label={t('username')}>
+        <AccountField label={t('username')}>
           <ProfileValue
             value={profile.userName}
             editLabel={t('editName')}
             onEdit={handleNameEdit}
           />
-        </ProfileField>
+        </AccountField>
 
-        <ProfileField label={t('avatar')}>
+        <AccountField label={t('avatar')}>
           <AvatarUpload
             value={profile.avatar}
             onChange={handleAvatarUpload}
             tips={t('avatarTip')}
           />
-        </ProfileField>
+        </AccountField>
 
-        <ProfileField label={t('timezone')}>
-          <ProfileValue
-            value={timezone}
-            editLabel={t('editTimeZone')}
-            onEdit={handleTimeZoneEdit}
-          />
-        </ProfileField>
-
-        <ProfileField label={t('email')}>
+        <AccountField label={t('email')}>
           <div className="min-w-0 py-1.5">
             <TruncatedText
               className="truncate text-sm text-text-primary"
@@ -259,30 +194,17 @@ const ProfilePage: FC = () => {
               {t('emailDescription')}
             </p>
           </div>
-        </ProfileField>
+        </AccountField>
 
         {(!profile.loginChannel || profile.loginChannel === 'password') && (
-          <ProfileField label={t('password')}>
+          <AccountField label={t('password')}>
             <ProfileValue
               value="********"
               editLabel={t('editPassword')}
               onEdit={handlePasswordEdit}
             />
-          </ProfileField>
+          </AccountField>
         )}
-
-        <ProfileField
-          label={t('displayLanguage')}
-          controlId="profile-display-language"
-        >
-          <SelectWithSearch
-            options={languageOptions}
-            value={language}
-            onChange={changeLanguage}
-            triggerId="profile-display-language"
-            triggerClassName="w-full border-0 bg-bg-input"
-          />
-        </ProfileField>
       </div>
 
       {editType && (
@@ -324,32 +246,6 @@ const ProfilePage: FC = () => {
                         </FormControl>
                       </div>
                       <div className="flex w-full pt-1">
-                        <FormMessage />
-                      </div>
-                    </FormItem>
-                  )}
-                />
-              )}
-
-              {editType === EditType.editTimeZone && (
-                <FormField
-                  control={form.control}
-                  name="timeZone"
-                  render={({ field }) => (
-                    <FormItem className="items-center space-y-0">
-                      <div className="flex flex-col w-full gap-2">
-                        <FormLabel className="text-sm text-text-secondary whitespace-nowrap">
-                          {t('timezone')}
-                        </FormLabel>
-                        <SelectWithSearch
-                          options={timezoneOptions}
-                          placeholder="Select a timeZone"
-                          onChange={field.onChange}
-                          value={field.value}
-                        />
-                      </div>
-                      <div className="flex w-full pt-1">
-                        <div className="w-1/4"></div>
                         <FormMessage />
                       </div>
                     </FormItem>

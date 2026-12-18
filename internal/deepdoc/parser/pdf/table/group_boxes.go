@@ -1,6 +1,23 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
+	"image"
 	"math"
 	"sort"
 	"strings"
@@ -19,6 +36,12 @@ type rb struct {
 // Rows split on R changes; missing-R boxes keep their Y position and also
 // split when Y advances, so a row missed by TSR is still assembled.
 func GroupBoxesByRC(boxes []pdf.TextBox) [][]pdf.TSRCell {
+	return GroupCropBoxesByRC(boxes, nil)
+}
+
+// GroupCropBoxesByRC also uses the original crop to verify two-line cells
+// before preserving their incoming reading order.
+func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) [][]pdf.TSRCell {
 	if len(boxes) == 0 {
 		return nil
 	}
@@ -35,12 +58,13 @@ func GroupBoxesByRC(boxes []pdf.TextBox) [][]pdf.TSRCell {
 		return GroupBoxesByYX(boxes)
 	}
 
+	orders := twoLineCellOrders(boxes, crop)
 	sortRFirstly(boxes)
 
 	rowOf := assignRows(boxes)
 	compressed := rowOf[len(rowOf)-1]
 
-	cmap := collectBoxesPerRow(boxes, rowOf)
+	cmap := collectBoxesPerRow(boxes, rowOf, orders)
 	cCompressed, maxCol := compressColIndices(boxes, rowOf, compressed)
 
 	return buildGrid(cmap, cCompressed, maxCol, compressed)
@@ -252,7 +276,7 @@ func cellPosFromBox(b pdf.TextBox) (x0, y0, x1, y1 float64, label string) {
 // collectBoxesPerRow collects boxes into row groups, merging boxes in the same cell.
 // rowOf holds the row index assigned to each box by assignRows.
 // Returns cmap (row → col → entry).
-func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int) map[int]map[int]*rb {
+func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int, orders map[[2]int]string) map[int]map[int]*rb {
 	cmap := make(map[int]map[int]*rb) // row → col → entry
 	for i, b := range boxes {
 		t := strings.TrimSpace(b.Text)
@@ -269,7 +293,11 @@ func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int) map[int]map[int]*rb {
 		x0, y0, x1, y1, label := cellPosFromBox(b)
 		if v, ok := cmap[r][c]; ok {
 			if t != "" {
-				v.txt += " " + t
+				if orderedText, ok := orders[[2]int{b.R, b.C}]; ok {
+					v.txt = orderedText
+				} else {
+					v.txt += " " + t
+				}
 			}
 			// Keep the spanning label if any box in this cell is a span;
 			// CalSpans only spans cells labelled "table spanning cell".

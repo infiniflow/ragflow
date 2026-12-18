@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// TextParser (port-rag-flow-pipeline-to-go.md Phase 2.5 Slice 1).
+// TextParser parses plain text and source code files.
 //
 // The python rag/flow/parser/parser.py:_code path (L1066) routes
 // .txt / .py / .js / .java / .c / .cpp / .h / .php / .go / .ts / .sh

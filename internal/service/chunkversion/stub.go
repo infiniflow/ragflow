@@ -54,11 +54,15 @@ func OpenChunkIDs(context.Context, *gorm.DB, string) ([]string, error) {
 
 // AppendTombstones records nothing: without a history there is no timeline to
 // keep straight.
-func AppendTombstones(context.Context, *gorm.DB, string, string, int64, []string, string) {}
+func AppendTombstones(context.Context, *gorm.DB, string, string, int64, []string, string) error {
+	return nil
+}
 
 // AppendDocumentTombstones records nothing: the community edition keeps no
 // history to replay.
-func AppendDocumentTombstones(context.Context, *gorm.DB, string, string, int64, string) {}
+func AppendDocumentTombstones(context.Context, *gorm.DB, string, string, int64, string) error {
+	return nil
+}
 
 // StatesAt has no history to replay.
 func StatesAt(context.Context, *gorm.DB, string, int64) ([]ChunkState, error) {
