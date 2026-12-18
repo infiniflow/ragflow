@@ -408,7 +408,7 @@ func (l *ListOperationsComponent) opNth(items []any) []any {
 	}
 	absN := -n
 	if absN <= len(items) {
-		return []any{items[n]}
+		return []any{items[len(items)+n]}
 	}
 	if l.param.Strict {
 		panic(strictRangePanic("nth", n))

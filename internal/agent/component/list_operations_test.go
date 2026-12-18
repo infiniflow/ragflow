@@ -181,6 +181,40 @@ func TestListOperations_NthPositive(t *testing.T) {
 	}
 }
 
+// TestListOperations_NthNegative: negative n counts from the end,
+// so [a,b,c,d] with n=-1 returns [d] and n=-4 returns [a].
+func TestListOperations_NthNegative(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		want []any
+	}{
+		{n: -1, want: []any{"d"}},
+		{n: -4, want: []any{"a"}},
+		{n: -5, want: []any{}},
+	} {
+		c, err := NewListOperationsComponent(map[string]any{
+			"query":      "cpn_0@xs",
+			"operations": "nth",
+			"n":          tc.n,
+		})
+		if err != nil {
+			t.Fatalf("n=%d: NewListOperationsComponent: %v", tc.n, err)
+		}
+		state := canvas.NewCanvasState("run-nth-negative", "task-nth-negative")
+		state.Outputs["cpn_0"] = map[string]any{"xs": []any{"a", "b", "c", "d"}}
+		ctx := canvas.WithState(t.Context(), state)
+
+		out, err := c.Invoke(ctx, nil, nil)
+		if err != nil {
+			t.Fatalf("n=%d: Invoke: %v", tc.n, err)
+		}
+		got, _ := out["result"].([]any)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("n=%d: got %v, want %v", tc.n, got, tc.want)
+		}
+	}
+}
+
 // TestListOperations_SortDesc: numeric sort with sort_method=desc.
 func TestListOperations_SortDesc(t *testing.T) {
 	c, _ := NewListOperationsComponent(map[string]any{
