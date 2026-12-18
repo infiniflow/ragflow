@@ -18,7 +18,10 @@ package task
 
 import (
 	"context"
+	"errors"
 	"testing"
+
+	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/engine"
@@ -161,5 +164,18 @@ func TestChatConfigForRequestCarriesJSONMode(t *testing.T) {
 
 	if cfg := chatConfigForRequest(kc.ChatRequest{}); cfg != nil {
 		t.Fatalf("config = %+v, want nil so the driver defaults apply", cfg)
+	}
+}
+
+func TestRecordDatasetArtifactRemovalsReportsLookupFailure(t *testing.T) {
+	dirtyWikiReconcileSetup(t)
+	err := recordDatasetArtifactRemovals(t.Context(), "missing", 9, []string{"gone"})
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("want missing dataset error, got %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := recordDatasetArtifactRemovals(ctx, "dataset", 9, []string{"gone"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("want canceled lookup error, got %v", err)
 	}
 }

@@ -1529,10 +1529,32 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 // used for deterministic ordering of regexp results. Numeric fields sort
 // numerically, string fields lexicographically.
 
+// fetchSearchPage requires a complete page even when OpenSearch returns HTTP
+// 200. A missing hit during a graph merge can remove a document's contribution.
+func (e *Engine) fetchSearchPage(ctx context.Context, indices []string, body io.Reader) (SearchResponse, error) {
+	result, err := e.doSearch(ctx, indices, body, map[string]string{"allow_partial_search_results": "false"})
+	if err != nil {
+		return SearchResponse{}, fmt.Errorf("search failed: %w", err)
+	}
+	if timedOut, _ := result["timed_out"].(bool); timedOut {
+		return SearchResponse{}, fmt.Errorf("opensearch search timed out on %v", indices)
+	}
+	shards, _ := result["_shards"].(map[string]any)
+	if failed, _ := shards["failed"].(float64); failed > 0 {
+		return SearchResponse{}, fmt.Errorf("opensearch search on %v reported %v failed shards", indices, failed)
+	}
+	page, err := mapToSearchResponse(result)
+	if err != nil {
+		common.Warn("OpenSearch failed to parse response", zap.Strings("indices", indices), zap.Error(err))
+		return SearchResponse{}, fmt.Errorf("opensearch failed to parse response: %w", err)
+	}
+	return page, nil
+}
+
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
 func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
-	searchResult, err := e.doSearch(ctx, []string{indexName}, bytes.NewReader(payload), nil)
+	esResp, err := e.fetchSearchPage(ctx, []string{indexName}, bytes.NewReader(payload))
 	if err != nil {
 		var nf *indexNotFoundError
 		if errors.As(err, &nf) {
@@ -1541,11 +1563,6 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 			// (mirrors the Elasticsearch engine's missing-index handling).
 			return nil, 0, nil
 		}
-		return nil, 0, fmt.Errorf("search failed: %w", err)
-	}
-	esResp, err := mapToSearchResponse(searchResult)
-	if err != nil {
-		common.Warn("OpenSearch failed to parse response", zap.String("index", indexName), zap.Error(err))
 		return nil, 0, err
 	}
 
@@ -1759,15 +1776,7 @@ func (e *Engine) executeSearchRequest(
 		return SearchResponse{}, fmt.Errorf("error encoding query: %w", err)
 	}
 
-	searchResult, err := e.doSearch(ctx, req.IndexNames, &buf, nil)
-	if err != nil {
-		return SearchResponse{}, fmt.Errorf("search failed: %w", err)
-	}
-	esResp, err := mapToSearchResponse(searchResult)
-	if err != nil {
-		return SearchResponse{}, fmt.Errorf("opensearch failed to parse response: %w", err)
-	}
-	return esResp, nil
+	return e.fetchSearchPage(ctx, req.IndexNames, &buf)
 }
 
 // sortValuesEqual reports whether two sort cursors are identical.

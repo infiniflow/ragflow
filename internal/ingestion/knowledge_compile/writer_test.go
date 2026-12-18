@@ -2,7 +2,9 @@ package knowledge_compile
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -221,12 +223,14 @@ func TestWriteMergedStructureMigratesTypeScopedEntityID(t *testing.T) {
 			"source_doc_ids":                []string{"d1"},
 			"source_chunk_ids":              []string{"c1"},
 		},
+		{"id": "old", "scope_kwd": "doc", "doc_id": "d1", "compile_kwd": "graph", "compilation_template_ids": []string{"tpl1"},
+			"type_kwd": "entity", "name_kwd": "engine", "entity_type_kwd": "other", "content_with_weight": "existing", "source_chunk_ids": []string{"c1"}},
 	}}
 	w := engineWriter{eng: eng}
-	err := w.WriteMergedStructure(context.Background(), "t1", "kb1", []StructureBucket{{
-		Name: "engine", Type: "component", Description: "incoming", CompileKwd: "hypergraph",
-		TemplateID: "tpl1", TemplateKind: "knowledge_graph", SourceDocIDs: []string{"d2"}, SourceChunkIDs: []string{"c2"},
-	}})
+	err := w.MergeStructure(context.Background(), "t1", "kb1", []kccommon.Product{{
+		DocID: "d2", TemplateID: "tpl1", Kind: "graph", Variant: kccommon.VariantStructure, Content: "incoming",
+		Meta: map[string]any{"name": "engine", "entity_type": "component", "source_chunk_ids": []string{"c2"}},
+	}}, map[string][]string{"d2": nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +280,7 @@ func TestWriteMergedStructureMigratesTypeScopedEntityID(t *testing.T) {
 func TestWriteMergedStructureKeepsEntityKeywordLowercase(t *testing.T) {
 	eng := &fakeEngine{engineType: "infinity"}
 	w := engineWriter{eng: eng}
-	if err := w.WriteMergedStructure(context.Background(), "t1", "kb1", []StructureBucket{{
+	if err := w.writeStructureBuckets(context.Background(), "t1", "kb1", []structureBucket{{
 		Name: "Acme Corp", Type: "organization", Description: "company", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph",
 	}}); err != nil {
 		t.Fatalf("WriteMergedStructure: %v", err)
@@ -309,11 +313,11 @@ func TestWriteMergedStructureKeepsEntityKeywordLowercase(t *testing.T) {
 func TestWriteMergedStructurePreservesDistinctRelationTypes(t *testing.T) {
 	eng := &fakeEngine{engineType: "infinity"}
 	w := engineWriter{eng: eng}
-	buckets := []StructureBucket{
+	buckets := []structureBucket{
 		{Name: "Acme Corp -> Beta Ltd", Type: "relation", FromEntity: "Acme Corp", ToEntity: "Beta Ltd", RelationType: "supplies", Description: "supply", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph"},
 		{Name: "Acme Corp -> Beta Ltd", Type: "relation", FromEntity: "Acme Corp", ToEntity: "Beta Ltd", RelationType: "owns", Description: "ownership", CompileKwd: "knowledge_graph", TemplateKind: "knowledge_graph"},
 	}
-	if err := w.WriteMergedStructure(context.Background(), "t1", "kb1", buckets); err != nil {
+	if err := w.writeStructureBuckets(context.Background(), "t1", "kb1", buckets); err != nil {
 		t.Fatalf("WriteMergedStructure: %v", err)
 	}
 	relations := map[string]bool{}
@@ -354,9 +358,9 @@ func TestWriteMergedStructureDoesNotDeleteForInvalidBucket(t *testing.T) {
 		},
 	}}
 	w := engineWriter{eng: eng}
-	err := w.WriteMergedStructure(context.Background(), "t1", "kb1", []StructureBucket{{
-		Name: "Engine", Type: "component", CompileKwd: "hypergraph", TemplateID: "tpl1", TemplateKind: "knowledge_graph",
-	}})
+	err := w.MergeStructure(context.Background(), "t1", "kb1", []kccommon.Product{{
+		DocID: "d2", TemplateID: "tpl1", Variant: kccommon.VariantStructure, Kind: "graph", Meta: map[string]any{"name": " "},
+	}}, map[string][]string{"d2": nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,17 +511,18 @@ func TestDeleteMergedForVariant_WikiPlusNavCoversNavRows(t *testing.T) {
 	}
 }
 
-// TestDeleteStructureForDocs_RemovesGhostOnly covers G3: structure dataset rows
+// TestMergeStructure_RemovesGhostOnly covers G3: structure dataset rows
 // whose source docs are ALL deleted are ghosts and removed; rows that still have
 // a surviving source doc are kept.
-func TestDeleteStructureForDocs_RemovesGhostOnly(t *testing.T) {
+func TestMergeStructure_RemovesGhostOnly(t *testing.T) {
 	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
 		{"id": "row_ghost", "source_doc_ids": []any{"d1", "d2"}}, // all deleted -> ghost
-		{"id": "row_keep", "source_doc_ids": []any{"d1", "d3"}},  // d3 survives -> keep
+		{"id": datasetLevelStructureID("t1", "kb1", "graph", "a", "", "graph", ""), "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "source_doc_ids": []any{"d1", "d3"}},
+		{"id": "a3", "doc_id": "d3", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "content_with_weight": "survives"}, // d3 survives -> keep
 	}}
 	w := engineWriter{eng: eng}
-	if err := w.DeleteStructureForDocs(context.Background(), "t1", "kb1", []string{"d1", "d2"}); err != nil {
-		t.Fatalf("DeleteStructureForDocs: %v", err)
+	if err := w.MergeStructure(context.Background(), "t1", "kb1", nil, map[string][]string{"d1": nil, "d2": nil}); err != nil {
+		t.Fatalf("MergeStructure: %v", err)
 	}
 	if eng.lastDeleteCond == nil {
 		t.Fatal("DeleteChunks not called")
@@ -528,16 +533,17 @@ func TestDeleteStructureForDocs_RemovesGhostOnly(t *testing.T) {
 	}
 }
 
-// TestDeleteStructureForDocs_NoGhostsNoDelete covers G3: when every structure row
+// TestMergeStructure_NoGhostsNoDelete covers G3: when every structure row
 // still has a surviving source doc, no delete is issued.
-func TestDeleteStructureForDocs_NoGhostsNoDelete(t *testing.T) {
+func TestMergeStructure_NoGhostsNoDelete(t *testing.T) {
 	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
-		{"id": "row_keep", "source_doc_ids": []any{"d1", "d3"}},
+		{"id": datasetLevelStructureID("t1", "kb1", "graph", "a", "", "graph", ""), "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "source_doc_ids": []any{"d1", "d3"}},
+		{"id": "a3", "doc_id": "d3", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "content_with_weight": "survives"},
 	}}
 	before := len(eng.deleteConds)
 	w := engineWriter{eng: eng}
-	if err := w.DeleteStructureForDocs(context.Background(), "t1", "kb1", []string{"d1"}); err != nil {
-		t.Fatalf("DeleteStructureForDocs: %v", err)
+	if err := w.MergeStructure(context.Background(), "t1", "kb1", nil, map[string][]string{"d1": nil}); err != nil {
+		t.Fatalf("MergeStructure: %v", err)
 	}
 	if len(eng.deleteConds) != before {
 		t.Fatalf("no ghost should mean no delete, got %d deletes", len(eng.deleteConds)-before)
@@ -581,5 +587,335 @@ func TestProductFromChunkMapRejectsDirtyKwd(t *testing.T) {
 	good["compile_kwd"] = compileKwdWikiPage
 	if _, ok := productFromChunkMap(good, "t1", kccommon.VariantWiki); !ok {
 		t.Errorf("clean wiki_page row should satisfy VariantWiki query")
+	}
+}
+
+// A later batch must have the same effect as folding all the contributing
+// documents together, including when a document is delivered again.
+func TestIncrementalStructureMerge(t *testing.T) {
+	ctx := context.Background()
+	eng := &fakeEngine{engineType: "infinity"}
+	w := engineWriter{eng: eng}
+	document := func(doc, desc string, count int, vector []float64) []map[string]any {
+		rows := []map[string]any{
+			{"id": doc + "-a", "type_kwd": "entity", "name_kwd": "a", "entity_type_kwd": "person", "content_with_weight": desc},
+			{"id": doc + "-b", "type_kwd": "entity", "name_kwd": "b", "content_with_weight": "B"},
+			{"id": doc + "-r", "type_kwd": "relation", "from_entity_kwd": "a", "to_entity_kwd": "b", "content_with_weight": `{"type":"knows","description":"` + desc + `"}`},
+		}
+		for _, row := range rows {
+			row["doc_id"] = doc
+			row["scope_kwd"] = "doc"
+			row["compile_kwd"] = "graph"
+			row["mention_count_int"] = int32(count)
+			row["source_chunk_ids"] = []string{desc}
+			row["q_2_vec"] = vector
+		}
+		return rows
+	}
+	merge := func(docs ...[]map[string]any) {
+		t.Helper()
+		eng.insertedChunks = nil
+		var inputs []kccommon.Product
+		replaced := map[string][]string{}
+		for _, doc := range docs {
+			for _, row := range doc {
+				p, ok := productFromChunkMap(row, "t1", kccommon.VariantStructure)
+				if !ok {
+					t.Fatal("invalid fixture", row)
+				}
+				replaced[p.DocID] = []string{string(p.Variant)}
+				inputs = append(inputs, p)
+			}
+		}
+		if err := w.MergeStructure(ctx, "t1", "kb1", inputs, replaced); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(description string, count int, vector []float64, chunks, sources []string) {
+		t.Helper()
+		seen := 0
+		for _, row := range eng.insertedChunks {
+			if row["name_kwd"] != "a" && row["type_kwd"] != "relation" {
+				continue
+			}
+			seen++
+			if got := structureRowPayload(row)["description"]; got != description {
+				t.Errorf("%s description = %q, want %q", row["type_kwd"], got, description)
+			}
+			for field, want := range map[string]any{"mention_count_int": count, "q_2_vec": vector, "source_chunk_ids": chunks, "source_doc_ids": sources} {
+				if !reflect.DeepEqual(row[field], want) {
+					t.Errorf("%s %s = %v, want %v", row["type_kwd"], field, row[field], want)
+				}
+			}
+		}
+		if seen != 2 {
+			t.Fatalf("got %d rows, want an entity and a relation", seen)
+		}
+	}
+	a := document("d1", "first", 2, []float64{1, 0})
+	b := document("d2", "second", 3, []float64{0, 1})
+	merge(b, a)
+	check("first\nsecond", 5, []float64{0.5, 0.5}, []string{"first", "second"}, []string{"d1", "d2"})
+	merge(a)
+	eng.searchChunks = append(eng.insertedChunks, a...)
+	merge(b)
+	check("first\nsecond", 5, []float64{0.5, 0.5}, []string{"first", "second"}, []string{"d1", "d2"})
+	eng.searchChunks = append(append(eng.insertedChunks, a...), b...)
+	merge(a)
+	check("first\nsecond", 5, []float64{0.5, 0.5}, []string{"first", "second"}, []string{"d1", "d2"})
+	eng.searchChunks = append(append(eng.insertedChunks, a...), b...)
+	updated := document("d1", "changed", 1, []float64{0, 1})
+	merge(updated)
+	check("changed\nsecond", 4, []float64{0, 1}, []string{"changed", "second"}, []string{"d1", "d2"})
+	eng.searchChunks = append(append(eng.insertedChunks, updated...), b...)
+	eng.insertedChunks = nil
+	if err := w.MergeStructure(ctx, "t1", "kb1", nil, map[string][]string{"d2": nil}); err != nil {
+		t.Fatal(err)
+	}
+	check("changed", 1, []float64{0, 1}, []string{"changed"}, []string{"d1"})
+
+	// Nine independent completions for the same entity and edge.
+	eng.searchChunks = nil
+	var stored []map[string]any
+	var ids []string
+	for i := 1; i <= 9; i++ {
+		id := fmt.Sprintf("d%d", i)
+		doc := document(id, id, 1, []float64{1, 0})
+		merge(doc)
+		stored = append(stored, doc...)
+		ids = append(ids, id)
+		eng.searchChunks = append(eng.insertedChunks, stored...)
+	}
+	check(strings.Join(ids, "\n"), 9, []float64{1, 0}, ids, ids)
+}
+
+func TestStructureMergeUsesExistingEndpointsWithinTemplate(t *testing.T) {
+	eng := &fakeEngine{engineType: "infinity"}
+	for _, name := range []string{"a", "b"} {
+		eng.searchChunks = append(eng.searchChunks, map[string]any{
+			"id": name, "name_kwd": name, "compile_kwd": "graph", "type_kwd": "entity",
+			"compilation_template_ids": []string{"one"}, "source_doc_ids": []string{"d1"},
+		})
+	}
+	edge := kccommon.Product{DocID: "d2", TemplateID: "one", Kind: "graph", Variant: kccommon.VariantStructure, Content: "met",
+		Meta: map[string]any{"kind": "relation", "from": "A", "to": "B"}}
+	other := edge
+	other.TemplateID = "two"
+	w := engineWriter{eng: eng}
+	if err := w.MergeStructure(t.Context(), "t1", "kb1", []kccommon.Product{edge, other}, map[string][]string{"d2": {"structure"}}); err != nil {
+		t.Fatal(err)
+	}
+	var edges int
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] == "kg_build_meta" {
+			continue
+		}
+		if row["type_kwd"] != "relation" || !reflect.DeepEqual(row["compilation_template_ids"], []string{"one"}) {
+			t.Fatalf("unexpected write: %v", row)
+		}
+		edges++
+	}
+	if edges != 1 {
+		t.Fatalf("got %d edges, want one", edges)
+	}
+}
+
+func TestStructureProductsSkipDisabledDocuments(t *testing.T) {
+	row := map[string]any{"compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "content_with_weight": "first", "available_int": int32(0)}
+	if _, ok := productFromChunkMap(row, "t1", kccommon.VariantStructure); ok {
+		t.Fatal("disabled document re-entered the graph")
+	}
+	row["available_int"] = int32(1)
+	if _, ok := productFromChunkMap(row, "t1", kccommon.VariantStructure); !ok {
+		t.Fatal("enabled document was skipped")
+	}
+}
+
+func TestMergeStructureRevisitsEdgesWhenEndpointChanges(t *testing.T) {
+	ctx := t.Context()
+	eng := &fakeEngine{engineType: "elasticsearch"}
+	w := engineWriter{eng: eng}
+	row := func(doc, name string) map[string]any {
+		return map[string]any{"id": doc, "doc_id": doc, "scope_kwd": "doc", "compile_kwd": "graph",
+			"type_kwd": "entity", "name_kwd": name, "content_with_weight": name, "compilation_template_ids": []string{"one"}}
+	}
+	a, b := row("d1", "a"), row("d2", "b")
+	edge := func(doc, template string, available int) map[string]any {
+		return map[string]any{"id": "edge-" + doc, "doc_id": doc, "scope_kwd": "doc", "compile_kwd": "graph",
+			"compilation_template_ids": []string{template}, "type_kwd": "relation", "available_int": available,
+			"from_entity_kwd": "A", "to_entity_kwd": "B", "content_with_weight": `{"type":"knows","description":"met"}`}
+	}
+	ab := edge("d2", "one", 1)
+	merge := func(doc string, rows ...map[string]any) {
+		t.Helper()
+		eng.insertedChunks = nil
+		var products []kccommon.Product
+		for _, r := range rows {
+			p, ok := productFromChunkMap(r, "t1", kccommon.VariantStructure)
+			if !ok {
+				t.Fatal("invalid fixture", r)
+			}
+			products = append(products, p)
+		}
+		if err := w.MergeStructure(ctx, "t1", "kb1", products, map[string][]string{doc: {"structure"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merge("d2", b, ab)
+	for _, r := range eng.insertedChunks {
+		if r["type_kwd"] == "relation" {
+			t.Fatal("edge materialized without A")
+		}
+	}
+	eng.searchChunks = append(eng.insertedChunks, b, ab, edge("d3", "two", 1), edge("d4", "one", 0))
+	merge("d1", a)
+	var edgeID string
+	for _, r := range eng.insertedChunks {
+		if r["type_kwd"] != "relation" {
+			continue
+		}
+		if edgeID != "" || structureRowPayload(r)["description"] != "met" || !reflect.DeepEqual(r["source_doc_ids"], []string{"d2"}) {
+			t.Fatalf("unexpected edge %v", r)
+		}
+		edgeID = asString(r["id"])
+	}
+	if edgeID == "" {
+		t.Fatal("edge missing when A arrived after B")
+	}
+	eng.searchChunks = append(eng.searchChunks, eng.insertedChunks...)
+	merge("d1")
+	if !slices.Contains(firstStringSlice(eng.lastDeleteCond["id"]), edgeID) {
+		t.Errorf("edge remained after retracting A: %v", eng.deleteConds)
+	}
+}
+
+func TestMergeStructureRetriesMissingInfinityAggregate(t *testing.T) {
+	// A failed delete-then-insert removed the aggregate. Only the surviving
+	// document's row remains when the retraction is retried.
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{{
+		"id": "row", "doc_id": "survivor", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph",
+		"content_with_weight": "survivor", "mention_count_int": int32(2),
+	}}}
+	w := engineWriter{eng: eng}
+	if err := w.MergeStructure(t.Context(), "t1", "kb1", nil, map[string][]string{"removed": nil}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] == "entity" && row["mention_count_int"] == 2 && structureRowPayload(row)["description"] == "survivor" {
+			return
+		}
+	}
+	t.Fatalf("missing survivor: %v", eng.insertedChunks)
+}
+
+func TestMergeStructureInfinityRecoveryRespectsClaimScope(t *testing.T) {
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{
+		{"id": "unrequested", "doc_id": "current", "scope_kwd": "doc", "compile_kwd": "mind_map", "type_kwd": "entity", "name_kwd": "x", "content_with_weight": "x"},
+		{"id": "other", "doc_id": "later", "scope_kwd": "doc", "compile_kwd": "mind_map", "type_kwd": "entity", "name_kwd": "y", "content_with_weight": "y"},
+	}}
+	w := engineWriter{eng: eng}
+	if err := w.MergeStructure(t.Context(), "t1", "kb1", nil, map[string][]string{"current": {"structure"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.insertedChunks) > 0 {
+		t.Fatalf("graph-only claim restored unrelated mind map rows: %v", eng.insertedChunks)
+	}
+}
+
+func TestMergeStructureRecoversUnreplacedVariant(t *testing.T) {
+	// A delete-then-insert lost a shared mind map. The retry also claims
+	// a graph completion from the surviving document.
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{
+		{"id": "previous", "doc_id": "survivor", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "old", "compile_kwd": "graph", "content_with_weight": "old"},
+		{"id": "recover", "doc_id": "survivor", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "map", "compile_kwd": "mind_map", "content_with_weight": "map"},
+	}}
+	w := engineWriter{eng: eng}
+	graph := kccommon.Product{DocID: "survivor", Variant: kccommon.VariantStructure, Kind: "graph", Content: "new", Meta: map[string]any{"name": "new", "kind": "entity"}}
+	if err := w.MergeStructure(t.Context(), "t", "kb", []kccommon.Product{graph}, map[string][]string{"removed": nil, "survivor": {"structure"}}); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, row := range eng.insertedChunks {
+		if row["type_kwd"] == "entity" {
+			names = append(names, asString(row["name_kwd"]))
+		}
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"map", "new"}) {
+		t.Fatalf("got %v, want surviving mind map and new graph", names)
+	}
+}
+
+func TestStripMergedSourcesPreservesStructureProvenance(t *testing.T) {
+	eng := &stripEngine{fakeEngine: &fakeEngine{}, rows: []map[string]any{
+		{"id": "shared", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "source_doc_ids": []string{"removed", "other"}},
+		{"id": "last", "scope_kwd": "dataset", "knowledge_graph_kwd": "relation", "compile_kwd": "mind_map", "source_doc_ids": []string{"removed"}},
+	}}
+	if err := (engineWriter{eng: eng}).StripMergedSources(t.Context(), "t", "kb", []string{"removed"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.updated) > 0 || len(eng.deleteConds) != 1 || !slices.Equal(firstStringSlice(eng.deleteConds[0]["id"]), []string{"last"}) {
+		t.Fatalf("only the fully retracted edge should be removed: updates %v deletes %v", eng.updated, eng.deleteConds)
+	}
+}
+
+func TestProcessBatchUnscopedStructureSupport(t *testing.T) {
+	tree := kccommon.Product{DocID: "doc", Variant: kccommon.VariantTree, Content: "summary", Meta: map[string]any{"kind": "root"}}
+	graph := kccommon.Product{DocID: "doc", Variant: kccommon.VariantStructure, Meta: map[string]any{"kind": "entity", "name": "A"}}
+	mindmap := graph
+	mindmap.Variant = kccommon.VariantMindmap
+	event := func(kind EventType, variants ...string) BacklogEntry {
+		return BacklogEntry{DocID: "doc", EventType: string(kind), Variants: variants}
+	}
+	all := event(EventTypeCompleted)
+	deleted := event(EventTypeDeleted, "tree")
+	completed := event(EventTypeCompleted, "tree")
+	for _, tc := range []struct {
+		name            string
+		engine          string
+		events          []BacklogEntry
+		products        []kccommon.Product
+		wantUnsupported bool
+	}{
+		{"tree only", "oceanbase", []BacklogEntry{all}, []kccommon.Product{tree}, false},
+		{"tree after deletion", "oceanbase", []BacklogEntry{deleted, completed}, []kccommon.Product{tree}, false},
+		{"tree re-enabled", "oceanbase", []BacklogEntry{event(EventTypeDisabled, "tree"), event(EventTypeEnabled, "tree")}, []kccommon.Product{tree}, false},
+		{"tree replacing old graph", "elasticsearch", []BacklogEntry{all}, []kccommon.Product{tree}, false},
+		{"tree after deletion with stale graph", "elasticsearch", []BacklogEntry{deleted, completed}, []kccommon.Product{tree}, false},
+		{"graph output", "oceanbase", []BacklogEntry{deleted, all}, []kccommon.Product{tree, graph}, true},
+		{"mind map output", "oceanbase", []BacklogEntry{all}, []kccommon.Product{mindmap}, true},
+		{"explicit graph without output", "oceanbase", []BacklogEntry{event(EventTypeCompleted, "structure")}, nil, true},
+		{"explicit graph retraction", "oceanbase", []BacklogEntry{event(EventTypeDeleted, "structure"), completed}, []kccommon.Product{tree}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nav := installRecordingNav(t)
+			eng := &fakeEngine{engineType: tc.engine}
+			if tc.engine == "elasticsearch" {
+				eng.searchChunks = []map[string]any{{
+					"id": "old", "type_kwd": "entity", "scope_kwd": "dataset", "compile_kwd": "graph", "name_kwd": "A", "source_doc_ids": []string{"doc"},
+				}}
+			}
+			consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{products: tc.products}), WithWriter(engineWriter{eng: eng}),
+				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
+				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			err := consumer.processBatch(t.Context(), "tenant", "kb", "", tc.events, nil)
+			if tc.wantUnsupported {
+				if err == nil || !strings.Contains(err.Error(), "dataset structure graph unsupported") {
+					t.Fatalf("expected unsupported graph error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(nav.upserted) != 1 || nav.upserted[0].Summary != tree.Content {
+				t.Fatalf("missing navigation summary: %v", nav.upserted)
+			}
+			if tc.engine == "elasticsearch" && !slices.ContainsFunc(eng.deleteConds, func(cond map[string]any) bool {
+				return slices.Contains(firstStringSlice(cond["id"]), "old")
+			}) {
+				t.Fatalf("stale graph survived: %v", eng.deleteConds)
+			}
+		})
 	}
 }

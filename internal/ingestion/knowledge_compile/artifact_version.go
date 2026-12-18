@@ -39,8 +39,9 @@ type ArtifactVersionRecorder func(ctx context.Context, datasetID string, dataset
 
 // ArtifactRemovalRecorder records the dataset-level compiled rows a merge
 // retracted. A merged row the history still calls present is one a restore would
-// bring back, so a deletion has to leave a row of its own.
-type ArtifactRemovalRecorder func(ctx context.Context, datasetID string, datasetVersion int64, ids []string)
+// bring back, so a deletion has to leave a row of its own. A failed handoff
+// keeps pending graph removals available for the next attempt.
+type ArtifactRemovalRecorder func(ctx context.Context, datasetID string, datasetVersion int64, ids []string) error
 
 // ArtifactHeadVersion answers the dataset's current version. A merge that moved
 // only dataset-level rows has nothing to version - no page changed, so a new
@@ -176,24 +177,34 @@ func (w engineWriter) recordArtifactVersions(ctx context.Context, datasetID stri
 // recordArtifactRemovals records the merged rows a delete just retracted, at the
 // version the enclosing merge belongs to. Like the write path, a call outside a
 // batch has to name the version and is skipped when it does not.
-func (w engineWriter) recordArtifactRemovals(ctx context.Context, datasetID string, ids []string) {
+func (w engineWriter) recordArtifactRemovals(ctx context.Context, datasetID string, ids []string) error {
 	// Checked before the batch, not after: without a recorder a build keeps no
 	// tombstones, and staging them anyway would grow the batch with rows the
 	// flush then discards.
 	_, record := w.artifactRecorders()
-	if record == nil {
-		return
-	}
-	if len(ids) == 0 || datasetID == "" {
-		return
+	if record == nil || len(ids) == 0 || datasetID == "" {
+		return nil
 	}
 	if batch, ok := ctx.Value(artifactVersionBatchKey{}).(*artifactVersionBatch); ok && batch != nil {
 		batch.addRemovals(ids)
-		return
+		return nil
 	}
 	version := artifactVersionFrom(ctx)
 	if version <= 0 {
-		return
+		return nil
 	}
-	record(ctx, datasetID, version, ids)
+	return record.write(ctx, datasetID, version, ids)
+}
+
+func (record ArtifactRemovalRecorder) write(ctx context.Context, datasetID string, version int64, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	err := record(ctx, datasetID, version, ids)
+	if err != nil {
+		common.Warn("knowledge_compile: failed to record dataset artifact removals",
+			zap.String("dataset_id", datasetID), zap.Int64("dataset_version", version),
+			zap.Int("rows", len(ids)), zap.Error(err))
+	}
+	return err
 }

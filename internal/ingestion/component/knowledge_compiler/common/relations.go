@@ -3,10 +3,10 @@ package common
 import "strings"
 
 // FilterOrphanRelations removes relation products whose endpoints are not
-// present in the same compilation result. Entity and relation rows are scoped
+// present in the compilation result or the existing graph. Entity and relation rows are scoped
 // by variant, template, and compile kind so unrelated templates cannot satisfy
 // each other's endpoints.
-func FilterOrphanRelations(products []Product) []Product {
+func FilterOrphanRelations(products []Product, existing func(Product, string) bool) []Product {
 	entities := make(map[string]struct{}, len(products))
 	for _, product := range products {
 		if product.Meta == nil || strings.TrimSpace(MetaString(product.Meta, "kind")) != "entity" {
@@ -18,22 +18,21 @@ func FilterOrphanRelations(products []Product) []Product {
 		}
 	}
 
+	hasEntity := func(product Product, name string) bool {
+		_, ok := entities[relationScope(product)+"\x00"+name]
+		return ok || (existing != nil && existing(product, name))
+	}
 	filtered := make([]Product, 0, len(products))
 	for _, product := range products {
 		from := normalizeRelationEndpoint(MetaString(product.Meta, "from"))
 		to := normalizeRelationEndpoint(MetaString(product.Meta, "to"))
 		isRelation := strings.TrimSpace(MetaString(product.Meta, "kind")) == "relation" || (from != "" || to != "")
-		if isRelation && (from == "" || to == "" || !hasRelationEntity(entities, product, from) || !hasRelationEntity(entities, product, to)) {
+		if isRelation && (from == "" || to == "" || !hasEntity(product, from) || !hasEntity(product, to)) {
 			continue
 		}
 		filtered = append(filtered, product)
 	}
 	return filtered
-}
-
-func hasRelationEntity(entities map[string]struct{}, product Product, name string) bool {
-	_, ok := entities[relationScope(product)+"\x00"+name]
-	return ok
 }
 
 func relationScope(product Product) string {

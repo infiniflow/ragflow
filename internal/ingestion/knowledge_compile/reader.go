@@ -513,6 +513,11 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	meta := map[string]any{}
 	var payload map[string]any
 	if expect == kccommon.VariantStructure || expect == kccommon.VariantMindmap {
+		// A disabled document can finish recompiling. Its structure rows stay
+		// stored for re-enabling, but must not re-enter the dataset graph.
+		if c["available_int"] != nil && !merged {
+			return kccommon.Product{}, false
+		}
 		if err := json.Unmarshal([]byte(content), &payload); err != nil {
 			if strings.HasPrefix(strings.TrimSpace(content), "{") {
 				common.Warn("knowledge_compile: failed to decode structure payload",
@@ -744,6 +749,8 @@ func isAvailable(v interface{}) bool {
 		}
 		return false
 	case int:
+		return t > 0
+	case int32:
 		return t > 0
 	case int64:
 		return t > 0

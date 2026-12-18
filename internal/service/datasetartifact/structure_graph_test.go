@@ -11,7 +11,7 @@ func TestProjectEntity_FromPayload(t *testing.T) {
 	row := map[string]interface{}{
 		"content_with_weight": `{"name":"NVIDIA","type":"tree_node","description":"chip maker","source_chunk_ids":["c1","c2"]}`,
 		"source_chunk_ids":    []string{"c1"},
-		"mention_count_int":   3,
+		"mention_count_int":   int32(3),
 	}
 	n := projectEntity(row)
 	if n == nil {

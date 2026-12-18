@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
 
 	"github.com/opensearch-project/opensearch-go/v4"
@@ -78,6 +79,42 @@ func TestSearchPropagatesIndexErrors(t *testing.T) {
 			result, err := engine.Search(t.Context(), &types.SearchRequest{IndexNames: test.indexes, Limit: 10})
 			if err == nil || result != nil || !strings.Contains(err.Error(), "failed") {
 				t.Fatalf("result=%+v err=%v, want scoped error and no partial result", result, err)
+			}
+		})
+	}
+}
+
+func TestSearchRejectsIncompletePages(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		offset int
+		limit  int
+		body   string
+	}{
+		{"timed_out", 0, 2, `{"timed_out":true,"hits":{"total":{"value":0},"hits":[]}}`},
+		{"failed_shard_after_cursor", 1, common.MAX_RESULT_WINDOW, `{"_shards":{"failed":1},"hits":{"total":{"value":2},"hits":[{"_id":"b","_source":{"id":"b"}}]}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Query().Get("allow_partial_search_results") != "false" {
+					t.Error("search must require all shards")
+				}
+				calls++
+				if test.offset > 0 && calls == 1 {
+					return searchErrorResponse(200, `{"hits":{"total":{"value":2},"hits":[{"_id":"a","sort":["a"]}]}}`), nil
+				}
+				return searchErrorResponse(200, test.body), nil
+			})
+			result, err := engine.Search(t.Context(), &types.SearchRequest{
+				IndexNames: []string{"ragflow_t"},
+				KbIDs:      []string{"kb"},
+				Filter:     map[string]any{"id": []string{"a", "b"}},
+				Offset:     test.offset,
+				Limit:      test.limit,
+			})
+			if err == nil || result != nil || calls != test.offset+1 {
+				t.Fatalf("requests=%d result=%+v err=%v, want error on incomplete page", calls, result, err)
 			}
 		})
 	}

@@ -19,8 +19,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -30,6 +32,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -46,11 +49,8 @@ type Writer interface {
 	// merged rows are not targeted because their doc_id equals the kb, never a
 	// deleted source doc id.
 	DeleteDocLevelForDocs(ctx context.Context, tenant, kb string, deletedDocIDs []string) error
-	// StripMergedSources removes deletedDocIDs from the source_doc_ids array of
-	// every dataset-level (available_int=1) product for the dataset. It searches the
-	// merged set once, rewrites the source array of every non-empty survivor in a
-	// single update pass, and deletes (in one call) any product whose array
-	// became empty.
+	// StripMergedSources removes fully retracted rows and strips Wiki
+	// sources. Shared structure rows retain their provenance for MergeStructure.
 	StripMergedSources(ctx context.Context, tenant, kb string, deletedDocIDs []string) error
 	// ProjectWikiGraph reads every merged wiki_page product for the dataset and
 	// re-materializes the wiki page graph (entities + relations) as
@@ -61,16 +61,11 @@ type Writer interface {
 	ProjectWikiGraph(ctx context.Context, tenant, kb string) error
 	// DropWikiGraph deletes every wiki_entity / wiki_relation row for the dataset.
 	DropWikiGraph(ctx context.Context, tenant, kb string) error
-	// WriteMergedStructure writes the dataset-level structure merged rows
-	// (scope_kwd="dataset") for a KB, one row per (name, type) bucket, carrying
-	// the folded descriptions and the union of source docs/chunks (G1/G4).
-	WriteMergedStructure(ctx context.Context, tenant, kb string, buckets []StructureBucket) error
-	// DeleteStructureForDocs removes dataset-level structure rows (scope_kwd=
-	// "dataset", compile_kwd="structure") that reference a deleted doc and no
-	// longer have any remaining source doc (G3 ghost cleanup). Rows that still
-	// have other source docs are kept; their source_doc_ids are NOT stripped here
-	// (StripMergedSources handles the union-preserving edit).
-	DeleteStructureForDocs(ctx context.Context, tenant, kb string, deletedDocIDs []string) error
+	// SupportsDatasetStructure reports whether previous graph rows can exist.
+	SupportsDatasetStructure() bool
+	// MergeStructure replaces the specified document variants and rebuilds
+	// affected dataset entities and relations from their surviving sources.
+	MergeStructure(ctx context.Context, tenant, kb string, products []kccommon.Product, replaced map[string][]string) error
 	// DeleteMergedForVariant removes the dataset-level merged rows for a KB whose
 	// compile type is in variants (B4): structure (scope_kwd="dataset"),
 	// wiki (compile_kwd wiki_page/wiki_section), and nav (compile_kwd
@@ -88,11 +83,8 @@ type Writer interface {
 	DeleteMerged(ctx context.Context, tenant, kb string) error
 }
 
-// StructureBucket is one dataset-level structure merge unit (G1/G4): a group of
-// a structure entity (Name/Type) OR a relation (FromEntity/ToEntity) with its
-// folded descriptions and the union of source docs/chunks. It is written as a
-// scope_kwd="dataset" row. Relations carry FromEntity/ToEntity instead of Name.
-type StructureBucket struct {
+// structureBucket holds the aggregate for one dataset entity or directed relation.
+type structureBucket struct {
 	Name           string
 	Type           string
 	Description    string   // folded entity descriptions
@@ -110,10 +102,9 @@ type StructureBucket struct {
 	TemplateID string
 	// TemplateKind identifies the producing template and determines CompileKwd.
 	TemplateKind string
-	// RelationType is the relation type ( default "related"), persisted as
-	// relation_type_kwd and part of the relation bucket/ID identity.
+	// RelationType is part of the identity and is persisted in the payload.
 	RelationType string
-	// MentionCount is the entity mention count (mention_count_int); 0 when unset.
+	// MentionCount sums the document mention counts for this entity or relation.
 	MentionCount int
 }
 
@@ -343,7 +334,7 @@ const (
 	pageRemovalByDocDelete   = "Removed because its source document was deleted"
 )
 
-// datasetStructureSupported reports whether the running doc engine can filter
+// SupportsDatasetStructure reports whether the running doc engine can filter
 // the dataset-structure fields (type_kwd + scope_kwd + raw
 // compile_kwd) this feature writes/deletes. Infinity, Elasticsearch, and
 // OpenSearch support them today; OceanBase/SeekDB/SereneDB have explicit schemas that lack
@@ -352,7 +343,7 @@ const (
 // those engines never leave partial state or hit an unknown-filter error (plan §5).
 // It reads the engine injected via engineWriter.eng rather than the process
 // global, so the dependency is explicit.
-func (w engineWriter) datasetStructureSupported() bool {
+func (w engineWriter) SupportsDatasetStructure() bool {
 	if w.eng == nil {
 		// Engine not initialized (unit tests inject a fake engine directly via
 		// engineWriter.eng). The guard is only meaningful against a real engine
@@ -497,30 +488,14 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	return nil
 }
 
-// WriteMergedStructure writes the dataset-level structure merged rows for a KB
-// (G1/G4). Each StructureBucket is a scope_kwd="dataset" row with a stable
-// dataset-level id keyed on (template, name, raw compile kind), the folded
-// description, the union of source docs/chunks, and the bucket vector. Rows are
-// available_int=1 so the dataset-level structure index is searchable; the raw
-// compile kind (timeline/graph/mindmap) is stamped on compile_kwd and the
-// entity/relation discriminator on type_kwd.
-func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb string, buckets []StructureBucket) error {
+// writeStructureBuckets persists complete aggregates and their build markers.
+func (w engineWriter) writeStructureBuckets(ctx context.Context, tenant, kb string, buckets []structureBucket) error {
 	if len(buckets) == 0 {
 		return nil
-	}
-	if !w.datasetStructureSupported() {
-		return w.errDatasetStructureUnsupported()
-	}
-	if w.eng == nil {
-		return errEngineNotConfigured
 	}
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
 	now := time.Now()
-	staleIDs, err := mergeExistingStructureBuckets(ctx, eng, baseName, tenant, kb, buckets)
-	if err != nil {
-		return err
-	}
 	tok, err := w.datasetTokenizer(ctx, kb)
 	if err != nil {
 		return err
@@ -531,8 +506,7 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 			continue
 		}
 		desc := strings.TrimSpace(b.Description)
-		template := structureTemplateIdentity(b.TemplateID, b.TemplateKind)
-		bid := datasetLevelStructureID(tenant, kb, template, b.Name, b.Type, b.CompileKwd, b.RelationType)
+		bid := b.datasetRowID(tenant, kb)
 		ckwd := b.CompileKwd
 		if ckwd == "" {
 			ckwd = compileKwdStructure
@@ -601,9 +575,9 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 			row["type_kwd"] = "entity"
 			row["name_kwd"] = strings.ToLower(b.Name)
 			row["entity_type_kwd"] = b.Type
-			if b.MentionCount > 0 {
-				row["mention_count_int"] = b.MentionCount
-			}
+		}
+		if b.MentionCount > 0 {
+			row["mention_count_int"] = b.MentionCount
 		}
 		if len(b.Vector) > 0 {
 			row[common.VectorColumnName(len(b.Vector))] = f32ToF64Slice(b.Vector)
@@ -659,89 +633,8 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 	if err := runCompilerJobs(ctx, jobs); err != nil {
 		return err
 	}
-	if len(staleIDs) > 0 {
-		if _, err := eng.DeleteChunks(ctx, map[string]interface{}{"id": staleIDs, "kb_id": kb}, baseName, kb); err != nil {
-			return fmt.Errorf("structure merge remove superseded rows: %w", err)
-		}
-		// A superseded row re-keyed under a new id has to be retracted in the
-		// history too, or a restore would bring the old key back alongside the new
-		// one.
-		w.recordArtifactRemovals(ctx, kb, staleIDs)
-	}
 	w.recordArtifactVersions(ctx, kb, rows)
 	return nil
-}
-
-func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, baseName, tenant, kb string, buckets []StructureBucket) ([]string, error) {
-	byIdentity := make(map[string]int, len(buckets))
-	compileKinds := make([]string, 0, len(buckets))
-	for i := range buckets {
-		byIdentity[structureBucketIdentity(buckets[i])] = i
-		compileKinds = common.AppendUnique(compileKinds, []string{structureCompileKind(buckets[i].CompileKwd)})
-	}
-	if len(byIdentity) == 0 {
-		return nil, nil
-	}
-
-	const pageSize = 500
-	stale := map[string]bool{}
-	for offset := 0; ; offset += pageSize {
-		res, err := eng.Search(ctx, &types.SearchRequest{
-			IndexNames: []string{baseName},
-			KbIDs:      []string{kb},
-			SelectFields: []string{
-				"id", "compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd",
-				"type_kwd", "knowledge_graph_kwd", "name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
-				"content_with_weight", "source_doc_ids", "source_chunk_ids",
-			},
-			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"compile_kwd":         compileKinds,
-				"knowledge_graph_kwd": []string{"entity", "relation"},
-			},
-			Offset: offset,
-			Limit:  pageSize,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("structure merge load existing rows: %w", err)
-		}
-		for _, row := range res.Chunks {
-			identity := structureRowIdentity(row)
-			idx, ok := byIdentity[identity]
-			if !ok {
-				continue
-			}
-			bucket := &buckets[idx]
-			if !structureBucketWritable(*bucket) {
-				continue
-			}
-			bucket.SourceDocIDs = common.AppendUnique(bucket.SourceDocIDs, firstStringSlice(row["source_doc_ids"]))
-			bucket.SourceChunkIDs = common.AppendUnique(bucket.SourceChunkIDs, firstStringSlice(row["source_chunk_ids"]))
-			payload := structureRowPayload(row)
-			if bucket.FromEntity == "" && bucket.ToEntity == "" {
-				existingType := structureString(row["entity_type_kwd"])
-				if existingType == "" {
-					existingType = structureString(payload["type"])
-				}
-				bucket.Type = preferredStructureEntityType(existingType, bucket.Type)
-			}
-			id := structureString(row["id"])
-			newID := datasetLevelStructureID(tenant, kb, structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind), bucket.Name, bucket.Type, bucket.CompileKwd, bucket.RelationType)
-			if id != "" && id != newID {
-				stale[id] = true
-			}
-		}
-		if len(res.Chunks) < pageSize {
-			break
-		}
-	}
-	ids := make([]string, 0, len(stale))
-	for id := range stale {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids, nil
 }
 
 func structureCompileKind(compileKwd string) string {
@@ -759,43 +652,47 @@ func structureRelationType(value string) string {
 	return value
 }
 
-func structureBucketWritable(bucket StructureBucket) bool {
+func structureBucketWritable(bucket structureBucket) bool {
 	return strings.TrimSpace(bucket.Name) != "" && strings.TrimSpace(bucket.Description) != ""
 }
 
-func structureBucketIdentity(bucket StructureBucket) string {
-	template := structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind)
-	compileKwd := structureCompileKind(bucket.CompileKwd)
-	if bucket.FromEntity != "" || bucket.ToEntity != "" {
-		return "relation\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.FromEntity) + "\x00" + structureRelationType(bucket.RelationType) + "\x00" + normalizedStructureEntityName(bucket.ToEntity)
-	}
-	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.Name)
+func (b structureBucket) datasetRowID(tenant, kb string) string {
+	template := structureTemplateIdentity(b.TemplateID, b.TemplateKind)
+	return datasetLevelStructureID(tenant, kb, template, b.Name, b.Type, b.CompileKwd, b.RelationType)
 }
 
-func structureRowIdentity(row map[string]interface{}) string {
+func (b structureBucket) entityKey(name string) string {
+	return "entity\x00" + structureTemplateIdentity(b.TemplateID, b.TemplateKind) + "\x00" + structureCompileKind(b.CompileKwd) + "\x00" + normalizedStructureEntityName(name)
+}
+
+func (bucket structureBucket) key() string {
+	if bucket.FromEntity != "" || bucket.ToEntity != "" {
+		template := structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind)
+		compileKwd := structureCompileKind(bucket.CompileKwd)
+		return "relation\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.FromEntity) + "\x00" + structureRelationType(bucket.RelationType) + "\x00" + normalizedStructureEntityName(bucket.ToEntity)
+	}
+	return bucket.entityKey(bucket.Name)
+}
+
+func structureRowBucket(row map[string]interface{}) structureBucket {
 	templateID := ""
 	if ids := firstStringSlice(row["compilation_template_ids"]); len(ids) > 0 {
 		templateID = ids[0]
 	}
-	template := structureTemplateIdentity(templateID, types.CompilationKind(row))
-	compileKwd := structureCompileKind(types.CompilationKind(row))
-	payload := structureRowPayload(row)
+	kind := types.CompilationKind(row)
+	b := structureBucket{TemplateID: templateID, TemplateKind: kind, CompileKwd: kind}
 	if strings.EqualFold(structureRowType(row), "relation") {
-		from := structureString(row["from_entity_kwd"])
-		to := structureString(row["to_entity_kwd"])
-		if from == "" {
-			from = structureString(payload["from"])
+		payload := structureRowPayload(row)
+		b.FromEntity = kccommon.FirstNonEmpty(structureString(row["from_entity_kwd"]), structureString(payload["from"]))
+		b.ToEntity = kccommon.FirstNonEmpty(structureString(row["to_entity_kwd"]), structureString(payload["to"]))
+		b.RelationType = structureString(payload["type"])
+	} else {
+		b.Name = structureString(row["name_kwd"])
+		if b.Name == "" {
+			b.Name = structureString(structureRowPayload(row)["name"])
 		}
-		if to == "" {
-			to = structureString(payload["to"])
-		}
-		return "relation\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(from) + "\x00" + structureRelationType(structureString(payload["type"])) + "\x00" + normalizedStructureEntityName(to)
 	}
-	name := structureString(row["name_kwd"])
-	if name == "" {
-		name = structureString(payload["name"])
-	}
-	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(name)
+	return b
 }
 
 func structureRowType(row map[string]interface{}) string {
@@ -835,131 +732,252 @@ func structureString(value interface{}) string {
 	return ""
 }
 
-// DeleteStructureForDocs removes dataset-level structure rows whose source docs
-// are all gone (G3, mirroring dataset_structure_merger._cleanup_deleted_docs)
-// A structure dataset row that still has any non-deleted source doc survives; a
-// row whose source_doc_ids are a subset of the deleted set is a ghost and is
-// removed. This is best-effort in the sense that rows without any source_doc_ids
-// are untouched (they may predate source tracking).
-func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb string, deletedDocIDs []string) error {
-	if len(deletedDocIDs) == 0 {
-		return nil
+// A previous aggregate tells us which documents to reload, but its contents
+// cannot be added to a batch: a retry would double count every contribution.
+type structureSources map[string]map[string]bool
+
+func (sources structureSources) add(doc, key string) {
+	if sources[doc] == nil {
+		sources[doc] = map[string]bool{}
 	}
-	if !w.datasetStructureSupported() {
+	sources[doc][key] = true
+}
+
+func replacesStructure(replaced map[string][]string, doc, kind string) bool {
+	variants, ok := replaced[doc]
+	if !ok || len(variants) == 0 {
+		return ok
+	}
+	variant, err := KwdToVariant(kind)
+	return err == nil && slices.Contains(variants, string(variant))
+}
+
+var structureIdentityFields = []string{
+	"id", "compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd",
+	"type_kwd", "knowledge_graph_kwd", "name_kwd", "from_entity_kwd", "to_entity_kwd",
+	"content_with_weight", // contains the relation type
+}
+
+func (w engineWriter) MergeStructure(ctx context.Context, tenant, kb string, products []kccommon.Product, replaced map[string][]string) error {
+	if !w.SupportsDatasetStructure() {
 		return w.errDatasetStructureUnsupported()
 	}
 	if w.eng == nil {
 		return errEngineNotConfigured
 	}
-	eng := w.eng
-	baseName := fmt.Sprintf("ragflow_%s", tenant)
-	deleted := make(map[string]bool, len(deletedDocIDs))
-	for _, d := range deletedDocIDs {
-		deleted[d] = true
+	touched := map[string]bool{}
+	incomingEntities := map[string]bool{}
+	for _, p := range products {
+		if b, ok := structureProductBucket(p); ok {
+			key := b.key()
+			touched[key] = true
+			if b.FromEntity == "" {
+				incomingEntities[key] = true
+			}
+		}
 	}
-	// Page through structure dataset rows (mirroring StripMergedSources) so a
-	// dataset with more than one page of rows does not leave ghosts past the cap
-	// surviving silently (review Minor).
-	const pageSize = 500
-	var ghostIDs []string
-	// Raw compile kinds whose entity/relation rows were declared ghosts; used to
-	// drop a now-empty kind's kg_build_meta build marker after cleanup.
-	affectedKinds := map[string]bool{}
-	for offset := 0; ; offset += pageSize {
-		res, err := eng.Search(ctx, &types.SearchRequest{
-			IndexNames:   []string{baseName},
-			KbIDs:        []string{kb},
-			SelectFields: []string{"id", "source_doc_ids", "compile_kwd"},
-			// Match dataset-scope entity/relation rows across ALL structure kinds
-			// (timeline/graph/session_graph/mindmap), which now each stamp their
-			// raw compile_kwd; type_kwd ∈ {entity,relation} + scope_kwd
-			// =dataset is the kind-agnostic predicate (plan §1, §4.2).
-			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"knowledge_graph_kwd": []string{"entity", "relation"},
-			},
-			Offset: offset,
-			Limit:  pageSize,
-		})
-		if err != nil {
-			return fmt.Errorf("structure ghost scan: %w", err)
-		}
-		if len(res.Chunks) == 0 {
-			break
-		}
-		for _, c := range res.Chunks {
-			id, _ := c["id"].(string)
-			if id == "" {
+
+	// An unchanged edge can lose an endpoint owned by a different document.
+	// Defer that check until all surviving entity contributions are known.
+	type edge struct{ id, from, to string }
+	var edges []edge
+	existing := map[string]bool{}
+	prior := structureSources{}
+	stale := map[string]bool{}
+	markers := map[string]string{}
+	liveKinds := map[string]bool{}
+	err := engine.WalkRows(ctx, w.eng, &types.SearchRequest{
+		IndexNames:   []string{"ragflow_" + tenant},
+		KbIDs:        []string{kb},
+		OrderBy:      (&types.OrderByExpr{}).Asc("id"),
+		SelectFields: append(slices.Clone(structureIdentityFields), "source_doc_ids"),
+		Filter:       map[string]any{"kb_id": kb, "scope_kwd": "dataset", "knowledge_graph_kwd": []string{"entity", "relation", "kg_build_meta"}},
+	}, func(rows []map[string]any) error {
+		for _, row := range rows {
+			id := structureString(row["id"])
+			kind := types.CompilationKind(row)
+			if structureRowType(row) == "kg_build_meta" {
+				markers[id] = kind
 				continue
 			}
-			srcs := firstStringSlice(c["source_doc_ids"])
-			if len(srcs) == 0 {
-				continue // no source tracking; not safe to declare a ghost
-			}
-			allGone := true
-			for _, s := range srcs {
-				if !deleted[s] {
-					allGone = false
-					break
+			b := structureRowBucket(row)
+			key := b.key()
+			sources := firstStringSlice(row["source_doc_ids"])
+			if !touched[key] && !slices.ContainsFunc(sources, func(doc string) bool { return replacesStructure(replaced, doc, kind) }) {
+				existing[key] = true
+				if b.FromEntity != "" {
+					edges = append(edges, edge{id, b.entityKey(b.FromEntity), b.entityKey(b.ToEntity)})
+				} else {
+					liveKinds[kind] = true
 				}
+				continue
 			}
-			if allGone {
-				ghostIDs = append(ghostIDs, id)
-				if ckwd, _ := c["compile_kwd"].(string); ckwd != "" {
-					affectedKinds[ckwd] = true
+			stale[id] = true
+			for _, doc := range sources {
+				if !replacesStructure(replaced, doc, kind) {
+					prior.add(doc, key)
 				}
 			}
 		}
-		if len(res.Chunks) < pageSize {
-			break
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("structure merge load existing rows: %w", err)
+	}
+	if err := w.findMissingStructureSources(ctx, tenant, kb, replaced, existing, incomingEntities, prior); err != nil {
+		return err
+	}
+	if len(prior) > 0 {
+		previous, err := w.structureContributions(ctx, tenant, kb, prior)
+		if err != nil {
+			return err
+		}
+		products = append(slices.Clip(products), previous...)
+	}
+	buckets := structureBuckets(products, existing)
+	if err := w.writeStructureBuckets(ctx, tenant, kb, buckets); err != nil {
+		return err
+	}
+	for _, b := range buckets {
+		delete(stale, b.datasetRowID(tenant, kb))
+		existing[b.key()] = true
+		liveKinds[structureCompileKind(b.CompileKwd)] = true
+	}
+	for _, e := range edges {
+		if !existing[e.from] || !existing[e.to] {
+			stale[e.id] = true
 		}
 	}
-	if len(ghostIDs) == 0 {
+	// Check uncertain deletes after upserts: a regenerated ID is live.
+	if err := w.reconcileStructureRemovals(ctx, tenant, kb); err != nil {
+		return err
+	}
+	if err := w.removeStructureRows(ctx, tenant, kb, stale); err != nil {
+		return err
+	}
+	// Scan markers independently of the rows removed in this attempt. If a
+	// previous attempt failed after deleting the last entity, retry cleanup.
+	emptyMarkers := map[string]bool{}
+	for id, kind := range markers {
+		if !liveKinds[kind] {
+			emptyMarkers[id] = true
+		}
+	}
+	return w.removeStructureRows(ctx, tenant, kb, emptyMarkers)
+}
+
+// A rejected edge has no dataset row to name its contributors. Look for
+// active edges incident to incoming entities, including edges from older
+// documents. Infinity also replaces rows with delete-then-insert, so after
+// an interruption the document rows may be the only record of a survivor.
+func (w engineWriter) findMissingStructureSources(ctx context.Context, tenant, kb string, replaced map[string][]string, existing, incomingEntities map[string]bool, prior structureSources) error {
+	recoverMissing := w.eng.GetType() == "infinity"
+	if !recoverMissing && len(incomingEntities) == 0 {
 		return nil
 	}
-	if _, err := eng.DeleteChunks(ctx, map[string]interface{}{"id": ghostIDs, "kb_id": kb}, baseName, kb); err != nil {
-		return fmt.Errorf("structure ghost cleanup: %w", err)
+	rowTypes := []string{"relation"}
+	recoveryVariants := map[string]bool{}
+	if recoverMissing {
+		rowTypes = append(rowTypes, "entity")
+		for _, variants := range replaced {
+			if len(variants) == 0 {
+				recoveryVariants[string(kccommon.VariantStructure)] = true
+				recoveryVariants[string(kccommon.VariantMindmap)] = true
+				break
+			}
+			for _, variant := range variants {
+				recoveryVariants[variant] = true
+			}
+		}
 	}
-	// The ghost rows are dataset-level artifacts: nothing in a document's chunk
-	// history records them, so the retraction is stamped here or a restore brings
-	// them back.
-	w.recordArtifactRemovals(ctx, kb, ghostIDs)
-	// Drop the kg_build_meta build marker for any raw kind that no longer has an
-	// entity/relation row (plan §3.1.1 step 4).
-	for ckwd := range affectedKinds {
-		res, err := eng.Search(ctx, &types.SearchRequest{
-			IndexNames:   []string{baseName},
-			KbIDs:        []string{kb},
-			SelectFields: []string{"id"},
-			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"compile_kwd":         ckwd,
-				"knowledge_graph_kwd": []string{"entity", "relation"},
-			},
-			Limit: 1,
-		})
-		if err != nil {
-			return fmt.Errorf("structure meta check (kind %s): %w", ckwd, err)
+	// Keep discoveries separate from contributors already named by a
+	// dataset row. Only new sources need proof of completed ingestion.
+	discovered := structureSources{}
+	err := engine.WalkRows(ctx, w.eng, &types.SearchRequest{
+		IndexNames:   []string{"ragflow_" + tenant},
+		KbIDs:        []string{kb},
+		OrderBy:      (&types.OrderByExpr{}).Asc("id"),
+		SelectFields: append(slices.Clone(structureIdentityFields), "doc_id"),
+		Filter:       map[string]any{"kb_id": kb, "scope_kwd": "doc", "available_int": 1, "knowledge_graph_kwd": rowTypes},
+	}, func(rows []map[string]any) error {
+		for _, row := range rows {
+			doc := asString(row["doc_id"])
+			b := structureRowBucket(row)
+			if doc == "" || doc == kb || replacesStructure(replaced, doc, b.CompileKwd) {
+				continue
+			}
+			variant, err := KwdToVariant(b.CompileKwd)
+			if err != nil {
+				continue
+			}
+			if !recoveryVariants[string(variant)] && !incomingEntities[b.entityKey(b.FromEntity)] && !incomingEntities[b.entityKey(b.ToEntity)] {
+				continue
+			}
+			key := b.key()
+			if !existing[key] && !prior[doc][key] {
+				discovered.add(doc, key)
+			}
 		}
-		if len(res.Chunks) > 0 {
-			continue // still has entity/relation rows; keep the marker
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("structure merge discover document rows: %w", err)
+	}
+	for docs := range slices.Chunk(slices.Sorted(maps.Keys(discovered)), docProductsBatchSize) {
+		// Offline readers have no task database. Production injects it through WithStorage.
+		if w.db != nil {
+			docs, err = dao.NewDocumentDAO().FilterCompletedDocumentIDs(ctx, w.db, kb, docs)
+			if err != nil {
+				return fmt.Errorf("structure merge check completed documents: %w", err)
+			}
 		}
-		markerFilter := map[string]interface{}{
-			"kb_id":               kb,
-			"scope_kwd":           "dataset",
-			"compile_kwd":         ckwd,
-			"knowledge_graph_kwd": "kg_build_meta",
+		for _, doc := range docs {
+			for key := range discovered[doc] {
+				prior.add(doc, key)
+			}
 		}
-		// The marker is a dataset-level row too: name it before it goes.
-		markerIDs := w.datasetArtifactIDs(ctx, tenant, kb, markerFilter)
-		if _, err := eng.DeleteChunks(ctx, markerFilter, baseName, kb); err != nil {
-			return fmt.Errorf("structure meta cleanup (kind %s): %w", ckwd, err)
-		}
-		w.recordArtifactRemovals(ctx, kb, markerIDs)
 	}
 	return nil
+}
+
+// Fetch vectors only for documents identified by the scans. Only the exact
+// (document, identity) pairs selected above can contribute to this merge.
+func (w engineWriter) structureContributions(ctx context.Context, tenant, kb string, prior structureSources) ([]kccommon.Product, error) {
+	var products []kccommon.Product
+	for docs := range slices.Chunk(slices.Sorted(maps.Keys(prior)), docProductsBatchSize) {
+		err := engine.WalkRows(ctx, w.eng, &types.SearchRequest{
+			IndexNames:   []string{"ragflow_" + tenant},
+			KbIDs:        []string{kb},
+			OrderBy:      (&types.OrderByExpr{}).Asc("id"),
+			SelectFields: append(slices.Clone(compiledSelectFields), "q_*_vec"),
+			Filter: map[string]any{
+				"kb_id":               kb,
+				"scope_kwd":           "doc",
+				"doc_id":              docIDInterfaceSlice(docs),
+				"available_int":       1,
+				"knowledge_graph_kwd": []string{"entity", "relation"},
+			},
+		}, func(rows []map[string]any) error {
+			for _, row := range rows {
+				doc := asString(row["doc_id"])
+				if !prior[doc][structureRowBucket(row).key()] {
+					continue
+				}
+				variant, err := KwdToVariant(asString(row["compile_kwd"]))
+				if err != nil {
+					return err
+				}
+				if p, ok := productFromChunkMap(row, tenant, variant); ok {
+					products = append(products, p)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("structure merge load contributing documents: %w", err)
+		}
+	}
+	return products, nil
 }
 
 // datasetLevelStructureID builds the stable dataset-level id for a structure
@@ -1104,13 +1122,9 @@ func (w engineWriter) DeleteDocLevelForDocs(ctx context.Context, tenant, kb stri
 	return err
 }
 
-// StripMergedSources removes deletedDocIDs from the source_doc_ids array of
-// every dataset-level (available_int=1) product for the dataset. The query filters
-// on source_doc_ids IN deletedDocIDs so the engine only returns rows that
-// actually reference a deleted doc (intersection pushed down); the survivors'
-// source arrays are rewritten in a single update pass driven by the shared
-// pool, and any product whose array became empty is deleted in one call. The
-// deleted docs' products themselves are never loaded into memory.
+// StripMergedSources removes products that have lost every source before
+// graph reconstruction reads other documents. Shared graph rows still need
+// their original source lists so the merge can identify affected aggregates.
 func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string, deletedDocIDs []string) error {
 	if len(deletedDocIDs) == 0 {
 		return nil
@@ -1127,6 +1141,7 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 
 	const batchSize = 2000
 	var toDeleteIDs []string
+	retiredStructure := map[string]bool{}
 	var artifactDeleteIDs []string
 	var jobs []CompilerJob
 	offset := 0
@@ -1142,7 +1157,7 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 				"available_int":  1,
 				"source_doc_ids": deletedDocIDs,
 			},
-			SelectFields: []string{"id", "source_doc_ids", "type_kwd", "compile_kwd"},
+			SelectFields: []string{"id", "source_doc_ids", "scope_kwd", "type_kwd", "knowledge_graph_kwd", "compile_kwd"},
 			// Same reason as the clear sweep: an unordered offset scan can miss a
 			// row, and the survivor keeps a deleted document in its sources.
 			OrderBy: (&types.OrderByExpr{}).Asc("id"),
@@ -1172,6 +1187,17 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 			}
 			if !changed {
 				continue
+			}
+			// Wiki projections can also use the entity discriminator. Keep
+			// graph removals on their own confirmation and history path.
+			if asString(c["scope_kwd"]) == "dataset" && types.CompilationKind(c) != "wiki" {
+				switch structureRowType(c) {
+				case "entity", "relation":
+					if len(kept) == 0 {
+						retiredStructure[id] = true
+					}
+					continue
+				}
 			}
 			if len(kept) == 0 {
 				toDeleteIDs = append(toDeleteIDs, id)
@@ -1224,7 +1250,7 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 		}
 		w.recordArtifactRemovals(ctx, kb, artifactDeleteIDs)
 	}
-	return nil
+	return w.removeStructureRows(ctx, tenant, kb, retiredStructure)
 }
 
 // artifactRowAfterUpdate reads a row back after a partial update so the history can
@@ -1704,7 +1730,7 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 	if len(variants) == 0 {
 		// Navigation roles and searchable wiki outputs are separate from the
 		// dataset-scoped structure sweep.
-		if !w.datasetStructureSupported() {
+		if !w.SupportsDatasetStructure() {
 			return w.errDatasetStructureUnsupported()
 		}
 		if recorder := w.versionRecorder(); recorder != nil {
@@ -1753,7 +1779,7 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 				return fmt.Errorf("delete merged (wiki): %w", err)
 			}
 		case kccommon.VariantStructure, kccommon.VariantMindmap:
-			if !w.datasetStructureSupported() {
+			if !w.SupportsDatasetStructure() {
 				return w.errDatasetStructureUnsupported()
 			}
 			// structure/mindmap dataset rows are scope_kwd="dataset" +

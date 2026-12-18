@@ -95,6 +95,7 @@ func (e *Engine) walk(ctx context.Context, req *types.SearchRequest, visit func(
 	}
 	if len(req.SelectFields) > 0 {
 		body["_source"] = req.SelectFields
+		addVectorFields(body, req.SelectFields)
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -124,28 +125,26 @@ func scrollPaginate(
 	visit func([]map[string]interface{}) error,
 ) error {
 	var scrollID string
+	defer func() { closeOnExit(ctx, closeScroll, scrollID) }()
 	for {
 		page, err := fetch(ctx, scrollID)
-		if err != nil {
-			closeOnExit(ctx, closeScroll, scrollID)
-			return err
-		}
+		// Even an incomplete page can open or rotate the cursor.
 		if page.scrollID != "" {
 			scrollID = page.scrollID
 		}
+		if err != nil {
+			return err
+		}
 		if len(page.rows) == 0 {
-			break
+			return nil
 		}
 		if err := visit(page.rows); err != nil {
-			closeOnExit(ctx, closeScroll, scrollID)
 			if errors.Is(err, types.ErrStopWalk) {
 				return nil
 			}
 			return err
 		}
 	}
-	closeOnExit(ctx, closeScroll, scrollID)
-	return nil
 }
 
 // closeOnExit clears the cursor even when the walk was abandoned, so a cancelled
@@ -165,6 +164,7 @@ func (e *Engine) scrollOpen(ctx context.Context, indices []string, body []byte) 
 		e.client.Search.WithContext(ctx),
 		e.client.Search.WithIndex(indices...),
 		e.client.Search.WithBody(bytes.NewReader(body)),
+		e.client.Search.WithAllowPartialSearchResults(false),
 		e.client.Search.WithScroll(allRowsScrollKeepAlive),
 	)
 	if err != nil {
@@ -220,7 +220,11 @@ func decodeScrollPage(body io.Reader) (scrollPage, error) {
 	if err := json.NewDecoder(body).Decode(&resp); err != nil {
 		return scrollPage{}, fmt.Errorf("elasticsearch scroll decode: %w", err)
 	}
-	page := scrollPage{scrollID: resp.ScrollID, rows: make([]map[string]interface{}, 0, len(resp.Hits.Hits))}
+	page := scrollPage{scrollID: resp.ScrollID}
+	if err := resp.checkComplete(); err != nil {
+		return page, err
+	}
+	page.rows = make([]map[string]interface{}, 0, len(resp.Hits.Hits))
 	for _, hit := range resp.Hits.Hits {
 		row := hit.Source
 		if row == nil {
