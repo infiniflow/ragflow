@@ -23,6 +23,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -48,33 +49,23 @@ func loadMappingSchema(t *testing.T, name string) *orderedFields {
 	return &schema
 }
 
-// TestSchemaDeclaresMediaOrdinals pins which mappings declare the parser media
-// ordinal columns. The reconcile must follow the selected mapping: the chunk
-// mapping declares slide_number/media_order, the skill mapping declares
-// neither — a skill table must not get columns its schema never wanted.
-func TestSchemaDeclaresMediaOrdinals(t *testing.T) {
-	if !schemaDeclaresMediaOrdinals(loadMappingSchema(t, "infinity_mapping.json")) {
-		t.Error("conf/infinity_mapping.json must declare the media ordinal columns")
-	}
-	if schemaDeclaresMediaOrdinals(loadMappingSchema(t, "skill_infinity_mapping.json")) {
-		t.Error("conf/skill_infinity_mapping.json declares no media ordinal columns; the skill table must not get them")
-	}
-}
-
 // fakeColumnAdder records the AddColumns calls a reconcile makes and fails
 // them on demand.
 type fakeColumnAdder struct {
 	calls   int
 	added   []string
+	defs    []infinity.ColumnDefinition
 	failErr error
 }
 
 func (f *fakeColumnAdder) AddColumns(columnDefs infinity.TableSchema) (interface{}, error) {
 	f.calls++
 	for _, def := range columnDefs {
-		if def != nil {
-			f.added = append(f.added, def.Name)
+		if def == nil {
+			continue
 		}
+		f.added = append(f.added, def.Name)
+		f.defs = append(f.defs, *def)
 	}
 	if f.failErr != nil {
 		return nil, f.failErr
@@ -82,15 +73,186 @@ func (f *fakeColumnAdder) AddColumns(columnDefs infinity.TableSchema) (interface
 	return nil, nil
 }
 
+// TestReconcileMediaOrdinalColumnsUsesSelectedMappingDefinitions pins that
+// the reconcile follows the configured mapping: it adds only the ordinal
+// columns that mapping declares and uses that mapping's definition, never the
+// hard-coded column set. A custom mapping that omits an ordinal must leave
+// the physical schema and the stored row untouched for that field.
+func TestReconcileMediaOrdinalColumnsUsesSelectedMappingDefinitions(t *testing.T) {
+	t.Run("custom mapping declares one ordinal", func(t *testing.T) {
+		schema := &orderedFields{
+			Keys: []string{"slide_number"},
+			Fields: map[string]fieldInfo{
+				"slide_number": {Type: "varchar", Default: "0"},
+			},
+		}
+		adder := &fakeColumnAdder{}
+		chunks := []map[string]interface{}{{"id": "c1", "slide_number": 2, "media_order": 3}}
+
+		err := (&Engine{}).reconcileMediaOrdinalColumns(adder, schema, chunks, map[string]bool{}, func(string) (bool, error) {
+			return false, nil
+		})
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if len(adder.added) != 1 || adder.added[0] != "slide_number" {
+			t.Fatalf("added columns = %v, want [slide_number]", adder.added)
+		}
+		if added := adder.defs[0]; added.DataType != "varchar" || added.Default != "0" {
+			t.Fatalf("added definition = %+v, want the mapping's varchar/\"0\" definition", added)
+		}
+	})
+
+	t.Run("bundled mapping declares both", func(t *testing.T) {
+		schema := loadMappingSchema(t, "infinity_mapping.json")
+		adder := &fakeColumnAdder{}
+		chunks := []map[string]interface{}{{"id": "c1", "slide_number": 2, "media_order": 3}}
+
+		err := (&Engine{}).reconcileMediaOrdinalColumns(adder, schema, chunks, map[string]bool{}, func(string) (bool, error) {
+			return false, nil
+		})
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if len(adder.added) != 2 {
+			t.Fatalf("added columns = %v, want slide_number and media_order", adder.added)
+		}
+		for _, def := range adder.defs {
+			declared, ok := schema.Fields[def.Name]
+			if !ok {
+				t.Fatalf("%s is not declared in conf/infinity_mapping.json", def.Name)
+			}
+			if def.DataType != declared.Type || def.Default != declared.Default {
+				t.Errorf("%s reconcile definition = %+v, mapping declares %+v", def.Name, def, declared)
+			}
+		}
+	})
+
+	t.Run("skill mapping declares neither", func(t *testing.T) {
+		schema := loadMappingSchema(t, "skill_infinity_mapping.json")
+		adder := &fakeColumnAdder{}
+		chunks := []map[string]interface{}{{"id": "c1", "slide_number": 2, "media_order": 3}}
+
+		if err := (&Engine{}).reconcileMediaOrdinalColumns(adder, schema, chunks, map[string]bool{}, func(string) (bool, error) {
+			return false, nil
+		}); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if adder.calls != 0 {
+			t.Fatalf("AddColumns called %d times for a mapping without ordinals, want 0", adder.calls)
+		}
+	})
+}
+
+// TestReconcileInsertMediaOrdinalsHonorsConfiguredMapping runs the insert
+// path's mapping selection: a dataset configured with infinity.mapping_file_name
+// pointing at a schema that omits an ordinal must not add that column even
+// when the batch carries it, while an ordinal the mapping declares is added
+// with the mapping's definition.
+func TestReconcileInsertMediaOrdinalsHonorsConfiguredMapping(t *testing.T) {
+	dir := t.TempDir()
+	confDir := filepath.Join(dir, "conf")
+	if err := os.MkdirAll(confDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mapping := `{"slide_number": {"type": "varchar", "default": "0"}}`
+	if err := os.WriteFile(filepath.Join(confDir, "custom_infinity_mapping.json"), []byte(mapping), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RAG_PROJECT_BASE", dir)
+
+	engine := &Engine{mappingFileName: "custom_infinity_mapping.json"}
+	adder := &fakeColumnAdder{}
+	chunks := []map[string]interface{}{{"id": "c1", "slide_number": 2, "media_order": 3}}
+	err := engine.reconcileInsertMediaOrdinals(adder, "ragflow_tenant", "kb1", chunks, map[string]bool{}, func(string) (bool, error) {
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("reconcileInsertMediaOrdinals: %v", err)
+	}
+	if len(adder.added) != 1 || adder.added[0] != "slide_number" {
+		t.Fatalf("added columns = %v, want only the declared slide_number", adder.added)
+	}
+	if adder.defs[0].DataType != "varchar" || adder.defs[0].Default != "0" {
+		t.Fatalf("added definition = %+v, want the custom mapping's definition", adder.defs[0])
+	}
+
+	t.Run("mapping omits both ordinals", func(t *testing.T) {
+		dir := t.TempDir()
+		confDir := filepath.Join(dir, "conf")
+		if err := os.MkdirAll(confDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(confDir, "custom_infinity_mapping.json"), []byte(`{"id": {"type": "varchar", "default": ""}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("RAG_PROJECT_BASE", dir)
+
+		adder := &fakeColumnAdder{}
+		err := (&Engine{mappingFileName: "custom_infinity_mapping.json"}).reconcileInsertMediaOrdinals(adder, "ragflow_tenant", "kb1", chunks, map[string]bool{}, func(string) (bool, error) {
+			return false, nil
+		})
+		if err != nil {
+			t.Fatalf("reconcileInsertMediaOrdinals: %v", err)
+		}
+		if adder.calls != 0 {
+			t.Fatalf("AddColumns called %d times for a mapping omitting both ordinals, want 0", adder.calls)
+		}
+	})
+}
+
+// TestReconcileMediaOrdinalColumnsAddsMissingColumns pins that the reconcile
+// adds exactly the missing ordinal columns the batch carries and leaves the
+// existing ones alone.
+func TestReconcileMediaOrdinalColumnsAddsMissingColumns(t *testing.T) {
+	schema := &orderedFields{
+		Keys: []string{"slide_number", "media_order"},
+		Fields: map[string]fieldInfo{
+			"slide_number": {Type: "integer", Default: 0},
+			"media_order":  {Type: "integer", Default: 0},
+		},
+	}
+	adder := &fakeColumnAdder{}
+	chunks := []map[string]interface{}{{"id": "c1", "media_order": 2}}
+
+	err := (&Engine{}).reconcileMediaOrdinalColumns(adder, schema, chunks, map[string]bool{"slide_number": true}, func(string) (bool, error) {
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if len(adder.added) != 1 || adder.added[0] != "media_order" {
+		t.Fatalf("added columns = %v, want [media_order]", adder.added)
+	}
+}
+
+// TestReconcileMediaOrdinalColumnsSkipsBatchesWithoutOrdinals pins that only a
+// batch carrying slide_number/media_order reconciles the columns onto the
+// table.
+func TestReconcileMediaOrdinalColumnsSkipsBatchesWithoutOrdinals(t *testing.T) {
+	adder := &fakeColumnAdder{}
+	chunks := []map[string]interface{}{{"id": "c1"}}
+
+	if err := (&Engine{}).reconcileMediaOrdinalColumns(adder, loadMappingSchema(t, "infinity_mapping.json"), chunks, map[string]bool{}, nil); err != nil {
+		t.Fatalf("a batch without ordinal columns must not reconcile: %v", err)
+	}
+	if adder.calls != 0 {
+		t.Fatalf("AddColumns called %d times, want 0", adder.calls)
+	}
+}
+
 // TestReconcileMediaOrdinalColumnsAbortsOnFailure pins that a failed ordinal
 // reconcile aborts the write instead of being logged and ignored: the insert
 // that follows rejects a batch naming an undeclared column, so continuing
 // would drop the matching rows on the delete and only then fail (#20500).
 func TestReconcileMediaOrdinalColumnsAbortsOnFailure(t *testing.T) {
+	schema := loadMappingSchema(t, "infinity_mapping.json")
 	adder := &fakeColumnAdder{failErr: errors.New("add columns failed")}
 	chunks := []map[string]interface{}{{"id": "c1", "slide_number": 1}}
 
-	err := (&Engine{}).reconcileMediaOrdinalColumns(adder, chunks, false, false)
+	err := (&Engine{}).reconcileMediaOrdinalColumns(adder, schema, chunks, map[string]bool{}, func(string) (bool, error) {
+		return false, nil
+	})
 	if err == nil {
 		t.Fatal("a failed reconcile must abort the write, not be swallowed")
 	}
@@ -102,13 +264,13 @@ func TestReconcileMediaOrdinalColumnsAbortsOnFailure(t *testing.T) {
 	}
 }
 
-// TestEnsureMediaOrdinalColumnsClassifiesTransportFailures pins the decision
+// TestReconcileMediaOrdinalColumnsClassifiesTransportFailures pins the decision
 // the connection eviction keys on. A reconcile that failed at the transport
 // level leaves the socket with an incomplete Thrift exchange, so the caller
 // must be able to tell that from the error the reconcile returns and drop the
 // pooled connection. An ordinary schema failure must not be classified as a
 // transport failure: the connection is still healthy and must survive it.
-func TestEnsureMediaOrdinalColumnsClassifiesTransportFailures(t *testing.T) {
+func TestReconcileMediaOrdinalColumnsClassifiesTransportFailures(t *testing.T) {
 	tests := []struct {
 		name        string
 		addErr      error
@@ -132,10 +294,15 @@ func TestEnsureMediaOrdinalColumnsClassifiesTransportFailures(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			schema := loadMappingSchema(t, "infinity_mapping.json")
 			adder := &fakeColumnAdder{failErr: tc.addErr}
 			chunks := []map[string]interface{}{{"id": "c1", "slide_number": 1}}
+			rechecks := 0
 
-			err := (&Engine{}).reconcileMediaOrdinalColumns(adder, chunks, false, false)
+			err := (&Engine{}).reconcileMediaOrdinalColumns(adder, schema, chunks, map[string]bool{}, func(string) (bool, error) {
+				rechecks++
+				return false, nil
+			})
 			if err == nil {
 				t.Fatal("a failed reconcile must return the AddColumns error")
 			}
@@ -145,37 +312,64 @@ func TestEnsureMediaOrdinalColumnsClassifiesTransportFailures(t *testing.T) {
 			if got := isConnectionLevelError(err); got != tc.wantConnErr {
 				t.Fatalf("isConnectionLevelError(%q) = %v, want %v", err, got, tc.wantConnErr)
 			}
+			if tc.wantConnErr && rechecks != 0 {
+				t.Fatalf("rechecked the live schema %d times after a transport failure, want 0", rechecks)
+			}
 		})
 	}
 }
 
-// TestReconcileMediaOrdinalColumnsSkipsBatchesWithoutOrdinals pins that only a
-// batch carrying slide_number/media_order reconciles the columns onto the
-// table.
-func TestReconcileMediaOrdinalColumnsSkipsBatchesWithoutOrdinals(t *testing.T) {
-	adder := &fakeColumnAdder{}
-	chunks := []map[string]interface{}{{"id": "c1"}}
+// TestReconcileMediaOrdinalColumnsToleratesConcurrentAddition pins the
+// concurrent-add race: when another writer adds the missing columns after
+// this request read the schema and before its AddColumns reaches Infinity,
+// Infinity rejects the duplicate column. The write must re-read the live
+// schema and succeed if the columns are now present instead of returning the
+// duplicate-column error.
+func TestReconcileMediaOrdinalColumnsToleratesConcurrentAddition(t *testing.T) {
+	schema := loadMappingSchema(t, "infinity_mapping.json")
+	chunks := []map[string]interface{}{{"id": "c1", "slide_number": 1, "media_order": 2}}
+	duplicateErr := errors.New("InfinityException(3013, Duplicate column name: slide_number)")
 
-	if err := (&Engine{}).reconcileMediaOrdinalColumns(adder, chunks, false, false); err != nil {
-		t.Fatalf("a batch without ordinal columns must not reconcile: %v", err)
-	}
-	if adder.calls != 0 {
-		t.Fatalf("AddColumns called %d times, want 0", adder.calls)
-	}
-}
+	t.Run("all required columns are now live", func(t *testing.T) {
+		adder := &fakeColumnAdder{failErr: duplicateErr}
+		var rechecked []string
+		err := (&Engine{}).reconcileMediaOrdinalColumns(adder, schema, chunks, map[string]bool{}, func(name string) (bool, error) {
+			rechecked = append(rechecked, name)
+			return true, nil
+		})
+		if err != nil {
+			t.Fatalf("a concurrent successful addition must be tolerated, got: %v", err)
+		}
+		if adder.calls != 1 {
+			t.Fatalf("AddColumns called %d times, want 1", adder.calls)
+		}
+		if len(rechecked) != 2 {
+			t.Fatalf("live schema rechecked for %v, want both ordinal columns", rechecked)
+		}
+	})
 
-// TestReconcileMediaOrdinalColumnsAddsMissingColumns pins that the reconcile
-// adds exactly the missing ordinal columns and leaves the existing ones alone.
-func TestReconcileMediaOrdinalColumnsAddsMissingColumns(t *testing.T) {
-	adder := &fakeColumnAdder{}
-	chunks := []map[string]interface{}{{"id": "c1", "media_order": 2}}
+	t.Run("a required column is still missing", func(t *testing.T) {
+		adder := &fakeColumnAdder{failErr: duplicateErr}
+		err := (&Engine{}).reconcileMediaOrdinalColumns(adder, schema, chunks, map[string]bool{}, func(name string) (bool, error) {
+			return name == "slide_number", nil
+		})
+		if err == nil {
+			t.Fatal("a still-missing column must keep the reconcile error")
+		}
+		if !strings.Contains(err.Error(), duplicateErr.Error()) {
+			t.Fatalf("error %q must wrap the AddColumns failure", err)
+		}
+	})
 
-	if err := (&Engine{}).reconcileMediaOrdinalColumns(adder, chunks, true, false); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
-	if len(adder.added) != 1 || adder.added[0] != "media_order" {
-		t.Fatalf("added columns = %v, want [media_order]", adder.added)
-	}
+	t.Run("live schema check fails", func(t *testing.T) {
+		adder := &fakeColumnAdder{failErr: duplicateErr}
+		err := (&Engine{}).reconcileMediaOrdinalColumns(adder, schema, chunks, map[string]bool{}, func(string) (bool, error) {
+			return false, errors.New("ShowColumns failed")
+		})
+		if err == nil {
+			t.Fatal("a failed live schema check must keep the reconcile error")
+		}
+	})
 }
 
 // TestParserIDFromChunks pins the table-parser detection that gates the
@@ -270,7 +464,7 @@ func insertChunksWriteOrder(t *testing.T) (reconcileOffset, deleteOffset int, ab
 	ast.Inspect(insert.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.IfStmt:
-			if !callsMethod(node, "reconcileMediaOrdinalColumns") {
+			if !callsMethod(node, "reconcileInsertMediaOrdinals") {
 				return true
 			}
 			reconcileOffset = fset.Position(node.Pos()).Offset

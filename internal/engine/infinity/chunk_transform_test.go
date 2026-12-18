@@ -19,8 +19,8 @@ package infinity
 import (
 	"encoding/binary"
 	"encoding/json"
-	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -1268,41 +1268,62 @@ func TestBuildChunkTableNameDoesNotAppendTheMemoryIDTwice(t *testing.T) {
 	}
 }
 
-// TestMediaOrdinalColumnsMatchMapping pins the legacy-table reconcile
-// definitions to conf/infinity_mapping.json: ensureMediaOrdinalColumns must
-// add exactly the columns — name, type, and default — that newly created
-// tables get from the mapping, or a legacy table would end up with a column
-// that diverges from fresh ones (#20500).
-func TestMediaOrdinalColumnsMatchMapping(t *testing.T) {
-	path, err := utility.FindConfFileInProject("infinity_mapping.json")
-	if err != nil || path == nil {
-		t.Fatalf("locate infinity_mapping.json: %v", err)
-	}
-	data, err := os.ReadFile(*path)
-	if err != nil {
-		t.Fatalf("read %s: %v", *path, err)
-	}
-	var columns map[string]struct {
-		Type    string      `json:"type"`
-		Default interface{} `json:"default"`
-	}
-	if err := json.Unmarshal(data, &columns); err != nil {
-		t.Fatalf("parse %s: %v", *path, err)
+// TestDropUndeclaredFieldsHonorsSelectedMappingForOrdinals pins the custom
+// mapping behavior for the parser media ordinals: when the configured mapping
+// omits an ordinal, a table that lacks the column must not acquire it and the
+// excluded value must be dropped before the insert. Only ordinals the selected
+// mapping actually declares reach the table.
+func TestDropUndeclaredFieldsHonorsSelectedMappingForOrdinals(t *testing.T) {
+	tests := []struct {
+		name        string
+		mapping     string
+		wantKept    []string
+		wantDropped []string
+	}{
+		{
+			name:        "mapping omits both ordinals",
+			mapping:     `{"id": {"type": "varchar", "default": ""}}`,
+			wantDropped: []string{"slide_number", "media_order"},
+		},
+		{
+			name:        "mapping declares slide_number only",
+			mapping:     `{"slide_number": {"type": "integer", "default": 0}}`,
+			wantKept:    []string{"slide_number"},
+			wantDropped: []string{"media_order"},
+		},
 	}
 
-	// ensureMediaOrdinalColumns draws its AddColumns entries from the shared
-	// mediaOrdinalColumns definitions; pin each one to the mapping so a
-	// legacy table ends up with exactly the columns fresh tables have.
-	for _, col := range mediaOrdinalColumns {
-		declared, ok := columns[col.Name]
-		if !ok {
-			t.Fatalf("%s is not declared in conf/infinity_mapping.json; the reconcile would add a column fresh tables do not have", col.Name)
-		}
-		if declared.Type != col.DataType {
-			t.Errorf("%s reconcile type = %q, mapping declares %q", col.Name, col.DataType, declared.Type)
-		}
-		if fmt.Sprint(declared.Default) != fmt.Sprint(col.Default) {
-			t.Errorf("%s reconcile default = %v, mapping declares %v", col.Name, col.Default, declared.Default)
-		}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			confDir := filepath.Join(dir, "conf")
+			if err := os.MkdirAll(confDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(confDir, "custom_infinity_mapping.json"), []byte(tc.mapping), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("RAG_PROJECT_BASE", dir)
+
+			rows := []map[string]interface{}{
+				transformChunkFields(map[string]interface{}{
+					"id": "c1", "content_with_weight": "slide", "slide_number": 2, "media_order": 3,
+				}, nil),
+			}
+			engine := &Engine{mappingFileName: "custom_infinity_mapping.json"}
+			if err := engine.dropUndeclaredFields("ragflow_t_kb", rows, map[string]bool{"id": true, "content": true}); err != nil {
+				t.Fatalf("dropUndeclaredFields: %v", err)
+			}
+			for _, field := range tc.wantKept {
+				if _, ok := rows[0][field]; !ok {
+					t.Errorf("%s was dropped although the selected mapping declares it", field)
+				}
+			}
+			for _, field := range tc.wantDropped {
+				if _, ok := rows[0][field]; ok {
+					t.Errorf("%s survived although the selected mapping omits it", field)
+				}
+			}
+		})
 	}
 }

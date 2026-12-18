@@ -180,35 +180,6 @@ func (e *Engine) createChunkStoreWithDB(db *infinity.Database, baseName, dataset
 				return fmt.Errorf("failed to reconcile memory consolidation columns: %w", err)
 			}
 		}
-
-		// Reconcile the parser media ordinal columns on the existing-table
-		// path, matching what newly created tables get from
-		// conf/infinity_mapping.json: a table created before the declaration
-		// would otherwise reject every transformed PPTX row (#20500).
-		// The skill mapping declares neither column, so a skill table gets
-		// no reconcile — its schema does not want them.
-		if schemaDeclaresMediaOrdinals(&schema) {
-			slideNumberExists, slideCheckErr := e.columnExists(table, "slide_number")
-			if slideCheckErr != nil {
-				if isConnectionLevelError(slideCheckErr) {
-					e.client.dropConnectionFor(db, "CreateChunkStore")
-				}
-				return fmt.Errorf("failed to check slide_number column: %w", slideCheckErr)
-			}
-			mediaOrderExists, mediaCheckErr := e.columnExists(table, "media_order")
-			if mediaCheckErr != nil {
-				if isConnectionLevelError(mediaCheckErr) {
-					e.client.dropConnectionFor(db, "CreateChunkStore")
-				}
-				return fmt.Errorf("failed to check media_order column: %w", mediaCheckErr)
-			}
-			if err := e.ensureMediaOrdinalColumns(table, slideNumberExists, mediaOrderExists); err != nil {
-				if isConnectionLevelError(err) {
-					e.client.dropConnectionFor(db, "CreateChunkStore")
-				}
-				return err
-			}
-		}
 	} else {
 		// Table doesn't exist, create it with vector column in the initial schema
 		common.Info(fmt.Sprintf("Creating table with vector column: %s with dimension %d", vectorColName, vecSize))
@@ -408,17 +379,22 @@ func (e *Engine) ensureMemoryConsolidationColumns(table *infinity.Table) error {
 	return nil
 }
 
+// mediaOrdinalColumnNames are the parser media ordinal columns the PPTX path
+// writes: slide_number on every slide item, media_order on every image item.
+// The selected mapping declares which of them a table wants; the reconcile
+// below adds only those, using the mapping's own definitions (#20500).
+var mediaOrdinalColumnNames = []string{"slide_number", "media_order"}
+
 // batchNeedsMediaOrdinalColumns reports whether any row carries the parser
 // media ordinal columns (slide_number from the PPTX parser, media_order from
 // the docx/html/pptx image paths), so the insert can reconcile them onto a
 // legacy table before writing.
 func batchNeedsMediaOrdinalColumns(chunks []map[string]interface{}) bool {
 	for _, chunk := range chunks {
-		if _, ok := chunk["slide_number"]; ok {
-			return true
-		}
-		if _, ok := chunk["media_order"]; ok {
-			return true
+		for _, name := range mediaOrdinalColumnNames {
+			if _, ok := chunk[name]; ok {
+				return true
+			}
 		}
 	}
 	return false
@@ -439,76 +415,124 @@ func (e *Engine) ensureChunkDataColumn(table *infinity.Table, exists bool) error
 	return nil
 }
 
-// mediaOrdinalColumns are the parser media ordinal columns the PPTX path
-// writes: slide_number on every slide item, media_order on every image item.
-// conf/infinity_mapping.json declares both for newly created tables; the
-// reconcile below adds them to tables created before that declaration
-// (#20500). Keep the definitions identical to the mapping entries — a unit
-// test pins them to conf/infinity_mapping.json.
-var mediaOrdinalColumns = []infinity.ColumnDefinition{
-	{Name: "slide_number", DataType: "integer", Default: 0},
-	{Name: "media_order", DataType: "integer", Default: 0},
-}
-
-// columnAdder is the slice of the Infinity table API the column reconciles
-// use. Taking it as an interface keeps the AddColumns failure path unit
+// columnAdder is the slice of the Infinity table API the column reconcile
+// uses. Taking it as an interface keeps the AddColumns failure paths unit
 // testable without a live Infinity instance.
 type columnAdder interface {
 	AddColumns(columnDefs infinity.TableSchema) (interface{}, error)
 }
 
-// schemaDeclaresMediaOrdinals reports whether the selected mapping declares
-// the parser media ordinal columns. conf/infinity_mapping.json declares both;
-// conf/skill_infinity_mapping.json declares neither, so a skill table must not
-// get them reconciled onto — its schema does not want them, and a failed
-// reconcile would fail the whole create for a column it never needed.
-func schemaDeclaresMediaOrdinals(schema *orderedFields) bool {
-	for i := range mediaOrdinalColumns {
-		if _, ok := schema.Fields[mediaOrdinalColumns[i].Name]; ok {
-			return true
+// missingMediaOrdinalColumns returns the selected mapping's definitions for
+// the media ordinal columns the batch carries and the live table lacks. A
+// mapping that omits an ordinal produces no definition for it, so the insert's
+// undeclared-field filter drops that value instead of changing the configured
+// physical schema. Definitions come from the mapping, matching what a freshly
+// created table gets.
+func missingMediaOrdinalColumns(schema *orderedFields, chunks []map[string]interface{}, tableColumns map[string]bool) []infinity.ColumnDefinition {
+	if schema == nil {
+		return nil
+	}
+	carried := make(map[string]bool, len(mediaOrdinalColumnNames))
+	for _, chunk := range chunks {
+		for _, name := range mediaOrdinalColumnNames {
+			if _, ok := chunk[name]; ok {
+				carried[name] = true
+			}
 		}
 	}
-	return false
+	var defs []infinity.ColumnDefinition
+	for _, name := range mediaOrdinalColumnNames {
+		if !carried[name] || tableColumns[name] {
+			continue
+		}
+		field, ok := schema.Fields[name]
+		if !ok {
+			continue
+		}
+		defs = append(defs, infinity.ColumnDefinition{Name: name, DataType: field.Type, Default: field.Default})
+	}
+	return defs
+}
+
+// readChunkMappingSchema loads the ordered schema of the selected mapping, the
+// same way createChunkStoreWithDB does when it creates a fresh table.
+func readChunkMappingSchema(mappingFile string) (*orderedFields, error) {
+	fpMapping, err := utility.FindConfFileInProject(mappingFile)
+	if err != nil {
+		return nil, err
+	}
+	schemaData, err := os.ReadFile(*fpMapping)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read mapping file %s: %w", *fpMapping, err)
+	}
+	var schema orderedFields
+	if err := json.Unmarshal(schemaData, &schema); err != nil {
+		return nil, fmt.Errorf("failed to parse mapping file: %w", err)
+	}
+	return &schema, nil
 }
 
 // reconcileMediaOrdinalColumns reconciles the parser media ordinal columns the
-// batch carries onto a table that predates their mapping declaration.
+// batch carries onto a table that predates their mapping declaration. Only
+// columns individually declared by the selected mapping are added, with that
+// mapping's definitions; an ordinal the configured mapping omits is left to
+// dropUndeclaredFields to remove from the row.
 //
 // The error is returned, not logged: Infinity rejects an insert that names an
 // undeclared column, so continuing would drop the matching rows on the delete
-// and only then fail the insert (#20500).
-func (e *Engine) reconcileMediaOrdinalColumns(table columnAdder, chunks []map[string]interface{}, slideNumberExists, mediaOrderExists bool) error {
-	if !batchNeedsMediaOrdinalColumns(chunks) {
+// and only then fail the insert (#20500). If AddColumns fails because another
+// writer added the columns concurrently, the live schema is checked again: a
+// successful concurrent addition satisfies the requirement and the write
+// continues.
+func (e *Engine) reconcileMediaOrdinalColumns(table columnAdder, schema *orderedFields, chunks []map[string]interface{}, tableColumns map[string]bool, liveColumnExists func(string) (bool, error)) error {
+	defs := missingMediaOrdinalColumns(schema, chunks, tableColumns)
+	if len(defs) == 0 {
 		return nil
 	}
-	return e.ensureMediaOrdinalColumns(table, slideNumberExists, mediaOrderExists)
-}
-
-// ensureMediaOrdinalColumns adds the parser media ordinal columns when a table
-// predates their conf/infinity_mapping.json declaration. The PPTX parser emits
-// slide_number on every slide item and media_order on every image item, so a
-// legacy table without the columns rejects the whole transformed batch with
-// "Column slide_number not found" (#20500). The exists flags come from a
-// ShowColumns pass the callers already run.
-func (e *Engine) ensureMediaOrdinalColumns(table columnAdder, slideNumberExists, mediaOrderExists bool) error {
-	if slideNumberExists && mediaOrderExists {
-		return nil
+	schemaDefs := make(infinity.TableSchema, 0, len(defs))
+	names := make([]string, 0, len(defs))
+	for i := range defs {
+		schemaDefs = append(schemaDefs, &defs[i])
+		names = append(names, defs[i].Name)
 	}
-	exists := map[string]bool{"slide_number": slideNumberExists, "media_order": mediaOrderExists}
-	var schema infinity.TableSchema
-	for i := range mediaOrdinalColumns {
-		if exists[mediaOrdinalColumns[i].Name] {
-			continue
+	if _, err := table.AddColumns(schemaDefs); err != nil {
+		if !isConnectionLevelError(err) && liveColumnExists != nil {
+			allPresent := true
+			for _, name := range names {
+				exists, checkErr := liveColumnExists(name)
+				if checkErr != nil {
+					return fmt.Errorf("failed to add media ordinal columns: %w (recheck %s in live schema: %v)", err, name, checkErr)
+				}
+				if !exists {
+					allPresent = false
+					break
+				}
+			}
+			if allPresent {
+				common.Info("Parser media ordinal columns appeared concurrently; continuing write",
+					zap.Strings("columns", names))
+				return nil
+			}
 		}
-		schema = append(schema, &mediaOrdinalColumns[i])
-	}
-	if _, err := table.AddColumns(schema); err != nil {
 		return fmt.Errorf("failed to add media ordinal columns: %w", err)
 	}
 	common.Info("Added parser media ordinal columns to an existing table",
-		zap.Bool("slide_number", !slideNumberExists),
-		zap.Bool("media_order", !mediaOrderExists))
+		zap.Strings("columns", names))
 	return nil
+}
+
+// reconcileInsertMediaOrdinals loads the mapping selected for the target table
+// and reconciles only the missing media ordinal columns that mapping declares.
+func (e *Engine) reconcileInsertMediaOrdinals(table columnAdder, baseName, datasetID string, chunks []map[string]interface{}, tableColumns map[string]bool, liveColumnExists func(string) (bool, error)) error {
+	if !batchNeedsMediaOrdinalColumns(chunks) {
+		return nil
+	}
+	mappingFile := chunkMappingFileName(baseName, datasetID, e.mappingFileName)
+	schema, err := readChunkMappingSchema(mappingFile)
+	if err != nil {
+		return fmt.Errorf("failed to load mapping %s for media ordinal reconciliation: %w", mappingFile, err)
+	}
+	return e.reconcileMediaOrdinalColumns(table, schema, chunks, tableColumns, liveColumnExists)
 }
 
 // InsertChunks inserts documents into a dataset table;
@@ -606,15 +630,17 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 		}
 	}
 
-	// Reconcile the parser media ordinal columns here too, when the batch
-	// carries them: a table created before conf/infinity_mapping.json declared
-	// slide_number/media_order is opened through GetTable on this path and
-	// would reject the transformed PPTX rows below (#20500).
-	//
-	// A failed reconcile aborts the insert instead of continuing: the batch
-	// still names an undeclared ordinal column, so the insert below would
-	// fail anyway — after the delete has already dropped the matching rows.
-	if err := e.reconcileMediaOrdinalColumns(table, chunks, columns["slide_number"], columns["media_order"]); err != nil {
+	// Reconcile the parser media ordinal columns when the batch carries them:
+	// a table created before the selected mapping declared them is opened
+	// through GetTable on this path and would reject the transformed PPTX rows
+	// below (#20500). The selected mapping decides which ordinals the table
+	// wants, so a custom mapping that omits one leaves the schema and row
+	// alone. A failed reconcile aborts the insert instead of continuing: the
+	// batch still names an undeclared ordinal column, so the insert below
+	// would fail anyway — after the delete has already dropped the matching rows.
+	if err := e.reconcileInsertMediaOrdinals(table, baseName, datasetID, chunks, columns, func(name string) (bool, error) {
+		return e.columnExists(table, name)
+	}); err != nil {
 		if isConnectionLevelError(err) {
 			e.client.dropConnectionFor(db, "InsertChunks")
 		}
