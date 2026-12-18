@@ -9,7 +9,7 @@ import (
 )
 
 func init() {
-	register("Create directory sync schema and external identities", skipDirectorySyncMigration)
+	register("Create and normalize external directory synchronization schema", skipDirectorySyncMigration)
 }
 
 func skipDirectorySyncMigration(context.Context, *gorm.DB) error { return nil }
