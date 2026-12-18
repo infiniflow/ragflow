@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -449,6 +450,50 @@ func TestToFloat64Slice(t *testing.T) {
 				if got[i] != tt.want[i] {
 					t.Errorf("toFloat64Slice()[%d] = %v, want %v", i, got[i], tt.want[i])
 				}
+			}
+		})
+	}
+}
+
+func TestAskService_PreservesNumericPositionsInReference(t *testing.T) {
+	for _, key := range []string{"positions", "position_int"} {
+		t.Run(key, func(t *testing.T) {
+			positions := [][]float64{{2, 0, 0, 0, 0}}
+			chunk := map[string]interface{}{
+				"id":                  "c1",
+				"content_with_weight": "test chunk",
+				"docnm_kwd":           "Doc",
+				"kb_id":               "kb1",
+				"doc_id":              "d1",
+				key:                   positions,
+			}
+			ret := &fakeRetriever{result: &RetrievalTestResponse{
+				Chunks:  []map[string]interface{}{chunk},
+				DocAggs: []map[string]interface{}{{"doc_id": "d1", "count": 1}},
+			}}
+			llm := &fakeStreamLLM{chunks: []string{"Hello"}}
+			svc := NewAskService(ret, nil, 0, 0)
+			deltas := collect(svc.Stream(t.Context(), llm, "test", []string{"kb1"}))
+
+			var final *AskDelta
+			for i := range deltas {
+				if deltas[i].Kind == AskDeltaFinal {
+					final = &deltas[i]
+				}
+			}
+			if final == nil {
+				t.Fatalf("expected final delta, got %+v", deltas)
+			}
+			refPayload, ok := final.Refs.(map[string]interface{})
+			if !ok {
+				t.Fatalf("refs = %#v (%T), want map", final.Refs, final.Refs)
+			}
+			refs, ok := refPayload["chunks"].([]map[string]interface{})
+			if !ok || len(refs) != 1 {
+				t.Fatalf("refs chunks = %#v (%T), want one chunk", refPayload["chunks"], refPayload["chunks"])
+			}
+			if got := refs[0]["positions"]; !reflect.DeepEqual(got, positions) {
+				t.Fatalf("positions = %#v (%T), want %#v", got, got, positions)
 			}
 		})
 	}

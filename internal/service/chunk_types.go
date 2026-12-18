@@ -249,7 +249,7 @@ type SourcedChunk struct {
 	DocName          string                 // docnm_kwd or document_name
 	DatasetID        string                 // kb_id or dataset_id
 	ImageID          string                 // image_id or img_id
-	Positions        string                 // positions or position_int
+	Positions        interface{}            // positions or position_int (string or numeric array)
 	URL              string                 // url
 	Similarity       float64                // similarity score
 	VectorSimilarity float64                // vector_similarity score
@@ -273,7 +273,7 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 			DocName:          getStr(ck, "docnm_kwd", "document_name"),
 			DatasetID:        getStr(ck, "kb_id", "dataset_id"),
 			ImageID:          getStr(ck, "image_id", "img_id"),
-			Positions:        getStr(ck, "positions", "position_int"),
+			Positions:        getPosition(ck, "positions", "position_int"),
 			URL:              getStr(ck, "url"),
 			Similarity:       getFloat(ck, "similarity"),
 			VectorSimilarity: getFloat(ck, "vector_similarity"),
@@ -294,6 +294,21 @@ func getStr(m map[string]interface{}, keys ...string) string {
 			if s, ok := v.(string); ok && s != "" {
 				return s
 			}
+		}
+	}
+	return ""
+}
+
+// getPosition returns the first key carrying a position value. Positions may be
+// a legacy string range or a numeric coordinate array, so the value is kept as-is
+// instead of being coerced to string.
+func getPosition(m map[string]interface{}, keys ...string) interface{} {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			if s, ok := v.(string); ok && s == "" {
+				continue
+			}
+			return v
 		}
 	}
 	return ""
