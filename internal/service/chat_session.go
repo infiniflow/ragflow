@@ -365,9 +365,9 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, 
 			return nil, "", common.CodeServerError, err
 		}
 
-		// Drop the mode 8 thread mapping and revoke its handle (see the plan, §5.2). The
-		// in-flight turn (if any) is guarded at its mapping write, which checks the handle
-		// is still alive.
+		// Drop the mode 8 thread mapping and revoke its handle. The in-flight turn
+		// (if any) is guarded at its mapping write, which checks the handle is
+		// still alive.
 		cleanupCodexThread(ctx, sid)
 
 		successCount++
@@ -738,9 +738,9 @@ type feedbackChunkRow struct {
 }
 
 // applyChunkFeedback records a thumb vote against the chunks that produced a
-// session message. It mirrors Python's ChunkFeedbackService.apply_feedback:
-// feature-flagged by CHUNK_FEEDBACK_ENABLED, split by relevance unless
-// CHUNK_FEEDBACK_WEIGHTING=uniform, and clamped through the document engine.
+// session message. It is feature-flagged by CHUNK_FEEDBACK_ENABLED, split by
+// relevance unless CHUNK_FEEDBACK_WEIGHTING=uniform, and clamped through the
+// document engine.
 func (s *ChatSessionService) applyChunkFeedback(ctx context.Context, tenantID string, reference map[string]interface{}, isPositive bool) (map[string]interface{}, error) {
 	if !chunkFeedbackEnabled() {
 		common.Debug("Chunk feedback feature is disabled")
@@ -1035,7 +1035,7 @@ func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *e
 	for _, message := range messages {
 		for key := range message {
 			switch key {
-			case "id", "role", "content", "content_display", "status", "thumbup", "feedback", "created_at", "prompt", "usage", "elapsed_ms", "reference", "files", "doc_ids", "audio_binary", "turn_id", "error_code", "has_turn_view", "turn_view_version", "tool_call_counts", "tool_call_errors":
+			case "id", "role", "content", "content_display", "status", "thumbup", "feedback", "created_at", "prompt", "usage", "elapsed_ms", "reference", "files", "doc_ids", "audio_binary", "turn_id", "error_code", "has_turn_view", "turn_view_version", "tool_call_counts", "tool_call_errors", "mode_fallback":
 			default:
 				delete(message, key)
 			}
@@ -1455,7 +1455,8 @@ func (s *ChatSessionService) normalizeCompletionMessages(
 	return requestMsg, messageID, nil
 }
 
-// buildDefaultCompletionDialog mirrors Python _build_default_completion_dialog.
+// buildDefaultCompletionDialog constructs a default Chat config for standalone
+// completions when no dialog is specified.
 func (s *ChatSessionService) buildDefaultCompletionDialog(tenantID string) *entity.Chat {
 	return &entity.Chat{
 		TenantID:               tenantID,
@@ -1672,7 +1673,7 @@ func (s *ChatSessionService) checkTenantLLMAPIKey(ctx context.Context, tenantID,
 	return true, nil
 }
 
-// sseAnswerChunk has deterministic JSON field order matching Python's structure_answer output.
+// sseAnswerChunk is the SSE response payload with deterministic JSON field order.
 type sseAnswerChunk struct {
 	turnFrame
 	Answer string `json:"answer"`
@@ -1691,6 +1692,7 @@ type sseAnswerChunk struct {
 	StartToThink bool                   `json:"start_to_think,omitempty"`
 	EndToThink   bool                   `json:"end_to_think,omitempty"`
 	ThinkEvent   interface{}            `json:"think_event,omitempty"`
+	ModeFallback *chatModeFallback      `json:"mode_fallback,omitempty"`
 	// What the turn cost. Only the final event carries it: a delta is partial
 	// and would need merging, and a zero total would render as "0 tokens",
 	// which reads as a measurement rather than an absence.
@@ -1725,8 +1727,8 @@ type sseWrapper struct {
 	Data    interface{} `json:"data"`
 }
 
-// marshalJSONWithSpaces marshals v to JSON and adds spaces after ':' and ','
-// to match Python's json.dumps format.
+// marshalJSONWithSpaces marshals v to JSON with spaces after ':' and ',' to
+// preserve the expected SSE wire formatting.
 func marshalJSONWithSpaces(v interface{}) string {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -1761,8 +1763,8 @@ func addJSONSpacesOutsideStrings(data []byte) string {
 	return b.String()
 }
 
-// sanitizeJSONFloats recursively replaces NaN/Infinity with nil.
-// Matches Python's _sanitize_json_floats in chat_api.py.
+// sanitizeJSONFloats recursively replaces NaN/Infinity with nil so JSON
+// marshaling never fails on non-finite floats.
 func sanitizeJSONFloats(v interface{}) interface{} {
 	switch val := v.(type) {
 	case float64:
@@ -1853,6 +1855,7 @@ func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
 		EndToThink:   endToThink,
 		ThinkEvent:   ans["think_event"],
 	}
+	chunk.ModeFallback, _ = ans["mode_fallback"].(*chatModeFallback)
 	if v, ok := ans["elapsed_seconds"].(float64); ok {
 		chunk.ElapsedSeconds = v
 	}
@@ -1907,27 +1910,5 @@ func (s *ChatSessionService) chunksFormat(reference map[string]interface{}) []ma
 			}
 		}
 	}
-	if len(raw) == 0 {
-		return []map[string]interface{}{}
-	}
-	out := make([]map[string]interface{}, 0, len(raw))
-	for _, chunk := range raw {
-		out = append(out, map[string]interface{}{
-			"id":                getValue(chunk, "chunk_id", "id"),
-			"content":           getValue(chunk, "content", "content_with_weight"),
-			"document_id":       getValue(chunk, "doc_id", "document_id"),
-			"document_name":     getValue(chunk, "docnm_kwd", "document_name"),
-			"dataset_id":        getValue(chunk, "kb_id", "dataset_id"),
-			"image_id":          getValue(chunk, "image_id", "img_id"),
-			"positions":         getValue(chunk, "positions", "position_int"),
-			"url":               chunk["url"],
-			"similarity":        sanitizeJSONFloats(chunk["similarity"]),
-			"vector_similarity": sanitizeJSONFloats(chunk["vector_similarity"]),
-			"term_similarity":   sanitizeJSONFloats(chunk["term_similarity"]),
-			"row_id":            chunk["row_id"],
-			"doc_type":          getValue(chunk, "doc_type_kwd", "doc_type"),
-			"document_metadata": chunk["document_metadata"],
-		})
-	}
-	return out
+	return chunksFormat(raw)
 }

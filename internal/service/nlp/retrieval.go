@@ -27,11 +27,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
@@ -64,10 +67,12 @@ func NewRetrievalService(docEngine engine.DocEngine, documentDAO *dao.DocumentDA
 
 // RetrievalRequest request for retrieval search
 type RetrievalRequest struct {
-	Question  string
-	TenantIDs []string
-	KbIDs     []string
-	DocIDs    []string
+	EvidenceQuery     string // Original question before expansion. Empty disables evidence ranking.
+	DiversifyDatasets bool
+	Question          string
+	TenantIDs         []string
+	KbIDs             []string
+	DocIDs            []string
 	// DocumentPermissionsChecked indicates the caller already scoped DocIDs.
 	DocumentPermissionsChecked bool
 	Page                       int
@@ -93,6 +98,170 @@ type RetrievalRequest struct {
 	// Language is the dataset language ("" = English); diacritic-folding
 	// languages (Slovak, Czech) fold the query so its tokens match index tokens.
 	Language string
+}
+
+func diversifyDatasets(indices []int, ids []string, fields map[string]map[string]any) []int {
+	seen := make(map[string]bool)
+	var rest []int
+	first := indices[:0]
+	for _, i := range indices {
+		if i >= len(ids) {
+			continue
+		}
+		id := common.FirstEngineString(fields[ids[i]]["kb_id"])
+		if id == "" || seen[id] {
+			rest = append(rest, i)
+			continue
+		}
+		seen[id] = true
+		first = append(first, i)
+	}
+	return append(first, rest...)
+}
+
+// Reuse the authorized search's keywords, which come from a map. Sort a
+// copy before limiting them and include raw words for unstemmed indexes.
+func evidenceTerms(question string, keywords []string) []string {
+	// A standalone number can be an identifier. Keep it intact without
+	// promoting incidental numbers extracted from longer questions.
+	query := strings.TrimSpace(question)
+	if query != "" && strings.IndexFunc(query, func(r rune) bool { return !unicode.IsDigit(r) }) < 0 {
+		return []string{query}
+	}
+	tokens := slices.Clone(keywords)
+	slices.Sort(tokens)
+	var terms []string
+	// Leave room for unstemmed words even on long questions: the analyzer
+	// pass stops at eight tokens and the raw pass fills up to ten terms.
+	add := func(text string, cap int) bool {
+		term := strings.ToLower(strings.TrimSpace(text))
+		switch term {
+		case "制度", "标准", "规定", "公司", "员工", "请问", "帮我", "请帮", "请帮我", "一下", "查询", "查找", "帮忙", "请教", "please", "find", "show", "me",
+			"多少", "有哪些", "介绍", "怎么办", "相关", "问题", "怎么做", "如何", "怎么", "什么", "哪些", "怎样", "是否", "可以", "需要", "the", "how", "what", "where", "can", "and", "for", "are", "with", "does", "from", "to", "is", "do", "my", "of", "in", "on":
+			return false
+		}
+		if len(terms) >= cap || utf8.RuneCountInString(term) < 2 || !strings.ContainsFunc(term, unicode.IsLetter) || slices.Contains(terms, term) {
+			return len(terms) >= cap
+		}
+		terms = append(terms, term)
+		return len(terms) >= cap
+	}
+	for _, token := range tokens {
+		if add(token, 8) {
+			break
+		}
+	}
+	// Analyze stems English words (company -> compani). Raw words recover the
+	// unstemmed forms; CJK questions stay a single raw word here, with their
+	// segmented vocabulary already covered by the analyzer tokens above.
+	for _, word := range strings.FieldsFunc(question, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if add(word, 10) {
+			break
+		}
+	}
+	return terms
+}
+
+// evidenceIndex matches whole words in space-delimited text while allowing
+// matches inside continuous Han, kana and Hangul text.
+func evidenceIndex(text, term string) int {
+	if term == "" {
+		return -1
+	}
+	word := func(r rune) bool {
+		return (unicode.IsLetter(r) || unicode.IsDigit(r)) && !unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+	}
+	first, _ := utf8.DecodeRuneInString(term)
+	last, _ := utf8.DecodeLastRuneInString(term)
+	for start := 0; start < len(text); {
+		i := strings.Index(text[start:], term)
+		if i < 0 {
+			break
+		}
+		i += start
+		before, _ := utf8.DecodeLastRuneInString(text[:i])
+		after, _ := utf8.DecodeRuneInString(text[i+len(term):])
+		if !(word(first) && word(before)) && !(word(last) && word(after)) {
+			return i
+		}
+		start = i + 1
+	}
+	return -1
+}
+
+// evidenceText returns the lowercased text an evidence term is matched
+// against. Elasticsearch/OpenSearch store analyzer tokens (stemmed, space
+// separated) in content_ltks and title_tks, so matching the query's
+// analyzed query terms against those fields keeps stemming consistent.
+// Infinity maps the same fields to the raw text; an unchanged value falls back
+// to the raw field.
+func evidenceText(raw, analyzed string) string {
+	if analyzed != "" && analyzed != raw {
+		return strings.ToLower(analyzed)
+	}
+	return strings.ToLower(raw)
+}
+
+// evidenceBoost is applied only to the ordering score, never to the reported
+// similarity or its threshold.
+const evidenceBoost = 0.5
+
+// evidenceRank boosts supported candidates without changing the reported
+// similarity or its threshold. Exact questions take priority over partial hits.
+// The caller supplies both analyzer tokens and unstemmed words, so backends
+// that store analyzed tokens (Elasticsearch/OpenSearch) and backends that alias
+// them to the raw text (Infinity) match the same vocabulary. Candidates with
+// no lexical support keep their original score instead of being discarded.
+func evidenceRank(question string, terms []string, chunk map[string]any, score float64) (float64, bool) {
+	rawBody, _ := chunk["content_with_weight"].(string)
+	rawTitle, _ := chunk["docnm_kwd"].(string)
+	bodyTokens, _ := chunk["content_ltks"].(string)
+	titleTokens, _ := chunk["title_tks"].(string)
+	body := strings.ToLower(rawBody)
+	evidenceBody := evidenceText(rawBody, bodyTokens)
+	evidenceTitle := evidenceText(rawTitle, titleTokens)
+	hits, early := 0, 0.0
+	for _, term := range terms {
+		if evidenceIndex(evidenceBody, term) >= 0 || evidenceIndex(evidenceTitle, term) >= 0 {
+			hits++
+			if pos := evidenceIndex(body, term); pos >= 0 {
+				// Give a term at byte 64 half the weight of a heading match.
+				early += 64 / float64(64+pos)
+			}
+		}
+	}
+	query := strings.ToLower(strings.TrimSpace(question))
+	exact := evidenceIndex(body, query) >= 0
+	if hits == 0 && !exact {
+		return score, false
+	}
+	// Prefer matches visible near the start of a compact passage, but never
+	// let the majority gate remove a semantically relevant vector hit.
+	rank := score + evidenceBoost
+	if len(terms) > 0 {
+		rank += early / float64(len(terms))
+	}
+	if exact {
+		return rank + 3, true
+	}
+	// Analyzers may split a short section label into single characters.
+	// Prefer the most specific heading over the shared document title.
+	var label string
+	for line := range strings.SplitSeq(body, "\n") {
+		if !strings.HasPrefix(line, "#") {
+			break
+		}
+		fields := strings.Fields(line)
+		if len(fields) > 1 {
+			label = fields[len(fields)-1]
+		}
+	}
+	if utf8.RuneCountInString(label) >= 2 && evidenceIndex(query, label) >= 0 {
+		rank++
+	}
+	return rank, true
 }
 
 // SplitRetrievalDocIDs separates explicitly selected dataset products from
@@ -318,7 +487,18 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		score float64
 	}
 	idxScores := make([]idxScore, 0, len(sim))
+	var terms []string
+	if req.EvidenceQuery != "" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		terms = evidenceTerms(req.EvidenceQuery, searchResult.Keywords)
+	}
 	for i, s := range sim {
+		if len(terms) > 0 && i < len(searchResult.IDs) {
+			chunk := searchResult.Field[searchResult.IDs[i]]
+			s, _ = evidenceRank(req.EvidenceQuery, terms, chunk, s)
+		}
 		idxScores = append(idxScores, idxScore{idx: i, score: s})
 	}
 	// Use SliceStable for deterministic ordering when scores are tied
@@ -345,7 +525,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	// Get valid indices where score >= postThreshold
 	validIdx := make([]int, 0)
 	for _, is := range idxScores {
-		if is.score >= postThreshold {
+		if sim[is.idx] >= postThreshold {
 			validIdx = append(validIdx, is.idx)
 		}
 	}
@@ -353,6 +533,11 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
 
+	// A multi-dataset question can have disjoint vocabulary in each source.
+	// Promote the first qualifying hit per requested dataset before slicing.
+	if req.DiversifyDatasets {
+		validIdx = diversifyDatasets(validIdx, searchResult.IDs, searchResult.Field)
+	}
 	// Calculate pagination
 	// begin and end define which of validIdx to return as the page
 	begin := (req.Page - 1) * pageSize
@@ -426,6 +611,9 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		} else {
 			resultChunk["image_id"] = ""
 		}
+		if refs := entity.StoredChunkImageRefs(chunk); len(refs) > 0 {
+			resultChunk[entity.ChunkImageRefsKey] = refs
+		}
 		if v, ok := chunk["position_int"]; ok && v != nil {
 			resultChunk["positions"] = v
 		} else {
@@ -478,9 +666,8 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		} else {
 			resultChunk["row_id"] = nil
 		}
-		// Mirrors rag/nlp/search.py's chunk.get("tag_kwd", []): neither side
-		// selects tag_kwd (this file's src, search.py's default src), so the
-		// engine never returns it even when a legacy chunk carries it.
+		// Retrieval select fields omit tag_kwd, so the engine never returns it
+		// here; keep the response key present as an empty slice.
 		resultChunk["tag_kwd"] = []string{}
 
 		vectorColumn := common.VectorColumnName(dim)
@@ -779,11 +966,11 @@ func buildRetrievalFusionExpr(docEngineType string, topn int, vectorSimilarityWe
 		return buildInfinityFusionExpr(topn, vectorSimilarityWeight)
 	}
 
-	// Matches rag/nlp/search.py:331 — every backend but Infinity takes this fixed
-	// pair, so the first search is a vector recall pass and the caller's
-	// vector_similarity_weight is applied afterwards, by RerankWithKNN
-	// (tkWeight = 1-vw, vtWeight = vw). Feeding it in here instead ranks the
-	// window by BM25 and cuts a different top-N than the reference does.
+	// Every backend except Infinity uses this fixed pair so the first search
+	// acts as a vector recall pass and the caller's vector_similarity_weight is
+	// applied afterwards by RerankWithKNN (tkWeight = 1-vw, vtWeight = vw).
+	// Feeding vector_similarity_weight in here would rank the window by BM25
+	// and cut a different top-N candidate set.
 	return &types.FusionExpr{
 		Method: "weighted_sum",
 		TopN:   topn,
@@ -793,14 +980,14 @@ func buildRetrievalFusionExpr(docEngineType string, topn int, vectorSimilarityWe
 	}
 }
 
-// esFusionWeights is the pair the reference gives every non-Infinity backend
-// (rag/nlp/search.py:331). 0.001 rather than 0 keeps a lexical leg for engines
-// that reject a zero weight.
+// esFusionWeights is the fixed fusion weight pair used for every non-Infinity
+// backend. 0.001 rather than 0 keeps a lexical leg for engines that reject a
+// zero weight.
 const esFusionWeights = "0.001,1"
 
-// minMatch mirrors Python's `min_match = vector_similarity_weight < 0.8`
-// (rag/nlp/search.py:773): a search that is almost entirely vector-weighted asks
-// the text leg for nothing in particular, so its keyword query matches on any term
+// minMatch returns 0 when vector_similarity_weight >= 0.8 and withMatch
+// otherwise: a search that is almost entirely vector-weighted asks the text
+// leg for nothing in particular, so its keyword query matches on any term
 // instead of a share of them (0.3 first, 0.1 on the looser retry).
 func minMatch(vectorSimilarityWeight *float64, withMatch float64) float64 {
 	if vectorSimilarityWeight != nil && *vectorSimilarityWeight >= 0.8 {
@@ -883,7 +1070,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 
 	// Build Source field list
 	src := []string{
-		"docnm_kwd", "content_ltks", "kb_id", "img_id", "title_tks", "important_kwd", "position_int",
+		"docnm_kwd", "content_ltks", "kb_id", "img_id", "extra", "title_tks", "important_kwd", "position_int",
 		"doc_id", "chunk_order_int", "page_num_int", "top_int", "create_timestamp_flt", "type_kwd", "knowledge_graph_kwd",
 		// Fields the projection below reads off each chunk. This list IS the ES
 		// _source filter, so omitting one returns it empty even though the
@@ -897,8 +1084,8 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		"question_tks", "question_kwd",
 		// Rank-feature inputs. The reranker reads them off searchResult.Field,
 		// which is the engine's projection of exactly this list, so leaving them
-		// out scored every chunk at pagerank 0 and dropped the tag-feature
-		// weight entirely. Python's default src carries both.
+		// out would score every chunk at pagerank 0 and drop the tag-feature
+		// weight entirely.
 		common.PAGERANK_FLD, common.TAG_FLD,
 		"_score",
 	}
@@ -1167,11 +1354,10 @@ func (s *RetrievalService) GetVector(ctx context.Context, txt string, embModel *
 	embeddingConfig := &models.EmbeddingConfig{
 		Dimension: 0,
 	}
-	// Query: true mirrors Python Dealer.get_vector (rag/nlp/search.py:75-82),
-	// which embeds the search text with emb_mdl.encode_queries — the asymmetric
-	// query encoding (Cohere search_query / Voyage query / Jina retrieval.query
-	// / NVIDIA query). Embedding it as a document would put the query vector in
-	// the wrong space for those providers.
+	// Query: true selects the asymmetric query encoding (Cohere search_query /
+	// Voyage query / Jina retrieval.query / NVIDIA query). Embedding the search
+	// text as a document would place the query vector in the wrong space for
+	// those providers.
 	embeddings, err := embModel.Embed(ctx, models.EmbedRequest{Texts: []string{txt}, Query: true}, embeddingConfig, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: query embedding failed: %w", ErrEmbeddingModelSide, err)
@@ -1216,6 +1402,17 @@ func (r *RetrievalSearchRequest) GetFilters() map[string]interface{} {
 
 // RetrievalByChildren aggregates child chunks into parent chunks
 func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, docEngine engine.DocEngine, ctx context.Context) []map[string]interface{} {
+	return retrievalByChildren(chunks, tenantIDs, docEngine, ctx, false)
+}
+
+// RetrievalByChildrenKeepingOrder aggregates child chunks into parent chunks
+// while keeping the caller's order; evidence-ranked pages must not be
+// re-sorted by the children's average similarity during parent expansion.
+func RetrievalByChildrenKeepingOrder(chunks []map[string]interface{}, tenantIDs []string, docEngine engine.DocEngine, ctx context.Context) []map[string]interface{} {
+	return retrievalByChildren(chunks, tenantIDs, docEngine, ctx, true)
+}
+
+func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, docEngine engine.DocEngine, ctx context.Context, keepOrder bool) []map[string]interface{} {
 	common.Info("RetrievalByChildren started", zap.Int("chunks", len(chunks)), zap.Strings("tenantIDs", tenantIDs))
 
 	indexNames := buildIndexNames(tenantIDs)
@@ -1228,29 +1425,37 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	// rows that used hash(mom) without document scope.
 	type childChunk struct {
 		chunk map[string]interface{}
+		order int
 	}
 	type parentKey struct {
 		momID string
 		docID string
 		kbID  string
 	}
+	type orderedChunk struct {
+		chunk map[string]interface{}
+		order int
+	}
 	momChunks := make(map[parentKey][]childChunk)
-	remainingChunks := make([]map[string]interface{}, 0, len(chunks))
+	remaining := make([]orderedChunk, 0, len(chunks))
+	add := func(chunk map[string]interface{}, order int) {
+		remaining = append(remaining, orderedChunk{chunk: chunk, order: order})
+	}
 
-	for _, ck := range chunks {
+	for order, ck := range chunks {
 		momID, ok := ck["mom_id"].(string)
 		if !ok || momID == "" {
-			remainingChunks = append(remainingChunks, ck)
+			add(ck, order)
 			continue
 		}
 		kbID, _ := ck["kb_id"].(string)
 		docID, _ := ck["doc_id"].(string)
 		if docID == "" {
-			remainingChunks = append(remainingChunks, ck)
+			add(ck, order)
 			continue
 		}
 		key := parentKey{momID: momID, docID: docID, kbID: kbID}
-		momChunks[key] = append(momChunks[key], childChunk{chunk: ck})
+		momChunks[key] = append(momChunks[key], childChunk{chunk: ck, order: order})
 	}
 
 	if len(momChunks) == 0 {
@@ -1261,9 +1466,15 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	// Fetch parent chunks and aggregate
 	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
 	vectorSize := 1024
+	var parentFields []string
+	if engine.Type(docEngine) == engine.EngineInfinity {
+		// Infinity's default projection omits extra, where parent images live.
+		parentFields = []string{"id", "content_with_weight", "doc_id", "docnm_kwd", "kb_id", "img_id", "position_int", "doc_type_kwd", "extra"}
+	}
 	for key, childList := range momChunks {
 		momID := key.momID
 		parentResult, err := docEngine.Search(ctx, &types.SearchRequest{
+			SelectFields:       parentFields,
 			IndexNames:         indexNames,
 			KbIDs:              []string{key.kbID},
 			Limit:              1,
@@ -1276,13 +1487,13 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		if err != nil {
 			common.Warn("Failed to get parent chunk", zap.String("momID", momID), zap.Error(err))
 			for _, child := range childList {
-				remainingChunks = append(remainingChunks, child.chunk)
+				add(child.chunk, child.order)
 			}
 			continue
 		}
 		if parentResult == nil || len(parentResult.Chunks) == 0 {
 			for _, child := range childList {
-				remainingChunks = append(remainingChunks, child.chunk)
+				add(child.chunk, child.order)
 			}
 			continue
 		}
@@ -1358,6 +1569,9 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			"positions":           parentMap["position_int"],
 			"doc_type_kwd":        docTypeKwd,
 		}
+		if refs := entity.StoredChunkImageRefs(parentMap); len(refs) > 0 {
+			aggregated[entity.ChunkImageRefsKey] = refs
+		}
 		childMaps := make([]map[string]interface{}, 0, len(childList))
 		for _, child := range childList {
 			childMaps = append(childMaps, child.chunk)
@@ -1366,7 +1580,7 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			aggregated["highlight"] = hl
 		}
 
-		remainingChunks = append(remainingChunks, aggregated)
+		add(aggregated, childList[0].order)
 		if engine.Type(docEngine) == engine.EngineOpenGauss {
 			aggregated["vector"] = openGaussParentVector(parentMap, childList[0].chunk["vector"])
 			continue
@@ -1387,17 +1601,23 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 		}
 	}
 
-	// Sort by similarity descending
-	for i := 0; i < len(remainingChunks); i++ {
-		for j := i + 1; j < len(remainingChunks); j++ {
-			simI, _ := remainingChunks[i]["similarity"].(float64)
-			simJ, _ := remainingChunks[j]["similarity"].(float64)
-			if simJ > simI {
-				remainingChunks[i], remainingChunks[j] = remainingChunks[j], remainingChunks[i]
-			}
-		}
+	if keepOrder {
+		sort.SliceStable(remaining, func(i, j int) bool {
+			return remaining[i].order < remaining[j].order
+		})
+	} else {
+		// Sort by similarity descending
+		sort.SliceStable(remaining, func(i, j int) bool {
+			simI, _ := remaining[i].chunk["similarity"].(float64)
+			simJ, _ := remaining[j].chunk["similarity"].(float64)
+			return simI > simJ
+		})
 	}
 
+	remainingChunks := make([]map[string]interface{}, 0, len(remaining))
+	for _, entry := range remaining {
+		remainingChunks = append(remainingChunks, entry.chunk)
+	}
 	common.Info("RetrievalByChildren finished", zap.Int("momChunks", len(momChunks)), zap.Int("resultChunks", len(remainingChunks)))
 	return remainingChunks
 }
@@ -1610,8 +1830,7 @@ func (s *RetrievalService) FetchChunkVectors(ctx context.Context, chunkIDs []str
 				}
 			}
 		case string:
-			// Tab-separated floats (mirrors Python's split("\t") in
-			// search.py:435-437 when Infinity returns vectors as a string).
+			// Tab-separated floats when Infinity returns vectors as a string.
 			parts := strings.Split(v, "\t")
 			vec = make([]float64, 0, len(parts))
 			for _, p := range parts {

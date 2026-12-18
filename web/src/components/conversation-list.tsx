@@ -16,6 +16,11 @@
 
 import { ReactNode, useCallback } from 'react';
 import { MoreButton } from './more-button';
+import { TruncatedText } from './truncated-text';
+
+// Clears the right edge of the row (text button padding + gap + action
+// button + row padding) so the tooltip doesn't cover the action button.
+const ActionSlotClearance = 46;
 
 interface ConversationListItemData {
   id: string;
@@ -51,6 +56,9 @@ function ConversationListRow<Item extends ConversationListItemData>({
     />
   );
 
+  const displayName = getDisplayName?.(item) ?? item.name;
+  const actions = renderActions?.(item, trigger);
+
   return (
     <li
       className="group flex min-w-0 items-center gap-1 rounded-xl pr-3 hover:bg-bg-card data-[selected=true]:bg-bg-card has-[>button:focus-visible]:bg-bg-card"
@@ -58,15 +66,23 @@ function ConversationListRow<Item extends ConversationListItemData>({
     >
       <button
         type="button"
-        className="min-w-0 flex-1 truncate px-3 py-2 text-left focus-visible:outline-none"
+        className="min-w-0 flex-1 px-3 py-2 text-left focus-visible:outline-none"
         onClick={handleClick}
         aria-current={selected ? 'page' : undefined}
         data-testid={`${testIdPrefix}-item`}
         data-session-id={item.id}
       >
-        {getDisplayName?.(item) ?? item.name}
+        <TruncatedText
+          as="span"
+          className="block truncate"
+          tooltip={displayName}
+          tooltipSide="right"
+          tooltipSideOffset={actions ? ActionSlotClearance : undefined}
+        >
+          {displayName}
+        </TruncatedText>
       </button>
-      {renderActions?.(item, trigger)}
+      {actions}
     </li>
   );
 }

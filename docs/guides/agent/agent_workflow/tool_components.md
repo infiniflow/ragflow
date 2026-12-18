@@ -22,6 +22,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
+| Authenticated API calls | OneCLI | Let an Agent call an API that needs a key, without storing the key in RAGFlow. |
 
 ## Web Page and Information Retrieval
 
@@ -980,6 +981,49 @@ MCP connects an Agent to tools provided by a configured MCP server. Add MCP tool
 3. Describe when to use those tools in **System prompt**, then run a small test task.
 
 The running user must have permission to use the selected server. Tool arguments and results follow each server's tool schema; downstream Agent output remains the Agent's response. If a call fails, check server access, authentication, and required arguments.
+
+### OneCLI
+
+OneCLI lets an Agent call an API that needs a key without the key being stored in RAGFlow or shown to the model. The Agent sends an ordinary HTTPS request, the request goes through the [OneCLI](https://onecli.sh) gateway, and the gateway adds the credential from your OneCLI vault. OneCLI is available only as an Agent tool: add it through the **Agent** component's tool selector, under **Developer**.
+
+The tool holds the token of a OneCLI *agent session*, not an API key. A session names the vault services the Agent may use and has an end time. Ending or pausing the session in OneCLI stops the tool's calls without any change in RAGFlow.
+
+1. In OneCLI, add the API's key to a vault as a service, start an agent session that includes the service, and copy the session token. It starts with `oc_agent_`.
+2. Open the **Agent** component, add **OneCLI** in its tool selector, and paste the token into **Session token**.
+3. In **System prompt**, describe which API to call and when, then run a small test task.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| api_key | string | Yes | Empty | The agent session's token, shown as **Session token**. It is cleared when the Agent is exported. |
+| api_url | string | No | Empty | Address of the OneCLI API, shown as **OneCLI API URL**. Leave blank for OneCLI Cloud; for a self-hosted OneCLI, enter its API address. |
+
+The Agent supplies these arguments on each call:
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| url | string | Yes | Full `https://` address of the API call, with any query string. |
+| method | string | No | `GET` (default), `POST`, `PUT`, `PATCH`, `DELETE`, or `HEAD`. |
+| headers | string | No | Extra request headers, as the text of a JSON object such as `{"Accept": "application/json"}`. `Authorization`, `Cookie`, and `Host` are refused, because the gateway sets the credential. |
+| body | string | No | Request body, up to 1 MB. Sent as `application/json` unless `headers` sets `Content-Type`. |
+| service_id | string | No | Which service to use when several of the session's services serve the same host. Set it to an id listed in the `multiple_services` answer. |
+
+#### Output Result
+
+The tool returns a JSON object with the HTTP `status` and the response `body` as text. A redirect is not followed: its `status` and `location` are returned. A body longer than 100,000 bytes is cut and marked `truncated`; binary content is described, not returned. An error status from the API itself, such as `404`, is returned as `status` and `body` for the Agent to read.
+
+`_ERROR` is set when the tool could not complete the call: the token is missing or is not a session token, the session has ended or is paused, the gateway refused the call, or the network failed. A refusal for a host that has no service in the session carries a link where a person can add one. When several of the session's services serve the same host, `body` lists them and the Agent calls again with one of their ids as `service_id`.
+
+`_ERROR` does not always mean that nothing happened. If the answer is lost or times out after the request was sent, the API may already have carried it out. Check the outcome before repeating a call that creates or changes something.
+
+#### Security boundaries
+
+- The API call itself must use HTTPS, and it is sent once, without retries or redirects.
+- The session token is sent only to the OneCLI API and gateway, is not part of the arguments the model sees, and is removed from the tool's output.
+- The OneCLI API and gateway must use HTTPS when they are at a public address. Plain `http://` is accepted only for a self-hosted OneCLI at a private or local address, where the session token travels unencrypted inside that network.
+- An API that echoes request headers in its response returns the injected credential to the Agent. Give a session only the services that Agent needs.
+- A self-hosted OneCLI on a private network address is blocked by default, like any private address. Set `ALLOW_ANY_HOST=1` in `docker/.env` to allow it.
 
 ### HTTP Request
 

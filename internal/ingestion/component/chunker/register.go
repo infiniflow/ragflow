@@ -104,6 +104,18 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 		return out, nil
 	}
 
+	if page, ok := d.inner.(*PageChunkerComponent); ok && page.param.forwardImage && page.param.references(ctx) {
+		for _, key := range []string{"name", "file_type", "bucket", "path", "doc_id", "file", "lang"} {
+			if v, ok := inputs[key]; ok {
+				out[key] = v
+			}
+		}
+		for _, row := range chunks {
+			if row[schema.ChunkFiguresKey] != nil {
+				return out, nil
+			}
+		}
+	}
 	chunks = previewChunks(ctx, chunks)
 	out["chunks"] = chunks
 
@@ -112,7 +124,14 @@ func (d *imageUploadDecorator) Invoke(ctx context.Context, db *gorm.DB, inputs m
 	// Keep IDs assigned by streamed crop uploads or title-family processing.
 	// Assign the rest before upload so the index and object storage use the same ID.
 	seenPageIDs := make(map[string]int)
-	for _, ck := range chunks {
+	for i, ck := range chunks {
+		figures, _ := ck[schema.ChunkFiguresKey].([]schema.ChunkFigure)
+		delete(ck, schema.ChunkFiguresKey)
+		if len(figures) > 0 {
+			if err := uploadFigures(ctx, chunks[i:], kbID, docID, figures); err != nil {
+				return nil, err
+			}
+		}
 		delete(ck, "media_omitted")
 		if ck["media_preview"] == true {
 			if text, _ := ck["text"].(string); strings.TrimSpace(removeTag(text)) == "" {

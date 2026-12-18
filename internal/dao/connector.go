@@ -326,7 +326,17 @@ func (dao *ConnectorDAO) Create(ctx context.Context, db *gorm.DB, connector *ent
 
 // UpdateByID update connector by ID
 func (dao *ConnectorDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
-	return db.WithContext(ctx).Model(&entity.Connector{}).Where("id = ?", id).Updates(updates).Error
+	if _, changesConfig := updates["config"]; !changesConfig {
+		return db.WithContext(ctx).Model(&entity.Connector{}).Where("id = ?", id).Updates(updates).Error
+	}
+	return WithConnectorRevisionLock(ctx, db, id, -1, func(tx *gorm.DB, connector *entity.Connector) error {
+		values := make(map[string]interface{}, len(updates)+1)
+		for key, value := range updates {
+			values[key] = value
+		}
+		values["config_revision"] = connector.ConfigRevision + 1
+		return tx.Model(&entity.Connector{}).Where("id = ?", id).Updates(values).Error
+	})
 }
 
 // DeleteByID delete connector by ID
@@ -851,4 +861,30 @@ func (dao *ConnectorDAO) listLogs(ctx context.Context, db *gorm.DB, applyScope f
 	}
 
 	return logs, total, nil
+}
+
+// GetByIDForUpdate serializes config changes with identity publication and pruning.
+func (dao *ConnectorDAO) GetByIDForUpdate(ctx context.Context, tx *gorm.DB, id string) (*entity.Connector, error) {
+	query := tx.WithContext(ctx)
+	if tx.Dialector.Name() != "sqlite" {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	return dao.GetByID(ctx, query, id)
+}
+
+// WithConnectorRevisionLock holds only metadata work, never remote inventory or export.
+// A negative revision is reserved for a config writer that reads the latest revision.
+func WithConnectorRevisionLock(ctx context.Context, db *gorm.DB, id string, revision int64, apply func(*gorm.DB, *entity.Connector) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		connector, err := NewConnectorDAO().GetByIDForUpdate(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if revision >= 0 && connector.ConfigRevision != revision {
+			return fmt.Errorf("connector configuration changed: expected revision %d, got %d", revision, connector.ConfigRevision)
+		}
+		return apply(tx, connector)
+	})
 }

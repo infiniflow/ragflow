@@ -1,7 +1,23 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package knowledge_compiler implements the KnowledgeCompiler ingestion
 // component: a single runtime.Component that dispatches to one of the
 // knowledge-compile variants (structure / wiki / tree / mindmap) based on the
-// `variant` param. See PORT_PLAN.md for the full design.
+// `variant` param.
 package knowledge_compiler
 
 import (
@@ -124,10 +140,10 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		datasetID = globals.GlobalOrInput(ctx, inputs, "kb_id", "")
 	}
 
-	// Resolve the compilation template spec(s). Priority:
-	// compilation_template_id > compilation_template_group_id. The variant is
-	// derived from each template's kind (see common.KindToVariant), not from
-	// the DSL.
+	// Resolve the compilation template spec(s) and narrow their field types.
+	// Priority: builtin_compiler_id > compilation_template_id >
+	// compilation_template_group_id. The variant is derived from each
+	// template's kind (see common.KindToVariant), not from the DSL.
 	specs, err := resolveTemplateSpecs(ctx, db, tenantID, param)
 	if err != nil {
 		return nil, err
@@ -323,10 +339,30 @@ func wikiActiveStateValues(states []common.WikiMapActiveState) []map[string]any 
 }
 
 // resolveTemplateSpecs resolves the configured compilation template spec(s) to
-// their TemplateInfo rows. Priority: compilation_template_id >
-// compilation_template_group_id. The group path resolves the group to its
-// child template ids and then loads each template.
+// their TemplateInfo rows, then narrows their entity/relation field types to the
+// ones this run asked for. Priority: builtin_compiler_id >
+// compilation_template_id > compilation_template_group_id. The builtin path
+// resolves against the shipped compiler definitions only; the group path
+// resolves the group to its child template ids and then loads each template.
 func resolveTemplateSpecs(ctx context.Context, db *gorm.DB, tenantID string, param common.Param) ([]common.TemplateInfo, error) {
+	specs, err := loadTemplateSpecs(ctx, db, tenantID, param)
+	if err != nil {
+		return nil, err
+	}
+	return narrowSpecs(specs, param)
+}
+
+// loadTemplateSpecs dispatches on the configured selector. It is separate from
+// resolveTemplateSpecs so the narrowing step runs on every selector path
+// instead of being repeated in each branch.
+func loadTemplateSpecs(ctx context.Context, db *gorm.DB, tenantID string, param common.Param) ([]common.TemplateInfo, error) {
+	if param.BuiltinCompilerID != "" {
+		info, err := common.ResolveBuiltinCompiler(ctx, param.BuiltinCompilerID)
+		if err != nil {
+			return nil, err
+		}
+		return []common.TemplateInfo{info}, nil
+	}
 	if param.CompilationTemplateID != "" {
 		info, err := common.ResolveTemplate(ctx, db, tenantID, param.CompilationTemplateID)
 		if err != nil {
@@ -349,7 +385,26 @@ func resolveTemplateSpecs(ctx context.Context, db *gorm.DB, tenantID string, par
 		}
 		return specs, nil
 	}
-	return nil, fmt.Errorf("knowledge_compiler: one of compilation_template_id or compilation_template_group_id is required")
+	return nil, fmt.Errorf("knowledge_compiler: one of builtin_compiler_id, compilation_template_id or compilation_template_group_id is required")
+}
+
+// narrowSpecs applies the per-run fields / relation_fields narrowing to each
+// resolved template config. The narrowed config is what the variant receives as
+// parser_config and what the scalar overlay reads, so one pass here covers both.
+func narrowSpecs(specs []common.TemplateInfo, param common.Param) ([]common.TemplateInfo, error) {
+	if param.Fields == nil && param.RelationFields == nil {
+		return specs, nil
+	}
+	out := make([]common.TemplateInfo, 0, len(specs))
+	for _, spec := range specs {
+		cfg, err := structure.FilterConfigFields(spec.Config, param.Fields, param.RelationFields)
+		if err != nil {
+			return nil, fmt.Errorf("knowledge_compiler: template %q: %w", spec.ID, err)
+		}
+		spec.Config = cfg
+		out = append(out, spec)
+	}
+	return out, nil
 }
 
 // overlayTemplateConfig layers scalar fields from the resolved template config
@@ -637,11 +692,11 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.T
 		}
 
 	case common.VariantMindmap:
-		// Mindmap now emits entity/relation rows (plan §1.2) so it participates in
-		// dataset-level merge exactly like graph: each node is an entity,
-		// each parent→child edge is a relation. Reuse the shared structure-graph
-		// column contract (type_kwd + from/to_entity_kwd + name_kwd +
-		// entity_type_kwd + mention_count_int). The relation type lives in the
+		// Mindmap emits entity/relation rows so it participates in dataset-level
+		// merge exactly like graph: each node is an entity, each parent→child edge
+		// is a relation. Reuse the shared structure-graph column contract
+		// (type_kwd + from/to_entity_kwd + name_kwd + entity_type_kwd +
+		// mention_count_int). The relation type lives in the
 		// content_with_weight payload ({"from","to","type"}), matching
 		// NOT a dedicated relation_type_kwd column.
 		return applyStructureGraphColumns(doc, p, kind)
