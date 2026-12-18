@@ -189,6 +189,35 @@ func TestMetadataPushdownOnDateFieldsIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("a day on a field the index typed as text", func(t *testing.T) {
+		// The shape a scraped corpus produces: the first document written to
+		// the index had no day for the key, so the field was typed from a
+		// word and every later ISO day is stored as text. One tenant, no
+		// disagreement, nothing exotic - and the day filter still has to find
+		// the document.
+		//
+		// The clause the mapping calls for is an exact term on `.keyword`,
+		// which this index does have. The clause built from the operand's
+		// shape alone is a term on the field itself, which is analysed: the
+		// standard analyser splits 2026-04-23 into its parts, so the whole
+		// day is not a term there and the search matches nothing.
+		returned := pushdown([]string{"kb-text"}, equals, "and")
+		t.Logf("text-typed field, returned IDs = %v", returned)
+		if !reflect.DeepEqual(returned, []string{"doc-text-day"}) {
+			t.Fatalf("returned IDs = %v, want [doc-text-day]", returned)
+		}
+
+		onTheFieldItself := map[string]interface{}{"query": map[string]interface{}{"bool": map[string]interface{}{"filter": []map[string]interface{}{
+			{"terms": map[string]interface{}{"kb_id": []string{"kb-text"}}},
+			{"term": map[string]interface{}{"meta_fields.date": "2026-04-23"}},
+		}}}}
+		shapeOnly := searchIDs(t, engine, "ragflow_doc_meta_t-pd-text", onTheFieldItself)
+		t.Logf("same day as a term on the analysed field, returned IDs = %v", shapeOnly)
+		if len(shapeOnly) != 0 {
+			t.Fatalf("the analysed field matched %v: measure again, the premise of this test is wrong", shapeOnly)
+		}
+	})
+
 	t.Run("the clause built without the mapping finds nothing on the same index", func(t *testing.T) {
 		// The whole case for the change, on one index, in one run: what this
 		// index answers to the clause built from the operand's shape alone,
