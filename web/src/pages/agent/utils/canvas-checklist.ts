@@ -24,6 +24,7 @@ import { FormSchema as ExeSQLFormSchema } from '../form/exesql-form/use-submit-f
 import { FormSchema as ParserFormSchema } from '../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../form/variable-assigner-form/schema';
 import { isEmptyMessageContent } from '../utils';
+import { isExaOperator } from './exa-tool-name';
 import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import { isTinyFishOperator } from './tinyfish-tool-name';
@@ -116,6 +117,7 @@ function isApiKeyRequiredOperator(value: unknown): boolean {
   return (
     ApiKeyRequiredOperators.includes(value) ||
     isPerplexityOperator(value) ||
+    isExaOperator(value) ||
     isOctenOperator(value) ||
     isTinyFishOperator(value) ||
     isOneCLIOperator(value)

@@ -146,6 +146,7 @@ export enum Operator {
   SearchApiSearch = 'SearchApiSearch',
   TinyFishSearch = 'TinyFishSearch',
   OctenSearch = 'OctenSearch',
+  ExaSearch = 'ExaSearch',
   SpecStreamSearch = 'SpecStreamSearch',
   SpecStreamExtract = 'SpecStreamExtract',
   AnySearchSearch = 'AnySearchSearch',

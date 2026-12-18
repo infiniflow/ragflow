@@ -3122,6 +3122,21 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       searchApiTimePeriodMonth: '过去一月',
       searchApiTimePeriodYear: '过去一年',
       searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
+      exaSearch: 'Exa',
+      exaSearchDescription:
+        '基于 Exa Search API 的网页搜索组件。每条结果包含标题、URL、高亮片段（与查询最相关的段落），以及（如已知）发布日期。需要配置 API Key。',
+      exaSearchType: '搜索类型',
+      exaSearchTypeTip:
+        'Auto 在质量与速度之间取得平衡；Lite 速度更快、成本更低，适合交互式智能体。',
+      exaSearchTypeAuto: 'Auto',
+      exaSearchTypeLite: 'Lite',
+      exaIncludeDomains: '包含域名',
+      exaIncludeDomainsTip:
+        '仅返回来自这些域名的结果。可填写域名、带路径的域名，或通配子域名（如 *.example.com）。多个域名用分号分隔。',
+      exaExcludeDomains: '排除域名',
+      exaExcludeDomainsTip: '不返回来自这些域名的结果。多个域名用分号分隔。',
+      exaDomainPlaceholder: 'example.com',
+      exaApiKeyTip: '必填。请在 dashboard.exa.ai 申请 API Key。',
       octenSearch: 'Octen',
       octenSearchDescription:
         '使用 Octen Web Search API 搜索实时网页。每条结果包含标题、URL、与查询相关的摘录，以及（如已知）发布日期。需要配置 API Key。',

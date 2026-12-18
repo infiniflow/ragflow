@@ -35,6 +35,8 @@ export const goAgentToolNames: ReadonlySet<string> = new Set([
   'deepl',
   'duckduckgo',
   'email',
+  'exa',
+  'exasearch',
   'execute_sql',
   'exesql',
   'github',

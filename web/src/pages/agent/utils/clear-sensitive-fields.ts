@@ -1,6 +1,7 @@
 import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
+import { isExaOperator } from './exa-tool-name';
 import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import {
@@ -99,6 +100,7 @@ function isNodeLabelApiKeyOperator(value: unknown) {
     isSearch1APIOperator(value) ||
     isSearchApiOperator(value) ||
     isTinyFishOperator(value) ||
+    isExaOperator(value) ||
     isOctenOperator(value) ||
     isSpecStreamOperator(value) ||
     isAnySearchOperator(value) ||
@@ -223,6 +225,7 @@ export function clearSensitiveFields<T>(obj: T): T {
         isTinyFishToolRecord(value) ||
         isOneCLIToolRecord(value) ||
         isSearchApiOperator(embeddedToolName(value)) ||
+        isExaOperator(embeddedToolName(value)) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
       get(value, 'params.api_key')

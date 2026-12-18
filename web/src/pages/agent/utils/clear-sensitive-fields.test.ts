@@ -15,6 +15,7 @@ jest.mock('@/constants/agent', () => ({
     SearchApiSearch: 'SearchApiSearch',
     TinyFishSearch: 'TinyFishSearch',
     OctenSearch: 'OctenSearch',
+    ExaSearch: 'ExaSearch',
     Begin: 'Begin',
     Agent: 'Agent',
     Retrieval: 'Retrieval',
@@ -316,6 +317,92 @@ describe('clearSensitiveFields', () => {
       expect(dsl.tools[0].params.api_key).toBe('searchapi-tool-secret');
     },
   );
+
+  it.each(['ExaSearch', 'exasearch', 'exa', 'exa_search', ' ExaSearch '])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: {
+                  api_key: 'exa-graph-secret',
+                  include_domains: ['ragflow.io'],
+                  top_n: 5,
+                },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: {
+              api_key: 'exa-tool-secret',
+              include_domains: ['ragflow.io'],
+              top_n: 5,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
+      expect(sanitized.graph.nodes[0].data.form.include_domains).toEqual([
+        'ragflow.io',
+      ]);
+      expect(sanitized.graph.nodes[0].data.form.top_n).toBe(5);
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.graph.nodes[0].data.form.api_key).toBe('exa-graph-secret');
+      expect(dsl.tools[0].params.api_key).toBe('exa-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'ExaSearch' }],
+    ['name', { name: 'exa_search' }],
+    [
+      'blank component_name then tool_name',
+      { component_name: '', tool_name: 'ExaSearch' },
+    ],
+  ])(
+    'clears an Exa tool record named through %s, like the backend resolves it',
+    (_label, discriminator) => {
+      const dsl = {
+        tools: [
+          {
+            ...discriminator,
+            params: { api_key: 'exa-tool-secret', top_n: 5 },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('exa-tool-secret');
+    },
+  );
+
+  it('keeps the key of a tool that only mentions Exa in its domains', () => {
+    const dsl = {
+      tools: [
+        {
+          component_name: 'SomeOtherTool',
+          params: { api_key: 'other-secret', include_domains: ['exa.ai'] },
+        },
+      ],
+    };
+
+    expect(clearSensitiveFields(dsl).tools[0].params.api_key).toBe(
+      'other-secret',
+    );
+  });
 
   it.each([
     'OctenSearch',

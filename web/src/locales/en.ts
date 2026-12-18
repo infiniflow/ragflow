@@ -3563,6 +3563,22 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      exaSearch: 'Exa',
+      exaSearchDescription:
+        'A web search component powered by the Exa Search API. Each result carries a title, URL, highlights (the passages that best match the query) and, when known, a publication date. Requires an API Key.',
+      exaSearchType: 'Search type',
+      exaSearchTypeTip:
+        'Auto balances quality and speed. Lite is a faster, lower-cost search for interactive agents.',
+      exaSearchTypeAuto: 'Auto',
+      exaSearchTypeLite: 'Lite',
+      exaIncludeDomains: 'Include domains',
+      exaIncludeDomainsTip:
+        'Only return results from these domains. An entry can be a domain, a domain with a path, or a wildcard subdomain such as *.example.com. Separate several domains with semicolons.',
+      exaExcludeDomains: 'Exclude domains',
+      exaExcludeDomainsTip:
+        'Never return results from these domains. Separate several domains with semicolons.',
+      exaDomainPlaceholder: 'example.com',
+      exaApiKeyTip: 'Required. Create an API Key at dashboard.exa.ai.',
       octenSearch: 'Octen',
       octenSearchDescription:
         'Search the live web with the Octen Web Search API. Each result carries a title, URL, an excerpt relevant to the query and, when known, a publication date. Requires an API Key.',
