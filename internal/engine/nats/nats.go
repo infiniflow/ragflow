@@ -82,7 +82,7 @@ type NatsEngine struct {
 	consumers  map[common.Tier]jetstream.Consumer
 	consumer   jetstream.Consumer
 
-	// dataset-level compile consumer (§11) state.
+	// dataset-level compile consumer state.
 	knowledgeCompileStream   jetstream.Stream
 	knowledgeCompileConsumer jetstream.Consumer
 	kv                       jetstream.KeyValue

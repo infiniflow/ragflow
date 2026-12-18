@@ -24,10 +24,9 @@ import (
 )
 
 // resolvePipelineVersionID determines which canvas version to bind for a
-// dataset/document in Pipeline mode (design section 5 sticky snapshot). When a
-// specific version is requested it must belong to the bound pipeline (ownership
-// check, design T13); otherwise the latest version of the bound canvas is used.
-// BuiltIn mode (no pipelineID) yields nil.
+// dataset/document in Pipeline mode. When a specific version is requested it
+// must belong to the bound pipeline; otherwise the latest version of the bound
+// canvas is used. BuiltIn mode (no pipelineID) yields nil.
 func resolvePipelineVersionID(ctx context.Context, db *gorm.DB, pipelineID *string, requestedVersionID *string) (*string, error) {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" {
 		return nil, nil

@@ -687,7 +687,7 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 		}
 		return nil
 	}
-	// Notify the dataset-level post-processing consumer (§11) that this document's
+	// Notify the dataset-level post-processing consumer that this document's
 	// source + per-doc compiled chunks are gone. The consumer removes the
 	// dataset-scoped merged products and triggers incremental re-dedup. Best-
 	// effort, non-fatal: the synchronous deletion above already removed the

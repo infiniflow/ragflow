@@ -343,10 +343,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
 		}
 
-		// Design §5 fallback chains (v5.1/v5.2): when the request omits a field,
-		// fall back to the persisted (locked) binding rather than resetting to
-		// latest/nil. This is what makes the sticky snapshot (B4), the pinned-DSL
-		// parser_config rebuild (B1), and single-field PATCH (B2) correct.
+		// Fallback chain: when the request omits a field, fall back to the
+		// persisted (locked) binding rather than resetting to latest/nil. This
+		// preserves sticky version pins, pinned-DSL parser_config rebuilds, and
+		// single-field PATCH semantics.
 		canvasCtx := pipelineID
 		if canvasCtx == nil {
 			canvasCtx = lockedKB.PipelineID
@@ -392,11 +392,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				return resolveErr
 			}
 			isPipeline, effParserID, effPipelineID := eff.Effective()
-			// Thread the effective pipeline version (design §5): use the §5 fallback
-			// requestedVersion (explicit pin when supplied, else the persisted
-			// pinned version) so a parser_config-only PATCH (B1) rebuilds from the
-			// pinned DSL rather than the canvas latest. The binding block below
-			// re-resolves the same value (and surfaces any ownership error); a load
+			// Thread the effective pipeline version (explicit pin when supplied,
+			// else the persisted pinned version) so a parser_config-only PATCH
+			// rebuilds from the pinned DSL rather than the canvas latest. The
+			// binding block below re-resolves the same value (and surfaces any
+			// ownership error); a load
 			// failure here is best-effort for parser_config rebuild only.
 			effVersionID, _ := resolvePipelineVersionID(ctx, tx, effPipelineID, requestedVersion)
 			dslJSON, dslErr := service.LoadPipelineDSL(ctx, isPipeline, effParserID, effPipelineID, effVersionID)

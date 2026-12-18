@@ -147,8 +147,8 @@ type UpdateDatasetDocumentRequest struct {
 	// the template stands in.
 	ParserConfigDefaults map[string]any `json:"parser_config_defaults,omitempty"`
 	MetaFields           map[string]any `json:"meta_fields"`
-	// PipelineVersionID pins the document to a specific dataflow canvas version
-	// (design section 5/C2). Empty/omitted means the latest version is used.
+	// PipelineVersionID pins the document to a specific dataflow canvas version.
+	// Empty/omitted means the latest version is used.
 	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.

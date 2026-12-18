@@ -365,9 +365,9 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, 
 			return nil, "", common.CodeServerError, err
 		}
 
-		// Drop the mode 8 thread mapping and revoke its handle (see the plan, §5.2). The
-		// in-flight turn (if any) is guarded at its mapping write, which checks the handle
-		// is still alive.
+		// Drop the mode 8 thread mapping and revoke its handle. The in-flight turn
+		// (if any) is guarded at its mapping write, which checks the handle is
+		// still alive.
 		cleanupCodexThread(ctx, sid)
 
 		successCount++

@@ -18,9 +18,9 @@ import (
 )
 
 // pipelineVersionOutdated reports whether a dataset pinned pipeline version is
-// still the latest of its canvas (design section 6.3 D1/D2/D3). It is purely
-// informational: a non-latest version remains fully usable. BuiltIn datasets or
-// datasets without a pinned version are never outdated.
+// still the latest of its canvas. It is purely informational: a non-latest
+// version remains fully usable. BuiltIn datasets or datasets without a pinned
+// version are never outdated.
 func pipelineVersionOutdated(ctx context.Context, pipelineID, versionID *string) bool {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
 		return false
@@ -116,8 +116,8 @@ func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.Knowledge
 	if kb.PipelineVersionID != nil {
 		item["pipeline_version_id"] = *kb.PipelineVersionID
 	}
-	// Design section 6.3 (! indicator): true when a pinned version is no longer
-	// the latest of its canvas. Purely informational; never blocks parsing.
+	// True when a pinned version is no longer the latest of its canvas. Purely
+	// informational; never blocks parsing.
 	item["pipeline_version_outdated"] = pipelineVersionOutdatedBatch(latestByCanvas, kb.PipelineID, kb.PipelineVersionID)
 	return item
 }
@@ -169,8 +169,8 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 	if kb.PipelineVersionID != nil {
 		item["pipeline_version_id"] = *kb.PipelineVersionID
 	}
-	// Design section 6.3 (! indicator): true when a pinned version is no longer
-	// the latest of its canvas. Purely informational; never blocks parsing.
+	// True when a pinned version is no longer the latest of its canvas. Purely
+	// informational; never blocks parsing.
 	item["pipeline_version_outdated"] = pipelineVersionOutdated(ctx, kb.PipelineID, kb.PipelineVersionID)
 	if kb.GraphragTaskID != nil {
 		item["graphrag_task_id"] = *kb.GraphragTaskID
