@@ -1042,7 +1042,9 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 
 	settled, err := e.completeTask(ctx, task.ID)
 	if errors.Is(err, dao.ErrStaleIngestionRun) {
-		e.clearPendingCompileEvent(task.ID)
+		// The index changes are already committed. A retry cannot rediscover
+		// a removed variant, so hand it off without settling the new run.
+		e.publishPendingCompileEvent(ctx, task)
 		return true
 	}
 	if err != nil {

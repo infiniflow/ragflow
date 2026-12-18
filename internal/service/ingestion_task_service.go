@@ -1564,7 +1564,7 @@ func (s *IngestionTaskService) insertEventOnDB(ctx context.Context, db *gorm.DB,
 		phase = 0
 	}
 	// Dataset deletion takes the same lock before it removes event rows.
-	if _, err := s.ingestionTaskDAO.GetByIDForUpdate(ctx, db, taskID); err != nil {
+	if err := s.ingestionTaskDAO.LockForRunEvent(ctx, db, taskID, pipelineLogID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}

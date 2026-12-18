@@ -258,6 +258,16 @@ func (dao *IngestionTaskDAO) GetByIDForUpdate(ctx context.Context, db *gorm.DB, 
 	return checkedIngestionRun(ctx, task, err)
 }
 
+// LockForRunEvent serializes history writes with deletion. The event targets
+// the delivery's captured log, which can outlive its ownership of the task.
+func (dao *IngestionTaskDAO) LockForRunEvent(ctx context.Context, db *gorm.DB, taskID, runID string) error {
+	if expected, bound := ctx.Value(ingestionRunKey{taskID}).(string); bound && expected != runID {
+		return ErrStaleIngestionRun
+	}
+	return db.WithContext(ctx).Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Take(&entity.IngestionTask{}, "id = ?", taskID).Error
+}
+
 // GetByDocumentID returns the latest ingestion task for a document. Historical
 // retries are ordered by create_time and then ID to match document-list state.
 func (dao *IngestionTaskDAO) GetByDocumentID(ctx context.Context, db *gorm.DB, documentId string) (*entity.IngestionTask, error) {
