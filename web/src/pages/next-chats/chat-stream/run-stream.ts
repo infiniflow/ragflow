@@ -552,7 +552,17 @@ export async function runChatCompletionStream({
       response.headers.get('Content-Type')?.includes('application/json')
     ) {
       const payload = await response.json();
-      rejected = payload?.data?.creation === 'rejected';
+      if (response.status === 403 || payload?.code === 403) {
+        turn.push({
+          answer: `403: ${payload?.message || response.statusText}`,
+          phase: 'failed',
+          final: true,
+        });
+        dirty = true;
+        if (active()) store().patchSession(id, { paused: true });
+      } else {
+        rejected = payload?.data?.creation === 'rejected';
+      }
       if (payload?.data?.error_code === 'attachment_unavailable')
         rejection = 'attachment_unavailable';
     } else {
