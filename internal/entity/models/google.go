@@ -647,9 +647,8 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 		chatModelConfig.ToolCallsResult = &toolCalls
 	}
 	if chatModelConfig != nil && chatModelConfig.FinishReasonResult != nil {
-		if fr := normalizeGeminiFinishReason(streamFinishReason); fr != "" {
-			*chatModelConfig.FinishReasonResult = fr
-		}
+		// Assign even when empty so a reused destination reflects this stream.
+		*chatModelConfig.FinishReasonResult = normalizeGeminiFinishReason(streamFinishReason)
 	}
 
 	return err

@@ -827,9 +827,8 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 	}
 	setSortedToolCallsResult(modelConfig, toolCalls)
 	if modelConfig != nil && modelConfig.FinishReasonResult != nil {
-		if fr := normalizeAnthropicStopReason(streamStopReason); fr != "" {
-			*modelConfig.FinishReasonResult = fr
-		}
+		// Assign even when empty so a reused destination reflects this stream.
+		*modelConfig.FinishReasonResult = normalizeAnthropicStopReason(streamStopReason)
 	}
 
 	if sawUsage {

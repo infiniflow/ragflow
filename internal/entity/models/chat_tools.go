@@ -406,7 +406,6 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		if err != nil {
 			return totalTokens, fmt.Errorf("round %d: %w", round, err)
 		}
-		warnIfTruncated(ctx, nil, roundFinishReason)
 
 		var toolCalls []map[string]interface{}
 		if cfg.ToolCallsResult != nil {
@@ -414,6 +413,11 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		}
 
 		if answer != "" && len(toolCalls) == 0 {
+			// This round's streamed answer is the final one; warn here, not on
+			// every round, so a mid-loop round that ended at max_tokens but
+			// still emitted tool calls (the loop continues) does not claim the
+			// final answer may be incomplete. Mirrors the non-streaming loop.
+			warnIfTruncated(ctx, nil, roundFinishReason)
 			return totalTokens, nil
 		}
 		if len(toolCalls) == 0 {

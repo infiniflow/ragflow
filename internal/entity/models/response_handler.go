@@ -163,14 +163,13 @@ func HandleStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chat
 
 	if chatConfig != nil {
 		setSortedToolCallsResult(chatConfig, accumulatedToolCalls)
-		if chatConfig.FinishReasonResult != nil && streamFinishReason != "" {
+		if chatConfig.FinishReasonResult != nil {
 			// Normalize for the out-param only: streamFinishReason keeps
 			// its raw value so an unrecognized reason still counts as a
 			// terminal event for the stream-completeness check below.
-			normalized := normalizeOpenAIFinishReason(streamFinishReason)
-			if normalized != "" {
-				*chatConfig.FinishReasonResult = normalized
-			}
+			// Assign even when empty: a reused destination must describe
+			// this stream, not carry a previous stream's reason forward.
+			*chatConfig.FinishReasonResult = normalizeOpenAIFinishReason(streamFinishReason)
 		}
 	}
 

@@ -137,6 +137,33 @@ func TestHandleStreamingResponseFinishReasonNormalized(t *testing.T) {
 	}
 }
 
+// TestHandleStreamingResponseFinishReasonResultClearedOnReuse verifies a
+// reused FinishReasonResult destination always describes the stream that
+// just completed: a later stream without a recognizable reason clears the
+// earlier "length" instead of leaving it in place.
+func TestHandleStreamingResponseFinishReasonResultClearedOnReuse(t *testing.T) {
+	truncated := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"length\"}]}\n" +
+		"data: [DONE]\n"
+	unrecognized := "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"mystery\"}]}\n" +
+		"data: [DONE]\n"
+
+	var fr string
+	cfg := &ChatConfig{FinishReasonResult: &fr}
+	sink := func(*string, *string) error { return nil }
+	if err := HandleStreamingResponse(io.NopCloser(bytes.NewBufferString(truncated)), nil, cfg, OpenAIParserConfig, sink); err != nil {
+		t.Fatalf("first HandleStreamingResponse: %v", err)
+	}
+	if fr != "length" {
+		t.Fatalf("FinishReasonResult=%q after the first stream, want length", fr)
+	}
+	if err := HandleStreamingResponse(io.NopCloser(bytes.NewBufferString(unrecognized)), nil, cfg, OpenAIParserConfig, sink); err != nil {
+		t.Fatalf("second HandleStreamingResponse: %v", err)
+	}
+	if fr != "" {
+		t.Errorf("FinishReasonResult=%q after the second stream, want empty (the earlier reason must not leak)", fr)
+	}
+}
+
 // TestHandleStreamingResponseWritesFinishReasonResult verifies the shared
 // streaming handler writes the per-choice finish_reason into the
 // FinishReasonResult out-param, following the UsageResult pattern.

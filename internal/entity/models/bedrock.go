@@ -794,9 +794,8 @@ func (b *BedrockModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 	}
 	applyStreamUsage(chatModelConfig, modelUsage, streamUsage)
 	if chatModelConfig != nil && chatModelConfig.FinishReasonResult != nil {
-		if fr := normalizeBedrockStopReason(streamStopReason); fr != "" {
-			*chatModelConfig.FinishReasonResult = fr
-		}
+		// Assign even when empty so a reused destination reflects this stream.
+		*chatModelConfig.FinishReasonResult = normalizeBedrockStopReason(streamStopReason)
 	}
 	done := "[DONE]"
 	return sender(&done, nil)

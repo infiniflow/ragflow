@@ -442,9 +442,8 @@ func handleOllamaStreamingResponse(body io.Reader, modelUsage *common.ModelUsage
 		}
 	}
 	if chatConfig != nil && chatConfig.FinishReasonResult != nil {
-		if fr := normalizeOllamaDoneReason(doneReason); fr != "" {
-			*chatConfig.FinishReasonResult = fr
-		}
+		// Assign even when empty so a reused destination reflects this stream.
+		*chatConfig.FinishReasonResult = normalizeOllamaDoneReason(doneReason)
 	}
 	if len(accumulatedToolCalls) > 0 {
 		toolCalls, err := ollamaToolCallsToOpenAI(accumulatedToolCalls)
