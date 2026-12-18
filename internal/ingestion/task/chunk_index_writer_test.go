@@ -39,7 +39,7 @@ func TestChunkIndexWriter_EmptyChunks(t *testing.T) {
 		"kb-1",
 		10,
 	)
-	if err := w.Write(t.Context(), nil); err != nil {
+	if _, err := w.Write(t.Context(), nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !called {
@@ -65,7 +65,7 @@ func TestChunkIndexWriter_SingleBatch(t *testing.T) {
 		10,
 	)
 	chunks := make([]map[string]any, 5)
-	if err := w.Write(t.Context(), chunks); err != nil {
+	if _, err := w.Write(t.Context(), chunks, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(batchSizes) != 1 {
@@ -88,7 +88,7 @@ func TestChunkIndexWriter_MultipleBatches(t *testing.T) {
 		3,
 	)
 	chunks := make([]map[string]any, 7)
-	if err := w.Write(t.Context(), chunks); err != nil {
+	if _, err := w.Write(t.Context(), chunks, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(batchSizes) != 3 {
@@ -114,7 +114,7 @@ func TestChunkIndexWriter_UsesFinalInserterForLastBatch(t *testing.T) {
 		return nil, nil
 	})
 
-	if err := w.Write(t.Context(), make([]map[string]any, 7)); err != nil {
+	if _, err := w.Write(t.Context(), make([]map[string]any, 7), nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if want := []string{"regular:3", "regular:3", "final:1"}; !reflect.DeepEqual(calls, want) {
@@ -134,7 +134,7 @@ func TestChunkIndexWriter_BulkSizeZero(t *testing.T) {
 		0, // bulkSize=0 → should use len(chunks)
 	)
 	chunks := make([]map[string]any, 20)
-	if err := w.Write(t.Context(), chunks); err != nil {
+	if _, err := w.Write(t.Context(), chunks, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if lastBatchSize != 20 {
@@ -152,7 +152,7 @@ func TestChunkIndexWriterRetriesFailedBatch(t *testing.T) {
 		return nil, nil
 	}, "ragflow_tenant", "kb", 0)
 
-	if err := writer.Write(t.Context(), []map[string]any{{"id": "child"}, {"id": "parent", "available_int": 0}}); err != nil {
+	if _, err := writer.Write(t.Context(), []map[string]any{{"id": "child"}, {"id": "parent", "available_int": 0}}, nil); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
 	if attempts != 2 {
@@ -170,7 +170,7 @@ func TestChunkIndexWriterWaitsBeforeRetryingFailedBatch(t *testing.T) {
 		return nil, nil
 	}, "ragflow_tenant", "kb", 0)
 
-	if err := writer.Write(t.Context(), []map[string]any{{"id": "chunk"}}); err != nil {
+	if _, err := writer.Write(t.Context(), []map[string]any{{"id": "chunk"}}, nil); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
 	if len(attempts) != 2 {

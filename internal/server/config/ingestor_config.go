@@ -67,6 +67,9 @@ type IngestorConfig struct {
 	// pool that drives the cross-doc KNN / LLM-merge / write stages. 0/negative
 	// falls back to runtime.NumCPU() (or KC_COMPILE_CONCURRENCY if set).
 	CompilerPoolSize int `mapstructure:"compiler_pool_size"`
+	// EnableVectorStaging keeps final embeddings out of the pipeline output
+	// and loads them one index batch at a time. Default false.
+	EnableVectorStaging bool `mapstructure:"enable_vector_staging"`
 	// deepDocInferenceConcurrency bounds how many DeepDoc ONNX Runs this process
 	// may have in flight at once (K). Each Run opens with
 	// max(1, deepDocInferenceCPUCores / deepDocInferenceConcurrency) intra-op
@@ -119,6 +122,14 @@ func (c *Config) ParseIngestorConfig(v *viper.Viper) error {
 	c.ingestor.deepDocInferenceConcurrencySet = false
 	c.ingestor.deepDocInferenceCPUCores = 0
 	c.ingestor.deepDocInferenceCPUCoresSet = false
+
+	// Read the full key so AutomaticEnv also works without an ingestor section.
+	staging, err := cast.ToStringE(v.Get("ingestor.enable_vector_staging"))
+	staging = strings.ToLower(strings.TrimSpace(staging))
+	if err != nil || (staging != "" && staging != "false" && staging != "true") {
+		return fmt.Errorf("ingestor.enable_vector_staging must be true or false")
+	}
+	c.ingestor.EnableVectorStaging = staging == "true"
 
 	if !v.IsSet("ingestor") {
 		return nil

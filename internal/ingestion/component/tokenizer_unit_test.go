@@ -426,14 +426,14 @@ func TestTokenizerComponent_NewTokenizerComponent_BadParam(t *testing.T) {
 }
 
 func TestValidateTokenizerOutputs_FullTextMissingReturnsError(t *testing.T) {
-	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{{Text: "alpha"}}, []string{"full_text"}, []string{"text"}, "")
+	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{{Text: "alpha"}}, []string{"full_text"}, []string{"text"}, "", nil)
 	if err == nil || !strings.Contains(err.Error(), "missing full_text tokens") {
 		t.Fatalf("err = %v, want missing full_text tokens", err)
 	}
 }
 
 func TestValidateTokenizerOutputs_EmbeddingMissingReturnsError(t *testing.T) {
-	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{{Text: "alpha"}}, []string{"embedding"}, []string{"text"}, "kb-1")
+	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{{Text: "alpha"}}, []string{"embedding"}, []string{"text"}, "kb-1", nil)
 	if err == nil || !strings.Contains(err.Error(), "missing embedding vector") {
 		t.Fatalf("err = %v, want missing embedding vector", err)
 	}
@@ -444,7 +444,7 @@ func TestExportAndClearTokenizerChunks_TermFieldsRequireVector(t *testing.T) {
 		ck := schema.ChunkDoc{Questions: []string{"who"}, Keywords: []string{"name"}}
 		for _, raw := range []string{"[]", `["invalid"]`} {
 			ck.Extra = map[string]json.RawMessage{"q_1_vec": json.RawMessage(raw)}
-			_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{ck}, []string{"embedding"}, []string{field}, "kb")
+			_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{ck}, []string{"embedding"}, []string{field}, "kb", nil)
 			if err == nil || !strings.Contains(err.Error(), "missing embedding vector") {
 				t.Fatalf("field %s with vector %s: got %v", field, raw, err)
 			}
@@ -459,7 +459,7 @@ func TestExportAndClearTokenizerChunks_PreservesOrderTermsAndVector(t *testing.T
 		}},
 		{Text: "second", Keywords: []string{"name"}},
 	}
-	rows, err := exportAndClearTokenizerChunks(chunks, []string{"embedding"}, []string{"questions"}, "kb")
+	rows, err := exportAndClearTokenizerChunks(chunks, []string{"embedding"}, []string{"questions"}, "kb", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +473,7 @@ func TestExportAndClearTokenizerChunks_PreservesOrderTermsAndVector(t *testing.T
 
 func TestValidateTokenizerOutputs_BothModesFailWhenOneMissing(t *testing.T) {
 	ck := schema.ChunkDoc{Text: "alpha", ContentLtks: "tok", ContentSmLtks: "sm"}
-	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{ck}, []string{"full_text", "embedding"}, []string{"text"}, "kb-1")
+	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{ck}, []string{"full_text", "embedding"}, []string{"text"}, "kb-1", nil)
 	if err == nil || !strings.Contains(err.Error(), "missing embedding vector") {
 		t.Fatalf("err = %v, want missing embedding vector", err)
 	}
@@ -489,7 +489,8 @@ func TestExportAndClearTokenizerChunks_FirstValidationError(t *testing.T) {
 		{"vector before tokens on a later row", schema.ChunkDoc{Text: "first", ContentLtks: "tok", ContentSmLtks: "sm"}, "missing embedding vector"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{tc.first, {Text: "second"}}, []string{"full_text", "embedding"}, []string{"text"}, "kb")
+			chunks := []schema.ChunkDoc{tc.first, {Text: "second"}}
+			rows, err := exportAndClearTokenizerChunks(chunks, []string{"full_text", "embedding"}, []string{"text"}, "kb", nil)
 			if rows != nil || err == nil || err.Error() != "tokenizer: chunk[0] "+tc.want {
 				t.Fatalf("got rows %v, err %v", rows, err)
 			}
@@ -507,7 +508,7 @@ func TestValidateTokenizerOutputs_SymbolOnlyContentLtksIsEmptyFails(t *testing.T
 		ContentLtks:   "",
 		ContentSmLtks: "",
 	}
-	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{ck}, []string{"full_text"}, []string{"text"}, "")
+	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{ck}, []string{"full_text"}, []string{"text"}, "", nil)
 	if err == nil || !strings.Contains(err.Error(), "missing full_text tokens") {
 		t.Fatalf("err = %v, want missing full_text tokens", err)
 	}

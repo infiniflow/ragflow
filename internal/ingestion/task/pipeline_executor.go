@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/ingestion/mediacache"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	indexdoc "ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/ingestion/vectorstage"
 	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 
@@ -108,8 +109,8 @@ type PipelineExecutor struct {
 
 	resolvedVersionID string
 
-	indexWriter      *chunkIndexWriter
-	deleteChunksFunc DeleteChunksFunc
+	indexWriter *chunkIndexWriter
+	vectorStage *vectorstage.Run
 	// historyAnchor is the dataset version every chunk baseline of this run is
 	// stamped with, reserved once on the first batch (see parseBaselineAnchor).
 	historyAnchor   *parseBaselineAnchor
@@ -291,9 +292,10 @@ func NewPipelineExecutor(
 			taskCtx.Doc.KbID,
 			docBulkSize,
 		).withFinalInsertFunc(insertFinalChunksForIngestion(deps.Engine, deps.DB, datasetLanguage(taskCtx), datasetSnapshotMeta(taskCtx), anchor)),
-		deleteChunksFunc: func(ctx context.Context, condition map[string]any, baseName, datasetID string) (int64, error) {
-			return deps.Engine.DeleteChunks(ctx, condition, baseName, datasetID)
-		},
+	}
+	if deps.Engine != nil {
+		svc.indexWriter.deleteFunc = deps.Engine.DeleteChunks
+		svc.indexWriter.rollbackIndex, _ = deps.Engine.(chunkRollbackIndex)
 	}
 	svc.loadDSLFunc = svc.loadDSLFromCanvas
 	svc.configurePreview()
@@ -322,7 +324,7 @@ func (s *PipelineExecutor) WithInsertFunc(f InsertFunc) *PipelineExecutor {
 // WithDeleteChunksFunc replaces index-write compensation. It is used by the
 // in-memory pipeline tests; production uses the configured document engine.
 func (s *PipelineExecutor) WithDeleteChunksFunc(f DeleteChunksFunc) *PipelineExecutor {
-	s.deleteChunksFunc = f
+	s.indexWriter.deleteFunc = f
 	return s
 }
 func (s *PipelineExecutor) WithLoadDSLFunc(f func(ctx context.Context, canvasID string) (string, string, error)) *PipelineExecutor {
@@ -368,6 +370,18 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 	if !s.taskCtx.IsDebug() {
 		s.persistResolvedPipeline(context.WithoutCancel(ctx))
 		ctx, savePreview = component.PrepareDocumentPreview(ctx, s.deps.DB, s.taskCtx.Doc)
+		if s.deps.NewVectorStage != nil {
+			stage := s.deps.NewVectorStage()
+			s.vectorStage = stage
+			defer func() {
+				s.vectorStage = nil
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runStateCleanupTimeout)
+				defer cancel()
+				if err := stage.Cleanup(cleanupCtx); err != nil {
+					common.Warn("Failed to clean up staged vectors; keys will expire", zap.String("doc_id", s.taskCtx.Doc.ID), zap.Error(err))
+				}
+			}()
+		}
 	}
 
 	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(ctx, dsl)
@@ -437,7 +451,8 @@ func (s *PipelineExecutor) withProgressMessageReporter(ctx context.Context) cont
 }
 
 func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map[string]any, start time.Time) (*PipelineResult, error) {
-	if pipelineOutput == nil {
+	stagedRows := s.vectorStage.Rows()
+	if pipelineOutput == nil && stagedRows == 0 {
 		s.purgeRunState(ctx)
 		return nil, nil
 	}
@@ -446,6 +461,11 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	}
 
 	chunks := indexdoc.NormalizeChunks(pipelineOutput)
+	if stagedRows > 0 {
+		if err := validateStagedRows(chunks, stagedRows); err != nil {
+			return nil, err
+		}
+	}
 	if len(chunks) == 0 {
 		s.purgeRunState(ctx)
 		return nil, nil
@@ -502,7 +522,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	indexdoc.StampDatasetPagerank(indexChunks, s.taskCtx.KB.Pagerank)
 	indexWriteStart := time.Now()
 	finishIndexWrite := agentruntime.TrackIO(ctx, "Indexer", "Write chunks", fmt.Sprintf("count=%d", len(indexChunks)))
-	indexWriteErr := s.indexWriter.Write(ctx, indexChunks)
+	attempted, indexWriteErr := s.indexWriter.Write(ctx, indexChunks, s.vectorStage)
 	finishIndexWrite()
 	indexMessage := fmt.Sprintf("Write chunks | count=%d elapsed=%s", len(indexChunks), time.Since(indexWriteStart).Round(time.Millisecond))
 	if indexWriteErr != nil {
@@ -510,6 +530,9 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	}
 	agentruntime.ReportIOProgress(ctx, "Indexer", indexMessage)
 	if indexWriteErr != nil {
+		if stagedRows > 0 {
+			indexChunks = indexChunks[:attempted]
+		}
 		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks); cleanupErr != nil {
 			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", indexWriteErr, cleanupErr)
 		}
@@ -615,80 +638,43 @@ func (s *PipelineExecutor) purgeRunState(ctx context.Context) {
 }
 
 func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunks []map[string]any) error {
-	if s.deleteChunksFunc == nil {
+	if s.indexWriter.deleteFunc == nil {
 		return nil
 	}
-	ids := make([]string, 0, len(chunks))
-	seen := make(map[string]struct{}, len(chunks))
-	for _, chunk := range chunks {
-		id, _ := chunk["id"].(string)
-		if id == "" {
-			continue
-		}
-		if _, exists := seen[id]; exists {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
+	ids := writtenChunkIDs(chunks)
 	if len(ids) == 0 {
 		return nil
 	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	// Only runs that recorded a baseline need to close it on rollback.
+	var onRemoved func([]string)
+	if version := s.historyAnchor.Version(); version > 0 {
+		onRemoved = func(removed []string) { s.recordRollback(ctx, version, removed) }
+	}
 	started := time.Now()
 	finish := agentruntime.TrackIO(ctx, "Indexer", "Delete partial write", fmt.Sprintf("count=%d", len(ids)))
-	_, err := s.deleteChunksFunc(
-		cleanupCtx,
-		map[string]any{"id": ids, "kb_id": s.taskCtx.Doc.KbID},
-		s.indexWriter.baseName,
-		s.taskCtx.Doc.KbID,
-	)
+	err := s.indexWriter.rollback(ctx, ids, s.vectorStage.Rows() > 0, onRemoved)
 	finish()
 	message := fmt.Sprintf("Delete partial write | count=%d elapsed=%s", len(ids), time.Since(started).Round(time.Millisecond))
 	if err != nil {
 		message += " error=" + kccommon.CompactError(err)
 	}
 	agentruntime.ReportIOProgress(ctx, "Indexer", message)
-	if err != nil {
-		return err
+	return err
+}
+
+// Successful batches already recorded their parse baseline. Close it for
+// removed rows so a restore cannot resurrect them. Reuse the run's anchor:
+// a failed parse must not reserve another dataset version.
+func (s *PipelineExecutor) recordRollback(ctx context.Context, version int64, ids []string) {
+	historyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runStateCleanupTimeout)
+	defer cancel()
+	if err := chunkversion.AppendTombstones(historyCtx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, version, ids, ""); err != nil {
+		common.Warn("Ingestion: failed to record the chunks a failed index write cancelled",
+			zap.String("dataset_id", s.taskCtx.Doc.KbID),
+			zap.String("document_id", s.taskCtx.Doc.ID),
+			zap.Int64("dataset_version", version),
+			zap.Error(err))
 	}
-	// The rows are gone, so the chunk history has to say so. The batches before
-	// the failing one already recorded their parse baseline (recordParseBaseline
-	// runs per batch), and a baseline left "open" makes a content restore bring
-	// those rows back into a document whose parse never completed. Tombstones are
-	// what a re-parse records for the chunks it dropped, and a later successful
-	// parse revives them (AppendParseBaseline writes one past a tombstone).
-	//
-	// The tombstones carry the number the run already reserved for its baselines:
-	// a run that fails must not take a version of its own, and the removal does
-	// not need one — AppendTombstones writes one past the latest row of each
-	// chunk, so the chunk history already orders the removal after the baseline
-	// it cancels, and carving out a fresh dataset number only pushes the
-	// dataset's counter past a version nothing describes.
-	//
-	// A run that failed before its first batch had nothing to anchor and reserved
-	// no number: there is no baseline to cancel, so nothing is written.
-	if s.deps != nil && s.deps.DB != nil {
-		if datasetVersion := s.historyAnchor.Version(); datasetVersion > 0 {
-			// A fresh budget: the delete above may have spent most of cleanupCtx, and
-			// a cancelled write would leave exactly the stale baseline this is meant
-			// to clear.
-			historyCtx, historyCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer historyCancel()
-			// No actor: the chunks are cancelled by a failed index write, not by a
-			// user's removal.
-			if err := chunkversion.AppendTombstones(
-				historyCtx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, datasetVersion, ids, ""); err != nil {
-				common.Warn("Ingestion: failed to record the chunks a failed index write cancelled",
-					zap.String("dataset_id", s.taskCtx.Doc.KbID),
-					zap.String("document_id", s.taskCtx.Doc.ID),
-					zap.Int64("dataset_version", datasetVersion),
-					zap.Error(err))
-			}
-		}
-	}
-	return nil
 }
 
 // terminalDuration measures the run from the document's process_begin_at —
@@ -1548,6 +1534,22 @@ func warnUnknownComponentParams(dsl string, parserConfig map[string]any) {
 	}
 }
 
+func (s *PipelineExecutor) newPipeline(dsl string) (*pipelinepkg.Pipeline, error) {
+	pipelineID := "pipeline_" + s.taskCtx.Doc.ID
+	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
+		pipelineID = s.taskCtx.IngestionTask.ID
+	}
+	opts := []pipelinepkg.PipelineOption{
+		pipelinepkg.WithProgressSink(s.progressSink),
+		pipelinepkg.WithDocumentID(s.taskCtx.Doc.ID),
+		pipelinepkg.WithKV(s.deps.KV),
+	}
+	if s.vectorStage != nil {
+		opts = append(opts, pipelinepkg.WithVectorSink(s.vectorStage))
+	}
+	return pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID, opts...)
+}
+
 func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (map[string]any, string, error) {
 	if s == nil || s.taskCtx == nil {
 		return nil, dsl, fmt.Errorf("pipeline executor: nil task context")
@@ -1570,14 +1572,7 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	// defensive guard for legacy/stale rows.
 	warnUnknownComponentParams(dsl, parserConfig)
 
-	pipelineID := "pipeline_" + s.taskCtx.Doc.ID
-	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
-		pipelineID = s.taskCtx.IngestionTask.ID
-	}
-	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID,
-		pipelinepkg.WithProgressSink(s.progressSink),
-		pipelinepkg.WithDocumentID(s.taskCtx.Doc.ID),
-		pipelinepkg.WithKV(s.deps.KV))
+	pipe, err := s.newPipeline(dsl)
 	if err != nil {
 		return nil, dsl, fmt.Errorf("compile pipeline dsl: %w", err)
 	}

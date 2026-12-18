@@ -178,6 +178,13 @@ If you cannot download the RAGFlow Docker image, try the following mirrors.
 - `http_port`: The API server's serving port inside the Docker container. Defaults to `9380`.
 - `trusted_proxies`: The proxy IPs or CIDRs whose `X-Forwarded-For` / `X-Real-IP` headers the Go API server trusts when resolving the client address (used by the agent webhook `ip_whitelist` and login audit records). Defaults to loopback (`['127.0.0.0/8', '::1/128']`), i.e. the nginx bundled in the Docker image. An explicit list *replaces* the default rather than extending it, so keep the loopback entries when adding a proxy placed in front of nginx, for example `['127.0.0.0/8', '::1/128', '10.0.0.0/8']`; an empty list trusts no proxy headers at all.
 
+### `ingestor`
+
+- `enable_vector_staging` (default `false`): Set to `true` to reduce ingestor memory use by temporarily storing embedding vectors in Kvrocks and reading them back one indexing batch at a time. This uses extra disk space and network bandwidth. `RAGFLOW_INGESTOR_ENABLE_VECTOR_STAGING` overrides the file setting. Restart the ingestor after changing it.
+  - Only single-chain document pipelines ending in their sole Tokenizer are eligible. Pipelines with a Compiler, Loop, Parallel, disconnected nodes, or inconsistent connections keep vectors in memory.
+  - The ingestor cleans up temporary keys when the task ends. Each key expires 24 hours after it is written, with no renewal. A missing, expired, or corrupt vector fails the task with `missing or corrupt vector`. If a large document or slow embedding service could delay reading a vector for 24 hours, split the document or leave staging disabled.
+  - On a partial index write, rollback attempts all deletion batches even if one fails. Each index refresh, deletion batch (up to 4,096 distinct IDs), and verification of a partial deletion has its own 5-second timeout. Rollback can take longer for large documents.
+
 ### `mysql`
 
 - `name`: The MySQL database name. Defaults to `rag_flow`.

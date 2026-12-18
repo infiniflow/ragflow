@@ -63,6 +63,10 @@ func TerminalComponentIDs(raw []byte) ([]string, error) {
 	if nested, ok := tpl["dsl"].(map[string]any); ok {
 		root = nested
 	}
+	return terminalComponentIDs(root)
+}
+
+func terminalComponentIDs(root map[string]any) ([]string, error) {
 	components, ok := root["components"].(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("canvas dsl missing components map")

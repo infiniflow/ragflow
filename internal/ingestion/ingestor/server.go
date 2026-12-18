@@ -23,9 +23,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"ragflow/internal/dao"
-	"ragflow/internal/engine"
-	"ragflow/internal/engine/kvrocks"
 	"strconv"
 	"time"
 
@@ -33,9 +30,13 @@ import (
 	"go.uber.org/zap"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/engine"
+	"ragflow/internal/engine/kvrocks"
 	ingestioncore "ragflow/internal/ingestion"
 	"ragflow/internal/ingestion/knowledge_compile"
 	ingestion "ragflow/internal/ingestion/service"
+	"ragflow/internal/ingestion/vectorstage"
 	"ragflow/internal/server"
 	"ragflow/internal/server/bootstrap"
 	"ragflow/internal/service"
@@ -127,6 +128,11 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 	if err = ingestorDeps.Validate(); err != nil {
 		common.Error("Invalid ingestor dependencies", err)
 		return fmt.Errorf("ingestor dependencies invalid: %w", err)
+	}
+	if ingestorCfg.EnableVectorStaging {
+		client := vectorstage.NewClient(ingestorDeps.KV.GetClient().Options())
+		defer client.Close()
+		ingestorDeps.NewVectorStage = func() *vectorstage.Run { return vectorstage.New(client) }
 	}
 	ingestor := ingestion.NewIngestor(*arguments.Name, int32(workers), tier, ingestorDeps)
 	ingestor.SetKnowledgeCompileModelConfig(
