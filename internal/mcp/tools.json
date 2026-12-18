@@ -1,7 +1,7 @@
 [
   {
     "name": "ragflow_retrieval",
-    "description": "Retrieve chunks from known dataset IDs. Use ragflow_list_datasets first when the ID is unknown. Pass multiple IDs for cross-dataset questions; set search_all=true only when explicitly searching all datasets.",
+    "description": "Retrieve passages from one or more datasets. Pass dataset_ids, or set search_all=true only when explicitly asked to search all datasets. For unknown IDs, use ragflow_list_datasets if available or ask the user. Read citations from source when present, otherwise from each chunk. If pagination.truncated is true, results are partial. For full text, repeat the same scoped query and page with compact=false and omit max_chars. Results may change.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -86,7 +86,7 @@
           "type": "integer",
           "minimum": 512,
           "maximum": 100000,
-          "description": "Compact mode defaults to at most 1,600 characters per page and 500 per passage. If truncated is true, retry this page with compact=false and a larger or omitted max_chars to restore full passages and the complete page"
+          "description": "Compact mode defaults to at most 1,600 characters per page and 500 per passage. This limit includes citations, JSON escaping and pagination"
         },
         "shared_source": {
           "type": "boolean",

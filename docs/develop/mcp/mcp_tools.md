@@ -16,6 +16,14 @@ The Go MCP runtime registers three tools. Calls run as the user selected by the 
 
 Retrieves relevant chunks from datasets available to the authenticated user. Calls that previously supplied only a question must now select datasets or request all accessible datasets explicitly. A document filter alone does not set the scope.
 
+### Upgrading saved Agent canvases
+
+When an Agent builds its tools, it refreshes the selected `ragflow_retrieval` description and input schema from the authorized server via `tools/list`. This adds a discovery request even for saved canvases. It leaves the saved canvas and tool selection unchanged. If discovery fails or the tool is unavailable, the Agent reports an error before invoking the model.
+
+After upgrading, run an existing canvas with a known dataset and check the tool call for `dataset_ids`. Verify that the Agent reads shared citations from `source` and recognizes `pagination.truncated`. Update any custom prompts or external clients that still send only a question or assume full passages.
+
+### Arguments
+
 | Argument | Type | Required | Default | Valid values and behavior |
 | --- | --- | --- | --- | --- |
 | `question` | string | Yes | — | Query used for retrieval. |
@@ -49,7 +57,7 @@ For example, call `ragflow_list_datasets` and read the `id` of a dataset named `
 {"question":"Which receipts are required?","dataset_ids":["kb_01"],"compact":true,"max_chars":2000}
 ```
 
-Compact mode or an explicit `max_chars` adds `returned_count`, `omitted_chunks` and `truncated` to `pagination`. A shortened passage sets `truncated` even if no whole chunks were omitted. Totals still describe the original search. To recover missing content, disable compact mode and increase or remove the limit on the **same page**. Moving to the next page skips omitted passages. If the first passage and citation cannot fit, the tool returns an error. Compact mode keeps the largest leading set of up to three citations that fits with the first 80 characters of each passage (or the entire passage if shorter). It expands those passages using a common character cap before adding later hits in order. The budget applies to the JSON text, excluding transport framing.
+Compact mode or an explicit `max_chars` adds `returned_count`, `omitted_chunks` and `truncated` to `pagination`. A shortened passage sets `truncated` even if no whole chunks were omitted. Totals still describe the original search. For full text, repeat the same scoped query and page with `compact=false` and omit `max_chars`. This runs a fresh search. Changes in permissions, content or ranking can return different chunks. A retry cannot guarantee recovery of the original page. If the first passage and citation cannot fit, the tool returns an error. Compact mode keeps the largest leading set of up to three citations that fits with the first 80 characters of each passage (or the entire passage if shorter). It expands those passages using a common character cap before adding later hits in order. The budget applies to the JSON text, excluding transport framing.
 
 ## `ragflow_list_datasets`
 

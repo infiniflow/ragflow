@@ -66,7 +66,7 @@ Keep keys out of command lines and committed files.
    512-candidate rerank window.
 3. Raise `similarity_threshold` if results are noisy; turn on `keyword` for
    exact identifiers.
-4. Compact mode is on by default. If `pagination.truncated` is true, retry the same page with `compact=false` and omit `max_chars` for full text.
+4. Compact mode is on by default. If `pagination.truncated` is true, retry the same page with `compact=false` and omit `max_chars` for full text. This is a fresh search and the hits may change.
 5. When answering, cite the document name from the top-level `source.document_name` if present; otherwise cite the `document_name` from each chunk.
 
 Calls time out after 60 seconds on the server.
