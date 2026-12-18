@@ -25,7 +25,7 @@
 // per-tenant model provider service (`internal/service/model_service.go`).
 //
 // This file wires the audio.Synthesizer interface to that
-// provider service via a callback that `cmd/server_main.go` plugs
+// provider service via a callback that `cmd/ragflow_server.go` plugs
 // in at boot. The audio package stays decoupled from internal/service
 // to avoid the import cycle.
 //
@@ -55,7 +55,7 @@ import (
 // a model hint), and returns the synthesized audio bytes.
 //
 // The audio package keeps this as a function type so it does not
-// import internal/service directly. cmd/server_main.go wires the
+// import internal/service directly. cmd/ragflow_server.go wires the
 // real implementation at boot.
 type ModelProviderFunc func(ctx context.Context, req ModelProviderRequest) (*SynthesizeResponse, error)
 
@@ -76,7 +76,7 @@ type ModelProviderRequest struct {
 // the default stub. The audio package keeps only the interface;
 // the model-provider callback is plugged in at boot.
 //
-// Idempotent: safe to call from cmd/server_main.go once at boot.
+// Idempotent: safe to call from cmd/ragflow_server.go once at boot.
 func SetModelProviderSynthesizer(fn ModelProviderFunc) {
 	var s Synthesizer = stubSynthesizer{}
 	if fn != nil {
@@ -116,7 +116,7 @@ func (m *modelProviderSynthesizer) Synthesize(ctx context.Context, req Synthesiz
 	}
 
 	// Call model provider. The Engine field is repurposed as a
-	// model hint — when non-empty, the wiring layer (cmd/server_main.go)
+	// model hint — when non-empty, the wiring layer (cmd/ragflow_server.go)
 	// resolves it to a specific TTS model; when empty, the tenant's
 	// default TTS model is used.
 	resp, err := m.fn(ctx, ModelProviderRequest{

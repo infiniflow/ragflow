@@ -32,6 +32,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/tokenizer"
 )
 
@@ -252,26 +253,10 @@ func splitTitleChunkByCap(chunk map[string]any, prefix string, cap int) []map[st
 	// When no positions are present the old shallow-copy behaviour is kept.
 	_, hasPDF := chunk["_pdf_positions"]
 	_, hasPos := chunk["positions"]
-	if !hasPDF && !hasPos {
-		out := make([]map[string]any, 0, len(finalGroups))
-		for _, g := range finalGroups {
-			sub := shallowCopyChunk(chunk)
-			sub["text"] = prefix + g
-			out = append(out, sub)
-		}
-		return out
-	}
-	total := totalRunes(finalGroups)
-	if total == 0 {
-		out := make([]map[string]any, 0, len(finalGroups))
-		for _, g := range finalGroups {
-			sub := shallowCopyChunk(chunk)
-			sub["text"] = prefix + g
-			out = append(out, sub)
-		}
-		return out
-	}
+	total := max(1, totalRunes(finalGroups))
 	out := make([]map[string]any, 0, len(finalGroups))
+	figures, _ := chunk[schema.ChunkFiguresKey].([]schema.ChunkFigure)
+	prefixLen := utf8.RuneCountInString(prefix)
 	cum := 0
 	for _, g := range finalGroups {
 		pcRunes := utf8.RuneCountInString(g)
@@ -279,6 +264,11 @@ func splitTitleChunkByCap(chunk map[string]any, prefix string, cap int) []map[st
 		endRatio := float64(cum+pcRunes) / float64(total)
 		sub := shallowCopyChunk(chunk)
 		sub["text"] = prefix + g
+		if own := takeFigures(&figures, cum, prefixLen+pcRunes, len(out) == len(finalGroups)-1); len(own) > 0 {
+			sub[schema.ChunkFiguresKey] = own
+		} else {
+			delete(sub, schema.ChunkFiguresKey)
+		}
 		if hasPDF {
 			if sliced := sliceAnyPositions(chunk["_pdf_positions"], startRatio, endRatio); sliced != nil {
 				sub["_pdf_positions"] = sliced

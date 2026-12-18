@@ -15,9 +15,9 @@ import (
 	"ragflow/internal/service/chunkversion"
 )
 
-// documentPipelineVersionOutdated reports whether a document pinned pipeline version
-// is still the latest of its canvas (design section 6.3). Informational only;
-// a non-latest version remains usable. Returns false with no pinned pipeline.
+// documentPipelineVersionOutdated reports whether a document pinned pipeline
+// version is still the latest of its canvas. Informational only; a non-latest
+// version remains usable. Returns false with no pinned pipeline.
 func documentPipelineVersionOutdated(ctx context.Context, pipelineID, versionID *string) bool {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
 		return false
@@ -458,8 +458,8 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		ParserID:          doc.ParserID,
 		PipelineID:        doc.PipelineID,
 		PipelineVersionID: doc.PipelineVersionID,
-		// Design section 6.3 (! indicator): true when the pinned version is no
-		// longer the latest of its canvas. Informational only; never blocks parse.
+		// True when the pinned version is no longer the latest of its canvas.
+		// Informational only; never blocks parse.
 		PipelineVersionOutdated: documentPipelineVersionOutdatedWith(ctx, latestByCanvas, doc.PipelineID, doc.PipelineVersionID),
 		Type:                    doc.Type,
 		SourceType:              doc.SourceType,

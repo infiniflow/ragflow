@@ -88,11 +88,14 @@ import (
 )
 
 type titleChunkerParam struct {
+	chunkerImageParam
 	schema.TitleChunkerParam
 }
 
 // Update applies title/manual heading settings and independent media windows.
 func (p *titleChunkerParam) Update(conf map[string]any) error {
+	p.updateImageOptions(conf)
+
 	if conf == nil {
 		return nil
 	}
@@ -664,13 +667,14 @@ type lineRecord struct {
 	imgID         *string
 	image         string
 	mediaRef      *entity.MediaRef
+	extra         map[string]json.RawMessage
 	layout        string
 	pdfPositions  json.RawMessage
 	positions     json.RawMessage
 	preserveOrder bool
 	sheet         string
 	sheetIndex    *int
-	parentMeta    map[string]any
+	figures       []schema.ChunkFigure
 	contextAbove  string
 	contextBelow  string
 }

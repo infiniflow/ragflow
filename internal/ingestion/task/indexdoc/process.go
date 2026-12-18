@@ -176,7 +176,7 @@ var pipelineOnlyFields = []string{
 	"page_number", "slide_number", "media_order", "_preserve_order",
 	"table_id", "sheet", "sheet_index", "headers", "cells",
 	"row_start", "row_end", "col_start", "col_end",
-	"embedding_text", "_managed_metadata_keys",
+	"embedding_text", "figure_caption", "_managed_metadata_keys",
 }
 
 func extractChunkPageNumber(ck map[string]any) int {

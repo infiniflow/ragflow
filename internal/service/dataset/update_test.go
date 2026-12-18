@@ -785,16 +785,15 @@ func TestDatasetServiceUpdateDatasetAcceptsProviderInstanceEmbedding(t *testing.
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
-	if result["embedding_model"] != embeddingModel {
-		t.Fatalf("expected embedding model %q, got %#v", embeddingModel, result["embedding_model"])
+	if result["embedding_model"] != "model-1" {
+		t.Fatalf("expected authoritative embedding id %q, got %#v", "model-1", result["embedding_model"])
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
 	if err != nil {
 		t.Fatalf("get updated kb: %v", err)
 	}
-	// embd_id is authoritative and stores the resolved tenant_model row id;
-	// the display name remains the caller-visible embedding_model value.
+	// embd_id and the response both carry the authoritative tenant_model row id.
 	if persisted.EmbdID != "model-1" {
 		t.Fatalf("expected authoritative embedding id %q, got %q", "model-1", persisted.EmbdID)
 	}
@@ -822,10 +821,10 @@ func TestDatasetServiceUpdateDatasetAcceptsEmbeddingModelID(t *testing.T) {
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
-	// The caller passes an id; the response resolves it to the model display
-	// name, while the authoritative embd_id stays the resolved id.
-	if result["embedding_model"] != "embedding-2@test@ZHIPU-AI" {
-		t.Fatalf("expected embedding model %q, got %#v", "embedding-2@test@ZHIPU-AI", result["embedding_model"])
+	// The caller passes an id; the response returns that authoritative id as
+	// stored without resolving it to a display name.
+	if result["embedding_model"] != embeddingModelID {
+		t.Fatalf("expected authoritative embedding id %q, got %#v", embeddingModelID, result["embedding_model"])
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
@@ -1613,10 +1612,8 @@ func TestUpdateDataset_SwitchCanvasToBuiltinValidatesAgainstBuiltin(t *testing.T
 
 // TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity pins Python's guard: the
 // engine capability is consulted ONLY when the requested pagerank differs from
-// the stored one (`if "pagerank" in req and req["pagerank"] != kb.pagerank`,
-// dataset_api_service.py:392). A settings form re-sending the value the dataset
-// already has must not fail on a non-ES engine; a real change still must
-// (Python's own tests assert that message:
+// the stored one. A settings form re-sending the value the dataset already has
+// must not fail on a non-ES engine; a real change still must (returning:
 // test/testcases/restful_api/test_datasets.py:620).
 func TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)

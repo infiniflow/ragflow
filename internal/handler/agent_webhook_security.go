@@ -53,10 +53,7 @@ import (
 
 const (
 	// bytesPerKB / bytesPerMB use SI decimal units (1 KB = 1 000 B,
-	// 1 MB = 1 000 000 B). Per user request, the Go port diverges
-	// from python agent_api.py:1643 which uses 1 KB = 1 024 B
-	// (binary). The header doc comments on parseMaxBodySize call
-	// this out so future audits can find the divergence.
+	// 1 MB = 1 000 000 B).
 	bytesPerKB int64 = 1000
 	bytesPerMB int64 = bytesPerKB * 1000
 
@@ -68,8 +65,7 @@ const (
 	// must not stall the request thread.
 	webhookRateLimitTimeout = 500 * time.Millisecond
 
-	// jwtReservedClaims is the python-parity set at agent_api.py:1800
-	// — required_claims must NOT name any of these.
+	// jwtReservedClaims lists standard JWT claims that required_claims must NOT name.
 	jwtReservedClaims = "exp,sub,aud,iss,nbf,iat"
 )
 
@@ -84,14 +80,13 @@ var errWebhookFailClosed = errors.New(
 	"webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks",
 )
 
-// validateWebhookSecurity is the orchestrator.
+// validateWebhookSecurity enforces the webhook security policy.
 //
-// The security cfg is fail-closed: an empty/nil cfg is rejected,
-// and `auth_type == "none"` requires an explicit
-// `allow_anonymous: true` opt-in. Without this, unauthenticated
-// callers could hit any webhook by omitting the security block.
+// Security is fail-closed: an empty/nil security config is rejected, and
+// `auth_type == "none"` (or unset) requires an explicit `allow_anonymous: true`
+// opt-in so unauthenticated callers cannot reach a webhook by omitting config.
 //
-// Sub-validators run in the python-defined order:
+// Sub-validators run in order:
 //  1. validateMaxBodySize
 //  2. validateIPWhitelist
 //  3. validateRateLimit
@@ -117,10 +112,10 @@ func validateWebhookSecurity(
 	return validateAuth(c, securityCfg)
 }
 
-// validateMaxBodySize mirrors python agent_api.py:1636-1658.
+// validateMaxBodySize checks the request Content-Length against the configured limit.
 //
 // Format: "<n>kb" | "<n>mb" (case-insensitive). Anything else is a
-// config bug. The configured limit is capped at webhookBodyMaxBytes
+// config error. The configured limit is capped at webhookBodyMaxBytes
 // (10 MB) — exceeding that is also a config error, not silently raised.
 // The actual request size is then compared against the parsed limit.
 func validateMaxBodySize(c *gin.Context, cfg map[string]any) error {
@@ -147,9 +142,7 @@ func validateMaxBodySize(c *gin.Context, cfg map[string]any) error {
 // read is bounded — the Content-Length header check alone is insufficient
 // because a client can advertise a small Content-Length and stream more.
 //
-// Unit base: 1 kb = 1 000 B, 1 mb = 1 000 000 B (SI decimal). Per
-// user request; note this DIVERGES from the python reference
-// (agent_api.py:1643 uses binary 1 KB = 1 024 B).
+// Unit base: 1 kb = 1 000 B, 1 mb = 1 000 000 B (SI decimal).
 //
 // Overflow guard: a very large configured n (e.g. "10000000mb")
 // would otherwise overflow `n * bytesPerMB` and wrap to a small
@@ -197,8 +190,8 @@ func parseMaxBodySize(cfg map[string]any) (int64, error) {
 	return limit, nil
 }
 
-// validateIPWhitelist mirrors python agent_api.py:1660-1679. Empty
-// list → allow. Supports CIDR ("10.0.0.0/8") and exact ("1.2.3.4").
+// validateIPWhitelist checks the client IP against `ip_whitelist`. An empty
+// list allows all IPs. Supports CIDR ("10.0.0.0/8") and exact ("1.2.3.4").
 //
 // This is a security gate, so the address it checks must be one the
 // caller cannot choose. c.ClientIP() takes X-Forwarded-For / X-Real-IP
@@ -240,9 +233,9 @@ func validateIPWhitelist(c *gin.Context, cfg map[string]any) error {
 	return fmt.Errorf("IP %s is not allowed by whitelist", clientIP)
 }
 
-// validateRateLimit mirrors python agent_api.py:1681-1723.
+// validateRateLimit enforces the configured token-bucket rate limit.
 //
-// Window mapping (matches agent_api.py:1692-1697):
+// Window mapping:
 //
 //	second → 1s, minute → 60s, hour → 3600s, day → 86400s.
 //
@@ -307,11 +300,9 @@ func validateRateLimit(ctx context.Context, canvasID string, cfg map[string]any)
 	return nil
 }
 
-// validateAuth dispatches on auth_type. To avoid a fail-open
-// security posture when `auth_type == "none"` (or unset), anonymous
-// webhook access is allowed only when the operator sets
-// `allow_anonymous: true` on the security block (mirrors
-// python agent_api.py:1659-1664).
+// validateAuth dispatches on auth_type. Anonymous webhook access
+// (`auth_type == "none"` or unset) is fail-closed and allowed only when the
+// operator explicitly sets `allow_anonymous: true` on the security block.
 func validateAuth(c *gin.Context, cfg map[string]any) error {
 	authType, _ := cfg["auth_type"].(string)
 	if authType == "" || authType == "none" {
@@ -333,12 +324,10 @@ func validateAuth(c *gin.Context, cfg map[string]any) error {
 	return fmt.Errorf("unsupported auth_type: %s", authType)
 }
 
-// isTruthyAllowAnonymous mirrors python agent_api.py:_is_truthy
-// applied to cfg["allow_anonymous"]. Returns true only when the
-// value is an explicit boolean true, a non-zero int, or one of
-// {"1","true","yes","on"} (case-insensitive, trimmed). Anything
-// else (including the key being absent) is falsy — closing the
-// implicit-anonymous gap.
+// isTruthyAllowAnonymous parses cfg["allow_anonymous"]. Returns true only when
+// the value is an explicit boolean true, a non-zero number, or one of
+// {"1","true","yes","on"} (case-insensitive, trimmed). Anything else
+// (including the key being absent) is falsy — closing the implicit-anonymous gap.
 func isTruthyAllowAnonymous(cfg map[string]any) bool {
 	if cfg == nil {
 		return false
@@ -365,11 +354,10 @@ func isTruthyAllowAnonymous(cfg map[string]any) bool {
 	return false
 }
 
-// validateTokenAuth mirrors python agent_api.py:1725-1733.
+// validateTokenAuth checks the configured request header against `token_value`.
 //
-// Both `token_header` and `token_value` must be non-empty configured
-// secrets; an empty `token_value` is rejected as misconfigured rather
-// than accepted.
+// Both `token_header` and `token_value` must be non-empty configured secrets;
+// otherwise the request is rejected as misconfigured.
 func validateTokenAuth(c *gin.Context, cfg map[string]any) error {
 	rawToken, _ := cfg["token"].(map[string]any)
 	if rawToken == nil {
@@ -386,10 +374,8 @@ func validateTokenAuth(c *gin.Context, cfg map[string]any) error {
 	return nil
 }
 
-// validateBasicAuth mirrors python agent_api.py:1735-1743. We use
-// gin's c.Request.BasicAuth() which parses the Authorization header
-// and returns the (user, pass, ok) triple. Empty configured
-// username/password are rejected as misconfigured.
+// validateBasicAuth verifies HTTP Basic credentials via c.Request.BasicAuth().
+// Empty configured username or password values are rejected.
 func validateBasicAuth(c *gin.Context, cfg map[string]any) error {
 	rawBasic, _ := cfg["basic_auth"].(map[string]any)
 	if rawBasic == nil {
@@ -407,7 +393,7 @@ func validateBasicAuth(c *gin.Context, cfg map[string]any) error {
 	return nil
 }
 
-// validateJWTAuth mirrors python agent_api.py:1745-1809.
+// validateJWTAuth validates a Bearer JWT against the configured secret and claims.
 //
 // Algorithm defaults to HS256. audience / issuer are validated only
 // when configured. required_claims rejects reserved JWT claims
@@ -418,10 +404,8 @@ func validateBasicAuth(c *gin.Context, cfg map[string]any) error {
 //   - RS256 / RS384 / RS512 → secret is a PEM-encoded RSA public key.
 //   - ES256 / ES384 / ES512 → secret is a PEM-encoded EC public key.
 //
-// The Python reference uses the same `secret` field for all three
-// families (the python jwt library is happy to take either a string
-// or a PEM block); we mirror that with one `secret` config slot and
-// dispatch on the algorithm.
+// A single `secret` config field serves all three algorithm families,
+// dispatched by `algorithm`.
 func validateJWTAuth(c *gin.Context, cfg map[string]any) error {
 	rawJWT, _ := cfg["jwt"].(map[string]any)
 	if rawJWT == nil {
@@ -477,7 +461,7 @@ func validateJWTAuth(c *gin.Context, cfg map[string]any) error {
 		return fmt.Errorf("invalid jwt claims")
 	}
 
-	// Required claims validation (mirrors agent_api.py:1787-1808).
+	// Required claims validation.
 	required := collectStringSlice(rawJWT["required_claims"])
 	reserved := splitCSV(jwtReservedClaims)
 	for _, claim := range required {
@@ -491,10 +475,9 @@ func validateJWTAuth(c *gin.Context, cfg map[string]any) error {
 	return nil
 }
 
-// jwtKeyFunc returns the verification-key closure that jwt.Parse
-// invokes. The dispatch mirrors the python jwt library: a string secret
-// is treated as an HMAC key for HS* algorithms, and as a PEM block for
-// RS*/ES* algorithms.
+// jwtKeyFunc returns the verification-key closure that jwt.Parse invokes:
+// a string secret is treated as an HMAC key for HS* algorithms, and as a
+// PEM-encoded public key for RS*/ES* algorithms.
 func jwtKeyFunc(alg, secret string) (jwt.Keyfunc, error) {
 	switch alg {
 	case "HS256", "HS384", "HS512":
@@ -515,8 +498,8 @@ func jwtKeyFunc(alg, secret string) (jwt.Keyfunc, error) {
 	return nil, fmt.Errorf("unsupported jwt algorithm: %s", alg)
 }
 
-// collectStringSlice accepts the python-shaped `required_claims` value:
-// a single string OR a list/tuple/set. Mirrors agent_api.py:1788-1798.
+// collectStringSlice accepts `required_claims` as either a single string or a
+// list of strings.
 func collectStringSlice(v any) []string {
 	switch t := v.(type) {
 	case string:

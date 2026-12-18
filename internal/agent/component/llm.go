@@ -23,7 +23,7 @@
 // Model invocation is abstracted behind a small ChatInvoker interface so
 // tests can inject a stub without touching the network. The default
 // ChatInvoker is built around models.NewEinoChatModel so production paths
-// flow through the eino bridge (plan §2.11.6 D1).
+// flow through the eino bridge.
 package component
 
 import (
@@ -144,7 +144,7 @@ type LLMInput struct {
 	Thinking                 string // "enabled" | "disabled"
 }
 
-// LLMOutput mirrors the outputs map (per plan §2.11.3 row 5):
+// LLMOutput mirrors the outputs map:
 //
 //	"content" string, "model" string, "stopped" bool, "tokens" int
 //
@@ -171,7 +171,7 @@ type ChatInvokeResponse = chat.Response
 
 // SetDefaultChatInvoker delegates to the shared chat package singleton (test
 // helper). Pass nil to restore the "not configured" state. The production
-// einoChatInvoker is registered at boot in cmd/server_main.go.
+// einoChatInvoker is registered at boot in cmd/ragflow_server.go.
 func SetDefaultChatInvoker(inv ChatInvoker) {
 	if inv == nil {
 		chat.SetDefaultInvoker(nil)
@@ -1429,7 +1429,7 @@ func userMessageWithImages(user string, images []string) schema.Message {
 //	"base_url"    → "BaseURL"
 //
 // The v1 fixtures in internal/agent/dsl/testdata use the
-// short forms; without these aliases the v1→v2 conversion (plan §2.5)
+// short forms; without these aliases the v1→v2 conversion
 // would have to be run before the factory builds the component, which
 // the e2e compile+invoke path doesn't do.
 func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {

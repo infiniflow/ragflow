@@ -313,9 +313,8 @@ func (p Param) PlanEnabled() bool {
 // turns that into a hard failure rather than silently emitting uncompiled rows.
 //
 // Note: "datasetnav"/"dataset_nav" intentionally has NO mapping here — dataset
-// navigation is not an independent compile kind in ; it is a by-product
-// written after tree/page_index compilation via internal/service datasetnav
-// (see tasks/agentic_search_port_plan.md).
+// navigation is not an independent compile kind; it is a by-product written
+// after tree/page_index compilation via internal/service/nav.
 func KindToVariant(kind string) (Variant, error) {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "tree":

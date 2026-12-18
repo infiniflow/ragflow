@@ -148,8 +148,8 @@ export function ScoredSwitchFields({
             </span>
             <Button
               type="button"
-              variant="ghost"
-              className="h-8 px-2 text-state-error"
+              variant="delete"
+              className="h-8 px-2"
               onClick={() =>
                 write(tasks.filter((item) => item._key !== task._key))
               }

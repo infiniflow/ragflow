@@ -1,3 +1,5 @@
+import { ChunkerImageOptions } from '@/components/chunker-image-options';
+import { extendChunkerImageSchema } from '@/components/chunker-image-schema';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { Form } from '@/components/ui/form';
@@ -27,14 +29,16 @@ export function buildTableChunkerFormSchema(t: TFunction) {
     min: 1,
     max: MaxRowsPerChunk,
   });
-  return z.object({
-    rows_per_chunk: z
-      .number({ invalid_type_error: message, required_error: message })
-      .int(message)
-      .min(1, message)
-      .max(MaxRowsPerChunk, message),
-    include_header: z.boolean().optional(),
-  });
+  return extendChunkerImageSchema(
+    z.object({
+      rows_per_chunk: z
+        .number({ invalid_type_error: message, required_error: message })
+        .int(message)
+        .min(1, message)
+        .max(MaxRowsPerChunk, message),
+      include_header: z.boolean().optional(),
+    }),
+  );
 }
 
 export type TableChunkerFormSchemaType = z.infer<
@@ -119,6 +123,7 @@ const TableChunkerForm = ({
             />
           )}
         </RAGFlowFormItem>
+        <ChunkerImageOptions />
       </FormWrapper>
       {!hideOutputs && (
         <div className="p-5">

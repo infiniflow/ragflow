@@ -205,11 +205,6 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 		if sections[idx].LayoutType == pdf.LayoutTypeTable {
 			injectCaption(&sections[idx], texts)
 		} else {
-			// Non-table target (figure): keep the historical raw-text
-			// concatenation. The <caption> element is table-specific; wrapping a
-			// figure section's text in it would emit meaningless HTML in a figure
-			// section (which carries an image, not a table). Preserve the
-			// pre-existing behavior for figure captions.
 			appendRawCaptions(&sections[idx], texts)
 		}
 		// Either way the caption's text now lives in this section's chunk, so its
@@ -457,10 +452,11 @@ func appendRawCaptions(target *pdf.Section, captions []string) {
 	if b.Len() == 0 {
 		return
 	}
+	target.FigureCaption = b.String()
 	if target.Text != "" {
-		target.Text += "\n" + b.String()
+		target.Text += "\n" + target.FigureCaption
 	} else {
-		target.Text = b.String()
+		target.Text = target.FigureCaption
 	}
 }
 

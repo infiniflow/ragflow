@@ -53,7 +53,7 @@ type DocumentStructureGraphTemplate struct {
 	Relations    []StructureGraphRelation `json:"relations"`
 }
 
-// DocumentStructureGraphResponse mirrors Python's {"templates": [...]}.
+// DocumentStructureGraphResponse holds a document's structure graph grouped by template.
 type DocumentStructureGraphResponse struct {
 	TotalEntities    int                              `json:"total_entities"`
 	ReturnedEntities int                              `json:"returned_entities"`
@@ -557,7 +557,7 @@ func (s *DatasetArtifactService) buildBucket(ctx context.Context, tenantID, data
 	// Initialize as empty (non-nil) slices so a bucket with entities but no
 	// relations serializes "relations": [] instead of null — the frontend
 	// adapters (adaptKnowledgeGraphToForceGraph et al.) call .filter() on
-	// relations without a null guard (mirror Python, which always returns []).
+	// relations without a null guard.
 	entities := make([]StructureGraphNode, 0, len(rows))
 	relations := make([]StructureGraphRelation, 0, len(rows))
 	for _, row := range rows {
@@ -644,8 +644,7 @@ func excludedDocIDsOrEmpty(in map[string]bool) map[string]bool {
 	return in
 }
 
-// compilationTemplateKind normalizes a template kind (mirror Python
-// _compilation_template_kind).
+// compilationTemplateKind normalizes a compilation template kind string.
 func compilationTemplateKind(kind string) string {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	switch k {
@@ -927,8 +926,7 @@ func (s *DatasetArtifactService) discoverDocumentGraphTemplateMeta(ctx context.C
 
 // DatasetStructureGraphInput is the parsed request for the dataset-scope
 // structure graph endpoint (GET /datasets/:id/artifacts/structure).
-// Kind is REQUIRED (mirrors Python dataset_api.py:715): missing or invalid →
-// 400 ARGUMENT_ERROR.
+// Kind is REQUIRED: missing or invalid returns 400 ARGUMENT_ERROR.
 type DatasetStructureGraphInput struct {
 	TenantID  string
 	DatasetID string
@@ -937,8 +935,8 @@ type DatasetStructureGraphInput struct {
 	Keywords string
 }
 
-// DatasetStructureGraphResponse mirrors Python get_dataset_structure's
-// {"kind": ..., "templates": [...]}.
+// DatasetStructureGraphResponse is the response payload for
+// GetDatasetStructure ({"kind": ..., "templates": [...]}).
 type DatasetStructureGraphResponse struct {
 	Kind              string                           `json:"kind"`
 	TotalEntities     int                              `json:"total_entities"`
@@ -1067,7 +1065,7 @@ func (s *DatasetArtifactService) GetDatasetStructure(ctx context.Context, in Dat
 	return resp, nil
 }
 
-// resolveGraphBucket mirrors Python _resolve_bucket.
+// resolveGraphBucket maps a structure graph row to its target template bucket and metadata.
 func resolveGraphBucket(row map[string]interface{}, templateMeta map[string]map[string]interface{}, documentID string) (map[string]interface{}, map[string]interface{}) {
 	compileKwd := common.FirstEngineString(row["compile_kwd"])
 	kindVal := types.CompilationKind(row)

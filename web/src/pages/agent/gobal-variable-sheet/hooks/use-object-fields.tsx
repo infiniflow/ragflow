@@ -140,7 +140,7 @@ export const useObjectFields = () => {
               }}
             />
             <Button
-              variant={'secondary'}
+              variant="delete"
               onClick={() => {
                 const newValues = [...values];
                 newValues.splice(index, 1);

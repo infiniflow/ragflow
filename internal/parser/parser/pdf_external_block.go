@@ -199,6 +199,9 @@ func externalBlockBody(block ExternalBlock, figurePlaceholder string, hasRegion 
 			return nil
 		}
 		item := map[string]any{"doc_type_kwd": "image", "layout": "figure"}
+		if caption := joinExternalText("", block.Captions, nil); caption != "" {
+			item["figure_caption"] = caption
+		}
 		if text != "" {
 			item["text"] = text
 		}

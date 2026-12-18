@@ -14,9 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component implements the RAGFlow agent canvas components
-// in Go following the 5-tier porting strategy (T1–T5; see
-// docs/develop/agent-go-port-design.md §4.1).
+// Package component implements the RAGFlow agent canvas components.
 //
 // Component is the runtime contract every RAGFlow component
 // implements; it is a richer interface than
