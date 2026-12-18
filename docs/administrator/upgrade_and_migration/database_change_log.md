@@ -3,8 +3,9 @@
 Run `ragflow_server --migrate` before starting updated services. The explicit
 runner applies the historical baseline to a new metadata database and then
 numbered migrations in order. Completed steps are recorded in `database_version`.
-Initialized databases apply only pending steps. The authoritative implementation
-is `internal/migration/runner.go`.
+Initialized databases apply compiled steps missing from `database_version`,
+including IDs below the highest recorded version. The authoritative
+implementation is `internal/migration/runner.go`.
 
 ## Version overview
 
@@ -20,7 +21,9 @@ is `internal/migration/runner.go`.
 
 Versions 17–19 belong to dataset availability; version 20 belongs to bot
 execution access. The two feature PRs reserve different numbers and can merge
-in either order. A build registers only migrations whose feature files it owns.
+and deploy in either order. A build registers only migrations whose feature files
+it owns; adding the other feature later applies its missing migrations even when
+a higher version is already recorded.
 
 Migration 16 converts exact legacy composite model references to existing model
 IDs when matching is unambiguous. Unmatched/malformed values remain unchanged.
