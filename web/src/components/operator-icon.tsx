@@ -21,6 +21,7 @@ import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
 import octenLogo from '@/assets/svg/octen.svg';
 import specstreamLogo from '@/assets/svg/specstream.svg';
+import onecliLogo from '@/assets/svg/onecli.svg';
 import tinyfishLogo from '@/assets/svg/tinyfish.svg';
 import anySearchLogo from '@/assets/anysearch.webp';
 import { EnterpriseOperatorIconMap } from '@/ee/components/operator-icon';
@@ -94,6 +95,7 @@ export const SVGIconMap = {
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.AnySearchSearch]: 'anysearch',
   [Operator.AnySearchDiscover]: 'anysearch',
+  [Operator.OneCLIRequest]: 'onecli',
   [Operator.AnySearchExtract]: 'anysearch',
   [Operator.Datacircle]: 'datacircle',
   [Operator.Wikipedia]: 'wikipedia',
@@ -237,6 +239,16 @@ const OperatorIcon = ({ name, className }: IProps) => {
     return (
       <img
         src={anySearchLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.OneCLIRequest) {
+    return (
+      <img
+        src={onecliLogo}
         alt=""
         className={cn('size-5 object-contain', className)}
       />

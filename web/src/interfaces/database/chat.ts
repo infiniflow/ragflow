@@ -217,6 +217,7 @@ export interface TurnView {
 }
 
 export interface ChatTurn {
+  mode_fallback?: { reason: string; actual_mode: string };
   queue_enabled?: boolean;
   turn_id?: string;
   attempt_id?: string;
@@ -359,6 +360,8 @@ export interface IExternalChatInfo {
 
 export interface IMessage extends Message {
   id: string;
+  /** Stable client-side key so virtualizer identity survives server ID assignment. */
+  clientKey?: string;
   awaitingServerId?: boolean;
   conversationId?: string; // To distinguish which conversation the message belongs to
 }

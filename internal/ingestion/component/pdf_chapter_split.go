@@ -216,6 +216,17 @@ ChapterLoop:
 		wg.Add(1)
 		go func(idx int, p splitter.ChapterPlan, cBytes []byte) {
 			defer func() {
+				if r := recover(); r != nil {
+					// The task-level recovery lives in the service package and
+					// cannot catch a panic raised in this goroutine. Convert it
+					// into the same error path as a backend failure so one bad
+					// chapter cannot take down the worker process.
+					cause := fmt.Errorf("chapter %d panicked: %v", idx, r)
+					common.Error("adaptive chapter split panicked", cause)
+					chapterResults[idx] = parser.ParseResult{Err: cause}
+					firstErrOnce.Do(func() { firstErr = cause })
+					cancel()
+				}
 				<-sem
 				wg.Done()
 			}()

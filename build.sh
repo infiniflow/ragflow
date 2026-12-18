@@ -989,21 +989,29 @@ prepare_windows_tokenizer() (
 # bundle is copied next to the embed directive before the link; that copy is a
 # build product and stays out of version control.
 prepare_web_bundle() {
+    local variant="${1:-server}"
     local dist="$PROJECT_ROOT/web/dist"
+    local npm_script="build"
+    local label="web/dist"
+    if [ "$variant" = "desktop" ]; then
+        dist="$PROJECT_ROOT/web/dist-desktop"
+        npm_script="build:desktop"
+        label="web/dist-desktop"
+    fi
     local target="$PROJECT_ROOT/internal/webui/dist"
 
     if [ ! -f "$dist/index.html" ]; then
         if [ -n "${RAGFLOW_SKIP_WEB:-}" ]; then
-            echo -e "${RED}Error: web/dist is missing and RAGFLOW_SKIP_WEB is set.${NC}" >&2
-            echo "  Run 'cd web && npm run build' first, or unset RAGFLOW_SKIP_WEB." >&2
+            echo -e "${RED}Error: $label is missing and RAGFLOW_SKIP_WEB is set.${NC}" >&2
+            echo "  Run 'cd web && npm run $npm_script' first, or unset RAGFLOW_SKIP_WEB." >&2
             return 1
         fi
-        build_web_bundle || return 1
+        build_web_bundle "$npm_script" "$dist" || return 1
     fi
 
     rm -rf "$target"
     cp -R "$dist" "$target" || return 1
-    echo -e "${GREEN}✓ Web bundle embedded: $(du -sh "$target" | cut -f1) from web/dist${NC}"
+    echo -e "${GREEN}✓ Web bundle embedded: $(du -sh "$target" | cut -f1) from $label${NC}"
 }
 
 # Vite needs Node 18+, which is not always the node first on PATH (a 12.x from
@@ -1023,18 +1031,20 @@ detect_node() {
 }
 
 build_web_bundle() {
+    local npm_script="${1:-build}"
+    local check_dist="${2:-$PROJECT_ROOT/web/dist}"
     local node_bin node_version
     if ! node_bin="$(detect_node)"; then
         return 1
     fi
     node_version="$("$node_bin" --version)"
-    echo "Building the web frontend ($node_version) with npm run build"
-    ( cd "$PROJECT_ROOT/web" && PATH="$(dirname "$node_bin"):$PATH" npm run build ) || {
+    echo "Building the web frontend ($node_version) with npm run $npm_script"
+    ( cd "$PROJECT_ROOT/web" && PATH="$(dirname "$node_bin"):$PATH" npm run "$npm_script" ) || {
         echo -e "${RED}Error: the web frontend build failed.${NC}" >&2
         return 1
     }
-    if [ ! -f "$PROJECT_ROOT/web/dist/index.html" ]; then
-        echo -e "${RED}Error: the web build finished without producing web/dist/index.html.${NC}" >&2
+    if [ ! -f "$check_dist/index.html" ]; then
+        echo -e "${RED}Error: the web build finished without producing ${check_dist#"$PROJECT_ROOT/"/}/index.html.${NC}" >&2
         return 1
     fi
 }
@@ -1090,7 +1100,7 @@ build_go_binaries() {
     case ",$tags," in
         *,desktop,*)
             ensure_infinity_embedded_staged || return 1
-            prepare_web_bundle || return 1
+            prepare_web_bundle desktop || return 1
             ;;
     esac
 

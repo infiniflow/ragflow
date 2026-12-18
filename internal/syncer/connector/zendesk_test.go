@@ -647,6 +647,85 @@ func TestZendeskConnectorOpenSyncTickets(t *testing.T) {
 	}
 }
 
+func TestZendeskConnectorOpenSyncTicketsFollowsCommentPages(t *testing.T) {
+	connector := newTestZendeskConnector(t, map[string]any{"zendesk_content_type": "tickets", "batch_size": 10})
+	stub := &zendeskTestStub{
+		t: t,
+		ticketPages: map[int64]zendeskTicketPage{
+			0: {
+				Tickets: []zendeskTicket{
+					{ID: json.Number("7"), Subject: "Long thread", UpdatedAt: "2026-01-02T00:00:00Z", Status: "open"},
+				},
+				EndTime:     100,
+				EndOfStream: true,
+			},
+		},
+		commentPages: map[string]zendeskCommentsPage{
+			"tickets/7/comments|": {
+				Comments: []zendeskComment{{Body: "first page comment", CreatedAt: "2026-01-02T01:00:00Z"}},
+				Meta:     zendeskCursorMeta{HasMore: true, AfterCursor: "cursor-2"},
+			},
+			"tickets/7/comments|cursor-2": {
+				Comments: []zendeskComment{{Body: "second page comment", CreatedAt: "2026-01-02T02:00:00Z"}},
+			},
+		},
+	}
+	connector.doJSON = stub.doJSON
+
+	session, err := connector.OpenSync(context.Background(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch: %v", err)
+	}
+	if len(batch.Documents) != 1 {
+		t.Fatalf("documents = %d, want 1", len(batch.Documents))
+	}
+	body := string(batch.Documents[0].Blob)
+	first := strings.Index(body, "first page comment")
+	second := strings.Index(body, "second page comment")
+	if first < 0 || second < 0 || second < first {
+		t.Fatalf("ticket body should contain both comment pages in order:\n%s", body)
+	}
+	if want := []string{"100", "100"}; strings.Join(stub.commentPageSizes, ",") != strings.Join(want, ",") {
+		t.Fatalf("comment page sizes = %v, want %v", stub.commentPageSizes, want)
+	}
+}
+
+func TestZendeskConnectorOpenSyncTicketsRejectsStuckCommentCursor(t *testing.T) {
+	connector := newTestZendeskConnector(t, map[string]any{"zendesk_content_type": "tickets", "batch_size": 10})
+	stub := &zendeskTestStub{
+		t: t,
+		ticketPages: map[int64]zendeskTicketPage{
+			0: {
+				Tickets:     []zendeskTicket{{ID: json.Number("8"), Subject: "Loop", Status: "open"}},
+				EndTime:     100,
+				EndOfStream: true,
+			},
+		},
+		commentPages: map[string]zendeskCommentsPage{
+			"tickets/8/comments|": {
+				Comments: []zendeskComment{{Body: "only"}},
+				Meta:     zendeskCursorMeta{HasMore: true},
+			},
+		},
+	}
+	connector.doJSON = stub.doJSON
+
+	session, err := connector.OpenSync(context.Background(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+	_, err = session.NextBatch(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "comments pagination did not advance") {
+		t.Fatalf("NextBatch error = %v, want comments pagination error", err)
+	}
+}
+
 func TestZendeskConnectorOpenSyncResumeTickets(t *testing.T) {
 	connector := newTestZendeskConnector(t, map[string]any{"zendesk_content_type": "tickets", "batch_size": 1})
 	stub := &zendeskTestStub{
@@ -858,8 +937,12 @@ type zendeskTestStub struct {
 	articlePages map[string]zendeskArticlePage
 	ticketPages  map[int64]zendeskTicketPage
 	comments     map[string]zendeskCommentsPage
-	users        map[string]zendeskUser
-	contentTags  zendeskContentTagPage
+	// commentPages, when set, serves comment pages keyed by
+	// "<endpoint>|<page[after]>" and records the page sizes requested.
+	commentPages     map[string]zendeskCommentsPage
+	commentPageSizes []string
+	users            map[string]zendeskUser
+	contentTags      zendeskContentTagPage
 }
 
 func (s *zendeskTestStub) doJSON(ctx context.Context, endpoint string, query url.Values, out any) error {
@@ -883,6 +966,11 @@ func (s *zendeskTestStub) doJSON(ctx context.Context, endpoint string, query url
 		*page = s.ticketPages[start]
 	case strings.HasPrefix(endpoint, "tickets/"):
 		page := out.(*zendeskCommentsPage)
+		if s.commentPages != nil {
+			s.commentPageSizes = append(s.commentPageSizes, query.Get("page[size]"))
+			*page = s.commentPages[endpoint+"|"+query.Get("page[after]")]
+			return nil
+		}
 		*page = s.comments[endpoint]
 	default:
 		s.t.Fatalf("unexpected Zendesk endpoint %q", endpoint)

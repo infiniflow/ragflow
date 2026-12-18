@@ -375,6 +375,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		retrievalReq := &nlp.RetrievalRequest{
 			TenantIDs:                  tenantIDs,
 			Question:                   modifiedQuestion,
+			DiversifyDatasets:          req.DiversifyDatasets,
 			KbIDs:                      datasetIDs,
 			DocIDs:                     docIDs,
 			DocumentPermissionsChecked: true,
@@ -391,6 +392,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			Highlight:                  req.Highlight,
 			Debug:                      req.Debug,
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
+		}
+		if req.BoostEvidence {
+			retrievalReq.EvidenceQuery = question
 		}
 		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
 		if elideDocScope {
@@ -411,7 +415,14 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
 		}
 
-		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
+		if req.BoostEvidence || req.DiversifyDatasets {
+			// Evidence or diversification ordered this page; parent expansion
+			// must keep that order instead of re-sorting by children's average
+			// similarity.
+			filteredChunks = nlp.RetrievalByChildrenKeepingOrder(filteredChunks, tenantIDs, d.docEngine, ctx)
+		} else {
+			filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
+		}
 		if retrievalResult.Debug != nil {
 			retrievalResult.Debug.Funnel.Returned = len(filteredChunks)
 		}

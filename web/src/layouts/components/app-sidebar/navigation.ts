@@ -1,7 +1,10 @@
 import { AgentQuery } from '@/constants/agent';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { AgentListItemType } from '@/interfaces/database/agent';
 import { Routes } from '@/routes';
 import {
+  CirclePile,
+  DatabaseZap,
   LucideBotMessageSquare,
   LucideHome,
   LucideLayoutGrid,
@@ -10,6 +13,8 @@ import {
   LucideServer,
   LucideSparkles,
   LucideUserGroup,
+  MessagesSquare,
+  PackageSearch,
 } from 'lucide-react';
 import { useMemo, type ComponentType } from 'react';
 import { useLocation } from 'react-router';
@@ -80,20 +85,24 @@ export const NavItems: NavItem[] = [
       Routes.CompilationTemplatesEditNext,
     ],
   },
-  {
-    key: NavItemKey.Library,
-    path: Routes.Files,
-    labelKey: 'sidebar.library',
-    icon: LucideLibraryBig,
-    activeAliases: [],
-  },
-  {
-    key: NavItemKey.Team,
-    path: Routes.Team,
-    labelKey: 'sidebar.team',
-    icon: LucideUserGroup,
-    activeAliases: [],
-  },
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: NavItemKey.Library,
+          path: Routes.Files,
+          labelKey: 'sidebar.library',
+          icon: LucideLibraryBig,
+          activeAliases: [],
+        },
+        {
+          key: NavItemKey.Team,
+          path: Routes.Team,
+          labelKey: 'sidebar.team',
+          icon: LucideUserGroup,
+          activeAliases: [],
+        },
+      ]),
 ];
 
 export interface IntegrationChild {
@@ -111,18 +120,22 @@ export const IntegrationChildren: IntegrationChild[] = [
     labelKey: 'setting.model',
     icon: ModelIcon,
   },
-  {
-    key: 'data-source',
-    path: `${Routes.Integrations}${Routes.DataSource}`,
-    labelKey: 'setting.dataSources',
-    icon: LucideServer,
-  },
-  {
-    key: 'chat-channel',
-    path: `${Routes.Integrations}${Routes.ChatChannel}`,
-    labelKey: 'setting.chatChannels',
-    icon: LucideBotMessageSquare,
-  },
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: 'data-source',
+          path: `${Routes.Integrations}${Routes.DataSource}`,
+          labelKey: 'setting.dataSources',
+          icon: LucideServer,
+        },
+        {
+          key: 'chat-channel',
+          path: `${Routes.Integrations}${Routes.ChatChannel}`,
+          labelKey: 'setting.chatChannels',
+          icon: LucideBotMessageSquare,
+        },
+      ]),
   {
     key: 'mcp',
     path: `${Routes.Integrations}${Routes.Mcp}`,
@@ -140,22 +153,38 @@ export const IntegrationsNavItem = {
 // Page-level pill tabs rendered above the list pages of a sidebar group.
 export interface PageTabGroup {
   key: NavItemKey.Context | NavItemKey.Application;
-  tabs: { path: string; labelKey: string }[];
+  tabs: { path: string; labelKey: string; icon?: NavIcon }[];
 }
 
 export const PageTabGroups: PageTabGroup[] = [
   {
     key: NavItemKey.Context,
     tabs: [
-      { path: Routes.Datasets, labelKey: 'header.dataset' },
-      { path: Routes.Memories, labelKey: 'header.memories' },
+      {
+        path: Routes.Datasets,
+        labelKey: 'header.dataset',
+        icon: DatabaseZap,
+      },
+      {
+        path: Routes.Memories,
+        labelKey: 'header.memories',
+        icon: CirclePile,
+      },
     ],
   },
   {
     key: NavItemKey.Application,
     tabs: [
-      { path: Routes.Chats, labelKey: 'header.chat' },
-      { path: Routes.Searches, labelKey: 'header.search' },
+      {
+        path: Routes.Chats,
+        labelKey: 'header.chat',
+        icon: MessagesSquare,
+      },
+      {
+        path: Routes.Searches,
+        labelKey: 'header.search',
+        icon: PackageSearch,
+      },
     ],
   },
 ];

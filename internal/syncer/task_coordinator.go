@@ -79,6 +79,10 @@ func (c *TaskCoordinator) Execute(ctx context.Context, taskContext dao.SyncTaskC
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "connector", "[ERROR] Source connection validation failed")
 		return TaskOutcome{}, err
 	}
+	ctx, err = prepareSyncIdentity(ctx, taskContext, connector)
+	if err != nil {
+		return TaskOutcome{}, err
+	}
 
 	recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "connector", "Source connection validated")
 	switch taskContext.Task.TaskType {

@@ -1046,8 +1046,14 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		}
 		common.Info("Database schema migrated successfully")
 	}
+	if err = MigrateConnectorIdentitySchema(ctx, db); err != nil {
+		return fmt.Errorf("failed to migrate connector identity schema: %w", err)
+	}
 	if err = ensureLastLoginTenantColumn(ctx, db); err != nil {
 		return fmt.Errorf("failed to ensure user.last_login_tenant: %w", err)
+	}
+	if err = MigrateChatChannelConversations(ctx, db); err != nil {
+		return err
 	}
 	if err = SeedSystemSettings(ctx, db); err != nil {
 		return fmt.Errorf("failed to seed system settings: %w", err)

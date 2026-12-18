@@ -16,6 +16,7 @@
 
 import message from '@/components/ui/message';
 import { Authorization } from '@/constants/authorization';
+import { ResponseCode } from '@/constants/response';
 import { handleEnterpriseResponseError } from '@/ee/utils/response-private';
 import i18n from '@/locales/config';
 import authorizationUtil, {
@@ -158,6 +159,12 @@ request.interceptors.response.use(
         authorizationUtil.removeAll();
         redirectToLogin();
       }
+    } else if (data?.code === ResponseCode.Warning && !skipErrorNotification) {
+      notification.warning({
+        message: `${i18n.t('message.hint')} : ${data?.code}`,
+        description: data?.message,
+        duration: 3,
+      });
     } else if (data?.code !== 0 && !skipErrorNotification) {
       if (!(await handleEnterpriseResponseError(data, response.config))) {
         notification.error({

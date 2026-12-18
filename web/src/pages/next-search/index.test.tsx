@@ -134,15 +134,17 @@ describe('Search detail layout', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('opens settings automatically when configuration is incomplete', () => {
+  it('keeps the search view visible when configuration is incomplete', () => {
     mockSettingsRequired = true;
     renderSearchPage();
 
-    expect(screen.getByTestId('search-detail-settings')).toBeInTheDocument();
-    expect(screen.queryByTestId('mock-search-home')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('search-menu-search'));
     expect(screen.getByTestId('mock-search-home')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('search-detail-settings'),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('search-menu-settings'));
+    expect(screen.getByTestId('search-detail-settings')).toBeInTheDocument();
   });
 
   it('uses the existing Embed into webpage entry', () => {

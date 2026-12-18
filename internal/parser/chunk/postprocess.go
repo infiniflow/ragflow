@@ -17,8 +17,12 @@
 package chunk
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"ragflow/internal/common"
 	"strings"
+	"unicode/utf8"
 )
 
 type mergeConfig struct {
@@ -40,14 +44,32 @@ type PostprocessOperator struct {
 	filter *filterConfig
 }
 
+func toPostprocessInt(v any) (int, bool) {
+	if v == nil {
+		return 0, false
+	}
+	if _, isBool := v.(bool); isBool {
+		return 0, false
+	}
+	if n, isJSONNum := v.(json.Number); isJSONNum {
+		i, err := n.Int64()
+		return int(i), err == nil
+	}
+	return common.ToInt(v)
+}
+
 func NewPostprocessOperator(config map[string]interface{}) (*PostprocessOperator, error) {
 	op := &PostprocessOperator{}
 
 	// Merge
 	if m, ok := config["merge"].(map[string]interface{}); ok {
 		op.merge = &mergeConfig{}
-		if ts, ok := m["target_size"].(float64); ok {
-			op.merge.TargetSize = int(ts)
+		if rawTS, exists := m["target_size"]; exists {
+			ts, ok := toPostprocessInt(rawTS)
+			if !ok {
+				return nil, fmt.Errorf("invalid target_size %v", rawTS)
+			}
+			op.merge.TargetSize = ts
 		} else {
 			op.merge.TargetSize = 500
 		}
@@ -56,8 +78,12 @@ func NewPostprocessOperator(config map[string]interface{}) (*PostprocessOperator
 	// Filter
 	if f, ok := config["filter"].(map[string]interface{}); ok {
 		op.filter = &filterConfig{}
-		if v, ok := f["min_length"].(float64); ok {
-			op.filter.MinLength = int(v)
+		if rawMin, exists := f["min_length"]; exists {
+			v, ok := toPostprocessInt(rawMin)
+			if !ok {
+				return nil, fmt.Errorf("invalid min_length %v", rawMin)
+			}
+			op.filter.MinLength = v
 		}
 		if v, ok := f["drop_empty"].(bool); ok {
 			op.filter.DropEmpty = v
@@ -94,7 +120,7 @@ func (o *PostprocessOperator) Execute(chunkCtx *ChunkContext) error {
 	// Re-index
 	for i := range chunks {
 		chunks[i].Index = i
-		chunks[i].Size = len(chunks[i].GetContent())
+		chunks[i].Size = utf8.RuneCountInString(chunks[i].GetContent())
 	}
 
 	chunkCtx.ResultChunks = chunks
@@ -163,7 +189,7 @@ func (o *PostprocessOperator) mergeChunks(chunks []ChunkData) []ChunkData {
 		if buf.Len() == 0 {
 			buf.WriteString(c.Content)
 			bufRunes = cRunes
-			bufMeta = c.Metadata
+			bufMeta = maps.Clone(c.Metadata)
 			firstIndex = c.Index
 		} else {
 			// If adding this chunk would exceed target, flush current and start new
@@ -176,7 +202,7 @@ func (o *PostprocessOperator) mergeChunks(chunks []ChunkData) []ChunkData {
 				buf.Reset()
 				buf.WriteString(c.Content)
 				bufRunes = cRunes
-				bufMeta = c.Metadata
+				bufMeta = maps.Clone(c.Metadata)
 				firstIndex = c.Index
 			} else {
 				buf.WriteString(" ")

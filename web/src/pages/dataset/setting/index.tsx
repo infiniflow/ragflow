@@ -42,6 +42,7 @@ import {
 import { FieldErrors, useForm, useFormState, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import ChunkMethodLearnMore from './chunk-method-learn-more';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import LinkDataSource, {
   IDataSourceNodeProps,
 } from './components/link-data-source';
@@ -433,13 +434,17 @@ function DatasetSettingForm() {
                   </div>
                   <GeneralForm></GeneralForm>
 
-                  <Divider />
-                  <LinkDataSource
-                    data={pipelineDataList}
-                    handleLinkOrEditSubmit={handleLinkOrEditSubmit}
-                    unbindFunc={unbindFunc}
-                    handleAutoParse={handleAutoParse}
-                  />
+                  {!IS_DESKTOP_BUILD && (
+                    <>
+                      <Divider />
+                      <LinkDataSource
+                        data={pipelineDataList}
+                        handleLinkOrEditSubmit={handleLinkOrEditSubmit}
+                        unbindFunc={unbindFunc}
+                        handleAutoParse={handleAutoParse}
+                      />
+                    </>
+                  )}
                 </fieldset>
 
                 <Divider />

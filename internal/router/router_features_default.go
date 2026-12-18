@@ -1,0 +1,73 @@
+//go:build !desktop
+
+package router
+
+import "github.com/gin-gonic/gin"
+
+func registerUnauthenticatedFeatureRoutes(apiNoAuth *gin.RouterGroup, r *Router) {
+	apiNoAuth.POST("/auth/login", r.userHandler.LoginByEmail)
+	apiNoAuth.POST("/users", r.userHandler.Register)
+	apiNoAuth.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
+	apiNoAuth.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
+	apiNoAuth.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
+}
+
+func registerPublicAgentRoutes(group *gin.RouterGroup, r *Router) {
+	RegisterPublicAgentWebhookRoutes(group, r.agentHandler)
+}
+
+func registerBetaWorkflowRoutes(apiBetaAuth *gin.RouterGroup, r *Router) {
+	chatBotGroup := apiBetaAuth.Group("/chatbots")
+	chatBotGroup.POST("/:dialog_id/completions", r.botHandler.ChatbotCompletion)
+	chatBotGroup.GET("/:dialog_id/info", r.botHandler.ChatbotInfo)
+
+	agentBotGroup := apiBetaAuth.Group("/agentbots")
+	agentBotGroup.POST("/:agent_id/completions", r.botHandler.AgentbotCompletion)
+	agentBotGroup.GET("/:agent_id/inputs", r.botHandler.AgentbotInputs)
+	agentBotGroup.GET("/:agent_id/logs/:message_id", r.botHandler.GetAgentbotLogs)
+
+	apiBetaAuth.POST("/agents/:canvas_id/upload", r.agentHandler.UploadAgentFile)
+	apiBetaAuth.GET("/agents/attachments/:attachment_id/download", r.agentHandler.DownloadAttachment)
+}
+
+func registerWorkflowRoutes(v1 *gin.RouterGroup, r *Router) {
+	agents := v1.Group("/agents")
+	RegisterAgentRoutes(agents, r.agentHandler)
+	RegisterAgentCancelRoutes(v1.Group("/tasks"), r.agentHandler)
+}
+
+func registerComponentRoute(v1 *gin.RouterGroup, r *Router) {
+	v1.GET("/components", r.componentsHandler.Get)
+}
+
+func registerConnectorRoutes(v1 *gin.RouterGroup, r *Router) {
+	connectors := v1.Group("/connectors")
+	{
+		connectors.GET("", r.connectorHandler.ListConnectors)
+		connectors.POST("", r.connectorHandler.CreateConnector)
+		connectors.GET("/sync-logs", r.connectorHandler.ListSyncLogs)
+		connectors.POST("/google/oauth/web/start", r.connectorHandler.StartGoogleWebOAuth)
+		connectors.POST("/google/oauth/web/result", r.connectorHandler.PollGoogleWebOAuthResult)
+		connectors.POST("/box/oauth/web/start", r.connectorHandler.StartBoxWebOAuth)
+		connectors.POST("/box/oauth/web/result", r.connectorHandler.PollBoxWebOAuthResult)
+		connectors.GET("/:connector_id", r.connectorHandler.GetConnector)
+		connectors.PATCH("/:connector_id", r.connectorHandler.UpdateConnector)
+		connectors.GET("/:connector_id/logs", r.connectorHandler.ListLogs)
+		connectors.DELETE("/:connector_id", r.connectorHandler.DeleteConnector)
+		connectors.POST("/:connector_id/rebuild", r.connectorHandler.RebuildConnector)
+		connectors.POST("/:connector_id/resume-failed-sync", r.connectorHandler.ResumeFailedSync)
+		connectors.POST("/:connector_id/test", r.connectorHandler.TestConnector)
+	}
+}
+
+func registerChatChannelRoutes(v1 *gin.RouterGroup, r *Router) {
+	chatChannel := v1.Group("/chat-channels")
+	{
+		chatChannel.POST("", r.chatChannelHandler.CreateChatChannel)
+		chatChannel.GET("", r.chatChannelHandler.ListChatChannel)
+		chatChannel.GET("/:channel_id", r.chatChannelHandler.GetChatChannel)
+		chatChannel.PATCH("/:channel_id", r.chatChannelHandler.UpdateChatChannel)
+		chatChannel.DELETE("/:channel_id", r.chatChannelHandler.DeleteChatChannel)
+		chatChannel.GET("/:channel_id/runtime", r.chatChannelHandler.GetChatChannelRuntime)
+	}
+}

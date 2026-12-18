@@ -33,7 +33,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"ragflow/internal/admin"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -45,7 +44,6 @@ import (
 	"ragflow/internal/server"
 	apipkg "ragflow/internal/server/api"
 	"ragflow/internal/server/bootstrap"
-	chatterpkg "ragflow/internal/server/chatter"
 	"ragflow/internal/server/config"
 	"ragflow/internal/server/deepdoc"
 	deepdocpkg "ragflow/internal/server/deepdoc"
@@ -480,7 +478,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeStandalone:
 		return standaloneRun(ctx, cancel, arguments, services)
 	case common.ServerTypeAdmin:
-		return admin.Run(ctx, serverType, serverName, arguments)
+		return runAdminServer(ctx, serverType, serverName, arguments)
 	case common.ServerTypeAPI:
 		return apipkg.Run(ctx, serverName, arguments, services)
 	case common.ServerTypeIngestion:
@@ -488,7 +486,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeFileSyncer:
 		return syncer.Run(ctx, serverType, serverName, cancel, arguments)
 	case common.ServerTypeChatter:
-		return chatterpkg.Run(ctx, serverType, arguments)
+		return runChatterServer(ctx, serverType, arguments)
 	default:
 		return fmt.Errorf("unsupported server mode %q", *arguments.Mode)
 	}
@@ -504,7 +502,7 @@ func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bo
 
 	var wg sync.WaitGroup
 
-	for _, mode := range []string{"admin", "api", "ingestor", "syncer", "chatter"} {
+	for _, mode := range standaloneModes() {
 		if runCtx.Err() != nil {
 			break
 		}
@@ -558,7 +556,7 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 		var runErr error
 		switch mode {
 		case "admin":
-			runErr = admin.Run(ctx, common.ServerTypeStandalone, "standalone_admin", &serviceArgs)
+			runErr = runStandaloneAdmin(ctx, &serviceArgs)
 		case "api":
 			runErr = apipkg.Run(ctx, "standalone_api", &serviceArgs, services)
 		case "ingestor":
@@ -566,7 +564,7 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 		case "syncer":
 			runErr = syncer.Run(ctx, common.ServerTypeStandalone, "standalone_syncer", cancel, &serviceArgs)
 		case "chatter":
-			runErr = chatterpkg.Run(ctx, common.ServerTypeStandalone, &serviceArgs)
+			runErr = runStandaloneChatter(ctx, &serviceArgs)
 		}
 		if runErr != nil {
 			if !(errors.Is(runErr, context.Canceled) && ctx.Err() != nil) {

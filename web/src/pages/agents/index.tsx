@@ -207,14 +207,16 @@ export default function Agents() {
               />
             }
           >
-            <AgentCreateMenu
-              actions={createActions}
-              directOnClick={
-                activeType === FlowType.Compiler
-                  ? handleCreateCompilation
-                  : undefined
-              }
-            />
+            {createActions.length > 0 && (
+              <AgentCreateMenu
+                actions={createActions}
+                directOnClick={
+                  activeType === FlowType.Compiler
+                    ? handleCreateCompilation
+                    : undefined
+                }
+              />
+            )}
           </NavGroupListFilterBar>
         </header>
 
