@@ -27,30 +27,36 @@ import {
 } from '@/hooks/use-user-setting-request';
 import { IStats } from '@/interfaces/database/chat';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import message from '../ui/message';
 
 export const useOperateApiKey = (idKey: string, dialogId?: string) => {
   const { removeToken } = useRemoveSystemToken();
   const { createToken, loading: creatingLoading } = useCreateSystemToken();
   const { data: tokenList, loading: listLoading } = useFetchSystemTokenList();
+  const [createdToken, setCreatedToken] = useState('');
 
   const showDeleteConfirm = useShowDeleteConfirm();
 
-  const onRemoveToken = (token: string) => {
+  const onRemoveToken = (keyId: string) => {
     showDeleteConfirm({
-      onOk: () => removeToken(token),
+      onOk: () => removeToken(keyId),
     });
   };
 
-  const onCreateToken = useCallback(() => {
-    createToken({ [idKey]: dialogId });
+  const onCreateToken = useCallback(async () => {
+    const created = await createToken({ [idKey]: dialogId });
+    const token = created?.token;
+    if (typeof token === 'string' && token) {
+      setCreatedToken(token);
+    }
   }, [createToken, idKey, dialogId]);
 
   return {
     removeToken: onRemoveToken,
     createToken: onCreateToken,
     tokenList,
+    createdToken,
     creatingLoading,
     listLoading,
   };

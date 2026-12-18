@@ -17,6 +17,8 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -162,5 +164,173 @@ func TestListAPIKeysMasksToken(t *testing.T) {
 	}
 	if stored.Token != fullToken {
 		t.Errorf("stored token = %q, want the original %q (masking must not write back)", stored.Token, fullToken)
+	}
+}
+
+// listAPIKeyRows serializes ListAPIKeys through JSON so these tests pin the
+// wire contract the web and CLI clients consume, independently of the
+// concrete response struct fields.
+func listAPIKeyRows(t *testing.T, svc *SystemService, ctx context.Context) []map[string]interface{} {
+	t.Helper()
+
+	keys, err := svc.ListAPIKeys(ctx)
+	if err != nil {
+		t.Fatalf("ListAPIKeys: %v", err)
+	}
+	payload, err := json.Marshal(keys)
+	if err != nil {
+		t.Fatalf("marshal ListAPIKeys response: %v", err)
+	}
+	var rows []map[string]interface{}
+	if err := json.Unmarshal(payload, &rows); err != nil {
+		t.Fatalf("unmarshal ListAPIKeys response: %v", err)
+	}
+	return rows
+}
+
+func TestListAPIKeysIdentifierDeletesTheSelectedKey(t *testing.T) {
+	db := setupServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
+		t.Fatalf("failed to migrate api_token: %v", err)
+	}
+	pushServiceDB(t, db)
+
+	fullToken := "ragflow-ZxYwVuTsRqPoNmLkJiHgFeDcBa9876543210"
+	createAPITokenRow(t, db, "tenant-1", "user-1", fullToken, nil)
+	svc := NewSystemService()
+	ctx := serviceTestContext(t, "user-1", "tenant-1")
+
+	rows := listAPIKeyRows(t, svc, ctx)
+	if len(rows) != 1 {
+		t.Fatalf("got %d listed keys, want 1", len(rows))
+	}
+	keyID, ok := rows[0]["key_id"].(string)
+	if !ok || keyID == "" {
+		t.Fatalf("list response missing non-secret key_id: %v", rows[0])
+	}
+	if keyID == fullToken || strings.Contains(keyID, "ragflow-") {
+		t.Fatalf("key_id %q must not expose the token", keyID)
+	}
+	if token, _ := rows[0]["token"].(string); token != "ragf***3210" {
+		t.Fatalf("listed token = %q, want masked ragf***3210", token)
+	}
+
+	if err := svc.DeleteAPIKey(ctx, keyID); err != nil {
+		t.Fatalf("DeleteAPIKey(key_id) error = %v", err)
+	}
+	var count int64
+	if err := db.Model(&entity.APIToken{}).Where("token = ?", fullToken).Count(&count).Error; err != nil {
+		t.Fatalf("count api_token rows: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("key %s remained after deleting by key_id", keyID)
+	}
+}
+
+func TestDeleteAPIKeyRejectsMaskedToken(t *testing.T) {
+	db := setupServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
+		t.Fatalf("failed to migrate api_token: %v", err)
+	}
+	pushServiceDB(t, db)
+
+	fullToken := "ragflow-ZxYwVuTsRqPoNmLkJiHgFeDcBa9876543210"
+	createAPITokenRow(t, db, "tenant-1", "user-1", fullToken, nil)
+	svc := NewSystemService()
+	ctx := serviceTestContext(t, "user-1", "tenant-1")
+
+	masked, _ := listAPIKeyRows(t, svc, ctx)[0]["token"].(string)
+	if masked == "" || masked == fullToken {
+		t.Fatalf("listed token = %q, want masked value", masked)
+	}
+	if err := svc.DeleteAPIKey(ctx, masked); err == nil {
+		t.Fatal("DeleteAPIKey(masked token) = nil, want an error")
+	}
+	var count int64
+	if err := db.Model(&entity.APIToken{}).Where("token = ?", fullToken).Count(&count).Error; err != nil {
+		t.Fatalf("count api_token rows: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("masked delete must leave the active key in place, count = %d", count)
+	}
+}
+
+func TestDeleteAPIKeyUnknownIdentifierReturnsError(t *testing.T) {
+	db := setupServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
+		t.Fatalf("failed to migrate api_token: %v", err)
+	}
+	pushServiceDB(t, db)
+
+	createAPITokenRow(t, db, "tenant-1", "user-1", "ragflow-ZxYwVuTsRqPoNmLkJiHgFeDcBa9876543210", nil)
+	svc := NewSystemService()
+	ctx := serviceTestContext(t, "user-1", "tenant-1")
+
+	if err := svc.DeleteAPIKey(ctx, "0000000000000000000000000000000000000000000000000000000000000000"); err == nil {
+		t.Fatal("DeleteAPIKey(unknown key_id) = nil, want an error")
+	}
+	var count int64
+	if err := db.Model(&entity.APIToken{}).Count(&count).Error; err != nil {
+		t.Fatalf("count api_token rows: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("unknown delete removed rows, count = %d", count)
+	}
+}
+
+func TestDeleteAPIKeyStillAcceptsFullToken(t *testing.T) {
+	db := setupServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
+		t.Fatalf("failed to migrate api_token: %v", err)
+	}
+	pushServiceDB(t, db)
+
+	fullToken := "ragflow-ZxYwVuTsRqPoNmLkJiHgFeDcBa9876543210"
+	createAPITokenRow(t, db, "tenant-1", "user-1", fullToken, nil)
+	svc := NewSystemService()
+	ctx := serviceTestContext(t, "user-1", "tenant-1")
+
+	if err := svc.DeleteAPIKey(ctx, fullToken); err != nil {
+		t.Fatalf("DeleteAPIKey(full token) error = %v", err)
+	}
+	var count int64
+	if err := db.Model(&entity.APIToken{}).Where("token = ?", fullToken).Count(&count).Error; err != nil {
+		t.Fatalf("count api_token rows: %v", err)
+	}
+	if count != 0 {
+		t.Fatal("full-token delete no longer removes the key")
+	}
+}
+
+func TestDeleteAPIKeyIdentifierIsScopedToCaller(t *testing.T) {
+	db := setupServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
+		t.Fatalf("failed to migrate api_token: %v", err)
+	}
+	pushServiceDB(t, db)
+
+	ownerToken := "ragflow-OwnerKey0123456789abcdefghijklmnopq"
+	createAPITokenRow(t, db, "tenant-1", "user-2", ownerToken, nil)
+	svc := NewSystemService()
+	ownerCtx := serviceTestContext(t, "user-2", "tenant-1")
+	otherCtx := serviceTestContext(t, "user-1", "tenant-1")
+
+	ownerRows := listAPIKeyRows(t, svc, ownerCtx)
+	if len(ownerRows) != 1 {
+		t.Fatalf("owner listed %d keys, want 1", len(ownerRows))
+	}
+	keyID, _ := ownerRows[0]["key_id"].(string)
+	if keyID == "" {
+		t.Fatalf("owner list response missing key_id: %v", ownerRows[0])
+	}
+	if err := svc.DeleteAPIKey(otherCtx, keyID); err == nil {
+		t.Fatal("another user deleted the key by key_id, want an error")
+	}
+	var count int64
+	if err := db.Model(&entity.APIToken{}).Where("token = ?", ownerToken).Count(&count).Error; err != nil {
+		t.Fatalf("count api_token rows: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("cross-user delete removed the owner's key, count = %d", count)
 	}
 }

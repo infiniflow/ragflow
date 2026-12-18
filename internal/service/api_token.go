@@ -18,6 +18,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -27,8 +30,13 @@ import (
 	"time"
 )
 
+// ErrAPITokenNotFound is returned when a delete request does not identify a
+// stored key within the caller's tenant and user scope.
+var ErrAPITokenNotFound = errors.New("API key not found")
+
 // APIKeyResponse key response
 type APIKeyResponse struct {
+	KeyID      string     `json:"key_id"`
 	UserID     string     `json:"user_id"`
 	TenantID   string     `json:"tenant_id"`
 	Token      string     `json:"token"`
@@ -57,6 +65,15 @@ func maskAPIToken(token string) string {
 		return "***"
 	}
 	return token[:4] + "***" + token[len(token)-4:]
+}
+
+// apiTokenKeyID derives the stable, non-secret identifier clients use to
+// address a key in list/delete flows (the list response never carries the
+// full token). The domain-separated SHA-256 of the token is deterministic
+// across restarts and cannot be reversed to the credential.
+func apiTokenKeyID(token string) string {
+	sum := sha256.Sum256([]byte("ragflow-api-key-id:" + token))
+	return hex.EncodeToString(sum[:])
 }
 
 // ListAPIKeys lists the caller’s keys in the current tenant.
@@ -89,6 +106,7 @@ func (s *SystemService) ListAPIKeys(ctx context.Context) ([]*APIKeyResponse, err
 		}
 
 		responses[i] = &APIKeyResponse{
+			KeyID:    apiTokenKeyID(key.Token),
 			UserID:   apiTokenUserID(key.UserID),
 			TenantID: key.TenantID,
 			// The full token is returned exactly once, by CreateAPIKey, so
@@ -145,6 +163,7 @@ func (s *SystemService) CreateAPIKey(ctx context.Context, req *CreateAPIKeyReque
 	}
 
 	return &APIKeyResponse{
+		KeyID:      apiTokenKeyID(APIKeyData.Token),
 		UserID:     userID,
 		TenantID:   APIKeyData.TenantID,
 		Token:      APIKeyData.Token,
@@ -165,18 +184,53 @@ func apiTokenUserID(value *string) string {
 	return *value
 }
 
-func (s *SystemService) DeleteAPIKey(ctx context.Context, key string) error {
+func (s *SystemService) DeleteAPIKey(ctx context.Context, identifier string) error {
 	tenantID, err := requireCurrentTenantID(ctx)
 	if err != nil {
 		return err
 	}
-	result := dao.DB.WithContext(ctx).
-		Where("tenant_id = ? AND user_id = ? AND token = ?", tenantID, permission.UserIDFromContext(ctx), key).
-		Delete(&entity.APIToken{})
-	if result.Error == nil && result.RowsAffected > 0 {
-		if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
-			billingService.DeleteRateLimitKeys(ctx, key)
+	userID := permission.UserIDFromContext(ctx)
+
+	// Resolve the identifier inside the caller's scope. Accept the exact
+	// token for older clients as well as the non-secret key_id returned by the
+	// list endpoint. Masked values and unknown identifiers match no row and
+	// must fail instead of reporting a successful delete.
+	var keys []*entity.APIToken
+	if err := dao.DB.WithContext(ctx).
+		Where("tenant_id = ? AND user_id = ?", tenantID, userID).
+		Find(&keys).Error; err != nil {
+		return err
+	}
+	var target *entity.APIToken
+	for _, key := range keys {
+		if key.Token == identifier {
+			target = key
+			break
 		}
 	}
-	return result.Error
+	if target == nil {
+		for _, key := range keys {
+			if apiTokenKeyID(key.Token) == identifier {
+				target = key
+				break
+			}
+		}
+	}
+	if target == nil {
+		return ErrAPITokenNotFound
+	}
+
+	result := dao.DB.WithContext(ctx).
+		Where("tenant_id = ? AND user_id = ? AND token = ?", tenantID, userID, target.Token).
+		Delete(&entity.APIToken{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrAPITokenNotFound
+	}
+	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
+		billingService.DeleteRateLimitKeys(ctx, target.Token)
+	}
+	return nil
 }
