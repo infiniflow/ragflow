@@ -39,28 +39,16 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return nil, fmt.Errorf("email not provided")
 	}
 
-	maxAttempts := 3
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		fmt.Printf("Please input your password: ")
-
-		password, err := ReadPassword()
-
-		if password == "" {
-			if attempt < maxAttempts {
-				fmt.Println("Password cannot be empty, please try again")
-				continue
-			}
-			return nil, fmt.Errorf("no password provided after 3 attempts")
+	// A password parsed from the command line replaces the prompt: prompting
+	// again would discard it, and with stdin at EOF the command fails despite
+	// having received one. Repeating the same credential cannot succeed, so it
+	// gets a single attempt instead of the interactive retry budget.
+	if password, ok := cmd.Params["password"].(string); ok && password != "" {
+		if err := c.VerifyAuth(email, password); err != nil {
+			return nil, fmt.Errorf("authentication failed: %w", err)
 		}
-
-		if err = c.VerifyAuth(email, password); err != nil {
-			if attempt < maxAttempts {
-				fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
-				continue
-			}
-			return nil, fmt.Errorf("authentication failed after %d attempts", maxAttempts)
-		}
-		break
+	} else if err := c.promptAndVerifyPassword(email); err != nil {
+		return nil, err
 	}
 
 	var result SimpleResponse
@@ -95,7 +83,7 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	case AdminMode:
 		baseURL = "/admin/login"
 		httpClient = c.AdminServerClient
-	case APIMode:
+	case APIMode, CommandMode:
 		baseURL = "/auth/login"
 		httpClient = c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 	case IngestorMode:
@@ -120,7 +108,7 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		c.AdminServerClient.LoginToken = &token
 		c.Config.AdminClientConfig.AdminName = &email
 		c.Config.AdminClientConfig.AdminPassword = &password
-	case APIMode:
+	case APIMode, CommandMode:
 		c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken = &token
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserName = &email
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserPassword = &password
@@ -147,7 +135,7 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		pingPath = "/admin/ping"
 		httpClient := c.AdminServerClient
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
-	case APIMode:
+	case APIMode, CommandMode:
 		pingPath = "/system/ping"
 		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
@@ -180,7 +168,7 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		if err = json.Unmarshal(resp.Body, &result); err != nil {
 			return nil, fmt.Errorf("ping admin failed: invalid JSON (%w)", err)
 		}
-	case APIMode:
+	case APIMode, CommandMode:
 		if string(resp.Body) == "pong" {
 			result.Code = 0
 			result.Message = "Pong"

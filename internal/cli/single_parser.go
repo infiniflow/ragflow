@@ -27,9 +27,26 @@ func (p *Parser) parseSingleCommand() (*Command, error) {
 		return p.parseFileSystemCommands()
 	case TokenWS:
 		return p.parseSingleWorkspaceCommand()
+	case TokenLogin:
+		return p.parseSingleLoginUser()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}
+}
+
+// parseSingleLoginUser accepts the LOGIN line the help text advertises for the
+// default prompt. Without this branch the default prompt answered LOGIN with
+// "unknown command", so a user whose rf.yml carries no credentials could never
+// authenticate; the command reuses the API-mode parser and only renames the
+// type so the single-command dispatch table stays the single entry point.
+func (p *Parser) parseSingleLoginUser() (*Command, error) {
+	cmd, err := p.parseAPILoginUser()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Type = "single_login_user"
+
+	return cmd, nil
 }
 
 func (p *Parser) parseSingleWorkspaceCommand() (*Command, error) {
@@ -101,7 +118,7 @@ func (p *Parser) parseSingleUseWorkspace() (*Command, error) {
 	cmd := NewCommand("single_use_workspace")
 	cmd.Params["command"] = p.original
 
-	workspace, err := p.parseIdentifier()
+	workspace, err := p.parseName()
 	if err != nil {
 		return nil, err
 	}
@@ -117,9 +134,8 @@ func (p *Parser) parseSingleNewWorkspace() (*Command, error) {
 	cmd := NewCommand("single_new_workspace")
 	cmd.Params["command"] = p.original
 
-	newWorkspace, err := p.parseIdentifier()
+	newWorkspace, err := p.parseName()
 	if err != nil {
-		fmt.Println(p.curToken.Type)
 		return nil, err
 	}
 
@@ -134,7 +150,7 @@ func (p *Parser) parseSingleDeleteWorkspace() (*Command, error) {
 	cmd := NewCommand("single_delete_workspace")
 	cmd.Params["command"] = p.original
 
-	workspace, err := p.parseIdentifier()
+	workspace, err := p.parseName()
 	if err != nil {
 		return nil, err
 	}
@@ -187,4 +203,13 @@ func (p *Parser) parseSingleShowCurrentWorkspace() (*Command, error) {
 	cmd.Params["command"] = p.original
 
 	return cmd, nil
+}
+
+// parseName accepts a reserved word as a name: a workspace may be called "new"
+// or "find" even though the lexer now reserves those words for commands.
+func (p *Parser) parseName() (string, error) {
+	if !isBareWord(p.curToken.Type) {
+		return "", fmt.Errorf("expected name, got %s", p.curToken.Value)
+	}
+	return p.curToken.Value, nil
 }
