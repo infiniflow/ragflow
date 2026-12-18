@@ -1839,38 +1839,6 @@ func setDifference(left, right map[string]struct{}) []string {
 	return ids
 }
 
-// DeleteDocumentGraph deletes the structure graph of a single document.
-func (s *DatasetArtifactService) DeleteDocumentGraph(ctx context.Context, tenantID, datasetID, documentID string) (int, error) {
-	docEngine := engine.Get()
-	if docEngine == nil {
-		return 0, fmt.Errorf("document engine is not initialized")
-	}
-	filter := map[string]interface{}{
-		"doc_id":              []string{documentID},
-		"scope_kwd":           []string{"doc"},
-		"compile_kwd":         []string{types.CanonicalCompilationKind("knowledge_graph")},
-		"knowledge_graph_kwd": []string{"entity", "relation"},
-	}
-	chunks, _, err := s.searchCompiled(ctx, tenantID, datasetID, filter, []string{"id"}, 0, 10000, nil)
-	if err != nil {
-		return 0, err
-	}
-	if len(chunks) == 0 {
-		return 0, nil
-	}
-	ids := make([]string, 0, len(chunks))
-	for _, c := range chunks {
-		if id, ok := c["id"].(string); ok {
-			ids = append(ids, id)
-		}
-	}
-	cond := map[string]interface{}{"id": ids, "kb_id": datasetID}
-	if _, err := docEngine.DeleteChunks(ctx, cond, wikiIndexName(tenantID), datasetID); err != nil {
-		return 0, err
-	}
-	return len(ids), nil
-}
-
 // ListNavClusters returns the navigation clusters of a dataset. A non-empty
 // keywords value searches the navigation rows instead of limiting the result
 // to root clusters. It delegates to the ES-backed NavService and returns the

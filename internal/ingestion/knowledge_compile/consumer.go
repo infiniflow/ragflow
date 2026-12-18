@@ -823,10 +823,18 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	// completed and deleted is a stale tombstone: the deletion wins, so we skip
 	// its completion.
 	var incoming []kccommon.Product
+	var structureDocs []string
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.28, "loading_products", fmt.Sprintf("Loading products for %d document(s)", len(completed)))
 	for _, e := range completed {
 		if deletedSet[e.DocID] {
 			continue
+		}
+		if len(e.Variants) == 0 ||
+			variantsContain(e.Variants, string(kccommon.VariantStructure)) ||
+			variantsContain(e.Variants, string(kccommon.VariantMindmap)) {
+			if docID := strings.TrimSpace(e.DocID); docID != "" {
+				structureDocs = append(structureDocs, docID)
+			}
 		}
 		docProducts := wikiDiff.productsByDoc[e.DocID]
 		// A0-4: the event's Variants are the authoritative dispatch signal — route
@@ -882,7 +890,7 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	// invalidated by CancelInflight must not write structure rows after a rebuild
 	// has cleared them.
 	if err := c.withWriteLock(ctx, kb, token, func() error {
-		return c.mergeStructureDataset(ctx, tenant, kb, incoming)
+		return c.mergeStructureDatasetWithDocs(ctx, tenant, kb, incoming, structureDocs)
 	}); err != nil {
 		if errors.Is(err, errClaimSuperseded) {
 			common.Info("knowledge_compile: batch stale before structure merge, aborting (rewrite barrier)",
@@ -1770,6 +1778,66 @@ func structureDocumentIDsFromProducts(products []kccommon.Product) []string {
 	return docIDs
 }
 
+// augmentStructureScopesFromExistingRows recovers structure scopes for
+// completed documents that no longer have any document-level structure
+// products. Existing dataset rows still name the document in source_doc_ids;
+// their template/kind identifies the scope that must be rebuilt (and retracted
+// if no contributor remains). The recovered template ids also scope the
+// document-product load and the dataset graph version attribution.
+func augmentStructureScopesFromExistingRows(scopes map[structureScopeKey]bool, templateIDs []string, hasLegacy bool, documentIDs []string, existing []map[string]interface{}, completedDocs []string) (map[structureScopeKey]bool, []string, bool, []string) {
+	if scopes == nil {
+		scopes = make(map[structureScopeKey]bool)
+	}
+	wantedDocs := make(map[string]bool, len(completedDocs))
+	for _, docID := range completedDocs {
+		if id := strings.TrimSpace(docID); id != "" {
+			wantedDocs[id] = true
+		}
+	}
+	if len(wantedDocs) == 0 {
+		return scopes, templateIDs, hasLegacy, documentIDs
+	}
+	seenTemplates := make(map[string]bool, len(templateIDs))
+	for _, id := range templateIDs {
+		seenTemplates[id] = true
+	}
+	seenDocs := make(map[string]bool, len(documentIDs))
+	for _, id := range documentIDs {
+		seenDocs[id] = true
+	}
+	for _, row := range existing {
+		var matchedDocs []string
+		for _, docID := range firstStringSlice(row["source_doc_ids"]) {
+			docID = strings.TrimSpace(docID)
+			if wantedDocs[docID] {
+				matchedDocs = append(matchedDocs, docID)
+			}
+		}
+		if len(matchedDocs) == 0 {
+			continue
+		}
+		scopes[structureScopeOfRow(row)] = true
+		if ids := firstStringSlice(row["compilation_template_ids"]); len(ids) > 0 {
+			if templateID := strings.TrimSpace(ids[0]); templateID != "" && !seenTemplates[templateID] {
+				seenTemplates[templateID] = true
+				templateIDs = append(templateIDs, templateID)
+			}
+		} else {
+			hasLegacy = true
+		}
+		for _, docID := range matchedDocs {
+			if docID == "" || seenDocs[docID] {
+				continue
+			}
+			seenDocs[docID] = true
+			documentIDs = append(documentIDs, docID)
+		}
+	}
+	sort.Strings(templateIDs)
+	sort.Strings(documentIDs)
+	return scopes, templateIDs, hasLegacy, documentIDs
+}
+
 // structureBucketsFromProducts groups structure/mindmap products into dataset
 // buckets by template, identity and compile kind. Every structure-kind doc row
 // participates regardless of template config.
@@ -1890,15 +1958,35 @@ func bucketTemplateIDs(buckets []StructureBucket) []string {
 // source doc/chunk sets into one StructureBucket per group, and write
 // scope_kwd="dataset" rows via WriteMergedStructure.
 func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string, products []kccommon.Product) error {
+	return c.mergeStructureDatasetWithDocs(ctx, tenant, kb, products, nil)
+}
+
+// mergeStructureDatasetWithDocs additionally accepts the documents whose
+// structure/mindmap compile completed in this batch. When one of them has no
+// remaining structure products (e.g. the manual graph edit removed its last
+// entity/relation), the batch has no scope to derive from products. We then
+// recover the affected scopes from the existing dataset rows that still name
+// the document as a source, so the rebuild can retract its old rows.
+func (c *Consumer) mergeStructureDatasetWithDocs(ctx context.Context, tenant, kb string, products []kccommon.Product, completedStructureDocs []string) error {
 	common.Info("knowledge_compile: mergeStructureDataset entry",
 		zap.String("kb_id", kb),
 		zap.Int("products", len(products)))
 	buckets := structureBucketsFromProducts(products)
 	scopes, templateIDs, hasLegacy := structureScopesFromProducts(products)
 	documentIDs := structureDocumentIDsFromProducts(products)
-	if reconciler, ok := c.writer.(structureReconcileWriter); ok && len(scopes) > 0 {
-		if docReader, ok := c.reader.(structureDocProductReader); ok {
-			return c.reconcileStructureDataset(ctx, tenant, kb, scopes, templateIDs, documentIDs, hasLegacy, reconciler, docReader)
+	if reconciler, ok := c.writer.(structureReconcileWriter); ok {
+		if docReader, ok := c.reader.(structureDocProductReader); ok && (len(scopes) > 0 || len(completedStructureDocs) > 0) {
+			existing, err := reconciler.LoadMergedStructureRows(ctx, tenant, kb)
+			if err != nil {
+				return err
+			}
+			if len(completedStructureDocs) > 0 {
+				scopes, templateIDs, hasLegacy, documentIDs = augmentStructureScopesFromExistingRows(
+					scopes, templateIDs, hasLegacy, documentIDs, existing, completedStructureDocs)
+			}
+			if len(scopes) > 0 {
+				return c.reconcileStructureDataset(ctx, tenant, kb, scopes, templateIDs, documentIDs, hasLegacy, reconciler, docReader, existing)
+			}
 		}
 	}
 	relations := 0
@@ -1934,7 +2022,7 @@ func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string,
 // reconcileStructureDataset rebuilds the dataset rows of the given structure
 // scopes from every contributing document's current document-level rows and
 // removes dataset rows whose identity no longer has any contributor.
-func (c *Consumer) reconcileStructureDataset(ctx context.Context, tenant, kb string, scopes map[structureScopeKey]bool, templateIDs, documentIDs []string, hasLegacy bool, rw structureReconcileWriter, reader structureDocProductReader) error {
+func (c *Consumer) reconcileStructureDataset(ctx context.Context, tenant, kb string, scopes map[structureScopeKey]bool, templateIDs, documentIDs []string, hasLegacy bool, rw structureReconcileWriter, reader structureDocProductReader, existing []map[string]interface{}) error {
 	filterTemplateIDs := templateIDs
 	if hasLegacy {
 		// Legacy rows carry no compilation_template_ids, so a template-id filter
@@ -1973,10 +2061,6 @@ func (c *Consumer) reconcileStructureDataset(ctx context.Context, tenant, kb str
 	for i := range buckets {
 		b := buckets[i]
 		liveIDs[structureBucketIdentity(b)] = datasetLevelStructureID(tenant, kb, structureTemplateIdentity(b.TemplateID, b.TemplateKind), b.Name, b.Type, b.CompileKwd, b.RelationType)
-	}
-	existing, err := rw.LoadMergedStructureRows(ctx, tenant, kb)
-	if err != nil {
-		return err
 	}
 	removeSeen := make(map[string]bool)
 	var removeIDs []string

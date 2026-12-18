@@ -156,6 +156,37 @@ func TestMergeStructureDatasetReconcilesToEmptyWhenAllEntitiesRemoved(t *testing
 // TestMergeStructureDatasetLegacyScopeLoadsAllTemplates covers legacy rows
 // without compilation_template_ids: the reader must be queried without a
 // template-id filter so those rows are visible to the reconcile.
+// TestMergeStructureDatasetWithDocsRetractsDocWithoutProducts covers deleting a
+// document's last entity/relation: the merge batch carries no structure product
+// for that doc, so the scope must be recovered from the existing dataset rows
+// or the rebuild would be skipped and the dataset graph would keep stale rows.
+func TestMergeStructureDatasetWithDocsRetractsDocWithoutProducts(t *testing.T) {
+	keepID := datasetLevelStructureID("t1", "kb1", "tpl1", "Keep", "component", "graph", "")
+	oldRow := structureDatasetRow("old-id", "tpl1", "graph", "entity", "Old")
+	keepRow := structureDatasetRow(keepID, "tpl1", "graph", "entity", "Keep")
+	keepRow["source_doc_ids"] = []string{"d2"}
+	fw := &reconcileFakeWriter{existingRows: []map[string]interface{}{oldRow, keepRow}}
+	reader := &reconcileFakeReader{structureProducts: []kccommon.Product{
+		structureDocEntity("d2", "tpl1", "knowledge_graph", "Keep", "keep description"),
+	}}
+	c := &Consumer{writer: fw, reader: reader}
+	if err := c.mergeStructureDatasetWithDocs(context.Background(), "t1", "kb1", nil, []string{"d1"}); err != nil {
+		t.Fatalf("mergeStructureDatasetWithDocs: %v", err)
+	}
+	if fw.reconcileCalls != 1 {
+		t.Fatalf("ReconcileStructure calls = %d, want 1", fw.reconcileCalls)
+	}
+	if got, want := reconcileBucketNames(fw.reconcileBuckets), []string{"Keep"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("reconciled buckets = %v, want %v", got, want)
+	}
+	if got, want := fw.reconcileRemove, []string{"old-id"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("removeIDs = %v, want %v", got, want)
+	}
+	if len(reader.requestedTemplates) != 1 || !reflect.DeepEqual(reader.requestedTemplates[0], []string{"tpl1"}) {
+		t.Fatalf("reader template filter = %v, want [[tpl1]]", reader.requestedTemplates)
+	}
+}
+
 func TestMergeStructureDatasetLegacyScopeLoadsAllTemplates(t *testing.T) {
 	fw := &reconcileFakeWriter{}
 	reader := &reconcileFakeReader{structureProducts: []kccommon.Product{

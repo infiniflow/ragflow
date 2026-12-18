@@ -822,36 +822,3 @@ func (h *DatasetArtifactHandler) GetDocumentClaims(c *gin.Context) {
 	}
 	common.RespondSuccess(c, gin.H{"claims": claims, "total": total, "offset": offset, "limit": limit}, "success")
 }
-
-// DeleteDocumentGraph handles DELETE /documents/<document_id>/structure/graph — delete document structure graph.
-func (h *DatasetArtifactHandler) DeleteDocumentGraph(c *gin.Context) {
-	common.StartOperationLog(c, "delete_dataset_document_graph")
-	defer common.FinishOperationLog(c)
-
-	_, code, msg := GetUser(c)
-	if code != common.CodeSuccess {
-		common.RespondError(c, code, msg)
-		return
-	}
-	datasetID := c.Param("dataset_id")
-	documentID := c.Param("document_id")
-	kb, err := h.datasetSvc.GetKnowledgebaseByID(c.Request.Context(), datasetID)
-	if err != nil || kb == nil {
-		if err != nil && !dao.IsNotFoundErr(err) {
-			common.RespondError(c, common.CodeServerError, "failed to resolve dataset")
-		} else {
-			common.RespondError(c, common.CodeNotFound, "dataset not found")
-		}
-		return
-	}
-	if err := checkDocumentGraphWrite(c, documentID); err != nil {
-		respondPermissionError(c, err, true)
-		return
-	}
-	n, err := h.svc.DeleteDocumentGraph(c.Request.Context(), kb.TenantID, datasetID, documentID)
-	if err != nil {
-		common.RespondError(c, common.CodeDataError, err.Error())
-		return
-	}
-	common.RespondSuccess(c, gin.H{"deleted": n}, "success")
-}

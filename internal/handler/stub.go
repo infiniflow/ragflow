@@ -154,3 +154,15 @@ func (h *DatasetArtifactHandler) UpdateDocumentGraph(c *gin.Context) {
 	}
 	common.RespondError(c, common.CodeForbidden, "document graph editing is only available in the enterprise edition")
 }
+
+// DeleteDocumentGraph is only available in the enterprise edition.
+func (h *DatasetArtifactHandler) DeleteDocumentGraph(c *gin.Context) {
+	common.StartOperationLog(c, "delete_dataset_document_graph")
+	defer common.FinishOperationLog(c)
+
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	common.RespondError(c, common.CodeForbidden, "document graph editing is only available in the enterprise edition")
+}
