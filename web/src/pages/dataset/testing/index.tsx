@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   CardContent,
   CardDescription,
@@ -28,7 +44,7 @@ export default function RetrievalTesting() {
         </header>
       </CardHeader>
 
-      <CardContent className="flex-1 min-h-0 overflow-hidden p-0 grid grid-rows-1 grid-cols-2 divide-x-0.5">
+      <CardContent className="flex-1 min-h-0 overflow-hidden p-0 grid grid-rows-1 grid-cols-2 divide-x-0.5 divide-border-button">
         <article className="min-h-0 min-w-0 flex flex-col">
           <header className="px-5 py-3 shrink-0">
             <h2 className="font-semibold text-base leading-8">

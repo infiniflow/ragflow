@@ -27,6 +27,8 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+
+	"go.uber.org/zap"
 )
 
 // KBDocIDsMap maps a KB ID to its document IDs.
@@ -141,7 +143,14 @@ func (s *MetadataService) SearchMetadata(ctx context.Context, kbID, tenantID str
 // SearchMetadataByKBs searches each tenant's metadata store, with size as the
 // per-tenant limit and the KB filter scoped to that tenant.
 func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []string, size int) (*SearchMetadataResponse, error) {
+	return s.searchMetadataByKBs(ctx, kbIDs, size, nil)
+}
+
+func (s *MetadataService) searchMetadataByKBs(ctx context.Context, kbIDs []string, size int, docIDs []string) (*SearchMetadataResponse, error) {
 	if len(kbIDs) == 0 {
+		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
+	}
+	if docIDs != nil && len(docIDs) == 0 {
 		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
 	}
 
@@ -159,11 +168,100 @@ func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []strin
 				"kb_id": group.KBIDs,
 			},
 		}
+		if docIDs != nil {
+			searchReq.Filter["id"] = docIDs
+		}
 		searchResult, err := s.docEngine.SearchMetadata(ctx, searchReq)
 		if err != nil {
 			return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
 		}
+		// An engine that answers nothing holds nothing: "no record" must not
+		// turn into a nil-dereference on the way to the caller.
+		if searchResult == nil {
+			continue
+		}
 		response.MetadataRecords = append(response.MetadataRecords, searchResult.MetadataRecords...)
+	}
+	return response, nil
+}
+
+// metadataScanPageSize is the page size of a full metadata scan.
+const metadataScanPageSize = 1000
+
+// searchAllMetadataByKBs reads every metadata row of the given datasets: via
+// MetadataRowWalker when the engine supports it, a single snapshot on
+// OpenGauss, otherwise offset paging.
+func (s *MetadataService) searchAllMetadataByKBs(ctx context.Context, kbIDs []string) (*SearchMetadataResponse, error) {
+	if len(kbIDs) == 0 {
+		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
+	}
+	if s == nil || s.docEngine == nil {
+		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
+	}
+
+	groups, err := dao.GroupKBIDsByTenant(ctx, dao.DB, kbIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SearchMetadataResponse{MetadataRecords: make([]map[string]interface{}, 0)}
+	for _, group := range groups {
+		filter := map[string]interface{}{"kb_id": group.KBIDs}
+		if walker, ok := s.docEngine.(types.MetadataRowWalker); ok {
+			walkErr := walker.WalkMetadata(ctx, group.TenantID, group.KBIDs, func(rows []map[string]interface{}) error {
+				response.MetadataRecords = append(response.MetadataRecords, rows...)
+				return nil
+			})
+			if walkErr != nil {
+				return nil, fmt.Errorf("metadata scan for tenant %s failed: %w", group.TenantID, walkErr)
+			}
+			continue
+		}
+		if engine.Type(s.docEngine) == engine.EngineOpenGauss {
+			searchResult, err := s.docEngine.SearchMetadata(ctx, &types.SearchMetadataRequest{
+				TenantID: group.TenantID,
+				Limit:    math.MaxInt,
+				Filter:   filter,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
+			}
+			if searchResult == nil {
+				continue
+			}
+			response.MetadataRecords = append(response.MetadataRecords, searchResult.MetadataRecords...)
+			continue
+		}
+		for offset := 0; ; {
+			searchResult, err := s.docEngine.SearchMetadata(ctx, &types.SearchMetadataRequest{
+				TenantID: group.TenantID,
+				Offset:   offset,
+				Limit:    metadataScanPageSize,
+				Filter:   filter,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
+			}
+			if searchResult == nil || len(searchResult.MetadataRecords) == 0 {
+				break
+			}
+			response.MetadataRecords = append(response.MetadataRecords, searchResult.MetadataRecords...)
+			offset += len(searchResult.MetadataRecords)
+			// The backend's exact total is the stop condition that cannot lie:
+			// a short page does not prove the set ended (an engine may cap the
+			// page), and stopping early would hand back a truncated universe
+			// dressed up as complete. Without a total, the short page remains
+			// the only signal there is.
+			if searchResult.Total > 0 {
+				if int64(offset) >= searchResult.Total {
+					break
+				}
+				continue
+			}
+			if len(searchResult.MetadataRecords) < metadataScanPageSize {
+				break
+			}
+		}
 	}
 	return response, nil
 }
@@ -228,26 +326,99 @@ func (s *MetadataService) DeclaredMetadataFields(ctx context.Context, kbIDs []st
 	return out, nil
 }
 
-// GetFlattedMetaByKBs returns flattened metadata in the format:
-// {field_name: {value: [doc_ids]}}
+// metadataFlatReadLimit bounds GetFlattedMetaByKBs.
+const metadataFlatReadLimit = 10000
+
+// GetFlattedMetaByKBs returns flattened metadata ({field: {value: [doc ids]}})
+// from a bounded read (at most metadataFlatReadLimit rows, no document
+// universe). It is for key/value discovery, not for answering filters; filter
+// paths use GetFlattedMetaByKBsWithDocIDs.
 func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []string) (common.MetaData, error) {
-	if len(kbIDs) == 0 {
+	if len(kbIDs) == 0 || s == nil || s.docEngine == nil {
+		return make(common.MetaData), nil
+	}
+	return s.getFlattedMetaByKBs(ctx, kbIDs, nil)
+}
+
+// GetFlattedMetaByKBsForDocuments returns flattened metadata only for the
+// supplied document IDs. Callers must resolve those IDs through document
+// authorization before calling this method.
+func (s *MetadataService) GetFlattedMetaByKBsForDocuments(ctx context.Context, kbIDs, docIDs []string) (common.MetaData, error) {
+	if len(docIDs) == 0 {
+		return make(common.MetaData), nil
+	}
+	return s.getFlattedMetaByKBs(ctx, kbIDs, docIDs)
+}
+
+func (s *MetadataService) getFlattedMetaByKBs(ctx context.Context, kbIDs, docIDs []string) (common.MetaData, error) {
+	if len(kbIDs) == 0 || s == nil || s.docEngine == nil {
+		return make(common.MetaData), nil
+	}
+	if docIDs != nil && len(docIDs) == 0 {
 		return make(common.MetaData), nil
 	}
 
-	limit := 10000
+	limit := metadataFlatReadLimit
 	if engine.Type(s.docEngine) == engine.EngineOpenGauss {
 		// Read each tenant's complete result in one repeatable-read snapshot.
 		limit = math.MaxInt
 	}
-	result, err := s.SearchMetadataByKBs(ctx, kbIDs, limit)
+	result, err := s.searchMetadataByKBs(ctx, kbIDs, limit, docIDs)
 	if err != nil {
 		return nil, err
 	}
+	if result == nil {
+		return make(common.MetaData), nil
+	}
+	meta, _, _ := flattenMetadataRecords(result.MetadataRecords)
+	return meta, nil
+}
 
+// GetFlattedMetaByKBsWithDocIDs returns the flattened metadata and the complete
+// document universe (metadata rows plus documents with no row at all).
+func (s *MetadataService) GetFlattedMetaByKBsWithDocIDs(ctx context.Context, kbIDs []string) (common.MetaData, []string, error) {
+	return s.GetFlattedMetaForFilter(ctx, kbIDs, true)
+}
+
+// GetFlattedMetaForFilter reads the full metadata store and returns the flattened
+// metadata plus the document universe. When needDocUniverse is false the
+// document-table read is skipped and the universe only names metadata-row docs.
+func (s *MetadataService) GetFlattedMetaForFilter(ctx context.Context, kbIDs []string, needDocUniverse bool) (common.MetaData, []string, error) {
+	if len(kbIDs) == 0 {
+		return make(common.MetaData), []string{}, nil
+	}
+
+	result, err := s.searchAllMetadataByKBs(ctx, kbIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	flattedMeta, docIDs, seenDocs := flattenMetadataRecords(result.MetadataRecords)
+	if needDocUniverse {
+		docIDs = append(docIDs, s.documentUniverse(ctx, kbIDs, seenDocs)...)
+	}
+	return flattedMeta, docIDs, nil
+}
+
+// Loader returns a lazy MetaDataLoader for these datasets.
+func (s *MetadataService) Loader(kbIDs []string) MetaDataLoader {
+	return func(ctx context.Context) (common.MetaData, []string, error) {
+		if s == nil || s.docEngine == nil {
+			return nil, nil, nil
+		}
+		return s.GetFlattedMetaByKBsWithDocIDs(ctx, kbIDs)
+	}
+}
+
+// flattenMetadataRecords turns store rows into {field: {value: [doc ids]}} and
+// collects the documents the rows name in first-seen order (as both a slice
+// and a set).
+func flattenMetadataRecords(records []map[string]interface{}) (common.MetaData, []string, map[string]struct{}) {
 	flattedMeta := make(common.MetaData)
+	docIDs := make([]string, 0, len(records))
+	seenDocs := make(map[string]struct{}, len(records))
 
-	for _, chunk := range result.MetadataRecords {
+	for _, chunk := range records {
 		// Extract doc_id from chunk
 		docID := ""
 		if id, ok := chunk["id"].(string); ok {
@@ -258,6 +429,10 @@ func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []strin
 
 		if docID == "" {
 			continue
+		}
+		if _, seen := seenDocs[docID]; !seen {
+			seenDocs[docID] = struct{}{}
+			docIDs = append(docIDs, docID)
 		}
 
 		// Extract metadata fields
@@ -279,7 +454,7 @@ func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []strin
 
 			valueMap := flattedMeta[fieldName]
 
-			// Handle string, number (float64/int), and list of string/number
+			// Handle string, number (float64/int), boolean, and a list of them
 			switch v := fieldValue.(type) {
 			case string:
 				// Single string value (including time strings)
@@ -291,7 +466,7 @@ func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []strin
 					}
 				}
 			case float64:
-				// Numeric value - convert to string (matching Python's str())
+				// Numeric value - convert to string
 				strVal := strconv.FormatFloat(v, 'f', -1, 64)
 				if _, exists := valueMap[strVal]; !exists {
 					valueMap[strVal] = []string{docID}
@@ -301,6 +476,16 @@ func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []strin
 			case int:
 				// Integer value - convert to string
 				strVal := fmt.Sprintf("%d", v)
+				if _, exists := valueMap[strVal]; !exists {
+					valueMap[strVal] = []string{docID}
+				} else {
+					valueMap[strVal] = appendDocID(valueMap[strVal], docID)
+				}
+			case bool:
+				// A boolean is a value like any other: both engines index it
+				// ("false" is neither "" nor absent), so dropping it here made
+				// `empty` report a document that holds `false` as empty.
+				strVal := strconv.FormatBool(v)
 				if _, exists := valueMap[strVal]; !exists {
 					valueMap[strVal] = []string{docID}
 				} else {
@@ -332,32 +517,145 @@ func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []strin
 						} else {
 							valueMap[strVal] = appendDocID(valueMap[strVal], docID)
 						}
+					case bool:
+						strVal := strconv.FormatBool(itemVal)
+						if _, exists := valueMap[strVal]; !exists {
+							valueMap[strVal] = []string{docID}
+						} else {
+							valueMap[strVal] = appendDocID(valueMap[strVal], docID)
+						}
 					}
 				}
 			}
 		}
 	}
 
-	return flattedMeta, nil
+	return flattedMeta, docIDs, seenDocs
 }
 
-// FilterDocIDsByMetaPushdown runs ONLY the metadata-index push-down, which is the first
-// half of the agentic metadata_search pipeline (the caller falls back to
-// GetFlattedMetaByKBs + ApplyMetaFilter when the push-down is not viable).
+// documentUniverse returns the documents of the given datasets that the
+// metadata store holds no row for. `empty` is true of every key on such a
+// document — it never held a value — but a store-only universe cannot name it,
+// so `empty` used to answer with the documents that merely have a row whose
+// meta_fields lacks the key.
 //
-// ok=false means the push-down is not viable or errored; ok=true with an empty slice is
-// the definitive "no document matches". That split is the engine's own contract
-// (engine.DocEngine.FilterDocIdsByMetaPushdown returns nil for "not viable"), surfaced
-// here so the caller does not have to reach into the engine itself.
+// Best effort: a failed read leaves the universe as the metadata rows alone.
+// That direction is safe — a row without the key is still a genuinely empty
+// document, so the answer can come up short, never return a document that has
+// the value. known is extended in place with the ids added.
+func (s *MetadataService) documentUniverse(ctx context.Context, kbIDs []string, known map[string]struct{}) []string {
+	if len(kbIDs) == 0 || dao.DB == nil {
+		return nil
+	}
+	rows, err := dao.NewDocumentDAO().GetAllDocIDsByKBIDs(ctx, dao.DB, kbIDs)
+	if err != nil {
+		common.Warn("metadata universe: document ids could not be read; empty/not empty only see documents that have metadata",
+			zap.Strings("kb_ids", kbIDs), zap.Error(err))
+		return nil
+	}
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		id := row["id"]
+		if id == "" {
+			continue
+		}
+		if _, exists := known[id]; exists {
+			continue
+		}
+		known[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// FilterDocIDsByMetaPushdown runs the metadata-index push-down. ok=false means
+// not viable or errored; ok=true with an empty slice is a definitive no-match.
+// For `empty`, rowlessDocumentIDs adds the documents the index has no row for.
 func (s *MetadataService) FilterDocIDsByMetaPushdown(ctx context.Context, kbIDs []string, filters []map[string]any, logic string) ([]string, bool) {
+	return s.filterDocIDsByMetaPushdown(ctx, kbIDs, filters, logic, nil)
+}
+
+// FilterDocIDsByMetaPushdownWithTypes is FilterDocIDsByMetaPushdown for callers
+// that already resolved the datasets' field types (avoids a second query).
+func (s *MetadataService) FilterDocIDsByMetaPushdownWithTypes(ctx context.Context, kbIDs []string, filters []map[string]any, logic string, fieldTypes map[string]string) ([]string, bool) {
+	return s.filterDocIDsByMetaPushdown(ctx, kbIDs, filters, logic, fieldTypes)
+}
+
+// filterDocIDsByMetaPushdown is the shared body; nil fieldTypes means the types
+// are read only when metaFiltersNeedFieldTypes requires them.
+func (s *MetadataService) filterDocIDsByMetaPushdown(ctx context.Context, kbIDs []string, filters []map[string]any, logic string, fieldTypes map[string]string) ([]string, bool) {
 	if s == nil || s.docEngine == nil || len(kbIDs) == 0 || len(filters) == 0 {
+		return nil, false
+	}
+	if fieldTypes == nil && metaFiltersNeedFieldTypes(filters) {
+		resolved, err := s.GetMetadataFieldTypeNames(ctx, kbIDs)
+		if err != nil {
+			return nil, false
+		}
+		fieldTypes = resolved
+	}
+	if !canPushDownMetaFiltersWithTypes(filters, fieldTypes) {
 		return nil, false
 	}
 	docIDs := s.docEngine.FilterDocIdsByMetaPushdown(ctx, dao.DB, kbIDs, filters, logic)
 	if docIDs == nil {
 		return nil, false
 	}
-	return docIDs, true
+	if !metaFilterMatchesRowlessDocs(filters, logic) {
+		return docIDs, true
+	}
+	rowless, ok := s.rowlessDocumentIDs(ctx, kbIDs, filters)
+	if !ok {
+		return nil, false
+	}
+	// The two halves cannot overlap: one is "has a row", the other "has none".
+	return append(docIDs, rowless...), true
+}
+
+// rowlessDocumentIDs returns the dataset documents the metadata index has no
+// row for. Rows are enumerated as empty OR not-empty on one key; ok=false means
+// the read failed or overflowed the push-down cap, so the caller falls back to
+// the in-memory filter.
+func (s *MetadataService) rowlessDocumentIDs(ctx context.Context, kbIDs []string, filters []map[string]any) ([]string, bool) {
+	key := ""
+	for _, filter := range filters {
+		if op, _ := filter["op"].(string); common.NormalizeOperator(op) == "empty" {
+			key, _ = filter["key"].(string)
+			break
+		}
+	}
+	if key == "" || dao.DB == nil {
+		return nil, false
+	}
+	rows := s.docEngine.FilterDocIdsByMetaPushdown(ctx, dao.DB, kbIDs, []map[string]any{
+		{"key": key, "op": "empty"},
+		{"key": key, "op": "not empty"},
+	}, "or")
+	if rows == nil {
+		return nil, false
+	}
+	documents, err := dao.NewDocumentDAO().GetAllDocIDsByKBIDs(ctx, dao.DB, kbIDs)
+	if err != nil {
+		common.Warn("metadata push-down: document ids could not be read; `empty` cannot see documents without metadata",
+			zap.Strings("kb_ids", kbIDs), zap.Error(err))
+		return nil, false
+	}
+	hasRow := make(map[string]struct{}, len(rows))
+	for _, id := range rows {
+		hasRow[id] = struct{}{}
+	}
+	out := make([]string, 0, len(documents))
+	for _, document := range documents {
+		id := document["id"]
+		if id == "" {
+			continue
+		}
+		if _, ok := hasRow[id]; ok {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out, true
 }
 
 // CollectDocIDsByKB collects unique (kb_id, doc_id) pairs from chunks.

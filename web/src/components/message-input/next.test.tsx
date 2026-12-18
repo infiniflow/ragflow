@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { fireEvent, render, screen } from '@testing-library/react';
 import { NextMessageInput } from './next';
 
@@ -27,6 +43,8 @@ type InputOverrides = {
   value?: string;
   sendDisabled?: boolean;
   sendLoading?: boolean;
+  allowQueue?: boolean;
+  onSendQueued?: () => void;
   isUploading?: boolean;
   showUploadIcon?: boolean;
   showReasoning?: boolean;
@@ -81,6 +99,24 @@ afterEach(() => {
 });
 
 describe('NextMessageInput', () => {
+  it('targets the queued head without submitting the draft or its IME input', () => {
+    const onSendQueued = jest.fn();
+    renderInput({ sendLoading: true, allowQueue: true, onSendQueued });
+    const input = screen.getByTestId('chat-textarea');
+    const combo = { key: 'Enter', ctrlKey: true, shiftKey: true };
+    fireEvent.keyDown(input, { ...combo, isComposing: true });
+    fireEvent.keyDown(input, { ...combo, repeat: true });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(onSendQueued).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, combo);
+    expect(onSendQueued).toHaveBeenCalledTimes(1);
+    expect(mockOnPressEnter).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+    expect(mockOnPressEnter).toHaveBeenCalledWith(
+      expect.objectContaining({ immediate: true }),
+    );
+  });
+
   it('shows the upload and conditionally enabled web search actions', async () => {
     renderInput({ showInternet: true });
     openAddMenu();

@@ -52,6 +52,8 @@ type AgentDeltaSink func(contentDelta, thinkingDelta string)
 // opened by the consuming Message node.
 type DeferredStream struct {
 	Open func(context.Context, AgentDeltaSink) (map[string]any, error)
+	// Shared consumers render complete templates instead of interleaving deltas.
+	Shared bool
 }
 
 func IsDeferredStream(v any) bool {
@@ -92,6 +94,7 @@ type deferredNodeRegistry struct {
 // component invocation without leaking internal flags into DSL parameters.
 type ComponentExecutionOptions struct {
 	DeferAgentToMessage        bool
+	ShareAgentResult           bool
 	DeferLLMToMessage          bool
 	SuppressAgentMessageEvents bool
 }
@@ -161,11 +164,19 @@ func CompleteAllDeferredNodes(ctx context.Context, errs ...error) {
 	}
 }
 
+// WithAgentDeltaSink gives the consuming Message control of presentation.
+// A nil sink requests only the final result and must still mask the service emitter.
 func WithAgentDeltaSink(ctx context.Context, sink AgentDeltaSink) context.Context {
-	if sink == nil {
-		return ctx
-	}
 	return context.WithValue(ctx, agentDeltaSinkCtxKey{}, &agentDeltaSinkState{sink: sink})
+}
+
+// WithoutAgentMessageEmission detaches the visible Agent message emitter and
+// deferred delta sink from ctx. Nested Agents invoked as tools own no visible
+// stream: they must not emit into or reset their parent's emission scope.
+func WithoutAgentMessageEmission(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, agentDeltaSinkCtxKey{}, (*agentDeltaSinkState)(nil))
+	ctx = context.WithValue(ctx, agentMessageEmitterCtxKey{}, (*agentMessageEmitterState)(nil))
+	return ctx
 }
 
 func agentDeltaSinkFromContext(ctx context.Context) *agentDeltaSinkState {
@@ -179,6 +190,20 @@ func agentDeltaSinkFromContext(ctx context.Context) *agentDeltaSinkState {
 // before invoking a component.
 func WithState(ctx context.Context, s *CanvasState) context.Context {
 	return context.WithValue(ctx, stateCtxKey{}, s)
+}
+
+type componentDebugCtxKey struct{}
+
+// WithComponentDebug marks a single-component debug run, where the submitted
+// form values stand in for upstream outputs.
+func WithComponentDebug(ctx context.Context) context.Context {
+	return context.WithValue(ctx, componentDebugCtxKey{}, true)
+}
+
+// IsComponentDebug reports whether ctx belongs to a single-component debug run.
+func IsComponentDebug(ctx context.Context) bool {
+	debug, _ := ctx.Value(componentDebugCtxKey{}).(bool)
+	return debug
 }
 
 // WithAgentMessageEmitter attaches the Agent message stream callback used by
@@ -317,17 +342,73 @@ func AgentMessageEventsSuppressedRun(ctx context.Context) bool {
 	return state.runSuppressed
 }
 
+// MessageContentSplitter presents reasoning separately and returns the answer.
+// Each model reference needs its own parser for tags split across chunks.
+type MessageContentSplitter func(content, reasoning string, final bool) string
+
+type messageSplitterKey struct{}
+
+// Each invocation records only its output mode, never the message text.
+// Parallel branches can publish modes while other Messages read them.
+type messageSplitters struct {
+	parent *messageSplitters
+	create func(structured bool) MessageContentSplitter
+	modes  sync.Map // model content reference -> structured
+}
+
+func WithMessageContentSplitter(ctx context.Context, create func(bool) MessageContentSplitter) context.Context {
+	return context.WithValue(ctx, messageSplitterKey{}, &messageSplitters{create: create})
+}
+
+// WithParallelMessageScope isolates model IDs reused by concurrent items.
+// Messages can still reference models from the enclosing workflow.
+func WithParallelMessageScope(ctx context.Context) context.Context {
+	parent, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters)
+	if parent == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, messageSplitterKey{}, &messageSplitters{create: parent.create, parent: parent})
+}
+
+// SetMessageOutputMode records the mode before Message can open a deferred stream.
+func SetMessageOutputMode(ctx context.Context, ref string, structured bool) {
+	if m, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters); m != nil {
+		m.modes.Store(ref, structured)
+	}
+}
+
+func MessageSplitterFromContext(ctx context.Context) func(string) MessageContentSplitter {
+	m, _ := ctx.Value(messageSplitterKey{}).(*messageSplitters)
+	if m == nil {
+		return nil
+	}
+	return func(ref string) MessageContentSplitter {
+		for scope := m; scope != nil; scope = scope.parent {
+			if mode, ok := scope.modes.Load(ref); ok {
+				return scope.create(mode.(bool))
+			}
+		}
+		return nil
+	}
+}
+
+// MarkCanvasMessageEmitted prevents the terminal fallback from replaying
+// a response that only emitted reasoning.
+func MarkCanvasMessageEmitted(ctx context.Context) {
+	if state, ok := ctx.Value(agentMessageEmitterCtxKey{}).(*agentMessageEmitterState); ok && state != nil {
+		state.mu.Lock()
+		state.emitted = true
+		state.runEmitted = true
+		state.mu.Unlock()
+	}
+}
+
 // EmitCanvasMessageEvent emits one presented Message event and falls back to
 // the plain-content callback when no event callback is installed.
 func EmitCanvasMessageEvent(ctx context.Context, content string, startToThink, endToThink bool) bool {
 	if emit, ok := ctx.Value(canvasMessageEventEmitterCtxKey{}).(CanvasMessageEventEmitter); ok && emit != nil {
 		emit(content, startToThink, endToThink)
-		if state, ok := ctx.Value(agentMessageEmitterCtxKey{}).(*agentMessageEmitterState); ok && state != nil {
-			state.mu.Lock()
-			state.emitted = true
-			state.runEmitted = true
-			state.mu.Unlock()
-		}
+		MarkCanvasMessageEmitted(ctx)
 		return true
 	}
 	if startToThink || endToThink {
@@ -384,9 +465,15 @@ func EmitCanvasMessage(ctx context.Context, content string) bool {
 	return true
 }
 
-// AgentMessageEventsEmitted reports whether the invocation-scoped Agent
-// message emitter has emitted any deltas during the current run.
+// AgentMessageEventsEmitted follows the same delivery path as EmitAgentMessage.
+// A deferred Agent owns its sink state even when it buffers the entire answer.
+// The outer emitter may already have been written to by a sibling Message.
 func AgentMessageEventsEmitted(ctx context.Context) bool {
+	if sinkState := agentDeltaSinkFromContext(ctx); sinkState != nil {
+		sinkState.mu.Lock()
+		defer sinkState.mu.Unlock()
+		return sinkState.emitted
+	}
 	state, ok := ctx.Value(agentMessageEmitterCtxKey{}).(*agentMessageEmitterState)
 	if !ok || state == nil {
 		return false
@@ -396,26 +483,8 @@ func AgentMessageEventsEmitted(ctx context.Context) bool {
 	return state.emitted
 }
 
-// DeferredAgentMessageEventsEmitted reports whether a deferred Agent has
-// already delivered any deltas to its consuming Message node. It is kept
-// separate from AgentMessageEventsEmitted so the model-stream collector can
-// continue forwarding every delta instead of treating the first token as the
-// entire response.
-func DeferredAgentMessageEventsEmitted(ctx context.Context) bool {
-	sinkState := agentDeltaSinkFromContext(ctx)
-	if sinkState == nil {
-		return false
-	}
-	sinkState.mu.Lock()
-	defer sinkState.mu.Unlock()
-	return sinkState.emitted
-}
-
-// HasDeferredAgentMessageSink reports whether the current invocation is being
-// consumed by a downstream Message node. The model stream collector must not
-// use the outer canvas-event flag for de-duplication in this mode: Message
-// marks that flag after the first delta, while the remaining model deltas
-// still need to reach the sink.
+// HasDeferredAgentMessageSink reports whether a Message consumes live deltas.
+// Its sink must keep receiving tokens after the first one was delivered.
 func HasDeferredAgentMessageSink(ctx context.Context) bool {
 	sinkState := agentDeltaSinkFromContext(ctx)
 	return sinkState != nil && sinkState.sink != nil

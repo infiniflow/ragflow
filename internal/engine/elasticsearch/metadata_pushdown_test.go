@@ -30,31 +30,11 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
-// metaMapping is the shape the doc-metadata index reports: meta_fields is
-// dynamic, so each field's type is whatever its first value made it. The two
-// typed fields are the ones conf/doc_meta_es_mapping.json pins, and `date` is
-// what dynamic date detection produces for a field whose first value was a day.
-const metaMapping = `{"%s":{"mappings":{"properties":{"meta_fields":{"properties":{` +
-	`"author":{"type":"text","fields":{"keyword":{"type":"keyword","ignore_above":256}}},` +
-	`"date":{"type":"date"},` +
-	`"work_experience_years":{"type":"double"}}}}}}}`
-
-// serveMetaMapping answers a mapping read for one index. A handler that does
-// not call it leaves the push-down unable to tell a date field from a double,
-// which is the point of reading the mapping at all.
-func serveMetaMapping(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/_mapping") {
-		return false
-	}
-	index := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/_mapping")
-	fmt.Fprintf(w, metaMapping, index)
-	return true
-}
-
 func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +102,63 @@ func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMetadataPushdownEmptyResultIsDefinitive guards the three-way return
+// contract of FilterDocIdsByMetaPushdown: a query that ran successfully and
+// matched nothing must return a non-nil empty slice, not nil. nil is reserved
+// for "push-down not viable", so returning it here makes callers repeat the
+// whole metadata scan in memory for every legitimate zero-match filter.
+func TestMetadataPushdownEmptyResultIsDefinitive(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		if r.Method == http.MethodHead {
+			return
+		}
+		fmt.Fprint(w, `{"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "author", "op": "=", "value": "Nobody"}}
+	got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and")
+	if got == nil {
+		t.Fatal("empty push-down result = nil, want non-nil empty slice so callers treat it as definitive")
+	}
+	if len(got) != 0 {
+		t.Fatalf("empty push-down result = %v, want empty slice", got)
+	}
+}
+
+// metaMapping is the shape the doc-metadata index reports: meta_fields is
+// dynamic, so each field's type is whatever its first value made it. The two
+// typed fields are the ones conf/doc_meta_es_mapping.json pins, and `date` is
+// what dynamic date detection produces for a field whose first value was a day.
+const metaMapping = `{"%s":{"mappings":{"properties":{"meta_fields":{"properties":{` +
+	`"author":{"type":"text","fields":{"keyword":{"type":"keyword","ignore_above":256}}},` +
+	`"date":{"type":"date"},` +
+	`"work_experience_years":{"type":"double"}}}}}}}`
+
+// serveMetaMapping answers a mapping read for one index. A handler that does
+// not call it leaves the push-down unable to tell a date field from a double,
+// which is the point of reading the mapping at all.
+func serveMetaMapping(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/_mapping") {
+		return false
+	}
+	index := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/_mapping")
+	fmt.Fprintf(w, metaMapping, index)
+	return true
 }
 
 // findClause walks a query body for a clause of one kind on one field, so a

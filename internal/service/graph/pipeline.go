@@ -32,7 +32,6 @@ import (
 )
 
 // Pipeline encapsulates the knowledge graph retrieval pipeline.
-// Matches Python: rag/graphrag/search.py::KGSearch
 type Pipeline struct {
 	docEngine engine.DocEngine
 	chatModel *modelModule.ChatModel
@@ -41,7 +40,7 @@ type Pipeline struct {
 	idxnms    []string
 	question  string
 
-	// Configurable parameters (defaults match Python)
+	// Configurable retrieval parameters.
 	entSimThreshold float64
 	relSimThreshold float64
 	denseTopK       int
@@ -55,13 +54,13 @@ type Pipeline struct {
 type Option func(*Pipeline)
 
 // WithSimThreshold sets the similarity threshold for entity and relation search.
-// Default: 0.3 (matches Python ent_sim_threshold, rel_sim_threshold).
+// Default: 0.3.
 func WithSimThreshold(v float64) Option {
 	return func(p *Pipeline) { p.entSimThreshold = v; p.relSimThreshold = v }
 }
 
 // WithDenseTopK sets the TopK for dense vector search.
-// Default: 1024 (matches Python get_vector topk).
+// Default: 1024.
 func WithDenseTopK(v int) Option {
 	return func(p *Pipeline) { p.denseTopK = v }
 }

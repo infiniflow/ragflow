@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A date field indexes an instant, not a day: a bare 2026-04-23 and a stored
@@ -41,6 +42,10 @@ import (
 type storedDateCheck struct {
 	fieldPath string
 	values    []string
+	// fold compares ignoring case, the way the in-memory filter's "=" does
+	// once its operand is not a bare day. Its membership test is exact, so
+	// "in" leaves this false.
+	fold bool
 }
 
 // satisfiedBy reads the stored value and compares it the way the in-memory
@@ -61,7 +66,7 @@ func (c storedDateCheck) satisfiedBy(source map[string]interface{}) bool {
 	}
 	for _, text := range comparableTexts(stored) {
 		for _, named := range c.values {
-			if text == named {
+			if text == named || (c.fold && strings.EqualFold(text, named)) {
 				return true
 			}
 		}
@@ -108,12 +113,50 @@ func scalarText(value interface{}) (string, bool) {
 	return "", false
 }
 
-// pointRangeDay reports the day a clause will pin to an instant, which is the
-// one case a stored value has to be read back for. termOrMatch asks the same
-// question, so the clause and its check cannot drift apart.
+// pointRangeDay reports the day a clause will pin to an instant as a range.
+// equalClause and termsStringOrNumeric ask the same question, so the clause
+// and its check cannot drift apart.
 func pointRangeDay(value interface{}, kind FieldKind) (string, bool) {
 	s, ok := value.(string)
 	return s, ok && kind == FieldKindDate && isCalendarDay(s)
+}
+
+// instantCompared reports whether a clause compares this operand as an instant
+// on a field that holds instants - as a pinned range for a bare day, as a term
+// on the field for a timestamp. That is the case a stored value has to be read
+// back for: the index holds a stored day and that day's midnight as the same
+// point, and the in-memory filter does not.
+func instantCompared(value interface{}, kind FieldKind) bool {
+	s, ok := value.(string)
+	return ok && kind == FieldKindDate && parsesAsInstant(s)
+}
+
+// instantLayouts are the shapes dateTimeRegex admits, in the order a value is
+// tried against them.
+var instantLayouts = []string{
+	"2006-01-02",
+	"2006-01-02T15:04:05",
+	"2006-01-02 15:04:05",
+	time.RFC3339,
+	time.RFC3339Nano,
+	"2006-01-02T15:04:05.999999999",
+	"2006-01-02 15:04:05.999999999",
+}
+
+// parsesAsInstant reports whether the engine will read this operand as a point
+// in time. A value that only looks like one - 2026-02-30, say - is not one: a
+// clause that sent it to a date field would make the whole request fail, not
+// just that condition.
+func parsesAsInstant(text string) bool {
+	if !dateTimeRegex.MatchString(text) {
+		return false
+	}
+	for _, layout := range instantLayouts {
+		if _, err := time.Parse(layout, text); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // errUnnamedHit declines a push-down whose hits do not say which branch
@@ -121,6 +164,11 @@ func pointRangeDay(value interface{}, kind FieldKind) (string, bool) {
 // the filter selected, so the whole result is handed back to the in-memory
 // filter instead.
 var errUnnamedHit = errors.New("metafilter: a hit came back with no matched branch")
+
+// errUnusableResponse declines a push-down whose response shape cannot be
+// read. ExtractDocIDs answers nil for the same reason, and a verified result
+// has even less to go on.
+var errUnusableResponse = errors.New("metafilter: the search response shape was unusable")
 
 // branchName is the name a branch is known by in the query and in the hits.
 func branchName(index int) string {
@@ -165,8 +213,12 @@ func (p *MetaFilterPushdownPlan) VerifiedDocIDs(response map[string]interface{})
 		return ExtractDocIDs(response), nil
 	}
 
+	hits, _, usable := searchHits(response)
+	if !usable {
+		return nil, errUnusableResponse
+	}
 	var docIDs []string
-	for _, hit := range searchHits(response) {
+	for _, hit := range hits {
 		docID := docIDOfHit(hit)
 		if docID == "" {
 			continue

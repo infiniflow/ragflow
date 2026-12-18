@@ -150,6 +150,25 @@ type AgentParam struct {
 	contextLength int
 }
 
+// auxiliaryChatFailover maps this Agent invocation's gp- group wiring into the
+// invoker-level failover helper. The Agent's main ReAct model is wrapped by
+// groupFailoverChatModel; the auxiliary LLM calls (tool-call memory, citation
+// grounding, multi-turn optimization) bypass that wrapper and must fail over
+// on their own. Returns an empty reference for a plain model, which collapses
+// invokeChatWithGroupFailover to a single attempt.
+func (p *AgentParam) auxiliaryChatFailover() chatGroupFailover {
+	if p.modelGroup == nil {
+		return chatGroupFailover{}
+	}
+	return chatGroupFailover{
+		modelRef: p.modelGroup.modelRef,
+		tenantID: p.modelGroup.tenantID,
+		driver:   p.modelGroup.driver,
+		apiKey:   p.modelGroup.apiKey,
+		baseURL:  p.modelGroup.baseURL,
+	}
+}
+
 // SubAgentTool is a child Agent exposed to a parent Agent as an Eino tool.
 type SubAgentTool struct {
 	Name        string
@@ -181,7 +200,7 @@ type AgentMetaParam struct {
 	Required    bool
 }
 
-// AgentOutput mirrors the outputs map (per plan §2.11.3 row 8):
+// AgentOutput mirrors the outputs map:
 //
 //	"content"     string
 //	"tool_calls"  []map[string]any  (one entry per tool call observed)
@@ -750,7 +769,7 @@ func emitAgentModelStreams(ctx context.Context, future react.MessageFuture, cite
 				if cite {
 					continue
 				}
-				if runtime.AgentMessageEventsEmitted(ctx) && !runtime.HasDeferredAgentMessageSink(ctx) {
+				if !runtime.HasDeferredAgentMessageSink(ctx) && runtime.AgentMessageEventsEmitted(ctx) {
 					continue
 				}
 				content := msg.Content
@@ -796,17 +815,18 @@ func addToolCallMemory(ctx context.Context, db *gorm.DB, p AgentParam, msg *sche
 	system := "You are a memory summarizer. Given a list of tool calls the assistant just made, output ONE short sentence (max 30 words) describing what the assistant did, suitable for a future-turn conversation history. Output ONLY the sentence, no preamble, no quotes."
 	user := "Tool calls: " + callsDesc.String()
 	inv := getDefaultChatInvoker()
-	resp, err := inv.Invoke(ctx, db, ChatInvokeRequest{
+	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, ChatInvokeRequest{
 		Driver:    p.Driver,
 		ModelName: p.ModelID,
 		APIKey:    p.APIKey,
 		BaseURL:   p.BaseURL,
+		ModelID:   p.memberModelID,
 		Messages: []schema.Message{
 			{Role: schema.System, Content: system},
 			{Role: schema.User, Content: user},
 		},
 		TopP: p.TopP,
-	})
+	}, failoverCanRetry)
 	if err != nil {
 		return "", err
 	}
@@ -859,6 +879,7 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 		ModelName: p.ModelID,
 		APIKey:    p.APIKey,
 		BaseURL:   p.BaseURL,
+		ModelID:   p.memberModelID,
 		Messages: []schema.Message{
 			{Role: schema.System, Content: systemPrompt},
 			{Role: schema.User, Content: content},
@@ -870,46 +891,57 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	emittedVisible := false
 	var leadingWhitespace strings.Builder
 	emitting := false
-	emitContent := func(text string) error {
+	// emitContent reports whether anything was actually emitted. Hidden
+	// thinking, buffered whitespace, and structured-output deltas do not
+	// count: replaying them on another group member is still safe.
+	emitContent := func(text string) (bool, error) {
 		if text == "" {
-			return nil
+			return false, nil
 		}
 		if !emitting {
 			leadingWhitespace.WriteString(text)
 			if strings.TrimSpace(leadingWhitespace.String()) == "" {
-				return nil
+				return false, nil
 			}
 			text = leadingWhitespace.String()
 			emitting = true
 		}
-		emittedVisible = true
-		runtime.EmitAgentMessage(ctx, text, "")
-		return nil
+		emitted := runtime.EmitAgentMessage(ctx, text, "")
+		emittedVisible = emittedVisible || emitted
+		return emitted, nil
 	}
-	if streamer, ok := inv.(chat.StreamingInvoker); ok {
-		streamFilter := newCitationMarkerStreamFilter(ids)
-		resp, err = streamer.Stream(ctx, db, req, func(delta string, isThink bool) error {
+	streamFilter := newCitationMarkerStreamFilter(ids)
+	resp, _, err = streamChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, req,
+		func(delta string, isThink bool) (bool, error) {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
 			if isThink || delta == "" {
-				return nil
+				return false, nil
 			}
 			// Structured output is normalized once after grounding. Streaming
 			// these deltas would duplicate that final emission, and the raw
 			// chunks would not match the cleaned content.
 			if len(p.OutputStructure) > 0 {
-				return nil
+				return false, nil
 			}
 			return emitContent(streamFilter.Push(delta))
+		},
+		// Non-streaming grounding never lived in the original code: the
+		// grounded answer is returned to the caller, not emitted. Keep emit a
+		// no-op and flush the marker filter once below for the streaming path.
+		func(_, _ string) (bool, error) { return false, nil },
+		func() {
+			// A replayed attempt starts from a clean marker buffer.
+			streamFilter = newCitationMarkerStreamFilter(ids)
+			leadingWhitespace.Reset()
+			emitting = false
+			emittedVisible = false
 		})
-		if err == nil {
-			if flushErr := emitContent(streamFilter.Flush()); flushErr != nil {
-				err = flushErr
-			}
+	if err == nil {
+		if _, flushErr := emitContent(streamFilter.Flush()); flushErr != nil {
+			err = flushErr
 		}
-	} else {
-		resp, err = inv.Invoke(ctx, db, req)
 	}
 	if err != nil {
 		// Grounding is best-effort. Return the original content
@@ -1086,17 +1118,18 @@ func optimizeMultiTurnQuestion(ctx context.Context, db *gorm.DB, p AgentParam, h
 	system := "You are a question rephraser. Given conversation history and the user's latest input, rewrite the latest input as a self-contained question that does not require the history to understand. Output ONLY the rephrased question, no preamble, no quotes."
 	user := "Conversation history:\n" + histBuf.String() + "\n\nUser's latest input:\n" + p.UserPrompt
 	inv := getDefaultChatInvoker()
-	resp, err := inv.Invoke(ctx, db, ChatInvokeRequest{
+	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, ChatInvokeRequest{
 		Driver:    p.Driver,
 		ModelName: p.ModelID,
 		APIKey:    p.APIKey,
 		BaseURL:   p.BaseURL,
+		ModelID:   p.memberModelID,
 		Messages: []schema.Message{
 			{Role: schema.System, Content: system},
 			{Role: schema.User, Content: user},
 		},
 		TopP: p.TopP,
-	})
+	}, failoverCanRetry)
 	if err != nil {
 		return "", err
 	}
@@ -1195,6 +1228,7 @@ func (t *subAgentTool) InvokableRun(ctx context.Context, argsJSON string, _ ...e
 	}
 
 	ctx = context.WithValue(ctx, subAgentDepthKey{}, depth+1)
+	ctx = runtime.WithoutAgentMessageEmission(ctx)
 
 	inputs := map[string]any{}
 	if strings.TrimSpace(argsJSON) != "" {
@@ -1290,7 +1324,7 @@ func (c *AgentComponent) Name() string { return "Agent" }
 // or executes the Agent eagerly for all other graph shapes. The mode is a
 // compile-time canvas decision carried through context, not a DSL parameter.
 func (c *AgentComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	if runtime.ComponentExecutionOptionsFromContext(ctx).DeferAgentToMessage {
+	if opts := runtime.ComponentExecutionOptionsFromContext(ctx); opts.DeferAgentToMessage {
 		// Preserve the Agent-class duration installed by the node wrapper, then
 		// start a fresh deadline when Message opens the lazy stream.
 		timeout := defaultAgentDeferredTimeout
@@ -1299,11 +1333,20 @@ func (c *AgentComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[str
 				timeout = remaining
 			}
 		}
+		// The component can be reused across workflow runs. Only readers of
+		// this particular deferred value share the execution and its error.
+		var once sync.Once
+		var result map[string]any
+		var err error
 		deferred := &runtime.DeferredStream{
+			Shared: opts.ShareAgentResult,
 			Open: func(openCtx context.Context, sink runtime.AgentDeltaSink) (map[string]any, error) {
-				agentCtx, cancel := context.WithTimeout(openCtx, timeout)
-				defer cancel()
-				return c.invokeNow(runtime.WithAgentDeltaSink(agentCtx, sink), db, inputs)
+				once.Do(func() {
+					agentCtx, cancel := context.WithTimeout(openCtx, timeout)
+					defer cancel()
+					result, err = c.invokeNow(runtime.WithAgentDeltaSink(agentCtx, sink), db, inputs)
+				})
+				return result, err
 			},
 		}
 		return map[string]any{"content": deferred}, nil
@@ -1487,7 +1530,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 				content = grounded
 				groundingStatus = "applied"
 			} else if gErr != nil {
-				if ctx.Err() != nil || runtime.AgentMessageEventsEmitted(ctx) || runtime.DeferredAgentMessageEventsEmitted(ctx) {
+				if ctx.Err() != nil || runtime.AgentMessageEventsEmitted(ctx) {
 					return nil, fmt.Errorf("component: Agent citation grounding stream: %w", gErr)
 				}
 				groundingStatus = "error: " + gErr.Error()
@@ -1524,7 +1567,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 				zap.Strings("expected_keys", slices.Sorted(maps.Keys(structuredExpectedKeySet(p.OutputStructure)))))
 		}
 	}
-	streamed := runtime.AgentMessageEventsEmitted(ctx) || runtime.DeferredAgentMessageEventsEmitted(ctx)
+	streamed := runtime.AgentMessageEventsEmitted(ctx)
 	switch {
 	case structuredHeld:
 		// Content deltas were held above; emit the normalized body once so the

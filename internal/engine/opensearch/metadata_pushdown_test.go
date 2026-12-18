@@ -29,27 +29,11 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
-// metaMapping is the shape the doc-metadata index reports. Each clause follows
-// the field it reads, because OpenSearch picks a field's parser from the
-// mapping, so the push-down reads the mapping before it builds a query.
-const metaMapping = `{"%s":{"mappings":{"properties":{"meta_fields":{"properties":{` +
-	`"author":{"type":"text","fields":{"keyword":{"type":"keyword","ignore_above":256}}},` +
-	`"date":{"type":"date"},` +
-	`"work_experience_years":{"type":"double"}}}}}}}`
-
-func serveMetaMapping(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/_mapping") {
-		return false
-	}
-	index := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/_mapping")
-	fmt.Fprintf(w, metaMapping, index)
-	return true
-}
-
 func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +97,58 @@ func TestMetadataPushdownSearchesAllTenantIndices(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMetadataPushdownEmptyResultIsDefinitive guards the three-way return
+// contract of FilterDocIdsByMetaPushdown: a query that ran successfully and
+// matched nothing must return a non-nil empty slice, not nil. nil is reserved
+// for "push-down not viable", so returning it here makes callers repeat the
+// whole metadata scan in memory for every legitimate zero-match filter.
+func TestMetadataPushdownEmptyResultIsDefinitive(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	status := string(entity.StatusValid)
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-a", TenantID: "a", Status: &status}).Error; err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
+		fmt.Fprint(w, `{"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`)
+	}))
+	defer srv.Close()
+
+	conditions := []map[string]interface{}{{"key": "author", "op": "=", "value": "Nobody"}}
+	got := newTestEngine(t, srv.URL).FilterDocIdsByMetaPushdown(t.Context(), db, []string{"kb-a"}, conditions, "and")
+	if got == nil {
+		t.Fatal("empty push-down result = nil, want non-nil empty slice so callers treat it as definitive")
+	}
+	if len(got) != 0 {
+		t.Fatalf("empty push-down result = %v, want empty slice", got)
+	}
+}
+
+// metaMapping is the shape the doc-metadata index reports. Each clause follows
+// the field it reads, because OpenSearch picks a field's parser from the
+// mapping, so the push-down reads the mapping before it builds a query.
+const metaMapping = `{"%s":{"mappings":{"properties":{"meta_fields":{"properties":{` +
+	`"author":{"type":"text","fields":{"keyword":{"type":"keyword","ignore_above":256}}},` +
+	`"date":{"type":"date"},` +
+	`"work_experience_years":{"type":"double"}}}}}}}`
+
+func serveMetaMapping(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/_mapping") {
+		return false
+	}
+	index := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/_mapping")
+	fmt.Fprintf(w, metaMapping, index)
+	return true
 }
 
 // TestMetadataPushdownDeclinesWithoutTheMapping pins the same rule as on the

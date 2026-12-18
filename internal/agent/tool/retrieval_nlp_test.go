@@ -39,6 +39,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service/nlp"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -426,7 +427,7 @@ func TestNLPRetrievalAdapter_SearchRequiresTenantContext(t *testing.T) {
 }
 
 func TestNLPRetrievalAdapter_SearchRequiresDatasetUsePermission(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -510,11 +511,9 @@ func TestNLPRetrievalAdapter_ResolveDatasetsUsesDatasetTenants(t *testing.T) {
 }
 
 func TestValidateEmbeddingModelsRejectsDifferentTenantModels(t *testing.T) {
-	firstID := "tenant-embedding-1"
-	secondID := "tenant-embedding-2"
 	err := validateEmbeddingModels(t.Context(), nil, []*entity.Knowledgebase{
-		{ID: "kb-1", TenantID: "tenant-1", TenantEmbdID: &firstID},
-		{ID: "kb-2", TenantID: "tenant-1", TenantEmbdID: &secondID},
+		{ID: "kb-1", TenantID: "tenant-1", EmbdID: "tenant-embedding-1"},
+		{ID: "kb-2", TenantID: "tenant-1", EmbdID: "tenant-embedding-2"},
 	})
 	if err == nil {
 		t.Fatal("expected different tenant embedding models to be rejected")

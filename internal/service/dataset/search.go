@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -245,9 +261,13 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if method, _ := metadataFilter["method"].(string); method == "manual" && len(docIDs) == 0 {
 		// A bounded metadata selection can be intersected with the ACL in SQL,
 		// avoiding a full readable-document list before the intersection.
-		meta, metaErr := service.NewMetadataService().GetFlattedMetaByKBs(ctx, datasetIDs)
+		// The store is read lazily: the push-down normally answers this in one
+		// query, and a read failure keeps the old behaviour (the shortcut is
+		// skipped and the readable scope is resolved below instead).
+		candidates, metaErr := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter,
+			service.NewMetadataService().Loader(datasetIDs), question, nil, nil, datasetIDs)
 		if metaErr == nil {
-			manualCandidates = service.ApplyMetaDataFilter(ctx, metadataFilter, meta, question, nil, nil, datasetIDs)
+			manualCandidates = candidates
 			const maxMetadataACLCandidates = 1000
 			if len(manualCandidates) > 0 && len(manualCandidates) <= maxMetadataACLCandidates && manualCandidates[0] != service.NoMatchDocIDSentinel {
 				readableIDs, err := service.ListReadableDocumentIDs(ctx, datasetIDs, manualCandidates)
@@ -294,14 +314,20 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 	if !metadataApplied && len(metadataFilter) > 0 && manualCandidates == nil && len(docIDs) > 0 {
 		metadataSvc := service.NewMetadataService()
-		flattedMeta, err := metadataSvc.GetFlattedMetaByKBs(ctx, datasetIDs)
-		if err != nil {
-			common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
-			flattedMeta = make(common.MetaData)
+		// The store is read lazily. A read failure keeps the old behaviour: warn
+		// and filter over an empty view (no results) rather than searching
+		// unfiltered, which would return the documents the user excluded.
+		load := func(ctx context.Context) (common.MetaData, []string, error) {
+			flattedMeta, universe, err := metadataSvc.GetFlattedMetaByKBsWithDocIDs(ctx, datasetIDs)
+			if err != nil {
+				common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
+				return make(common.MetaData), nil, nil
+			}
+			return flattedMeta, universe, nil
 		}
 		// nil means the metadata filter produced no scope at all, so the
 		// request keeps the document scope it came with.
-		if filteredDocIDs := service.ApplyMetaDataFilter(ctx, metadataFilter, flattedMeta, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
+		if filteredDocIDs, _ := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter, load, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
 			docIDs = filteredDocIDs
 		}
 	}
@@ -359,6 +385,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		retrievalReq := &nlp.RetrievalRequest{
 			TenantIDs:                  tenantIDs,
 			Question:                   modifiedQuestion,
+			DiversifyDatasets:          req.DiversifyDatasets,
 			KbIDs:                      datasetIDs,
 			DocIDs:                     docIDs,
 			DocumentPermissionsChecked: true,
@@ -374,6 +401,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			EmbeddingModel:             embeddingModel,
 			Highlight:                  req.Highlight,
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
+		}
+		if req.BoostEvidence {
+			retrievalReq.EvidenceQuery = question
 		}
 		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
 		if elideDocScope {
@@ -394,7 +424,14 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
 		}
 
-		filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
+		if req.BoostEvidence || req.DiversifyDatasets {
+			// Evidence or diversification ordered this page; parent expansion
+			// must keep that order instead of re-sorting by children's average
+			// similarity.
+			filteredChunks = nlp.RetrievalByChildrenKeepingOrder(filteredChunks, tenantIDs, d.docEngine, ctx)
+		} else {
+			filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
+		}
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
 
 		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))

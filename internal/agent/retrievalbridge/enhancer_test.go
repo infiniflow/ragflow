@@ -19,7 +19,7 @@
 // Nothing downstream unpacks the "-999" no-match sentinel -- it reaches the doc
 // store as a literal document id and matches no chunk. That is the intended
 // answer for manual conditions the user wrote, and the wrong answer for an auto
-// filter that could not narrow the search, which ApplyMetaDataFilter reports as
+// filter that could not narrow the search, which the filter reports as
 // nil, i.e. no metadata narrowing at all.
 
 package retrievalbridge

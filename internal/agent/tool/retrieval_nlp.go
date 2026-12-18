@@ -299,9 +299,6 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 	embdRef := ""
 	if kb := datasets.kbs[0]; kb != nil {
 		embdRef = kb.EmbdID
-		if kb.TenantEmbdID != nil && strings.TrimSpace(*kb.TenantEmbdID) != "" {
-			embdRef = *kb.TenantEmbdID
-		}
 	}
 	targets := nlp.RetrievalFailoverTargets(embdRef, req.RerankID, datasets.kbs[0].TenantID, datasets.kbs[0].TenantID)
 
@@ -546,7 +543,7 @@ func validateEmbeddingModels(ctx context.Context, db *gorm.DB, kbs []*entity.Kno
 // provider instances or storage forms (tenant_model id vs legacy composite
 // name) retrieve together.
 func knowledgebaseEmbeddingKey(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase, names *transaction.EmbeddingBaseNameResolver) string {
-	if strings.TrimSpace(kb.EmbdID) == "" && (kb.TenantEmbdID == nil || strings.TrimSpace(*kb.TenantEmbdID) == "") {
+	if strings.TrimSpace(kb.EmbdID) == "" {
 		return "default:" + strings.TrimSpace(kb.TenantID)
 	}
 	return "embedding:" + names.Resolve(ctx, db, kb)

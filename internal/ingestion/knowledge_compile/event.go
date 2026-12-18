@@ -12,9 +12,9 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
-// Package knowledge_compile implements the dataset-level post-processing consumer described in
-// docs/develop/knowledge_compile_design.md §11 (Option E).
+// Package knowledge_compile implements the dataset-level post-processing consumer.
 //
 // Pipeline (KnowledgeCompiler, per document) writes compiled chunks with
 // available_int=0. Its completion/deletion is recorded by appending a
@@ -70,15 +70,6 @@ func (e KCCompileEvent) Subject() string {
 
 // Marshal serializes the event to JSON.
 func (e KCCompileEvent) Marshal() ([]byte, error) { return json.Marshal(e) }
-
-// ParseEvent deserializes a KCCompileEvent from raw message bytes.
-func ParseEvent(data []byte) (KCCompileEvent, error) {
-	var e KCCompileEvent
-	if err := json.Unmarshal(data, &e); err != nil {
-		return KCCompileEvent{}, err
-	}
-	return e, nil
-}
 
 // defaultPublisher is the package-level Publisher used by the publishing path
 // (PublishCompleted / PublishDeleted). It is installed by Provision (called

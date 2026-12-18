@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Gap B — `POST /api/v1/agents/<agent_id>/upload`.
 //
 // The handler follows this flow:

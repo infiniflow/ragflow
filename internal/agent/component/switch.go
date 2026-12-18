@@ -468,7 +468,7 @@ func leftValue(left string, state *runtime.CanvasState) any {
 	if !runtime.VarRefPattern.MatchString(left) {
 		return left
 	}
-	resolved, err := runtime.ResolveTemplate(left, state)
+	resolved, err := runtime.ResolveTemplateOperand(left, state)
 	if err != nil {
 		// On resolution failure, return the raw string so == can still
 		// operate; we don't want a misconfigured ref to crash the run.

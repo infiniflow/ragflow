@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package models
 
@@ -95,8 +96,10 @@ func TestFailoverChainFlipReportsFailedMember(t *testing.T) {
 					t.Fatal(err)
 				}
 				messages := []*schema.Message{schema.SystemMessage("hi")}
+				retries := 0
+				ctx := WithModelRetry(t.Context(), func() { retries++ })
 				if streaming {
-					stream, serr := model.Stream(t.Context(), messages)
+					stream, serr := model.Stream(ctx, messages)
 					if serr != nil {
 						t.Fatal(serr)
 					}
@@ -108,8 +111,11 @@ func TestFailoverChainFlipReportsFailedMember(t *testing.T) {
 							break
 						}
 					}
-				} else if _, gerr := model.Generate(t.Context(), messages); gerr != nil {
+				} else if _, gerr := model.Generate(ctx, messages); gerr != nil {
 					t.Fatal(gerr)
+				}
+				if retries != 1 {
+					t.Fatalf("model switches = %d, want 1", retries)
 				}
 				if len(flipped) != 1 || flipped[0] != "member-a" {
 					t.Fatalf("flipped = %v, want exactly [member-a]", flipped)
