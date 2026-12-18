@@ -1260,7 +1260,6 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 
 	// Fetch parent chunks and aggregate
 	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
-	vectorSize := 1024
 	for key, childList := range momChunks {
 		momID := key.momID
 		parentResult, err := docEngine.Search(ctx, &types.SearchRequest{
@@ -1371,20 +1370,12 @@ func RetrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 			aggregated["vector"] = openGaussParentVector(parentMap, childList[0].chunk["vector"])
 			continue
 		}
-		aggregated["vector"] = make([]float64, vectorSize)
-		// Get vector from first child if available
-	childVecLoop:
-		for _, c := range childList {
-			for k := range c.chunk {
-				if strings.HasSuffix(k, "_vec") {
-					if vec, ok := c.chunk[k].([]float64); ok {
-						aggregated["vector"] = vec
-						vectorSize = len(vec)
-						break childVecLoop
-					}
-				}
-			}
-		}
+		// Keep the representative child's projected vector (and so its real
+		// dimension) instead of a fixed-size zero placeholder, and remember
+		// which child it came from: the hidden parent has no embedding, so
+		// deferred hydration must fetch the child's vector (#21824).
+		aggregated["vector"] = childList[0].chunk["vector"]
+		aggregated["vector_chunk_id"] = ChunkVectorID(childList[0].chunk)
 	}
 
 	// Sort by similarity descending
@@ -1433,6 +1424,17 @@ func openGaussParentVector(parent map[string]any, childVector any) []float64 {
 }
 
 // PruneDeletedChunks keeps source-backed chunks and dataset compilation chunks.
+// ChunkVectorID identifies the indexed source of a projected chunk's vector.
+// Parent expansion changes the content identity to a hidden, unembedded row;
+// deferred hydration must still fetch the representative child's embedding.
+func ChunkVectorID(chunk map[string]interface{}) string {
+	if id, _ := chunk["vector_chunk_id"].(string); id != "" {
+		return id
+	}
+	id, _ := chunk["chunk_id"].(string)
+	return id
+}
+
 func (s *RetrievalService) PruneDeletedChunks(ctx context.Context, result *RetrievalSearchResult) (*RetrievalSearchResult, error) {
 	if s.documentDAO == nil {
 		return nil, fmt.Errorf("documentDAO is not initialized")

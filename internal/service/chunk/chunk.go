@@ -484,6 +484,9 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		} else {
 			hydrateChunkVectors(ctx, s.docEngine, filteredChunks, req.Datasets, tenantIDs)
 		}
+		for _, ck := range filteredChunks {
+			delete(ck, "vector_chunk_id")
+		}
 
 		common.Info("RetrievalTest completed", zap.String("userID", permission.UserIDFromContext(ctx)), zap.Any("kbID", req.Datasets), zap.String("question", req.Question), zap.Int64("chunkCount", int64(len(filteredChunks))))
 
@@ -602,7 +605,7 @@ func hydrateChunkVectors(ctx context.Context, engine engine.DocEngine, chunks []
 	var missingIDs []string
 	missingIdx := make(map[string]int)
 	for i, ck := range chunks {
-		id, _ := ck["id"].(string)
+		id := retrievalChunkID(ck)
 		if id == "" {
 			continue
 		}
@@ -633,6 +636,18 @@ func hydrateChunkVectors(ctx context.Context, engine engine.DocEngine, chunks []
 			chunks[idx]["vector"] = v
 		}
 	}
+}
+
+// retrievalChunkID returns the ID a retrieval-test chunk is hydrated by.
+// Retrieval results carry it as "chunk_id" (parent expansion may point
+// "vector_chunk_id" at the child that holds the embedding); "id" is accepted
+// for callers that use the stored-row key.
+func retrievalChunkID(ck map[string]interface{}) string {
+	if id := nlp.ChunkVectorID(ck); id != "" {
+		return id
+	}
+	id, _ := ck["id"].(string)
+	return id
 }
 
 // Get retrieves a chunk by ID

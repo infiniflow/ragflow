@@ -3341,7 +3341,7 @@ func HydrateChunkVectors(ctx context.Context, kbinfos map[string]interface{}, te
 func hydrateVectorBatch(ctx context.Context, svc *nlp.RetrievalService, chunks []map[string]any, tenantIDs, kbIDs []string, dim int) (int, error) {
 	var ids []string
 	for _, chunk := range chunks {
-		if id, _ := chunk["chunk_id"].(string); id != "" && !vectorHasSignal(chunkVector(chunk)) {
+		if id := nlp.ChunkVectorID(chunk); id != "" && !vectorHasSignal(chunkVector(chunk)) {
 			ids = append(ids, id)
 		}
 	}
@@ -3354,7 +3354,7 @@ func hydrateVectorBatch(ctx context.Context, svc *nlp.RetrievalService, chunks [
 	}
 	hits := 0
 	for _, chunk := range chunks {
-		id, _ := chunk["chunk_id"].(string)
+		id := nlp.ChunkVectorID(chunk)
 		if vec := vectors[id]; vectorHasSignal(vec) && !vectorHasSignal(chunkVector(chunk)) {
 			chunk["vector"] = vec
 			hits++
