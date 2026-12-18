@@ -165,7 +165,7 @@ Le déploiement local prend en charge Docker et le lancement depuis les sources.
 
    ```bash
    cd ragflow/docker
-   git checkout v1.1.0
+   git checkout v1.0.0
    docker compose -f docker-compose.yml up -d
    ```
 
@@ -188,7 +188,7 @@ Consultez le [guide de démarrage rapide](./docs/quickstart.mdx) pour plus de d�
 
 #### ⚙️ Configuration et ajustement de Docker
 
-Docker utilise `docker/.env` et `docker/docker-compose.yml`. Suivez le [guide de configuration Docker](./docker/README.md) pour l’image, les ports, les mots de passe, le moteur de documents et la source des images de modèles. Pour les plateformes prises en charge et la construction depuis les sources, consultez le [guide de construction de l’image Go](./docs/develop/build_docker_image.mdx). macOS n’est actuellement pas pris en charge.
+Docker utilise `docker/.env` et `docker/docker-compose.yml`. Suivez le [guide de configuration Docker](./docker/README.md) pour l’image, les ports, les mots de passe, le moteur de documents et la source des images de modèles. Pour les plateformes prises en charge et la construction depuis les sources, consultez le [guide de construction de l’image Go](./docs/develop/build_docker_image.md). macOS n’est actuellement pas pris en charge.
 
 ### 🔨 Lancer depuis les sources
 
