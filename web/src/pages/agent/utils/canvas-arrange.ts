@@ -11,7 +11,8 @@ import { NodeHandleId, Operator } from '../constant';
  * rejects a child move. Selected cards shift down off stationary cards and
  * off each other, taking their attachment column with them. A frame that
  * grows after tools are placed pushes the siblings it would cover.
- * Notes follow cards they fully cover. Edges are not rewritten.
+ * Notes follow cards they fully cover. Edge records are not rewritten.
+ * A curve that would cross a card is drawn around it.
  */
 
 const RankGap = 80;

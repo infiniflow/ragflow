@@ -14,15 +14,10 @@
  *  limitations under the License.
  */
 
-import {
-  BaseEdge,
-  Edge,
-  EdgeLabelRenderer,
-  EdgeProps,
-  getBezierPath,
-} from '@xyflow/react';
+import { BaseEdge, Edge, EdgeLabelRenderer, EdgeProps } from '@xyflow/react';
 import { memo, useMemo } from 'react';
 import useGraphStore from '../../store';
+import { resolveEdgePath } from '../../utils/canvas-edge-clearance';
 
 import { useFetchAgent } from '@/hooks/use-agent-request';
 import { cn } from '@/lib/utils';
@@ -49,15 +44,32 @@ function InnerButtonEdge({
   const { deleteEdgeById, getOperatorTypeFromId } = useGraphStore(
     (state) => state,
   );
-
-  const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-  });
+  const nodes = useGraphStore((state) => state.nodes);
+  const { path: edgePath, labelX, labelY } = useMemo(
+    () =>
+      resolveEdgePath({
+        sourceX,
+        sourceY,
+        targetX,
+        targetY,
+        sourcePosition,
+        targetPosition,
+        sourceId: source,
+        targetId: target,
+        nodes,
+      }),
+    [
+      nodes,
+      source,
+      sourcePosition,
+      sourceX,
+      sourceY,
+      target,
+      targetPosition,
+      targetX,
+      targetY,
+    ],
+  );
   const selectedStyle = useMemo(() => {
     return selected
       ? { strokeWidth: 1, stroke: 'rgb(var(--accent-primary))' }
