@@ -15,7 +15,6 @@ import { v4 as uuid } from 'uuid';
 import { AnswerFlushIntervalMs } from './constants';
 import { useChatStreamStore, type QueuedMessage } from './store';
 import { TurnStream } from './turn';
-import { mergeLocalFiles } from './utils';
 
 export type RunChatCompletionStreamParams = Omit<QueuedMessage, 'sessionId'> & {
   conversationId: string;
@@ -177,10 +176,7 @@ export async function checkQueuedMessage(item: QueuedMessage) {
     if (!owns(id) || session(id).isStreaming || !findItem(id, key)) return;
     changeQueue(id, key);
     store().patchSession(id, {
-      messages: mergeLocalFiles(
-        buildMessageListWithUuid(messages) as IMessage[],
-        session(id)?.messages ?? [],
-      ),
+      messages: buildMessageListWithUuid(messages) as IMessage[],
       dispatchBlocked: receipt.creation !== 'deleted' && !receipt.saved,
       priority: undefined,
       paused: true,
@@ -493,10 +489,7 @@ async function reconcile(
     );
     if (messages && active()) {
       store().patchSession(id, {
-        messages: mergeLocalFiles(
-          buildMessageListWithUuid(messages) as IMessage[],
-          session(id)?.messages ?? [],
-        ),
+        messages: buildMessageListWithUuid(messages) as IMessage[],
         paused: true,
         priority: undefined,
         dispatchBlocked: receipt.creation === 'created' && !receipt.saved,
