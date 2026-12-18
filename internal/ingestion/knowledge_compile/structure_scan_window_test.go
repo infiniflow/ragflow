@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -42,6 +43,18 @@ func (w *windowEngine) Search(_ context.Context, req *types.SearchRequest) (*typ
 	start := min(req.Offset, len(w.rows))
 	end := min(req.Offset+req.Limit, len(w.rows))
 	return &types.SearchResult{Chunks: w.rows[start:end]}, nil
+}
+
+// Walk streams the matching rows through a scroll cursor, so a filter-only
+// scan can pass the result window without an offset or a sort.
+func (w *windowEngine) Walk(_ context.Context, _ *types.SearchRequest, visit func([]map[string]interface{}) error) error {
+	for start := 0; start < len(w.rows); start += 1000 {
+		end := min(start+1000, len(w.rows))
+		if err := visit(w.rows[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // structureRows builds n dataset-scope entity rows in id order, each sourced
