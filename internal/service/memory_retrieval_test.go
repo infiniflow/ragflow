@@ -346,8 +346,13 @@ func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 		map[string]interface{}{"message_type": "raw"})
 	service := memoryFactsTestService(&armsRecordingEngine{
 		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
-			if types, _ := req.Filter["message_type"].([]string); len(types) == 1 && types[0] == "raw" {
-				return []map[string]interface{}{raw}, nil
+			if types, _ := req.Filter["message_type"].([]string); len(types) == 1 {
+				switch types[0] {
+				case "raw":
+					return []map[string]interface{}{raw}, nil
+				case memoryTopicsMessageType:
+					return nil, nil
+				}
 			}
 			return []map[string]interface{}{coveredFact, otherFact}, nil
 		},
@@ -821,10 +826,14 @@ func TestSearchMemoryRawSkipsLegacyMemoriesWithoutChunks(t *testing.T) {
 // nothing for anything else.
 func TestMemoryTopicQuotaForGivesOrderingQuestionsTheSequence(t *testing.T) {
 	ordering := "Can you list the order in which I brought up different aspects of the work?"
+	summary := "Can you summarize how our project evolved over time?"
 	fact := "What is the average response time of the dashboard API?"
 
 	if got := memoryTopicQuotaFor(ordering, map[string]interface{}{}, 0); got != memoryOrderingTopicQuota {
 		t.Fatalf("ordering quota = %d, want %d", got, memoryOrderingTopicQuota)
+	}
+	if got := memoryTopicQuotaFor(summary, map[string]interface{}{}, 0); got != memoryOrderingTopicQuota {
+		t.Fatalf("summary quota = %d, want %d", got, memoryOrderingTopicQuota)
 	}
 	if got := memoryTopicQuotaFor(fact, map[string]interface{}{}, 0); got != 0 {
 		t.Fatalf("fact question quota = %d, want none", got)
@@ -1335,14 +1344,20 @@ func TestSearchFactsWithArmsSummaryAndOrderingCoverUpToEightSessions(t *testing.
 		if err != nil || code != 0 {
 			t.Fatalf("5-session summary code=%v err=%v", code, err)
 		}
-		var got5 []string
+		var got5, topicsGot5 []string
 		for _, row := range rows5 {
-			if row["message_type"] == "raw" {
+			switch row["message_type"] {
+			case "raw":
 				got5 = append(got5, memoryStringParam(row["session_id"]))
+			case memoryTopicsMessageType:
+				topicsGot5 = append(topicsGot5, memoryStringParam(row["content"]))
 			}
 		}
 		if strings.Join(got5, ",") != "s1,s2,s3,s4,s5" {
 			t.Fatalf("5-session summary raw = %v, want s1..s5", got5)
+		}
+		if len(topicsGot5) != 5 || topicsGot5[0] != "headline s1\n1. detail s1" || topicsGot5[4] != "headline s5\n1. detail s5" {
+			t.Fatalf("5-session summary topics = %v, want aggregated outlines for s1..s5", topicsGot5)
 		}
 
 		topics10, raw10, facts10 := buildTopicsAndRaw(10)
@@ -1623,5 +1638,29 @@ func TestSearchFactsWithArmsRuleChannelRecallsAndDedups(t *testing.T) {
 	}, 2)
 	if len(nearDup) != 2 || memoryStringParam(nearDup[0]["message_id"]) != "1" || memoryStringParam(nearDup[1]["message_id"]) != "3" {
 		t.Fatalf("dedupMemoryRuleRows near-dup = %v, want [1 3]", nearDup)
+	}
+}
+
+func TestMemoryTopicOutlinesOrdersByTopicSeqWithoutMutatingSource(t *testing.T) {
+	head := memoryTestRow("10", "Session 1 overview", "2024-03-01 00:00:00", nil, map[string]interface{}{
+		"message_type": memoryTopicsMessageType, "session_id": "s1", "meta": `{"fact_type":"world"}`,
+	})
+	sub2 := memoryTestRow("12", "Second aspect", "2024-03-01 00:00:00", nil, map[string]interface{}{
+		"message_type": memoryTopicsMessageType, "session_id": "s1", "meta": `{"fact_type":"world","topic_seq":2}`,
+	})
+	sub1 := memoryTestRow("11", "First aspect", "2024-03-01 00:00:00", nil, map[string]interface{}{
+		"message_type": memoryTopicsMessageType, "session_id": "s1", "meta": `{"fact_type":"world","topic_seq":1}`,
+	})
+	// Deliberately feed sub2 before head and sub1 to verify TopicSeq sort.
+	out := memoryTopicOutlines([]map[string]interface{}{sub2, head, sub1}, 8)
+	if len(out) != 1 {
+		t.Fatalf("got %d outline rows, want 1", len(out))
+	}
+	want := "Session 1 overview\n1. First aspect\n2. Second aspect"
+	if got := memoryStringParam(out[0].Row["content"]); got != want {
+		t.Fatalf("outline content = %q, want %q", got, want)
+	}
+	if got := memoryStringParam(head["content"]); got != "Session 1 overview" {
+		t.Fatalf("source row mutated: %q", got)
 	}
 }

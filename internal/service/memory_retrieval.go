@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/engine"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"ragflow/internal/common"
@@ -633,12 +634,17 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 		if prefix.explicitTopics && quota > scanSessions {
 			scanSessions = quota
 		}
-		// Fetch past the headline cap so strided sampling sees late sessions too.
+		summaryTopics := !prefix.explicitTopics && memorySummaryIntent(question)
 		limit := memorySessionTopicMaxRows * scanSessions
+		if summaryTopics {
+			limit = (memorySessionTopicMaxRows + 1) * scanSessions
+		}
 		if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, limit); err != nil {
 			common.Warn("memory: ordered topics unavailable: " + err.Error())
 		} else if prefix.explicitTopics {
 			prefix.sequence = memoryTopicPage(topics, quota)
+		} else if summaryTopics {
+			prefix.sequence = memoryTopicOutlines(topics, quota)
 		} else {
 			prefix.sequence = memoryTopicHeadlines(topics, quota)
 		}
@@ -1211,7 +1217,7 @@ func memoryTopicQuotaFor(question string, params map[string]interface{}, offset 
 	if _, explicit := params["topic_quota"]; explicit {
 		return memoryTopicQuotaParam(params)
 	}
-	if offset != 0 || !memoryOrderingIntent(question) {
+	if offset != 0 || !(memoryOrderingIntent(question) || memorySummaryIntent(question)) {
 		return 0
 	}
 	return memoryOrderingTopicQuota
@@ -1285,6 +1291,53 @@ func memoryTopicHeadlines(rows []map[string]interface{}, quota int) []*memoryFus
 		if len(sessionRows) > 0 {
 			page = append(page, &memoryFusionScore{Row: sessionRows[0]})
 		}
+	}
+	return page
+}
+
+// memoryTopicOutlines aggregates each session's headline (TopicSeq=0) and
+// ordered subtopics (TopicSeq=1..N) into one compact outline row per session
+// for summary queries without expanding the slot budget.
+func memoryTopicOutlines(rows []map[string]interface{}, quota int) []*memoryFusionScore {
+	if quota <= 0 || len(rows) == 0 {
+		return nil
+	}
+	order, bySession := groupMemoryRowsBySession(rows)
+	order = sampleStridedStrings(order, quota)
+	page := make([]*memoryFusionScore, 0, len(order))
+	for _, session := range order {
+		sessionRows := bySession[session]
+		if len(sessionRows) == 0 {
+			continue
+		}
+		ordered := append([]map[string]interface{}(nil), sessionRows...)
+		sort.SliceStable(ordered, func(i, j int) bool {
+			return decodeMemoryRowMeta(ordered[i]["meta"]).TopicSeq < decodeMemoryRowMeta(ordered[j]["meta"]).TopicSeq
+		})
+		cloned := make(map[string]interface{}, len(ordered[0]))
+		for key, value := range ordered[0] {
+			cloned[key] = value
+		}
+		if len(ordered) > 1 {
+			var b strings.Builder
+			b.WriteString(strings.TrimSpace(memoryStringParam(ordered[0]["content"])))
+			step := 0
+			for _, sub := range ordered[1:] {
+				text := strings.TrimSpace(memoryStringParam(sub["content"]))
+				if text == "" {
+					continue
+				}
+				step++
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(strconv.Itoa(step))
+				b.WriteString(". ")
+				b.WriteString(text)
+			}
+			cloned["content"] = b.String()
+		}
+		page = append(page, &memoryFusionScore{Row: cloned})
 	}
 	return page
 }
