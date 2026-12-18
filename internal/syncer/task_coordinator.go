@@ -22,6 +22,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/service"
 	syncerconnector "ragflow/internal/syncer/connector"
+	"ragflow/internal/utility"
 	"time"
 )
 
@@ -68,6 +69,16 @@ func (c *TaskCoordinator) Execute(ctx context.Context, taskContext dao.SyncTaskC
 	runCtx, cancel := context.WithDeadline(ctx, taskExecutionDeadline(time.Now(), taskContext, lease))
 	defer cancel()
 	ctx = runCtx
+
+	// A prune may have been queued before deletion sync was turned off.
+	if taskContext.Task.TaskType == dao.TaskTypePrune && !utility.ConfigBool(taskContext.Connector.Config, "sync_deleted_files") {
+		if err := checkTaskCanceled(c.taskDAO, ctx, taskContext.Task.ID); err != nil {
+			return TaskOutcome{}, err
+		}
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", "Skipping prune because deletion sync is disabled")
+		nextTaskID, err := c.taskService.CompletePrune(ctx, taskContext, 0)
+		return TaskOutcome{NextTaskID: nextTaskID}, err
+	}
 
 	recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "connector", "Opening source connection")
 	connector, err := c.registry.Open(ctx, taskContext)
