@@ -265,3 +265,64 @@ func TestChatChannelRESTRejectsBusinessErrorWithoutLeakingMessage(t *testing.T) 
 		t.Fatalf("answer=%q error=%v", answer, err)
 	}
 }
+
+func TestChatChannelRESTForwardsConfiguredReasoningMode(t *testing.T) {
+	db := setupChatChannelServiceTestDB(t)
+	createChatChannelTestAPIKey(t, db, "owner")
+	serviceTestContext(t, "owner", "owner")
+	if err := db.Create(&entity.User{ID: "owner", Email: "owner@example.com", AccessToken: new("owner-access")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	createServiceTestDialog(t, db, "chat", "owner", "Support")
+	channel := &entity.ChatChannel{ID: "channel", TenantID: "owner", Config: entity.JSONMap{}, ChatID: new("chat"), Status: 1}
+	createServiceTestChannel(t, db, channel)
+
+	var got any
+	var hasReasoning bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		got, hasReasoning = body["reasoning"]
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"code\":0,\"data\":{\"answer\":\"ok\"}}\n\ndata: {\"code\":0,\"data\":true}\n\n")
+	}))
+	defer api.Close()
+	client := NewChatChannelRESTClient(api.URL)
+	msg := ChatChannelIncomingMessage{AccountID: "channel", ChatID: "external", Text: "hello"}
+
+	for _, tc := range []struct {
+		name   string
+		config entity.JSONMap
+		want   any
+	}{
+		{"agentic label", entity.JSONMap{"reasoning": "agentic"}, float64(5)},
+		{"agentic level", entity.JSONMap{"reasoning": float64(5)}, float64(5)},
+		{"naive level", entity.JSONMap{"reasoning": float64(0)}, float64(0)},
+		{"credential fallback", entity.JSONMap{"credential": map[string]any{"reasoning": "5"}}, float64(5)},
+		{"inherit assistant setting", entity.JSONMap{"reasoning": ""}, nil},
+		{"unknown mode", entity.JSONMap{"reasoning": "deep"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := db.Model(&entity.ChatChannel{}).Where("id = ?", "channel").Update("config", tc.config).Error; err != nil {
+				t.Fatal(err)
+			}
+			got, hasReasoning = nil, false
+			answer, err := client.HandleIncomingMessage(t.Context(), msg, nil)
+			if err != nil || answer != "ok" {
+				t.Fatalf("answer=%q error=%v", answer, err)
+			}
+			if tc.want == nil {
+				if hasReasoning {
+					t.Fatalf("reasoning = %v, want the assistant setting to be inherited", got)
+				}
+				return
+			}
+			if got != tc.want {
+				t.Fatalf("reasoning = %v (present=%v), want %v", got, hasReasoning, tc.want)
+			}
+		})
+	}
+}

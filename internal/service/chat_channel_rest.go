@@ -67,6 +67,13 @@ func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg C
 	}
 	body := map[string]any{"question": msg.Text, "stream": true, "quote": false, "channel_context": map[string]string{"channel_id": channel.ID, "chat_id": msg.ChatID}}
 	agent := channel.AgentID != nil
+	if !agent {
+		// A channel can pin Naive or Agentic RAG for the assistant it drives.
+		// Leaving the key out keeps the assistant's own reasoning setting.
+		if level, ok := chatChannelReasoningLevel(channel.Config); ok {
+			body["reasoning"] = level
+		}
+	}
 	thinkingNotified := false
 	defer func() {
 		if err != nil && (!agent || thinkingNotified) {
@@ -117,6 +124,44 @@ func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg C
 		return "", fmt.Errorf("channel completion API rejected the request (code %d)", failure.Code)
 	}
 	return consumeChatChannelRESTStream(response.Body, agent, onDelta)
+}
+
+// chatChannelReasoningLevel reads the Naive (0) / Agentic (5) RAG mode stored in
+// a channel's configuration. It accepts the numeric reasoning level as well as
+// the labels the configuration form writes, and reports false when the channel
+// does not pin a mode so the assistant's own setting still applies.
+func chatChannelReasoningLevel(config map[string]any) (int, bool) {
+	raw, ok := config["reasoning"]
+	if !ok || raw == nil {
+		if credential, credentialOK := mapFromValue(config["credential"]); credentialOK {
+			raw, ok = credential["reasoning"]
+		}
+	}
+	if !ok || raw == nil {
+		return 0, false
+	}
+	switch value := raw.(type) {
+	case string:
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "0", "naive":
+			return 0, true
+		case "5", "agentic":
+			return 5, true
+		}
+	case float64:
+		if value == 0 || value == 5 {
+			return int(value), true
+		}
+	case int:
+		if value == 0 || value == 5 {
+			return value, true
+		}
+	case int64:
+		if value == 0 || value == 5 {
+			return int(value), true
+		}
+	}
+	return 0, false
 }
 
 // notifyThinkingMessage posts the interim "thinking" message when the channel

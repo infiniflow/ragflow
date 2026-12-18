@@ -23,12 +23,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FieldValues } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import {
-  ChatChannelFormDefaultValues,
   ChatChannelKey,
   getChatChannelFields,
+  getChatChannelFormDefaultValues,
   getChatChannelRuntimeStatusClass,
   getChatChannelRuntimeStatusText,
-  mergeChatChannelFormValues,
 } from './constant';
 import { IChatChannel, IChatChannelInfo } from './interface';
 
@@ -95,10 +94,10 @@ const AddChatChannelModal = ({
     return () => window.clearInterval(timer);
   }, [channel?.id, record?.id, refreshRuntime]);
 
-  const defaultValues = useMemo(() => {
-    const base = channel ? ChatChannelFormDefaultValues[channel.id] : undefined;
-    return mergeChatChannelFormValues(base, record) as FieldValues;
-  }, [channel, record]);
+  const defaultValues = useMemo(
+    () => getChatChannelFormDefaultValues(channel?.id, record),
+    [channel?.id, record],
+  );
 
   const handleOk = async (values?: FieldValues) => {
     await onOk?.(values);
