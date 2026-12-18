@@ -21,6 +21,10 @@ from ragflow_sdk.modules.session import Session
 
 
 class _DummyStreamResponse:
+    # Session.ask inspects res.encoding before decoding SSE (#20194);
+    # requests.Response always exposes it, so mirror that contract here.
+    encoding = None
+
     def __init__(self, lines):
         self._lines = lines
 
@@ -103,6 +107,47 @@ class TestSessionWithChatAssistantCreate:
 
 
 @pytest.mark.p2
+def test_chat_session_ask_posts_to_chat_completions_and_decodes_utf8(monkeypatch):
+    import io
+    import json
+
+    import requests
+
+    answer = "你好, café! \U0001f680"
+    event = {"code": 0, "data": {"answer": answer, "id": "message-1"}}
+    body = ("data:" + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
+    calls = []
+
+    def request(_session, method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        response = requests.Response()
+        response.status_code = 200
+        response.headers["Content-Type"] = "text/event-stream"
+        response.raw = io.BytesIO(body)
+        return response
+
+    monkeypatch.setattr(requests.sessions.Session, "request", request)
+    client = RAGFlow("unit-token", "http://unit.invalid")
+    session = Session(client, {"id": "session-1", "chat_id": "chat-1"})
+
+    messages = list(session.ask("你好", stream=True, temperature=0.2))
+
+    assert [message.content for message in messages] == [answer]
+    assert len(calls) == 1
+    method, url, kwargs = calls[0]
+    assert method.upper() == "POST"
+    assert url == "http://unit.invalid/api/v1/chat/completions"
+    assert kwargs["json"] == {
+        "chat_id": "chat-1",
+        "question": "你好",
+        "stream": True,
+        "session_id": "session-1",
+        "temperature": 0.2,
+    }
+    assert kwargs["stream"] is True
+
+
+@pytest.mark.p2
 def test_session_module_streaming_and_helper_paths_unit(monkeypatch):
     client = RAGFlow("token", "http://unit.invalid")
     chat_session = Session(client, {"id": "session-chat", "chat_id": "chat-1"})
@@ -157,7 +202,8 @@ def test_session_module_streaming_and_helper_paths_unit(monkeypatch):
     assert len(agent_messages) == 1
     assert agent_messages[0].content == "agent-answer"
 
-    assert calls[0][1] == "/chats/chat-1/completions"
+    assert calls[0][1] == "/chat/completions"
+    assert calls[0][2]["chat_id"] == "chat-1"
     assert calls[0][2]["question"] == "hello chat"
     assert calls[0][2]["session_id"] == "session-chat"
     assert calls[0][2]["temperature"] == 0.2
@@ -256,8 +302,8 @@ def test_session_ask_forwards_request_and_message_identity(monkeypatch, session_
     path, payload, transport_stream = calls[0]
     expected = {"stream": stream, **options}
     if session_type == "chat":
-        expected["question"] = "question"
-        assert path == "/chats/parent/completions"
+        expected.update(chat_id="parent", question="question")
+        assert path == "/chat/completions"
     else:
         expected.update(agent_id="parent", query="question", **{"openai-compatible": False})
         assert path == "/agents/chat/completions"

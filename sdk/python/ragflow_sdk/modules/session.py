@@ -197,9 +197,9 @@ class Session(Base):
         return message
 
     def _ask_chat(self, question: str, stream: bool, **kwargs):
-        json_data = {"question": question, "stream": stream, "session_id": self.id}
+        json_data = {"chat_id": self.chat_id, "question": question, "stream": stream, "session_id": self.id}
         json_data.update(kwargs)
-        res = self.post(f"/chats/{self.chat_id}/completions", json_data, stream=stream)
+        res = self.post("/chat/completions", json_data, stream=stream)
         return res
 
     def _ask_agent(self, question: str, stream: bool, **kwargs):

@@ -26,6 +26,7 @@ import json
 
 import pytest
 import requests
+from ragflow_sdk import RAGFlow
 from ragflow_sdk.modules.session import Session
 
 UTF8_ANSWER = "你好, café! \U0001f680"
@@ -72,6 +73,30 @@ def test_chat_stream_decodes_utf8_without_charset_header():
 
     assert len(messages) == 1
     assert messages[0].content == UTF8_ANSWER
+
+
+@pytest.mark.p1
+def test_chat_stream_posts_to_chat_completions_route(monkeypatch):
+    """The chat regression must cross the request boundary, not stub ``_ask_chat``."""
+    calls = []
+
+    def request(_session, method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        return _sse_response([CHAT_EVENT])
+
+    monkeypatch.setattr(requests.sessions.Session, "request", request)
+    client = RAGFlow("unit-token", "http://unit.invalid")
+    session = Session(client, {"id": "session-1", "chat_id": "chat-1"})
+
+    messages = list(session.ask("q", stream=True))
+
+    assert [message.content for message in messages] == [UTF8_ANSWER]
+    assert len(calls) == 1
+    method, url, kwargs = calls[0]
+    assert method.upper() == "POST"
+    assert url == "http://unit.invalid/api/v1/chat/completions"
+    assert kwargs["json"] == {"chat_id": "chat-1", "question": "q", "stream": True, "session_id": "session-1"}
+    assert kwargs["stream"] is True
 
 
 @pytest.mark.p1
