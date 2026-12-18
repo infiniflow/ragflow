@@ -108,6 +108,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		return nil, common.CodeOperatingError, fmt.Errorf("user registration is disabled")
 	}
 
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	if !common.IsValidEmail(req.Email) {
 		return nil, common.CodeOperatingError, fmt.Errorf("invalid email address: %s", req.Email)
 	}
@@ -238,6 +239,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 
 	db := dao.GetDB()
 	tenantDAO := dao.NewTenantDAO()
+	registrationCode := common.CodeSuccess
 	if err = db.Transaction(func(tx *gorm.DB) error {
 		if err = tx.Create(user).Error; err != nil {
 			return fmt.Errorf("failed to create user: %w", err)
@@ -253,8 +255,15 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		if err = tx.Create(rootFile).Error; err != nil {
 			return fmt.Errorf("failed to create root folder: %w", err)
 		}
+		if err := linkExternalIdentitiesEE(tx, ctx, user, []string{req.Email}, "", "", "", ""); err != nil {
+			registrationCode = externalIdentityErrorCode(err)
+			return fmt.Errorf("link registered account to external identities: %w", err)
+		}
 		return nil
 	}); err != nil {
+		if registrationCode != common.CodeSuccess {
+			return nil, registrationCode, err
+		}
 		return nil, common.CodeServerError, fmt.Errorf("fail to create transaction: %w", err)
 	}
 	return user, common.CodeSuccess, nil
@@ -344,6 +353,11 @@ func completePasswordLogin(ctx context.Context, user *entity.User) (*entity.User
 }
 
 func validateLoginTenant(ctx context.Context, user *entity.User) (common.ErrorCode, error) {
+	if user != nil {
+		if code, err := linkExternalIdentitiesForUserEE(ctx, user, []string{user.Email}); err != nil {
+			return code, err
+		}
+	}
 	if _, err := ResolveLoginTenantID(ctx, user); err != nil {
 		var coded *common.CodedError
 		if errors.As(err, &coded) {

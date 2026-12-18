@@ -19,13 +19,23 @@
 package main
 
 import (
+	"context"
+
 	"github.com/alecthomas/kingpin/v2"
 
+	"ragflow/internal/common"
 	"ragflow/internal/server/bootstrap"
 )
 
 func registerEEFlags(_ *kingpin.Application, _ *bootstrap.ServerArgs) func() error {
 	return func() error { return nil }
+}
+
+func editionServerModes() []string                                 { return nil }
+func editionServerType(string) (common.ServerType, bool)           { return common.ServerTypeUnknown, false }
+func editionResolveServerName(string, *string, int) (string, bool) { return "", false }
+func runEditionMode(context.Context, context.CancelFunc, string, common.ServerType, *bootstrap.ServerArgs) (bool, error) {
+	return false, nil
 }
 
 func printEEHelp() {}
