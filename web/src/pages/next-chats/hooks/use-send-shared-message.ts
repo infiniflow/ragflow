@@ -50,7 +50,8 @@ export const useSendSharedMessage = () => {
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
   const completionUrl = `/api/v1/${from === SharedFrom.Agent ? 'agentbots' : 'chatbots'}/${conversationId}/completions`;
   const { data: chatInfo } = useFetchExternalChatInfo();
-  const { send, answer, done, stopOutputMessage } = useSendMessageWithSse();
+  const { send, answer, done, stopOutputMessage, takeStreamError } =
+    useSendMessageWithSse();
   const {
     derivedMessages,
     removeLatestMessage,
@@ -65,7 +66,7 @@ export const useSendSharedMessage = () => {
 
   const sendMessage = useCallback(
     async (
-      message: Message,
+      msg: Message,
       id?: string,
       enableThinking?: string,
       enableInternet?: boolean,
@@ -73,16 +74,23 @@ export const useSendSharedMessage = () => {
       const res = await send(completionUrl, {
         conversation_id: id ?? conversationId,
         quote: true,
-        question: message.content,
+        question: msg.content,
         session_id: get(derivedMessages, '0.session_id'),
         reasoning: Number(enableThinking),
         internet: enableInternet,
         ...(chatInfo?.llm_id ? { model_name: chatInfo.llm_id } : {}),
       });
 
+      const streamError = takeStreamError();
+      if (streamError) {
+        message.error(streamError);
+        setValue(msg.content);
+        removeLatestMessage();
+        return;
+      }
       if (isCompletionError(res)) {
         // cancel loading
-        setValue(message.content);
+        setValue(msg.content);
         removeLatestMessage();
       }
     },
@@ -94,6 +102,7 @@ export const useSendSharedMessage = () => {
       setValue,
       removeLatestMessage,
       chatInfo,
+      takeStreamError,
     ],
   );
 
@@ -111,11 +120,17 @@ export const useSendSharedMessage = () => {
   const fetchSessionId = useCallback(async () => {
     const payload = { question: '' };
     const ret = await send(completionUrl, { ...payload, ...data });
+    const streamError = takeStreamError();
+    if (streamError) {
+      message.error(streamError);
+      setHasError(true);
+      return;
+    }
     if (isCompletionError(ret)) {
       message.error(ret?.data.message ?? 'Unknown error');
       setHasError(true);
     }
-  }, [send, completionUrl]);
+  }, [send, completionUrl, data, takeStreamError]);
 
   useEffect(() => {
     fetchSessionId();

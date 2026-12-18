@@ -307,6 +307,16 @@ export const useSendMessageWithSse = () => {
     useSetDoneRecord();
   const timer = useRef<any>();
   const sseRef = useRef<AbortController>();
+  // Failure frames (code:500) are protocol errors, not assistant text. Keep
+  // their precise message in a ref so callers can surface it as an error
+  // instead of rendering "**ERROR**: ..." as a normal answer.
+  const streamErrorRef = useRef<string>();
+
+  const takeStreamError = useCallback(() => {
+    const error = streamErrorRef.current;
+    streamErrorRef.current = undefined;
+    return error;
+  }, []);
 
   const initializeSseRef = useCallback(() => {
     sseRef.current = new AbortController();
@@ -340,6 +350,7 @@ export const useSendMessageWithSse = () => {
       controller?: AbortController,
     ): Promise<{ response: Response; data: ResponseType } | undefined> => {
       initializeSseRef();
+      streamErrorRef.current = undefined;
       try {
         setDoneValue(body, false);
         const response = await fetch(url, {
@@ -371,6 +382,11 @@ export const useSendMessageWithSse = () => {
               }
               try {
                 const val = JSON.parse(value?.data || '');
+                if (val?.code === 500) {
+                  streamErrorRef.current =
+                    val?.message || 'Chat request failed';
+                  continue;
+                }
                 const d = val?.data;
                 if (typeof d !== 'boolean') {
                   setAnswer((prev) => {
@@ -418,6 +434,7 @@ export const useSendMessageWithSse = () => {
     resetAnswer,
     stopOutputMessage,
     clearDoneRecord,
+    takeStreamError,
   };
 };
 

@@ -403,7 +403,11 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		}
 		if final.Phase == turnFailed {
 			display = tail
-			view.Blocks = append(view.Blocks, turnBlock{BlockID: "error", AttemptID: turn.AttemptID, Kind: "error", ErrorCode: turn.ErrorCode, Message: "Generation failed"})
+			errorMessage := final.failureText()
+			if errorMessage == "" {
+				errorMessage = "Generation failed"
+			}
+			view.Blocks = append(view.Blocks, turnBlock{BlockID: "error", AttemptID: turn.AttemptID, Kind: "error", ErrorCode: turn.ErrorCode, Message: errorMessage})
 		}
 		if final.Phase != turnCompleted {
 			display = stripCitations(display)

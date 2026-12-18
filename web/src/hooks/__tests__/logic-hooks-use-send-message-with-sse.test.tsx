@@ -196,4 +196,37 @@ describe('useSendMessageWithSse', () => {
     expect(result.current.answer.conversationId).toBe('session-1');
     expect(result.current.done).toBe(true);
   });
+
+  it('surfaces a code:500 frame as an error instead of merging it into the answer', async () => {
+    const reason = 'model group "g1" has no available model';
+    const read = jest
+      .fn()
+      .mockResolvedValueOnce({
+        done: false,
+        value: { data: JSON.stringify({ code: 0, data: { answer: 'Hel' } }) },
+      })
+      .mockResolvedValueOnce({
+        done: false,
+        value: {
+          data: JSON.stringify({
+            code: 500,
+            message: reason,
+            data: { answer: reason },
+          }),
+        },
+      })
+      .mockResolvedValueOnce({ done: true });
+    mockResponse(read);
+    const { result } = renderHook(() => useSendMessageWithSse());
+
+    await act(async () => {
+      await result.current.send('/completion', { session_id: 'session-1' });
+    });
+
+    // The failed frame is not rendered as assistant text.
+    expect(result.current.answer.answer).toBe('Hel');
+    // The precise reason is handed to the caller as a protocol error, once.
+    expect(result.current.takeStreamError()).toBe(reason);
+    expect(result.current.takeStreamError()).toBeUndefined();
+  });
 });
