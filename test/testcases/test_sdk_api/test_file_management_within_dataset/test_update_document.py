@@ -381,7 +381,7 @@ class TestUpdateDocumentParserConfig:
             (
                 "naive",
                 {"task_page_size": 0},
-                "Input should be greater than or equal to 1",
+                "",
             ),
             pytest.param(
                 "naive",
@@ -498,6 +498,8 @@ class TestUpdateDocumentParserConfig:
             updated_doc = [doc for doc in docs if doc.id == document.id][0]
             if parser_config:
                 for k, v in parser_config.items():
+                    if k == "task_page_size" and v == 0:
+                        v = None  # the 0 sentinel means "unset" and is stored as null
                     if k in {"graphrag", "raptor"}:
                         assert not hasattr(updated_doc.parser_config, k), str(updated_doc)
                         continue

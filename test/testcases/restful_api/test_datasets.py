@@ -276,6 +276,7 @@ def test_dataset_update_chunk_method_contract(rest_client, clear_datasets, chunk
         ("filename_embd_weight_max", {"filename_embd_weight": 1.0}),
         ("task_page_size_min", {"task_page_size": 1}),
         ("task_page_size_None", {"task_page_size": None}),
+        ("task_page_size_zero", {"task_page_size": 0}),
         ("pages", {"pages": [[1, 100]]}),
         ("pages_none", {"pages": None}),
         ("graphrag_true", {"graphrag": {"use_graphrag": True}}),
@@ -326,6 +327,7 @@ def test_dataset_update_chunk_method_contract(rest_client, clear_datasets, chunk
         "filename_embd_weight_max",
         "task_page_size_min",
         "task_page_size_None",
+        "task_page_size_zero",
         "pages",
         "pages_none",
         "graphrag_true",
@@ -378,6 +380,8 @@ def test_dataset_update_parser_config_valid_matrix_contract(rest_client, clear_d
         assert "graphrag" not in actual_parser_config, list_payload
         return
     for key, expected_value in parser_config.items():
+        if key == "task_page_size" and expected_value == 0:
+            expected_value = None  # the 0 sentinel means "unset" and is stored as null
         if key in {"graphrag", "raptor"}:
             assert key not in actual_parser_config, list_payload
             continue
@@ -1043,7 +1047,6 @@ def test_dataset_update_parser_config_invalid_contract(rest_client, clear_datase
         ({"filename_embd_weight": -1}, "Input should be greater than or equal to 0"),
         ({"filename_embd_weight": 1.1}, "Input should be less than or equal to 1"),
         ({"filename_embd_weight": "string"}, "Input should be a valid number"),
-        ({"task_page_size": 0}, "Input should be greater than or equal to 1"),
         ({"task_page_size": 3.14}, "Input should be a valid integer"),
         ({"task_page_size": "string"}, "Input should be a valid integer"),
         ({"pages": "1,2"}, "Input should be a valid list"),
@@ -1385,6 +1388,7 @@ def test_dataset_create_concurrent_contract(rest_client, clear_datasets):
         ("filename_embd_weight_max", {"filename_embd_weight": 1.0}),
         ("task_page_size_min", {"task_page_size": 1}),
         ("task_page_size_None", {"task_page_size": None}),
+        ("task_page_size_zero", {"task_page_size": 0}),
         ("pages", {"pages": [[1, 100]]}),
         ("pages_none", {"pages": None}),
         ("graphrag_true", {"graphrag": {"use_graphrag": True}}),
@@ -1439,6 +1443,7 @@ def test_dataset_create_concurrent_contract(rest_client, clear_datasets):
         "filename_embd_weight_max",
         "task_page_size_min",
         "task_page_size_None",
+        "task_page_size_zero",
         "pages",
         "pages_none",
         "graphrag_true",
@@ -1479,6 +1484,8 @@ def test_dataset_create_parser_config_valid_matrix_contract(rest_client, clear_d
     assert body["code"] == 0, body
     actual_parser_config = body["data"]["parser_config"]
     for key, expected_value in parser_config.items():
+        if key == "task_page_size" and expected_value == 0:
+            expected_value = None  # the 0 sentinel means "unset" and is stored as null
         if key in {"graphrag", "raptor"}:
             assert key not in actual_parser_config, body
             continue
@@ -1770,7 +1777,6 @@ def test_dataset_create_parser_config_invalid_contract(rest_client, clear_datase
         ("filename_embd_weight_min_limit", {"filename_embd_weight": -1}, "Input should be greater than or equal to 0"),
         ("filename_embd_weight_max_limit", {"filename_embd_weight": 1.1}, "Input should be less than or equal to 1"),
         ("filename_embd_weight_type_invalid", {"filename_embd_weight": "string"}, "Input should be a valid number"),
-        ("task_page_size_min_limit", {"task_page_size": 0}, "Input should be greater than or equal to 1"),
         ("task_page_size_float_not_allowed", {"task_page_size": 3.14}, "Input should be a valid integer"),
         ("task_page_size_type_invalid", {"task_page_size": "string"}, "Input should be a valid integer"),
         ("pages_not_list", {"pages": "1,2"}, "Input should be a valid list"),
