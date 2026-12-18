@@ -55,6 +55,7 @@ export interface PromptConfig {
   firecrawl_api_key?: string;
   keirolabs_api_key?: string;
   linkup_api_key?: string;
+  octen_api_key?: string;
   parallel_api_key?: string;
   perplexity_api_key?: string;
   querit_api_key?: string;

@@ -149,6 +149,25 @@ describe('getWebSearchApiKey', () => {
     expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
   });
 
+  it('uses only the selected Octen key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Octen,
+      octen_api_key: 'octen-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('octen-test');
+  });
+
+  it('does not fall back to Tavily when Octen is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Octen,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
   it('uses only the selected SearchApi key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.SearchApi,
@@ -368,6 +387,9 @@ describe('provider key field mapping', () => {
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Linkup)).toBe(
       'linkup_api_key',
+    );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Octen)).toBe(
+      'octen_api_key',
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Parallel)).toBe(
       'parallel_api_key',

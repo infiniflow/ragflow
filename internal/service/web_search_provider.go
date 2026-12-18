@@ -32,12 +32,13 @@ import (
 
 	"ragflow/internal/agentic_rag"
 	"ragflow/internal/service/youcom"
+	"ragflow/internal/utility"
 )
 
 // Providers, endpoints and clients are listed alphabetically by provider id
-// (anysearch, brave, exa, firecrawl, keirolabs, linkup, parallel, perplexity, querit,
-// search1api, searchapi, serply, specstream, tavily, youcom) so a new provider has exactly
-// one obvious place in each list.
+// (anysearch, brave, exa, firecrawl, keirolabs, linkup, octen, parallel, perplexity,
+// querit, search1api, searchapi, serply, specstream, tavily, youcom) so a new provider has
+// exactly one obvious place in each list.
 // Tavily's endpoint lives with its retrieval code in chat_pipeline.go, which is
 // why it has no entry here.
 const (
@@ -47,6 +48,7 @@ const (
 	webSearchProviderFirecrawl  = "firecrawl"
 	webSearchProviderKeirolabs  = "keirolabs"
 	webSearchProviderLinkup     = "linkup"
+	webSearchProviderOcten      = "octen"
 	webSearchProviderParallel   = "parallel"
 	webSearchProviderPerplexity = "perplexity"
 	webSearchProviderQuerit     = "querit"
@@ -64,6 +66,7 @@ const (
 	firecrawlWebSearchEndpoint  = "https://api.firecrawl.dev/v2/search"
 	keirolabsWebSearchEndpoint  = "https://api.keirolabs.cloud/api/v2/search/lite"
 	linkupWebSearchEndpoint     = "https://api.linkup.so/v1/search"
+	octenWebSearchEndpoint      = "https://api.octen.ai/search"
 	parallelWebSearchEndpoint   = "https://api.parallel.ai/v1/search"
 	perplexityWebSearchEndpoint = "https://api.perplexity.ai/search"
 	queritWebSearchEndpoint     = "https://api.querit.ai/v1/search"
@@ -75,6 +78,9 @@ const (
 	// keeps the web block in a prompt the size of one corpus chunk set — the
 	// point is to give the model something to cite, not to mirror a full SERP.
 	webSearchResultCount = 6
+	// octenWebSearchMaxQueryRunes is the Octen /search limit on query length,
+	// counted in characters; a longer query is rejected with HTTP 400.
+	octenWebSearchMaxQueryRunes = 500
 	// exaWebSearchMaxCharacters caps the page text Exa returns per hit: Exa
 	// bills for extracted content and an uncapped page would swamp the prompt.
 	exaWebSearchMaxCharacters = 2000
@@ -96,6 +102,7 @@ var (
 	firecrawlWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	keirolabsWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	linkupWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
+	octenWebSearchHTTPClient      = &http.Client{Timeout: 30 * time.Second}
 	parallelWebSearchHTTPClient   = &http.Client{Timeout: 30 * time.Second}
 	perplexityWebSearchHTTPClient = &http.Client{Timeout: 30 * time.Second}
 	queritWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
@@ -158,6 +165,8 @@ func resolveWebSearchProvider(promptConfig map[string]interface{}) *webSearchPro
 		apiKeyField = "keirolabs_api_key"
 	case webSearchProviderLinkup:
 		apiKeyField = "linkup_api_key"
+	case webSearchProviderOcten:
+		apiKeyField = "octen_api_key"
 	case webSearchProviderParallel:
 		apiKeyField = "parallel_api_key"
 	case webSearchProviderPerplexity:
@@ -272,6 +281,14 @@ func retrieveWebSearchWithTavily(
 			ctx,
 			linkupWebSearchHTTPClient,
 			linkupWebSearchEndpoint,
+			provider.APIKey,
+			question,
+		)
+	case webSearchProviderOcten:
+		return retrieveOctenWebSearch(
+			ctx,
+			octenWebSearchHTTPClient,
+			octenWebSearchEndpoint,
 			provider.APIKey,
 			question,
 		)
@@ -919,6 +936,133 @@ func retrieveLinkupWebSearch(
 		})
 	}
 	return webSearchPayload("linkup", hits), nil
+}
+
+// --- Octen ------------------------------------------------------------------
+
+type octenWebSearchResult struct {
+	Title     string `json:"title"`
+	URL       string `json:"url"`
+	Highlight string `json:"highlight"`
+}
+
+func retrieveOctenWebSearch(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error) {
+	// Highlights are on by default; the request sets them explicitly so the
+	// quoted text does not depend on a server-side default.
+	requestBody, err := json.Marshal(map[string]interface{}{
+		"query":     utility.TruncateRunes(query, octenWebSearchMaxQueryRunes),
+		"count":     webSearchResultCount,
+		"highlight": map[string]interface{}{"enable": true},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("octen: marshal request failed")
+	}
+
+	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, map[string]string{
+		"Accept":        "application/json",
+		"Authorization": "Bearer " + apiKey,
+		"Content-Type":  "application/json",
+		"User-Agent":    "ragflow-web-search",
+	}, bytes.NewReader(requestBody))
+	if err != nil {
+		return nil, octenWebSearchError(err)
+	}
+	results, err := decodeOctenWebSearchResults(responseBody)
+	if err != nil {
+		return nil, err
+	}
+
+	hits := make([]webSearchHit, 0, len(results))
+	for _, result := range results {
+		hits = append(hits, webSearchHit{
+			Title:   result.Title,
+			URL:     result.URL,
+			Content: result.Highlight,
+		})
+	}
+	return webSearchPayload("octen", hits), nil
+}
+
+// octenWebSearchError maps a webSearchRequest failure to a fixed message that
+// names the next step and never includes the endpoint, headers, or body.
+func octenWebSearchError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("octen: search canceled; run the query again to retry: %w", context.Canceled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("octen: search timed out; retry: %w", context.DeadlineExceeded)
+	}
+	var networkError net.Error
+	if errors.As(err, &networkError) && networkError.Timeout() {
+		return fmt.Errorf("octen: search timed out; retry")
+	}
+	if errors.Is(err, errWebSearchResponseTooLarge) {
+		return fmt.Errorf("octen: %w", errWebSearchResponseTooLarge)
+	}
+	var status webSearchHTTPStatusError
+	if errors.As(err, &status) {
+		switch int(status) {
+		case http.StatusBadRequest:
+			return fmt.Errorf("octen: request rejected (400); check the query")
+		case http.StatusUnauthorized:
+			return fmt.Errorf("octen: authentication failed (401); update the API key")
+		case http.StatusForbidden:
+			return fmt.Errorf("octen: insufficient balance (403); add credits to the Octen account")
+		case http.StatusTooManyRequests:
+			return fmt.Errorf("octen: rate limited (429); retry later")
+		default:
+			return fmt.Errorf("octen: request failed (HTTP %d); retry later", int(status))
+		}
+	}
+	return fmt.Errorf("octen: search request failed; verify network access, then retry")
+}
+
+// decodeOctenWebSearchResults reads data.results from the response envelope.
+// A missing data object or results list is an empty answer; a non-zero code or
+// a results value that is not an array is an error. Messages are fixed so no
+// response data reaches the logs.
+func decodeOctenWebSearchResults(responseBody []byte) ([]octenWebSearchResult, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(responseBody, &envelope); err != nil {
+		return nil, fmt.Errorf("octen: response is not valid JSON")
+	}
+	if envelope == nil {
+		return nil, fmt.Errorf("octen: response must be an object")
+	}
+	if codeValue, exists := envelope["code"]; exists {
+		var code *int
+		if err := json.Unmarshal(codeValue, &code); err != nil || code == nil {
+			return nil, fmt.Errorf("octen: response field code must be an integer")
+		}
+		if *code != 0 {
+			return nil, fmt.Errorf("octen: search failed (code %d)", *code)
+		}
+	}
+
+	dataValue, exists := envelope["data"]
+	if !exists || strings.TrimSpace(string(dataValue)) == "null" {
+		return []octenWebSearchResult{}, nil
+	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(dataValue, &data); err != nil {
+		return nil, fmt.Errorf("octen: response field data must be an object")
+	}
+	resultsValue, exists := data["results"]
+	if !exists {
+		return []octenWebSearchResult{}, nil
+	}
+
+	var results []octenWebSearchResult
+	if strings.TrimSpace(string(resultsValue)) == "null" || json.Unmarshal(resultsValue, &results) != nil {
+		return nil, fmt.Errorf("octen: response field data.results must be an array of results")
+	}
+	return results, nil
 }
 
 // --- Parallel ---------------------------------------------------------------
